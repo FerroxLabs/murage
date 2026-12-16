@@ -9,7 +9,7 @@
 //    other threads stay judged for the room's audience.
 import { afterEach, describe, expect, it } from "vitest";
 import { denyGeneration, denyLookup, fenceVerdict } from "./deny-read.ts";
-import { addTurnParents, closeTurnLineage, currentLsn, openTurnLineage, writeSessionLineage } from "./lineage-write.ts";
+import { addTurnParents, closeTurnLineage, currentLsn, openTurnLineage, turnOwnGenerations, writeSessionLineage } from "./lineage-write.ts";
 import { commitRevoke } from "./revoke-commit.ts";
 import { buildPrompt, lineRefs, noneRef, ownReplayRefs, promptPart } from "./prompt-parts.ts";
 import type { LineageRef } from "./lineage-types.ts";
@@ -26,31 +26,34 @@ describe("the send fence: a turn's own generation bumps (Astra 1.0.3 rollback Hi
   // control: intentional owner-content replay, now explicitly tagged.
   it("a committed own bump passes; a rolled-back own bump followed by a real revoke on the same value is caught", () => {
     const f = make().reply("T", "q", 5).meta("deny_generation", 3);
-    // a parent under a revoke: carrying it onto the turn's session row bumps deny_generation (revoke-commit.ts inheritMarks)
+    // Inherit V3 marks the session and closes the inherit job inline, moving the generation twice (dbb1c1ef56).
     f.denyMemory("lesson", "l1", 0, 1);
 
     const kept = openTurnLineage(f.db, { threadId: "T", turnId: "kept" });
     addTurnParents(kept, [DENIED_PARENT]);
     const keptPrompt = buildPrompt(kept, [promptPart("quote", [{ kind: "line", threadId: "T", messageId: "q" }])]);
     writeSessionLineage(f.db, { threadId: "T", driverInstance: "d", nativeSession: "kept" }, kept);
-    expect(denyGeneration(f.db), "the turn's own session row bumped the generation").toBe(4);
+    expect(denyGeneration(f.db), "the session mark and inherit close both moved the generation").toBe(5);
+    expect(turnOwnGenerations(f.db, kept, 3, 5)).toBe(2);
     expect(fenceVerdict(f.db, keptPrompt, MEMBER), "the turn's own committed bump is not a revoke").toEqual(SHOWN);
     closeTurnLineage(kept);
 
     const turn = openTurnLineage(f.db, { threadId: "T", turnId: "rolled" });
-    expect(turn.denyGeneration).toBe(4);
+    expect(turn.denyGeneration).toBe(5);
     addTurnParents(turn, [DENIED_PARENT]);
     const built = buildPrompt(turn, [promptPart("quote", [{ kind: "line", threadId: "T", messageId: "q" }])]);
     f.db.exec("BEGIN");
     writeSessionLineage(f.db, { threadId: "T", driverInstance: "d", nativeSession: "rolled" }, turn);
-    expect(denyGeneration(f.db)).toBe(5);
+    expect(denyGeneration(f.db)).toBe(7);
+    expect(turnOwnGenerations(f.db, turn, 5, 7)).toBe(2);
     expect(fenceVerdict(f.db, built, MEMBER), "inside its transaction the bump is the turn's own").toEqual(SHOWN);
     f.db.exec("ROLLBACK");
-    expect(denyGeneration(f.db), "the rollback restored the generation").toBe(4);
+    expect(denyGeneration(f.db), "the rollback restored the generation").toBe(5);
+    expect(turnOwnGenerations(f.db, turn, 5, 7)).toBe(0);
     expect(fenceVerdict(f.db, built, MEMBER)).toEqual(SHOWN);
 
     // a real revoke now marks the quoted line and moves the generation to the value the rolled-back bump had held
-    f.denyLine("T", 5, 9).meta("deny_generation", 5);
+    f.denyLine("T", 5, 9).meta("deny_generation", 7);
     expect(fenceVerdict(f.db, built, MEMBER), "the stale own bump never stands in for the real revoke").toEqual(W("deny-line"));
     expect(fenceVerdict(f.db, built, CONTENT)).toEqual(W("deny-line"));
     closeTurnLineage(turn);

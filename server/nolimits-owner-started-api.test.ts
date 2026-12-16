@@ -11,10 +11,10 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import { makeTestHome, removeTempDir } from "./testing/cleanup.ts";
 import { assertSafeToWipe } from "./testing/safe-wipe.mjs";
-import { freePortBlock } from "./testing/ports.ts";
+import { bootOnOwnPorts } from "./testing/own-ports.ts";
 import { raiseLevel } from "./testing/raise-level.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
@@ -99,28 +99,39 @@ async function makeBot(name: string, instanceId = "keys", level: "task" | "bot" 
 }
 
 async function startServer() {
-  child = spawn(process.execPath, ["--import", new URL("./testing/recall-ready-preload.mjs", import.meta.url).href, "--import", IDLE_LOAD_PRELOAD, "--import", SETUP_HOLD_PRELOAD, "--import", "data:text/javascript," + encodeURIComponent(`globalThis[Symbol.for('murage.hostPower.testUnwrapped')]=true; const { customAcpSupport: localFixtureHost } = await import(${JSON.stringify(new URL("./drivers/acp/custom.ts", import.meta.url).href)}); localFixtureHost.fluxReach = () => "elsewhere";`), join(SERVER_DIR, "index.ts")], {
-    windowsHide: true,
-    cwd: join(SERVER_DIR, ".."),
-    // S4 power: the fake ACP child uses the existing test-process seam.
-    env: { ...fixturePlatformEnv(),
-      NODE_ENV: "test",
-      ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
-      HOME: home, USERPROFILE: home, MURAGE_PORT: String(port), MURAGE_WEBHOOK_PORT: String(port + 1), MURAGE_ALLOW_DEV_DESKTOP_SECRET: "1",
-      MURAGE_TEST_SETUP_HOLD: join(home, "setup-hold"),
-    },
-    stdio: ["ignore", "pipe", "pipe", "ipc"],
-  });
-  child.stderr!.on("data", (c) => (stderr += c));
-  child.stdout!.on("data", (c) => (stdout += c));
-  const deadline = Date.now() + 25_000;
-  for (;;) {
-    try {
-      if ((await fetch(`${base}/api/health`)).ok) break;
-    } catch { /* not up yet */ }
-    if (Date.now() > deadline) throw new Error(`server never came up. stderr:\n${stderr}`);
-    await new Promise((r) => setTimeout(r, 150));
-  }
+  // The permission broker starts after invocation. Hold the real handshake await for the earlier fence.
+  const invocationHold = "data:text/javascript," + encodeURIComponent(`
+    import { existsSync, readFileSync, writeFileSync, unlinkSync } from "node:fs";
+    import { PendingTurnCancellations } from ${JSON.stringify(new URL("./turn-dispatch-guard.ts", import.meta.url).href)};
+    const gate = ${JSON.stringify(join(home, "invocation-hold"))};
+    const wait = PendingTurnCancellations.prototype.waitForClear;
+    PendingTurnCancellations.prototype.waitForClear = async function(threadId) {
+      await wait.call(this, threadId);
+      if (!existsSync(gate + ".arm") || readFileSync(gate + ".arm", "utf8") !== threadId) return;
+      unlinkSync(gate + ".arm");
+      writeFileSync(gate + ".waiting", threadId);
+      while (!existsSync(gate)) await new Promise(resolve => setTimeout(resolve, 25));
+    };
+  `);
+  // every start (the C13 restart too) takes a fresh pair that is really its own (H88)
+  port = (await bootOnOwnPorts((port) => {
+    child = spawn(process.execPath, ["--import", new URL("./testing/recall-ready-preload.mjs", import.meta.url).href, "--import", IDLE_LOAD_PRELOAD, "--import", SETUP_HOLD_PRELOAD, "--import", invocationHold, "--import", "data:text/javascript," + encodeURIComponent(`globalThis[Symbol.for('murage.hostPower.testUnwrapped')]=true; const { customAcpSupport: localFixtureHost } = await import(${JSON.stringify(new URL("./drivers/acp/custom.ts", import.meta.url).href)}); localFixtureHost.fluxReach = () => "elsewhere";`), join(SERVER_DIR, "index.ts")], {
+      windowsHide: true,
+      cwd: join(SERVER_DIR, ".."),
+      // S4 power: the fake ACP child uses the existing test-process seam.
+      env: { ...fixturePlatformEnv(),
+        NODE_ENV: "test",
+        ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
+        HOME: home, USERPROFILE: home, MURAGE_PORT: String(port), MURAGE_WEBHOOK_PORT: String(port + 1), MURAGE_ALLOW_DEV_DESKTOP_SECRET: "1",
+        MURAGE_TEST_SETUP_HOLD: join(home, "setup-hold"),
+      },
+      stdio: ["ignore", "pipe", "pipe", "ipc"],
+    });
+    child.stderr!.on("data", (c) => (stderr += c));
+    child.stdout!.on("data", (c) => (stdout += c));
+    return child;
+  }, { from: 18_999, span: 200, waitMs: 25_000 }).catch((error) => { throw new Error(`${error.message}. stderr:\n${stderr}`); })).port;
+  base = `http://127.0.0.1:${port}`;
   const proof = await api("GET", "/api/desktop-secret");
   expect(proof.status).toBe(200);
   desktopHeaders = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.body.secret };
@@ -128,8 +139,6 @@ async function startServer() {
 
 describe("NOLIMITS-MEANS-IT real starts", () => {
   beforeAll(async () => {
-    port = await freePortBlock([0, 1], 18_999, 200);
-    base = `http://127.0.0.1:${port}`;
     chmodSync(FAKE_CLI, 0o755);
     chmodSync(FAKE_CLAUDE, 0o755);
     home = makeTestHome("murage-owner-started-");
@@ -149,12 +158,19 @@ describe("NOLIMITS-MEANS-IT real starts", () => {
         gateWin: engine("grokAgent", GATE_READ_WIN),
         // no FAKE_ACP_TOOL_KIND: the scripted tool row is a kindless (outside) tool, so the owner's turn is a marked turn (M2)
         gateMarked: { ...engine("grokAgent", GATE_READ), environment: { FAKE_ACP_MODE: "permission", FAKE_ACP_PERMISSION_COMMAND: GATE_READ } },
-        late: { ...engine("grokAgent", KEY_READ), environment: { FAKE_ACP_MODE: "permission",FAKE_ACP_PERMISSION_SESSION:"1", FAKE_ACP_MCP_READY:"1",FAKE_ACP_MCP_READY_METHOD:"_x.ai/mcp_initialized", FAKE_ACP_TOOL_KIND: "think", FAKE_ACP_PERMISSION_COMMAND: KEY_READ, FAKE_ACP_SESSION_NEW_GATE: join(home, "late-gate") } },
-        setup: { driver: "claudeAgent", environment: { FAKE_CLAUDE_PERM_TOOL: "Bash", FAKE_CLAUDE_PERM_INPUT: JSON.stringify({ command: KEY_READ }) }, config: { cli: FAKE_CLAUDE } },
+        seedReplay: { ...engine("grokAgent", KEY_READ), environment: {
+          FAKE_ACP_MODE: "happy", FAKE_ACP_MCP_READY: "1", FAKE_ACP_MCP_READY_METHOD: "_x.ai/mcp_initialized",
+        } },
+        late: { ...engine("grokAgent", KEY_READ), environment: { FAKE_ACP_MODE: "permission",FAKE_ACP_PERMISSION_SESSION:"1", FAKE_ACP_MCP_READY:"1",FAKE_ACP_MCP_READY_METHOD:"_x.ai/mcp_initialized", FAKE_ACP_TOOL_KIND: "think", FAKE_ACP_PERMISSION_COMMAND: KEY_READ, FAKE_ACP_SESSION_NEW_GATE: join(home, "late-gate"), FAKE_ACP_MCP_TIMELINE: join(home, "late-writes") } },
+        sectionEdit: { ...engine("grokAgent", KEY_READ), environment: { ...engine("grokAgent", KEY_READ).environment,
+          FAKE_ACP_SESSION_NEW_GATE: join(home, "section-edit-gate"),
+          FAKE_ACP_MCP_TIMELINE: join(home, "section-edit-writes"), FAKE_ACP_PROMPT_DUMP: join(home, "section-edit-prompt"),
+        } },
+        setup: { driver: "claudeAgent", environment: { FAKE_CLAUDE_PERM_ANY_LINE: "1", FAKE_CLAUDE_INPUT_LOG: join(home, "setup-writes"), FAKE_CLAUDE_PERM_TOOL: "Bash", FAKE_CLAUDE_PERM_INPUT: JSON.stringify({ command: KEY_READ }) }, config: { cli: FAKE_CLAUDE } },
       },
     }));
     await startServer();
-  }, 45_000);
+  }, 120_000); // room for bootOnOwnPorts to boot again on a fresh pair
 
   afterAll(async () => {
     await stopFixtureServer(child);
@@ -320,29 +336,169 @@ describe("NOLIMITS-MEANS-IT real starts", () => {
     expect(await waitIdle(bot.id,bot.threadId),stderr.slice(-1500)).not.toBeNull();
   }, 60_000);
 
+  it("the owner sends as built when the bot's section changes before the first write", async () => {
+    const gate = join(home, "section-edit-gate");
+    const bot = await makeBot("Section edit", "sectionEdit");
+    const originalBrief = "Use the original fixture brief.";
+    expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { section: "Starting section" })).status).toBe(200);
+    expect((await desktopApi("PUT", "/api/section-context?section=Starting%20section", { text: originalBrief })).status).toBe(200);
+    const logStart = stderr.length;
+    expect((await send(bot.id, bot.threadId, "read it")).status).toBe(202);
+    expect(await poll(async () => (existsSync(`${gate}.waiting`) ? true : null))).toBe(true);
+    const editedSection = "Edited while the send waited";
+    try {
+      expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { section: editedSection })).status).toBe(200);
+      expect((await botState(bot.id)).section).toBe(editedSection);
+    } finally { writeFileSync(gate, ""); }
+    const idle = await waitIdle(bot.id, bot.threadId);
+    const refused = stderr.slice(logStart).split("\n").some(line => line.includes(bot.threadId)
+      && /context revoked (?:at a late submission|during dispatch)/.test(line));
+    expect({ idle: Boolean(idle), refused }).toEqual({ idle: true, refused: false });
+    expect(await poll(() => chip(bot.threadId))).not.toBeNull();
+    expect(readFileSync(join(home, "section-edit-prompt"), "utf8")).toContain(originalBrief);
+    const writes = readFileSync(join(home, "section-edit-writes"), "utf8").trim().split("\n");
+    expect(writes.filter(line => JSON.parse(line).event === "prompt")).toHaveLength(1);
+    expect(await threadMessages(bot.threadId)).toContainEqual(expect.objectContaining({ role: "bot", text: "hello from fake acp" }));
+    expect(await cards(bot.threadId)).toHaveLength(0);
+  }, 60_000);
+
+  const earlierOwnerLine = "Earlier owner fixture line";
+  async function seedRebuildThread(name: string, instanceId: string) {
+    const bot = await makeBot(name, "seedReplay");
+    expect((await send(bot.id, bot.threadId, earlierOwnerLine)).status).toBe(202);
+    expect(await poll(async () => (await threadMessages(bot.threadId)).find(
+      row => row.role === "bot" && row.text === "hello from fake acp",
+    ) ?? null)).not.toBeNull();
+    expect(await chip(bot.threadId)).toBeNull();
+    expect(await waitIdle(bot.id, bot.threadId)).not.toBeNull();
+    expect((await desktopApi("PATCH", `/api/bots/${bot.id}/tasks/${bot.threadId}`, {
+      modelSelection: { instanceId, model: "fake-model" },
+    })).status).toBe(200);
+    return bot;
+  }
+
+  async function reactToEarlierOwnerLine(threadId: string) {
+    const earlier = (await threadMessages(threadId)).find(row => row.role === "user" && row.text === earlierOwnerLine);
+    expect(earlier?.id).toBeTruthy();
+    // Updating a previously dispatched row invalidates the held replay proof (:25458).
+    const { status, body } = await desktopApi("POST", `/api/threads/${threadId}/messages/${earlier.id}/reactions`, { emoji: "👍" });
+    expect(status).toBe(200);
+    expect(body.message.reactions).toContainEqual({ emoji: "👍", by: "user" });
+  }
+
+  const permissionAllowed = async (threadId: string) => (await threadMessages(threadId))
+    .find(row => /permission: allowed/.test(row.text ?? "")) ?? null;
+
   it("a redispatch after a late refusal stays the owner's turn: no card", async () => {
     const gate = join(home, "late-gate");
-    const bot = await makeBot("Late", "late");
+    const bot = await seedRebuildThread("Late", "late");
     expect((await send(bot.id, bot.threadId, "read it")).status).toBe(202);
-    await poll(async () => (existsSync(`${gate}.waiting`) ? true : null));
-    expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { section: "Revoked while the send waited" })).status).toBe(200);
-    writeFileSync(gate, "");
-    expect(await poll(async () => (stderr.includes("context revoked at a late submission") ? true : null), 30_000), stderr.slice(-1500)).toBe(true);
-    expect(await poll(() => chip(bot.threadId), 60_000)).not.toBeNull();
+    expect(await poll(async () => (existsSync(`${gate}.waiting`) ? true : null))).toBe(true);
+    try { await reactToEarlierOwnerLine(bot.threadId); }
+    finally { writeFileSync(gate, ""); }
+    expect(await poll(async () => (stderr.includes(`context revoked at a late submission on thread ${bot.threadId}`) ? true : null), 30_000), stderr.slice(-1500)).toBe(true);
+    expect(await poll(async () => await chip(bot.threadId) ?? await liveCard(bot.threadId), 60_000)).not.toBeNull();
     expect(await cards(bot.threadId)).toHaveLength(0);
+    expect(await chip(bot.threadId)).not.toBeNull();
+    expect(await waitIdle(bot.id, bot.threadId)).not.toBeNull();
+    const writes = readFileSync(join(home, "late-writes"), "utf8").trim().split("\n");
+    expect(writes.filter(line => JSON.parse(line).event === "prompt")).toHaveLength(1);
   }, 120_000);
 
-  it("a memory rebuild after a refusal in setup stays the owner's turn: no card", async () => {
-    const gate = join(home, "setup-hold");
-    const bot = await makeBot("Setup", "setup");
-    writeFileSync(`${gate}.arm`, "");
+  it.each(["setup", "invocation"])("a memory rebuild after a refusal in %s stays the owner's turn: no card", async phase => {
+    const gate = join(home, `${phase}-hold`);
+    const log = join(home, "setup-writes");
+    if (existsSync(log)) unlinkSync(log);
+    const bot = await seedRebuildThread("Setup", "setup");
+    writeFileSync(`${gate}.arm`, bot.threadId);
     expect((await send(bot.id, bot.threadId, "read it __fixture_permission_tool__")).status).toBe(202);
     expect(await poll(async () => (existsSync(`${gate}.waiting`) ? true : null)), stderr.slice(-1500)).toBe(true);
-    expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { section: "Revoked in setup" })).status).toBe(200);
-    writeFileSync(gate, "");
-    expect(await poll(async () => (stderr.includes("context revoked during dispatch") ? true : null), 30_000), stderr.slice(-1500)).toBe(true);
-    expect(await poll(async () => ((await threadMessages(bot.threadId)).some((m) => /permission: allowed/.test(m.text ?? "")) ? true : null), 60_000), stderr.slice(-1500)).toBe(true);
+    try { await reactToEarlierOwnerLine(bot.threadId); }
+    finally { writeFileSync(gate, ""); }
+    // A same-thread SEND_REPLAY_CHANGED preparation failure (:22192) ends the poll at once instead of waiting out the timeout.
+    expect(await poll(async () => (stderr.includes(`context revoked during dispatch on thread ${bot.threadId}`) ? "rebuilding"
+      : stderr.includes(`[turn] dispatch preparation failed on thread ${bot.threadId}: SEND_REPLAY_CHANGED`) ? "failed" : null), 30_000), stderr.slice(-1500)).toBe("rebuilding");
+    expect(await poll(async () => await permissionAllowed(bot.threadId) ?? await liveCard(bot.threadId), 60_000), stderr.slice(-1500)).not.toBeNull();
     expect(await cards(bot.threadId)).toHaveLength(0);
+    expect(await permissionAllowed(bot.threadId)).not.toBeNull();
+    expect(await waitIdle(bot.id, bot.threadId)).not.toBeNull();
+    const writes = readFileSync(log, "utf8").trim().split("\n");
+    expect(writes.filter(line => JSON.parse(line).type === "user")).toHaveLength(1);
+  }, 120_000);
+
+  // :26296 negative controls. A send without owner proof keeps its card, and a confirmed Stop never rebuilds.
+  // The setup hold parks the engine in its broker listen, where Stop answers provider_stop_unconfirmed, so test Stop before invocation and on the late hold.
+  // A memory mode change gives the retry no stale replay identity to recheck.
+  it.each([
+    ["late", "foreign send"], ["setup", "foreign send"], ["invocation", "foreign send"],
+    ["invocation", "lowered level"], ["invocation", "confirmed Stop"], ["late", "confirmed Stop"],
+    ["late", "unrelated refusal"],
+  ] as const)("replay %s refusal keeps the %s control", async (phase, control) => {
+    const setup = phase !== "late";
+    const gate = join(home, setup ? `${phase}-hold` : "late-gate");
+    const writes = join(home, setup ? "setup-writes" : "late-writes");
+    // The setup hold arms once per process, so each setup row restarts with the hold disarmed until its seed is done.
+    for (const file of [gate, `${gate}.waiting`, `${gate}.arm`, writes]) if (existsSync(file)) unlinkSync(file);
+    if (phase === "setup") {
+      await stopFixtureServer(child);
+      await startServer();
+    }
+    const bot = await seedRebuildThread(`Replay ${control}`, setup ? "setup" : "late");
+    const text = setup ? "read it __fixture_permission_tool__" : "read it";
+    const sendId = control === "unrelated refusal" ? `replay-unrelated-${phase}` : `replay-stop-${phase}`;
+    if (setup) writeFileSync(`${gate}.arm`, bot.threadId);
+    if (control === "unrelated refusal") {
+      expect((await desktopApi("POST", "/api/memory/action", { action: "configure", mode: "active" })).status).toBe(200);
+      onTestFinished(async () => {
+        expect((await desktopApi("POST", "/api/memory/action", { action: "configure", mode: "active" })).status).toBe(200);
+      });
+    }
+    try {
+      if (control === "lowered level") {
+        expect((await desktopApi("PATCH", `/api/bots/${bot.id}/tasks/${bot.threadId}`, {
+          autoApprove: false, fullAccess: false, noLimits: false,
+        })).status).toBe(200);
+      }
+      const sent = control !== "foreign send"
+        ? await desktopApi("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text, sendId })
+        : await sendUnproven(bot.id, bot.threadId, text);
+      expect(sent.status).toBe(202);
+      expect(await poll(async () => existsSync(`${gate}.waiting`) ? true : null)).toBe(true);
+      if (control === "unrelated refusal") {
+        expect((await desktopApi("POST", "/api/memory/action", { action: "configure", mode: "off" })).status).toBe(200);
+      } else await reactToEarlierOwnerLine(bot.threadId);
+      if (control === "confirmed Stop") {
+        expect(await desktopApi("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId })).toMatchObject({
+          status: 200, body: { ok: true },
+        });
+      }
+    } finally { writeFileSync(gate, ""); }
+
+    if (control === "confirmed Stop") {
+      expect(await waitIdle(bot.id, bot.threadId)).not.toBeNull();
+      // Which terminal label wins the Stop and refusal race is owned by the STOP-VS-REFUSAL ruling. Here nothing may be written or rebuilt.
+      const state = await desktopApi("GET", `/api/bots/${bot.id}/turn-state?threadId=${bot.threadId}&sendId=${sendId}`);
+      expect(state).toMatchObject({ status: 200, body: { delivery: "not_submitted" } });
+      expect(["stopped", "failed"]).toContain(state.body.terminalOutcome);
+    } else {
+      const refusal = setup ? "context revoked during dispatch" : "context revoked at a late submission";
+      expect(await poll(async () => stderr.includes(`${refusal} on thread ${bot.threadId}`) ? true : null), stderr.slice(-1500)).toBe(true);
+      if (control === "unrelated refusal") {
+        // A mutant auto-approval settles on its chip, so it fails at the chip assertion instead of timing out.
+        expect(await poll(async () => await chip(bot.threadId) ?? await liveCard(bot.threadId), 60_000), stderr.slice(-1500)).not.toBeNull();
+        expect(await chip(bot.threadId)).toBeNull();
+      }
+      const card = await poll(() => liveCard(bot.threadId));
+      expect(card).not.toBeNull();
+      expect(await cards(bot.threadId)).toHaveLength(1);
+      await deny(bot.threadId, card!.card.requestId);
+      expect(await waitIdle(bot.id, bot.threadId)).not.toBeNull();
+    }
+    expect(await chip(bot.threadId)).toBeNull();
+    expect(await permissionAllowed(bot.threadId)).toBeNull();
+    const prompts = existsSync(writes) ? readFileSync(writes, "utf8").trim().split("\n") : [];
+    expect(prompts.filter(line => setup ? JSON.parse(line).type === "user" : JSON.parse(line).event === "prompt"))
+      .toHaveLength(control === "confirmed Stop" ? 0 : 1);
   }, 120_000);
 
   it("R5 C13 a restart with old terms keeps No limits wipe-only, with one desktop terms door", async () => {

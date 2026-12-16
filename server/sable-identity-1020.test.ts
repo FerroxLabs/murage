@@ -8,6 +8,7 @@
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import { launchVerificationServer, runControlMurage } from '../scripts/control-murage.ts';
+import { desktopMessages } from './testing/desktop-messages.ts';
 const mutant = process.env.SABLE_MUTANT ?? '';
 const instrumentationSource = `
   const {registerHooks}=await import('node:module');
@@ -55,7 +56,7 @@ async function world() {
   };
   const sent = (): Sent[] => [...readFileSync(fixture.info.logPath, 'utf8').matchAll(/fixture final fields=([^\n]+)/g)].map(match => JSON.parse(match[1]!));
   const log = () => readFileSync(fixture.info.logPath, 'utf8');
-  return { fixture, run, bot, post, sent, log };
+  return { fixture, bot, post, sent, log };
 }
 const lastRebuild = (sent: Sent, log: string) => {
   expect(sent.recall, log.slice(-6000)).toBe('withheld');
@@ -80,7 +81,7 @@ it('W2 a fresh spawn with recall withheld still carries the bot instructions and
     expect(carried(sent[1]!)).toContain('Reply one.');
     expect(sent[1]!.text).toContain('Fixture follow-up REFUSE-ME');
     // the reply landed once, with no refusal card
-    const shown = JSON.stringify(await w.run(['messages', '--bot', w.bot.id, '--limit', '30']));
+    const shown = JSON.stringify(await desktopMessages(w.fixture, ['--bot', w.bot.id], 30));
     expect(shown).toContain('Reply two.');
     expect(shown).not.toMatch(/could not start this reply|couldn't start this reply|still being prepared/i);
   } finally { await w.fixture.close(); }
@@ -91,7 +92,7 @@ it('W1 after an edit the edited turn and the turn after it replay the surviving 
   try {
     await w.post('messages', 'Fixture first input');
     await w.post('messages', 'Fixture second input');
-    const secondId = findId(await w.run(['messages', '--bot', w.bot.id, '--limit', '30']), 'Fixture second input');
+    const secondId = findId(await desktopMessages(w.fixture, ['--bot', w.bot.id], 30), 'Fixture second input');
     expect(secondId).toBeTruthy();
     await w.post(`messages/${secondId}/edit`, 'Fixture edited input REFUSE-ME');
     await w.post('messages', 'Fixture next input REFUSE-ME');

@@ -109,6 +109,8 @@ export interface RoomRequest extends RoomRequestLineage {
   waitingSince: number | null;
   resultMessageId: string | null;
   outcomeNote: string | null;
+  /** q1026-h122-transcript: the sender context an owner_send's line is written with when it starts (store.ts Message.senderSubject); null = none. */
+  senderSubject: string | null;
   /** Set only on a sweep read (queuedRoomRequests with dueAt): this request is retained and has been looked at this many times. */
   retryAttempts?: number;
 }
@@ -157,6 +159,8 @@ export interface NewRoomRequest {
   deadlineAt?: number | null;
   /** `running` for a turn that starts at once (dispatched_at = now). */
   state?: "queued" | "running";
+  /** q1026-h122-transcript: an owner_send's sender context (RoomRequest.senderSubject). */
+  senderSubject?: string;
   /** A waiting asker's continuation wake (`wake:<parent>`, inserted by `wakeWaitingParent`). Only this input, and an `ask`, engage the
    * cancelled-ancestor fence (F3): the fence is applied by call site, never by admission key or parent state, so a return wake that carries
    * the same `wake:<id>` key under a cancelled request (a cancelled card returned to its lead) is a lineage edge and is never refused. */
@@ -404,6 +408,7 @@ function fromRow(row: Record<string, unknown>): RoomRequest {
     waitingSince: num(row.waiting_since),
     resultMessageId: str(row.result_message_id),
     outcomeNote: str(row.outcome_note),
+    senderSubject: typeof row.sender_subject === "string" ? row.sender_subject : null,
     ...(row.retry_attempts !== undefined && row.retry_attempts !== null ? { retryAttempts: Number(row.retry_attempts) } : {}),
   };
 }
@@ -486,13 +491,14 @@ export function insertRoomRequest(db: DatabaseSync, input: NewRoomRequest): { re
       input.sourceMessageId ?? null, input.returnThreadId ?? null, input.returnBotId ?? null, input.admissionKey,
       input.priority ?? "work", state, input.now, state === "running" ? input.now : null, input.deadlineAt ?? null,
     );
+    if (input.senderSubject !== undefined) db.prepare("UPDATE room_requests SET sender_subject=? WHERE id=?").run(input.senderSubject, id);
     return { request: roomRequest(db, id)!, created: true };
   });
 }
 
 export function listRoomRequests(
   db: DatabaseSync,
-  filter: { groupId?: string; open?: boolean; before?: number; limit?: number; rootId?: string } = {},
+  filter: { groupId?: string; open?: boolean; before?: number; after?: { createdAt: number; id: string }; limit?: number; rootId?: string } = {},
 ): RoomRequest[] {
   const where: string[] = [];
   const args: Array<string | number> = [];
@@ -500,6 +506,8 @@ export function listRoomRequests(
   if (filter.rootId) { where.push("root_id=?"); args.push(filter.rootId); }
   if (filter.open) where.push(`state IN ${OPEN_SQL}`);
   if (filter.before !== undefined) { where.push("created_at < ?"); args.push(filter.before); }
+  // the next page after a row, in the list's own order (created_at, id)
+  if (filter.after) { where.push("(created_at > ? OR (created_at = ? AND id > ?))"); args.push(filter.after.createdAt, filter.after.createdAt, filter.after.id); }
   const limit = Math.max(1, Math.min(filter.limit ?? 1000, 1000));
   const sql = `SELECT * FROM room_requests${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at, id LIMIT ${limit}`;
   return (db.prepare(sql).all(...args) as Record<string, unknown>[]).map(fromRow);
@@ -1483,6 +1491,22 @@ export function pruneTerminalRoomRequests(db: DatabaseSync, now: number): number
 export function requeueRoomRequest(db: DatabaseSync, id: string, refusal: string | null): boolean {
   const result = db.prepare("UPDATE room_requests SET state='queued', dispatched_at=NULL, refusal=? WHERE id=? AND state='running'").run(refusal, id);
   return Number(result.changes) === 1;
+}
+
+/** 1.0.25 q1025-releasebusy (MAIN-RULING :14656, the backstop): a request the room dispatcher or the shared drain dispatched (room_turn, wake,
+ * routine, shared work; never an owner send or a card run) that is still `running` while nothing runs it (a project routine's request is
+ * included: its start only queues its card run, so running with nothing live is stranded, MAIN-RULING n4:17787 (1)) (`live` false: no admission claim, no
+ * turn, no hand-off, no move owed) goes back to `queued`, as requeueRoomRequest does after a start that could not happen. A start and its
+ * failure settlement that both met another writer's lock left such a row behind (shared-work.ts drainSharedWork, room-dispatcher.ts once()).
+ * Read per bot (room_requests_to_bot). Idempotent: the guarded move writes nothing for a row that moved on. Returns the rows it moved. */
+export function requeueStrandedRequests(db: DatabaseSync, botIds: Iterable<string>, live: (request: RoomRequest) => boolean): RoomRequest[] {
+  const running = db.prepare("SELECT * FROM room_requests WHERE to_bot_id=? AND state='running' AND (work_item_id IS NULL OR verb='routine') AND (verb IN ('room_turn','wake','routine') OR shared_work=1) AND verb<>'owner_send'");
+  const moved: RoomRequest[] = [];
+  for (const botId of botIds) for (const row of running.all(botId) as Record<string, unknown>[]) {
+    const request = fromRow(row);
+    if (!live(request) && requeueRoomRequest(db, request.id, null)) moved.push(request);
+  }
+  return moved;
 }
 
 /** A room start the spend gate refused (before the engine got the prompt): back to `queued` with the refusal `spend_limit`. When admission's own view

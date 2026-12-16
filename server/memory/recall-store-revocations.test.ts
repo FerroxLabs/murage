@@ -11,7 +11,6 @@ import { Store } from '../store.ts';
 import { teamIdFor } from '../team-identities.ts';
 import { removeTempDirSync } from '../testing/cleanup.ts';
 import { assertMemoryAccess, backgroundMemoryScopes, ensureScope, legacyRecallScopes, memoryAccess, persistMemoryRoster } from './policy.ts';
-import { prepareRecallContextSync } from './recall-view.ts';
 import { setMemoryMode } from './repository.ts';
 beforeEach(()=>{closeDatabase();removeTempDirSync(DATA_DIR);mkdirSync(DATA_DIR,{recursive:true});setMemoryMode('active');});
 afterEach(()=>{setExecutionStore(undefined as unknown as Store);closeDatabase();});
@@ -30,7 +29,7 @@ it.each(['journal','boot'] as const)('F1 %s: plain saves never re-admit a remove
     const other=store.createBot({name:'Other'},{seedMessages:false});
     if(mode==='journal') {const id=teamIdFor('Fixture team');database().prepare("UPDATE team_identities SET op='rename',op_label='Renamed',op_phase=1 WHERE team_id=?").run(id);}
     else (store as unknown as {memoryReady:boolean}).memoryReady=false;
-    prepareRecallContextSync(bot.id,bot.threadId,store);const access=issue();
+    const access=issue();
     const scope=ensureScope(cause==='room'?'room':'conversation',cause==='room'?room.id:task.threadId);
     expect(access.scopeIds).toContain(scope);
     if(cause==='room') {room.memberIds=[];store.patchGroup(room.id,{name:'Changed'});}
@@ -44,11 +43,10 @@ it.each(['journal','boot'] as const)('F1 %s: plain saves never re-admit a remove
 });
 it.each(['sharedWith','individual','chiefOfStaff','chiefScope'] as const)('F2 partition input %s cannot reuse an old acknowledged audience',field=>{
   const {store,bot,issue}=world();store.patchBot(bot.id,{partitionedAt:1,sharedWith:{mode:'all',teams:[]}});
-  prepareRecallContextSync(bot.id,bot.threadId,store);const access=issue();
+  const access=issue();
   const patch=field==='sharedWith'?{sharedWith:{mode:'none' as const,teams:[]}}:field==='chiefScope'?{chiefScope:'workspace' as const}:{[field]:true};
   store.patchBot(bot.id,patch);
   expect(()=>assertMemoryAccess(access)).toThrow();
-  prepareRecallContextSync(bot.id,bot.threadId,store);
   expect([...issue().scopeIds].sort()).toEqual([...new Set(legacyRecallScopes(bot.id,bot.threadId,store))].sort());
 });
 it('F3 a same-connection team retirement and project deletion invalidate background audience cache stamps',()=>{
@@ -63,13 +61,12 @@ it('F3 a same-connection team retirement and project deletion invalidate backgro
   expect([...roomScopes()].sort()).toEqual([...new Set(legacyRecallScopes(bot.id,room.threadId,store))].sort());
 });
 it('F4 dangling bot and room grants never enter membership',()=>{
-  const {store,bot,room,issue}=world(),db=database();
+  const {bot,room,issue}=world(),db=database();
   db.exec('PRAGMA foreign_keys=OFF');
   db.prepare("INSERT INTO memory_scope_bindings VALUES('dangling-bot','absent-bot-scope','bot',?,1,'granted','{}')").run(bot.id);
   db.prepare("INSERT INTO memory_scope_bindings VALUES('dangling-room','absent-room-scope','room',?,1,'granted','{}')").run(room.id);
   db.exec('PRAGMA foreign_keys=ON');
-  prepareRecallContextSync(bot.id,bot.threadId,store);expect(issue().scopeIds).not.toContain('absent-bot-scope');
-  prepareRecallContextSync(bot.id,room.threadId,store);
+  expect(issue().scopeIds).not.toContain('absent-bot-scope');
   const rows=db.prepare('SELECT scope_id FROM memory_recall_view_scopes').all();expect(rows.map(row=>row.scope_id)).not.toContain('absent-room-scope');
 });
 
@@ -84,7 +81,6 @@ it.each((['memory','plain'] as const).flatMap(mode=>(['member removal','thread t
       return memoryAccess(registry,registry.resolve(`Bearer ${token}`)!,()=>store);
     };
     if(mode==='plain')(store as unknown as {memoryReady:boolean}).memoryReady=false;
-    prepareRecallContextSync(bot.id,bot.threadId,store);
     const access=issue(),scope=ensureScope(cause==='member removal'?'room':cause==='bot delete'?'bot':'conversation',
       cause==='member removal'?room.id:cause==='bot delete'?bot.id:task.threadId);
     expect(()=>assertMemoryAccess(access,scope)).not.toThrow();
@@ -101,7 +97,6 @@ it.each((['memory','plain'] as const).flatMap(mode=>(['member removal','thread t
     const writer=store as unknown as {saveBots():void};writer.saveBots();writer.saveBots();
     expect(()=>assertMemoryAccess(access,scope)).toThrow();
     if(mode==='memory'&&cause!=='bot delete'){
-      prepareRecallContextSync(bot.id,bot.threadId,store);
       const rebuilt=fresh();
       expect(rebuilt.scopeIds).not.toContain(scope);
       expect([...rebuilt.scopeIds].sort()).toEqual([...new Set(legacyRecallScopes(bot.id,bot.threadId,store))].sort());
@@ -175,15 +170,12 @@ it('F5 a departed project desk and delegated room reader retain the legacy narro
     return memoryAccess(registry,registry.resolve(`Bearer ${token}`)!,()=>store);
   };
   for(const flag of [false,true]){
-    prepareRecallContextSync(bot.id,room.threadId,store,flag);
     expect([...issue(room.threadId,flag).scopeIds].sort()).toEqual([...new Set(legacyRecallScopes(bot.id,room.threadId,store,flag))].sort());
   }
-  prepareRecallContextSync(bot.id,desk.threadId,store);
   const old=issue(desk.threadId),scope=ensureScope('conversation',room.threadId);
   expect(old.scopeIds).toContain(scope);
   store.patchGroup(room.id,{memberIds:[]});
   expect(()=>assertMemoryAccess(old,scope)).toThrow();
-  prepareRecallContextSync(bot.id,desk.threadId,store);
   const current=issue(desk.threadId);
   expect([...current.scopeIds].sort()).toEqual([...new Set(legacyRecallScopes(bot.id,desk.threadId,store))].sort());
   expect(current.scopeIds).not.toContain(scope);

@@ -3,7 +3,8 @@
 // Fixture and HTTP consumer owner: r7orph-fx3. Behavior authority: MAIN G17.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ENGINE_CLOSED_LATE_NOTE, PROVIDER_STOP_UNCONFIRMED_LINE } from "./direct-late-close.ts";
+import { ENGINE_CLOSED_LATE_NOTE } from "./direct-late-close.ts";
+import { W1_LINE as PROVIDER_STOP_UNCONFIRMED_LINE } from "./testing/sr11-words.ts";
 import { CLI_CALLER_DEADLINE_MS } from "./procs.ts";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";

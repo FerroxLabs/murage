@@ -19,6 +19,9 @@ import { EngineSignInButton } from "./EngineSignInButton";
 import { isCloudHome } from "@/lib/cloud-workspace";
 import { InboxEngineSignIn } from "./cloud/InboxEngineSignIn";
 import { setSettingsMode, useSettingsMode } from "@/lib/settings-mode";
+import { isNetworkOnly, routeState } from "@/lib/route-state";
+import { EngineRow } from "./EngineRow";
+import { routeConnectionFor, useModelsKeyConnections } from "./use-models-key";
 
 type Platform = "darwin" | "win32" | "linux";
 
@@ -244,6 +247,17 @@ export function EngineSetup({
     window.addEventListener("focus", refresh);
     return () => window.removeEventListener("focus", refresh);
   }, []);
+  const modelsKeys = useModelsKeyConnections([instance]);
+  // The route line's words are in the lazy Settings pack (lib/settings-copy.ts), and this card also draws on first-paint
+  // screens (No Engines, a chat's error card, the set-up link), so it loads the pack before it draws that line.
+  const routeLine = isNetworkOnly(instance) && instance.snapshot.state === "unavailable";
+  const [routeWords, setRouteWords] = useState(false);
+  useEffect(() => {
+    if (!routeLine || routeWords) return;
+    let live = true;
+    void import("@/lib/settings-copy").then(() => { if (live) setRouteWords(true); });
+    return () => { live = false; };
+  }, [routeLine, routeWords]);
   const install = instance.install;
   const installCommand = installCommandFor(install);
   const signInCommand = install?.signInCommand;
@@ -294,6 +308,18 @@ export function EngineSetup({
       </button>
       {checkMessage && <p role="status" className="mt-2 text-[12px] text-ink-secondary">{checkMessage}</p>}
       {checkError && <p role="alert" className="mt-2 text-[12px] text-danger">{checkError}</p>}
+    </div>;
+  }
+
+  // murage-releases#17 (MAIN-RULING 2026-12-02T11:43:16Z): an OpenAI-compatible engine only calls an API, so this card
+  // never says Install. It reads the route line instead: ready on a Models key, else the one fix opens Models.
+  if (routeLine) {
+    if (!routeWords) return null;
+    const route = routeState(null, instance, routeConnectionFor(instance, modelsKeys), null);
+    return <div className={cn("rounded-xl border border-hairline/40 bg-control/30 p-3", className)}>
+      <EngineRow name={instance.displayName} state={route} onFix={(action) => dispatch(action === "addKey"
+        ? { type: "toggleAppSettings", open: true, section: "models", anchor: "models-heading" }
+        : { type: "toggleAppSettings", open: true, section: "engines" })} />
     </div>;
   }
 

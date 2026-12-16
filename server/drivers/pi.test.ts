@@ -736,6 +736,22 @@ describe("PiDriver turns (fake CLI)", () => {
     expect(commands).not.toContain("switch_session");
   });
 
+  it("M304 Pi sends only unseen room rows after switching to the requested file", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-room-"));
+    const log = join(dir, "commands.jsonl");
+    try {
+      await create(undefined, { FAKE_PI_COMMAND_LOG: log });
+      const { turnId } = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-room", roomMember: true,
+        resumeCursor: "/fake/room.json", text: "earlier row\npeer reply", roomResumeText: "peer reply" });
+      expect(await recorder.until(e => e.type === "turn.completed" && e.turnId === turnId)).toMatchObject({ ok: true });
+      const commands = readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line));
+      expect(commands.find(row => row.type === "switch_session")).toMatchObject({ sessionPath: "/fake/room.json" });
+      const prompt = commands.find(row => row.type === "prompt").message;
+      expect(prompt).not.toContain("earlier row");
+      expect(prompt).toContain("peer reply");
+    } finally { removeTempDirSync(dir); }
+  });
+
   it("fails instead of silently dropping history when a saved session cannot be resumed", async () => {
     await create(undefined, { FAKE_PI_SESSION: "reject" });
     const threadId = `t-resume-reject-${newId()}`;
@@ -1918,6 +1934,21 @@ describe("PiDriver approvals gate (fake CLI)", () => {
     await recorder!.until(e => e.type === "turn.completed" && e.turnId === turnId);
     const replies = readFileSync(dump, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)).filter(r => r.uiResponse);
     expect(replies).toEqual([{ uiResponse: { type: "extension_ui_response", id: "ask-host", value: JSON.stringify({ code }) } }]);
+  });
+
+  // 1.0.25 core (q1025-memcore r17): the driver hands the gate the MURAGE_MEMCORE switch as MURAGE_PI_MEMCORE, and nothing when it is off.
+  it.each([["1", "1"], [undefined, null], ["0", null]] as const)("W-FORGET-NOCARD-PI-ENV with MURAGE_MEMCORE %s the engine is launched with MURAGE_PI_MEMCORE %s", async (set, handed) => {
+    const before = process.env.MURAGE_MEMCORE;
+    if (set === undefined) delete process.env.MURAGE_MEMCORE; else process.env.MURAGE_MEMCORE = set;
+    try {
+      const dump = await create(false, { MURAGE_PI_GATE_MODE: "open" });
+      const threadId = `t-memcore-${newId()}`;
+      const { turnId } = await instance!.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, text: "check" });
+      await recorder!.until(e => e.type === "request.opened" && e.turnId === turnId);
+      expect([argvOf(dump).gate?.mode, (argvOf(dump).gate as any)?.memcore]).toEqual(["bound", handed]);
+      await instance!.adapter.respondToRequest(threadId, "ask-host", { behavior: "allow" });
+      await recorder!.until(e => e.type === "turn.completed" && e.turnId === turnId);
+    } finally { if (before === undefined) delete process.env.MURAGE_MEMCORE; else process.env.MURAGE_MEMCORE = before; }
   });
 
   // Section (d) of APP-GRANT-FIXPLAN-r6 (Rules 74a, 74d): F12 is computed per ask when its card opens, in the generation

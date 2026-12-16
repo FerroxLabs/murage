@@ -12,8 +12,6 @@
 //     business" leaves a crew behind and the next opens on a workspace that
 //     is no longer new (first-run-machine-states failed after
 //     first-run-flux-path in the 0.1.61 CI lane, and passed alone).
-//   - setup-first-run, setup-blocked: the engine must be set to fail before
-//     the harness binds (their configs' webServer).
 //
 //   node scripts/run-isolated-human-specs.mjs [--shard=N/M]
 //   node scripts/run-isolated-human-specs.mjs --shared <spec paths...>
@@ -34,9 +32,8 @@ const repository = fileURLToPath(new URL("../", import.meta.url));
 /** The config a spec file must run under, or null when the shared human config serves it. */
 export function isolatedConfigFor(file) {
   if (/^first-run-.*\.human\.spec\.ts$/.test(file)) return "playwright.first-run.config.ts";
-  if (file === "setup-first-run.human.spec.ts") return "src/e2e/setup-first-run.config.ts";
-  if (file === "setup-blocked.human.spec.ts") return "src/e2e/setup-blocked.config.ts";
   if (file === "needsyou-fullwidth.human.spec.ts") return "src/e2e/needsyou-fullwidth.config.ts";
+  if (file === "composer-mic-center.human.spec.ts") return "src/e2e/composer-mic-center.config.ts";
   return null;
 }
 

@@ -377,7 +377,9 @@ describe("POST /api/internal/mcp-remote/<name>", () => {
         const ended = await relay(token, "oauthsvc", rpc("tools/list", 1));
         expect(ended.status).toBe(401);
         expect(JSON.parse(ended.text)).toMatchObject({ code: "sign-in-ended" });
-        expect(oauthFake.requests.filter((request) => request.method === "POST")).toHaveLength(1);
+        // d0e846e46c8: "Readiness already owns this initialized mounted connection." A mount's initialize is separate from the call.
+        const posts = oauthFake.requests.filter(request => request.method === "POST").map(request => JSON.parse(request.body).method);
+        expect(posts).toEqual(["initialize", "tools/list"]);
         // a fresh token pushed from outside makes the next call work
         expect((await commit("PUT", "/api/mcp/servers/oauthsvc/secrets", { origin: oauthFake.origin, oauth: { accessToken: oauthFake.mintAccessToken() } })).status).toBe(200);
         expect((await relay(token, "oauthsvc", rpc("tools/list", 2))).status).toBe(200);

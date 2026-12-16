@@ -273,12 +273,39 @@ describe("R1 entry points: every approval path reaches the one finalizer", () =>
     expect(verdict.source).toBe("no-limits");
   });
 
-  it("a finalizer fault keeps today's card (it never drops the request)", () => {
-    const ctx = { commandText: 'eval "$X"', commandCwd: CWD, stopLine: null } as unknown as AutoContext;
-    Object.defineProperty(ctx, "fullAccessOrigin", { get(): never { throw new Error("fault"); } });
+  // c23 (SIMPLIFY-AUDIT-1024 row 25): the owner's own No limits relief inside the old reader (ownerMode, the unseen-script and
+  // could-not-read waivers, the doubt-free ask) is deleted. The owner's clean turn never reaches that reader; an origin-fact
+  // fault does (autoVerdict's catch keeps the No limits bot and calls autoVerdictOf), and there the base ran these through the
+  // owner relief. A fault keeps the strict reader's card.
+  // the unseen-script row reads a script file through a stubbed file system (as nlmi-marks-guards.test.ts does), so the reader
+  // marks it unseenScript and the base's owner unseen-script waiver is what ran it
+  const SCRIPT_FS = { realpath: (path: string) => path, stat: () => ({ isFile: () => true, isDirectory: () => false }) };
+  it.each([
+    ["doubt-free read", "./run.sh", {}],
+    ["unseen script file", "bash ./build.sh", { readOnlyHooks: { cwd: CWD, sessionEdits: new Set<string>() }, unseen: { fs: SCRIPT_FS, platform: "posix" }, sessionFile: () => "unavailable" }],
+    ["opaque native call", "python3 -c 'import ctypes'", {}],
+    ["could-not-read input", "xargs rm < list.txt", {}],
+  ])("c23 W1 an origin-fact fault on the owner's clean No limits turn keeps the card, never the owner relief (%s)", (_row, command, extra) => {
+    const ctx = (): AutoContext => ({ ...ORIGINS["owner-clean"], commandText: command, commandCwd: CWD, workFolder: CWD, stopLine: null,
+      promptFacts: { cwd: CWD, home: HOME }, unseen: { platform: "posix" }, ...extra }) as unknown as AutoContext;
+    expect(autoVerdict(NO_LIMITS, "Bash", command, ctx()).approve).toBeTruthy(); // control: No limits runs it on the owner's clean turn
+    const fault = ctx();
+    // read only by autoVerdict's origin block (not enumerable, so no spread inside the reader reads it)
+    Object.defineProperty(fault, "noLimitsOrigin", { get(): never { throw new Error("origin fault"); }, enumerable: false });
     vi.spyOn(console, "error").mockImplementation(() => undefined);
-    const verdict = autoVerdict(NO_LIMITS, "Bash", 'eval "$X"', ctx);
-    expect(verdict.approve).toBeNull();
+    const verdict = autoVerdict(NO_LIMITS, "Bash", command, fault);
+    expect(verdict).toMatchObject({ approve: null, source: "always-ask" });
+  });
+
+  it("c23 W2 an origin-fact fault on the owner's clean No limits turn keeps the stop line's card", () => {
+    const ctx = (): AutoContext => ({ ...ORIGINS["owner-clean"], commandText: "echo hi", commandCwd: CWD, workFolder: CWD,
+      stopLine: { kind: "pay", what: "a payment" }, promptFacts: { cwd: CWD, home: HOME }, unseen: { platform: "posix" } }) as unknown as AutoContext;
+    expect(autoVerdict(NO_LIMITS, "Bash", "echo hi", ctx()).approve).toBeTruthy(); // control: No limits lifts the stop line on the owner's clean turn
+    const fault = ctx();
+    Object.defineProperty(fault, "noLimitsOrigin", { get(): never { throw new Error("origin fault"); }, enumerable: false });
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const verdict = autoVerdict(NO_LIMITS, "Bash", "echo hi", fault);
+    expect(verdict).toMatchObject({ approve: null, source: "stop-line" });
   });
 });
 

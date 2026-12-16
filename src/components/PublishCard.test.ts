@@ -3,9 +3,9 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
-import { failureCopy, PublishCardView, PublishedSitesView, type PublishCardViewProps } from "./PublishCard";
+import { failureCopy, PublishCard, PublishCardView, PublishedSitesView, type PublishCardViewProps } from "./PublishCard";
 import { pendingApprovals } from "./PendingApproval";
-import type { Message } from "@/state/store";
+import { StoreProvider, type Message } from "@/state/store";
 
 const data = { action: "publish" as const, host: "netlify" as const, url: "https://my-shop.netlify.app", siteName: "my-shop",
   files: [{ path: "index.html", size: 2048 }, { path: "css/style.css", size: 512 }], totalBytes: 2560, skipped: [".env"] };
@@ -81,6 +81,17 @@ it("a failure is one plain sentence and the next step", () => {
     expect(html).toContain(copy.sentence.replace(/'/g, "&#x27;"));
     expect(html).not.toContain("data-choice");
   }
+});
+
+it("renders the finished approval's failure detail in place of its starting line", () => {
+  const detail = "Netlify is limiting how often I can publish. Please try again in a minute.";
+  const message: Message = { id: "card-1", role: "bot", kind: "options", at: 1,
+    card: { kind: "publish", publish: data, title: "Publish this site?", subtitle: "", options: ["Allow", "Deny"], answered: "allow", detail } };
+  const html = renderToStaticMarkup(createElement(StoreProvider, { children: createElement(PublishCard, { threadId: "t1", message }) }));
+  expect(html).toContain(detail);
+  expect(html).toContain('data-publish-state="failed"');
+  expect(html).not.toContain("Getting started");
+  expect(html).not.toContain("data-choice");
 });
 
 it("a declined card says nothing was changed", () => {

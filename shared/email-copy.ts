@@ -26,6 +26,7 @@ export function activityLine(state: string, why: string | null, code: string | n
   if (state === "sent") {
     if (why === "owner_send") return "Sent: you pressed Send";
     if (why === "approved_first_writer") return `Sent: replying to ${address ?? "someone"}, who wrote first and is approved`;
+    if (why === "owner_new_contact") return "Sent: you asked for it; it went to an address not on the trusted list";
     if (why === "trusted") return `Sent: ${address ?? "the address"} is on the trusted list`;
     return "Sent";
   }
@@ -91,7 +92,9 @@ export const EMAIL_CARD_COPY = {
 /** 3.3 and 3.5 copy, verbatim. */
 export const EMAIL_POLICY_COPY = {
   title: (bot: string) => `Who can ${bot} email without asking?`,
-  ask: { label: "Nobody. I approve every email", detail: (bot: string) => `${bot} writes each email and waits. Nothing goes out until you tap Send.` },
+  ask: { label: "Nobody. I approve every email", detail: (bot: string) => `${bot} writes each email and waits until you tap Send. An email you ask for yourself in chat still goes.` },
+  /** H34 (MAIN-RULING :20078 (b)): the bot's level comes first; this switch is the Advanced override at Automatic. */
+  levelFirst: "Your bot's level decides first. At Ask, every email waits for you. At Automatic, this choice applies.",
   auto: { label: "People who've emailed it, after I approve once", detail: (bot: string) => `When someone new emails ${bot}, you approve its first reply. After that, ${bot} can reply to that exact address on its own. Anything long, with attachments or with many addresses still waits for you.` },
   always: "No mass mail, a daily limit, an automatic pause if someone reports spam or mail bounces, a full activity list, and one tap to pause sending.",
   trustedTitle: (bot: string) => `People ${bot} can email without asking`,

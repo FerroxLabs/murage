@@ -12,7 +12,8 @@
 // decides is cached across turns (rule 19).
 import { emailDerivedText } from "./email/external-marks.ts";
 import type { DatabaseSync } from "node:sqlite";
-import type { Message } from "./store.ts";
+import type { Message, Store } from "./store.ts";
+import { senderWithheld } from "./transcript-page.ts";
 import { isMurageVoice } from "./murage-voice.ts";
 import { BOT_VISIBLE_STATUS, MurageStatus, statusFromStored } from "./murage-status.ts";
 import { copyChainCheck, transcriptRowCheck } from "./partition-sources.ts";
@@ -26,6 +27,19 @@ import type { LineVerdictState } from "./result-egress.ts";
 
 /** Who reads. Only the owner's HTTP and UI routes pass the human viewer (a structural test holds the allowlist). */
 export type Viewer = { readonly kind: "human" } | { readonly kind: "bot"; readonly botId: string };
+
+/** Routing and visibility checks need only the sender, including the unsigned context "". */
+export function storedSender(store: Pick<Store, "messageById">, threadId: string, id: string | undefined): string | undefined {
+  return id ? store.messageById(threadId, id)?.senderSubject : undefined;
+}
+
+/** Keep the queue key even when the member may not read the words. */
+export function queuedRoomSource(db: DatabaseSync, store: Pick<Store, "messageById">, botId: string, threadId: string, id: string, sender: string | undefined) {
+  const row = store.messageById(threadId, id);
+  if (!row) return undefined;
+  const text = senderWithheld(row, sender) ? undefined : botMessages(db, botViewer(botId), threadId, [row])[0]?.text;
+  return { id: row.id, text };
+}
 
 declare const BOT_ROW: unique symbol;
 /** A row as a reader may render it: minted only here. */
@@ -307,7 +321,7 @@ export function storedRowsShown(db: DatabaseSync, viewer: Viewer, threadId: stri
 /** The same question with its three answers (REPLY-WITHHELD-CONTRACT R1): "shown" when every row reads as stored; "withheld" when a row is
  * missing, unreadable, classified or fails a mark, a chain or the row check; "checking" when a row's verdict could not be reached (a pending
  * window, lineage not ready, a row held "checking", a judgement that threw). withheld wins over checking. */
-export function storedRowsVerdict(db: DatabaseSync, viewer: Viewer, threadId: string, ids: readonly string[], options: BotRowsOptions = {}): LineVerdictState {
+export function storedRowsVerdict(db: DatabaseSync, viewer: Viewer, threadId: string, ids: readonly string[], options: BotRowsOptions & { filter?: (row: Message) => boolean } = {}): LineVerdictState {
   if (viewer.kind === "human" || !ids.length) return "shown";
   try {
     const read = db.prepare("SELECT json FROM messages WHERE thread_id=? AND id=?");
@@ -317,7 +331,9 @@ export function storedRowsVerdict(db: DatabaseSync, viewer: Viewer, threadId: st
       if (!stored) return "withheld";
       const json: unknown = rowToMessage({ json: String(stored.json) });
       if (!plainObject(json)) return "withheld";
-      rows.push({ threadId, row: { ...json, id } as unknown as Message });
+      const row = { ...json, id } as unknown as Message;
+      if (options.filter && !options.filter(row)) return "withheld";
+      rows.push({ threadId, row });
     }
     const states = new Map<string, LineVerdictState>();
     const shown = rowsShown(db, viewer, rows, { ...options, states });

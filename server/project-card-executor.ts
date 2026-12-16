@@ -94,6 +94,9 @@ export function createProjectCardExecutor(deps: CardExecutorDeps) {
   const stopping = new Map<string, string>();
   const cancellationHolds = new Map<string, number>();
   const retryCounts = new Map<string, number>();
+  /** Runs whose start failed and whose finish met a lock past the busy wait: ended by the next pump (startFailed). */
+  type FailedStartEnding = { ok: false; stopped?: true; note: string };
+  const failedStarts = new Map<string, FailedStartEnding>();
   const retries = new Map<string, { count: number; at: number }>();
   let pumping = false, stopped = false, sweptOwed = false;
   /** Deliveries in flight; a delivery owed to a request is only ever worked on by one retry chain. */
@@ -150,7 +153,7 @@ export function createProjectCardExecutor(deps: CardExecutorDeps) {
     }, Math.max(1, at - deps.now()));
     timer.unref?.();
   }
-  function stop() { stopped = true; if (timer) clearTimeout(timer); timer = undefined; timerAt = Infinity; retries.clear(); retryCounts.clear(); stopping.clear(); cancellationHolds.clear(); }
+  function stop() { stopped = true; if (timer) clearTimeout(timer); timer = undefined; timerAt = Infinity; retries.clear(); retryCounts.clear(); stopping.clear(); cancellationHolds.clear(); failedStarts.clear(); }
   /** Only a terminal, empty, rate-limited start may be retried. A dispatched
    * queued row survives a crash as unknown, never as new work. */
   function retryStart(id: string, error: Error, worked: boolean): boolean {
@@ -167,6 +170,20 @@ export function createProjectCardExecutor(deps: CardExecutorDeps) {
     retries.set(id, { count: count + 1, at }); schedule(at);
     deps.changed(request.groupId);
     return true;
+  }
+  /** A start that failed, from a path nobody awaits (the pump, a dispatch error, a rejected start): retried when rate limited, else finished;
+   * after stop() the finish only releases the claim. A finish that meets a lock past the busy wait still throws, and the run, which never
+   * started, is ended failed by the next pump (the room sweep pumps every 30 s, MAIN-RULING n4:17787 (1)) with the ending decided here. */
+  function startFailed(id: string, error: Error, worked: boolean): void {
+    const stop = stopping.get(id);
+    const ending: FailedStartEnding = stop === undefined ? { ok: false, note: "Could not start this card. Try again shortly." } : { ok: false, stopped: true, note: stop };
+    try {
+      if (retryStart(id, error, worked)) return;
+      finish(id, ending);
+    } catch (finishError) {
+      if (isDatabaseBusy(finishError) && !stopped) failedStarts.set(id, ending);
+      throw finishError;
+    }
   }
   function finish(id: string, outcome: { ok: boolean; stopped?: boolean; resultMessageId?: string; note?: string; deliver?: () => void; owedPayload?: string }) {
     // Shutdown closes engines after stop(). Leave durable runs for boot's
@@ -229,6 +246,10 @@ export function createProjectCardExecutor(deps: CardExecutorDeps) {
     if (pumping || stopped || !deps.open()) return;
     pumping = true;
     try {
+      for (const [id, ending] of failedStarts) {
+        try { finish(id, ending); failedStarts.delete(id); }
+        catch (error) { if (!isDatabaseBusy(error)) failedStarts.delete(id); console.warn("Project card failed start could not be ended", id, error); }
+      }
       if (!sweptOwed) { sweptOwed = true; try { sweepOwedDeliveries(); } catch (error) { sweptOwed = !isDatabaseBusy(error); console.warn("Project card delivery sweep failed", error); } }
       if (timer) clearTimeout(timer); timer = undefined; timerAt = Infinity;
       for (const id of new Set([...live.keys(), ...retries.keys(), ...retryCounts.keys(), ...stopping.keys(), ...cancellationHolds.keys()])) {
@@ -318,7 +339,7 @@ export function createProjectCardExecutor(deps: CardExecutorDeps) {
         retries.delete(request.id);
         live.set(request.id, decision.claim);
         try { deps.start(roomRequest(db, request.id)!, decision.claim, Boolean(retry)); }
-        catch (error) { if (!retryStart(request.id, error instanceof Error ? error : new Error(String(error)), false)) finish(request.id, { ok: false, note: "Could not start this card. Try again shortly." }); }
+        catch (error) { startFailed(request.id, error instanceof Error ? error : new Error(String(error)), false); }
         deps.changed(request.groupId);
       }
     } finally { pumping = false; }
@@ -378,12 +399,15 @@ export function createProjectCardExecutor(deps: CardExecutorDeps) {
   function stopRequested(id: string): boolean { return stopping.has(id); }
   /** Shutdown stopped the executor: finish only releases a claim. */
   function isStopped(): boolean { return stopped; }
-  return { pump, finish, sweepOwedDeliveries, retryStart, prepareBackoffCancellation, cancelBackoff, cancelBackoffs, requestStop, stopRequested, isStopped, stop };
+  return { pump, finish, sweepOwedDeliveries, retryStart, startFailed, prepareBackoffCancellation, cancelBackoff, cancelBackoffs, requestStop, stopRequested, isStopped, stop };
 }
 
 /** How long a steer may wait for the engine to be ready (Claude holds a steer until its
  * `init`, which a cold start can delay) before the line is queued for the next turn instead. */
 export const STEER_READY_WAIT_MS = 4000;
+/** Fuigo and Grok take a steer once their prompt is written, which an engine start can delay past STEER_READY_WAIT_MS: their adapters wait
+ * for it (core.ts interject, 7.5 s) and the desk waits a little longer, so the line is steered instead of queued behind the whole turn. */
+export const ACP_STEER_READY_WAIT_MS = 8000;
 
 /** The direct-send route rechecks ownership after this awaited engine call. */
 /** A driver's steer answer in the three-state contract (a boolean is the older shape). */

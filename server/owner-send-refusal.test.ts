@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, it } from "vitest";
 import { launchVerificationServer, runControlMurage } from "../scripts/control-murage.ts";
+import { desktopMessages } from "./testing/desktop-messages.ts";
 
 // Producer: server admission (p1-owner-stall). Recall readiness: recall-s1s2c/recall-s4.
 it.each(["claude", "codex"])("fresh desktop owner send reaches the %s engine and completes", async engine => {
@@ -30,9 +31,13 @@ it.each(["claude", "codex"])("fresh desktop owner send reaches the %s engine and
     expect((await fetch(fixture.info.url + `/api/bots/${bot.id}/messages`, { method: "POST", headers,
       body: JSON.stringify({ threadId: bot.threadId, text: "Reply to this owner turn." }) })).status).toBe(202);
     const waited = await run(["wait", "--bot", bot.id, "--timeout", "10"]);
-    const transcript = await run(["messages", "--bot", bot.id, "--limit", "20"]);
-    expect(transcript.messages.some((message: { text?: string }) => message.text === (engine === "claude" ? "Owner fixture reply." : "done from fake codex")), readFileSync(fixture.info.logPath, "utf8").slice(-6000)).toBe(true);
+    const reply = engine === "claude" ? "Owner fixture reply." : "done from fake codex";
+    const transcript = await desktopMessages(fixture, ["--bot", bot.id], 20);
+    expect(transcript.messages.some((message: { text?: string }) => message.text === reply), readFileSync(fixture.info.logPath, "utf8").slice(-6000)).toBe(true);
     expect(waited.status).toBe("settled");
+    const unsigned = await run(["messages", "--bot", bot.id, "--limit", "20"]);
+    expect(unsigned.messages).not.toContainEqual(expect.objectContaining({ text: "Reply to this owner turn." }));
+    expect(unsigned.messages).not.toContainEqual(expect.objectContaining({ text: reply }));
   } finally {
     await fixture.close();
   }

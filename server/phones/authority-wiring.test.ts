@@ -25,7 +25,9 @@ function bodyOf(header: string): string {
 describe("phone authority wiring in server/index.ts", () => {
   it("has exactly one phoneAuthorities.mint( call, followed within five lines by limitTurns.markPhoneHeld(", () => {
     // every occurrence, no exclusions: no test seam may mint
-    expect(countOf("phoneAuthorities.mint(")).toBe(1);
+    // MAIN-RULING :16927 (1) (q1025-askcardport r15): the held own-write phone job mints its apply grant beside the turn's, in prepareOwnWrite
+    expect(countOf("phoneAuthorities.mint(")).toBe(2);
+    expect(bodyOf("async function prepareOwnWrite(")).toContain("phoneAuthorities.mint(");
     // S23: no phone test seam of any kind survives in the server or in the fixture launcher
     for (const text of [source, controlSource]) expect(text).not.toContain("MURAGE_TEST_PHONE_");
     const at = lines.findIndex((l) => l.includes("phoneAuthorities.mint(") && l.includes("turnId: userMessage.id"));
@@ -137,9 +139,12 @@ describe("phone authority wiring in server/index.ts", () => {
     expect(direct).toContain("authorities: phoneAuthorities, registry, jobs: phoneJobs");
     const held = bodyOf("async function prepareOwnWrite(");
     expect(held).toContain("requireActiveInternal();");
-    expect(held).toContain("authorities.mint({ botId: row.botId, threadId: row.threadId, turnId: row.id, generation, origin: frozen.origin })");
+    // MAIN-RULING :16927 (1): the apply grant lives in the global registry the phone's lease recheck reads, beside the turn's grant,
+    // and ends with the hold (finally) and at its apply deadline (cancel)
+    expect(held).toContain("phoneAuthorities.mint({ botId: row.botId, threadId: row.threadId, turnId: row.id, generation, origin: frozen.origin }, { beside: true })");
     expect(held).toContain("await phoneRpc(internalClaim,");
-    expect(held).toContain("authorities.revokeAll()");
+    expect(held).toContain("authorities: phoneAuthorities, registry, jobs: phoneJobs");
+    expect(held.split("phoneAuthorities.revokeGeneration(generation)").length - 1).toBe(2);
   });
 });
 

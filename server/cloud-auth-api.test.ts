@@ -1,7 +1,7 @@
 import { request } from "node:http";
 import { createHash, createHmac, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { pairDeviceDigest, stepPurpose } from "./cloud-request-auth.ts";
 import { DatabaseSync } from "node:sqlite";
@@ -59,6 +59,72 @@ async function enterBrowser(codeProof?:"email"):Promise<Device> {
 }
 beforeAll(async()=>{const instrumentationSource="const path=await import('node:path'),url=await import('node:url');const controlFixture=await import(url.pathToFileURL(path.join(process.cwd(),'server/cloud-home/control-state-verification.fixture.mjs')).href);controlFixture.installVerificationControl("+JSON.stringify(origin)+","+JSON.stringify(cpKeyPem)+");";fixture=await launchVerificationServer({},undefined,{cloud:{publicOrigin:origin,bootstrapSecret:secret},instrumentationSource,env:{MURAGE_COMPANION_TOKEN:"c".repeat(64)},readyTimeoutMs:60_000});environmentId=(await api("GET","/.well-known/murage/environment")).body.environmentId;owner=await pair("owner-desktop");phone=await pair("owner-phone",owner);browser=await enterBrowser("email");chatBrowser=await enterBrowser();},90_000);
 afterAll(async()=>{await fixture?.close();});
+
+it("Cloud profile reaches signed browsers and paired devices only on config and event reads", async () => {
+  const { openSse } = await import("./testing/sse.ts");
+  const streams: Awaited<ReturnType<typeof openSse>>[] = [];
+  const readers = [browser, chatBrowser, phone, owner];
+  const headers = readers.map((device): Record<string, string> => ({
+    origin, ...(device.cookie ? { cookie: device.cookie } : { authorization: `Bearer ${device.accessToken}` }),
+  }));
+  const proof = { "x-murage-paired-profile": "1" };
+  const path = "/api/config";
+  const config = await Promise.all(readers.map(device => api("GET", path, undefined, device)));
+  const subject = config[0]!.body.profile?.subject;
+  const owns = (row: any) => typeof subject === "string" && row.profile?.subject === subject;
+  try {
+    for (const header of headers) streams.push(await openSse(fixture.info.url + "/api/events", header));
+    const hello = await Promise.all(streams.map(stream => stream.until(frame => frame.kind === "hello")));
+    const name = "Home profile fixture", body = { profile: { name, subject: randomUUID() } };
+    const saved = await api("PATCH", path, body, owner, { ...proof, "x-murage-step-up": await step(owner, "PATCH", path, body) });
+    expect(saved.status).toBe(200);
+    const changed = (frame: any) => frame.kind === "config" && frame.profile?.name === name;
+    const live = await Promise.all(streams.map(stream => stream.until(changed)));
+    const replay = await Promise.all(headers.map(async (header, i) => {
+      const stream = await openSse(fixture.info.url + "/api/events?since=" + encodeURIComponent(hello[i].cursor), header);
+      streams.push(stream);
+      return stream.until(changed);
+    }));
+    const operation = "/api/cloud/devices/list";
+    const list = { operation, timestamp: Date.now() / 1000, nonce: randomUUID() };
+    const control = await api("POST", operation, list, undefined, {
+      "x-murage-signature": createHmac("sha256", secret).update(JSON.stringify(list)).digest("hex"),
+    });
+    expect(control.body.devices.some((device: { id: string }) => device.id === browser.deviceId)).toBe(true);
+    const health = await api("GET", "/api/health");
+    expect(health.body.role).toBe("home");
+    const log = readFileSync(fixture.info.logPath, "utf8");
+    const disk = JSON.parse(readFileSync(`${fixture.info.dataDir}/config.json`, "utf8"));
+    const denied = await Promise.all([path, "/api/events"].map(url => api("GET", url, undefined, undefined, proof)));
+    if (process.platform !== "win32") {
+      const { DEMO_HOST_MARKER, DeviceRegistry } = await import("../companion/src/devices.ts");
+      const { DATA_DIR } = await import("../companion/src/state.ts");
+      const marker = `${DATA_DIR}/${DEMO_HOST_MARKER}`;
+      mkdirSync(DATA_DIR, { recursive: true });
+      writeFileSync(marker, "demo", { mode: 0o600, flag: "wx" });
+      try {
+        vi.stubEnv("MURAGE_DEMO_HOST", "1");
+        vi.stubEnv("MURAGE_DEMO_PAIRING_CODE", "483920");
+        const registry = new DeviceRegistry();
+        const demo = registry.redeem("483920", "Demo device");
+        if ("error" in demo) throw new Error(demo.error);
+        expect(registry.authenticate(demo.token)?.demo).toBe(true);
+        for (const url of [path, "/api/events"]) {
+          denied.push(await api("GET", url, undefined, undefined, { ...proof, authorization: `Bearer ${demo.token}` }));
+        }
+      } finally { vi.unstubAllEnvs(); unlinkSync(marker); }
+    }
+    expect({
+      minted: /^[0-9a-f-]{36}$/.test(subject), persisted: owns(disk),
+      config: config.map(r => owns(r.body)), live: live.map(owns), replay: replay.map(owns),
+      write: saved.body.profile?.subject, denied: denied.map(r => r.status),
+      private: typeof subject === "string" && !JSON.stringify([control.body, health.body, log]).includes(subject),
+    }).toEqual({
+      minted: true, persisted: true, config: readers.map(() => true), live: readers.map(() => true),
+      replay: readers.map(() => true), write: undefined, denied: denied.map(() => 403), private: true,
+    });
+  } finally { streams.forEach(stream => stream.close()); }
+}, 30_000);
 
 it.each(["/api/chats", "/api/search?view=chats&q=preview"])("C2 audience at %s admits owner actions and the owner browser, refuses a chat-only browser", async path => {
   for (const extra of [{}, {"x-murage-chats-reader":"c".repeat(64)}] as Record<string,string>[]) {

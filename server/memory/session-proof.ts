@@ -3,8 +3,11 @@
 // Producer owner: recall-s1s2g. Consumer owners: recall-s1s2g (direct/room dispatch), warm-keep (continuation).
 import type { FreshReplaySessionConfirmation } from './fresh-replay-session.ts';
 import { database, onDatabaseClose } from '../database.ts';
+import { INSTALLATION_MESSAGE_KINDS } from '../installation-message-validation.ts';
+import { rowToMessage } from '../transcript-seq.ts';
 import { heldStep } from '../observe.ts';
 import { hydrateDisclosedMemoryRecord, supersededThreadCheckpoint } from './bundle.ts';
+import { existingCaptureScopeId } from './capture-scope.ts';
 import { authorityParts } from './authority-epoch.ts';
 import { continuationSessionVerdict } from './continuation-settle.ts';
 import { denyGeneration, doorEpochVerdict, memoryLookup } from './deny-read.ts';
@@ -24,8 +27,8 @@ export type SessionProof = {kind:'resume'} | {kind:'fresh';reason:string;cause:'
 /** ownerTurn (1.0.23 deny rule): the proof is asked by the owner's OWN direct turn (index.ts ownerMayKeepPending: the owner's words or the
  * owner's own work, never outside input such as a webhook or a hand-off). Only then, and only in the owner's direct chat, is the session
  * judged by the last settled view (lineage-types.ts OWNER_TURN_READER). */
-export type SessionProofContext = {access:MemoryAccess;disclosed?:boolean;checkpoint?:boolean;ownerTurn?:boolean}|{access:undefined;reader:LineageReader;disclosed?:boolean;room?:boolean};
-export const SESSION_PROOF=Object.freeze({NEW_RECEIPTS_MAX:64,LOG_SCAN_MAX:4096,CITE_REPROOF_MAX:1024,FOOTPRINT_MAX:32,COLD_ROWS_MAX:1024,LOG_KEEP:SESSION_LOG_KEEP});
+export type SessionProofContext = {access:MemoryAccess;disclosed?:boolean;checkpoint?:boolean;ownerTurn?:boolean;roomOnly?:(session:string)=>boolean}|{access:undefined;reader:LineageReader;disclosed?:boolean;room?:boolean};
+export const SESSION_PROOF=Object.freeze({NEW_RECEIPTS_MAX:64,LOG_SCAN_MAX:4096,CITE_REPROOF_MAX:1024,FOOTPRINT_MAX:32,COLD_ROWS_MAX:1024,ROOM_FLOW_MAX:4096,LOG_KEEP:SESSION_LOG_KEEP});
 /** Footprint entries with this prefix are scopes of evidence behind a cited record: watched for a deny, never asserted as readable. */
 const EVIDENCE_SCOPE='~';
 let meter={rows:0,seeks:0,path:''};
@@ -33,7 +36,8 @@ let meter={rows:0,seeks:0,path:''};
 let unfoldedTails=0;
 export function sessionProofUnfoldedTails():number{return unfoldedTails;}
 export function sessionProofMeter(){return {...meter};}
-/** Persisted checks read in a format older than v2 (no deny generation, or footprints written before evidence scopes): each is absent. */
+/** Persisted checks read in a format older than v3 (no deny generation, footprints written before evidence scopes, or cites whose
+ * derivation evidence was not held: recallleak1h): each is absent. */
 let formatUpgrades=0;
 export function sessionProofFormatUpgrades():number{return formatUpgrades;}
 let commitError:unknown;
@@ -48,17 +52,25 @@ interface Check {
  policy_revision:number;deletion_epoch:number;footprint:string;cites:number;seeding:number;checked:number;
 }
 type ProvenCheck=Check&{scopes:Set<string>|'wide';dg:number};
-// DESIGN-B5-PROOF F1: only a v2 envelope {v:2,s,dg} is a checkpoint. A v1 array, a bare "wide", unparseable text or an unknown version
-// is absent, so the session is proved again from its receipts (the cold path) or replays fresh; it never resumes on an old footprint.
+const CHECK_VERSION=3;
+// DESIGN-B5-PROOF F1: only a current envelope {v:3,s,dg} is a checkpoint. A v1 array, a bare "wide", unparseable text, an unknown version
+// or a v2 envelope is absent, so the session is proved again from its receipts (the cold path) or replays fresh; it never resumes on an old
+// footprint. recallleak1h: a v2 checkpoint held only its cites' own evidence lines (not the lines of records they were derived from), so
+// its receipt watermark and change-log silence prove nothing about those lines.
 function parseCheck(row:Check|undefined):ProvenCheck|undefined {
  if(!row)return;
  let value:unknown;
  try{value=JSON.parse(String(row.footprint));}catch{value=undefined;}
  const v=value as {v?:unknown;s?:unknown;dg?:unknown}|null|undefined;
- const scopes=v&&typeof v==='object'&&!Array.isArray(v)&&v.v===2?(v.s==='wide'?'wide':Array.isArray(v.s)&&v.s.length<=SESSION_PROOF.FOOTPRINT_MAX&&v.s.every(scope=>typeof scope==='string')?new Set<string>(v.s):undefined):undefined;
+ const scopes=v&&typeof v==='object'&&!Array.isArray(v)&&v.v===CHECK_VERSION?(v.s==='wide'?'wide':Array.isArray(v.s)&&v.s.length<=SESSION_PROOF.FOOTPRINT_MAX&&v.s.every(scope=>typeof scope==='string')?new Set<string>(v.s):undefined):undefined;
  if(!scopes||!Number.isSafeInteger(v!.dg)||Number(v!.dg)<0){formatUpgrades++;return;}
  return {...row,scopes,dg:Number(v!.dg)};
 }
+/** The cited record and every record it was derived from, by replay-lineage.ts's chain rule (same owner-correction exclusion, LIMIT 66). */
+const CITE_CHAIN=`WITH RECURSIVE chain(id,version) AS (
+ SELECT ?1,?2 UNION SELECT d.parent_id,d.parent_version FROM memory_derivations d JOIN chain c ON d.child_id=c.id AND d.child_version=c.version
+ LEFT JOIN memory_records child ON child.id=d.child_id AND child.version=d.child_version
+ WHERE NOT (COALESCE(child.assertion,'')='owner-statement' AND COALESCE(child.supersedes_id,'')=d.parent_id) LIMIT 66)`;
 // A live turn may give idle maintenance its remaining opportunity to seed. Never
 // mint access for maintenance: a dead turn capability cannot authorize hydration.
 const seedAccesses=new Map<string,MemoryAccess>();
@@ -96,6 +108,14 @@ function prove(allowance:LineageAllowance,key:SessionKey,ctx:SessionProofContext
  }));
  return result;
 }
+// A proof needs the cited row's identity and a known visibility state.
+function proofMessage(row:Record<string,unknown>,id:string) {
+ const message=rowToMessage({json:String(row.json)});
+ if(!message||!id||message.id!==id||message.role!==row.role||message.kind!==row.kind||message.at!==row.at
+  ||!Number.isFinite(message.at)||(message.role!=='user'&&message.role!=='bot')||!INSTALLATION_MESSAGE_KINDS.includes(message.kind))return;
+ const flag=message.withheldFromBots;
+ return flag===undefined||typeof flag==='boolean'||flag==='checking'||flag==='forgotten' ? message : undefined;
+}
 function proofWork(a:LineageAllowance,key:SessionKey,ctx:SessionProofContext,seeding:boolean,birth:boolean,submissionCurrent?:()=>boolean,initialFrame=false):SessionProof {
  const db=database(),thread=key.threadId,args=values(key);
  // All local SQL reads reserve and pay their ceiling BEFORE touching SQLite.
@@ -110,14 +130,15 @@ function proofWork(a:LineageAllowance,key:SessionKey,ctx:SessionProofContext,see
  const access=ctx.access;
  if(access && thread!==access.threadId)throw new Error('MEMORY_SCOPE_DENIED');
  a.spendNodes(thread,1);meter.seeks++;
+ const room=access ? accessIncludesRoom(access) : ctx.room;
  // Room sessions have no direct replay certificate. sendReplaySessionCurrent
  // also consults install-wide direct replay epochs, so it is direct-only.
- if(!birth && (access?!accessIncludesRoom(access):!ctx.room) && !sendReplaySessionCurrent(thread,key.driverInstance,key.nativeSession)) {
+ if(!birth && !room && !sendReplaySessionCurrent(thread,key.driverInstance,key.nativeSession)) {
   // Recall-free room keys are identified from durable room scope authority,
   // never from a caller-supplied audience flag.
   const view=!access?ctx.reader.audience?.view:undefined;
-  const room=view&&one('SELECT 1 FROM memory_recall_views WHERE view_id=? AND generation=? AND room_reader=1',view.viewId,view.generation);
-  if(!room&&!(access&&!accessIncludesRoom(access)&&submissionCurrent?.()))return fresh('send-replay-changed');
+  const roomView=view&&one('SELECT 1 FROM memory_recall_views WHERE view_id=? AND generation=? AND room_reader=1',view.viewId,view.generation);
+  if(!roomView&&!(access&&submissionCurrent?.()))return fresh('send-replay-changed');
  }
  a.spendNodes(thread,1);meter.seeks++;
  const door=doorEpochVerdict(db,key);
@@ -126,9 +147,38 @@ function proofWork(a:LineageAllowance,key:SessionKey,ctx:SessionProofContext,see
  if(!lineage)return fresh('no-session-lineage','no-proof');
  if(door.state!=='shown')return fresh('writetime-door-epoch',door.state==='checking'?'checking':'denied');
  a.spendNodes(thread,1);meter.seeks++;
- const reader=access?(ownerDirectChat(thread,access)?(ctx.access&&ctx.ownerTurn===true?OWNER_TURN_READER:{audience:null}):{audience:lineageReaderAudience(access)}):ctx.reader;
+ // An owner room without a recall frame judges its session by content.
+ // With recall, keep concrete audience denials and prove isolation before skipping an audience window.
+ const ownerRoom=room===true&&(access ? memoryAccessIsOwnerAudience(access) : ctx.reader.audience?.owner===true);
+ const reader=access?(ownerDirectChat(thread,access)?(ctx.access&&ctx.ownerTurn===true?OWNER_TURN_READER:{audience:null}):{audience:lineageReaderAudience(access)}):ownerRoom?{audience:null}:ctx.reader;
+ let roomPending=false, roomScope:string|undefined;
  {
-  const verdict=continuationSessionVerdict(db,key,reader,a);
+  // A fresh first frame seeds its checkpoint. Resuming requires the live session's complete input history.
+  const roomOnly=ownerRoom&&ctx.access ? ()=>{
+   if(!birth&&!ctx.roomOnly?.(key.nativeSession))return false;
+   roomScope=existingCaptureScopeId(db,thread);
+   // Task threads and project desks capture into the room's own scope, so one scope in the footprint isolates this room only when no other
+   // thread or scope ever flowed into it. No index of its own (1.0.25 sets aside memory holding a schema object it does not know, MAIN :23555),
+   // so the read is bounded instead: past ROOM_FLOW_MAX edges isolation is unproven and the room is not isolated.
+   if(roomScope!==undefined) {
+    const flow=one('SELECT count(*) AS n,max(to_thread=? AND from_thread<>?) AS hit FROM (SELECT from_thread,to_thread FROM main.memory_thread_flow LIMIT ?)','scope:'+roomScope,thread,SESSION_PROOF.ROOM_FLOW_MAX+1);
+    if(!flow||Number(flow.n)>SESSION_PROOF.ROOM_FLOW_MAX||flow.hit)return false;
+   }
+   // The line head also folds in the scopes of replies from other members.
+   const head=one(`SELECT footprint FROM main.memory_line_lineage
+    WHERE thread_no=(SELECT no FROM main.memory_thread_no WHERE thread_id=?) AND lsn<=? ORDER BY lsn DESC LIMIT 1`,thread,Number(lineage.last_lsn));
+   if(!head)return false;
+   if(head.footprint!==null) {
+    const scopes=page(2,'SELECT scope_id FROM main.memory_scope_sets WHERE set_id=? LIMIT 2',Number(head.footprint));
+    if(scopes.length!==1||scopes[0]!.scope_id!==roomScope)return false;
+   }
+   // Seek either side of this room in the session key, skipping all of its own messages.
+   if(['<','>'].some(op=>one(`SELECT 1 FROM main.memory_session_check_messages
+    WHERE thread_id=? AND driver_instance=? AND native_session=? AND source_thread${op}? LIMIT 1`,...args,thread)))return false;
+   roomPending=true;
+   return true;
+  } : undefined;
+  const verdict=continuationSessionVerdict(db,key,reader,a,roomOnly);
   if(verdict.state==='withheld'&&verdict.reason==='deny-session'&&access&&!memoryAccessNotOwnerAudience(access)) {
    assertMemoryAccess(access);
    // A session refusal precedes the tail proof; persist only positively denied receipt content within that same allowance.
@@ -258,7 +308,14 @@ function proofWork(a:LineageAllowance,key:SessionKey,ctx:SessionProofContext,see
      if(from===thread){const held=one('SELECT lsn FROM memory_line_lineage WHERE thread_no=(SELECT no FROM memory_thread_no WHERE thread_id=?) AND message_id=?',thread,message);relevant=!held||Number(held.lsn)<=Number(lineage.last_lsn);}
      else relevant=false;
      relevant=relevant || !!one('SELECT 1 FROM memory_session_check_messages WHERE thread_id=? AND driver_instance=? AND native_session=? AND source_thread=? AND message_id=?',...args,from,message) || !!one('SELECT 1 FROM memory_thread_flow WHERE from_thread=? AND to_thread=? AND first_lsn<=?',from,thread,Number(lineage.last_lsn));
-     if(relevant){const line=one('SELECT json FROM messages WHERE thread_id=? AND id=?',from,message);if(line&&JSON.parse(String(line.json)).withheldFromBots==='checking')return fresh('checking','checking');}
+     if(relevant) {
+      const line=one('SELECT json,role,kind,at FROM messages WHERE thread_id=? AND id=?',from,message);
+      if(line) {
+       const changed=proofMessage(line,message);
+       if(!changed)return fresh('cold-withhold-unproven','no-proof');
+       if(changed.withheldFromBots==='checking')return fresh('checking','checking');
+      }
+     }
     } else return fresh('change-log-unknown','checking');
     if(relevant)return fresh(`changed:${kind}`);
    }
@@ -276,8 +333,10 @@ function proofWork(a:LineageAllowance,key:SessionKey,ctx:SessionProofContext,see
  const seen:Seen={records:new Set(),sources:new Set()},cites:Array<{kind:string;id:string;version:number;bundleId:string}>=[];
  let upTo=check?.up_to??0;
  const messages=new Map<string,{thread:string;id:string}>();
- const recordSources=new Map<string,string[]>(),scopes=new Map<string,string>();
+ const recordSources=new Map<string,Array<{id:string;own:boolean}>>(),scopes=new Map<string,string>();
  const checkedSources=new Set<string>();
+ // L07: each cited memory_records / memory_sources row is read once per proof; its scope is reused by the cite check below
+ const recordRows=new Map<string,{scope:string;kind:string}|null>(),sourceScopes=new Map<string,string>();
  for(const row of rows.slice(0,limit)) {
   const recordRefs=JSON.parse(String(row.record_versions)),sourceRefs=JSON.parse(String(row.source_versions));
   if(!Array.isArray(recordRefs)||!Array.isArray(sourceRefs)||recordRefs.length>256||sourceRefs.length>1024)return fresh('receipt-cite-overflow','overflow');
@@ -300,29 +359,47 @@ function proofWork(a:LineageAllowance,key:SessionKey,ctx:SessionProofContext,see
   const sourceIds=new Set<string>(sourceRefs.map((r:{id:string})=>r.id));
   for(const record of recordRefs) {
    const ref=JSON.stringify([record.id,record.version]);
+   let known=recordRows.get(ref);
+   if(known===undefined){const row=one('SELECT scope_id,kind FROM memory_records WHERE id=? AND version=?',record.id,record.version);known=row?{scope:String(row.scope_id),kind:String(row.kind)}:null;recordRows.set(ref,known);}
+   if(known)scopes.set(JSON.stringify(['record',record.id,record.version]),known.scope);
+   // recallleak1h: the words a cited record holds are the evidence of the record and of every record it was derived from (an owner
+   // correction copies or drops its parent's rows), by the chain rule recall and replay read (replay-lineage.ts: an owner correction's
+   // superseded words are history, not a dependency). memory_evidence has a row per source, revision and byte range, so the read is of
+   // DISTINCT sources; a chain longer than 64 or more than 1024 sources is not proved, never judged on a cut list. The limit is checked
+   // before any checkpoint filter below, so a checkpoint is refused on the same count as any other record.
    let evidence=recordSources.get(ref);
-   if(!evidence){evidence=page(1025,'SELECT source_id FROM memory_evidence WHERE record_id=? AND record_version=? LIMIT 1025',record.id,record.version).map(row=>String(row.source_id));recordSources.set(ref,evidence);}
+   if(!evidence){
+    // one read: the chain's length rides on every row (a record with no evidence still returns it, its source_id NULL)
+    const rows=page(1025,`${CITE_CHAIN},depth(n) AS (SELECT count(*) FROM chain) SELECT k.n AS depth,g.source_id,g.own FROM depth k LEFT JOIN (
+     SELECT e.source_id,min(c.id=?1 AND c.version=?2) AS own FROM chain c JOIN memory_evidence e ON e.record_id=c.id AND e.record_version=c.version GROUP BY e.source_id) g LIMIT 1025`,record.id,record.version);
+    if(Number(rows[0]?.depth)>64||rows.length>1024)return fresh('receipt-cite-overflow','overflow');
+    evidence=rows.filter(row=>row.source_id!==null).map(row=>({id:String(row.source_id),own:Number(row.own)===1}));recordSources.set(ref,evidence);
+   }
    // 1.0.23 fencebundle: a thread checkpoint is disclosed by lines (readable.ts CheckpointLines): the receipt cites exactly the sources of
-   // the lines it showed, so only those are this session's words; a line it left out (hidden since or before) is not re-read here. A
-   // receipt that showed the whole checkpoint cites every line's source and is judged on each, as before.
-   const shownOnly=one("SELECT 1 FROM memory_records WHERE id=? AND version=? AND kind='checkpoint'",record.id,record.version);
-   for(const id of evidence)if(!shownOnly||sourceRefs.some((r:{id:string})=>r.id===id))sourceIds.add(id);
+   // the lines it showed (already in sourceIds), so only those of its own evidence are this session's words; a line it left out (hidden
+   // since or before) is not re-read here. Evidence of a record it was derived from is always held (own is min(own): a shared source counts
+   // as derived).
+   const shownOnly=known?.kind==='checkpoint';
+   for(const {id,own} of evidence)if(!shownOnly||!own)sourceIds.add(id);
   }
   if(sourceIds.size>1024)return fresh('receipt-cite-overflow','overflow');
   for(const id of sourceIds) {
    if(checkedSources.has(id))continue;checkedSources.add(id);
    const source=one('SELECT thread_id,message_id,scope_id FROM memory_sources WHERE id=?',id);
    if(!source)return fresh('memory-changed');
+   sourceScopes.set(id,String(source.scope_id));
    // MAIN ruling CJ-2: a cited record rests on this source, so a later deny of the source's scope must reset the session even
    // when no receipt cites that scope itself. Kept for the deny check only: the reader need not hold the evidence's scope.
    if(footprint!=='wide'&&!footprint.has(String(source.scope_id))){footprint.add(EVIDENCE_SCOPE+String(source.scope_id));if(footprint.size>SESSION_PROOF.FOOTPRINT_MAX)footprint='wide';}
    if(source.thread_id===null&&source.message_id===null)continue; // non-message source
    if(typeof source.thread_id!=='string'||typeof source.message_id!=='string')return fresh('cold-withhold-unproven','no-proof');
    messages.set(JSON.stringify([source.thread_id,source.message_id]),{thread:source.thread_id,id:source.message_id});
-   const message=one('SELECT json FROM messages WHERE thread_id=? AND id=?',source.thread_id,source.message_id);
+   const message=one('SELECT json,role,kind,at FROM messages WHERE thread_id=? AND id=?',source.thread_id,source.message_id);
    const line=one('SELECT lsn FROM memory_line_lineage WHERE thread_no=(SELECT no FROM memory_thread_no WHERE thread_id=?) AND message_id=?',source.thread_id,source.message_id);
    if(!message||!line)return fresh('cold-withhold-unproven','no-proof');
-   const withheld=JSON.parse(String(message.json)).withheldFromBots;
+   const cited=proofMessage(message,source.message_id);
+   if(!cited)return fresh('cold-withhold-unproven','no-proof');
+   const withheld=cited.withheldFromBots;
    if(withheld==='checking')return fresh('checking','checking');
    if(withheld)return fresh('changed:line');
   }
@@ -332,7 +409,7 @@ function proofWork(a:LineageAllowance,key:SessionKey,ctx:SessionProofContext,see
    for(const ref of refs) {
     cites.push({kind,bundleId:String(row.bundle_id),id:ref.id,version:Number(kind==='record'?ref.version:ref.revision)});
     const citeKey=JSON.stringify([kind,ref.id,kind==='record'?ref.version:ref.revision]);
-    let scope=scopes.get(citeKey);
+    let scope=scopes.get(citeKey)??(kind==='source'?sourceScopes.get(ref.id):undefined);
     if(scope===undefined){
      const current=one(`SELECT scope_id FROM ${kind==='record'?'memory_records':'memory_sources'} WHERE id=?${kind==='record'?' AND version=?':''}`,ref.id,...(kind==='record'?[Number(ref.version)]:[]));
      if(!current)return fresh('memory-changed');scope=String(current.scope_id);scopes.set(citeKey,scope);
@@ -344,6 +421,12 @@ function proofWork(a:LineageAllowance,key:SessionKey,ctx:SessionProofContext,see
   upTo=Number(row.rid);
  }
  if(cold&&hasReceipt&&readTimeRetired(db)&&!birth&&!initialFrame&&!check)return fresh('cold-withhold-unproven','no-proof');
+ if(roomPending) {
+  // New receipt cites are not in the checkpoint yet. Even the room's own capture scope can include other threads.
+  if(footprint==='wide'||[...footprint].some(id=>!roomScope||(id!==roomScope&&id!==EVIDENCE_SCOPE+roomScope))
+   ||[...messages.values()].some(message=>message.thread!==thread))
+   return fresh('checking','checking','pending');
+ }
  if(!more) {
   const bad=new Set<string>();
   if(sessionLineageBad(a,thread,key.driverInstance,key.nativeSession,ownerDirectChat(thread,access)?null:readerAudience(a,access,seen),bad)) {
@@ -363,13 +446,17 @@ function proofWork(a:LineageAllowance,key:SessionKey,ctx:SessionProofContext,see
   if(check && !recheckedCheckpoint && check.seeding===0 && check.dg===before.deny && rows.length===0 && before.seq>=check.log_seq && before.seq-check.log_seq<64 && check.recall_epoch===before.epoch
    && check.view_id===access.view.viewId && check.view_generation===access.view.generation && check.view_digest===access.view.digest
    && !warmConfirmActive() && Date.now()-check.checked<60_000 && !(a.scope==='warm'&&before.seq>check.log_seq)){if(before.seq>check.log_seq)unfoldedTails++;return {kind:'resume'};}
-  const lockGuard=one('SELECT total_changes() AS writes,(SELECT data_version FROM pragma_data_version) AS version');
+  // data_version by the PRAGMA statement on this connection, never the shadowable pragma_data_version table form (MAIN 11-21 DATA_VERSION
+  // READS); total_changes() moves only by this connection's own statements, none of which runs between the two reads, and under the
+  // writer lock below both reads see the one snapshot of that transaction
+  const guard=()=>({writes:one('SELECT total_changes() AS writes')?.writes,version:Number(db.prepare('PRAGMA data_version').get()?.data_version)});
+  const lockGuard=guard();
   try{commitFault?.();}catch(error){commitError=error;throw error;}
   db.exec('BEGIN IMMEDIATE');
   try {
    // Re-read under the writer lock: another connection cannot slip a change
    // between the generation comparison and this checkpoint's commit.
-   const locked=one('SELECT total_changes() AS writes,(SELECT data_version FROM pragma_data_version) AS version');
+   const locked=guard();
    if(before.deny===denyGeneration(db)&&before.epoch===epoch()&&before.seq===seq()&&lockGuard?.writes===locked?.writes&&lockGuard?.version===locked?.version) {
     const insert=db.prepare('INSERT OR IGNORE INTO memory_session_check_cites VALUES(?,?,?,?,?,?,?)');
     let count=Number(one('SELECT cites FROM memory_session_checks WHERE thread_id=? AND driver_instance=? AND native_session=? LIMIT 1',...args)?.cites??0);
@@ -378,7 +465,7 @@ function proofWork(a:LineageAllowance,key:SessionKey,ctx:SessionProofContext,see
     db.prepare(`INSERT INTO memory_session_checks VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(thread_id,driver_instance,native_session,reader_key) DO UPDATE SET
      up_to=excluded.up_to,log_seq=excluded.log_seq,recall_epoch=excluded.recall_epoch,view_id=excluded.view_id,view_generation=excluded.view_generation,view_digest=excluded.view_digest,
      policy_revision=excluded.policy_revision,deletion_epoch=excluded.deletion_epoch,footprint=excluded.footprint,cites=excluded.cites,seeding=excluded.seeding,checked=excluded.checked`)
-     .run(...args,rk,upTo,before.seq,before.epoch,access.view.viewId,access.view.generation,access.view.digest,access.policyRevision,access.deletionEpoch,JSON.stringify({v:2,s:footprint==='wide'?'wide':[...footprint].sort(),dg:before.deny}),count,more?1:0,Date.now());
+     .run(...args,rk,upTo,before.seq,before.epoch,access.view.viewId,access.view.generation,access.view.digest,access.policyRevision,access.deletionEpoch,JSON.stringify({v:CHECK_VERSION,s:footprint==='wide'?'wide':[...footprint].sort(),dg:before.deny}),count,more?1:0,Date.now());
    }
    db.exec('COMMIT');
   }catch(error){if(db.isTransaction)db.exec('ROLLBACK');throw error;}
@@ -397,7 +484,7 @@ export function seedSessionChecksSlice(access?:MemoryAccess):SessionProof|undefi
  if(!access&&((seed.cleanKey===gateKey&&seed.cleanAt===gate.seedInputs)||(now<seed.holdUntil&&seed.holdAt===gate.seedInputs&&seed.holdKey===gateKey)))return;
  try{assertMemoryAccess(live);}catch{seedAccesses.delete(JSON.stringify([live.botId,live.threadId]));return;}
  const row=db.prepare(`SELECT s.driver_instance,s.native_session FROM memory_session_lineage s
- WHERE s.thread_id=? AND s.native_session>? AND EXISTS(SELECT 1 FROM memory_disclosures d WHERE d.thread_id=s.thread_id AND d.driver_instance=s.driver_instance AND d.native_session=s.native_session) AND NOT EXISTS(SELECT 1 FROM memory_session_checks c WHERE c.thread_id=s.thread_id AND c.driver_instance=s.driver_instance AND c.native_session=s.native_session AND c.reader_key=? AND c.seeding=0 AND CASE WHEN json_valid(c.footprint) THEN json_extract(c.footprint,'$.v') END=2 AND NOT EXISTS(SELECT 1 FROM memory_disclosures d WHERE d.thread_id=s.thread_id AND d.driver_instance=s.driver_instance AND d.native_session=s.native_session AND d.rowid>c.up_to))
+ WHERE s.thread_id=? AND s.native_session>? AND EXISTS(SELECT 1 FROM memory_disclosures d WHERE d.thread_id=s.thread_id AND d.driver_instance=s.driver_instance AND d.native_session=s.native_session) AND NOT EXISTS(SELECT 1 FROM memory_session_checks c WHERE c.thread_id=s.thread_id AND c.driver_instance=s.driver_instance AND c.native_session=s.native_session AND c.reader_key=? AND c.seeding=0 AND CASE WHEN json_valid(c.footprint) THEN json_extract(c.footprint,'$.v') END=${CHECK_VERSION} AND NOT EXISTS(SELECT 1 FROM memory_disclosures d WHERE d.thread_id=s.thread_id AND d.driver_instance=s.driver_instance AND d.native_session=s.native_session AND d.rowid>c.up_to))
  ORDER BY s.native_session LIMIT 1`).get(live.threadId,seedAfter,readerKey(live));
  // clean only after a pass that began at the start: a pass that began after a session it just resumed has not looked at the ones before it
  if(!row){const full=seedAfter==='';seedAfter='';if(full){seed.cleanKey=gateKey;seed.cleanAt=gate.seedInputs;}return;}

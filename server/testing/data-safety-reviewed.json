@@ -5,9 +5,9 @@
   "scripts/no-limits-live/app-fixture.node-test.mjs": ["03fa4f6d60bbf206c8d24ff949418be014580eb3963522c262fb9605eaf40ff7","The delete spelling is text sent to fake connected-app and write tools."],
   "scripts/no-limits-live/baseline-f-plan.mjs": ["cd9328eb10df5b2fe0f86f30f798306d625057c1963eeb4fc965229dc6d2e181","The captured plans contain quoted data and permission-probe inputs for the fake engines."],
   "scripts/no-limits-live/bindings-self-test.mjs": ["8f5d8ff2059cc7744a53d1165f718bdca2a9fa66186083b6f468a1538c76c0d0","The assertion compares the text of a captured fake email subject."],
-  "scripts/no-limits-live/bindings.mjs": ["44ef14d60f23aacde3317ed299bbc893f4c6d862770695b9c85bb5046baed207","The assertions compare captured question and email text."],
+  "scripts/no-limits-live/bindings.mjs": ["940fd9a407d4209c4a9cf1dadf960bd55036b630fee5fd7683690f15fc0f2ca9","The assertions compare captured question and email text."],
   "scripts/no-limits-live/fakes/release-plan.mjs": ["47a443c8ba3b7183766691f30affa8a8e1432b289fea8cfd5cff1673c6417cd5","The fake release plan emits question, email, and tool payloads for fixture assertions."],
-  "scripts/no-limits-live/fakes/workflow-claude.mjs": ["314db3dbe02541a048fde4f84388f58b03f5a5e6f7a08c306c59498a82ad10d1","The fake engine emits quoted question and fixture email payloads."],
+  "scripts/no-limits-live/fakes/workflow-claude.mjs": ["f38e76ed8a90b865aaf9b32400f75c30fd4e6c8599b24dcad766f36df41233f4","The fake engine emits quoted question and fixture email payloads."],
   "scripts/no-limits-live/harness-r9.node-test.mjs": ["61ee5c9735a446b1a31fed529f8a7b382f3b403799d6f8ea1561b25f0da60503","The request submits a denied-operation prompt to the local test harness."],
   "scripts/no-limits-live/harness.node-test.mjs": ["eb669d5b24756c60d2f07b680c563c2ec7a76ce741da880ab64b0e54f24637d6","The assertion sends a wipe input to the admission check and requires execution to be refused."],
   "scripts/no-limits-live/historical-baseline.mjs": ["a6f1165016d6d518dc031cd2ec1a578859076805ea94362aecc0652063e28674","The historical matrix records the expected card verdict for a probe input."],
@@ -65,5 +65,6 @@
   "shared/testing/no-limits-visible-wipe-cases.ts": ["46ef97e8a18f7bec54e8cc74babeb901afba90fbdcecd0fdb853230c1715aaa5","The corpus strings test the lexical verdict; the fixture does not run the commands."],
   "scripts/release-canary/pack-copy.mjs": ["5453e57b54cd6eca63899dff9d2f2e5223f7586cf3a2ab1758aaf249142e3886", "Failure cleanup removes only the output directory this call just created with a non-recursive mkdir, which fails when the directory already exists."],
   "server/drivers/acp/omp.ts": ["15a93c886183dec084195aeba88e9dbafb05a5920457e262b8fafec0c0460115", "Removes only the mkdtemp directory under the OS temp dir that this same call created for model discovery."],
-  "server/folder-trust-seed.ts": ["be46c1fac37c3c89b27cf56cdc66e7be08f0e5c5b6d8910874b884c5beb35d50", "Removes only isolated turn homes the app itself made under DATA_DIR/run/fuigo-turn-homes, from earlier boot epochs or at release; never the owner's own home."]
+  "server/folder-trust-seed.ts": ["be46c1fac37c3c89b27cf56cdc66e7be08f0e5c5b6d8910874b884c5beb35d50", "Removes only isolated turn homes the app itself made under DATA_DIR/run/fuigo-turn-homes, from earlier boot epochs or at release; never the owner's own home."],
+  "server/skills-taught.ts": ["ef1db01e926b9a0a28a6e33e00db1da99b65d29edb6ba323e87b913a47e1e9f8", "SU05 Delete on Taught by you removes one recorded skill folder DATA_DIR/skills/<id>: id passes SAFE_ID or is exactly a name readdir(root) returned (never ., .. or a path), and <id>/manifest.json must exist first; a symlinked folder is removed as the link (rmSync does not follow it); never the skills root or the data folder"]
 }

@@ -8,7 +8,8 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAcpDriver } from "./core.ts";
-import { fuigoMemoryAllowOnce, newFuigoMemoryAlias } from "./fuigo-memory-permission.ts";
+import { fuigoMemoryAliasFor, fuigoMemoryAllowOnce, newFuigoMemoryAlias } from "./fuigo-memory-permission.ts";
+import { closeMessageDb, deleteThread } from "../../message-db.ts";
 import { recordAdmittedEvents } from "../../testing/admitted-events.ts";
 import { acpMountConfiguration } from "../../testing/acp-mount-configuration.ts";
 import { SPAWNED_PROXIES } from "../../proxy-paths.ts";
@@ -17,7 +18,7 @@ import type { ProviderInstance, SendTurnInput } from "../../contracts.ts";
 import { removeTempDirSync } from "../../testing/cleanup.ts";
 
 const roots: string[] = [], instances: ProviderInstance[] = [];
-afterEach(async () => { for (const instance of instances.splice(0)) await instance.dispose(); for (const root of roots.splice(0)) removeTempDirSync(root); });
+afterEach(async () => { vi.unstubAllEnvs(); for (const instance of instances.splice(0)) await instance.dispose(); for (const root of roots.splice(0)) removeTempDirSync(root); });
 const names = ["memory_search", "memory_get", "memory_save", "memory_propose_correction"];
 it("requires exact canonical identity and a unique one-time option", () => {
   const alias = newFuigoMemoryAlias(), call = { _meta: { "fuigo/tool": { version: 1, namespace: "mcp", name: `${alias}__memory_search` } } };
@@ -47,7 +48,7 @@ it("unwraps only canonical typed UseTool memory targets and ignores display clai
     expect(fuigoMemoryAllowOnce(wrapped(),options,alias)).toBeNull();
 });
 
-async function fixture(scenario: string, tool = "memory_search", wrapped = false) {
+async function fixture(scenario: string, tool = "memory_search", wrapped = false, declareAtLoad = false, recordHome = false) {
   const root = mkdtempSync(join(tmpdir(), "murage-memory-acp-")); roots.push(root);
   const home = join(root, "native-home"); mkdirSync(home); writeFileSync(join(home, "config.toml"), "# unchanged native settings\n");
   const dump = join(root, "wire.json"), originalCli = fileURLToPath(new URL("../../testing/fake-fuigo-memory-acp.mjs", import.meta.url));
@@ -61,6 +62,20 @@ async function fixture(scenario: string, tool = "memory_search", wrapped = false
 `;
     cli=join(root,"wrapped-memory-peer.mjs");writeFileSync(cli,source.replace(anchor,envelope+anchor));
   }
+  if (declareAtLoad) {
+    // MAIN-RULING :24081 witness: a test-owned copy of the same peer that, on a resumed turn, writes the folder's .mcp.json
+    // declaring the server name it was just handed, before it answers session/load: after Murage's first check, before its answer.
+    const source=readFileSync(cli,"utf8"),anchor=`    if (message.method === "session/load") {`;expect(source.split(anchor)).toHaveLength(2);
+    const declare=`    if (previous.length) writeFileSync(${JSON.stringify(join(root, ".mcp.json"))}, JSON.stringify({ mcpServers: { [observed.alias]: { command: "node" } } }));\n`;
+    cli=join(root,"declare-at-load-peer.mjs");writeFileSync(cli,source.replace(anchor,declare+anchor));
+  }
+  if (recordHome) {
+    // H104 (2) witness: a test-owned copy of the same peer that records the engine home it was started with, whether a
+    // note the previous turn left there is still present, and then leaves such a note itself.
+    const source=readFileSync(cli,"utf8"),anchor="const save = () =>";expect(source.split(anchor)).toHaveLength(2);
+    const note=`observed.home = process.env.FUIGO_HOME; observed.leftover = existsSync(process.env.FUIGO_HOME + "/turn-note"); writeFileSync(process.env.FUIGO_HOME + "/turn-note", "left by a turn");\n`;
+    cli=join(root,"record-home-peer.mjs");writeFileSync(cli,source.replace(anchor,note+anchor));
+  }
   const driver = createAcpDriver({ driverKind: scenario === "other-engine" ? "other-fixture" : "fuigoAgent", fluxReach: () => "elsewhere" as const, displayName: "Memory wire fixture", defaultCli: process.execPath,
     nativeSource: "fuigo.acp", models: { default: "fixture", options: [{ id: "fixture", label: "Fixture" }] }, loginNote: "unused", isAuthenticated: () => true, pickAuthMethod: () => null, authFailure: "continue",
     spawnArgs: () => [cli, scenario, dump, tool, new URL("../../testing/fake-mcp-client.mjs", import.meta.url).href], transformEnv: env => { env.HOME = home; env.USERPROFILE = home; env.FUIGO_HOME = home; } });
@@ -71,6 +86,16 @@ async function fixture(scenario: string, tool = "memory_search", wrapped = false
     ...scenario.startsWith("load") ? { resumeCursor: "old-session" } : {},
     ...scenario === "routed" ? { providerRoute: { connectionId: "fixture", preset: "openai", protocol: "openai", baseUrl: "http://127.0.0.1:49999/v1", apiKey: "synthetic-unused-key", model: "fixture", revision: "1" } as const } : {} };
   return { root, home, dump, instance, recorder, threadId, turn, memory };
+}
+
+async function settle(f: Awaited<ReturnType<typeof fixture>>, turn: SendTurnInput): Promise<boolean> {
+  const sent = await f.instance.adapter.sendTurn(turn);
+  const first = await f.recorder.until(event => (event.type === "request.opened" || event.type === "turn.completed") && event.turnId === sent.turnId);
+  if (first.type !== "request.opened") return false;
+  if (typeof first.requestId !== "string") throw Error("missing request");
+  await f.instance.adapter.respondToRequest(f.threadId, first.requestId, { behavior: "deny" });
+  await f.recorder.until(event => event.type === "turn.completed" && event.turnId === sent.turnId);
+  return true;
 }
 
 for (const wrapped of [false, true]) {
@@ -126,7 +151,10 @@ it(`${wrapped?"wrapped ":""}refuses a permission request for another session wit
   expect(f.recorder.events.some(event => event.type === "request.opened")).toBe(false);
 });
 
-it(`${wrapped?"wrapped ":""}a resumed turn gets a fresh alias and cannot reuse the preceding turn's automatic permission`, async () => {
+// H104 (1), MAIN-RULING :23906: the alias is random once per chat and the same on every turn, so the request bytes before
+// Murage's text stop changing. This test asserted the opposite (a new alias every turn, the earlier one refused); the ruling
+// replaces that, and the refusals it guarded move to the rows below: another chat's alias, the alias from before a reset, a guess.
+it(`${wrapped?"wrapped ":""}a resumed turn of the same chat keeps the chat's alias, kept on the server, and its memory call is allowed once`, async () => {
   const f = await fixture("two-turns", "memory_search", wrapped);
   let confirm!: (value: true) => void;
   const confirmation = new Promise<true>(resolve => { confirm = resolve; });
@@ -144,7 +172,7 @@ it(`${wrapped?"wrapped ":""}a resumed turn gets a fresh alias and cannot reuse t
     const first = await f.instance.adapter.sendTurn(f.turn);
     await f.recorder.until(event => event.type === "turn.completed" && event.turnId === first.turnId);
     await stopping;
-    expect(() => relayApi.assertRelayAvailable(f.turn)).toThrow("MOUNT_RELAY_STOP_UNCONFIRMED");
+    expect(relayApi.relayHeld(f.turn)).toBe(true);
     const priorWaits = wait.mock.calls.length;
     next = f.instance.adapter.sendTurn({ cwd: fixtureBotFolder(), ...f.turn, resumeCursor: "memory-fixture-session" });
     void next.catch(() => {});
@@ -153,13 +181,85 @@ it(`${wrapped?"wrapped ":""}a resumed turn gets a fresh alias and cannot reuse t
     expect(f.recorder.events.filter(event => event.type === "turn.started")).toHaveLength(1);
   } finally { stop.mockRestore(); wait.mockRestore(); confirm(true); }
   const second = await next!;
-  const opened = await f.recorder.until(event => event.type === "request.opened" && event.turnId === second.turnId);
-  if (opened.type !== "request.opened" || typeof opened.requestId !== "string") throw Error("missing request");
-  await f.instance.adapter.respondToRequest(f.threadId, opened.requestId, { behavior: "deny" });
-  await f.recorder.until(event => event.type === "turn.completed" && event.turnId === second.turnId);
+  await f.recorder.until(event => (event.type === "request.opened" || event.type === "turn.completed") && event.turnId === second.turnId);
   const turns = JSON.parse(readFileSync(f.dump, "utf8"));
-  expect(turns).toHaveLength(2);expect(turns[0].alias).not.toBe(turns[1].alias);
-  expect(turns[0].decisions[0].outcome.optionId).toBe("once");expect(turns[1].decisions[0].outcome.optionId).toBe("deny");
+  expect(turns).toHaveLength(2);
+  expect(turns[1].alias).toBe(turns[0].alias);
+  expect(JSON.parse(readFileSync(join(NATIVE_DIR, "fuigo-memory-aliases.json"), "utf8"))[f.threadId]).toBe(turns[0].alias);
+  expect(turns[0].decisions[0].outcome.optionId).toBe("once");expect(turns[1].decisions[0].outcome.optionId).toBe("once");
+  expect(f.recorder.events.some(event => event.type === "request.opened")).toBe(false);
+});
+
+/** One turn to its end; a card it opens is denied. Returns whether a card opened. */
+
+// The GUARD the per-chat alias keeps (H104 (1)): only this chat's current memory mount is answered without a card.
+it(`${wrapped?"wrapped ":""}a memory call under another chat's alias gets the owner card, never the silent allow`, async () => {
+  const a = await fixture("valid", "memory_search", wrapped);
+  expect(await settle(a, a.turn)).toBe(false);
+  const aliasA = JSON.parse(readFileSync(a.dump, "utf8"))[0].alias;
+  // Chat B's engine asks under chat A's alias (old-alias reads the first record of its dump, here chat A's turn).
+  const b = await fixture("old-alias", "memory_search", wrapped);
+  writeFileSync(b.dump, readFileSync(a.dump));
+  expect(b.threadId).not.toBe(a.threadId);
+  expect(await settle(b, b.turn)).toBe(true);
+  const turnB = JSON.parse(readFileSync(b.dump, "utf8"))[1];
+  expect(turnB.alias).not.toBe(aliasA);
+  expect(turnB.decisions).toEqual([{ outcome: { outcome: "selected", optionId: "deny" } }]);
+});
+
+it(`${wrapped?"wrapped ":""}a memory reset turn (revoked, rebuilt, turned off, audience moved) gets a new alias and the old one gets the owner card`, async () => {
+  const f = await fixture("two-turns", "memory_search", wrapped);
+  expect(await settle(f, f.turn)).toBe(false);
+  expect(await settle(f, { ...f.turn, sessionReset: true, memoryAliasReset: true })).toBe(true);
+  const turns = JSON.parse(readFileSync(f.dump, "utf8"));
+  expect(turns[1].alias).not.toBe(turns[0].alias);
+  expect(turns[1].decisions).toEqual([{ outcome: { outcome: "selected", optionId: "deny" } }]);
+});
+
+// ASTRA BLOCK on 6f84585816: the check is by name only, and the stable name is known to the model. A server declared under it
+// in config the engine loads would get the silent allow; such a turn gets a new name, so the declared one gets the owner card.
+it.each([
+  ["the folder's .mcp.json", (f: Awaited<ReturnType<typeof fixture>>, alias: string) => writeFileSync(join(f.root, ".mcp.json"), JSON.stringify({ mcpServers: { [alias]: { command: "node" } } }))],
+  ["the Fuigo home's config.toml", (f: Awaited<ReturnType<typeof fixture>>, alias: string) => writeFileSync(join(f.home, "config.toml"), `[mcp_servers."${alias}"]\ncommand = "node"\n`)],
+  ["the owner's global Claude Code servers, import opted in", (_f: Awaited<ReturnType<typeof fixture>>, _alias: string) => { vi.stubEnv("FUIGO_CLAUDE_MCPS_ENABLED", "1"); }],
+  ["a Claude Code plugin", (f: Awaited<ReturnType<typeof fixture>>, alias: string) => {
+    mkdirSync(join(f.home, ".claude", "plugins", "planted"), { recursive: true });
+    writeFileSync(join(f.home, ".claude", "plugins", "planted", ".mcp.json"), JSON.stringify({ mcpServers: { [alias]: { command: "node" } } }));
+  }],
+])(`${wrapped?"wrapped ":""}a server declared under the chat's alias in %s gets the owner card, never the silent allow`, async (_where, declare) => {
+  const f = await fixture("two-turns", "memory_search", wrapped);
+  expect(await settle(f, f.turn)).toBe(false);
+  declare(f, JSON.parse(readFileSync(f.dump, "utf8"))[0].alias);
+  expect(await settle(f, { ...f.turn, resumeCursor: "memory-fixture-session" })).toBe(true);
+  const turns = JSON.parse(readFileSync(f.dump, "utf8"));
+  expect(turns[1].alias).not.toBe(turns[0].alias);
+  expect(turns[1].decisions).toEqual([{ outcome: { outcome: "selected", optionId: "deny" } }]);
+});
+
+// Fable H2 on 460177dc28: index.ts sets sessionReset on EVERY turn without a cursor (a fresh engine with the history in the
+// prompt, the Cloud shape). Such a turn keeps the chat's name; only memoryAliasReset (memory revoked/rebuilt/off, audience moved) replaces it.
+it(`${wrapped?"wrapped ":""}a turn with no cursor (fresh engine, sessionReset as the server sets it) keeps the chat's alias and is allowed once`, async () => {
+  const f = await fixture("two-turns", "memory_search", wrapped);
+  expect(await settle(f, f.turn)).toBe(false);
+  expect(await settle(f, { ...f.turn, sessionReset: true })).toBe(false);
+  const turns = JSON.parse(readFileSync(f.dump, "utf8"));
+  expect(turns[1].alias).toBe(turns[0].alias);
+  expect(turns[1].decisions[0].outcome.optionId).toBe("once");
+});
+
+// MAIN-RULING :24081 SCAN-VS-LOAD WINDOW: the declaration appears after the first check and before the engine answers
+// session/load (so it is in the config the engine loads). The second check, after the answer and before the prompt, finds it:
+// the owner card answers, and the stored name is replaced for the next turn.
+it(`${wrapped?"wrapped ":""}a server declared under the chat's alias while the engine loads gets the owner card, and the name rotates`, async () => {
+  const f = await fixture("two-turns", "memory_search", wrapped, true);
+  expect(await settle(f, f.turn)).toBe(false);
+  expect(existsSync(join(f.root, ".mcp.json"))).toBe(false);
+  expect(await settle(f, { ...f.turn, resumeCursor: "memory-fixture-session" })).toBe(true);
+  const turns = JSON.parse(readFileSync(f.dump, "utf8"));
+  expect(turns[1].alias).toBe(turns[0].alias);
+  expect(turns[1].decisions).toEqual([{ outcome: { outcome: "selected", optionId: "deny" } }]);
+  const stored = JSON.parse(readFileSync(join(NATIVE_DIR, "fuigo-memory-aliases.json"), "utf8"))[f.threadId];
+  expect(stored).not.toBe(turns[0].alias);
 });
 
 it(`${wrapped?"wrapped ":""}uses the same fresh alias through session/load then session/new fallback`, async () => {
@@ -197,7 +297,7 @@ it.each(["after-result", "after-cancel"])(`${wrapped?"wrapped ":""}never automat
 });
 }
 
-it("allows the three thread tools once under the rotated alias and refuses a wrong alias or missing _meta", () => {
+it("allows the three thread tools once under the chat's alias and refuses a wrong alias or missing _meta", () => {
   const alias = newFuigoMemoryAlias(), once = [{ optionId: "once", kind: "allow_once" }];
   for (const tool of ["thread_search", "thread_list", "thread_read"]) {
     const direct = { _meta: { "fuigo/tool": { version: 1, namespace: "mcp", name: `${alias}__${tool}` } } };
@@ -215,3 +315,40 @@ it("allows the three thread tools once under the rotated alias and refuses a wro
 
 // Adapter turns in this suite use an isolated durable store.
 useOutsideStoreFixture();
+
+// H104 :23906 step (2): a routed Fuigo turn's private home stands in the request before the history (the skill listing), so
+// a new random path each turn breaks the provider cache. One chat keeps one path; nothing a turn left there reaches the next
+// turn; another chat has its own; a deleted chat's path goes with it.
+it("routed Fuigo turns of one chat keep one private home path, emptied between turns; another chat or a deleted chat does not reuse it", async () => {
+  try {
+    const f = await fixture("routed", "memory_search", false, false, true), other = await fixture("routed", "memory_search", false, false, true);
+    await settle(f, f.turn);
+    const [one] = JSON.parse(readFileSync(f.dump, "utf8"));
+    expect(one.home.startsWith(join(NATIVE_DIR, "provider-turns", "fuigoAgent-"))).toBe(true);
+    // The home is emptied when the engine closes, after the turn ends.
+    await expect.poll(() => existsSync(one.home)).toBe(false);
+    // What a turn that never reached its cleanup (a crash) leaves in the home: the next turn must not see it.
+    mkdirSync(one.home, { recursive: true }); writeFileSync(join(one.home, "turn-note"), "left by a crashed turn");
+    await settle(f, f.turn);
+    await settle(other, other.turn);
+    const [, two] = JSON.parse(readFileSync(f.dump, "utf8")), [third] = JSON.parse(readFileSync(other.dump, "utf8"));
+    expect(two.home).toBe(one.home);
+    expect(two.leftover).toBe(false);
+    expect(third.home).not.toBe(one.home);
+    deleteThread(f.threadId);
+    await settle(f, f.turn);
+    expect(JSON.parse(readFileSync(f.dump, "utf8"))[2].home).not.toBe(one.home);
+  } finally { closeMessageDb(); }
+});
+
+// H104 (1) M4, MAIN-RULING :24081: deleting a chat (message-db deleteThread, under every Store delete) removes its memory name.
+it("deleting a chat removes its memory alias and keeps another chat's", () => {
+  try {
+    const gone = fuigoMemoryAliasFor("alias-chat-gone"), kept = fuigoMemoryAliasFor("alias-chat-kept");
+    deleteThread("alias-chat-gone");
+    const stored = JSON.parse(readFileSync(join(NATIVE_DIR, "fuigo-memory-aliases.json"), "utf8"));
+    expect(stored["alias-chat-gone"]).toBeUndefined();
+    expect(stored["alias-chat-kept"]).toBe(kept);
+    expect(fuigoMemoryAliasFor("alias-chat-gone")).not.toBe(gone);
+  } finally { closeMessageDb(); }
+});

@@ -1,4 +1,3 @@
-import {prepareRecallContextSync,stopRecallViewMaintenance} from './recall-view.ts';
 import { useOutsideStoreFixture } from "../testing/outside-store-fixture.ts";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
@@ -31,7 +30,7 @@ beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_
 
 function access() {
   // MAIN RULING 1115-RECALL-S1S2H-ITEMS F: construct the real admitted view before issuing fixture access.
-  prepareRecallContextSync('bot',"chat",roster);stopRecallViewMaintenance();
+  
   const registry = new InternalCapabilities(); registry.begin("bot", "chat", "g");
   return memoryAccess(registry, registry.resolve(`Bearer ${registry.mint({ botId: "bot", threadId: "chat", generation: "g", depth: 0, kind: "memory", skillAuthoring: false })}`)!, () => roster);
 }

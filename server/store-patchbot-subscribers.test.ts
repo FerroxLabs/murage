@@ -20,7 +20,7 @@ function visit(node: ts.Node) {
   ts.forEachChild(node, visit);
 }
 visit(tree);
-const markers = ["listener()", "browserBusyStates", "directRuns.recheck", "change.botId === bot.id", "threadVersions.note", "broadcastBot", "wakesActivitySnooze", "drainHeldContinuations", "telegram.revalidateTarget", "slackRequiresRevoke", "discordRequiresRevoke", "whatsapp.pause", "store.onChange(listener)"];
+const markers = ["listener()", "browserBusyStates", "directRuns.recheck", "change.botId === bot.id", "threadVersions.note", "broadcastBot", "wakesActivitySnooze", "drainHeldContinuations", "telegram.revalidateTarget", "slackRequiresRevoke", "discordRequiresRevoke", "whatsapp.pause", "store.onChange(listener)", "wakeLoopWatch"];
 function subscriber(marker: string, scope: Record<string, unknown>): (change: StoreChange) => void {
   const matches = callbacks.filter(callback => callback.includes(marker));
   expect(matches, marker).toHaveLength(1);
@@ -136,14 +136,39 @@ it("held continuations still drain in a microtask for the changed bot", async ()
 
 it("Telegram revalidates its chosen Chief on the metadata event", () => {
   const { patch } = world(), revalidateTarget = vi.fn(async () => {});
-  patch(subscriber("telegram.revalidateTarget", { telegram: { revalidateTarget } }));
+  patch(subscriber("telegram.revalidateTarget", { telegram: { revalidateTarget }, chiefTransferHolds: () => false }));
   expect(revalidateTarget).toHaveBeenCalledOnce();
+});
+
+it("a held Chief transfer keeps Telegram from revalidating its target on the metadata event (a9cb25e7c0)", () => {
+  const { patch } = world(), revalidateTarget = vi.fn(async () => {}), holds = vi.fn(() => true);
+  patch(subscriber("telegram.revalidateTarget", { telegram: { revalidateTarget }, chiefTransferHolds: holds }));
+  expect(revalidateTarget).not.toHaveBeenCalled();
+  expect(holds).toHaveBeenCalledWith("telegram");
+});
+
+it("the loop stall watch wakes on a bot metadata change and ignores messages (3be41bff9f)", () => {
+  const { bot, patch } = world(), wakeLoopWatch = vi.fn();
+  const callback = subscriber("wakeLoopWatch", { wakeLoopWatch });
+  patch(callback);
+  expect(wakeLoopWatch).toHaveBeenCalledOnce();
+  callback({ type: "message", threadId: bot.threadId, message: {} } as StoreChange);
+  expect(wakeLoopWatch).toHaveBeenCalledOnce();
+});
+
+it.each(["slack", "discord", "whatsapp"])("a held Chief transfer keeps %s from pausing when its chosen Chief changes (a9cb25e7c0)", channel => {
+  const { store, patch } = world(), pause = vi.fn(async () => {}), holds = vi.fn(() => true);
+  const cfg = { [channel]: { targetBotId: "former-chief" } };
+  const scope = { store, cfg, [channel]: { pause }, [`${channel}RequiresRevoke`]: true, chiefTransferHolds: holds };
+  patch(subscriber(channel === "whatsapp" ? "whatsapp.pause" : `${channel}RequiresRevoke`, scope));
+  expect(pause).not.toHaveBeenCalled();
+  expect(holds).toHaveBeenCalledWith(channel);
 });
 
 it.each(["slack", "discord", "whatsapp"])("%s pauses when its chosen Chief changes, and retains the current Chief", channel => {
   const { store, bot, patch } = world(), pause = vi.fn(async () => {});
   const cfg = { [channel]: { targetBotId: "former-chief" } };
-  const scope = { store, cfg, [channel]: { pause }, [`${channel}RequiresRevoke`]: true };
+  const scope = { store, cfg, [channel]: { pause }, [`${channel}RequiresRevoke`]: true, chiefTransferHolds: () => false };
   patch(subscriber(channel === "whatsapp" ? "whatsapp.pause" : `${channel}RequiresRevoke`, scope));
   expect(pause).toHaveBeenCalledOnce();
   // The channel's configured target still names the live Chief: keep it running.

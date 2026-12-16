@@ -57,7 +57,11 @@ export function AttentionCard({ item, onAnswered, refreshing = false, replyTypin
     document.addEventListener("focusin", onFocusIn, true); document.addEventListener("pointerdown", onPointerDown, true);
     return () => { document.removeEventListener("focusin", onFocusIn, true); document.removeEventListener("pointerdown", onPointerDown, true); intent.current = null; };
   }, []);
-  useEffect(() => { setError(""); }, [item.actionToken, item.openToken]);
+  // SU12: a refused Allow/Deny/Reply/Open re-reads the card (`onAnswered`), and the read mints fresh single-use tokens, so the buttons come back.
+  // The refusal line outlives that one re-read; any other new token clears it.
+  const keepError = useRef(false);
+  useEffect(() => { if (keepError.current) { keepError.current = false; return; } setError(""); }, [item.actionToken, item.openToken]);
+  const refused = (reason?: string) => { keepError.current = true; setError(refusalMessage(reason)); onAnswered(); };
   const replyId = useId(), remainingId = useId();
   const reply = cleanAttentionText(text);
   const answer = async (action: "allow" | "deny" | "reply") => {
@@ -70,8 +74,8 @@ export function AttentionCard({ item, onAnswered, refreshing = false, replyTypin
     const owns = () => mounted.current && itemNow.current.actionToken === token;
     try {
       const result = await bridge.act(token, action, action === "reply" ? reply : undefined);
-      if (result.ok) { intent.current = null; onDraft?.(null); onAnswered(); } else if (owns()) setError(refusalMessage(result.reason));
-    } catch { if (owns()) setError(refusalMessage()); } finally { setBusy(false); }
+      if (result.ok) { intent.current = null; onDraft?.(null); onAnswered(); } else if (owns()) refused(result.reason);
+    } catch { if (owns()) refused(); } finally { setBusy(false); }
   };
   const open = async () => {
     const now = itemNow.current;
@@ -81,8 +85,8 @@ export function AttentionCard({ item, onAnswered, refreshing = false, replyTypin
     const owns = () => mounted.current && itemNow.current.openToken === token;
     try {
       const result = await window.attentionWindow.open(token);
-      if (!result.ok && owns()) setError(refusalMessage(result.reason));
-    } catch { if (owns()) setError(refusalMessage()); }
+      if (!result.ok && owns()) refused(result.reason);
+    } catch { if (owns()) refused(); }
   };
   const startReply = async () => {
     if (refreshing) return;

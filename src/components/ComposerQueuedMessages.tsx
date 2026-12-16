@@ -34,6 +34,8 @@ export interface QueuedComposerItem {
   sending?: boolean;
   /** The bot or room could not start this message: the words wait for "Send again" or "Dismiss". */
   refused?: { notice: SendNoticeCode };
+  /** Accepted and waiting, with a word from the server about it (the server is restarting: saved, runs when it is back). */
+  saved?: { notice: SendNoticeCode };
 }
 
 /** Waiting for the next turn: what the count row counts and Inject now names. */
@@ -61,6 +63,7 @@ export function QueuedComposerMessages({
   const refused = items.filter((item) => item.refused);
   const sending = items.filter((item) => item.sending && !item.refused);
   const waiting = items.filter(isWaitingQueued);
+  const saved = waiting.find((item) => item.saved)?.saved;
   return (
     <div
       className="mb-2 flex max-h-[25dvh] w-full flex-col gap-1.5 overflow-y-auto overscroll-contain px-1"
@@ -71,6 +74,12 @@ export function QueuedComposerMessages({
       {refused.map((item) => refusedQueuedRow(item, onCancel, onResend))}
       {sending.map((item) => <QueuedComposerRow key={item.queueId} item={item} />)}
       {waiting.length > 0 && <WaitingQueued items={waiting} onCancel={onCancel} phone={phone} initialExpanded={initialExpanded} initialOpenId={initialOpenId} />}
+      {/* under the queued chip, folded or not, as the refused row carries its reason */}
+      {saved && (
+        <div role="status" className="flex justify-end px-1 text-[11px] text-ink-secondary/75" data-testid="saved-send">
+          <span className="max-w-[28rem]">{sendNoticeText(saved.notice)}</span>
+        </div>
+      )}
     </div>
   );
 }

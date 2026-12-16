@@ -30,7 +30,8 @@ import { writeSectionContext } from "./section-context.ts";
 import { standingContextParts } from "./standing-context.ts";
 import { Store } from "./store.ts";
 import { ensureWorkspace } from "./workspace.ts";
-import { appendMessage } from "./message-db.ts";
+import { appendMessage, directTurnReadmitted } from "./message-db.ts";
+import { storedSender } from "./bot-read.ts";
 import { workingContextPrompt } from "./working-context.ts";
 import { venueTurnBlock } from "./venue-awareness.ts";
 import { joiningBriefLayer, projectBoardLayer, projectBriefLayer, projectSummaryLayer } from "./project-layers.ts";
@@ -283,12 +284,13 @@ describe("every registered owner-only surface", () => {
     const section = source.slice(from, end);
     return ts.transpileModule(`globalThis.section = async function (bot, text, opts, surfacesForOwner) {\n${section}\n  dispatched.push(threadId);\n  }, (error, phase) => giveBack(run, error, phase));\nreturn run;\n};`, { compilerOptions: { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.None } }).outputText;
   };
-  const admittedContext = (store: unknown, bot: { id: string; threadId: string }, directRuns: IndependentThreadRuns<never>, extra: Record<string, unknown>) => ({
+  const admittedContext = <T>(store: unknown, bot: { id: string; threadId: string }, directRuns: IndependentThreadRuns<T>, extra: Record<string, unknown>) => ({
     Error, Object, Boolean, Set, Map, Promise, structuredClone, process: { platform: "fixture" },
     rebuildOf: undefined, botId: bot.id, threadId: bot.threadId, humanIsOwner: true, directOwnerAudience: true,
-    profile: bot, store, directRuns, MAX_CONCURRENT_BOT_THREADS, DRAFT_ONLY_HANDOFF_REFUSAL: "fixture draft-only refusal",
+    profile: bot, store, storedSender, directRuns, MAX_CONCURRENT_BOT_THREADS, DRAFT_ONLY_HANDOFF_REFUSAL: "fixture draft-only refusal",
     directThreadBusy: wiring(["directThreadBusy"], { store, directRuns }).directThreadBusy,
     spendKeyForSelection: () => null, SpendGateRefusal: class extends Error {}, activeGroupTurnForBot: () => false, isOwnerOrigin: () => true,
+    directRunInputs: new Map<string, readonly string[]>(), directTurnReadmitted,
     ownerSurfacesByThread: new Map(), unattendedMarkAction: () => "keep",
     isAutomationThread: () => false, automationAncestry, phoneAncestry, recordAutomationAncestry,
     admittedRoutineCeilings: new Map(), routinePeerSources: new Map(), conversationCeilings: new Map(),
@@ -299,6 +301,12 @@ describe("every registered owner-only surface", () => {
     staleModelReplacement: () => null, activeProviderSelections: new Map(), fluxSelectionRefusal: () => null,
     engineCommandForTurn: () => null, turnSelection: {}, codexDefaultLine: undefined, routineOrigin: false,
     limitTurns: new LimitTurns(), engineNameOf: () => "Fixture",
+    forgetGateState: () => "open", forgetGateWait: async () => {}, // 50c738b258 (MAIN-RULING :21288): no unfinished forget here, the gate is open
+    startsKeptAtClose: new Set(), // 939d686443 (MAIN-RULING :17654): the fixture app is not closing
+    // routing services the start gained after this fixture (6492e786e0 effort, 8deaab79f6 presence): the fixture engine takes its effort, nobody is present
+    turnEffortRefused: () => false, codexCommandCarriesEffort: () => false, stampCodexEffortSent: () => {}, ownerTurnPresence: new Map(), ownerPresence: { turnBegan: () => () => {} }, modelSignIns: new Map(),
+    // locals the start now computes above this region, at their values for this fixture's plain owner turn (no opts.commsDepth, no memory redispatch, no engine command)
+    commsDepth: 0, engineCommand: null, humanPrincipal: "owner", memoryLastResort: false, messageOnlyFloorOwed: false,
     memoryRefusalCauses: new Map(), directTurnRejectionOwner: () => ({ current: () => true, release: () => {} }), startAdmittedTurn,
     dispatched: [] as string[], giveBack: (run: { threadId: string; generation: string }) => directRuns.release(run),
     ...extra,
@@ -313,7 +321,8 @@ describe("every registered owner-only surface", () => {
     const refused: Record<string, unknown> = admittedContext(store, bot, refusedRuns, { draftOnlySenderInChain: () => true, profile: { ...bot, draftOnly: false } });
     vm.createContext(refused);
     vm.runInContext(js, refused);
-    await expect((refused.section as Function)(structuredClone(bot), "fixture turn", { origin: "desktop", userMessage: { id: "source" } }, true)).rejects.toMatchObject({ code: "draft_only_handoff" });
+    const outcome: unknown = await (refused.section as Function)(structuredClone(bot), "fixture turn", { origin: "desktop", userMessage: { id: "source" } }, true).catch((error: unknown) => error);
+    expect(outcome).toMatchObject({ code: "draft_only_handoff" });
     expect.soft(threadAutomationAncestry(bot.threadId), "late refusal leaves the routine record").toBe(true);
     expect.soft(refusedRuns.forBot(bot.id), "late refusal admits nothing").toHaveLength(0);
     // the accepted owner start writes its record once
@@ -379,27 +388,11 @@ describe("every registered owner-only surface", () => {
     _resetAutomationAncestryForTest();
     const ancestryWrites = vi.fn(recordAutomationAncestry);
     const releases: Array<() => void> = [];
-    const { directThreadBusy } = wiring(["directThreadBusy"], { store, directRuns });
-    const context: Record<string, unknown> = {
-      Error, Object, Boolean, Set, Map, Promise, structuredClone, process: { platform: "fixture" },
-      rebuildOf: undefined, botId: bot.id, threadId: bot.threadId, humanIsOwner: true, directOwnerAudience: true,
-      profile: bot, store, directRuns, directThreadBusy, MAX_CONCURRENT_BOT_THREADS,
+    const context: Record<string, unknown> = admittedContext(store, bot, directRuns, {
       spendKeyForSelection: () => "fixture-key",
       spendGate: { admitStart: () => new Promise(resolve => { releases.push(() => resolve({ ok: true })); }) },
-      SpendGateRefusal: class extends Error {}, activeGroupTurnForBot: () => false, isOwnerOrigin: () => true,
-      ownerSurfacesByThread: audience, unattendedMarkAction: () => "keep",
-      isAutomationThread: () => false, automationAncestry, phoneAncestry, recordAutomationAncestry: ancestryWrites,
-      memoryRefusalCauses: new Map(), directTurnRejectionOwner: () => ({ current: () => true, release: () => {} }), startAdmittedTurn,
-      dispatched: [] as string[], giveBack: () => {},
-      admittedRoutineCeilings: new Map(), routinePeerSources: new Map(), conversationCeilings: new Map(),
-      routineConversationMode: () => null, routinePeerSource: () => undefined, draftOnlySenderInChain: () => false,
-      isUnattended: () => false, isCloudHome: () => false,
-      turnRouting: () => ({ instance: { instanceId: "fixture", driverKind: "codex", models: {}, adapter: { capabilities: {} } } }),
-      openTurnLineage: () => ({}), database, memberTurnId: () => "fixture-turn", promoteLineageThread: () => {},
-      staleModelReplacement: () => null, activeProviderSelections: new Map(), fluxSelectionRefusal: () => null,
-      engineCommandForTurn: () => null, turnSelection: {}, codexDefaultLine: undefined, routineOrigin: false,
-      limitTurns: new LimitTurns(), engineNameOf: () => "Fixture",
-    };
+      ownerSurfacesByThread: audience, recordAutomationAncestry: ancestryWrites,
+    });
     vm.createContext(context);
     vm.runInContext(js, context);
     const start = context.section as (routingBot: typeof bot, text: string, opts: object, surfaces: boolean) => Promise<unknown>;
@@ -436,7 +429,12 @@ describe("every registered owner-only surface", () => {
     // About me and the notebook read that same value
     expect(whole).toMatch(/standingContextParts\(bot, \{[^}]*ownerAudience: surfacesForOwner/);
     // the session a turn resumes is keyed on the explicit bit too
-    expect(whole).toMatch(/turnSessionAudience\([\s\S]{0,200}opts\?\.notOwnerAudience === true/);
+    // (f6e18476c9 moved that key into directSessionAudience; the start hands it its own opts)
+    expect(whole).toMatch(/directSessionAudience\(bot, threadId, opts, turnSender\)/);
+    expect(whole).toContain("const turnSender = userMessage.senderSubject ?? storedSender(store, threadId, opts?.continuationCardId);");
+    const keyFrom = source.indexOf("function directSessionAudience(");
+    expect(keyFrom).toBeGreaterThan(-1);
+    expect(source.slice(keyFrom, source.indexOf("\n}\n", keyFrom))).toMatch(/turnSessionAudience\([\s\S]{0,200}opts\?\.notOwnerAudience === true/);
     // the per-thread record is written once, after the busy and thread-limit refusals
     const writes = [...body.matchAll(/ownerSurfacesByThread\.set\(threadId,surfacesForOwner\)/g)].map(match => match.index!);
     expect(writes).toHaveLength(1);

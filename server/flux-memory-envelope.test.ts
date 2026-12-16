@@ -6,7 +6,6 @@ import { fixtureBotFolder } from "./testing/bot-folder-fixture.ts";
 // Flux memory envelope (lane 2.2): shape, 8 KB item-boundary cut, sha256, one memory block per turn
 // in every case, response header read and recorded. The wire runs through the real openai-chat
 // runtime behind the memory adapter against a stub fetch standing in for Flux (no real key).
-import { createHash } from "node:crypto";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -15,8 +14,8 @@ import { ensureDirs } from "./config.ts";
 import type { ProviderInstance, SendTurnInput } from "./contracts.ts";
 import { createOpenAIChatRuntime } from "./drivers/openai-chat.ts";
 import {
-  FLUX_FALLBACK_MAX_BYTES, buildFluxMemoryEnvelope, clearFluxMemoryReports, cutRecallAtItemBoundary, fluxEnvelopeApplies,
-  fluxExternalMemoryOn, fluxMemoryReportFor, fluxMemorySettingState, readFluxMemoryResponse, setFluxExternalMemory,
+  buildFluxMemoryEnvelope, clearFluxMemoryReports, fluxEnvelopeApplies, fluxEnvelopeForMessages,
+  fluxExternalMemoryOn, fluxMemoryReportFor, fluxMemorySettingState, readFluxMemoryReceipt, setFluxExternalMemory,
 } from "./flux-memory-envelope.ts";
 import { assertNoForbiddenFluxHeaders, fluxMemoryDecision, setFluxMemorySettings } from "./flux-memory-headers.ts";
 import { decorateMemoryInstance } from "./harness/memory-adapter.ts";
@@ -25,35 +24,18 @@ import { recordEvents } from "./testing/events.ts";
 const item = (n: number, text = `fact number ${n}`) => `- m${n} (you said; note) ${JSON.stringify(text)}`;
 const block = (items: string[]) => [MEMORY_REFERENCE_PREAMBLE, MEMORY_REFERENCE_OPEN, ...items, MEMORY_REFERENCE_CLOSE].join("\n");
 const countBlocks = (text: string) => text.split(MEMORY_REFERENCE_OPEN).length - 1;
-const sha = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 
-describe("recall cut", () => {
-  it("keeps a small block whole", () => {
-    const text = block([item(1), item(2)]);
-    expect(cutRecallAtItemBoundary(text)).toEqual({ text, items: 2 });
+// The live Flux contract (board :12391): Flux answers 422 to mode / fallback_recall, so Murage no longer cuts its recall into the
+// envelope (the old "recall cut" cases went with it); its recall stays in the prompt, and the receipt is recorded.
+describe("live envelope", () => {
+  it("is enabled, carries the turn's request_id and required:false, and nothing else", () => {
+    expect(buildFluxMemoryEnvelope("req-1")).toEqual({ enabled: true, request_id: "req-1", new_message_indices: [], required: false });
   });
-  it("cuts an oversized block at an item boundary within 8,192 UTF-8 bytes", () => {
-    const items = Array.from({ length: 200 }, (_, i) => item(i + 1, `${"é".repeat(40)} ${i}`));
-    const cut = cutRecallAtItemBoundary(block(items))!;
-    expect(Buffer.byteLength(cut.text, "utf8")).toBeLessThanOrEqual(FLUX_FALLBACK_MAX_BYTES);
-    expect(cut.items).toBeGreaterThan(0);
-    expect(cut.items).toBeLessThan(200);
-    const lines = cut.text.split("\n");
-    expect(lines.at(-1)).toBe(MEMORY_REFERENCE_CLOSE);
-    expect(lines.filter((line) => line.startsWith("- m"))).toEqual(items.slice(0, cut.items));
-    // one more whole item would not have fit
-    expect(Buffer.byteLength(block(items.slice(0, cut.items + 1)), "utf8")).toBeGreaterThan(FLUX_FALLBACK_MAX_BYTES);
-  });
-  it("is null for an empty block", () => {
-    expect(cutRecallAtItemBoundary("")).toBeNull();
-    expect(buildFluxMemoryEnvelope("")).toEqual({ mode: "on" });
-  });
-  it("sha256 is over the cut text", () => {
-    const envelope = buildFluxMemoryEnvelope(block(Array.from({ length: 150 }, (_, i) => item(i + 1, "x".repeat(60)))));
-    const fallback = envelope.fallback_recall!;
-    expect(envelope.mode).toBe("on");
-    expect(fallback.sha256).toBe(sha(fallback.text));
-    expect(Buffer.byteLength(fallback.text, "utf8")).toBeLessThanOrEqual(FLUX_FALLBACK_MAX_BYTES);
+  it("names the newest user message of the request it rides on", () => {
+    const envelope = buildFluxMemoryEnvelope("req-2");
+    const messages = [{ role: "system" }, { role: "user" }, { role: "assistant" }, { role: "user" }, { role: "assistant" }, { role: "tool" }];
+    expect(fluxEnvelopeForMessages(envelope, messages)).toEqual({ enabled: true, request_id: "req-2", new_message_indices: [3], required: false });
+    expect(fluxEnvelopeForMessages(envelope, [{ role: "system" }]).new_message_indices).toEqual([]);
   });
 });
 
@@ -91,11 +73,14 @@ describe("switch and response headers", () => {
     expect(fluxEnvelopeApplies({ providerRoute: route, engineCommand: {} }, { driverCarries: true })).toBe(false);
     expect(fluxEnvelopeApplies({}, { driverCarries: true })).toBe(false);
   });
-  it("reads x-flux-memory and its reason", () => {
-    expect(readFluxMemoryResponse(new Headers({ "x-flux-memory": "Fallback", "x-flux-memory-reason": "flux-store-slow" }))).toEqual({ source: "fallback", reason: "flux-store-slow" });
-    expect(readFluxMemoryResponse(new Headers({ "x-flux-memory": "flux" }))).toEqual({ source: "flux" });
-    expect(readFluxMemoryResponse(new Headers({ "x-flux-memory": "maybe" }))).toBeUndefined();
-    expect(readFluxMemoryResponse(new Headers())).toBeUndefined();
+  it("reads the x-flux-memory-receipt header: flux only on memory_injected", () => {
+    const receipt = (rows: unknown[]) => new Headers({ "x-flux-memory-receipt": JSON.stringify({ status: "completed", receipts: rows }) });
+    expect(readFluxMemoryReceipt(receipt([{ status: "memory_injected" }, { status: "captured", operation_id: "op" }]))).toEqual({ source: "flux" });
+    expect(readFluxMemoryReceipt(receipt([{ status: "no_memory", code: "memory_account_not_enabled" }]))).toEqual({ source: "none", reason: "memory_account_not_enabled" });
+    expect(readFluxMemoryReceipt(receipt([{ status: "no_memory" }]))).toEqual({ source: "none" });
+    expect(readFluxMemoryReceipt(new Headers({ "x-flux-memory-receipt": "not json" }))).toBeUndefined();
+    expect(readFluxMemoryReceipt(new Headers({ "x-flux-memory": "flux" }))).toBeUndefined();
+    expect(readFluxMemoryReceipt(new Headers())).toBeUndefined();
   });
   it("the response header name is still never sent", () => {
     expect(() => assertNoForbiddenFluxHeaders({ "x-flux-memory": "flux" })).toThrow();
@@ -112,6 +97,7 @@ describe("wire: openai-chat behind the memory adapter", () => {
     ensureDirs();
     clearFluxMemoryReports();
     setFluxExternalMemory(undefined);
+    setFluxMemorySettings({ spaces: true }); // read-back is opt-in until Flux confirms the envelope
     previousFetch = globalThis.fetch;
     sent = [];
     answerHeaders = {};
@@ -152,42 +138,38 @@ describe("wire: openai-chat behind the memory adapter", () => {
     const memoryContext = recall
       ? ({ bundleId: "b1", text: recall, policyRevision: 1, deletionEpoch: 0, tokenCount: 1, recordVersions: [], sourceVersions: [] } as MemoryBundle)
       : undefined;
-    await live.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, text: "question", providerRoute, warmIdentity, ...(memoryContext ? { memoryContext } : {}) });
+    await live.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, text: "question", providerRoute, warmIdentity, fluxReadSpaces: [`bot:${"c".repeat(64)}`], ...(memoryContext ? { memoryContext } : {}) });
     await recorder.until((event) => event.type === "turn.completed");
     recorder.stop();
     const request = sent.at(-1)!;
     const prompt = JSON.stringify(request.body.messages);
-    return { request, prompt, metadata: (request.body.metadata ?? {}) as { flux_memory?: { mode: string; fallback_recall?: { text: string; sha256: string } } } };
+    return { request, prompt, metadata: (request.body.metadata ?? {}) as { flux_memory?: { enabled: boolean; request_id: string; new_message_indices: number[]; required: boolean } } };
   };
 
-  // FLUX-OFF-HEADERS-104 round 2: Flux reads no {mode, fallback_recall} envelope (it strips it and skips memory for the request), so
-  // openai-chat no longer declares fluxEnvelope. Murage's own recall rides in the prompt, and Flux Memory capture runs after the turn.
-  it("default-on with a key: no envelope, Murage's recall in the prompt, exactly one block", async () => {
-    answerHeaders = { "x-flux-memory": "fallback", "x-flux-memory-reason": "flux-store-slow" };
-    const recall = block([item(1), item(2)]);
-    const { request, metadata, prompt } = await turn(recall, fluxRoute);
-    expect(metadata.flux_memory).toBeUndefined();
-    expect(request.body.metadata).toBeUndefined();
-    expect(countBlocks(prompt)).toBe(1);
-    expect(prompt).toContain("fact number 2");
-  });
-
-  it("no envelope, so no Flux memory report is recorded for the turn", async () => {
-    answerHeaders = { "x-flux-memory": "flux" };
-    await turn(block([item(1)]), fluxRoute, "t-flux-src");
-    expect(fluxMemoryReportFor("t-flux-src")).toBeUndefined();
-  });
-
-  it("oversized recall: delivered locally, never sent as metadata", async () => {
-    const items = Array.from({ length: 300 }, (_, i) => item(i + 1, `${"w".repeat(50)} ${i}`));
-    const { metadata, prompt } = await turn(block(items), fluxRoute, "t-big");
-    expect(metadata.flux_memory).toBeUndefined();
+  // 1.0.25 read-back on the live contract: openai-chat sends the envelope with the read header. Murage's own recall stays in the prompt
+  // on every turn (fail-closed: the receipt comes only with the answer); Murage never adds a copy of Flux's injected block.
+  const receiptOf = (rows: unknown[]) => ({ "x-flux-memory-receipt": JSON.stringify({ status: "completed", receipts: rows }) });
+  it("default-on with a key and no receipt yet: the live envelope, and Murage's recall stays as the one block", async () => {
+    const { metadata, prompt, request } = await turn(block([item(1), item(2)]), fluxRoute);
+    const messages = request.body.messages as Array<{ role: string }>;
+    expect(metadata.flux_memory).toEqual({ enabled: true, request_id: expect.any(String), new_message_indices: [messages.map(m => m.role).lastIndexOf("user")], required: false });
     expect(countBlocks(prompt)).toBe(1);
   });
 
-  it("empty recall: no envelope, nothing injected", async () => {
+  it("the receipt is recorded for the turn, and a memory_injected receipt never takes Murage's block off a later turn", async () => {
+    answerHeaders = receiptOf([{ status: "memory_injected" }]);
+    const first = await turn(block([item(1)]), fluxRoute, "t-flux-src");
+    expect(countBlocks(first.prompt)).toBe(1);
+    expect(fluxMemoryReportFor("t-flux-src")?.source).toBe("flux");
+    answerHeaders = receiptOf([{ status: "no_memory" }]);
+    const second = await turn(block([item(2)]), fluxRoute, "t-flux-src");
+    expect(countBlocks(second.prompt)).toBe(1);
+    expect(fluxMemoryReportFor("t-flux-src")?.source).toBe("none");
+  });
+
+  it("empty recall: the live envelope, nothing injected", async () => {
     const { metadata, prompt } = await turn("", fluxRoute, "t-empty");
-    expect(metadata.flux_memory).toBeUndefined();
+    expect(metadata.flux_memory?.enabled).toBe(true);
     expect(countBlocks(prompt)).toBe(0);
   });
 

@@ -1,4 +1,5 @@
 import {copyFileSync,mkdirSync,mkdtempSync,readFileSync,writeFileSync} from "node:fs";
+import {createHash} from "node:crypto";
 import {join} from "node:path";
 import {tmpdir} from "node:os";
 import {DatabaseSync} from "node:sqlite";
@@ -12,6 +13,7 @@ import {APP_SCHEMA_102_ADDITIONS,CARD_TABLES_AFTER_117,SPEECH_TABLES_AFTER_117} 
 import {ADDED_TABLE_LIFECYCLE} from "./added-table-lifecycle.ts";
 import {registeredSnapshotObjects} from "./installation-database-snapshot.ts";
 import {downgradeInstallationMemorySchema} from "./installation-memory-downgrade.ts";
+import {installationRecoveryCommand} from "./installation-recovery-command.ts";
 import {discardInboxProjection} from "./inbox.ts";
 import {haveV101,realV101} from "./testing/pm-sends-v101.ts";
 import {removeTempDirSync} from "./testing/cleanup.ts";
@@ -67,4 +69,22 @@ it("DG1 D shipped 1.0.18 four-case ledger uses DATABASE_SCHEMA_UNSUPPORTED",asyn
  {inspector:"fc3782abe834bb0a62c96437bff78ac4dbd96eeb",case:"notice-only",restoreTables:["restore_boot_wait","restore_holds"],result:{code:"DATABASE_SCHEMA_UNSUPPORTED"}},
  {inspector:"fc3782abe834bb0a62c96437bff78ac4dbd96eeb",case:"both",restoreTables:["restore_boot_wait","restore_holds","restore_job_marks"],result:{code:"DATABASE_SCHEMA_UNSUPPORTED"}}
  ]);
+});
+
+it.each([
+ ["owner_limit_epochs", "('fixture-thread', 1)"],
+ ["owner_limit_applications", "('fixture-source', 'fixture-thread', 1, 'submitted', '{}')"],
+ ["owner_limit_card_epochs", "('fixture-card', 'fixture-thread', 1)"],
+ ["limit_failover_rows", "('fixture-row', 'fixture-send', '{}')"],
+])("DG1 target 13 refuses before touching nonempty %s", async (table, values) => {
+ const {data}=await home();
+ const path=join(data,"messages.db");
+ const db=new DatabaseSync(path);
+ try { db.exec(`INSERT INTO ${table} VALUES ${values}`); } finally { db.close(); }
+ const hash=()=>createHash("sha256").update(readFileSync(path)).digest("hex");
+ const before=hash();
+ const outcome=await installationRecoveryCommand(["memory-downgrade","--data-dir",data,"--to","13"])
+  .then(() => "downgraded", (error: {code?: unknown}) => error.code);
+ expect.soft(outcome).toBe("DOWNGRADE_WORK_PENDING");
+ expect(hash()).toBe(before);
 });

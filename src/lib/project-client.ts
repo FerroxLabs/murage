@@ -38,6 +38,8 @@ export interface ProjectBudget {
 export interface ProjectRead {
   closing?: boolean;
   closeStep?: number | null;
+  /** SR16: a close a restore held; only pressing Close again finishes it (server project-restore-hold.ts) */
+  closeHeld?: true;
   lifecycle: ProjectLifecycle;
   settings: ProjectSettings;
   brief: { version: number; summary: string; doneMeans?: string; rules?: string; whereWorkIs?: Array<{ text: string; path?: string; by: string; at: number; sourceMessageIds?: string[]; stale?: true }> } | null;
@@ -155,9 +157,11 @@ export function createProjectClient(send: Send) {
     } catch (error) {
       const failure = error as { status?: number; body?: ProjectErrorBody; message?: string };
       const status = failure.status;
-      const unavailable = status === undefined || status === 404 || status >= 500;
+      // "Not available yet" fits a read that found nothing. A write that failed (5xx, no answer) says what the server said, or that it could not finish.
+      const unavailable = status === 404 || (body === undefined && (status === undefined || status >= 500));
       const detail = failure.body;
       const reason = unavailable ? projectUnavailable()
+        : status === undefined ? t("projects.client.couldNot")
         : detail?.error === "changed" ? t("projects.client.changed")
         : detail && "reason" in detail && typeof detail.reason === "string" ? detail.reason
         : status === 403 ? t("projects.work.needsApp")
@@ -179,9 +183,12 @@ export function createProjectClient(send: Send) {
     createGoal: (id: string, body: ProjectGoalCreate) => read<{ goal: ProjectGoal }>(`${group(id)}/project/goals`, body),
     goal: (id: string, goalId: string, body: ProjectGoalPatch) => read<{ goal: ProjectGoal }>(`${group(id)}/project/goals/${encodeURIComponent(goalId)}`, body, "PATCH"),
     settings: (id: string, body: { expectedRevision: number; parts: ProjectSettings["parts"] }) => read<{ settings: ProjectSettings }>(`${group(id)}/project/settings`, body, "PATCH"),
+    lead: (id: string, expectedRevision: number, leadBotId: string) => read<{ settings: ProjectSettings }>(`${group(id)}/project/settings`, { expectedRevision, leadBotId }, "PATCH"),
     parallelCards: (id:string,expectedRevision:number,parallelCards:number)=>read<{settings:ProjectSettings}>(`${group(id)}/project/settings`,{expectedRevision,parallelCards},"PATCH"),
     budget: (id:string,body:{budgetId:string;expectedRevision:number;maxWorkMinutes?:number;maxTokens?:number;tz?:string})=>read<{budget:ProjectBudget}>(`${group(id)}/project/budget`,body,"PATCH"),
     roots: (id:string,expectedRevision:number,roots:Array<{path:string;label?:string}>)=>read<{settings:ProjectSettings}>(`${group(id)}/project/work-roots`,{expectedRevision,roots},"PUT"),
+    limit: (id:string,choice:"keep"|"remove")=>read<{choice:"kept"|"removed"}>(`${group(id)}/project/limit`,{choice}),
+    ask: (id:string,choice:"keep-asking"|"ok"|"turn-on")=>read<{choice:"keep-asking"|"ok"|"turn-on"}>(`${group(id)}/project/update-ask`,{choice}),
     profile: (id:string,expectedRevision:number,workProfile:"ask"|"auto-in-roots")=>read<{settings:ProjectSettings}>(`${group(id)}/project/work-profile`,{expectedRevision,workProfile},"PATCH"),
     board: (id: string, options: { archived?: boolean; goal?: string; bot?: string } = {}) => read<ProjectBoardRead>(`${group(id)}/board${query({ archived: options.archived ? 1 : undefined, goal: options.goal, bot: options.bot })}`),
     createCard: (id: string, body: ProjectCardCreate) => read<{ card: ProjectCard }>(`${group(id)}/board/cards`, body),
@@ -193,9 +200,14 @@ export function createProjectClient(send: Send) {
     control: <A extends "pause" | "resume" | "stop">(id: string, action: A) =>
       read<A extends "stop" ? { stopped: { requests: number; turns: number } } : { goal?: ProjectGoal; settings: ProjectSettings }>(`${group(id)}/project/control/${action}`, {}),
     redirect: (id: string, note: { clientId: string; text: string }) => read<{ requestId: string }>(`${group(id)}/project/control/redirect`, note),
-    requests: (id: string, options: { open?: boolean; before?: string; limit?: number } = {}) => read<{ lifecycle: ProjectLifecycle; requests: RoomRequest[] }>(`${group(id)}/requests${query({ open: options.open ? 1 : undefined, before: options.before, limit: options.limit === undefined ? undefined : Math.min(100, Math.max(1, options.limit)) })}`),
+    requests: (id: string, options: { open?: boolean; before?: string; after?: string; limit?: number } = {}) => read<{ lifecycle: ProjectLifecycle; requests: RoomRequest[] }>(`${group(id)}/requests${query({ open: options.open ? 1 : undefined, before: options.before, after: options.after, limit: options.limit === undefined ? undefined : Math.min(100, Math.max(1, options.limit)) })}`),
     cancel: (id: string, requestId: string) => read<{ request: RoomRequest }>(`${group(id)}/requests/${encodeURIComponent(requestId)}/cancel`, {}),
     retry: (id: string, requestId: string, assigneeBotId?: string) => read<{ request: RoomRequest }>(`${group(id)}/requests/${encodeURIComponent(requestId)}/retry`, assigneeBotId ? { assigneeBotId } : {}),
     usage: (id: string, options: { goal?: string; period?: string } = {}) => read<UsageRead>(`${group(id)}/usage${query(options)}`),
   };
+}
+
+/** Close is offered on an open project that is not closing, and on a close a restore held: pressing Close is what finishes it. */
+export function projectCloseOffered(project: Pick<ProjectRead, "lifecycle" | "closing" | "closeHeld"> | null | undefined): boolean {
+  return project?.lifecycle === "open" && (!project.closing || project.closeHeld === true);
 }

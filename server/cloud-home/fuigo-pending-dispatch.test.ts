@@ -9,6 +9,7 @@ import { launchVerificationServer, type VerificationServer } from "../../scripts
 import { CloudSessions } from "../cloud-sessions.ts";
 import { completeRequest, insertRoomRequest } from "../room-requests.ts";
 import { POWER_BLOCK_UNWRAP_SOURCE } from "../testing/power-block-test.ts";
+import { armLockAfterCommit, LOCK_AFTER_COMMIT_SOURCE, lockAfterCommitLog, releaseLockAfterCommit } from "../testing/lock-after-commit.ts";
 
 const origin = "https://home.example.test";
 const notice = "Getting Fuigo ready. Your bots run on Fuigo with your Flux credit. This takes a minute or two. You can keep looking around.";
@@ -52,6 +53,7 @@ for (const roomsQueue of [false, true]) describe(`pending Fuigo dispatch, roomsQ
       env: { NODE_ENV: "test" },
       cloud: { publicOrigin: origin, bootstrapSecret: randomBytes(32).toString("hex") },
       instrumentationSource: `
+        ${LOCK_AFTER_COMMIT_SOURCE}
         ${POWER_BLOCK_UNWRAP_SOURCE}
         import { appendFileSync, existsSync, writeFileSync } from "node:fs";
         import { join } from "node:path";
@@ -186,6 +188,42 @@ for (const roomsQueue of [false, true]) describe(`pending Fuigo dispatch, roomsQ
       }
     } finally { db.close(); }
   }, 30_000);
+
+  // 1.0.25 q1025-settlecrash (ASTRA :14253/:14330, FABLE :14329 HIGH-2): another writer takes the write lock right after the refusal's settle
+  // commits, so the cleanup that settle owes meets it (flushEffects keeps the row owed and answers false). Base 6400bd7066 dropped that false and
+  // nothing flushed the row again: the send stayed cleanup_owed for good. Fixed: that settle waits in the owner line, which flushes it again.
+  it.skipIf(roomsQueue)("a pinned Retry whose refusal cleanup meets a held write lock has it flushed once the lock is released", async () => {
+    const group = await room();
+    const sendId = randomUUID();
+    const release = join(fixture.info.dataDir, `release-${group.threadId}`);
+    writeFileSync(join(fixture.info.dataDir, `hold-${group.threadId}`), "");
+    try {
+      expect((await sendRoom(group, "Keep this turn open too", ready.id)).status).toBe(202);
+      await expect.poll(() => dispatches(group.threadId), { timeout: 10_000 }).toHaveLength(1);
+      expect(await sendRoom(group, "Retry under the lock", pending.id, sendId)).toMatchObject({ status: 202, body: { queued: true } });
+      // a REAL lock (held by a worker until released below) lands right after the refusal settles the pinned send in its room dispatch
+      armLockAfterCommit(fixture.info.dataDir, "^UPDATE send_attempts SET phase='terminal'", 0, "FUIGO-FLUSH", "\\bat (async )?runGroupMemberTurnDispatch ");
+    } finally { writeFileSync(release, ""); }
+    await expect.poll(() => lockAfterCommitLog(fixture.info.dataDir), { timeout: 20_000 }).toContain("taken FUIGO-FLUSH");
+    // the refusal's flush has met the held lock by now; then the lock is let go (well inside the owner line's 30 s)
+    await new Promise(resolve => setTimeout(resolve, 4_000));
+    releaseLockAfterCommit(fixture.info.dataDir, "FUIGO-FLUSH");
+    await expect.poll(() => lockAfterCommitLog(fixture.info.dataDir), { timeout: 10_000 }).toContain("released FUIGO-FLUSH");
+    expect(fixture.child.exitCode).toBe(null);
+    // the turn's later writes met the same lock: the room's own handler answers the owner in the owner line (DESIGN-BUSYQUEUE-1025 P-6)
+    await waitIdle(group);
+    const owed = () => {
+      const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { readOnly: true });
+      try {
+        return {
+          send: db.prepare("SELECT phase, terminal_outcome, cleanup_owed FROM send_attempts WHERE send_id=?").get(sendId),
+          rows: db.prepare("SELECT kind FROM turn_cleanup_owed WHERE thread_id=? AND status='pending'").all(group.threadId).length,
+        };
+      } finally { db.close(); }
+    };
+    // the settle's cleanup is flushed after the release: nothing of the send is left owed
+    await expect.poll(owed, { timeout: 15_000 }).toEqual({ send: { phase: "terminal", terminal_outcome: "failed", cleanup_owed: 0 }, rows: 0 });
+  }, 90_000);
 
   it("Retry on a terminal member request settles the new request and skips its pending member", async () => {
     const group = await room();

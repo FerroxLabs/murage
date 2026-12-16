@@ -6,6 +6,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import { launchVerificationServer, runControlMurage } from '../scripts/control-murage.ts';
+import { desktopMessages } from './testing/desktop-messages.ts';
 for(const venue of ['bot','channel'] as const)for(const cause of ['double-revoke','selective-drop','unknown-write','scope-denied','no-tools'] as const)it(`S1-T2/T11/T12 ${venue} ${cause}`,async()=>{
  const instrumentationSource=`
   const {registerHooks}=await import('node:module');
@@ -63,9 +64,9 @@ for(const venue of ['bot','channel'] as const)for(const cause of ['double-revoke
    expect(system).toContain('Fixture persona');
    expect(shape).toEqual({tools:[],...(venue==='bot'?{transcript:[]}:{}),resumed:false,recall:'withheld',memoryFree:true,prepared:[]});
    expect(requests[0].tools).not.toContain('agents');expect(requests[0].prepared).not.toContain('agents');
-   expect([...log.matchAll(/turn dispatch recall=(\w+) thread=/g)].map(match=>match[1])).toEqual(['withheld']);
+   expect([...log.matchAll(/turn dispatch recall=([\w-]+) thread=/g)].map(match=>match[1])).toEqual(['rebuilt-no-memory']);
    expect((log.match(/\[memory\] starting turn without recalled memory /g)??[])).toHaveLength(1);
-   const rows=await run(['messages',...destination,'--limit','30']);const shown=JSON.stringify(rows);
+   const rows=await desktopMessages(fixture,destination,30);const shown=JSON.stringify(rows);
    expect(shown).toContain('Fixture reply.');expect(shown.split('Fixture reply.')).toHaveLength(2);
    expect(shown).not.toContain('still being prepared');expect(shown).not.toMatch(/could not start this reply|couldn't start this reply/i);
   }else{
@@ -76,7 +77,7 @@ for(const venue of ['bot','channel'] as const)for(const cause of ['double-revoke
     expect(requests).toHaveLength(1);expect(requests[0].system).toContain('Fixture persona');expect(requests[0].tools).not.toContain('memory');
     expect(requests[0].recall).toBe('withheld');expect(requests[0].memoryFree).toBeUndefined();expect(attempts).toBe(1);
    }
-   const rows=await run(['messages',...destination,'--limit','30']);
+   const rows=await desktopMessages(fixture,destination,30);
    expect(JSON.stringify(rows)).toContain(cause==='scope-denied'?'MEMORY_SCOPE_DENIED':'This reply is still being prepared, so this message was not sent. Send it again in a moment.');
   }
  }finally{await fixture.close();}

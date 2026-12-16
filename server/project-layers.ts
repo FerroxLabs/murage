@@ -277,7 +277,8 @@ export function withProjectStatus(transcript: string, status: string): string {
  * pointer to project_read_messages is paid for inside the budget. `earlier`
  * is how many messages were already outside the window. `onKept`, when given, hears the index (into `lines`) of every line that stays in
  * the result WHOLE: a clipped line may keep no words of its own (only its label or the cut marker), so it is never reported (fail closed). */
-export function fitProjectTranscript(lines: readonly string[], earlier: number, maxBytes: number, pinnedPrefix: string, atLeast = false, onKept?: (index: number) => void): string {
+export function fitProjectTranscript(lines: readonly string[], earlier: number, maxBytes: number, pinnedPrefix: string, atLeast = false, onKept?: (index: number) => void,
+  continuation?: { retained: ReadonlySet<number>; render: (text: string) => void }): string {
   const pointer = (hidden: number) => atLeast
     ? `[At least ${hidden} earlier ${hidden === 1 ? "message is" : "messages are"} not shown here: use ${murageTool("project_read_messages")} to read them.]`
     : `[${hidden} earlier ${hidden === 1 ? "message is" : "messages are"} not shown here: use ${murageTool("project_read_messages")} to read them.]`;
@@ -305,6 +306,8 @@ export function fitProjectTranscript(lines: readonly string[], earlier: number, 
     }
   }
   if (onKept) for (const index of keptAt) if (!clipped.has(index)) onKept(index);
+  if (continuation) continuation.render([...(hidden > 0 ? [pointer(hidden)] : []),
+    ...kept.filter((_, i) => !continuation.retained.has(keptAt[i]!))].join("\n"));
   if (hidden > 0) kept.unshift(pointer(hidden));
   return kept.join("\n");
 }

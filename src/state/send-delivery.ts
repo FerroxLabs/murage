@@ -1,17 +1,13 @@
 // A send the person has made is theirs until the server has acknowledged it.
 //
-// The composer keeps the words until the acknowledgement (see Composer.tsx); the
-// outbox only lets a reload carry on delivering. It uses localStorage when it can
-// and works without it. Delivery posts with the
-// stable sendId (the server reserves each sendId durably, so a repeat never
-// runs the words twice). The outbox entry leaves only when the server answered
-// (accepted, queued or delivered) or refused for good. A dropped connection,
-// a timeout or a server error is NOT a refusal: the line stays on screen as
-// "Sending" and delivery is tried again, with the same sendId.
+// A draft owns its words while the outbox carries its delivery. Undrafted
+// calls and manual retries use the outbox and the composer's failed-send list
+// as their durable handoff. Every POST keeps the sendId the server dedupes.
 
 import type { ResendAction, SendActionTarget, ScopedTurnStop } from "../../shared/help-turn-state";
 import type { Attachment } from "@/lib/composer-attachments";
 import { t } from "@/lib/i18n";
+import { draftAllowed, forgetDeletedDrafts, sendBelongsTo, type DeletedDraftOwner, OLD_OUTBOX_KEY, OUTBOX_KEY, unsignedRow, unclaimedKeptSend, writeUndraftedOutbox, type claimKeptLines, type KeptSendWords } from "../lib/drafts";
 
 export interface OutboxDraft {
   draftId: string;
@@ -54,10 +50,15 @@ export interface OutboxEntry {
   sendAction?: ResendAction;
   /** Help runs as one isolated owner turn, including after reload. */
   noSteer?: boolean;
+  /** TEACH-ENTRY D9.2: this client drew a Teach card under the message; the server adds its note only on its own match. */
+  teachCard?: true;
   /** Maintenance never expires an acknowledged local save. */
   indexing?: boolean;
-  /** Scope undrafted Help/actions to the signed-in account. */
+  /** Scope kept words and undrafted Help/actions to the originating owner. */
   account?: string;
+  keep?: KeptSendWords;
+  givenUp?: true;
+  retireLine?: true;
   /** The restore generation the chip carried: Send again presents it, and the server runs a held send only for the newest restore's. */
   restoreGen?: string;
   /** The stop token the chip carried: the server runs a stopped send only for a press made after that Stop. */
@@ -79,19 +80,15 @@ export type SendOutcome = "acked" | "refused" | "failed" | "cancelled";
 /** The draft records (lib/drafts.ts draftJournal): a drafted entry lives in its record, never in the outbox key. */
 export interface OutboxJournal {
   entries(): OutboxEntry[];
-  classify(entry: { sendId: string; draft?: { draftId?: unknown } }): "record" | "undrafted";
+  classify?(entry: { sendId: string; draft?: { draftId?: unknown } }): "record" | "undrafted";
   holds(entry: OutboxEntry): boolean;
   settle(entry: OutboxEntry, outcome: SendOutcome): Promise<boolean>;
   bump(entry: OutboxEntry): Promise<void>;
   /** Calls `settle` once, when attempt (sendId, attemptId) is no longer its record's send in flight (any tab). */
   watch?(entry: OutboxEntry, settle: (outcome: SendOutcome | "gone") => void): () => void;
-  /** The draft a 1.0.4 entry carries, kept as `legacyDraft` when it is taken over undrafted. */
-  legacyOwner?(entry: OutboxEntry): OutboxEntry["legacyDraft"];
-  /** That entry settled: `done` runs once its draft has taken the outcome (on disk); until then the entry stays. */
-  settleLegacy?(entry: OutboxEntry, outcome: SendOutcome, done: () => void): Promise<boolean>;
+
 }
 
-const KEY = "murage-send-outbox";
 /** Unresolved sends the outbox holds. Every entry here is unresolved (a resolved one
  * has already left), so past this a new send is refused and its words stay in the
  * composer; nothing the person already sent is ever evicted. */
@@ -100,101 +97,235 @@ export const MAX_OUTBOX_ENTRIES = 50;
 export const ATTEMPT_TIMEOUT_MS = 45_000;
 /** After this long without any answer the send is given back to the person to resend. */
 export const OUTBOX_GIVE_UP_MS = 10 * 60 * 1000;
+/** An attempt out longer than this, or a send waiting to retry after a network failure or a timed-out attempt, reads as a slow connection. */
+export const SLOW_AFTER_MS = 8_000;
 const RETRY_DELAYS_MS = [2_000, 5_000, 15_000, 30_000, 60_000];
 
 function isEntry(value: unknown): value is OutboxEntry {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const e = value as Record<string, unknown>;
-  return typeof e.sendId === "string" && (e.kind === "bot" || e.kind === "group") && typeof e.threadId === "string"
+  const keep = e.keep as Partial<KeptSendWords> | undefined;
+  return (e.account === undefined || (typeof e.account === "string" && !!e.account)) && typeof e.sendId === "string" && (e.kind === "bot" || e.kind === "group") && typeof e.threadId === "string"
     && typeof e.text === "string" && typeof e.at === "number" && typeof e.attempts === "number"
-    && (e.kind === "bot" ? typeof e.botId === "string" : typeof e.groupId === "string");
+    && (e.kind === "bot" ? typeof e.botId === "string" : typeof e.groupId === "string")
+    && (keep === undefined || (keep && typeof keep.draftId === "string" && typeof keep.text === "string"
+      && (e.account === undefined || (typeof e.account === "string" && !!e.account))
+      && (keep.channelMode === undefined || keep.channelMode === "chat" || keep.channelMode === "goal")
+      && (keep.responderId === undefined || typeof keep.responderId === "string")
+      && (keep.claimPermit === undefined || typeof keep.claimPermit === "string")
+      && (keep.lineAccount === undefined || typeof keep.lineAccount === "string")));
 }
 
-export function createOutbox(storage: OutboxStorage | undefined, journal?: OutboxJournal, account?: () => string | undefined) {
-  // Undrafted entries only (engine commands, calls, onboarding, the chip's Send again): kept exactly as before, with
-  // this memory cache standing in when storage refuses writes.
-  let memory: OutboxEntry[] | null = null;
-  const read = (): OutboxEntry[] => {
-    if (memory) return memory;
-    let parsed: unknown;
-    try { parsed = storage ? JSON.parse(storage.getItem(KEY) ?? "[]") : []; } catch { parsed = []; }
-    const entries = Array.isArray(parsed) ? parsed.filter(isEntry) : [];
-    // A 1.0.4 entry that carried its draft: the record holds it (the duplicate loses), or it delivers once, undrafted.
-    memory = entries.flatMap((entry) => {
-      if (!entry.draft) return [entry];
-      if (!journal) return [entry];
-      if (journal.classify(entry) === "record") return [];
-      // Undrafted from here on, but the entry keeps which draft it came from (C1): its settle clears those words.
-      const { draft: _draft, ...rest } = entry;
-      const owner = journal.legacyOwner?.(entry);
-      return [{ ...rest, ...(owner ? { legacyDraft: owner } : {}) } as OutboxEntry];
-    });
-    return memory;
+function readUndraftedOutbox(storage: OutboxStorage | undefined): OutboxEntry[] | undefined {
+  let raw: string | null;
+  try { raw = storage?.getItem(OUTBOX_KEY) ?? null; } catch { return undefined; }
+  try {
+    const parsed: unknown = JSON.parse(raw ?? "[]");
+    return Array.isArray(parsed) && parsed.every(isEntry) ? parsed : undefined;
+  } catch { return undefined; }
+}
+
+export function isHelpOrResend(entry: OutboxEntry) {
+  return entry.noSteer || entry.sendAction || entry.resend;
+}
+
+/** Every id the server lists a send by: a legacy Send again is listed as r-<actionId> (server/send-store.ts:735). */
+export function listedSendIds(entry: OutboxEntry): string[] {
+  return entry.resend && entry.actionId && !entry.sendAction ? [entry.sendId, `r-${entry.actionId}`] : [entry.sendId];
+}
+
+export function createOutbox(
+  storage: OutboxStorage | undefined,
+  journal?: OutboxJournal,
+  account?: () => string | undefined,
+  kept?: { allowed: (account: string | undefined, at: number) => boolean; matches?: (account: string | undefined) => boolean; claimAccount?: () => string | undefined; changed: () => void; lock: <T>(run: () => T) => Promise<T> },
+) {
+  // Only unavailable writes live here. A tab's copy of a stored entry never goes back to disk.
+  const memory = new Map<string, OutboxEntry | null>();
+  const read = () => readUndraftedOutbox(storage);
+  // Only the original array can be written back. An old tab may have appended rows since list().
+  const oldRows = (): unknown[] | undefined => {
+    try {
+      const rows: unknown = JSON.parse(storage?.getItem(OLD_OUTBOX_KEY) ?? "[]");
+      return Array.isArray(rows) ? rows : undefined;
+    } catch { return undefined; }
   };
-  const indexKey = `${KEY}:indexing`;
+  const eligible = (row: unknown): row is OutboxEntry => !unsignedRow(row) && isEntry(row) && !row.keep;
+  const replaceOld = (sendId: string, change?: (row: OutboxEntry) => OutboxEntry): boolean => {
+    const rows = oldRows();
+    if (!storage || !rows) return false;
+    const index = rows.findIndex(row => eligible(row) && row.sendId === sendId && visible(row));
+    if (index < 0) return true;
+    if (change) rows[index] = change(rows[index] as OutboxEntry);
+    else rows.splice(index, 1);
+    try { storage.setItem(OLD_OUTBOX_KEY, JSON.stringify(rows)); return true; }
+    catch { return false; }
+  };
+  const lookup = (entries: OutboxEntry[] | undefined, sendId: string) =>
+    memory.has(sendId) ? memory.get(sendId) ?? undefined : entries?.find(entry => entry.sendId === sendId);
+  const lock = <T>(run: () => T): T | Promise<T> => kept ? kept.lock(run) : run();
+  const indexKey = `${OUTBOX_KEY}:indexing`;
   const heldIndex = (): string[] => {
     try { const value: unknown = JSON.parse(storage?.getItem(indexKey) ?? "[]"); return Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : []; }
     catch { return []; }
   };
-  const drafted = (): OutboxEntry[] => (journal?.entries() ?? []).map(e => heldIndex().includes(e.sendId) ? { ...e, indexing: true } : e);
-  const all = (): OutboxEntry[] => {
-    const records = drafted();
-    return [...read().filter((entry) => (!entry.account || entry.account === account?.()) && !records.some((record) => record.sendId === entry.sendId)), ...records];
+  const canRetain = (entry: OutboxEntry) => entry.draft || "displayCommand" in entry
+    ? !!entry.account && entry.account === account?.() && draftAllowed(entry.account, entry.at)
+    // A signed Help Ask or Send again from before its account's sign-out fence never posts, even before restart cleanup deletes it.
+    : !(entry.keep || (entry.account && isHelpOrResend(entry))) || (kept?.allowed(entry.account, entry.at) ?? true);
+  // A change of profile hides a send without revoking its owner's durable copy.
+  const allowed = (entry: OutboxEntry) => {
+    if (!canRetain(entry)) return false;
+    if (entry.account) return kept?.matches ? kept.matches(entry.account) : entry.account === account?.();
+    return !isHelpOrResend(entry) || !account?.();
   };
-  /** True when the entries are on disk (or there is no disk to write to). */
-  const write = (next: OutboxEntry[]): boolean => {
-    memory = next;
-    try { storage?.setItem(KEY, JSON.stringify(memory)); return true; } catch { return false; }
+  const visible = (entry: OutboxEntry) => allowed(entry)
+    && (!!entry.account || !entry.keep || (!kept?.claimAccount?.() && unclaimedKeptSend(storage, entry)));
+  const all = (): OutboxEntry[] => {
+    const held = heldIndex();
+    const records = (journal?.entries() ?? []).filter(canRetain).map(e => held.includes(e.sendId) ? { ...e, indexing: true } : e);
+    const active = [...(read() ?? []).filter(entry => !memory.has(entry.sendId)), ...[...memory.values()].filter(entry => entry !== null)];
+    const ids = new Set(records.map(e => e.sendId));
+    const old = (oldRows() ?? []).filter(eligible).filter(row => !active.some(e => e.sendId === row.sendId));
+    return [...[...active, ...old].filter(entry => visible(entry) && !ids.has(entry.sendId)), ...records];
+  };
+  const sameAttempt = (first?: OutboxEntry, second?: OutboxEntry) =>
+    first?.at === second?.at && first?.account === second?.account
+    && first?.givenUp === second?.givenUp && first?.retireLine === second?.retireLine;
+  const update = (entries: OutboxEntry[] | undefined, sendId: string, entry: OutboxEntry | null, durable = false): boolean => {
+    const fresh = readUndraftedOutbox(storage);
+    const before = entries?.find(item => item.sendId === sendId);
+    const current = fresh?.find(item => item.sendId === sendId);
+    if ((entry?.keep || before?.keep || current?.keep) && !sameAttempt(before, current)) return false;
+    if (entry && !canRetain(entry)) return false;
+    // Replace in place and preserve every other send as it is in storage.
+    const next = fresh && (current
+      ? fresh.flatMap(item => item.sendId !== sendId ? [item] : entry ? [entry] : [])
+      : entry ? [...fresh, entry] : fresh);
+    const written = Boolean(next && writeUndraftedOutbox(storage, next));
+    if (written) memory.delete(sendId);
+    else if (!durable) memory.set(sendId, entry);
+    kept?.changed();
+    return written;
+  };
+  const remove = (sendId: string, durable = false, expected?: OutboxEntry): boolean => {
+    const entries = read();
+    const current = entries?.find(item => item.sendId === sendId);
+    if (expected && current && !sameAttempt(current, expected)) return false;
+    if (entries && !current) {
+      if (memory.delete(sendId) || expected?.keep || (expected && "displayCommand" in expected)) return true;
+      return replaceOld(sendId);
+    }
+    return update(entries, sendId, null, durable);
+  };
+  const discardKept = (entry: OutboxEntry): void => {
+    if (remove(entry.sendId, true, entry)) return;
+    const entries = readUndraftedOutbox(storage);
+    if (!entries || !storage?.removeItem || !sameAttempt(entries.find(item => item.sendId === entry.sendId), entry)) return;
+    const remainder = entries.filter(item => item.sendId !== entry.sendId);
+    try { storage.removeItem(OUTBOX_KEY); } catch { return; }
+    memory.delete(entry.sendId);
+    const fresh = readUndraftedOutbox(storage);
+    const missing = remainder.filter(item => !fresh?.some(current => current.sendId === item.sendId));
+    if (!fresh || !writeUndraftedOutbox(storage, [...fresh, ...missing])) {
+      for (const item of missing) if (!memory.has(item.sendId) && canRetain(item)) memory.set(item.sendId, item);
+    }
+    kept?.changed();
+  };
+  const currentKept = (entry: OutboxEntry): OutboxEntry | undefined => {
+    const current = lookup(read(), entry.sendId);
+    if (current?.keep && current.at === entry.at && (!entry.account || current.account === entry.account) && canRetain(current)) return current;
   };
   return {
+    lock,
+    allowed,
     list: (): OutboxEntry[] => all(),
     has: (sendId: string): boolean => all().some((entry) => entry.sendId === sendId),
-    /** The outbox is a convenience for a reload, not the thing that makes a send safe: the composer
-     * keeps the words until the server acknowledges, and the server records each sendId durably.
-     * So a missing, blocked or full localStorage never stops a send; the entry is held in memory
-     * for this page. Help and v1 actions require durable storage before posting; ordinary sends retain the legacy fallback. */
+    forgetDeleted(owner: DeletedDraftOwner) {
+      for (const [id, entry] of memory) if (entry && sendBelongsTo(entry, owner)) memory.delete(id);
+      return forgetDeletedDrafts(owner, storage);
+    },
+    purgeSignedOut(): void {
+      for (const [id, entry] of memory) if (entry && (entry.keep || "displayCommand" in entry) && !canRetain(entry)) memory.delete(id);
+    },
+    currentKept,
+    claimKept(claim: (entry: OutboxEntry) => OutboxEntry | null): void {
+      const entries = readUndraftedOutbox(storage);
+      const take = (entry: OutboxEntry) => canRetain(entry) ? claim(entry) : null;
+      if (entries?.some(entry => entry.keep && !entry.account)) {
+        const next = entries.map(entry => entry.keep && !entry.account ? take(entry) : entry);
+        writeUndraftedOutbox(storage, next.filter(entry => entry !== null));
+      }
+      for (const [id, entry] of memory) {
+        if (!entry?.keep || entry.account) continue;
+        const next = take(entry);
+        if (next) memory.set(id, next);
+        else memory.delete(id);
+      }
+      kept?.changed();
+    },
+    claimAccount: () => kept?.claimAccount?.(),
+    markKept(entry: OutboxEntry, marker: "givenUp" | "retireLine"): boolean {
+      const entries = read();
+      if (!entries) return false;
+      const current = lookup(entries, entry.sendId);
+      if (!current?.keep || current.at !== entry.at || current.account !== entry.account || !canRetain(current)) return true;
+      if (current[marker]) return true;
+      // A retirement only needs enough information to remove the source line.
+      const next = marker === "retireLine"
+        ? { ...current, text: "", keep: { draftId: current.keep.draftId, text: "", lineAccount: current.keep.lineAccount, claimPermit: current.keep.claimPermit }, retireLine: true as const }
+        : { ...current, givenUp: true as const };
+      if (memory.has(entry.sendId) && !entries.some(item => item.sendId === entry.sendId)) {
+        memory.set(entry.sendId, next);
+        kept?.changed();
+        return true;
+      }
+      return update(entries, entry.sendId, next, marker === "givenUp");
+    },
+    /** Help/actions and kept words need durable admission. Other undrafted sends still work in memory. */
     add(entry: OutboxEntry): "ok" | "full" | "gone" | "unavailable" {
-      // A drafted entry was written by W1 (its record): it is only checked to still be that record's attempt.
-      if (entry.draft && journal) return journal.holds(entry) ? "ok" : "gone";
-      const before = read();
-      const others = before.filter((existing) => existing.sendId !== entry.sendId);
-      if (others.length >= MAX_OUTBOX_ENTRIES) return "full";
-      if ((entry.sendAction || entry.noSteer) && !storage) return "unavailable";
-      if (!write([...others, entry]) && (entry.sendAction || entry.noSteer)) { memory = before; return "unavailable"; }
-      return "ok";
+      if (entry.draft && journal) return canRetain(entry) && journal.holds(entry) ? "ok" : "gone";
+      const entries = read();
+      if (!canRetain(entry) || (entry.keep && lookup(entries, entry.sendId))) return "gone";
+      const old = (oldRows() ?? []).filter(eligible);
+      const ids = new Set([...(entries ?? []).map(item => item.sendId), ...memory.keys(), ...old.map(item => item.sendId)]);
+      ids.delete(entry.sendId);
+      if ([...ids].filter(id => lookup(entries, id) || old.some(item => item.sendId === id)).length >= MAX_OUTBOX_ENTRIES) return "full";
+      const durable = Boolean(entry.keep || entry.sendAction || entry.noSteer || "displayCommand" in entry);
+      return update(entries, entry.sendId, entry, durable) || !durable ? "ok" : "unavailable";
     },
-    remove(sendId: string): void {
-      const rest = read().filter((entry) => entry.sendId !== sendId);
-      if (rest.length !== read().length) write(rest);
-    },
-    /** True when this entry lives in its draft record (a drafted entry with draft records to hold it). Anything
-     * else is undrafted here and keeps today's outbox behaviour, recovery of its words included. */
+    remove,
+    discardKept,
     inRecord: (entry: OutboxEntry): boolean => Boolean(entry.draft && journal),
-    /** Every exit of a send: a drafted entry settles on its record; an undrafted one is removed, as before. */
-    settle(entry: OutboxEntry, outcome: SendOutcome): void {
+    settle(entry: OutboxEntry, outcome: SendOutcome): boolean {
       try { storage?.setItem(indexKey, JSON.stringify(heldIndex().filter(id => id !== entry.sendId))); } catch { /* harmless retained deadline marker */ }
-      if (entry.draft && journal) { void journal.settle(entry, outcome); return; }
-      const remove = () => {
-        const rest = read().filter((existing) => existing.sendId !== entry.sendId);
-        if (rest.length !== read().length) write(rest);
-      };
-      // A 1.0.4 entry taken over undrafted (C1): it leaves only once its draft has taken the outcome, so an acked send's
-      // words never sit in the box with no pin, and its sendId -> draft ownership stays on disk until then.
-      if (entry.legacyDraft && journal?.settleLegacy) { void journal.settleLegacy(entry, outcome, remove).catch(() => undefined); return; }
-      remove();
+      if (entry.draft && journal) { void journal.settle(entry, outcome); return true; }
+      // A legacy entry leaves only once its draft has taken the outcome.
+      return remove(entry.sendId, Boolean(entry.keep), entry);
     },
-    /** A drafted attempt's record settled (here, in another tab, by a delete): `settle` runs once with how it ended. */
     watch(entry: OutboxEntry, settle: (outcome: SendOutcome | "gone") => void): () => void {
       return entry.draft && journal?.watch ? journal.watch(entry, settle) : () => {};
     },
     holdForIndex(entry: OutboxEntry): void {
-      try { storage?.setItem(indexKey, JSON.stringify([...new Set([...heldIndex(), entry.sendId])])); } catch { /* the journal still holds the send */ }
-      // Drafts already have their durable journal; retain an undrafted marker too for the deadline.
-      write(read().map(e => e.sendId === entry.sendId ? { ...e, indexing: true } : e));
+      if (!canRetain(entry)) return;
+      if (!entry.draft && !lookup(read(), entry.sendId)) {
+        replaceOld(entry.sendId, row => ({ ...row, indexing: true }));
+        return;
+      }
+      const held = heldIndex();
+      try { storage?.setItem(indexKey, JSON.stringify([...new Set([...held, entry.sendId])])); } catch { /* the journal still holds the send */ }
+      const entries = read();
+      const current = lookup(entries, entry.sendId);
+      if (current && canRetain(current)) update(entries, entry.sendId, { ...current, indexing: true }, Boolean(current.keep));
     },
     bump(entry: OutboxEntry): void {
       if (entry.draft && journal) { void journal.bump(entry); return; }
-      write(read().map((existing) => (existing.sendId === entry.sendId ? { ...existing, attempts: existing.attempts + 1 } : existing)));
+      const entries = read();
+      const current = lookup(entries, entry.sendId);
+      if (!current) { replaceOld(entry.sendId, row => ({ ...row, attempts: row.attempts + 1 })); return; }
+      if (canRetain(current) && !current.retireLine && !current.givenUp) {
+        update(entries, entry.sendId, { ...current, attempts: current.attempts + 1 }, Boolean(current.keep));
+      }
     },
   };
 }
@@ -202,8 +333,7 @@ export function createOutbox(storage: OutboxStorage | undefined, journal?: Outbo
 export type Outbox = ReturnType<typeof createOutbox>;
 
 /** The server's "the database is locked for a moment" answer is a 503 with code DATABASE_BUSY and a Retry-After. This matches
- * the code OR any 503 (a gateway's own 503 carries no code): the send did not run, and the same send id is repeated, so the
- * repeat is always right. Neither is a refusal. Only isDatabaseBusyAnswer below is strict about the code. */
+ * the code OR any 503 (a gateway's own 503 carries no code). Only isDatabaseBusyAnswer below is strict about the code. */
 export function isBusyRefusal(error: unknown): boolean {
   const e = error as { status?: unknown; body?: { code?: unknown } } | null;
   if (isReadOnlyRefusal(error)) return false;
@@ -231,6 +361,8 @@ export async function retryWhileBusy<T>(run: () => Promise<T>, options: { tries?
   for (let attempt = 1; ; attempt++) {
     try { return await run(); }
     catch (error) {
+      // api() synthesizes a 503 for a different responder. Never replay a write to it.
+      if ((error as { reconnecting?: boolean } | null)?.reconnecting) throw error;
       if (!isBusyRefusal(error) || attempt >= tries) throw error;
       await wait(busyRetryDelayMs(error));
     }
@@ -295,6 +427,10 @@ export interface DeliveryHooks {
 
 export interface DeliveryDeps {
   outbox: Outbox;
+  keepWords?: (entry: OutboxEntry, hold: () => void) => boolean | Promise<boolean>;
+  claimKeptLines?: typeof claimKeptLines;
+  retireLine?: (entry: OutboxEntry) => boolean;
+  hasKeptFailure?: (entry: OutboxEntry) => boolean | null;
   /** `signal` aborts when the attempt times out. */
   post: (entry: OutboxEntry, signal?: AbortSignal) => Promise<any>;
   now: () => number;
@@ -311,6 +447,8 @@ export interface DeliveryDeps {
   releaseRefused?: (sendId: string, entry?: OutboxEntry) => void;
   /** Starts the per-attempt clock; returns its cancel. Defaults to setTimeout. */
   attemptTimer?: (fn: () => void, ms: number) => () => void;
+  /** Called whenever `slow()` may have changed (an attempt started or ended, a retry was scheduled or began). */
+  onSlowChange?: () => void;
   attemptTimeoutMs?: number;
 }
 
@@ -318,13 +456,38 @@ export interface DeliveryDeps {
 export const outboxFullSentence = (): string => t("send.outboxFull");
 const attemptTimedOutSentence = (): string => t("send.timedOut");
 
-export function createSendDelivery(deps: DeliveryDeps) {
+type KnownSends = { messageSendIds: ReadonlySet<string>; pendingSendIds: ReadonlySet<string>; refusedSendIds?: ReadonlySet<string> };
+
+export function createSendDelivery(rawDeps: DeliveryDeps) {
+  // Every change to the outbox goes through here, so the slow state is re-announced from the ONE place the outbox
+  // changes: a send that leaves by an ack, a refusal, a give-up, a delete or another tab can never leave it stuck, not
+  // even while its POST is still out (that attempt no longer stands for anything the person is waiting on). The one
+  // exception is a superseded send: its resend waits for that POST, so the person still waits too.
+  const outboxChanged = (sendId: string) => { retryWaiting.delete(sendId); if (!superseded.has(sendId)) startedAt.delete(sendId); notifySlow(); };
+  const rawOutbox = rawDeps.outbox;
+  const deps: DeliveryDeps = {
+    ...rawDeps,
+    outbox: {
+      ...rawOutbox,
+      remove: (...args) => { const removed = rawOutbox.remove(...args); outboxChanged(args[0]); return removed; },
+      settle: (entry, outcome) => { const settled = rawOutbox.settle(entry, outcome); outboxChanged(entry.sendId); return settled; },
+      watch: (entry, settle) => rawOutbox.watch(entry, (outcome) => { outboxChanged(entry.sendId); settle(outcome); }),
+    },
+  };
+  const withOutbox = deps.outbox.lock;
+  let claimPending = false;
+  const waitingForList = new Set<string>();
   const inFlight = new Set<string>();
+  /** When each in-flight attempt began, and the sends waiting to retry after a network or server error (not a refusal). */
+  const startedAt = new Map<string, number>();
+  const retryWaiting = new Set<string>();
+  const notifySlow = () => { try { deps.onSlowChange?.(); } catch { /* a listener must not break delivery */ } };
   const indexing = new Set<string>();
   const hooksFor = new Map<string, DeliveryHooks>();
   /** Send ids the server refused (it shows a chip). Remembered even while a POST is in flight, so that POST
    * failing later is not retried by itself: only the chip's Send again resends. */
   const refusedByServer = new Set<string>();
+  const ackedWhilePosting = new Set<string>();
   /** Send ids whose in-flight POST was replaced by a resubmission: that POST's outcome only cleans up. */
   const superseded = new Set<string>();
   /** At most one resubmission per send id waits for the in-flight POST of the same id to end. */
@@ -346,6 +509,10 @@ export function createSendDelivery(deps: DeliveryDeps) {
   const posting = new Map<string, OutboxEntry>();
   /** Every "Sending" line this delivery shows, until it settles (audit reads it, C4). */
   const sending = new Map<string, OutboxEntry>();
+  /** Who pressed each Help or resend line in THIS tab ("" when unsigned), under every id the server lists it by. Never
+   * released: another tab or the POST answer can retire the outbox entry before the matching list arrives. */
+  const pressed = new Map<string, { threadId: string; owner: string }>();
+  const listedIds = listedSendIds;
   const showSending = (entry: OutboxEntry) => { sending.set(entry.sendId, entry); deps.showSending(entry); };
   const settleSending = (entry: OutboxEntry) => { sending.delete(entry.sendId); deps.settleSending(entry); };
   /** Settlement watches of reconciled drafted attempts, by (sendId, attemptId) (C4). */
@@ -373,53 +540,109 @@ export function createSendDelivery(deps: DeliveryDeps) {
     deps.setTimer(() => { void attempt(entry.sendId); }, delay);
   };
 
-  const finishFailed = (entry: OutboxEntry, error: unknown) => {
-    deps.outbox.settle(entry, "failed");
+  const settle = (entry: OutboxEntry, outcome: SendOutcome) => withOutbox(() => {
+    if (!entry.keep) { deps.outbox.settle(entry, outcome); return entry; }
+    const current = deps.outbox.currentKept(entry);
+    if (!current) return;
+    if (deps.retireLine?.(current) && deps.outbox.settle(current, outcome)) return current;
+    deps.outbox.markKept(current, "retireLine");
+    waitingForList.add(current.sendId);
+    return current;
+  });
+
+  const finishFailed = async (entry: OutboxEntry, error: unknown) => {
+    await withOutbox(async () => {
+      if (!entry.keep) { deps.outbox.settle(entry, "failed"); return; }
+      const active = deps.outbox.currentKept(entry);
+      if (!active) return;
+      // A restart during verification must not POST a failure whose line another tab overwrote.
+      const written = await deps.keepWords?.(active, () => deps.outbox.markKept(active, "givenUp"));
+      const current = deps.outbox.currentKept(active);
+      if (!current || current.retireLine) return;
+      if (written && deps.outbox.settle(current, "failed")) return;
+      if (!deps.outbox.markKept(current, "givenUp")) deps.outbox.discardKept(current);
+      else waitingForList.add(current.sendId);
+    });
     settleSending(entry);
     const hooks = hooksFor.get(entry.sendId);
     hooksFor.delete(entry.sendId);
+    if (!deps.outbox.allowed(entry)) return;
     const handled = hooks?.onFailed?.(entry, error);
-    if (handled !== true && !deps.outbox.inRecord(entry)) deps.recover(entry, error);
+    if (!entry.keep && handled !== true && !deps.outbox.inRecord(entry)) deps.recover(entry, error);
   };
 
-  /** The ONE place a send id is resolved against a server refusal: outbox entry, "Sending" line, composer
-   * callback (so a frozen composer is released), draft and retry lists. Safe to call at any time and repeatedly. */
-  const resolveRefused = (sendId: string) => {
+  /** A confirmed chip owns the words even while the corresponding POST is still waiting. */
+  const resolveRefused = (sendId: string): void => {
     refusedByServer.add(sendId);
-    if (inFlight.has(sendId)) return; // the POST in flight settles through here when it ends
-    const entry = deps.outbox.list().find((candidate) => candidate.sendId === sendId);
+    const posted = posting.get(sendId);
+    const entry = posted && deps.outbox.allowed(posted) ? posted : deps.outbox.list().find(candidate => candidate.sendId === sendId);
+    if (inFlight.has(sendId) && !entry?.keep) return;
     const hooks = hooksFor.get(sendId);
     hooksFor.delete(sendId);
-    if (entry) {
-      // The one path to refused(s): a refused chip the server confirmed.
-      deps.outbox.settle(entry, "refused");
+    const done = (current = entry) => {
+      if (entry) {
+        settleSending(entry);
+        hooks?.onFailed?.(entry, Object.assign(new Error("refused by server"), { status: 409 }));
+      }
+      deps.releaseRefused?.(sendId, current);
+    };
+    const retired = entry ? settle(entry, "refused") : undefined;
+    if (retired instanceof Promise) void retired.then(done);
+    else done(retired);
+  };
+
+  const acknowledgeKept = (sendId: string, receipt: object): void => {
+    const posted = posting.get(sendId);
+    const entry = posted && deps.outbox.allowed(posted) ? posted : deps.outbox.list().find(candidate => candidate.sendId === sendId);
+    if (!entry?.keep || ackedWhilePosting.has(sendId) || refusedByServer.has(sendId)) return;
+    if (inFlight.has(sendId)) ackedWhilePosting.add(sendId);
+    const hooks = hooksFor.get(sendId);
+    hooksFor.delete(sendId);
+    const done = () => {
       settleSending(entry);
-    }
-    if (entry && hooks?.onFailed) {
-      hooks.onFailed(entry, Object.assign(new Error("refused by server"), { status: 409 }));
-    }
-    deps.releaseRefused?.(sendId, entry);
+      hooks?.onReceipt?.(entry, receipt);
+    };
+    const retired = settle(entry, "acked");
+    if (retired instanceof Promise) void retired.then(done);
+    else done();
   };
 
   async function attempt(sendId: string): Promise<void> {
     const entry = deps.outbox.list().find((candidate) => candidate.sendId === sendId);
     if (inFlight.has(sendId)) return;
     if (!entry) {
+      outboxChanged(sendId);
       // Settled elsewhere while this retry waited (C4): a Sending line still shown for it settles now.
       const shown = sending.get(sendId);
       if (shown) settleSending(shown);
       return;
     }
-    // The overall deadline holds whether or not an attempt ever fails cleanly.
-    if (!entry.sendAction && !entry.indexing && !indexing.has(sendId) && deps.now() - entry.at > OUTBOX_GIVE_UP_MS) {
-      finishFailed(entry, Object.assign(new Error(attemptTimedOutSentence()), { status: 408 }));
-      return;
-    }
     inFlight.add(sendId);
     posting.set(sendId, entry);
+    startedAt.set(sendId, deps.now());
+    retryWaiting.delete(sendId);
+    // Its own timer, not deps.setTimer: that one is the retry schedule.
+    const slowTick = deps.onSlowChange ? setTimeout(notifySlow, SLOW_AFTER_MS + 1) : undefined;
     const controller = new AbortController();
     let cancelTimer: () => void = () => {};
     try {
+      if (entry.retireLine) {
+        await settle(entry, "acked");
+        settleSending(entry);
+        return;
+      }
+      // A failure line with this attempt's start time can survive a kill before outbox release.
+      const failed = entry.keep && deps.hasKeptFailure?.(entry);
+      if (failed === null) {
+        waitingForList.add(sendId);
+        return;
+      }
+      waitingForList.delete(sendId);
+      if (entry.givenUp || failed
+        || (!entry.sendAction && !entry.indexing && !indexing.has(sendId) && deps.now() - entry.at > OUTBOX_GIVE_UP_MS)) {
+        await finishFailed(entry, Object.assign(new Error(attemptTimedOutSentence()), { status: 408 }));
+        return;
+      }
       // Each attempt has its own clock: a POST or settings wait that never settles
       // is abandoned, counts as a failed attempt, and is retried with the same sendId.
       const remaining = entry.sendAction || entry.indexing || indexing.has(sendId) ? ATTEMPT_TIMEOUT_MS : Math.max(1, OUTBOX_GIVE_UP_MS - (deps.now() - entry.at));
@@ -434,7 +657,7 @@ export function createSendDelivery(deps: DeliveryDeps) {
       if (entry.sendAction && (body?.replacementSendId !== entry.sendAction.replacementSendId || typeof body?.replacementAttemptId !== "string" || !body?.receipt || body?.actionId !== entry.sendAction.actionId)) {
         throw Object.assign(new Error("Could not confirm the send action."), { status: 503 });
       }
-      if (entry.sendAction) deps.outbox.remove(entry.sendAction.sendId);
+      if (entry.sendAction) await withOutbox(() => deps.outbox.remove(entry.sendAction!.sendId));
       if (superseded.has(sendId) && refusedByServer.has(sendId)) {
         // A refusal was observed for this id, so this late success must not consume the queued resend: the resend
         // starts when this attempt ends (the server re-admits a refused id; a durable row dedupes if it was accepted).
@@ -445,21 +668,23 @@ export function createSendDelivery(deps: DeliveryDeps) {
         // acknowledged too (an ack is about s, the server's row, so it settles the newer attempt's record as well).
         const waiting = queued.get(sendId);
         const settled = deps.outbox.inRecord(entry) ? entry : waiting && deps.outbox.inRecord(waiting.entry) ? waiting.entry : undefined;
-        if (settled) deps.outbox.settle(settled, receiptOutcome(body));
+        if (settled) await settle(settled, receiptOutcome(body));
         deps.receipt(entry, body);
         queued.delete(sendId);
         if (waiting) { waiting.hooks.onReceipt?.(waiting.entry, body); waiting.resolve(); }
         return;
       }
-      deps.outbox.settle(entry, receiptOutcome(body));
+      if (entry.keep && (refusedByServer.has(sendId) || ackedWhilePosting.has(sendId))) return;
+      const settled = await settle(entry, receiptOutcome(body));
       settleSending(entry);
-      deps.receipt(entry, body);
+      if (settled) deps.receipt(settled, body);
       const hooks = hooksFor.get(sendId);
       hooksFor.delete(sendId);
       // After a reload no composer hook is stored: the record settle above is the cleanup.
-      hooks?.onReceipt?.(entry, body);
+      if (deps.outbox.allowed(entry)) hooks?.onReceipt?.(entry, body);
     } catch (error) {
-      if (superseded.has(sendId)) {
+      if (!deps.outbox.allowed(entry) && !isDefinitiveFailure(error)) return;
+      if (ackedWhilePosting.has(sendId) || superseded.has(sendId)) {
         // Already settled when replaced; the queued resend (started below) is the one retry.
       } else if (refusedByServer.has(sendId)) {
         // The server refused this id while the POST was out: no automatic retry, the chip's Send again resends.
@@ -467,20 +692,28 @@ export function createSendDelivery(deps: DeliveryDeps) {
         resolveRefused(sendId);
       } else if (isIndexing(error)) {
         indexing.add(sendId);
-        deps.outbox.holdForIndex(entry);
+        await withOutbox(() => deps.outbox.holdForIndex(entry));
         hooksFor.get(sendId)?.onIndexing?.(entry);
         retryLater(entry, error);
       } else if (isDefinitiveFailure(error) || (!entry.sendAction && !entry.indexing && !indexing.has(sendId) && deps.now() - entry.at > OUTBOX_GIVE_UP_MS)) {
-        finishFailed(entry, error);
+        await finishFailed(entry, error);
       } else {
-        deps.outbox.bump(entry);
+        await withOutbox(() => deps.outbox.bump(entry));
+        // Slow means network trouble only: no HTTP answer at all (fetch failure, abort) or our own attempt clock. A 503,
+        // DATABASE_BUSY or any other server answer means the link works.
+        const status = (error as { status?: unknown } | null)?.status;
+        if (typeof status !== "number" || status === 408) { retryWaiting.add(sendId); notifySlow(); }
         retryLater({ ...entry, attempts: entry.attempts + 1 }, error);
       }
     } finally {
       cancelTimer();
+      clearTimeout(slowTick);
       inFlight.delete(sendId);
       posting.delete(sendId);
+      startedAt.delete(sendId);
+      ackedWhilePosting.delete(sendId);
       superseded.delete(sendId);
+      notifySlow();
       const next = queued.get(sendId);
       if (next) {
         queued.delete(sendId);
@@ -491,7 +724,18 @@ export function createSendDelivery(deps: DeliveryDeps) {
 
   function begin(entry: OutboxEntry, hooks: DeliveryHooks): Promise<void> {
     refusedByServer.delete(entry.sendId); // a fresh send (the chip's Send again) is a new attempt
-    const held = deps.outbox.add(entry);
+    if (deps.outbox.inRecord(entry)) return start(entry, hooks, deps.outbox.add(entry));
+    const admitted = withOutbox(() => {
+      const account = entry.keep && !entry.account ? deps.outbox.claimAccount() : undefined;
+      if (account) entry = { ...entry, account };
+      const result = deps.outbox.add(entry);
+      if (result === "ok" && entry.keep) deps.retireLine?.(entry);
+      return result;
+    });
+    return typeof admitted === "string" ? start(entry, hooks, admitted) : admitted.then(held => start(entry, hooks, held));
+  }
+
+  function start(entry: OutboxEntry, hooks: DeliveryHooks, held: ReturnType<Outbox["add"]>): Promise<void> {
     if (held === "gone") {
       // A drafted attempt that is no longer its record's send in flight: settled elsewhere before Sending showed.
       hooks.onGone?.(entry);
@@ -500,11 +744,13 @@ export function createSendDelivery(deps: DeliveryDeps) {
     if (held !== "ok") {
       // Not durable, so not sent and not shown as sent: the words stay with the person.
       const error = Object.assign(new Error(outboxFullSentence()), { status: 507, outbox: held });
-      if (hooks.onFailed?.(entry, error) !== true) deps.recover(entry, error);
+      if (hooks.onFailed?.(entry, error) !== true && !entry.keep) deps.recover(entry, error);
       return Promise.resolve();
     }
+    if (isHelpOrResend(entry)) for (const id of listedIds(entry)) pressed.set(id, { threadId: entry.threadId, owner: entry.account ?? "" });
     hooksFor.set(entry.sendId, hooks);
-    showSending(entry);
+    const visible = entry.keep ? deps.outbox.list().find(item => item.sendId === entry.sendId) : entry;
+    if (visible) showSending(visible);
     // The record is the state (A7): when another tab (or a delete) settles THIS attempt while this tab's POST is still
     // out or waiting to retry, its hooks and its Sending line settle here, keyed by (sendId, attemptId). If this tab
     // settled them first, or a newer attempt of the same id now owns the hooks, this does nothing.
@@ -512,6 +758,7 @@ export function createSendDelivery(deps: DeliveryDeps) {
       if (hooksFor.get(entry.sendId) !== hooks) return;
       hooksFor.delete(entry.sendId);
       settleSending(entry);
+      if (!deps.outbox.allowed(entry)) return;
       if (outcome === "acked" || outcome === "cancelled") hooks.onReceipt?.(entry, { settledElsewhere: true, ...(outcome === "cancelled" ? { cancelled: true } : {}) });
       else hooks.onGone?.(entry);
     });
@@ -519,14 +766,52 @@ export function createSendDelivery(deps: DeliveryDeps) {
   }
 
   return {
+    claimKept(account: string) {
+      return withOutbox(async () => {
+        claimPending = await deps.claimKeptLines?.(account, (failed, owner) => {
+          deps.outbox.claimKept(entry => {
+            const subject = owner(entry.at, entry.keep?.claimPermit);
+            if (!subject) return entry;
+            if (entry.retireLine) return deps.retireLine?.(entry) ? null : entry;
+            // Finish a durable failure handoff before claiming either copy.
+            if (failed(entry)) return null;
+            if (claimPending) waitingForList.add(entry.sendId);
+            return { ...entry, account: subject };
+          });
+        }) === false;
+        for (const entry of sending.values()) {
+          if (!entry.keep || entry.account) continue;
+          const current = deps.outbox.currentKept(entry);
+          if (current?.account) showSending(current);
+          else settleSending(entry);
+        }
+      });
+    },
+    async retryKept(known?: KnownSends) {
+      const account = deps.outbox.claimAccount();
+      if (claimPending && account) await this.claimKept(account);
+      if (!known || !waitingForList.size) return;
+      const waiting = new Set(waitingForList);
+      waitingForList.clear();
+      this.reconcile(known, true, true, waiting);
+    },
     pendingResend(threadId: string, sendId: string): OutboxEntry | undefined {
       return deps.outbox.list().find(e => e.threadId === threadId && e.sendAction?.sendId === sendId);
+    },
+    /** Who sent each Help or resend line on a thread, by every id the server lists it by ("" when unsigned): this tab's
+     * presses first, then the outbox (a reload or another tab's press). */
+    listedOwners(threadId: string): Record<string, string> {
+      const owners: Record<string, string> = {};
+      for (const e of deps.outbox.list()) if (e.threadId === threadId && isHelpOrResend(e)) for (const id of listedIds(e)) owners[id] = e.account ?? "";
+      for (const [id, press] of pressed) if (press.threadId === threadId) owners[id] = press.owner;
+      return owners;
     },
     /** Write the outbox entry, show the line, post. Call BEFORE the composer clears. */
     submit(entry: OutboxEntry, rawHooks: DeliveryHooks = {}): Promise<void> {
       const hooks = once(rawHooks);
       const sendId = entry.sendId;
       if (!inFlight.has(sendId)) return begin(entry, hooks);
+      if (entry.keep) return Promise.resolve(); // two presses of the same retry still own one send
       // A POST for this id is still out (the chip's Send again during it). Never overwrite the live entry or its hooks:
       // settle the original now (its composer thaws), then run this one after the in-flight POST ends.
       // The captured attempt (a1), never the outbox's current occupant (a Send again's a2 is already in the record).
@@ -536,7 +821,7 @@ export function createSendDelivery(deps: DeliveryDeps) {
       superseded.add(sendId);
       if (original) {
         // fail(s, a1): a no-op on a record whose out is now a2; an undrafted entry is removed as before.
-        deps.outbox.settle(original, "failed");
+        void withOutbox(() => deps.outbox.settle(original, "failed"));
         settleSending(original);
         originalHooks?.onFailed?.(original, REFUSED());
       }
@@ -561,28 +846,69 @@ export function createSendDelivery(deps: DeliveryDeps) {
       return problems;
     },
     /** After a (re)connect or reload: drop what the server already has a receipt for, deliver the rest. */
-    reconcile(known: { messageSendIds: ReadonlySet<string>; pendingSendIds: ReadonlySet<string> }): void {
+    reconcile(known: KnownSends, accountOnly = false, configKnown = true, only?: ReadonlySet<string>): void {
       for (const entry of deps.outbox.list()) {
-        if (inFlight.has(entry.sendId)) continue;
-        if (!entry.sendAction && !entry.noSteer && (known.messageSendIds.has(entry.sendId) || known.pendingSendIds.has(entry.sendId))) {
-          // The server accepted it while the acknowledgement was lost: this is that acknowledgement.
-          // The same callback a receipt runs, so the composer clears its draft and stops waiting.
-          deps.outbox.settle(entry, "acked");
-          settleSending(entry);
-          const hooks = hooksFor.get(entry.sendId);
-          hooksFor.delete(entry.sendId);
-          hooks?.onReceipt?.(entry, { reconciled: true });
+        if (only && !only.has(entry.sendId)) continue;
+        if (!entry.account && (entry.keep || isHelpOrResend(entry) ? !configKnown : accountOnly)) continue;
+        if (entry.keep && known.refusedSendIds?.has(entry.sendId)) {
+          resolveRefused(entry.sendId);
           continue;
         }
-        showSending(entry);
+        const knownSend = known.messageSendIds.has(entry.sendId) || known.pendingSendIds.has(entry.sendId);
+        if (entry.keep && knownSend) {
+          acknowledgeKept(entry.sendId, { reconciled: true });
+          continue;
+        }
+        if (inFlight.has(entry.sendId)) continue;
+        if (!entry.sendAction && !entry.noSteer && knownSend) {
+          // The server accepted while the acknowledgement was lost.
+          const done = () => {
+            settleSending(entry);
+            const hooks = hooksFor.get(entry.sendId);
+            hooksFor.delete(entry.sendId);
+            hooks?.onReceipt?.(entry, { reconciled: true });
+          };
+          const retired = settle(entry, "acked");
+          if (retired instanceof Promise) void retired.then(done);
+          else done();
+          continue;
+        }
+        if (!entry.givenUp && !entry.retireLine) showSending(entry);
         watchReconciled(entry);
         void attempt(entry.sendId);
+      }
+    },
+    acknowledgeKept,
+    forgetDeletedDrafts(owner: DeletedDraftOwner) {
+      const purged = deps.outbox.forgetDeleted(owner);
+      for (const entry of sending.values()) {
+        if (!sendBelongsTo(entry, owner)) continue;
+        outboxChanged(entry.sendId);
+        hooksFor.delete(entry.sendId);
+        settleSending(entry);
+      }
+      return purged;
+    },
+    purgeSignedOut(allowed: (account: string | undefined, at: number) => boolean): void {
+      deps.outbox.purgeSignedOut();
+      for (const entry of sending.values()) {
+        if (!entry.keep || allowed(entry.account, entry.at)) continue;
+        hooksFor.delete(entry.sendId);
+        settleSending(entry);
       }
     },
     /** The server shows this id as a refused chip, or the person dismissed or re-sent it: see resolveRefused. */
     resolveRefused,
     forget: resolveRefused,
     inFlight: (sendId: string): boolean => inFlight.has(sendId),
+    /** Derived from the current outbox: an attempt out past SLOW_AFTER_MS, or an entry waiting to retry. No sticky flag. */
+    slow: (): boolean => {
+      const now = deps.now();
+      for (const t of startedAt.values()) if (now - t >= SLOW_AFTER_MS) return true;
+      if (retryWaiting.size === 0) return false;
+      const held = new Set(deps.outbox.list().map((e) => e.sendId));
+      return [...retryWaiting].some((id) => held.has(id));
+    },
   };
 }
 

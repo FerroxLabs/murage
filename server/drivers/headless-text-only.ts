@@ -1,4 +1,5 @@
 import { registerBusyloopPayloadSite, fluxRouteFor, registerBusyloopRequestSite } from "../../shared/flux-route.ts";
+import { classifyBedrockName } from "../bedrock-env.ts";
 import { cliRefusal, fluxResponseDecision } from "./flux-busyloop-readers.ts";
 import { isTerminal, type Decision } from "../../shared/flux-busyloop.ts";
 import { botFolderOrThrow } from "../bot-folder.ts";
@@ -49,6 +50,8 @@ export interface HeadlessRunOptions {
   /** Which engine answers: decides the result fallback the gate may use (A.1). */
   engine: PipEngine;
   requestBytes?: number;
+  /** Runs synchronously right before the spawn; a throw ends the run with no process. */
+  beforeSpawn?: () => void;
   maxOutputBytes?: number; maxOutputTokens?: number; firstByteMs?: number; deadlineAt?: number;
   context: { runId: string; family: string; attempt: number; botId?: string };
   bootEpoch?: BootEpoch; history?: MissHistory; hooks?: TransportHooks; binaryIdentity?: string | null;
@@ -62,7 +65,7 @@ export interface HeadlessRunOptions {
   gate?: LearningGate;
   /** Fuigo and Grok: the prepared prompt, written and spawned right after the gate commits its release (never under the lock). */
   promptText?: string;
-  cleanup?: () => void; allowedHomeNew?: RegExp[]; allowedRootNew?: RegExp[];
+  cleanup?: () => void; allowedRootNew?: RegExp[];
   /** After the result line, the child gets this long to exit on its own before the tree is stopped. */
   postResultGraceMs?: number;
   /** Fuigo or Grok ran without `--json-schema` (a Flux route): the gate reads the answer from the result text. */
@@ -115,6 +118,8 @@ async function runHeadlessCliNow(o: HeadlessRunOptions): Promise<TextOnlyTurnRes
     if (o.signal.aborted) throw cancelled();
     // the last await before the spawn: a read that moved meanwhile throws here, the root is removed and no process ever exists
     if (o.gate) o.gate.check(); else runAdmissionFence(o.fence);
+    // M9 FENCE: the Bedrock epoch checked at launch must still be the binding here, in the same synchronous step as the spawn
+    o.beforeSpawn?.();
   } catch (error) { finish(true); throw error; }
 
   let child: ReturnType<typeof spawnCli>;
@@ -262,7 +267,7 @@ async function runHeadlessCliNow(o: HeadlessRunOptions): Promise<TextOnlyTurnRes
       finish(exited);
       return { text: "", usage: accountUsage(), isolation: { ...noProcessReport(), exited }, verdict: { state: "uncertain-transport", reason: "inventory-unreadable" } };
     }
-    const observation = { parsed, homeNewFiles, cwdNewFiles, rootNewFiles, exited, outputSchema: o.outputSchema, history: o.history, overBytes, allowedHomeNew: o.allowedHomeNew, allowedRootNew: o.allowedRootNew, engine: o.engine, structuredTool: o.engine === "claude", ...(o.schemaInPrompt ? { schemaInPrompt: true } : {}) };
+    const observation = { parsed, homeNewFiles, cwdNewFiles, rootNewFiles, exited, outputSchema: o.outputSchema, history: o.history, overBytes, allowedRootNew: o.allowedRootNew, engine: o.engine, structuredTool: o.engine === "claude", ...(o.schemaInPrompt ? { schemaInPrompt: true } : {}) };
     const isolation = buildIsolationReport(observation);
     // A first byte that never arrived is a start-up delay, not a bad answer.
     let verdict: Verdict = timedOut && bytes === 0 && exited
@@ -316,7 +321,7 @@ export interface HeadlessEngineConfig {
   tmpBase: string; pathValue?: string;
   fluxKey?: string; parentGrokHome?: string;
   preflight?: PreflightOptions; binaryIdentity?: string | null;
-  firstByteMs?: number; postResultGraceMs?: number; allowedHomeNew?: RegExp[];
+  firstByteMs?: number; postResultGraceMs?: number;
 }
 
 /** The A.1 argv. Fuigo and Grok are identical (the Grok binary is the same source under the grok brand). A Flux route (`schemaInPrompt`)
@@ -443,7 +448,7 @@ async function headlessAttempt(input: TextOnlyTurnInput, cfg: HeadlessEngineConf
     maxOutputBytes: input.maxOutputBytes, maxOutputTokens: input.maxOutputTokens, firstByteMs: cfg.firstByteMs,
     deadlineAt: input.transport?.deadlineAt, context: input.context, bootEpoch: input.transport?.bootEpoch,
     history: input.transport?.history, hooks: input.transport?.hooks, fence: input.transport?.fence, recheck: input.transport?.recheck, ...(gate ? { gate, promptText: prompt } : {}), binaryIdentity: cfg.binaryIdentity,
-    cleanup, allowedHomeNew: cfg.allowedHomeNew, postResultGraceMs: cfg.postResultGraceMs, ...(schemaInPrompt ? { schemaInPrompt: true } : {}),
+    cleanup, postResultGraceMs: cfg.postResultGraceMs, ...(schemaInPrompt ? { schemaInPrompt: true } : {}),
   });
 }
 
@@ -451,14 +456,6 @@ async function headlessAttempt(input: TextOnlyTurnInput, cfg: HeadlessEngineConf
 
 /** Variables a reflection Claude child may see; everything else is dropped. */
 export const CLAUDE_ENV_KEEP = ["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_MODEL", "ANTHROPIC_CUSTOM_HEADERS", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_FORCE_WINDOWS_CREDMAN"] as const;
-
-/** Claude keeps a few caches in its config dir; the live check pins the real set. */
-export const CLAUDE_ALLOWED_HOME_NEW = [
-  // Claude's own global config and its backups; instruction and settings files (CLAUDE.md, settings*.json, .mcp.json,
-  // commands/, agents/) are deliberately NOT admitted: any of them appearing is an isolation miss.
-  /^\.claude\.json(\.[A-Za-z0-9._-]+)?$/,
-  /^(statsig|todos|shell-snapshots|projects|sessions|logs|cache)\//,
-];
 
 /** `loginNamespace` (a native-login run only; null for a routed one) is set as CLAUDE_SECURESTORAGE_CONFIG_DIR directly, outside the keep
  *  loop that drops empty strings: `""` is a real answer (the owner's default Keychain item or Credential Manager name). */
@@ -469,6 +466,9 @@ export function claudeAllowlistEnv(full: NodeJS.ProcessEnv, temp: TempRoot, maxO
   };
   for (const key of CLAUDE_ENV_KEEP) if (typeof full[key] === "string" && full[key]) env[key] = full[key] as string;
   if (loginNamespace !== null) env.CLAUDE_SECURESTORAGE_CONFIG_DIR = loginNamespace;
+  // M9: a text-only run on a Bedrock engine keeps the Bedrock Set (the bound profile and its two AWS files) and the proxy, CA and model names, and so
+  // never runs first-party. Its temp HOME hides the SSO token cache, so an SSO profile fails closed here as an expired sign-in, never on another account.
+  if (full.CLAUDE_CODE_USE_BEDROCK === "1") for (const [key, value] of Object.entries(full)) if (typeof value === "string" && ["set", "keep"].includes(classifyBedrockName(key))) env[key] = value;
   return env;
 }
 
@@ -608,7 +608,9 @@ export interface ClaudeTextOnlyConfig {
   /** Tests: the platform whose login rule applies, and the macOS Keychain lookup. */
   platform?: NodeJS.Platform; keychainLookup?: KeychainLookup;
   preflight?: PreflightOptions; binaryIdentity?: string | null;
-  firstByteMs?: number; postResultGraceMs?: number; allowedHomeNew?: RegExp[];
+  firstByteMs?: number; postResultGraceMs?: number;
+  /** Runs synchronously right before the spawn; a throw ends the run with no process. */
+  beforeSpawn?: () => void;
 }
 
 export async function claudeTextOnlyTurn(input: TextOnlyTurnInput, cfg: ClaudeTextOnlyConfig): Promise<TextOnlyTurnResult> {
@@ -642,7 +644,7 @@ export async function claudeTextOnlyTurn(input: TextOnlyTurnInput, cfg: ClaudeTe
     requestBytes: Buffer.byteLength(input.system)+Buffer.byteLength(input.text),
     requestUrl: fluxRouteFor(cfg.env.ANTHROPIC_BASE_URL).requestUrl,
     fluxUsage: fluxRouteFor(cfg.env.ANTHROPIC_BASE_URL).routed,
-    stdinText: input.text, allowedHomeNew: cfg.allowedHomeNew ?? CLAUDE_ALLOWED_HOME_NEW, postResultGraceMs: cfg.postResultGraceMs,
+    beforeSpawn: cfg.beforeSpawn, stdinText: input.text, postResultGraceMs: cfg.postResultGraceMs,
   }).then((result) => {
     // a run that did not validate may be a sign-in that moved: the Keychain answer is asked again next time
     if (result.verdict.state !== "validated") forgetClaudeLoginProbes();

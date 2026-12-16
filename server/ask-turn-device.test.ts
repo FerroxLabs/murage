@@ -406,7 +406,7 @@ describe("queued starts: the thread fill before admission is bounded", () => {
     const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "index.ts"), "utf8");
     const drain = source.slice(source.indexOf("function drainQueuedSends() {"), source.indexOf("// ── live screen"));
     expect(drain).toMatch(/prepare: \(\) => store\.prepareThread\(threadId\)/);
-    expect(source).toMatch(/if \(turnThread\) await store\.prepareThread\(turnThread\);/); // direct sends keep the unbounded wait
+    expect(source).toMatch(/if \(turnThread\) \{?\s*await store\.prepareThread\(turnThread\);/); // direct sends keep the unbounded wait (H223 opens a block after it for the interrupted-turn recovery)
   });
 });
 

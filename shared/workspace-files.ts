@@ -223,6 +223,7 @@ export const WORKSPACE_FILE_ERROR_STATUS = {
   "too-large": 413,
   "unsupported-encoding": 415,
   "revision-conflict": 409,
+  "workspace-read-only": 409,
   "already-exists": 409,
   "bot-writing": 423,
   /** STOPRESTORE2: the only holder of the workspace is a turn the user already

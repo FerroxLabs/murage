@@ -68,10 +68,10 @@ if (scenario === "prepare") {
   out.sharedWith = sharedWith();
   out.memoryTeams=store.bots[0]?.sharedWith?.teams;
   if(scenario==="refused") {
-    const [{stopDataWriters},{stopWalMaintenance},{stopSearchIndex}]=await Promise.all([import("../data-writers.ts"),import("../wal-maintenance.ts"),import("../message-search-index.ts")]);
+    const [{stopDataWriters},{stopWalMaintenance}]=await Promise.all([import("../data-writers.ts"),import("../wal-maintenance.ts")]);
     // The real server has its listener alive during shutdown; this fixture has not opened it yet.
     const keepAlive=setInterval(()=>{},1000);
-    try { if(!await stopDataWriters({closeDatabase,stopEngineHistory:async()=>true,stopWalMaintenance,stopSearchIndex}))throw new Error("fixture storage did not close"); }
+    try { if(!await stopDataWriters({closeDatabase,stopEngineHistory:async()=>true,stopWalMaintenance }))throw new Error("fixture storage did not close"); }
     finally { clearInterval(keepAlive); }
     const {freePortBlock}=await import("./ports.ts");
     const port=await freePortBlock([0,1],19811,200);

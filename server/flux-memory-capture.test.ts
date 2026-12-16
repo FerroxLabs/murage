@@ -257,9 +257,9 @@ describe("every engine alike: memory on captures, memory off never does", () => 
     expect(source).toContain("new FluxMemoryCapture(");
   });
 
-  it("openai-chat no longer declares the envelope, so no flux_memory metadata leaves Murage", () => {
+  it("openai-chat declares the envelope (1.0.25 read-back: one memory block, Flux reads the bot space)", () => {
     const source = readFileSync(join(import.meta.dirname, "drivers/openai-chat.ts"), "utf8");
-    expect(source).not.toMatch(/fluxEnvelope:\s*true/);
+    expect(source).toMatch(/fluxEnvelope:\s*true/);
   });
 });
 

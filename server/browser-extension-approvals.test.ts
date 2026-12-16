@@ -275,23 +275,26 @@ describe("T22 durable cards", () => {
     f.approvals.resolve("thread", f.card().requestId!, "allow"); f.approvals.cancelBinding("binding");
     expect(f.approvals.consume(query())).toBe(false);
   });
-  it("a card is answerable for 24 hours and no longer", async () => {
+  // H26 (Sean 10-26 cards-wait; LEDGER-1026 H26): a card the owner has not answered never ends on a clock, only on an answer, a Stop or the
+  // task ending. These four replace T22's "24 hours and no longer" rows, which asserted the clock this row removes. RED on 8b14396d93.
+  it("H26 a waiting card is still answerable after 30 days, and Allow still works", async () => {
     vi.useFakeTimers(); const clock = { t: 5_000_000 }; const f = durable(clock); const result = f.ask();await f.presented(); await vi.advanceTimersByTimeAsync(1000); await result;
     const id = f.card().requestId!;
-    clock.t += CARD_LIFETIME_MS - 1; expect(CARD_LIFETIME_MS).toBe(24 * 3600_000);
-    clock.t += 2;
-    expect(f.approvals.resolve("thread", id, "allow")).toBe(false);
-    expect(f.card()).toMatchObject({ answered: "unavailable", dismissed: true });
+    clock.t += 30 * 24 * 3600_000;
+    expect(f.approvals.resolve("thread", id, "allow"), "H26 the waiting card ended on a clock").toBe(true);
+    expect(f.card().dismissed).not.toBe(true);
   });
-  it("the in-turn wait does not extend the card's 24 hours from presentation", async () => {
+  it("H26 an approval answered after 23 hours of waiting is usable for 24 hours from the answer, then ends", async () => {
     vi.useFakeTimers();const clock={t:1_000_000},shownAt=clock.t,f=durable(clock);
     const result=f.ask();await flushApprovalPresentation();clock.t+=1000;
     await vi.advanceTimersByTimeAsync(1000);expect(await result).toBe("waiting");
-    const saved=JSON.parse(readFileSync(file,"utf8")).records[0];
-    expect(saved.createdAt).toBe(shownAt);expect(saved.expiresAt).toBe(shownAt+CARD_LIFETIME_MS);
-    clock.t=shownAt+CARD_LIFETIME_MS+1;
-    expect(f.approvals.resolve("thread",f.card().requestId!,"allow")).toBe(false);
-    expect(f.card()).toMatchObject({answered:"unavailable",dismissed:true});
+    expect(JSON.parse(readFileSync(file,"utf8")).records[0].createdAt).toBe(shownAt);
+    clock.t=shownAt+23*3600_000;
+    expect(f.approvals.resolve("thread",f.card().requestId!,"allow")).toBe(true);
+    clock.t+=2*3600_000;
+    expect(f.approvals.consume(query()),"H26 the answered approval ended 24 hours after the card appeared, not after the answer").toBe(true);
+    clock.t=shownAt+23*3600_000+CARD_LIFETIME_MS+1;
+    expect(f.approvals.consume(query()),"control: an unused answered approval still ends 24 hours after the answer").toBe(false);
   });
   it("an approval that was never used also ends after 24 hours", async () => {
     vi.useFakeTimers(); const clock = { t: 5_000_000 }; const f = durable(clock); const result = f.ask();await f.presented(); await vi.advanceTimersByTimeAsync(1000); await result;
@@ -327,7 +330,8 @@ describe("T22 durable cards", () => {
     expect(restored.consume({...query(),kind:"site"})).toBe(false);
     expect(restored.consume(query())).toBe(false);
   });
-  it("RESTART within 24 hours keeps the card answerable; the binding is re-checked before anything runs", async () => {
+  it("helper alone: RESTART within 24 hours keeps the record answerable to the helper; the binding is re-checked before anything runs", async () => {
+    // MAIN-RULING :21564 (H87): a restart closes EVERY saved browser approval at startup (SEC-07 wins over H26 for restored cards); this row checks the approvals helper ALONE, the integration closes the card at startup (browser-ext-h87-allow-api.test.ts rows C/D).
     vi.useFakeTimers(); const f = durable(); const result = f.ask();await f.presented(); await vi.advanceTimersByTimeAsync(1000); await result;
     const id = f.card().requestId!;
     const again = f.make(); // a new service instance over the same data
@@ -386,10 +390,27 @@ describe("T22 durable cards", () => {
     expect(again.consume(query())).toBe(false);
     expect(again.consume(query(fresh))).toBe(false);
   });
-  it("RESTART after 24 hours dismisses the card", async () => {
+  it("H26 RESTART after a late answer keeps the approval: the saved record still reads (also on a 1.0.20 build)", async () => {
     vi.useFakeTimers(); const clock = { t: 1_000_000 }; const f = durable(clock); const result = f.ask();await f.presented(); await vi.advanceTimersByTimeAsync(1000); await result;
-    clock.t += CARD_LIFETIME_MS + 1; const again = f.make();
-    expect(again.dismissStale()).toBe(1); expect(f.card().dismissed).toBe(true);
+    clock.t += 23 * 3600_000; expect(f.approvals.resolve("thread", f.card().requestId!, "allow")).toBe(true);
+    const saved = JSON.parse(readFileSync(file, "utf8")).records[0];
+    expect(saved.expiresAt - saved.createdAt, "H26 the answered record breaks the 24-hour bound a 1.0.20 build reads with").toBeLessThanOrEqual(CARD_LIFETIME_MS);
+    clock.t += 3600_000; const again = f.make();
+    expect(again.consume(query()), "H26 the restart dropped an approval answered late").toBe(true);
+  });
+  it("H26 asking again past 24 hours finds the same waiting card, no second card", async () => {
+    vi.useFakeTimers(); const clock = { t: 1_000_000 }; const f = durable(clock); const result = f.ask();await f.presented(); await vi.advanceTimersByTimeAsync(1000); await result;
+    const cards = () => f.store.messagesFor("thread").filter((m: any) => m.card?.tool === BROWSER_EXTENSION_APPROVAL_TOOL).length;
+    const before = cards(); clock.t += 30 * 24 * 3600_000;
+    const again = f.ask(); await vi.advanceTimersByTimeAsync(1000);
+    expect({ state: await again, cards: cards() }, "H26 a second card for the same waiting request").toEqual({ state: "waiting", cards: before });
+  });
+  it("helper alone: H26 RESTART after 30 days, dismissStale does not close a waiting card on a clock", async () => {
+    // MAIN-RULING :21564 (H87): a restart closes EVERY saved browser approval at startup (SEC-07 wins over H26 for restored cards); this row checks the approvals helper ALONE, the integration closes the card at startup (browser-ext-h87-allow-api.test.ts rows C/D).
+    vi.useFakeTimers(); const clock = { t: 1_000_000 }; const f = durable(clock); const result = f.ask();await f.presented(); await vi.advanceTimersByTimeAsync(1000); await result;
+    clock.t += 30 * 24 * 3600_000; const again = f.make();
+    expect(again.dismissStale(), "H26 the restart closed a waiting card on a clock").toBe(0); expect(f.card().dismissed).not.toBe(true);
+    expect(again.knows(f.card().requestId!)).toBe(true);
   });
   it("cards with no saved record are still dismissed at startup", async () => {
     const f = durable(); f.seedLegacyCard("thread", { card: { title: "old", subtitle: "x", options: ["Allow", "Deny"], tool: BROWSER_EXTENSION_APPROVAL_TOOL, requestId: "no-record" } });
@@ -427,11 +448,14 @@ describe("T22 durable cards", () => {
     await f.approvals.drain(); await f.make().drain(); expect(f.continued).toHaveLength(3);
     expect(f.approvals.consume(query())).toBe(true);
   });
-  it("sweep dismisses expired cards", async () => {
+  it("H26 the sweep keeps a waiting card past 24 hours and ends only an answered approval past its 24 hours", async () => {
     vi.useFakeTimers(); const clock = { t: 1_000_000 }; const f = durable(clock); const result = f.ask();await f.presented(); await vi.advanceTimersByTimeAsync(1000); await result;
-    expect(f.approvals.sweep()).toBe(0); clock.t += CARD_LIFETIME_MS + 1; expect(f.approvals.sweep()).toBe(1); expect(f.card().dismissed).toBe(true);
+    clock.t += CARD_LIFETIME_MS + 1; expect(f.approvals.sweep(), "H26 the sweep closed a waiting card on a clock").toBe(0); expect(f.card().dismissed).not.toBe(true);
+    expect(f.approvals.resolve("thread", f.card().requestId!, "allow")).toBe(true);
+    clock.t += CARD_LIFETIME_MS + 1; expect(f.approvals.sweep(), "control: an answered approval past its 24 hours is swept").toBe(1);
   });
-  it("a busy continuation remains recoverable across a restart and is consumed once", async () => {
+  it("helper alone: a busy continuation remains recoverable across a helper reload and is consumed once", async () => {
+    // MAIN-RULING :21564 (H87): a restart closes EVERY saved browser approval at startup (SEC-07 wins over H26 for restored cards); this row checks the approvals helper ALONE, the integration closes the card at startup (browser-ext-h87-allow-api.test.ts rows C/D).
     vi.useFakeTimers();const f=durable();f.refuse();
     const result=f.ask();await vi.advanceTimersByTimeAsync(1000);await result;
     expect(f.approvals.resolve("thread",f.card().requestId!,"allow")).toBe(true);

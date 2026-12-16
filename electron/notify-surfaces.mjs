@@ -11,6 +11,8 @@ import { MAX_FILE_BYTES, NOTIFY_SURFACES_VERSION, checkNotifySurfaceKey, normali
 export const NOTIFY_SURFACES_FILE = "notify-surfaces.json";
 /** A3 (design section 13): the installation origin in its own marker, written once and never rewritten. */
 export const NOTIFY_ORIGIN_FILE = "notify-origin.json";
+/** D1: written once when banner actions were set to their upgrade default (on); its presence keeps the owner's later choice. */
+export const NOTIFY_ACTIONS_D1_FILE = "notify-actions-d1.json";
 
 /** {origin} when the marker is valid; {origin:null, reason:"missing"} when absent; {origin:null, reason:"unreadable"} for anything else. */
 export function readOriginMarker(file, fs = nodeFs) {
@@ -88,6 +90,20 @@ export function createNotifySurfaces({ profileDir, platform, fs = nodeFs, onErro
     // A missing or corrupt file is rewritten at once. A symlink, an oversize file or a newer version is left alone.
     if (file && canReplace && (loaded.reason === "missing" || loaded.reason === "corrupt")) {
       try { writeAtomic(file, state, fs); persisted = true; } catch (error) { onError(error); }
+    }
+  }
+  // D1 (11-09): Allow / Deny / Reply on banners are on by default for upgraders. A file written before that carries the old
+  // default (off): turn it on once. The marker follows a saved flip, so a failed save retries next launch; once it exists, a later
+  // choice to turn them off is kept.
+  const d1Path = profileDir ? path.join(profileDir, NOTIFY_ACTIONS_D1_FILE) : null;
+  if (d1Path && persisted && canReplace) {
+    let seen = true;
+    try { fs.lstatSync(d1Path); } catch (error) { seen = error?.code !== "ENOENT"; }
+    if (!seen) {
+      try {
+        if (state.origin === "upgrade" && state.notifyActions === false) { const next = { ...structuredClone(state), notifyActions: true }; writeAtomic(file, next, fs); state = next; }
+        writeAtomic(d1Path, { v: 1 }, fs);
+      } catch (error) { onError(error); }
     }
   }
   // Written once, only when absent (never through a symlink, never over an unreadable one).

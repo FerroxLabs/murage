@@ -14,6 +14,7 @@ import { windowsCodeIntegrityBlock } from "./windows-code-integrity.ts";
 // file is loaded, because loading a module runs its code. A missing or broken addon is `null`: the executor then changes no engine
 // file at all and says the helper cannot load on this system (HelperError "helper-unloadable" in engine-plan-core.ts). That covers a
 // missing file, a require() the loader refuses (an older glibc), and an addon of another version; it is looked for once per process.
+import { atProcessExit } from "./process-exit.ts";
 import { createRequire } from "node:module";
 import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdtempSync, openSync, readSync, realpathSync, writeSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -53,6 +54,10 @@ export interface ExclusionAddon {
   lock(fd: number): boolean;
   /** Every process on this computer. A process that could not be inspected is listed with null where it could not be read. */
   processes(): NativeProcess[];
+  /** Windows only, additive (no ADDON_VERSION change, not in WINDOWS_NATIVE_FUNCTIONS): the system clock as the kernel reads it now, in
+   * seconds since 1601, the clock and unit of NativeProcess.start (exclusion.c systemClock). Absent in an older build and on other
+   * systems; the Windows parent proof then proves nothing (win-process-table.ts windowsSystemClockMs). */
+  systemClock?(): number;
   /** Renames `from` to `to` atomically and never over an existing name: 0 done, 1 `to` exists, 2 the file system cannot do that.
    * Any other failure throws with the errno name as `code`. */
   renameNoReplace(from: string, to: string): number;
@@ -149,6 +154,9 @@ export interface NativeProcess {
   uid?: number | null;
   /** the name the system gives the process (macOS pbi_comm, Linux /proc/<pid>/comm, Windows the executable's file name); null: could not be read */
   comm?: string | null;
+  /** Windows: the kernel's creation order (ProcessSequenceNumber), one higher for each process created since boot, never reused and
+   * never moved by the system clock; null or absent: macOS, Linux, an older addon, or it could not be read (exclusion.c processes) */
+  seq?: number | null;
 }
 
 /** Who has a set of files open for writing (ExclusionAddon.writers). `openForWrite` (Linux): the kernel's own answer for every process,
@@ -270,7 +278,7 @@ function trackOwnCopyDir(dir: string): void {
   ownCopyDirs.add(dir);
   if (!isMainThread || ownCopyExitHook) return;
   ownCopyExitHook = true;
-  process.once("exit", () => { for (const own of ownCopyDirs) removeOwnCopyDir(own); });
+  atProcessExit(() => { for (const own of ownCopyDirs) removeOwnCopyDir(own); });
 }
 let staleSwept = false;
 

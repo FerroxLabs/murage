@@ -1,16 +1,18 @@
 import { classifyFluxRefusal } from "./flux-refusal.ts";
 import { FLUX_BILLING_PAGE } from "./flux-links.ts";
-/** The approved Cloud line for a Flux turn refused with a 402, 401 or 403. Word for word; the server and the chat card share it. */
+import { CLOUD_REFUSED_LINE } from "./flux-refusal-copy.ts";
+/** The approved Cloud line for a Flux turn whose credit is not ready (a 402, or a 401/403 naming cloud_home_unfunded); a bare
+ *  401/403 gets CLOUD_REFUSED_LINE instead (H95). Word for word; the server and the chat card share it. */
 export const FLUX_NOT_READY_COPY = "Your Flux credit is still getting ready. Try again in a minute; if it keeps happening, we've been told and are on it.";
 
 /** The held-service line a Cloud home shows when Flux refuses a turn because the service itself is on hold. Shared by the server and the chat card. */
 export const FLUX_SERVICE_HOLD_COPY = "This one is on our side, not something you did. Please try again soon.";
 
 /** The Cloud home's own plain lines for a Flux refusal (the server words them; the chat shows them as a copy-only card):
- *  the not-ready line, the held-service line and the used-up-month line (with or without its reset date and carry-on sentence). */
+ *  the not-ready line, the held-service line, the refused-without-a-reason line and the used-up-month line (with or without its reset date and carry-on sentence). */
 const CREDITS_USED_LINE = /^You've used this month's credits\. (?:They come back on [A-Z][a-z]+ \d{1,2}\.|They come back when your month resets\.)(?: To carry on now, switch to Claude Code or Codex and sign in to your own account\.)?$/;
 export function isCloudFluxLine(message: string): boolean {
-  return message === FLUX_NOT_READY_COPY || message === FLUX_SERVICE_HOLD_COPY || CREDITS_USED_LINE.test(message);
+  return message === FLUX_NOT_READY_COPY || message === FLUX_SERVICE_HOLD_COPY || message === CLOUD_REFUSED_LINE || CREDITS_USED_LINE.test(message);
 }
 
 /** A Cloud home, a customer's own Claude, ChatGPT or Grok sign-in refused a turn (401 or 403): one plain line naming the engine. No key advice. */

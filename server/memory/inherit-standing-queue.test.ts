@@ -8,6 +8,8 @@
 import { afterEach, expect, it } from "vitest";
 import type { DatabaseSync } from "node:sqlite";
 import { denyLookup } from "./deny-read.ts";
+import { LATE_REVOKE } from "./late-revoke.ts";
+import { extendLineage } from "./lineage-write.ts";
 import { inheritEdge, inheritMarks } from "./revoke-commit.ts";
 import { LINEAGE_TURN } from "./schema.ts";
 import { stopMemoryRevocation } from "./memory-revocation.ts";
@@ -293,21 +295,39 @@ it("write-time and read-time agree for every parent position in a long thread", 
 it("a carry that writes nothing does not move the deny generation", () => {
   const f = file();
   f.job(1, 100).pending("*", 1, 1);
-  f.reply(T, "parent", 50, { turnLsn: 40 });        // inside the window (turn begun before the cap)
+  const parentThread = "parent-thread";
+  f.ready(parentThread, true).reply(parentThread, "parent", 50, { turnLsn: 40 });        // inside the window (turn begun before the cap)
   f.reply(T, "child", 500, { turnLsn: 400 });
   f.db.prepare("UPDATE memory_lsn SET next=1000 WHERE id=1").run();
-  const carry = () => measure(f, db => inheritMarks(db, { kind: "line", threadId: T, lsn: 500 }, [], [{ threadId: T, from: 50, to: 50 }]));
+  const carry = () => measure(f, db => extendLineage(db, { threadId: T, messageId: "child", author: "generated" }, {
+    refs: [{ kind: "line", threadId: parentThread, messageId: "parent" }],
+  }));
+  const lateNotes = () => Number(f.db.prepare("SELECT count(*) AS n FROM memory_revoke_reached WHERE revoke_id=?").get(LATE_REVOKE)?.n);
+  const slot = () => f.db.prepare("SELECT written_lsn FROM memory_deny_pending WHERE thread_id=? AND since_lsn=500 AND revoke_id=1").get(T)?.written_lsn;
   const first = carry();
   expect(holdRows(f, 500)).toBe(1);
   expect(first.generation).toBe(1);                 // the hold is new: the generation moves, at once
-  const again = carry();                            // the same carry again (a streamed reply growing, a redelivered event): already held
+  // D3 late-child rescan (a3c4c8d633) still records one note while a job can find a new mark.
+  const before = lateNotes(), written = slot();
+  const again = carry();
   expect(holdRows(f, 500)).toBe(1);
-  expect(again.rows).toBe(0);
   expect(again.generation).toBe(0);
+  expect(slot()).toBe(written);
+  expect(lateNotes()).toBe(before + 1);
+  // The flow trigger stamps one row on every write across threads (REVOKE-NARROW-18-107).
+  expect(again.rows).toBe(2);
+  // In tidy only the flow stamp remains. The carry and pending slot still write zero rows.
+  f.db.prepare("UPDATE memory_revoke_jobs SET phase='tidy' WHERE revoke_id=1").run();
+  const tidy = carry();
+  expect(tidy.rows).toBe(1);
+  expect(tidy.generation).toBe(0);
+  expect(slot()).toBe(written);
+  expect(lateNotes()).toBe(before + 1);
   // and a window whose job has finished holds nothing and writes nothing
   f.db.prepare("UPDATE memory_revoke_jobs SET state='done' WHERE revoke_id=1").run();
   f.reply(T, "late", 600, { turnLsn: 550 });
-  const done = measure(f, db => inheritMarks(db, { kind: "line", threadId: T, lsn: 600 }, [], [{ threadId: T, from: 50, to: 50 }]));
+  const done = measure(f, db => inheritMarks(db, { kind: "line", threadId: T, lsn: 600 }, [], [{ threadId: parentThread, from: 50, to: 50 }]));
   expect(holdRows(f, 600)).toBe(0);
+  expect(done.rows).toBe(0);
   expect(done.generation).toBe(0);
 });

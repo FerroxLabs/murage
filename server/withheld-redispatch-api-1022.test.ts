@@ -8,14 +8,9 @@
 // if index.ts stops passing it. Here nothing is passed by the test: a real server, POST /api/bots/:id/messages, an engine that hands
 // its turn id back and writes its prompt late behind the send fence (as ACP and Codex do; it declares fencedWrites, which is what lets
 // the server prove the refused write unwritten and rebuild). The first attempt completes one message that holds a credential (a resumed
-// session replaying what it holds), then its late write is refused because the owner changed the bot's memory section in that wait
-// (a real revoke), and the server rebuilds the same owner message (index.ts late-memory ticket -> rebuildRefusedDirectTurn -> startTurn
-// with memoryRedispatch and rebuildOf -> admitLedgerLease(redispatch)). The rebuilt attempt repeats the value bare: no label, no
-// provider shape, so only the list carried from the refused attempt can hold it back.
-// Rig notes: the 122 pending legacy revoke jobs are the fixture of direct-rebuild-hold-late-api.test.ts (the owner's edit stays a
-// revoke still being walked); SETTLE_MS lets that edit reach the send fence before the late write is released, so the write is refused
-// as a revoked context (released at once, a scope check can refuse it first and the turn ends on a card: then the "rebuilt" assertion
-// fails, never the carry assertion).
+// session replaying what it holds), then the owner's mode change refuses the unwritten attempt. The server rebuilds the same owner
+// message (index.ts late-memory ticket -> rebuildRefusedDirectTurn -> startTurn with memoryRedispatch and rebuildOf -> admitLedgerLease).
+// The rebuilt attempt repeats the value unlabelled, so only the list carried from the refused attempt can mask it.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { PEM_LINES, PEM_QUOTE } from "./testing/heldbound-fixtures-1023.ts";
 import { join } from "node:path";
@@ -33,7 +28,6 @@ const FIRST = `Reading the config again: api_key=${V}`;
 // q1023-rcready (MAIN-RULING 2026-11-26T21:44:41Z): the refused attempt printed a PEM file; the rebuilt one quotes 40 chars of it
 const PEM_TEXT = ["Reading the key again:", "-----BEGIN " + "PRIVATE KEY-----", ...PEM_LINES.slice(15, 26), "-----END " + "PRIVATE KEY-----"].join("\n");
 const SAID_PEM = (quote: string) => `The key line has ${quote} in it.`;
-const SETTLE_MS = 2500;
 let fixture: VerificationServer, headers: Record<string, string> = {};
 const api = async (method: string, path: string, body?: unknown) => {
   const res = await fetch(`${fixture.info.url}${path}`, { method, headers: { ...headers, ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
@@ -49,34 +43,9 @@ const log = () => existsSync(fixture.info.logPath) ? readFileSync(fixture.info.l
 const rebuilds = (threadId: string) => log().split(`context revoked at a late submission on thread ${threadId}; re-preparing`).length - 1;
 const texts = (rows: any[]) => rows.filter(m => m.role === "bot" && m.kind === "text" && m.actorKind !== "murage").map(m => String(m.text ?? ""));
 
-const LEGACY_JOBS = 122, FIRST_LEGACY_ID = 720001;
-const pendingLegacy = () => {
-  const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { readOnly: true });
-  try { return Number((db.prepare("SELECT count(*) AS n FROM memory_revoke_jobs WHERE revoke_id BETWEEN ? AND ? AND state='active'").get(FIRST_LEGACY_ID, FIRST_LEGACY_ID + LEGACY_JOBS - 1) as { n: number }).n); }
-  finally { db.close(); }
-};
-const ensureLegacyJobs = async () => {
-  if (pendingLegacy() < LEGACY_JOBS) {
-    const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"));
-    db.exec("PRAGMA busy_timeout=10000");
-    const root = JSON.stringify({ kind: "receipt", bundleId: "legacy-receipt", cause: "receipt-revoked" });
-    const job = db.prepare("INSERT OR IGNORE INTO memory_revoke_jobs(revoke_id,kind,root,root_lsn,started_lsn,phase,cursor,state) VALUES(?,'receipt',?,1,1,'mark','','active')");
-    const audience = db.prepare("INSERT OR IGNORE INTO memory_revoke_audience(revoke_id) VALUES(?)");
-    const pending = db.prepare("INSERT OR IGNORE INTO memory_deny_pending(thread_id,since_lsn,revoke_id) VALUES('*',1,?)");
-    const frontier = db.prepare("INSERT OR IGNORE INTO memory_revoke_frontier(revoke_id,seq,node) VALUES(?,1,'{unreadable')");
-    db.exec("BEGIN");
-    for (let n = 0; n < LEGACY_JOBS; n++) { const id = FIRST_LEGACY_ID + n; job.run(id, root); audience.run(id); pending.run(id); frontier.run(id); }
-    db.exec("COMMIT");
-    db.close();
-    await fixture.restart();
-    const proof = await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string };
-    headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
-  }
-};
-
-/** One owner line to the instance's bot. `revoke`: the owner edits the bot's memory section while the first attempt waits at its
- * late write, so that write is refused and the server rebuilds the message. Every later write is let through. */
+/** The first attempt is gated before its write. A mode change there refuses that write and lets the server rebuild. */
 async function turn(instance: string, revoke: boolean) {
+  expect((await api("POST", "/api/memory/action", { action: "configure", mode: "active" })).status).toBe(200);
   const gate = join(fixture.info.dataDir, `${instance}-gate`);
   const waiting = () => { try { return readFileSync(`${gate}.waiting`, "utf8"); } catch { return ""; } };
   const created = await api("POST", "/api/bots", { name: `Fixture ${instance}`, modelSelection: { instanceId: instance, model: "late-1" } });
@@ -91,8 +60,9 @@ async function turn(instance: string, revoke: boolean) {
   while (Date.now() < deadline) {
     const id = waiting();
     if (id && !seen.has(id)) {
-      if (revoke && seen.size === 0) expect((await api("PATCH", `/api/bots/${bot.id}`, { section: "Revoke before the late write" })).status).toBe(200);
-      if (revoke && seen.size === 0) await new Promise(resolve => setTimeout(resolve, SETTLE_MS));
+      // MAIN :8085 lets an owner turn keep its prepared bundle after a section edit. Changing the mode
+      // still forbids that first write while it is only prepared (directMemoryModeMoved).
+      if (revoke && seen.size === 0) expect((await api("POST", "/api/memory/action", { action: "configure", mode: "paused" })).status).toBe(200);
       seen.add(id); writeFileSync(gate, "");
     }
     rows = (await transcript(bot.threadId)).filter(m => !seeded.has(m.id));
@@ -122,7 +92,6 @@ describe.skipIf(process.platform === "win32")("1.0.22 cause B, real path: a rebu
     ` });
     const proof = await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string };
     headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
-    await ensureLegacyJobs();
   }, 120_000);
   afterAll(async () => { await fixture?.close(); });
 

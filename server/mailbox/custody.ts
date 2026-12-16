@@ -1,7 +1,13 @@
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import type { Message } from "../store.ts";
-import { storedJson } from "../transcript-seq.ts";
+import { rowToMessage, storedJson } from "../transcript-seq.ts";
 import { MAILBOX_PLACEHOLDER, project } from "./projection.ts";
+
+/** W's sealed file custody ledger and its walk cursor (media-custody.ts), created with the rest of custody and empty until a seal. */
+export const MAILBOX_SEALED_MEDIA_DDL = `
+    CREATE TABLE IF NOT EXISTS mailbox_sealed_media (thread_id TEXT NOT NULL, name TEXT NOT NULL, sha256 TEXT NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY (thread_id, name));
+    CREATE TABLE IF NOT EXISTS mailbox_sealed_media_cursor (thread_id TEXT PRIMARY KEY, cursor INTEGER NOT NULL);
+  `;
 
 export function initializeMailboxCustody(db: DatabaseSync): void {
   db.exec(`
@@ -18,6 +24,7 @@ export function initializeMailboxCustody(db: DatabaseSync): void {
       PRIMARY KEY (thread_id, message_id)
     );
   `);
+  db.exec(MAILBOX_SEALED_MEDIA_DDL);
 }
 
 const lookups = new WeakMap<DatabaseSync, StatementSync>();
@@ -46,9 +53,10 @@ export function mailboxMessageForRewrite(db: DatabaseSync, threadId: string, mes
   if (!message.sealed) return message;
   const held = db.prepare("SELECT json FROM mailbox_sealed_rows WHERE thread_id=? AND message_id=?").get(threadId, message.id)
     ?? db.prepare("SELECT json FROM messages WHERE thread_id=? AND id=? AND json_extract(json, '$.card.approvalId') IS NOT NULL").get(threadId, message.id);
-  if (!held) throw new Error("Sealed row unavailable");
+  const original = held && rowToMessage({ json: String(held.json) });
+  if (!original || typeof original !== "object" || Array.isArray(original)) throw new Error("Sealed row unavailable");
   const { sealed: _marker, text, ...patch } = message;
-  return { ...JSON.parse(String(held.json)) as Message, ...patch, ...(text === MAILBOX_PLACEHOLDER ? {} : { text }) };
+  return { ...original, ...patch, ...(text === MAILBOX_PLACEHOLDER ? {} : { text }) };
 }
 
 export function sealSplit(db: DatabaseSync, threadId: string, message: Message): { stored: Message; generic: Message } {

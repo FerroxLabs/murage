@@ -11,6 +11,7 @@ import { sessionKeyOf } from "./memory/session-incarnation.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 import { isLegacyMessageOnlySession } from "./turn-context.ts";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
+import { deviceProofHeaders, doorForwardHeaders } from "../companion/src/routes.ts";
 
 describe.skipIf(process.platform === "win32")("engine command admission", () => {
   let fixture: VerificationServer;
@@ -131,9 +132,8 @@ describe.skipIf(process.platform === "win32")("engine command admission", () => 
               'if (engineCommand && globalThis.n5Fault(threadId, "before-dispatch")) resumeCursor = undefined; if (engineCommand && ((opts?.drainedCommandInstance');
             text = inject(text, "const validateDirectSubmission = () => {",
               ' if (engineCommand && acceptedTurnId !== undefined && !directFencePreflight && !directFencePreparing && globalThis.n5Fault(threadId, "at-write")) throw Object.assign(Error("MEMORY_CONTEXT_REVOKED"), { code:"MEMORY_CONTEXT_REVOKED" });');
-            const anchor = 'try { return commandAdmission(bot, task, instance, command, { origin: row.origin as MessageOrigin }); }';
-            if (!text.includes(anchor)) return { ...loaded, source: text };
-            return { ...loaded, source: text.replace(anchor, 'try { if (globalThis.n5QueueControl(row.threadId, "before")) store.patchTask(bot.id, row.threadId, { rewound: true }); return commandAdmission(bot, store.taskByThread(bot.id, row.threadId), instance, command, { origin: row.origin as MessageOrigin }); }') };
+            const anchor = 'admit: (row, { bot, task, instance, command }) => {';
+            return { ...loaded, source: inject(text, anchor, ' if (globalThis.n5QueueControl(row.threadId, "before")) { store.patchTask(bot.id, row.threadId, { rewound: true }); task = store.taskByThread(bot.id, row.threadId); }') };
           }
           if (url.endsWith("/server/steer-queue.ts") && String(loaded.source).includes('try { sendStore.refuse(rows[0]!.seq, decision.notice); }')) {
             return { ...loaded, source: inject(String(loaded.source), 'try { sendStore.refuse(rows[0]!.seq, decision.notice); } catch { return false; }', ' globalThis.n5QueueControl(threadId, "refused");') };
@@ -408,7 +408,7 @@ describe.skipIf(process.platform === "win32")("engine command admission", () => 
     expect(JSON.stringify(dump().prompt)).toContain("/compact");
   }, 60_000);
 
-  it.each(["live", "rewound", "crash"])("Q1/Q2 drain commands separately through %s", async mode => {
+  it.each(["live", "rewound", "crash", "sender-change"])("Q1/Q2 drain commands separately through %s", async mode => {
     const bot = await seed();
     const other = await create();
     await recognize(bot, "compact");
@@ -422,8 +422,23 @@ describe.skipIf(process.platform === "win32")("engine command admission", () => 
     const beforeId = randomUUID();
     expect((await send(bot, "Ordinary line before the command", beforeId)).status).toBe(202);
     expect(receipt(beforeId)).toMatchObject({ status: "queued" });
-    if (mode !== "live") {
+    if (mode === "rewound" || mode === "crash") {
       writeFileSync(join(fixture.info.dataDir, "queue-control.json"), JSON.stringify({ threadId: bot.threadId, crash: mode === "crash" }), { mode: 0o600 });
+    }
+    const foreignId = mode === "sender-change" ? randomUUID() : undefined;
+    if (foreignId) {
+      // The device door can prove an owner action without a signed transcript profile.
+      const path = `/api/bots/${bot.id}/messages`;
+      const token = process.env.MURAGE_TEST_DOOR_TOKEN;
+      const queued = await fetch(fixture.info.url + path, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...deviceProofHeaders("POST", path, token), ...doorForwardHeaders(token) },
+        body: JSON.stringify({ threadId: bot.threadId, text: "/compact", sendId: foreignId }),
+      });
+      expect(queued.status).toBe(202);
+      expect(sql("SELECT sender_subject FROM owner_sends WHERE send_id=?", beforeId)[0]?.sender_subject).toBeTruthy();
+      expect(sql("SELECT status, origin, sender_subject FROM owner_sends WHERE send_id=?", foreignId)[0])
+        .toMatchObject({ status: "queued", origin: "companion", sender_subject: "" });
     }
     expect((await send(bot, "/compact", commandId)).status).toBe(202);
     expect((await send(bot, "Ordinary line after the command", followId)).status).toBe(202);
@@ -440,7 +455,10 @@ describe.skipIf(process.platform === "win32")("engine command admission", () => 
     const turns = dumps().slice(count).trim().split("\n").map(line => JSON.parse(line).prompt.message.content);
     const captured = turns.map(prompt => JSON.stringify(prompt));
     const compact = turns.filter(prompt => typeof prompt === "string" && /^\/compact(?:\s|$)/.test(prompt));
-    if (mode === "live") {
+    if (foreignId) {
+      expect(receipt(foreignId)).toMatchObject({ status: "refused", notice: "compactNeedsSession", message_id: null });
+    }
+    if (mode === "live" || foreignId) {
       expect(compact).toHaveLength(1);
       expect(compact[0]).toBe("/compact");
     } else {
@@ -704,5 +722,21 @@ describe.skipIf(process.platform === "win32")("engine command admission", () => 
     expect(captured.argv[resume + 1]).toBe(before.task.resumeCursors.verification);
     expect(JSON.stringify(captured.prompt)).toContain("/compact");
   }, 90_000);
+  it("H219 a null legacy note cannot interrupt an ordinary command", async () => {
+    const bot = await seed();
+    const { resumeCursors, resumeIncarnations } = snapshot(bot).task;
+    const { nativeSession } = sessionKeyOf(bot.threadId, "verification", String(resumeCursors.verification), resumeIncarnations?.verification);
+    const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { timeout: 5000 });
+    try {
+      const input = db.prepare("SELECT m.id,l.lsn FROM messages m JOIN memory_thread_no t ON t.thread_id=m.thread_id JOIN memory_line_lineage l ON l.thread_no=t.no AND l.message_id=m.id WHERE m.thread_id=? AND m.role='user' ORDER BY l.lsn LIMIT 1").get(bot.threadId)!;
+      expect(db.prepare("UPDATE memory_session_lineage SET first_lsn=? WHERE thread_id=? AND driver_instance='verification' AND native_session=?")
+        .run(input.lsn!, bot.threadId, nativeSession).changes).toBe(1);
+      const id = "memory-note-" + createHash("sha256").update(bot.threadId + "\0" + input.id).digest("hex");
+      db.prepare("INSERT INTO messages(thread_id,id,at,role,kind,json) VALUES(?,?,1,'bot','activity','null')").run(bot.threadId, id);
+      expect((await send(bot, "/compact")).status).toBe(202);
+      await wait();
+      expect(JSON.stringify(dump().prompt)).toContain("/compact");
+    } finally { db.close(); }
+  }, 60000);
 
 });

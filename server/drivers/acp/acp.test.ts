@@ -785,6 +785,32 @@ describe("ACP turns (fake CLI)", () => {
     } finally { delete process.env.FAKE_ACP_USAGE_ROOT; }
   });
 
+  // q1024-fuigobump (Fuigo 1.0.47 release notes): with no whole-prompt `usage`, Fuigo's unprefixed `_meta` counts are the
+  // last call's last attempt and billed* sums every resend. The turn's tally reads billed*, never the last attempt alone.
+  // Mutant: the billed fallback dropped -> RED at "W-BILLED tally".
+  it("W-BILLED a Fuigo prompt result without usage tallies billed* (every resend), not the last attempt", async () => {
+    process.env.FAKE_ACP_USAGE_ROOT = "fuigo-billed";
+    await create(createAcpDriver({ ...SELECT_MODEL_SUPPORT, driverKind: FuigoAgentDriver.driverKind, selectModel: undefined }) as typeof GrokAgentDriver);
+    try {
+      const sent = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-billed", text: "go" });
+      await recorder.until((e) => e.type === "turn.completed" && e.turnId === sent.turnId);
+      const tally = recorder.events.filter((e) => e.type === "thread.token-usage.updated" && e.turnId === sent.turnId);
+      expect(tally.map((e) => [(e as { input: number }).input, (e as { output: number }).output]), "W-BILLED tally").toEqual([[30, 6]]);
+    } finally { delete process.env.FAKE_ACP_USAGE_ROOT; }
+  });
+
+  // A billed* field that is absent falls back to its unprefixed count. Mutant: the fallback dropped -> RED at "W-BILLED-PART tally".
+  it("W-BILLED-PART a Fuigo prompt result with billedOutputTokens only tallies billed output and the unprefixed input", async () => {
+    process.env.FAKE_ACP_USAGE_ROOT = "fuigo-billed-part";
+    await create(createAcpDriver({ ...SELECT_MODEL_SUPPORT, driverKind: FuigoAgentDriver.driverKind, selectModel: undefined }) as typeof GrokAgentDriver);
+    try {
+      const sent = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-billed-part", text: "go" });
+      await recorder.until((e) => e.type === "turn.completed" && e.turnId === sent.turnId);
+      const tally = recorder.events.filter((e) => e.type === "thread.token-usage.updated" && e.turnId === sent.turnId);
+      expect(tally.map((e) => [(e as { input: number }).input, (e as { output: number }).output]), "W-BILLED-PART tally").toEqual([[10, 6]]);
+    } finally { delete process.env.FAKE_ACP_USAGE_ROOT; }
+  });
+
   // upstream #1993: OpenCode keeps cache reads out of inputTokens. Counting
   // only inputTokens as the whole prompt, with the cache reads named as its
   // cached part, made the fresh figure zero on a cached turn.
@@ -1034,6 +1060,25 @@ describe("ACP turns (fake CLI)", () => {
     await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-pj-without", text: "go", integrations: { browser: { command: process.execPath, args: [IDLE_MCP], env: {} } } });
     await recorder.until((event) => event.type === "turn.completed" && event.threadId === "t-pj-without");
     expect((JSON.parse(readFileSync(withoutDump, "utf8")).mcpServers as Array<{ name: string }>).map((server) => server.name)).not.toContain("phoneJobs");
+  });
+
+  // q1024-toolgaps M2 (TOOLAUDIT-B :11641): the phone-harness skill (Android phone over USB) needs phoneMcp; index.ts selects it and
+  // mounts integrations.phone only where the adapter declares it. ACP engines, Fuigo included, never did, so the phone was never offered.
+  it("q1024-toolgaps M2: Fuigo offers the phone (the same acpMcpServers producer mounts it, Grok row below)", async () => {
+    await create(FuigoAgentDriver as unknown as typeof GrokAgentDriver);
+    expect({ phoneMcp: instance.adapter.capabilities.phoneMcp }).toEqual({ phoneMcp: true });
+  });
+  it("q1024-toolgaps M2: Grok offers the phone and mounts integrations.phone as the phone server", async () => {
+    await create();
+    // soft: the mount below is checked too when the capability is missing (base RED on both behaviours)
+    expect.soft({ phoneMcp: instance.adapter.capabilities.phoneMcp }).toEqual({ phoneMcp: true });
+    const phone = { command: process.execPath, args: [IDLE_MCP], env: { PH_ANDROID_SERIAL: "fixture-serial" } };
+    const dump = join(scratch, "phone-with.json");
+    process.env.FAKE_ACP_DUMP = dump;
+    await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-phone-with", text: "go", integrations: { phone } });
+    await recorder.until((event) => event.type === "turn.completed" && event.threadId === "t-phone-with");
+    const servers = fixtureAcpConfiguration(instance.adapter, JSON.parse(readFileSync(dump, "utf8")).mcpServers);
+    expect(servers.filter(server => server.name === "phone")).toEqual([{ name: "phone", command: process.execPath, args: [IDLE_MCP], env: [{ name: "PH_ANDROID_SERIAL", value: "fixture-serial" }] }]);
   });
 
   it("mounts local CUA only on an approval-capable ACP instance", async () => {
@@ -2897,6 +2942,25 @@ createInterface({ input: process.stdin }).on("line", line => {
       expect(errors[0].providerError).toBeUndefined();
       if (mode === "flux-hold") expect(errors[0].message).not.toMatch(/credit/i);
       expect(JSON.stringify(recorder.events)).not.toMatch(/fake-secret-canary|fluxrouter\.ai|fk_id_fake|Flux Router/);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  // H95 (MAIN-RULING :22563, owner q1026-stopconfirm): on a Cloud home a bare Flux 401/403 gave no reason, so the row says the AI
+  // service refused and Try again, never that the credit is still getting ready; only cloud_home_unfunded says that.
+  it.each([["401", false], ["403", false], ["401", true]] as const)("Cloud home bare Flux %s (unfunded %s) on the rpc path", async (status, unfunded) => {
+    const mode = `flux-bare:${status}${unfunded ? ":unfunded" : ""}`;
+    try {
+      await create(GrokAgentDriver, mode);
+      await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: `t-${mode}`, text: "fixture only" });
+      await new Promise(resolve => setTimeout(resolve, 200));
+      vi.stubEnv("MURAGE_CLOUD_ROLE", "home");
+      expect(await recorder.until(event => event.type === "turn.completed")).toMatchObject({ ok: false, stopReason: "rpc_error" });
+      const errors = recorder.events.filter(event => event.type === "runtime.error");
+      expect(errors).toHaveLength(1);
+      expect(errors[0].message).toBe(unfunded ? "Your Flux credit is still getting ready. Try again in a minute; if it keeps happening, we've been told and are on it."
+        : "The AI service refused this request and didn't say why. Your message is kept. Try again.");
+      expect(errors[0].providerError).toBeUndefined();
+      expect(JSON.stringify(recorder.events)).not.toMatch(/fluxrouter\.ai|Flux Router/);
     } finally { vi.unstubAllEnvs(); }
   });
 
@@ -5663,12 +5727,19 @@ describe("C11 bounded tool-budget recovery", () => {
       if (options.holdCatalog) {
         const catalogGate = join(root, "catalog-gate");
         await expect.poll(() => existsSync(catalogGate + ".waiting"), { timeout: 10000 }).toBe(true);
+        // The fake answers session/new before the held marker in this mode, so
+        // the hold under test is the driver's own marker wait: once the reply
+        // has landed (and a window has passed), nothing may have gone past it.
+        const answered = () => {
+          const native = readFileSync(join(NATIVE_DIR, `${key}.ndjson`), "utf8").trim().split("\n").map(line => JSON.parse(line));
+          const opened = native.find(row => row.dir === "out" && row.msg?.method === "session/new");
+          return native.some(row => row.dir === "in" && row.msg?.id === opened?.msg.id && row.msg?.result);
+        };
+        await expect.poll(answered, { timeout: 10000 }).toBe(true);
+        await new Promise(resolve => setTimeout(resolve, 300));
         expect(fences).toBe(0);
+        expect(readFileSync(log, "utf8")).not.toContain('"event":"prompt"');
         expect(recorder.events.some(e => e.type === "runtime.error" || e.type === "turn.completed")).toBe(false);
-        const native = readFileSync(join(NATIVE_DIR, `${key}.ndjson`), "utf8").trim().split("\n").map(line => JSON.parse(line));
-        const opened = native.find(row => row.dir === "out" && row.msg?.method === "session/new");
-        expect(opened).toBeDefined();
-        expect(native.some(row => row.dir === "in" && row.msg?.id === opened.msg.id && row.msg?.result)).toBe(false);
         writeFileSync(catalogGate, "release");
       }
       if (options.stopAt) {

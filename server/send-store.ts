@@ -97,11 +97,12 @@ import { SendAttemptStore, attemptError, type AttemptSnapshot, type BindingKey, 
 import { beginWrite, endWrite, undoWrite } from "./write-tx.ts";
 import { schemaStep } from "./read-only-start.ts";
 import { murageLine } from "./murage-line.ts";
-import { DatabaseSync } from "./sqlite-open.ts";
+import { type DatabaseSync, openSqlite } from "./sqlite-open.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { afterCommit, txScopeBegin, txScopeEnd } from "./tx-scope.ts";
 import { RESTORE_HOLDS_DDL } from "./restore-fence.ts";
 import { deleteSpeechSendMarkers } from "./tts/reply-schema.ts";
+import { withSecureDelete } from "./secure-delete.ts";
 import { groupDeletionKey, ownerDeletedThread, OWNER_DELETIONS_DDL } from "./owner-deletions.ts";
 import { SEND_NOTICE_ENGLISH, sendNoticeActivityName, type SendNoticeCode } from "../shared/send-notice.ts";
 import { askProofRecordSchema, type AskProofRecord } from "../shared/phone-ask-contract.ts";
@@ -126,6 +127,8 @@ export interface SendRow {
   prompt: string | null;
   replyToId: string | null;
   origin: string | null;
+  /** q1026-h122-transcript: the sender context the line is written with (store.ts Message.senderSubject); null when none was recorded. */
+  senderSubject: string | null;
   /** "typedStop": a bot row acceptTypedStop made (designs/TYPED-STOP-107.md); it reads as acknowledged, never as a dismissal. */
   mode: "chat" | "goal" | "typedStop" | null;
   responderId: string | null;
@@ -179,6 +182,7 @@ export interface AcceptInput {
   text: string;
   replyToId?: string;
   origin?: string;
+  senderSubject?: string;
   prompt?: string;
   mode?: "chat" | "goal" | "typedStop";
   responderId?: string;
@@ -284,7 +288,8 @@ const DDL = `CREATE TABLE IF NOT EXISTS owner_sends (
   attachments TEXT,
   via_proof TEXT,
   isolated INTEGER NOT NULL DEFAULT 0,
-  late_refused INTEGER NOT NULL DEFAULT 0
+  late_refused INTEGER NOT NULL DEFAULT 0,
+  sender_subject TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS owner_sends_send ON owner_sends(thread_id, send_id);
 CREATE INDEX IF NOT EXISTS owner_sends_open ON owner_sends(thread_id, status, seq);
@@ -374,6 +379,7 @@ function addMissingColumns(db: DatabaseSync): void {
   if (!columns.some((column) => column.name === "late_refused")) db.exec("ALTER TABLE owner_sends ADD COLUMN late_refused INTEGER NOT NULL DEFAULT 0");
   if (!columns.some((column) => column.name === "attachments")) db.exec("ALTER TABLE owner_sends ADD COLUMN attachments TEXT");
   if (!columns.some((column) => column.name === "via_proof")) db.exec("ALTER TABLE owner_sends ADD COLUMN via_proof TEXT");
+  if (!columns.some((column) => column.name === "sender_subject")) db.exec("ALTER TABLE owner_sends ADD COLUMN sender_subject TEXT");
 }
 
 /**
@@ -398,6 +404,8 @@ export function recoveredSteerLine(row: SendRow, steerId: string) {
     queueId: row.queueId,
     // a phone's line keeps its standing: without `via` the owner could edit it into an owner turn
     ...(row.via ? { via: row.via } : {}),
+    // q1026-h122-transcript: the recovered line keeps its sender context, as the live steer line does (steer-queue.ts)
+    ...(row.senderSubject !== null ? { senderSubject: row.senderSubject } : {}),
     // the live steer line carries the send's origin (index.ts); a recovered one keeps it too, so the owner's words stay the owner's
     ...(row.origin === "desktop" || row.origin === "companion" || row.origin === "unproven" ? { origin: row.origin as "desktop" | "companion" | "unproven" } : {}),
     steered: true, steerUnconfirmed: true, steerId,
@@ -465,6 +473,7 @@ function toRow(r: Record<string, unknown>): SendRow {
     prompt: (r.prompt as string | null) ?? null,
     replyToId: (r.reply_to_id as string | null) ?? null,
     origin: (r.origin as string | null) ?? null,
+    senderSubject: typeof r.sender_subject === "string" ? r.sender_subject : null,
     mode: (r.mode as "chat" | "goal" | "typedStop" | null) ?? null,
     responderId: (r.responder_id as string | null) ?? null,
     existingMessageId: (r.existing_message_id as string | null) ?? null,
@@ -510,19 +519,19 @@ export class SendStore {
   private observer: ((threadId: string) => void) | null = null;
 
   constructor(getDb?: () => DatabaseSync) {
-    this.getDb = getDb ?? (() => (this.fallback ??= new DatabaseSync(":memory:")));
+    this.getDb = getDb ?? (() => (this.fallback ??= openSqlite(":memory:")));
   }
 
   /** Point the store at the server's message database. */
   use(getDb: (() => DatabaseSync) | null): void {
-    this.getDb = getDb ?? (() => (this.fallback ??= new DatabaseSync(":memory:")));
+    this.getDb = getDb ?? (() => (this.fallback ??= openSqlite(":memory:")));
     this.lateOpen.clear();
   }
 
   /** Tests: a clean in-memory store. */
   reset(): void {
     this.fallback = null;
-    this.getDb = () => (this.fallback ??= new DatabaseSync(":memory:"));
+    this.getDb = () => (this.fallback ??= openSqlite(":memory:"));
     this.lateOpen.clear();
     this.observer = null;
     this.gate = null;
@@ -764,15 +773,15 @@ export class SendStore {
       }
       const queueId = input.queueId ?? randomUUID();
       const heldGeneration = input.restoreHeld ? (currentRestoreGeneration(db) ?? issueRestoreGeneration(db)) : null;
-      db.prepare(`INSERT INTO owner_sends (seq, kind, owner_id, thread_id, send_id, queue_id, fingerprint, text, prompt, reply_to_id, origin, mode, responder_id, status, notice, dispatched, created_at, updated_at, restore_held, restore_gen, action_id, via, queue_only, via_device, attachments, via_proof, isolated)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?,?,?,?)`).run(
+      db.prepare(`INSERT INTO owner_sends (seq, kind, owner_id, thread_id, send_id, queue_id, fingerprint, text, prompt, reply_to_id, origin, mode, responder_id, status, notice, dispatched, created_at, updated_at, restore_held, restore_gen, action_id, via, queue_only, via_device, attachments, via_proof, isolated, sender_subject)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
         legacyNextSeq, input.kind, input.ownerId, input.threadId, input.sendId ?? null, queueId, fingerprint, input.text, input.prompt ?? null,
         input.replyToId ?? null, origin, input.mode ?? null, input.responderId ?? null,
         input.status ?? "sending", input.status === "refused" ? (input.notice ?? "refused") : null, typedAt, now,
         input.restoreHeld ? 1 : 0, heldGeneration, input.resend && input.actionId ? input.actionId : null,
         via, queueOnly ? 1 : 0, viaDevice, attachments ? JSON.stringify(attachments) : null,
         viaProof ? JSON.stringify(viaProof) : null,
-        input.isolated ? 1 : 0,
+        input.isolated ? 1 : 0, input.senderSubject ?? null,
       );
       const receipt = attempts?.create({ ...receiptScope,
         sendId: input.sendId, fingerprint, isolated: input.isolated, queueOnly, queueId,
@@ -914,6 +923,12 @@ export class SendStore {
    * are still visible. A finished row also drops its prompt (quoted text).
    */
   settle(seq: number, status: "started" | "delivered" | "unconfirmed" | "failed" | "refused" | "cancelled", messageId?: string, notice?: SendNoticeCode): void {
+    // a settle that ends the row's need for its words blanks text and prompt: those pages are zeroed (secure-delete.ts; the server's
+    // connection is ON already, a restore's own connection (neutralizeRestoredSends) is not)
+    withSecureDelete(this.db(), () => this.settleRow(seq, status, messageId, notice));
+  }
+
+  private settleRow(seq: number, status: "started" | "delivered" | "unconfirmed" | "failed" | "refused" | "cancelled", messageId?: string, notice?: SendNoticeCode): void {
     if ((status === "started" || status === "delivered") && !messageId) throw new Error(`a ${status} send needs its transcript line`);
     if (status === "refused" && !notice) throw new Error("a refused send needs its notice");
     this.atomically(() => {
@@ -997,9 +1012,9 @@ export class SendStore {
     // Each Stop mints its own token: only a Send again pressed after it (on the held chip that carries it) can present it.
     return this.atomically(db => {
       const token = randomUUID();
-      const changed = Number(db.prepare("UPDATE owner_sends SET stopped=1, stop_gen=? WHERE thread_id=? AND status IN ('sending','queued') AND dispatched=0 AND stopped=0").run(token, threadId).changes);
+      const queueIds = (db.prepare("UPDATE owner_sends SET stopped=1, stop_gen=? WHERE thread_id=? AND status IN ('sending','queued') AND dispatched=0 AND stopped=0 RETURNING queue_id").all(token, threadId) as Array<{ queue_id: string }>).map(row => String(row.queue_id));
       if (this.attempts()) db.prepare("UPDATE send_attempts SET stop_gen=?,revision=revision+1 WHERE phase<>'terminal' AND queue_id IN (SELECT queue_id FROM owner_sends WHERE thread_id=? AND stop_gen=?)").run(token, threadId, token);
-      return changed;
+      return queueIds.length;
     });
   }
 
@@ -1014,7 +1029,8 @@ export class SendStore {
 
   /** An unconfirmed row that has its line and can no longer be put back in line holds no words of its own. */
   scrub(seq: number): void {
-    this.db().prepare("UPDATE owner_sends SET text='', prompt=NULL WHERE seq=? AND status='unconfirmed' AND message_id IS NOT NULL").run(seq);
+    const db = this.db();
+    db.prepare("UPDATE owner_sends SET text='', prompt=NULL WHERE seq=? AND status='unconfirmed' AND message_id IS NOT NULL").run(seq);
   }
 
   /**
@@ -1047,6 +1063,12 @@ export class SendStore {
     const sql = `SELECT COUNT(*) AS n FROM owner_sends WHERE thread_id=? AND status='queued'${kind ? " AND kind=?" : ""}`;
     const row = (kind ? this.db().prepare(sql).get(threadId, kind) : this.db().prepare(sql).get(threadId)) as { n: number };
     return Number(row.n);
+  }
+
+  /** Rows of a thread accepted after `since` and still waiting (1.0.26 projects D5: a Done thread reads open). Accepted = updated_at:
+   * a Send again keeps created_at at the typed time (resendAction, the explicit and legacy resend in accept), its row is new now. */
+  waitingSince(threadId: string, kind: SendKind, since: number): number {
+    return Number((this.db().prepare("SELECT COUNT(*) AS n FROM owner_sends WHERE thread_id=? AND kind=? AND status='queued' AND message_id IS NULL AND updated_at>?").get(threadId, kind, since) as { n: number }).n);
   }
 
   /** Rows of a thread that are waiting, in the order they were accepted. */
@@ -1271,7 +1293,7 @@ export class ThreadAdmission {
 function receiptProjection(receipt: AttemptSnapshot, kind: SendKind): SendRow {
   return { seq: 0, kind, ownerId: receipt.ownerId, threadId: receipt.threadId, sendId: receipt.sendId,
     queueId: receipt.queueId ?? receipt.attemptId, fingerprint: receipt.fingerprint, text: "", prompt: null,
-    replyToId: null, origin: null, mode: null, responderId: null, existingMessageId: null, messageId: receipt.messageId,
+    replyToId: null, origin: null, senderSubject: null, mode: null, responderId: null, existingMessageId: null, messageId: receipt.messageId,
     status: receipt.terminalOutcome === "removed" ? "cancelled" : receipt.terminalOutcome === "completed" ? "delivered" : receipt.phase === "terminal" ? "failed" : "unconfirmed",
     notice: null, dispatched: receipt.delivery !== "not_submitted", restoreHeld: Boolean(receipt.restoreGen), restoreGen: receipt.restoreGen,
     stopped: Boolean(receipt.stopGen), stopGen: receipt.stopGen, actionId: null, turnId: null, via: null,

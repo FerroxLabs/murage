@@ -384,8 +384,9 @@ describe("goal-driven channel runs", () => {
     // The wait grows while the team keeps taking turns (a loaded runner was at
     // turn 3 of 13 when a fixed 10 s wait ran out) and ends at 15 s without one.
     await pollWhileProgressing(async () => {
-      const state = (await api("GET", "/api/bots?messages=30")).body;
+      const state = (await desktopApi("GET", "/api/bots?messages=30")).body;
       const current = state.groups.find((candidate: { id: string }) => candidate.id === room.id);
+      expect(current?.messages).toContainEqual(expect.objectContaining({ sendId: "goal_send_1234567890" }));
       return current?.messages.find((message: { kind: string }) => message.kind === "goal.run")?.goalRun;
     }, GOAL_RUN_WAIT(40_000)).then((goalRun) => expect(goalRun).toMatchObject({
       status: "completed",
@@ -395,7 +396,7 @@ describe("goal-driven channel runs", () => {
     })).catch(async (error: unknown) => {
       // Keep the exact turn budget. If a claimed turn retried before producing
       // a scripted reply, retain the isolated fixture evidence before cleanup.
-      const snapshot = (await api("GET", "/api/bots?messages=60")).body;
+      const snapshot = (await desktopApi("GET", "/api/bots?messages=60")).body;
       const current = snapshot.groups.find((candidate: { id: string }) => candidate.id === room.id);
       let replyCounter: string | null = null;
       try { replyCounter = readFileSync(join(home, "complete-replies.txt"), "utf8").slice(0, 32); } catch {}
@@ -413,7 +414,7 @@ describe("goal-driven channel runs", () => {
       throw error;
     });
 
-    const state = (await api("GET", "/api/bots?messages=30")).body;
+    const state = (await desktopApi("GET", "/api/bots?messages=30")).body;
     const current = state.groups.find((candidate: { id: string }) => candidate.id === room.id);
     expect(current.messages.find((message: { kind: string }) => message.kind === "goal.run")?.text)
       .toBe("Goal completed: Draft produced and independently verified.");
@@ -1295,7 +1296,7 @@ describe("goal-driven channel runs", () => {
     expect(retryWhileQueued.body).toMatchObject({ queued: true, queueId: queued.body.queueId });
 
     await expect.poll(async () => {
-      const state = (await api("GET", "/api/bots?messages=30")).body;
+      const state = (await desktopApi("GET", "/api/bots?messages=30")).body;
       const current = state.groups.find((candidate: { id: string }) => candidate.id === room.id);
       const userLines = current?.messages.filter((message: { role?: string }) => message.role === "user") ?? [];
       return {
@@ -1304,7 +1305,7 @@ describe("goal-driven channel runs", () => {
       };
     }, { timeout: 10_000 }).toEqual({ working: false, sends: [firstSendId, secondSendId] });
 
-    const state = (await api("GET", "/api/bots?messages=30")).body;
+    const state = (await desktopApi("GET", "/api/bots?messages=30")).body;
     const current = state.groups.find((candidate: { id: string }) => candidate.id === room.id);
     const firstUserAt = current.messages.findIndex((message: { sendId?: string }) => message.sendId === firstSendId);
     const secondUserAt = current.messages.findIndex((message: { sendId?: string }) => message.sendId === secondSendId);
@@ -1319,6 +1320,9 @@ describe("goal-driven channel runs", () => {
     expect(secondUserAt).toBeGreaterThan(firstReplyAt);
     expect(secondReplyAt).toBeGreaterThan(secondUserAt);
     expect(current.messages[secondUserAt]).toMatchObject({ queueId: queued.body.queueId });
+    const unsigned = (await api("GET", "/api/bots?messages=30")).body.groups.find((group: { id: string }) => group.id === room.id);
+    expect(unsigned.messages).not.toContainEqual(expect.objectContaining({ sendId: firstSendId }));
+    expect(unsigned.messages).not.toContainEqual(expect.objectContaining({ sendId: secondSendId }));
 
     const retryAfterDrain = await desktopApi("POST", `/api/groups/${room.id}/messages`, queuedBody);
     expect(retryAfterDrain.body.message).toMatchObject({

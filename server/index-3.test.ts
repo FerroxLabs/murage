@@ -1769,9 +1769,12 @@ describe("harness HTTP API", () => {
         skill_md: "---\nname: room-skill\ndescription: Room skill\n---\n\n# room-skill\n\nDo the reviewed thing.\n" }) });
       expect(skill.status).toBe(201);
       const staged = await skill.json() as { summary: string };
-      const skillMessage = (await api("GET", "/api/bots?messages=50")).body.groups.find((candidate: { id: string }) => candidate.id === room.id)
+      const skillMessage = (await desktopApi("GET", "/api/bots?messages=50")).body.groups.find((candidate: { id: string }) => candidate.id === room.id)
         ?.messages.find((message: { card?: { skillRequest?: unknown } }) => message.card?.skillRequest);
       expect(skillMessage?.from?.botId, staged.summary).toBe(bot.id);
+      // H122 (MAIN :27985) withholds this desktop turn from the unsigned door.
+      const unsignedRoom = (await api("GET", "/api/bots?messages=50")).body.groups.find((candidate: { id: string }) => candidate.id === room.id);
+      expect(unsignedRoom.messages).not.toContainEqual(expect.objectContaining({ id: skillMessage.id }));
       const reviewed = await desktopApi("POST", `/api/threads/${room.threadId}/respond`, { requestId: skillMessage.card.requestId, behavior: "allow", reviewedSha256: skillMessage.card.skillRequest.sha256 });
       expect(reviewed).toMatchObject({ status: 200, body: { outcome: "allowed-once" } });
       // SL-J J1: a room never proposes a routine or a webhook: one plain line, no card, nothing made.
@@ -1784,7 +1787,8 @@ describe("harness HTTP API", () => {
         expect(refused.status).toBe(403);
         expect(((await refused.json()) as { error: string }).error).toBe("Routines and webhooks can only be set up in the owner's own conversation with this bot, not from a routine or webhook run, a channel message, a room or a conversation for someone else.");
       }
-      const roomMessages = (await api("GET", "/api/bots?messages=50")).body.groups.find((candidate: { id: string }) => candidate.id === room!.id)?.messages ?? [];
+      const roomMessages = (await desktopApi("GET", "/api/bots?messages=50")).body.groups.find((candidate: { id: string }) => candidate.id === room!.id)?.messages ?? [];
+      expect(roomMessages).toContainEqual(expect.objectContaining({ id: skillMessage.id }));
       expect(roomMessages.some((message: { card?: { routineRequest?: unknown } }) => message.card?.routineRequest)).toBe(false);
       expect((await api("GET", "/api/routines")).body.routines.some((item: { name: string }) => item.name === "Room brief")).toBe(false);
       expect((await desktopApi("GET", "/api/webhooks")).body.webhooks.some((item: { name: string }) => item.name === "Room hook")).toBe(false);
@@ -2102,13 +2106,13 @@ describe("harness HTTP API", () => {
       ownKeyRetired: false,
     });
     expect(saved.body.opencodeGo).toEqual({ configured: true });
-    expect(saved.body.profile).toEqual({ name: "External Store", email: "" });
+    expect(saved.body.profile).toEqual({ name: "External Store", email: "", subject: expect.stringMatching(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/) });
     expect(JSON.stringify(saved.body)).not.toContain("ak_good");
 
     const disk = JSON.parse(readFileSync(join(home, ".murage", "config.json"), "utf8"));
     expect(disk.composio?.apiKey ?? "").toBe("");
     expect(disk.opencodeGo).toEqual({ apiKey: "" });
-    expect(disk.profile).toEqual({ name: "External Store" });
+    expect(disk.profile).toEqual({ name: "External Store", subject: saved.body.profile.subject });
     expect(JSON.stringify(disk)).not.toContain("ak_good");
     expect(JSON.stringify(disk)).not.toContain("opencode-external");
 
@@ -2124,10 +2128,12 @@ describe("harness HTTP API", () => {
   it("stores and echoes the user profile (not write-only, unlike keys)", async () => {
     const put = await desktopApi("PUT", "/api/config", { profile: { name: "Ada Lovelace", email: "Ada@Example.com" } });
     expect(put.status).toBe(200);
-    expect(put.body.profile).toEqual({ name: "Ada Lovelace", email: "Ada@Example.com" });
+    const subject = put.body.profile.subject;
+    expect(subject).toMatch(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/);
+    expect(put.body.profile).toEqual({ name: "Ada Lovelace", email: "Ada@Example.com", subject });
 
     const after = await desktopApi("GET", "/api/config");
-    expect(after.body.profile).toEqual({ name: "Ada Lovelace", email: "Ada@Example.com" });
+    expect(after.body.profile).toEqual({ name: "Ada Lovelace", email: "Ada@Example.com", subject });
     // any other surface is shown the name, not the email (0.1.61 audit round 2)
     expect((await api("GET", "/api/config")).body.profile).toEqual({ name: "Ada Lovelace", email: "" });
   });

@@ -65,7 +65,9 @@ for(const venue of ['bot','channel'] as const)for(const race of ['publication','
   expect(JSON.stringify(rows)).not.toContain('MEMORY_RECALL_UNAVAILABLE');
   if(race==='publication'){
    expect(requests[0].recall).toBe('held');expect(requests[0].memory).toBe(false);expect(requests[0].tools).not.toContain('memory');expect(requests[1].recall).toBe('full');expect(log).toContain('fixture held publication rebuilds=0');
-   expect(rows.messages.filter((row:any)=>row.tool?.name==="Memory wasn't ready, so this reply didn't use what I remember.")).toHaveLength(1);
+   // FRICTION F21 (1.0.24): the held turn is the log line, never a row in the chat
+   expect(log).toContain('turn dispatch recall=held');
+   expect(rows.messages.filter((row:any)=>/Memory wasn't ready/.test(row.tool?.name??''))).toHaveLength(0);
   }
   if(race==='held-pending'){expect(JSON.stringify(rows)).toContain('This reply is still being prepared, so this message was not sent. Send it again in a moment.');expect((log.match(/turn dispatch recall=/g)??[])).toHaveLength(0);}
   if(race==='mode-change')expect(requests.every(request=>request.recall==='off')).toBe(true);

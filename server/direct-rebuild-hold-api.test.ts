@@ -18,12 +18,12 @@ const LEGACY_JOBS = 122;
 const FIRST_LEGACY_ID = 710001;
 const INSTANCES = ["rbdel", "rbbot", "rbstop", "rbsend", "rbcrash", "rbrej", "rbrejq", "rbrejstop", "rbrun", "rbrejcb", "rbcleanup", "rbpublish", "rbroutine"] as const;
 let fixture: VerificationServer, headers: Record<string, string>;
-const raw = async (method: string, path: string, body?: unknown) => {
-  const response = await fetch(`${fixture.info.url}${path}`, { method, headers: { "content-type": "application/json", ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
+const raw = async (method: string, path: string, body?: unknown, proven = true) => {
+  const response = await fetch(`${fixture.info.url}${path}`, { method, headers: { "content-type": "application/json", ...(proven ? headers : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
   return { status: response.status, body: await response.json().catch(() => ({})) as any };
 };
-const api = async (method: string, path: string, body?: unknown) => {
-  const response = await raw(method, path, body);
+const api = async (method: string, path: string, body?: unknown, proven = true) => {
+  const response = await raw(method, path, body, proven);
   expect(response.status, JSON.stringify(response.body)).toBeLessThan(300);
   return response.body;
 };
@@ -128,13 +128,17 @@ const refuseAndWait = async (instance: string, hold: ReturnType<typeof holds>, b
   await api("POST", `/api/bots/${botId}/messages`, { threadId, text: "an earlier question" });
   await passUntilReply(hold, botId, threadId, 1);
   await expect.poll(async () => await taskBusy(botId, threadId), { timeout: 15000 }).toBe(false);
-  await api("POST", `/api/bots/${botId}/messages`, { threadId, text: "the question refused at its send", sendId });
+  // The owner's own send is judged when built (db432d6b74); a non-owner send is still judged by the disclosure check
+  // (memory/disclosures.ts assertMemoryDisclosureCurrent), which both the send fence and the dispatch writer run.
+  await api("POST", `/api/bots/${botId}/messages`, { threadId, text: "the question refused at its send", sendId }, false);
   await hold.pass(botId, threadId, `Revoke before the ${instance} submission`);
   // the revoked send was refused before the engine took it; its rebuild is held at the test's rebuild gate, or else is the one send now
   // waiting at the engine's hold point. Either way it re-prepared once and cites nothing revoked.
   const gate = join(fixture.info.dataDir, `rebuild-wait-${threadId}`);
+  const rebuilding = () => existsSync(gate) ? existsSync(gate + ".waiting") : !hold.idle();
+  await expect.poll(async () => rebuilding() || await replies(threadId) > 1, { timeout: 30000 }).toBe(true);
+  expect(await replies(threadId)).toBe(1);
   if (existsSync(gate)) {
-    await expect.poll(() => existsSync(gate + ".waiting"), { timeout: 30000 }).toBe(true);
     expect(hold.idle()).toBe(true);
   } else await hold.rebuilt(threadId);
   expect(count(log(), `context revoked during dispatch on thread ${threadId} after`)).toBe(0);
@@ -212,6 +216,7 @@ describe.skipIf(process.platform === "win32")("DELETION-DRAIN-V2: a refused dire
       fs.writeFileSync(file,JSON.stringify(cfg));
     ` });
     await login();
+    await api("POST", "/api/memory/action", { action: "configure", mode: "active" });
     await ensureLegacyJobs();
   }, 120000);
   afterAll(async () => {
@@ -336,20 +341,23 @@ describe.skipIf(process.platform === "win32")("DELETION-DRAIN-V2: a refused dire
   it("writes exactly one Stop line for a cancelled routine's held rebuild", async () => {
     const hold = holds("rbroutine");
     const bot = await newBot("Routine rebuild Stop", "rbroutine");
-    const { routine } = await api("POST", "/api/routines", {
-      botId: bot.id, name: "Routine rebuild", prompt: "Run the routine", schedule: { type: "once", at: Date.now() + 3_600_000 },
+    const { credential } = await api("POST", "/api/webhooks", {
+      botId: bot.id, name: "Routine rebuild", prompt: "Run the routine", runOn: "ember",
     });
-    const { run } = await api("POST", `/api/routines/${routine.id}/run`);
-    const runThread = async () => (await api("GET", "/api/routines")).runs.find((candidate: any) => candidate.id === run.id)?.threadId;
+    const delivered = await fetch(credential.url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ event: "fixture" }) });
+    expect(delivered.status).toBe(202);
+    const { runId } = await delivered.json() as { runId: string };
+    const runThread = async () => (await api("GET", "/api/routines")).runs.find((candidate: any) => candidate.id === runId)?.threadId;
     await expect.poll(runThread, { timeout: 30_000 }).toEqual(expect.any(String));
     const threadId = await runThread();
     const gate = join(fixture.info.dataDir, `rebuild-wait-${threadId}`);
     writeFileSync(gate, "");
     try {
       await hold.pass(bot.id, threadId, "Revoke before routine submission");
-      await expect.poll(() => existsSync(gate + ".waiting"), { timeout: 30_000 }).toBe(true);
+      await expect.poll(async () => existsSync(gate + ".waiting") || await replies(threadId) > 0, { timeout: 30_000 }).toBe(true);
+      expect(await replies(threadId)).toBe(0);
       await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId });
-      expect((await api("GET", "/api/routines")).runs.find((candidate: any) => candidate.id === run.id)?.status).toBe("cancelled");
+      expect((await api("GET", "/api/routines")).runs.find((candidate: any) => candidate.id === runId)?.status).toBe("cancelled");
       expect((await messages(threadId)).filter(line => line.tool?.name === "Stopped by you")).toHaveLength(1);
       expect(errorLines(await messages(threadId))).toEqual([]);
     } finally {

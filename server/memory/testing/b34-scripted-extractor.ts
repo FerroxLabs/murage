@@ -22,7 +22,7 @@
 // the byte/token sizes the product reserves (extract.ts:72-88). No prompt or
 // source body is written.
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { basename, join } from "node:path";
@@ -30,6 +30,14 @@ import { basename, join } from "node:path";
 export const B34_EXTRACTOR_INSTANCE_ID = "b34-extractor";
 export const B34_EXTRACTOR_MODEL = "b34-scripted-extractor";
 export const B34_EXTRACTOR_LEDGER = "b34-extractor-calls.jsonl";
+/** q1025-b34race D1 rows (b34-extractor-adapter.ts runQ13LeaseRelease): while this file exists in the data folder, the next Q13 answer
+ * of the stage it names ("extract", the default when empty, or "ground": the Q13 statement's support check) is given only in its ledger
+ * minute's last 5 s (4 s before the minute ends), so the product's next write after that answer meets the pacing gate's own last-5-s
+ * refusal (io-budget.ts admit, BG): after the extraction that is the support check's reserve, after the support check the commit. The
+ * file is removed when that hold starts (one hold), and B34_EXTRACT_HELD gets {stage, from, until} (epoch ms). Instrumentation only: the
+ * answer itself is unchanged. */
+export const B34_EXTRACT_HOLD = "b34-extract-hold-minute-end";
+export const B34_EXTRACT_HELD = "b34-extract-held.json";
 /** Opening words of the product's own system instructions (server/memory/extract.ts:19 and :14). */
 export const B34_EXTRACTION_PREFIX = "Extract only potentially durable factual assertions";
 export const B34_GROUNDING_PREFIX = "Independently judge whether the claim is entailed";
@@ -57,6 +65,8 @@ export const B34_Q13 = Object.freeze({
   statement: "Please schedule my weekly reports for Bangkok morning time.",
   question: "Which timezone should my weekly reports use?",
   followUp: "Remind me which timezone my weekly reports follow.",
+  /** An owner source no rule extracts from; Q13 makes it due for another limit to witness that a learning save runs only what it released. */
+  unrelated: "Please keep the garden shed notes in the blue folder.",
 });
 
 export type B34RuleId = "q03-fact" | "q03-temporary" | "q03-correction" | "q03-failed-claim" | "q13-fact";
@@ -152,7 +162,7 @@ async function install(): Promise<{ port: number }> {
   const ledger = join(dataDir, B34_EXTRACTOR_LEDGER);
   const record = (entry: Omit<B34LedgerEntry, "at" | "pid">) => appendFileSync(ledger, `${JSON.stringify({ at: Date.now(), pid: process.pid, ...entry })}\n`, { mode: 0o600 });
   const server = createServer((request, response) => {
-    handle(request, response, record).catch(() => {
+    handle(request, response, record, dataDir).catch(() => {
       if (!response.headersSent) response.writeHead(500, { "content-type": "application/json" });
       response.end();
     });
@@ -203,7 +213,18 @@ function completion(response: ServerResponse, content: string, sizes?: { inputBy
   reply(response, 200, completionBody(content, sizes));
 }
 
-async function handle(request: IncomingMessage, response: ServerResponse, record: (entry: Omit<B34LedgerEntry, "at" | "pid">) => void) {
+async function handle(request: IncomingMessage, response: ServerResponse, record: (entry: Omit<B34LedgerEntry, "at" | "pid">) => void, dataDir: string) {
+  // one hold (B34_EXTRACT_HOLD) of the stage the file names: 4 s before this minute ends; already past that: now if more than 1 s is left,
+  // else the next minute's (under the 60 s request timeout)
+  const holdToMinuteEnd = async (stage: "extract" | "ground") => {
+    const hold = join(dataDir, B34_EXTRACT_HOLD);
+    if (!existsSync(hold) || (readFileSync(hold, "utf8").trim() || "extract") !== stage) return;
+    rmSync(hold, { force: true });
+    const from = Date.now(), end = (Math.floor(from / 60_000) + 1) * 60_000;
+    const until = from <= end - 4000 ? end - 4000 : from < end - 1000 ? from : end + 56_000;
+    writeFileSync(join(dataDir, B34_EXTRACT_HELD), JSON.stringify({ stage, from, until }), { mode: 0o600 });
+    await new Promise(done => setTimeout(done, until - from));
+  };
   const path = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
   const refuse = async (status: number, reason: string) => { record({ family: "refused", rules: [], reason }); reply(response, status, { error: reason }); };
   if (request.method === "GET" && path === `${ROUTE}/models`) {
@@ -228,6 +249,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, record
     try { source = (JSON.parse(user) as { source?: unknown }).source; } catch { source = undefined; }
     if (typeof source !== "string") return refuse(400, "extraction-source");
     const { candidates, rules } = b34ScriptedExtraction(source);
+    if (rules.includes("q13-fact")) await holdToMinuteEnd("extract");
     const answer = completionBody(JSON.stringify(candidates), sizes);
     record({ family: "extract", rules, sourceSha256: b34Sha256(source), ...sizes, replyBytes: replyBytesOf(answer) });
     return reply(response, 200, answer);
@@ -236,6 +258,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, record
     let input: unknown;
     try { input = JSON.parse(user); } catch { return refuse(400, "grounding-input"); }
     const verdict = b34ScriptedGrounding(input);
+    if (verdict.rule === "q13-fact") await holdToMinuteEnd("ground");
     const answer = completionBody(JSON.stringify({ supported: verdict.supported }), sizes);
     record({ family: "ground", rules: verdict.rule ? [verdict.rule] : [], supported: verdict.supported, previousClaim: verdict.previousClaim, ...sizes, replyBytes: replyBytesOf(answer) });
     return reply(response, 200, answer);

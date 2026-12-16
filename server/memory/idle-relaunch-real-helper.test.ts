@@ -7,7 +7,7 @@
 // asks its grants from the controller's handler and captures what is owed, on a new index and again after a restart on the index it
 // left. Only the ledger's clock and the idle flag are the fixture's (the clock follows real time).
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, mkdirSync } from "node:fs";
+import { mkdtempSync, rmSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
@@ -17,7 +17,6 @@ import { ioBudget } from "../io-budget.ts";
 import { forgetExclusionAddon } from "../engine-exclusion.ts";
 import { ioMeterTotal, resetIoMeterForTest } from "../io-meter.ts";
 import { appendMessage } from "../message-db.ts";
-import { stopSearchIndex } from "../message-search-index.ts";
 import { stopWalMaintenance } from "../wal-maintenance.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { setMemoryMode } from "./repository.ts";
@@ -35,8 +34,12 @@ beforeAll(() => {
   process.env.MURAGE_ENGINE_EXCLUSION_PATH = binary; forgetExclusionAddon(); resetIoMeterForTest();
 });
 beforeEach(async () => {
-  closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); setMemoryMode("capture");
-  await stopWalMaintenance(); await stopSearchIndex();
+  // The checkpointer stops only after the server connection closed, as closeDatabase and stopDataWriters order it (wal-maintenance.ts
+  // stopWalMaintenance: "after the server connection has closed"). Stopped with the connection open, its descriptor close dropped every
+  // POSIX lock this process held on the live messages.db-shm; the real helper then reset that wal-index under this process's map and the
+  // fork worker died of SIGBUS, mostly as T1000 started after T10 (q1026-basereds-r5 DIAG.md). The checkpointer now runs through the
+  // case as in the product, where before it was stopped for the first half only.
+  closeDatabase(); await stopWalMaintenance(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); setMemoryMode("capture");
   // the ledger's clock follows real time from 10 s into minute 0
   origin = 10_000; t0 = performance.now(); const read = () => ({ at: origin + Math.round(performance.now() - t0), fsWriteBlocks: 0, cpuMicros: 0 });
   Reflect.set(ioBudget, "read", read); Reflect.set(ioBudget, "admissionRead", read); ioBudget.resetAdmissionForFixture(); ioBudget.setIsIdle(() => false);
@@ -77,37 +80,53 @@ function history(threads: number) {
   ioBudget.resetAdmissionForFixture(); origin = 10_000; t0 = performance.now(); grants.length = 0; said.length = 0;
 }
 
-// CHANGED-EXPECTATION (MAIN-RULING 2026-11-25T05:54:59Z idle DO LESS, 06:57:58Z): this row pinned the controller's own start forking
-// the real helper on an IDLE minute and the drained idle helper's exit/respawn. Idle now starts no helper and writes no capture
-// (io-budget.ts idleQuiet). The row keeps the real helper, the T10/T1000 profiles and the restart, and asserts the new shape: an idle
-// minute forks nothing, asks no grant and writes nothing; the next ACTIVE minute's ordinary start lands every owed capture once.
-/** Real-time idle window: the controller is woken repeatedly while the owner is away; any helper it forks talks within this time. */
-async function idleWindow(controller: MemoryWorkerController) {
-  for (let k = 0; k < 10; k++) { controller.wake(); controller.warmForIntent(); await new Promise(done => setTimeout(done, 500)); }
+// CHANGED-EXPECTATION (MAIN-RULING 2026-12-09T08:01:43Z :19284-:19285 DELETE PACING, :19326 F4 fold; IDLE-T10 :30620): owed
+// background memory work runs until owed=0, yielding only to an owner turn, so an idle owner no longer holds captures back
+// (worker-controller.ts spawn: an idle start is made when a capture or the index is owed). The 2026-11-25 DO LESS shape (idle forks
+// nothing, captures wait for the active minute) is retired. The row keeps the real helper, the T10/T1000 profiles and the restart,
+// and asserts: with the owner idle the controller's own start forks the real helper and each owed capture lands exactly once; a
+// drained idle relaunch forks nothing and writes nothing; after the restart the one new capture lands once and nothing else is added.
+/** Real-time idle window: the controller is woken repeatedly while the owner is away. Only wake(): warmForIntent() is the owner's
+ * intent (worker-controller.ts ownerWaitUntil) and would make the start the owner's, not an idle one. */
+async function idleWindow(controller: MemoryWorkerController, rounds = 10) {
+  for (let k = 0; k < rounds; k++) { controller.wake(); await new Promise(done => setTimeout(done, 500)); }
 }
-it.each([["T10", 10], ["T1000", 1000]] as const)("CHANGED-EXPECTATION idle DO LESS, real helper, %s: with the owner idle and captures owed, the controller forks no real helper and writes nothing; the next active minute's ordinary start lands each capture once, and a restarted server does the same on the index it left", async (_cell, threads) => {
+/** Distinct source records in the store: the history profile's threads were never queued, so only the owed captures may add one. */
+const sources = () => Number((database().prepare("SELECT count(DISTINCT id) AS n FROM memory_records WHERE kind='source'").get() as { n: number }).n);
+/** SQLite's DMS lock on the live wal-index (byte 128 of messages.db-shm, Linux /proc/locks): one shared lock per process for as long as
+ * the server connection is open. While it is held no other process (the real helper) can take the wal-index as its first opener and
+ * reset it under this process's map. */
+const dmsLocks = () => { const ino = statSync(join(DATA_DIR, "messages.db-shm")).ino; return readFileSync("/proc/locks", "utf8").split("\n").map(l => l.trim().split(/\s+/)).filter(f => f[1] === "POSIX" && f[4] === String(process.pid) && f[5]?.endsWith(`:${ino}`) && f[6] === "128" && f[7] === "128").length; };
+it.each([["T10", 10], ["T1000", 1000]] as const)("CHANGED-EXPECTATION owed work runs while idle, real helper, %s: with the owner idle the controller's own start lands each owed capture exactly once; a drained idle relaunch forks nothing; the restart adds only the new capture", async (_cell, threads) => {
   history(threads);
+  // Linux only (/proc/locks; macOS has the same POSIX hazard but no /proc); Windows locks are per handle (io-written.ts keptShm).
+  if (process.platform === "linux") expect(dmsLocks(), "fixture: the server connection still holds its DMS lock on the live messages.db-shm, so the real helper cannot reset the wal-index under this process's map (SIGBUS)").toBe(1);
   say(0); say(1);
   ioBudget.setIsIdle(() => true);
   expect(ioMeterTotal(), "fixture: the write meter is valid before any helper runs").not.toBeNull();
   const first = start();
-  await idleWindow(first);
-  expect({ child: alive(first).child, talked: said.length, grants: grants.length, statuses: jobs().map(j => j.status), captured: captured(), attempts: jobs().map(j => j.attempts), idle: ioBudget.admissionIdle(), reserved: ioBudget.admissionState().reserved }, `idle minute: no real helper forked, no grant asked, nothing captured (DO LESS): ${state(first)}`).toEqual({ child: false, talked: 0, grants: 0, statuses: ["pending", "pending"], captured: [0, 0], attempts: [0, 0], idle: true, reserved: 0 });
-  // the owner is back: the next active minute
-  ioBudget.setIsIdle(() => false); origin += 60_000; first.wake();
-  await vi.waitFor(() => expect(jobs().map(j => j.status), state(first)).toEqual(["complete", "complete"]), { timeout: 100_000, interval: 100 });
-  expect({ idle: ioBudget.admissionIdle(), forked: said.length > 0, captured: captured(), attempts: jobs().map(j => j.attempts) }, "active minute: the ordinary start forked the real helper and each capture landed once, no attempt spent").toEqual({ idle: false, forked: true, captured: [1, 1], attempts: [0, 0] });
+  first.wake();
+  await vi.waitFor(() => expect(jobs().map(j => j.status), `idle: the owed captures land without the owner: ${state(first)}`).toEqual(["complete", "complete"]), { timeout: 100_000, interval: 100 });
+  expect({ idle: ioBudget.admissionIdle(), forked: said.length > 0, captured: captured(), attempts: jobs().map(j => j.attempts), sources: sources() }, `idle: the real helper landed each owed capture once, the owner still away: ${state(first)}`).toEqual({ idle: true, forked: true, captured: [1, 1], attempts: [0, 0], sources: 2 });
   expect(ioMeterTotal(), "the real helper's receipts left the write meter valid").not.toBeNull();
-  // the restart: a new process's controller, idle as every relaunch begins, one more capture owed; the index file exists now
+  // drained while idle: more wakes capture nothing again
+  await idleWindow(first);
+  expect({ statuses: jobs().map(j => j.status), captured: captured(), attempts: jobs().map(j => j.attempts), sources: sources() }, `drained and idle: nothing captured again: ${state(first)}`).toEqual({ statuses: ["complete", "complete"], captured: [1, 1], attempts: [0, 0], sources: 2 });
+  // the restart: a new process's controller, idle as every relaunch begins, nothing owed; the index file exists now
   await first.stop(); controllers.splice(controllers.indexOf(first), 1);
   closeDatabase(); resetProcessLeaseOwnersForTests();
   origin += 120_000; ioBudget.resetAdmissionForFixture(); said.length = 0; grants.length = 0;
-  say(2);
   ioBudget.setIsIdle(() => true);
   const second = start();
-  await idleWindow(second);
-  expect({ child: alive(second).child, talked: said.length, grants: grants.length, statuses: jobs().map(j => j.status), captured: captured(), idle: ioBudget.admissionIdle() }, `relaunched and idle: no real helper forked, the owed capture waits (DO LESS): ${state(second)}`).toEqual({ child: false, talked: 0, grants: 0, statuses: ["complete", "complete", "pending"], captured: [1, 1, 0], idle: true });
+  await idleWindow(second, 20); // 10 s: past the boot warm (worker-controller.ts MEMORY_BOOT_WARM_MS 5 s)
+  expect({ child: alive(second).child, talked: said.length, statuses: jobs().map(j => j.status), captured: captured(), sources: sources(), idle: ioBudget.admissionIdle() }, `relaunched, idle and drained: no real helper forked, nothing written: ${state(second)}`).toEqual({ child: false, talked: 0, statuses: ["complete", "complete"], captured: [1, 1], sources: 2, idle: true });
+  // one more capture owed while the owner is still away: it alone is added
+  say(2); second.wake();
+  await vi.waitFor(() => expect(jobs().map(j => j.status), `relaunched and idle: the new capture lands without the owner: ${state(second)}`).toEqual(["complete", "complete", "complete"]), { timeout: 100_000, interval: 100 });
+  expect({ idle: ioBudget.admissionIdle(), forked: said.length > 0, captured: captured(), attempts: jobs().map(j => j.attempts), sources: sources() }, `relaunched and idle: only the new capture was added, none lost, none doubled: ${state(second)}`).toEqual({ idle: true, forked: true, captured: [1, 1, 1], attempts: [0, 0, 0], sources: 3 });
+  // the owner is back: the next active minute finds nothing owed and doubles nothing
   ioBudget.setIsIdle(() => false); origin += 60_000; second.wake();
-  await vi.waitFor(() => expect(jobs().map(j => j.status), state(second)).toEqual(["complete", "complete", "complete"]), { timeout: 100_000, interval: 100 });
-  expect({ idle: ioBudget.admissionIdle(), captured: captured(), attempts: jobs().map(j => j.attempts) }, "the relaunch finished on the active minute: none lost, none doubled").toEqual({ idle: false, captured: [1, 1, 1], attempts: [0, 0, 0] });
+  await idleWindow(second);
+  expect({ idle: ioBudget.admissionIdle(), statuses: jobs().map(j => j.status), captured: captured(), attempts: jobs().map(j => j.attempts), sources: sources() }, `active minute after the idle catch-up: none lost, none doubled: ${state(second)}`).toEqual({ idle: false, statuses: ["complete", "complete", "complete"], captured: [1, 1, 1], attempts: [0, 0, 0], sources: 3 });
+  expect(ioMeterTotal(), "the relaunch's receipts left the write meter valid").not.toBeNull();
 }, 480_000);

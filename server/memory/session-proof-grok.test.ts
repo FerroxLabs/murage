@@ -6,13 +6,12 @@ import {database,closeDatabase} from '../database.ts';
 import {removeTempDirSync} from '../testing/cleanup.ts';
 import {LineageAllowance} from './lineage-allowance.ts';
 import {WritetimeFixture} from './testing/writetime-fixture.ts';
-import {stopRecallViewMaintenance} from './recall-view.ts';
 import {continuationMemoryRevoked} from './disclosures.ts';
 import {authorityStamp} from './authority-epoch.ts';
 import {ensureScope} from './policy.ts';
 import {setupProofFixture,proofModule,receipts} from './session-proof-fixture.ts';
 beforeEach(()=>{closeDatabase();removeTempDirSync(DATA_DIR);mkdirSync(DATA_DIR,{recursive:true});});
-afterEach(()=>{stopRecallViewMaintenance();closeDatabase();});
+afterEach(()=>{closeDatabase();});
 async function quoted() {
  const f=setupProofFixture(),db=database(),scope=ensureScope('room','room');
  new WritetimeFixture(db).owner('other-room','quoted-reply',2).source('quoted-source',scope,{thread:'other-room',message:'quoted-reply'});
@@ -24,13 +23,13 @@ for(const missing of [false,true])it(`G-D1: cited cross-room reply without flow 
  const f=await quoted(),p=await proofModule(),db=database();
  expect(p.proveRetainedSession(LineageAllowance.tool(),f.key,{access:f.access,disclosed:true})).toEqual({kind:'resume'});
  if(missing)db.exec("DELETE FROM memory_line_lineage WHERE message_id='quoted-reply'");
- db.exec(`UPDATE messages SET json='{"withheldFromBots":true}' WHERE id='quoted-reply'`);
+ db.exec(`UPDATE messages SET json=json_set(json,'$.withheldFromBots',json('true')) WHERE id='quoted-reply'`);
  expect(p.proveRetainedSession(LineageAllowance.tool(),f.key,{access:f.access,disclosed:true})).toMatchObject({kind:'fresh',reason:'changed:line'});
 });
 for(const state of ['withheld','checking','missing'])it(`G-D2: cold receipt refuses pre-existing ${state} cite`,async()=>{
  const f=await quoted(),db=database(),p=await proofModule();
  if(state==='missing')db.exec("DELETE FROM memory_line_lineage WHERE message_id='quoted-reply'");
- else db.prepare('UPDATE messages SET json=? WHERE id=?').run(JSON.stringify({withheldFromBots:state==='checking'?'checking':true}),'quoted-reply');
+ else db.prepare("UPDATE messages SET json=json_set(json,'$.withheldFromBots',json(?)) WHERE id=?").run(JSON.stringify(state==='checking'?'checking':true),'quoted-reply');
  // A lost/upgrade cache must prove the old content, never inherit a warm answer.
  if(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='memory_session_checks'").get())db.exec('DELETE FROM memory_session_checks;DELETE FROM memory_session_check_cites');
  expect(p.proveRetainedSession(LineageAllowance.tool(),f.key,{access:f.access,disclosed:true}).kind).toBe('fresh');
@@ -44,14 +43,14 @@ it('G-D4: an authority-stamp hold cannot bypass a new line change',async()=>{
  const f=await quoted(),db=database(),why:{reason?:string}={};
  expect(continuationMemoryRevoked(LineageAllowance.tool(),f.key.threadId,f.key.driverInstance,f.key.nativeSession,f.access,why)).toBe(false);
  const stamp=authorityStamp();
- db.exec(`UPDATE messages SET json='{"withheldFromBots":true}' WHERE id='quoted-reply'`);
+ db.exec(`UPDATE messages SET json=json_set(json,'$.withheldFromBots',json('true')) WHERE id='quoted-reply'`);
  expect(authorityStamp()).toBe(stamp);
  expect(continuationMemoryRevoked(LineageAllowance.tool(),f.key.threadId,f.key.driverInstance,f.key.nativeSession,f.access,why)).toBe(true);
 });
 it('G-D5: checking transition is logged and replaces recalled context',async()=>{
  const f=await quoted(),p=await proofModule(),db=database();
  expect(p.proveRetainedSession(LineageAllowance.tool(),f.key,{access:f.access,disclosed:true})).toEqual({kind:'resume'});
- db.exec(`UPDATE messages SET json='{"withheldFromBots":"checking"}' WHERE id='quoted-reply'`);
+ db.exec(`UPDATE messages SET json=json_set(json,'$.withheldFromBots','checking') WHERE id='quoted-reply'`);
  expect(p.proveRetainedSession(LineageAllowance.tool(),f.key,{access:f.access,disclosed:true})).toMatchObject({kind:'fresh',reason:'checking'});
 });
 it('G-D6: no-receipt steer proves recall-free and room last resort judges before return',()=>{

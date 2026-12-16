@@ -39,6 +39,7 @@ import { LineageAllowance } from "./lineage-allowance.ts";
 import { isMurageVoice } from "../murage-voice.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { windowsPerfBudget } from "../testing/windows-hosted.ts";
+import { enforceBudget } from "../testing/timing.ts";
 // 1.0.2: this test models a 1.0.1 file (legacy root-set rows) for the read-time judge, which still decides legacy data until S6.
 thawBeforeEach(() => thawRootSetWritesForTest(true));
 thawAfterEach(() => thawRootSetWritesForTest(false));
@@ -215,7 +216,7 @@ it("the replay a reset turn carries on a long thread is bounded and quick to ass
   expect(bytes).toBeLessThanOrEqual(REPLAY_BUDGET_CAP_BYTES);
   expect(replayed.at(-1)!.id).toBe(messages.at(-1)!.id);
   expect(replayed.filter(m => m.role === "bot").length).toBeGreaterThan(40);
-  expect(ms).toBeLessThan(2_000);
+  enforceBudget(`reset replay assembled in ${ms.toFixed(0)} ms (budget 2000)`, () => expect(ms).toBeLessThan(2_000));
 });
 
 /** 4,000 new active records in the conversation's scope, each owed to the word index (the perf rig's burst, seed.ts). */

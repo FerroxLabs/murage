@@ -48,9 +48,9 @@ export function classifyIndexLog(f: LogFacts): LogClass {
   const log = f.shm ? f.shm.mxFrame : frames;
   if (f.row !== null && f.shm !== null && f.header?.valid) {
     const E = 32 + log * INDEX_FRAME_BYTES, base = f.sameGeneration(f.row.idb, f.header.id) ? f.row.Lb : 32;
-    if (E - base > f.row.reserve || E > f.cBytes) return { state: "DM", frames, why: frames > bgFrames(f.page) ? "open_rise_over" : "open_rise_under" };
+    if (E - base > f.row.reserve || E > Math.max(f.cBytes, f.row.Lb + f.row.reserve)) return { state: "DM", frames, why: frames > bgFrames(f.page) ? "open_rise_over" : "open_rise_under" };
   }
-  if (f.row !== null && lw > f.cBytes) return { state: "DM", frames, why: "over_c_row" };
+  if (f.row !== null && lw > Math.max(f.cBytes, f.row.Lb + f.row.reserve)) return { state: "DM", frames, why: "over_c_row" };
   if (log > 0 && (!f.header || !f.header.valid)) return { state: "UK", frames, why: "header" };
   if (f.row === null && lw > f.cBytes) return { state: "UK", frames, why: "over_c_norow" };
   return { state: frames > bgFrames(f.page) ? "HO" : "HU", frames };

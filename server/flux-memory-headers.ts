@@ -13,7 +13,8 @@ import { fluxRouteFor, registerBusyloopPayloadSite } from "../shared/flux-route.
 //   - non-owner turns, unproven room turns, prewarm, every background call:
 //       x-flux-memory-capture: off  +  x-flux-memory-inject: off
 //   - owner turns: no off headers (interim, Sean's accounts), unless the owner
-//     posture is "off" (after the Flux gates), "Use Flux memory" is off, the bot asks first, the kill
+//     posture is "off" (after the Flux gates), Murage memory is paused or off (no capture; inject only while it recalls),
+//     "Use Flux memory" is off, the bot asks first, the kill
 //     switch is on, or the latency breaker is open (inject only).
 //   - unknown purpose: off/off.
 //
@@ -93,6 +94,9 @@ let configLayer: FluxMemoryConfig = {};
 let externalSaved: boolean | undefined;
 /** Config loader and Settings: flux.memory.external. Absent = the default (on when a key is present). */
 export function setFluxExternalMemory(value: boolean | undefined): void { externalSaved = value; }
+/** Murage's own memory mode (capture.ts localMemory): paused and off send Flux nothing to keep and take nothing from it. */
+let localMemoryNow: () => { capture: boolean; recall: boolean } = () => ({ capture: true, recall: true });
+export function setFluxLocalMemory(read: () => { capture: boolean; recall: boolean }): void { localMemoryNow = read; }
 /** "Use Flux memory": the saved choice, else on. Nothing reaches Flux without a Flux key, so it only has effect with one. */
 export function fluxExternalMemoryOn(): boolean { return externalSaved !== false; }
 
@@ -241,7 +245,7 @@ export const FLUX_MEMORY_UNKNOWN: FluxMemoryContext = Object.freeze({ audience: 
  * non-owner here. Background is never the owner's.
  */
 export function fluxMemoryContextForTurn(
-  turn: Pick<SendTurnInput, "background" | "prewarm" | "warmIdentity" | "fluxCaptureHold"> | undefined,
+  turn: Pick<SendTurnInput, "background" | "prewarm" | "warmIdentity" | "fluxCaptureHold" | "fluxReadSpaces"> | undefined,
   extra: Pick<FluxMemoryContext, "asksFirst" | "spaces"> = {},
 ): FluxMemoryContext {
   if (!turn) return FLUX_MEMORY_UNKNOWN;
@@ -252,7 +256,11 @@ export function fluxMemoryContextForTurn(
   // every Flux owner turn would respawn the warm process it just adopted. A
   // prewarm with no identity has nothing to adopt it: off/off.
   if (!identity) return turn.prewarm ? { audience: "prewarm" } : FLUX_MEMORY_UNKNOWN;
-  if (identity.audience === "owner" && identity.decidedOwner === true) return { audience: "owner", ...extra, ...(turn.fluxCaptureHold ? { numberHold: true } : {}) };
+  if (identity.audience === "owner" && identity.decidedOwner === true) {
+    // The read list is the dispatch stamp (index.ts), the same bot space capture writes; Murage never names a write space on the wire.
+    const read = turn.fluxReadSpaces?.length ? { spaces: { write: null, read: [...turn.fluxReadSpaces] } } : {};
+    return { audience: "owner", ...read, ...extra, ...(turn.fluxCaptureHold ? { numberHold: true } : {}) };
+  }
   return { audience: "non-owner" };
 }
 
@@ -260,7 +268,7 @@ export function fluxMemoryContextForTurn(
 
 export type FluxMemoryReason =
   | "owner" | "non-owner" | "background" | "prewarm" | "unknown" | "asks-first" | "kill-switch" | "owner-gated" | "external-off" | "breaker" | "inject-off"
-  | "number-hold";
+  | "number-hold" | "memory-off";
 
 export interface FluxMemoryDecision {
   headers: Record<string, string>;
@@ -304,6 +312,12 @@ export function fluxMemoryDecision(
     reason = "owner";
     if (settings.inject === "off") { inject = "off"; reason = "inject-off"; }
     else if (breaker.isOpen()) { inject = "off"; reason = "breaker"; }
+  }
+  if (context.audience === "owner" && !settings.killSwitch) {
+    // an unreadable memory mode (a sealed database at shutdown) sends nothing to Flux and takes nothing from it
+    const local = (() => { try { return localMemoryNow(); } catch { return { capture: false, recall: false }; } })();
+    if (!local.capture && capture === "on") { capture = "off"; reason = "memory-off"; }
+    if (!local.recall && inject === "on") { inject = "off"; reason = "memory-off"; }
   }
   return decisionOf(context, settings, capture, inject, reason);
 }
@@ -366,6 +380,14 @@ export interface FluxMemorySend {
   usage?: Record<string, string>;
   /** A Flux response named the model that served it and the one asked for (read when the response headers arrive). */
   onServedModel?: (served: ServedModel) => void;
+  /** Set after a memory_rate_limit 429: every later request of the turn must still carry the memory envelope, or it is not sent (the
+   * answer is never given without the memories the owner's read asked for, even if a switch or the breaker turned memory off meanwhile). */
+  requireEnvelope?: boolean;
+  /** The read header the last request of the turn carried (set by the driver at each send); a resend after a memory_rate_limit 429 must carry the same. */
+  sentRead?: string;
+  sentEnvelope?: boolean;
+  /** Flux refused this turn's envelope (422): the rest of the turn is sent without the envelope and the read header. */
+  envelopeRefused?: boolean;
 }
 
 export function fluxMemorySend(
@@ -396,6 +418,9 @@ export function fluxMemoryAtSend(
   assertFluxUsageHeaders(usage);
   return { decision, headers: { ...usage, ...decision.headers }, ...(envelope ? { envelope } : {}) };
 }
+
+/** The read-space header a decision carries, if any (a driver compares it across the sends of one turn). */
+export const fluxReadHeaderOf = (headers: Record<string, string>): string | undefined => headers[FLUX_MEMORY_READ_HEADER];
 
 /** Header names that carry no secret: safe to log. */
 export function describeFluxMemoryDecision(engine: string, decision: FluxMemoryDecision): string {

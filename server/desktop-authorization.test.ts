@@ -1,4 +1,5 @@
-import { readFileSync, rmSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -53,8 +54,27 @@ async function api(method: string, path: string, body?: unknown, headers: Record
   return { status: response.status, body: await response.json() as Record<string, any> };
 }
 
+const failRoutineStamp = String.raw`
+  const { readFileSync } = await import('node:fs');
+  const { registerHooks } = await import('node:module');
+  registerHooks({ load(url, context, next) {
+    const loaded = next(url, context);
+    if (!url.endsWith('/server/routine-requests.ts')) return loaded;
+    const source = readFileSync(new URL(url), 'utf8');
+    const stamp = /if \(!(?:this\.)?store\.patchMessage\(receipt\.threadId, receipt\.messageId, \{ card: \{ \.\.\.card, answeredAt: receipt\.appliedAt \} \}, undefined, message\)\) \{/;
+    if (!stamp.test(source)) throw Error('routine stamp write moved');
+    const fault = "const marker = stampPath.join(process.env.MURAGE_DATA_DIR, 'routine-stamp-fault'); "
+      + "if (stampFs.existsSync(marker)) { stampFs.unlinkSync(marker); "
+      + "stampFs.writeFileSync(marker + '.seen', String(receipt.appliedAt)); throw Error('fixture stamp write failed'); } ";
+    return { ...loaded, source: "import * as stampFs from 'node:fs'; import * as stampPath from 'node:path';\n"
+      + source.replace(stamp, match => fault + match) };
+  }});
+`;
+
 beforeAll(async () => {
-  fixture = await launchVerificationServer(process.env, undefined, { env: { MURAGE_COMPANION_TOKEN: DOOR_TOKEN } });
+  fixture = await launchVerificationServer(process.env, undefined, {
+    env: { MURAGE_COMPANION_TOKEN: DOOR_TOKEN, FAKE_CLAUDE_DUMP_EACH_TURN: "1" }, instrumentationSource: failRoutineStamp,
+  });
   const proof = await api("GET", "/api/desktop-secret");
   expect(proof.status).toBe(200);
   expect(proof.body.secret).toBeTruthy();
@@ -73,6 +93,25 @@ beforeAll(async () => {
 });
 
 afterAll(async () => { await fixture?.close(); });
+
+async function proposeRoutine(targetBotId: string, threadId: string, name = "Reviewed fixture routine"): Promise<string> {
+  rmSync(fixture.fixtureDumpPath, { force: true });
+  // SL-J J1: an unproven remote send runs unattended and cannot propose a
+  // routine, so the held turn is the owner's own (desktop) message.
+  expect((await api("POST", `/api/bots/${targetBotId}/messages`, { text: "__fixture_hold_authority__" }, desktop)).status).toBe(202);
+  let dump: any;
+  await expect.poll(() => {
+    try { dump = withTurnSecrets(JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8"))); return true; }
+    catch { return false; }
+  }, { timeout: 10_000 }).toBe(true);
+  const token = dump.mcpConfig.mcpServers.agents.env.MURAGE_COMMS_TOKEN;
+  const proposed = await api("POST", "/api/internal/routine-requests", {
+    fromBotId: targetBotId, fromThreadId: threadId, action: "create",
+    routine: { name, instructions: "Fixture only", schedule: { type: "weekly", time: "09:00", weekdays: ["monday"] } },
+  }, { authorization: `Bearer ${token}` });
+  expect(proposed.status).toBe(201);
+  return proposed.body.requestId;
+}
 
 describe("desktop authority at the actual harness boundary", () => {
   it("refuses companion bot permission changes without writing the bot record", async () => {
@@ -138,34 +177,62 @@ describe("desktop authority at the actual harness boundary", () => {
       const bots = await api("GET", "/api/bots", undefined, desktop);
       return bots.body.bots.find((bot: { id: string }) => bot.id === botId)?.busy ?? false;
     }, { timeout: 10_000 }).toBe(false);
-    rmSync(fixture.fixtureDumpPath, { force: true });
-    // SL-J J1: an unproven remote send runs unattended and cannot propose a
-    // routine, so the held turn is the owner's own (desktop) message.
-    expect((await api("POST", `/api/bots/${botId}/messages`, { text: "__fixture_hold_authority__" }, desktop)).status).toBe(202);
-    let dump: any;
-    await expect.poll(() => {
-      try { dump = withTurnSecrets(JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8"))); return true; }
-      catch { return false; }
-    }, { timeout: 10_000 }).toBe(true);
-    const token = dump.mcpConfig.mcpServers.agents.env.MURAGE_COMMS_TOKEN;
-    const proposed = await api("POST", "/api/internal/routine-requests", {
-      fromBotId: botId, fromThreadId: sent.body.threadId, action: "create",
-      routine: { name: "Reviewed fixture routine", instructions: "Fixture only", schedule: { type: "weekly", time: "09:00", weekdays: ["monday"] } },
-    }, { authorization: `Bearer ${token}` });
-    expect(proposed.status).toBe(201);
+    const requestId = await proposeRoutine(botId, sent.body.threadId);
     expect((await api("POST", `/api/bots/${botId}/interrupt`, undefined, remote)).status).toBe(200);
     // The companion marker alone is not the paired phone: any local process
     // can send it. It may not approve (the real phone door adds the launch
     // credential; respond-authority.test.ts covers that path).
-    const unproven = await api("POST", `/api/threads/${sent.body.threadId}/respond`, { requestId: proposed.body.requestId, behavior: "allow" }, remote);
+    const unproven = await api("POST", `/api/threads/${sent.body.threadId}/respond`, { requestId, behavior: "allow" }, remote);
     expect(unproven.status).toBe(403);
     expect((await api("GET", "/api/routines", undefined, desktop)).body.routines).toHaveLength(0);
-    const approved = await api("POST", `/api/threads/${sent.body.threadId}/respond`, { requestId: proposed.body.requestId, behavior: "allow" }, desktop);
+    const approved = await api("POST", `/api/threads/${sent.body.threadId}/respond`, { requestId, behavior: "allow" }, desktop);
     expect(approved.status).toBe(200);
     expect((await api("GET", "/api/routines", undefined, desktop)).body.routines).toHaveLength(1);
-    expect((await api("POST", `/api/threads/${sent.body.threadId}/respond`, { requestId: proposed.body.requestId, behavior: "allow" }, desktop)).status).toBe(200);
+    expect((await api("POST", `/api/threads/${sent.body.threadId}/respond`, { requestId, behavior: "allow" }, desktop)).status).toBe(200);
     expect((await api("GET", "/api/routines", undefined, desktop)).body.routines).toHaveLength(1);
     expect((await api("POST", `/api/bots/${botId}/tasks`, { title: "Remote task" }, remote)).status).toBe(201);
     expect((await api("POST", `/api/groups/${groupId}/messages`, { text: "Fixture room authority chat" }, remote)).status).toBe(202);
   });
+
+  it("restores the applied stamp of an approved routine after restart", async () => {
+    const routineCount = async () => (await api("GET", "/api/routines", undefined, desktop)).body.routines.length;
+    const beforeCount = await routineCount();
+    const bot = await api("POST", "/api/bots", { name: "Routine recovery fixture" }, desktop);
+    expect(bot.status).toBe(201);
+    const targetBotId = bot.body.bot.id;
+    const sent = await api("POST", `/api/bots/${targetBotId}/messages`, { text: "Fixture routine recovery" }, desktop);
+    expect(sent.status).toBe(202);
+    const threadId = sent.body.threadId;
+    await expect.poll(async () => {
+      const bots = await api("GET", "/api/bots", undefined, desktop);
+      return bots.body.bots.find((bot: { id: string }) => bot.id === targetBotId)?.busy ?? false;
+    }, { timeout: 10_000 }).toBe(false);
+    const requestId = await proposeRoutine(targetBotId, threadId, "Routine restart fixture");
+    const marker = join(fixture.info.dataDir, "routine-stamp-fault");
+    writeFileSync(marker, "");
+    expect((await api("POST", `/api/threads/${threadId}/respond`, { requestId, behavior: "allow" }, desktop)).status).toBe(200);
+    expect(await routineCount()).toBe(beforeCount + 1);
+    const committedAt = Number(readFileSync(marker + ".seen", "utf8"));
+    expect(committedAt).toBeGreaterThan(0);
+    const card = () => {
+      const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { readOnly: true });
+      try {
+        return db.prepare("SELECT json FROM messages WHERE thread_id=? AND kind='options'").all(threadId)
+          .map(row => JSON.parse(String(row.json))).find(row => row.card?.routineRequest?.requestId === requestId)?.card;
+      } finally { db.close(); }
+    };
+    expect(card()?.answered).toBe("allow");
+    expect(card()?.answeredAt).not.toBe(committedAt);
+    const restart = async () => {
+      await fixture.restart();
+      const proof = await api("GET", "/api/desktop-secret");
+      expect(proof.status).toBe(200);
+      desktop = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.body.secret };
+      expect(await routineCount()).toBe(beforeCount + 1);
+    };
+    await restart();
+    expect(card()?.answeredAt, "boot repairs the applied routine card's stamp").toBe(committedAt);
+    await restart();
+    expect(card()?.answeredAt).toBe(committedAt);
+  }, 120_000);
 });

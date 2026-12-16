@@ -131,7 +131,7 @@ describe("W-D1 13 -> 14 is a rename-carry: no object row is copied or left out, 
       expect(rows1022.filter(row => row.startsWith("record|") && row.endsWith(`|${forget}`)).length).toBe(n);
       expect(rows1022.filter(row => row.endsWith(`|${deletion}`)).length).toBeGreaterThan(0);
       closeDatabase();
-      expect(version()).toBe(14);
+      expect(version()).toBe(15);
       expect([...OLD.map(has), ...NEW.map(has)]).toEqual([false, false, true, true]);
       const carried = objectRows("memory_deny_object");
       expect(carried.length).toBe(rows1022.length);
@@ -143,7 +143,7 @@ describe("W-D1 13 -> 14 is a rename-carry: no object row is copied or left out, 
       const at13 = { line: storage("memory_deny_line"), memory: storage("memory_deny_memory"), lineRevoke: storage("memory_deny_line_revoke"), memoryRevoke: storage("memory_deny_memory_revoke") };
       const page = (text: string) => text.slice(text.indexOf("@"));
       closeDatabase();
-      expect(version()).toBe(14);
+      expect(version()).toBe(15);
       const at14 = { point: storage("memory_deny_point"), object: storage("memory_deny_object"), lineRevoke: storage("memory_deny_line_revoke"), memoryRevoke: storage("memory_deny_memory_revoke") };
       // the same b-trees: a renamed table keeps its root page; a table filled by INSERT ... SELECT is another tree
       expect({ point: page(at14.point), object: page(at14.object) }).toEqual({ point: page(at13.line), object: page(at13.memory) });
@@ -154,14 +154,14 @@ describe("W-D1 13 -> 14 is a rename-carry: no object row is copied or left out, 
       expect(() => validateMemorySchema(database())).not.toThrow();
       const upgraded = ["memory_deny_point", "memory_deny_object", "memory_deny_line_revoke", "memory_deny_memory_revoke"].map(sqlOf);
       closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true });
-      expect(version()).toBe(14);
+      expect(version()).toBe(15);
       expect(["memory_deny_point", "memory_deny_object", "memory_deny_line_revoke", "memory_deny_memory_revoke"].map(sqlOf)).toEqual(upgraded);
     });
 
     it(`W-D1c ${n} dependent objects: every reader verdict is the same after the carry, an explicit row and the rule under one revoke id give one verdict, and undo takes both away`, { timeout: 240_000 }, () => {
       const { f, forget, before } = file1022(n);
       closeDatabase();
-      expect(version()).toBe(14);
+      expect(version()).toBe(15);
       expect(verdicts(f)).toEqual(before);
       // record 3 is withheld twice under the forget: by its carried explicit row and by the rule (its source's line is inside the range)
       expect(count("SELECT count(*) AS n FROM memory_deny_object WHERE kind='record' AND id=? AND revoke_id=?", f.records[3]!, forget)).toBe(1);
@@ -190,7 +190,7 @@ describe("W-D1 13 -> 14 is a rename-carry: no object row is copied or left out, 
     expect(names.map(sqlOf)).toEqual(text1022);
     const rows1022 = objectRows("memory_deny_memory");
     closeDatabase();
-    expect(version()).toBe(14);
+    expect(version()).toBe(15);
     expect(back()).toEqual(whole);
     expect(names.map(sqlOf)).toEqual(text1022);
     expect(objectRows("memory_deny_memory")).toEqual(rows1022);

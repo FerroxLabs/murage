@@ -100,9 +100,9 @@ test("actual desktop recovery retains ordinary Windows failure paths without cha
     const context = { desktopDataOwner: { utilityServerLeaseEnvironment: () => ({}) }, desktopDataDir: "fixture",
       desktopRecoveryMode: true, desktopShutdownStarted: false, retainedSeparateDirectory: null,
       requireDesktopBackupTool: async () => "fixed-age.exe", canRestoreSeparateInstallation: () => false,
-      awaitOwnedWork: async promise => promise, desktopStartup: Promise.resolve(), ownedServerChildren: new Set(),
+      awaitOwnedWork: async promise => promise, SERVER_CHILD_STOP_TIMEOUT_MS: 20_000, desktopStartup: Promise.resolve(), ownedServerChildren: new Set(),
       serverProc: null, credentialWrites: new Set(), companionStarts: new Set(), browserLifecycleCleanups: new Map(),
-      stopDesktopCompanion: async () => {}, browserSurface: null, browserHost: null, cuaReady: Promise.resolve(), stopCua: async () => {},
+      stopDesktopCompanion: async () => {}, browserSurface: null, browserHost: null, cuaReady: Promise.resolve(), stopCua: async () => {}, beginCuaShutdown() {},
       process: { platform, env: {}, resourcesPath: "resources" }, path, trackOwnedServerChild: () => {},
       runInstallationRecoveryWorker: async () => { throw failure; } };
     const run = vm.runInNewContext(`(${mainFunction("runDesktopRecovery", "\nfunction ")})`, context);

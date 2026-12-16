@@ -22,7 +22,6 @@ import { bindConsumingTurn, emitConsumingTurnResponse, registerConsumingDescript
 import { ownerMemoryTicket } from "./authority.ts";
 import { memoryAccess, reconcileMemoryRoster, type MemoryRoster } from "./policy.ts";
 import { commitMemoryImport, previewMemoryImport, syncTrackedMemoryImports } from "./import.ts";
-import { maintainRecallViewSlice, prepareRecallContextSync } from "./recall-view.ts";
 import { buildMemoryBundle } from "./bundle.ts";
 import { MemoryDispatchReceipt } from "./dispatch.ts";
 import { searchMemory } from "./search.ts";
@@ -70,12 +69,12 @@ function routineWrites(text: string) {
   database().exec("UPDATE memory_scope_bindings SET intent=json_set(intent,'$.checkedAt',0) WHERE subject_id='notebook-link'");
   syncTrackedMemoryImports(roster);
 }
+const notebookRevision = () => Number(database().prepare(`SELECT revision FROM memory_sources
+  WHERE id=(SELECT replace(id,'notebook-link:','') FROM memory_scope_bindings WHERE subject_id='notebook-link' AND json_extract(intent,'$.selection.botId')='a')`).get()?.revision);
 function access(bot = "a", thread = "thread-a") {
   const registry = new InternalCapabilities(), generation = registry.begin(bot, thread);
   const token = registry.mint({ botId: bot, threadId: thread, generation, depth: 0, kind: "memory", skillAuthoring: false });
-  prepareRecallContextSync(bot, thread, roster);
   const a = memoryAccess(registry, registry.resolve(`Bearer ${token}`)!, () => roster);
-  while (!maintainRecallViewSlice(a.view)) { /* the recall view is built before the turn */ }
   return a;
 }
 const chunkOf = (index: number) => database().prepare("SELECT id,version,state FROM memory_records WHERE id LIKE ? ORDER BY version").all(`%:chunk:${index}`) as Array<{ id: string; version: number; state: string }>;
@@ -154,8 +153,11 @@ it("C5-1 delegation setup: a hand-off's turn sets up after a routine's count=0 r
   const w = await turnOf("b", "thread-b", DELEGATED, LANTERN, "session-b");
   try {
     expect(w.bundle.recordVersions).toEqual([{ id: lantern().id, version: lantern().version }]);
+    const previous = notebookRevision();
     routineWrites(stamped(19).join("\n"));
-    expect(importLines()).toEqual(["memory receipts revoked scope=records cause=import count=0"]);
+    expect(notebookRevision()).toBe(previous + 1);
+    // b9474936e9 silenced a zero-count revoke; a successful import still replaces the changed chunk.
+    expect(importLines()).toEqual([]);
     const failed = caught(() => w.setUp());
     expect(failed === undefined ? "set up" : `${(failed as Error).message} ${JSON.stringify(fenceOf(failed))}`).toBe("set up");
     expect(refused()).toEqual([]);
@@ -182,8 +184,10 @@ it("C5-2 finished reply: a running hand-off that looks memory up after the count
     expect(w.reply()).toHaveBeenCalledTimes(1);
     holdLedgerLock();
     minuteSpent();
+    const previous = notebookRevision();
     for (const day of [19, 20, 21]) routineWrites(stamped(day).join("\n"));
-    expect(importLines()).toEqual(Array.from({ length: 3 }, () => "memory receipts revoked scope=records cause=import count=0"));
+    expect(notebookRevision()).toBe(previous + 3);
+    expect(importLines()).toEqual([]);
     const early = caught(() => w.reply());
     expect(early === undefined ? "delivered" : `${(early as Error).message} ${JSON.stringify(fenceOf(early))}`).toBe("delivered");
     const looked = await caughtAsync(() => w.lookup(LANTERN));
@@ -287,7 +291,7 @@ it("C5-6 the floored walk removes finished rows a page at a time: a 1000-row bac
   finishedBacklog(1000);
   const first = reimportOverBacklog(19);
   // the walk itself still finishes at its commit (the cause5 fix is kept)
-  expect(importLines()).toEqual(["memory receipts revoked scope=records cause=import count=0"]);
+  expect(importLines()).toEqual([]);
   expect({ activeJobs: activeJobs(), windows: windows() }).toEqual({ activeJobs: 0, windows: 0 });
   expect(first.revokes).toBeGreaterThan(0);
   // a page for each finished revoke, never the backlog; and the commit stays inside one floored slice for each of its revokes

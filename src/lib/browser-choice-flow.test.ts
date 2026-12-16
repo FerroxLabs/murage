@@ -56,17 +56,23 @@ it('chat sandbox recovery executes Enable browser',async()=>{
  const node=document.createElement('div');document.body.append(node);root=createRoot(node);await act(async()=>root!.render(createElement(BrowserUnavailableRow,{botId:'a',botName:'Ava',reason:'browser-cause:browser_sandbox_enable:0|AppArmor'})));
  await click('Enable browser');expect(mocks.api).toHaveBeenCalledWith('/api/browser/linux-sandbox/enable',{method:'POST',body:'{}'});
 });
-it.each(['chrome_closed','allow_not_given'])('chat %s opens Chrome through the authenticated server route',async code=>{
+// 1.0.26 Sean spec (c) + MAIN-RULING :19484/:19487: My Chrome not connected is one card with the one Connect action
+// (was "Open Chrome" / "Click Allow in Chrome" / "Copy link" to chrome://inspect; that link is removed from the surface).
+it.each(['chrome_closed','allow_not_given','host_offline'])('chat %s: one Connect opens Chrome through the authenticated server route',async code=>{
  const {BrowserUnavailableRow}=await import('../components/BrowserUnavailableRow');mocks.api.mockResolvedValue({opened:true});
  const node=document.createElement('div');document.body.append(node);root=createRoot(node);await act(async()=>root!.render(createElement(BrowserUnavailableRow,{botId:'a',botName:'Ava',reason:`browser-cause:${code}:0|fixture cause`})));
- await click(code==='chrome_closed'?'Open Chrome':'Click Allow in Chrome');
+ expect(document.querySelectorAll('button').length).toBe(1);expect(document.body.textContent).not.toContain('chrome://');
+ await click('Connect');
  expect(mocks.api).toHaveBeenCalledWith('/api/bots/a/browser-choice/open-chrome',{method:'POST',body:'{}'});
 });
-it('debugging recovery copies the fixed Chrome setup link',async()=>{
- const writeText=vi.fn(async()=>{});Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText}});
+// The other not-ready causes are one card too, each with its one real step: remote debugging off cannot be turned on by
+// opening Chrome; B05 (design 3.4, q1026-browserfix r11) flips it from 'Copy link' to Connect, which opens the switch's page in Chrome
+// (two ticking steps after the click: browser-ui-1026.dom.test.ts B05-W1); the extension's setup opens the Browser tab.
+it.each([['debugging_off','Connect'],['chrome_status_unknown','Finish setup'],['browser_extension_setup_required','Finish setup']] as const)('chat %s not connected is one card with one action (%s), no chooser, no details',async(code,label)=>{
  const {BrowserUnavailableRow}=await import('../components/BrowserUnavailableRow');
- const node=document.createElement('div');document.body.append(node);root=createRoot(node);await act(async()=>root!.render(createElement(BrowserUnavailableRow,{botId:'a',reason:'browser-cause:debugging_off:0|off'})));
- await click('Copy link');expect(writeText).toHaveBeenCalledWith('chrome://inspect/#remote-debugging');
+ const node=document.createElement('div');document.body.append(node);root=createRoot(node);await act(async()=>root!.render(createElement(BrowserUnavailableRow,{botId:'a',botName:'Ava',reason:`browser-cause:${code}:0|fixture cause`})));
+ expect([...document.querySelectorAll('button')].map(b=>b.textContent)).toEqual([label]);
+ expect(document.querySelector('details')).toBeNull();expect(document.body.textContent).not.toContain('chrome://');
 });
 it('only missing browser files offer the fixed reinstall link',async()=>{
  const {BrowserUnavailableRow}=await import('../components/BrowserUnavailableRow');

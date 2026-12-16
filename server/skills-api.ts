@@ -11,8 +11,12 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 
+import { SKILL_PAGE_SIZE } from "../shared/skill-pagination.ts";
+import type { SkillSearchResult } from "../shared/settings-v10/skill-search.ts";
+
 import { skillActDigest } from "./cloud-home/owner-code.ts";
 import { deleteCollectionSkill, duplicateIntoCollection, getCollectionSkill, importCollectionSkill, listCollection, prepareCollectionSkillUpdate, updateCollectionSkill, type CollectionSkill } from "./skill-collection.ts";
+import { handleSkillsBulk } from "./skills-bulk.ts";
 import { fetchSkillFromLink, readSkillZip } from "./skill-import-sources.ts";
 import { attachedSkillOn, isChiefForAttached, loadBundledSkills, type BundledSkill } from "./skill-library.ts";
 import { plainMessage } from "./skill-guard/messages.ts";
@@ -20,8 +24,9 @@ import { SKILL_RULES } from "./skill-guard/rules.ts";
 import { skillContentHash } from "./skill-guard/content-hash.ts";
 import { scanSkill } from "./skill-guard/scan.ts";
 import { SPECTOR_PATTERNS } from "./skill-guard/spector-patterns.generated.ts";
-import { browseFacets, librarySkillRows, searchSkillPage, skillIndexStats } from "./skill-search.ts";
-import { checkLibrarySkill, currentSkillScan, installSkill, installSkillFromLibrary, isSkillName, listSkills, readLibraryAssets, readSkillFile, removeSkill, setSkillEnabled, SKILL_LIBRARY_ROOT, type SkillListing } from "./skills.ts";
+import { browseFacets, librarySkillRows, querySkillIndex, searchSkillPage, skillIndexStats } from "./skill-search.ts";
+import { isNewInVersion, recordSkillsSeen, type FirstSeen } from "./skill-first-seen.ts";
+import { checkLibrarySkill, skillIndexPreview, currentSkillScan, installedLibraryVersion, installSkill, installSkillFromLibrary, isSkillName, libraryUpdateReady, listSkills, updateLibrarySkill, readLibraryAssets, readSkillFile, removeSkill, setSkillEnabled, SKILL_LIBRARY_ROOT, type SkillListing } from "./skills.ts";
 import { readEveryBotMarks, writeEveryBotMarks, type EveryBotMark } from "./skill-every-bot.ts";
 import type { SkillScan, SkillVerdict } from "./skill-guard/types.ts";
 
@@ -45,6 +50,8 @@ export interface SkillsApiRequest {
   /** The route's act string (routeActDigest of method, path and body); the switch-on act binds the scanned content to it. */
   routeAct?: string;
   bots: () => SkillsApiBot[];
+  /** The bot ids of one team, or null for no such team (K5 Used by / bulk). */
+  teamMembers?: (teamId: string) => string[] | null;
   /** Persist a built-in's switch on a bot record. */
   setBuiltinSkill?: (botId: string, id: string, on: boolean) => void;
   fetcher?: typeof fetch;
@@ -61,6 +68,11 @@ interface SkillSummary {
   reason?: string;
   source: string;
   usedBy: Array<{ botId: string; botName: string; enabled: boolean }>;
+  /** Library skills only (settings v10 K1, K2, K3). */
+  category?: string;
+  isNew?: boolean;
+  /** Bots whose library copy is older than the shipped version. */
+  updateReady?: Array<{ botId: string; botName: string }>;
 }
 
 /** The first finding of a scan that needs a look or blocked, in words; nothing for a clean skill. */
@@ -290,6 +302,116 @@ function libraryInUse(bots: SkillsApiBot[]): Array<{ id: string; name: string; d
   return [...seen.values()];
 }
 
+
+let seenCache: { builtAt: string | null; map: Map<string, FirstSeen> } | null = null;
+async function firstSeenMap(appVersion: string): Promise<Map<string, FirstSeen>> {
+  const stats = await skillIndexStats();
+  if (seenCache && seenCache.builtAt === stats.builtAt) return seenCache.map;
+  const map = recordSkillsSeen((await librarySkillRows()).map((row) => row.id), appVersion);
+  seenCache = { builtAt: stats.builtAt, map };
+  return map;
+}
+
+function shippedVersion(id: string): string | null {
+  try {
+    const manifest = JSON.parse(readFileSync(join(SKILL_LIBRARY_ROOT, id, "manifest.json"), "utf8")) as { version?: unknown };
+    return typeof manifest.version === "string" ? manifest.version : null;
+  } catch { return null; }
+}
+
+const intersect = (a: Set<string> | null, b: Set<string>): Set<string> => (a ? new Set([...a].filter((id) => b.has(id))) : b);
+
+/** Settings v10 K9: GET /api/skills/query?q&show&category&source&usedBy&status&sort&cursor&rid.
+ * Every filter runs before paging; `total` and `facets` count the filtered set. */
+async function handleSkillsQuery(request: SkillsApiRequest): Promise<SkillsApiResponse> {
+  const params = request.url.searchParams;
+  const invalid = (error: string): SkillsApiResponse => ({ status: 400, body: { error, code: "invalid" } });
+  const q = (params.get("q") ?? "").trim();
+  if (q.length > 200) return invalid("Search for up to 200 characters.");
+  const show = params.get("show") ?? "all";
+  const source = params.get("source") ?? "";
+  const status = params.get("status") ?? "";
+  const sort = params.get("sort") ?? "name";
+  const usedByRaw = params.get("usedBy") ?? "";
+  const category = (params.get("category") ?? "").trim().slice(0, 80);
+  const rid = (params.get("rid") ?? "").slice(0, 64);
+  if (!["all", "mine", "onBots", "new"].includes(show) || !["", "library", "yours"].includes(source) || !["", "clean", "flagged", "update"].includes(status) || !["name", "newest"].includes(sort)) return invalid("Choose a filter the page offers.");
+  let offset = 0;
+  const cursor = params.get("cursor");
+  if (cursor) {
+    try { offset = Number((JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")) as { o?: unknown }).o); } catch { offset = NaN; }
+    if (!Number.isSafeInteger(offset) || offset < 0) return invalid("That page is not available.");
+  }
+  const bots = request.bots();
+  const botName = new Map(bots.map((bot) => [bot.id, bot.name]));
+  let usedByIds: Set<string> | null = null;
+  if (usedByRaw) {
+    const [kind, id] = [usedByRaw.slice(0, usedByRaw.indexOf(":")), usedByRaw.slice(usedByRaw.indexOf(":") + 1)];
+    if (kind === "bot" && botName.has(id)) usedByIds = new Set([id]);
+    else if (kind === "team") {
+      const members = request.teamMembers?.(id);
+      if (!members) return { status: 404, body: { error: "No such team.", code: "no-team" } };
+      usedByIds = new Set(members);
+    } else return invalid("Choose a bot or a team.");
+  }
+  const appVersion = (process.env.MURAGE_APP_VERSION || "dev").slice(0, 64);
+  const stats = await skillIndexStats();
+  if (!stats.available) return { status: 503, body: { error: "The skills library could not be read. Try again.", code: "library-unavailable" } };
+
+  // Per library skill: who has it on, and who holds a copy older than the shipped one.
+  const users = new Map<string, Set<string>>();
+  const stale = new Map<string, Array<{ botId: string; botName: string }>>();
+  for (const bot of bots) {
+    for (const listing of listSkills(bot.id)) {
+      if (!listing.source.startsWith(LIBRARY)) continue;
+      const id = listing.source.slice(LIBRARY.length).split("@")[0]!;
+      if (listing.enabled && (!usedByIds || usedByIds.has(bot.id))) users.set(id, (users.get(id) ?? new Set()).add(bot.id));
+      const shipped = shippedVersion(id);
+      if (shipped && libraryUpdateReady(installedLibraryVersion(listing), shipped) && (!usedByIds || usedByIds.has(bot.id))) {
+        stale.set(id, [...(stale.get(id) ?? []), { botId: bot.id, botName: bot.name }]);
+      }
+    }
+  }
+  const seen = await firstSeenMap(appVersion);
+  let only: Set<string> | null = null;
+  let exclude: string[] | undefined;
+  if (show === "onBots" || usedByIds) only = intersect(only, new Set(users.keys()));
+  if (show === "new") only = intersect(only, new Set([...seen].filter(([, value]) => isNewInVersion(value, appVersion)).map(([id]) => id)));
+  if (status === "update") only = intersect(only, new Set(stale.keys()));
+  if (status === "flagged" || status === "clean") {
+    const flagged = Object.keys(await shippedFlagged());
+    if (status === "flagged") only = intersect(only, new Set(flagged));
+    else exclude = flagged;
+  }
+  const libraryOff = show === "mine" || source === "yours";
+  const result = libraryOff
+    ? { rows: [], total: 0, facets: [], offset: 0, limit: 60 }
+    : await querySkillIndex({ q, category, ...(only ? { onlyIds: [...only] } : {}), ...(exclude ? { excludeIds: exclude } : {}), sort: sort as "name" | "newest", firstSeen: new Map([...seen].map(([id, value]) => [id, value.at])), offset, limit: SKILL_PAGE_SIZE });
+  const rows = result.rows.map((hit) => ({
+    ...librarySummary(hit, bots), category: hit.category, hit: { kind: "skill" as const, ref: { skillId: hit.id }, title: libraryName(hit.id), description: hit.description } satisfies SkillSearchResult,
+    isNew: isNewInVersion(seen.get(hit.id), appVersion),
+    ...(stale.has(hit.id) ? { updateReady: stale.get(hit.id) } : {}),
+  }));
+  const scoped = Boolean(category || only || exclude || libraryOff);
+  let widen: { all: number } | undefined;
+  if (!libraryOff && !result.total && scoped && q) {
+    const wide = await querySkillIndex({ q, limit: 1 });
+    if (wide.total) widen = { all: wide.total };
+  }
+  const needle = q.toLowerCase();
+  const yours = offset === 0 && source !== "library" && !category && show !== "new"
+    ? listCollection().filter((skill) => !needle || skill.name.toLowerCase().includes(needle) || skill.description.toLowerCase().includes(needle))
+      .map((skill) => collectionSummary(skill, bots)).filter((skill) => (show !== "onBots" && !usedByIds) || skill.usedBy.some((user) => user.enabled && (!usedByIds || usedByIds.has(user.botId))))
+    : [];
+  const next = result.offset + result.rows.length < result.total ? Buffer.from(JSON.stringify({ o: result.offset + result.rows.length })).toString("base64url") : null;
+  return { status: 200, body: { rid, rows, yours, total: result.total, facets: result.facets, next, ...(widen ? { widen } : {}) } };
+}
+
+async function shippedFlagged(): Promise<Record<string, { verdict: SkillVerdict }>> {
+  shippedEntry("");
+  return Object.fromEntries(Object.entries(verdictCache?.skills ?? {}).filter(([, value]) => value.verdict !== "clean"));
+}
+
 const refPattern = /^(collection|library|builtin):([a-z0-9][a-z0-9-]{0,127})$/;
 function parseRef(raw: string): { kind: "collection" | "library" | "builtin"; name: string; ref: string } | null {
   let decoded: string;
@@ -308,6 +430,17 @@ const importBody = z.union([
 export async function handleSkillsApi(request: SkillsApiRequest): Promise<SkillsApiResponse | null> {
   const { method, path } = request;
   if (path !== "/api/skills" && !path.startsWith("/api/skills/")) return null;
+
+  if (path === "/api/skills/bulk" || path.startsWith("/api/skills/bulk/")) return handleSkillsBulk(request, handleSkillsApi);
+
+  if (method === "GET" && path === "/api/skills/query") return handleSkillsQuery(request);
+
+  // Settings v10 B6: which of a bot's skills ride in every message and which are looked up, from the run that builds the message.
+  if (method === "GET" && path === "/api/skills/preview") {
+    const botId = request.url.searchParams.get("botId") ?? "";
+    if (!request.bots().some((bot) => bot.id === botId)) return { status: 404, body: { error: "No such bot.", code: "no-bot" } };
+    return { status: 200, body: skillIndexPreview(botId) };
+  }
 
   if (method === "GET" && path === "/api/skills") {
     const bots = request.bots();
@@ -574,6 +707,19 @@ export async function handleSkillsApi(request: SkillsApiRequest): Promise<Skills
     }
     deleteCollectionSkill(ref.name);
     return { status: 200, body: { id: original.ref, reverted: true, movedBots: users.map((user) => ({ id: user.botId, name: user.botName })) } };
+  }
+
+  // K3: bring a bot's library copy up to the shipped version through the install path and its check.
+  const refresh = /^\/api\/skills\/([^/]+)\/bots\/([\w-]+)\/update$/.exec(path);
+  if (refresh && method === "PUT") {
+    const ref = parseRef(refresh[1]!);
+    const bot = request.bots().find((b) => b.id === refresh[2]);
+    if (!ref || ref.kind !== "library") return { status: 404, body: { error: "No such skill." } };
+    if (!bot) return { status: 404, body: { error: "No such bot." } };
+    if (request.ownerCode) return { status: 409, body: { error: "Update from the desktop app.", code: "update-needs-desktop" } };
+    const updated = updateLibrarySkill(bot.id, ref.name, SKILL_LIBRARY_ROOT);
+    if ("error" in updated) return { status: 409, body: updated };
+    return { status: 200, body: { skill: updated } };
   }
 
   const forBot = /^\/api\/skills\/([^/]+)\/bots\/([\w-]+)$/.exec(path);

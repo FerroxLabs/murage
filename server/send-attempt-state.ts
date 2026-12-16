@@ -171,6 +171,11 @@ function snapshot(row: Record<string, unknown>): AttemptSnapshot {
   out.isolated = Boolean(out.isolated); out.queueOnly = Boolean(out.queueOnly);
   return out as unknown as AttemptSnapshot;
 }
+function cleanupEffect(row: Record<string, unknown>): CleanupEffect {
+  const value: Record<string, unknown> = {};
+  for (const [name, item] of Object.entries(row)) value[name.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase())] = item;
+  return value as unknown as CleanupEffect;
+}
 const effects: CleanupKind[] = ["tools", "replies", "images", "approvals", "publication", "release"];
 const deliveryRank = { not_submitted: 0, uncertain: 1, submitted: 2 };
 function stronger(a: AttemptDelivery, b: AttemptDelivery): AttemptDelivery { return deliveryRank[a] >= deliveryRank[b] ? a : b; }
@@ -379,11 +384,7 @@ export class SendAttemptStore {
     });
   }
   owed(threadId: string, generation: string): CleanupEffect[] {
-    return this.db.prepare("SELECT * FROM turn_cleanup_owed WHERE thread_id=? AND generation=? AND status='pending'").all(threadId, generation).map(row => {
-      const value: Record<string, unknown> = {};
-      for (const [name, item] of Object.entries(row)) value[name.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase())] = item;
-      return value as unknown as CleanupEffect;
-    });
+    return this.db.prepare("SELECT * FROM turn_cleanup_owed WHERE thread_id=? AND generation=? AND status='pending'").all(threadId, generation).map(cleanupEffect);
   }
   oweOwnerStop(threadId: string, generation: string): void {
     this.db.prepare(`INSERT INTO turn_cleanup_owed (thread_id,generation,kind,status) VALUES (?,?,'publication','owner_stop')
@@ -392,6 +393,31 @@ export class SendAttemptStore {
   ownerStopOwed(threadId: string, generation: string): boolean {
     return Boolean(this.db.prepare("SELECT 1 FROM turn_cleanup_owed WHERE thread_id=? AND generation=? AND kind='publication' AND status='owner_stop'")
       .get(threadId, generation));
+  }
+  /** C13 change 4 (DESIGN-C13 (i)): the owner lines whose turn was alive when the app died: starting or running (not held: kept for the next
+   * start; not stopping: an owner Stop), bound and unsealed, made before this start. Read only; nothing is settled or sealed. */
+  aliveAtCrash(bootAt: number): Array<{ threadId: string; messageId: string }> {
+    return this.db.prepare("SELECT a.thread_id AS threadId, a.message_id AS messageId FROM send_attempt_bindings b JOIN send_attempts a ON a.attempt_id=b.attempt_id WHERE b.active=1 AND b.sealed=0 AND a.phase IN ('starting','running') AND a.message_id IS NOT NULL AND a.created_at<?")
+      .all(bootAt) as Array<{ threadId: string; messageId: string }>;
+  }
+  /** H98 SMALL (owed-reboot.ts): every turn whose release is still owed; a confirmed owner Stop is not among them (the ownerStopPublication
+   * boot step pays it, and the Stop stays stopped). */
+  owedReleases(): CleanupEffect[] {
+    return this.db.prepare(`SELECT o.* FROM turn_cleanup_owed o WHERE o.kind='release' AND o.status='pending'
+      AND o.attempt_id IS NOT NULL AND o.terminal_revision IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM turn_cleanup_owed p WHERE p.thread_id=o.thread_id AND p.generation=o.generation AND p.kind='publication'
+      AND p.status='owner_stop')`).all().map(cleanupEffect);
+  }
+  /** A delayed boot step or retry must still own the exact release it saw before admission. */
+  flushRebootRelease(expected: CleanupEffect): boolean {
+    const { threadId, generation } = expected;
+    return this.transaction(() => {
+      const release = this.owed(threadId, generation).find(effect => effect.kind === "release");
+      if (!release || release.attemptId !== expected.attemptId || release.providerTurnId !== expected.providerTurnId
+        || release.terminalRevision !== expected.terminalRevision || this.ownerStopOwed(threadId, generation)) return false;
+      if (!this.flushEffects(threadId, generation, () => {})) throw attemptError("cleanup_incomplete");
+      return true;
+    });
   }
   owedOwnerStops(): Array<{ threadId: string; generation: string }> {
     return this.db.prepare("SELECT thread_id AS threadId, generation FROM turn_cleanup_owed WHERE kind='publication' AND status='owner_stop'")

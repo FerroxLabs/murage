@@ -56,7 +56,7 @@ function ask(query = "zebra canary", threadId = "room", botId = "dax", now = NOW
 function release(id: string, origin: MessageOrigin = "desktop", override: Record<string, unknown> = {}, now = NOW) {
   vi.setSystemTime(now);
   const share = roomShare(database(), id)!;
-  return shareRoomExcerpts(database(), roster, deps, { id, origin, nonce: share.nonce, digest: shareDigest(share), keep: share.excerpts.map(e => e.messageId), ...override }, run, now);
+  return shareRoomExcerpts(database(), roster, deps, { id, origin, nonce: share.nonce, digest: shareDigest(share), keep: share.excerpts.map(e => e.messageId), sender: undefined, ...override }, run, now);
 }
 function person(thread: string) {
   const binding = observeVerifiedHuman({ platform: "slack", connectionId: "fixture", authorityId: "team", userId: `${thread}-guest` });
@@ -122,7 +122,9 @@ it("T51 the ask freezes a row the bot never reads; the tool text, the room row a
   // the room row text is the query only (index.ts postShareAsk), and the internal route returns only { text }
   expect(index).toMatch(/text: shareAskRowText\(bot\?\.name \?\? "A bot"\), roomShareId: share\.id/);
   expect(shareAskRowText("Dax")).not.toContain("zebra");
-  expect(index).toMatch(/return \{ status: 200, body: \{ text: result\.toolText \} \};/);
+  // q1026-roomshare: shareId rides beside the body for the owner's route only; the internal route still sends result.body ({ text })
+  expect(index).toMatch(/return \{ status: 200, body: \{ text: result\.toolText \}, shareId: result\.share\?\.id \};/);
+  expect(index).toMatch(/const result = serveShareAsk\(internalClaim, \{ query: raw\.query, from: raw\.from \}, serviceAuthority, viewer\);\n\s+return localJson\(res, result\.status, result\.body\);/);
   expect(index).toContain('path === "/api/internal/room-share/ask"');
   // a bot or any non-Murage writer cannot forge the request mark or the share mark
   expect(dropUnprovenShare({ role: "bot", kind: "text", roomShareId: "x" } as never)).not.toHaveProperty("roomShareId");
@@ -143,7 +145,7 @@ it("T52 Share only from an owner desktop or companion session with the draft's p
   const proof = { nonce: roomShare(database(), share!.id)!.nonce, digest: shareDigest(roomShare(database(), share!.id)!) };
   expect(release(share!.id, "companion")).toMatchObject({ ok: true, status: "shared" });
   // a replayed proof after the release finds the row closed
-  expect(shareRoomExcerpts(database(), roster, deps, { id: share!.id, origin: "desktop", ...proof, keep: share!.excerpts.map(e => e.messageId) }, run, NOW))
+  expect(shareRoomExcerpts(database(), roster, deps, { id: share!.id, origin: "desktop", sender: undefined, ...proof, keep: share!.excerpts.map(e => e.messageId) }, run, NOW))
     .toMatchObject({ ok: false, status: 409 });
   expect(written).toHaveLength(1);
   // the owner routes gate on the request's proven origin
@@ -177,13 +179,13 @@ it("T54 subset only; a line gone or changed drops out; all gone is unavailable; 
   const [first, second] = share!.excerpts;
   const live = { ...deps, message: (t: string, id: string) => id === first!.messageId ? { ...readMessage(t, id)!, text: "edited" } : readMessage(t, id) };
   const proof = roomShare(database(), share!.id)!;
-  expect(shareRoomExcerpts(database(), roster, live, { id: share!.id, origin: "desktop", nonce: proof.nonce, digest: shareDigest(proof), keep: [first!.messageId, second!.messageId] }, run, NOW))
+  expect(shareRoomExcerpts(database(), roster, live, { id: share!.id, origin: "desktop", sender: undefined, nonce: proof.nonce, digest: shareDigest(proof), keep: [first!.messageId, second!.messageId] }, run, NOW))
     .toMatchObject({ ok: true, status: "shared" });
   expect(written[0]!.line.copyOf).toEqual({ threadId: "direct", messageIds: [second!.messageId] });
   const gone = ask("nothing to see");
   const none = { ...deps, message: () => null };
   const p2 = roomShare(database(), gone.share!.id)!;
-  expect(shareRoomExcerpts(database(), roster, none, { id: p2.id, origin: "desktop", nonce: p2.nonce, digest: shareDigest(p2), keep: p2.excerpts.map(e => e.messageId) }, run, NOW))
+  expect(shareRoomExcerpts(database(), roster, none, { id: p2.id, origin: "desktop", sender: undefined, nonce: p2.nonce, digest: shareDigest(p2), keep: p2.excerpts.map(e => e.messageId) }, run, NOW))
     .toMatchObject({ ok: true, status: "unavailable" });
   const late = ask("nothing to see");
   expect(release(late.share!.id, "desktop", {}, NOW + SHARE_TTL_MS + 1)).toMatchObject({ ok: false, status: 409 });
@@ -231,7 +233,9 @@ it("T57 a person granted the room unmounts the tool on the next turn; the shared
 
 it("T60 the composer entry reaches the same picker and the same Share route", () => {
   expect(index).toMatch(/\/api\\\/groups\\\/\(\[\\w-\]\+\)\\\/room-shares\$/);
-  expect(index).toMatch(/askOwnerToShare\(database\(\), shareRoster\(\), \{ botId: body\.botId, threadId, query: body\.query, from: body\.from \}\)/);
+  // q1026-roomshare: the owner's ask now carries the owner's decision authority (behaviour: server/roomshare-1026.test.ts W-OWNER)
+  expect(index).toMatch(/withOwnerDecisionAuthority\(req, url, body\.botId, threadId, async authority => serveShareAsk\(\{ botId: body\.botId as string, threadId \}, body, authority, transcriptViewer\(req, url\), transcriptSender\(req, url\)\)\)/);
+  expect(index).toMatch(/const result = askOwnerToShare\(database\(\), shareRoster\(\), \{ authority, botId: claim\.botId, threadId: claim\.threadId, query: body\.query, from: body\.from, viewer, sender \}\)/);
   expect(card).toContain("/room-shares`, { method: \"POST\"");
   expect(card).toContain("/api/room-shares/${encodeURIComponent(card.id)}/${action}");
   expect(groupView).toContain("<RoomShareAsk group={group} members={members} />");
@@ -317,7 +321,7 @@ it("OM-SHARE-RELEASE a row that is owner-masked when the share is released drops
   expect(share!.excerpts.map(e => e.messageId)).toEqual([plain.id]);
   const flagged = { ...deps, message: (t: string, id: string) => { const row = readMessage(t, id); return row && id === plain.id ? { ...row, ownerMasked: true as const } : row; } };
   const proof = roomShare(database(), share!.id)!;
-  expect(shareRoomExcerpts(database(), roster, flagged, { id: proof.id, origin: "desktop", nonce: proof.nonce, digest: shareDigest(proof), keep: [plain.id] }, run, NOW))
+  expect(shareRoomExcerpts(database(), roster, flagged, { id: proof.id, origin: "desktop", sender: undefined, nonce: proof.nonce, digest: shareDigest(proof), keep: [plain.id] }, run, NOW))
     .toMatchObject({ ok: true, status: "unavailable" });
   expect(written.map(entry => entry.line.text).join("\n")).not.toContain("WALNUT-FIXTURE-43");
 });

@@ -25,6 +25,12 @@ describe("what's new pages", () => {
     }
   });
 
+  // MAIN-RULING :18161 (3): 1.0.26's page covers 1.0.20 to 1.0.26. 1.0.26's own lines come from release-notes/1.0.26.md
+  // at the release cut (owner: the 1.0.26 release-cut lane); this fails the cut until they are on the page.
+  it.runIf(pkg.version === "1.0.26")("names 1.0.26's own changes on the 1.0.26 page", () => {
+    expect(WHATS_NEW_PAGES["1.0.26"]!.more.filter((line) => line.startsWith("1.0.26: ")).length, "add 1.0.26's lines, from release-notes/1.0.26.md, to WHATS_NEW_MORE_1026").toBeGreaterThan(0);
+  });
+
   it("knows the same versions in both tables, and nothing stands in for a missing one", () => {
     const pages = Object.entries(WHATS_NEW_BY_VERSION).filter(([, entry]) => entry.kind === "page").map(([version]) => version).sort();
     expect(Object.keys(WHATS_NEW_PAGES).sort()).toEqual(pages);
@@ -79,8 +85,9 @@ describe("what the menu item opens", () => {
     expect(whatsNewTarget("1.0.5")).toMatchObject({ kind: "page", version: "1.0.2" });
     expect(whatsNewTarget("1.0.7")).toMatchObject({ kind: "page", version: "1.0.6" });
     expect(whatsNewTarget("1.0.13")).toMatchObject({ kind: "page", version: "1.0.6" });
-    // MAIN RULING: 1.0.19 has its own release page; a later minor resolves to the newest page on its major line.
-    expect(whatsNewTarget("1.1.0")).toMatchObject({ kind: "page", version: "1.0.19" });
+    // MAIN RULING: a later minor resolves to the newest page on its major line, 1.0.26 since that page covers 1.0.20 to 1.0.26.
+    expect(whatsNewTarget("1.1.0")).toMatchObject({ kind: "page", version: "1.0.26" });
+    expect(whatsNewTarget("1.0.25")).toMatchObject({ kind: "page", version: "1.0.19" });
     expect(whatsNewTarget("0.1.62")).toMatchObject({ kind: "page", version: "0.1.61" });
   });
 

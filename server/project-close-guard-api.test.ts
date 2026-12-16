@@ -20,6 +20,7 @@ import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
+import { CLOSE_1025_INSTRUMENTATION } from "./testing/project-close-1025.ts";
 
 const posixOnly = describe.skipIf(process.platform === "win32");
 let fixture: VerificationServer | undefined, headers: Record<string, string> = {};
@@ -55,7 +56,7 @@ const settled = (groupId: string) => requests(groupId).every(request => ["done",
  * holding the turn whose prompt carries `holdMarker` until the gate opens.
  * The replies name the lead by its id, so they are written after it exists. */
 async function launch(seed: string, holdMarker: string, replies: string) {
-  fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
+  fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `${CLOSE_1025_INSTRUMENTATION}
     const fs=await import('node:fs');const path=await import('node:path');
     const dir=process.env.MURAGE_DATA_DIR;
     const {Store}=await import(${JSON.stringify(new URL("./store.ts", import.meta.url).href)});

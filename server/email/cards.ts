@@ -66,6 +66,8 @@ export function fencedEmailHost(host: EmailCardHost, fenced: (botId: string) => 
 }
 
 export interface EmailCardsOptions {
+  /** H82 rule L: the bot's main thread, where an ended row's owner line goes when its own thread is gone. */
+  mainThread?: (botId: string) => string | undefined;
   store: EmailStore; send: EmailSendService; host: EmailCardHost; now?: () => number;
   /** Adds an exact address to the bot's trusted list at Flux (#17, rule allow) with the email:owner token. */
   addTrusted?: (botId: string, address: string) => Promise<{ ok: boolean; code?: string }>;
@@ -238,10 +240,24 @@ export class EmailCards {
     const ref = emailRefOf(event.ref);
     if (ref && this.host.threadExists(event.threadId)) this.host.outcome(event.threadId, { ref, outcome: event.outcome });
     const row = this.store.getSend(event.sendId);
-    if (!row || !this.host.threadExists(row.threadId)) return;
+    if (!row || event.lineWritten === true) return;
+    // rule L: the thread is gone (ASTRA :20735 cards.ts:241): the line goes to the bot's main thread
+    const main = this.options.mainThread?.(row.botId);
+    const threadId = this.host.threadExists(row.threadId) ? row.threadId : main && this.host.threadExists(main) ? main : null;
+    if (!threadId) return;
     const address = row.kind === "reply" && row.summary.replySource ? row.summary.replySource.from : row.summary.to[0];
     const line = activityLine(row.state, row.why, row.code, address);
-    if (line) this.host.activity(row.threadId, line, row.state === "sent");
+    if (line) this.host.activity(threadId, line, row.state === "sent");
+  }
+
+  /** H82 rule L: the owner line of an ending, written inside the row's transaction (a write that throws rolls the end back). The thread is gone:
+   *  the bot's main thread, the fallback adoptHolds uses. No thread at all (the bot is gone): nothing to show. */
+  ownerLine(row: SendRow): void {
+    const mainThread = this.options.mainThread?.(row.botId);
+    const address = row.kind === "reply" && row.summary.replySource ? row.summary.replySource.from : row.summary.to[0];
+    const line = activityLine(row.state, row.why, row.code, address);
+    const threadId = this.host.threadExists(row.threadId) ? row.threadId : mainThread && this.host.threadExists(mainThread) ? mainThread : null;
+    if (line && threadId) this.host.activity(threadId, line, false);
   }
 
   /** The answer route (4.2): claims `email-` ids before any adapter. Re-reads the row; a second click returns the final state (F5). */
@@ -262,11 +278,7 @@ export class EmailCards {
       const item=this.options.send.pendingApprovals().find(item=>item.ref===sendId);
       if(!item)return final('settled',row);
       const result=await this.options.send.answerSendApproval(sendId,action==='dont_send'?'deny':'allow');
-      if(result?.status==='waiting_sibling') {
-        const sibling=this.store.getSend(result.siblingSendId);
-        const address=sibling?.summary.to[0]??'that contact';
-        this.notes.set(sendId,{revision:result.row.revision,note:`Waiting for your answer on the other email ${this.host.botName(row.botId)} wrote to ${address}.`,siblingRequestId:emailRequestId(result.siblingSendId)});
-      }
+      if(result?.status==='waiting_sibling')this.waitingSibling(sendId,result.siblingSendId,result.row.revision);
       return final(result?.status??'retry_later');
     }
     let result: { status: "done"; row: SendRow; replaced: SendRow } | { status: "stale"; row: SendRow | null };
@@ -300,18 +312,40 @@ export class EmailCards {
     }
   }
 
-  /** Every tick: a dismissed card or a deleted thread is a Don't send (4.5, Fable M3). Reads only; writes only for those rows. */
+  /** The existing note on a send that waits for the owner's answer on an older hold (the answer route, and H82 E9 the automatic path). */
+  waitingSibling(sendId: string, siblingSendId: string, revision: number): void {
+    const row = this.store.getSend(sendId);
+    if (!row) return;
+    const sibling = this.store.getSend(siblingSendId);
+    const address = sibling?.summary.to[0] ?? 'that contact';
+    const note = `Waiting for your answer on the other email ${this.host.botName(row.botId)} wrote to ${address}.`;
+    const kept = this.notes.get(sendId);
+    const again = kept?.revision === revision && kept.siblingRequestId === emailRequestId(siblingSendId);
+    this.notes.set(sendId, { revision, note, siblingRequestId: emailRequestId(siblingSendId) });
+    this.sync(row);
+    // E9: a row with no card (a No limits send held behind an older hold) shows the same note as one activity line per wait
+    if (again || this.host.card(row.threadId, row.sendId) || this.host.card(row.threadId, emailRequestId(row.sendId))) return;
+    const main = this.options.mainThread?.(row.botId);
+    const threadId = this.host.threadExists(row.threadId) ? row.threadId : main && this.host.threadExists(main) ? main : null;
+    if (threadId) this.host.activity(threadId, note, false);
+  }
+
+  /** Every tick: a dismissed card is a Don't send (4.5, Fable M3). H82 E3: a deleted thread is not a click: a send still waiting for its card
+   *  ends withdrawn(source_changed); R1: an open row whose card message is gone gets its card again. */
   async sweep(): Promise<void> {
     for (const row of this.store.sendsInStates([...OPEN])) {
       const gone = !this.host.threadExists(row.threadId);
       const card = gone ? null : this.host.card(row.threadId,row.sendId) ?? this.host.card(row.threadId,emailRequestId(row.sendId));
+      if (gone) { await this.options.send.threadGone(row).catch(() => undefined); continue; }
       if (gone || card?.dismissed) await this.options.send.dontSend(row.sendId, row.revision).catch(() => undefined);
+      else if (!card) await this.options.send.syncApproval(row).catch(() => undefined);
     }
   }
 
-  /** Thread deleted (4.5): every open card on it is a Don't send. */
+  /** Thread deleted (4.5): every open send on it ends withdrawn(source_changed) (H82 E3). */
   async threadDeleted(threadId: string): Promise<void> {
-    for (const row of this.store.sendsInStates([...OPEN])) if (row.threadId === threadId) await this.options.send.dontSend(row.sendId, row.revision).catch(() => undefined);
+    // H82 E3: deleting the thread is not a click on any of its cards
+    for (const row of this.store.sendsInStates([...OPEN])) if (row.threadId === threadId) await this.options.send.threadGone(row).catch(() => undefined);
   }
 
   // ---- earned trust (3.5) ----

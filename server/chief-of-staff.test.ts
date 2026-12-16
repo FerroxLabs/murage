@@ -157,7 +157,7 @@ describe("chiefOfStaffSystemPrompt — individual assistants", () => {
     { id: "ember", name: "Ember", title: "Chief of Staff", chiefOfStaff: true, chiefScope: "workspace" as const },
     { id: "rex", name: "Rex", title: "Head of Sales", section: "Sales", chiefOfStaff: true },
     { id: "sdr", name: "Dash", title: "SDR", section: "Sales" },
-    { id: "bruce", name: "Bruce", title: "Trading assistant", description: "Runs the book", section: "Smart Trader", individual: true },
+    { id: "bruce", name: "Bruce", title: "Trading assistant", description: "Runs the book", section: "Market Fixture", individual: true },
   ];
 
   it("gives individual assistants their own group, never the team-leader line", () => {
@@ -166,8 +166,8 @@ describe("chiefOfStaffSystemPrompt — individual assistants", () => {
     expect(prompt).toContain("Individual assistants (they lead no team and report to you directly):");
     expect(prompt).toContain("- @Bruce (Trading assistant, available): Runs the book");
     // the one thing that must not happen: Bruce rendered as a team
-    expect(prompt).not.toContain("Smart Trader, led by @Bruce");
-    expect(prompt).not.toContain("Smart Trader: no leader yet");
+    expect(prompt).not.toContain("Market Fixture, led by @Bruce");
+    expect(prompt).not.toContain("Market Fixture: no leader yet");
     expect(prompt).toContain("An individual assistant is not a team leader");
   });
 
@@ -175,7 +175,7 @@ describe("chiefOfStaffSystemPrompt — individual assistants", () => {
     const prompt = renderMurageTools(chiefOfStaffSystemPrompt("ember", workspace, true), CODEX_TOOL_SURFACE, {agents:"agents"});
     const teams = prompt.slice(prompt.indexOf("Team leaders:"), prompt.indexOf("Individual assistants"));
     expect(teams).toContain("Sales, led by @Rex");
-    expect(teams).not.toContain("Smart Trader");
+    expect(teams).not.toContain("Market Fixture");
   });
 
   it("does not treat a team leader or a plain member as individual", () => {
@@ -209,7 +209,7 @@ describe("chiefOfStaffSystemPrompt — individual assistants", () => {
 });
 
 describe("individualAssistantSystemPrompt", () => {
-  const bruce = { id: "bruce", name: "Bruce", title: "Trading assistant", section: "Smart Trader", individual: true };
+  const bruce = { id: "bruce", name: "Bruce", title: "Trading assistant", section: "Market Fixture", individual: true };
   const ember = { id: "ember", name: "Ember", title: "Chief of Staff", chiefOfStaff: true, chiefScope: "workspace" as const };
 
   it("names the Chief as the one bot it reports to", () => {
@@ -230,7 +230,7 @@ describe("individualAssistantSystemPrompt", () => {
   it("never contradicts canReach when the individual shares a group", () => {
     const prompt = renderMurageTools(individualAssistantSystemPrompt(
       "bruce",
-      [bruce, ember, { id: "quant", name: "Quant", title: "Analyst", section: "Smart Trader" }],
+      [bruce, ember, { id: "quant", name: "Quant", title: "Analyst", section: "Market Fixture" }],
       true,
     ), CODEX_TOOL_SURFACE, {agents:"agents"});
     expect(prompt).toContain("Bots filed alongside you");

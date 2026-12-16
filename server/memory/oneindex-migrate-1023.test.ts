@@ -61,7 +61,7 @@ describe("W-MIG14-VIEWS: the 13 -> 14 open drops every per-view recall copy in t
   for (const views of [1, 10]) it(`${views} built view(s) + an owed revoke walk`, { timeout: 120_000 }, () => {
     reconcileMemoryRoster({ bots: [{ id: "bot", threadId: "private", section: "team-a" }], groups: [] });
     setMemoryMode("active");
-    expect(version()).toBe(14);
+    expect(version()).toBe(15);
     expect(downgradeMemorySchema(database(), 13).status).toBe("downgraded");
     expect(version()).toBe(13);
     leave1022(views);
@@ -73,7 +73,7 @@ describe("W-MIG14-VIEWS: the 13 -> 14 open drops every per-view recall copy in t
     expect(readFileSync(join(DATA_DIR, "messages.db")).includes(Buffer.from(WORD))).toBe(true);
 
     database(); // the store's own open: migrateMemorySchema 13 -> 14 (deny-rule rows + the view-copy drop, one transaction)
-    expect(version()).toBe(14);
+    expect(version()).toBe(15);
     expect(copies()).toEqual({ views: 0, contexts: 0, scopes: 0, records: 0, terms: 0, bytes: 0 });
     // the upgrade mark says a drop ran on this file (warm-active-only: a view is built only for a reader that asks)
     expect(n("SELECT skipped AS n FROM transcript_index_state WHERE name='recall_views_1022'")).toBe(1);

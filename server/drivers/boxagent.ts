@@ -35,6 +35,7 @@ import { appendNative } from "./native.ts";
 import { providerCloseDeadlineMs } from "./child-teardown.ts";
 import { createStopGate, GateStopped } from "./stop-gate.ts";
 import { BOX_AGENT_API, BOX_RUN_DONE, BOX_RUN_ENDED, CLOUD_COMPUTER_UNNAMED_TURN, cloudTurnFinished, cloudTurnStrict, sendCloudPrompt, stopCloudTurn } from "../cloud-computer-turns.ts";
+import { credentialEnv } from "../workspace-secrets.ts";
 
 const DRIVER_KIND = "boxAgent";
 const BOX_API = BOX_AGENT_API;
@@ -84,7 +85,7 @@ export const BoxAgentDriver: ProviderDriver<BoxAgentConfig> = {
 
   async create(input: DriverCreateInput<BoxAgentConfig>): Promise<ProviderInstance> {
     const { instanceId, config } = input;
-    const token = input.environment.BOX_TOKEN ?? process.env.BOX_TOKEN ?? "";
+    const token = input.environment.BOX_TOKEN ?? credentialEnv.BOX_TOKEN ?? "";
     const listeners = new Set<RuntimeEventListener>();
     const active = new Map<string, { cancel: () => void; turnId: string; boxId: string }>();
 

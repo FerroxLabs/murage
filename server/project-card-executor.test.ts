@@ -15,6 +15,7 @@ import { applyCardRunEffect, cardGenerationCurrent } from "./project-turn-engine
 import { createWorkAdmission } from "./work-admission.ts";
 import { fenceRestoredSql, sqlRowRestoreHeld, heldCardDeliveries } from "./restore-fence.ts";
 import { setProjectRunState } from "./project-settings.ts";
+import { handleProjectRouteWithInterrupt } from "./project-routes.ts";
 import { buildPrompt, noneRef, promptPart } from "./memory/prompt-parts.ts";
 import { createProjectCardExecutor, cardRequestOwnerApproved, cardSteeringMode, cardRequestIsReview, queueRoutineCardRun, steerBusyDesk as steerDesk, projectRestartLine } from "./project-card-executor.ts";
 import { fixtureEngineFence } from "./testing/mcp-admission-fixture.ts";
@@ -419,6 +420,26 @@ it("a finished card's undelivered room result survives a restore held, is not po
   // the owner's Resume releases it and the result reaches the room
   const resumed = setProjectRunState(f.db, { groupId: "g", runState: "running", actor: "owner", now: 20000 });
   expect(resumed.ok).toBe(true);
+  expect(heldCardDeliveries(f.db, "g")).toEqual([]);
+  boot.sweepOwedDeliveries();
+  expect(redeliver).toHaveBeenCalledTimes(1);
+  expect(f.db.prepare("SELECT count(*) n FROM project_card_delivery_owed").get()).toMatchObject({ n: 0 });
+});
+
+// SR16 (2): an ended project can never be resumed, so End (the PATCH channelProject:null route) is what lets the held result go.
+it("a finished card's result a restore held is posted when the owner ends the project", async () => {
+  const f = setup(), card = f.card(); f.executor.pump();
+  f.executor.finish(card.requestId, { ok: true, resultMessageId: "result", deliver: vi.fn(() => { throw new Error("room unavailable"); }) });
+  fenceRestoredSql(f.db, "gen-1");
+  const redeliver = vi.fn();
+  const boot = createProjectCardExecutor({ db: () => f.db, admission: f.admission, now: () => 10000, open: () => true,
+    context: () => ({ groupId: "g", isProject: true, closed: false, runState: "paused", mode: "ongoing", leadBotId: "lead", boardOn: true, parallelCards: 1 }),
+    usable: () => true, desk: request => `desk-${request.toBotId}`, writerRoot: () => undefined, start: vi.fn(), hooks: f.hooks, changed: vi.fn(), redeliver });
+  executors.push(boot);
+  boot.sweepOwedDeliveries();
+  expect(redeliver).not.toHaveBeenCalled();
+  const ended = await handleProjectRouteWithInterrupt(f.db, { method: "PATCH", path: "/api/groups/g", query: new URLSearchParams(), body: { channelProject: null }, group: { id: "g" } as never, now: 20000 }, async () => {});
+  expect(ended?.status).toBe(200);
   expect(heldCardDeliveries(f.db, "g")).toEqual([]);
   boot.sweepOwedDeliveries();
   expect(redeliver).toHaveBeenCalledTimes(1);

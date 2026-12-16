@@ -13,9 +13,8 @@
 // On the late tip (fix/1020-redact-residual-fable) only two call sites use it: the error row the host writes
 // (index.ts runtime.error) and the read of a room the owner runs (ownerOnlyTranscript). The broad reply/tool
 // fallback of owner2 (ownerView over every field) is NOT taken: see fableclose-b/rd/DECISIONS.md.
-import { TEXT_RULES, redactOwnerZone, redactSecretsInText } from "./redact.ts";
+import { LABEL_FLOOR, ownerValueShapeIn, redactCredentialShapesInText, redactOwnerZone, redactText } from "./redact.ts";
 import { ENGINE_ERROR_KIND_PREFIX, engineErrorCategory, engineKindReason } from "../shared/provider-error.ts";
-import { checkTurnUnit } from "./redact-stream-release.ts";
 import { MASKED_VALUE_BOUNDS, lightValue, mixedValue, normValue, skeletonValue, type MaskedClass, type MaskedValueView } from "./harness/masked-values.ts";
 
 const MARKER = "«redacted»";
@@ -39,6 +38,10 @@ export type OwnerDisplayFacts = Readonly<{
   notOwnerTurn: boolean;
   /** A paired channel run is live on the thread. */
   pairedChannel: boolean;
+  /** q1025-owner-display (SIMPLIFY row 15): the thread is a room whose every member is one of the owner's own bots (no partitioned
+   * bot, no audience setting). With the checks below (owner principal, owner turn, no paired channel) it is read like direct chat;
+   * a room with a guest or a channel person fails ownerPrincipal or notOwnerTurn and keeps the shared mask. */
+  ownerOnlyRoom?: boolean;
 }>;
 
 export function ownerOnlyDisplay(facts: OwnerDisplayFacts): boolean {
@@ -48,8 +51,7 @@ export function ownerOnlyDisplay(facts: OwnerDisplayFacts): boolean {
 /** redact-marker 1021: the first owner-only check above that is false (undefined when all pass), for the log line of a reply held
  * back for a shared audience. Only the check's name is logged, never a field of the row. */
 export function ownerDisplayFailedCheck(facts: OwnerDisplayFacts): keyof OwnerDisplayFacts | undefined {
-  if (facts.directBotThread !== true) return "directBotThread";
-  if (facts.room !== false) return "room";
+  if (facts.room === true ? facts.ownerOnlyRoom !== true : facts.directBotThread !== true) return facts.room === true ? "room" : "directBotThread";
   if (facts.ownerPrincipal !== true) return "ownerPrincipal";
   if (facts.notOwnerTurn !== false) return "notOwnerTurn";
   if (facts.pairedChannel !== false) return "pairedChannel";
@@ -65,19 +67,26 @@ export function ownerOnlyRead(facts: OwnerDisplayFacts): boolean {
   return facts.room === true && facts.ownerPrincipal === true && facts.notOwnerTurn === false && facts.pairedChannel === false;
 }
 
+/** s-display (3): the owner reads the engine's own words with credential shapes masked in place, whatever the turn's scan latched;
+ * every other reader keeps the projection (the bare marker when there is none, and an optional field stays absent). */
+function ownerErrorText(displayed: string | undefined, raw: unknown, ownerOnly: boolean | (() => boolean), optional = false): string | undefined {
+  // q1026-redactbuild Q4 Rec A (MAIN-RULING 2026-12-03T00:15:18Z): the row is stored and other readers take it: the 1.0.25 owner zone
+  if (typeof raw === "string" && (typeof ownerOnly === "function" ? ownerOnly() : ownerOnly)) return redactText(raw, "ownerStored");
+  return optional && typeof raw === "string" ? displayed : displayed ?? MARKER;
+}
 /** The reason line of an error row whose provider text the audience may not see. */
 export const ERROR_REASON_WITHHELD = "Murage could not show the reason for this error.";
-/** An error row's reason: the owner's own scan of it (ownerShownText), but a
+/** An error row's reason: the owner's own view of it (ownerErrorText), but a
  * bare marker is never the reason: Murage says so in its own words instead. */
 export function shownErrorReason(displayed: string | undefined, raw: unknown, ownerOnly: boolean | (() => boolean), kind?: unknown): string {
-  const shown = ownerShownText(displayed, raw, ownerOnly);
+  const shown = ownerErrorText(displayed, raw, ownerOnly) ?? MARKER;
   // An error that carries an engine kind is never "could not show the reason": the kind is a field the driver checked
   // against its own list (never message text), so Murage words it itself for every audience.
   return shown.replaceAll(MARKER, "").trim() ? shown : engineKindReason(kind) ?? ERROR_REASON_WITHHELD;
 }
 /** An error row's details: absent rather than a bare marker. */
 export function shownErrorDetails(displayed: string | undefined, raw: unknown, ownerOnly: boolean | (() => boolean), kind?: unknown): string | undefined {
-  const shown = typeof raw === "string" ? ownerShownOptional(displayed, raw, ownerOnly) : displayed;
+  const shown = typeof raw === "string" ? ownerErrorText(displayed, raw, ownerOnly, true) : displayed;
   if (typeof shown === "string" && shown.replaceAll(MARKER, "").trim()) return shown;
   // details the audience may not read still name the engine kind (a checked token, not provider text)
   const category = engineErrorCategory(kind);
@@ -105,70 +114,174 @@ export function routinePresentation<T extends object>(event: T, displayed: T | u
   return out as T;
 }
 
-/** 1.0.20 redact2: the line an owner-only thread shows instead of an assistant message it may not show whole. */
+/** 1.0.20 redact2: the line a shared audience reads instead of an assistant message it may not show whole. */
 export const REPLY_WITHHELD = "Murage held back this message because it may repeat something that must stay hidden.";
-/** The text an assistant message row stores (index.ts item.completed assistant_text). A turn the collector masked for a fence, not
- * its own secret scan (a memory context revoked mid-turn, a replaced or unowned source), projected only the bare marker, and the owner's
- * thread showed his bot's own progress messages as «redacted» bubbles. The owner alone gets his bot's words when both scanners pass
- * them whole (ownerShownText; never on a turn its own secret scan latched), else the projection with its inline redactions; a message that would be only the marker becomes
- * REPLY_WITHHELD. Shared audiences keep the projection with its inline redactions; MAIN-RULING 2026-11-23T00:58:16Z (redact-marker): a
- * message that would be only the marker is REPLY_WITHHELD for EVERY reader (a non-owner-marked turn, a live paired channel run or an
- * owner lookup that threw used to save the bare marker, a «redacted» bubble and sidebar line). */
-export function ownerReplyText(displayed: string | undefined, raw: unknown, ownerOnly: boolean | (() => boolean), secretLatched: boolean | (() => boolean) = false): string {
-  if (typeof displayed === "string" && !displayed.includes("«redacted")) return displayed;
-  const owner = typeof ownerOnly === "function" ? ownerOnly() : ownerOnly;
-  // a shared audience, or the turn's own secret scan latched: its raw words are never shown, only the projection's inline redactions
-  const shown = !owner || (typeof secretLatched === "function" ? secretLatched() : secretLatched) ? displayed ?? MARKER : ownerShownText(displayed, raw, true);
-  return markerOnly(shown) ? REPLY_WITHHELD : shown;
+/** The text an assistant message row stores for every audience that is not the owner alone (index.ts item.completed assistant_text,
+ * when ownerMaskedReplyText gives nothing): the projection with its inline redactions; MAIN-RULING 2026-11-23T00:58:16Z
+ * (redact-marker): a message that would be only the marker is REPLY_WITHHELD. q1025-owner-display: the owner's own chat never comes
+ * here for a reply it can mask (ownerMaskedReplyText); the 1.0.20-1.0.22 owner layers (ownerReplyText, ownerLatchedReplyText and the
+ * latched verdict) are deleted. */
+export function sharedReplyText(displayed: string | undefined): string {
+  return withheldIfMarkerOnly(displayed ?? MARKER);
 }
 
-/** 1.0.22 cause B: the second step of the reply row (index.ts item.completed assistant_text, right after ownerReplyText). `stored`
- * is what ownerReplyText gave, the 1.0.21 outcome. In the owner's own direct chat, on a turn its own secret scan latched (or that
- * withheld text unscanned), the reply's own words are stored instead when ownerLatchedVerdict says "shown": the turn's masked-value
- * list is complete and the reply repeats none of it. A clean projection, a shared audience and a turn that is not latched keep
- * `stored` untouched. */
-export function ownerLatchedReplyText(stored: string, displayed: string | undefined, raw: unknown, ownerOnly: boolean, secretLatched: boolean | (() => boolean), maskedValues: (() => MaskedValueView | undefined) | undefined): string {
-  if (typeof displayed === "string" && !displayed.includes("«redacted")) return stored;
-  if (!ownerOnly || !(typeof secretLatched === "function" ? secretLatched() : secretLatched)) return stored;
-  return ownerLatchedVerdict(raw, maskedValues) === "shown" ? raw as string : stored;
-}
-
-/** q1023-ownermask (MAIN PREPARED OPTION B, as upstream OpenMausBot): in the owner's OWN private direct chat a reply is never held
- * back. When the projection is not clean (a «redacted» span, a bare marker, or none at all), the owner reads his bot's own words with
- * only the high-precision credential shapes masked in place (redact.ts redactCredentialShapesInText: PEM blocks, Bearer, JWT, sk-,
- * ghp_, xox… as «redacted N chars»); everything else word for word, whatever the turn latched or its masked-value list says
- * (incomplete, bound, unsure: shown). Undefined keeps today's outcome: a clean projection (the same for every reader), any shared
- * audience (ownerOnly false: rooms, groups, channels, other people), a raw that is not a string, or a mask that threw. */
-export function ownerMaskedReplyText(displayed: string | undefined, raw: unknown, ownerOnly: () => boolean, maskedValues?: () => MaskedValueView | undefined): string | undefined {
-  if (typeof displayed === "string" && !displayed.includes("«redacted")) return undefined;
+/** Run the private direct-chat policy on the bot's original reply. Reuse a clean
+ * projection when the owner mask has no edits to make. */
+export function ownerMaskedReplyText(displayed: string | undefined, raw: unknown, ownerOnly: () => boolean, maskedValues?: () => MaskedValueView | undefined, stored = false): string | undefined {
   if (typeof raw !== "string" || !raw.trim()) return undefined;
-  // q1023-ownershow: the one owner-zone rule (redact.ts redactOwnerZone: shapes, and a labelled value only at 16+ chars or a shape)
-  try { return ownerOnly() ? maskRepeatsInPlace(redactOwnerZone(raw), maskedValues) : undefined; } catch { return undefined; }
+  const cleanProjection = typeof displayed === "string" && !displayed.includes("«redacted");
+  if (cleanProjection && displayed !== raw && displayed !== `\n${raw}`) return undefined;
+  try { if (!ownerOnly()) return undefined; } catch { return undefined; }
+  const shown = ownerZoneText(raw, maskedValues, stored);
+  return cleanProjection && shown === raw ? undefined : shown;
 }
+/** q1026-redactbuild MAIN-RULING 2026-12-03T00:15:18Z (Q4 Rec A): the stored strict `text` of an owner reply, the text every shared reader
+ * of the row takes (search, recall, quotes, shares, hand-off): the 1.0.25 owner zone (redact.ts ownerStored) and the 1.0.25 credential
+ * grade (MaskedValue.stored), byte for byte. The owner's own view is ownerMaskedReplyText. */
+export const ownerStoredReplyText = (displayed: string | undefined, raw: unknown, ownerOnly: () => boolean, maskedValues?: () => MaskedValueView | undefined) =>
+  ownerMaskedReplyText(displayed, raw, ownerOnly, maskedValues, true);
+/** q1025-owner-display (SIMPLIFY row 15): the owner's reply is masked in place, never replaced whole, also when the turn's list of
+ * masked values cannot say what the turn masked: a list not proven whole (a scan budget or a bound ran out: `complete: false`) or a
+ * pass that throws. Then every key-like token is masked in place as well (maskUnproven), so a value the list never took is not shown
+ * in clear; a throw in the shape pass keeps the reply and masks the same way. */
+function ownerZoneText(raw: string, maskedValues: (() => MaskedValueView | undefined) | undefined, stored = false): string {
+  let text = raw;
+  try {
+    text = stored ? redactText(raw, "ownerStored") : redactOwnerZone(raw);
+    const view = maskedValues?.();
+    const shown = maskRepeatsInPlace(text, view, stored);
+    return view && view.complete !== true ? maskUnproven(shown) : shown;
+  } catch { return maskUnproven(text); }
+}
+/** The owner's text when the turn's masked values are not known whole (ownerZoneText): each token that could be a key is masked in
+ * place, every word stays. Key-like (fail closed, ASTRA 25a46d7395): 8 or more letters and digits with a digit or a capital after the
+ * first letter, or 16 or more of them; and a run of short neighbouring pieces (up to 7 letters and digits, each with a digit or a
+ * capital after its first letter, or all capitals) that together hold 8 or more (a key written in groups). */
+function maskUnproven(text: string): string {
+  const bone = (token: string) => token.replace(/[^\p{L}\p{N}]/gu, "");
+  const odd = (b: string) => /\p{N}/u.test(b) || /\p{Lu}/u.test(b.slice(1)) || (/\p{Lu}/u.test(b) && b === b.toUpperCase());
+  const keyLike = (b: string) => b.length >= 16 || (b.length >= 8 && odd(b));
+  const piece = (b: string) => b.length > 0 && b.length < 8 && odd(b);
+  const tokens = [...text.matchAll(/\S+/g)].map(m => ({ from: m.index, to: m.index + m[0].length, bone: m[0].includes("«redacted") ? "" : bone(m[0]) }));
+  const cuts: { from: number; to: number }[] = [];
+  for (let at = 0; at < tokens.length; at++) {
+    if (keyLike(tokens[at]!.bone)) { cuts.push(tokens[at]!); continue; }
+    let end = at, joined = "";
+    while (end < tokens.length && piece(tokens[end]!.bone)) joined += tokens[end++]!.bone;
+    if (end - at >= 2 && joined.length >= 8) { cuts.push({ from: tokens[at]!.from, to: tokens[end - 1]!.to }); at = end - 1; }
+  }
+  let out = "", from = 0;
+  for (const cut of cuts) { out += `${text.slice(from, cut.from)}«redacted ${cut.to - cut.from} chars»`; from = cut.to; }
+  return out + text.slice(from);
+}
+/** q1024-gh52 (issue #52, MAIN ruling: the owner's thinking is never hidden whole): a live reasoning delta in the owner's own private chat
+ * is shown with only credential shapes and recorded key-like values masked in place (the same owner zone as ownerMaskedReplyText);
+ * a mask that throws shows the bare marker for that one delta, never its words. The caller holds back a trailing partial token. */
+export function ownerReasoningDelta(raw: string, maskedValues?: () => MaskedValueView | undefined): string {
+  // merge r60: the r50 owner zone takes the view itself and masks every key-like token in place when the list is not proven whole
+  try {
+    const view = maskedValues?.();
+    const shown = maskRepeatsInPlace(redactOwnerZone(raw), view);
+    return view && view.complete !== true ? maskUnproven(shown) : shown;
+  } catch { return MARKER; }
+}
+
 /** q1023-rcready (MAIN-RULING 2026-11-26T21:44:41Z HB-API-pem/jwt): a quote of a key or token the turn's tools printed (40 chars of
  * a PEM body or a JWT, no armour, so no credential shape) is masked IN PLACE too, never shown in clear: every whitespace-separated
  * token that by itself repeats a CREDENTIAL-GRADE masked value (credentialGradeView; the same matcher as the shared-audience hold)
- * becomes «redacted N chars». Fail closed: when the text still repeats such a value after that (a value spread over spaced tokens),
- * the whole text is masked. No list, or no credential-grade value in it, leaves the shape-masked text as it is. */
-function maskRepeatsInPlace(text: string, maskedValues: (() => MaskedValueView | undefined) | undefined): string {
-  const view = maskedValues?.(), grade = view && credentialGradeView(view);
+ * becomes «redacted N chars». When the text still repeats such a value after that (a value spread over spaced tokens), the run of
+ * tokens that repeats it is masked in place (maskSpreadRepeats; MAIN-RULING ownermask 2026-11-27 H1: the owner's reply is never cut
+ * or masked whole for one value in it). No list, or no credential-grade value in it, leaves the shape-masked text as it is.
+ * q1024-maskfix (Sean 2026-11-28: a 3,850-char reply saved as one marker, a 6-char word masked): only what is key-like is masked
+ * (keyLike); a short window of a longer value is shown, and the whole reply is never one marker. */
+function maskRepeatsInPlace(text: string, view: MaskedValueView | undefined, stored = false): string {
+  const grade = view && credentialGradeView(view, stored);
   if (!grade) return text;
   const alone: MaskedValueView = { ...grade, carry: "" };
+  const hit = (part: string, carry = "") => repeatedClass(carry ? { ...grade, carry } : alone, part) !== undefined;
+  const mark = (part: string) => `«redacted ${part.length} chars»`;
+  const whole = (part: string) => { const norm = normValue(part); return norm.length > 0 && grade.values.some(value => value.norm === norm); };
+  // q1024-maskfix: what is masked is key-like: it repeats LABEL_FLOOR or more characters of one recorded value in a row (letters and
+  // digits, any separators), or a whole recorded value (a short one is there only after a strong label: MAIN-RULING ownermask H2), or
+  // holds a credential shape. A short window of a longer value is a word and is shown, alone (`staged as a Pz8Qa5 build`) or inside a
+  // longer token (its length never counts)
+  const floorGrams = new Set<string>(), bones = grade.values.map(value => skeletonValue(value.norm));
+  for (const bone of bones) for (let at = 0; at + LABEL_FLOOR <= bone.length; at++) floorGrams.add(bone.slice(at, at + LABEL_FLOOR));
+  const repeatsFloor = (part: string) => {
+    const bone = skeletonValue(normValue(part));
+    for (let at = 0; at + LABEL_FLOOR <= bone.length; at++) if (floorGrams.has(bone.slice(at, at + LABEL_FLOOR))) return true;
+    return bones.some(value => value.length > 0 && value.length < LABEL_FLOOR && bone.includes(value));
+  };
+  const decoded = (part: string) => { if (!part.includes("%")) return part; try { return decodeURIComponent(part); } catch { return part; } };
+  const keyLike = (part: string) => whole(part) || repeatsFloor(part) || repeatsFloor(decoded(part)) || redactCredentialShapesInText(part) !== part || (!stored && ownerValueShapeIn(part));
   // the token's own edge punctuation stays (`VM.` -> `«redacted 20 chars».`) when its core alone still repeats the value; else the
-  // whole token is masked (fail closed)
+  // whole token is masked
+  const core = (token: string) => {
+    const [, lead = "", body = "", tail = ""] = /^([^\p{L}\p{N}]*)([\s\S]*?)([^\p{L}\p{N}]*)$/u.exec(token) ?? [];
+    if (body && body !== token && hit(body)) return keyLike(body) ? `${lead}${mark(body)}${tail}` : token;
+    return keyLike(token) ? mark(token) : token;
+  };
   const masked = text.replace(/\S+/g, token => {
-    if (repeatedClass(alone, token) === undefined) return token;
-    const [, lead = "", core = "", tail = ""] = /^([^\p{L}\p{N}]*)([\s\S]*?)([^\p{L}\p{N}]*)$/u.exec(token) ?? [];
-    return core && core !== token && repeatedClass(alone, core) !== undefined ? `${lead}«redacted ${core.length} chars»${tail}` : `«redacted ${token.length} chars»`;
+    if (!hit(token)) return token;
+    // MAIN-RULING ownermask 2026-11-27 (H1): a masked value that is one whole part of a longer token (a link's `?token=<value>`) is
+    // replaced in place and the rest of the token stays, when what stays repeats nothing; else the token's core, as before
+    const parts = token.split(/([=&?#/:;,|().-]+)/);
+    if (parts.length > 1) {
+      const inPlace = parts.map((part, at) => at % 2 === 0 && part && whole(part) ? mark(part) : part).join("");
+      if (inPlace !== token && !hit(inPlace)) return inPlace;
+    }
+    return core(token);
   });
-  return repeatedClass(grade, masked) !== undefined ? `«redacted ${text.length} chars»` : masked;
+  if (!hit(masked, grade.carry)) return masked;
+  // the text still repeats a value (spread over spaced tokens, or begun at the end of the reply before): the runs of tokens that
+  // repeat it are masked in place, each only when it is key-like; every other word stays
+  return maskSpreadRepeats(masked, grade.carry, hit, part => { const bone = skeletonValue(normValue(part)); return bone.length > 0 && bones.some(value => value.includes(bone)); }, keyLike);
+}
+/** The runs of whitespace-separated tokens of `text` that repeat a masked value (`hit`; the first run read after `carry`), each
+ * replaced in place by one marker when it is key-like (`keyLike`); every other word stays. A run is the smallest one that repeats,
+ * then grown over each neighbouring token that is a piece of the same value (`pieceOf`: the run with that token is still letters and
+ * digits of one masked value), so no group of a spelled-out key is left beside its marker; a run that is not itself such a piece (it
+ * repeats through an encoding) takes every neighbour that is one. At most REPEAT_RUNS such runs, then one linear pass for the rest,
+ * and none over SPREAD_MAX: each run costs a bounded number of scans of the text. */
+const REPEAT_RUNS = 32, SPREAD_MAX = 64 * 1024;
+function maskSpreadRepeats(text: string, carry: string, hit: (part: string, carry?: string) => boolean, pieceOf: (part: string) => boolean, keyLike: (part: string) => boolean): string {
+  if (text.length > SPREAD_MAX) return text;
+  const tokens = [...text.matchAll(/\S+/g)].map(m => ({ from: m.index, to: m.index + m[0].length }));
+  const span = (s: number, e: number) => text.slice(tokens[s]!.from, tokens[e]!.to);
+  const cuts: { from: number; to: number }[] = [];
+  let pos = 0, left = carry;
+  for (let run = 0; run < REPEAT_RUNS && pos < tokens.length; run++) {
+    const first = pos, before = left, upTo = (e: number) => hit(span(first, e), before);
+    if (!upTo(tokens.length - 1)) break;
+    let lo = first, hi = tokens.length - 1; // the first token the repeat ends in
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (upTo(mid)) hi = mid; else lo = mid + 1; }
+    const end = lo, from = (s: number) => hit(span(s, end), s === first ? before : "");
+    let a = first, b = end; // the last token it can start in
+    while (a < b) { const mid = (a + b + 1) >> 1; if (from(mid)) a = mid; else b = mid - 1; }
+    let start = a, stop = end;
+    const exact = pieceOf(span(start, stop));
+    while (stop + 1 < tokens.length && pieceOf(exact ? span(start, stop + 1) : span(stop + 1, stop + 1))) stop++;
+    while (start > first && pieceOf(exact ? span(start - 1, stop) : span(start - 1, start - 1))) start--;
+    if (keyLike(span(start, stop))) cuts.push({ from: tokens[start]!.from, to: tokens[stop]!.to });
+    pos = stop + 1; left = "";
+  }
+  // past REPEAT_RUNS: each further run of neighbouring tokens that are pieces of one value and repeat it is masked in place (one
+  // linear pass; a repeat that is no such run is shown, never the whole text)
+  for (let s = pos; s < tokens.length; s++) {
+    let e = s - 1;
+    while (e + 1 < tokens.length && pieceOf(span(s, e + 1))) e++;
+    if (e >= s && keyLike(span(s, e)) && hit(span(s, e))) { cuts.push({ from: tokens[s]!.from, to: tokens[e]!.to }); s = e; }
+  }
+  let out = "", at = 0;
+  for (const cut of cuts) { out += `${text.slice(at, cut.from)}«redacted ${cut.to - cut.from} chars»`; at = cut.to; }
+  return out + text.slice(at);
 }
 /** The turn's masked-value view cut down to its credential-grade values (MaskedValue.shape: recorded from a PEM body or a span that
  * holds a credential shape, or right after a credential label: MAIN-RULING 2026-11-26T23:37:25Z W9), with gram windows of those
  * values only. Option B's unsure values with no credential label before them (a URL, an id), however long, are not in it: the owner
  * reads them word for word. */
-function credentialGradeView(view: MaskedValueView): MaskedValueView | undefined {
-  const values = view.values.filter(value => value.shape === true);
+function credentialGradeView(view: MaskedValueView, stored = false): MaskedValueView | undefined {
+  const values = view.values.filter(value => (stored ? value.stored : value.shape) === true);
   if (!values.length) return undefined;
   const { MIXED_GRAM, ANY_GRAM } = MASKED_VALUE_BOUNDS, mixed = new Set<string>(), any = new Set<string>();
   for (const { norm } of values) for (let at = 0; at + Math.min(MIXED_GRAM, ANY_GRAM) <= norm.length; at++) {
@@ -177,66 +290,6 @@ function credentialGradeView(view: MaskedValueView): MaskedValueView | undefined
     if (at + ANY_GRAM <= norm.length) any.add(norm.slice(at, at + ANY_GRAM));
   }
   return { ...view, values, gramsMixed: { has: gram => mixed.has(gram) }, gramsAny: { has: gram => any.has(gram) } };
-}
-
-/** Why a row of a latched owner turn is, or is not, shown raw. Only this code is ever logged: never a value, a length or an index. */
-export type OwnerLatchedVerdict = "shown" | "value" | "scan" | "carry" | "unavailable" | `incomplete:${NonNullable<MaskedValueView["reason"]>}`;
-/** 1.0.22 cause B (deep1022-causeB-design/DESIGN.md 5.1; MAIN-RULING 2026-11-22T18:02:24Z (1) narrowed for the owner's own direct
- * chat): a later text of a secret-latched turn is a CHECKED chunk only when ALL hold: (a) the turn's masked-value list exists and is
- * complete; (b) the text is a string; (c) both scanners pass it whole; (d) both scanners pass it joined to the end of the previous
- * reply (a label or half a value at the end of reply N is read with reply N+1); (e) it repeats none of the masked values, whole,
- * re-spaced, re-cased, quoted or in part. Anything else, and any throw, keeps the 1.0.21 outcome. */
-export function ownerLatchedVerdict(raw: unknown, maskedValues: (() => MaskedValueView | undefined) | undefined): OwnerLatchedVerdict {
-  try {
-    const view = maskedValues?.();
-    if (!view) return "unavailable";
-    if (view.complete !== true) return `incomplete:${view.reason ?? "unavailable"}`;
-    if (typeof raw !== "string" || !ownerTextIsClean(raw)) return "scan";
-    if (!cleanAfter(view.carry, raw)) return "carry";
-    if (repeatsMaskedValue(view, raw)) return "value";
-    return "shown";
-  } catch { return "unavailable"; }
-}
-
-/** q1023-heldscan: the line the host logs for a reply held back for the owner: the verdict code, then only CLASS NAMES (never a value,
- * a length or an index): `value class=<kind of the masked value the reply repeats>`, `scan rules=<the scanner rules that fire on the
- * reply>`, and for every hold the kinds of token the turn masked (`masked=uuid:2,digits:1`). The first word is the verdict code. */
-export function ownerLatchedWhy(raw: unknown, maskedValues: (() => MaskedValueView | undefined) | undefined): string {
-  const verdict = ownerLatchedVerdict(raw, maskedValues);
-  try {
-    const view = maskedValues?.();
-    const parts: string[] = [verdict];
-    if (verdict === "value" && view && typeof raw === "string") parts.push(`class=${repeatedClass(view, raw) ?? "other"}`);
-    if (verdict === "scan" && typeof raw === "string") parts.push(`rules=${scanRuleNames(raw).join("+") || "none"}`);
-    if (view) {
-      const counts = new Map<string, number>();
-      for (const value of view.values) counts.set(value.cls ?? "other", (counts.get(value.cls ?? "other") ?? 0) + 1);
-      parts.push(`masked=${[...counts].map(([cls, n]) => `${cls}:${n}`).join(",") || "none"}`);
-    }
-    return parts.join(" ");
-  } catch { return verdict; }
-}
-/** The names of the secret-scanner rules that fire on the text (redact.ts TEXT_RULES), "label" when only the label scanner does. */
-export function scanRuleNames(text: string): string[] {
-  const names: string[] = [];
-  try {
-    for (const [name, rule] of TEXT_RULES) { let hit = false; rule(text, () => { hit = true; }); if (hit) names.push(name); }
-    if (!names.length && !ownerTextIsClean(text)) names.push("label");
-  } catch { names.push("error"); }
-  return names;
-}
-
-/** The text read after the end of the previous reply, as the same line and as the next line: neither scanner finds anything that
- * reaches into the text. */
-function cleanAfter(carry: string, raw: string): boolean {
-  if (!carry) return true;
-  for (const left of carry.endsWith("\n") ? [carry] : [carry, `${carry}\n`]) {
-    const joined = left + raw, unit = checkTurnUnit(joined);
-    if (unit.exhausted || (unit.detected && !unit.spans)) return false;
-    if ((unit.spans ?? []).some(span => span.to > left.length)) return false;
-    if (!redactSecretsInText(joined).endsWith(raw)) return false;
-  }
-  return true;
 }
 
 /** Design 2.3: the text (read after the previous reply's end, `view.carry`) holds a value the turn masked. A match counts only when
@@ -290,34 +343,4 @@ export function withheldIfMarkerOnly(text: string): string {
 /** The text is nothing but the marker (once or more, with whitespace). */
 export function markerOnly(text: string): boolean {
   return text.includes(MARKER) && !text.replaceAll(MARKER, "").trim();
-}
-
-/** Both scanners pass the whole text unchanged, within budget. */
-export function ownerTextIsClean(text: string): boolean {
-
-  try {
-    const unit = checkTurnUnit(text);
-    return !unit.detected && !unit.exhausted && redactSecretsInText(text) === text;
-  } catch { return false; }
-}
-
-/** The text a row stores for one display field of a runtime event.
- * `displayed` is the collector's projection (undefined when it emitted none,
- * e.g. audience.omitted); `raw` is the event's own field. Shared audiences get
- * the projection or the marker, as before. The owner alone gets a clean
- * projection, else his own bot's text when it scans clean, else the
- * projection (a real hit stays redacted) or the marker. */
-export function ownerShownText(displayed: string | undefined, raw: unknown, ownerOnly: boolean | (() => boolean)): string {
-  // A clean projection is the same for every audience; the audience is asked only when it could matter.
-  if (typeof displayed === "string" && !displayed.includes("«redacted")) return displayed;
-  if (!(typeof ownerOnly === "function" ? ownerOnly() : ownerOnly)) return displayed ?? MARKER;
-  if (typeof raw === "string" && ownerTextIsClean(raw)) return raw;
-  return displayed ?? MARKER;
-}
-
-/** ownerShownText for an optional field: an absent projection of a shared
- * audience stays absent rather than becoming the marker. */
-export function ownerShownOptional(displayed: string | undefined, raw: string, ownerOnly: boolean | (() => boolean)): string | undefined {
-  const shown = ownerShownText(displayed, raw, ownerOnly);
-  return displayed === undefined && shown === MARKER ? undefined : shown;
 }

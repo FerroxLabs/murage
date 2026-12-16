@@ -1073,7 +1073,7 @@ test("words the recognizer guesses from a noise (no speech heard) neither interr
   await page.evaluate(() => (window as any).__say("What's on the board?"));
   await expect(page.getByText("Here is a long summary of the whole board.")).toBeVisible();
   const asked = h.hostBodies.length;
-  // a TradingView beep, which the recognizer hears as words; Silero hears no speech
+  // an alert beep, which the recognizer hears as words; Silero hears no speech
   await page.evaluate(() => { (window as any).__vadNoise = true; });
   await page.waitForTimeout(1_700);
   await page.evaluate(() => (window as any).__say("have your", true));

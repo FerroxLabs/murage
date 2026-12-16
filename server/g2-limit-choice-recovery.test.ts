@@ -94,7 +94,7 @@ it('reuses one durable failover row and send id across an interrupted task save'
     const patchTask = vi.fn((_bot, _thread, patch) => { task = { ...task, ...patch }; return true; });
     patchTask.mockImplementationOnce(() => { throw new Error('fixture save interrupted'); });
     const { failOverThread } = wiring(['failOverThread'], {
-      backupVerdict: () => ({ ok: true }), limitFailovers: moves, structuredClone,
+      backupVerdict: () => ({ ok: true }), limitFailovers: moves, structuredClone, limitState: { get: () => undefined }, engineKey: () => 'from',
       settleCarriedRefusal: () => true, failoverRefusalSteps: () => ({}),
       murageLine: (row: unknown) => row, failoverLine: () => 'Switched', engineLabelOf: () => 'Fixture',
       rememberCarry: vi.fn(), failoverPhoneCarry: new Map(), resendFailover: resend,
@@ -102,10 +102,10 @@ it('reuses one durable failover row and send id across an interrupted task save'
     });
     const turn = { botId: 'bot', threadId: 'thread', sourceMessageId: 'source', selection: { instanceId: 'from', model: 'model' }, rowId: 'move' };
     const to = { instanceId: 'backup', model: 'model' };
-    expect(() => failOverThread(turn, to, null, 1)).toThrow('fixture save interrupted');
+    expect(() => failOverThread(turn, to, 1)).toThrow('fixture save interrupted');
     const first = moves.get('move')!;
-    expect(failOverThread(turn, to, null, 2)).toMatchObject({ rowId: first.rowId, resendSendId: first.resendSendId });
-    expect(failOverThread(turn, to, null, 3)).toMatchObject({ rowId: first.rowId, resendSendId: first.resendSendId });
+    expect(failOverThread(turn, to, 2)).toMatchObject({ rowId: first.rowId, resendSendId: first.resendSendId });
+    expect(failOverThread(turn, to, 3)).toMatchObject({ rowId: first.rowId, resendSendId: first.resendSendId });
     expect(moves.list()).toHaveLength(1);
     expect(resend.mock.calls.every(([row]) => row.resendSendId === first.resendSendId)).toBe(true);
   } finally { rmSync(dir, { recursive: true, force: true }); }

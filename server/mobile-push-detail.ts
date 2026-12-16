@@ -8,6 +8,7 @@
 import { PHONE_COPY } from "../shared/phone-copy.ts";
 import { GENERIC_TEXT, RESOLVED_TEXT } from "../shared/mobile-push.ts";
 import { applyNotificationPreferences } from "../shared/notification-preferences.ts";
+import { withoutBuyingSentences } from "../shared/store-copy.ts";
 import { buildNotification, type NotifyBot } from "./notify.ts";
 import type { PushEventRow } from "./mobile-push-store.ts";
 
@@ -73,7 +74,9 @@ export function pushDetail(event: PushEventRow, world: DetailWorld, now: Date): 
     // Content withheld reads exactly as the push did: this category's
     // generic text, not the preference filter's own sentence.
     if (!shown || shown.privatePreview) return generic;
-    return { title: shown.title, body: shown.body };
+    // H116: only the phone apps (store builds) read this detail, and their notification draws it as is: a saved credit or
+    // top-up line keeps what happened and drops the advice to buy.
+    return { title: shown.title, body: withoutBuyingSentences(shown.body) || generic.body };
   } catch {
     return generic;
   }

@@ -35,7 +35,7 @@ function ownerHome() {
   writeFileSync(join(codex, "skills", ".system", "bundled", "SKILL.md"), "---\nname: bundled\n---\n");
   mkdirSync(join(home, ".agents", "skills", "shared"), { recursive: true });
   writeFileSync(join(home, ".agents", "skills", "shared", "SKILL.md"), "---\nname: shared\n---\n");
-  writeFileSync(join(codex, "config.toml"), '[mcp_servers.tradingview]\nurl = "https://tv.example"\n\n[mcp_servers."my.server"]\ncommand = "x"\n\n[mcp_servers.agents]\ncommand = "owner-agents"\n');
+  writeFileSync(join(codex, "config.toml"), '[mcp_servers.quote-feed]\nurl = "https://quotes.example.test"\n\n[mcp_servers."my.server"]\ncommand = "x"\n\n[mcp_servers.agents]\ncommand = "owner-agents"\n');
   return { home, codex };
 }
 
@@ -65,8 +65,8 @@ describe("codex personal setup isolation", () => {
 
   it("disables every owner server except the names Murage mounts, and fails open on an unreadable config", () => {
     const { home } = ownerHome();
-    const args = codexIsolationArgs({ HOME: home }, { kind: "names", names: new Set(["tradingview", "my.server", "agents"]) }, new Set(["agents"]));
-    expect(args.slice(0, 4)).toEqual(["-c", 'mcp_servers."my.server".enabled=false', "-c", "mcp_servers.tradingview.enabled=false"]);
+    const args = codexIsolationArgs({ HOME: home }, { kind: "names", names: new Set(["quote-feed", "my.server", "agents"]) }, new Set(["agents"]));
+    expect(args.slice(0, 4)).toEqual(["-c", 'mcp_servers."my.server".enabled=false', "-c", "mcp_servers.quote-feed.enabled=false"]);
     expect(args[5]).toMatch(/^skills\.config=\[\{path=".*SKILL\.md",enabled=false\}(,\{path=".*",enabled=false\}){2}\]$/);
     expect(codexIsolationArgs({ HOME: join(home, "none") }, { kind: "unreadable", why: "x" }, new Set())).toEqual([]);
   });
@@ -90,7 +90,7 @@ describe("codex personal setup isolation", () => {
       const sent = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "codex-iso-1", text: "go" });
       await recorder.until((event) => event.type === "turn.completed" && event.turnId === sent.turnId);
       const argv: string[] = JSON.parse(readFileSync(dump, "utf8")).argv;
-      expect(argv).toContain("mcp_servers.tradingview.enabled=false");
+      expect(argv).toContain("mcp_servers.quote-feed.enabled=false");
       expect(argv).toContain('mcp_servers."my.server".enabled=false');
       expect(argv).toContain("mcp_servers.agents.enabled=false");
       expect(argv.join(" ")).not.toContain("mcp_servers.agents.command");
@@ -100,7 +100,7 @@ describe("codex personal setup isolation", () => {
       const childHome = JSON.parse(readFileSync(dump, "utf8")).env.CODEX_HOME as string;
       expect(childHome).not.toBe(codex);
       expect(existsSync(join(childHome, "AGENTS.md"))).toBe(false);
-      expect(readFileSync(join(childHome, "config.toml"), "utf8")).toContain("tradingview");
+      expect(readFileSync(join(childHome, "config.toml"), "utf8")).toContain("quote-feed");
     } finally { recorder.stop(); await instance.dispose(); }
   }, 30000);
 

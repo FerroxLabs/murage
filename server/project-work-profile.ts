@@ -2,10 +2,15 @@
 // Copyright 2026 Ferrox Labs
 import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, parse, resolve } from "node:path";
+import { dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { directory } from "./project-folder-leases.ts";
 import { isOwnWorkspaceFileTool, within } from "./own-workspace-approval.ts";
+import { CLAUDE_DRIVER_KIND } from "./contracts.ts";
 export interface ProjectWorkRoot { path: string; dev: string; ino: string; label?: string }
+/** A removed work folder whose slot an old card still holds (design r4 6.4): a path in Murage's data folder that does
+ * not exist, so every use that checks the disk (writer-roots.ts, projectFileApproval) refuses it and no slot shifts. */
+export const removedWorkRootPath = (dataDir: string, slot: number, now: number): string => join(dataDir, "removed-work-folders", `${slot}-${now}`);
+export const isRemovedWorkRoot = (path: string, dataDir: string): boolean => path.startsWith(join(dataDir, "removed-work-folders") + sep);
 export type EffectiveProjectProfile = "ask" | "auto-in-roots" | "engine";
 export function canonicalProjectRoots(roots: Array<{ path: string; label?: string }>, options: { dataDir: string }): ProjectWorkRoot[] {
   if (roots.length > 8) throw new Error("Choose up to eight work folders.");
@@ -25,12 +30,26 @@ export function effectiveProjectProfile(profile: string, enabled: boolean, engin
   const askingProfile = enabled && profile === "auto-in-roots" ? "auto-in-roots" : "ask";
   const config = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
   const skipAll = config.fullAuto === true && !enforcement.routeAsks && !enforcement.stopLine;
-  if (engine === "claude") return config.permissionMode === "default" ? askingProfile : "engine";
+  // "Ask before every change" (index.ts projectAsksEveryChange: an enabled project at 'ask') puts askEveryChange on every turn, and Claude then runs
+  // in default mode (drivers/claude.ts askEveryChange), so the owner is told the bot asks, not that it keeps its own mode (ASTRA :20650).
+  const askEveryChange = enabled && profile === "ask";
+  // The Claude driver's kind is CLAUDE_DRIVER_KIND = "claudeAgent" (contracts.ts); "claude" never matched, so every Claude member read "engine" and no
+  // project folder exemption reached it. Claude runs every mode as default or acceptEdits (drivers/claude.ts: bypassPermissions and auto become
+  // acceptEdits), so it still asks about a file outside its folder and auto-in-roots answers that ask; 'ask' under acceptEdits is kept by the
+  // askEveryChange turn (D2, design r4 5.4); only a project with the switch disabled leaves Claude's own mode in charge ("engine").
+  if (engine === CLAUDE_DRIVER_KIND) return config.permissionMode === "default" || askingProfile === "auto-in-roots" || askEveryChange ? askingProfile : "engine";
   if (engine === "piAgent") return skipAll ? "engine" : askingProfile;
   // Only engines whose structured file asks are supported, in a asking mode.
   if (["fuigoAgent", "geminiAgent", "kimiAgent", "qwenAgent", "hermesAgent", "grokAgent", "opencodeGo"].includes(engine)
     && !skipAll && !["auto","bypassPermissions","acceptEdits","yolo"].includes(String(config.mode ?? config.permissionMode ?? ""))) return askingProfile;
   return "engine";
+}
+/** The project folder (group.cwd, "Saves here") is one of the project's folders (D2 rule 1, design r4 5.1 and 5.6) while it passes the same refusals
+ * as a work folder, is named by its own canonical path and is still the folder (device and inode) it was when set; a folder that fails either gets no root, so its files ask as before. */
+export function projectFolderRoot(cwd: string | undefined, dataDir: string, folderId: string | undefined): ProjectWorkRoot | undefined {
+  if (!cwd || !folderId) return undefined;
+  // the folder at that path is still the one the owner set (store.ts patchGroup pins folderId), not a replacement made at the same path
+  try { const root = canonicalProjectRoots([{ path: cwd }], { dataDir })[0]!; return root.path === cwd && `${root.dev}:${root.ino}` === folderId ? root : undefined; } catch { return undefined; }
 }
 export function projectFileApproval(input: { tool: unknown; paths?: readonly string[]; roots: readonly ProjectWorkRoot[]; deskRoots?: readonly string[]; ownerAudience: boolean; effectiveProfile: EffectiveProjectProfile }): boolean {
   if (!input.ownerAudience || input.effectiveProfile !== "auto-in-roots" || !isOwnWorkspaceFileTool(input.tool) || !input.paths?.length) return false;

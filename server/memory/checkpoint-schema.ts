@@ -1,5 +1,5 @@
 // Checkpoint publication producer/consumer: recall-s1s2k; memory integration: MurageMain.
-import { DatabaseSync } from '../sqlite-open.ts';
+import { type DatabaseSync, openSqlite } from "../sqlite-open.ts";
 
 const SQL = `
 CREATE TABLE IF NOT EXISTS memory_checkpoint_heads (
@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS memory_checkpoint_exclusions (
 `;
 let objects:Map<string,{type:string;tbl_name:string;sql:string|null}>|undefined;
 export function checkpointSchemaObjects() {
- if(!objects){const db=new DatabaseSync(':memory:');try{db.exec(SQL);objects=new Map((db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE tbl_name LIKE 'memory_checkpoint_%'").all() as Array<{name:string;type:string;tbl_name:string;sql:string|null}>).map(row=>[row.name,row]));}finally{db.close();}}
+ if(!objects){const db=openSqlite(':memory:');try{db.exec(SQL);objects=new Map((db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE tbl_name LIKE 'memory_checkpoint_%'").all() as Array<{name:string;type:string;tbl_name:string;sql:string|null}>).map(row=>[row.name,row]));}finally{db.close();}}
  return objects;
 }
 /** Downgrade consumer: MurageMain; checkpoint metadata producer: recall-s1s2k.

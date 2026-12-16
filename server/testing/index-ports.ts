@@ -16,7 +16,7 @@ import { InternalCapabilities } from "../internal-capabilities.ts";
 import { Store } from "../store.ts";
 import { ProviderRegistry } from "../harness/registry.ts";
 import { executionStore, setExecutionStore } from "../execution-audience.ts";
-import { indexSourceData } from "./internal-source-data.ts";
+import { heldTerminalSourceNames, indexSourceData } from "./internal-source-data.ts";
 import { EngineSignInOwed } from "../engine-signin-owed.ts";
 import { createSelfHealGate } from "../memory/selfheal-1021.ts";
 import { PendingTurnKeys } from "../fold-steps.ts";
@@ -89,8 +89,8 @@ export function freshIndexPorts(context?: InternalPortContext): StatePort[] {
     "ownerSurfacesByThread", "decisionLevelWork", "decisionSharedSaves", "decisionWakeSaves",
     "decisionQueuePorts", "decisionQueueSyncRemovers", "directTurnDispatchClaims", "directTurnCancellationProofs", "coordinationSlots", "guestBrowserBindings",
     "userChromeProxies", "userChromeForgetting", "userChromeClosing", "browserCapabilitiesByThread",
-    "closingHeadlessBrowsers", "lateMemoryRedispatches", "lateRebuildWatches", "refusedBeforeHandback", "routineRunByTurn",
-    "ownerStartedRuns", "seatWaitRunByTurn", "callRunByTurn", "syncAskRequests",
+    "lateMemoryRedispatches", "lateRebuildWatches", "refusedBeforeHandback", "routineRunByTurn",
+    "ownerStartedRuns", "ownerOwnStartRuns", "seatWaitRunByTurn", "callRunByTurn", "syncAskRequests",
     "limitSuccessors", "limitActiveDispatches", "limitDispatches",
     "sessionAudienceByThread", "legacyToolNamesByThread", "generatedImagesByTurn", "computerControlRevision",
     "boxBindings", "turnOutputRoots", "roomSeqs", "groupTurnOperations",
@@ -99,16 +99,19 @@ export function freshIndexPorts(context?: InternalPortContext): StatePort[] {
     "localVmThreadTargets", "localVmActiveThreads", "activeVpsThreads", "localVmIdles",
     "roomLiveTurns", "settledScreenHashes", "groupQueues", "roomRounds",
     "roomTurnClaims", "deferredRoomClaims", "roomRoots", "roomRequestFrames",
-    "projectUsagePending", "projectUsageTurns", "mcpRejectedBearer", "pendingSecretResumes",
+    "projectUsagePending", "projectUsageTurns", "mcpRejectedBearer", "mcpRefusedScope", "mcpLinkEpoch", "pendingSecretResumes",
     "delegationWatch", "screenPollers", "pendingConnectorResumes", "pendingBrowserCapabilityRevocations",
     "roomRetainedMemory", "taskAllowanceSuggestions", "phoneDispatchFacts", "hostComputerThreads",
-    "unifiedBrowserThreads", "extensionBrowserThreads", "headlessBrowsersByThread", "turnBrowsers",
+    "unifiedBrowserThreads", "extensionBrowserThreads", "turnBrowsers",
     "directAttemptBatches", "turnUsage", "vpsRelayBindings",
     "turnRefusalNotes", "awaitingHandback", "pendingRoomTurnRequests", "unifiedBrowserBindings",
     "pendingUnifiedBrowserBindings",
     "stopInterrupts", "stopAskedInterrupts", "recallWaits", "refusedLeaseTerminals",
     "roomLedgerRefusalNotes", "deferredRefusalNotes",
     "memoryLineLatch",
+    // dispatch closure state added since the fixture was written (R15G gg-slice): each an empty Map at index.ts module load
+    "failedSendSettles", "noIdRetiresPending", "chromeWaitNotes", "heldHandoffs", "handoffOwedBaseline", "ownerDirectRuns",
+    "unconfirmedStoppedHandoffs", "memcoreRoomSessionMembers",
   ];
   const sets = [
     "ledgerRefusalAwaitingHandback", "refusedTerminalDecisions",
@@ -118,11 +121,13 @@ export function freshIndexPorts(context?: InternalPortContext): StatePort[] {
     "imagesNotSentNoted", "routineOriginThreads", "localVmLifecycleBusy", "checkpointRestoreLeases",
     "heldDispatches", "heldScans", "askerWakeRetry", "delegationRetryBots",
     "finalizingDelegations", "deferredDelegationRetries", "leadAtDispatch", "sharedApprovedRequests", "heldScanAgain",
-    "pageLockNoted", "archivingBots", "ownerRaisedSecretCards",
+    "pageLockNoted", "archivingBots", "skillSetupFlights", "ownerRaisedSecretCards",
+    "restartStoppedSends", "roomRequestEndsWaiting", "roomSettlesWaiting",
   ];
   const weakmaps = [
     // The real ledger-admission writer owns every completion source entry.
     "ledgerCompletionSources", "ledgerLeasesByAdmission", "ledgerProviderInstances",
+    "noIdRefusalsRetired", "noIdRetries", "owedRefusalWrites", "lateTurnsOfMessage",
     "internalCallers", "remoteResponses", "routeNames", "decisionHttpProofs",
     "directConversationGenerations", "freshReplayConfirmations",
     // N5: the real direct-dispatch writer marks each engine command's ledger lease.
@@ -199,6 +204,12 @@ export function freshIndexPorts(context?: InternalPortContext): StatePort[] {
     { name: "coordinationDrainCursor", fresh: () => "", reason: "Fresh per-case primitive state with the production default." },
     { name: "localVmImageBusy", fresh: () => false, reason: "Fresh per-case primitive state with the production default." },
     { name: "localVmModeChangeBusy", fresh: () => false, reason: "Fresh per-case primitive state with the production default." },
+    // L5H results chat (event-results.ts): the minute pass flags, the unwired ResultAudiencePort and the lazy per-database caches start as production does.
+    { name: "eventResultPassBusy", fresh: () => false, reason: "Fresh per-case primitive state with the production default." },
+    { name: "eventResultReplayRequested", fresh: () => false, reason: "Fresh per-case primitive state with the production default." },
+    { name: "resultAudiencePort", fresh: () => undefined, reason: "Production starts with no ResultAudiencePort wired (a desktop home routes without one)." },
+    { name: "eventResultsCache", fresh: () => null, reason: "Production's initially empty lazy EventResults cache; the real extracted eventResults() builds it over the case database." },
+    { name: "appTriggerStoreCache", fresh: () => null, reason: "Production's initially empty lazy AppTriggerStore cache; the real extracted appTriggerStore() builds it over the case database." },
     ...["TURN_STALL_MS", "TURN_HEARTBEAT_ONLY_MS"].map(name => ({name,fresh:()=>indexSourceData(name as "TURN_STALL_MS" | "TURN_HEARTBEAT_ONLY_MS"),reason:"Actual production watchdog bounds."})),
     { name: "TURN_REFUSAL_NOTES_MAX", fresh: () => indexSourceData("TURN_REFUSAL_NOTES_MAX"), reason: "Fresh per-case primitive state with the production default." },
     { name: "ROUTINE_REBUILD_STOPPED", fresh: () => indexSourceData("ROUTINE_REBUILD_STOPPED"), reason: "Fresh per-case primitive state with the production default." },
@@ -231,6 +242,23 @@ export function freshIndexPorts(context?: InternalPortContext): StatePort[] {
     { name: "LEGACY_IMAGE_IDS", fresh: () => indexSourceData("LEGACY_IMAGE_IDS"), reason: "Production's literal legacy identifiers." },
     { name: "AGENTS_NODE_FLAG", fresh: () => indexSourceData("AGENTS_NODE_FLAG"), reason: "Production's literal child environment flag." },
     { name: "PHONE_TICKET", fresh: () => Symbol("phone ticket"), reason: "Fresh unforgeable per-case ticket, minted only by real production writers." },
+    { name: "HELD_RUN_ENDED_LINE", fresh: () => indexSourceData("HELD_RUN_ENDED_LINE"), reason: "Production's literal, read from its selected initializer." },
+    { name: "HELD_RUN_ENDED", fresh: () => indexSourceData("HELD_RUN_ENDED"), reason: "Production's literal, read from its selected initializer." },
+    { name: "HELD_RUN_NOT_LIVE_LINE", fresh: () => indexSourceData("HELD_RUN_NOT_LIVE_LINE"), reason: "Production's literal, read from its selected initializer." },
+    { name: "HELD_SENT_ONCE", fresh: () => indexSourceData("HELD_SENT_ONCE"), reason: "Production's literal, read from its selected initializer." },
+    ...heldTerminalSourceNames.map(name => ({
+      name, fresh: () => indexSourceData(name), reason: "Production's held-terminal code and current or legacy wording.",
+    })),
+    { name: "SIGN_IN_RESUME_SEND_PREFIX", fresh: () => indexSourceData("SIGN_IN_RESUME_SEND_PREFIX"), reason: "Production's literal, read from its selected initializer." },
+    { name: "APP_CLOSED_STOP_REASON", fresh: () => indexSourceData("APP_CLOSED_STOP_REASON"), reason: "Production's literal, read from its selected initializer." },
+    { name: "SETUP_RETRY_CODE", fresh: () => indexSourceData("SETUP_RETRY_CODE"), reason: "Production's literal, read from its selected initializer." },
+    { name: "REFUSED_TEARDOWN_WAIT_MS", fresh: () => indexSourceData("REFUSED_TEARDOWN_WAIT_MS"), reason: "Production's literal, read from its selected initializer." },
+    { name: "MCP_WIPE_HINTS_BODY", fresh: () => indexSourceData("MCP_WIPE_HINTS_BODY"), reason: "Production's literal, read from its selected initializer." },
+    { name: "MCP_TOOLS_PLACE", fresh: () => indexSourceData("MCP_TOOLS_PLACE"), reason: "Production's relay settings location, read from its selected initializer." },
+    { name: "PENDING_GRANT_FIRST_WAIT_MS", fresh: () => indexSourceData("PENDING_GRANT_FIRST_WAIT_MS"), reason: "Production's literal, read from its selected initializer." },
+    { name: "PENDING_GRANT_LATER_WAIT_MS", fresh: () => indexSourceData("PENDING_GRANT_LATER_WAIT_MS"), reason: "Production's literal, read from its selected initializer." },
+    { name: "CATALOG_SEARCH_TTL_MS", fresh: () => indexSourceData("CATALOG_SEARCH_TTL_MS"), reason: "Production's literal, read from its selected initializer." },
+    { name: "LADDER_OFF_DURING_BIND", fresh: () => Symbol("ladder-off-during-bind"), reason: "Fresh unforgeable per-case marker with production's description; only the bound closure compares it." },
     { name: "STREAM_ID", fresh: () => randomUUID().slice(0, 8), reason: "Fresh random stream identifier with production's shape." },
     ...(context ? dispatchStatePorts(context) : []),
     ...(context ? providerFixturePorts(context) : []),

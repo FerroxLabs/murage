@@ -2,8 +2,9 @@
 import { copyFileSync } from "./counted-fs.ts";
 import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join } from 'node:path';
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from "node:sqlite";
 import { APPROVAL_OBJECTS, cancelOpenRecords } from './decision/records.ts';
+import { OWNER_LIMIT_OBJECTS } from './owner-limit-continuation.ts';
 import { beginWrite, endWrite, undoWrite } from './write-tx.ts';
 import { syncDirectory } from './atomic.ts';
 
@@ -15,8 +16,12 @@ export const DATA_DIR_NAMES_AFTER_118 = ['bot-task-state', 'bot-turn-state.json'
 const PRESERVE = ['decision-queues', 'restore-archives', ...OWNER_STATE_AFTER_118] as const;
 const fail = () => { throw Object.assign(new Error('DOWNGRADE_WORK_PENDING'), {code:'DOWNGRADE_WORK_PENDING'}); };
 const has = (db:DatabaseSync, table:string) => !!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(table);
-export function assertNoDecisionContinuations(db:DatabaseSync):void {
-  if (has(db, 'decision_continuations') && db.prepare('SELECT 1 FROM decision_continuations LIMIT 1').get()) fail();
+export function assertNoDecisionContinuations(db:DatabaseSync, beforeOwnerLimits = false):void {
+  // Completed limit applications can still fence an older send.
+  const tables = beforeOwnerLimits ? ['decision_continuations', ...OWNER_LIMIT_OBJECTS.tables] : ['decision_continuations'];
+  for (const table of tables) {
+    if (has(db, table) && db.prepare(`SELECT 1 FROM "${table}" LIMIT 1`).get()) fail();
+  }
 }
 /** Keep original queue payloads and local restore archives outside the older
  * installation before removing their unknown names. Never follow links. */
@@ -51,13 +56,15 @@ export function removePost118Data(root:string):string[] {
 }
 /** Old builds cannot read approval authority. Terminal transcript actions stay
  * visible, and durable source payloads have already been preserved separately. */
-export function downgradeDecisionTables(db:DatabaseSync):void {
+export function downgradeDecisionTables(db:DatabaseSync, beforeOwnerLimits = false):void {
   beginWrite(db, 'decision_downgrade');
   try {
-    assertNoDecisionContinuations(db);
+    assertNoDecisionContinuations(db, beforeOwnerLimits);
     cancelOpenRecords(db, 'Cancelled (version change)');
-    for(const [kind,names] of [['TRIGGER',APPROVAL_OBJECTS.triggers],['INDEX',APPROVAL_OBJECTS.indexes],['TABLE',APPROVAL_OBJECTS.tables]] as const)
+    for (const [kind, bucket] of [['TRIGGER', 'triggers'], ['INDEX', 'indexes'], ['TABLE', 'tables']] as const) {
+      const names = beforeOwnerLimits ? [...OWNER_LIMIT_OBJECTS[bucket], ...APPROVAL_OBJECTS[bucket]] : APPROVAL_OBJECTS[bucket];
       for(const name of names)db.exec(`DROP ${kind} IF EXISTS ${name}`);
+    }
     endWrite(db, 'decision_downgrade');
   } catch(error) {undoWrite(db, 'decision_downgrade'); throw error;}
 }

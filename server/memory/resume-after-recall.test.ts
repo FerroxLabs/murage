@@ -17,7 +17,6 @@ import { buildMemoryBundle } from "./bundle.ts";
 import { captureBranchChange, captureSource } from "./capture.ts";
 import { continuationMemoryRevoked } from "./disclosures.ts";
 import { buildMemoryBundleAfterReset, CONTENT_SESSION_READER, MemoryDispatchReceipt, memorySessionRevoked, retainedSessionInvalid, resumedSessionInvalidAfterRecall } from "./dispatch.ts";
-import { prepareRecallContextSync } from "./recall-view.ts";
 import { memoryAccess, reconcileMemoryRoster, type MemoryRoster } from "./policy.ts";
 import { databaseStamp } from "./replay-lineage.ts";
 import { setMemoryMode } from "./repository.ts";
@@ -36,7 +35,6 @@ beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_
 const registry = new InternalCapabilities();
 function access() {
   registry.begin("bot", "chat", "g");
-  prepareRecallContextSync("bot", "chat", roster);
   return memoryAccess(registry, registry.resolve(`Bearer ${registry.mint({ botId: "bot", threadId: "chat", generation: "g", depth: 0, kind: "memory", skillAuthoring: false })}`)!, () => roster);
 }
 const empty = { async search() { return { hits: [], vectorRows: 0, coverageComplete: false }; } };
@@ -100,7 +98,8 @@ it("an unmoved database skips the recheck, and a session that still holds resume
 
 it("the dispatch path rechecks after the recall await and before the receipt is made", () => {
   const source = readFileSync(new URL("../index.ts", import.meta.url), "utf8");
-  const awaitAt = source.indexOf("bundle=await buildMemoryBundle(query,access,memoryWorker,memoryOptions)");
+  // q1025-recall-owner: the resumed build is waited for like the overlapped one (awaitRecall); the order checked below is unchanged
+  const awaitAt = source.indexOf("bundle=await awaitRecall(buildMemoryBundle(query,access,memoryWorker,{...memoryOptions,signal:stop.signal}),stop)");
   const recheckAt = source.indexOf("resumedSessionInvalidAfterRecall(allowance,threadId,instanceId,resumeKey().nativeSession,access,checkedStamp");
   const resetAt = source.indexOf("bundle=await buildMemoryBundleAfterReset(");
   const receiptAt = source.indexOf("memoryReceipt=new MemoryDispatchReceipt(bundle,access,instanceId,turnLineage");
@@ -236,7 +235,7 @@ it("a room member resets only invalid sessions, resumes valid sessions and is ne
   // the failover's thread is a task of the bot it fails over (failOverThread resolves it before the resend)
   // (U22 G20 #8: the backup gate may refuse first and return its refusal; it never reaches the resend either)
   // MAIN RULING INT-CONFLICT-DEFAULT: 12a1e5046b -> f61c62cf35 adds the reviewed failover application/ticket metadata; all task/ordering guards below remain.
-  const failOver = source.indexOf("function failOverThread(turn: { botId: string; threadId: string; selection: ModelSelection; sourceMessageId: string; phoneHeld?: boolean; rowId?: string; application?: LimitApplication; ticket?: object }, to: ModelSelection, resetsAt: number | null, now: number): FailoverRow | { refused: BackupRefusal } | null {");
+  const failOver = source.indexOf("function failOverThread(turn: { botId: string; threadId: string; selection: ModelSelection; sourceMessageId: string; phoneHeld?: boolean; rowId?: string; application?: LimitApplication; ticket?: object }, to: ModelSelection, now: number): FailoverRow | { refused: BackupRefusal } | null {");
   expect(failOver).toBeGreaterThan(0);
   const failOverEnd = source.indexOf("\n}\n", failOver);
   const taskCheck = source.indexOf("\n  const task = store.taskByThread(turn.botId, turn.threadId);\n  if (!task) return null;", failOver);

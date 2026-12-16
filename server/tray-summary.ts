@@ -96,6 +96,8 @@ export interface TraySummaryDeps {
   /** Items to list (default TRAY_ITEM_LIMIT; the attention read asks for up to 50). */
   itemLimit?: number;
   connectorItems?: TrayItem[];
+  /** Bots the desktop's floating surfaces show (the pinned bot and the edge dock picks): listed even past BOT_LIMIT. */
+  includeBots?: readonly string[];
 }
 
 export const PREVIEWS_OFF_SUMMARY = "Your attention is needed.";
@@ -153,7 +155,7 @@ export function traySummary(deps: TraySummaryDeps): TraySummary {
     needsYou: (deps.connectorItems?.length ?? 0) + deps.page.decisions + Math.max(0, deps.page.snoozedOwed ?? 0) + Math.max(0, deps.signedOutEngines ?? 0),
     items: [...(deps.connectorItems ?? []), ...items].slice(0, deps.itemLimit ?? TRAY_ITEM_LIMIT),
     working,
-    bots: ordered.slice(0, BOT_LIMIT).map(bot => ({ id: bot.id, name: previews ? bot.name : PREVIEWS_OFF_NAME, chief: bot === chief })),
+    bots: [...ordered.slice(0, BOT_LIMIT), ...ordered.slice(BOT_LIMIT).filter(bot => deps.includeBots?.includes(bot.id))].map(bot => ({ id: bot.id, name: previews ? bot.name : PREVIEWS_OFF_NAME, chief: bot === chief })),
     moreBots: ordered.length > BOT_LIMIT,
   };
 }

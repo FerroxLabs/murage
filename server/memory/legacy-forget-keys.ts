@@ -29,10 +29,11 @@
 // Measured there: 2,376 LEGACY jobs among 4,752 queued, 168,703 keys, 10 commits, about 2 s; the next open about 12 ms.
 // Not done here, left to the job as on the older build: ending the sources, the All chats preview line and the project text derived
 // from a forgotten message (memory-revocation.ts forgottenMessages; its hook is registered after the first open), blanking, receipts.
-// Fail closed: an error ends the open (database.ts), as a failed memory migration does; nothing is served, the next start goes on.
+// Fail closed for memory only: an error sets memory aside for the run (database.ts), as a failed memory migration does; no memory is
+// served, chats open, and the next start goes on from the jobs left (1.0.24 q1024-s-data).
 import { existsSync, lstatSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
-import { DatabaseSync as OpenDatabase } from "../sqlite-open.ts";
+import { openSqlite } from "../sqlite-open.ts";
 import { validateMemorySchema } from "./schema.ts";
 import { holdForgottenSources } from "../turn-source-holds.ts";
 import { forgetRecordKeys, forgetSourceKeys, type RevocationJob } from "./memory-revocation.ts";
@@ -56,7 +57,7 @@ export const LEGACY_FORGET_PASS = {
 };
 
 /** Writes the whole deny key set of every Forget an older build left queued (see the head of this file). The caller's connection, no
- * transaction open; throws on any error with nothing half-written (the open then fails closed). `onWork` is told once, before the
+ * transaction open; throws on any error with nothing half-written (the open then sets memory aside for this run). `onWork` is told once, before the
  * first write, when there is any (the start-up note's heartbeat). */
 export function writeLegacyForgetKeys(db: DatabaseSync, onWork?: (jobs: number) => void): LegacyForgetPassStats {
   const t0 = performance.now(), stats: LegacyForgetPassStats = { jobs: 0, commits: 0, keys: 0, ms: 0 };
@@ -115,7 +116,7 @@ export function writeLegacyForgetKeys(db: DatabaseSync, onWork?: (jobs: number) 
       LEGACY_FORGET_PASS.step?.("commit", null);
     } catch (error) {
       if (db.isTransaction) { try { db.exec("ROLLBACK"); } catch { /* already rolled back */ } }
-      console.error(`[memory] the keys of forgets an earlier version left queued could not be written (${error instanceof Error ? error.message : String(error)}); the start ends here and the next start goes on from the jobs left`);
+      console.error(`[memory] the keys of forgets an earlier version left queued could not be written (${error instanceof Error ? error.message : String(error)}); memory is set aside for this run and the next start goes on from the jobs left`);
       throw error;
     }
   }
@@ -143,7 +144,7 @@ export function completeLegacyForgetsBeforeRestore(file: string): LegacyForgetPa
   if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) return null;
   let owed = 0;
   let read: DatabaseSync;
-  try { read = new OpenDatabase(file, { readOnly: true }); } catch { return null; }
+  try { read = openSqlite(file, { readOnly: true }); } catch { return null; }
   try {
     // the merge's own gate: a file whose memory schema it does not read (damaged, newer, older than memory) carries no ledger, and the
     // restore of such a file stays possible (audit A-2); nothing is written to it here
@@ -155,7 +156,7 @@ export function completeLegacyForgetsBeforeRestore(file: string): LegacyForgetPa
   if (!owed) return null;
   let db: DatabaseSync | undefined;
   try {
-    db = new OpenDatabase(file);
+    db = openSqlite(file);
     db.exec("PRAGMA busy_timeout=5000");
     return writeLegacyForgetKeys(db);
   } catch (error) { throw refused(error); }

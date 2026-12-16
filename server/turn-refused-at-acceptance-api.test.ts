@@ -9,13 +9,12 @@
 //
 // Deterministic through the real server: the fake pi engine holds its session
 // handshake (FAKE_PI_SESSION_GATE) so the harness has called sendTurn but the
-// provider has not accepted; creating a second bot then moves the memory
-// policy revision; releasing the gate lets acceptance refuse the turn.
+// provider has not accepted; changing the memory mode invalidates the prepared attempt.
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { POWER_BLOCK_UNWRAP_SOURCE } from "./testing/power-block-test.ts";
 
@@ -34,16 +33,86 @@ const dumpRows = (): any[] => { const file = join(fixture.info.dataDir, "pi-dump
 posixOnly("a turn refused at acceptance releases the workspace writer lease", () => {
   beforeAll(async () => {
     fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `${POWER_BLOCK_UNWRAP_SOURCE}
+      await import(${JSON.stringify(new URL("./testing/idle-load-preload.mjs", import.meta.url).href)});
       const fs=await import('node:fs');const path=await import('node:path');
       const file=path.join(process.env.MURAGE_DATA_DIR,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
       cfg.instances.piGate={driver:'piAgent',displayName:'Gated pi fixture',config:{cli:${JSON.stringify(FAKE_PI)},fullAuto:true},
         environment:{FAKE_PI_SESSION_GATE:path.join(process.env.MURAGE_DATA_DIR,'pi-session-gate'),FAKE_PI_DUMP:path.join(process.env.MURAGE_DATA_DIR,'pi-dump.jsonl')}};
       fs.writeFileSync(file,JSON.stringify(cfg));
+      const {DatabaseSync}=await import('node:sqlite');
+      const {Store}=await import(${JSON.stringify(new URL("./store.ts", import.meta.url).href)});
+      const {InternalCapabilities}=await import(${JSON.stringify(new URL("./internal-capabilities.ts", import.meta.url).href)});
+      const {database,closeDatabase}=await import(${JSON.stringify(new URL("./database.ts", import.meta.url).href)});
+      const {afterCommit}=await import(${JSON.stringify(new URL("./tx-scope.ts", import.meta.url).href)});
+      const {beginServerQuit}=await import(${JSON.stringify(new URL("./quit-latch.ts", import.meta.url).href)});
+      const lockPath=path.join(process.env.MURAGE_DATA_DIR,'terminal-writer-lock');
+      let releaseWriter;
+      const mark=Store.prototype.markTerminalAssistantMessage;
+      Store.prototype.markTerminalAssistantMessage=function(thread,...args){
+        const reply=mark.call(this,thread,...args);
+        const request=lockPath+'.'+thread;
+        if(reply&&fs.existsSync(request)){
+          const {holdMs,fence}=JSON.parse(fs.readFileSync(request,'utf8'));
+          fs.unlinkSync(request);
+          // Replay may wrap the reply write in another transaction.
+          afterCommit(()=>{
+            const writer=new DatabaseSync(path.join(process.env.MURAGE_DATA_DIR,'messages.db'));
+            writer.exec('BEGIN IMMEDIATE');
+            const db=database(),exec=db.exec;
+            let misses=0;
+            const started=performance.now();
+            db.exec=function(sql){
+              try { return exec.call(this,sql); }
+              catch(error) {
+                if(sql==='BEGIN IMMEDIATE'&&new Error().stack?.includes('judgeOwnerMessagesAtTurnEnd')){
+                  misses++;
+                  fs.writeFileSync(request+'.busy',JSON.stringify({
+                    code:error.errcode&255, timeout:db.prepare('PRAGMA busy_timeout').get().timeout,
+                  }));
+                }
+                throw error;
+              }
+            };
+            const release=()=>{
+              db.exec=exec;writer.close();
+              fs.writeFileSync(request+'.released',JSON.stringify({misses, elapsedMs:Math.round(performance.now()-started)}));
+            };
+            if(fence){
+              const schedule=globalThis.setTimeout;
+              globalThis.setTimeout=function(callback,ms,...args){
+                const stack=new Error().stack;
+                if(!stack?.includes('completion-retry.ts')||!stack.includes('prepareTerminalEvent')) return schedule(callback,ms,...args);
+                globalThis.setTimeout=schedule;
+                return schedule((...timerArgs)=>{
+                  release();
+                  if(fence==='generation'){closeDatabase();database();}
+                  else beginServerQuit();
+                  try { callback(...timerArgs); }
+                  finally { fs.writeFileSync(request+'.retry',''); }
+                },ms,...args);
+              };
+            } else if(holdMs)setTimeout(release,holdMs).unref();
+            else releaseWriter=release;
+          });
+        }
+        return reply;
+      };
+      const complete=InternalCapabilities.prototype.completeProviderTurn;
+      InternalCapabilities.prototype.completeProviderTurn=function(...args){
+        if(releaseWriter){
+          releaseWriter();
+          releaseWriter=undefined;
+        }
+        return complete.apply(this,args);
+      };
     ` });
     gate = join(fixture.info.dataDir, "pi-session-gate");
+    await login();
+  }, 30000);
+  async function login() {
     const proof = await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string };
     headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
-  }, 30000);
+  }
   afterAll(async () => { await fixture?.close(); });
 
   it("answers the owner's save with 200, not 423, after the refused turn", async () => {
@@ -284,13 +353,13 @@ posixOnly("a turn refused at acceptance releases the workspace writer lease", ()
     } finally { db.close(); }
   }, 120000);
 
-  // Q1-T5 §4.1 through the real server: the memory worker finishes capturing
-  // the turn's own prompt inside the dispatch window, which rolls the
-  // thread's checkpoint that the bundle selected. That is staleness, not
-  // revocation (server/memory/bundle.ts supersededThreadCheckpoint): the
-  // accepted turn runs to its reply instead of ending with
-  // "error: MEMORY_CONTEXT_REVOKED".
-  it("runs a turn whose own prompt capture rolls the thread checkpoint inside the dispatch window", async () => {
+  // e548150343 judges the captured owner message once its send settles. The
+  // checkpoint selected during dispatch stays available as an exact citation.
+  it.each(["free", "brief", "past retry window", "database reopened", "quit begun"] as const)("publishes the owner prompt captured before submission (terminal writer: %s)", async hold => {
+    const locked = hold !== "free";
+    const fence = hold === "database reopened" ? "generation" : hold === "quit begun" ? "quit" : undefined;
+    // The old retry stops after roughly 23 seconds before scheduler delays.
+    const holdMs = hold === "past retry window" ? 60000 : 0;
     const models = (await api("GET", "/api/instances")).body.instances.find((engine: any) => engine.instanceId === "piGate").models.options;
     const created = await api("POST", "/api/bots", { name: "Checkpoint roll fixture", modelSelection: { instanceId: "piGate", model: models[0].id } });
     expect(created.status).toBe(201);
@@ -298,13 +367,12 @@ posixOnly("a turn refused at acceptance releases the workspace writer lease", ()
     expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
     const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { readOnly: true });
     try {
-      const checkpoint = () => db.prepare("SELECT r.id,r.version,r.state FROM memory_records r JOIN memory_scopes s ON s.id=r.scope_id WHERE r.kind='checkpoint' AND s.kind='conversation' AND s.owner_key=? ORDER BY r.version DESC LIMIT 1").get(bot.threadId) as { id: string; version: number; state: string } | undefined;
+      const checkpoint = () => db.prepare("SELECT r.id,r.version,r.state,r.text,h.sequence FROM memory_checkpoint_heads h JOIN memory_records r ON r.id=h.record_id AND r.version=h.record_version JOIN memory_scopes s ON s.id=h.scope_id WHERE h.thread_id=? AND s.kind='conversation' AND s.owner_key=?").get(bot.threadId, bot.threadId) as { id: string; version: number; state: string; text: string; sequence: number } | undefined;
       const pendingJobs = () => Number((db.prepare("SELECT count(*) AS n FROM memory_jobs WHERE status NOT IN ('complete','cancelled','failed')").get() as { n: number }).n);
       const replies = async () => (await messages(bot.threadId)).filter(message => message.role === "bot" && message.kind === "text" && message.text).length;
       const revoked = async () => (await messages(bot.threadId)).some(message => typeof message.tool?.name === "string" && message.tool.name.includes("MEMORY_CONTEXT_REVOKED"));
 
-      // A first, ungated turn gives the thread a checkpoint; wait for the
-      // worker to settle so the next bundle selects a stable version.
+      // Completed captures can still owe a checkpoint roll for the first turn.
       writeFileSync(gate, "");
       const before = await replies();
       expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "first turn, captured into the thread checkpoint" })).status).toBe(202);
@@ -312,21 +380,89 @@ posixOnly("a turn refused at acceptance releases the workspace writer lease", ()
       await expect.poll(async () => await replies(), { timeout: 15000 }).toBe(before + 1);
       await expect.poll(() => checkpoint()?.state, { timeout: 20000 }).toBe("active");
       await expect.poll(() => pendingJobs(), { timeout: 20000 }).toBe(0);
+      await expect.poll(() => db.prepare("SELECT 1 FROM memory_scope_bindings WHERE subject_type='system' AND subject_id='checkpoint-pending' AND json_extract(intent,'$.threadId')=? LIMIT 1").get(bot.threadId), { timeout: 20000 }).toBeUndefined();
       const selected = checkpoint()!;
 
-      // The second turn is held at the provider handshake, after the bundle
-      // selected `selected`; its own prompt capture completes meanwhile.
+      const capture = (text: string) => db.prepare(`SELECT j.status,p.record_id AS publication,b.subject_id AS debt,x.reason AS excluded
+        FROM memory_jobs j JOIN memory_sources s ON s.id=j.source_id AND s.revision=j.source_revision
+        JOIN memory_source_versions v ON v.source_id=s.id AND v.revision=s.revision
+        LEFT JOIN memory_checkpoint_publications p ON p.job_id=j.id
+        LEFT JOIN memory_scope_bindings b ON b.id='checkpoint-debt:'||j.id
+        LEFT JOIN send_replay_exclusions x ON x.thread_id=s.thread_id AND x.message_id=s.message_id
+        WHERE j.stage='capture' AND s.thread_id=? AND json_extract(v.payload,'$.text')=?`).get(bot.threadId, text);
+      const stopped = "the owner stopped this captured prompt before submission";
+      if (locked) {
+        rmSync(gate, { force: true }); rmSync(`${gate}.waiting`, { force: true });
+        expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: stopped })).status).toBe(202);
+        await expect.poll(() => existsSync(`${gate}.waiting`), { timeout: 15000 }).toBe(true);
+        const launch = readFileSync(`${gate}.waiting`, "utf8");
+        await expect.poll(() => capture(stopped), { timeout: 20000 }).toMatchObject({ status: "complete", excluded: "not_submitted" });
+        expect((await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId })).status).toBe(200);
+        await expect.poll(async () => (await botState(bot.id)).busy, { timeout: 20000 }).toBe(false);
+        expect(dumpRows().filter(row => row.launchId === launch && (row.prompt || row.action))).toEqual([]);
+      }
+
+      // The second turn is held at the provider handshake. Its captured words
+      // must stay out of the checkpoint while the send is still open.
       rmSync(gate, { force: true }); rmSync(`${gate}.waiting`, { force: true });
-      expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "second turn, whose own capture rolls the checkpoint" })).status).toBe(202);
+      const second = "second turn, whose capture waits for its send outcome";
+      expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: second })).status).toBe(202);
       await expect.poll(() => existsSync(`${gate}.waiting`), { timeout: 15000 }).toBe(true);
-      await expect.poll(() => checkpoint()?.version, { timeout: 20000 }).toBeGreaterThan(selected.version);
-      expect(db.prepare("SELECT state FROM memory_records WHERE id=? AND version=?").get(selected.id, selected.version)).toMatchObject({ state: "archived" });
+      await vi.waitFor(() => {
+        const row = capture(second);
+        expect(row?.status).toBe("complete");
+        expect(row?.publication === selected.id || row?.debt === "checkpoint-disposition").toBe(true);
+      }, { timeout: 20000, interval: 100 });
+      const heldCapture = capture(second);
+      expect(checkpoint()).toEqual(selected);
+      expect(checkpoint()?.text).not.toContain(second);
+      const writerLock = join(fixture.info.dataDir, `terminal-writer-lock.${bot.threadId}`);
+      if (locked) writeFileSync(writerLock, JSON.stringify({ holdMs, fence }));
       writeFileSync(gate, "");
 
-      // Accepted and run to a reply; nothing revoked.
+      // The reply is readable even when the foreign writer still owns SQLite.
+      await expect.poll(replies, { timeout: 20000 }).toBe(before + 2);
+      if (locked) {
+        if (holdMs) expect(existsSync(`${writerLock}.released`)).toBe(false);
+        const busy = `${writerLock}.busy`;
+        expect(existsSync(busy) ? JSON.parse(readFileSync(busy, "utf8")) : null).toEqual({ code: 5, timeout: 0 });
+        expect(capture(second)?.excluded).toBeNull();
+        await expect.poll(() => existsSync(`${writerLock}.released`), { timeout: holdMs + 6000 }).toBe(true);
+        if (holdMs) console.info("Terminal writer hold:", readFileSync(`${writerLock}.released`, "utf8"));
+      }
       await expect.poll(async () => (await botState(bot.id)).busy, { timeout: 20000 }).toBe(false);
       expect(await revoked()).toBe(false);
-      expect(await replies()).toBe(before + 2);
+      if (fence) {
+        await expect.poll(() => existsSync(`${writerLock}.retry`), { timeout: 5000 }).toBe(true);
+        expect(capture(second)?.debt).toBe("checkpoint-disposition");
+        expect(checkpoint()?.text).not.toContain(second);
+        if (fence === "quit") {
+          await fixture.restart();
+          await login();
+        }
+        expect(capture(second)).toMatchObject({ publication: null, debt: "checkpoint-disposition", excluded: null });
+        // Make the fenced capture older than the next completed capture before settlement.
+        rmSync(gate, { force: true });
+        const later = "a later turn after the fenced retry";
+        expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: later })).status).toBe(202);
+        await expect.poll(() => capture(later), { timeout: 20000 }).toMatchObject({ status: "complete", debt: "checkpoint-disposition", excluded: "not_submitted" });
+        expect(capture(second)?.debt).toBe("checkpoint-disposition");
+        writeFileSync(gate, "");
+        await expect.poll(replies, { timeout: 20000 }).toBe(before + 3);
+        await expect.poll(async () => (await botState(bot.id)).busy, { timeout: 20000 }).toBe(false);
+        await vi.waitFor(() => expect(capture(later)).toMatchObject({ publication: expect.any(String), debt: null }), { timeout: 16000, interval: 100 });
+        await vi.waitFor(() => expect(capture(second)).toMatchObject({ publication: expect.any(String), debt: null }), { timeout: 16000, interval: 100 });
+      }
+      await vi.waitFor(() => expect(checkpoint()?.text).toContain(second), { timeout: 16000, interval: 100 });
+      expect(checkpoint()?.sequence).toBeGreaterThan(selected.sequence);
+      expect(capture(second)).toMatchObject({ publication: expect.any(String), debt: null });
+      expect(heldCapture).toMatchObject({ status: "complete", publication: null, debt: "checkpoint-disposition" });
+      if (locked) {
+        expect(capture(stopped)).toMatchObject({ status: "complete", publication: null, debt: "checkpoint-disposition", excluded: "not_submitted" });
+        expect(checkpoint()?.text).not.toContain(stopped);
+      }
+      expect(checkpoint()?.id).not.toBe(selected.id);
+      expect(db.prepare("SELECT id,version,state,text FROM memory_records WHERE id=? AND version=?").get(selected.id, selected.version)).toMatchObject({ id: selected.id, version: selected.version, state: "active", text: selected.text });
     } finally { db.close(); }
-  }, 90000);
+  }, 150000);
 });

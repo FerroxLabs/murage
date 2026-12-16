@@ -3,7 +3,8 @@ import {
   normalizeAccountEmail,
   normalizeControlPlaneURL,
 } from "./control-plane-client.mjs";
-import { DEFAULT_CONTROL_PLANE_URL, configuredControlPlaneOrigin } from "./cloud-control-plane.mjs";
+import { CLOUD_HOME_CP, DEFAULT_CONTROL_PLANE_URL, configuredControlPlaneOrigin } from "./cloud-control-plane.mjs";
+import { CLOUD_BUILD_CHANNEL, isStagingQualification } from "./cloud-build-channel.mjs";
 import {
   managedCompanionTunnelAccess,
   withManagedCompanionTunnelAccess,
@@ -14,6 +15,8 @@ export const DEFAULT_COMPANION_CONTROL_PLANE_URL = DEFAULT_CONTROL_PLANE_URL;
 
 export const COMPANION_CLIENT_INSTANCE_FIELD = "companionClientInstanceId";
 export const COMPANION_ACCOUNT_TOKEN_FIELD = "companionAccountToken";
+/** BCAPP2: the control plane origin that issued the account token. A token is only ever sent back to its issuer. */
+export const COMPANION_ACCOUNT_TOKEN_ISSUER_FIELD = "companionAccountTokenIssuer";
 export const COMPANION_ACCOUNT_USER_ID_FIELD = "companionAccountUserId";
 export const COMPANION_ACCOUNT_EMAIL_FIELD = "companionAccountEmail";
 export const COMPANION_INSTALLATION_ID_FIELD = "companionInstallationId";
@@ -36,7 +39,10 @@ const ownString = (document, field) =>
 export function resolveCompanionControlPlaneURL({
   isPackaged,
   environment = process.env,
+  channel = CLOUD_BUILD_CHANNEL,
 } = {}) {
+  // G1/BCAPP2: a staging qualification build signs in where its Cloud lives, so its account token is staging's.
+  if (isStagingQualification(channel)) return CLOUD_HOME_CP.staging.baseUrl;
   if (Object.hasOwn(environment, "MURAGE_CONTROL_PLANE_URL")) {
     return configuredControlPlaneOrigin(environment) ?? "";
   }
@@ -47,18 +53,40 @@ export function companionAccountCleanupPending(credentials) {
   return credentials?.[COMPANION_ACCOUNT_CLEANUP_PENDING_FIELD] === true;
 }
 
-function storedAccount(credentials) {
+/** The control plane that issued the saved account token. */
+export function companionAccountIssuer(credentials) {
+  return accountIssuer(credentials);
+}
+
+function accountIssuer(credentials) {
+  return normalizeControlPlaneURL(ownString(credentials, COMPANION_ACCOUNT_TOKEN_ISSUER_FIELD) || DEFAULT_COMPANION_CONTROL_PLANE_URL);
+}
+
+/**
+ * BCAPP2: the saved account token, only for the control plane that issued it; "" for any other (or none). A token saved
+ * before the issuer was sealed came from production, the only control plane a packaged build signed in to then.
+ */
+export function accountTokenFor(credentials, controlPlane) {
+  const token = ownString(credentials, COMPANION_ACCOUNT_TOKEN_FIELD);
+  const target = normalizeControlPlaneURL(controlPlane);
+  if (!token || !target) return "";
+  return accountIssuer(credentials) === target ? token : "";
+}
+
+function storedAccount(credentials, issuer) {
   const email = normalizeAccountEmail(ownString(credentials, COMPANION_ACCOUNT_EMAIL_FIELD));
   const userId = ownString(credentials, COMPANION_ACCOUNT_USER_ID_FIELD);
   if (!email || !userId || userId.length > 256) return null;
+  // Issued by another control plane: neither its token nor the installation credential that came with it is sent here.
+  const foreign = Boolean(ownString(credentials, COMPANION_ACCOUNT_TOKEN_FIELD)) && !accountTokenFor(credentials, issuer);
   return {
     email,
     userId,
-    accountToken: ownString(credentials, COMPANION_ACCOUNT_TOKEN_FIELD),
+    accountToken: accountTokenFor(credentials, issuer),
     installationId: INSTALLATION_ID.test(ownString(credentials, COMPANION_INSTALLATION_ID_FIELD))
       ? credentials[COMPANION_INSTALLATION_ID_FIELD]
       : "",
-    installationCredential: INSTALLATION_CREDENTIAL.test(
+    installationCredential: !foreign && INSTALLATION_CREDENTIAL.test(
       ownString(credentials, COMPANION_INSTALLATION_CREDENTIAL_FIELD),
     )
       ? credentials[COMPANION_INSTALLATION_CREDENTIAL_FIELD]
@@ -70,6 +98,7 @@ function withoutCompanionAccount(credentials) {
   const next = withoutManagedCompanionTunnelAccess(credentials);
   for (const field of [
     COMPANION_ACCOUNT_TOKEN_FIELD,
+    COMPANION_ACCOUNT_TOKEN_ISSUER_FIELD,
     COMPANION_ACCOUNT_USER_ID_FIELD,
     COMPANION_ACCOUNT_EMAIL_FIELD,
     COMPANION_INSTALLATION_ID_FIELD,
@@ -99,10 +128,11 @@ function withInstallationCredentials(credentials, installation) {
   return next;
 }
 
-function withProvisionedAccount(credentials, { accountToken, user, installation, provision }) {
+function withProvisionedAccount(credentials, { accountToken, issuer, user, installation, provision }) {
   const next = {
     ...withInstallationCredentials(withManagedCompanionTunnelAccess(credentials, provision), installation),
     [COMPANION_ACCOUNT_TOKEN_FIELD]: accountToken,
+    [COMPANION_ACCOUNT_TOKEN_ISSUER_FIELD]: issuer,
     [COMPANION_ACCOUNT_USER_ID_FIELD]: user.id,
     [COMPANION_ACCOUNT_EMAIL_FIELD]: user.email,
   };
@@ -112,11 +142,12 @@ function withProvisionedAccount(credentials, { accountToken, user, installation,
 
 function withAuthenticatedAccount(
   credentials,
-  { accountToken, user, clientInstanceId, preserveCleanupPending = false },
+  { accountToken, issuer, user, clientInstanceId, preserveCleanupPending = false },
 ) {
   const next = {
     ...credentials,
     [COMPANION_ACCOUNT_TOKEN_FIELD]: accountToken,
+    [COMPANION_ACCOUNT_TOKEN_ISSUER_FIELD]: issuer,
     [COMPANION_ACCOUNT_USER_ID_FIELD]: user.id,
     [COMPANION_ACCOUNT_EMAIL_FIELD]: user.email,
   };
@@ -142,9 +173,12 @@ const FRIENDLY_MESSAGES = Object.freeze({
   network_unavailable: "Murage could not reach its secure connection service. Check your internet and try again.",
   rate_limited: "Too many attempts were made. Wait a little, then try again.",
   credential_rotation_rate_limited: "This computer was reconnected too often. Wait a little, then try again.",
-  installation_limit_reached: "This account has reached its computer limit. Remove an old computer and try again.",
+  // SE06: the card lists the account's other computers with Remove (computers / removeComputer below), so the step exists.
+  installation_limit_reached: "This account has reached its computer limit. Remove a computer you no longer use from the list below, then this one connects.",
   installation_exists: "This computer is already connected. Try again to recover it.",
   endpoint_busy: "The secure connection is still being prepared. Try again in a moment.",
+  endpoint_stopping: "The previous secure connection is still running. Try again once it stops.",
+  endpoint_restart_required: "Restart Murage to finish turning off phone access.",
   endpoint_unavailable: "The secure connection service could not finish setup. Local pairing still works; try again shortly.",
   endpoint_cleanup_pending: "The secure connection is still being removed. Try signing out again shortly.",
   control_plane_unavailable: "Secure access is not available right now. Local pairing still works.",
@@ -162,8 +196,10 @@ export function friendlyCompanionAccountError(error) {
   return `${message}${reference}`;
 }
 
-function publicState({ available, status, email, endpoint, message }) {
+function publicState({ available, status, email, endpoint, message, computerLimit }) {
   const state = { available: Boolean(available), status };
+  // SE06: the account is at its computer limit; the renderer may list and remove its other computers
+  if (computerLimit === true) state.computerLimit = true;
   const normalizedEmail = normalizeAccountEmail(email);
   if (normalizedEmail) state.email = normalizedEmail;
   const accessEndpoint = (() => {
@@ -195,14 +231,22 @@ export function createCompanionAccountService({
   updateCredentials,
   identity,
   newClientInstanceId,
+  // A client for the control plane that issued a saved account, so that
+  // account is revoked where it lives after this app moved to another one.
+  clientFor = () => null,
   activatePersistedEndpoint = async () => ({ status: "stopped", ready: false }),
   stopManagedEndpoint = async () => {},
   managedConnectionState = () => ({ status: "stopped", ready: false }),
   companionIsOn = () => false,
+  // H89: whether anything uses this computer's hosted address now (phone access, a folder shared with another
+  // computer). A tunnel counts against the account's Cloudflare limit, so none is made while nothing needs one.
+  tunnelNeeded = companionIsOn,
   now = Date.now,
   healthCacheMs = DEFAULT_HEALTH_CACHE_MS,
 } = {}) {
   const configured = Boolean(client);
+  // BCAPP2: the control plane this service talks to; a saved token is used only when this one issued it.
+  const issuer = normalizeControlPlaneURL(client?.origin ?? DEFAULT_COMPANION_CONTROL_PLANE_URL);
   let healthy = false;
   let lastHealthCheck = null;
   let healthProbe = null;
@@ -261,7 +305,7 @@ export function createCompanionAccountService({
       });
     }
     const document = credentials();
-    const account = storedAccount(document);
+    const account = storedAccount(document, issuer);
     const persistedAccess = managedCompanionTunnelAccess(document);
     const available = healthy || Boolean(account);
     if (!healthy) {
@@ -286,6 +330,9 @@ export function createCompanionAccountService({
     if (phase) return publicState({ available, ...phase });
     if (!account) return publicState({ available, status: "signed-out" });
     const access = persistedAccess;
+    if (!access && !tunnelNeeded()) {
+      return publicState({ available, status: "ready", email: account.email });
+    }
     if (!access) {
       return publicState({
         available,
@@ -305,13 +352,17 @@ export function createCompanionAccountService({
           message: "The secure connection is starting. Local pairing remains available.",
         });
       }
-      if (["unavailable", "error"].includes(connection.status)) {
+      if (connection.ready !== true) {
         return publicState({
           available,
           status: "error",
           email: account.email,
           endpoint: access.endpoint,
-          message: "The secure connection needs attention. Local pairing still works.",
+          message: connection.restartRequired === true
+            ? FRIENDLY_MESSAGES.endpoint_restart_required
+            : connection.status === "stopping"
+              ? FRIENDLY_MESSAGES.endpoint_stopping
+              : "The secure connection is offline. Try again to reconnect. Local pairing still works.",
         });
       }
     }
@@ -342,24 +393,37 @@ export function createCompanionAccountService({
     }));
   };
 
-  const clearAfterCleanup = async () => {
-    await updateCredentials(withoutCompanionAccount);
-    await stopManagedEndpoint();
-    phase = null;
+  // Ask for local shutdown now, synchronously, so it is ordered before any
+  // later start. Never awaited: the connector manager itself refuses to start
+  // a replacement until the old connector's exit is proven, so revocation and
+  // sign-in never wait on a stuck stop.
+  const requestLocalStop = () => {
+    try {
+      void Promise.resolve(stopManagedEndpoint()).catch(() => {});
+    } catch {}
   };
 
-  /** Returns true only when the installation was revoked (which schedules
-   * endpoint cleanup) and it is safe to forget its local retry credentials. */
-  const cleanupCurrentAccount = async ({ markPending = true } = {}) => {
-    const document = credentials();
-    const account = storedAccount(document);
-    if (!account) {
-      await clearAfterCleanup();
-      return true;
+  const requireStoppedEndpoint = async () => {
+    const connection = await stopManagedEndpoint();
+    if (connection && !["stopped", "unconfigured"].includes(connection.status)) {
+      throw new ControlPlaneError(connection.restartRequired === true ? "endpoint_restart_required" : "endpoint_stopping");
     }
-    if (markPending && !companionAccountCleanupPending(document)) await markCleanupPending();
-    await stopManagedEndpoint();
+  };
 
+  // The saved account's own control plane: this one, or the one that issued
+  // it when this app has since moved. Null when that one cannot be reached.
+  const issuerClient = (document) => {
+    const origin = accountIssuer(document);
+    if (origin === issuer) return client;
+    try {
+      const other = clientFor(origin);
+      return other && normalizeControlPlaneURL(other.origin) === origin ? other : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const revokeAccount = async (account, document, client) => {
     // Deleting first gives immediate feedback. Revocation remains mandatory:
     // it invalidates the installation credential and gives the server a
     // durable cleanup path even if the direct delete failed halfway through.
@@ -411,14 +475,28 @@ export function createCompanionAccountService({
       // Better Auth session expires server-side and must not block local
       // sign-out or retain its bearer on disk.
     }
-    await clearAfterCleanup();
-    return true;
+  };
+
+  const cleanupCurrentAccount = async () => {
+    // Sign-out and an account switch both ask for local shutdown at once,
+    // even offline, and never wait for it: a stuck connector must not hold
+    // back revocation. The next account's connector waits for the exit.
+    requestLocalStop();
+    const document = credentials();
+    // Revoked at the control plane that issued it, the only one its token
+    // is ever sent to.
+    const accountClient = issuerClient(document) ?? client;
+    const account = storedAccount(document, accountClient === client ? issuer : accountIssuer(document));
+    if (account && !companionAccountCleanupPending(document)) await markCleanupPending();
+    if (account) await revokeAccount(account, document, accountClient);
+    await updateCredentials(withoutCompanionAccount);
+    phase = null;
   };
 
   const provision = async ({ accountToken, user }) => {
     const clientInstanceId = await ensureClientIdentity();
     const before = credentials();
-    const previous = storedAccount(before);
+    const previous = storedAccount(before, issuer);
     const installation = await client.ensureInstallation({
       accountToken,
       currentCredential:
@@ -443,11 +521,17 @@ export function createCompanionAccountService({
       }
       throw error;
     }
+    if (!tunnelNeeded()) {
+      // H89: nothing uses the hosted address, so no tunnel is made (no idle report until H90 contract v4).
+      phase = null;
+      return settledState();
+    }
     const endpoint = await client.ensureEndpoint(installation.credential);
     try {
       await updateCredentials((document) =>
         withProvisionedAccount(document, {
           accountToken,
+          issuer,
           user,
           installation,
           provision: endpoint,
@@ -490,9 +574,44 @@ export function createCompanionAccountService({
           : "error",
       email,
       message,
+      ...(error instanceof ControlPlaneError && error.code === "installation_limit_reached" ? { computerLimit: true } : {}),
     };
     return message;
   };
+
+  // SE06: at the computer limit, the signed-in owner sees the account's OTHER computers (never this one, never a credential) and can
+  // remove one to free the slot; the card then retries. Only while the last failure was the limit, with the account's own bearer.
+  const limitAccount = () => {
+    const account = storedAccount(credentials(), issuer);
+    return phase?.computerLimit === true && account?.accountToken ? account : null;
+  };
+  const otherComputers = async (account) => {
+    const own = ownString(credentials(), COMPANION_CLIENT_INSTANCE_FIELD);
+    return (await client.listInstallations(account.accountToken))
+      .filter((installation) => installation.clientInstanceId !== own)
+      .map(({ id, name, platform }) => Object.freeze({ id, name, ...(typeof platform === "string" ? { platform } : {}) }));
+  };
+  const computers = () => serialize(async () => {
+    const account = limitAccount();
+    if (!account) return [];
+    try {
+      return await otherComputers(account);
+    } catch (error) {
+      throw new Error(friendlyCompanionAccountError(error));
+    }
+  });
+  const removeComputer = (id) => serialize(async () => {
+    const account = limitAccount();
+    if (!account || typeof id !== "string") return [];
+    try {
+      const target = (await otherComputers(account)).find((computer) => computer.id === id);
+      if (!target) throw new Error("That computer is no longer on this account. Try again.");
+      await client.revokeInstallation(account.accountToken, target.id);
+      return await otherComputers(account);
+    } catch (error) {
+      throw error instanceof ControlPlaneError ? new Error(friendlyCompanionAccountError(error)) : error;
+    }
+  });
 
   const requestCode = (rawEmail) => serialize(async () => {
     if (!configured) throw new Error(FRIENDLY_MESSAGES.control_plane_unavailable);
@@ -525,16 +644,25 @@ export function createCompanionAccountService({
       throw new Error(message);
     }
 
-    const previous = storedAccount(credentials());
-    const refreshingPendingCleanup = Boolean(
-      previous &&
-      previous.userId === verified.user.id &&
-      companionAccountCleanupPending(credentials()),
-    );
+    const saved = credentials();
+    const previous = storedAccount(saved, issuer);
+    const sameIssuer = accountIssuer(saved) === issuer;
+    const sameAccount = sameIssuer && previous?.userId === verified.user.id;
+    const refreshingPendingCleanup = sameAccount && companionAccountCleanupPending(saved);
+    // Another control plane's account is revoked there before its
+    // credentials are replaced, never by waiting on the local stop.
+    const previousIssuerReachable = !sameIssuer && Boolean(previous) && issuerClient(saved) !== null;
     let authenticatedPersisted = false;
     try {
-      if (previous && previous.userId !== verified.user.id) {
+      if (!sameIssuer && companionAccountCleanupPending(saved) && !previousIssuerReachable) {
+        throw new ControlPlaneError("endpoint_cleanup_pending");
+      }
+      if (previous && !sameAccount && (sameIssuer || previousIssuerReachable)) {
         await cleanupCurrentAccount();
+      } else if (!refreshingPendingCleanup) {
+        // A signed-out owner can still have a connector on its way out. Its
+        // stop is requested; the new connector starts only after its exit.
+        requestLocalStop();
       }
       const existingIdentity = ownString(credentials(), COMPANION_CLIENT_INSTANCE_FIELD);
       const clientInstanceId = UUID.test(existingIdentity)
@@ -544,8 +672,9 @@ export function createCompanionAccountService({
         throw new Error("A stable computer identity could not be created");
       }
       await updateCredentials((document) =>
-        withAuthenticatedAccount(document, {
+        withAuthenticatedAccount(sameAccount ? document : withoutCompanionAccount(document), {
           ...verified,
+          issuer,
           clientInstanceId,
           preserveCleanupPending: refreshingPendingCleanup,
         }),
@@ -555,7 +684,7 @@ export function createCompanionAccountService({
         // The user supplied a fresh bearer to finish an interrupted sign-out.
         // Keep that intent and retry revocation; do not silently turn the
         // sign-out action into a new endpoint provisioning operation.
-        await cleanupCurrentAccount({ markPending: false });
+        await cleanupCurrentAccount();
         return settledState();
       }
       return await provision(verified);
@@ -571,7 +700,7 @@ export function createCompanionAccountService({
 
   const retryWork = async () => {
     if (!configured) return settledState();
-    const account = storedAccount(credentials());
+    const account = storedAccount(credentials(), issuer);
     if (!account) {
       phase = null;
       return settledState();
@@ -580,7 +709,7 @@ export function createCompanionAccountService({
       phase = { status: "connecting", email: account.email };
       try {
         await requireHealthyControlPlane();
-        await cleanupCurrentAccount({ markPending: false });
+        await cleanupCurrentAccount();
       } catch (error) {
         failAction(error, { email: account.email, expiredSessionIsSignedOut: true });
       }
@@ -589,6 +718,13 @@ export function createCompanionAccountService({
     phase = { status: "connecting", email: account.email };
     try {
       await requireHealthyControlPlane();
+      // Another control plane's token is never sent here: sign in again (the saved one stays for its issuer).
+      if (!account.accountToken) throw new ControlPlaneError("signed_out", 401);
+      // A start already waiting for the old connector's exit is kept: it is
+      // this Retry's own outcome, and a stop would cancel it.
+      if (managedCompanionTunnelAccess(credentials()) && managedConnectionState?.()?.status !== "stopping") {
+        await requireStoppedEndpoint();
+      }
       return await provision({
         accountToken: account.accountToken,
         user: { id: account.userId, email: account.email },
@@ -602,18 +738,13 @@ export function createCompanionAccountService({
   const retry = () => serialize(retryWork);
 
   const signOut = () => serialize(async () => {
-    if (!storedAccount(credentials())) {
-      await clearAfterCleanup();
+    if (!storedAccount(credentials(), issuer)) {
+      await cleanupCurrentAccount();
       return settledState();
     }
-    const email = storedAccount(credentials())?.email;
+    const email = storedAccount(credentials(), issuer)?.email;
     phase = { status: "connecting", email };
     try {
-      // Local access must stop even when the hosted control plane is down.
-      // cleanupCurrentAccount first persists durable cleanup intent and stops
-      // the connector, then attempts remote deletion/revocation with the
-      // retained credentials. A failed remote step is retryable; a health
-      // preflight here would leave paired-phone access live after Sign out.
       await cleanupCurrentAccount();
       // Successful owner-scoped reconciliation is stronger evidence than a
       // separate health probe and keeps the signed-out setup card available.
@@ -631,7 +762,7 @@ export function createCompanionAccountService({
     if (!(await probeControlPlane({ force: true }))) return settledState();
     if (companionAccountCleanupPending(credentials())) return retryWork();
     await ensureClientIdentity();
-    const account = storedAccount(credentials());
+    const account = storedAccount(credentials(), issuer);
     if (account && !managedCompanionTunnelAccess(credentials())) return retryWork();
     phase = null;
     return settledState();
@@ -647,5 +778,7 @@ export function createCompanionAccountService({
     retry,
     signOut,
     restore,
+    computers,
+    removeComputer,
   });
 }

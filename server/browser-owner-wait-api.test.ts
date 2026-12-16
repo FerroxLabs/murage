@@ -1,3 +1,4 @@
+import { brokerPathAccepted, brokerPathFromArgv } from "./permission-pipe.ts";
 import { LEDGER_REFUSAL_LINE } from "./ledger-refusal.ts";
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
 import { fixtureDisplayReply, fixtureMessageEvidence } from "./testing/browser-display-fixture.ts";
@@ -76,6 +77,9 @@ beforeAll(async () => {
   ` });
   headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": (await api("GET", "/api/desktop-secret")).body.secret };
   model = (await api("GET", "/api/instances")).body.instances.find((i: any) => i.instanceId === "verification").models.options[0].id;
+  // F33 (server/automatic-default.ts): a fresh install starts new bots at Full access, which runs the permission rows' in-project
+  // command with no card. These rows test the owner wait a card opens, so the fixture's bots start at Ask first.
+  expect((await api("PATCH", "/api/config", { newBots: { permissionLevel: "ask" } })).status).toBe(200);
 }, 120_000);
 afterAll(async () => {
   for (const socket of sockets) socket.destroy();
@@ -132,7 +136,9 @@ async function create(profile?: string) {
   return { bot, second };
 }
 async function question(dump: any, threadId: string, kind = "question") {
-  const socket = connect(dump.mcpConfig.mcpServers.muragebox.args.at(-1)); sockets.push(socket); await once(socket, "connect");
+  const broker = brokerPathFromArgv(dump.mcpConfig.mcpServers.muragebox.args[1]);
+  expect(brokerPathAccepted(broker)).toBe(true);
+  const socket = connect(broker); sockets.push(socket); await once(socket, "connect");
   socket.on("data", data => evidence.push({ broker: data.toString() }));
   socket.write(JSON.stringify({ t: "ask", kind, id: "owner-question", tool: kind === "question" ? "AskUserQuestion" : "Bash", input: kind === "permission" ? { command: "rm ./NEVER_EXECUTED_BROWSER_FIXTURE" } : { questions: [{ question: "Continue?", header: "Continue", options: [{ label: "Yes", description: "Continue" }, { label: "No", description: "Stop" }], multiSelect: false }] } }) + "\n");
   let card: any;

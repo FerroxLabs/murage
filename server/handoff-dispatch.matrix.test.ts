@@ -3,7 +3,9 @@
 //   a migration hold | each of the three tombstones | a pinned conversation busy while another is idle | a capacity refusal | a submitted turn that was never accepted
 // The owner and the shared origin each have the entry points that can reach them (the shared drain cannot reach an owner hand-off, Send again queues an owner one).
 import { mkdirSync } from "node:fs";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DATA_DIR } from "./config.ts";
 import { closeDatabase, database } from "./database.ts";
 import {
@@ -13,7 +15,8 @@ import {
 import { admit } from "./handoff-dispatch.ts";
 import { _resetOwnerMigration, runOwnerHandoffMigration } from "./pending-delegations-schema.ts";
 import { insertRoomRequest, roomRequest } from "./room-requests.ts";
-import { drainSharedWork, enqueueSharedWork } from "./shared-work.ts";
+import { configureSharedDrain, drainSharedWork, enqueueSharedWork } from "./shared-work.ts";
+import { createWorkAdmission } from "./work-admission.ts";
 import { LINEAGE, ownerWorld, sharedWorld, type OwnerWorld, type SharedWorld } from "./testing/handoff-worlds.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 import { settleTestHandles } from "./test-handle-registry.ts";
@@ -208,4 +211,54 @@ describe.each(["owner", "shared"] as Kind[])("%s hand-offs: the same verdict whi
     expect(["started", "held", "gone"]).toContain(after.row);
     if (entry === "boot redispatch") expect(after.row).toBe("held");                    // the restart holds it for the owner
   });
+});
+
+// q1025-releasebusy (precheck High on 7a85265d0f, handoff-dispatch.ts dispatchShared): a shared hand-off is admitted (admitShared hands out its claim),
+// then its shared-dispatch transaction meets another writer's lock, a REAL BEGIN IMMEDIATE on a second connection taken while admission decides.
+// Base: the throw left the claim held, so the next drain was refused by the hand-off's own claim on its thread and it never started. Fixed: the
+// claim goes back with the throw, and the drain after the lock starts it once.
+it("HL1 a shared hand-off whose dispatch write meets a held lock gives its claim back and starts on the next drain", async () => {
+  const w = sharedWorld();
+  const { id } = await queued(w, "owner drain");
+  const holder = new DatabaseSync(join(DATA_DIR, "messages.db"));
+  let armed = true, took = false;
+  const admission = createWorkAdmission({ restoreReview: () => false, flags: () => ({ autonomy: true, budgets: false }), threadRunning: () => false, speakingInRoom: () => false,
+    // the lock lands while admission decides: after the claim's checks, before the dispatch transaction
+    directThreads: () => { if (armed) { armed = false; holder.exec("BEGIN IMMEDIATE"); took = true; } return 0; }, maxThreads: 3, installCardCap: 3,
+    rootCounters: () => ({ wakes: 0, workMs: 0 }), askWouldDeadlock: () => false, reachable: () => true, dependencyOpen: () => false, claimWriterRoot: () => () => {}, now: () => 10 });
+  configureSharedDrain({ admission, open: () => true, now: () => 10, changed: () => {}, closed: () => {}, start: (_row, claim) => { claim.release(); } });
+  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await go(w, "owner drain", id);
+    holder.exec("COMMIT"); holder.close();
+    const during = { request: roomRequest(database(), id)?.state, claims: admission.liveTurns({}).filter((claim) => claim.requestId === id).length, turns: observe(w, id).turns };
+    await go(w, "owner drain", id);
+    const after = observe(w, id);
+    expect({ took, during, after: { turns: after.turns, row: after.row } }).toEqual({ took: true, during: { request: "queued", claims: 0, turns: 0 }, after: { turns: 1, row: "started" } });
+  } finally { errors.mockRestore(); }
+});
+// q1025-releasebusy (class sweep, handoff-dispatch.ts admit): the same lock meets the destination write inside admission (decide ->
+// storeHandoffDestination), after admitShared handed out the claim. Base: the throw skipped admit's release and the claim leaked. Fixed: admit
+// releases in a finally unless the verdict is a start.
+it("HL2 a shared hand-off whose destination write meets a held lock (inside admission) gives its claim back and starts on the next drain", async () => {
+  const w = sharedWorld();
+  const { id } = await queued(w, "owner drain");
+  // the hand-off row has no stored destination yet: admission writes it (storeHandoffDestination) after admitShared handed out the claim
+  database().prepare("UPDATE pending_delegations SET target_thread_id=NULL WHERE id=?").run(id);
+  const holder = new DatabaseSync(join(DATA_DIR, "messages.db"));
+  let armed = true, took = false;
+  const admission = createWorkAdmission({ restoreReview: () => false, flags: () => ({ autonomy: true, budgets: false }), threadRunning: () => false, speakingInRoom: () => false,
+    // the lock lands while admission decides: after the claim's checks, before the destination write (storeHandoffDestination)
+    directThreads: () => { if (armed) { armed = false; holder.exec("BEGIN IMMEDIATE"); took = true; } return 0; }, maxThreads: 3, installCardCap: 3,
+    rootCounters: () => ({ wakes: 0, workMs: 0 }), askWouldDeadlock: () => false, reachable: () => true, dependencyOpen: () => false, claimWriterRoot: () => () => {}, now: () => 10 });
+  configureSharedDrain({ admission, open: () => true, now: () => 10, changed: () => {}, closed: () => {}, start: (_row, claim) => { claim.release(); } });
+  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await go(w, "owner drain", id);
+    holder.exec("COMMIT"); holder.close();
+    const during = { request: roomRequest(database(), id)?.state, claims: admission.liveTurns({}).filter((claim) => claim.requestId === id).length, turns: observe(w, id).turns };
+    await go(w, "owner drain", id);
+    const after = observe(w, id);
+    expect({ took, during, after: { turns: after.turns, row: after.row } }).toEqual({ took: true, during: { request: "queued", claims: 0, turns: 0 }, after: { turns: 1, row: "started" } });
+  } finally { errors.mockRestore(); }
 });

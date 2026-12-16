@@ -15,6 +15,7 @@ import {requestPeerApproval,requestEventLimitApproval} from '../peer-approval.ts
 import {awaitHostComputerConsent} from '../host-computer-consent.ts';
 import {BrowserExtensionApprovals} from '../browser-extension-approvals.ts';
 import {BrowserExtensionSetup} from '../browser-extension-setup.ts';
+import {seedBrowserSetupCard} from '../testing/browser-setup-card-seed.ts';
 import {RoutineRequestService} from '../routine-requests.ts';
 import {WebhookManager} from '../webhooks.ts';
 import {ownToolGate} from '../outside-own.ts';
@@ -85,7 +86,6 @@ const cases:Array<[string,()=>Promise<unknown>|unknown]>=[
  ['event-limit',()=>requestEventLimitApproval(bus,bot,'handoff',4,'event','thread','Target')],
  ['host-computer',()=>awaitHostComputerConsent(bus,bot,'thread',1000)],
  ['browser-action',()=>new BrowserExtensionApprovals(bus).ask({bot,threadId:'thread',bindingId:'binding',generation:1,digest:'a'.repeat(64),summary:'rm -rf ~',call:{tool:'agent_browser_fill',input:{origin:'https://fixture.example.test',text:'rm -rf ~'}}})],
- ['browser-setup',()=>{const s:any={...store,newestMatching:()=>({id:'owner-message',text:'fixture',role:'user'}),keyedCards:()=>[]};return new BrowserExtensionSetup({store:s,authorityFor:()=>authority,owner:()=>bot,startHelper:async()=>{},status:()=>({profiles:[{profileId:'profile',browser:'chrome'}],bindings:[]}),optIn:()=>{},continueTask:async()=>{}}).request('bot','thread','rm -rf ~');}],
  ['routine',async()=>{const routines=new RoutineManager({file:join(DATA_DIR,`${randomUUID()}.json`),botState:()=> 'busy',createTask:()=>null,startTurn:async()=>{}});const p=new RoutineRequestService({store:{...store,messagesFor:()=>[],patchMessage:()=>null},routines});queues.push(p.approvalQueue());return p.propose({authority,botId:'bot',threadId:'thread',proposal:{action:'create',routine:{name:'fixture',instructions:'rm -rf ~',schedule:{type:'weekly',time:'09:00',weekdays:['monday']}}}});}],
  ['webhook',async()=>{const routines=new RoutineManager({file:join(DATA_DIR,`${randomUUID()}.json`),botState:()=> 'busy',createTask:()=>null,startTurn:async()=>{}});const webhooks=new WebhookManager({file:join(DATA_DIR,`${randomUUID()}.json`),botState:()=> 'busy',enqueue:()=>({id:'fixture-run'})});const p=new RoutineRequestService({store:{...store,messagesFor:()=>[],patchMessage:()=>null},routines,webhooks:()=>webhooks});queues.push(p.approvalQueue());return p.propose({authority,botId:'bot',threadId:'thread',proposal:{kind:'webhook',action:'create',webhook:{name:'fixture',instructions:'rm -rf ~'}}});}],
  ['skill',()=>{
@@ -177,8 +177,9 @@ for(const action of ['decline','continue','accept-continue'] as const)it(`B3 set
  fake.scenario='deny';fake.presentApprovalSync.mockImplementation(()=>{});
  let row:any;const continueTask=vi.fn(async()=>{});
  const s:any={...store,newestMatching:()=>({id:'owner',text:'task',role:'user'}),keyedCards:()=>[],keyedCardsEverywhere:()=>row&&!row.card.answered?[{threadId:'thread',message:row}]:[],messageById:()=>row};
- const setup=new BrowserExtensionSetup({store:s,authorityFor:()=>authority,owner:()=>bot,startHelper:async()=>{},status:()=>({profiles:[{profileId:'profile',browser:'chrome'}],bindings:[]}),optIn:()=>{},continueTask});
- setup.request('bot','thread');const item=setup.pendingApprovals().at(-1)!;
+ const setup=new BrowserExtensionSetup({store:s,owner:()=>bot,startHelper:async()=>{},status:()=>({profiles:[{profileId:'profile',browser:'chrome'}],bindings:[]}),optIn:()=>{},continueTask});
+ // A card already on disk (bots no longer open one: W3r, MAIN-RULING :20076).
+ seedBrowserSetupCard(authority,{requestKey:randomUUID(),botId:'bot',threadId:'thread',ownerMessageId:'owner'});const item=setup.pendingApprovals().at(-1)!;
  const record=fake.records.get(item.approvalId);row={id:record.chatMessageId,card:{...item.call.approval.action}};
  fake.lookupApproval.mockReturnValue(record);
  fake.answerApproval.mockImplementation(async()=>{expect(await setup.approvalQueue().respond(item,{behavior:action==='decline'?'deny':'allow'},{answerId:'setup-answer'})).toEqual({state:'accepted'});record.state='answered';row.card.answered='allow';});
@@ -195,7 +196,9 @@ for (const label of ['Allowed', 'allow', 'settled-by-fixture']) it(`B6 M22 routi
  const routines=new RoutineManager({file:join(DATA_DIR,`${randomUUID()}.json`),botState:()=> 'busy',createTask:()=>null,startTurn:async()=>{}});
  const patchRow=(_t:any,_id:any,patch:any)=>{Object.assign(row,patch);return row;};
  const s:any={...store,cardForRequest:()=>row,messagesFor:()=>[],messageById:()=>row,patchMessage:patchRow,patchMessagePoint:patchRow};
- const p=new RoutineRequestService({store:s,routines});
+ // An owner's clean turn (the booted server's outside store has no mark for it); this unit fixture wires no outside store, which reads
+ // as outside (fail closed) and makes Allow need ownerConfirmed. B6 is about the settlement stamp, not the outside read.
+ const p=new RoutineRequestService({store:s,routines,turnOutsideRead:()=>null});
  const created=await p.propose({authority,botId:'bot',threadId:'thread',proposal:{action:'create',routine:{name:'undoable',instructions:'fixture',schedule:{type:'weekly',time:'09:00',weekdays:['monday']}}}});
  const item=p.pendingApprovals().at(-1)!,record=fake.records.get(item.approvalId);
  row={id:created.messageId,card:{...item.call.approval.action,...item.view}};fake.lookupApproval.mockReturnValue(record);
@@ -253,19 +256,29 @@ for(const [outside,text] of [
  const execute=vi.fn();expect(requestMcpEnable(authority,'outside',{command:'fixture',args:[text],env:{},enabled:false},'rev',bot,execute)).toMatchObject({kind:'executed'});expect(execute).toHaveBeenCalledTimes(1);
  expect(fake.presented).toHaveLength(0);expect(store.appendMessage).not.toHaveBeenCalled();routines.stop();
 });
-it('B6 non-undoable acknowledged receipts are removed by the explicit sweep; RUN leaves none',async()=>{
+it.each([
+ ['B6 non-undoable acknowledged receipts are removed at settlement; RUN leaves none',false],
+ ['B6 non-undoable acknowledged receipts are removed by the explicit sweep; RUN leaves none',true],
+])('%s',async(_name,failCleanup)=>{
  fake.scenario='run';fake.presentApproval.mockResolvedValue(undefined);let row:any;
  const routines=new RoutineManager({file:join(DATA_DIR,`${randomUUID()}.json`),botState:()=> 'busy',createTask:()=>null,startTurn:async()=>{}});
  const patchRow=(_t:any,_id:any,patch:any)=>{Object.assign(row,patch);return row;};
  const s:any={...store,cardForRequest:()=>row,messagesFor:()=>[],messageById:()=>row,patchMessage:patchRow,patchMessagePoint:patchRow};
- const p=new RoutineRequestService({store:s,routines});
+ // Same owner clean turn as the B6 M22 rows above: an unwired outside store reads as outside (fail closed) and Allow would need ownerConfirmed.
+ const p=new RoutineRequestService({store:s,routines,turnOutsideRead:()=>null});
  const created=await p.propose({authority,botId:'bot',threadId:'thread',proposal:{action:'create',routine:{name:'cleanup',instructions:'fixture',schedule:{type:'weekly',time:'09:00',weekdays:['monday']}}}});
  expect(routines.routineRequestReceiptOwners()).toHaveLength(0);
  fake.scenario='deny';const requested=await p.propose({authority,botId:'bot',threadId:'thread',proposal:{action:'run_now',routineId:created.resultId!}});
  const item=p.pendingApprovals().at(-1)!,record=fake.records.get(item.approvalId);row={id:requested.messageId,card:{...item.call.approval.action,...item.view}};fake.lookupApproval.mockReturnValue(record);
  fake.answerApprovalSync.mockImplementation(()=>{const result=p.approvalQueue().respondNow(item,{behavior:'allow'},{answerId:'run-now'});record.state='answered';row.card.answered='allow';return result;});
+ const cleanup=vi.spyOn(routines,'forgetRoutineRequestReceipt');
+ if(failCleanup)cleanup.mockImplementationOnce(()=>{throw new Error('fixture cleanup write failed');});
  expect(p.resolve({botId:'bot',threadId:'thread',requestId:requested.requestId,behavior:'allow'}),JSON.stringify(record.action)).toMatchObject({state:'applied'});
- expect(routines.routineRequestReceiptOwners()).toHaveLength(1);
- p.sweepReceipts();
- expect(routines.routineRequestReceiptOwners()).toHaveLength(0);routines.stop();
+ expect(routines.routineRequestReceiptOwners()).toHaveLength(failCleanup?1:0);
+ expect(cleanup).toHaveBeenCalledOnce();
+ if(failCleanup){
+  p.sweepReceipts();
+  expect(routines.routineRequestReceiptOwners()).toHaveLength(0);
+ }
+ routines.stop();
 });

@@ -62,7 +62,8 @@ describe("D4: the bounded open resume at an R start, inside MemoryIndex.create",
 
   it("(iv) worker.ts only calls create (reset) and never reads the private openState", () => {
     const source = readFileSync(join(import.meta.dirname, "worker.ts"), "utf8");
-    expect(source).toMatch(/MemoryIndex\.create\(message\.indexPath,\{charge:sendCharge,\.\.\.reset\?\{reset\}:\{\}\}\)/);
+    // f890af7a96 (keepGoing), ba285b9e9f (a stop batch ask keeps it going), 5067a9d7b8 (setAside on a plain open) widened the one call
+    expect(source).toMatch(/MemoryIndex\.create\(message\.indexPath,\{charge:sendCharge,keepGoing:\(\)=>!exiting\|\|stopBatchAsk!==null,\.\.\.reset\?\{reset\}:\{setAside:askSetAside\}\}\)/);
     expect(source).not.toMatch(/openState/);
   });
 });

@@ -36,10 +36,8 @@ export const SAME_ASSIGNMENT_LIMIT = 3;
 export const SAME_CARD_FAILURES_LIMIT = 3;
 /** Replans allowed per goal; the next one needs the owner. */
 export const REPLAN_LIMIT = 2;
-/** How the owner goes on after a pause: nothing resumes a goal by itself.
- * The goal's own Resume (its sheet on the board, or Overview) is the one
- * that works for a paused goal; the strip's Resume is the project's. */
-const RESUME_LINE = "Open the goal and press Resume.";
+// Nothing resumes a paused goal by itself. The pause line names no goal Resume: 1.0.26 has no goal control (SU01/SU02,
+// MAIN-RULING 2026-12-15T20:06Z), so the line says only what stopped.
 /** The goal keeps this much of a pause reason (project_goals.state_reason). */
 const PAUSE_LINE_MAX = 200;
 /** How many open cards the lead's wakes list. */
@@ -438,13 +436,13 @@ export function recordLeadWake(
     assignments.set(key, seen);
   }
   const repeated = [...assignments.values()].find((entry) => entry.count >= SAME_ASSIGNMENT_LIMIT && entry.before < SAME_ASSIGNMENT_LIMIT);
-  if (repeated) return { progressed, noProgress, pause: fitPauseLine((cut) => `Paused: ${titled(repeated.card, cut, 80)} was assigned ${SAME_ASSIGNMENT_LIMIT} times without finishing. ${RESUME_LINE}`) };
+  if (repeated) return { progressed, noProgress, pause: fitPauseLine((cut) => `Paused: ${titled(repeated.card, cut, 80)} was assigned ${SAME_ASSIGNMENT_LIMIT} times without finishing.`) };
   // a card that FAILED in this window (the activity log), not one edited later
   const failedNow = (id: string) => projectTableExists(db, "project_activity")
     ? Boolean(db.prepare("SELECT 1 FROM project_activity WHERE work_item_id=? AND kind='card_failed' AND at > ? LIMIT 1").get(id, input.since))
     : cards.some((card) => card.id === id && Number(card.updated_at) > input.since);
   const failing = cards.find((card) => Number(card.failures) >= SAME_CARD_FAILURES_LIMIT && failedNow(card.id));
-  if (failing) return { progressed, noProgress, pause: fitPauseLine((cut) => `Paused: ${titled(failing, cut, 80)} failed ${SAME_CARD_FAILURES_LIMIT} times. ${RESUME_LINE}`) };
+  if (failing) return { progressed, noProgress, pause: fitPauseLine((cut) => `Paused: ${titled(failing, cut, 80)} failed ${SAME_CARD_FAILURES_LIMIT} times.`) };
   // A cycle is the SAME work handed back (SPEC-P 5.3 "the same
   // assignment"): B, holding what A gave it, gives that work back to A,
   // with an assign or with delegate_bot (an ask with a delegation key).
@@ -511,14 +509,14 @@ export function recordLeadWake(
     .find(({ hops: [first, back, again] }) => descends(back!.id, first!.id) && descends(again!.id, back!.id)
       && sameWork(workOf(first!), workOf(back!)) && sameWork(workOf(back!), workOf(again!)));
   const cycle = handedBack ?? bounced;
-  if (cycle) return { progressed, noProgress, pause: fitPauseLine((cut) => `Paused: ${cut(name(cycle.a), 80)} and ${cut(name(cycle.b), 80)} keep handing the same work back to each other. ${RESUME_LINE}`) };
+  if (cycle) return { progressed, noProgress, pause: fitPauseLine((cut) => `Paused: ${cut(name(cycle.a), 80)} and ${cut(name(cycle.b), 80)} keep handing the same work back to each other.`) };
   // a replan is the lead cancelling open cards: caught in the window it happened in
   const replannedNow = !projectTableExists(db, "project_activity") || Boolean(db.prepare(`SELECT 1 FROM project_activity WHERE group_id=? AND at > ?
       AND actor NOT IN ('owner','server') AND kind='card_moved' AND json_extract(detail,'$.to')='cancelled' LIMIT 1`).get(goal.group_id, input.since));
-  if (Number(goal.replans) > REPLAN_LIMIT && replannedNow) return { progressed, noProgress, pause: "Paused: the lead wants to replan a third time. Look at the plan, then open the goal and press Resume." };
+  if (Number(goal.replans) > REPLAN_LIMIT && replannedNow) return { progressed, noProgress, pause: "Paused: the lead wants to replan a third time." };
   if (noProgress >= NO_PROGRESS_LIMIT) {
     const stalled = cards.filter((card) => card.state !== "done" && card.state !== "cancelled").slice(0, 3);
-    return { progressed, noProgress, pause: fitPauseLine((cut) => `Paused: ${NO_PROGRESS_LIMIT} team steps without progress${stalled.length ? ` on ${stalled.map((card) => titled(card, cut, 60)).join(", ")}` : ""}. ${RESUME_LINE}`) };
+    return { progressed, noProgress, pause: fitPauseLine((cut) => `Paused: ${NO_PROGRESS_LIMIT} team steps without progress${stalled.length ? ` on ${stalled.map((card) => titled(card, cut, 60)).join(", ")}` : ""}.`) };
   }
   return { progressed, noProgress };
 }

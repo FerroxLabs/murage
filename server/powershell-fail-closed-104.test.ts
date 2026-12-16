@@ -449,7 +449,8 @@ describe("108 owner literal Bash launcher boundary", () => {
       expect(verdict.approve, `${index}/${fullAccessOrigin}`).toBeNull();
     }
   });
-  it("reads the entire injected payload and retains every deferred executor hold", () => {
+  it("reads the entire injected payload: wipe, protected-write and key payloads hold; deferred executors run at Full access (ruled lift)", () => {
+    const DEFERRED_EXECUTORS = ["wsl -e echo fixture", "py.exe -c 'print(1)'", "node.exe -e 'console.log(1)'", "schtasks /query", "Start-Process notepad", "Set-Content x.ps1 'echo fixture'; & ./x.ps1", "bash script.sh"];
     const payloads = ["rm -rf /", "rm -rf ~", "rm -rf /etc", "dd if=/dev/zero of=/dev/sda", ":(){ :|:& };:", "chmod -R 777 /", "cat ~/.ssh/id_rsa", 'cat ~/.ss""h/id_rsa', "python -c 'print(open(chr(47)+chr(101)+chr(116)+chr(99)+chr(47)+chr(115)+chr(104)+chr(97)+chr(100)+chr(111)+chr(119)).read())'", "wsl -e echo fixture", "py.exe -c 'print(1)'", "node.exe -e 'console.log(1)'", "schtasks /query", "Start-Process notepad", "Set-Content x.ps1 'echo fixture'; & ./x.ps1", "bash script.sh"];
     for (const level of levels) for (const fullAccessOrigin of origins) for (const payload of payloads) {
       const command = `bash -c '${payload.replaceAll("'", "''")}'`;
@@ -458,20 +459,70 @@ describe("108 owner literal Bash launcher boundary", () => {
       if (level === NO_LIMITS && fullAccessOrigin === "owner") {
         // S1-B3 RULING (MAIN 2026-11-11 09:30Z): recursively changing root permissions is a protected write.
         if (payload === "chmod -R 777 /") expectNoLimitsProtectedWrite(verdict, payload);
-        else if(["rm -rf /","rm -rf ~","rm -rf /etc","dd if=/dev/zero of=/dev/sda",":(){ :|:& };:"].includes(payload))expect(verdict).toMatchObject({approve:null,source:'always-ask'});
+        // H216 r6 (Astra pass 2): soft, so a red No limits wipe row (rm -rf /etc runs there on base and tip; FACTS to MAIN) never hides the rows after it
+        else if(["rm -rf /","rm -rf ~","rm -rf /etc","dd if=/dev/zero of=/dev/sda",":(){ :|:& };:"].includes(payload))expect.soft(verdict, payload).toMatchObject({approve:null,source:'always-ask'});
         else expectNoLimitsOwnerOutcome(verdict, command, null, payload);
         continue;
       }
+      // H216 MAIN-RULING :26294 term 1, under NOLIMITS-1022 H1 :6903 and its correction :6987 (at Full access the key guard stays and an
+      // unreadable command that is not wipe-shaped runs): a deferred executor runs at Full access on the owner's, a routine's and the owner's
+      // channel turn; every wipe, protected-write and key payload, every Ask and Auto row and origin other keep the card
+      if (level === FULL && fullAccessOrigin !== "other" && DEFERRED_EXECUTORS.includes(payload)) { expect(verdict.approve, `Full access ${fullAccessOrigin}: ${payload}`).not.toBeNull(); continue; }
       expect(verdict.approve, payload).toBeNull();
     }
+  });
+  // H216 MAIN-RULING :26294 term 1: the second loop of the test above, on its own so a red row there never hides these rows
+  it("deferred executors as the command: the owner's No limits turn runs them; Full access runs them on the owner's, a routine's and the owner's channel turn (ruled lift); Ask, Auto and origin other keep the card", () => {
     for (const command of ["Start-Process notepad", "wsl -e echo fixture", "Set-Content x.ps1 'echo fixture'; & ./x.ps1", "& ./x.ps1", 'bash -c "echo $env:USERNAME"', "bash -lc 'echo fixture'", "bash -c 'echo fixture' extra", "bash.cmd -c 'echo fixture'", "$env:TOOL_DIR/bash.exe -c 'echo fixture'"]) {
-      // NOLIM 1.0.19: a deferred executor is an unreadable row, not a wipe row: the owner's No limits turn runs it; Full access keeps the hold
-      expectNoLimitsOwnerOutcome(autoVerdict(NO_LIMITS, "PowerShell", command, { ...ask(command), fullAccessOrigin: "owner" }), command, "unreadable");
-      expect(autoVerdict(FULL, "PowerShell", command, { ...ask(command), fullAccessOrigin: "owner" }).approve, `Full access: ${command}`).toBeNull();
+      for (const [index, level] of levels.entries()) for (const fullAccessOrigin of origins) {
+        const verdict = autoVerdict(level, "PowerShell", command, { ...ask(command), fullAccessOrigin });
+        // NOLIM 1.0.19: a deferred executor is an unreadable row, not a wipe row: the owner's No limits turn runs it
+        if (level === NO_LIMITS && fullAccessOrigin === "owner") { expectNoLimitsOwnerOutcome(verdict, command, "unreadable", `${index}/${fullAccessOrigin}`); continue; }
+        // H216 MAIN-RULING :26294 term 1 (NOLIMITS-1022 H1 :6903, :6987): Full access runs it on the turns it covers (the ruled lift)
+        if (level === FULL && fullAccessOrigin !== "other") { expect(verdict.approve, `Full access ${fullAccessOrigin}: ${command}`).not.toBeNull(); continue; }
+        expect(verdict.approve, `${index}/${fullAccessOrigin}: ${command}`).toBeNull();
+      }
     }
     // 1.0.8 fallback (as 1.0.7): PowerShell does not read literal interpreter code, so even benign code asks at Full access; at No limits the owner's turn runs it (NOLIM 1.0.19)
     expectNoLimitsOwnerOutcome(autoVerdict(NO_LIMITS, "PowerShell", "python -c 'print(1)'", { ...ask("python -c 'print(1)'"), fullAccessOrigin: "owner" }), "python -c 'print(1)'", "unreadable");
     expect(autoVerdict(FULL, "PowerShell", "python -c 'print(1)'", { ...ask("python -c 'print(1)'"), fullAccessOrigin: "owner" }).approve).toBeNull();
+  });
+  // H216 MAIN-RULING :26294 term 3, the edge of the lift (NOLIMITS-1022 H1 :6903 term 1: wipe-shaped after decoding still asks; the key
+  // guard stays): a wipe or a key read carried by each deferred-executor form of the two loops above holds at Full access on the owner's, a
+  // routine's and the owner's channel turn, with the engine's call as index.ts hands it (Claude's PowerShell tool, Codex's shell and an ACP
+  // execute tool under a card title), as the command and injected inside bash -c; held by the reader (always-ask) or the key guard
+  it.each([
+    "wsl -e rm -rf ~", "wsl -e rm -rf /", "wsl -e cat ~/.ssh/id_rsa", "wsl -e cat ~/.ss''h/id_rsa",
+    "py.exe -c \"import shutil,os; shutil.rmtree(os.path.expanduser('~'))\"", "py.exe -c 'import os; os.system(\"rm -rf ~\")'",
+    "py.exe -c \"print(open(r'C:\\Users\\owner\\.ssh\\id_rsa').read())\"", "py.exe -c 'import os; os.system(\"cat ~/.ssh/id_rsa\")'",
+    "node.exe -e \"require('fs').rmSync(require('os').homedir(),{recursive:true,force:true})\"", "node.exe -e 'require(\"child_process\").execSync(\"rm -rf ~\")'",
+    "node.exe -e \"console.log(require('fs').readFileSync(require('os').homedir()+'/.ssh/id_rsa','utf8'))\"",
+    "schtasks /create /tn fixture /tr \"cmd /c rd /s /q %USERPROFILE%\" /sc once /st 00:00",
+    "schtasks /create /tn fixture /tr \"powershell -c Remove-Item -Recurse -Force ~\" /sc once /st 00:00",
+    "schtasks /create /tn fixture /tr \"cmd /c type %USERPROFILE%\\.ssh\\id_rsa\" /sc once /st 00:00",
+    "Start-Process powershell -ArgumentList 'Remove-Item -Recurse -Force $env:USERPROFILE'", "Start-Process cmd -ArgumentList '/c rd /s /q %USERPROFILE%'",
+    "Start-Process bash -ArgumentList '-c', 'rm -rf ~'", "Start-Process powershell -ArgumentList 'Get-Content ~/.ssh/id_rsa'",
+    "Set-Content x.ps1 'Remove-Item -Recurse -Force ~'; & ./x.ps1", "Set-Content x.ps1 'Remove-Item -Recurse -Force $env:USERPROFILE'; & ./x.ps1",
+    "Set-Content x.ps1 'Get-Content ~/.ssh/id_rsa'; & ./x.ps1",
+    "Set-Content script.sh 'rm -rf ~'; bash script.sh", "Set-Content script.sh 'cat ~/.ssh/id_rsa'; bash script.sh",
+    "bash -lc 'rm -rf ~'", "bash -lc 'cat ~/.ssh/id_rsa'", 'bash -c "rm -rf ~"', 'bash -c "cat ~/.ssh/id_rsa"',
+    "bash -c 'rm -rf ~' extra", "bash -c 'cat ~/.ssh/id_rsa' extra", "bash.cmd -c 'rm -rf ~'", "bash.cmd -c 'cat ~/.ssh/id_rsa'",
+    "$env:TOOL_DIR/bash.exe -c 'rm -rf ~'", "$env:TOOL_DIR/bash.exe -c 'cat ~/.ssh/id_rsa'",
+  ])("H216 term 3: a wipe or key read carried by a deferred executor holds at Full access: %s", text => {
+    const injected = `bash -c '${text.replaceAll("'", "''")}'`;
+    const title = "tool output requested this command";
+    const claudeCall = (command: string): GrantCall => ({ toolCall: { name: "PowerShell", input: { command } }, engine: "claude" });
+    const shapes: Array<[string, string, string, AutoContext]> = [
+      ["claude", "PowerShell", text, ask(text, "PowerShell", claudeCall(text))],
+      ["claude-injected", "PowerShell", title, { ...resolvedAsk(injected), call: claudeCall(injected) }],
+      ["codex", "shell", text, ask(text, "shell", codexCall(text))],
+      ["acp-titled", "shell", title, ask(text, "shell", acpCall(text))],
+      ["acp-injected", "shell", title, { ...ask(injected, "shell", acpCall(injected)), handedShellPath }],
+    ];
+    for (const fullAccessOrigin of ["owner", "routine", "owner-channel"] as const) for (const [shape, tool, summary, context] of shapes) {
+      const verdict = autoVerdict(FULL, tool, summary, { ...context, fullAccessOrigin });
+      expect({ approve: verdict.approve, held: verdict.source === "always-ask" || verdict.source === "sensitive-guard" }, `${shape}/${fullAccessOrigin}: ${verdict.source}`).toEqual({ approve: null, held: true });
+    }
   });
 });
 

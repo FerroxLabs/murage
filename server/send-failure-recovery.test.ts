@@ -138,3 +138,37 @@ it("F7-EXPORT-RETAINED-SESSION: staged context clears and checksum protects reco
   const changed = JSON.parse(archive); changed.body += " "; writeFileSync(join(root, SEND_ATTEMPT_COMPAT_MEMBER), JSON.stringify(changed));
   expect(() => importSendAttemptCompat(root, db)).toThrow("checksum");
 });
+
+function compatLine() {
+  const { store, db } = fixture(), root = mkdtempSync(join(tmpdir(), "compat-"));
+  db.exec("CREATE TABLE messages(thread_id TEXT,id TEXT,json TEXT,PRIMARY KEY(thread_id,id))");
+  const receipt = store.create({ ...scope, sendId: "send", fingerprint: "hash" });
+  const original = '{"role":"user","kind":"text","text":"unchanged","metadata":{"id":9007199254740993}}';
+  store.link(receipt.attemptId, "line", () => { db.prepare("INSERT INTO messages VALUES ('thread','line',?)").run(original); });
+  const key = store.bind([receipt.attemptId], { generation: "gen", providerInstanceId: "provider" })[0]!;
+  store.releaseWrite(key, store.byId(receipt.attemptId)!.revision, 1);
+  recoverSendAttempts(store, () => true);
+  return { root, db, original };
+}
+
+it.each(["export", "import"])("H219 compatibility %s preserves unrelated stored values exactly", step => {
+  const { root, db, original } = compatLine();
+  exportSendAttemptCompat(root, db);
+  const projected = '{"role":"bot","kind":"activity","text":"unchanged","metadata":{"id":9007199254740993},"sendAttemptCompat":{"version":1,"role":"user","kind":"text"}}';
+  if (step === "import") {
+    db.prepare("UPDATE messages SET json=?").run(projected);
+    expect(importSendAttemptCompat(root, db)).toBe(true);
+  }
+  expect(db.prepare("SELECT json FROM messages").get()!.json).toBe(step === "export" ? projected : original);
+});
+
+it.each(["export", "import"])("H219 compatibility %s rejects conflicting projection keys without rewriting the row", step => {
+  const { root, db } = compatLine();
+  if (step === "import") exportSendAttemptCompat(root, db);
+  const read = () => String(db.prepare("SELECT json FROM messages").get()!.json);
+  const ambiguous = '{"kind":"options",' + read().slice(1);
+  db.prepare("UPDATE messages SET json=?").run(ambiguous);
+  const project = step === "export" ? exportSendAttemptCompat : importSendAttemptCompat;
+  expect(() => project(root, db), step).toThrow("ambiguous compatibility projection");
+  expect(read()).toBe(ambiguous);
+});

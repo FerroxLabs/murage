@@ -300,10 +300,11 @@ export function TeamMapPage() {
             </div>
           ) : (
             <div className="mt-2.5 space-y-3">
-              <div className="rounded-xl border border-dashed border-hairline bg-panel px-4 py-3 text-[12.5px] leading-relaxed text-ink-secondary">
+              {/* H105: no Chief is a fact only once the roster has answered */}
+              {state.hydrated && <div className="rounded-xl border border-dashed border-hairline bg-panel px-4 py-3 text-[12.5px] leading-relaxed text-ink-secondary">
                 No Chief of Staff yet. Open an agent's profile, set its Role to Chief of Staff, and it takes the
                 top of this chart; team leaders and individual assistants report to it.
-              </div>
+              </div>}
               <div className="grid grid-cols-[repeat(auto-fit,minmax(280px,1fr))] items-start gap-4">{branches}</div>
             </div>
           )}

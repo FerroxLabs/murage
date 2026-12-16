@@ -37,8 +37,9 @@ const connect = async () => {
   headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
 };
 const features = async (f: Record<string, boolean>) => { expect((await api("PATCH", "/api/config", { features: f })).status).toBe(200); };
-/** The door's phone envelope (companion/src/phone-door.ts phoneForwardHeaders), ask scope, and the jobs scope. */
-const askEnv = (deviceId: string, gen = 1): Record<string, string> => ({ "x-test-bare-loopback": "1", "x-murage-door-token": DOOR, "x-murage-phone-device": deviceId, "x-murage-phone-scope": "ask", "x-murage-phone-ask-gen": String(gen) });
+/** The door's phone envelope (companion/src/phone-door.ts phoneForwardHeaders), ask scope, and the jobs scope. An owner-paired phone's ask
+ * envelope carries the paired-profile proof (phone-door.ts phoneAskHeaders; without it a share or ask is refused, q1026-h122-transcript M4). */
+const askEnv = (deviceId: string, gen = 1): Record<string, string> => ({ "x-test-bare-loopback": "1", "x-murage-door-token": DOOR, "x-murage-phone-device": deviceId, "x-murage-phone-scope": "ask", "x-murage-phone-ask-gen": String(gen) , "x-murage-paired-profile": DOOR });
 const jobsEnv = (deviceId: string): Record<string, string> => ({ "x-test-bare-loopback": "1", "x-murage-door-token": DOOR, "x-murage-phone-device": deviceId, "x-murage-phone-scope": "jobs" });
 const companion = { "x-test-bare-loopback": "1", "x-murage-companion": "1", "x-murage-companion-token": DOOR };
 const quiet = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -524,6 +525,8 @@ posixOnly("share and ask, flags on, end to end (S44)", () => {
       const paths = tagPaths(line.text);
       expect(paths).toHaveLength(2);
       expect(paths.every((p) => existsSync(p))).toBe(true);
+      // A recovered line can be visible while the engine is still preparing its next prompt.
+      await settle(bot.threadId, 2);
       const turn = runs(bot.threadId).find((row) => String(row.text).includes("queued across a restart"))!;
       expect(turn).toBeDefined();
       expect(turn.phoneJobs).toBeUndefined();

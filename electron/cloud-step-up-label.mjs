@@ -150,6 +150,22 @@ export const STEP_UP_LABELS = Object.freeze([
   { methods: ["POST"], path: rx(`/api/webhooks/${ID}/(?:rotate|test)`), label: "Change an external trigger's key or test the trigger" },
   { methods: ["POST"], path: rx(`/api/connectors/${ID}/authorize`), label: "Connect an app" },
   { methods: ["DELETE"], path: rx(`/api/connectors/${ID}(?:/accounts/[A-Za-z0-9][A-Za-z0-9_-]{0,127})?`), label: "Disconnect an app" },
+
+  // 1.0.26 owner actions.
+  { methods: ["POST"], path: rx(`/api/groups/${ID}/project/limit`), label: "Keep or remove this project’s limit" },
+  { methods: ["POST"], path: rx(`/api/groups/${ID}/project/update-ask`), label: "Choose whether bots can change files in the project folder without asking" },
+  { methods: ["POST"], path: rx(`/api/groups/${ID}/tasks/${ID}/move`), label: "Move a conversation to another project" },
+  { methods: ["POST"], path: rx(`/api/threads/${ID}/requests/[^/]+/retry-delivery`), label: "Send your saved approval answer again" },
+  { methods: ["POST"], path: rx("/api/backup/run"), label: "Start a backup now" },
+  { methods: ["POST"], path: rx("/api/backup/before-update"), label: "Back up before updating Murage" },
+  { methods: ["POST"], path: rx("/api/backup/stop"), label: "Stop the running backup" },
+  { methods: ["POST"], path: rx("/api/automatic-notice"), label: "Confirm your choice about Automatic mode" },
+  { methods: ["POST"], path: rx("/api/mailbox/sealed/read"), label: "Open a sealed conversation on this computer" },
+  { methods: ["POST"], path: rx("/api/mailbox/sealed/media"), label: "Open a file from a sealed conversation on this computer" },
+  { methods: ["POST"], path: rx("/api/connectors/recovery/retry"), label: "Try to restore access to your connected apps" },
+  { methods: ["POST"], path: rx(`/api/threads/${ID}/continue`), label: "Continue this conversation in a new chat" },
+  { methods: ["POST"], path: rx("/api/chief-transfer"), label: "Hand over the Chief role and its connected channels" },
+  { methods: ["POST"], path: rx(`/api/bots/${ID}/held-continuations/${ID}/dismiss`), label: "Dismiss a paused step that can’t continue" },
 ]);
 
 export const FALLBACK_LABEL = "Make a change on your Cloud home";

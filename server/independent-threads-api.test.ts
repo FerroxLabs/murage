@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { connect, type Socket } from "node:net";
+import { availableParallelism } from "node:os";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,6 +28,7 @@ beforeAll(async()=>{
     const fs=await import('node:fs');const path=await import('node:path');
     const file=path.join(process.env.MURAGE_DATA_DIR,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
     cfg.instances.second={...cfg.instances.verification,displayName:'Second isolated account',environment:{FAKE_CLAUDE_DUMP:path.join(process.env.MURAGE_DATA_DIR,'second-dump.json')}};
+    cfg.instances.hang={...cfg.instances.verification,displayName:'Holding fixture account',environment:{...(cfg.instances.verification.environment??{}),FAKE_CLAUDE_MODE:'hang'}};
     const acp=(name)=>path.join(process.env.MURAGE_DATA_DIR,'close-confirmed-'+name);
     const {installCliStopGate}=await import(${JSON.stringify(new URL("./testing/cli-stop-gate.ts",import.meta.url).href)});
     installCliStopGate('working-folder-close-fixture',acp('gate'),acp('host-engine-pid'));
@@ -179,6 +181,63 @@ it("starts a due routine in a free thread slot while another thread on its bot i
     await api("DELETE",`/api/routines/${routine.id}`);
   }
 },30000);
+// H60 (sticky follow-ups, slot half): the owner's own message never waits behind bot work. Three routine runs hold
+// all three threads of the bot; the owner's send is accepted and reaches the engine while all three still run.
+it("starts the owner's own message at once while routine runs hold all three threads of its bot",async()=>{
+  const bot=await create();
+  const runs:{routine:any,runId:string}[]=[];
+  try{
+    for(const n of [1,2,3]){
+      const {routine,runId}=await routineOn(bot.id,`Busy routine ${n}`,`__fixture_hold_authority__ dsh-busy-routine-${n}`);
+      runs.push({routine,runId});
+      await expect.poll(()=>dumped(`dsh-busy-routine-${n}`),{timeout:15000}).toBe(true);
+    }
+    for(const {runId} of runs)expect((await routineRun(runId)).status).toBe("running");
+    const sent=await api("POST",`/api/bots/${bot.id}/messages`,{threadId:bot.first,text:"dsh-owner-now"});
+    expect(sent.status).toBe(202);
+    await expect.poll(()=>dumped("dsh-owner-now"),{timeout:10000}).toBe(true);
+    expect((await taskState(bot.id,bot.first)).waitingFor).toBeUndefined();
+    for(const {runId} of runs)expect((await routineRun(runId)).status).toBe("running");
+  }finally{
+    await api("POST",`/api/bots/${bot.id}/interrupt`,{threadId:bot.first});
+    for(const {routine,runId} of runs){await api("POST",`/api/routine-runs/${runId}/cancel`);await api("DELETE",`/api/routines/${routine.id}`);}
+  }
+},60000);
+// H60 W-S2: the install-wide automatic-run cap (routines.ts automatic cap, index.ts maxConcurrentAutomaticRuns) is for
+// webhook/schedule runs only. Webhook deliveries on separate bots (a holding engine: a webhook prompt ends in its fenced
+// event, so the last-line hold marker cannot fire) fill it until one more is held queued; the owner's own
+// send on a free thread of a cap-holding bot is still accepted and reaches the engine, and the cap stays full around it.
+it("starts the owner's own message at once while webhook runs fill the install-wide automatic cap",async()=>{
+  const hooks:string[]=[],started:{botId:string,runId:string}[]=[];let held:{runId:string}|undefined,owner:{botId:string,threadId:string}|undefined;
+  try{
+    for(let n=1;n<=17&&!held;n++){
+      const bot=(await api("POST","/api/bots",{name:`Cap fixture ${n}`,modelSelection:{instanceId:"hang",model:modelOne}})).body.bot;
+      expect((await api("PATCH",`/api/bots/${bot.id}`,{computer:"off",browser:false,composio:false})).status).toBe(200);
+      const hook=(await api("POST","/api/webhooks",{name:`Cap hook ${n}`,prompt:`__fixture_hold_authority__ dsh-cap-${n}`,botId:bot.id,runOn:"ember"})).body.webhook;
+      expect(hook?.id).toBeTruthy();hooks.push(hook.id);
+      const fired=await api("POST",`/api/webhooks/${hook.id}/test`);expect(fired.status).toBe(202);
+      const runId=fired.body.runId as string;
+      const ran=await expect.poll(()=>dumped(`dsh-cap-${n}`),{timeout:8000}).toBe(true).then(()=>true,()=>false);
+      if(ran){expect((await routineRun(runId))).toMatchObject({status:"running",triggerSource:"webhook"});started.push({botId:bot.id,runId});}
+      else held={runId};
+    }
+    // the cap is full: every earlier webhook run still runs and the last delivery, alone on its own idle bot, is held
+    expect(held).toBeDefined();expect(started.length).toBe(Math.max(2,Math.min(8,Math.floor(availableParallelism()/2))));
+    expect((await routineRun(held!.runId))).toMatchObject({status:"queued",triggerSource:"webhook"});
+    const target=started[0]!.botId;
+    const free=(await api("POST",`/api/bots/${target}/tasks`,{title:"Owner thread"})).body.task;owner={botId:target,threadId:free.threadId};
+    const sent=await api("POST",`/api/bots/${target}/messages`,{threadId:free.threadId,text:"dsh-owner-over-cap"});
+    expect(sent.status).toBe(202);
+    await expect.poll(()=>dumped("dsh-owner-over-cap"),{timeout:10000}).toBe(true);
+    expect((await taskState(target,free.threadId)).waitingFor).toBeUndefined();
+    for(const {runId} of started)expect((await routineRun(runId)).status).toBe("running");
+    expect((await routineRun(held!.runId)).status).toBe("queued");
+  }finally{
+    if(owner)await api("POST",`/api/bots/${owner.botId}/interrupt`,{threadId:owner.threadId});
+    for(const {runId} of [...started,...(held?[held]:[])])await api("POST",`/api/routine-runs/${runId}/cancel`);
+    for(const id of hooks)await api("DELETE",`/api/webhooks/${id}`);
+  }
+},180000);
 it("queues a routine visibly for a free slot while three threads run, then runs it with its record and notification",async()=>{
   const bot=await create();
   expect((await api("PATCH",`/api/bots/${bot.id}`,{notifications:true})).status).toBe(200);

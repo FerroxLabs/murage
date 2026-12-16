@@ -778,7 +778,7 @@ class Work {
     const line = stmt(this.db, "SELECT lsn FROM memory_line_lineage WHERE thread_no=? AND message_id=?").get(no, messageId);
     if (!line) return undefined;
     const from = Number(line.lsn);
-    const firstRow = stmt(this.db, "SELECT m.role AS role,m.at AS at,json_extract(m.json,'$.parentId') AS parent FROM memory_line_lineage l JOIN messages m ON m.thread_id=?1 AND m.id=l.message_id WHERE l.thread_no=?2 AND l.lsn=?3");
+    const firstRow = stmt(this.db, "SELECT m.role AS role,m.at AS at,CASE WHEN json_valid(m.json) THEN json_extract(m.json,'$.parentId') END AS parent FROM memory_line_lineage l JOIN messages m ON m.thread_id=?1 AND m.id=l.message_id WHERE l.thread_no=?2 AND l.lsn=?3");
     const parentAt = stmt(this.db, "SELECT at FROM messages WHERE thread_id=? AND id=?");
     const began = new Map<number, boolean>();
     const turnBeganBefore = (turnLsn: number): boolean => {
@@ -864,7 +864,7 @@ class Work {
   private seedHidden(): boolean {
     if (this.c.top === 0) return true;
     const from = Number(this.key() || this.c.low - 1);
-    const rows = stmt(this.db, "SELECT rowid AS r,thread_id AS t,id,json_extract(json,'$.withheldFromBots') AS w FROM messages WHERE rowid>? AND rowid<=? ORDER BY rowid LIMIT ?").all(from, this.c.top, SEED_BATCH);
+    const rows = stmt(this.db, "SELECT rowid AS r,thread_id AS t,id,CASE WHEN json_valid(json) THEN json_extract(json,'$.withheldFromBots') END AS w FROM messages WHERE rowid>? AND rowid<=? ORDER BY rowid LIMIT ?").all(from, this.c.top, SEED_BATCH);
     for (const row of rows) {
       const flag = row.w;
       // "checking" was a transient hold (nothing withdrawn); true and "forgotten" are the owner's or the judge's withdrawal
@@ -1022,7 +1022,7 @@ export function lineageDowngradeSlice(db: DatabaseSync, options: { budgetMs?: nu
     if (c.hw !== state.hw || c.gen !== state.gen) c = { step: 0, thread: "", lsn: 0, key: "", ...state, prev: c.prev };
     const upgradeLsn = Number(stmt(db, "SELECT value FROM memory_lineage_lsn_meta WHERE key='lineage_upgrade_lsn'").get()?.value ?? 1);
     const over = () => now() >= deadline;
-    const hide = (thread: string, id: string) => stmt(db, "UPDATE messages SET json=json_set(json,'$.withheldFromBots',json('true')) WHERE thread_id=? AND id=? AND role<>'user' AND (json_extract(json,'$.withheldFromBots') IS NULL OR json_extract(json,'$.withheldFromBots')='checking')").run(thread, id);
+    const hide = (thread: string, id: string) => stmt(db, "UPDATE messages SET json=json_set(json,'$.withheldFromBots',json('true')) WHERE thread_id=? AND id=? AND role<>'user' AND json_valid(json) AND (json_extract(json,'$.withheldFromBots') IS NULL OR json_extract(json,'$.withheldFromBots')='checking')").run(thread, id);
     outer: while (c.step < DOWN_STEPS) {
       if (c.step === 0) {
         // generated lines 1.0.2 wrote: the unprovable root set, thread by thread (a primary-key range per thread)

@@ -13,7 +13,7 @@ import { countControlSource, sendCountCommand } from "./testing/bounded-reads.ts
 const instrumentation = `
   const fs=await import('node:fs'),path=await import('node:path');
   const {Store}=await import(${JSON.stringify(fileURLToPath(new URL("./store.ts", import.meta.url)))});
-  const views=await import(${JSON.stringify(fileURLToPath(new URL("./memory/recall-view.ts", import.meta.url)))});
+  const {bootSettled}=await import(${JSON.stringify(fileURLToPath(new URL("./after-listen.ts", import.meta.url)))});
   const {flushCoalesced}=await import(${JSON.stringify(fileURLToPath(new URL("./atomic.ts", import.meta.url)))});
   const dir=process.env.MURAGE_DATA_DIR;let store,armed=null,active=null,phase='turn',sameTasks=false,sawCompletion=false,held;
   const count=(kind)=>{if(active){active[phase][kind]++;if(kind==='indices'){const stack=String(new Error().stack).split('\\n').slice(2,6).join(' | ');active.stacks[stack]=(active.stacks[stack]??0)+1;}}};
@@ -32,12 +32,12 @@ const instrumentation = `
     try{result=patch.call(this,id,change,...args);}finally{phase=before;sameTasks=bot.tasks===tasks;sawCompletion=true;fs.writeFileSync(path.join(dir,'patch-settled.json'),'true');}
     return result;
   };
-  ${countControlSource(`(c)=>{
-    if(c.recallPrepare){for(let pass=0;pass<2;pass++){for(const b of store.bots)for(const flag of [false,true])views.prepareRecallContextSync(b.id,b.threadId,store,flag);for(const g of store.groups)for(const id of g.memberIds)for(const flag of [false,true])views.prepareRecallContextSync(id,g.threadId,store,flag);}fs.writeFileSync(path.join(dir,'recall-prepared.json'),'true');}
-    if(c.prepare){for(const bot of store.bots){bot.tasks=wrap(bot.tasks);store.taskActivityCounts?.(bot);store.threadIdsForBot?.(bot.id);store.threadHolder?.(bot.threadId);}store.finishSharingBoot();for(const b of store.bots)for(const flag of [false,true])views.prepareRecallContextSync(b.id,b.threadId,store,flag);for(const g of store.groups)for(const id of g.memberIds)for(const flag of [false,true])views.prepareRecallContextSync(id,g.threadId,store,flag);fs.writeFileSync(path.join(dir,'patch-prepared.json'),'true');}
+  ${countControlSource(`(c)=>{const failed=error=>fs.writeFileSync(path.join(dir,'patch-control-error.txt'),String(error?.stack??error));try{
+    if(c.recallPrepare)void bootSettled().then(()=>{if(store.bots.length)fs.writeFileSync(path.join(dir,'recall-prepared.json'),'true');}).catch(failed);
+    if(c.prepare){for(const bot of store.bots){bot.tasks=wrap(bot.tasks);store.taskActivityCounts?.(bot);store.threadIdsForBot?.(bot.id);store.threadHolder?.(bot.threadId);}store.finishSharingBoot();void bootSettled().then(()=>fs.writeFileSync(path.join(dir,'patch-prepared.json'),'true')).catch(failed);}
     if(c.arm){const bot=store.bot(c.arm);armed=c.arm;held=bot.tasks;sawCompletion=false;active={turn:{indices:0,objects:0,arrays:0},patch:{indices:0,objects:0,arrays:0},persistence:{indices:0,objects:0,arrays:0},subscribers:{indices:0,objects:0,arrays:0},stacks:{}};fs.writeFileSync(path.join(dir,'patch-armed.json'),JSON.stringify({tasks:bot.tasks.length}));}
     if(c.finish){flushCoalesced();const bot=store.bot(armed),counts=active;active=null;armed=null;fs.writeFileSync(path.join(dir,'patch-counts.json'),JSON.stringify({...counts,sameTasks:sameTasks&&bot.tasks===held,sawCompletion,unread:bot.unread,busy:!!bot.busy}));}
-  }`)}
+  }catch(error){failed(error);}}`)}
 `;
 
 let fixture: VerificationServer;
@@ -47,6 +47,7 @@ const api = async (method: string, path: string, body?: unknown) => {
   return { status: response.status, body: await response.json() as any };
 };
 const file = (name: string) => join(fixture.info.dataDir, name);
+const controlError = () => existsSync(file("patch-control-error.txt")) ? readFileSync(file("patch-control-error.txt"), "utf8") : "";
 type Room = { botId: string; groupId: string; threadId: string };
 const rooms: Room[] = [];
 beforeAll(async () => {
@@ -72,26 +73,34 @@ beforeAll(async () => {
   headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": (await api("GET", "/api/desktop-secret")).body.secret };
   // Let instrumentation discover this process's Store without altering the fixture's tasks.
   expect((await api("PATCH", `/api/bots/${rooms[0].botId}`, { description: "Fixture" })).status).toBe(200);
-  // Complete structural maintenance before the existing one-second instrumentation handshake is measured.
+  // The handshake answers once the booted Store is seen and start-up work has settled (after-listen.ts bootSettled), so that work is
+  // not measured; 1.0.25 deleted the recall view, the turn reads the single index (index.ts:4062-4064).
   sendCountCommand(fixture.info.dataDir,{recallPrepare:true});
-  await vi.waitFor(()=>expect(existsSync(file("recall-prepared.json"))).toBe(true),{timeout:20_000});
+  await vi.waitFor(()=>expect(controlError()||existsSync(file("recall-prepared.json"))).toBeTruthy(),{timeout:20_000});
+  expect(controlError(), "control command threw in the server").toBe("");
 }, 120_000);
 afterAll(async () => { await fixture?.close(); });
 
 it("the complete room turn does equal task work at 50 and 5,000 tasks", async () => {
   sendCountCommand(fixture.info.dataDir, { prepare: true });
-  await expect.poll(() => existsSync(file("patch-prepared.json"))).toBe(true);
+  await expect.poll(() => controlError() || existsSync(file("patch-prepared.json"))).toBeTruthy();
+  expect(controlError(), "control command threw in the server").toBe("");
   // Warm lookup and presentation indexes, as boot does, before measuring a turn.
   expect((await api("GET", "/api/bots?messages=0")).status).toBe(200);
   const counts: any[] = [];
   for (const [i, room] of rooms.entries()) {
+    writeFileSync(file("patch-armed.json"), "null");
     sendCountCommand(fixture.info.dataDir, { arm: room.botId });
-    await expect.poll(() => existsSync(file("patch-armed.json")) && JSON.parse(readFileSync(file("patch-armed.json"), "utf8")).tasks, { timeout: 10_000 }).toBe([50, 5_000][i]);
+    await expect.poll(() => controlError() || JSON.parse(readFileSync(file("patch-armed.json"), "utf8")), { timeout: 10_000 }).toBeTruthy();
+    expect(controlError(), "control command threw in the server").toBe("");
+    expect(JSON.parse(readFileSync(file("patch-armed.json"), "utf8")).tasks).toBe([50, 5_000][i]);
     expect((await api("POST", `/api/groups/${room.groupId}/messages`, { text: "hello" })).status).toBe(202);
     await expect.poll(() => existsSync(file("patch-settled.json")) && readFileSync(file("patch-settled.json"), "utf8") === "true", { timeout: 60_000 }).toBe(true);
     sendCountCommand(fixture.info.dataDir, { finish: true });
-    await expect.poll(() => existsSync(file("patch-counts.json")) ? JSON.parse(readFileSync(file("patch-counts.json"), "utf8")) : null, { timeout: 60_000 }).toMatchObject({ unread: true, busy: false, sawCompletion: true });
+    await expect.poll(() => controlError() || (existsSync(file("patch-counts.json")) ? JSON.parse(readFileSync(file("patch-counts.json"), "utf8")) : null), { timeout: 60_000 }).toBeTruthy();
+    expect(controlError(), "control command threw in the server").toBe("");
     const result = JSON.parse(readFileSync(file("patch-counts.json"), "utf8"));
+    expect(result).toMatchObject({ unread: true, busy: false, sawCompletion: true });
     counts.push(result);
     // A second sample must come from the next real completion, not the first result.
     writeFileSync(file("patch-counts.json"), "null");

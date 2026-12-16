@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database, memoryHoldCode, transaction } from "../database.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
+import { stopWalMaintenance } from "../wal-maintenance.ts";
 import { beginWrite, endWrite, undoWrite } from "../write-tx.ts";
 import {
   adoptWorker, armDeadline, commitNotice, deadlineOf, declarePresentationWriter, disarmDeadline, errorClass, expectAck, LostWakeError, memoVersion, onWake,
@@ -266,6 +267,9 @@ describe("the installer runs on every open (design 3.1, M0)", () => {
   it("adds, drops and edits no persisted object: sqlite_schema of the file is text-equal before and after the bus has worked", async () => {
     let db = database();
     closeDatabase();
+    // the file is read only once every connection has left it: closeDatabase() leaves the checkpointer's to end on its worker thread
+    // (database.ts closeDatabase -> void stopWalMaintenance()), and that last close checkpoints under the file's exclusive lock
+    await stopWalMaintenance();
     const file = join(DATA_DIR, "messages.db");
     const schema = () => { const raw = new DatabaseSync(file, { readOnly: true }); try { return JSON.stringify(raw.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name").all()); } finally { raw.close(); } };
     const before = schema();
@@ -276,6 +280,7 @@ describe("the installer runs on every open (design 3.1, M0)", () => {
     await turns();
     expect(Number(db.prepare("SELECT count(*) AS n FROM temp.sqlite_schema WHERE name LIKE 'mem\\_%' ESCAPE '\\'").get()!.n)).toBeGreaterThan(15);
     closeDatabase();
+    await stopWalMaintenance();
     expect(schema()).toBe(before);
   });
 });

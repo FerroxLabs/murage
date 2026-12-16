@@ -347,6 +347,7 @@ export const KNOWN_FRAME_KINDS = [
   "project.strip",
   "sidebar.order",
   "inbox.changed",
+  "chief-transfer",
   "emailStatus",
   "learning.flux-sent",
   "learning.remembered",
@@ -451,6 +452,9 @@ export function frameSubject(payload: Record<string, unknown>): FrameSubject {
     // Content-free: tells the owner's desktop the Inbox changed. Nothing to leak,
     // and nothing a phone or browser would use, so it stays off the scoped streams.
     case "inbox.changed":
+      return { scope: "desktop" };
+    // CHIEF-TRANSFER: names the bots and chat apps of a hand-over, so the owner's desktop stream only (never a guest, channel or agent audience).
+    case "chief-transfer":
       return { scope: "desktop" };
     // Content-free ({kind} only): any app reads email status again when it lands; a stream without status access gets a 403 and keeps its last status.
     case "emailStatus":
@@ -585,7 +589,13 @@ export function visibleToCompanion(store: VisibilityStore, subject: FrameSubject
 /** The configuration a surface that is not the desktop is shown: the same
  * configured-or-not answers, without the owner's email or the VPS address
  * (GET /api/config and the `config` frame; 0.1.61 audit round 2). */
-export function scopedConfig<T extends { profile?: unknown; vps?: unknown }>(config: T): T {
+export function withProfileSubject<T extends { profile?: unknown }>(config: T, subject?: string): T {
+  return subject && config.profile && typeof config.profile === "object"
+    ? { ...config, profile: { ...config.profile, subject } }
+    : config;
+}
+
+export function scopedConfig<T extends { profile?: unknown; vps?: unknown }>(config: T, subject?: string): T {
   // Named, not subtracted: a field added to either object later stays home
   // until someone decides a phone should see it (Kimi round 3, L3).
   const out: Record<string, unknown> = { ...config };
@@ -597,12 +607,14 @@ export function scopedConfig<T extends { profile?: unknown; vps?: unknown }>(con
   }
   if (config.profile && typeof config.profile === "object") out.profile = { name: (config.profile as { name?: unknown }).name ?? "", email: "" };
   if (config.vps && typeof config.vps === "object") out.vps = { configured: (config.vps as { configured?: unknown }).configured === true, sshAlias: "" };
-  return out as T;
+  return withProfileSubject(out as T, subject);
 }
 
 /** A `config` frame as a scoped stream receives it; any other frame as is. */
-export function scopedConfigFrame(frame: string): string {
+export function scopedConfigFrame(frame: string, subject?: string, scoped = true): string {
+  if (!scoped && !subject) return frame;
   const match = /^(id: [^\n]*\n)?data: (.*)\n\n$/s.exec(frame);
   if (!match || !match[2].startsWith('{"kind":"config"')) return frame;
-  return `${match[1] ?? ""}data: ${JSON.stringify(scopedConfig(JSON.parse(match[2]) as Record<string, unknown>))}\n\n`;
+  const config = JSON.parse(match[2]) as Record<string, unknown>;
+  return `${match[1] ?? ""}data: ${JSON.stringify(scoped ? scopedConfig(config, subject) : withProfileSubject(config, subject))}\n\n`;
 }

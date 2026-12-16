@@ -5,13 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ts from "typescript";
 import { expect, it, vi } from "vitest";
-import { RoutineManager, type RoutineRun } from "./routines.ts";
+import type { RoutineManager as RoutineManagerType, RoutineRun } from "./routines.ts";
 import type { Store } from "./store.ts";
-import { MAILBOX_PLACEHOLDER } from "./mailbox/projection.ts";
-import { pageChats, chatSearchRows, type ChatSource, type ChatFilters } from "./chat-list.ts";
-import { directRoutineHistoryFixture, historyInside, HISTORY_NOW } from "./testing/routine-history-fixture.ts";
-import { measureHistoryWork } from "./testing/routine-history-work.ts";
-import { removeTempDirSync } from "./testing/cleanup.ts";
+import type { ChatSource, ChatFilters } from "./chat-list.ts";
 
 // Same journal open/fsync boundaries as routine-journal-crash.test.ts. Capture the
 // durable files at the fault, before the surviving manager can reconcile them.
@@ -32,6 +28,19 @@ vi.mock("node:fs", async original => {
     closeSync: (fd: number) => { historyFault.files.delete(fd); return fs.closeSync(fd); },
   };
 });
+// server/testing/setup.ts preloads message-db.ts, whose store.ts -> bot-create-rollback.ts imports routine-runs-journal.ts (since
+// aaf1e5e35c), and atomic.ts -> counted-fs.ts: those copies bound the real node:fs and counted-fs before this file's mocks, so no fault or
+// meter here reached the journal. A fresh module graph binds the mocks (setup settles every copy, testing/setup.ts).
+vi.resetModules();
+const { RoutineManager } = await import("./routines.ts");
+type RoutineManager = RoutineManagerType;
+const { MAILBOX_PLACEHOLDER } = await import("./mailbox/projection.ts");
+const { pageChats, chatSearchRows } = await import("./chat-list.ts");
+const { directRoutineHistoryFixture, historyInside, HISTORY_NOW } = await import("./testing/routine-history-fixture.ts");
+const { measureHistoryWork } = await import("./testing/routine-history-work.ts");
+const { removeTempDirSync } = await import("./testing/cleanup.ts");
+const { senderWithheld } = await import("./transcript-page.ts");
+const { UNTITLED_TASK } = await import("./store.ts");
 
 // Independent pre-H1 computation. Preserve this even after the old function is deleted.
 function oldMap(manager: RoutineManager) {
@@ -53,9 +62,12 @@ function oldMap(manager: RoutineManager) {
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
 const ast = ts.createSourceFile("index.ts", source, ts.ScriptTarget.Latest, true);
 const declarations = ast.statements.filter((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node)
-  && ["chatSource", "chatRoutineRuns"].includes(node.name?.text ?? "")).map(node => node.getText(ast)).join("\n");
+  && ["chatSource", "chatRoutineRuns", "taskTitles"].includes(node.name?.text ?? "")).map(node => node.getText(ast)).join("\n");
 const body = ts.transpileModule(`let chatRoutineRunCache: any = null;\n${declarations}\nreturn chatSource(desktop);`, { compilerOptions: { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.None } }).outputText;
-const currentSource = new Function("routines", "store", "desktop", body) as (manager: RoutineManager, store: Pick<ChatSource, "bots" | "groups" | "lastActivityAt"> & Pick<Store, "isMailboxSealed">, desktop: boolean) => ChatSource;
+function currentSource(manager: RoutineManager, store: Pick<ChatSource, "bots" | "groups" | "lastActivityAt"> & Pick<Store, "isMailboxSealed">, desktop: boolean): ChatSource {
+  return readChatSource(manager, store, desktop, senderWithheld, UNTITLED_TASK);
+}
+const readChatSource = new Function("routines", "store", "desktop", "senderWithheld", "UNTITLED_TASK", body);
 const filters: ChatFilters[] = [{}, { routines: false }, { routines: true }, { unread: true, routines: true }, { pinned: true, routines: true },
   { groupId: "history-room-0", routines: true }, { dateFrom: HISTORY_NOW - 10, dateTo: HISTORY_NOW + 10, routines: true },
   { q: "nothing-matches", routines: true }, { archived: true, routines: true }];

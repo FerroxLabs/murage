@@ -20,7 +20,6 @@ import { CONTENT, WritetimeFixture } from "./testing/writetime-fixture.ts";
 
 const OWNER = "zz-owner", HEAD = 9_000;
 const hooks = <T extends object>(value: unknown): T => (value ?? {}) as T;
-const floor0 = hooks<{ rowsPerMinute?: number }>((budget as Record<string, unknown>).REVOKE_CLOSING_FLOOR).rowsPerMinute;
 let f: WritetimeFixture;
 beforeEach(() => {
   budget.resetRevokeWriteBudget(); runner.resetMemoryRevocationStats(); runner.resetWaitedPendingAllowance();
@@ -31,7 +30,6 @@ afterEach(() => {
   budget.setRevokeBudgetClock(); budget.resetRevokeWriteBudget(); runner.resetMemoryRevocationStats();
   hooks<{ timeoutAllows?: boolean }>((runner as Record<string, unknown>).windowWaitTestHooks).timeoutAllows = false;
   hooks<{ muteGeneration?: boolean }>((marker as Record<string, unknown>).windowWakeTestHooks).muteGeneration = false;
-  if (floor0 !== undefined) hooks<{ rowsPerMinute?: number }>((budget as Record<string, unknown>).REVOKE_CLOSING_FLOOR).rowsPerMinute = floor0;
 });
 
 const count = (db: DatabaseSync, sql: string, ...args: Array<string | number>) => Number(Object.values(db.prepare(sql).get(...args) ?? { n: NaN })[0]);
@@ -202,26 +200,25 @@ it("V8 floor: with a turn live for the whole minute and both ledgers spent, at l
   runner.wakeMemoryRevocation(() => f.db, { busy: () => true });
   await advance(59_000);
   const rows = marker.totalChanges(f.db) - rows0, done = jobs0 - activeJobs();
-  console.log(`MEMV2C V8-floor liveSeconds=59 rows=${rows} jobsDone=${done} floorSlices=${(runner.memoryRevocationStats as Record<string, number>).floorSlices} budgetWaits=${runner.memoryRevocationStats.budgetWaits}`);
+  console.log(`MEMV2C V8-floor liveSeconds=59 rows=${rows} jobsDone=${done} budgetWaits=${runner.memoryRevocationStats.budgetWaits}`);
   expect(rows).toBeGreaterThanOrEqual(256);
   expect(done).toBeGreaterThan(0);
-  // and it is a floor, not a second budget: one floor's worth and one step past it
-  expect(rows).toBeLessThanOrEqual(256 + marker.MARKER_STEP_RESERVE + 256);
+  // q1026-revokestorm M06: the upper bound ('a floor, not a second budget') asserted the V8 floor's pace, deleted with it (Sean :19048, MAIN-RULING :20812)
 });
 
 // ---- the empty queue
 it("empty queue: 50 wakes take 0 BEGIN IMMEDIATE, and 50 bus ticks issue 0 statements and leave no deadline armed", async () => {
   const seen = countStatements(f.db);
-  const N = 50;
-  for (let i = 0; i < N; i++) { runner.wakeMemoryRevocation(() => f.db, { busy: () => false }); await runner.memoryRevocationIdle(); }
+  const N = 50; // `first`: the first start's statements, its one quarantine read (nothing quarantined: no write lock) and the empty tick's
+  let first = 0; for (let i = 0; i < N; i++) { runner.wakeMemoryRevocation(() => f.db, { busy: () => false }); await runner.memoryRevocationIdle(); if (i === 0) first = seen.n; }
   const wakes = { statements: seen.n, begins: seen.begins };
   const wake = await import("./revoke-wake.ts").catch(() => null) as null | { raise(topic: string): void; wakeProbe: { armed(topic: string): boolean } };
   const before = seen.n;
   for (let i = 0; i < N; i++) { wake?.raise("revoke"); await new Promise<void>(resolve => setImmediate(resolve)); }
   await runner.memoryRevocationIdle();
-  console.log(`MEMV2C empty-queue wakes=${N} statements=${wakes.statements} perWake=${wakes.statements / N} beginImmediate=${wakes.begins} busTicks=${N} busStatements=${seen.n - before} armed=${wake?.wakeProbe.armed("revoke")}`);
+  console.log(`MEMV2C empty-queue wakes=${N} statements=${wakes.statements} first=${first} perWake=${(wakes.statements - first) / (N - 1)} beginImmediate=${wakes.begins} busTicks=${N} busStatements=${seen.n - before} armed=${wake?.wakeProbe.armed("revoke")}`);
   expect(wakes.begins).toBe(0);
-  expect(wakes.statements / N).toBeLessThanOrEqual(6);
+  expect((wakes.statements - first) / (N - 1)).toBeLessThanOrEqual(6); expect(first).toBeLessThanOrEqual(7);
   expect(wake).not.toBeNull();
   expect(seen.n - before).toBe(0);
   expect(wake!.wakeProbe.armed("revoke")).toBe(false);

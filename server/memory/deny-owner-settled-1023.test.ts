@@ -106,15 +106,17 @@ describe("W-OT the owner's own turn reads the last settled view: an unfinished r
     // nothing was settled, closed or marked to get there: the walk is still the paced runner's
     expect(unfinished(w.db)).toBe(REVOKES);
   });
-  it("W-OT-B the owner turn's check still does its bounded work first: a revoke it can finish is finished, and the window closes for every reader", () => {
+  // MAIN-RULING 2026-11-27T02:36:43Z REMOVAL (q1023-ownerfence, CHANGED-ASSERTIONS.md): the owner's own turn no longer does any revoke work
+  // (the bounded settle inside its check is deleted); it reads the durable rows once, and the walk is the background runner's.
+  it("W-OT-B the owner turn's check does no revoke work: it reads past the unfinished walk, and the window stays open for every other reader", () => {
     const w = world(false);
     commitRevoke(w.db, { kind: "line", threadId: "other", messageIds: ["line-0"], cause: "edit" }, { inline: false });
     expect(sessionLookup(w.db, key, CONTENT_SESSION_READER)).toMatchObject(PENDING);
     const why: { reason?: string; kept?: boolean } = {};
     expect(continuationMemoryRevoked(LineageAllowance.turn(), key.threadId, key.driverInstance, key.nativeSession, w.access, why, true)).toBe(false);
     expect(why).toEqual({});
-    // not merely read past: the turn's bounded settle walked that revoke, so a reader that is not the owner's turn is shown too
-    expect(sessionLookup(w.db, key, CONTENT_SESSION_READER)).toMatchObject(SHOWN);
+    // read past, not walked: a reader that is not the owner's turn still finds the window open (was: SHOWN, after the turn's own settle)
+    expect(sessionLookup(w.db, key, CONTENT_SESSION_READER)).toMatchObject(PENDING);
   });
   it("G-OUTSIDE the same check NOT made for the owner's own turn (outside input in the owner's chat: a webhook, a hand-off) still resets on checking:pending", () => {
     const w = world();

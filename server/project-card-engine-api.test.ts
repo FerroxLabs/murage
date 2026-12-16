@@ -32,6 +32,8 @@ beforeAll(async () => {
     const file=path.join(process.env.MURAGE_DATA_DIR,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
     cfg.instances.cardlead={driver:'grokAgent',displayName:'Card lead fixture',environment:{FAKE_ACP_MCP_READY:'1',FAKE_ACP_MCP_READY_METHOD:'_x.ai/mcp_initialized',FAKE_ACP_MODE:'project-card-lead'},config:{cli:${JSON.stringify(fake)},fullAuto:true}};
     cfg.instances.reviewlead={driver:'grokAgent',displayName:'Review lead fixture',environment:{FAKE_ACP_MCP_READY:'1',FAKE_ACP_MCP_READY_METHOD:'_x.ai/mcp_initialized',FAKE_ACP_MODE:'project-card-lead',FAKE_ACP_PROMPT_DUMP:path.join(process.env.MURAGE_DATA_DIR,'review-lead-prompt.json')},config:{cli:${JSON.stringify(fake)},fullAuto:true}};
+    // N7 (fd-roomscope1-ARB): a card desk whose engine takes the turn and holds it while the gate file is missing
+    cfg.instances.gatedcard={driver:'grokAgent',displayName:'Gated card fixture',environment:{FAKE_ACP_MCP_READY:'1',FAKE_ACP_MCP_READY_METHOD:'_x.ai/mcp_initialized',FAKE_ACP_MODE:'parallel-card',FAKE_ACP_GATE_FILE:path.join(process.env.MURAGE_DATA_DIR,'n7-card-finish')},config:{cli:${JSON.stringify(fake)},fullAuto:true}};
     fs.writeFileSync(file,JSON.stringify(cfg));
   ` });
   proof = (await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string }).secret;
@@ -129,3 +131,52 @@ it("an owner card that reaches review is reviewed and the lead decides on it", a
   await expect.poll(async () => (await api("GET", `/api/threads/${group.threadId}/messages`)).body.messages.some((message: any) => message.from?.botId === lead.id && message.text?.includes("CARD_RESULT_RECEIVED")), { timeout: 45000 }).toBe(true);
   await expect.poll(async () => (await api("GET", `/api/groups/${group.id}/board`)).body.cards.find((entry: any) => entry.id === card.id)?.state, { timeout: 45000 }).toBe("done");
 }, 120000);
+
+// fd-roomscope1-ARB N7 (MAIN-RULING :17429 (3), :17473; ASTRA :17428/:17468/:17598 room-requests.ts:1376): the owner's line asks the lead,
+// the lead assigns a card (its own turn then ends: on this build a lead parks waiting_bot only on an open ask, room-requests.ts park) while the card's desk turn,
+// a descendant of the owner line, is still at its engine; then a real restart. The restart's owner line pass (stopRoomWorkAtBoot) must leave that card alone: it ends
+// unknown and waits on the restart (Retry/Skip), never "cancelled with the request that asked", and the line gets no stop line. Base v6a is green (keep-green guard).
+it("N7: an owner line whose lead assigned a card still running at a restart: the card waits with Retry/Skip, its request ends unknown, no stop line", async () => {
+  const instances = (await api("GET", "/api/instances")).body.instances;
+  const makeBot = async (name: string, instanceId: string) => {
+    const instance = instances.find((entry: any) => entry.instanceId === instanceId);
+    const result = await api("POST", "/api/bots", { name, modelSelection: { instanceId, model: instance.models.options[0].id } });
+    expect(result.status).toBe(201);
+    await api("PATCH", `/api/bots/${result.body.bot.id}`, { computer: "off", browser: false, composio: false });
+    return result.body.bot;
+  };
+  const lead = await makeBot("Wren", "cardlead"), worker = await makeBot("Moss", "gatedcard");
+  const group = (await api("POST", "/api/groups", { name: "Card restart project", memberIds: [lead.id, worker.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: lead.id } } })).body.group;
+  expect((await api("PATCH", `/api/groups/${group.id}`, { channelProject: { goal: "Finish one card across a restart" } })).status).toBe(200);
+  const seed = new DatabaseSync(join(fixture.info.dataDir, "messages.db"));
+  try {
+    seed.exec("PRAGMA busy_timeout=5000");
+    seed.prepare("INSERT INTO project_goals(id,group_id,title,state,review,created_at,started_at) VALUES(?,?,'Finish one card across a restart','working',0,1,1)").run(`goal-${group.id}`, group.id);
+  } finally { seed.close(); }
+  const text = `E2A_ASSIGN:${worker.id}`;
+  expect((await api("POST", `/api/groups/${group.id}/messages`, { text })).status).toBe(202);
+  const rows = () => {
+    const read = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { readOnly: true });
+    try {
+      return read.prepare("SELECT id, verb, state, parent_id AS parent, root_id AS root, work_item_id AS card, mode, outcome_note AS note FROM room_requests WHERE group_id=? ORDER BY created_at, id").all(group.id) as Array<Record<string, string | null>>;
+    } finally { read.close(); }
+  };
+  // the card's desk turn is at its engine (held there) and the lead's own turn has ended its part
+  await expect.poll(() => rows().some(row => row.verb === "assign" && row.state === "running"), { timeout: 45000 }).toBe(true);
+  await new Promise(resolve => setTimeout(resolve, 1500));
+  const before = rows();
+  await fixture.restart();
+  proof = (await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string }).secret;
+  const board = async () => (await api("GET", `/api/groups/${group.id}/board`)).body.cards as any[];
+  for (let waited = 0; waited < 30000 && (await board())[0]?.waitingOn?.kind === undefined; waited += 200) await new Promise(resolve => setTimeout(resolve, 200));
+  await new Promise(resolve => setTimeout(resolve, 1500));
+  const after = rows(), card = (await board())[0];
+  const room = (await api("GET", `/api/threads/${group.threadId}/messages`)).body.messages as any[];
+  const at = room.findIndex(message => message.role === "user" && message.text === text);
+  const stopRows = room.slice(at + 1).filter(message => message.role === "bot" && ["Stopped by you", "stopped: Murage closed while this was running"].includes(String(message.tool?.name ?? ""))).length;
+  const assign = after.find(row => row.verb === "assign");
+  console.warn(`[N7] ${JSON.stringify({ before, after, card, notes: room.slice(at + 1).map(message => message.tool?.name ?? message.kind) })}`);
+  expect({ cardWaiting: card?.waitingOn?.kind, cardState: card?.state, assign: assign?.state, assignNote: assign?.note, stopRows }, JSON.stringify({ before, after, card }))
+    .toEqual({ cardWaiting: "restart", cardState: "waiting", assign: "unknown", assignNote: expect.not.stringMatching(/cancel/i), stopRows: 0 });
+}, 120000);
+

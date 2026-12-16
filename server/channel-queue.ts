@@ -22,6 +22,8 @@ interface ChannelQueueItem {
   sendId?: string;
   mode: "chat" | "goal";
   origin?: MessageOrigin;
+  /** q1026-h122-transcript: the sender context the line is written with (send-store sender_subject); absent = none recorded. */
+  senderSubject?: string;
   /** The one member this send is pinned to (a room-call hand-down). */
   responderBotId?: string;
   /** Captured receipt ownership for the shared provider terminalizer. */
@@ -47,6 +49,7 @@ function itemOf(row: SendRow): ChannelQueueItem {
     // a typed stop row is born finished and never queued; only "goal" changes how a queued item runs
     mode: row.mode === "goal" ? "goal" : "chat",
     ...(row.origin ? { origin: row.origin as MessageOrigin } : {}),
+    ...(row.senderSubject !== null ? { senderSubject: row.senderSubject } : {}),
     ...(row.responderId ? { responderBotId: row.responderId } : {}),
   };
 }
@@ -62,6 +65,7 @@ export function queueChannelMessage(
     sendId?: string;
     mode?: "chat" | "goal";
     origin?: MessageOrigin;
+    senderSubject?: string;
     responderBotId?: string;
     /** The owner's validated Send again on a restore-held chip, with the restore generation the chip carried. */
     resend?: boolean;
@@ -78,6 +82,7 @@ export function queueChannelMessage(
     ...(options.replyToId ? { replyToId: options.replyToId } : {}),
     mode: options.mode ?? "chat",
     ...(options.origin ? { origin: options.origin } : {}),
+    ...(options.senderSubject !== undefined ? { senderSubject: options.senderSubject } : {}),
     ...(options.responderBotId ? { responderId: options.responderBotId } : {}),
     ...(options.resend ? { resend: true, ...(options.restoreGen ? { restoreGen: options.restoreGen } : {}), ...(options.stopGen ? { stopGen: options.stopGen } : {}), ...(options.actionId ? { actionId: options.actionId } : {}) } : {}),
   });

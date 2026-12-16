@@ -105,7 +105,7 @@ describe("W-D2 a 1.0.22 store with unfinished revoke jobs: the open migrates it 
     closeDatabase();
     database();
     // the open migrated the file and returned: not one job was walked, not one window closed, nothing queued was consumed
-    expect(version()).toBe(14);
+    expect(version()).toBe(15);
     expect(count(UNFINISHED)).toBe(threads + 1);
     expect(count(WINDOWS)).toBe(windows);
     expect(count(QUEUE)).toBe(queue);
@@ -132,7 +132,7 @@ describe("W-D2 a 1.0.22 store with unfinished revoke jobs: the open migrates it 
     expect(count(UNFINISHED)).toBe(0);
     closeDatabase();
     database();
-    expect(version()).toBe(14);
+    expect(version()).toBe(15);
     expect(count(RESERVED)).toBe(0);
     expect(count(UNFINISHED)).toBe(0);
   });

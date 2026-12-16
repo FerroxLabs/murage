@@ -43,12 +43,12 @@ function substringFilter(teams: SearchableTeam[], query: string): SearchableTeam
  *  122-entry catalog in production. */
 const CATALOG: SearchableTeam[] = [
   {
-    slug: "smart-trader",
-    name: "Smart Trader",
+    slug: "market-fixture",
+    name: "Market Fixture",
     summary: "Reads charts and reviews your trades.",
     category: "Run",
     outcome: "A trade reviewed every evening",
-    skills: ["teams/smart-trader/skills/replay-practice/SKILL.md"],
+    skills: ["teams/market-fixture/skills/trade-journal/SKILL.md"],
     requires: { apps: [] },
   },
   {
@@ -262,7 +262,7 @@ describe("searchCatalog", () => {
   });
 
   it("ranks teams the substring filter also finds", () => {
-    expect(searchCatalog(CATALOG, "trading", 5).map((hit) => hit.slug)).toContain("smart-trader");
+    expect(searchCatalog(CATALOG, "trading", 5).map((hit) => hit.slug)).toContain("market-fixture");
   });
 
   it("matches a team through the skills it installs", () => {

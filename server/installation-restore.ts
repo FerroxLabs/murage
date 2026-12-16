@@ -2,7 +2,7 @@ import { removeMessageSearchFiles } from "./settle-copy.ts";
 import { mergeDestinationMemoryDeletions } from "./memory/restore.ts";
 import { mergeDestinationHighLevelMarks } from "./highlevel/thread-marks-restore.ts";
 import { detachRestoredLedgerAccounts, mergeDestinationConnectedLedger } from "./connected-app-journal.ts";
-import { DatabaseSync } from "./sqlite-open.ts";
+import { type DatabaseSync, openSqlite } from "./sqlite-open.ts";
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "./counted-fs.ts";
 import { closeSync, fsyncSync, linkSync, lstatSync, openSync, readFileSync, renameSync, rmSync, unlinkSync } from "node:fs";
@@ -48,11 +48,19 @@ function transactionPaths(root: string, id: string) {
 }
 function readJournal(path: string): Journal {
   const stat = entry(path);
-  if (!stat?.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > 16_384) fail("INVALID_RESTORE_JOURNAL");
+  if (!stat?.isFile() || stat.isSymbolicLink() || stat.nlink > 2 || stat.size > 16_384) fail("INVALID_RESTORE_JOURNAL");
   let value: unknown;
   try { value = JSON.parse(readFileSync(path, "utf8")); } catch { fail("INVALID_RESTORE_JOURNAL"); }
   const parsed = journalSchema.safeParse(value);
   if (!parsed.success) fail("INVALID_RESTORE_JOURNAL");
+  if (stat.nlink === 2) {
+    // SR12: a crash between publishJournal's link and unlink leaves its own temporary name on the same file. Finish that unlink once the
+    // second name is proven to be exactly that leftover (same file); any other second name still refuses.
+    const pending = entry(`${path}.${parsed.data.id}.pending`);
+    if (!pending?.isFile() || pending.isSymbolicLink() || pending.dev !== stat.dev || pending.ino !== stat.ino) fail("INVALID_RESTORE_JOURNAL");
+    unlinkSync(`${path}.${parsed.data.id}.pending`);
+    syncParent(path);
+  }
   return parsed.data;
 }
 function publishJournal(path: string, value: Journal) {
@@ -165,7 +173,7 @@ function dropUndoNotice(previous: string, journal: Journal): void {
     if (!journal.hadOriginal || !isOriginal(previous, journal)) return;
     const path = join(previous, "messages.db"), st = entry(path);
     if (!st?.isFile() || st.isSymbolicLink()) return;
-    db = new DatabaseSync(path, {timeout:1000});
+    db = openSqlite(path, {timeout:1000});
     db.exec("DROP TABLE IF EXISTS restore_boot_wait");
   } catch (cause) {throw new InstallationSnapshotError("RESTORE_ROLLBACK_FAILED", {path: "messages.db", cause});}
   finally {db?.close();}

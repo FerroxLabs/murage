@@ -1,5 +1,5 @@
 {
-  "@source": "f5be60d75f8dfdae69794bd6aeba3a92fb69cfc5",
+  "@source": "31b7802a38271b3a980e6e9bae1f581d3740a2e1",
   "label.cloudPairing": "向你的 Cloud 主页添加新设备",
   "label.cloudDevicesAccount": "更改你的 Cloud 主页上的设备或账户",
   "label.modelSigninStart": "在你的 Cloud 主页上开始模型登录",
@@ -131,5 +131,19 @@
   "prepare.voiceFinishingDetail": "请在约 {minutes} 分钟后再试。你的聊天和记忆都保持原样。",
   "prepare.quit": "退出",
   "label.claudeCodeImport": "从 Claude Code 导入技能和工具服务器",
-  "label.restoreBackup": "从现有备份恢复"
+  "label.restoreBackup": "从现有备份恢复",
+  "label.projectLimit": "保留或移除此项目的上限",
+  "label.projectUpdateApproval": "选择机器人能否修改项目文件夹中的文件而无需询问",
+  "label.projectMoveThread": "将对话移至其他项目",
+  "label.retryApprovalDelivery": "重新发送已保存的审批答复",
+  "label.backupRun": "立即开始备份",
+  "label.backupBeforeUpdate": "在更新 Murage 前备份",
+  "label.backupStop": "停止正在运行的备份",
+  "label.automaticNotice": "确认你对自动模式的选择",
+  "label.sealedRead": "在这台电脑上打开已封存的对话",
+  "label.sealedMedia": "在这台电脑上打开已封存对话中的文件",
+  "label.connectorRecovery": "尝试恢复对已连接应用的访问",
+  "label.continueChat": "在新聊天中继续此对话",
+  "label.chiefTransfer": "移交 Chief 角色及其已连接频道",
+  "label.dismissContinuation": "关闭无法继续的暂停步骤"
 }

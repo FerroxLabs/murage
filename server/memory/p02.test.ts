@@ -15,12 +15,16 @@ import { requiresDesktopAuthority } from "../desktop-policy.ts";
 import { bindHumanThread, linkHumanBinding, observeVerifiedHuman, resolveHumanBinding } from "../human-principals.ts";
 import { LineageAllowance } from "./lineage-allowance.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
+import { RecallViewLost } from "./recall-recovery.ts";
 
 beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR,{recursive:true}); });
-/** MAIN RULING 2026-11-17T19:46Z Q3 (privacy wins; recall-adm DECISIONS A2): a scope added to the roster moves the authority epoch, so the
- * OLD handle refuses; the live reader continues only through revalidation, bounded by its original grant (no scope is gained). */
-function revalidated(access: MemoryAccess): MemoryAccess {
-  expect(() => assertMemoryAccess(access)).toThrow("MEMORY_CONTEXT_REVOKED");
+/** MAIN RULING 2026-11-17T19:46Z Q3 (privacy wins; recall-adm DECISIONS A2): a scope added to the roster moves the authority epoch; the
+ * live reader continues through revalidation, bounded by its original grant (no scope is gained). MAIN-RULING n4:12371 (option B,
+ * 2026-12-01): these fixtures are owner-audience accesses, which no longer refuse on the epoch move alone; the OLD owner handle still
+ * never gains the added scope (refused by the scope check). */
+function revalidated(access: MemoryAccess, added: string): MemoryAccess {
+  expect(() => assertMemoryAccess(access)).not.toThrow();
+  expect(() => assertMemoryAccess(access, added)).toThrow("MEMORY_SCOPE_DENIED");
   const renewed = revalidateMemoryAccess(access);
   expect(renewed).not.toBe(access);
   expect([...renewed.scopeIds].sort()).toEqual([...access.scopeIds].sort());
@@ -29,7 +33,9 @@ function revalidated(access: MemoryAccess): MemoryAccess {
 }
 /** A removal in the same write: the revalidated reader keeps a subset of its original scopes, without the withdrawn one. */
 function narrowed(access: MemoryAccess, withdrawn: string): MemoryAccess {
-  expect(() => assertMemoryAccess(access)).toThrow("MEMORY_CONTEXT_REVOKED");
+  // MAIN-RULING n4:12371: the old owner handle is not ended by the epoch move; the withdrawn scope is refused on it at once.
+  expect(() => assertMemoryAccess(access)).not.toThrow();
+  expect(() => assertMemoryAccess(access, withdrawn)).toThrow("MEMORY_SCOPE_DENIED");
   const renewed = revalidateMemoryAccess(access);
   expect(renewed.scopeIds.length).toBeGreaterThan(0);
   for (const scope of renewed.scopeIds) expect(access.scopeIds).toContain(scope);
@@ -41,7 +47,7 @@ function narrowed(access: MemoryAccess, withdrawn: string): MemoryAccess {
 /** thrust-recall DESIGN.md state machine: a database reopen fences every live reader, so the old handle refuses as a typed view loss
  * (RecallViewLost); the reader issued after durable reconciliation keeps every original scope (recall-adm DECISIONS A2). */
 function reissuedAfterReopen(access: MemoryAccess, reissue: () => MemoryAccess): void {
-  expect(() => assertMemoryAccess(access)).toThrow("MEMORY_SCOPE_DENIED");
+  expect(() => assertMemoryAccess(access)).toThrow(RecallViewLost);
   // A fresh issuance reads the current roster, so it keeps every original scope (it may add a scope the roster added since).
   const next = reissue();
   for (const scope of access.scopeIds) expect(next.scopeIds).toContain(scope);
@@ -121,7 +127,8 @@ it("keeps an in-flight private bundle authorized when new peer rooms are added",
   const f = fixture();
   const before = memoryState().policyRevision;
   const scopes = [...f.access.scopeIds];
-  // The epoch moved under the build, so the build on the old handle refuses (DECISIONS A2); the revalidated reader keeps exactly its scopes.
+  // MAIN-RULING n4:12371 (option B): the epoch moved under the build, but an owner-audience build is not ended by it (was DECISIONS A2:
+  // refused); the new rooms stay out of the old handle and the revalidated reader keeps exactly its scopes.
   await expect(buildMemoryBundle("delegated work", f.access, {
     async search() {
       // The real worker await allows another helper's new channel to persist.
@@ -132,10 +139,10 @@ it("keeps an in-flight private bundle authorized when new peer rooms are added",
       }
       return {hits:[],vectorRows:0};
     },
-  }, {allowance: LineageAllowance.tool(1_000_000_000)})).rejects.toThrow("MEMORY_CONTEXT_REVOKED");
+  }, {allowance: LineageAllowance.tool(1_000_000_000)})).resolves.toMatchObject({bundleId: expect.any(String)});
   expect(memoryState().policyRevision).toBe(before);
   expect(f.access.scopeIds).toEqual(scopes);
-  const renewed = revalidated(f.access);
+  const renewed = revalidated(f.access, ensureScope("room", "peer-0"));
   const bundle = await buildMemoryBundle("delegated work", renewed, {search:async()=>({hits:[],vectorRows:0})}, {allowance: LineageAllowance.tool(1_000_000_000)});
   expect(() => assertMemoryBundle(bundle, renewed)).not.toThrow();
   expect(() => assertMemoryAccess(f.access, ensureScope("room", "peer-0"))).toThrow("MEMORY_SCOPE_DENIED");
@@ -183,7 +190,7 @@ it.each(["removal", "existing-task"])("scopes a %s bundled with an independent r
   if (change === "existing-task") next.bots[0].tasks = [{threadId:"added-private-task"}];
   persistMemoryRoster(next, () => { Object.assign(f.roster, next); });
   expect(memoryState().policyRevision).toBe(before);
-  const renewed = change === "removal" ? narrowed(f.access, ensureScope("room","room")) : revalidated(f.access);
+  const renewed = change === "removal" ? narrowed(f.access, ensureScope("room","room")) : revalidated(f.access, ensureScope("room","new-room"));
   if (change === "removal") expect(() => assertMemoryAccess(f.access, ensureScope("room","room"))).toThrow("MEMORY_SCOPE_DENIED");
   if (change === "removal") expect(() => assertMemoryAccess(renewed, ensureScope("room","room"))).toThrow("MEMORY_SCOPE_DENIED");
 });
@@ -266,7 +273,7 @@ it("adding a collision-free room task preserves unrelated original access and du
   next.groups[0].tasks=[{threadId:"room-thread"},{threadId:"new-scheduled-thread"}];
   persistMemoryRoster(next,()=>Object.assign(f.roster,next));
   expect(memoryState().policyRevision).toBe(before);
-  revalidated(f.access);
+  revalidated(f.access, ensureScope("conversation","new-scheduled-thread"));
   expect(database().prepare("SELECT state FROM memory_disclosures WHERE bundle_id=?").get(bundle.bundleId)?.state).toBe("delivered");
   closeDatabase();reconcileMemoryRoster(f.roster);
   expect(memoryState().policyRevision).toBe(before);
@@ -300,7 +307,7 @@ it("adding a fresh independent owner task preserves prior access and grant epoch
   prepareMemoryDisclosure(bundle,f.access,"fixture");deliverMemoryDisclosure(bundle.bundleId,f.access);
   const next=structuredClone(f.roster);next.bots[0].tasks=[{threadId:"private-a"},{threadId:"fresh-owner-task"}];
   persistMemoryRoster(next,()=>Object.assign(f.roster,next));
-  expect(memoryState().policyRevision).toBe(before);const renewed=revalidated(f.access);
+  expect(memoryState().policyRevision).toBe(before);const renewed=revalidated(f.access,ensureScope("conversation","fresh-owner-task"));
   expect(database().prepare("SELECT state FROM memory_disclosures WHERE bundle_id=?").get(bundle.bundleId)?.state).toBe("delivered");
   expect(f.access.scopeIds).not.toContain(ensureScope("conversation","fresh-owner-task"));
   expect(renewed.scopeIds).not.toContain(ensureScope("conversation","fresh-owner-task"));

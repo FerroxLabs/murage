@@ -376,6 +376,11 @@ export class EmailStore {
     if (rows.some(row => row.rule === "block")) return false;
     return rows.some(row => row.rule === "allow" && row.entry === address);
   }
+  /** The owner's Never email list names this address or its domain. */
+  isBlocked(botId: string, address: string): boolean {
+    const domain = address.slice(address.lastIndexOf("@") + 1);
+    return this.db.prepare("SELECT 1 FROM email_trusted WHERE bot_id=? AND entry IN (?, ?) AND rule='block'").get(botId, address, domain) !== undefined;
+  }
   /** One owner Send that went out to `address` (earned-trust counter). */
   noteOwnerSent(botId: string, address: string, now: number): void {
     const raw = this.db.prepare("SELECT sent_at FROM email_trust WHERE bot_id=? AND address=?").get(botId, address) as { sent_at?: string } | undefined;

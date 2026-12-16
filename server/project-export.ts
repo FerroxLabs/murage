@@ -5,7 +5,7 @@ import { projectIsClosing } from "./project-records.ts";
 import { writeFileSync } from "./counted-fs.ts";
 import { constants, openSync, closeSync, fstatSync, lstatSync, realpathSync, unlinkSync } from "node:fs";
 import { join, dirname } from 'node:path';
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from "node:sqlite";
 import { currentProjectBrief, projectSettingsFor } from './project-records.ts';
 import { directory } from './project-folder-leases.ts';
 export function exportProjectBrief(db:DatabaseSync, groupId:string, workRootIndex:number, hooks: {beforeOpen?():void; afterOpen?():void} = {}): string {
@@ -52,7 +52,7 @@ export function exportProjectBrief(db:DatabaseSync, groupId:string, workRootInde
     throw new ProjectLifecycleError('not_allowed','The work folder changed. Choose it again.');
   }
   try {
-    writeFileSync(fd,[`# ${brief.summary}`,'','## Done means',brief.doneMeans,'','## Rules',brief.rules,'','## Where the work is',...brief.whereWorkIs.map(note=>note.text),''].join('\n'));}
+    writeFileSync(fd,[`# ${brief.summary}`,'','## Done means',brief.doneMeans,'','## Rules',brief.rules,'','## Where the work is',...brief.whereWorkIs.filter(note=>!(note as {stale?:unknown}).stale).map(note=>note.text),''].join('\n'));}
   finally {closeSync(fd);}
   return path;
 }

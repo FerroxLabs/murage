@@ -18,7 +18,6 @@ import { POWER_BLOCK_UNWRAP_SOURCE } from "./testing/power-block-test.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FAKE_ACP = join(HERE, "testing", "fake-acp-cli.ts");
-const posixOnly = describe.skipIf(process.platform === "win32");
 let fixture: VerificationServer, headers: Record<string, string>;
 const api = async (method: string, path: string, body?: unknown) => {
   const response = await fetch(`${fixture.info.url}${path}`, { method, headers: { "content-type": "application/json", ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -35,7 +34,7 @@ const run = (sql: string, ...args: Array<string | number | null>) => {
   try { db.exec("PRAGMA busy_timeout=5000"); db.prepare(sql).run(...args); } finally { db.close(); }
 };
 
-posixOnly("the turn engine in a project", () => {
+describe("the turn engine in a project", () => {
   beforeAll(async () => {
     chmodSync(FAKE_ACP, 0o755);
     fixture = await launchVerificationServer(process.env, undefined, { readyTimeoutMs: 60_000, instrumentationSource: `${POWER_BLOCK_UNWRAP_SOURCE}
@@ -50,6 +49,7 @@ posixOnly("the turn engine in a project", () => {
       }
       const file=path.join(process.env.MURAGE_DATA_DIR,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
       cfg.instances.projectAsker={driver:'grokAgent',displayName:'Project approval fixture',environment:{FAKE_ACP_MCP_READY:'1',FAKE_ACP_MCP_READY_METHOD:'_x.ai/mcp_initialized',FAKE_ACP_MODE:'permission'},config:{cli:${JSON.stringify(FAKE_ACP)},fullAuto:false}};
+      cfg.instances.handoffLead={driver:'grokAgent',displayName:'Handoff lead fixture',environment:{FAKE_ACP_MCP_READY:'1',FAKE_ACP_MCP_READY_METHOD:'_x.ai/mcp_initialized',FAKE_ACP_MCP_LIST:'all:ready',FAKE_ACP_MODE:'ask-peer'},config:{cli:${JSON.stringify(FAKE_ACP)},fullAuto:true}};
       cfg.instances.looper={driver:'grokAgent',displayName:'Looping lead fixture',environment:{FAKE_ACP_MCP_READY:'1',FAKE_ACP_MCP_READY_METHOD:'_x.ai/mcp_initialized',FAKE_ACP_MODE:'lead-loop'},config:{cli:${JSON.stringify(FAKE_ACP)},fullAuto:true}};
       cfg.instances.fuigoSurface={driver:"grokAgent",displayName:"Fuigo surface fixture",environment:{FAKE_ACP_MCP_READY:'1',FAKE_ACP_MCP_READY_METHOD:'_x.ai/mcp_initialized',FAKE_ACP_MODE:"fuigo-surface"},config:{cli:${JSON.stringify(FAKE_ACP)},fullAuto:true}};
       cfg.instances.fabricator={driver:'grokAgent',displayName:'Split speaker fixture',environment:{FAKE_ACP_MCP_READY:'1',FAKE_ACP_MCP_READY_METHOD:'_x.ai/mcp_initialized',FAKE_ACP_MODE:'fuigo-script',FAKE_ACP_SCRIPT:JSON.stringify([
@@ -86,6 +86,12 @@ posixOnly("the turn engine in a project", () => {
     expect(created.status).toBe(201);
     const made = created.body.bot as { id: string; threadId: string };
     expect((await api("PATCH", `/api/bots/${made.id}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
+    return made;
+  };
+  // Owner-made bots start at the seeded Automatic level (F33), so a bot whose ask must reach the owner is set to Ask first.
+  const asker = async (name: string) => {
+    const made = await bot(name, "projectAsker");
+    expect((await api("PATCH", `/api/bots/${made.id}`, { autoApprove: false, fullAccess: false })).status).toBe(200);
     return made;
   };
   const project = async (lead: { id: string }, worker: { id: string }) => {
@@ -266,7 +272,7 @@ posixOnly("the turn engine in a project", () => {
   }, 60000);
 
   it("groups a live project approval in one Inbox row and keeps its individual answer",async()=>{
-    const lead=await bot("Approval lead","projectAsker"),worker=await bot("Approval worker","verification");
+    const lead=await asker("Approval lead"),worker=await bot("Approval worker","verification");
     const room=await project(lead,worker);
     expect((await api("POST",`/api/groups/${room.id}/messages`,{text:"Please check this."})).status).toBe(202);
     let row:any;
@@ -279,6 +285,54 @@ posixOnly("the turn engine in a project", () => {
     await expect.poll(async()=>(await api("GET","/api/inbox?view=decisions")).body.projects?.find((item:any)=>item.groupId===room.id)?.approvals.length??0,{timeout:20000}).toBe(0);
     await api("POST",`/api/groups/${room.id}/project/control/stop`,{});
   },45000);
+
+  // H56 (3) (MAIN-RULING 12-11 07:11Z): a project Stop settles that project's waits on the Needs you door; no roster is added.
+  it("H56 (3): Stop all settles the project's open approval on the Needs you door",async()=>{
+    const lead=await asker("Stop lead"),worker=await bot("Stop worker","verification");
+    const room=await project(lead,worker);
+    expect((await api("POST",`/api/groups/${room.id}/messages`,{text:"Please check this."})).status).toBe(202);
+    const owed=async()=>(await api("GET","/api/inbox?view=decisions")).body.projects?.find((item:any)=>item.groupId===room.id)?.approvals.length??0;
+    await expect.poll(owed,{timeout:20000}).toBe(1);
+    expect((await api("POST",`/api/groups/${room.id}/project/control/stop`,{})).status).toBe(200);
+    await expect.poll(owed,{timeout:20000}).toBe(0);
+    expect((await api("GET",`/api/groups/${room.id}/project`)).body.strip.needsYou).toBe(0);
+  },60000);
+
+  // H56 (3) desk row: a card the asker runs in its project desk asks there; Stop all ends that card's turn and must settle its ask too.
+  // What stays on the door is the stopped card itself (waiting kind "stopped", project-goals.ts deriveGroupedDecisions), never the ask.
+  it("H56 (3): Stop all settles an approval a card run left open in its project desk",async()=>{
+    const lead=await asker("Desk asker"),worker=await bot("Desk worker","verification");
+    const room=await project(lead,worker);
+    run("UPDATE project_goals SET review=0 WHERE group_id=?",room.id);
+    const created=await api("POST",`/api/groups/${room.id}/board/cards`,{clientId:"h56-desk-card",goalId:`goal-${room.id}`,title:"Check the desk",assigneeBotId:lead.id});
+    expect(created.status).toBe(200);
+    expect((await api("PATCH",`/api/groups/${room.id}/board/cards/${created.body.card.id}`,{action:"start",expectedRevision:created.body.card.revision})).status).toBe(200);
+    const desk=async()=>(await api("GET","/api/inbox?view=decisions")).body.projects?.find((item:any)=>item.groupId===room.id)?.approvals.filter((a:any)=>a.threadId!==room.threadId).length??0;
+    await expect.poll(desk,{timeout:20000}).toBe(1);
+    expect((await api("POST",`/api/groups/${room.id}/project/control/stop`,{})).status).toBe(200);
+    await expect.poll(desk,{timeout:20000}).toBe(0);
+    const row=(await api("GET","/api/inbox?view=decisions")).body.projects.find((item:any)=>item.groupId===room.id);
+    expect([row.approvals.length,row.deadWaitCards.map((card:any)=>card.waitingKind)]).toEqual([0,["stopped"]]);
+  },60000);
+
+  // H56 (3) handoff row: the lead hands work to a teammate (ask_bot); the teammate asks the owner in its own thread. Stop all
+  // interrupts that running handoff (stopProjectEverything runningAsks) and must settle its ask on the door too.
+  it("H56 (3): Stop all settles an approval a handoff left open in the teammate's own thread",async()=>{
+    const lead=await bot("Handoff lead","handoffLead"),peer=await asker("Handoff peer");
+    const room=await project(lead,peer);
+    expect((await api("POST",`/api/groups/${room.id}/messages`,{text:"Ask Handoff peer to reply."})).status).toBe(202);
+    const handoff=()=>rows<{ target_thread_id: string }>("SELECT target_thread_id FROM room_requests WHERE group_id=? AND verb='ask' AND to_bot_id=?",room.id,peer.id)[0]?.target_thread_id;
+    await expect.poll(handoff,{timeout:20000}).toBeTruthy();
+    const thread=handoff()!;
+    expect(thread).not.toBe(room.threadId);
+    const owed=async()=>{
+      const door=(await api("GET","/api/inbox?view=decisions")).body;
+      return [door.projects?.find((item:any)=>item.groupId===room.id)?.approvals.filter((a:any)=>a.threadId===thread).length??0,door.items.filter((item:any)=>item.link?.threadId===thread).length];
+    };
+    await expect.poll(owed,{timeout:20000}).toEqual([1,1]);
+    expect((await api("POST",`/api/groups/${room.id}/project/control/stop`,{})).status).toBe(200);
+    await expect.poll(owed,{timeout:20000}).toEqual([0,0]);
+  },60000);
 
   it("three lead wakes without progress pause the goal with one line, and the paused goal holds the lead", { tags: ["nightly"], timeout: 200000 }, async () => {
     for (const existing of (await api("GET", "/api/bots?messages=0")).body.bots) await api("PATCH", `/api/bots/${existing.id}`, { hidden: true });
@@ -400,14 +454,44 @@ posixOnly("the turn engine in a project", () => {
     }
     run("UPDATE project_settings SET closed_at=5 WHERE group_id=?", room.id);
     expect((await api("POST", `/api/groups/${room.id}/project/control/resume`, {})).body).toEqual({ error: "not_allowed", reason: "This project is closed." });
+    // SU01/SU02 (MAIN-RULING 2026-12-15T20:06Z): 1.0.26 has no goal, lead-for-goal or Board control, so no answer here tells the owner to
+    // pick a lead or turn the board on. An old goal that cannot go on keeps Resume refused (fail-closed: its paused goal still holds the
+    // project's wakes and routines, so a "Resumed" would run nothing) and changes nothing. Every row runs, then one comparison, so a
+    // base run shows every row's answer.
+    const goalState = () => rows<{ state: string }>("SELECT state FROM project_goals WHERE group_id=?", room.id)[0].state;
+    const runState = () => rows<{ run_state: string }>("SELECT run_state FROM project_settings WHERE group_id=?", room.id)[0].run_state;
+    const STUCK = { status: 409, body: { error: "not_allowed", reason: "This project's goal from before the update can't go on, so the project stays paused." } };
+    const seen: Array<{ label: string; status: number; body: unknown; runState: string; goal: string }> = [];
+    const resumeOldGoal = async (label: string, goal: string) => {
+      run("UPDATE project_settings SET run_state='paused' WHERE group_id=?", room.id);
+      run("UPDATE project_goals SET state=? WHERE group_id=?", goal, room.id);
+      const answer = await api("POST", `/api/groups/${room.id}/project/control/resume`, {});
+      seen.push({ label, status: answer.status, body: answer.body, runState: runState(), goal: goalState() });
+    };
     run("UPDATE project_settings SET closed_at=NULL, lead_bot_id=NULL WHERE group_id=?", room.id);
-    expect((await api("POST", `/api/groups/${room.id}/project/control/resume`, {})).body).toEqual({ error: "not_allowed", reason: "Pick a lead to resume." });
+    await resumeOldGoal("no lead, paused goal", "paused");
     // Round 16 (D3): a lead who is not a member cannot resume a working goal
     const outsider = await bot("Outsider2", "verification");
     run("UPDATE project_settings SET lead_bot_id=? WHERE group_id=?", outsider.id, room.id);
-    run("UPDATE project_goals SET state='working' WHERE group_id=?", room.id);
-    expect((await api("POST", `/api/groups/${room.id}/project/control/resume`, {})).body).toEqual({ error: "not_allowed", reason: "Pick a lead to resume." });
-    expect(rows<{ run_state: string }>("SELECT run_state FROM project_settings WHERE group_id=?", room.id)[0].run_state).toBe("paused");
+    await resumeOldGoal("lead not a member, working goal", "working");
+    await resumeOldGoal("lead not a member, paused goal", "paused");
+    // the board turned off in 1.0.25 (no Board control in 1.0.26)
+    run("UPDATE project_settings SET lead_bot_id=?, parts=json_set(parts, '$.board', json('false')) WHERE group_id=?", lead.id, room.id);
+    await resumeOldGoal("board off, paused goal", "paused");
+    // the Inbox goal rows (ProjectInboxRows.tsx goalAction -> PATCH goals/:id): Send back with no lead names no lead to pick
+    run("UPDATE project_settings SET lead_bot_id=NULL WHERE group_id=?", room.id);
+    run("UPDATE project_goals SET state='awaiting_signoff' WHERE group_id=?", room.id);
+    const signoff = (await api("GET", `/api/groups/${room.id}/project`)).body.goal as { id: string; revision: number };
+    expect(signoff, "setup: the project read shows the goal").toBeTruthy();
+    const back = await api("PATCH", `/api/groups/${room.id}/project/goals/${signoff.id}`, { expectedRevision: signoff.revision, action: "send_back", note: "Please revise this." });
+    seen.push({ label: "Inbox Send back, no lead", status: back.status, body: back.body, runState: runState(), goal: goalState() });
+    expect(seen).toEqual([
+      { label: "no lead, paused goal", ...STUCK, runState: "paused", goal: "paused" },
+      { label: "lead not a member, working goal", ...STUCK, runState: "paused", goal: "working" },
+      { label: "lead not a member, paused goal", ...STUCK, runState: "paused", goal: "paused" },
+      { label: "board off, paused goal", ...STUCK, runState: "paused", goal: "paused" },
+      { label: "Inbox Send back, no lead", status: 409, body: { error: "not_allowed", reason: "This goal's lead is not in this project, so its work can't go on." }, runState: "paused", goal: "awaiting_signoff" },
+    ]);
     // a caller with no proof gets nothing that confirms the route
     const bare = await fetch(`${fixture.info.url}/api/groups/${room.id}/project/control/stop`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
     expect(bare.status).toBe(404);

@@ -15,7 +15,6 @@ const writers: Record<string, readonly string[]> = {
   "server/testing/backup-fixture.ts": ["test fixture only: isolated test connection"],
   "server/testing/restored-by-meaning.ts": ["test fixture only: isolated test connection"],
   "server/testing/engine-history-fixtures.ts": ["test fixture only: isolated test connection", "test fixture only: isolated test connection", "test fixture only: isolated test connection"],
-  "server/testing/search-index-r3-crash-child.ts": ["test fixture only: isolated test connection", "test fixture only: isolated test connection"],
   "server/testing/fts-copy-fixture.ts": ["test fixture only: isolated test connection", "test fixture only: isolated test connection"],
   "server/memory/testing/replay-session-corpus.ts": ["test fixture only: isolated test connection", "test fixture only: isolated test connection", "test fixture only: isolated test connection", "test fixture only: isolated test connection"],
   "server/memory/testing/writetime-fixture.ts": ["test fixture only: isolated test connection"],
@@ -31,10 +30,28 @@ const writers: Record<string, readonly string[]> = {
   "server/decision/records.ts": ["pre-serving migration, no ReplaySession can exist: initializeDecisionRecords", "pre-serving migration, no ReplaySession can exist: initializeDecisionRecords", "cancelOpenRecords changes card metadata only"],
   "server/restore-prep-core.ts": ["pre-serving migration, no ReplaySession can exist: isolated staged restore"],
   "server/memory/lineage-warm-surface.ts": ["test fixture only: lineage warm surface", "test fixture only: lineage warm surface", "test fixture only: lineage warm surface", "test fixture only: lineage warm surface"],
+  "server/testing/boot-fixture-recoveries.ts": ["test fixture only: seeds the isolated pre-boot database"],
+  "server/testing/redact-sink-witnesses.ts": ["test fixture only: seeds one isolated card", "test fixture only: seeds one isolated transcript row"],
+  "server/memory/testing/site-drivers/g1.ts": ["test fixture only: seeds an isolated lineage row"],
+  "server/memory/testing/site-drivers/g2.ts": ["test fixture only: seeds an isolated lineage row"],
+  "server/memory/testing/site-drivers/g7.ts": ["test fixture only: seeds malformed JSON on an isolated connection"],
+  "server/memcore/membench/hard-gate.ts": ["benchmark only: synthesizes messages on a private in-memory connection"],
   "server/memory/lineage-backfill.ts": ["withheldFromBots metadata only; copyOf and validity unchanged"],
-  "server/installation-database-snapshot.ts": ["pre-serving migration, no ReplaySession can exist: archive database projection"],
+  "server/installation-database-snapshot.ts": [
+    "setAsideUnreadableRows removes a row only in the staged archive copy",
+    "setAsideUnreadableRows pins a surviving parent only in the staged archive copy",
+    "setAsideUnreadableRows rejoins a branch only in the staged archive copy",
+    "sanitizeStagedEmailRows edits card fields only in the staged archive copy",
+  ],
   "server/own-write-holds.ts": ["pre-serving migration, no ReplaySession can exist: sanitizeOwnWriteHoldsForRestore"],
-  "server/message-db.ts": ["append -> afterInsert -> noteReplayAncestryChange; plain new rows protected by missing probes", "splice -> afterInsert -> noteReplayAncestryChange", "updateMessage -> afterUpdate(copyChanged) -> noteReplayAncestryChange", "deleteThread -> forgetThread -> noteReplayAncestryChange", "pre-serving migration, no ReplaySession can exist: rebaseMessageAttachmentPaths"],
+  "server/message-db.ts": [
+    "append and splice share MESSAGE_REPLACE_SQL; afterInsert marks ancestry changes and missing probes protect plain inserts",
+    "message patches share MESSAGE_PATCH_SQL; afterUpdate marks ancestry changes",
+    "migrateMailboxMessageBatch writes a projection of rows under an already closed mailbox seal",
+    "forgetSpansInMessages rewrites said words and action checks; row existence, eligibility and copyOf are preserved",
+    "deleteThread -> forgetThread -> noteReplayAncestryChange",
+    "pre-serving migration, no ReplaySession can exist: rebaseMessageAttachmentPaths",
+  ],
 };
 function files(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap(entry => entry.isDirectory() ? files(join(dir, entry.name)) : entry.name.endsWith(".ts") && !entry.name.endsWith(".test.ts") ? [join(dir, entry.name)] : []);

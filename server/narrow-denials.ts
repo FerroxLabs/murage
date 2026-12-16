@@ -63,6 +63,7 @@ export interface OpenProducerRequest {
 type QueueEntry = { version?: 2; authorization?: EffectAuthorization; result?: string; code?: string; attemptId?: string; renewedFrom?: PendingQueueApproval; progress?:Record<string,unknown>; item: PendingQueueApproval; base: AutoVerdict; state: 'waiting' | 'pending' | 'accepted' | 'failed' | 'cancelled' | 'pending-before-effect' | 'effect-started' | 'unconfirmed' | 'not-run' | 'cancelled-before-effect'; answerId?: string; answer?: ApprovalAnswer };
 type Accept = (item: PendingQueueApproval, answer: ApprovalAnswer, delivery?: SkillDeliveryContext) => void | Promise<void>;
 const MAX_QUEUE_BYTES = 1024 * 1024;
+const MAX_WAITING_APPROVALS = 256;
 function copy<T>(value: T): T {
   const serialized = JSON.stringify(value);
   if (serialized === undefined || Buffer.byteLength(serialized) > MAX_QUEUE_BYTES) throw new Error('approval-queue-capacity');
@@ -120,7 +121,7 @@ export class ProducerApprovalQueue {
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
     if([...this.entries.values()].some(entry=>entry.item.call.tool==='switch_skill')){try{if(syncParentDirectoryStatus(this.file)==='synced')for(const entry of this.entries.values())if(entry.item.call.tool==='switch_skill'&&entry.state==='accepted')this.confirmedAccepts.add(entry.item.ref);}catch{/* Existing fences still exclude execution. */}}
     this.reindex();
-    if(this.switchCount>1024||this.waitingCount>256)throw new Error('approval-queue-capacity');
+    if(this.switchCount>1024||this.waitingCount>MAX_WAITING_APPROVALS)throw new Error('approval-queue-capacity');
     trackProducerQueue(this);
   }
   private reindex(): void {
@@ -137,7 +138,8 @@ export class ProducerApprovalQueue {
   }
   switchDeliverySlotAvailable():boolean {return this.switchDeliveries===0&&skillSettlementWork.available();}
   hasPendingProof(proof:unknown):boolean {return (this.byProof.get(JSON.stringify(proof)??'')??0)>0;}
-  switchCapacity():boolean {return this.switchCount<1024&&this.waitingCount<256&&this.serializedBytes+SWITCH_LIMITS.snapshot<=MAX_QUEUE_BYTES;}
+  hasWaitingCapacity():boolean {return this.waitingCount<MAX_WAITING_APPROVALS;}
+  switchCapacity():boolean {return this.switchCount<1024&&this.hasWaitingCapacity()&&this.serializedBytes+SWITCH_LIMITS.snapshot<=MAX_QUEUE_BYTES;}
   approval(approvalId: string): PendingQueueApproval | undefined {
     const ref=this.byApproval.get(approvalId), entry=ref && this.entries.get(ref);
     return entry ? frozen(copy(entry.item)) : undefined;
@@ -152,7 +154,7 @@ export class ProducerApprovalQueue {
   private commit(next: Map<string, QueueEntry>): void {
     const terminalEntry=(entry:QueueEntry)=>(entry.state==='cancelled'||entry.state==='cancelled-before-effect')||entry.state==='accepted'&&(entry.item.call.tool!=='request_browser_connection'||entry.progress?.resumed===true);
     const waiting = [...next.values()].filter(entry=>!terminalEntry(entry));
-    if (waiting.length > 256) throw new Error('approval-queue-capacity');
+    if (waiting.length > MAX_WAITING_APPROVALS) throw new Error('approval-queue-capacity');
     const protectedEntries = [...next.values()].filter(entry => entry.item.call.tool === 'switch_skill');
     if (protectedEntries.length > 1024) throw new Error('approval-queue-capacity');
     const room = 1024 - protectedEntries.length;
@@ -313,6 +315,12 @@ export class ProducerApprovalQueue {
    * leaves the open-card index. Consumed continuations can be compacted. */
   continuations(tool:string):readonly PendingQueueApproval[] {
     return frozen(copy([...this.entries.values()].filter(entry=>entry.item.call.tool===tool&&entry.state!=='cancelled'&&entry.progress?.resumed!==true).map(entry=>entry.item)));
+  }
+  /** Read-only entry state for a producer that must tell an owner answer
+   * (respond writes pending + answerId first) from a core cancel. */
+  entryState(ref: string): { state: QueueEntry['state']; answered: boolean; answerId?: string; answer?: ApprovalAnswer; item: PendingQueueApproval } | undefined {
+    const entry = this.entries.get(ref);
+    return entry ? frozen(copy({ state: entry.state, answered: Boolean(entry.answerId), ...(entry.answerId ? { answerId: entry.answerId, answer: entry.answer } : {}), item: entry.item })) : undefined;
   }
   pendingApproval(ref: string): PendingQueueApproval | undefined {
     const entry = this.entries.get(ref);
@@ -552,6 +560,17 @@ export function serviceQueue(kind: ServiceId): ProducerApprovalQueue {
 export function serviceOwnerNoLimits(authority: ServiceAuthority | undefined): boolean {
   if(!authority?.identity)return false;
   return readTurnPolicy(authority.identity)?.permission.noLimits===true;
+}
+
+/** OVERREACH #4 (Sean 2026-11-26): the owner's own turn reads their own pages as they are. Only the owner's direct turn counts; a routine, a guest
+ * or another person's thread keeps page-output redaction. Missing identity never widens. */
+export function serviceOwnerTurn(authority: ServiceAuthority | undefined): boolean {
+  if(!authority?.identity)return false;
+  return readTurnPolicy(authority.identity)?.actor==='owner';
+}
+/** A page read comes back unredacted on a No limits turn or on the owner's own turn. */
+export function serviceUnredactedRead(authority: ServiceAuthority | undefined): boolean {
+  return serviceOwnerNoLimits(authority)||serviceOwnerTurn(authority);
 }
 
 export function answerProducerRequestSync(queue:ProducerApprovalQueue,threadId:string,requestId:string,behavior:string|undefined):boolean {

@@ -77,18 +77,27 @@ it("P4-a: the TEMP-trigger modules delete only from their own TEMP tables, never
 it("P4-a: the files that name a pending table and can delete are the marker, the fold, the waited close and the schema lists", () => {
   expect(namingFiles.map(f => f.rel).filter(deleting).sort()).toEqual([
     `${M}memory-revocation.ts`, `${M}revoke-fold.ts`, `${M}revoke-marker.ts`, `${M}schema.ts`, LEGACY, `${M}testing/schema-1.0.2.ts`,
+    `${M}reset-hidden-rules.ts`, // 1.0.23 ff19b25af6: counts the pending rows (hiddenRuleCounts); its one delete is of memory_revoke_reached
+    `${M}testing/site-drivers/g1.ts`, // 5330084bd7: the commit-site test driver writes its own fixture rows
     ...TEMP_ONLY,
   ].sort());
-  expect(namingFiles.map(f => f.rel).filter(rel => !deleting(rel))).toEqual([`${M}deny-read.ts`]);
+  // testing/memv2-kill-ids.ts (dbb1c1ef56) lists the table names for a kill test and deletes nothing
+  expect(namingFiles.map(f => f.rel).filter(rel => !deleting(rel)).sort()).toEqual([`${M}deny-read.ts`, `${M}testing/memv2-kill-ids.ts`]);
 });
 it("P4-a: a pending table is named only by tidy, undo's list, the fold's member list, closeWaitedPending and the writers' own insert", () => {
   expect(sites(NAMES, persistent)).toEqual([
     ...times(`${M}memory-revocation.ts#closeWaitedPending`, 6), // job in tidy with an empty frontier (READY_REVOKE), re-read in the writer
     ...times(`${M}revoke-fold.ts#MEMBER_TABLES`, 2), // a folded member's rows, after the fold bulk holds its window
     ...times(`${M}revoke-marker.ts#BY_REVOKE`, 2), // undo
-    ...times(`${M}revoke-marker.ts#markPending`, 2), // INSERT only
+    ...times(`${M}revoke-marker.ts#writePendingRow`, 2), // INSERT only (the insert of markPending, moved by merge 4c56036287)
+    ...times(`${M}revoke-marker.ts#clearOrphanPending`, 2), // 1.0.22 9d487ab490 (IDLECPU-1022): orphan pending rows of a revoke with no job; reviewed at n4:7199/:7201, pin lost in a merge
+    ...times(`${M}revoke-marker.ts#jobLow`, 2), // 7b9de96263: read only, min(since_lsn) of one revoke
     ...times(`${M}revoke-marker.ts#tidyStep`, 2), // tidy: every mark is written
     ...times(`${M}schema.ts#WRITETIME_TABLES`, 2), // the table list (a downgrade drops the tables, it deletes no row of a kept one)
+    ...times(`${M}schema.ts#lateWorkPending`, 2), // 0a7cb75223: the downgrade preflight, read only
+    `${M}schema.ts#V15_REBUILT`, // v15 rebuild (merge 4c56036287): renames and copies the table, deletes no row
+    ...times(`${M}reset-hidden-rules.ts#hiddenRuleCounts`, 2), // ff19b25af6: counts only
+    `${M}testing/site-drivers/g1.ts#DRIVERS`, // 5330084bd7: test driver
     ...times(`${LEGACY}#BY_REVOKE`, 2), ...times(`${LEGACY}#markPending`, 2), ...times(`${LEGACY}#tidyStep`, 2),
     ...times(`${M}testing/schema-1.0.2.ts#WRITETIME_TABLES`, 2),
   ].sort());
@@ -98,9 +107,11 @@ it("P4-a: the templated deletes of those files, and the callers of the paged del
     `${M}memory-revocation.ts#closeWaitedPending`,
     `${M}revoke-fold.ts#deleteMemberPage`, `${M}revoke-fold.ts#moveMember`,
     `${M}revoke-marker.ts#deleteOwn`, `${M}revoke-marker.ts#deletePage`,
+    `${M}revoke-marker.ts#clearOrphanPending`, // 1.0.22 orphan sweep (see the pin above)
     ...times(`${M}schema.ts#OWNER_TAIL_SCHEMA`, 2), ...times(`${M}schema.ts#RECORD_KEYS_SCHEMA`, 2), // triggers on other tables
     `${LEGACY}#deleteOwn`, `${LEGACY}#deletePage`,
     ...times(`${M}testing/schema-1.0.2.ts#OWNER_TAIL_SCHEMA`, 2),
+    `${M}testing/site-drivers/g1.ts#DRIVERS`, // 5330084bd7: test driver
   ].sort());
   expect(sites(/\bdeletePage\(/, rel => rel === `${M}revoke-marker.ts`)).toEqual([`${M}revoke-marker.ts#deletePage`, ...times(`${M}revoke-marker.ts#tidyStep`, 2), `${M}revoke-marker.ts#undoStep`].sort());
   expect(sites(/\bdeleteMemberPage\(/, rel => rel === `${M}revoke-fold.ts`)).toEqual([`${M}revoke-fold.ts#deleteMemberPage`, ...times(`${M}revoke-fold.ts#runFold`, 2)].sort());

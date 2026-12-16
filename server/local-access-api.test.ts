@@ -10,6 +10,7 @@
 //    caller can see owns it (audit C4);
 //  - a script's scoped grant reaches one bot and nothing else (audit C9 and
 //    the mcp-access.token finding).
+import { pairedProfileHeaders } from "../companion/src/routes.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -68,18 +69,28 @@ posixOnly("local access: archived rooms, saved images and script grants", () => 
       const exported = await call("GET", `/api/threads/${room.threadId}/export`, { ...bare, ...headers });
       return { list, messages, exported };
     };
-    for (const headers of [door, phone]) {
+    // H122, MAIN :27985 and :29257. A launch token alone does not prove the sender profile.
+    const browser = { ...door, ...pairedProfileHeaders("GET", "", COMPANION_TOKEN) };
+    const paired = { ...browser, ...phone };
+    for (const headers of [browser, paired]) {
       const open = await seen(headers);
       expect(open.list.text).toContain(canary);
       expect(open.messages.status).toBe(200);
+      expect(open.messages.text).toContain(canary);
     }
+    const checkUnsigned = async () => {
+      const unsigned = await seen(door);
+      expect(unsigned.messages.status).toBe(200);
+      for (const result of [unsigned.list, unsigned.messages, unsigned.exported]) expect(result.text).not.toContain(canary);
+    };
+    await checkUnsigned();
     // the room is archived once its turn is over
     let archived = 409;
     for (const started = Date.now(); archived === 409 && Date.now() - started < 30000; await new Promise(resolve => setTimeout(resolve, 200))) {
       archived = (await call("PATCH", `/api/groups/${room.id}`, desktop, { hidden: true })).status;
     }
     expect(archived).toBeLessThan(300);
-    for (const headers of [door, phone]) {
+    for (const headers of [door, phone, browser, paired]) {
       const closed = await seen(headers);
       expect(closed.list.status).toBe(200);
       expect(closed.list.text).not.toContain(canary);
@@ -96,7 +107,8 @@ posixOnly("local access: archived rooms, saved images and script grants", () => 
     // the desktop still opens it
     expect((await seen(desktop)).list.text).toContain(canary);
     expect((await call("PATCH", `/api/groups/${room.id}`, desktop, { hidden: false })).status).toBeLessThan(300);
-    expect((await seen(door)).messages.text).toContain(canary);
+    for (const headers of [browser, paired]) expect((await seen(headers)).messages.text).toContain(canary);
+    await checkUnsigned();
   }, 60000);
 
   it("a saved image is shown to the phone only while a conversation it can see owns it; the body never carries the pixels otherwise", async () => {

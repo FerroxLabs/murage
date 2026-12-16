@@ -79,6 +79,17 @@ it.each(symlinkCorpus.flatMap(row=>[false,true].map(safe=>({...row,safe,label:sa
         frozen.verdict={approve:null,source:'always-ask',rule:'protected-path',reason:'protected-path',note:'This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level.'};
         expected={bytes:JSON.stringify(frozen),actionHash:hash(frozen)};
       }
+      // OVERREACH #6 (MAIN 2026-11-26): the owner's own Full access turn runs a call the frozen bytes held on one of the three run rules; only
+      // that verdict changes, and only when the frozen verdict is such a card and the live one is the waived run (every action/evidence byte stays).
+      {
+        const frozenNow=JSON.parse((expected as {bytes:string}).bytes);
+        const fv=fullVerdict as {approve?:unknown;source?:unknown;rule?:unknown};
+        const heldRule=frozenNow.verdict?.approve===null&&frozenNow.verdict?.source==='always-ask'&&['unreadable','unknown-target','protected-path'].includes(frozenNow.verdict?.rule);
+        if(heldRule&&typeof fv.approve==='string'&&fv.source==='full-access'&&fv.rule==='held=waived'){
+          frozenNow.verdict=(full as {verdict:unknown}).verdict;
+          expected={bytes:JSON.stringify(frozenNow),actionHash:hash(frozenNow)};
+        }
+      }
       expect(snapshot,`${id} Full access bytes`).toEqual(expected);
       if(process.env.NLSYM_FULL_ONLY!=='1'){
         if(safe)expect(verdict.approve,`${id}: ${JSON.stringify(verdict)}`).toBeTruthy();

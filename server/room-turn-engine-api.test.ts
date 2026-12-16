@@ -16,7 +16,6 @@ import { POWER_BLOCK_UNWRAP_SOURCE } from "./testing/power-block-test.ts";
 
 const FAKE_PI = join(dirname(fileURLToPath(import.meta.url)), "testing", "fake-pi-cli.ts");
 const FAKE_ACP = join(dirname(fileURLToPath(import.meta.url)), "testing", "fake-acp-cli.ts");
-const posixOnly = describe.skipIf(process.platform === "win32");
 let fixture: VerificationServer, headers: Record<string, string>, gate: string;
 const api = async (method: string, path: string, body?: unknown) => {
   const response = await fetch(`${fixture.info.url}${path}`, { method, headers: { "content-type": "application/json", ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -27,7 +26,7 @@ const groupState = async (id: string) => (await api("GET", "/api/bots?messages=0
 const lines = (thread: any[]) => thread.map((m) => `${m.from?.name ?? m.actorKind ?? m.role}: ${m.tool?.name ?? String(m.text ?? "").slice(0, 100)}`).join("\n");
 const idle = async (roomId: string) => { const state = await groupState(roomId); return Boolean(state) && !state.working && !state.busyBotId; };
 
-posixOnly("the turn engine: queue, durable sends, wakes, caps", () => {
+describe("the turn engine: queue, durable sends, wakes, caps", () => {
   beforeAll(async () => {
     chmodSync(FAKE_ACP, 0o755);
     fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `${POWER_BLOCK_UNWRAP_SOURCE}

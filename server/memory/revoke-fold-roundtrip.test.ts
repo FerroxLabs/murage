@@ -12,6 +12,7 @@ import { commitRevoke } from "./revoke-commit.ts";
 import { holdRevoke, markerSlice, setScopeFlowEdgesRecorded } from "./revoke-marker.ts";
 import { repairFoldMap } from "./revoke-fold.ts";
 import { downgradeMemorySchema, ensureRevokeLateObjects, migrateMemorySchema } from "./schema.ts";
+import { ensureSessionProofSchema } from "./session-proof-schema.ts";
 import { denyLookup } from "./deny-read.ts";
 import { MEMBER, testThreadNo, WritetimeFixture } from "./testing/writetime-fixture.ts";
 import { storm, THREADS } from "./testing/revoke-storm-fixture.ts";
@@ -29,6 +30,9 @@ const hasMap = (db: Db) => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE
 /** The 1.0.2 backlog (revoke-fold.test.ts legacy): `count` audience receipt jobs; job `mid` carries a line mark on THREADS[0] lsn 10. */
 function legacy(count: number, mid = 3): { fx: WritetimeFixture; jobs: number[]; M: number } {
   const fx = storm(count);
+  // The app makes its message tables before memory (database.ts), so a real file holds the line-proof triggers the schema check
+  // requires once messages exists (e3bf846f4c, d872620294); this fixture makes messages after memory and adds them here.
+  ensureSessionProofSchema(fx.db);
   fx.db.prepare("UPDATE memory_disclosures SET state='revoked'").run();
   fx.db.exec("DELETE FROM memory_receipt_flips");
   // the shapes a real file has (the step to v10 validates the file first)

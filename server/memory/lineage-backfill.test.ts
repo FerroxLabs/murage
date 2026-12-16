@@ -333,7 +333,8 @@ describe("v10 -> v9 downgrade", () => {
   it("S6 rule 30: the hide is a mirror: writtenState, every deny table and every until_turn_lsn are unchanged, and a second run is a no-op", async () => {
     const db = database();
     const { history, oldBot } = writtenByNewBuild(db);
-    // the production order (schema.ts downgradeMemorySchema): 14 -> 13 first, which rebuilds every mark the deny rule implies
+    // the production order (schema.ts downgradeMemorySchema): 15 -> 14 (the warm step), then 14 -> 13, which rebuilds every mark the deny rule implies
+    expect(downgradeMemorySchema(db, 14).status).toBe("downgraded");
     expect((await import("./deny-rule-migrate.ts")).denyRuleDowngrade14to13(db)).toBe(true);
     const before = denyState(db);
     let slices = 0;

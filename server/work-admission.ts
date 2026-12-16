@@ -113,6 +113,8 @@ export interface AdmissionClaim {
   readonly turnGeneration: string;
   readonly startedAt: number;
   readonly writerRoot?: WriterRoot;
+  /** An owner room turn that took the one reserved slot above the thread ceiling. */
+  readonly ownerSlot?: true;
   release(): void;
 }
 
@@ -248,14 +250,18 @@ export function createWorkAdmission(deps: WorkAdmissionDeps): WorkAdmission {
     if (roomKind && (deps.speakingInRoom(input.botId) || live((claim) => claim.botId === input.botId && (claim.kind === "room_turn" || claim.kind === "wake" || claim.kind === "lead_turn")).length)) {
       return refuse("speaking_in_room", `${name(input.botId)} is answering in another room`);
     }
-    // 8. thread ceiling (owner first: one reserved slot above it) [AMB-6]
-    const held = live((claim) => claim.botId === input.botId && claim.kind !== "owner_direct");
+    // 8. thread ceiling (owner first: one reserved slot above it) [AMB-6]; the
+    // owner's own words in a room (hop 0, H60o) take the same one slot
+    const ownerSlot = (claim: AdmissionClaim) => claim.kind === "owner_direct" || claim.ownerSlot === true;
+    const held = live((claim) => claim.botId === input.botId && !ownerSlot(claim));
     const used = deps.directThreads(input.botId) + held.length;
+    let takesOwnerSlot = false;
     if (used >= deps.maxThreads) {
-      const reservedFree = !live((claim) => claim.botId === input.botId && claim.kind === "owner_direct").length;
-      if (!(ownerDirect && input.ownerOrigin && reservedFree && used < deps.maxThreads + 1)) {
+      const reservedFree = !live((claim) => claim.botId === input.botId && ownerSlot(claim)).length;
+      if (!((ownerDirect || input.kind === "room_turn") && input.ownerOrigin && reservedFree && used < deps.maxThreads + 1)) {
         return refuse("bot_thread_ceiling", `${name(input.botId)} is busy in another conversation`);
       }
+      takesOwnerSlot = input.kind === "room_turn";
     }
     // 9-11. card caps (coordinator kinds never take a card slot)
     let groupCards = 0;
@@ -305,6 +311,7 @@ export function createWorkAdmission(deps: WorkAdmissionDeps): WorkAdmission {
       turnGeneration,
       startedAt: input.now,
       ...(writerRoot ? { writerRoot } : {}),
+      ...(takesOwnerSlot ? { ownerSlot: true as const } : {}),
       release: () => {
         if (released) return;
         released = true;

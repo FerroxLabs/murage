@@ -1,5 +1,5 @@
 // SETTINGS-SHELL-CONTRACT-1019 (slice B, the shell): the real SettingsModal on the real store with seven bots.
-// What a person sees: Simple by default with nine pages, Each bot's five rows and Browse bots, the one Advanced mode
+// What a person sees: Simple by default with ten pages, five bot rows and Browse bots, the one Advanced mode
 // switch on General's first card, the breadcrumb with its one Copy link, and the same shell on a phone-width window.
 import { test, expect, type Page } from "./page-error-guard";
 import { createServer, type ViteDevServer } from "vite";
@@ -102,15 +102,19 @@ const nav = (page: Page) => dialog(page).getByRole("navigation", { name: "Settin
 const shot = async (page: Page, name: string) => { if (shots) await page.screenshot({ path: join(shots, `${name}.png`) }); };
 const labels = (scope: ReturnType<Page["locator"]>) => scope.getByRole("button").allInnerTexts();
 
-test("Simple is the start: nine pages, Each bot's rows and Browse bots, the mode card first on General", async ({ page }) => {
+test("Simple is the start: ten pages, bot rows and Browse bots, the mode card first on General", async ({ page }) => {
   await mount(page);
   await expect(dialog(page)).toBeVisible();
   const groups = nav(page).getByRole("group");
-  await expect(groups).toHaveCount(5);
-  expect(await labels(nav(page).getByRole("group", { name: "You" }))).toEqual(["General"]);
-  expect(await labels(nav(page).getByRole("group", { name: "Models and tools" }))).toEqual(["Models & engines"]);
-  expect(await labels(nav(page).getByRole("group", { name: "Connections" }))).toEqual(["Connected apps", "Computer & browser", "Phone and other devices"]);
-  expect(await labels(nav(page).getByRole("group", { name: "App" }))).toEqual(["Backups", "Usage", "About & help"]);
+  // 1.0.26 H17 (Sean 11-20 decision 5): the five approved headings in the v10 rail order, Overview on its own (no heading),
+  // each bot's rows under Bots even though Simple hides the Bots pages.
+  await expect(groups).toHaveCount(6);
+  expect(await labels(nav(page).getByRole("group", { name: "Settings" }))).toEqual(["Overview"]);
+  expect(await labels(nav(page).getByRole("group", { name: "Keys & engines" }))).toEqual(["Models & engines", "Usage"]);
+  expect(await labels(nav(page).getByRole("group", { name: "Tools & access" }))).toEqual(["Connected apps", "Computer & browser"]);
+  expect(await labels(nav(page).getByRole("group", { name: "Phone & messaging" }))).toEqual(["Messaging apps", "Phone and other devices"]);
+  expect(await labels(nav(page).getByRole("group", { name: "This app" }))).toEqual(["General", "Backups", "About & help"]);
+  await expect(nav(page).getByRole("group", { name: "Bots" }).locator("[data-settings-bot]")).toHaveCount(5);
   await expect(nav(page).locator("[data-settings-bot]")).toHaveCount(5);
   await expect(nav(page).locator("[data-settings-bot]").first()).toContainText("Nova");
   await expect(nav(page).getByRole("button", { name: "Browse bots (7)", exact: true })).toBeVisible();
@@ -124,11 +128,12 @@ test("Simple is the start: nine pages, Each bot's rows and Browse bots, the mode
   await shot(page, "simple-general-1280x800");
 });
 
-test("the mode switch shows all 13 sidebar pages and the footer line brings a person back to it", async ({ page }) => {
+test("the mode switch shows all 17 sidebar pages and the footer line brings a person back to it", async ({ page }) => {
   await mount(page);
   await dialog(page).getByRole("switch", { name: "Advanced mode" }).click();
   await expect(nav(page).getByRole("group")).toHaveCount(6);
-  await expect(nav(page).locator("[data-settings-section]:not([data-settings-section='browseBots'])")).toHaveCount(13);
+  const pages = nav(page).locator("[data-settings-section]:not([data-settings-section='browseBots'])");
+  await expect(pages).toHaveCount(17);
   await expect(nav(page).getByRole("button", { name: "Calls", exact: true })).toBeVisible();
   await expect(nav(page).locator("[data-settings-mode-footer]")).toContainText("Advanced mode is on");
   await nav(page).getByRole("button", { name: "Usage", exact: true }).click();
@@ -136,7 +141,8 @@ test("the mode switch shows all 13 sidebar pages and the footer line brings a pe
   await expect(dialog(page).getByRole("switch", { name: "Advanced mode" })).toHaveAttribute("aria-checked", "true");
   await shot(page, "adv-general-1280x800");
   await dialog(page).getByRole("switch", { name: "Advanced mode" }).click();
-  await expect(nav(page).getByRole("group")).toHaveCount(5);
+  await expect(pages).toHaveCount(10);
+  await expect(nav(page).getByRole("group")).toHaveCount(6);
 });
 
 test("a link to a page Simple does not list turns Advanced on and lands there", async ({ page }) => {
@@ -153,7 +159,7 @@ test("Browse bots lists every bot, filters, and opens one", async ({ page }) => 
   await nav(page).getByRole("button", { name: "Browse bots (7)", exact: true }).click();
   const crumbs = dialog(page).getByRole("navigation", { name: "Where you are" });
   await expect(crumbs).toContainText("Settings");
-  await expect(crumbs).toContainText("Each bot");
+  await expect(crumbs).toContainText("Bots");
   await expect(crumbs.locator("[aria-current='page']")).toHaveText("Browse bots");
   await expect(dialog(page).locator("[data-settings-browse-row]")).toHaveCount(7);
   // Browse bots is a route, not a page: only it is marked in the sidebar, never General.
@@ -163,7 +169,7 @@ test("Browse bots lists every bot, filters, and opens one", async ({ page }) => 
   await expect(dialog(page).locator("[data-settings-browse-row]")).toHaveCount(1);
   await dialog(page).getByRole("button", { name: "Open Zed" }).click();
   await shot(page, "simple-bot-zed-opened-1280x800");
-  // One window: Zed's page opens inside Settings, and the open bot is always one of Each bot's five rows.
+  // The open bot is always one of the five rows under Bots.
   const botWindow = page.getByRole("dialog", { name: "Bot settings: Zed" });
   await expect(botWindow).toBeVisible();
   await expect(botWindow.locator("[data-settings-bot='zed']")).toHaveAttribute("aria-current", "page");
@@ -176,7 +182,7 @@ test("the breadcrumb ends in the one Copy link, and says so when it copied", asy
   await mount(page, "advanced");
   await nav(page).getByRole("button", { name: "Memory", exact: true }).click();
   const crumbs = dialog(page).getByRole("navigation", { name: "Where you are" });
-  await expect(crumbs).toContainText("All bots");
+  await expect(crumbs).toContainText("Bots");
   await expect(crumbs.locator("[aria-current='page']")).toHaveText("Memory");
   await expect(dialog(page).locator("[data-settings-copy-link]")).toHaveCount(1);
   await dialog(page).locator("[data-settings-copy-link]").click();

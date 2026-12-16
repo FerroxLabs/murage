@@ -1,25 +1,27 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// 1.0.21 MEMORY-V2 W5, the generated matrix of D-R4 3.1 (owner: memv2-D). Every cell is <state>.<event>.<page> of the helper index log
-// state machine (D-R4 1.2-1.4) and asserts its verdict, quarantine (and the cause row), grant purpose, ceiling, bucket charge and the
-// forbidden effects. Real path only: every fixture is a real index file left by a real writer in a child process that exited without
-// closing it, opened by the real open rule and open check with the helper's admission enforced (the native meter caps every copy at its
-// grant) and answered by a real ledger (IoBudget). The page column is the meter page every W5 decision uses (indexDebtTestHooks.page).
-import { execFileSync } from "node:child_process";
+// MEMW W5 preserves the 7-state, 7-event, 3-page matrix on real WAL files.
+// MAIN :25558, 918340aea0 and b15fd9d34f retired grant pacing and counts; a matching checkpoint charge plus acknowledgement still gates the copy.
+import { execFileSync, fork } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { BgDeferred } from "../bg-admission.ts";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { forgetExclusionAddon } from "../engine-exclusion.ts";
-import { IoBudget } from "../io-budget.ts";
-import { ioGrantSnapshot, resetIoMeterForTest, withBgGrant } from "../io-meter.ts";
+import { closeDatabase } from "../database.ts";
+import { ioBudget } from "../io-budget.ts";
+import { resetIoMeterForTest } from "../io-meter.ts";
 import { ownerFirst } from "../owner-first.ts";
-import { acceptHelperTicket, configureHelperAdmission, type AdmissionPurpose } from "./helper-admission.ts";
-import { bgFrames, copyCeiling, INDEX_FRAME_BYTES, INDEX_SQLITE_PAGE, indexDebtCap, indexDebtTestHooks } from "./index-debt-ceiling.ts";
+import { configureHelperAdmission } from "./helper-admission.ts";
+import { bgFrames, INDEX_FRAME_BYTES, indexDebtTestHooks } from "./index-debt-ceiling.ts";
 import { IndexDamagedError } from "./index-quarantine.ts";
-import { MEMW_C_BYTES, openIndexWal, quarantineCounts, walTestHooks, type IndexWalWriter, type OpenVerdict } from "./index-wal.ts";
+import { setMemoryMode } from "./repository.ts";
+import { MemoryWorkerController } from "./worker-controller.ts";
+import { MEMW_C_BYTES, openIndexWal, quarantineCounts, walTestHooks, type ChargeTransport, type IndexWalWriter, type OpenVerdict, type WalCharge } from "./index-wal.ts";
+
+vi.mock("node:child_process", async original => ({ ...await original<typeof import("node:child_process")>(), fork: vi.fn() }));
 
 const MiB = 1024 * 1024;
 const NAME = "memory-index.db";
@@ -96,12 +98,14 @@ beforeAll(() => {
   expect(statSync(join(fx["UK-overC-norow"].dir, `${NAME}-wal`)).size, "UK: the no-row log is over C").toBeGreaterThan(MEMW_C_BYTES);
 }, 120_000);
 
-// ---- per case: the ledger, the open, the doors ----
+// ---- per case: the controller charge and checked open ----
 let serial = 0;
 const opened: IndexWalWriter[] = [];
-const cleanup: Array<() => void> = [];
-afterEach(() => {
-  for (const undo of cleanup.splice(0)) { try { undo(); } catch { /* released */ } }
+let controller: MemoryWorkerController | undefined;
+afterEach(async () => {
+  await controller?.stop();
+  controller = undefined;
+  vi.mocked(fork).mockReset();
   for (const wal of opened.splice(0)) { try { wal.closeForQuarantine(); } catch { /* closed */ } }
   configureHelperAdmission(undefined);
   for (const key of Object.keys(walTestHooks)) delete (walTestHooks as Record<string, unknown>)[key];
@@ -109,6 +113,7 @@ afterEach(() => {
   for (const name of readdirSync(root)) if (name.startsWith("case-")) rmSync(join(root, name), { recursive: true, force: true });
 });
 afterAll(() => {
+  closeDatabase();
   if (prior === undefined) delete process.env.MURAGE_ENGINE_EXCLUSION_PATH; else process.env.MURAGE_ENGINE_EXCLUSION_PATH = prior;
   forgetExclusionAddon(); resetIoMeterForTest(); rmSync(root, { recursive: true, force: true });
 });
@@ -117,39 +122,58 @@ function caseCopy(from: string): string {
   cpSync(from, dir, { recursive: true });
   return join(dir, NAME);
 }
-/** The helper's carrier answered by a real ledger: an index-debt ask goes to admitIndexDebt, any other to the background ledger. "dead":
- * the ledger answers but the helper died before the reply reached it (the controller holds the ticket). */
-function ledger(now: () => number) {
-  let at = 1_000;
-  const budget = new IoBudget({ read: () => ({ at, fsWriteBlocks: 0, cpuMicros: 0 }), log: () => {} });
-  const tickets = new Map<string, NonNullable<ReturnType<IoBudget["admit"]>>>(), dead: Array<NonNullable<ReturnType<IoBudget["admit"]>>> = [];
-  const asks: Array<{ ceiling: number; purpose: AdmissionPurpose; granted: boolean }> = [];
-  let id = 0, alive = true;
-  const connect = () => configureHelperAdmission({
-    request: (ceiling, _replan, purpose) => {
-      const ticket = purpose === "index-debt" ? budget.admitIndexDebt(ceiling, now()) : budget.admit("BG", ceiling);
-      asks.push({ ceiling, purpose, granted: ticket !== null });
-      if (!alive) { if (ticket) dead.push(ticket); return; }
-      if (!ticket) { acceptHelperTicket(null, 1); return; }
-      const key = `grant-${++id}`; tickets.set(key, ticket);
-      acceptHelperTicket({ ...ticket, id: key, purpose });
-    },
-    settle: (receipt, used) => { const t = tickets.get(receipt.id); if (t) { budget.settle(t, used); tickets.delete(receipt.id); } },
+function controllerCharge(allow: () => boolean, observed: Array<{ charge: WalCharge; granted: boolean }>): ChargeTransport {
+  const helper = Object.assign(new EventEmitter(), {
+    connected: true,
+    send: vi.fn((_message: Record<string, unknown>) => true),
+    kill() { helper.emit("exit", 0); return true; },
+    disconnect() { helper.emit("exit", 0); },
   });
-  connect();
-  return { budget, asks, dead, die() { alive = false; }, restart() { alive = true; connect(); }, nextMinute() { at += 60_000; } };
+  return async charge => {
+    if (!controller) {
+      setMemoryMode("active");
+      vi.mocked(fork).mockReturnValue(helper as unknown as ReturnType<typeof fork>);
+      controller = new MemoryWorkerController();
+      controller.start();
+      controller.warmForIntent();
+      expect(fork).toHaveBeenCalledTimes(1);
+    }
+    const before = helper.send.mock.calls.length;
+    const { helperRunId, fileId, attempt } = charge;
+    helper.emit("message", { type: "charge", ...charge, bytes: allow() ? charge.bytes : -1 });
+    const reply = helper.send.mock.calls.slice(before).map(([message]) => message).find(message => message.type === "charge-ack");
+    expect(reply).toEqual({ type: "charge-ack", helperRunId, fileId, attempt, granted: expect.any(Boolean) });
+    const granted = reply?.granted === true;
+    observed.push({ charge, granted });
+    return granted;
+  };
 }
-/** The open rule (steps 0-2) under the helper's boot ticket, as the helper opens its index at start. */
-function open(file: string, budget: IoBudget) {
+
+function open(file: string, charge: ChargeTransport) {
   walTestHooks.exit = (code: number) => { throw new Error(`exit ${code}`); };
-  const boot = budget.admit("BG", MiB);
-  expect(boot, "the boot ticket").not.toBeNull();
-  const o = withBgGrant(boot!, () => openIndexWal(file, { charge: async () => true }));
-  budget.settle(boot!, ioGrantSnapshot().usedBytes);
+  const o = openIndexWal(file, { charge });
   const wal = o.wal as IndexWalWriter;
   opened.push(wal);
   return { o, wal };
 }
+
+/** Kill a real independent writer on its first charged checkpoint or after committing the stop marker. */
+function crashAtOpen(file: string, page: number, state: Cls) {
+  const script = `
+    import { openIndexWal, walTestHooks } from ${JSON.stringify(resolve("server/memory/index-wal.ts"))};
+    import { indexDebtTestHooks } from ${JSON.stringify(resolve("server/memory/index-debt-ceiling.ts"))};
+    import { configureHelperAdmission } from ${JSON.stringify(resolve("server/memory/helper-admission.ts"))};
+    indexDebtTestHooks.page = ${page};
+    configureHelperAdmission({ request() { throw new Error("unexpected legacy grant"); }, settle() {} });
+    const file = ${JSON.stringify(file)};
+    const crash = () => process.kill(process.pid, "SIGKILL");
+    if (${state === "UK"}) walTestHooks.point = name => { if (name === "after-walstop") crash(); };
+    const { wal } = openIndexWal(file, { charge: async () => { crash(); return false; } });
+    if (${state === "DM"}) crash();
+    await wal.openCheck();`;
+  expect(() => child(script, true)).toThrow(expect.objectContaining({ signal: "SIGKILL" }));
+}
+
 /** The open check until it settles (a refused or first ask is answered on a later try; at most `tries`). A stop thrown is a stopped verdict. */
 async function settle(wal: IndexWalWriter, tries = 5): Promise<OpenVerdict> {
   let v: OpenVerdict = { state: "unresolved", reason: "not_run" };
@@ -160,34 +184,37 @@ async function settle(wal: IndexWalWriter, tries = 5): Promise<OpenVerdict> {
   }
   return v;
 }
-/** The fresh file's first MEMW write (retried while its background grant is on the way), then its wal_check row's q. */
-async function firstRowQ(o: { writable: { prepare(sql: string): { get(): Record<string, unknown> | undefined } } }, wal: IndexWalWriter): Promise<unknown> {
-  for (let i = 0; ; i++) {
-    try { wal.write("open", 4 * INDEX_FRAME_BYTES, () => {}); break; } catch (error) { if (!(error instanceof BgDeferred) || i >= 5) throw error; await sleep(5); }
-  }
+/** Make the first checked row on the new file and read its durable quarantine cause. */
+function firstRowQ(o: { writable: { prepare(sql: string): { get(): Record<string, unknown> | undefined } } }, wal: IndexWalWriter): unknown {
+  wal.write("open", 4 * INDEX_FRAME_BYTES, () => {});
   const text = o.writable.prepare("SELECT value FROM index_meta WHERE key='wal_check'").get()?.value;
   return JSON.parse(String(text)).q;
 }
 const asideCount = (file: string) => readdirSync(dirname(file)).filter(name => /\.corrupt-\d+$/.test(name)).length;
 const owed = (wal: IndexWalWriter) => { const m = wal.walMark(); return m ? m.mxFrame - m.nBackfill : -1; };
 type Door = Exclude<Event, "open" | "ck-err" | "crash">;
-const DOOR_NAME: Record<Door, "bucket" | "owner" | "half" | "disk"> = { "refuse-bucket": "bucket", "refuse-owner": "owner", "refuse-half": "half", "refuse-disk": "disk" };
-/** Closes one door of admitIndexDebt (D-R4 1.5) and returns its release. */
-function closeDoor(door: Door, budget: IoBudget, now: () => number, advance: (ms: number) => void): () => void {
-  if (door === "refuse-bucket") { budget.chargeBackgroundBucket(8 * MiB, now()); return () => advance(61_000); } // a minute behind
-  if (door === "refuse-owner") { const end = ownerFirst.beginOwnerTurn(); cleanup.push(end); return end; }
-  if (door === "refuse-half") { budget.setWalBacklog(() => 300 * MiB); return () => budget.setWalBacklog(null); }
-  budget.setIndexDebtDisk(() => ({ refusing: true, free: null }));
-  return () => budget.setIndexDebtDisk(null);
+/** The legacy door state remains held while the ordinary charge runs. */
+function closeDoor(door: Door): () => void {
+  if (door === "refuse-owner") return ownerFirst.beginOwnerTurn();
+  if (door === "refuse-bucket") {
+    ioBudget.chargeBackgroundBucket(8 * MiB);
+    return () => ioBudget.resetAdmissionForFixture();
+  }
+  if (door === "refuse-half") { ioBudget.setWalBacklog(() => 300 * MiB); return () => ioBudget.setWalBacklog(null); }
+  ioBudget.setIndexDebtDisk(() => ({ refusing: true, free: null }));
+  return () => ioBudget.setIndexDebtDisk(null);
 }
 
 describe.each(STATES)("W5 matrix %s", state => {
   it.each(CASES.filter(c => c.state === state))("$id", async ({ id, event, p }) => {
     indexDebtTestHooks.page = p;
-    const k = classOf(state, p), F = fx[state].frames, S = INDEX_SQLITE_PAGE;
-    let ahead = 0;
-    const now = () => Date.now() + ahead;
-    const L = ledger(now), { budget, asks } = L;
+    // The real helper enables the WAL classifier; an obsolete grant request is a fixture failure.
+    configureHelperAdmission({ request() { throw new Error("unexpected legacy grant"); }, settle() {} });
+    const k = classOf(state, p), F = fx[state].frames;
+    const healthy = k === "HU" || k === "HO";
+    const observed: Array<{ charge: WalCharge; granted: boolean }> = [];
+    let approved = true;
+    const charge = controllerCharge(() => approved, observed);
     let file = caseCopy(fx[state].dir);
     // every checkpoint statement records how many sets were aside when it ran (DM: none before the rename); ck-err loses one result
     const ckAside: number[] = [];
@@ -203,103 +230,58 @@ describe.each(STATES)("W5 matrix %s", state => {
     const q0 = { ...quarantineCounts };
     const cause = state === "DM-geo" ? "geometry" : "open_rise";
 
-    let { o, wal } = open(file, budget);
-    let verdict: OpenVerdict;
-    let expectQ: string = cause, quarantines = k === "DM" ? 1 : 0, grants = k === "HO" ? 1 : 0;
-    // ---- D-R4 1.4 open: the classification at open (before any copy) ----
+    let { o, wal } = open(file, charge);
+    const quarantines = k === "DM" ? 1 : 0;
+    const expectQ = event === "crash" ? "unrecorded" : cause;
     expect(o.rebuilt, `${id}: set aside and rebuilt only when DM`).toBe(k === "DM");
-    expect(asideCount(file), `${id}: quarantine only in DM`).toBe(k === "DM" ? 1 : 0);
-    if (k === "HU" || k === "HO") expect(owed(wal), `${id}: F = the log's frames`).toBe(F);
+    expect(asideCount(file), `${id}: quarantine only in DM`).toBe(quarantines);
+    if (healthy) expect(owed(wal), `${id}: F = the log's frames`).toBe(F);
 
     if (event === "crash") {
-      // the first helper reaches its ask, the ledger answers, and it is killed before the reply arrives: its handle is abandoned (no close)
-      L.die();
-      const first = await settle(wal, 2);
-      expect(first.state, `${id}: the killed helper never became writable`).toBe(k === "UK" ? "stopped" : "unresolved");
-      if (k === "HO") {
-        expect(L.dead.length, `${id}: the ledger granted the killed helper's copy`).toBe(1);
-        expect(budget.admitIndexDebt(copyCeiling(F, p), now()), `${id}: never two index-debt grants open`).toBeNull();
-        expect(budget.indexDebtRefusals.open, `${id}: refused at the open-grant door`).toBe(1);
-      }
-      // the controller settles the dead helper's grants at their whole bytes before the next helper starts (worker-controller helper exit):
-      // an index-debt one is charged F x S to the bucket, never 0 and never meter bytes
-      for (const t of L.dead) budget.settle(t, t.bytes);
-      if (k === "HO") {
-        expect(budget.indexDebtCharged, `${id}: the dead helper's grant charged F x S`).toBe(F * S);
-        expect(budget.backgroundBucketWait(now()), `${id}: the bucket is behind by the dead copy`).toBeGreaterThan(0);
-      }
-      // the dead helper's settled grants fill this minute's ledger (planned bytes); the next helper's asks land in the next minute
-      L.nextMinute();
-      // the next helper starts on the file set exactly as the dead one left it
       file = caseCopy(dirname(file));
-      geoDamaged = false; // the fresh file the dead helper made is undamaged
-      L.restart();
-      ({ o, wal } = open(file, budget));
+      crashAtOpen(file, p, k);
+      geoDamaged = false;
+      ({ o, wal } = open(file, charge));
       expect(o.rebuilt, `${id}: never a second quarantine`).toBe(false);
-      expect(asideCount(file), `${id}: the set aside before the crash is still the only one`).toBe(k === "DM" ? 1 : 0);
-      if (k === "HU" || k === "HO") expect(owed(wal), `${id}: F re-measured, nothing was copied`).toBe(F);
-      if (k === "HO") {
-        // the new grant waits out the bucket debt of the dead one (re-ask after backgroundBucketWait), then is the one grant
-        expect((await settle(wal, 1)).state, `${id}: the bucket door holds the re-ask`).toBe("unresolved");
-        expect(budget.indexDebtRefusals.bucket, `${id}: refused at the bucket door`).toBeGreaterThanOrEqual(1);
-        ahead += budget.backgroundBucketWait(now()) + 1;
-      }
-      if (k === "HO") grants = 2;
-      if (k === "DM") expectQ = "unrecorded";
-    } else if (event.startsWith("refuse-")) {
-      const door = event as Door;
-      const release = closeDoor(door, budget, now, ms => { ahead += ms; });
-      verdict = await settle(wal, 3);
-      if (k === "HO") {
-        expect(verdict.state, `${id}: refused, the open check stays owed`).toBe("unresolved");
-        expect(budget.indexDebtRefusals[DOOR_NAME[door]], `${id}: refused at the ${DOOR_NAME[door]} door`).toBeGreaterThanOrEqual(1);
-        expect(asks.some(a => a.purpose === "index-debt" && !a.granted), `${id}: the index-debt ask was refused`).toBe(true);
-        expect(budget.indexDebtGrants, `${id}: no grant`).toBe(0);
-      }
-      if (k === "HU" || k === "HO") {
-        if (verdict.state === "unresolved") expect(owed(wal), `${id}: a refused ask leaves the file un-copied`).toBe(F);
-        expect(asideCount(file), `${id}: a refused ask never sets the file aside`).toBe(0);
-        expect(existsSync(file)).toBe(true);
-      }
-      if (k === "HU" && door === "refuse-half") expect(verdict.state, `${id}: the half gate stops background work`).toBe("unresolved");
-      if (k === "UK") expect(verdict.state, `${id}: UK stays stopped`).toBe("stopped");
-      release();
+      expect(asideCount(file), `${id}: the set aside before the crash is still the only one`).toBe(quarantines);
+      if (healthy) expect(owed(wal), `${id}: F re-measured, nothing was copied`).toBe(F);
     }
-    verdict = await settle(wal);
+    const release = event.startsWith("refuse-") ? closeDoor(event as Door) : undefined;
+    let verdict: OpenVerdict;
+    try {
+      if (release && healthy) {
+        approved = false;
+        expect((await wal.openCheck()).state, `${id}: an unacknowledged charge keeps the open check owed`).toBe("unresolved");
+        expect(ckAside, `${id}: no checkpoint before acknowledgement`).toEqual([]);
+        expect(owed(wal), `${id}: an unacknowledged charge leaves the file un-copied`).toBe(F);
+        expect(asideCount(file), `${id}: an unacknowledged charge never sets the file aside`).toBe(0);
+        expect(existsSync(file)).toBe(true);
+        approved = true;
+      }
+      verdict = await settle(wal);
+    } finally { release?.(); }
 
-    // ---- the cell's outcome (D-R4 1.4) ----
-    const debtAsks = asks.filter(a => a.purpose === "index-debt");
-    expect(verdict.state, `${id}: verdict ${JSON.stringify({ verdict, asks, refusals: budget.indexDebtRefusals })}`).toBe(k === "UK" ? "stopped" : "writable");
+    expect(verdict.state, `${id}: final open check`).toBe(k === "UK" ? "stopped" : "writable");
     expect(asideCount(file), `${id}: quarantine yes/no`).toBe(quarantines);
-    expect(budget.indexDebtGrants, `${id}: index-debt grants`).toBe(grants);
-    if (k === "HO") {
-      expect(debtAsks.length, `${id}: the copy asked for the index-debt grant`).toBeGreaterThanOrEqual(1);
-      for (const a of debtAsks) expect(a.ceiling, `${id}: the ask is K(F, p)`).toBe(copyCeiling(F, p));
-      expect(budget.indexDebtCharged, `${id}: the bucket is charged F x 4096 per grant, the same at every page`).toBe(grants * F * S);
+    if (healthy) {
+      expect(observed[0], `${id}: opening copy is charged in index bytes`).toEqual({
+        charge: expect.objectContaining({ bytes: F * wal.pageSize, attempt: 1 }), granted: !release,
+      });
+      if (release) expect(observed[1]).toEqual({ charge: expect.objectContaining({ bytes: F * wal.pageSize, attempt: 2 }), granted: true });
       const mark = wal.walMark();
       expect(mark && mark.mxFrame > 0 && mark.nBackfill === mark.mxFrame, `${id}: every frame was copied`).toBe(true);
-    }
-    if (k === "HU") {
-      expect(asks[0], `${id}: the copy asks one background ticket of K(F, p)`).toMatchObject({ purpose: "bg", ceiling: copyCeiling(F, p) });
-      const mark = wal.walMark();
-      expect(mark && mark.nBackfill === mark.mxFrame, `${id}: copied under the background ticket`).toBe(true);
     }
     if (k === "DM") {
       expect(ckAside.every(n => n === 1), `${id}: no checkpoint statement before the rename`).toBe(true);
       const q0n = quarantineCounts[cause] - q0[cause];
       expect(q0n, `${id}: one quarantine counted by its cause`).toBe(1);
-      expect(await firstRowQ(o, wal), `${id}: the fresh file's first wal_check row carries the cause`).toBe(expectQ);
+      expect(firstRowQ(o, wal), `${id}: the fresh file's first wal_check row carries the cause`).toBe(expectQ);
     }
     if (k === "UK") {
       expect(ckAside.length, `${id}: no copy in UK`).toBe(0);
-      expect(asks.filter(a => a.purpose !== "bg" || a.ceiling >= copyCeiling(1, p)), `${id}: no copy ask in UK (only the stop marker's sidecar write)`).toEqual([]);
+      expect(observed, `${id}: no copy charge in UK`).toEqual([]);
+      expect(existsSync(file + "-walstop"), `${id}: UK stopped in place`).toBe(true);
     }
-    // ---- forbidden effects ----
-    if (k !== "HO") {
-      expect(debtAsks, `${id}: no index-debt ask outside HO`).toEqual([]);
-      expect(budget.indexDebtCharged, `${id}: no index-debt charge outside HO`).toBe(0);
-    }
-    for (const a of debtAsks) expect(a.ceiling, `${id}: no ask over the cap K_MAX(p)`).toBeLessThanOrEqual(indexDebtCap(p));
     if (k !== "DM") expect(Object.values(quarantineCounts).reduce((x, y) => x + y, 0) - Object.values(q0).reduce((x, y) => x + y, 0), `${id}: no quarantine outside DM`).toBe(0);
   }, 60_000);
 });

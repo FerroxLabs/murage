@@ -212,7 +212,7 @@ it('native expiry interrupts a running SQL statement before it completes', () =>
 it.each([undefined, 20])('the terminal admission interrupts a slow claim within the shared window (remaining %s)', remaining => {
   const t = turn('The fixture gate is green.', 'terminal', remaining), db = database(), prepare = db.prepare.bind(db);
   const actualBegin = native.beginBgGrant, actualWall = native.ioMeterWallTime, expirations: number[] = [];
-  let started: number | undefined;
+  let started: number | undefined, interrupts = 0;
   const wall = vi.spyOn(native, 'ioMeterWallTime').mockImplementation(() => { const at = actualWall(); started ??= at; return at; });
   const begin = vi.spyOn(native, 'beginBgGrant').mockImplementation(ticket => { expirations.push(ticket.expiresAt); actualBegin(ticket); });
   const spy = vi.spyOn(db, 'prepare').mockImplementation(sql => {
@@ -220,7 +220,11 @@ it.each([undefined, 20])('the terminal admission interrupts a slow claim within 
     if (sql === MEMORY_CLAIM_SQL.payload) {
       const get = statement.get.bind(statement);
       statement.get = (...args) => {
-        prepare('WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<1000000) SELECT sum(x) FROM n').get();
+        try { prepare('WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<1000000) SELECT sum(x) FROM n').get(); }
+        catch (error) {
+          if ((error as { errcode?: number }).errcode === 9) interrupts++;
+          throw error;
+        }
         return Reflect.apply(get, statement, args);
       };
     }
@@ -229,6 +233,7 @@ it.each([undefined, 20])('the terminal admission interrupts a slow claim within 
   try { expect(materializeTerminalMemory(t.registry, t.claim, 'terminal')).toBe('pending'); }
   finally { spy.mockRestore(); wall.mockRestore(); begin.mockRestore(); }
   expect(started).toBeDefined();
+  expect(interrupts).toBe(1);
   expect(expirations.length).toBeGreaterThan(0);
   for (const expiry of expirations) expect(expiry).toBeLessThanOrEqual(Math.min(started! + 25, t.claim.expiresAt));
   expect(jobs()[0]).toMatchObject({ status: 'pending', cursor: 0 });

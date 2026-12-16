@@ -1,5 +1,5 @@
 {
-  "@source": "f5be60d75f8dfdae69794bd6aeba3a92fb69cfc5",
+  "@source": "31b7802a38271b3a980e6e9bae1f581d3740a2e1",
   "label.cloudPairing": "Ein neues Gerät zu deinem Cloud-Home hinzufügen",
   "label.cloudDevicesAccount": "Die Geräte oder das Konto deines Cloud-Homes ändern",
   "label.modelSigninStart": "Eine Modell-Anmeldung auf deinem Cloud-Home starten",
@@ -131,5 +131,19 @@
   "prepare.voiceFinishingDetail": "Versuch es in etwa {minutes} Min. noch einmal. Deine Chats und Erinnerungen sind unverändert.",
   "prepare.quit": "Beenden",
   "label.claudeCodeImport": "Skills und Tool-Server aus Claude Code importieren",
-  "label.restoreBackup": "Aus einem vorhandenen Backup wiederherstellen"
+  "label.restoreBackup": "Aus einem vorhandenen Backup wiederherstellen",
+  "label.projectLimit": "Limit dieses Projekts behalten oder entfernen",
+  "label.projectUpdateApproval": "Festlegen, ob Bots Dateien im Projektordner ohne Rückfrage ändern dürfen",
+  "label.projectMoveThread": "Einen Chat in ein anderes Projekt verschieben",
+  "label.retryApprovalDelivery": "Deine gespeicherte Freigabeantwort erneut senden",
+  "label.backupRun": "Jetzt ein Backup starten",
+  "label.backupBeforeUpdate": "Vor der Aktualisierung von Murage ein Backup erstellen",
+  "label.backupStop": "Laufendes Backup stoppen",
+  "label.automaticNotice": "Deine Wahl zum Modus „Automatisch“ bestätigen",
+  "label.sealedRead": "Einen versiegelten Chat auf diesem Computer öffnen",
+  "label.sealedMedia": "Eine Datei aus einem versiegelten Chat auf diesem Computer öffnen",
+  "label.connectorRecovery": "Versuchen, den Zugriff auf deine verbundenen Apps wiederherzustellen",
+  "label.continueChat": "Dieses Gespräch in einem neuen Chat fortsetzen",
+  "label.chiefTransfer": "Die Chief-Rolle und ihre verbundenen Kanäle übergeben",
+  "label.dismissContinuation": "Einen angehaltenen Schritt verwerfen, der nicht fortgesetzt werden kann"
 }

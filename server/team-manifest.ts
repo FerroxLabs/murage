@@ -4,6 +4,8 @@ import { BOT_DESCRIPTION_PORTABLE_MAX } from "../shared/bot-profile.ts";
 import { schemaIssue, type JsonValue } from "./schema.ts";
 import type { EmberColor } from "./store.ts";
 import { botMascotBody, type MascotBodyId } from "../shared/mascot-bodies.ts";
+import { botMascotProp, type MascotPropId } from "../shared/mascot-props.ts";
+import { redactExportStrings } from "./export-secrets.ts";
 
 export const TEAM_MANIFEST_FORMAT = "murage.team" as const;
 export const TEAM_MANIFEST_VERSION = 2 as const;
@@ -50,6 +52,8 @@ const memberSchema = z.object({
     color: z.enum(COLORS, { error: "is not supported" }),
     mascotExpression: optionalText(80),
     mascotBody: optionalText(40),
+    // H63: a prop id this build cannot use (a newer release, any length) is dropped, never a failed import.
+    mascotProp: optionalText(40).catch(undefined),
   }),
 });
 
@@ -93,6 +97,7 @@ export interface TeamManifestMember {
     color: EmberColor;
     mascotExpression?: string;
     mascotBody?: string;
+    mascotProp?: string;
   };
 }
 
@@ -139,6 +144,7 @@ interface ExportableBot {
   color: EmberColor;
   mascotExpression?: string | null;
   mascotBody?: string | null;
+  mascotProp?: string | null;
 }
 
 interface ExportableTeam {
@@ -166,6 +172,7 @@ export function parseTeamManifest(value: TeamManifestInput): ParsedTeamManifest 
     const appearance: TeamManifestMember["appearance"] = { color: member.appearance.color };
     if (member.appearance.mascotExpression) appearance.mascotExpression = member.appearance.mascotExpression;
     if (member.appearance.mascotBody) appearance.mascotBody = member.appearance.mascotBody;
+    if (member.appearance.mascotProp) appearance.mascotProp = member.appearance.mascotProp;
     return {
       key: member.key,
       name: member.name,
@@ -208,6 +215,7 @@ export interface ImportedMemberProfile {
   color: EmberColor;
   mascotExpression?: string;
   mascotBody?: MascotBodyId;
+  mascotProp?: MascotPropId;
 }
 
 const MAX_MEMBER_NAME = 100;
@@ -264,6 +272,9 @@ export function importedMemberProfile(
   // The manifest carries the body as bounded free text; an unknown or stale id
   // falls back to the default body rather than failing a cosmetic field.
   if (member.appearance.mascotBody) profile.mascotBody = botMascotBody(member.appearance.mascotBody);
+  // The same for the prop, except an unknown one (a file from a newer version) is no prop at all.
+  const prop = botMascotProp(member.appearance.mascotProp);
+  if (prop) profile.mascotProp = prop;
   return profile;
 }
 
@@ -294,6 +305,7 @@ export function createTeamManifest(team: ExportableTeam, bots: ExportableBot[]):
     const appearance: TeamManifestMember["appearance"] = { color: bot.color };
     if (bot.mascotExpression) appearance.mascotExpression = bot.mascotExpression;
     if (bot.mascotBody) appearance.mascotBody = bot.mascotBody;
+    if (bot.mascotProp) appearance.mascotProp = bot.mascotProp;
     return {
       key,
       name: bot.name,
@@ -313,5 +325,6 @@ export function createTeamManifest(team: ExportableTeam, bots: ExportableBot[]):
   };
   // Keep export and import in lockstep: a file produced here must satisfy
   // the exact same limits and normalization as an untrusted shared file.
-  return parseTeamManifest(manifest);
+  // 1.0.26 q1026-exportsecrets: what leaves has its secret-shaped values removed.
+  return parseTeamManifest(redactExportStrings(manifest));
 }

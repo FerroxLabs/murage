@@ -8,6 +8,8 @@ import { CAPABILITY_FACTS_LINE_CHARS, capabilityFacts } from "../shared/capabili
 import { searchHelp } from "../shared/help-search.ts";
 import { CAPABILITY_ENTRIES } from "../shared/capability-db.ts";
 import { capabilitiesPrimer, ENGINE_SETUP_FACTS_LINE, ENGINE_SETUP_LINE, type PrimerFacts } from "./capabilities-primer.ts";
+import type { SendTurnInput } from "./contracts.ts";
+import { NO_TOOL_SURFACE, renderMurageTurn } from "./murage-tool-surface.ts";
 
 const PLAN = "cap:engines.continue-with-chatgpt-grok";
 const ROUTER = "cap:engines.use-my-subscription";
@@ -52,7 +54,10 @@ describe("engine setup questions in the owner's words", () => {
   it("carries each answer whole in the facts block, with no step clipped", () => {
     for (const id of [PLAN, ROUTER, CLAUDE, ENGINE]) {
       const entry = CAPABILITY_ENTRIES.find((candidate) => candidate.id === id)!;
-      const line = capabilityFacts(entry.heading!.split(" / ")[0]).split("\n").find((text) => text.startsWith(`- ${entry.title}:`))!;
+      // The no-Help dispatch must carry the full answer into the engine input (board :25520).
+      const turn = { text: entry.heading!.split(" / ")[0] } as SendTurnInput;
+      const { text } = renderMurageTurn(turn, NO_TOOL_SURFACE, {});
+      const line = text.split("\n").find((fact) => fact.startsWith(`- ${entry.title}:`))!;
       expect(line.length).toBeLessThanOrEqual(CAPABILITY_FACTS_LINE_CHARS);
       expect(line, id).toContain(entry.answer);
     }

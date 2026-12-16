@@ -11,9 +11,8 @@
 // output is written or needed.
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { build, transform, type Metafile, type Plugin } from "esbuild";
+import { build, type Metafile, type Plugin } from "esbuild";
 import { readdirSync, readFileSync } from "node:fs";
-import { brotliCompressSync, constants } from "node:zlib";
 import { beforeAll, describe, expect, it } from "vitest";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -118,7 +117,7 @@ describe("the first paint", () => {
 
   it("opens Settings, a bot's settings and the computer panel on first use", () => {
     const reached = staticallyReached(graph);
-    for (const file of ["src/components/SettingsModal.tsx", "src/components/BotSettingsDialog.tsx", "src/components/BotSettingsPane.tsx", "src/components/SettingsPanel.tsx", "src/components/ComputerPanel.tsx"]) {
+    for (const file of ["src/components/SettingsModal.tsx", "src/components/BotSettingsDialog.tsx", "src/components/BotSettingsPane.tsx", "src/components/SettingsPanel.tsx", "src/components/bot-pages/BotPanel.tsx", "src/components/ComputerPanel.tsx"]) {
       expect(reached, file).not.toContain(file);
       expect(graph.inputs[file], file).toBeDefined();
     }
@@ -188,6 +187,32 @@ describe("the first paint", () => {
     expect(reached).toContain("src/components/LazyChatCards.tsx");
   });
 
+  it("loads occasional transcript cards and the browser site list only when needed", () => {
+    const reached = staticallyReached(graph);
+    expect(reached).toContain("src/components/BotCallMessage.tsx");
+    for (const name of [
+      "ArtifactCards", "BrowserUnavailableRow", "BrowserExtensionPanel", "BrowserGrantSwitches",
+      "widget/WidgetMessage", "TriageReview", "EmailSendCard", "SecretRequestCard", "ConnectorCard", "BotCallCard", "QuestionCard",
+    ]) {
+      const file = `src/components/${name}.tsx`;
+      expect(reached, file).not.toContain(file);
+      expect(graph.inputs[file], file).toBeDefined();
+    }
+    expect(reached).not.toContain("shared/public-suffix-snapshot.ts");
+    expect(reached).not.toContain("shared/redact.ts");
+    expect(reached).toContain("src/components/ChatMarkdown.tsx");
+  });
+
+  it("keeps the Files command eager and loads the file browser on demand", () => {
+    const reached = staticallyReached(graph);
+    for (const name of ["FilesDialog", "Files", "WorkspaceFiles"]) {
+      const file = `src/components/${name}.tsx`;
+      expect(reached, file).not.toContain(file);
+      expect(graph.inputs[file], file).toBeDefined();
+    }
+    expect(reached).toContain("src/lib/open-files.ts");
+  });
+
   it("loads the inbox's learning suggestions and the learning screen copy when there is one to show (1.0.0)", () => {
     const reached = staticallyReached(graph);
     for (const path of ["src/components/InboxLearningSuggestions.tsx", "src/lib/inbox-learning-suggestions.ts", "src/lib/learning-screen.ts"]) {
@@ -196,25 +221,19 @@ describe("the first paint", () => {
     }
   });
 
-  it("keeps the strip shell with the room view's first paint and its details and project views lazy", () => {
-    // The strip draws with the group room (1.0.17: the room view itself is
-    // one chunk away from Today), so it paints with the room, never after it.
+  it("keeps the project page shell with the room view's first paint and its settings and channel views lazy", () => {
+    // 1.0.26: the project page (header row + Threads | Context panel) draws
+    // with the group room, never after it; the settings dialog and a
+    // channel's Files / Memory views load on first use.
     const room = staticallyReached(graph, "src/components/GroupView.tsx");
-    expect(room).toContain("src/components/ProjectStrip.tsx");
+    expect(room).toContain("src/components/ProjectPage.tsx");
     const reached = staticallyReached(graph);
-    for (const name of ["ProjectStripDetails", "ProjectBoard", "ProjectGoalView", "ProjectActivity", "ProjectSinceYouLeft", "ProjectFilesView", "ProjectMemoryView"]) {
+    for (const name of ["ProjectSettingsDialog", "ProjectFilesView", "ProjectMemoryView"]) {
       const path = `src/components/${name}.tsx`;
       expect(reached).not.toContain(path);
       expect(room).not.toContain(path);
       expect(graph.inputs[path]).toBeDefined();
     }
-  });
-
-  it("keeps the compact strip module under its 1.5 KiB allowance", async () => {
-    const source = readFileSync(join(root, "src/components/ProjectStrip.tsx"), "utf8");
-    const { code } = await transform(source, { loader: "tsx", jsx: "automatic", minify: true, target: "es2022" });
-    const bytes = brotliCompressSync(code, { params: { [constants.BROTLI_PARAM_QUALITY]: 11 } }).length;
-    expect(bytes).toBeLessThanOrEqual(1.5 * 1024);
   });
 
   it("loads the conversation cache, team settings, find-in-conversation and bundle import on first use (1.0.2)", () => {

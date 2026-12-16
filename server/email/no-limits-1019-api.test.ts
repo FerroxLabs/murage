@@ -247,8 +247,11 @@ it.each([false,true,'routine'] as const)('H2 HTTP linked attachments, deliverabl
   writeFileSync(join(site,'source.txt'),'Linked fixture bytes');
   symlinkSync(join(site,'source.txt'),join(site,'symbolic.txt'));
   linkSync(join(site,'source.txt'),join(site,'hard.txt'));
+  const fluxSends=()=>calls().filter((c:any)=>c.method==='POST'&&/(^|\.)fluxrouter\.ai$/.test(c.host)&&/\/messages$/.test(c.path)).length,before=fluxSends();
   const sent=await api('POST','/api/internal/email/email_send',{to:['sender@example.test'],subject:'Linked files',text:'Linked fixture',attachments:['linked-site/symbolic.txt','linked-site/hard.txt']},auth);
-  expect(sent.status,JSON.stringify(sent.body)).toBe(200);expect(sent.body.text).toMatch(/^Sent/);
+  // H86 (MAIN-RULING on :21039): the mount refuses a webhook turn at No limits (admission.ts:95-98), so its email call is refused too, with 0 Flux sends
+  if(webhook===true)expect({status:sent.status,error:sent.body?.error,fluxSends:fluxSends()-before}).toEqual({status:403,error:'Email is not available in this conversation.',fluxSends:0});
+  else{expect(sent.status,JSON.stringify(sent.body)).toBe(200);expect(sent.body.text).toMatch(/^Sent/);}
   for(const relativePath of ['linked-site/symbolic.txt','linked-site/hard.txt']){
    const saved=await api('POST','/api/internal/register-artifact',{relativePath},auth);expect(saved.status,JSON.stringify(saved.body)).toBe(201);
   }

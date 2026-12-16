@@ -5,13 +5,14 @@
 // readers prefer over the file, and the in-memory config. The desktop store
 // is written by Electron before commit (electron/flux-connection-control.mjs).
 //
-// Engine children already running keep the key they were spawned with, so a
-// key change that replaces or removes a key usable before the save asks for a
-// restart (`restartRequired`). A first connect with no usable Flux key before
-// does not: no child holds an old key.
+// Engine children already running keep the key they were spawned with: a turn
+// in flight finishes on the old key, and every engine held warm between turns
+// is retired (`retireEngines`), so the next request spawns on the new key. No
+// restart is asked for (H76).
 import { saveConfig, syncCredentialEnv, type AppConfig } from "./config.ts";
+import { fluxKey } from "./flux-config.ts";
+import { credentialEnv } from "./workspace-secrets.ts";
 import type { FluxCredentialState } from "../electron/flux-credential-policy.mjs";
-import { isFluxKeyShape, parseProviderBank } from "../electron/provider-connections.mjs";
 
 export interface FluxConnectionApplyDeps {
   config: () => AppConfig;
@@ -19,16 +20,8 @@ export interface FluxConnectionApplyDeps {
   persistCloudCredentialPatch: (patch: { modelProviders: { bank: string }; flux: { apiKey: string } }) => Promise<void>;
   dropFluxBrokerToken: () => void;
   providerConnectionsChanged: (previous: string | undefined, next: string) => Promise<void>;
-}
-
-/** Every Flux credential a turn could have used before this save: the
- * workspace key and each enabled flux bank row (Astra r1 Medium 1). */
-function usableFluxKeys(workspaceKey: string, bank: string | undefined): Set<string> {
-  const keys = new Set<string>();
-  if (isFluxKeyShape(workspaceKey.trim())) keys.add(workspaceKey.trim());
-  try { for (const row of parseProviderBank(bank)) if (row.preset === "flux" && row.enabled && isFluxKeyShape(row.key.trim())) keys.add(row.key.trim()); }
-  catch { /* an unreadable bank holds nothing usable */ }
-  return keys;
+  /** Close the engines that hold the key they were spawned with (idle now, busy at settle). */
+  retireEngines: (previousWorkspaceKey: string | null) => void;
 }
 
 /** LINUX-NOKEYRING-ENV-KEY: the desktop found no unlocked keyring at launch, so no key can be saved and the Flux panel says why.
@@ -39,26 +32,21 @@ export function fluxSaveBlocked(env: NodeJS.ProcessEnv, cloudHome: boolean, desk
 }
 
 export function createFluxConnectionApply(deps: FluxConnectionApplyDeps) {
-  let keyChangedSinceBoot = false;
-  // The flag as it was before the last non-restore apply, so a restore of
-  // that same lease puts it back.
-  let beforeLastApply = false;
   const apply = async (state: FluxCredentialState, external: boolean, restore: boolean): Promise<void> => {
     const cfg = deps.config();
-    const previous = cfg.modelProviders?.bank, previousKey = cfg.flux?.apiKey ?? "";
+    const previous = cfg.modelProviders?.bank;
+    const previousWorkspaceKey = fluxKey();
     const bank = state.bank ?? "[]", apiKey = state.workspaceKey ?? "", connectionAliases = state.aliases ?? [];
-    const before = usableFluxKeys(previousKey, previous);
-    if (!restore) beforeLastApply = keyChangedSinceBoot;
-    if (previousKey !== apiKey) deps.dropFluxBrokerToken();
+    const keyChanged = (cfg.flux?.apiKey ?? "") !== apiKey || previousWorkspaceKey !== (apiKey || null);
+    if (keyChanged) deps.dropFluxBrokerToken();
     if (deps.cloudHome) await deps.persistCloudCredentialPatch({ modelProviders: { bank }, flux: { apiKey } });
     saveConfig({ modelProviders: { bank: deps.cloudHome || external ? "" : bank }, flux: { apiKey: deps.cloudHome ? "" : restore ? state.fileWorkspaceKey ?? "" : external ? "" : apiKey, connectionAliases } });
     syncCredentialEnv({ modelProviders: { bank }, flux: { apiKey } });
-    process.env.MURAGE_FLUX_CONNECTION_ALIASES = JSON.stringify(connectionAliases);
-    if (restore && state.ambientWorkspaceKey) process.env.MURAGE_FLUX_AMBIENT_KEY = state.ambientWorkspaceKey; else delete process.env.MURAGE_FLUX_AMBIENT_KEY;
+    credentialEnv.MURAGE_FLUX_CONNECTION_ALIASES = JSON.stringify(connectionAliases);
+    if (restore && state.ambientWorkspaceKey) credentialEnv.MURAGE_FLUX_AMBIENT_KEY = state.ambientWorkspaceKey; else delete credentialEnv.MURAGE_FLUX_AMBIENT_KEY;
     cfg.modelProviders = { bank }; cfg.flux = { apiKey, connectionAliases };
-    if (restore) keyChangedSinceBoot = beforeLastApply;
-    else if ([...before].some(key => key !== apiKey.trim())) keyChangedSinceBoot = true;
+    if (keyChanged || previous !== bank) deps.retireEngines(previousWorkspaceKey);
     await deps.providerConnectionsChanged(previous, bank);
   };
-  return { apply, restartRequired: () => keyChangedSinceBoot };
+  return { apply };
 }

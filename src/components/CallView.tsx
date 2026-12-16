@@ -32,6 +32,7 @@ import { isSkillSwitchAction } from "../../shared/skill-request";
 import { CallEngineLimits } from "./EngineLimitRow";
 import { callSpeechReply, holdCallSession, sayOpener, takeBotCallOpener } from "@/lib/bot-call-session";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { keepWordsAtCallSource } from "@/lib/drafts";
 import { createPortal } from "react-dom";
 import { Loader2, Mic, MicOff, PhoneOff, X } from "lucide-react";
 
@@ -46,6 +47,7 @@ import { CueCache } from "@/lib/tts/cue-cache";
 import type { CallReplyHeard } from "@/lib/tts";
 import { ACK_KEYS, AckGate, cueMayPlay, phaseAfterCue, pickAck, type AckKey } from "@/lib/call-ack";
 import { languageCode, t } from "@/lib/i18n";
+import { CALL_ADMISSION_UNKNOWN } from "../../shared/flux-stream-contract";
 import { BRIEF_OVER_CHARS, callRouteHeaders, HOST_OFF_FOR_CALL, hostTurn, isBudgetFailure, plainFailure, warmHost, type CallHandDown, type HostTurnInput } from "@/lib/voice-host";
 import { WorkingPulse } from "@/lib/working-pulse";
 import { callMicKind, createFallbackMic, type CallMic, type MicLine } from "@/lib/call-mic";
@@ -69,7 +71,7 @@ import { callStatusText } from "@/lib/call-status";
 import { auraPhaseFor } from "@/lib/call-aura";
 import { useKeyboardHints } from "@/lib/use-keyboard-hints";
 import { CallCaption } from "./CallCaption";
-import { isHostConsentApproval, isRoutineApproval, isSkillApproval, openQuestions, pendingApprovals, spokenApprovalPrompt, spokenQueueList, spokenToolAction, QUEUE_OFFER, QUEUE_ONE_AT_A_TIME, QUEUE_WHICH, type Pending } from "@/lib/pending-approval";
+import { isHostConsentApproval, isRoutineApproval, isSkillApproval, callQuestions, pendingApprovals, spokenApprovalPrompt, spokenQueueList, spokenToolAction, QUEUE_OFFER, QUEUE_ONE_AT_A_TIME, QUEUE_WHICH, type Pending } from "@/lib/pending-approval";
 import { followingRequest, nextSelection, queueCommand, reachesPastOneRequest, requestsWaiting, selectRequest, type QueueSelection } from "@/lib/approval-queue";
 import { holdForPlainWords, usePlainApprovalSettled } from "@/lib/plain-approval";
 import { cn } from "@/lib/cn";
@@ -445,7 +447,7 @@ export function Call({
   approvalRef.current = approval;
   // Includes the questions held beside the page: a call must ask one that is
   // older than the rows it holds, like an approval.
-  const question = openQuestions(olderOpenCards(bot, messages)).find((message) => !leftToScreen.current.has(message.card!.requestId!));
+  const question = callQuestions(olderOpenCards(bot, messages)).find((message) => !leftToScreen.current.has(message.card!.requestId!));
 
   // Everything already on screen or held when the call starts has been read
   // or ignored — a call must not open by reciting the backlog. A conversation
@@ -624,7 +626,7 @@ export function Call({
     }
   }, []);
 
-  const stopForBudget = useCallback(() => {
+  const stopForBudget = useCallback((reason: "budget" | typeof CALL_ADMISSION_UNKNOWN = "budget") => {
     if (budgetStopped.current || !alive.current || currentCall() !== bot.id) return;
     budgetStopped.current = true;
     // The native microphone owns the audio session: closing it also retires
@@ -650,6 +652,11 @@ export function Call({
     owed.current = [];
     setLookingUp(false);
     move("speaking");
+    if (reason === CALL_ADMISSION_UNKNOWN) {
+      endCall(bot.id);
+      dispatch({ type: "error", message: t("providerError.unavailable.title", { provider: "Flux" }) });
+      return;
+    }
     endCall(bot.id, "budget");
     // If the closing line cannot be spoken, the same words show in the app's banner (the store's, so it outlives the call view that
     // endCall just closed), and the person still reads why the call ended.
@@ -958,10 +965,12 @@ export function Call({
         botId: bot.id,
         text,
         threadId: threadRef.current,
+        keep: { draftId: `bot:${bot.id}:${threadRef.current ?? ""}`, text: said },
         onSent: () => {
           if (record && record.state === "sending") record.state = "accepted";
         },
-        onError: (error: unknown) => {
+        onError: (error, undelivered) => {
+          if (undelivered) keepWordsAtCallSource(undelivered);
           if (!alive.current || currentCall() !== bot.id) return false;
           const details = error instanceof Error ? error.message : String(error);
           if (isBudgetFailure((error as { providerError?: unknown })?.providerError)) { stopForBudget(); return true; }
@@ -1494,7 +1503,7 @@ export function Call({
         return;
       }
       // Words with no speech behind them are the recognizer guessing at a
-      // noise (a TradingView alert beep interrupted a live call). Silero
+      // noise (an alert beep interrupted a live call). Silero
       // heard no speech: the line is dropped, whatever it says.
       // A final over the bot is judged on its own utterance (talkOverVerdict),
       // not on the last 1.5 s: it lands well after the owner stopped.
@@ -1849,7 +1858,7 @@ export function Call({
       }
     });
     offEnd = mic.onEnd(({ code, reason }) => {
-      if (reason === "budget") { stopForBudget(); return; }
+      if (reason === "budget" || reason === CALL_ADMISSION_UNKNOWN) { stopForBudget(reason); return; }
       micLive.current = false;
       // a failed transcription ends its utterance with no line
       if (code !== 0) utteranceBegan.current = 0;

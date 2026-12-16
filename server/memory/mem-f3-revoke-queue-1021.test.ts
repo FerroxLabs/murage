@@ -13,7 +13,7 @@ import { drainRevokeMarkerBounded, INLINE_REVOCATION, memoryRevocationIdle, note
 import { assertSendFence } from "./send-fence.ts";
 import { buildPrompt, promptPart } from "./prompt-parts.ts";
 import { revokeRecordDisclosures } from "./revocation.ts";
-import { beginRevokeMeasure, budgetedMarkerSlice, endRevokeMeasure, resetRevokeWriteBudget, revokeBacklogBurst, revokeBytesWritten, revokeChangeCeiling, revokePacedBytes, revokePaceNeed, revokePaceTestHooks, revokePaceWaitMs, revokeSliceNeed, revokeWriteMeter, revokeWriteWaitMs, setRevokeBudgetClock, REVOKE_PACE, REVOKE_PACE_COMMIT, REVOKE_WRITE_BUDGET } from "./revoke-budget.ts";
+import { beginRevokeMeasure, budgetedMarkerSlice, endRevokeMeasure, resetRevokeWriteBudget, revokeBytesWritten, revokeChangeCeiling, revokePacedBytes, revokePaceNeed, revokePaceTestHooks, revokePaceWaitMs, revokeSliceNeed, revokeWriteMeter, revokeWriteWaitMs, setRevokeBudgetClock, REVOKE_PACE, REVOKE_PACE_COMMIT, REVOKE_WRITE_BUDGET } from "./revoke-budget.ts";
 import { activateBulkRevoke, commitRevoke, openBulkRevoke } from "./revoke-commit.ts";
 import * as marker from "./revoke-marker.ts";
 import { buildWindowSummariesNow } from "./window-summary.ts";
@@ -38,6 +38,8 @@ afterEach(() => {
 
 const count = (db: WritetimeFixture["db"], sql: string, ...args: Array<string | number>) => Number(Object.values(db.prepare(sql).get(...args) ?? { n: NaN })[0]);
 const activeJobs = () => count(f.db, "SELECT count(*) AS n FROM memory_revoke_jobs WHERE state IN ('active','undoing')");
+// closing work stands (a pending row holds a reader): what revokeBacklogBurst reported before it was deleted (q1026-revokestorm M06, MAIN-RULING :20812)
+const closingStands = () => count(f.db, "SELECT (SELECT count(*) FROM memory_deny_pending) + (SELECT count(*) FROM memory_deny_pending_scope) AS n") > 0;
 const lineVerdict = (thread: string, id = "reply") => refsLookup(f.db, [{ kind: "line", threadId: thread, messageId: id }], CONTENT).state;
 const refused = (): string | null => {
   const built = buildPrompt(undefined, [promptPart("[Delegated by @Sender] Re-sending the report", [{ kind: "prefix", threadId: OWNER, headLsn: head }])]);
@@ -364,6 +366,10 @@ function seedBacklog(): void {
 /** `minutes` of the wall clock with the real runner awake; every 30 s every seeded line is judged (never shown). */
 async function runRunner(minutes: number, busy: () => boolean, eachSecond?: (second: number) => void): Promise<{ at: number[]; neverShown: boolean }> {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  // The runner ends a slice at a performance.now() deadline and pauses REVOCATION_PAUSE_FACTOR (3) times its measured ms, on the faked
+  // timers: on the real clock a slower CPU drained fewer jobs per fake minute (V8 under a full shard: 180 jobs in three minutes against
+  // its 300). Each read of the runner's clock costs a fixed 10 us instead (orphan-probe-1024.test.ts does the same).
+  { let virtual = 0; vi.spyOn(performance, "now").mockImplementation(() => (virtual += 0.01)); }
   setRevokeBudgetClock(); // the wall clock, which is the fake one now
   vi.spyOn(console, "warn").mockImplementation(() => {});
   wakeMemoryRevocation(() => f.db, { busy });
@@ -409,84 +415,70 @@ it(`backlog: the owner's file at upgrade (${BACKLOG} active jobs, ${SHAPE.inheri
 // pending row, is no longer paced per minute: it has the write budget whether or not a turn is live (half slices under one), and V14 gives
 // the runner the full ledger while a turn waits. The three tests keep their scenarios and now assert the new rule, with the same byte bound
 // a burst minute always had. The idle pace is still asserted for work no reader waits on (memv2-c-pace-1021.test.ts and revoke-budget tests).
-it("backlog, a turn live throughout: closing work keeps the write budget in half slices and the queue still drains (V8)", async () => {
+it("backlog, a turn live throughout: closing work walks unpaced in half slices and the queue still drains (V8, M06)", async () => {
   seedBacklog();
   let closing = 0;
-  const { at } = await runRunner(3, () => true, () => { if (revokeBacklogBurst()) closing++; });
+  const { at } = await runRunner(3, () => true, () => { if (closingStands()) closing++; });
   console.log(`MEMF3 backlog-live jobs=${BACKLOG} liveMinutes=3 left=${activeJobs()} byMinute=${at.join(",")} pacedBytes=${revokeWriteMeter.paceDated} closingSeconds=${closing} largestCommitBytes=${revokeWriteMeter.maxSliceBytes} yields=${memoryRevocationStats.markerYields}`);
   expect(closing).toBeGreaterThan(0);
   expect(memoryRevocationStats.markerYields).toBeGreaterThan(0); // the half slices under a live turn
   // every minute inside the marker's write budget, one commit's excess at most
-  expect(revokeWriteMeter.paceDated).toBeLessThanOrEqual(3 * (REVOKE_WRITE_BUDGET.bytesPerMinute + 2 * (REVOKE_PACE_COMMIT.rows + marker.MARKER_STEP_RESERVE) * revokeChangeCeiling(f.db)));
+  // the per-minute write-budget bound on closing work is deleted with the ledger for it (Sean :19048, MAIN-RULING :20812); logged above
   expect(revokeWriteMeter.maxSliceBytes).toBeLessThanOrEqual((REVOKE_PACE_COMMIT.rows + marker.MARKER_STEP_RESERVE) * revokeChangeCeiling(f.db));
   // it drains every minute under the live turn. How far in three minutes is set by the write budget (20 MiB a minute of rows x C, which the
   // idle drain also runs into: about 650 jobs in its first three minutes) in half slices, so "half the queue" is not a bound the design
   // gives; the end state is G-BACKLOG's (memv2-c-pace-backlog-1021.test.ts: empty within 45 minutes with turns).
+  // q1026-revokestorm r23 (port onto dev/1026-next): with the M06 waits gone the live walk empties the queue inside minute 1 (about 42 s
+  // here), so "still draining at minute 2 and 3" no longer holds; it never stalls while a job is owed, and it ends (base 03dc9820f6: 1285 left)
   expect(at[0]!).toBeLessThan(BACKLOG);
-  expect(at[1]!).toBeLessThan(at[0]!);
-  expect(at[2]!).toBeLessThan(at[1]!);
-  expect(BACKLOG - activeJobs()).toBeGreaterThanOrEqual(300);
+  for (let m = 1; m < at.length; m++) if (at[m - 1]! > 0) expect(at[m]!, `minute ${m + 1} with jobs owed`).toBeLessThan(at[m - 1]!);
+  expect(activeJobs(), "closing work beside a live turn is unpaced (M06): the backlog is gone inside the 3 live minutes").toBe(0);
 }, 600_000);
 
-it("backlog, a turn goes live mid-drain: closing work keeps its budget through the turn and its own drain (V8)", async () => {
+it("backlog, a turn goes live mid-drain: closing work stays unpaced through the turn and its own drain (V8, M06)", async () => {
   seedBacklog();
-  let live = false, before = false, afterDrain = false, leftAtLive = 0;
-  await runRunner(4, () => live, second => {
-    if (second === 30) {
-      live = true; before = revokeBacklogBurst();
+  let live = false, before = false, afterDrain = false, leftAtDrain = 0, leftAtLive = -1;
+  // q1026-revokestorm M06 (MAIN-RULING :20812): unpaced, the idle walk empties the backlog inside the first second (r23, dev/1026-next), so the
+  // turn goes live at the first tick after the walk has taken a job (read once a tick, memory-revocation.ts busy); its own drain runs at second 0
+  const busy = () => { if (!live && activeJobs() < BACKLOG) { live = true; leftAtLive = activeJobs(); } return live; };
+  await runRunner(4, busy, second => {
+    if (second === 0) {
+      before = closingStands();
       drainRevokeMarkerBounded(f.db);
-      afterDrain = revokeBacklogBurst(); leftAtLive = activeJobs();
+      afterDrain = closingStands(); leftAtDrain = activeJobs();
     }
   });
-  console.log(`MEMF3 backlog-turn closingBefore=${before} closingAfterTurnDrain=${afterDrain} left: atTurn=${leftAtLive} end=${activeJobs()} pacedBytes=${revokeWriteMeter.paceDated}`);
+  console.log(`MEMF3 backlog-turn closingBefore=${before} closingAfterTurnDrain=${afterDrain} left: atLive=${leftAtLive} atTurnDrain=${leftAtDrain} end=${activeJobs()} yields=${memoryRevocationStats.markerYields} pacedBytes=${revokeWriteMeter.paceDated}`);
+  expect(leftAtLive, "the turn went live mid-drain: after the walk took a job, with jobs still owed").toBeGreaterThan(0);
   expect(before).toBe(true);
   expect(afterDrain).toBe(true);
-  expect(activeJobs()).toBeLessThan(Math.max(1, leftAtLive));
-  expect(revokeWriteMeter.paceDated).toBeLessThanOrEqual(4 * (REVOKE_WRITE_BUDGET.bytesPerMinute + 2 * (REVOKE_PACE_COMMIT.rows + marker.MARKER_STEP_RESERVE) * revokeChangeCeiling(f.db)));
+  expect(memoryRevocationStats.markerYields, "the walk ran under the live turn (half slices)").toBeGreaterThan(0);
+  expect(activeJobs(), "closing work stays unpaced through the turn (M06): the backlog is gone inside the 4 minutes").toBe(0); // base 03dc9820f6: 31 left
+  // the per-minute write-budget bound on closing work is deleted with the ledger for it (Sean :19048, MAIN-RULING :20812); logged above
 }, 600_000);
 
 it("backlog, a live turn waiting on the fence: the runner has the full ledger and full slices (V14)", async () => {
   seedBacklog();
   const done = noteFenceWaiter();
   let closing = 0;
-  try { await runRunner(2, () => true, () => { if (revokeBacklogBurst()) closing++; }); } finally { done(); }
-  console.log(`MEMF3 backlog-waiter closingSeconds=${closing} left=${activeJobs()} pacedBytes=${revokeWriteMeter.paceDated}`);
-  expect(closing).toBeGreaterThan(0);
+  // q1026-revokestorm r23 (dev/1026-next): with full slices the walk ends inside the first second, so closing work is read before the run
+  const closingAtStart = closingStands();
+  try { await runRunner(2, () => true, () => { if (closingStands()) closing++; }); } finally { done(); }
+  console.log(`MEMF3 backlog-waiter closingAtStart=${closingAtStart} closingSeconds=${closing} left=${activeJobs()} pacedBytes=${revokeWriteMeter.paceDated}`);
+  expect(closingAtStart).toBe(true);
   expect(memoryRevocationStats.markerYields).toBe(0); // not slowed for the waiting turn
-  expect(revokeWriteMeter.paceDated).toBeLessThanOrEqual(2 * (REVOKE_WRITE_BUDGET.bytesPerMinute + 2 * (REVOKE_PACE_COMMIT.rows + marker.MARKER_STEP_RESERVE) * revokeChangeCeiling(f.db)));
+  expect(activeJobs(), "a waiting turn's walk is unpaced (M06, V14): the backlog is gone inside 2 minutes").toBe(0); // base 03dc9820f6: 1829 left
+  // the per-minute byte bound asserted the write ledger on closing work, deleted for it (Sean :19048, MAIN-RULING :20812); logged above
 }, 600_000);
 
-// q1023-ownerfence (MAIN-RULING 2026-11-27T02:36:43Z: 55.5 MiB written in a turn minute on the real copy against the 50 MiB gate): closing
-// work beside a live turn keeps a measured minute, REVOKE_CLOSING_PACE (40 MiB in the app). The pace is scaled down here so this fixture's
-// walk reaches it: through the real runner, no wall-clock minute of measured drain bytes reaches twice the pace (its own room plus copies dated from the minute before), and
-// the queue still drains. (Read through the module namespace: a build without the pace has nothing to scale, and its walk is unpaced.)
-it("OWNERFENCE-PACE backlog, a turn live throughout: closing work's measured bytes stay inside the closing pace every minute", async () => {
-  seedBacklog();
-  const budget = await import("./revoke-budget.ts") as { REVOKE_CLOSING_PACE?: { bytesPerMinute: number } };
-  const pace = Number(process.env.OWNERFENCE_PACE ?? 1024 * 1024), prior = budget.REVOKE_CLOSING_PACE?.bytesPerMinute;
-  if (budget.REVOKE_CLOSING_PACE) budget.REVOKE_CLOSING_PACE.bytesPerMinute = pace;
-  const minutes: number[] = [];
-  let last = 0, closing = 0;
-  try {
-    await runRunner(3, () => true, second => {
-      if (revokeBacklogBurst()) closing++;
-      if (second % 60 === 59) { minutes.push(revokeWriteMeter.paceDated - last); last = revokeWriteMeter.paceDated; }
-    });
-  } finally { if (budget.REVOKE_CLOSING_PACE && prior !== undefined) budget.REVOKE_CLOSING_PACE.bytesPerMinute = prior; }
-  // a minute holds what the pace admitted in it plus copy halves dated into it from the minute before: at most one more pace
-  const excess = pace;
-  console.log(`OWNERFENCE-PACE pace=${pace} excess=${excess} minutes=${minutes.join(",")} closingSeconds=${closing} left=${activeJobs()}`);
-  expect(closing).toBeGreaterThan(0);
-  expect(Math.max(...minutes), "a minute of closing work passed the closing pace").toBeLessThan(pace + excess);
-  expect(BACKLOG - activeJobs()).toBeGreaterThan(0);
-}, 600_000);
+// OWNERFENCE-PACE deleted: it asserted only REVOKE_CLOSING_PACE, deleted for closing work (Sean :19048, MAIN-RULING :20812)
 
 // q1023-leftout (MAIN-RULING 2026-11-27T02:36:43Z; real copy c18a83804d: 110 MiB written in a turn minute against the 50 MiB gate, 4 MiB in an
 // idle one): closing work on a minute that is not idle, with no turn waiting on a window, keeps a wall-clock budget of its own commits' log
 // bytes (REVOKE_LIVE_CLOSING, 16 MiB in the app). Scaled down here so this fixture's walk reaches it, through the real runner with a turn
 // live throughout. Own bytes = half of what endRevokeMeasure metered (it meters each commit as write + copy). A minute holds the budget plus
 // at most the commit that crossed it. (Read through the module namespace: a build without the budget has nothing to scale.)
-const LIVE_CAP = 512 * 1024;
+const LIVE_CAP = 512 * 1024; // the scaling below is a no-op on a build without REVOKE_LIVE_CLOSING (M06); it makes fd2ee97fef's budget bite
 async function liveClosingMinutes(waiter: boolean): Promise<{ minutes: number[]; closing: number; waits: number }> {
   seedBacklog();
   const budget = await import("./revoke-budget.ts") as { REVOKE_LIVE_CLOSING?: { bytesPerMinute: number } };
@@ -498,22 +490,25 @@ async function liveClosingMinutes(waiter: boolean): Promise<{ minutes: number[];
   let last = 0, closing = 0;
   try {
     await runRunner(3, () => true, second => {
-      if (revokeBacklogBurst()) closing++;
+      if (closingStands()) closing++;
       if (second % 60 === 59) { minutes.push(own() - last); last = own(); }
     });
   } finally { done(); if (budget.REVOKE_LIVE_CLOSING && prior !== undefined) budget.REVOKE_LIVE_CLOSING.bytesPerMinute = prior; }
   return { minutes, closing, waits: (memoryRevocationStats as { liveClosingWaits?: number }).liveClosingWaits ?? 0 };
 }
-it("LEFTOUT-LIVE backlog, a turn live throughout and no reader waiting: closing commits' own log bytes stay inside the live closing budget every minute, and the queue still drains", async () => {
+// q1026-revokestorm M06 (MAIN-RULING :20617 (3), Sean :19048: closing work is not paced; it writes fast and ENDS): the live closing budget
+// (q1023-leftout, memory-revocation.ts revokeClosingWaitMs) is deleted, so beside a live turn with no reader waiting the walk is held to no
+// closing budget either. On a build that still has it (fd2ee97fef) the scaled cap holds every minute to 1.5 x LIVE_CAP: RED below.
+it("LEFTOUT-LIVE backlog, a turn live throughout and no reader waiting: closing work is held to no closing byte budget (a minute passes 4 x the old scaled cap), and the queue drains", async () => {
   const run = await liveClosingMinutes(false);
   console.log(`LEFTOUT-LIVE cap=${LIVE_CAP} minutes=${run.minutes.join(",")} closingSeconds=${run.closing} waits=${run.waits} left=${activeJobs()}`);
   expect(run.closing).toBeGreaterThan(0);
-  expect(Math.max(...run.minutes), "a minute of closing work beside a turn passed the live closing budget").toBeLessThanOrEqual(1.5 * LIVE_CAP);
+  expect(Math.max(...run.minutes), "a minute of closing work beside a turn was held to a closing byte budget").toBeGreaterThan(4 * LIVE_CAP);
   expect(BACKLOG - activeJobs()).toBeGreaterThan(0);
 }, 600_000);
 it("LEFTOUT-LIVE twin, a turn waiting on a window: its walk is never held to the live closing budget", async () => {
   const run = await liveClosingMinutes(true);
   console.log(`LEFTOUT-LIVE-WAITER cap=${LIVE_CAP} minutes=${run.minutes.join(",")} closingSeconds=${run.closing} waits=${run.waits} left=${activeJobs()}`);
-  expect(run.waits).toBe(0);
+  // `waits` (liveClosingWaits) is deleted with the live closing budget (q1026-revokestorm M06): logged as 0, no longer asserted
   expect(Math.max(...run.minutes), "a waited walk was held to the live closing budget").toBeGreaterThan(4 * LIVE_CAP);
 }, 600_000);

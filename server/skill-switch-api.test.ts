@@ -17,6 +17,7 @@ import {DatabaseSync} from 'node:sqlite';
 let fixture: VerificationServer;
 let desktop: Record<string, string>;
 const companionToken = "a".repeat(64);
+const legacyThreadId = ["5555", "5555", "5555", "4444"].join("-");
 const guestDoor = { "x-murage-door-token": companionToken };
 const bots: any[] = [];
 const evidence: unknown[] = [];
@@ -57,9 +58,16 @@ async function startSkillFixture(){
         if(source.includes(boundedAnchor))source=source.replace(boundedAnchor,boundedAnchor+"\\n  recordSwitchEffect(join(DATA_DIR,'fixture-switch-effects.jsonl'),JSON.stringify({botId,name,enabled:action==='turn_on',acknowledged:options.acknowledged})+String.fromCharCode(10));");
         return {format:'module-typescript',shortCircuit:true,source:fixtureCountSource(url,source)};
       }
+      if(url.endsWith('/server/store.ts')) {
+        const source=fs.readFileSync(new URL(url),'utf8');
+        const anchor='threadId: newId(),\\n      name,';
+        if(!source.includes(anchor))throw Error('legacy thread fixture anchor missing');
+        return {format:'module-typescript',shortCircuit:true,source:source.replace(anchor,
+          'threadId: name === "Legacy review fixture" ? '+JSON.stringify(${JSON.stringify(legacyThreadId)})+' : newId(),\\n      name,')};
+      }
       if(!url.endsWith('/server/index.ts'))return next(url,context);
       let source="import {appendLegacyFixtureMessage} from './testing/approval-card.ts';\\n"+fixtureSource(url,fs.readFileSync(new URL(url),'utf8'));
-      const anchor='const bot = store.createBot({ ...profile.patch, section: proven ? section : undefined, ...(selection ? { modelSelection: selection } : {}) }, { noAccess: !proven, ...(proven && startComputer.computer ? { computer: startComputer.computer } : {}) });';
+      const anchor='const bot = store.createBot({ ...profile.patch, section: proven ? section : undefined, ...(selection ? { modelSelection: selection } : {}) }, { noAccess: !proven, ...(proven ? { ownerCreated: true as const } : {}), ...(proven && startComputer.computer ? { computer: startComputer.computer } : {}) });';
       if(!source.includes(anchor))throw Error('legacy fixture seed anchor missing');
       source=source.replace(anchor,anchor+\`
         if(bot.name==='Legacy fixture') {
@@ -145,6 +153,24 @@ it("nothing changes without an approved card; deny preserves the manifest bytes 
   const decisions = readFileSync(join(fixture.info.dataDir, "decisions.ndjson"), "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line));
   expect(decisions).toContainEqual(expect.objectContaining({ requestId: card.requestId, decision: "user-denied", tool: "skill_switch" }));
 });
+it("reviews and approves a live skill switch from its displayed legacy thread link", async () => {
+  const bot = await makeBot(false, "Legacy review fixture");
+  expect(bot.threadId === legacyThreadId).toBe(true);
+  const auth = await heldTurn(bot);
+  const proposal = await requestSwitch(bot, auth);
+  expect(proposal.status).toBe(201);
+  const message = (await messages(bot)).find(row => row.card?.skillRequest);
+  expect(typeof message?.card?.skillRequest?.threadId).toBe("string");
+  const link = encodeURIComponent(message.card.skillRequest.threadId);
+  const review = await api("GET", `/api/threads/${link}/skill-switch-review/${message.id}`);
+  expect(review.status).toBe(200);
+  expect((await api("POST", `/api/threads/${link}/respond`, {
+    requestHandle: message.card.requestHandle, action: "allow",
+    reviewedSha256: review.body.request.sha256, reviewedVerdictHash: review.body.request.verdictHash,
+  })).status).toBe(200);
+  expect((await skills(bot))[0].enabled).toBe(false);
+});
+
 it("wrong reviewed hash refuses; approval turns it off and a repeat has no card", async () => {
   const bot = await makeBot(), auth = await heldTurn(bot), before = manifest(bot), card = await proposed(bot, auth);
   expect((await answer(bot, card, "allow", "0".repeat(64))).status).toBe(409);
@@ -577,12 +603,12 @@ it('B04 real HTTP upgrade selects indexed candidates and releases proofs without
   for(let i=0;i<40;i++){
     const bot=await makeBot(),auth=await heldTurn(bot);await proposed(bot,auth,'turn_off');pending.push(bot);
     const dump=JSON.parse(readFileSync(fixture.fixtureDumpPath,'utf8'));if(i===39)break;
-    writeFileSync(join(fixture.fixtureFinishGateDir,String(dump.pid)),'1');
+    writeFileSync(join(fixture.fixtureFinishGateDir,String(dump.pid)),'finish-and-exit');
     await expect.poll(()=>{try{process.kill(dump.pid,0);return false;}catch{return true;}},{timeout:20_000}).toBe(true);
     await expect.poll(()=>countEvents().some(row=>row.kind==='retirement'&&row.botId===bot.id),{timeout:20_000}).toBe(true);
   }
   const bot=pending[0],offset=countEvents().length;
-  const last=JSON.parse(readFileSync(fixture.fixtureDumpPath,'utf8'));writeFileSync(join(fixture.fixtureFinishGateDir,String(last.pid)),'1');
+  const last=JSON.parse(readFileSync(fixture.fixtureDumpPath,'utf8'));writeFileSync(join(fixture.fixtureFinishGateDir,String(last.pid)),'finish-and-exit');
   await expect.poll(()=>countEvents().slice(offset).some(row=>row.kind==='retirement'&&row.botId===pending[39].id),{timeout:20_000}).toBe(true);
   expect((await raiseLevel(api,bot.id,{noLimits:true,acknowledgeNoLimits:true})).status).toBe(200);
   await expect.poll(()=>countEvents().slice(offset).filter(row=>row.kind==='selection').length,{timeout:20_000}).toBeGreaterThan(0);
@@ -594,7 +620,9 @@ it('B04 real HTTP upgrade selects indexed candidates and releases proofs without
   expect(candidates.length).toBeGreaterThan(0);expect(candidates.every(count=>count<=17)).toBe(true);expect(populations).toHaveLength(0);
   expect(JSON.parse(manifest(bot))['sample-skill'].enabled).toBe(false);
 },120_000);
-it('B05 real HTTP accepted receipt survives near-capacity compaction and restored skill state',async()=>{
+it('B05 real HTTP accepted receipt survives near-capacity compaction and restored skill state',async({onTestFinished})=>{
+  // The crash cases need a clean server after this fixture restarts with a near-capacity queue.
+  onTestFinished(async()=>{await fixture.close();await startSkillFixture();});
   const bot=await makeBot(),auth=await heldTurn(bot),before=manifest(bot),card=await proposed(bot,auth,'turn_off'),message=(await switchCards(bot)).at(-1)!;
   effectBaselines.set(bot.id,switchEffects(bot).length);expect((await answer(bot,card,'allow')).status).toBe(200);
   expect(switchEffects(bot)).toHaveLength(1);await fixture.stop();writeFileSync(manifestPath(bot),before);seedQueueHistory();await fixture.restart();

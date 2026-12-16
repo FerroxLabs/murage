@@ -119,3 +119,16 @@ describe("common mailbox custody", () => {
     expect(sealedRow(inserted.id)).toMatchObject({ id: inserted.id, png: pixels, parentId: anchor.id });
   });
 });
+
+it.each([true, false])("H219 a loaded=%s patch cannot replace damaged sealed content with a projection", loaded => {
+  seal();
+  const writer = open();
+  const row = writer.appendMessage(thread, { role: "user", kind: "text", text });
+  const store = loaded ? writer : open();
+  database().prepare("UPDATE mailbox_sealed_rows SET json='null' WHERE thread_id=? AND message_id=?").run(thread, row.id);
+  const frames: unknown[] = [];
+  store.onChange(change => frames.push(change));
+  expect(() => store.patchMessage(thread, row.id, { parentId: null }), `loaded=${loaded}`).toThrow("Sealed row unavailable");
+  expect(database().prepare("SELECT json FROM mailbox_sealed_rows WHERE message_id=?").get(row.id)?.json).toBe("null");
+  expect(frames).toEqual([]);
+});

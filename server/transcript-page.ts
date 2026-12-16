@@ -1,4 +1,5 @@
 import { project } from "./mailbox/projection.ts";
+import { QUESTION_LIMITS } from "../shared/questions.ts";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
@@ -8,7 +9,7 @@ import { markerOnly, REPLY_WITHHELD } from "./owner-display.ts";
 import type { IncomingHttpHeaders } from "node:http";
 import { createHash } from "node:crypto";
 
-import { redactOwnerZone, redactSecretsInText } from "./redact.ts";
+import { redactOwnerCard, redactOwnerHistory, redactOwnerZone, redactSecretsInText } from "./redact.ts";
 import type { Message, Store } from "./store.ts";
 import { CARDS_BESIDE_HEADER, CARDS_BESIDE_QUERY, CARDS_BESIDE_VALUE } from "./task-delta.ts";
 
@@ -16,7 +17,7 @@ import { CARDS_BESIDE_HEADER, CARDS_BESIDE_QUERY, CARDS_BESIDE_VALUE } from "./t
  * This minimal authorship tag is supplied by the transcript reader, never by an HTTP body.
  * Only a stored, proved owner origin exempts text; a user role alone is not
  * owner authority. Bot senders and automation always use the display boundary. */
-export type TrustedRowMetadata = Readonly<{ authorship: "owner" | "bot" | "unknown"; hostRequestId?: string; ownerOnly?: boolean }>;
+export type TrustedRowMetadata = Readonly<{ authorship: "owner" | "bot" | "unknown"; hostRequestId?: string; ownerOnly?: boolean; threadId?: string }>;
 const DISPLAY_MARKER = "«redacted»";
 // cause22-E (b) (MAIN-RULING 2026-11-22T17:47:36Z, designs/REDACT-AUDIENCE-1021.md X5-X7): a stored row of any size is redacted
 // and shown. The 256 KiB text cut, the 20,000 field cut and the 1 MiB walk budget are gone (they returned a long stored reply as
@@ -27,16 +28,21 @@ const ROOT_METADATA_UNITS = 256 * 1024;
 /** q1023-ownershow: the owner's own view of a stored reply built under the owner mask (store.ts Message.ownerText), bound to the strict
  * text it belongs to. `row` is the row as stored (its `text` already strict), `raw` the text the writer handed in (owner-zone form).
  * A view the row already carries is kept while it is still bound to the row's text (a patch that left the text alone); any other
- * text drops it. Undefined: no owner view (not ownerMasked, no string text, the same as the strict text, or a throw). */
-const bindOwnerText = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 32);
-export function ownerTextFor(row: { ownerMasked?: true; text?: string; ownerText?: unknown }, raw: unknown): { text: string; of: string } | undefined {
+ * text drops it. Undefined: no owner view (not ownerMasked, no string text, the same as the strict text, or a throw).
+ * q1024-maskfix: `original` (the reply as the bot wrote it) is kept as `raw` whenever it differs from the owner view, also when that
+ * view is the strict text itself, so nothing a bot wrote in the owner's own chat is lost; a kept view keeps its raw. */
+export const bindOwnerText = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 32);
+export function ownerTextFor(row: { ownerMasked?: true; text?: string; ownerText?: unknown }, raw: unknown, original?: unknown): { text: string; of: string; raw?: string } | undefined {
   try {
     if (row.ownerMasked !== true || typeof row.text !== "string") return undefined;
-    const of = bindOwnerText(row.text), prior = row.ownerText as { text?: unknown; of?: unknown } | undefined;
-    if (prior && typeof prior.text === "string" && prior.of === of) return { text: prior.text, of };
+    const of = bindOwnerText(row.text), prior = row.ownerText as { text?: unknown; of?: unknown; raw?: unknown } | undefined;
+    if (prior && typeof prior.text === "string" && prior.of === of) return { text: prior.text, of, ...(typeof prior.raw === "string" ? { raw: prior.raw } : {}) };
     if (typeof raw !== "string") return undefined;
     const text = redactOwnerZone(raw);
-    return text === row.text ? undefined : { text, of };
+    // a rewrite with no original of its own (a patch of the row) keeps the original the row already had
+    const first = typeof original === "string" ? original : typeof prior?.raw === "string" ? prior.raw : undefined;
+    const kept = first !== undefined && first !== text ? { raw: first } : {};
+    return text === row.text && !kept.raw ? undefined : { text, of, ...kept };
   } catch { return undefined; }
 }
 /** The owner view of a stored row, only while it is bound to the row's own strict text (a later rewrite of `text` drops it). */
@@ -45,6 +51,17 @@ export function ownerTextOf(row: unknown): string | undefined {
     if (!row || typeof row !== "object" || ownValue(row, "ownerMasked") !== true) return undefined;
     const text = ownValue(row, "text"), view = ownValue(row, "ownerText") as { text?: unknown; of?: unknown } | undefined;
     return typeof text === "string" && view && typeof view.text === "string" && view.of === bindOwnerText(text) ? view.text : undefined;
+  } catch { return undefined; }
+}
+/** q1024-maskfix (3): the reply as the bot wrote it, for the owner's own "show original" read only (index.ts
+ * /api/threads/:id/messages/:mid/original, gated by ownerOnlyTranscript), while the row's owner view is still bound to its text.
+ * It goes through the owner-zone rule (redact.ts redactOwnerZone) so credential shapes stay masked; what comes back is what the
+ * turn's repeat mask took (a key a tool printed and the bot quoted, a word inside it). Undefined: no kept original. */
+export function ownerOriginalOf(row: unknown): string | undefined {
+  try {
+    if (ownerTextOf(row) === undefined) return undefined;
+    const raw = (ownValue(row as object, "ownerText") as { raw?: unknown }).raw;
+    return typeof raw === "string" ? sanitizeDisplayTextUnit([raw], redactOwnerHistory, true)[0] : undefined;
   } catch { return undefined; }
 }
 
@@ -60,44 +77,76 @@ export function sanitizeDisplayTextUnit(texts: readonly string[], redact: (text:
   const ownerOnly = audience === true || (typeof audience === "object" && audience.ownerOnly === true);
   const markerStays = typeof audience === "object" && audience.markerStays === true;
   try {
+    // s-display (1): the owner on his own surface reads every field with its credential shapes masked in place; one hit never blanks a
+    // sibling. A shared reader keeps the atomic sibling mask (a fresh hit, or a marker outside the store's own write).
+    // MAIN-RULING 2026-12-01T12:28:48Z (QUESTION :11945, B narrowed): these are the owner's stored-history reads, so an api_key, apikey,
+    // token, secret, password or bearer value is masked at any length (redact.ts redactOwnerHistory); code and id keep LABEL_FLOOR
+    if (ownerOnly) return texts.map(text => redactOwnerHistory(text));
     const safe = texts.map(text => redact(text));
-    // A fresh hit masks siblings for every audience, the owner included (the
-    // tip's rule, transcript-page.test.ts "an old marker keeps its field...").
-    // A persisted marker is only evidence about its own field on a private
-    // owner read, and at the store's write (`markerStays`); every shared read
-    // keeps siblings hidden.
-    const masked = safe.some((text, i) => text !== texts[i] || (!ownerOnly && !markerStays && text.includes("«redacted")));
+    const masked = safe.some((text, i) => text !== texts[i] || (!markerStays && text.includes("«redacted")));
     return masked ? safe.map((text, i) => text !== texts[i] || text.length === 0 ? text : DISPLAY_MARKER) : safe;
   } catch { return texts.map(text => text ? DISPLAY_MARKER : ""); }
 }
 
 // Fixed schema keys only. Unknown subtrees are never enumerated, stringified
 // or copied, even on exhaustion. This includes previews' arbitrary keys.
-const ROOT_DISPLAY_KEYS = ("text removedText removedSpeaker tool card emailDisplay connector mcpSignIn secret routineRun goalRun from reactions comm routineRunPrompt engine servedModel turnHelpers attachments widget actionCheck murage botCall automation handoffOf postedFrom sharedFrom copyOf routineRunAgain delegationWait delegationHeld folderPrompt intake resendOf").split(" ");
+const ROOT_DISPLAY_KEYS = ("text removedText removedSpeaker tool card emailDisplay connector mcpSignIn secret routineRun goalRun from reactions comm routineRunPrompt engine servedModel turnHelpers attachments widget actionCheck murage botCall automation handoffOf postedFrom sharedFrom copyOf routineRunAgain delegationWait delegationHeld folderPrompt intake resendOf triage").split(" ");
 const ROOT_CONTROL_KEYS = ("id at seq parentId insertedBefore replyToId role kind externalContent inboundKind turnId turnTerminal sendId channelMode responderBotId queued queueId origin postTo quoteMessageId roomShareId via steered steerUnconfirmed steerId setupEcho imagesNotSent artifactIds withheldFromBots actorKind requestId to workItemId murageLine handoffFrom memoryNote resendUsed dispatchedIn speechGenerationId provenance").split(" ");
 const DISPLAY_KEYS = ("name title subtitle summary detail spoken text removedText label description question header options questions answers selected other tool wants held pushBody error errorDetails errorKind providerError providerSaid providerTeam engine connection preset kind httpStatus localFailure localFailureEngine diagnostic imageRecord prompt doneWhen steps action ok notice setup authRequired claudeUpdate unrecorded stepCount busy reason resetsAt id handle requestHandle questionHandle optionHandles requestId status scope slug alias resumeKey failure authorizedAt dismissed resumed target placeholder helpUrl requestKey provided host bot botId origin phone body routineId runId routineName executionThreadId nextStep moreFiles goal goalStatus coordinatorBotId coordinatorName turnCount maxTurns startedAt finishedAt turnId sendId answered expired sentAsMessage answerAsSend fenceOf messageId index orphaned unattended multiSelect allowOther secret approvalScope cardClass lowRisk toolInputTruncated browserCardKind folderTrust folder sources v2 late grantRequest rows arguments subject operation operations changes routine webhook create update remove limitOffer outsideEngine why key params routineRequest undone routineProposalDigest skillRequest gist source warnings sha256 writer holdId stateRevision bodyHash ref restored publish emailSend emailTrustOffer mcpEnable browserSetup intake setup content preview caption alt mime path png color emoji by groupId withBotId withName withColor routed requested instanceId model capabilityHash toolCount durationMs at started ended state outcome tier minutes intentId version rev root children props type value values confirm cancel actionType settled fallback sourceId threadId messageIds trigger channel connectionId webhookId memberIds taskId projectId url href urlLabel enabled checked disabled required choices mode style size weight align icon data columns series x y progress total completed count severity digestDay desk result deliveryId met verdictHash").split(" ");
 // Scope facts and keys are host-built card display data. They are scanned with
 // every sibling field; execution always resolves the original stored card.
-DISPLAY_KEYS.push(..."allowKey allowKeys exactAllowKey taskAllowKey routineAllowKey routineOffer cardClass keys stop public placed places unread unattended automated n2 initiator".split(" "));
+DISPLAY_KEYS.push(..."allowKey allowKeys exactAllowKey taskAllowKey taskAllowSuggested ownerWords routineAllowKey routineOffer cardClass keys stop public placed places unread unattended automated n2 initiator".split(" "));
 // Additional declared fields of the durable setup, intake, widget, publish,
 // email and routine cards. Unknown extension keys still have no exit.
 DISPLAY_KEYS.push(..."Badge Box Button Caption Card Chart Checkbox Col DatePicker DayPicker Divider Form Icon Image Input Label ListView ListViewItem Markdown Progress RadioGroup Row Select Spacer Table TableRow Text Textarea TimePicker Title Transition accept account accountOff accountOffAction accountOffConfirm accountOffLine accountOn accountOnLine accountRef accountSends accountSentToday accountState actionFailed actionKeys actionPayloadBytes actions activity activityEmpty activityTitle add addCredit added address always anchorAt antecedent app appliedAt approvedUnsent args ask asked auto autoApprove billingUrl blocked botName browser bytes candidate cause cc change chartRows chartSeries checkSent checking checkingNote chip claims class client closingLine code command computerOnly connect consentOffline continueRequested createdAt dataKey deadKey decision declined default delegate delete deployId depth destinations diagnosticId displayName displayNameLabel domainAllowNotAvailable draft driver driverKind durationMinutes edited eligible email_off end entry envHeld eventTypes everyMinutes expectedUpdatedAt failed fieldValue fields fileCount files filtered findings first firstMark flex fluxBudget fluxKeyRefused fluxOff fluxSignIn forBot frame from full fullAccess gap give graceLine heldIds hint holdLine http_status images importOffer inboxId instance instructions invalidAddress invalidEntry invalidUsername justify keepAddress keyLine keyRejected level limits line links listItems manage markdown message method min minSize mon neverEmail neverEmailHint noLimits node nodes none notAvailable notNow notRemembered notYet not_eligible note observedKind offeredAt otherSetupRemoveConfirm otherSetups otherSetupsTitle outage owner ownerKeyLine ownerMessageId ownerOnly ownerSignIn ownerSignedIn panelLine participle past pauseConfirm pauseReason pauseSending paused pausedLine pay payloadHash pendingEnv pendingHeaders pendingKeys perDay phase pieceId plan policy policyPending position priceNote processGeneration profileId profileReviewHash prose provider provisioning readAt reasonLine reasons recipient reconnect ref refreshed refused rejected remembered removeConfirm removing removingLine resent resolution resource restoredWaiting resultId resume resumeNote resumeNoteNeeded retry revision row rowId rpcCode rpcId rule run runOn save schedule sectionTitle send sending sent sentToday server sibling siblingRequestId signIn signInAction siteId siteName skillNames skipped sourceLabel spacing spam span src stagedId stale staleNote start step stopHit stopKeys stopped supportPausedLine surface tableCols tableRows terminalKind termsVersion thread_id time timeoutMinutes to today tone totalBytes transport trusted trustedTitle turnOn unknownExpired usernameHint usernameLabel variant verdictSource waiting watch weekdays what width withdrawn wrap".split(" "));
+const TRIAGE_DISPLAY_KEYS: Readonly<Record<string, readonly string[]>> = {
+  triage: ["proposalId", "proposed", "groups", "note", "closed"],
+  "triage.groups.*": ["label", "n"],
+  "triage.closed": ["reason", "at", "counts"],
+  "triage.closed.counts": ["approved"],
+};
+const TRIAGE_PROPOSAL_ID = /^tp-[0-9a-f]{32}$/;
+const TRIAGE_CLOSE_REASONS = new Set(["applied", "stale", "expired", "superseded", "stopped", "empty"]);
+
 // Only these exact paths carry identities created by the host. Familiar
 // provider field names (id, handle, turnId) are ordinary scanned text.
 const HOST_CONTROL_PATHS = new Set("routineRun.runId routineRun.routineId routineRun.executionThreadId goalRun.runId goalRun.coordinatorBotId from.botId from.groupId connector.slug connector.resumeKey mcpSignIn.resumeKey mcpSignIn.botId secret.target secret.requestKey".split(" "));
+const HOST_REFERENCE_PATHS = new Set([
+  "comm.groupId", "comm.withBotId", "postedFrom.botId", "postedFrom.threadId",
+  "handoffOf.threadId", "handoffOf.messageId", "copyOf.threadId", "copyOf.messageIds.*", "routineRunAgain.routineId",
+  "delegationWait.id", "delegationHeld.id", "botCall.intentId", "botCall.botId",
+  "murage.desk.botId", "murage.desk.threadId",
+]);
+const MURAGE_REFERENCE_PATHS = new Set(["resendOf.messageId", "resendOf.threadId", "resendOf.botId", "tool.handoff.id"]);
+// Legacy numeric addresses can look like cards. Arbitrary slugs can be credentials.
+const LEGACY_REFERENCE_SHAPE = /^\d+(?:-\d+)*$/;
 // Host-minted ids and digests of a skill request card. The secret scan reads a random UUID or 64-hex digest as a secret about
 // 1 in 5,000 (UUID) to 1 in 50,000 (digest) values, and a hit masks every sibling of the card (name and action included), so a
 // fresh approval card sometimes arrived as «redacted». Exact shape only: any other value in these fields is still scanned.
 const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, DIGEST_SHAPE = /^[0-9a-f]{64}$/;
+// H87 (q1026-redactids): the bot, room, conversation, message, routine and hand-off ids a stored row links to are ids, never text.
+// One of them tripping the scan masked every sibling of a shared read (a "Messaged @X" row lost its real groupId, a room copy its
+// words). `.*` is an array item (copyOf.messageIds.0).
 const HOST_ID_SHAPES = new Map<string, RegExp>([
   ...["card.requestId", "card.skillRequest.id", "card.skillRequest.requestId", "card.skillRequest.botId", "card.skillRequest.threadId"].map(path => [path, UUID_SHAPE] as const),
+  ...["comm.groupId", "comm.withBotId", "copyOf.threadId", "copyOf.messageIds.*", "postedFrom.botId", "postedFrom.threadId", "handoffOf.threadId", "handoffOf.messageId",
+    "resendOf.messageId", "resendOf.threadId", "resendOf.botId", "delegationWait.id", "delegationHeld.id", "routineRunAgain.routineId", "tool.handoff.id",
+    "murage.desk.botId", "murage.desk.threadId", "botCall.intentId", "botCall.botId", "automation.routineId", "automation.connectionId", "automation.webhookId"].map(path => [path, UUID_SHAPE] as const),
   ...["card.skillRequest.sha256", "card.skillRequest.verdictHash"].map(path => [path, DIGEST_SHAPE] as const),
+  // H27: the hand-off chip's delegation pack id (server/handoff-status.ts markPackLent), so a random id is never masked and the chip opens its pack.
+  ["tool.handoff.pack", UUID_SHAPE],
+  // L5F: the missed-routine line's routine id (server/project-updates.ts), so Run now never posts a masked id.
+  ["murage.routineId", UUID_SHAPE],
 ]);
 const HOST_ENGINE_PATHS = new Set(["engine.instanceId", "engine.driverKind", "engine.connectionId", "engine.capabilityHash"]);
+const TOOL_CHIP_KEYS = ["continuation", "handoff"];
+const HANDOFF_KEYS = ["id", "state", "to", "link", "pack"];
 const HOST_ROOT_IDS = new Set("id parentId insertedBefore replyToId sendId responderBotId queueId quoteMessageId roomShareId steerId artifactIds withheldFromBots workItemId handoffFrom dispatchedIn speechGenerationId".split(" "));
 
 const CONTROL_VALUES = new Set(("text options activity screen connector mcpSignIn secret routine.run goal.run image user bot owner person murage routine desktop companion unproven queued running waiting needs-you completed failed cancelled missed working needs-input blocked limit-reached paused stopped required authorizing connected signed-in timed-out denied ready pending in_progress done started local-computer finished timeout read write exec shell network search file folder browser tool-reported tool owner-statement assistant hypothesis allow deny answer skip Allow Deny Allow once Not now").split(" "));
 const PERMISSION_LABELS = new Set(["Allow", "Allow once", "Deny", "Always allow", "Allow for this task", "Always allow for this routine", "Not now"]);
+const CARD_DISPLAY_KEYS = [...DISPLAY_KEYS, "libraryAdd"];
+const LIBRARY_DISPLAY_KEYS = ["name", "bots", "skills", "playbooks", "rooms", "routines", "apps"];
 const ownValue = (value: object, key: string): unknown => {
   try {
     const descriptor = Object.getOwnPropertyDescriptor(value, key);
@@ -209,7 +258,16 @@ export function sanitizeBotDisplayMessage(row: unknown, trustedRowMetadata: Trus
       // A validated host stamp names the engine even when the row text is withheld.
       const isEngineIdentity = HOST_ENGINE_PATHS.has(path) && value.length <= 1024 &&
         !value.includes("«redacted") && redactSecretsInText(value) === value;
-      const isControl = isEngineIdentity || HOST_CONTROL_PATHS.has(path) && value.length <= 1024 || HOST_ID_SHAPES.get(path)?.test(value) === true;
+      const isTriageControl = path === "triage.proposalId" && TRIAGE_PROPOSAL_ID.test(value)
+        || path === "triage.closed.reason" && TRIAGE_CLOSE_REASONS.has(value);
+      const idPath = path.replace(/\.\d+$/, ".*");
+      const isHostReference = value.length <= 1024 && LEGACY_REFERENCE_SHAPE.test(value) && (
+        HOST_REFERENCE_PATHS.has(idPath)
+        || MURAGE_REFERENCE_PATHS.has(path) && ownValue(row, "murageLine") === true
+      );
+      const isSkillThread = path === "card.skillRequest.threadId" && value === trustedRowMetadata.threadId && /^[\w-]{1,1024}$/.test(value);
+      const isControl = isEngineIdentity || isTriageControl || isHostReference || isSkillThread
+        || HOST_CONTROL_PATHS.has(path) && value.length <= 1024 || HOST_ID_SHAPES.get(idPath)?.test(value) === true;
       const isEnum = ["kind", "status", "type", "state", "reason", "role", "origin", "verification", "reportedOutcome", "approvalScope"].includes(field) && CONTROL_VALUES.has(value);
       const isPermissionLabel = path.startsWith("card.options.") && PERMISSION_LABELS.has(value);
       if (!isControl && !isEnum && !isPermissionLabel) slots.push({ target, key, text: value });
@@ -247,7 +305,18 @@ export function sanitizeBotDisplayMessage(row: unknown, trustedRowMetadata: Trus
         widgetFieldNames.add(name);
       }
     }
-    for (const field of DISPLAY_KEYS) {
+    // 1023: the continuation and hand-off chips. A hand-off copies only its
+    // bounded id/state/to/link and (H27) the id of the pack it lent; every sibling field still has no exit.
+    const fields = path === "triage" || path.startsWith("triage.")
+      ? TRIAGE_DISPLAY_KEYS[path.replace(/^triage\.groups\.\d+$/, "triage.groups.*")] ?? []
+      : path === "tool.handoff" ? HANDOFF_KEYS : path === "tool" ? [...DISPLAY_KEYS, ...TOOL_CHIP_KEYS]
+      : path === "card" ? CARD_DISPLAY_KEYS
+      : path === "card.libraryAdd" ? ["facts"]
+      : path === "card.libraryAdd.facts" ? LIBRARY_DISPLAY_KEYS
+      : /^card\.libraryAdd\.facts\.bots\.\d+$/.test(path) ? ["name", "role"]
+      : path.startsWith("card.libraryAdd.") ? []
+      : DISPLAY_KEYS;
+    for (const field of fields) {
       charge();
       // Original provider request/answer ids and grant keys are execution
       // only. The display handles below do not contain those bytes.
@@ -256,12 +325,22 @@ export function sanitizeBotDisplayMessage(row: unknown, trustedRowMetadata: Trus
       if (descriptor && !("value" in descriptor)) throw new Error("display accessor");
       if (descriptor) project(descriptor.value, copy, field, `${path}.${field}`, depth + 1);
     }
+    if (path === "tool.busy" && copy.reason === "repeated") {
+      const explanation = ownValue(value, "shortReason");
+      if (typeof explanation === "string" && explanation.length <= 180) project(explanation, copy, "shortReason", "tool.busy.shortReason", depth + 1);
+    }
   };
   try {
     if (rootExceeded) throw new Error("display metadata budget");
     for (const key of ROOT_DISPLAY_KEYS) {
       const descriptor = Object.getOwnPropertyDescriptor(row, key);
       if (descriptor && !("value" in descriptor)) throw new Error("display accessor");
+      if (key === "triage" && descriptor) {
+        const value = descriptor.value;
+        const id = value && typeof value === "object" ? ownValue(value, "proposalId") : undefined;
+        if (ownValue(row, "murageLine") !== true || typeof id !== "string" || !TRIAGE_PROPOSAL_ID.test(id)
+          || !Array.isArray(ownValue(value, "groups"))) continue;
+      }
       if (descriptor) project(descriptor.value, out, key, key, 0);
     }
     // G2 owns the limit application receipt. Expose only its option position
@@ -288,12 +367,20 @@ export function sanitizeBotDisplayMessage(row: unknown, trustedRowMetadata: Trus
     // reader, and every other row, reads the strict stored text through the strict pass
     const ownerText = trustedRowMetadata.ownerOnly === true ? ownerTextOf(row) : undefined;
     if (ownerText !== undefined) for (const slot of slots) if (slot.target === out && slot.key === "text") slot.text = ownerText;
-    const safe = sanitizeDisplayTextUnit(slots.map(slot => slot.text), ownerText !== undefined ? redactOwnerZone : redactSecretsInText, trustedRowMetadata.ownerOnly);
+    // q1024-maskfix (3): the owner's own read says a kept original exists (a flag only; the text is read by its own owner-only route)
+    if (ownerText !== undefined && typeof (ownValue(row, "ownerText") as { raw?: unknown }).raw === "string") out.ownerOriginal = true;
+    // q1026-redactbuild, fail closed while QUESTION Q3 (owner card view) waits: the owner's own read of a card row is the 1.0.25 owner read,
+    // byte for byte except S2 dates (MAIN-RULING :13732, every reader) (redact.ts redactOwnerCard = the 1.0.25 owner stored-history pass, each field in place, a stored mark keeps its words);
+    // the owner's value-shape rule is for his chat text. FABLE :14028 H2 / ASTRA :14027. Delete this branch and redactOwnerCard if Q3 = YES.
+    const ownerCard = trustedRowMetadata.ownerOnly === true && ownValue(row, "card") !== undefined;
+    const safe = ownerCard ? slots.map(slot => redactOwnerCard(slot.text))
+      : sanitizeDisplayTextUnit(slots.map(slot => slot.text), ownerText !== undefined ? redactOwnerHistory : redactSecretsInText, trustedRowMetadata.ownerOnly);
     for (let i = 0; i < slots.length; i++) (slots[i].target as Record<string | number, unknown>)[slots[i].key] = safe[i];
     // redact2-1020: an assistant message stored as the bare marker (before ownerReplyText) reads as a plain line; MAIN-RULING
     // 2026-11-23T00:58:16Z (redact-marker): for every reader, so already-saved replies repair on load
     if (out.role === "bot" && out.kind === "text" && typeof out.text === "string" && markerOnly(out.text)) out.text = REPLY_WITHHELD;
-    const masked = safe.some((text, i) => text !== slots[i].text || text.includes("«redacted"));
+    // the owner's own read keeps the row's attachments and widget: a hit was masked in its own field
+    const masked = trustedRowMetadata.ownerOnly !== true && safe.some((text, i) => text !== slots[i].text || text.includes("«redacted"));
     if (!masked && ownValue(row, "kind") === "screen") {
       // Raster bytes are a separate existing image boundary, not free text.
       for (const key of ["png", "mime"]) { const value = ownValue(row, key); if (typeof value === "string") out[key] = value; }
@@ -318,13 +405,25 @@ export function sanitizeBotDisplayMessage(row: unknown, trustedRowMetadata: Trus
         // projection. A masked description must not erase its action handle.
         card.requestHandle = `${questions ? "q" : "p"}.${out.id}`;
       }
+      // Only the owner sees saved picks, as display handles. Keep answer ids and free text off the wire.
+      const saved = trustedRowMetadata.ownerOnly && card.answerAsSend === true && (card.answered === "answer" || card.sentAsMessage === true)
+        && storedCard && typeof storedCard === "object" ? ownValue(storedCard, "answers") : undefined;
+      const picks: { questionHandle: string; optionHandles: string[] }[] = [];
       questions?.forEach((question, q) => {
+        const answer = Array.isArray(saved) && ownValue(saved, String(q));
+        const labels = !question.secret && answer && typeof answer === "object" && typeof question.id === "string"
+          && ownValue(answer, "id") === question.id && ownValue(answer, "selected");
+        const selected = new Set(Array.isArray(labels) ? Array.from({ length: QUESTION_LIMITS.options }, (_, i) => ownValue(labels, String(i))) : []);
+        const optionHandles: string[] = [];
         question.id = `q.${q}`; question.handle = `q.${q}`; question.questionHandle = `q.${q}`;
         (question.options as Array<Record<string, unknown>> | undefined)?.forEach((option, o) => {
           delete option.id; option.handle = `o.${q}.${o}`;
           if (masked) option.label = `Option ${o + 1}`;
+          if (typeof option.label === "string" && !option.label.includes("[forgotten]") && selected.has(option.label)) optionHandles.push(`o.${q}.${o}`);
         });
+        if (optionHandles.length) picks.push({ questionHandle: `q.${q}`, optionHandles });
       });
+      if (picks.length) card.answers = picks;
     }
     if (trustedRowMetadata.hostRequestId && out.card && typeof out.card === 'object') {
       (out.card as Record<string, unknown>).requestId = trustedRowMetadata.hostRequestId;
@@ -357,7 +456,7 @@ function slimMessage(message: Message): Message | Record<string, unknown> {
 export const ROSTER_DESCRIPTION_CHARS = 240;
 
 /** What the delivery gate asks of the store: one probe, the newest number, one row's number. */
-export type SeqStore = Pick<Store, "threadNumbered" | "newestSeq" | "messageSeq"> & Partial<Pick<Store, "displayHostRequestId" | "isMailboxSealed">>;
+export type SeqStore = Pick<Store, "threadNumbered" | "newestSeq" | "messageSeq"> & Partial<Pick<Store, "displayHostRequestId" | "isMailboxSealed" | "messageById">>;
 export type TranscriptStore = Pick<Store, "messagePage" | "newestPageSpan" | "branchHeadSpan" | "branchPage" | "openCardsOutside"> & Partial<Pick<Store, "openCardsOutsideStatus">> & SeqStore;
 
 type Row = Message | Record<string, unknown>;
@@ -374,9 +473,11 @@ type Gated<B> = Omit<B, "newestSeq"> & { newestSeq?: number };
  * straddles the walk's flip of the thread. */
 /** The reader-side metadata of one stored row. `ownerOnly` is the route's
  * proof (index.ts ownerOnlyTranscript), never a request field. */
-export function storedRowReadMetadata(row: unknown, ownerOnly: boolean | undefined, hostRequestId?: string): TrustedRowMetadata {
+export function storedRowReadMetadata(row: unknown, ownerOnly: boolean | undefined, hostRequestId?: string, threadId?: string, viewer?: string): TrustedRowMetadata {
   const base = storedRowDisplayMetadata(row);
-  return { ...base, ...(ownerOnly === true && base.authorship === "unknown" && ownerOwnUnstampedRow(row) ? { authorship: "bot" as const } : {}), hostRequestId, ownerOnly };
+  // A paired profile can read unstamped history through the normal display scan.
+  const legacyReader = ownerOnly === true || Boolean(viewer && row && typeof row === "object" && typeof ownValue(row, "senderSubject") !== "string");
+  return { ...base, ...(legacyReader && base.authorship === "unknown" && ownerOwnUnstampedRow(row) ? { authorship: "bot" as const } : {}), hostRequestId, ownerOnly, threadId };
 }
 /** On the owner's own read a user row that carries no origin at all (a call
  * note, a steer recovered after a restart, history from before origins) is
@@ -407,26 +508,84 @@ export function withholdHiddenReply(row: unknown, hidden: HiddenReply | undefine
   return { ...out, kind: "text", text: REPLY_WITHHELD, withheldFromBots: true };
 }
 
-export function wireThread<B extends { message?: unknown; messages?: readonly unknown[]; openCards?: readonly unknown[] }>(store: SeqStore, threadId: string, body: B, options: { slim?: boolean; legacy?: boolean; ownerOnly?: boolean; hiddenReply?: HiddenReply } = {}): Gated<B> {
-  const numbered = !options.legacy && store.threadNumbered(threadId);
+/** q1026-h122-transcript (MAIN-RULING :27965): a row sent from another sender context than the reader's is withheld from that reader,
+ * and its replies with it (they carry the same value, store.ts withTurnSender). `viewer` undefined is the owner's desktop: every row.
+ * A row that recorded no context (written before 1.0.26) stays visible, as older versions showed it (H122 legacy rule,
+ * _small/H122-words-never-lost-1026.md:21,:109). Visibility only: nothing is deleted. */
+export function senderWithheld(row: unknown, viewer: string | undefined): boolean {
+  if (viewer === undefined || !row || typeof row !== "object") return false;
+  const sender = ownValue(row, "senderSubject");
+  if (typeof sender !== "string" || sender === viewer) return false;
+  return viewer !== "" || unsignedReaderLosesSignedTurns();
+}
+
+/** THE symmetry decision (q1026-h122-transcript NEXT.md item 4, with MAIN): whether an UNSIGNED reader ("" context) also loses turns sent
+ * from the desktop or a signed device. true = symmetric (r3's rule, kept until a MAIN-RULING); false = one-way (only signed readers lose
+ * unsigned turns). A ruling for the one-way rule changes this one line, and flips only the TS-UNSIGNED-READER witness group. */
+export function unsignedReaderLosesSignedTurns(): boolean {
+  return true;
+}
+
+/** q1026-h122-transcript (owner design, r7 item 0): the nearest row at or above `id` by parent links that `viewer` is shown, null when
+ * none, so a reader's branch stays connected around rows withheld from it and no withheld id leaves the server. An id the store does
+ * not hold (or a store that cannot look rows up) stays as it is. */
+export function shownAncestor(store: Partial<Pick<Store, "messageById">>, threadId: string, id: unknown, viewer: string | undefined): string | null {
+  const seen = new Set<string>();
+  for (let at = id; typeof at === "string" && !seen.has(at);) {
+    seen.add(at);
+    const row = store.messageById?.(threadId, at);
+    if (!row || !senderWithheld(row, viewer)) return at;
+    at = ownValue(row, "parentId");
+  }
+  return null;
+}
+
+/** The active leaf a filtered reader is handed: the deepest shown row on the real active path (the leaf or its nearest shown
+ * ancestor), else the newest shown row of what it is handed, else null. The owner's desktop (no viewer) keeps the real leaf. */
+export function shownLeaf(store: Partial<Pick<Store, "messageById">>, threadId: string, leaf: string | null, viewer: string | undefined, rows: readonly unknown[] = []): string | null {
+  if (viewer === undefined) return leaf;
+  const last = rows[rows.length - 1];
+  const newest = last && typeof last === "object" ? ownValue(last, "id") : undefined;
+  return shownAncestor(store, threadId, leaf, viewer) ?? (typeof newest === "string" ? newest : null);
+}
+
+export function wireThread<B extends { message?: unknown; messages?: readonly unknown[]; openCards?: readonly unknown[] }>(store: SeqStore, threadId: string, body: B, options: { slim?: boolean; legacy?: boolean; ownerOnly?: boolean; hiddenReply?: HiddenReply; viewer?: string } = {}): Gated<B> {
+  // r10 (Astra r2 a): a filtered reader's rows are not contiguous numbers (another context's turns are left out), and the renderer
+  // drops a numbered page with a gap (src/state/transcript-seq.ts pageIsSound), so a door reads every thread unnumbered (legacy)
+  const numbered = !options.legacy && options.viewer === undefined && store.threadNumbered(threadId);
   const slim = options.slim !== false;
   const sealed = store.isMailboxSealed?.(threadId) === true;
   const wire = (stored: unknown): unknown => {
     const row = withholdHiddenReply(stored, options.hiddenReply);
     const safe = sealed
       ? project(row as Message)
-      : sanitizeBotDisplayMessage(row, storedRowReadMetadata(row, options.ownerOnly, store.displayHostRequestId?.(threadId, row)));
+      : sanitizeBotDisplayMessage(row, storedRowReadMetadata(row, options.ownerOnly, store.displayHostRequestId?.(threadId, row), threadId, options.viewer));
     const shaped = (slim ? slimMessage(safe as unknown as Message) : safe) as Row;
-    const { seq, ...rest } = shaped as Record<string, unknown>;
+    const { seq, senderSubject: _sender, ...rest } = shaped as Record<string, unknown>;
     if (!numbered) return rest;
     const number = typeof seq === "number" ? seq : typeof rest.id === "string" ? store.messageSeq(threadId, rest.id) : null;
     return number === null ? rest : { ...rest, seq: number };
   };
   const { newestSeq: _stale, ...out } = body as B & { newestSeq?: unknown };
   const gated = out as Record<string, unknown>;
-  if (body.message !== undefined) gated.message = wire(body.message);
-  if (Array.isArray(body.messages)) gated.messages = body.messages.map(wire);
-  if (Array.isArray(body.openCards)) gated.openCards = body.openCards.map(wire);
+  const shown = (row: unknown) => !senderWithheld(row, options.viewer);
+  // owner design (r7 item 0): a shown row's parent link, the leaf and the cursor name only rows this reader is shown
+  const relink = (row: unknown): unknown => {
+    const parentId = options.viewer === undefined || !row || typeof row !== "object" ? undefined : (row as Row).parentId;
+    const link = typeof parentId === "string" ? shownAncestor(store, threadId, parentId, options.viewer) : parentId;
+    return link === parentId ? row : { ...(row as Row), parentId: link };
+  };
+  if (body.message !== undefined) gated.message = shown(body.message) ? relink(wire(body.message)) : undefined;
+  if (Array.isArray(body.messages)) gated.messages = body.messages.filter(shown).map(wire).map(relink);
+  if (Array.isArray(body.openCards)) gated.openCards = body.openCards.filter(shown).map(wire).map(relink);
+  if (options.viewer !== undefined) {
+    const rows = (gated.messages ?? []) as unknown[];
+    for (const key of ["activeLeafId", "openCardsLeaf", "olderFrom"] as const) {
+      if (typeof gated[key] !== "string") continue;
+      const link = key === "olderFrom" ? shownAncestor(store, threadId, gated[key], options.viewer) : shownLeaf(store, threadId, gated[key] as string, options.viewer, rows);
+      if (link === null && key !== "activeLeafId") delete gated[key]; else gated[key] = link;
+    }
+  }
   if (numbered) gated.newestSeq = store.newestSeq(threadId) ?? 0;
   return gated as Gated<B>;
 }
@@ -451,7 +610,52 @@ export function takesCardsBeside(headers: IncomingHttpHeaders, query: URLSearchP
  * `limit` rows and, within BRANCH_HEAD_PAGE_CAP, every open card and the branch head inside them. Zero stays
  * zero: that caller asked for settings, not a transcript. Either way a page
  * is at most max(limit, BRANCH_HEAD_PAGE_CAP) rows. */
-export function transcriptPage(store: TranscriptStore, threadId: string, limit: number, beside: boolean): { messages: Message[]; hasMore: boolean; activeLeafId: string | null; olderFrom?: string | null; branch?: true } {
+export function transcriptPage(store: TranscriptStore, threadId: string, limit: number, beside: boolean, viewer?: string): { messages: Message[]; hasMore: boolean; activeLeafId: string | null; olderFrom?: string | null; branch?: true } {
+  const page = storedPage(store, threadId, limit, beside);
+  return shownPage(store, threadId, page, limit, viewer);
+}
+
+/** q1026-h122-transcript r8 (Astra r7 H1): a filtered reader's page is cut AFTER the sender filter. It holds every shown row of the
+ * stored page plus older shown rows up to `limit`, `hasMore` only when an older SHOWN row exists, and a branch cursor (`olderFrom`)
+ * naming the newest shown row left out, so a page of withheld rows never hands a reader 0 rows with no way back and no page size,
+ * hasMore or cursor counts a withheld row. The scan back reads only as far as the next shown row past `limit` (to the thread's start
+ * when none). The owner's desktop (no viewer) and a zero limit keep the stored page. */
+export function shownPage<P extends { messages: Message[]; hasMore: boolean; olderFrom?: string | null; branch?: true }>(store: Pick<TranscriptStore, "messagePage" | "branchPage">, threadId: string, page: P, limit: number, viewer: string | undefined): P {
+  if (viewer === undefined || limit <= 0) return page;
+  const shown = (rows: readonly Message[]) => rows.filter(row => !senderWithheld(row, viewer));
+  const held = shown(page.messages);
+  const need = Math.max(0, limit - held.length);
+  const branch = "olderFrom" in page;
+  let chunk = Math.max(limit, SHOWN_SCAN_CHUNK), read = 0;
+  let older: Message[] = [];
+  let oldest = page.messages[0]?.id, more = branch ? Boolean(page.olderFrom) : page.hasMore, from = page.olderFrom ?? null;
+  // a full flat page only looks one chunk further for an older shown row (hasMore; its next page back is read by the oldest row it holds);
+  // a short page, or a branch page (whose cursor must name a shown row), reads back until it is full or at the start, in chunks that
+  // double (up to SHOWN_SCAN_CHUNK_MAX) so a long run of withheld rows is a few reads, not one per 200 rows
+  while (older.length <= need && more && (need > 0 || branch || read < SHOWN_SCAN_CHUNK)) {
+    const next = branch ? (from ? store.branchPage(threadId, chunk, from) : null) : (oldest ? store.messagePage(threadId, chunk, oldest) : null);
+    if (!next?.messages.length) { more = false; break; }
+    older = [...shown(next.messages), ...older].slice(-(need + 1));
+    read += next.messages.length;
+    chunk = Math.min(chunk * 2, SHOWN_SCAN_CHUNK_MAX);
+    oldest = next.messages[0]!.id;
+    from = (next as { olderFrom?: string | null }).olderFrom ?? null;
+    more = branch ? Boolean(from) : next.hasMore;
+  }
+  // past a full flat page's one-chunk look with older rows left, hasMore stays as stored (true): the next page back reads on from there
+  const hasMore = older.length > need || more;
+  const out = { ...page, messages: [...(need ? older.slice(-need) : []), ...held], hasMore };
+  if (branch) {
+    const cursor = hasMore ? older[older.length - need - 1]?.id : undefined;
+    if (cursor) out.olderFrom = cursor; else delete out.olderFrom;
+  }
+  return out;
+}
+
+/** How many stored rows shownPage's first step back reads, and the most one step reads. */
+const SHOWN_SCAN_CHUNK = 200, SHOWN_SCAN_CHUNK_MAX = 6400;
+
+function storedPage(store: TranscriptStore, threadId: string, limit: number, beside: boolean): { messages: Message[]; hasMore: boolean; activeLeafId: string | null; olderFrom?: string | null; branch?: true } {
   // Every client's page stops at BRANCH_HEAD_PAGE_CAP rows past `limit`: one stale open card (or a head) 10,000 rows back must not make a phone page
   // 10,000 rows. A card or head older than that is reached by paging back (`before`), which is how a client without cards-beside already scrolls.
   if (!beside) return store.messagePage(threadId, limit > 0 ? Math.max(limit, Math.min(store.newestPageSpan(threadId), BRANCH_HEAD_PAGE_CAP)) : limit)!;
@@ -465,7 +669,7 @@ const BRANCH_HEAD_PAGE_CAP = 500;
 
 /** The rows of a page as sent, with the cards beside it and the cursor to page
  * back by when the page is a branch page. */
-export function wirePage(store: TranscriptStore, threadId: string, page: ReturnType<typeof transcriptPage>, beside: boolean, bound = false, ownerOnly = false, hiddenReply?: HiddenReply) {
+export function wirePage(store: TranscriptStore, threadId: string, page: ReturnType<typeof transcriptPage>, beside: boolean, bound = false, ownerOnly = false, hiddenReply?: HiddenReply, viewer?: string) {
   return wireThread(store, threadId, {
     messages: page.messages as Message[],
     ...(beside ? pageOpenCards(store, threadId, page.messages) : {}),
@@ -474,7 +678,8 @@ export function wirePage(store: TranscriptStore, threadId: string, page: ReturnT
     ...(beside && bound && page.activeLeafId ? { openCardsLeaf: page.activeLeafId } : {}),
     ...(beside && page.olderFrom ? { olderFrom: page.olderFrom } : {}),
     hasMore: page.hasMore,
-  }, { legacy: page.branch, ownerOnly, hiddenReply });
+    activeLeafId: page.activeLeafId,
+  }, { legacy: page.branch, ownerOnly, hiddenReply, viewer });
 }
 
 /** `openCards` for a frame, left out when the page already holds every open card. */

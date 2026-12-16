@@ -3,9 +3,8 @@ import { readTurnPolicy } from "../decision/index.ts";
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // The bot email wiring of the server (BOT-EMAIL-MURAGE-109 2.0, 3.1 to 3.4), in one module so index.ts keeps thin hooks only.
-// Dark launch: the capability probe is the only thing that runs while email is off. The email tables, the send service, the tools and the
-// tick exist only after Flux answered enabled: true for the saved account; with the probe off nothing mounts, no table is created and no
-// call reaches Flux beyond #31.
+// Dark launch: only the capability probe reaches Flux while email is off. Local restart repair can read existing state while off.
+// The email tables, send service, tools and tick mount only after Flux answered enabled: true for the saved account.
 import { markTurnEmailDerived, persistTurnMarks, type TurnMarkStore } from "./external-marks.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
@@ -14,9 +13,10 @@ import { FluxEmailClient, type StoredRestoreOutcome } from "./flux-email-client.
 import { EmailSecretStore, credentialFingerprint, emailCredentialProvider, type EmailSecretsPersist } from "./email-secrets.ts";
 import { expectedBotKey } from "./retired-keys.ts";
 import { adoptLegacyParks } from "./restore.ts";
-import { EmailStore, LIVE_BINDING_STATES, type BindingState } from "./email-store.ts";
-import { EmailSendService, type EmailOutcomeEvent } from "./send-service.ts";
+import { EmailStore, LIVE_BINDING_STATES, TERMINAL_SEND_STATES, type BindingState } from "./email-store.ts";
+import { EmailSendService, type EmailOutcomeEvent, type SendServiceOptions } from "./send-service.ts";
 import { EmailTools, type EmailToolResult } from "./tools.ts";
+import type { MailboxReadBinding } from "../mailbox/contract.ts";
 import { authorizeEmailCall, emailMounts, EMAIL_UNAVAILABLE, EMAIL_OFF, EMAIL_DISCONNECTED, EMAIL_MOUNT_STATES, type EmailCallLive, type EmailMountInput, type EmailMountVerdict } from "./admission.ts";
 import { recordEmailTurn } from "./email-turns.ts";
 import { isEmailToolName } from "../drivers/email-tool-schemas.ts";
@@ -69,6 +69,15 @@ export interface EmailRuntimeOptions {
   secretsDurable?: () => Promise<boolean>;
   workspaceRoot: (botId: string, threadId: string) => string | undefined;
   bot: (botId: string) => BotRecord | undefined;
+  /** H34 (MAIN-RULING :19967): the bot's current level, for a send decided after its turn ended (the send service reads "ask" without it). */
+  botLevel?: SendServiceOptions["botLevel"];
+  /** H82: the private cold authority and its source predicate (index.ts, beside postLimitOffer). */
+  coldAuthority?: SendServiceOptions["coldAuthority"];
+  releaseProof?: SendServiceOptions["releaseProof"];
+  /** `ended(sendId)`: the send row is gone or ended, read from the local tables only (email on or off). */
+  releaseOrphanProofs?: (ended: (sendId: string) => boolean) => Promise<void>;
+  coldSourceOk?: SendServiceOptions["coldSourceOk"];
+  notDirect?: SendServiceOptions["notDirect"];
   onOutcome?: (event: EmailOutcomeEvent) => void;
   onChange?: (row: SendRow) => void;
   /** The thread side of the email card (index.ts); without it no card, outcome row or notification is made. */
@@ -89,6 +98,9 @@ export interface EmailRuntimeOptions {
   onStatus?: () => void;
   /** NOLIMITS v1 V6 (b): a marked No limits lane turn; its sends always wait on the Send / Don't send card. */
   holdForOwner?: (threadId: string, botId: string, generation: string) => boolean;
+  /** W (email design r9 section 8): the bot's local mailbox read binding (mailbox/reader.ts), or undefined. A bot with one reads mail
+   *  only from this computer's mailbox tables, through the same mount and call admission, and never reaches Flux for it. */
+  mailboxRead?: (botId: string) => MailboxReadBinding | undefined;
   /** Crash harness only: named durable boundaries of the removal and Keep paths (binding-service.ts C4..C14). A no-op in production. */
   checkpoint?: (name: string) => void;
 }
@@ -201,10 +213,13 @@ export class EmailRuntime {
     let installId = store.getCursor(INSTALL_ID_SCOPE);
     if (!installId) { installId = randomUUID(); store.setCursor(INSTALL_ID_SCOPE, installId, (this.options.now ?? Date.now)()); }
     const send = new EmailSendService({
-      store, client: this.client, installId, now: this.options.now, authorityFor: this.options.authorityFor,
+      store, client: this.client, installId, now: this.options.now, authorityFor: this.options.authorityFor, botLevel: this.options.botLevel,
       // r4 section 2 / r6 4b: no send starts while a rotation is under way or the inbox owner is unproven; binding-scoped owner calls carry the proven record
       fence: botId => bindingsRef.current?.holdsSends(botId) ?? false,
       ownerRefFor: botId => bindingsRef.current?.ownerRefFor(botId) ?? null,
+      coldAuthority: this.options.coldAuthority, releaseProof: this.options.releaseProof, coldSourceOk: this.options.coldSourceOk, notDirect: this.options.notDirect,
+      onWaitingSibling: (sendId, siblingSendId, revision) => { try { cardsRef.current?.waitingSibling(sendId, siblingSendId, revision); } catch { /* note only */ } },
+      log: line => this.options.log?.(`[email] ${line}`),
       onRefusal: (code, botId, fields) => {
         void this.probe.noteRefusal(code).catch(() => undefined);
         // Flux #519: 403 email_scope_required names the scope it wanted; owner-side log only (scope names, never a key)
@@ -212,13 +227,14 @@ export class EmailRuntime {
         if (botId) { try { bindingsRef.current?.noteRefusal(botId, code, fields); } catch { /* the next #5 read mirrors it */ } }
       },
       // the card follows its row and the bot hears the outcome (4.1, 4.6); a view never decides a transition
+      ownerLine: row => cardsRef.current?.ownerLine(row),
       onOutcome: event => { try { cardsRef.current?.outcome(event); } catch (error) { this.options.log?.(`[email] outcome row: ${(error as Error)?.message ?? error}`); } this.options.onOutcome?.(event); },
       onChange: row => { try { cardsRef.current?.sync(row); } catch (error) { this.options.log?.(`[email] card: ${(error as Error)?.message ?? error}`); } this.options.onChange?.(row); },
     });
     const cardsRef: { current: EmailCards | null } = { current: null };
     const bindingsRef: { current: EmailBindingService | null } = { current: null };
     cardsRef.current = this.options.cardHost ? new EmailCards({
-      store, send, host: this.options.botFenced ? fencedEmailHost(this.options.cardHost, this.options.botFenced, threadId => this.options.botOfThread?.(threadId)) : this.options.cardHost, now: this.options.now,
+      store, send, mainThread: botId => this.options.bot(botId)?.threadId, host: this.options.botFenced ? fencedEmailHost(this.options.cardHost, this.options.botFenced, threadId => this.options.botOfThread?.(threadId)) : this.options.cardHost, now: this.options.now,
       // earned trust (3.5): Add writes the exact address to Flux with the email:owner token, then the local list
       addTrusted: async (botId, address) => {
         const inboxId = store.getBinding(botId)?.inboxId;
@@ -373,10 +389,29 @@ export class EmailRuntime {
     // a definitive on started the boot work (onChange); an answer already read in this process did not, so it starts here; wait for it, as 1.0.10 did
     if (this.enabled() && !this.booted) { this.booted = true; this.booting = this.runBoot(epoch, false); }
     if (this.booting) await this.booting;
+    else await this.releaseOrphanProofs();
   }
 
   /** Resolves when this start's boot work has finished (or at once when none started). */
   async whenBooted(): Promise<void> { await this.booting; }
+
+  private async releaseOrphanProofs(): Promise<void> {
+    try { await this.options.releaseOrphanProofs?.(sendId => this.sendEnded(sendId)); }
+    catch (error) { this.options.log?.(`[email] orphan proofs: ${error instanceof Error ? error.message : String(error)}`); }
+  }
+
+  /** :27049: a kill between a row's end and its item's cancel leaves the item; with email off recover() never runs, so the orphan sweep
+   *  cancels it from the local row. No tables (email never used): nothing ended here. */
+  private sendEnded(sendId: string): boolean {
+    let store = this.services()?.store;
+    if (!store) {
+      const db = this.options.database();
+      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='email_sends'").get()) return false;
+      store = new EmailStore(db, { transaction: this.options.transaction });
+    }
+    const row = store.getSend(sendId);
+    return !row || TERMINAL_SEND_STATES.has(row.state);
+  }
 
   /** The 1.0.10 boot work, unchanged in order. `cached`: email is up from the file, so the local steps run first and #31 is read before
    *  any network step; a definitive off on that read ends the boot (a later on runs it again). */
@@ -397,7 +432,7 @@ export class EmailRuntime {
       settle(); await rebuild();
       try { await this.probe.refresh(); } catch { /* the cached answer stands */ }
       if (!live()) return;
-      if (!this.enabled()) { this.booted = false; return; }
+      if (!this.enabled()) { this.booted = false; await this.releaseOrphanProofs(); return; }
     } else {
       if (!this.enabled()) return;
       settle();
@@ -406,6 +441,8 @@ export class EmailRuntime {
     if (!live()) return;
     // EMAIL-ACCOUNT-CHANGE: an account change a crash or an outage cut short (its pending mark) runs again, polling or not
     try { await this.services()?.events.reconcileAccount(true); } catch (error) { this.options.log?.(`[email] account change: ${(error as Error)?.message ?? error}`); }
+    if (!live()) return;
+    await this.releaseOrphanProofs();
     if (!live()) return;
     try { await this.services()?.send.recover(); } catch (error) { this.options.log?.(`[email] recovery did not finish: ${(error as Error)?.message ?? error}`); }
     if (!live()) return;
@@ -466,13 +503,36 @@ export class EmailRuntime {
   /** The mount (3.1, 3.2): the verdict, and on a mount the generation-bound record. Off: { mounted: false, line: null } with nothing read. */
   mount(generation: string, input: Omit<EmailMountInput, "enabled" | "binding">): EmailMountVerdict {
     const noLimits = readTurnPolicy({ threadId: input.threadId, generation })?.permission.noLimits === true;
-    if (!this.enabled() || !EMAIL_MOUNT_STATES.has(this.bindingState(input.bot.id) as BindingState)) return { mounted: false, line: EMAIL_OFF };
+    const mailbox = this.mailboxBinding(input.bot.id);
+    if (!mailbox && (!this.enabled() || !EMAIL_MOUNT_STATES.has(this.bindingState(input.bot.id) as BindingState))) return { mounted: false, line: EMAIL_OFF };
     let verdict: EmailMountVerdict;
-    try { verdict = emailMounts({ ...input, noLimits, enabled: true, binding: this.bindingState(input.bot.id) }); } catch (error) { this.options.log?.(`[email] mount: ${String(error)}`); return { mounted: false, line: noLimits ? "Email could not be loaded this time; try again shortly." : null }; }
+    try { verdict = emailMounts({ ...input, noLimits, enabled: true, binding: mailbox ? "active" : this.bindingState(input.bot.id) }); } catch (error) { this.options.log?.(`[email] mount: ${String(error)}`); return { mounted: false, line: noLimits ? "Email could not be loaded this time; try again shortly." : null }; }
+    // A mailbox bot reads only (M4 owns mailbox sends); it holds no Flux key, so the key check below is Flux's alone.
+    if (verdict.mounted && mailbox) verdict = { ...verdict, mode: "read" };
     // G15: a revoked or expired email key unmounts the tools (the owner sees the section 8 line and Reconnect)
-    if (verdict.mounted && (this.keyRejected(input.bot.id) || !this.secrets.botKey(input.bot.id))) return { mounted: false, line: EMAIL_DISCONNECTED };
+    else if (verdict.mounted && (this.keyRejected(input.bot.id) || !this.secrets.botKey(input.bot.id))) return { mounted: false, line: EMAIL_DISCONNECTED };
     if (verdict.mounted) recordEmailTurn(generation, { botId: input.bot.id, threadId: input.threadId, mode: verdict.mode, ...verdict.turn });
     return verdict;
+  }
+
+  /** True when the bot reads a local mailbox (the I-5 ask refusal in index.ts asks before any route runs). */
+  hasMailbox(botId: string): boolean { return this.mailboxBinding(botId) !== undefined; }
+
+  /** The mailbox binding, or undefined (a failed lookup is no mailbox: the Flux path never holds mailbox mail). */
+  private mailboxBinding(botId: string): MailboxReadBinding | undefined {
+    try { return this.options.mailboxRead?.(botId); } catch (error) { this.options.log?.(`[email] mailbox lookup: ${(error as Error)?.message ?? error}`); return undefined; }
+  }
+
+  /** The tools a mailbox bot calls. Only email_list / email_read reach a handler (tools.ts refuses the rest for a mailbox), so the Flux
+   *  store, send service and client are never consulted: each is a stand-in that throws, so a path that did reach one fails closed. */
+  private mailboxToolsRef: EmailTools | null = null;
+  private mailboxTools(): EmailTools {
+    const closed = new Proxy({}, { get: () => { throw new Error("Mailbox tools have no Flux service"); } });
+    return this.mailboxToolsRef ??= new EmailTools({
+      store: closed as EmailStore, send: closed as EmailSendService, client: closed as MailboxReadBinding["port"],
+      readPortFor: botId => this.mailboxBinding(botId),
+      workspaceRoot: this.options.workspaceRoot, bot: this.options.bot, now: this.options.now,
+    });
   }
 
   /** One /api/internal/email/<tool> call: authorised against the record and current state, then handled. Every refusal is 403 with the
@@ -481,6 +541,14 @@ export class EmailRuntime {
     try {
       if (!isEmailToolName(tool)) return { status: 404, body: { error: EMAIL_UNAVAILABLE } };
       const noLimits = readTurnPolicy({ threadId: claim.threadId, generation: claim.generation })?.permission.noLimits === true;
+      const mailbox = this.mailboxBinding(claim.botId);
+      if (mailbox) {
+        const verdict = authorizeEmailCall(claim, tool, { ...live, noLimits: () => noLimits, enabled: () => true, binding: botId => botId === claim.botId ? "active" : null });
+        if (!verdict.ok) return { status: 403, body: { error: verdict.line } };
+        const result = await this.mailboxTools().handle(tool, verdict.record, claim.generation, body);
+        if (tool === "email_read" || tool === "email_list") markTurnEmailDerived(claim.threadId);
+        return { status: 200, body: result };
+      }
       if (!this.enabled() || !EMAIL_MOUNT_STATES.has(this.bindingState(claim.botId) as BindingState)) return { status: 200, body: { text: EMAIL_OFF } };
       if (this.keyRejected(claim.botId) || !this.secrets.botKey(claim.botId)) return { status: 200, body: { text: EMAIL_DISCONNECTED } };
       const verdict = authorizeEmailCall(claim, tool, { ...live, noLimits: () => noLimits, enabled: () => this.enabled(), binding: botId => this.bindingState(botId) });

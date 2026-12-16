@@ -1,4 +1,5 @@
 import { NotModelRequest } from "../../../shared/engine-transport.ts";
+import { atProcessExit } from "../../process-exit.ts";
 import { registerBusyloopPayloadSite } from "../../../shared/flux-route.ts";
 // Grok Build harness support — the official `grok` CLI over ACP stdio
 // (`grok … agent stdio`), on the grok.com subscription login
@@ -452,13 +453,13 @@ export function grokPersonalPluginNames(env: Record<string, string | undefined>)
 }
 
 let stubRoot: string | null = null;
+const removeStubRoot = () => { if (stubRoot) try { rmSync(stubRoot, { recursive: true, force: true }); } catch { /* best effort */ } };
 /** An empty plugin of this name, Murage's own, in a 0700 folder made for this
  *  process and removed when the server exits. */
 function grokPluginStub(name: string): string {
   if (!stubRoot || !existsSync(stubRoot)) {
     stubRoot = mkdtempSync(join(tmpdir(), "murage-grok-isolation-"));
-    const dir = stubRoot;
-    process.once("exit", () => { try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ } });
+    atProcessExit(removeStubRoot);
   }
   const dir = join(stubRoot, name);
   const manifest = join(dir, ".grok-plugin", "plugin.json");

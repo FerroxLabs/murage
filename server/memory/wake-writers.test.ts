@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // MEMORY V2 lane W: W-WRITERS and the static half of W-COMMIT (design 3.1).
-//   - every writable `new DatabaseSync(` in server/** is classified; a new one fails here until it is;
+//   - every writable file-backed SQLite opener in server/** is classified; a new one fails here until it is;
 //   - each worker that opens the main database writable declares its write set and refuses, on its own connection, every row write to a
 //     memory table outside it (run here in a real worker thread, from the same source text production uses);
 //   - no declared set holds a table that means a wake, so only the main connection can write one;
@@ -12,6 +12,7 @@ import { join, relative, sep } from "node:path";
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
+import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
@@ -31,59 +32,116 @@ function sources(dir = SERVER, out: { path: string; text: string }[] = []): { pa
   }
   return out;
 }
-const withoutComments = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/^\s*\/\/.*$/gm, " ");
+const withoutComments = (text: string) => text.replace(/\/\*[\s\S]*?\*\/|^[^\S\n]*\/\/[^\n]*/gm, comment => comment.replace(/[^\n]/g, " "));
 
-/** Every file that opens a connection that can write, and what that connection is. "main-db worker" entries name their write set. */
-const WRITABLE_OPENERS: Record<string, { opens: string; worker?: WorkerOpener[] }> = {
+/** Each file's writable connections, their purpose, and their count when there is more than one. Guarded workers name each write set. */
+const WRITABLE_OPENERS: Record<string, { opens: string | string[]; sites?: number; worker?: WorkerOpener[] }> = {
+  "backup-run-child.ts": { opens: "the scratch messages.db copied by VACUUM INTO: sanitizes the copy for the archive" },
+  "boot-writer-wait.ts": { opens: "the live database before startup: tries BEGIN IMMEDIATE and rolls it back without writing rows" },
   "database.ts": { opens: "the main database: the one connection the wake triggers and the commit observer are installed on" },
+  "drivers/scoped-cli-home.ts": { opens: "the scoped CLI lease's .break.db: holds an exclusive lock with no row writes" },
   "memory/root-set-reclaim.ts": { opens: "main database, worker threads", worker: ["root-set-reclaim", "root-set-vacuum"] },
   "memory/optional-index.ts": { opens: "main database, worker thread (one CREATE INDEX)", worker: ["optional-index"] },
   "memory/provenance-stamp.ts": { opens: "main database, worker thread (a read snapshot)", worker: ["provenance-stamp"] },
   "memory/root-set-compaction.ts": { opens: "main database, worker thread (checkpoint, DROP INDEX, VACUUM)", worker: ["root-set-compaction"] },
   "inbox-fill-worker.ts": { opens: "main database, worker thread: inbox tables only (no memory table)", worker: ["inbox-fill"] },
   "wal-maintenance.ts": { opens: "main database, worker thread: checkpoints only" },
-  "email/restore-job-effects.ts": { opens: "main database during an owner restore job: restore and email tables only" },
-  "email/restore-marker.ts": { opens: "main database at a boot step: restore and email tables only" },
+  "email/restore-job-effects.ts": { opens: [
+    "live prepare: restore_job_marks, restore_pending, email_parks, email_bindings, email_event_cursor and app_write_revision",
+    "staged copy: restore_job_marks and restore_boot_wait",
+    "publishBootWaitRow worker via openSqlite: commits only restore_boot_wait on live messages.db, read by owner status and outside the memory wake set",
+  ] },
+  // app_write_revision invalidates cached upgrade figures and is outside WAKE_TABLES.
+  "email/restore-marker.ts": { opens: "live boot marker: restore_job_marks, restore_pending, restore_boot_wait, email_parks, email_bindings, email_event_cursor and app_write_revision" },
   "installation-restore.ts": { opens: "the previous installation's database, at the restore switch" },
   "installation-restore-preparation.ts": { opens: "a restore candidate, not the live file" },
-  "installation-memory-downgrade.ts": { opens: "the downgrade tool, with the app stopped" },
+  "installation-database-snapshot.ts": { opens: "the staged backup copy: drops memory schema entries, then reopens to vacuum and check references", sites: 2 },
+  "installation-memory-downgrade.ts": { opens: "the downgrade tool, with the app stopped", sites: 4 },
+  "memcore/index.ts": { opens: "memcore.db and its rebuild file: index and note writes are separate from the main database", sites: 3 },
+  "memcore/legacy-v14.ts": { opens: "the separate memory-index.db: erases the legacy derived index" },
+  "memcore/step-back.ts": { opens: "memcore.db for recovery markers and messages.db for exclusion and purge under the offline downgrade lease", sites: 3 },
+  "memory-reset-hidden-rules.ts": { opens: "messages.db: dry-run reads; reset writes only under the offline data directory lease" },
   "memory/restore.ts": { opens: "a restore candidate, not the live file" },
   "highlevel/thread-marks-restore.ts": { opens: "a restore candidate, not the live file" },
   "memory/lineage-warm-surface.ts": { opens: "a test-only seam" },
-  "settle-copy.ts": { opens: "a private copy" },
+  "settle-copy.ts": { opens: "a private copy", sites: 2 },
   "memory/age-index.ts": { opens: "the memory index file" },
-  "memory/index-wal.ts": { opens: "the memory index file" },
-  "memory/index-reader.ts": { opens: "the memory index file (options passed by the caller)" },
-  "search-index-worker.ts": { opens: "the search index file" },
+  "memory/index-wal.ts": { opens: "the memory index file", sites: 2 },
+  "memory/index-reader.ts": { opens: "the memory index file: both production callers pass readOnly through the connection hook" },
+  "memory/session-collector-harness.ts": { opens: "an isolated crash-test messages.db: deletes session checks on the second connection" },
+  "memory/session-collector-matrix.ts": { opens: "an isolated crash-test messages.db: checkpoints the WAL before copying the fixture" },
+  "memory/set-aside.ts": { opens: "memory-set-aside.db: copies or purges set_aside rows; live row removal uses the caller's connection" },
   "web-document-budget.ts": { opens: "its own reservations file" },
   "engine-fs.ts": { opens: "an engine's own store" },
-  "engine-structure-check.ts": { opens: "nothing: the text is in a comment" },
   "skill-search.ts": { opens: "the skills index file" },
-  "connected-app-journal.ts": { opens: "its own journal file" },
+  "connected-app-journal.ts": { opens: "its own journal file", sites: 2 },
   "sentinel/store.ts": { opens: "the sentinel's own file" },
   "sentinel/scan.ts": { opens: "the sentinel's own file" },
   "channels/delivery-ledger-store.ts": { opens: "a channel's delivery ledger" },
   "sqlite-file-checkpoint.ts": { opens: "delivery-ledger files: checkpoints only" },
   "health/stats-publisher.ts": { opens: "its own statistics file" },
-  "session-proof-world.ts": { opens: "a model database of the proof, in memory or a scratch file" },
-  "sqlite-open.ts": { opens: "the re-export other files construct through (the phone-calls file)" },
+  "session-proof-world.ts": { opens: "an isolated server fixture's messages.db" },
+  "sqlite-open.ts": { opens: "the shared constructors behind openSqlite in server modules and evaluated workers", sites: 2 },
+  // seen since the scan counts openSqlite (MAIN-RULING :15169 moved openers onto it)
+  "index.ts": { opens: "the phone-calls file (phone-calls.db)" },
+  "memory/legacy-forget-keys.ts": { opens: "original messages.db: queued legacy Forgets can commit binding and deletion-epoch changes even if the restore fails. Installation restore holds the offline data directory lease, so no live wake is due there. Recovery from a foreign claim leases only the restored target" },
+  "skill-first-seen.ts": { opens: "its own skill-first-seen.db" },
 };
 
+const opensDatabase = /\bnew\s+(?:(?:DatabaseSync|MeteredDatabaseSync|NativeDatabaseSync)\b|\(require\(["']node:sqlite["']\)\.DatabaseSync\))\s*\(|(?<!function )\bopenSqlite\s*\(|\bpublishBootWaitRow\.toString\(\)\s*\+\s*["']\)\(openSqlite\s*,/g;
+
+function writableOpenerLines(text: string): number[] {
+  const source = withoutComments(text);
+  const sites: number[] = [];
+  for (const match of source.matchAll(opensDatabase)) {
+    if (!match[0].startsWith("publishBootWaitRow")) {
+      // Parse from the opener so calls in evaluated worker text are checked too.
+      const call = ts.createSourceFile("opener.ts", "sqlite(" + source.slice(match.index + match[0].length), ts.ScriptTarget.Latest);
+      const findArgs = (node: ts.Node): ts.NodeArray<ts.Expression> | undefined => {
+        if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.pos === 0) return node.arguments;
+        return ts.forEachChild(node, findArgs);
+      };
+      const [file, options] = call.statements[0] ? findArgs(call.statements[0]) ?? [] : [];
+      if (file && ts.isStringLiteralLike(file) && file.text === ":memory:") continue;
+      if (options && ts.isObjectLiteralExpression(options)) {
+        const readOnly = options.properties.findLast(prop => ts.isSpreadAssignment(prop) || (prop.name !== undefined
+          && (ts.isComputedPropertyName(prop.name) ||
+            ((ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) && prop.name.text === "readOnly"))));
+        if (readOnly && ts.isPropertyAssignment(readOnly) && !ts.isComputedPropertyName(readOnly.name)
+          && readOnly.initializer.kind === ts.SyntaxKind.TrueKeyword) continue;
+      }
+    }
+    sites.push(source.slice(0, match.index).split("\n").length);
+  }
+  return sites;
+}
+
 describe("W-WRITERS: every connection that can write is known, and a worker on the main database stays inside its declared set", () => {
-  const openers = new Map<string, number>();
+  const openers = new Map<string, number[]>();
   for (const { path, text } of sources()) {
-    const sites = text.split("\n").filter(line => /new DatabaseSync\(/.test(line) && !/readOnly:\s*true/.test(line) && !/new DatabaseSync\(\s*["']:memory:["']/.test(line)).length;
-    if (sites > 0) openers.set(path, sites);
+    const sites = writableOpenerLines(text);
+    if (sites.length) openers.set(path, sites);
   }
 
   it("the scan finds the main connection and the four worker files (it is not vacuous)", () => {
+    expect(writableOpenerLines("const db = openSqlite(file); const opts = {readOnly: true};")).toEqual([1]);
+    expect(writableOpenerLines('const k = "readOnly"; openSqlite(file, { "readOnly": true, [k]: false });')).toEqual([1]);
+    expect(writableOpenerLines('const k = "mode"; openSqlite(file, { [k]: true });')).toEqual([1]);
+    expect(writableOpenerLines(`const db = openSqlite(
+      resolve(")"),
+      {readOnly: true}); const writer = openSqlite(file);
+      const memory = new DatabaseSync(":memory:");`)).toEqual([3]);
     expect(openers.size).toBeGreaterThan(20);
     for (const file of ["database.ts", "memory/root-set-reclaim.ts", "memory/optional-index.ts", "memory/provenance-stamp.ts", "memory/root-set-compaction.ts"]) expect(openers.has(file), file).toBe(true);
   });
 
   it("every writable opener is classified; a new one must be added to the list with what it writes", () => {
-    expect([...openers.keys()].filter(file => !(file in WRITABLE_OPENERS)).sort()).toEqual([]);
+    expect([...openers].filter(([file]) => !Object.hasOwn(WRITABLE_OPENERS, file)).flatMap(([file, sites]) => sites.map(line => `${file}:${line}`)).sort()).toEqual([]);
     expect(Object.keys(WRITABLE_OPENERS).filter(file => !openers.has(file)).sort()).toEqual([]); // no stale entry
+    for (const [file, { opens, sites, worker }] of Object.entries(WRITABLE_OPENERS)) {
+      const actual = openers.get(file)!;
+      expect(actual, `${file}:${actual.join(",")}`).toHaveLength(worker?.length ?? (Array.isArray(opens) ? opens.length : sites ?? 1));
+    }
   });
 
   it("each worker opener installs its write-set guard once per connection it opens, and its parent adopts the worker", () => {
@@ -92,7 +150,7 @@ describe("W-WRITERS: every connection that can write is known, and a worker on t
     for (const [file, entry] of Object.entries(WRITABLE_OPENERS)) {
       if (!entry.worker) continue;
       const source = text.get(file)!;
-      expect(openers.get(file), file).toBe(entry.worker.length);
+      expect(openers.get(file), file).toHaveLength(entry.worker.length);
       // a worker started from source text carries the guard's text; a module worker calls the same guard as a function
       for (const name of entry.worker) { declared.add(name); expect(source.split(`writeSetGuardCall("${name}")`).length - 1 + (source.split(`guardWriteSet(db, "${name}")`).length - 1), `${file} ${name}`).toBe(1); }
       expect((source.match(/adoptWorker\(worker, /g) ?? []).length, file).toBe((source.match(/new Worker\(/g) ?? []).length);
@@ -223,12 +281,20 @@ describe("W-COMMIT, the static half: where transactions are ended, and that noth
 
   it("the commit observer is driven by the connection's state in every wrapper path, never by statement text", () => {
     const text = readFileSync(join(SERVER, "io-budget.ts"), "utf8");
-    const body = text.slice(text.indexOf("const observed = ("), text.indexOf("const wal=source"));
+    const wrapper = text.slice(text.indexOf("export function instrumentDatabase("));
+    const body = /^  const observed = \([\s\S]*?^  \};/m.exec(wrapper)?.[0];
     expect(body).toContain("db.isTransaction");
+    expect(body).toContain("if (undoes || failed !== undefined) watching.undone();");
+    expect(body).toContain("if (!inNow && (wasIn || wrote)) watching.ended();");
     expect(body).not.toMatch(/COMMIT|RELEASE|END_TRANSACTION/);
-    // the wrapper's own raw rollbacks (the microtask and afterWrite) have no cheap run-time witness: their hooks are pinned here
-    expect(text).toMatch(/exec\("ROLLBACK"\);\}finally\{observed\(true,false,undefined,true\);\}/);
-    expect(text).toMatch(/try\{exec\("ROLLBACK"\);\}catch\{[^}]*\}finally\{observer\?\.undone\(\);\}/);
+    // The old pacing code's raw rollbacks are gone. All four paths report through the observer.
+    expect(withoutComments(wrapper)).not.toMatch(/\bexec\(\s*["'`]ROLLBACK\b/);
+    expect(wrapper.match(/\bobserved\([^;\n]+\);/g)).toEqual([
+      "observed(inTransaction, writing && !lonePragma, failed, undo);",
+      "observed(inTransactionBefore, writes, failed, undoes);",
+      "observed(inTransactionBefore, false, failed, false);",
+      "observed(inTransactionBefore, writes, failed, undoes);",
+    ]);
   });
 
   it("every file a line scan finds ending a transaction has its sites in commit-sites.txt (the parser's list, wake-commit-sites.test.ts)", () => {
@@ -236,10 +302,10 @@ describe("W-COMMIT, the static half: where transactions are ended, and that noth
     // The list itself is the TypeScript parser's (testing/commit-site-scan.ts), one line per call site, checked exactly there; this line
     // scan is an independent cross-check that the parser misses no file.
     const ends = /\.(?:exec|prepare)\(\s*(?:[A-Za-z_.]+\s*\?\s*)?[`"'](?:[^`"'\n]*;\s*)?(?:COMMIT|END|RELEASE)\b(?!\s*\))/;
-    const found = sources().filter(({ text }) => ends.test(withoutComments(text))).map(source => source.path).sort();
+    const trigger = /\bCREATE\s+(?:TEMP(?:ORARY)?\s+)?TRIGGER\b[^\n]*?\bBEGIN\b[^\n]*?;\s*END\b/gi;
+    const found = sources().filter(({ text }) => ends.test(withoutComments(text).replace(trigger, ""))).map(source => source.path).sort();
     expect(found.length).toBeGreaterThan(50);
     const listed = new Set(readFileSync(join(import.meta.dirname, "testing", "commit-sites.txt"), "utf8").split("\n").map(line => line.trim()).filter(line => line && !line.startsWith("#")).map(line => line.slice(0, line.indexOf(":"))));
-    // a file listed only for a CREATE TEMP TRIGGER body's END is not a site (the parser classifies the text)
-    expect(found.filter(file => !listed.has(file) && file !== "memory/audience-cache.ts")).toEqual([]);
+    expect(found.filter(file => !listed.has(file))).toEqual([]);
   });
 });

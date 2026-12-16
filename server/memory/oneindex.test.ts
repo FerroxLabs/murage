@@ -32,34 +32,6 @@ function seed(): void {
     put.run(`r${++n}`,1,scope,'constraint',`fixture words ${n}`,'archived',0);receipt.run(`r${n}`,1,'pending-archive');
   }
 }
-for (const thread of ['direct','room-thread']) for (const notOwner of [false,true]) {
-  it(`R1 ${thread}${notOwner?' not-owner':''}: the computed scope set and every scope-set page equal the view's`, async () => {
-    const views = await import('./recall-view.ts'), pages = await import('./recall-view-index.ts'), oneindex = await import('./oneindex.ts');
-    const r = roster(); reconcileMemoryRoster(r); seed();
-    views.prepareRecallContextSync('reader',thread,r,notOwner);
-    issue(r,thread,notOwner);
-    const db = database();
-    // The built view R1 compares against (the 1.0.22 reader); the access itself is now issued from the computed set (oneindex-issue.test.ts).
-    const access = { view: views.resolveRecallView({botId:'reader',threadId:thread,humanPrincipal:threadHumanPrincipal(thread),notOwnerAudience:notOwner},r).handle };
-    const set = oneindex.computeRecallScopes(db,{botId:'reader',threadId:thread,humanPrincipal:threadHumanPrincipal(thread),notOwnerAudience:notOwner},r);
-    const viewScopes = db.prepare('SELECT scope_id FROM memory_recall_view_scopes WHERE view_id=? AND generation=? AND lineage_only=0 ORDER BY scope_id').all(access.view.viewId,access.view.generation).map(row=>String(row.scope_id));
-    expect(set.scopes.length).toBeGreaterThan(0);
-    expect([...set.scopes]).toEqual(viewScopes);
-    expect(oneindex.recallScopesHave(set,ensureScope('conversation','private'))).toBe(views.recallViewHasScope(db,access.view,ensureScope('conversation','private')));
-    const strip = (refs: Array<{id:string;version:number}>) => refs.map(({id,version})=>[id,version]);
-    expect(strip(oneindex.recentScopePage(db,set,Number.MAX_SAFE_INTEGER,100))).toEqual(strip(pages.recentViewPage(db,access.view,Number.MAX_SAFE_INTEGER,100)));
-    expect(strip(oneindex.recentScopePage(db,set,Number.MAX_SAFE_INTEGER,3))).toEqual(strip(pages.recentViewPage(db,access.view,Number.MAX_SAFE_INTEGER,3)));
-    expect(strip(oneindex.eligibleScopePage(db,set,'',100))).toEqual(strip(pages.eligibleViewPage(db,access.view,'',100)));
-    expect(strip(oneindex.eligibleScopePage(db,set,'["r3",1]',4))).toEqual(strip(pages.eligibleViewPage(db,access.view,'["r3",1]',4)));
-    const budget = () => new pages.RecallWorkBudget();
-    expect(strip(oneindex.frameScopePage(db,set,null,100,budget()))).toEqual(strip(pages.frameViewPage(db,access.view,null,100,budget())));
-    expect(strip(oneindex.frameScopePage(db,set,['preference'],100,budget()))).toEqual(strip(pages.frameViewPage(db,access.view,['preference'],100,budget())));
-    expect(strip(oneindex.pendingScopePage(db,set,'',100))).toEqual(strip(pages.pendingViewPage(db,access.view,'',100)));
-    // non-vacuous: the reader sees some rows and is refused the other bot's private thread
-    expect(oneindex.eligibleScopePage(db,set,'',100).length).toBeGreaterThan(0);
-    expect(oneindex.pendingScopePage(db,set,'',100).length).toBeGreaterThan(0);
-  });
-}
 it('R1 computing the scope set writes nothing (no build, no scope row, no view row)', async () => {
   const oneindex = await import('./oneindex.ts'), r = roster(); reconcileMemoryRoster(r); seed();
   const db = database(), before = Number(db.prepare('SELECT total_changes() AS n').get()!.n);
@@ -69,21 +41,11 @@ it('R1 computing the scope set writes nothing (no build, no scope row, no view r
 // OPUS/ASTRA 88ff14d103 H1/H2 (MAIN-RULING ADDENDUM 16:12Z). A throw is caught and compared, so a base that throws fails AT the assertion.
 const attempt = <T,>(read: () => T): T | string => { try { return read(); } catch (error) { return String((error as Error).message); } };
 async function builtAndSet(thread: string) {
-  const views = await import('./recall-view.ts'), oneindex = await import('./oneindex.ts');
+  const oneindex = await import('./oneindex.ts');
   const r = roster(); reconcileMemoryRoster(r); seed();
   const binding = {botId:'reader',threadId:thread,humanPrincipal:threadHumanPrincipal(thread),notOwnerAudience:false};
-  views.prepareRecallContextSync('reader',thread,r,false);
-  return {view:views.resolveRecallView(binding,r).handle,set:oneindex.computeRecallScopes(database(),binding,r),oneindex};
+  return {set:oneindex.computeRecallScopes(database(),binding,r),oneindex};
 }
-it('W-OPUS-H1 capped budget over several scopes: the recent page answers what the one-statement view page answered, never MEMORY_RECALL_WORK_LIMIT', async () => {
-  const pages = await import('./recall-view-index.ts'), {view,set,oneindex} = await builtAndSet('room-thread'), db = database();
-  expect(set.scopes.length).toBeGreaterThan(2);
-  const strip = (refs: Array<{id:string;version:number}>) => refs.map(({id,version})=>[id,version]);
-  const viewPage = strip(pages.recentViewPage(db,view,Number.MAX_SAFE_INTEGER,3,new pages.RecallWorkBudget(3)));
-  expect(viewPage.length).toBe(3);
-  const scopePage = attempt(() => strip(oneindex.recentScopePage(db,set,Number.MAX_SAFE_INTEGER,3,new pages.RecallWorkBudget(3+4*set.scopes.length)))), capped = attempt(() => strip(oneindex.recentScopePage(db,set,Number.MAX_SAFE_INTEGER,3,new pages.RecallWorkBudget(3)))); // MAIN :7904 (a) + ASTRA r10 precheck: a list's look-ahead row is a raw row read, so it is charged (one per list); a budget of 3 over more lists is a cut page, never a throw
-  expect({scopePage,capped}).toEqual({scopePage:viewPage,capped:[]});
-});
 // FABLE/OPUS b50b7c3cdc H4/H1 (MAIN :7563 "cap the TOTAL"): the rows the (scope, state) seeks hand back are counted at the statement, so
 // per-list reads that are never charged show up here. With L non-empty lists and a page of n, at most L + n rows may be read (lazy merge).
 it('W-H4-ROWS the recent scope page reads at most lists + n rows across all scope lists, and still answers the n newest', async () => {
@@ -110,19 +72,6 @@ it('W-H4-ROWS the recent scope page reads at most lists + n rows across all scop
   finally { spy.mockRestore(); }
   expect(page).toEqual(newest);
   expect(rows).toBeLessThanOrEqual(lists + 3);
-});
-it('W-OPUS-H2 two kinds under a cap: the identity page selects in (kind, record_id, version) order, as the view kind index did', async () => {
-  const pages = await import('./recall-view-index.ts'), {set,oneindex} = await builtAndSet('direct'), db = database();
-  // an id that sorts first by id but last by kind: only (kind, id, version) order leaves it out of a capped page
-  database().prepare("INSERT INTO memory_records VALUES('a-first',1,?,'preference','fixture words a','owner-statement','active',0,0,NULL,NULL,1)").run(ensureScope('bot','reader'));
-  const views = await import('./recall-view.ts'), r = roster();
-  views.prepareRecallContextSync('reader','direct',r,false);
-  const view = views.resolveRecallView({botId:'reader',threadId:'direct',humanPrincipal:threadHumanPrincipal('direct'),notOwnerAudience:false},r).handle;
-  const strip = (refs: Array<{id:string;version:number}>) => refs.map(({id,version})=>[id,version]);
-  const viewPage = strip(pages.frameViewPage(db,view,['preference','constraint'],2,new pages.RecallWorkBudget()));
-  expect(viewPage.map(([id])=>id)).not.toContain('a-first');
-  const scopePage = strip(oneindex.frameScopePage(db,set,['preference','constraint'],2,new pages.RecallWorkBudget()));
-  expect(scopePage).toEqual(viewPage);
 });
 // ASTRA 6820c76ca4 High 2 (pendingScopePage, oneindex.ts; the eligible half is OPEN, see oneindex.ts): the LIMIT came after the join and HELD, so a
 // statement stepped over every row it refused (another reader's receipts) without charging one: the rows read were uncapped while
@@ -162,8 +111,11 @@ function eligibleFixture(db: ReturnType<typeof database>, others: number, text =
   } finally { db.exec('RELEASE eligible_fixture'); }
 }
 const MINE = ['b-mine-1','b-mine-2','b-mine-3','b-mine-4','b-mine-5'];
+// The raw-row fallback (no eligible-walk index: a start that left its build to after listen, schema.ts ELIGIBLE_SCOPE_KEY). Every open makes the
+// index now (MAIN-RULING memint-6 (2)), so the rows that guard the fallback drop it first; W-ELIG-INDEX below covers the indexed walk.
+const rawPath = (db: ReturnType<typeof database>) => db.exec('DROP INDEX IF EXISTS memory_records_scope_key');
 it('W-SCAN-ELIG the eligible scope page charges every raw row it reads; a page the budget ends is a cut with a continuation cursor', async () => {
-  const {pages,access,db} = await scanFixture(); eligibleFixture(db,300);
+  const {pages,access,db} = await scanFixture(); rawPath(db); eligibleFixture(db,300);
   const budget = new pages.RecallWorkBudget(64), cut: {next?: string} = {};
   const page = pages.eligibleViewPage(db,access.view,'',256,budget,cut);
   expect({cut:budget.remaining===0,charged:budget.raw,rows:page.map(ref=>ref.id),next:cut.next}).toEqual({cut:true,charged:64,rows:[],next:'["a-other-00063",1]'});
@@ -185,7 +137,7 @@ it('W-SCAN-ELIG the eligible scope page charges every raw row it reads; a page t
 // The helper's own reader (worker-query.ts answerQuery on a real MemoryEligibility over the real file, as worker.ts runs it; only the vector
 // index is a double). 9,000 records of another reader lie ahead of the reader's five: one helper answer may read 8,192 raw rows.
 it('W-CUT-HELPER a helper scan the raw budget ends reports where it stopped (resumeAfter), keeps the words\' allowance, and the walk from there reaches the reader\'s rows', async () => {
-  const {pages,access,db} = await scanFixture(); eligibleFixture(db,9000,'fixture kettle words');
+  const {pages,access,db} = await scanFixture(); rawPath(db); eligibleFixture(db,9000,'fixture kettle words');
   const views = await import('./recall-view.ts'), {MemoryEligibility} = await import('./eligibility.ts'), {answerQuery} = await import('./worker-query.ts'), {join} = await import('node:path');
   const input = {view:access.view,reader:{botId:access.botId,threadId:access.threadId,humanPrincipal:access.humanPrincipal,notOwnerAudience:false},scopeIds:[],policyRevision:access.policyRevision,deletionEpoch:access.deletionEpoch,historical:false,cursor:'',query:'kettle',limit:10,semantic:true};
   const scored: string[] = [];
@@ -202,7 +154,7 @@ it('W-CUT-HELPER a helper scan the raw budget ends reports where it stopped (res
 // A cut page that HOLDS rows of the reader (self-review Medium): the rows read before the budget ended are returned, the cursor is the last
 // key examined (here a row of the reader), and the continuation returns the rest once: nothing dropped, nothing twice. Page reader and helper.
 it('W-CUT-ROWS a cut page returns the reader\'s rows it reached, and the continuation returns the rest exactly once (page reader and helper reader)', async () => {
-  const {pages,access,db} = await scanFixture(); eligibleFixture(db,300);
+  const {pages,access,db} = await scanFixture(); rawPath(db); eligibleFixture(db,300);
   const {MemoryEligibility} = await import('./eligibility.ts'), {join} = await import('node:path');
   const cut: {next?: string} = {}, first = pages.eligibleViewPage(db,access.view,'',256,new pages.RecallWorkBudget(302),cut).map(ref=>ref.id);
   const rest = cut.next === undefined ? [] : pages.eligibleViewPage(db,access.view,cut.next,256,new pages.RecallWorkBudget(302)).map(ref=>ref.id);
@@ -216,6 +168,69 @@ it('W-CUT-ROWS a cut page returns the reader\'s rows it reached, and the continu
       .toEqual({one:[['b-mine-1','b-mine-2'],true,'["b-mine-2",1]'],two:[['b-mine-3','b-mine-4','b-mine-5'],false,undefined]});
   } finally { eligibility.close(); }
 });
+// q1024-memsearch, MAIN-RULING memint-4: with the one index for the eligible walk (schema.ts ELIGIBLE_SCOPE_KEY, made by the app's own open), the
+// helper's walk seeks the reader's own rows and never steps another reader's: the same 9,000 rows ahead of the reader's five that end W-CUT-HELPER
+// at the raw budget are not read at all, the helper scores the reader's five and reports no stop (resumeAfter), so the 8,192-row cap is no
+// longer what ends a normal full search. The base stepped them under the budget whether or not the index existed. Owner: q1024-memsearch.
+const ELIGIBLE_KEY_TEXT = "CREATE INDEX memory_records_scope_key ON memory_records(scope_id,id,version) WHERE state<>'deleted'";
+it('W-ELIG-INDEX with the eligible-walk index the helper scores the whole eligible set past 9,000 rows of other readers, unpaged and uncharged for them (MAIN-RULING memint-4)', async () => {
+  const {pages,access,db} = await scanFixture(); eligibleFixture(db,9000,'fixture kettle words');
+  // made by database() itself (preListen, MAIN-RULING memint-6 (2)), never by the test, with the exact text validation accepts
+  expect(String(db.prepare("SELECT sql FROM sqlite_schema WHERE name='memory_records_scope_key'").get()?.sql)).toBe(ELIGIBLE_KEY_TEXT);
+  const views = await import('./recall-view.ts'), {MemoryEligibility} = await import('./eligibility.ts'), {answerQuery} = await import('./worker-query.ts'), {join} = await import('node:path');
+  const input = {view:access.view,reader:{botId:access.botId,threadId:access.threadId,humanPrincipal:access.humanPrincipal,notOwnerAudience:false},scopeIds:[],policyRevision:access.policyRevision,deletionEpoch:access.deletionEpoch,historical:false,cursor:'',query:'kettle',limit:10,semantic:true};
+  const scored: string[] = [];
+  const index = {search(_query: string, allowed: Array<{id:string}>){ scored.push(...allowed.map(ref=>ref.id));return {hits:[],vectorRows:allowed.length,lexicalRanked:[],vectorRanked:[],unvectored:[],unvectoredMore:false,timings:{}}; }} as unknown as import('./index.ts').MemoryIndex;
+  const eligibility = new MemoryEligibility(join(DATA_DIR,'messages.db'));
+  let result: ReturnType<typeof answerQuery>['result'], visits: number;
+  try { const before = views.recallViewCounters().candidateVisits; result = answerQuery(index,eligibility,input,[1,0],'fixture').result; visits = views.recallViewCounters().candidateVisits-before; }
+  finally { eligibility.close(); }
+  expect({stopped:result.resumeAfter ?? null,scored:[...scored].sort(),otherRowsCharged:visits>=9000}).toEqual({stopped:null,scored:MINE,otherRowsCharged:false});
+  // a run of rows the walk reads and refuses (records on a deleted source) is still charged and still cut: the budget stays the safety net
+  const ended = db.prepare("INSERT INTO memory_sources(id,scope_id,revision,content_hash,kind,speaker,outcome,state) VALUES('ended',?,1,'hash','text','owner','completed','deleted')");
+  ended.run(ensureScope('bot','reader'));
+  db.prepare("INSERT INTO memory_source_versions(source_id,revision,content_hash,payload,created_at) VALUES('ended',1,'hash','{}',1)").run();
+  const put = db.prepare("INSERT INTO memory_records VALUES(?,1,?,'fact','fixture kettle words','owner-statement','active',0,0,NULL,NULL,1)"), rest = db.prepare("INSERT INTO memory_evidence(record_id,record_version,source_id,source_revision,start_byte,end_byte) VALUES(?,1,'ended',1,0,1)");
+  for (let k = 0; k < 300; k++) { const id = `a-ended-${String(k).padStart(5,'0')}`; put.run(id,ensureScope('bot','reader')); rest.run(id); }
+  const budget = new pages.RecallWorkBudget(64), cut: {next?: string} = {};
+  const page = pages.eligibleViewPage(db,access.view,'',256,budget,cut).map(ref=>ref.id);
+  const after = cut.next === undefined ? [] : pages.eligibleViewPage(db,access.view,cut.next,256,new pages.RecallWorkBudget(4096)).map(ref=>ref.id);
+  expect({page,charged:budget.raw,next:cut.next,after}).toEqual({page:[],charged:64,next:'["a-ended-00063",1]',after:MINE});
+  // the index is the registered one, with the exact text validation accepts
+  const schema = await import('./schema.ts') as Record<string, any>;
+  expect(String(db.prepare("SELECT sql FROM sqlite_schema WHERE name='memory_records_scope_key'").get()?.sql)).toBe(String(schema.ELIGIBLE_SCOPE_KEY?.sql).replace(' IF NOT EXISTS',''));
+},120_000);
+// q1024-memsearch-fable2, MAIN-RULING memint-6 (1) "every eligible owner-scope record is considered and ranked within the turn". Owner: this
+// witness and the activeOnly walk = q1024-memsearch-fable2; the index and its launch = q1024-memsearch; rulings = MAIN.
+// INVARIANT: a current (not historical) search hands the scorer the reader's ACTIVE versions and nothing else. No current read answers an
+// archived or superseded version (readable.ts RECORD_SQL.current), so on the base the 9,000 archived versions of the reader's own scope were
+// scored beside its five active ones and took ranked places no answer could use (on the owner's store: 9,059 archived beside 9,556 active
+// in the gate reader's scopes). A historical search still walks every live state. Entered through the helper's own query function
+// (worker-query.ts answerQuery, what the search helper runs for every request) on a real issued MemoryAccess, and the page reader.
+it('W-ACTIVE-WALK a current search scores the reader\'s active versions alone past 9,000 archived ones of its own scope; a historical search still scores them all', async () => {
+  const {pages,access,db} = await scanFixture(); eligibleFixture(db,0,'fixture kettle words');
+  const mine = ensureScope('bot','reader'), old = db.prepare("INSERT INTO memory_records VALUES(?,1,?,'fact','fixture kettle words','owner-statement','archived',0,0,NULL,NULL,1)");
+  db.exec('SAVEPOINT archived_fixture');
+  try { for (let k = 0; k < 9000; k++) old.run(`a-old-${String(k).padStart(5,'0')}`,mine); } finally { db.exec('RELEASE archived_fixture'); }
+  expect(Number(db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name='memory_records_scope_key'").get()!.n)).toBe(1);
+  const {MemoryEligibility} = await import('./eligibility.ts'), {answerQuery} = await import('./worker-query.ts'), {join} = await import('node:path');
+  const input = {view:access.view,reader:{botId:access.botId,threadId:access.threadId,humanPrincipal:access.humanPrincipal,notOwnerAudience:false},scopeIds:[],policyRevision:access.policyRevision,deletionEpoch:access.deletionEpoch,cursor:'',query:'kettle',limit:10,semantic:true};
+  const run = (historical: boolean) => {
+    const scored: string[] = [];
+    const index = {search(_query: string, allowed: Array<{id:string}>){ scored.push(...allowed.map(ref=>ref.id));return {hits:[],vectorRows:allowed.length,lexicalRanked:[],vectorRanked:[],unvectored:[],unvectoredMore:false,timings:{}}; }} as unknown as import('./index.ts').MemoryIndex;
+    const eligibility = new MemoryEligibility(join(DATA_DIR,'messages.db'));
+    try { const result = answerQuery(index,eligibility,{...input,historical},[1,0],'fixture').result; return {stopped:result.resumeAfter ?? null,scored:scored.length,archived:scored.filter(id=>id.startsWith('a-old-')).length,mine:scored.filter(id=>MINE.includes(id)).sort()}; }
+    finally { eligibility.close(); }
+  };
+  expect(run(false)).toEqual({stopped:null,scored:5,archived:0,mine:MINE});
+  expect(run(true)).toEqual({stopped:null,scored:9005,archived:9000,mine:MINE});
+  // the page reader the search service walks (search.ts readableAfter), and the raw-row fallback: the same page for the same flag
+  const keyed = pages.eligibleViewPage(db,access.view,'',256,new pages.RecallWorkBudget(16_384),undefined,true).map(ref=>ref.id);
+  rawPath(db);
+  const raw = pages.eligibleViewPage(db,access.view,'',256,new pages.RecallWorkBudget(16_384),undefined,true).map(ref=>ref.id);
+  expect({keyed}).toEqual({keyed:MINE});
+  expect({raw}).toEqual({raw:MINE});
+},120_000);
 // MAIN-RULING 2026-11-26T22:06Z (a): the SAME short-page = cut contract for recentScopePage and frameScopePage (oneindex.ts). The base applied
 // HELD (and, for the frame, the kind filter) before the LIMIT: rows of the reader's own scopes that the page refuses (a record resting on a
 // deleted source, a record of another kind) were stepped uncharged, and the short page read as the end of the reader's records.

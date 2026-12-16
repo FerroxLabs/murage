@@ -98,7 +98,8 @@ export interface RoomDispatcherDeps {
 }
 
 /** A review wake held for a lead that is not a member of the room pauses its goal once (round 14). */
-export const LEAD_NOT_MEMBER_LINE = "Paused: the lead is not in this project. Pick a lead to resume.";
+// It names no lead to pick and no goal to resume (SU01/SU02, MAIN-RULING 2026-12-15T20:06Z: 1.0.26 has no goal control).
+export const LEAD_NOT_MEMBER_LINE = "Paused: the lead is not in this project.";
 
 export interface RoomDispatcher {
   pump(): void;
@@ -256,10 +257,12 @@ export function createRoomDispatcher(deps: RoomDispatcherDeps): RoomDispatcher {
         deps.changed(request.groupId, threadId);
         continue;
       }
-      if (!markRequestDispatched(db, request.id, { now: deps.now(), targetThreadId: threadId })) {
-        decision.claim.release();
-        continue;
-      }
+      // q1025-releasebusy (MAIN-RULING :14780): the claim goes back whenever the dispatch write does not commit, a throw (another writer's lock)
+      // included, so the pump run again after the lock can admit the still-queued request
+      let dispatched = false;
+      try { dispatched = markRequestDispatched(db, request.id, { now: deps.now(), targetThreadId: threadId }); }
+      finally { if (!dispatched) decision.claim.release(); }
+      if (!dispatched) continue;
       busyRooms.add(roomKey);
       statusSent.delete(request.id);
       try {

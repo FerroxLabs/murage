@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Browser to computer handover (1.0.22): the browser routes cannot serve a turn and the local computer mount is granted.
 import { describe, expect, it } from "vitest";
-import { computerHandoverLayer, handoverComputerGranted, handoverLayerForTurn, handoverStatusLine, handoverTriggerForUnavailable } from "./computer-handover.ts";
+import { MIDTURN_SCREEN_TEXT, computerHandoverLayer, handoverComputerGranted, handoverLayerForTurn, handoverStatusLine, handoverTriggerForUnavailable, midturnRouteLine } from "./computer-handover.ts";
 import { extensionBrowserUnavailablePrompt } from "./browser-extension-prompt.ts";
 import { COMPUTER_LOCAL_CONTROL_OFF, directTurnLayers, joinShapeLayers, type DirectTurnShapeInput } from "./bot-shapes.ts";
 import { codedBrowserReason, readBrowserFailure } from "../shared/browser-choice-eligibility.ts";
@@ -44,7 +44,7 @@ describe("browser to computer handover", () => {
   it("extension setup required + local computer: one labelled line, continue on the computer, and it overrides the wait instruction", () => {
     const hint = readBrowserFailure(codedBrowserReason("browser_extension_setup_required", "Connect the extension.", 0))!;
     const trigger = handoverTriggerForUnavailable(hint.code);
-    const browser = extensionBrowserUnavailablePrompt("Connect the extension.", true) + computerHandoverLayer({ browserMounted: false, trigger, computerGranted: true });
+    const browser = extensionBrowserUnavailablePrompt("Connect the extension.") + computerHandoverLayer({ browserMounted: false, trigger, computerGranted: true });
     const out = prompt(browser, { computerKind: "local" });
     expect(handoverStatusLine("setup_required")).toBe("Switching to the computer: the browser extension is not set up, so I'll use the screen instead.");
     expect(out).toContain(handoverStatusLine("setup_required"));
@@ -105,4 +105,11 @@ describe("the handover step at the mount site", () => {
     expect(out).toContain("if a browser tool reports browser_extension_setup_required");
     expect(out).not.toContain("the browser route cannot serve this turn");
   });
+});
+
+// arb-rung3a B2/B4 (q1025-rung3): the mid-turn screen line has no words until Sean gives them (COPY-PENDING-SEAN, QUESTION n4:15760).
+// Landing them is this one visible change; the CHECKLIST row "mid-turn words" stays RED-WAITING-SEAN until then.
+it("the mid-turn screen line's words are still pending (empty) and its record is {screen, 3, midturn_screen}", () => {
+  expect(MIDTURN_SCREEN_TEXT, "COPY-PENDING-SEAN").toBe("");
+  expect(midturnRouteLine(undefined)).toEqual({ state: "screen", rung: 3, code: "midturn_screen", text: "" });
 });

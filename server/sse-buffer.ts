@@ -150,6 +150,10 @@ export interface SseReplayEntry {
   gap: boolean;
   /** A page frame kept in the cards-beside shape only (index.ts broadcastPage). */
   besideOnly?: boolean;
+  /** q1026-h122-transcript: the sender context of a message row frame (index.ts wants withholds it from other contexts). */
+  sender?: string;
+  /** q1026-h122-transcript: a page frame built for one sender context reaches only that context's streams (index.ts broadcastPage). */
+  audience?: { viewer: string | undefined };
 }
 
 function encodeSseFrame(streamId: string, seq: number, payload: Record<string, unknown>, sealed: boolean): string {
@@ -201,7 +205,7 @@ export class SseReplay {
     return since !== null && this.entries.some((entry) => entry.seq > since && entry.besideOnly === true);
   }
 
-  append(meta: Pick<SseReplayEntry, "seq" | "kind" | "subject" | "threadId"> & { besideOnly?: boolean }, frame: string): SseReplayEntry {
+  append(meta: Pick<SseReplayEntry, "seq" | "kind" | "subject" | "threadId" | "sender" | "audience"> & { besideOnly?: boolean }, frame: string): SseReplayEntry {
     const size = Buffer.byteLength(frame);
     const screen = meta.kind === "screen";
     const gap = !screen && (size > this.limits.maxFrameBytes || size > this.limits.maxBytes);

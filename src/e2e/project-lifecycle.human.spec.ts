@@ -37,6 +37,16 @@ test.beforeAll(async () => {
       materializeProjectCreation(store,id);
       if(variant==='stop')database().prepare("UPDATE project_goals SET state='paused' WHERE group_id=?").run(id);
     }
+    // SR16 (1): a project caught mid-close by a backup. The close starts the real way, then the real restore fence holds it (restore-fence.ts
+    // fenceRestoredSql), as when the backup is restored; the server boots after this with the close held.
+    const {startProjectClose}=await import(${JSON.stringify(new URL('../../server/project-close.ts',import.meta.url).href)});
+    const {fenceRestoredSql}=await import(${JSON.stringify(new URL('../../server/restore-fence.ts',import.meta.url).href)});
+    const heldLead=store.createBot({name:'Lead held'},{seedMessages:false});store.patchBot(heldLead.id,{computer:'off',browser:false,composio:false});
+    createProjectRows(database(),{clientId:'lifecycle-held',name:'lifecycle-held',purpose:'Synthetic lifecycle fixture',members:[heldLead.id],leadBotId:heldLead.id,mode:'chat'},[{id:heldLead.id,name:heldLead.name}],Date.now());
+    materializeProjectCreation(store,'lifecycle-held');const held=store.group('lifecycle-held');
+    startProjectClose(database(),{groupId:held.id,threadId:held.threadId,memberIds:held.memberIds,now:Date.now(),lineage:{rootThreadId:held.threadId,origin:'server',audienceFingerprint:'owner',notOwnerAudience:false,unattended:false},
+      deliverables:()=>[],routineNames:()=>[],pauseRoutines:()=>{},post:()=>{},summary:()=>null,sync:()=>{}});
+    fenceRestoredSql(database(),'lifecycle-restore');
   `});
   const proof=await (await fetch(fixture.info.url+'/api/desktop-secret')).json() as {secret:string};
   headers={"x-murage-surface":"desktop","x-murage-surface-secret":proof.secret};
@@ -149,3 +159,21 @@ for(const width of widths){
     }
   });
 }
+// SR16 (1) (MAIN-RULING :22200): the restore note says press Close again, so a close a restore held offers Close project, and pressing it lets
+// go of the hold. A plain closing project still offers none (the Close row above).
+test('a close a restore held offers Close project and pressing it releases the hold',async({page})=>{
+  // the released close finishes through the close sweep (its expired summary is cancelled after 60 s), so this row can wait that long
+  test.setTimeout(180000);
+  const group='lifecycle-held';expect(await readProject(group)).toMatchObject({lifecycle:'open',closing:true});
+  await enter(page,1440,group);
+  await page.getByRole('main').getByRole('button',{name:`More actions for ${group}`,exact:true}).click();
+  await expect(page.getByRole('menuitem',{name:'Close project',exact:true})).toBeVisible();
+  expect((await readProject(group)).closeHeld).toBe(true);
+  await page.getByRole('menuitem',{name:'Close project',exact:true}).click();const dialog=page.getByRole('dialog',{name:'Close project',exact:true});
+  const response=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname===`/api/groups/${group}/project/close`);
+  await dialog.getByRole('button',{name:'Close project',exact:true}).click();expect((await response).ok()).toBe(true);
+  expect((await readProject(group)).closeHeld).toBeUndefined();
+  // the press finished the close it held: the project ends up closed (a hold that stayed would keep it Closing for good)
+  await expect(page.locator('[role=status]:not(.sr-only)').filter({hasText:'This project is closed.'})).toBeVisible({timeout:150000});
+  expect((await readProject(group)).closing).toBe(false);
+});

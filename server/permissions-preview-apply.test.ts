@@ -22,9 +22,13 @@ const FULL = { fullAccess: true, acknowledgeFullAccess: true };
 const LOWER_TO_ASK = { settingsScope: "defaults", autoApprove: false };
 const LOWER_TO_AUTO = { settingsScope: "defaults", autoApprove: true, fullAccess: false };
 
+/** The fixture bot starts at Ask explicitly: the owner chose Ask for new bots (a bot the owner creates with no new-bot level starts at
+ *  Full access, MAIN-RULING 2026-12-15 new-bot default), so every raise below is a real raise from Ask. */
 async function makeBot(name = "Nova") {
+  expect((await desktopApi("PATCH", "/api/config", { newBots: { permissionLevel: "ask" } })).status).toBe(200);
   const created = await desktopApi("POST", "/api/bots", { name, modelSelection: STATE_ONLY_SELECTION });
   expect(created.status).toBe(201);
+  expect(created.body.bot.autoApprove === true || created.body.bot.fullAccess === true, "the fixture bot starts at Ask").toBe(false);
   const bot = created.body.bot as { id: string; threadId: string };
   expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
   return bot;

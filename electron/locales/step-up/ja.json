@@ -1,5 +1,5 @@
 {
-  "@source": "f5be60d75f8dfdae69794bd6aeba3a92fb69cfc5",
+  "@source": "31b7802a38271b3a980e6e9bae1f581d3740a2e1",
   "label.cloudPairing": "Cloud ホームに新しいデバイスを追加する",
   "label.cloudDevicesAccount": "Cloud ホームのデバイスまたはアカウントを変更する",
   "label.modelSigninStart": "Cloud ホームでモデルのログインを開始する",
@@ -131,5 +131,19 @@
   "prepare.voiceFinishingDetail": "約 {minutes} 分後にもう一度お試しください。チャットとメモリはそのままです。",
   "prepare.quit": "終了",
   "label.claudeCodeImport": "Claude Code からスキルとツールサーバーを読み込む",
-  "label.restoreBackup": "既存のバックアップから復元"
+  "label.restoreBackup": "既存のバックアップから復元",
+  "label.projectLimit": "このプロジェクトの上限を維持または解除",
+  "label.projectUpdateApproval": "ボットが確認なしでプロジェクトフォルダー内のファイルを変更できるかを選ぶ",
+  "label.projectMoveThread": "会話を別のプロジェクトに移動",
+  "label.retryApprovalDelivery": "保存済みの承認への回答を再送信",
+  "label.backupRun": "今すぐバックアップを開始",
+  "label.backupBeforeUpdate": "Murageを更新する前にバックアップ",
+  "label.backupStop": "実行中のバックアップを停止",
+  "label.automaticNotice": "自動モードについての選択を確認",
+  "label.sealedRead": "このコンピューターで封印された会話を開く",
+  "label.sealedMedia": "このコンピューターで封印された会話のファイルを開く",
+  "label.connectorRecovery": "連携アプリへのアクセスの復旧を試す",
+  "label.continueChat": "この会話を新しいチャットで続ける",
+  "label.chiefTransfer": "Chiefの役割と連携チャネルを引き継ぐ",
+  "label.dismissContinuation": "再開できない保留中のステップを閉じる"
 }

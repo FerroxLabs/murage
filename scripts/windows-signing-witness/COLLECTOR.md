@@ -102,5 +102,5 @@ Run Adapters.mutants.ps1 -Selfcheck for portable checks and without that switch
 for behavioral mutations. Fixtures and doubles are excluded by the production
 csproj. Adapters.native.ps1 requires independently pinned existing SYSTEM
 observation service and a disposable probe on the admitted non-SAC workstation.
-RUN-ON-WINDOWS.md gives the prerequisites. Beast, NativeAOT, deployed observer,
+The maintainers' execution runbook gives the prerequisites. Beast, NativeAOT, deployed observer,
 real signing/SAC/S4 and full release acceptance are still unchecked. HOLD stays.

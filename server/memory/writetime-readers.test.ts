@@ -93,7 +93,10 @@ it("readable and consolidation refuse a marked record or source; a pending scope
   expect(writetimeRecordRefusal(db, { kind: "record", id: "r1", version: 1, scopeId: "s-room" }, handle("s1"))).toBeUndefined();
   f.denyMemory("record", "r1", 1).denyMemory("source", "s2", 0);
   expect(writetimeRecordRefusal(db, { kind: "record", id: "r1", version: 1, scopeId: "s-room" }, handle("s1"))).toBe("MEMORY_RECORD_UNAVAILABLE");
-  expect(writetimeRecordRefusal(db, { kind: "record", id: "r2", version: 1, scopeId: "s-room" }, handle("s2"))).toBe("MEMORY_EVIDENCE_UNAVAILABLE");
+  // r2 has no mark of its own, but from schema 14 (deny-rule.ts: a record version is withheld through its evidence) its own verdict is
+  // withheld by the rule, and the record is judged before its sources: the record refusal. Up to 1.0.22 the revoke walk wrote r2's mark
+  // next to s2's (readable.ts checkpointLineRefusal), so a real store refused it as the record then too. Withheld either way.
+  expect(writetimeRecordRefusal(db, { kind: "record", id: "r2", version: 1, scopeId: "s-room" }, handle("s2"))).toBe("MEMORY_RECORD_UNAVAILABLE");
   expect(writetimeSourceState({ id: "s2", revision: 1, scope_id: "s-room" })).toBe("withheld");
   expect(writetimeSourceState({ id: "s1", revision: 1, scope_id: "s-room" })).toBe("shown");
   f.pendingScope("s-room", 1);
@@ -125,7 +128,7 @@ it("recall has its own budget: a turn whose transcript spent its allowance still
   expect(partial.recallPartial).toBe(true);
 });
 
-it("recall leaves out a hit the marker denied, and holds a hit in a pending scope as partial", async () => {
+it("recall leaves out a hit the marker denied, and leaves out a hit in a pending scope without calling the recall partial", async () => {
   const a = access();
   appendMessage("old", { id: "preference", at: 123, role: "user", kind: "text", text: "My report colour is charcoal." });
   catchUpRecentMemory(a);
@@ -134,7 +137,9 @@ it("recall leaves out a hit the marker denied, and holds a hit in a pending scop
   f.pendingScope(String(row.scope_id), 1);
   const held = await buildMemoryBundle("report colour", a, empty, { allowance: LineageAllowance.turn() });
   expect(held.text).not.toContain("charcoal");
-  expect(held.recallPartial).toBe(true);
+  // MAIN-RULING 2026-11-28T17:46:44Z (2): a record whose check cannot finish now is left out, fail closed for that record only, and never
+  // marks the turn's recall partial (was toBe(true)). Same ruling, own witness: memrecall-bm25-primary-1024.test.ts W9b (a revoke walk still pending).
+  expect(held.recallPartial).toBeUndefined();
   database().exec("DELETE FROM memory_deny_pending_scope");
   f.denyMemory("record", String(row.id), 0);
   const denied = await buildMemoryBundle("report colour", a, empty, { allowance: LineageAllowance.turn() });

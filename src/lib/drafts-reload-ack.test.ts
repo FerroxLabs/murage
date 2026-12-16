@@ -41,7 +41,7 @@ async function load(storage: SharedStorage, locks: ReturnType<typeof sharedLocks
   vi.stubGlobal("window", new EventTarget());
   vi.stubGlobal("localStorage", storage);
   vi.stubGlobal("navigator", { locks });
-  return import("./drafts");
+  const mod = await import("./drafts"); mod.setDraftSubject("owner"); return mod;
 }
 
 afterEach(() => { vi.unstubAllGlobals(); vi.resetModules(); });
@@ -49,7 +49,7 @@ afterEach(() => { vi.unstubAllGlobals(); vi.resetModules(); });
 const flush = async () => { for (let i = 0; i < 6; i += 1) await new Promise((resolve) => setTimeout(resolve, 0)); };
 const sentFile = { kind: "file" as const, id: "a-sent", name: "plan.pdf", path: "/u/plan.pdf", size: 10 };
 const addedFile = { kind: "file" as const, id: "a-added", name: "notes.txt", path: "/u/notes.txt", size: 4 };
-const record = (storage: SharedStorage, id: string) => JSON.parse(storage.getItem(`murage-draft:${id}`) ?? "null");
+const record = (storage: SharedStorage, id: string) => JSON.parse(storage.getItem(`murage-dr2:owner:${id}`) ?? "null");
 
 /** Types "text" with the sent file, presses Send, then reloads the page before any answer. */
 async function sendThenReload(id: string, text: string) {
@@ -60,7 +60,7 @@ async function sendThenReload(id: string, text: string) {
   await flush();
   const view = before.readComposerDraft(id);
   const begun = await before.beginDraftSend(id, { text: view.text, att: view.att, mode: view.mode }, (sendId, content) => ({
-    sendId, kind: "bot" as const, botId: "b1", threadId: "t1", text: content.text, at: Date.now(), attempts: 0,
+    sendId, kind: "bot" as const, botId: "b1", threadId: id.split(":")[2], text: content.text, at: Date.now(), attempts: 0,
   }));
   if (!begun.ok) throw new Error(`press refused: ${begun.reason}`);
   const after = await load(storage, locks);

@@ -18,7 +18,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { DATA_DIR } from "./config.ts";
 import type { ModelSelection, ProviderInstance, RuntimeEvent, SourceContext } from "./contracts.ts";
 import { EventBus } from "./harness/bus.ts";
-import { ERROR_REASON_WITHHELD, ownerOnlyDisplay, ownerOnlyRead, ownerShownText, shownErrorDetails, shownErrorReason } from "./owner-display.ts";
+import { ERROR_REASON_WITHHELD, ownerOnlyDisplay, ownerOnlyRead, sharedReplyText, shownErrorDetails, shownErrorReason } from "./owner-display.ts";
 import { recoveredSteerLine } from "./send-store.ts";
 import { Store } from "./store.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
@@ -55,7 +55,7 @@ function turn() {
 /** The reply row's stored text as server/index.ts foldRuntimeEvent builds it, for a SHARED audience (no owner relaxation). */
 function storedSharedText(bus: EventBus, execution: RuntimeEvent): string {
   const display = bus.audienceFor(execution).map(value => value.event).find(value => value.type === execution.type) as { text?: string } | undefined;
-  return ownerShownText(display?.text, (execution as { text?: string }).text, false);
+  return sharedReplyText(display?.text);
 }
 
 /** A long text of ordinary words (whitespace every few characters). */
@@ -156,7 +156,8 @@ describe("item 8: the owner's own thread never shows a bare «redacted»", () =>
       engine: { instanceId: "engine-b", driverKind: "fake", model: "model-x" }, servedModel: "model-x", from: { botId: "bot-1", name: "Sable" } };
     const owner = sanitizeBotDisplayMessage(row, { authorship: "bot", ownerOnly: true }) as Record<string, any>;
     expect(owner.text).toMatch(/^Set it with api_key=«redacted \d+ chars» in the file\.$/);
-    expect(owner.engine.model).toBe(MARK);
+    // q1024-s-display (1): the owner's own read masks per field, so the sibling keeps its words
+    expect(owner.engine.model).toBe("model-x");
     // a shared audience still masks the row's siblings
     const shared = sanitizeBotDisplayMessage(row, { authorship: "bot" }) as Record<string, any>;
     expect(shared.engine.model).toBe(MARK);
@@ -209,8 +210,8 @@ describe("item 8: the owner's own thread never shows a bare «redacted»", () =>
     expect(shownErrorDetails(display?.details, "exit 1", false)).toBeUndefined();
     // the owner alone: the engine's own words when they scan clean
     expect(shownErrorReason(display?.message, "The engine closed its connection.", true)).toBe("The engine closed its connection.");
-    // a real secret in the reason, for the owner: never the bare marker
-    expect(shownErrorReason(display?.message, `bad ${FIXTURE_SECRET}`, true)).toBe(ERROR_REASON_WITHHELD);
+    // a real secret in the reason, for the owner (q1024-s-display (3)): the reason with the secret masked in place, never the bare marker
+    expect(shownErrorReason(display?.message, `bad ${FIXTURE_SECRET}`, true)).toMatch(/^bad api_key=«redacted \d+ chars»$/);
     // an inline redaction stays as it was
     expect(shownErrorReason(`bad api_key=${MARK}`, undefined, false)).toBe(`bad api_key=${MARK}`);
   });

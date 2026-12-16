@@ -11,15 +11,17 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PHONE_COPY } from "./phones/copy.ts";
+import { openSse } from "./testing/sse.ts";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const posixOnly = describe.skipIf(process.platform === "win32");
 // the suite already hands every fixture server this launch secret (testing/setup.ts), so it is the paired phone's credential here
 const DOOR = "c".repeat(64);
-const SCENARIOS = ["a1", "a1c", "a2", "a2b", "a5", "a6", "a7", "a8a", "a8b", "a9a", "a9b", "a9c", "a10"];
+const SCENARIOS = ["a1", "a1c", "a2", "a2b", "a5", "a6", "a7", "a8a", "a8b", "boot", "a9a", "a9b", "a9c", "a9live", "a10"];
 const TOOL_SCENARIOS = ["m1", "m2"];
 const NOMOUNT_KIND = "fakeAskNoPhoneJobs";
+const DRAINED_ASK = "drained-ask";
 let fixture: VerificationServer;
 let headers: Record<string, string> = {};
 
@@ -42,13 +44,14 @@ const botState = async (id: string) => (await api("GET", "/api/bots?messages=0")
 const idle = async (id: string) => { await expect.poll(async () => (await botState(id))?.busy, { timeout: 30000 }).toBe(false); };
 const messages = async (threadId: string) => (await api("GET", `/api/threads/${threadId}/messages?limit=200`)).body.messages as any[];
 const arm = (name: string) => writeFileSync(join(askDir(), name), "");
-const reset = () => { for (const name of ["hold", "live", "release", "limit", "refuse-steer", "refuse-steer-idle", "reply.txt"]) rmSync(join(askDir(), name), { force: true }); };
-const live = async () => { await expect.poll(() => existsSync(join(askDir(), "live")), { timeout: 20000 }).toBe(true); };
-const release = () => writeFileSync(join(askDir(), "release"), "");
+const reset = (dir = askDir()) => { for (const name of ["hold", "live", "release", "limit", "refuse-steer", "refuse-steer-idle", "reply.txt"]) rmSync(join(dir, name), { force: true }); };
+/** The held turn this test started: its id, which `release` names, so a turn an earlier test left held never takes this release. */
+const live = async () => { await expect.poll(() => existsSync(join(askDir(), "live")), { timeout: 20000 }).toBe(true); return readFileSync(join(askDir(), "live"), "utf8"); };
+const release = (turnId: string) => writeFileSync(join(askDir(), "release"), turnId);
 
 /** Every turn the fake engine started on the thread, in order (steers excluded). A row with phoneJobs is a turn that held the authority. */
-const turns = (threadId: string): any[] => {
-  try { return readFileSync(join(askDir(), "dump.jsonl"), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)).filter((row) => row.threadId === threadId && !row.steer); } catch { return []; }
+const turns = (threadId: string, dir = askDir()): any[] => {
+  try { return readFileSync(join(dir, "dump.jsonl"), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)).filter((row) => row.threadId === threadId && !row.steer); } catch { return []; }
 };
 const dumpRows = turns;
 const minted = (threadId: string) => turns(threadId).filter((row) => row.phoneJobs !== undefined);
@@ -80,6 +83,15 @@ posixOnly("phone authority wiring through the real server (S11)", () => {
       const fs=await import('node:fs');const path=await import('node:path');
       const dataDir=process.env.MURAGE_DATA_DIR;
       const askDir=path.join(dataDir,'ask');fs.mkdirSync(askDir,{recursive:true});
+      const drainedDir=path.join(dataDir,${JSON.stringify(DRAINED_ASK)});fs.mkdirSync(drainedDir,{recursive:true});
+      const { registerHooks } = await import('node:module');
+      registerHooks({ load(url, context, next) {
+        const loaded = next(url, context);
+        if (!url.endsWith('/server/index.ts')) return loaded;
+        const cut = 'resendFailover(row);';
+        const crash = 'if (process.getBuiltinModule("node:fs").existsSync(' + JSON.stringify(path.join(askDir,"before-resend")) + ')) process.exit(86); ';
+        return { ...loaded, source: String(loaded.source).replace(cut, crash + cut) };
+      } });
       const { BUILT_IN_DRIVERS } = await import(${JSON.stringify(pathToFileURL(join(SERVER_DIR, "drivers", "builtIn.ts")).href)});
       const { makeAskDriver } = await import(${JSON.stringify(pathToFileURL(join(SERVER_DIR, "testing", "fake-ask-driver.ts")).href)});
       BUILT_IN_DRIVERS.push(makeAskDriver());
@@ -90,7 +102,7 @@ posixOnly("phone authority wiring through the real server (S11)", () => {
       PHONE_JOBS_ENGINES[${JSON.stringify(NOMOUNT_KIND)}] = { mounts: false, why: 'test fixture' };
       const file=path.join(dataDir,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
       for (const name of ${names}) {
-        cfg.instances['src-'+name]={driver:'fakeAsk',displayName:'Source '+name,environment:{FAKE_ASK_DIR:askDir,FAKE_ASK_STEER:'1',FAKE_ASK_TOOLS:'1'}};
+        cfg.instances['src-'+name]={driver:'fakeAsk',displayName:'Source '+name,environment:{FAKE_ASK_DIR:name==='a9c'?drainedDir:askDir,FAKE_ASK_STEER:'1',FAKE_ASK_TOOLS:'1',...(['a2','a2b'].includes(name)?{FAKE_ASK_NATIVE:'1'}:{})}};
         cfg.instances['bk-'+name]={driver:'fakeAsk',displayName:'Backup '+name,environment:{FAKE_ASK_DIR:askDir,FAKE_ASK_STEER:'1',FAKE_ASK_TOOLS:'1'}};
       }
       for (const name of ${JSON.stringify(TOOL_SCENARIOS)}) {
@@ -142,16 +154,16 @@ posixOnly("phone authority wiring through the real server (S11)", () => {
     const bot = await createBot("Phone s11 steer", "src-a2");
     reset(); arm("hold");
     expect((await send(bot, "first, held")).status).toBe(202);
-    await live();
+    const heldTurn = await live();
     expect(minted(bot.threadId)).toHaveLength(1);
     const heldToken = readEnv("phone-jobs-env.json").MURAGE_CONTROL_TOKEN;
-    const steered = await send(bot, "second, steered");
-    expect(steered.status).toBe(202);
-    await quiet(500);
-    // the steer went into the running turn: no new turn started, and the running turn still holds the one authority
-    expect(turns(bot.threadId)).toHaveLength(1);
-    expect(minted(bot.threadId)).toHaveLength(1);
-    release(); await idle(bot.id);
+    try {
+      const steered = await send(bot, "second, steered");
+      expect(steered.status).toBe(202);
+      await expect.poll(async () => (await messages(bot.threadId)).find(row => row.text === "second, steered")?.steered).toBe(true);
+      expect(turns(bot.threadId)).toHaveLength(1);
+      expect(minted(bot.threadId)).toHaveLength(1);
+    } finally { release(heldTurn); await idle(bot.id); }
     expect((await send(bot, "third, fresh")).status).toBe(202);
     await expect.poll(() => minted(bot.threadId).length, { timeout: 20000 }).toBe(2);
     expect(turns(bot.threadId)).toHaveLength(2);
@@ -164,12 +176,14 @@ posixOnly("phone authority wiring through the real server (S11)", () => {
     const bot = await createBot("Phone s11 refused steer", "src-a2b");
     reset(); arm("hold");
     expect((await send(bot, "first, held")).status).toBe(202);
-    await live();
-    expect(minted(bot.threadId)).toHaveLength(1);
-    arm("refuse-steer-idle");
-    expect((await send(bot, "second, steer refused while the turn ends")).status).toBe(202);
-    await expect.poll(async () => (await messages(bot.threadId)).filter((m) => m.role === "user" && m.text === "second, steer refused while the turn ends").length, { timeout: 30000 }).toBeGreaterThan(0);
-    await idle(bot.id);
+    const heldTurn = await live();
+    try {
+      expect(minted(bot.threadId)).toHaveLength(1);
+      arm("refuse-steer-idle");
+      expect((await send(bot, "second, steer refused while the turn ends")).status).toBe(202);
+      expect(existsSync(join(askDir(), "refuse-steer-idle"))).toBe(false);
+      await expect.poll(async () => (await messages(bot.threadId)).filter((m) => m.role === "user" && m.text === "second, steer refused while the turn ends").length, { timeout: 30000 }).toBeGreaterThan(0);
+    } finally { release(heldTurn); await idle(bot.id); }
     await quiet(500);
     // the refused-steer re-entry started its own turn but is not the idle entry: nothing was minted for it
     expect(minted(bot.threadId)).toHaveLength(1);
@@ -185,10 +199,10 @@ posixOnly("phone authority wiring through the real server (S11)", () => {
     const bot = await createBot("Phone s11 queued", "queues");
     reset(); arm("hold");
     expect((await send(bot, "first, held")).status).toBe(202);
-    await live();
+    const heldTurn = await live();
     expect(minted(bot.threadId)).toHaveLength(1);
     expect((await send(bot, "second, queued")).status).toBe(202);
-    release();
+    release(heldTurn);
     await expect.poll(async () => (await messages(bot.threadId)).filter((m) => m.role === "user").length, { timeout: 30000 }).toBe(2);
     await idle(bot.id); await quiet(500);
     expect(minted(bot.threadId)).toHaveLength(1);
@@ -234,10 +248,10 @@ posixOnly("phone authority wiring through the real server (S11)", () => {
     await setBackup(drained, "bk-a8b");
     reset(); arm("hold");
     expect((await send(drained, "first, held")).status).toBe(202);
-    await live();
+    const heldTurn = await live();
     arm("refuse-steer");
     expect((await send(drained, "second, queued behind the held turn")).status).toBe(202);
-    arm("limit"); release();
+    arm("limit"); release(heldTurn);
     // the drained turn is the one that meets the limit (its engine refuses it at start). A drained line carries no origin, so it is not the
     // owner's direct turn: it never fails over and never offers a card. It also never decided or minted, which is what X2 needs.
     await expect.poll(() => existsSync(join(askDir(), "limit")), { timeout: 30000 }).toBe(false);
@@ -285,6 +299,7 @@ posixOnly("phone authority wiring through the real server (S11)", () => {
     await idle(restarted.id);
     await fixture.restart();
     await connect();
+    expect((await cardOf(restarted.threadId)).requestHandle).toBe(card2.requestHandle);
     expect((await api("POST", `/api/threads/${restarted.threadId}/respond`, { requestHandle: card2.requestHandle, limitOptionIndex: card2.options.indexOf(label2) })).status).toBe(200);
     await expect.poll(() => turns(restarted.threadId).length, { timeout: 30000 }).toBe(2);
     // the carry did not survive the restart: the resend turn holds no authority and is told so
@@ -292,20 +307,51 @@ posixOnly("phone authority wiring through the real server (S11)", () => {
     expect(turns(restarted.threadId)[1].phoneJobs).toBeUndefined();
     expect(turns(restarted.threadId)[1].system).toContain(PHONE_COPY.withheld);
     await idle(restarted.id);
+  }, 240000);
 
+  it("9c: a drained line offers no limit card and mints no phone authority", async () => {
     const drained = await createBot("Phone s11 card drained", "src-a9c");
-    reset(); arm("hold");
+    // Work on other threads can still reach the fixture after the server restarts.
+    const dir = join(fixture.info.dataDir, DRAINED_ASK);
+    reset(dir);
+    writeFileSync(join(dir, "hold"), "");
     expect((await send(drained, "first, held")).status).toBe(202);
-    await live();
-    arm("refuse-steer");
-    expect((await send(drained, "second, queued")).status).toBe(202);
-    arm("limit"); release();
-    await expect.poll(() => existsSync(join(askDir(), "limit")), { timeout: 30000 }).toBe(false);
+    const livePath = join(dir, "live");
+    await expect.poll(() => existsSync(livePath), { timeout: 20000 }).toBe(true);
+    const heldTurn = readFileSync(livePath, "utf8");
+    const limitPath = join(dir, "limit");
+    try {
+      expect(turns(drained.threadId, dir).map(row => row.turnId)).toEqual([heldTurn]);
+      writeFileSync(join(dir, "refuse-steer"), "");
+      const sent = await send(drained, "second, queued");
+      expect(sent.status).toBe(202);
+      expect(sent.body.queued).toBe(true);
+      expect(readFileSync(livePath, "utf8")).toBe(heldTurn);
+      writeFileSync(limitPath, "");
+    } finally { writeFileSync(join(dir, "release"), heldTurn); }
+    await expect.poll(() => existsSync(limitPath), { timeout: 30000 }).toBe(false);
+    await expect.poll(() => turns(drained.threadId, dir).length, { timeout: 30000 }).toBe(2);
     await idle(drained.id); await quiet(1000);
     // a drained line has no direct-owner origin: no card is offered for it, so there is nothing to answer, and no resend that could mint
     expect((await messages(drained.threadId)).some((m) => m.card?.tool === "murage_limit_offer")).toBe(false);
-    expect(minted(drained.threadId)).toHaveLength(1);
-  }, 240000);
+    const rows = turns(drained.threadId, dir);
+    expect(rows.filter(row => row.phoneJobs !== undefined)).toHaveLength(1);
+    expect(rows[1].phoneJobs).toBeUndefined();
+  }, 120000);
+
+  it("9b: the desktop event stream sends a limit offer with its displayed handle", async () => {
+    const bot = await createBot("Phone live card", "src-a9live");
+    const stream = await openSse(fixture.info.url + "/api/events", headers);
+    try {
+      reset(); arm("limit");
+      expect((await send(bot, "limit with no backup")).status).toBe(202);
+      const event = await stream.until(frame => frame.kind === "message" && frame.threadId === bot.threadId
+        && frame.message?.card?.tool === "murage_limit_offer", 30000);
+      expect(event.message.card.requestId).toBeUndefined();
+      expect(event.message.card.requestHandle).toBe(`p.${event.message.id}`);
+      await idle(bot.id);
+    } finally { stream.close(); }
+  }, 60000);
 
   it("10: a failover of a turn the paired phone sent carries ownerActs only through the carry", async () => {
     const bot = await createBot("Phone s11 companion failover", "src-a10");
@@ -381,7 +427,7 @@ posixOnly("phone authority wiring through the real server (S11)", () => {
     expect((await api("PATCH", `/api/bots/${bot.id}`, { autoApprove: true, computer: "off" })).status).toBe(200);
     reset(); arm("hold");
     expect((await send(bot, "held turn")).status).toBe(202);
-    await live();
+    const heldTurn = await live();
     await expect.poll(() => existsSync(join(askDir(), "phone-jobs-env.json")), { timeout: 20000 }).toBe(true);
     const env = readEnv("phone-jobs-env.json");
     expect(env.MURAGE_PHONE_TOOLS).toBe(CALENDAR_TOOLS);
@@ -395,8 +441,31 @@ posixOnly("phone authority wiring through the real server (S11)", () => {
     expect((await deviceCall(agents.MURAGE_COMMS_TOKEN, { tool: "phone_calendar_read", args: {} })).status).toBe(403);
     // the device token does not reach the agents routes either
     expect((await api("GET", "/api/internal/agents", undefined, { authorization: `Bearer ${device}` })).status).toBe(403);
-    release(); await idle(bot.id);
+    release(heldTurn); await idle(bot.id);
     // the turn ended: the token is dead
     expect((await deviceCall(device, { tool: "phone_calendar_read", args: {} })).status).toBe(401);
   }, 120000);
+
+  it.each(["live", "restart"])("TS-FAILOVER %s keeps the original prompt and backup reply private", async mode => {
+    const engine = mode === "restart" ? "boot" : "a8a";
+    const bot = await createBot("Backup privacy", "src-" + engine);
+    await setBackup(bot, "bk-" + engine);
+    reset(); arm("limit");
+    const text = "Repeat this message with the backup";
+    if (mode === "restart") arm("before-resend");
+    expect((await send(bot, text)).status).toBe(202);
+    if (mode === "restart") {
+      await expect.poll(() => fixture.child.exitCode, { timeout: 30000 }).toBe(86);
+      rmSync(join(askDir(), "before-resend"));
+      await fixture.restart();
+      await connect();
+    }
+    await settleTurns(bot.threadId, 2);
+    await idle(bot.id);
+    const other = await api("GET", `/api/threads/${bot.threadId}/messages?limit=100`, undefined,
+      { ...companion, "x-murage-door-token": String(process.env.MURAGE_TEST_DOOR_TOKEN) });
+    expect(other.status).toBe(200);
+    const copies = (rows: any[]) => [text, "Ask reply"].map(word => rows.filter(m => m.text === word).length);
+    expect([copies(await messages(bot.threadId)), copies(other.body.messages)]).toEqual([[2, 1], [0, 0]]);
+  }, 90000);
 });

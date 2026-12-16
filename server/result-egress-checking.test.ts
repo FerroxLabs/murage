@@ -170,7 +170,8 @@ it("S9: wait_delegation and check_delegation answer a checking result with the n
   const released = release(message.id);
   const shown = receiptResultShown(released, { copyOf: { threadId: "t", messageIds: [message.id] } });
   expect(shown.reason).toBeUndefined();
-  expect(outboundWords(shown.result)).toBe("(no answer: that memory is still being checked, try again later)");
+  // 19168bfc93: a checking result answers with the bot-visible reply_not_ready line, never the internal placeholder
+  expect(outboundWords(shown.result)).toBe("That reply isn't ready to share yet. Ask again in a minute.");
   expect(outboundWords(shown.result)).not.toContain(WORDS);
   drainRevokeMarker(database());
   expect(outboundWords(receiptResultShown(release(message.id), {}).result)).toBe(WORDS);

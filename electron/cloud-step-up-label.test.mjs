@@ -73,16 +73,16 @@ describe("every step-up route has a human label", () => {
     expect(unlabeled).toEqual([]);
   });
 
-  it("the samples cover EVERY step-up / credential / browser-step-up entry in server/route-policy.ts", () => {
+  it("the samples cover EVERY step-up / credential / browser-step-up entry in server/route-policy.ts", async () => {
     const sensitive = ROUTE_POLICY.filter((entry) => ["step-up", "credential", "browser-step-up"].includes(entry.cloudWrite ?? "") && !entry.arrives);
     expect(sensitive.length).toBeGreaterThan(40);
-    const hit = new Set(SAMPLES.map(([method, path]) => routePolicy(method, path)).filter(Boolean));
+    const hit = new Set([...SAMPLES, ...await confirmedLabelSamples()].map(([method, path]) => routePolicy(method, path)).filter(Boolean));
     const uncovered = sensitive.filter((entry) => !hit.has(entry)).map((entry) => `${JSON.stringify(entry.methods)} ${String(entry.path)}`);
     expect(uncovered, `add a SAMPLES row and a STEP_UP_LABELS entry for each: ${uncovered.join("; ")}`).toEqual([]);
   });
 
   it("the gate really asks for step-up on the sampled step-up and credential routes, so the labels are for requests that happen", () => {
-    for (const [method, path] of SAMPLES) {
+    for (const [method, path] of [...SAMPLES, ...RULED_LABELS]) {
       const cloudWrite = routePolicy(method, path)?.cloudWrite;
       // 1.0.4 SL-H: attachment remove is refused on every Cloud home before step-up is considered (route-policy.ts).
       if (path === "/api/storage/attachments/remove") {
@@ -369,3 +369,33 @@ describe("the engine check names the exact program", () => {
     expect(described.message).toContain("apiKey");
   });
 });
+
+// The approved owner actions count as covered only if the native confirmation gives them their own words.
+const RULED_LABELS = [
+  ["POST", "/api/groups/g1/project/limit", "Keep or remove this project’s limit"],
+  ["POST", "/api/groups/g1/project/update-ask", "Choose whether bots can change files in the project folder without asking"],
+  ["POST", "/api/groups/g1/tasks/t1/move", "Move a conversation to another project"],
+  ["POST", "/api/threads/t1/requests/req-1/retry-delivery", "Send your saved approval answer again"],
+  ["POST", "/api/backup/run", "Start a backup now"],
+  ["POST", "/api/backup/before-update", "Back up before updating Murage"],
+  ["POST", "/api/backup/stop", "Stop the running backup"],
+  ["POST", "/api/automatic-notice", "Confirm your choice about Automatic mode"],
+  ["POST", "/api/mailbox/sealed/read", "Open a sealed conversation on this computer"],
+  ["POST", "/api/mailbox/sealed/media", "Open a file from a sealed conversation on this computer"],
+  ["POST", "/api/connectors/recovery/retry", "Try to restore access to your connected apps"],
+  ["POST", "/api/threads/t1/continue", "Continue this conversation in a new chat"],
+  ["POST", "/api/chief-transfer", "Hand over the Chief role and its connected channels"],
+  ["POST", "/api/bots/b1/held-continuations/h1/dismiss", "Dismiss a paused step that can’t continue"],
+];
+
+async function confirmedLabelSamples() {
+  const showMessageBox = vi.fn(async () => ({ response: 1 }));
+  const confirm = createNativeStepUpConfirm({ dialog: { showMessageBox }, platform: "linux", language: "en" });
+  const samples = [];
+  for (const [method, path, label] of RULED_LABELS) {
+    await confirm({ homeId: "home-1", method, path });
+    const matches = STEP_UP_LABELS.filter((entry) => (entry.methods === "*" || entry.methods.includes(method)) && entry.path.test(path));
+    if (matches.length === 1 && showMessageBox.mock.lastCall?.[0]?.message === label) samples.push([method, path]);
+  }
+  return samples;
+}

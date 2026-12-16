@@ -7,7 +7,7 @@
 // hands back a synthetic frame. No provider, box, desktop, VM or user data is
 // touched, and nothing outside the fixture's own temporary directories.
 import { createHash } from "node:crypto";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -81,6 +81,7 @@ beforeAll(async () => {
     }
     if (match[2] === "artifacts") {
       framesServed.set(box.id, (framesServed.get(box.id) ?? 0) + 1);
+      if (box.id === "delayed-preview") await new Promise(resolve => setTimeout(resolve, 300));
       res.writeHead(200, { "content-type": "application/octet-stream" });
       return res.end(frameFor(box.id));
     }
@@ -208,3 +209,40 @@ it.each(CASES)("settles $tool into the transcript only when it touched the scree
   const missing = await fetch(`${fixture!.info.url}/api/threads/no-such-thread/messages/${screens[0].id}/image?w=321`, { headers });
   expect(missing.status).toBe(404); await missing.text();
 }, 45_000);
+
+it("TS-SCREEN a delayed capture stays on the originating turn, with opt-out and no replay", async () => {
+  const { openSse } = await import("./testing/sse.ts");
+  const instanceId = CASES[0].instanceId;
+  rmSync(gatePath(instanceId, "tools"), { force: true });
+  rmSync(gatePath(instanceId, "reply"), { force: true });
+  const { bot } = (await api("POST", "/api/bots", { name: "Screen context", modelSelection: { instanceId, model } })).body;
+  const boxId = "delayed-preview";
+  boxes.set(boxId, { id: boxId, name: boxNameFor(bot.id), state: "ready" });
+  expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "cloud", browser: false, composio: false })).status).toBe(200);
+  const url = `${fixture!.info.url}/api/events?cards=beside`;
+  const token = String(process.env.MURAGE_TEST_DOOR_TOKEN);
+  const other = { "x-murage-companion": "1", "x-murage-door-token": token };
+  const owner = await openSse(url, headers);
+  const paired = await openSse(url, { ...other, "x-murage-paired-profile": token });
+  const demo = await openSse(url, other);
+  const off = await openSse(url + "&screens=off", headers);
+  try {
+    expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "Check the screen" })).status).toBe(202);
+    await expect.poll(() => framesServed.get(boxId) ?? 0, { timeout: 20000 }).toBeGreaterThan(0);
+    writeFileSync(gatePath(instanceId, "tools"), "release");
+    writeFileSync(gatePath(instanceId, "reply"), "release");
+    await expect.poll(async () => (await botState(bot.id))?.busy, { timeout: 30000 }).toBe(false);
+    const end = (await api("POST", "/api/bots", { name: "After capture" })).body.bot;
+    const barrier = (f: any) => f.kind === "bot" && f.bot?.id === end.id;
+    const received = async (stream: typeof owner) => {
+      await stream.until(barrier);
+      return stream.frames.some(f => f.kind === "screen" && f.botId === bot.id && f.png === frameFor(boxId).toString("base64"));
+    };
+    const hello = await owner.until(f => f.kind === "hello");
+    const again = await openSse(url, { ...headers, "last-event-id": hello.cursor });
+    try {
+      expect((await again.until(f => f.kind === "hello")).resumed).toBe(true);
+      expect(await Promise.all([owner, paired, demo, off, again].map(received))).toEqual([true, true, false, false, false]);
+    } finally { again.close(); }
+  } finally { owner.close(); paired.close(); demo.close(); off.close(); }
+}, 90000);

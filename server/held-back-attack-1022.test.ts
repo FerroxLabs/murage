@@ -367,13 +367,10 @@ const READINESS_ROWS: ReadonlySet<string> = (() => {
 /** Every tool result of the script reached the transcript and the store as its own finished tool row, in order: one `Bash` row per
  * tool step, each closed by its result (`ok: true` is set from the result frame). A latched turn's tool row shows no command or
  * output (it reads as opaque), so the rows are counted and checked for their result, not told apart by text. */
-// 1.0.23 forward merge (dev/1022 cca0c51c82, index.ts item.started): a tool row that starts while the turn's display is masked keeps
-// no action and reads TOOL_WITHHELD (1.0.22 read the raw event's action, "Bash"). Every script's first tool result latches the turn,
-// so the first row (started before it) reads "Bash" and every later row reads TOOL_WITHHELD. Ruled in OPUS/FABLE fwd1022q-opus
-// 302af65395 (AGREE): the count, order and "result received" of every row stay checked.
-const TOOL_WITHHELD = "Tool details withheld";
+// q1024-s-display (2): the owner reads every tool row of his own chat by its own name, latched turn or not (1.0.23 read every row after the
+// first as TOOL_WITHHELD, the Sean ruling owner-chat-no-holds ends that). The count, order and "result received" of every row stay checked.
 function expectToolRows(turn: Turn, steps: Step[]) {
-  const wanted = steps.filter(step => step[0] === "tool").map((_, at) => `${at === 0 ? "Bash" : TOOL_WITHHELD}, result received`);
+  const wanted = steps.filter(step => step[0] === "tool").map(() => "Bash, result received");
   for (const [place, rows] of [["the owner's read", turn.read], ["the store", turn.stored]] as const) {
     const all = rows.filter(m => m.tool).map(m => `${String(m.tool.action?.name ?? m.tool.name)}, ${m.tool.ok === true ? "result received" : "no result"}`);
     // WAVE-Q1c n4:6414: on a loaded box the server's own readiness rows open the turn before the engine's first tool row: the

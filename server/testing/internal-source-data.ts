@@ -6,6 +6,10 @@
 import ts from "typescript";
 import { registerPortConstructor } from "./port-integrity.ts";
 import { extractFunction } from "./source-extract.ts";
+export const heldTerminalSourceNames = [
+  "HELD_TERMINAL", "HELD_PRINCIPAL_LINE", "HELD_BRANCH_LINE",
+  "HELD_WORK_CARD_LINE", "HELD_AUDIENCE_LINE", "HELD_TERMINAL_LEGACY",
+] as const;
 const names = [
   "routineRequestSourceSchema", "routineRequestEnvelopeSchema", "webhookRequestEnvelopeSchema",
   "ROUTINE_RESULT_PUBLICATION_WAIT_MS", "ROUTINE_WEEKDAY_NAMES", "AUTOMATION_PROPOSAL_REFUSED", "MAX_WORKSPACE_BOTS",
@@ -16,6 +20,9 @@ const names = [
   "signalCustodyHeld", "signalAuthorityReplayHeld",
   "TURN_STALL_MS", "TURN_HEARTBEAT_ONLY_MS", "MAX_GROUP_HOPS", "REQUEST_ENDED_LINE", "ROOM_TURN_REVOKED_BEFORE_DISPATCH",
   "MURAGE_NOT_STARTED_LINE", "MURAGE_INTERNAL_CODES", "DELETION_HOLD_WAIT_MS", "ENGINE_START_WAIT_MS",
+  "HELD_RUN_ENDED_LINE", "HELD_RUN_ENDED", "HELD_RUN_NOT_LIVE_LINE", "HELD_SENT_ONCE", "SIGN_IN_RESUME_SEND_PREFIX", "APP_CLOSED_STOP_REASON", "SETUP_RETRY_CODE", "REFUSED_TEARDOWN_WAIT_MS",
+  ...heldTerminalSourceNames,
+  "MCP_WIPE_HINTS_BODY", "MCP_TOOLS_PLACE", "PENDING_GRANT_FIRST_WAIT_MS", "PENDING_GRANT_LATER_WAIT_MS", "CATALOG_SEARCH_TTL_MS",
   "watchdog.stallMs", "watchdog.setupStallMs", "watchdog.heartbeatOnlyMs", "watchdog.checkMs",
   "repeats.thresholds", "repeats.maxKeysPerThread",
   "routines.catchUpStaggerMs", "routines.dispatchStaggerMs", "routines.maxConcurrentAutomaticRuns", "routines.automaticCapCeiling",

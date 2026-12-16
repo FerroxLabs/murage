@@ -3,10 +3,11 @@
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createRoomDispatcher, ROOM_TURN_STATUS_AFTER_MS, type RoomDispatcherDeps } from "./room-dispatcher.ts";
 import { initializeProjectTables } from "./project-tables.ts";
-import { startProjectClose, resumeProjectCloses } from "./project-close.ts";
+import { resumeProjectCloses } from "./project-close.ts";
+import { startProjectClose1025 } from "./testing/project-close-1025.ts";
 import { channelToProjectRows } from "./project-settings.ts";
 import { completeRequest, deferRetainedRoomRequest, dueRetainedRoomRequests, runnableRoomRequestIds } from "./room-requests.ts";
 import { recordProjectRoutine } from "./project-routines.ts";
@@ -14,6 +15,8 @@ import { insertRoomRequest, roomRequest, type RoomRequest } from "./room-request
 import * as roomRequests from './room-requests.ts';
 import { createSpendGate, credIdOf, describeHolds } from './spend-gate.ts';
 import { fixtureFunctionSource } from './testing/runtime-source-fixture.ts';
+import { closeDatabase, database, isLockBusy, transaction } from './database.ts';
+import { BACKGROUND_BUSY_MS } from './db-busy.ts';
 import { createWorkAdmission as createUnconfiguredAdmission, type WorkAdmissionDeps } from "./work-admission.ts";
 
 let db: DatabaseSync;
@@ -45,6 +48,7 @@ function harness(over: Partial<RoomDispatcherDeps> = {}, admission = createWorkA
 }
 
 beforeEach(() => { db = new DatabaseSync(":memory:"); initializeProjectTables(db); now = 1_000; });
+afterEach(() => { db.close(); closeDatabase(); });
 
 it('the actual queue formatter shows a spend refusal even when the admission view cannot describe it', () => {
   const source = fixtureFunctionSource(readFileSync(new URL('./index.ts', import.meta.url), 'utf8'), 'roomRequestRefusalLine');
@@ -55,6 +59,7 @@ it('the actual queue formatter shows a spend refusal even when the admission vie
 });
 
 it('real admission and spend gate disagreement preserves the spend reason and backs off across dispatcher retries', async () => {
+  const db = database();
   const key = 'fixture-spend-credential';
   const gate = createSpendGate({ enabled:true, credentials:() => [{id:'account',kind:'account',key:() => key}], limitUsd:() => 10,
     loadAccount:() => ({accountId:'fixture-account',accountAsOf:null,capability:'on',capAsOf:null,capCredId:credIdOf(key)}),
@@ -68,11 +73,15 @@ it('real admission and spend gate disagreement preserves the spend reason and ba
     pendingRoomTurnRequests:new Map(), roomTurnRequests:turns, roomTurnClaims:claims, deferredRoomClaims:new Map(),
     database:() => db, roomRequest, requeueRoomRequest:roomRequests.requeueRoomRequest,
     requeueSpendHeldRoomRequest:roomRequests.requeueSpendHeldRoomRequest, roomSpendHoldLine:admissionSpendHold,
-    roomRequestsChanged:() => {}, Date:{now:() => now} };
-  const source = fixtureFunctionSource(readFileSync(new URL('./index.ts', import.meta.url), 'utf8'), 'settleRoomTurnRequest');
+    roomRequestsChanged:() => {}, Date:{now:() => now},
+    // The dispatcher and the extracted endRoomTurnRequest commit on the fixture server's same connection.
+    appClosing:false, roomRequestEndsWaiting:new Set<string>(), isLockBusy, BACKGROUND_BUSY_MS,
+    transaction };
+  const indexSource = readFileSync(new URL('./index.ts', import.meta.url), 'utf8');
+  const source = ['settleRoomTurnRequest', 'endRoomTurnRequest', 'inOwnerLineUntilDone'].map(name => fixtureFunctionSource(indexSource, name)).join('\n');
   const settle = new Function(...Object.keys(dependencies),ts.transpile(source,{target:ts.ScriptTarget.ES2023})+';return settleRoomTurnRequest;')(...Object.values(dependencies));
   let starts = 0, pending = Promise.resolve();
-  const h = harness({startMemberTurn:(request,claim) => {
+  const h = harness({db:() => db,startMemberTurn:(request,claim) => {
     starts++;
     pending = (async () => {
       const verdict = await gate.admitStart(key);
@@ -169,7 +178,9 @@ describe("room dispatcher", () => {
     const root = insertRoomRequest(db, { groupId: "g", verb: "owner_send", fromKind: "owner", admissionKey: "r", lineage, now: 0 }).request;
     db.prepare("UPDATE room_requests SET state='done' WHERE id=?").run(root.id);
     const turn = insertRoomRequest(db, { groupId: "g", verb: "room_turn", fromKind: "owner", toBotId: "dax", targetThreadId: "t", parentId: root.id, admissionKey: "rt", now: 0, deadlineAt: 2 * ROOM_TURN_STATUS_AFTER_MS }).request;
-    const h = harness({}, createWorkAdmission(admissionDeps({ directThreads: () => 3 })));
+    // the owner's own room turn takes the one reserved slot above the ceiling (H60o, MAIN-RULING :23913 (a)): with the ceiling and that slot
+    // both held by direct runs, the member has no slot at all and the turn waits
+    const h = harness({}, createWorkAdmission(admissionDeps({ directThreads: () => 4 })));
     now = ROOM_TURN_STATUS_AFTER_MS + 1;
     h.dispatcher.tick();
     h.dispatcher.tick();
@@ -197,7 +208,7 @@ describe("room dispatcher", () => {
 it("admits only recorded Close work through a paused project, including lessons after closure", () => {
   channelToProjectRows(db,{groupId:"g",bulletin:"",leadBotId:"lead",now:1});
   const deps={groupId:"g",threadId:"t",memberIds:["lead"],now:10,lineage,deliverables:()=>[],routineNames:()=>[],pauseRoutines:()=>{},post:()=>{},summary:()=>"Done",sync:()=>{}};
-  const closing=startProjectClose(db,deps);
+  const closing=startProjectClose1025(db,deps);
   const forged=insertRoomRequest(db,{groupId:"g",verb:"wake",fromKind:"murage",toBotId:"worker",targetThreadId:"other",lineage,admissionKey:"close:g:forged",now:11}).request;
   const h=harness({projectContext:()=>({groupId:"g",isProject:true,closed:false,runState:"paused",mode:"conversation",boardOn:true,parallelCards:3,leadBotId:"lead"})});
   h.dispatcher.pump();expect(h.started).toEqual(["wake:lead"]);expect(roomRequest(db,forged.id)?.refusal).toBe("project_paused");
@@ -209,7 +220,7 @@ it('C6 dispatcher-bound close summary and lesson requests cannot produce other w
   const close=await import('./project-close.ts');
   channelToProjectRows(db,{groupId:'g',bulletin:'',leadBotId:'lead',now:1});
   const deps={groupId:'g',threadId:'t',memberIds:['lead'],now:10,lineage,deliverables:()=>[],routineNames:()=>[],pauseRoutines:()=>{},post:()=>{},summary:()=>"Done",sync:()=>{}};
-  const closing=startProjectClose(db,deps);const visited:string[]=[];
+  const closing=startProjectClose1025(db,deps);const visited:string[]=[];
   const h=harness({projectContext:()=>({groupId:'g',isProject:true,closed:false,runState:'paused',mode:'conversation',boardOn:true,parallelCards:3,leadBotId:'lead'}),startMemberTurn:(request,claim)=>{
     visited.push(request.id);claim.release();
     for(const path of ['ask-bot','delegate-bot','message-bot','create-bot','project/assign','project/card-create','routine-requests','connectors/mcp'])expect(close.projectCloseToolRefusal(db,request.id,'POST',`/api/internal/${path}`)).toEqual({error:'not_allowed',reason:'This turn can only summarise the project or save its lesson.'});
@@ -224,7 +235,7 @@ it('C6 close-only authority remains bound through completion and Reopen', async 
   const close=await import('./project-close.ts');
   channelToProjectRows(db,{groupId:'g',bulletin:'',leadBotId:'lead',now:1});
   const deps={groupId:'g',threadId:'t',memberIds:['lead'],now:10,lineage,deliverables:()=>[],routineNames:()=>[],pauseRoutines:()=>{},post:()=>{},summary:()=>"Done",sync:()=>{}};
-  const {summaryRequestId}=startProjectClose(db,deps);completeRequest(db,summaryRequestId!,{state:'done',now:11});resumeProjectCloses(db,deps);
+  const {summaryRequestId}=startProjectClose1025(db,deps);completeRequest(db,summaryRequestId!,{state:'done',now:11});resumeProjectCloses(db,deps);
   const refusal={error:'not_allowed',reason:'This turn can only summarise the project or save its lesson.'};
   expect(close.projectCloseToolRefusal(db,summaryRequestId!,'POST','/api/internal/ask-bot')).toEqual(refusal);
   close.reopenProject(db,deps);

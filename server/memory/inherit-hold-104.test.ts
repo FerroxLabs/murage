@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as marker from "./revoke-marker.ts";
 import { commitRevoke, inheritEdge, openBulkRevoke } from "./revoke-commit.ts";
 import { denyLookup, refsLookup } from "./deny-read.ts";
-import { FIRST_LSN, PENDING_ALL_SCOPES, PENDING_ALL_THREADS, type MemoryRef } from "./lineage-types.ts";
+import { FIRST_LSN, OWNER_TURN_READER, PENDING_ALL_SCOPES, PENDING_ALL_THREADS, type MemoryRef } from "./lineage-types.ts";
 import { CONTENT, WritetimeFixture } from "./testing/writetime-fixture.ts";
 
 type Db = DatabaseSync;
@@ -22,7 +22,7 @@ const n = (db: Db, sql: string, ...args: Array<string | number>) => Number((db.p
 const pathOf = (db: Db) => String((db.prepare("PRAGMA database_list").all() as Array<{ name: string; file: string }>).find(r => r.name === "main")!.file);
 const phase = (db: Db, id: number) => (db.prepare("SELECT phase,state FROM memory_revoke_jobs WHERE revoke_id=?").get(id) as { phase: string; state: string } | undefined);
 const verdict = (db: Db, ref: MemoryRef) => refsLookup(db, [{ kind: "memory", ref }], CONTENT).state;
-const lineVerdict = (db: Db, thread: string, messageId: string) => denyLookup(db, { threadId: thread, lines: [{ messageId, author: "generated" }] }, CONTENT).get(messageId)?.state;
+const lineVerdict = (db: Db, thread: string, messageId: string, reader = CONTENT) => denyLookup(db, { threadId: thread, lines: [{ messageId, author: "generated" }] }, reader).get(messageId)?.state;
 const holds = (db: Db, revoke: number, scope: string) => n(db, "SELECT count(*) AS n FROM memory_deny_pending_scope WHERE scope_id=? AND revoke_id=?", scope, revoke); // markPending stores the bare scope id
 const seeded = (db: Db, revoke: number) => db.prepare("SELECT json_extract(root,'$.seeded') AS s FROM memory_revoke_jobs WHERE revoke_id=?").get(revoke)?.s;
 
@@ -154,9 +154,12 @@ describe("READER-PRIVACY-104 U07: fresh memory while a forget is walked", () => 
   it("T3c: the capture thread is held from the capture line, not from its first line", () => {
     fx = store();
     const R = forget(fx.db);
+    // Deny-rule D2 (MAIN 2026-11-26T22:27:29Z): the Forget commits a durable range before the walk runs.
+    expect(lineVerdict(fx.db, "TS", "TS-15", OWNER_TURN_READER), "the owner's earlier reply stays visible").toBe("shown");
+    expect(lineVerdict(fx.db, "TS", "TS-30", OWNER_TURN_READER), "the owner's later reply is withheld before the walk").toBe("withheld");
     gate(fx.db, R);
     expect(lineVerdict(fx.db, "TS", "TS-15"), "a generated line before the capture is not held").toBe("shown");
-    expect(lineVerdict(fx.db, "TS", "TS-30"), "one after it reads checking until marked").toBe("checking");
+    expect(lineVerdict(fx.db, "TS", "TS-30"), "one after it is already marked while the walk is in flight").toBe("withheld");
     // a source with no message id, or whose line has no lineage row, seeds no thread: the walk never enters it for that source
     fx.scope("E").source("S2", "E", { thread: "TR" }).source("S3", "E", { thread: "TQ", message: "no-row" }).record("Y", 1, "E", ["S2", "S3"]);
     const R2 = forget(fx.db, "Y");

@@ -6,5 +6,5 @@ export type MailReadPort = Pick<FluxEmailClient, "listMessages" | "getMessage" |
 export interface MailboxReadBinding {
   inboxId: string;
   port: MailReadPort;
-  seal(threadId: string): "pending" | "complete";
+  seal(threadId: string): Promise<"pending" | "complete">;
 }

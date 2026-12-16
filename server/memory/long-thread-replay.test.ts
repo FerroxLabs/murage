@@ -75,9 +75,9 @@ function memory(thread: string, botId: string, key: string, text: string, pinned
   database().prepare("UPDATE memory_records SET state='active', owner_pinned=? WHERE id=?").run(pinned ? 1 : 0, id);
   return id;
 }
-/** A team memory both bots may read, captured outside Dax's chat, so his
- * thread checkpoint does not carry it (forgetting it touches only what
- * recalled it). */
+/** A team memory both bots may read, captured outside Dax's chat, so his thread checkpoint does not carry it: forgetting it touches
+ * only what recalled it, frame recall included (a word it shares with the turn's question puts it in that turn's frame, recent.ts
+ * keywordScore). */
 function teamMemory(key: string, text: string) {
   const id = memory("kessler-direct", "kessler", key, text, false);
   const team = (database().prepare("SELECT id FROM memory_scopes WHERE kind='team' AND owner_key='Operations'").get() as { id: string }).id;
@@ -140,7 +140,9 @@ it("a recalled memory the owner forgets is still withheld across the whole long 
 }, 240_000);
 
 it("a source forgotten mid-session withholds the replies made from it on, and keeps the ones before", { tags: ["nightly"], timeout: 240_000 }, async () => {
-  const side = teamMemory("side", "Kessler owns the webinar funnel.");
+  // its words share none with the turns' question: frame recall finds a readable memory that shares one (recent.ts keywordScore), and
+  // then every frame of the session would quote it and its forget would rightly withhold every reply
+  const side = teamMemory("side", "Kessler owns webinar funnels.");
   const { messages } = await longConversation(110, { 90: handle(side, "side") });
   forgetMemory(ownerMemoryTicket(), { kind: "source", id: "src-side", revision: 1 });
   // the content rule (an owner-audience room turn, recall): the lookup receipt
@@ -153,6 +155,12 @@ it("a source forgotten mid-session withholds the replies made from it on, and ke
   const kept = directAllowed("dax-direct", messages, access("dax", "dax-direct"), new Set()).map(m => m.id);
   for (let turn = 90; turn <= 110; turn++) expect(kept).not.toContain(`reply-${turn}`);
   expect(kept).toContain("ask-110");
+  // the premise: only turn 90's lookup receipt cites the forgotten source (no frame does); the replies after turn 90 reach it through the
+  // session's receipt range (receipt-outputs.ts), which is what the turn 91..110 assertions above prove
+  const citing = database().prepare("SELECT bundle_id,output_message_ids FROM memory_disclosures WHERE thread_id='dax-direct' AND source_versions LIKE '%\"src-side\"%'").all() as Array<{ bundle_id: string; output_message_ids: string }>;
+  expect(citing.map(row => row.bundle_id.endsWith(":lookup"))).toEqual([true]);
+  expect(JSON.parse(citing[0].output_message_ids)).toEqual(expect.arrayContaining(["reply-90"]));
+  expect(JSON.parse(citing[0].output_message_ids)).not.toContain("reply-89");
 });
 
 it("a thread past 2048 receipts replays its recent lines, and one receipt among them whose memory is gone still withholds its reply", { tags: ["nightly"], timeout: 240_000 }, async () => {

@@ -1382,6 +1382,7 @@ function lintWriterContracts(prog: ts.Program): string[] {
     catch (error) { ownerFailure = true; throw error; }
     if (result && typeof (result as { then?: unknown }).then === "function") throw new Error("ASYNC_RELEASE_TRANSACTION");
     if (binding) assertConsumingBinding(binding);
+    fence.atWrite?.();
     checkEngineInput(fence, prompt, bytes);
   }`, "engineWriter");
   requireNode("server/drivers/engine-input.ts", "final write binding and generation", `emit = () => {

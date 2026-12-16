@@ -2,10 +2,11 @@
 // Copyright 2026 Ferrox Labs
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
+import { CLOSE_1025_INSTRUMENTATION } from "./testing/project-close-1025.ts";
 let fixture:VerificationServer, headers:Record<string,string>, memberId:string;
 async function api(method:string,path:string,body?:unknown){const response=await fetch(`${fixture.info.url}${path}`,{method,headers:{"content-type":"application/json",...headers},...(body===undefined?{}:{body:JSON.stringify(body)})});return{status:response.status,body:await response.json() as any};}
 beforeAll(async()=>{
-  fixture=await launchVerificationServer(process.env,undefined,{instrumentationSource: `
+  fixture=await launchVerificationServer(process.env,undefined,{instrumentationSource: `${CLOSE_1025_INSTRUMENTATION}
     const fs=await import('node:fs');const path=await import('node:path');
     process.env.FAKE_CLAUDE_MODE='slow';process.env.FAKE_CLAUDE_REPLY_GATE=path.join(process.env.MURAGE_DATA_DIR,'tmp','close-reply');
     fs.writeFileSync(path.join(process.env.MURAGE_DATA_DIR,'groups.json'),JSON.stringify([{id:'pair-fixture',threadId:'pair-thread',name:'Pair',memberIds:[],dm:true,bulletin:'',unread:false,createdAt:1,busyBotId:null,defaultResponder:{kind:'mentions'}}]));

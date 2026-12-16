@@ -42,8 +42,8 @@ describe("checkStoredRow", () => {
 
 // The pin, per call site: every SQL statement in non-test server code that selects the messages json column, or writes it, is in a file
 // that decodes with rowToMessage (and, for a write, encodes with storedJson), or is listed here with its reason. Statements are matched
-// over the whole file, so one split across lines or built from a template is caught too. No JSON.parse of a json column value is left
-// in any server file outside transcript-seq.ts. A new unlisted reader fails here.
+// over the whole file, so one split across lines or built from a template is caught too. Only the named fixtures and unrelated tables may parse a json column
+// outside transcript-seq.ts. A new unlisted reader fails here.
 describe("every reader of the messages json column uses the one decoder", () => {
   const ROOT = fileURLToPath(new URL("..", import.meta.url));
   /** One SELECT up to the messages table it reads (FROM or JOIN), with no other SELECT in between. */
@@ -59,26 +59,70 @@ describe("every reader of the messages json column uses the one decoder", () => 
     "server/memory/reveal-capture.ts", "server/project-goals.ts", "server/installation-database-snapshot.ts", "server/installation-activation.ts",
     "server/memory/outcomes.ts", "server/memory/lineage-backfill.ts", "server/harness/event-log.ts", "server/murage-anchor.ts",
     "server/memory/capture.ts", "server/message-walker.ts", "server/bot-calls-machine.ts",
+    // H219: decodes every row it serves with rowToMessage (witness: mailbox/sealed/route-decode.app.test.ts)
+    "server/mailbox/sealed/route.ts",
+    // H219: the chat-window index and its Forget readers decode with rowToMessage (witness: memcore/chat-windows-decode.app.test.ts)
+    "server/memcore/chat-windows.ts",
+    "server/mailbox/custody.ts", // sealed Store patches (mailbox/custody.test.ts)
+    "server/send-attempt-compat.ts", // inspect the role and marker before reversible projection (send-failure-recovery.test.ts)
+    "server/decision/records.ts", // decisionMessage checks the canonical sealed approval with rowToMessage
+    "server/turn-context.ts", // legacy recovery note for a retained cursor (compact-command-live-1021.test.ts)
+    "server/memory/session-proof.ts", // retained-session changes and cited sources (session-proof.test.ts)
   ]);
   /** Writers that encode a whole row: storedJson. */
   const ENCODES = new Set(["server/message-db.ts", "server/restore-prep-core.ts"]);
   /** file + a substring of the statement (SELECT through the end of its FROM line) or of the write's line: the reason it may read or
    *  write the column without the decoder. */
   const ALLOW: Array<[string, string, string]> = [
+    ["server/send-attempt-compat.ts", "json_set(json,'$.sendAttemptCompat'", "export changes only the exclusion marker, role and kind so unrelated values survive downgrade"],
+    ["server/send-attempt-compat.ts", "json_remove(json_set(json,'$.role'", "import restores only the validated role and kind and removes the marker after replay exclusion"],
+    ["server/decision/records.ts", "json_set(json,'$.card.emailSend.draft.text','')", "upgrade erases unsigned draft text only"],
+    ["server/decision/records.ts", "json_set(json,'$.card.orphaned'", "upgrade expires unsigned cards without changing their actions"],
+    ["server/decision/records.ts", "json_set(json,'$.card.answered',?", "offline cancellation marks signed cards answered, dismissed and orphaned"],
+    ["server/installation-database-snapshot.ts", "json_set(json,'$.parentId',CASE", "restore pins a dangling parent or root after removal"],
+    ["server/installation-database-snapshot.ts", "json_set(json,'$.parentId',?)", "restore splices a neighbour by changing its parent only"],
+    ["server/own-write-holds.ts", "UPDATE messages SET json=json_set(json,", "restore mirrors the inert writer hold into its card status fields"],
+    ["server/memory/testing/replay-session-corpus.ts", "SET json='invalid' WHERE id='invalid'", "corpus deliberately installs malformed JSON to test replay refusal"],
+    ["server/memory/testing/replay-session-corpus.ts", "json_set(json,'$.dispatchedIn','fixture'", "corpus stamps the dispatch and terminal flags of its base line"],
+    ["server/testing/approval-card.ts", "SET json=? WHERE thread_id=? AND id=?').run(JSON.stringify(inherited)", "fixture recreates a card inherited from the legacy writer"],
+    ["server/testing/browser-display-fixture.ts", "SELECT json FROM messages WHERE id=?", "browser fixture compares displayed evidence with the stored card"],
+    ["server/testing/browser-display-fixture.ts", "SELECT json FROM messages WHERE json_extract(json,'$.card.requestId')", "browser fixture locates the question card being answered"],
+    ["server/testing/display-fixture.ts", "SELECT thread_id,json FROM messages WHERE id=?", "desktop fixture binds displayed evidence to its stored chat and card"],
+    ["server/testing/display-fixture.ts", "SELECT json FROM messages WHERE json_extract(json,'$.card.requestId')", "desktop fixture reads the original question when no observed card was supplied"],
+    ["server/testing/internal-authority-fixture.ts", "SELECT json FROM messages WHERE thread_id=? AND id=?", "fixture verifies its own writer card against the hold"],
+    ["server/testing/internal-dispatch-fixture.ts", "SELECT json FROM messages WHERE thread_id=? AND id=?", "fixture reads the exact row before patching its isolated dispatch"],
+    ["server/testing/internal-dispatch-fixture.ts", "UPDATE messages SET json=? WHERE thread_id=? AND id=?", "fixture writes the patched dispatch row back on its test connection"],
+    ["server/testing/internal-dispatch-fixture.ts", "SELECT json FROM messages WHERE thread_id=? ORDER BY at DESC", "fixture visits its dispatch history to find an expected message"],
+    ["server/testing/redact-sink-witnesses.ts", 'SELECT json FROM messages").get();', "inbox redaction witness takes the original bytes before listing"],
+    ["server/testing/redact-sink-witnesses.ts", 'SELECT json FROM messages").get()).toEqual(before)', "inbox redaction witness checks that listing did not rewrite the bytes"],
     ["server/conversation-deletion.ts", "SELECT json FROM messages WHERE thread_id IN", "scans the raw text for attachment file names; never decodes or shows a row"],
     ["server/transcript-backfill.ts", "SELECT rowid AS mrow, thread_id, id, json FROM messages WHERE rowid > ? AND rowid <= ? ORDER BY rowid", "attachment-name index walk: a regex over the raw text, never decoded (iterated, with the row position for the time-bounded chunk)"],
     ["server/branch-index.ts", "THEN json END AS body", "hands the row to branch-fill.ts, which decodes it with rowToMessage"],
-    ["server/installation-database-snapshot.ts", "UPDATE messages SET json=json_set(json, '$.card.subtitle'", "SQL json_set of card text fields on restore; never touches tool"],
+    ["server/installation-database-snapshot.ts", "json_remove(CASE WHEN json_extract(json,'$.card.approvalId')", "backup removes display details and unsigned draft text"],
     ["server/memory/lineage-backfill.ts", "UPDATE messages SET json=json_set(json,'$.withheldFromBots'", "SQL json_set of the withheld flag; never touches tool"],
     ["server/memory/deny-read.ts", "m.json AS anchor_json", "hands the anchor row's json to murageAnchorOf (murage-anchor.ts), which decodes it with rowToMessage"],
     ["server/memory/lineage-warm.ts", "SELECT id, text, json FROM messages WHERE thread_id=? AND rowid>?", "the clean confirm reads one row's parentId only (anchorAdjacent); nothing is shown, decoded or kept"],
     ["server/memory/lineage-warm-surface.ts", "SELECT id, role, kind, text, at, json FROM messages WHERE thread_id=? AND kind='text'", "test-only seam (no production caller): fixture rows of the test database"],
     ["server/memory/lineage-warm-surface.ts", "SELECT text, json FROM messages WHERE thread_id=? AND id=?", "test-only seam (no production caller): copies a fixture row's own json"],
-    ["server/inbox.base-reference.ts", "json FROM messages", "frozen 1.0.2 oracle for inbox.base-equivalence.test.ts; not on a serving path"],
+    ["server/inbox.base-reference.ts", "json FROM messages WHERE rowid=p.source_row", "frozen 1.0.2 inbox page oracle for inbox.base-equivalence.test.ts"],
+    ["server/inbox.base-reference.ts", "json FROM messages WHERE rowid=items.source_row", "frozen 1.0.2 inbox item oracle for inbox.base-equivalence.test.ts"],
     ["server/testing/index-harness.ts", "substr(json, 1, 300) AS json FROM messages", "test harness diagnostic print"],
   ];
   /** Frozen copies of an older inbox.ts, kept only as test oracles; never on a serving path. */
   const PARSE_ALLOW = new Set(["server/inbox.base-reference.ts", "server/inbox.legacy-reference.ts", "server/memory/lineage-warm-surface.ts" /* test-only seam, no production caller */]);
+  // One occurrence per exception. A second parse, even an identical copy in the same file, must fail.
+  const PARSE_SITES: Array<[string, string, string]> = [
+    ["server/mailbox/reader.ts", "const parse = (row:", "mailbox_messages contains inbound mail envelopes, not transcript rows"],
+    ["server/memory/replay-durable.ts", "key = String(node.node_key)", "send_replay_session_nodes contains typed proof data, not transcript rows"],
+    ["server/testing/approval-card.ts", "try { message=JSON.parse(String(row.json))", "fixture signs a temporary fixture_card_rows action before insertion"],
+    ["server/testing/browser-display-fixture.ts", "const stored = JSON.parse(String(row.json));", "browser evidence reads the original fixture card"],
+    ["server/testing/browser-display-fixture.ts", "questions = questionsForCard(stored.card)", "browser answer fixture reads the stored questions"],
+    ["server/testing/display-fixture.ts", "const stored = JSON.parse(String(row.json));", "desktop evidence reads the original fixture card"],
+    ["server/testing/display-fixture.ts", "observed?.stored ?? JSON.parse(String(row!.json))", "desktop answer fixture falls back to the original questions"],
+    ["server/testing/internal-authority-fixture.ts", "ownWriteCardAuthorized(db,held.threadId,", "fixture checks the original writer authorization"],
+    ["server/testing/internal-dispatch-fixture.ts", "const updated={...JSON.parse(String(row.json)),...patch}", "fixture preserves the unpatched dispatch fields"],
+    ["server/testing/internal-dispatch-fixture.ts", "visit(JSON.parse(String(row.json)))", "fixture inspects original dispatch history"],
+  ];
   const files = globSync("server/**/*.ts", { cwd: ROOT }).map((f) => f.split("\\").join("/")).filter((f) => !f.endsWith(".test.ts")).sort();
   const lineAt = (source: string, index: number) => source.slice(0, index).split("\n").length;
   const lineEnd = (source: string, index: number) => { const end = source.indexOf("\n", index); return end < 0 ? source.length : end; };
@@ -90,7 +134,7 @@ describe("every reader of the messages json column uses the one decoder", () => 
     const check = (file: string, text: string, at: number, write: boolean) => {
       scanned.add(file);
       const allowed = ALLOW.findIndex(([f, needle]) => f === file && text.includes(needle));
-      if (allowed >= 0) { used.add(allowed); return; }
+      if (allowed >= 0 && !used.has(allowed)) { used.add(allowed); return; }
       if (write ? !ENCODES.has(file) : !DECODES.has(file)) unlisted.push(`${file}:${at}`);
     };
     for (const file of files) {
@@ -118,6 +162,19 @@ describe("every reader of the messages json column uses the one decoder", () => 
     expect([...DECODES].filter((f) => !scanned.has(f))).toEqual([]);
   });
 
+  it("reads a stored row's raw bytes (storedRowBytes, the H219 named exception) only in message-db.ts's whole-row compare and Forget rewrite", () => {
+    const calls: string[] = [];
+    for (const file of files) {
+      if (file === "server/transcript-seq.ts") continue;
+      const source = readFileSync(join(ROOT, file), "utf8");
+      for (const match of source.matchAll(/\bstoredRowBytes\(/g)) calls.push(`${file}:${lineAt(source, match.index!)}`);
+    }
+    // the patch's copy compare (1 line, 1 call; its dropped-words compare went with the per-write secure delete, 46568437954: secure_delete
+    // is ON for the whole connection, database.ts) and the Forget selection, before/after map and rewrite (3 lines, 4 calls),
+    // and its rewrite of a question card's own copy of the answers (1 line, 1 call, 146d6607e5e)
+    expect(calls.map((call) => call.split(":")[0])).toEqual(Array(6).fill("server/message-db.ts"));
+  });
+
   it("catches a reader split across lines or built from a template", () => {
     const reads = (source: string) => [...source.matchAll(STATEMENT)].some((m) => [...m[1].matchAll(COLUMN)].some((c) => !FIELD_ONLY.test(m[1].slice(0, c.index!))));
     expect(reads("db.prepare(\"SELECT json, rowid AS position\n  FROM messages WHERE id=?\")")).toBe(true);
@@ -128,11 +185,18 @@ describe("every reader of the messages json column uses the one decoder", () => 
 
   it("leaves no JSON.parse of a json column value outside rowToMessage, in any server file", () => {
     const parses: string[] = [];
+    const unused = [...PARSE_SITES];
     for (const file of files) {
       if (file === "server/transcript-seq.ts" || PARSE_ALLOW.has(file)) continue;
       const source = readFileSync(join(ROOT, file), "utf8");
-      for (const match of source.matchAll(PARSE)) parses.push(`${file}:${lineAt(source, match.index!)}`);
+      for (const match of source.matchAll(PARSE)) {
+        const line = source.slice(source.lastIndexOf("\n", match.index!) + 1, lineEnd(source, match.index!));
+        const site = unused.findIndex(([f, needle]) => f === file && line.includes(needle));
+        if (site < 0) parses.push(`${file}:${lineAt(source, match.index!)}`);
+        else unused.splice(site, 1);
+      }
     }
     expect(parses).toEqual([]);
+    expect(unused).toEqual([]);
   });
 });

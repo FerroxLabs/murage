@@ -1,4 +1,5 @@
-import { FLUX_REFUSAL_LINES } from "../shared/flux-refusal-copy.ts";
+import { fluxRefusalLine } from "../shared/flux-refusal-copy.ts";
+import { isCloudHome } from "./cloud-home/role.ts";
 import { PromptSM, isTerminal, REFUSAL_REASONS, type Decision, type Reason } from "../shared/flux-busyloop.ts";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
@@ -207,8 +208,10 @@ export function gatewayBusy(turn: Pick<LimitTurn, "driverKind" | "viaGateway" | 
 export function isGatewayBusyRow(message: { role: string; turnId?: string; tool?: { name: string } }, providerTurnId?: string): boolean {
   return message.role === "bot" && message.tool?.name.startsWith("error:") === true && (!providerTurnId || message.turnId === providerTurnId);
 }
+/** H95: the home role the server already knows picks the no-reason line (a Cloud home names no key and no Flux page). */
 export function gatewayBusyLine(engine: string, reason?: GatewayBusyReason): string {
-  if (reason && reason !== "repeated" && FLUX_REFUSAL_LINES[reason]) return FLUX_REFUSAL_LINES[reason]!;
+  const fixed = reason && reason !== "repeated" ? fluxRefusalLine(reason, isCloudHome()) : undefined;
+  if (fixed) return fixed;
   const lines: Partial<Record<GatewayBusyReason, string>> = {
     freeCap: `You've used this month's included ${engine} allowance. Add credit to keep going. Your message is kept.`,
     credit: `Your Flux credit has run out. Add credit to keep using ${engine}. Your message is kept.`,

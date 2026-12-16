@@ -368,13 +368,15 @@ describe("route wiring: every birth read happens after the route's last wait", (
     const commit = between("function packageImportAtomicCommit(", "botBatch.publish();");
     expect(commit).toContain("return ({ prepared }) => {");
     expect(commit).not.toMatch(/\bawait\b/);
-    expect(commit).toContain("store.preparePackageAddition(prepared.bots, prepared.groups, { born: new Set(prepared.bornBotIds) })");
+    // SC04 (ruling :21186): the same one call also carries the first-run Hire's ownerLevel flag; the born set is unchanged (WAVE-DROP :22289).
+    expect(commit).toContain("store.preparePackageAddition(prepared.bots, prepared.groups, { born: new Set(prepared.bornBotIds), ...(ownerLevel ? { ownerLevel: true as const } : {}) })");
     expect(commit.match(/store\.preparePackageAddition\(/g)).toHaveLength(1);
     expect(commit.indexOf("leadershipAdmissionError")).toBeGreaterThan(commit.indexOf("store.preparePackageAddition("));
   });
 
   it("P6 team import reads the birth rule and passes no selection to createBot", () => {
-    const route = between("1.0.15 BIRTH-FUIGO P6", "{ seedMessages: false },");
+    // fix/1024-library-propose: the createBot options also carry the proposal's beforeCreate
+    const route = between("1.0.15 BIRTH-FUIGO P6", "{ seedMessages: false, ...(proposal ? { beforeCreate: proposal.beforeCreate } : {}) },");
     expect(route).toContain("const selection = store.birthSelection();");
     expect(route).not.toMatch(/\bawait\b/);
     expect(route.slice(route.indexOf("store.createBot("))).not.toContain("modelSelection");

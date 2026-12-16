@@ -11,6 +11,7 @@ import { CopilotMcpConfig } from "./copilot-mcp-config.ts";
 // The model list and premium multipliers come from an empty native ACP session. Copilot's own `allow_all` stays off: the ACP broker answers every
 // permission request, so COPILOT_ALLOW_ALL is never inherited.
 import { createHash } from "node:crypto";
+import { realpathSync, statSync } from "node:fs";
 import { readFile, realpath, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -20,6 +21,7 @@ import type { AcpConfig } from "./core.ts";
 import type { ModelCatalog, ProviderErrorCode } from "../../contracts.ts";
 import { createAcpDriver, type AcpSupport } from "./core.ts";
 import { configFilesReach, engineReach } from "../../flux-engine-reach.ts";
+import { resolveEngineExecutable } from "../../procs.ts";
 
 export const COPILOT_SPAWN_ARGS: readonly string[] = ["--acp", "--stdio"];
 export const COPILOT_SIGN_IN = "copilot login";
@@ -100,11 +102,25 @@ const DISCOVERY: AcpDiscoveryOptions = {
   default: AUTO, label: copilotModelLabel, exitGraceMs: 2_000, forgetSession: forgetCopilotDiscoverySession,
 };
 
+/** The file a `cli` runs, not its text: two paths to one install share a sign-in, and a file replaced behind
+ * the same path (an upgrade, another install) is asked again. A `cli` that does not resolve keys by its text. */
+function cliIdentity(env: Record<string, string | undefined>, cli: string): string {
+  try {
+    const resolved = resolveEngineExecutable(cli, env, process.cwd());
+    if (!resolved) return JSON.stringify([cli]);
+    const file = realpathSync(resolved.command);
+    const { dev, ino, size, mtimeMs } = statSync(file);
+    return JSON.stringify([file, dev, ino, size, mtimeMs, resolved.args]);
+  } catch {
+    return JSON.stringify([cli]);
+  }
+}
+
 /** The home holds the CLI's stored login, GH_HOST picks the GitHub it signs in to, and a token in the
  * environment outranks both; only its digest is kept. */
 const signInKey = (env: Record<string, string | undefined>, cli: string) => {
   const tokens = createHash("sha256").update(TOKEN_ENV.map((name) => env[name]?.trim() ?? "").join("\0")).digest("hex");
-  return [cli, copilotHome(env), env.GH_HOST ?? "", tokens].join("\0");
+  return [cliIdentity(env, cli), copilotHome(env), env.GH_HOST ?? "", tokens].join("\0");
 };
 const signIns = new Map<string, { signedIn: Promise<boolean>; until: number }>();
 const lastSignIns = new Map<string, boolean>();

@@ -1,7 +1,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { createHash, randomUUID } from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from "node:sqlite";
 import { z } from 'zod';
 import { awaitWriterGate, writersHeldForIndexBuild } from '../db-busy.ts';
 import { beginRead, beginWrite, endWrite, undoWrite } from '../write-tx.ts';

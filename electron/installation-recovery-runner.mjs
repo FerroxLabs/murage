@@ -79,6 +79,10 @@ export async function runInstallationRecoveryWorker({ fork, entry, args, env, tr
     const path=captureFailurePath(result.path);
     throw Object.assign(fail(code),(process.platform==="win32"||code==="AGE_PROCESS_CLOSE_UNCONFIRMED")&&typeof result.retainedDirectory==="string"&&result.retainedDirectory.length<=8192?{retainedDirectory:result.retainedDirectory}:{},backupAgeAttestation?{backupAgeAttestation}:{},captureCause?{captureCause}:{},path?{path}:{});
   }
-  if (result.operation !== args[0]) throw fail("INVALID_RECOVERY_RESULT");
+  // memory-downgrade --to 14 is the 1.0.25 step back to 1.0.24 and answers as memory-step-back; any other answer to it is refused
+  const expected = args[0] === "memory-downgrade" && args[3] === "--to" && args[4] === "14" ? "memory-step-back" : args[0];
+  if (result.operation !== expected) throw fail("INVALID_RECOVERY_RESULT");
+  // a downgrade answers for the version it was asked for: a 1.0.2 prepare (--to 10) never reads a --to 13 answer as done, nor the reverse
+  if (expected === "memory-downgrade" && (args[3] !== "--to" || result.to !== Number(args[4]))) throw fail("INVALID_RECOVERY_RESULT");
   try { return recoveryDesktopSummary(result); } catch { throw fail("INVALID_RECOVERY_RESULT"); }
 }

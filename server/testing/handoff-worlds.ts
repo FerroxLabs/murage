@@ -34,6 +34,8 @@ export interface Knobs {
   failStart?: string;
   /** the refusal code the failed start carries (Murage's own refusals do: not_reachable, archived, ...) */
   failStartCode?: string;
+  /** the error the failed start wraps as its `cause` (dispatch preparation re-wraps a sign-in refusal this way) */
+  failStartCause?: unknown;
 }
 
 export type Origin = "owner" | "room";
@@ -62,7 +64,7 @@ export function ownerWorld(origin: Origin = "owner") {
     fenced: (botId: string) => knobs.fenced?.has(botId) === true,
     destinationFor: ({ toBotId, sourceThreadId, executionAudience }) => knobs.destination ?? audienceTask(store, toBotId, threadHumanPrincipal(sourceThreadId), executionAudience ?? null)?.threadId,
     startTurn: async (_botId: string, text: string, turn: HandoffTurnOptions) => {
-      if (knobs.failStart) throw Object.assign(new Error(knobs.failStart), knobs.failStartCode ? { code: knobs.failStartCode } : {});
+      if (knobs.failStart) throw Object.assign(new Error(knobs.failStart), knobs.failStartCode ? { code: knobs.failStartCode } : {}, knobs.failStartCause !== undefined ? { cause: knobs.failStartCause } : {});
       const run = turn.delegationRun;
       rememberRun(run);
       knobs.beforeStamp?.();

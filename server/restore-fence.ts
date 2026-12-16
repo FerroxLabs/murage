@@ -90,14 +90,16 @@ export const RESTORE_FENCED_STORES: readonly RestoreFencedStore[] = [
   { store: "phone push notifications", medium: "sqlite", tables: ["push_events"], mode: "dropped", consumers: ["push sender"], note: "held and pending notifications are dropped: they describe requests that no longer wait",
     proof: ["SELECT COUNT(*) AS n FROM push_events WHERE state IN ('held','pending')"] },
   { store: "phone push relay removals", medium: "sqlite", tables: ["push_relay_removals"], mode: "held", consumers: ["relayRemovalSweeper", "dueRelayRemovals"],
-    note: "a removal owed to the relay is quarantined with a restore hold and not invoked; the owner's own device removal after the restore (enqueueRelayRemoval) releases it" },
+    note: "a removal owed to the relay for a binding still here is quarantined with a restore hold and not invoked; the owner's own device removal after the restore (enqueueRelayRemoval) releases it. A removal whose binding is gone is not held (dueRelayRemovals returns it): only the owner's own revoke of a binding this install already deleted, so it is finished" },
   // 1.0.9 bot calls (design BOT-CALLS-109 5.9): nothing rings until the owner re-arms with the current restore generation
   { store: "bot calls", medium: "sqlite", tables: ["bot_calls", "bot_call_sessions"], mode: "terminalized", consumers: ["boot reconcile", "call deadline timer", "answer route"],
     note: "intents not done end done(restored) with the active slot freed; open call sessions end 'restore'",
     proof: ["SELECT COUNT(*) AS n FROM bot_calls WHERE state <> 'done'", "SELECT COUNT(*) AS n FROM bot_call_sessions WHERE ended_at IS NULL"] },
-  { store: "connected-app triggers", medium: "sqlite", tables: ["app_trigger_bindings", "app_event_inbox", "app_event_batches", "app_event_runs"], mode: "paused", consumers: ["AppTriggerDelivery.pollOnce", "AppTriggerDelivery.batchPass", "AppTriggerDelivery.runPass"],
-    note: "every live binding needs a fresh owner review; unstarted runs are cancelled, a run that may have started keeps Review outcome and is never resubmitted; open batches close and ready events are kept as stale",
-    proof: ["SELECT COUNT(*) AS n FROM app_trigger_bindings WHERE sync_state NOT IN ('needs_review','deleting','deleted')", "SELECT COUNT(*) AS n FROM app_event_runs WHERE state IN ('sealed','budget_wait','reserved','starting','running')", "SELECT COUNT(*) AS n FROM app_event_inbox WHERE disposition='ready'"] },
+  { store: "connected-app triggers", medium: "sqlite", tables: ["app_trigger_bindings", "app_event_inbox", "app_event_batches", "app_event_runs", "app_origin_threads", "app_event_turns"], mode: "paused", consumers: ["AppTriggerDelivery.pollOnce", "AppTriggerDelivery.batchPass", "AppTriggerDelivery.runPass"],
+    note: "every live binding needs a fresh owner review; unstarted runs are cancelled, a run that may have started keeps Review outcome and is never resubmitted; open batches close and ready events are kept as stale; origin rows are kept, so the guard stays shut, and open turn rows are closed; fenced runs owe no result card",
+    proof: ["SELECT COUNT(*) AS n FROM app_trigger_bindings WHERE sync_state NOT IN ('needs_review','deleting','deleted')", "SELECT COUNT(*) AS n FROM app_event_runs WHERE state IN ('sealed','budget_wait','reserved','starting','running')", "SELECT COUNT(*) AS n FROM app_event_inbox WHERE disposition='ready'", "SELECT COUNT(*) AS n FROM app_event_turns WHERE closed_at IS NULL"] },
+  { store: "results chat routes", medium: "sqlite", tables: ["event_result_routes"], mode: "held", consumers: ["EventResults.deliver", "runResultPass"],
+    note: "a route keeps its chat and epoch across a restore; a result is written only after the chat passes the ownership check again, and a restored run owes no card (fenced runs end done)" },
   { store: "call admissions owed", medium: "sqlite", tables: ["bot_call_owed"], mode: "dropped", consumers: ["drainOwed"], note: "owed call admissions are dropped: the facts they name happened before the backup",
     proof: ["SELECT COUNT(*) AS n FROM bot_call_owed"] },
   { store: "call rules", medium: "sqlite", tables: ["bot_call_rules"], mode: "paused", consumers: ["call admission", "decide()"],
@@ -115,7 +117,7 @@ export const RESTORE_FENCED_STORES: readonly RestoreFencedStore[] = [
   { store: "bots.json and groups.json held continuations", medium: "json", files: ["bots.json", "groups.json"], mode: "held", consumers: ["drainHeldContinuations", "roomDispatcher.ready", "held-continuation retry"],
     note: "every held continuation is recovery-held with the restore generation; only the owner's retry after the restore releases it, never when its card was dismissed" },
   { store: "bots.json and groups.json busy flags, tasks", medium: "json", files: ["bots.json", "groups.json"], mode: "cleared", consumers: ["turn start"], note: "busy/working cleared, auto-approve and resume cursors reset" },
-  { store: "routines.json and routine run journal", medium: "json", files: ["routines.json", "routine-runs.json"], mode: "paused", consumers: ["routine scheduler"], note: "routines disabled; non-terminal runs cancelled" },
+  { store: "routines.json and routine run journal", medium: "json", files: ["routines.json", "routine-runs.json"], mode: "paused", consumers: ["routine scheduler"], note: "routines disabled; non-terminal runs cancelled; a run the restore cancels owes no Results chat card (routines.ts eventResultsOwed ends it done), a settled run keeps its owed result" },
   { store: "calendar-calls.json", medium: "json", files: ["calendar-calls.json"], mode: "paused", consumers: ["calendar scheduler"], note: "nextRunAt cleared" },
   { store: "webhooks.json", medium: "json", files: ["webhooks.json"], mode: "disabled", consumers: ["webhook receiver"], note: "disabled, verification pending, secrets replaced" },
   { store: "delegations.json (1.0.1 queue file), browser-cleanups.json, staged skill writes", medium: "json", files: ["delegations.json", "browser-cleanups.json"], mode: "quarantined", consumers: ["delegation recovery", "browser cleanup", "skill staging"], note: "moved to recovery-quarantine as evidence" },
@@ -127,9 +129,11 @@ export const RESTORE_FENCED_STORES: readonly RestoreFencedStore[] = [
 /** Tables with a state/status/stage column that hold no pending or resumable work, with the reason. */
 export const RESTORE_NOT_PENDING_WORK: Readonly<Record<string, string>> = Object.freeze({
   restore_holds: "the fence's own record",
+  push_removal_receipts: "a phone removal's receipt (mobile-push-store.ts): a record read by Check again; the relay removal it describes is owed in push_relay_removals, which is fenced above",
   send_restore_generation: "the current restore token",
   owner_deleted_threads: "a deletion record",
   flux_mem_owed: "Flux Memory forgets owed for conversations and bots the owner deleted (flux-memory-forget.ts): each row names a deleted conversation or bot, so the worker resumes it after a restore; it starts no bot work",
+  flux_mem_forget_msg: "Flux Memory forgets by id owed for single messages the owner forgot (flux-memory-forget.ts): the worker resumes them after a restore; it starts no bot work",
   flux_mem_tombstone: "Flux Memory tombstones: conversations and bot spaces never captured again; a record, not work",
   flux_mem_used: "where each Flux Memory capture went (flux-memory-spaces.ts); a record, not work",
   flux_mem_receipt: "Flux Memory capture receipts, read only by an owed forget; a record, not work",
@@ -222,9 +226,14 @@ export function fenceRestoredSql(db: DatabaseSync, generation: string): Array<{ 
     if (apps.runs > 0) notes.push({ component: "messages.db", action: `${apps.runs} connected-app run(s) that had not finished were stopped by the restore; nothing was sent again` });
   }
   if (hasTable(db, "push_relay_removals")) {
-    let kept = 0;
-    for (const row of db.prepare("SELECT binding_id AS id FROM push_relay_removals").all() as Array<{ id: string }>) { holdForRestore(db, "push_relay_removal", row.id, generation); kept++; }
+    let kept = 0, finishing = 0;
+    const bound = hasTable(db, "push_bindings") ? db.prepare("SELECT 1 FROM push_bindings WHERE binding_id=?") : null;
+    for (const row of db.prepare("SELECT binding_id AS id FROM push_relay_removals").all() as Array<{ id: string }>) {
+      holdForRestore(db, "push_relay_removal", row.id, generation);
+      if (bound?.get(row.id)) kept++; else finishing++;
+    }
     if (kept > 0) notes.push({ component: "messages.db", action: `${kept} phone device removal(s) owed to the relay were kept on hold: remove the device again to finish them` });
+    if (finishing > 0) notes.push({ component: "messages.db", action: `${finishing} phone device removal(s) you made before this backup will be finished, so those phones stay removed` });
   }
   if (hasTable(db, "image_operations")) {
     let kept = 0;

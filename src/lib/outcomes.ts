@@ -5,6 +5,7 @@
 // small hook. A tap records at once; details and Undo come after it.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/state/store";
+import { t } from "@/lib/i18n";
 import type { OutcomeAnswer, OutcomeKind, OutcomeView } from "../../shared/outcome-choices";
 
 const key = () => `outcome-${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
@@ -69,11 +70,24 @@ function useOutcomesOf(botIds: readonly string[], threadId: string, busy: boolea
   current.current = { ids, threadId };
   const stored = useRef(onStored);
   stored.current = onStored;
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (keepOnFailure = false) => {
     const lists = await Promise.allSettled(botIds.map(id => fetchOutcomes(id, threadId)));
+    const landed = lists.every(list => list.status === "fulfilled");
+    if (current.current.ids !== ids || current.current.threadId !== threadId || (keepOnFailure && !landed)) return false;
     // A read that failed leaves that bot's marks out: an empty list is the honest fallback.
-    if (current.current.ids === ids && current.current.threadId === threadId) setRows(lists.flatMap(list => (list.status === "fulfilled" ? list.value : [])));
+    setRows(lists.flatMap(list => (list.status === "fulfilled" ? list.value : [])));
+    return landed;
   }, [botIds, ids, threadId]);
+  // A change to a mark that changed elsewhere (409 REVISION_CONFLICT): the marks are read again and the line says so only once that
+  // read landed; the server's "Refresh and try again" never shows, as the chat has no Refresh (SE33). A failed read keeps the marks shown and
+  // gets the plain failed line.
+  const patch = useCallback(async (outcome: OutcomeView, body: Record<string, unknown>) => {
+    try { return await send("PATCH", `${base(outcome.botId)}/${encodeURIComponent(outcome.id)}`, { ...body, expectedRevision: outcome.revision }); }
+    catch (error) {
+      if ((error as { body?: { code?: unknown } } | null)?.body?.code !== "REVISION_CONFLICT") throw error;
+      throw Object.assign(new Error(await refresh(true) ? t("learningScreen.error.changed") : ""), { status: 409 });
+    }
+  }, [refresh]);
   useEffect(() => { setRows([]); }, [ids, threadId]);
   useEffect(() => { if (!busy) void refresh(); }, [refresh, busy]);
 
@@ -92,21 +106,21 @@ function useOutcomesOf(botIds: readonly string[], threadId: string, busy: boolea
         return next;
       },
       details: async (outcome, details) => {
-        const next = await send("PATCH", `${base(outcome.botId)}/${encodeURIComponent(outcome.id)}`, { ...details, expectedRevision: outcome.revision });
+        const next = await patch(outcome, { ...details });
         put(next);
         return next;
       },
       undo: async outcome => {
-        await send("PATCH", `${base(outcome.botId)}/${encodeURIComponent(outcome.id)}`, { revoke: true, expectedRevision: outcome.revision });
+        await patch(outcome, { revoke: true });
         setRows(list => list.filter(row => row.id !== outcome.id));
       },
       answer: async (outcome, answer) => {
-        const next = await send("PATCH", `${base(outcome.botId)}/${encodeURIComponent(outcome.id)}`, { answer, expectedRevision: outcome.revision });
+        const next = await patch(outcome, { answer });
         if (answer === "not-yet") { setRows(list => list.filter(row => row.id !== outcome.id)); return undefined; }
         put(next);
         stored.current?.();
         return next;
       },
     };
-  }, [rows, botIds, threadId, put]);
+  }, [rows, botIds, threadId, put, patch]);
 }

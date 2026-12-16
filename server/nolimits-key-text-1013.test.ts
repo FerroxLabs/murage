@@ -376,6 +376,23 @@ describe("the asked line (3.7)", () => {
   });
 });
 
+it.each([
+  ["unattended", { unattended: true }],
+  ["local computer", { scope: "local-computer" }],
+] as const)("logs the fixed protected-read class for %s", (name, context) => {
+  const info = vi.spyOn(console, "info").mockImplementation(() => undefined);
+  const marker = "fixture-input-private";
+  const text = `cat ${marker}/.env`;
+  const bot = { ...ASK, id: `key-text-log-${name.replace(" ", "-")}` };
+  const verdict = shell(bot, text, context);
+  const lines = info.mock.calls.map(([line]) => String(line));
+  info.mockRestore();
+
+  expect(verdict).toMatchObject({ approve: null, source: "sensitive-guard" });
+  expect(lines).toEqual([expect.stringMatching(/held=key-row suppressed=0 row=env why=path$/)]);
+  expect(lines[0]).not.toContain(marker);
+});
+
 // MAIN RULING 2026-11-13 wipe-only: owner provenance admits these non-wipes;
 // absent provenance and explicit lower choices still prevent that admission.
 describe("admitted owner key-text calls", () => {

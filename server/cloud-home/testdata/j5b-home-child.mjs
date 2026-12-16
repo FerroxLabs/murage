@@ -19,6 +19,7 @@
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { createInterface } from "node:readline";
+import { refreshHomeEventsAckHold } from "../../../deploy/cloud-home/qualify/home-events-harness.mjs";
 
 const CTL = process.env.J5B_CTL;
 const has = name => fs.existsSync(`${CTL}/${name}`);
@@ -78,6 +79,7 @@ syncBuiltinESMExports();
 const he = await import(process.env.J5B_HOME_EVENTS_TS);
 const eventsDir = process.env.MURAGE_HOME_EVENTS_DIR;
 const marker = process.env.J5B_STUCK_MARKER;
+const holdMarker = process.env.MURAGE_HOME_EVENTS_HOLD_ACK;
 const out = value => process.stdout.write(JSON.stringify(value) + "\n");
 
 const commands = {
@@ -93,6 +95,7 @@ createInterface({ input: process.stdin }).on("line", line => {
   let command;
   try { command = JSON.parse(line); } catch { out({ error: "bad_command" }); return; }
   if (command.cmd === "exit") process.exit(0);
+  refreshHomeEventsAckHold(holdMarker);
   Promise.resolve().then(() => commands[command.cmd](command)).then(value => out({ ok: true, ...value }), error => out({ ok: false, error: String(error && error.code || error) }));
 });
 out({ ready: true });

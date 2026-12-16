@@ -10,7 +10,7 @@ import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { removeTempDirSync } from "../testing/cleanup.ts";
-import { LOG_SUFFIXES, MOVED_SUFFIXES, prepareIndexOpen, quarantineIndex, removeIndexQuarantines, removeStopMarker } from "./index-quarantine.ts";
+import { LOG_SUFFIXES, MOVED_SUFFIXES, prepareIndexOpen, quarantineIndex, indexQuarantines, removeStopMarker } from "./index-quarantine.ts";
 import { IndexWalWriter, MEMW_C_BYTES, MEMW_W_STEP_BYTES, openIndexWal, readSidecar, WalStop, walTestHooks, writeSidecar, type ChargeTransport, type OpenedIndexWal, type OpenRuleOptions } from "./index-wal.ts";
 
 class Exited extends Error { constructor(readonly code: number) { super(`exit ${code}`); } }
@@ -164,7 +164,7 @@ it("M-MOVE: MOVED_SUFFIXES is LOG_SUFFIXES minus -walstop; quarantineIndex leave
   expect(r.verdict).toMatchObject({ state: "stopped" });
   expect(markerStamp(path)).toEqual(m);
   close(r);
-  expect(removeIndexQuarantines(path).removed.sort()).toEqual(["", ...MOVED_SUFFIXES].map(s => `${basename(aside)}${s}`).sort());
+  expect(indexQuarantines(path).sort()).toEqual(["", ...MOVED_SUFFIXES].map(s => `${basename(aside)}${s}`).sort());
   if (process.platform !== "win32") {
     const p2 = fresh();
     writeFileSync(`${p2}.target`, "");

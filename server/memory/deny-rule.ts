@@ -21,6 +21,13 @@ import { AUDIENCE_COALESCED } from "./lineage-types.ts";
 export const DENY_POINT = "memory_deny_point";
 /** Explicit object rows (1.0.22: memory_deny_memory). */
 export const DENY_OBJECT = "memory_deny_object";
+/** memfinal (MAIN-RULING 2026-11-29T00:45Z (2)): the reason of the point row a Forget writes at a message line whose own source a sibling
+ * memory still rests on (revoke-commit.ts seedForgetSupport, forget-siblings.ts). It is a full mark of the line for every reader and every
+ * rule (the door, the ranges, what later turns inherit, copies of the line under other source ids) with ONE exception: it does not withhold
+ * the line's own message source (`message:<thread>:<message>`), so the sibling memory resting on other bytes of it stays readable. What
+ * rests on the forgotten memory's own bytes of that source is refused at the read (forget-siblings.ts holdsForgottenWords). */
+export const KEPT_LINE = "forget-kept";
+const NOT_KEPT_SOURCE = `NOT (dzp.reason='${KEPT_LINE}' AND dzs.id='message:'||dzs.thread_id||':'||dzs.message_id)`;
 /** Most raw rows one arm of a rule read returns; past it the caller's answer is "unknown" (-1), as the explicit-row reads do past 256. */
 export const RULE_READ_LIMIT = 256;
 
@@ -33,7 +40,7 @@ const armOf = (sql: string, capped: boolean) => capped ? `SELECT revoke_id FROM 
 /** The revoke ids (column revoke_id, one row per mark) that withhold source `source` (an SQL expression) through its anchor line. */
 export function anchorRevokesSql(source: string, capped = true): string {
   const arm = (sql: string) => armOf(sql, capped);
-  return `${arm(`SELECT dzp.revoke_id FROM ${ANCHOR} CROSS JOIN ${DENY_POINT} dzp ON dzp.thread_id=dzs.thread_id AND dzp.lsn=dzl.lsn WHERE dzs.id=${source} AND dzp.reason<>'hide-reply'`)}
+  return `${arm(`SELECT dzp.revoke_id FROM ${ANCHOR} CROSS JOIN ${DENY_POINT} dzp ON dzp.thread_id=dzs.thread_id AND dzp.lsn=dzl.lsn WHERE dzs.id=${source} AND dzp.reason<>'hide-reply' AND ${NOT_KEPT_SOURCE}`)}
     UNION ALL ${arm(`SELECT dzg.revoke_id FROM ${ANCHOR} CROSS JOIN memory_deny_range dzg ON dzg.thread_id=dzs.thread_id AND dzg.from_lsn<dzl.lsn AND dzl.turn_lsn<dzg.until_turn_lsn WHERE dzs.id=${source} AND dzl.turn_lsn IS NOT NULL`)}`;
 }
 /** The revoke ids that withhold record `id` at `version` (SQL expressions; version null = every version) through an evidence source: the
@@ -43,7 +50,7 @@ export function evidenceRevokesSql(id: string, version: string | null, capped = 
   const ev = `(SELECT DISTINCT source_id AS s,source_revision AS r FROM memory_evidence WHERE record_id=${id}${version === null ? "" : ` AND record_version=${version}`}) dze`;
   const anchor = ANCHOR.replace("memory_sources dzs", `${ev} CROSS JOIN memory_sources dzs ON dzs.id=dze.s`);
   return `${arm(`SELECT dzo.revoke_id FROM ${ev} CROSS JOIN ${DENY_OBJECT} dzo ON dzo.kind='source' AND dzo.id=dze.s AND dzo.version IN (0,dze.r)`)}
-    UNION ALL ${arm(`SELECT dzp.revoke_id FROM ${anchor} CROSS JOIN ${DENY_POINT} dzp ON dzp.thread_id=dzs.thread_id AND dzp.lsn=dzl.lsn WHERE dzp.reason<>'hide-reply'`)}
+    UNION ALL ${arm(`SELECT dzp.revoke_id FROM ${anchor} CROSS JOIN ${DENY_POINT} dzp ON dzp.thread_id=dzs.thread_id AND dzp.lsn=dzl.lsn WHERE dzp.reason<>'hide-reply' AND ${NOT_KEPT_SOURCE}`)}
     UNION ALL ${arm(`SELECT dzg.revoke_id FROM ${anchor} CROSS JOIN memory_deny_range dzg ON dzg.thread_id=dzs.thread_id AND dzg.from_lsn<dzl.lsn AND dzl.turn_lsn<dzg.until_turn_lsn WHERE dzl.turn_lsn IS NOT NULL`)}`;
 }
 /** The reader class of a mark: a content reader (the owner's chat, memory recall) skips audience-only revokes and the coalesced audience

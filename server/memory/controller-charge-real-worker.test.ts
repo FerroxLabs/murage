@@ -1,76 +1,82 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// MEMW WP2a charge handler (r3.2.2 D1, r3.2.6 A2'): a REAL helper process opens its index through a charged open check, and the real
-// controller's charge handler is the only thing that can answer it. The ack names the charge's (helperRunId, fileId, attempt) and says
-// granted. Kill: with the handler removed the open charge is never answered, so the helper never reports `initialised`. Controls: a
-// controller still inside its start hold refuses (no `initialised` either); one past the hold grants (`initialised`).
-import {fixtureHelperPermits} from "./testing/helper-permits.ts";
-import { fork, type ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+// The production controller and its real helper agree on the opening checkpoint charge's identity.
+// MAIN :25558, 918340aea0 and b15fd9d34f retired the helper boot grant and time-based refusal.
+import type { ChildProcess, ForkOptions } from "node:child_process";
+import { mkdirSync } from "node:fs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase } from "../database.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { setMemoryMode } from "./repository.ts";
-import { CHARGE_START_HOLD_MS, MemoryWorkerController } from "./worker-controller.ts";
+import { MemoryWorkerController } from "./worker-controller.ts";
 
 type Msg = { type: string; [key: string]: unknown };
-type Internals = { onWorkerMessage(child: unknown, message: unknown): void; workerBytes: number };
-const manifest = JSON.parse(readFileSync(resolve("shared/memory-model-manifest.json"), "utf8"));
-let controller: MemoryWorkerController, internals: Internals, child: ChildProcess | null = null, root = "", realNow: () => number;
+const fixture = vi.hoisted(() => ({ seen: [] as Msg[], acks: [] as Msg[], debits: [] as number[], before: 0, stderr: "", invalid: false }));
+vi.mock("node:child_process", async original => {
+  const actual = await original<typeof import("node:child_process")>();
+  return { ...actual, fork(file: string, args: string[], options: ForkOptions): ChildProcess {
+    const child = actual.fork(file, args, options);
+    child.stderr!.on("data", data => { fixture.stderr = (fixture.stderr + data).slice(-2000); });
+    child.on("message", (message: Msg) => {
+      fixture.seen.push({ ...message });
+      if (message.type === "charge") {
+        fixture.before = workerBytes();
+        if (fixture.invalid) message.bytes = -1;
+      }
+    });
+    child.send = new Proxy(child.send, { apply(send, receiver, args) {
+      const message = args[0] as Msg;
+      if (message.type === "charge-ack") {
+        fixture.acks.push(message);
+        fixture.debits.push(workerBytes() - fixture.before);
+      }
+      return Reflect.apply(send, receiver, args);
+    } });
+    return child;
+  } };
+});
 
+let controller: MemoryWorkerController;
 beforeEach(() => {
-  closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); setMemoryMode("capture");
-  root = mkdtempSync(join(tmpdir(), "memw-charge-real-"));
-  realNow = performance.now.bind(performance);
-  controller = new MemoryWorkerController();
-  internals = controller as unknown as Internals;
+  closeDatabase();
+  removeTempDirSync(DATA_DIR);
+  mkdirSync(DATA_DIR, { recursive: true });
+  setMemoryMode("active");
+  fixture.seen = [];
+  fixture.acks = [];
+  fixture.debits = [];
+  fixture.stderr = "";
+  fixture.invalid = false;
+  controller = new MemoryWorkerController({ startHoldMs: 0 });
 });
-afterEach(async () => {
-  vi.restoreAllMocks();
-  child?.kill("SIGKILL"); child = null;
-  await controller.stop().catch(() => {}); closeDatabase(); removeTempDirSync(root);
-});
+afterEach(async () => { await controller.stop(); closeDatabase(); });
 
-/** Start a real helper, hand each charge it sends to the controller's handler, and report what it said. */
-async function run(pastHold: boolean, waitMs: number) {
-  if (pastHold) vi.spyOn(performance, "now").mockImplementation(() => realNow() + CHARGE_START_HOLD_MS);
-  const permits=fixtureHelperPermits();
-  const helper = fork(resolve("server/memory/worker.ts"), [], { execArgv: ["--experimental-strip-types", "--no-warnings"], stdio: ["ignore", "ignore", "pipe", "ipc"], env:permits.env });
-  permits.attach(helper);
-  child = helper;
-  const seen: Msg[] = [];
-  let stderr = "";
-  helper.stderr!.on("data", data => { stderr = (stderr + data).slice(-2000); });
-  helper.on("message", message => {
-    const m = message as Msg; seen.push(m);
-    if (m.type === "charge") internals.onWorkerMessage(helper, m);
-  });
-  await vi.waitFor(() => expect(seen.some(m => m.type === "ready")).toBe(true), { timeout: 30_000 });
-  const authority = new DatabaseSync(join(root, "authority.db"));
-  authority.exec("CREATE TABLE memory_meta(id INTEGER PRIMARY KEY, policy_revision INTEGER, deletion_epoch INTEGER, data_revision INTEGER); INSERT INTO memory_meta VALUES(1,1,1,1); CREATE TABLE memory_records(scope_id TEXT, id TEXT, version INTEGER, state TEXT)");
-  authority.close();
-  helper.send({ type: "init", indexPath: join(root, "index.db"), authorityPath: join(root, "authority.db"), modelDirectory: join(root, "model"), manifest });
-  const until = Date.now() + waitMs;
-  while (Date.now() < until && !seen.some(m => m.type === "initialised")) await new Promise(r => setTimeout(r, 50));
-  return { seen, stderr };
+const charges = () => fixture.seen.filter(event => event.type === "charge");
+const initialised = () => fixture.seen.some(event => event.type === "initialised");
+const workerBytes = () => (controller as unknown as { workerBytes: number }).workerBytes;
+async function start() {
+  controller.start();
+  controller.warmForIntent();
+  await vi.waitFor(() => expect(charges().length, fixture.stderr).toBeGreaterThan(0), { timeout: 15_000 });
+  return charges()[0]!;
 }
 
 it("a real helper's open charge is granted by the controller's handler, and the ack names the charge", async () => {
-  const { seen, stderr } = await run(true, 20_000);
-  const charge = seen.find(m => m.type === "charge");
-  expect(charge, stderr).toBeDefined();
-  expect(typeof charge!.helperRunId).toBe("string");
-  expect(seen.some(m => m.type === "initialised"), stderr).toBe(true);
-  expect(internals.workerBytes).toBeGreaterThanOrEqual(0);
+  const charge = await start();
+  expect(charge).toMatchObject({ opening: true, helperRunId: expect.any(String), fileId: expect.any(String), attempt: expect.any(Number) });
+  expect(fixture.acks[0]).toEqual({ type: "charge-ack", helperRunId: charge.helperRunId, fileId: charge.fileId, attempt: charge.attempt, granted: true });
+  await vi.waitFor(() => expect(initialised(), fixture.stderr).toBe(true), { timeout: 20_000 });
+  expect(fixture.debits).toEqual(charges().map(message => Number(message.bytes)));
 }, 60_000);
 
-it("control: inside the start hold the handler refuses, and the helper does not open", async () => {
-  const { seen } = await run(false, 6_000);
-  expect(seen.some(m => m.type === "charge")).toBe(true);
-  expect(seen.some(m => m.type === "initialised")).toBe(false);
+it("control: an invalid open charge is refused, and the helper still owes the open check", async () => {
+  fixture.invalid = true;
+  const charge = await start();
+  expect(fixture.acks[0]).toEqual({ type: "charge-ack", helperRunId: charge.helperRunId, fileId: charge.fileId, attempt: charge.attempt, granted: false });
+  await vi.waitFor(() => expect(charges().length, fixture.stderr).toBeGreaterThan(1), { timeout: 10_000 });
+  expect(fixture.acks.every(event => event.granted === false)).toBe(true);
+  expect(initialised()).toBe(false);
+  expect(fixture.debits).toEqual(charges().map(() => 0));
 }, 60_000);

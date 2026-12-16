@@ -36,6 +36,12 @@ export type GoalFailure =
 export type GoalOutcome = ({ ok: true; goal: ProjectGoal }) | GoalFailure;
 
 const notAllowed = (reason: string): GoalFailure => ({ ok: false, error: "not_allowed", reason });
+/** An old goal's Approve plan or Send back (the Inbox goal rows) with no lead in the project. It names no lead to pick
+ * (SU01/SU02, MAIN-RULING 2026-12-15T20:06Z: 1.0.26 retires goals; the lead is not a goal control any more). */
+export const NO_LEAD_LINE = "This goal's lead is not in this project, so its work can't go on.";
+/** Resume of a project whose old goal cannot go on (no lead member, or the board off). Names no lead to pick and no board to turn on
+ * (SU01/SU02, MAIN-RULING 2026-12-15T20:06Z). */
+export const OLD_GOAL_STUCK_LINE = "This project's goal from before the update can't go on, so the project stays paused.";
 const invalid = (reason: string): GoalFailure => ({ ok: false, error: "invalid", reason });
 const notFound = (reason: string): GoalFailure => ({ ok: false, error: "not_found", reason });
 
@@ -195,7 +201,7 @@ export function startProjectGoal(
   createDefaultGoalBudget(db, { groupId: goal.groupId, goalId: goal.id, tz: input.tz, now: input.now });
   writeGoal(db, goal.id, { state: "planning", started_at: input.now, state_reason: null });
   const after = projectGoalById(db, goal.id)!;
-  goalActivity(db, after, "goal_state", "owner", input.now, { from: "draft", to: "planning" });
+  goalActivity(db, after, "goal_state", "owner", input.now, { from: "draft", to: "planning", app: LIVE_IN_1026 });
   return { ok: true, goal: after };
 }
 
@@ -233,7 +239,7 @@ export function approveProjectPlan(db: DatabaseSync, input: { actor?: ProjectAct
   // the re-queued runs return to the lead: never queue one under a blank
   // lead or one that is not a member (round 19), and refuse before any write
   const leadBotId = projectSettingsFor(db, goal.groupId)?.leadBotId;
-  if (requeue.length && (!leadBotId || !input.memberIds.includes(leadBotId))) return notAllowed("Pick a lead first.");
+  if (requeue.length && (!leadBotId || !input.memberIds.includes(leadBotId))) return notAllowed(NO_LEAD_LINE);
   for (const { card, previous } of requeue) {
     const queued = enqueueCardRun(db, {
       cardId: card.id, actor: { kind: "lead", botId: leadBotId!, lineage: inheritedRequestLineage(previous) }, now: input.now,
@@ -330,7 +336,7 @@ export function sendProjectGoalBack(
   if (note.length < 1 || note.length > 500) return invalid("Say what to change, in at most 500 characters.");
   const settings = projectSettingsFor(db, goal.groupId)!;
   const lead = settings.leadBotId;
-  if (!lead) return notAllowed("Pick a lead first.");
+  if (!lead) return notAllowed(NO_LEAD_LINE);
   writeGoal(db, goal.id, { state: "working" });
   const card = createProjectCard(db, {
     groupId: goal.groupId, title: note.slice(0, 120), description: note, goalId: goal.id,
@@ -363,6 +369,10 @@ export function pauseProjectGoal(
   return { ok: true, goal: after };
 }
 
+/** Marks the owner's start or resume made by 1.0.26 or later, the step that begins a goal's live run, so the update's step 0
+ * (project-updates.ts) leaves that run going; a start or resume made back on 1.0.25 has no mark, and the next update pauses the goal again. */
+export const LIVE_IN_1026 = "1.0.26";
+
 /** O: resume. working again, or planning when the goal has no cards. Refused
  * while a budget is paused, the project's run_state is paused, the lead is
  * off, not set or not one of `memberIds` (round 15, required round 16), or
@@ -384,7 +394,7 @@ export function resumeProjectGoal(db: DatabaseSync, input: { actor?: ProjectActo
   const next = hasCards ? "working" : "planning";
   writeGoal(db, goal.id, { state: next, state_reason: null, no_progress: 0 });
   const after = projectGoalById(db, goal.id)!;
-  goalActivity(db, after, "goal_state", "owner", input.now, { from: "paused", to: next });
+  goalActivity(db, after, "goal_state", "owner", input.now, { from: "paused", to: next, app: LIVE_IN_1026 });
   return { ok: true, goal: after };
 }
 

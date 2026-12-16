@@ -1,8 +1,10 @@
 import { learningDeletionEpoch } from "./deny.ts";
+import { sourcesOfForgottenItems } from "./forget-siblings.ts";
 import { PIP_ALL_KINDS_SQL } from "./pip-kinds.ts";
 import { isLearnableSource } from "./learnable.ts";
 import { recordLearningEvent } from "./learning-ledger.ts";
 import { learningSourceBot,learningWriteDecision,learningEvidenceScopes } from "./learning-guard.ts";
+import { holdsForgottenPhrase } from "./forgotten-phrases.ts";
 import { withBotLearningFolder } from "./learning-folder.ts";
 import { readMemoryEvolutionPolicy } from "./evolution-policy.ts";
 import { createHash, randomUUID } from "node:crypto";
@@ -14,11 +16,15 @@ import type { DatabaseSync } from "node:sqlite";
 import { activateGroundedMemory } from "./automatic-learning.ts";
 import { readMemoryLearning } from "./learning-policy.ts";
 import { threadCheckpointId, unsettledIntention } from "./checkpoints.ts";
-import { THREAD_MARKERS, threadDebtMarker } from "./checkpoint-debt.ts";
-import { LineageAllowance, prepareLineageCache, sourceIsWithheldMessage, sourceAwaitsProof } from "./replay-lineage.ts";
+import { OWNER_CHECKPOINT_DISPOSED, THREAD_MARKERS, threadDebtMarker } from "./checkpoint-debt.ts";
+import { LineageAllowance, prepareLineageCache, sendReplaySchema, sourceIsWithheldMessage, sourceAwaitsProof } from "./replay-lineage.ts";
 import { enqueueProcedureCorrectionReview } from "./procedure-review.ts";
 import { revokeRecordDisclosures } from "./revocation.ts";
 import { heldStep } from "../observe.ts";
+import { isBgDeferred } from "../bg-admission.ts";
+import { ioGrantSnapshot } from "../io-meter.ts";
+import { ioBudget } from "../io-budget.ts";
+import { logSwallowed } from "./worker-log.ts";
 import { denyLookup, lineageLive, memoryLookup } from "./deny-read.ts";
 import { memoryRefKey, type LineageVerdict } from "./lineage-types.ts";
 import { inheritEdge } from "./revoke-commit.ts";
@@ -29,6 +35,7 @@ import { ensureScope } from "./policy.ts";
 import { memoryState } from "./repository.ts";
 import { evidenceEmailDerived } from "./email-derived.ts";
 import { fenceEmailDerived } from "../email/external-marks.ts";
+import { memcoreOn } from "../memcore/door.ts";
 
 type Handle={sourceId:string;revision:number;startByte:number;endByte:number};
 /** Write-time (S4): what the consolidator may read of a source now. The source by its marks (deny_memory, tombstones, denied place, the
@@ -50,8 +57,15 @@ const hash=(text:string)=>createHash("sha256").update(text).digest("hex");
 const CHECKPOINT_BOUNDED_COVER=64,BOUNDED_RANGE=4096;
 /** The controller's roll covers at most this many owed jobs per transaction (FABLE/ASTRA memv2-E-fable e61c79df49 High, the same roll here:
  * one transaction over a whole backlog could pass the background write grant, io-budget.ts, roll back in full and be retried for ever).
- * A larger debt is rolled oldest first, one chunk per pass, the thread's marker kept for the rest (CHECKPOINT_CHUNK_REASON). */
+ * A larger debt is rolled oldest first, one chunk per pass, the thread's marker kept for the rest (CHECKPOINT_CHUNK_REASON).
+ * q1025-ckptchunk: this is the most a chunk covers, not a size it always fits: a long thread's publications spread a chunk's writes over
+ * many pages, and the one native write grant a roll runs under (io-budget.ts, at most 1 MiB charged per WAL frame) refused 512 whole, every
+ * pass. A refused roll halves its thread's next chunk (rollChunks below), down to one job. */
 const CHECKPOINT_ROLL_CHUNK=512;
+/** The chunk the controller's roll covers for a thread (checkpoint family) whose roll the grant refused: half the jobs that roll covered,
+ * kept while that thread's debt is rolled, removed once a roll finishes it (q1025-ckptchunk r3, MAIN-RULING 2026-12-05T01:38:47Z). Other
+ * threads roll CHECKPOINT_ROLL_CHUNK. */
+const rollChunks=new Map<string,number>();
 /** A roll that covered one chunk of a larger debt: committed, the thread still owes, its marker drives the next pass (worker-controller.ts). */
 export const CHECKPOINT_CHUNK_REASON='checkpoint-chunk';
 function completedSource(jobId:string){
@@ -63,7 +77,7 @@ function completedSource(jobId:string){
   if(database().prepare("SELECT 1 FROM memory_tombstones WHERE target_type='source' AND target_id=? AND (revision IS NULL OR revision=?)").get(row.id,row.revision))throw new Error("MEMORY_SOURCE_UNAVAILABLE");
   return row;
 }
-function checkpointEvidence(handle:Handle,scopeId:string,pending?:{checking:boolean},maxPayloadBytes?:number){
+function checkpointEvidence(handle:Handle,scopeId:string,pending?:{checking:boolean;withheldOwners?:Set<string>},maxPayloadBytes?:number){
   const db=database();
   if(maxPayloadBytes!==undefined){
     const size=db.prepare('SELECT octet_length(payload) AS bytes FROM memory_source_versions WHERE source_id=? AND revision=?').get(handle.sourceId,handle.revision);
@@ -75,12 +89,18 @@ function checkpointEvidence(handle:Handle,scopeId:string,pending?:{checking:bool
     AND EXISTS(SELECT 1 FROM memory_jobs j WHERE j.source_id=s.id AND j.source_revision=s.revision AND j.stage='capture' AND j.status='complete'
       AND j.cursor=length(CAST(json_extract(v.payload,'$.text') AS BLOB)))`).get(handle.startByte+1,handle.endByte-handle.startByte,handle.sourceId,handle.revision,scopeId);
   if(!source||source.kind==="turn"||db.prepare("SELECT 1 FROM memory_tombstones WHERE target_type='source' AND target_id=? AND (revision IS NULL OR revision=?)").get(handle.sourceId,handle.revision))return null;
+  // q1024-forgettool r12 real Claude turn (locker): a line kept for a sibling memory after a words forget still holds the forgotten bytes;
+  // a new checkpoint never quotes it (the rule readable.ts applies when it reads one), or X is stored again in an active row
+  if(sourcesOfForgottenItems(db,[handle.sourceId]).size)return null;
   // A cancelled intention is not a completed effect; the same rule governs current recall.
   if((source.kind === "tool-outcome" || source.kind === "activity") && source.outcome === "failed")return null;
   if(unsettledIntention(db,source))return null;
   // A reply withheld from bots (replay-lineage.ts) is not carried forward
   // either: the next checkpoint is rebuilt without it.
-  if(sourceIsWithheldMessage(LineageAllowance.tool(),source))return null;
+  if(sourceIsWithheldMessage(LineageAllowance.tool(),source)){
+    if(source.speaker==="owner"||source.speaker==="user")pending?.withheldOwners?.add(handle.sourceId);
+    return null;
+  }
   // "checking" is a revoke still being marked (a pending window), not a verdict: the roll waits for it (below) instead of dropping this evidence
   const verdict=writetimeSourceState(source);
   if(verdict!=="shown"){if(verdict==="checking"&&pending)pending.checking=true;return null;}
@@ -94,12 +114,46 @@ function checkpointEvidence(handle:Handle,scopeId:string,pending?:{checking:bool
  * Maintains at most four direct original-source references; never summarizes an
  * earlier summary, deletes source evidence, promotes authority, or writes pins.
  */
-export function refreshMemoryCheckpoint(completedJobId:string,options:{maxPayloadBytes?:number}={}){ return heldStep("memory.checkpoint", () => refreshMemoryCheckpointUnheld(completedJobId,options.maxPayloadBytes)); }
-function refreshMemoryCheckpointUnheld(completedJobId:string,maxPayloadBytes?:number):
+export function refreshMemoryCheckpoint(completedJobId:string,options:{maxPayloadBytes?:number}={}){
+  // D4 (lane q1025-memraw-cutover): with the 1.0.25 core switched on no checkpoint is published into the old store, from any caller (the
+  // worker's debt, a debt kept from before the switch, terminal capture, recent catch-up); deferred, so no caller runs the derived work either
+  if(memcoreOn())return {status:'deferred' as const,reason:'memcore-on'};
+  return heldStep("memory.checkpoint", () => refreshMemoryCheckpointUnheld(completedJobId,options.maxPayloadBytes)); }
+function refreshMemoryCheckpointUnheld(completedJobId:string,maxPayloadBytes?:number){
+  // q1025-ckptchunk: a roll the native write grant refused was rolled back whole (io-budget.ts finishGrant). It is logged, never swallowed,
+  // and rethrown as before: the pass ends with one refused write, never a retry under a fresh grant. The thread's next controller roll (its
+  // next pass) covers half the jobs this one did. A bounded roll (never chunked) or a refusal that is not the grant's is unchanged.
+  // without the native meter no grant runs (io-budget.ts beginBgGrant throws first) and nothing here may make a refresh need it (ASTRA r3 pass 1)
+  const grantRefused=()=>{try{return ioGrantSnapshot().refusedWrites;}catch{return null;}};
+  const refused=grantRefused(),roll:{family?:string;covered?:number}={};
+  try{
+    const outcome=rollCheckpoint(completedJobId,maxPayloadBytes,roll);
+    if(maxPayloadBytes===undefined&&roll.family!==undefined&&outcome.reason!==CHECKPOINT_CHUNK_REASON)rollChunks.delete(roll.family);
+    return outcome;
+  }catch(error){
+    if(isBgDeferred(error)&&refused!==null&&grantRefused()!==refused){
+      logSwallowed("capture","MEMORY_CHECKPOINT_CHUNK_REFUSED");
+      if(maxPayloadBytes===undefined&&roll.family!==undefined&&roll.covered!==undefined)rollChunks.set(roll.family,Math.max(1,roll.covered>>1));
+    }
+    throw error;
+  }
+}
+function rollCheckpoint(completedJobId:string,maxPayloadBytes:number|undefined,roll:{family?:string;covered?:number}):
   {status:'deferred';reason:string;checkpointId?:undefined;version?:undefined;covered?:string[]}|{status:'updated'|'unchanged';checkpointId:string;version:number;reason?:undefined;covered?:string[]}{
-  // its evidence is judged inside the transaction: the lineage verdict cache can serve there once it is current
+  // its evidence is judged inside a transaction: the lineage verdict cache can serve there once it is current
   prepareLineageCache();
-  return transaction(db=>{
+  // M20 (MAIN-RULING :21384): the roll is judged first on a read snapshot, where every write statement is refused (ROLL_WRITES). A roll that
+  // writes nothing (evidence still being checked, a revoke's pending window) ends there and never takes the write lock; one that must write
+  // is rolled again whole under the lock, which re-judges what it read. A caller's own transaction keeps its one roll.
+  const db=database();
+  if(!db.isTransaction){
+    db.exec("BEGIN");
+    try{return judge(readOnlyRoll(db));}
+    catch(error){if(error!==ROLL_WRITES)throw error;}
+    finally{if(db.isTransaction)db.exec("ROLLBACK");}
+  }
+  return transaction(judge);
+  function judge(db:DatabaseSync){
     if(!['capture','active'].includes(memoryState().mode))throw new Error('MEMORY_DISABLED');
     if(maxPayloadBytes!==undefined){
       const size=db.prepare('SELECT octet_length(v.payload) AS bytes FROM memory_jobs j JOIN memory_source_versions v ON v.source_id=j.source_id AND v.revision=j.source_revision WHERE j.id=?').get(completedJobId);
@@ -112,20 +166,30 @@ function refreshMemoryCheckpointUnheld(completedJobId:string,maxPayloadBytes?:nu
     /** Where a marker's debt starts: its `from`, never past its own job (a marker whose `from` cannot be read starts at its job). */
     const markerStart=(marker:Record<string,unknown>)=>Number.isSafeInteger(marker.from_at)?Math.min(Number(marker.from_at),Number(marker.at)):Number(marker.at);
     const threadMarkers=readThreadMarkers();
-    const publishedResult=<T extends {status:'updated'|'unchanged'}>(result:T)=>{
-      db.prepare('DELETE FROM memory_scope_bindings WHERE id=?').run('checkpoint-debt:'+completedJobId);
-      if(result.status==='updated'||'covered' in result)for(const marker of threadMarkers)db.prepare('DELETE FROM memory_scope_bindings WHERE id=?').run(marker.id);
-      return result;
+    // M20 (ASTRA r17 High): a debt row is deleted or disposed only when it is there, so a retry of a settled job writes nothing (no write lock)
+    const publishedResult=<T extends {status:'updated'|'unchanged';covered?:string[]}>(result:T,ownWithheld=false)=>{
+      const own='checkpoint-debt:'+completedJobId;
+      if(!ownWithheld&&db.prepare('SELECT 1 FROM memory_scope_bindings WHERE id=?').get(own))
+        db.prepare('DELETE FROM memory_scope_bindings WHERE id=?').run(own);
+      if(result.status==='updated'||'covered' in result)for(const marker of threadMarkers)if(marker.id!==own)
+        db.prepare("DELETE FROM memory_scope_bindings WHERE id=? AND subject_id='checkpoint-pending'").run(marker.id);
+      return ownWithheld?{status:'deferred' as const,reason:'no-current-completed-evidence',covered:result.covered}:result;
     };
     const noCheckpoint=(reason:string)=>{
-      db.prepare("UPDATE memory_scope_bindings SET subject_id='checkpoint-disposition',state='revoked',intent=json_set(intent,'$.disposition',?) WHERE id=? AND subject_type='system' AND subject_id='checkpoint-pending'")
-        .run(reason,'checkpoint-debt:'+completedJobId);
+      if(db.prepare("SELECT 1 FROM memory_scope_bindings WHERE id=? AND subject_type='system' AND subject_id='checkpoint-pending'").get('checkpoint-debt:'+completedJobId))
+        db.prepare("UPDATE memory_scope_bindings SET subject_id='checkpoint-disposition',state='revoked',intent=json_set(intent,'$.disposition',?) WHERE id=? AND subject_type='system' AND subject_id='checkpoint-pending'")
+          .run(reason,'checkpoint-debt:'+completedJobId);
       return {status:'deferred' as const,reason};
     };
     if(!source.thread_id)return noCheckpoint('source-has-no-thread');
     const family=threadCheckpointId(String(source.scope_id),String(source.thread_id));
-    db.prepare('INSERT OR IGNORE INTO memory_checkpoint_heads(family_id,scope_id,thread_id) VALUES(?,?,?)').run(family,source.scope_id,source.thread_id);
-    const head=db.prepare('SELECT * FROM memory_checkpoint_heads WHERE family_id=?').get(family)!;
+    // a bounded roll (terminal.ts) covers at most CHECKPOINT_BOUNDED_COVER jobs and is never chunked: the controller's chunk is not its own
+    const chunk=maxPayloadBytes===undefined?rollChunks.get(family)??CHECKPOINT_ROLL_CHUNK:CHECKPOINT_ROLL_CHUNK;
+    roll.family=family;
+    // the head is written only when the family has none: an existing one is read, so a roll that changes nothing writes nothing
+    const readHead=()=>db.prepare('SELECT * FROM memory_checkpoint_heads WHERE family_id=?').get(family);
+    let head=readHead();
+    if(!head){db.prepare('INSERT INTO memory_checkpoint_heads(family_id,scope_id,thread_id) VALUES(?,?,?)').run(family,source.scope_id,source.thread_id);head=readHead()!;}
     // A head move is a derived selection delta, never an authoritative record
     // edit or a P3c change. Maintenance removes the retired candidate by key.
     const retireCandidate=()=>{
@@ -149,13 +213,16 @@ function refreshMemoryCheckpointUnheld(completedJobId:string,maxPayloadBytes?:nu
       // rechecks the exact publication without retargeting or moving a newer head.
       const record=db.prepare('SELECT scope_id,state FROM memory_records WHERE id=? AND version=?').get(published.record_id,published.record_version);
       const ref={kind:'record' as const,id:String(published.record_id),version:Number(published.record_version),scopeId:String(record?.scope_id??source.scope_id)};
-      const state=record?.state==='active'?memoryLookup(db,[ref],{audience:null}).get(memoryRefKey(ref))?.state??'checking':'withheld';
+      // read on the connection itself, as writetimeSourceState reads: its pending-window summaries and memos are kept per connection, and
+      // the read pass's proxy (readOnlyRoll) is not it (ASTRA :21870). The lookup only reads.
+      const state=record?.state==='active'?memoryLookup(database(),[ref],{audience:null}).get(memoryRefKey(ref))?.state??'checking':'withheld';
       const pending={checking:state==='checking'};
       const handles=db.prepare('SELECT source_id AS sourceId,source_revision AS revision,start_byte AS startByte,end_byte AS endByte FROM memory_evidence WHERE record_id=? AND record_version=? ORDER BY source_id LIMIT 5').all(published.record_id,published.record_version) as unknown as Handle[];
       let current=state==='shown'&&handles.length>0&&handles.length<=4;
       if(current)for(const handle of handles)if(!checkpointEvidence(handle,ref.scopeId,pending,maxPayloadBytes))current=false;
       if(!current){
-        if(!pending.checking){
+        // the head is cleared only while it still names this publication (a newer head is never moved)
+        if(!pending.checking&&head.record_id===published.record_id&&head.record_version===published.record_version){
           const cleared=db.prepare('UPDATE memory_checkpoint_heads SET record_id=NULL,record_version=NULL WHERE family_id=? AND record_id=? AND record_version=?').run(family,published.record_id,published.record_version);
           if(cleared.changes)retireCandidate();
         }
@@ -185,31 +252,43 @@ function refreshMemoryCheckpointUnheld(completedJobId:string,maxPayloadBytes?:nu
       return {status:'deferred' as const,reason:'evidence-checking'};
     // a job whose capture covered all its words (its coverage reaches its total): a failed or name-only tool row's born-complete job
     // covered nothing and never owed the checkpoint
-    const covered=db.prepare(`SELECT j.id,j.rowid AS at,s.id AS source_id,s.revision,s.kind FROM memory_jobs j
+    const covered=db.prepare(`SELECT j.id,j.rowid AS at,s.id AS source_id,s.revision,s.kind,
+      CASE WHEN s.speaker IN ('owner','user') THEN s.message_id END AS owner_message_id FROM memory_jobs j
       JOIN memory_sources s ON s.id=j.source_id AND s.revision=j.source_revision AND s.state='active' AND s.scope_id=? AND s.thread_id=?
       WHERE j.rowid>=? AND j.stage='capture' AND j.status='complete' AND j.id<>? AND json_extract(j.coverage,'$.totalBytes')=j.cursor
       AND NOT EXISTS(SELECT 1 FROM memory_checkpoint_publications p WHERE p.family_id=? AND p.job_id=j.id)
+      AND NOT ${OWNER_CHECKPOINT_DISPOSED}
       AND NOT EXISTS(SELECT 1 FROM memory_tombstones t WHERE t.target_type='source' AND t.target_id=s.id AND (t.revision IS NULL OR t.revision=s.revision))
-      ORDER BY j.rowid LIMIT ?`).all(String(source.scope_id),String(source.thread_id),from,completedJobId,family,maxPayloadBytes===undefined?CHECKPOINT_ROLL_CHUNK+1:CHECKPOINT_BOUNDED_COVER+1);
+      ORDER BY j.rowid LIMIT ?`).all(String(source.scope_id),String(source.thread_id),from,completedJobId,family,maxPayloadBytes===undefined?chunk+1:CHECKPOINT_BOUNDED_COVER+1);
     // the serving thread's bounded roll never takes on an unbounded batch: the controller's roll covers it
     if(maxPayloadBytes!==undefined&&covered.length>CHECKPOINT_BOUNDED_COVER)return {status:'deferred' as const,reason:'evidence-checking'};
-    // The controller's roll of a debt past one chunk: the oldest CHECKPOINT_ROLL_CHUNK owed jobs are rolled as one roll of their own, in job
+    // The controller's roll of a debt past one chunk: the oldest `chunk` owed jobs are rolled as one roll of their own, in job
     // order, so the notes stack as one-by-one rolls would. The asked-for job is in it only when it is older than the chunk's last job (the
     // debt driver asks for the marker's job, often the debt's first); otherwise it is newer than all of them and is rolled in a later pass.
-    const chunked=covered.length>CHECKPOINT_ROLL_CHUNK,nextOwed=chunked?covered[CHECKPOINT_ROLL_CHUNK]!:undefined;
-    if(chunked)covered.length=CHECKPOINT_ROLL_CHUNK;
+    const chunked=covered.length>chunk,nextOwed=chunked?covered[chunk]!:undefined;
+    if(chunked)covered.length=chunk;
+    roll.covered=covered.length;
     const ownRolled=!chunked||ownRowid<Number(covered[covered.length-1]!.at);
-    type Rolled={sourceId:string;revision:number;kind:unknown;rowid:number};
-    const rolled:Rolled[]=covered.map(row=>({sourceId:String(row.source_id),revision:Number(row.revision),kind:row.kind,rowid:Number(row.at)}));
-    if(ownRolled)rolled.push({sourceId:String(source.id),revision:Number(source.revision),kind:source.kind,rowid:ownRowid});
+    type Rolled={jobId:string;sourceId:string;revision:number;kind:unknown;rowid:number;ownerMessageId:unknown};
+    const rolled:Rolled[]=covered.map(row=>({jobId:String(row.id),sourceId:String(row.source_id),revision:Number(row.revision),kind:row.kind,rowid:Number(row.at),ownerMessageId:row.owner_message_id}));
+    if(ownRolled)rolled.push({jobId:completedJobId,sourceId:String(source.id),revision:Number(source.revision),kind:source.kind,rowid:ownRowid,
+      ownerMessageId:source.speaker==='owner'||source.speaker==='user'?source.message_id:null});
     rolled.sort((a,b)=>b.rowid-a.rowid);
-    const readCheck={checking:false};
+    const withheldOwners=new Set<string>();
+    // A job outside the four quotes still needs terminal judgment if its own send withheld it; read only its keyed exclusion.
+    const ownerMessages=rolled.flatMap(row=>typeof row.ownerMessageId==='string'?[row.ownerMessageId]:[]);
+    if(ownerMessages.length&&sendReplaySchema(db)){
+      const excluded=new Set(db.prepare(`SELECT e.message_id FROM json_each(?) ids CROSS JOIN send_replay_exclusions e
+        WHERE e.thread_id=? AND e.message_id=ids.value`).all(JSON.stringify(ownerMessages),source.thread_id).map(row=>row.message_id));
+      for(const row of rolled)if(typeof row.ownerMessageId==='string'&&excluded.has(row.ownerMessageId))withheldOwners.add(row.sourceId);
+    }
+    const pending={checking:false,withheldOwners};
     /** The handle a rolled job adds (the first 96 bytes of its words, cut at a whole character), read only when the walk reaches it. */
     const rolledHandle=(row:Rolled):Handle|null=>{
       if(row.kind==="turn")return null;
       if(maxPayloadBytes!==undefined){
         const size=db.prepare('SELECT octet_length(payload) AS bytes FROM memory_source_versions WHERE source_id=? AND revision=?').get(row.sourceId,row.revision);
-        if(Number(size?.bytes)>maxPayloadBytes){readCheck.checking=true;return null;}
+        if(Number(size?.bytes)>maxPayloadBytes){pending.checking=true;return null;}
       }
       const words=db.prepare("SELECT length(CAST(json_extract(payload,'$.text') AS BLOB)) AS bytes,substr(CAST(json_extract(payload,'$.text') AS BLOB),1,96) AS head FROM memory_source_versions WHERE source_id=? AND revision=?").get(row.sourceId,row.revision);
       if(!(Number(words?.bytes)>0))return null;
@@ -222,7 +301,28 @@ function refreshMemoryCheckpointUnheld(completedJobId:string,maxPayloadBytes?:nu
       for(const row of rolled){const handle=rolledHandle(row);if(handle)yield handle;}
       yield* handles;
     }
-    const coverIds=covered.map(row=>String(row.id));
+    const seen=new Set<string>(),items=[];
+    // MAIN-RULING 2026-12-01T08:08:01Z (5): a line holding a phrase the owner had this bot forget is never quoted into a checkpoint again
+    const phraseBot=learningSourceBot(String(source.thread_id))?.id;
+    for(const handle of candidates()){
+      if(seen.has(handle.sourceId))continue;seen.add(handle.sourceId);
+      if(db.prepare('SELECT 1 FROM memory_checkpoint_exclusions WHERE family_id=? AND source_id=? AND source_revision=?').get(family,handle.sourceId,handle.revision))continue;
+      const item=checkpointEvidence(handle,String(source.scope_id),pending,maxPayloadBytes);if(item&&!holdsForgottenPhrase(db,phraseBot,item.text))items.push(item);
+      if(items.length===4)break;
+    }
+    // Evidence still being checked (a revoke's pending window, 1.0.2 write-time) leaves the checkpoint as it is.
+    if(pending.checking)return {status:"deferred" as const,reason:"evidence-checking"};
+    // A prior head can stay unchanged while this owner send is withheld. Keep its exact job for the terminal judge instead of publishing it.
+    for(const row of rolled){
+      if(!withheldOwners.has(row.sourceId))continue;
+      const id='checkpoint-debt:'+row.jobId;
+      if(db.prepare("SELECT 1 FROM memory_scope_bindings WHERE id=? AND subject_id='checkpoint-disposition'").get(id))continue;
+      db.prepare(`INSERT INTO memory_scope_bindings VALUES(?,?,'system','checkpoint-disposition',0,'revoked',?)
+        ON CONFLICT(id) DO UPDATE SET subject_id=excluded.subject_id,state=excluded.state,intent=excluded.intent`)
+        .run(id,source.scope_id,JSON.stringify({jobId:row.jobId,sourceId:row.sourceId,revision:row.revision,threadId:source.thread_id,from:row.rowid,disposition:'no-current-completed-evidence'}));
+    }
+    const publishOwn=ownRolled&&!withheldOwners.has(String(source.id));
+    const coverIds=covered.filter(row=>!withheldOwners.has(String(row.source_id))).map(row=>String(row.id));
     const publishCovered=(recordId:string,recordVersion:number)=>{for(const id of coverIds){
       db.prepare('INSERT INTO memory_checkpoint_publications VALUES(?,?,?,?)').run(family,id,recordId,recordVersion);
       db.prepare('DELETE FROM memory_scope_bindings WHERE id=?').run('checkpoint-debt:'+id);
@@ -231,8 +331,8 @@ function refreshMemoryCheckpointUnheld(completedJobId:string,maxPayloadBytes?:nu
      * markers start after it; if no marker that can roll is left, the next owed job holds one (the asked-for job, or the job after the chunk
      * when the asked-for job was in it). Committed; the thread still owes. `covered` names the jobs published, for the derived-work hook. */
     const chunkResult=(published:boolean)=>{
-      const next=Number(covered[covered.length-1]!.at)+1,done=new Set([...coverIds,...ownRolled?[completedJobId]:[]]);
-      if(ownRolled)db.prepare('DELETE FROM memory_scope_bindings WHERE id=?').run('checkpoint-debt:'+completedJobId);
+      const next=Number(covered[covered.length-1]!.at)+1,done=new Set([...coverIds,...publishOwn?[completedJobId]:[]]);
+      if(publishOwn)db.prepare('DELETE FROM memory_scope_bindings WHERE id=?').run('checkpoint-debt:'+completedJobId);
       if(!published)for(const id of coverIds)db.prepare('DELETE FROM memory_scope_bindings WHERE id=?').run('checkpoint-debt:'+id);
       db.prepare(`UPDATE memory_scope_bindings SET intent=json_set(intent,'$.from',?) WHERE subject_type='system' AND subject_id='checkpoint-pending' AND id IN (SELECT value FROM json_each(?))`)
         .run(next,JSON.stringify(threadMarkers.map(marker=>String(marker.id)).filter(id=>!done.has(id.slice(16)))));
@@ -248,18 +348,8 @@ function refreshMemoryCheckpointUnheld(completedJobId:string,maxPayloadBytes?:nu
       }
       return {status:'deferred' as const,reason:CHECKPOINT_CHUNK_REASON,...published?{covered:[...done]}:{}};
     };
-    const seen=new Set<string>(),items=[],pending=readCheck;
-    for(const handle of candidates()){
-      if(seen.has(handle.sourceId))continue;seen.add(handle.sourceId);
-      if(db.prepare('SELECT 1 FROM memory_checkpoint_exclusions WHERE family_id=? AND source_id=? AND source_revision=?').get(family,handle.sourceId,handle.revision))continue;
-      const item=checkpointEvidence(handle,String(source.scope_id),pending,maxPayloadBytes);if(item)items.push(item);
-      if(items.length===4)break;
-    }
-    // Evidence still being checked (a revoke's pending window, 1.0.2 write-time) is neither shown nor withheld: the checkpoint is left as it
-    // is, not rolled over fewer items or archived, and the caller tries again once the window has drained (worker-controller.ts).
-    if(pending.checking)return {status:"deferred" as const,reason:"evidence-checking"};
     if(!items.length){
-      db.prepare('UPDATE memory_checkpoint_heads SET record_id=NULL,record_version=NULL WHERE family_id=?').run(family);
+      if(head.record_id!==null||head.record_version!==null)db.prepare('UPDATE memory_checkpoint_heads SET record_id=NULL,record_version=NULL WHERE family_id=?').run(family);
       retireCandidate();
       // a chunk with nothing to quote still settles its jobs and moves the debt past them: the asked-for job is judged in a later pass
       if(chunked)return chunkResult(false);
@@ -271,24 +361,35 @@ function refreshMemoryCheckpointUnheld(completedJobId:string,maxPayloadBytes?:nu
     const ordered=items.map(item=>item.handle);
     const previousHandles=previous?db.prepare('SELECT handles FROM memory_checkpoint_members WHERE record_id=? AND record_version=?').get(previousId,previous.version):undefined;
     if(previous?.state==='active'&&previous.text===text&&previousHandles?.handles===JSON.stringify(ordered)){
-      if(chunked){if(ownRolled)db.prepare('INSERT INTO memory_checkpoint_publications VALUES(?,?,?,?)').run(family,completedJobId,previousId,previous.version);publishCovered(previousId,Number(previous.version));return chunkResult(true);}
-      db.prepare('INSERT INTO memory_checkpoint_publications VALUES(?,?,?,?)').run(family,completedJobId,previousId,previous.version);
+      if(chunked){if(publishOwn)db.prepare('INSERT INTO memory_checkpoint_publications VALUES(?,?,?,?)').run(family,completedJobId,previousId,previous.version);publishCovered(previousId,Number(previous.version));return chunkResult(true);}
+      if(publishOwn)db.prepare('INSERT INTO memory_checkpoint_publications VALUES(?,?,?,?)').run(family,completedJobId,previousId,previous.version);
       publishCovered(previousId,Number(previous.version));
-      return publishedResult({status:'unchanged' as const,checkpointId:previousId,version:Number(previous.version),covered:coverIds});
+      return publishedResult({status:'unchanged' as const,checkpointId:previousId,version:Number(previous.version),covered:coverIds},!publishOwn);
     }
     const sequence=Number(head.sequence)+1,id=`${family}:${sequence}`,version=1;
     insertMemoryRecord(db,{id,version,scopeId:String(source.scope_id),kind:"checkpoint",text,assertion:"assistant-inference",state:"active",validFrom:Date.now(),createdAt:Date.now()});
     for(const item of items){db.prepare("INSERT INTO memory_evidence VALUES(?,?,?,?,?,?)").run(id,version,item.handle.sourceId,item.handle.revision,item.handle.startByte,item.handle.endByte);inheritEdge(db,{kind:"record",id,version},{kind:"source",id:item.handle.sourceId});}
     db.prepare("INSERT INTO memory_projection_receipts VALUES(?,?,0,'pending','pending',NULL)").run(id,version);
     db.prepare('INSERT INTO memory_checkpoint_members VALUES(?,?,?,?,?)').run(family,sequence,id,version,JSON.stringify(ordered));
-    if(ownRolled)db.prepare('INSERT INTO memory_checkpoint_publications VALUES(?,?,?,?)').run(family,completedJobId,id,version);
+    if(publishOwn)db.prepare('INSERT INTO memory_checkpoint_publications VALUES(?,?,?,?)').run(family,completedJobId,id,version);
     publishCovered(id,version);
     db.prepare("UPDATE memory_checkpoint_heads SET sequence=?,record_id=?,record_version=?,state='active' WHERE family_id=?").run(sequence,id,version,family);
     retireCandidate();
     db.exec("UPDATE memory_meta SET data_revision=data_revision+1");
     if(chunked)return chunkResult(true);
-    return publishedResult({status:"updated" as const,checkpointId:id,version,covered:coverIds});
-  });
+    return publishedResult({status:"updated" as const,checkpointId:id,version,covered:coverIds},!publishOwn);
+  }
+}
+/** A roll's judge pass (rollCheckpoint): reads run, the first write statement ends the pass (the roll is then rolled under the lock). */
+const ROLL_WRITES=new Error("MEMORY_CHECKPOINT_ROLL_WRITES");
+function readOnlyRoll(db:DatabaseSync):DatabaseSync{
+  const reads=(sql:string)=>/^\s*SELECT\b/i.test(sql)||/^\s*WITH\b/i.test(sql)&&!/\b(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(sql);
+  return new Proxy(db,{get(target,key){
+    if(key==="prepare")return (sql:string)=>{if(!reads(sql))throw ROLL_WRITES;return target.prepare(sql);};
+    if(key==="exec")return (sql:string)=>{if(!reads(sql))throw ROLL_WRITES;return target.exec(sql);};
+    const value=Reflect.get(target,key,target);
+    return typeof value==="function"?value.bind(target):value;
+  }});
 }
 
 const CONSOLIDATION_CHUNK_BYTES=16*1024;
@@ -461,16 +562,46 @@ export function promoteDueSkippedSlices(limit=1,now=Date.now()):number{
   return promoted;
 }
 let skipDueScanCursor=0;
-/** A raised ceiling applies now: every source waiting for next month's ceiling is due at once. Caller owns the transaction. */
-export function releaseCeilingDeferrals(db:DatabaseSync,now=Date.now()){
-  return Number(db.prepare(`UPDATE memory_scope_bindings SET intent=json_set(intent,'$.retryAfter',?) WHERE subject_type='system' AND subject_id='consolidation-pending'
-    AND json_extract(intent,'$.status')='deferred' AND json_extract(intent,'$.reason')='spend-ceiling'`).run(now).changes);
+/** A raised limit applies now: every source deferred for that limit is due at once (`spend-ceiling`: a raised ceiling;
+ * `budget-exhausted`: a learning save, which can raise the pace). The claim checks the limit again. Caller owns the transaction.
+ * Answers the completed-source job ids it released (the owner's save runs exactly those, index.ts memory configure). */
+export function releaseDeferrals(db:DatabaseSync,reason:"spend-ceiling"|"budget-exhausted",now=Date.now()):string[]{
+  return db.prepare(`UPDATE memory_scope_bindings SET intent=json_set(intent,'$.retryAfter',?) WHERE subject_type='system' AND subject_id='consolidation-pending'
+    AND json_extract(intent,'$.status')='deferred' AND json_extract(intent,'$.reason')=? RETURNING json_extract(intent,'$.jobId') AS jobId`).all(now,reason).map(row=>String(row.jobId));
+}
+/** fd-deleteaudit-1025 row 6: the owner's message is judged when its turn ends, when its send has an outcome. One captured before its send
+ * was submitted was settled withheld. Recent captures can recover after a fenced retry. The dispatch binding also finds the
+ * current send behind newer steers. A refused or cancelled send that is still withheld stays settled. */
+export function judgeOwnerMessagesAtTurnEnd(threadId:string,sendGeneration?:string){
+  const db=database(),now=Date.now(),lineage=LineageAllowance.tool();
+  transaction(()=>{
+    const captures=`memory_sources s CROSS JOIN memory_jobs j ON j.source_id=s.id AND j.source_revision=s.revision AND j.stage='capture' AND j.status='complete'
+      WHERE s.speaker IN ('owner','user') AND s.kind<>'turn'`;
+    const rows=db.prepare(`SELECT j.id,s.thread_id,s.message_id,s.speaker FROM ${captures} AND s.thread_id=? ORDER BY s.rowid DESC LIMIT 8`).all(threadId);
+    if(sendGeneration!==undefined){
+      const bound=db.prepare(`SELECT j.id,s.thread_id,s.message_id,s.speaker FROM send_attempt_bindings b
+          CROSS JOIN send_attempts a ON a.attempt_id=b.attempt_id AND a.binding_epoch=b.binding_epoch AND a.delivery='submitted'
+          CROSS JOIN ${captures} AND b.thread_id=? AND b.generation=? AND a.thread_id=b.thread_id
+          AND s.thread_id=b.thread_id AND s.message_id=a.message_id LIMIT 8`).all(threadId,sendGeneration);
+      for(const row of bound)if(!rows.some(recent=>recent.id===row.id))rows.push(row);
+    }
+    for(const row of rows){
+      if(sourceIsWithheldMessage(lineage,row))continue;
+      db.prepare(`UPDATE memory_scope_bindings SET subject_id='checkpoint-pending',state='granted' WHERE id=? AND subject_type='system'
+        AND subject_id='checkpoint-disposition' AND json_extract(intent,'$.disposition')='no-current-completed-evidence'`).run('checkpoint-debt:'+String(row.id));
+      db.prepare(`UPDATE memory_scope_bindings SET subject_id='consolidation-pending',intent=json_set(intent,'$.retryAfter',?) WHERE id=? AND subject_type='system'
+        AND subject_id='consolidation' AND json_extract(intent,'$.status')='deferred' AND json_extract(intent,'$.reason')='reply-withheld'`).run(now,consolidationId(String(row.id)));
+    }
+  }, { busyMs: 0, op: "turn-end-learning" });
 }
 
 /** Existing metadata supplies bounded restart discovery. The controller owns its
  * timer and global task slot; this function never invokes a model or changes caps. */
 export function pendingMemoryConsolidationJobs(limit=4):string[]{
-  const count=Math.min(4,Math.max(1,Math.trunc(limit)||1)),now=Date.now(),db=database();
+  // D4 (lane q1025-memraw-cutover): with the 1.0.25 core switched on no fact candidate is learned into the old store, so no job is pending
+  if(memcoreOn())return [];
+  const db=database();
+  const count=Math.min(4,Math.max(1,Math.trunc(limit)||1)),now=Date.now();
   // Existing (subject_type,subject_id) index bounds each polling visit to 64
   // pending receipts. Completed receipts are never JSON-scanned by the timer.
   const statement=db.prepare("SELECT rowid,intent FROM memory_scope_bindings WHERE subject_type='system' AND subject_id='consolidation-pending' AND state='granted' AND rowid>? ORDER BY rowid LIMIT 64");
@@ -496,7 +627,7 @@ export function pendingMemoryConsolidationJobs(limit=4):string[]{
 }
 let consolidationScanCursor=0;
 /** When a deferred slice is due again. `spend-ceiling`: the server-local 1st of next month (a raise moves it to now,
- * releaseCeilingDeferrals); `budget-exhausted` is pacing only, the next minute. */
+ * releaseDeferrals); `budget-exhausted` is pacing only, the next minute (a learning save moves it to now). */
 export function retryAfter(reason:string,now=Date.now()):number {
   if(reason==="spend-ceiling"){const d=new Date(now);return new Date(d.getFullYear(),d.getMonth()+1,1).getTime();}
   if(reason==="budget-exhausted")return (Math.floor(now/60000)+1)*60000;
@@ -508,6 +639,9 @@ export function retryAfter(reason:string,now=Date.now()):number {
  * Intent retains only this slice's <=20 IDs, keeping its metadata bounded.
  */
 export async function consolidateCompletedMemorySource(jobId:string,extractor:TextOnlyExtractor|null,signal:AbortSignal,options:Parameters<typeof consolidateMemorySource>[3]={}){
+ // D4 (lane q1025-memraw-cutover): with the 1.0.25 core switched on a completed source teaches the old store nothing (as with no extractor);
+ // the idle pass reaches consolidateMemorySource only through pendingMemoryConsolidationJobs, which finds nothing then
+ if(memcoreOn())return;
  const db=database(),source=db.prepare("SELECT source_id,source_revision FROM memory_jobs WHERE id=?").get(jobId);
  if(!source)return;
  const gate=isLearnableSource(db,String(source.source_id),Number(source.source_revision));
@@ -573,6 +707,8 @@ async function consolidateSource(completedJobId:string,extractor:TextOnlyExtract
     for(let trim=0;trim<=3&&trim<=raw.length;trim++){try{length=raw.length-trim;text=new TextDecoder("utf-8",{fatal:true}).decode(raw.subarray(0,length));break;}catch{/* split code point at the chunk end */}}
     if(text===undefined||!length&&(work.head||state.cursor<state.totalBytes))throw new Error("MEMORY_CONSOLIDATION_UTF8_INVALID");
     // three admitted attempts (across retries and restarts) on this slice: it is skipped, never retried automatically
+    // FORGET-SIMPLE S5 (q1024-forgettool): a line an owner-forgotten memory rested on (kept for a sibling, memory_forget) is no extraction input
+    if(length&&sourcesOfForgottenItems(db,[String(source.id)]).size)return {done:skipSlice(db,source,state,length,persist)};
     if((state.extractionAttempts??0)>=SLICE_ATTEMPT_LIMIT&&length)return {done:skipSlice(db,source,state,length,persist)};
     const generation=randomUUID(),meta=db.prepare("SELECT policy_revision,deletion_epoch FROM memory_meta").get()!;
     persist(source.scope_id,{...state,status:"running",generation,expiresAt:Date.now()+65000});
@@ -580,6 +716,7 @@ async function consolidateSource(completedJobId:string,extractor:TextOnlyExtract
   });
   if(claim.done)return claim.done;
   const {source,state,generation,meta,text,length,at,learningRevision}=claim;
+  try{
   // The slice's words were read after `fenceAt`: every call below has its own gate over it and the held source (by digest), checked and
   // released under the write lock at its send (memory/learning-send.ts), so a Forget, delete or edit that commits while a call waits (an
   // engine queue, an earlier call of this slice) drops it unsent.
@@ -643,7 +780,9 @@ async function consolidateSource(completedJobId:string,extractor:TextOnlyExtract
     chargeDb.prepare("UPDATE memory_scope_bindings SET intent=? WHERE id=?").run(JSON.stringify(intent),id);
   });
   return transaction(()=>{
-    const current=db.prepare("SELECT policy_revision,deletion_epoch FROM memory_meta").get()!;
+    const current=db.prepare("SELECT mode,policy_revision,deletion_epoch FROM memory_meta").get()!;
+    // a pause no longer moves policy_revision: a pass that began while memory was on writes nothing once it is paused or off
+    if(!['capture','active'].includes(String(current.mode)))throw new Error("MEMORY_CONSOLIDATION_REVOKED");
     completedSource(completedJobId);
     const intent=JSON.parse(String(db.prepare("SELECT intent FROM memory_scope_bindings WHERE id=?").get(id)!.intent));
     if(readMemoryLearning(db).revision!==learningRevision||intent.generation!==generation||(Number(intent.queueRevision)||0)!==(Number(state!.queueRevision)||0)||current.policy_revision!==meta!.policy_revision||current.deletion_epoch!==meta!.deletion_epoch||learningDeletionEpoch(db)!==claim.deletionFence||sourceIsWithheldMessage(LineageAllowance.tool(),source!)||writetimeSourceState(source!)!=="shown")throw new Error("MEMORY_CONSOLIDATION_REVOKED");
@@ -659,7 +798,10 @@ async function consolidateSource(completedJobId:string,extractor:TextOnlyExtract
       return {status:"deferred" as const,reason,candidateIds:[],cursor:state!.cursor,candidateCount:state!.candidateCount,retryAfter:nextRetry,...("waitingFor" in result?{waitingFor:result.waitingFor}:{})};
     }
     const candidateIds:string[]=[];let added=0;
+    const phraseBot=learningSourceBot(String(source!.thread_id))?.id;
     for(const candidate of result.candidates){
+      // MAIN-RULING 2026-12-01T08:08:01Z (5): background learning never saves a phrase the owner had this bot forget
+      if(holdsForgottenPhrase(db,phraseBot,candidate.text))continue;
       const absolute={...candidate,startByte:at!+candidate.startByte,endByte:at!+candidate.endByte};
       const candidateId=`candidate:${hash(JSON.stringify([source!.id,source!.revision,absolute]))}`;candidateIds.push(candidateId);
       const inserted=insertMemoryRecord(db,{id:candidateId,version:1,scopeId:String(source!.scope_id),kind:"fact",text:candidate.text,assertion:"assistant-inference",state:"candidate",validFrom:Date.now(),createdAt:Date.now()},{orIgnore:true});
@@ -701,4 +843,16 @@ async function consolidateSource(completedJobId:string,extractor:TextOnlyExtract
     db.exec("UPDATE memory_meta SET data_revision=data_revision+1");
     return {status,candidateIds,cursor,candidateCount,retryAfter:status==="partial"?Date.now():null};
   });
+  }catch(error){
+    // b34race rev4 Q-D D1: a write the pacing gate refused after the claim (a reserve, the give-back or the commit) gives the lease back,
+    // or the row says "running" for 65 s with no run behind it and the kept completion's re-run meets it and is dropped. Once, only for
+    // this run's own generation, the stored counters kept, under no source (the gate that refused this run refuses this row too). Any
+    // other error keeps its lease: the 65 s is its only backoff.
+    if(isBgDeferred(error))try{ioBudget.withoutSource(()=>transaction(()=>{
+      const row=db.prepare("SELECT intent FROM memory_scope_bindings WHERE id=?").get(id);if(!row)return;
+      const {generation:own,expiresAt:_lease,...stored}=JSON.parse(String(row.intent)) as ConsolidationIntent;if(own!==generation)return;
+      persist(source!.scope_id,{...stored,status:"partial",retryAfter:Date.now(),updatedAt:Date.now()});
+    }));}catch(release){logSwallowed("learning",release);}
+    throw error;
+  }
 }

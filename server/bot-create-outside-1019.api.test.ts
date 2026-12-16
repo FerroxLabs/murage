@@ -1,11 +1,14 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it } from 'vitest';
 import { launchVerificationServer, runControlMurage, type VerificationServer } from '../scripts/control-murage.ts';
 let fixture: VerificationServer, headers: Record<string, string>;
 const api = async (method: string, path: string, body?: unknown) => { const res = await fetch(fixture.info.url + path, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }); return { status: res.status, body: await res.json() as any }; };
-beforeAll(async () => {
+// One server per case, as the case titles say: an outside tool run by an earlier case's turn leaves a download span, and every later
+// fuigoAgent turn is then marked 'downloaded file' at turn start by design (outside-wire.ts belowCwdInstructionMark, NOLIMITS F6), which
+// stages its helper for owner review ('outside') instead of 'turn-open'. The owner-review case covers that path on purpose.
+beforeEach(async () => {
   const cli = fileURLToPath(new URL('./testing/fake-acp-cli.ts', import.meta.url));
   fixture = await launchVerificationServer(process.env, undefined, { portRange: { from: 48500, span: 400 }, instrumentationSource: `
     const fs = await import('node:fs'), path = await import('node:path');
@@ -22,7 +25,7 @@ beforeAll(async () => {
   const proof = await (await fetch(fixture.info.url + '/api/desktop-secret')).json() as { secret: string };
   headers = { 'x-murage-surface': 'desktop', 'x-murage-surface-secret': proof.secret, 'content-type': 'application/json' };
 }, 150_000);
-afterAll(async () => { if (fixture) { try { console.info('BOTCREATE_SERVER_LOG', readFileSync(fixture.info.logPath, 'utf8')); } finally { await fixture.close(); } } });
+afterEach(async () => { if (fixture) { try { console.info('BOTCREATE_SERVER_LOG', readFileSync(fixture.info.logPath, 'utf8')); } finally { await fixture.close(); } } });
 it.each([['creator', 'Susan', 'finish-create', 2], ['creatorAsk', 'Reply helper', 'finish-ask', 1]] as const)('isolated server %s: held receipt stays clean, activates and dispatches all work', async (instanceId, name, gate, count) => {
   const instances = (await api('GET', '/api/instances')).body.instances;
   const creator = instances.find((i: any) => i.instanceId === instanceId); expect(creator).toBeDefined();

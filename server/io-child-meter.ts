@@ -2,6 +2,7 @@
 // Installed before app imports, like the Windows child-process wrapper. A
 // launch's executable and pinned entry select its class; names are never inferred
 // from a PID or an executable's basename after launch.
+import { atProcessExit } from "./process-exit.ts";
 import "../shared/win-hide-child-process.mjs";
 import childProcess from "node:child_process";
 import {existsSync} from "node:fs";
@@ -128,7 +129,7 @@ export function installChildProcessMeter():void {
  }
 
  syncBuiltinESMExports();
- process.once("exit",reportChildIoCensus);
+ atProcessExit(reportChildIoCensus);
 }
 
 export function registerOwnedChildForTest(relative:string):void {

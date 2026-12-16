@@ -368,7 +368,8 @@ describe("CF-1 stamping census (I-20)", () => {
     // changed memory frame, so the post-bundle memoryContinuationChanged rebuild is gone; the
     // revoked rebuild, the reset rebuild and the turn-context header remain labelled. b8f231378 (memory
     // validation on every write) added a fourth: the memory-refreshed rebuild of a retained session.
-    expect(index.match(/currentInstanceId:\s?instanceId/g)?.length).toBe(4);
+    // e7e671517c adds the last-resort replay with bot instructions and recent history.
+    expect(index.match(/currentInstanceId:\s*instanceId/g)?.length).toBe(5);
   });
 });
 
@@ -409,10 +410,12 @@ describe("CF-5 history is fixed (I-24)", () => {
       "decision/answer-as-send.ts",
       "decision/implementation.ts",
       "delegations.ts",
+      "handoff-status.ts", // 1dfd86d71a: updates only the hand-off chip's metadata.
       // a held reply's own dres- row: the settle sets or clears its withheldFromBots flag (REPLY-WITHHELD-CONTRACT C4); never its words
       "held-replies.ts",
       "image-operations.ts",
       "index.ts",
+      "limit-line.ts", // bb35b70564: rewrites the engine's refusal row with the limit line.
       "message-db.ts",
       "peer-approval.ts",
       "publish/publish-ops.ts",
