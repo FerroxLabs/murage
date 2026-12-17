@@ -87,7 +87,8 @@ describe("owner_sends.turn_id is additive", () => {
     initializeOwnerSends(db);
     // a 1.0.8 build: turn_id but none of the 1.0.9 via columns or the 1.0.19 via_proof (641b2a5be)
     // MAIN RULING 2026-11-14 INT-CONFLICT-DEFAULT: 5b51448693 / 2e67c4e370; historical 1.0.8 also predates isolation and late-refusal metadata.
-    for (const column of ["late_refused", "isolated", "via_proof", "attachments", "via_device", "queue_only", "via"]) db.exec(`ALTER TABLE owner_sends DROP COLUMN ${column}`);
+    // q1026-h122-transcript: and none of the 1.0.26 sender_subject
+    for (const column of ["sender_subject", "late_refused", "isolated", "via_proof", "attachments", "via_device", "queue_only", "via"]) db.exec(`ALTER TABLE owner_sends DROP COLUMN ${column}`);
     expect(await snapshotInstallationDatabase(data, join(root, "prior.db"))).toMatchObject({ status: "copied" });
     // an earlier 1.0.2 build: everything but turn_id (and the via columns)
     db.exec("ALTER TABLE owner_sends DROP COLUMN turn_id");
@@ -97,7 +98,7 @@ describe("owner_sends.turn_id is additive", () => {
     const columns = (db.prepare("PRAGMA table_info(owner_sends)").all() as Array<{ name: string }>).map((column) => column.name);
     // turn_id comes back first, then the 1.0.9 via columns and D8 via_proof, appended in historical order.
     // MAIN RULING 2026-11-14 INT-CONFLICT-DEFAULT: retain the complete historical migration order, including both registered metadata columns.
-    expect(columns.slice(-8)).toEqual(["turn_id", "via", "queue_only", "via_device", "isolated", "late_refused", "attachments", "via_proof"]);
+    expect(columns.slice(-9)).toEqual(["turn_id", "via", "queue_only", "via_device", "isolated", "late_refused", "attachments", "via_proof", "sender_subject"]);
     expect(await snapshotInstallationDatabase(data, join(root, "current.db"))).toMatchObject({ status: "copied" });
   });
 

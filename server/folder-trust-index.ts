@@ -112,7 +112,8 @@ export function buildFolderTrustSnapshot(records: ReadonlyMap<string, FolderTrus
       const k = trustPath(key), seen = new Set<string>(), result: string[] = [];
       for (const reject of rejects) for (const raw of [reject.key, reject.folder]) {
         const path = trustPath(raw);
-        if (path !== k && !isUnrecordableTrustRoot(path) && (above ? pathStartsWith(k, path) : pathStartsWith(path, k))) {
+        // the string prefix test first: a saved No on an unrelated folder (a sleeping volume) is never resolved on the serving thread (1.0.24 S03)
+        if (path !== k && (above ? pathStartsWith(k, path) : pathStartsWith(path, k)) && !isUnrecordableTrustRoot(path)) {
           if (!seen.has(path)) { seen.add(path); result.push(raw); } break;
         }
       }

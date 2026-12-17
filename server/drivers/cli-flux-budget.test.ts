@@ -16,7 +16,9 @@ it.each([
 });
 it.each([null, route])("does not mark premium or owner refusals (%s)", selected => {
   const refusal = cliFluxBudget({ message: 'API Error: 402 {"error":"premium_locked"}' }, selected);
-  if (selected) expect(refusal).toMatchObject({ fluxDecision: { reason: "fluxStop", action: "STOP", wait: "-" } });
+  // H145 (MAIN-RULING :28535, planpickfix a3bd0614304): a Flux 402 premium_locked is the one "not on your plan" line on every path, a STOP
+  // that never marks the budget
+  if (selected) expect(refusal).toMatchObject({ fluxDecision: { reason: "planLocked", action: "STOP", wait: "-" } });
   else expect(refusal).toBeUndefined();
   expect(cliFluxBudget({ message: 'API Error: 402 {"error":"key_budget_reached"}' }, null)).toBeUndefined();
   expect(isBudgetReached(endpoint)).toBe(false);

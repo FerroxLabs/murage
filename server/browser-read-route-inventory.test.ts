@@ -5,23 +5,25 @@ import { join } from 'node:path';
 import { UnifiedBrowserController } from './browser-control.ts';
 import { createNativeBrowser, type NativeBrowser } from './browser-native-relay.ts';
 import { removeTempDirSync } from './testing/cleanup.ts';
+import { fixture as decisionFixture } from './decision/fixture.ts';
+import { BrowserExtensionEngine } from './browser-extension-engine.ts';
 
 const source = 'café 😀 ' + 'x'.repeat(39988) + ' END';
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) removeTempDirSync(dir); });
-function fixture(cdp = false, extraEnv: Record<string, string> = {}) {
+function fixture(cdp = false, extraEnv: Record<string, string> = {}, pageText = source) {
   const dir = mkdtempSync(join(tmpdir(), 'webread-route-')); dirs.push(dir);
   const request = vi.fn(async (method: string, params?: Record<string, any>) => {
     if (method === 'tools/list') return { tools: [{ name: 'agent_browser_read' }] };
     const data = params?.name === 'agent_browser_get_url' ? { url: 'https://fixture.test/' }
-      : params?.name === 'agent_browser_eval' ? { result: `<p>${source}</p>` }
+      : params?.name === 'agent_browser_eval' ? { result: `<p>${pageText}</p>` }
       : { content: source.slice(0, 12000) + '[Content truncated' };
     return { structuredContent: { response: { success: true, data } } };
   });
   const native: NativeBrowser = { request, protected: async () => false, resetStream() {}, input() {}, command: async () => ({}), connect: async () => 'fixture', close: async () => {} };
   const controller = new UnifiedBrowserController({ stateFile: join(dir, 'state.json'), createNative: () => native, judgeDaemon: async () => 'gone' });
   controller.register('profile', { command: 'fixture', args: [], env: { ...extraEnv, ...(cdp ? { AGENT_BROWSER_CDP: 'http://127.0.0.1:9222' } : {}) } });
-  const read = async (args: object, scope = 'bot:threadA') => (await (controller.dispatch as any)('profile', 'tools/call', { name: 'agent_browser_read', arguments: args }, () => true, { readScope: scope }))?.structuredContent;
+  const read = async (args: object, scope = 'bot:threadA', authority?: unknown) => (await (controller.dispatch as any)('profile', 'tools/call', { name: 'agent_browser_read', arguments: args }, () => true, { readScope: scope, ...(authority ? { authority } : {}) }))?.structuredContent;
   return { controller, request, read };
 }
 const unfence = (value: string) => value.slice(value.indexOf('\n') + 1, value.lastIndexOf('\n'));
@@ -71,17 +73,16 @@ it('T1-sink refuses native reads before starting an engine', async () => {
 
 import { readdirSync, readFileSync } from 'node:fs';
 import { createContext, runInContext } from 'node:vm';
-import { createHeadlessBrowserProxy } from './drivers/headless-browser-proxy.ts';
 import { callTool } from './drivers/browser-proxy.ts';
 import { BrowserExtensionExecutor } from './browser-extension-executor.ts';
 import { BROWSER_READ_ROUTES, browserReadRouteHits } from './browser-read-route.ts';
 import { WEB_READ_ROUTING, engineLimitText } from '../shared/web-read-routing.ts';
 
-it.each(['headless', 'builtin', 'extension'] as const)('T1-routes %s saves the entire source', async route => {
+// SR23: the headless MCP proxy that served the 'headless' row was never spawned and is gone.
+it.each(['builtin', 'extension'] as const)('T1-routes %s saves the entire source', async route => {
   const f = fixture(), before = browserReadRouteHits();
   let captures = 0, nativeReads = 0;
   const host = vi.fn(async (operation: string) => { if (operation === 'read') captures++; return { text: source, url: 'https://fixture.test/', truncated: false }; });
-  const proxy = createHeadlessBrowserProxy({ authorize: async () => ({ spec: { command: 'fixture', args: [], env: {} }, held: false }), start: () => ({ request: f.request, close: async () => {} }), closeSession: async () => {} });
   const doc = { profileId: 'fixture', tabId: 1, frameId: 'frame', navigationEpoch: 1, origin: 'https://fixture.test', url: 'https://fixture.test/' };
   const world = createContext({ document: { documentElement: { outerHTML: `<p>${source}</p>` } } });
   const executor = new BrowserExtensionExecutor({ authorize: () => true, access: async () => true, admit: async () => true,
@@ -104,7 +105,7 @@ it.each(['headless', 'builtin', 'extension'] as const)('T1-routes %s saves the e
       const text = ((await callTool('browser_read', args, host)).content[0] as { text: string }).text;
       expect(text).toMatch(/^\{/); return JSON.parse(text);
     }
-    const response: any = route === 'headless' ? (await proxy.handle({ id: 1, method: 'tools/call', params: { name: 'agent_browser_read', arguments: args } }) as any).result : await executor.call('agent_browser_read', args);
+    const response: any = await executor.call('agent_browser_read', args);
     expect(response.isError).not.toBe(true);
     expect(response.structuredContent).toMatchObject({ handle: expect.stringMatching(/^w-/), total_length: 40000 });
     return { ...response.structuredContent, text: unfence(response.structuredContent.content) };
@@ -115,10 +116,10 @@ it.each(['headless', 'builtin', 'extension'] as const)('T1-routes %s saves the e
     for (let n = 0; n < 20; n++) { rebuilt += page.text; if (page.eof) break; page = await read({ handle, offset: page.next_offset, length: 4000 }); }
     expect(rebuilt).toBe(source);
     expect(nativeReads + f.request.mock.calls.filter(([, p]) => p?.name === 'agent_browser_read').length).toBe(0);
-    expect(route === 'headless' ? f.request.mock.calls.filter(([, p]) => p?.name === 'agent_browser_eval').length : captures).toBe(1);
+    expect(captures).toBe(1);
     const after = browserReadRouteHits();
     for (const id of BROWSER_READ_ROUTES) expect(after[id] - before[id]).toBe(id === route ? 10 : 0);
-  } finally { await executor.close(); await proxy.close(); await f.controller.close(); }
+  } finally { await executor.close(); await f.controller.close(); }
 });
 
 import { createHash } from "node:crypto";
@@ -132,11 +133,10 @@ it('T1-static inventories every browser reader reference and document save', () 
   "server/browser-extension-service.ts": "83466a2e04bc9bc62b6d416b4c8e27e059f760d0dd803ca61c5a5abdfe04ba73",
   "server/browser-native-relay.ts": "7ed1c4dd20ac980f41564eff2ab10a171ceeef2f958f8fea700eee621df48923",
   "server/drivers/browser-proxy.ts": "90fcab78fb142caf513a6a326a1806fd73a3b13b7c4ff944189afae0bc11b6e5",
-  "server/drivers/headless-browser-proxy.ts": "e82635003ca76e224b9b6f486946c75a25e593c294e89338e715b946db522182",
   "server/drivers/openai-chat.ts": "67d2e76a3d17eabce434621d66e36c27ff287f268d4169f8813d3931d0051fe4",
   "server/mcp-tool-images.ts": "9fded879a67b382dcfede101000a28db4d1af86b29fc2e43cf749f3b7c3cb77b"
 };
-  const allowed = new Set(['server/browser-native-relay.ts', 'server/browser-engine-policy.ts', 'server/drivers/headless-browser-proxy.ts', 'server/drivers/browser-proxy.ts', 'server/drivers/openai-chat.ts', 'server/mcp-tool-images.ts', 'server/browser-extension-engine.ts', 'server/browser-control.ts', 'server/browser-extension-service.ts', 'server/browser-read-route.ts']);
+  const allowed = new Set(['server/browser-native-relay.ts', 'server/browser-engine-policy.ts', 'server/drivers/browser-proxy.ts', 'server/drivers/openai-chat.ts', 'server/mcp-tool-images.ts', 'server/browser-extension-engine.ts', 'server/browser-control.ts', 'server/browser-extension-service.ts', 'server/browser-read-route.ts']);
   const readerCalls = new Set(['server/browser-read-route.ts', 'server/web-read.ts', 'server/browser-extension-engine-read.ts']);
   const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(entry => entry.isDirectory() ? walk(`${dir}/${entry.name}`) : entry.name.endsWith('.ts') && !/\.test\./.test(entry.name) ? [`${dir}/${entry.name}`] : []);
   const violations: string[] = [];
@@ -171,7 +171,7 @@ it('T1-static inventories every browser reader reference and document save', () 
     });
   }
   expect(violations).toEqual([]);
-  expect(BROWSER_READ_ROUTES).toEqual(['headless', 'unified', 'extension', 'builtin']);
+  expect(BROWSER_READ_ROUTES).toEqual(['unified', 'extension', 'builtin']);
 });
 it('T2-copy every limited engine has plain language copy', () => {
   for (const driver of [...Object.keys(WEB_READ_ROUTING).filter(driver => WEB_READ_ROUTING[driver].limitation), 'futureEngine']) {
@@ -280,9 +280,9 @@ import { serviceOwnerNoLimits } from './narrow-denials.ts';
 import { BrowserExtensionApprovals } from './browser-extension-approvals.ts';
 import { randomUUID } from 'node:crypto';
 import type { BrowserExtensionCommand, BrowserExtensionResponse, BrowserExtensionHello } from '../shared/browser-extension-protocol.ts';
-async function extensionReadFixture(noLimits = false, never = false, origin: 'owner' | 'owner-channel' | 'routine' | 'other' = 'owner', mode: 'step' | 'task' = 'task', extra: Partial<Parameters<typeof createBrowserExtensionService>[0]> = {}, captureGate?: () => Promise<void>) {
+async function extensionReadFixture(noLimits = false, never = false, origin: 'owner' | 'owner-channel' | 'routine' | 'other' = 'owner', mode: 'step' | 'task' = 'task', extra: Partial<Parameters<typeof createBrowserExtensionService>[0]> = {}, captureGate?: () => Promise<void>, pageText = source) {
   const dir = mkdtempSync(join(tmpdir(), 'webread-extension-')); dirs.push(dir);
-  const world = createContext({ document: { documentElement: { outerHTML: `<p>${source}</p>` } } });
+  const world = createContext({ document: { documentElement: { outerHTML: `<p>${pageText}</p>` } } });
   let captures = 0, nativeReads = 0;
   const engineCalls: string[] = [];
   const authority = { noLimits, origin, mode };
@@ -553,4 +553,50 @@ it.each(readRoutes.flatMap(route => (['immediate', 'delayed'] as const).flatMap(
     }
     expect(saved.taskL1).toEqual([]); expect(saved.taskL2).toEqual([]);
   } finally { vi.unstubAllGlobals(); await f.service.close(); }
+});
+
+// OVERREACH #4 (MAIN 2026-11-26): the owner's own turn reads their own pages as they are on every read route; another person's thread keeps
+// page-output redaction. One witness per changed route: unified (browser-control.ts dispatch), extension (executor read), engine ReadLayer.
+const CARD = '4111 1111 1111 1111';
+const cardPage = `Card on file: ${CARD}. Order 2026 shipped.`;
+const turnAuthority = (level: 'ask' | 'auto' | 'full' | 'unlimited', owner: boolean) => {
+  const f = decisionFixture(level); f.setOwner(owner);
+  return { claim: f.claim, proof: {}, identity: { threadId: 't', generation: 'g' } };
+};
+it.each(['ask', 'auto', 'full'] as const)('O4-unified the owner turn at %s reads the card number; another thread does not', async level => {
+  const f = fixture(false, {}, cardPage);
+  try {
+    const mine = await f.read({ length: 4000 }, 'bot:threadA', turnAuthority(level, true));
+    expect(unfence(mine.content)).toContain(CARD);
+    const theirs = await f.read({ length: 4000 }, 'bot:threadB', turnAuthority(level, false));
+    expect(unfence(theirs.content)).not.toContain('4111');
+    expect(unfence(theirs.content)).toContain('Order 2026 shipped.');
+  } finally { await f.controller.close(); }
+});
+it.each(['ask', 'auto'] as const)('O4-extension the owner turn at %s reads the card number through the executor read route', async level => {
+  const f = await extensionReadFixture(false, false, 'owner', level === 'ask' ? 'step' : 'task', {}, undefined, cardPage);
+  try {
+    await f.service.setSiteAccess(f.binding.bindingId, 'https://fixture.test', 'allow');
+    const response = await f.read({ length: 4000 });
+    expect(JSON.stringify(response), JSON.stringify(response).slice(0, 600)).toContain(CARD);
+  } finally { await f.service.close(); }
+});
+it('O4-engine the engine ReadLayer shows a field value on the owner turn and hides it otherwise', async () => {
+  const nodes = [{ nodeId: '1', backendDOMNodeId: 1, role: { value: 'textbox' }, name: { value: CARD } }];
+  const cdp = async (method: string) => {
+    if (method === 'Page.getFrameTree') return { result: { frameTree: { frame: { id: 'F', loaderId: 'L' } } } };
+    if (method === 'Accessibility.getFullAXTree') return { result: { nodes } };
+    if (method === 'DOM.describeNode') return { result: { node: { attributes: [] } } };
+    if (method === 'Page.getLayoutMetrics') return { result: { cssLayoutViewport: { clientHeight: 800 } } };
+    if (method === 'DOM.getBoxModel') return { result: { model: { border: [0, 0, 10, 0, 10, 20, 0, 20] } } };
+    return { result: {} };
+  };
+  const document = { profileId: 'profile', tabId: 7, frameId: 'main', navigationEpoch: 1, origin: 'https://shop.test', url: 'https://shop.test/' };
+  const make = (readUnredacted: boolean) => new BrowserExtensionEngine({ dataDir: '/unused-fixture', realmId: 'w', bindingId: 'b', authorize: () => true, beforeCommand: async () => {}, beforeDestination: async () => {},
+    noLimits: () => false, readUnredacted: () => readUnredacted,
+    transport: { documents: async () => [document], selected: async () => ({ ...document }), send: async (method: string) => (await cdp(method)).result, newTab: async () => document, closeTab: async () => {}, selectTab: async () => document } as never });
+  const shown = await make(true).readLayer(document as never, () => 'https://shop.test').snapshot();
+  const hidden = await make(false).readLayer(document as never, () => 'https://shop.test').snapshot();
+  expect(JSON.stringify(shown)).toContain(CARD);
+  expect(JSON.stringify(hidden)).not.toContain(CARD);
 });

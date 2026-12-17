@@ -10,6 +10,7 @@ import type { ProviderDriver } from "../contracts.ts";
 import { ensureDirs } from '../config.ts';
 import { hostPowerDeps, hostPowerProbeDeps, HOST_POWER_TEST_UNWRAPPED, NO_LIMITS_SEATBELT_POWER_PROFILE, resetSeatbeltSelectionsForTests } from '../host-power.ts';
 import { removeTempDir } from '../testing/cleanup.ts';
+import { W4 } from '../testing/sr11-words.ts';
 import { recordEvents } from '../testing/events.ts';
 import { useOutsideStoreFixture } from '../testing/outside-store-fixture.ts';
 import { GeminiAgentDriver } from './acp/gemini.ts';
@@ -112,6 +113,36 @@ for (const [name, driver, fake, env] of [
     } finally { recorder.stop(); await instance.dispose(); await removeTempDir(root); }
   }, 60000);
 }
+// SR11 S-m2 (pi.ts runTurn inner guard, reached only by the power retry): a No limits send refused at its first wrapped launch retries
+// in runTurn behind a second send on the same thread, admitted before the first spawned, whose Pi is live: the retry refuses with W4.
+// DRIVER-LEVEL ONLY: the server never sends twice on one chat at once (directThreadBusy, index.ts ~:18456), so this guard is defensive.
+it.skipIf(process.platform === "win32")('SR11 S-m2 Pi power retry behind an unclosed sibling child refuses with W4', async () => {
+  ensureDirs(); const root = mkdtempSync(join(tmpdir(), 'nolim-power-sm2-'));
+  const wrapper = join(root, 'sandbox');
+  // Only the No limits profile is refused, and only after the sibling (the plain power profile) has spawned, so the retry's guard
+  // sees that child pending; every other launch runs.
+  writeFileSync(join(root, 'refuse'), NO_LIMITS_SEATBELT_POWER_PROFILE);
+  writeFileSync(wrapper, `#!/bin/sh\nprintf '%s' "$2" > '${root}/current.'$$\nif cmp -s '${root}/current.'$$ '${root}/refuse'; then sleep 1; echo "sandbox-exec: sandbox_apply: Operation not permitted (fixture launch)" >&2; exit 71; fi\nshift 2\nexec "$@"\n`); chmodSync(wrapper, 0o755);
+  const cli = join(process.cwd(), 'server/testing/fake-pi-cli.ts'); chmodSync(cli, 0o755);
+  Object.assign(hostPowerDeps, { platform: () => 'darwin', sandboxExec: wrapper });
+  vi.spyOn(hostPowerProbeDeps, 'runSync').mockReturnValue({ code: 0, stderr: '' });
+  (globalThis as Record<symbol, unknown>)[HOST_POWER_TEST_UNWRAPPED] = false;
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  vi.stubEnv('MURAGE_PROVIDER_CLOSE_MS', '50');
+  const instance = await PiDriver.create({ instanceId: 'power-sm2', displayName: 'Pi', enabled: true, config: PiDriver.decodeConfig({ cli }), environment: { HOME: root, USERPROFILE: root, FAKE_PI_MODE: 'stream', FAKE_PI_STREAM_FOR_MS: '20000' } });
+  const recorder = recordEvents(instance.adapter);
+  try {
+    const refused = instance.adapter.sendTurn({ threadId: 'sm2-owner', text: 'fixture only', cwd: root, stopLine: true, noLimits: true }).then(r => r, (err: Error) => err);
+    const sibling = await instance.adapter.sendTurn({ threadId: 'sm2-owner', text: 'fixture only', cwd: root, stopLine: true });
+    const outcome = await refused;
+    // The retried send either ends with its refusal or starts a Pi session (its prompt then goes out): whichever comes first.
+    const first = outcome instanceof Error ? undefined
+      : await recorder.until(e => e.turnId === outcome.turnId && (e.type === 'runtime.error' || e.type === 'session.started'), 20000);
+    const shown = outcome instanceof Error ? outcome.message : first?.type === 'runtime.error' ? String((first as { message?: string }).message) : 'a Pi session started';
+    expect(shown).toBe(W4('Pi'));
+    expect(sibling.turnId).toBeTruthy();
+  } finally { recorder.stop(); await instance.dispose(); await removeTempDir(root); vi.unstubAllEnvs(); }
+}, 60000);
 it.skipIf(process.platform === "win32")('N6 ACP power retry retains the replacement hook authority', async () => {
   ensureDirs(); const root = mkdtempSync(join(tmpdir(), 'nolim-power-hook-'));
   const wrapper = join(root, 'sandbox'), overlay = join(root, 'overlay.yaml');

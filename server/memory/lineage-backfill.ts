@@ -31,7 +31,7 @@ import { beginBackground } from "../db-busy.ts";
 import { BACKFILL_SLICE_MS, COPY_ORIGINS, FOOTPRINT_STAR, lineChildRef, sessionChildRef, STALE_MEM_LSN, FIRST_LSN, type RevokeRoot } from "./lineage-types.ts";
 import { internFootprint, readyImportedThreads } from "./lineage-write.ts";
 import { ensureThreadNo, threadIdOf, threadNo } from "./thread-no.ts";
-import { activateBulkRevoke, commitRevoke, openBulkRevoke } from "./revoke-commit.ts";
+import { activateBulkRevoke, commitRevoke, openBulkRevoke, SEED_RECORD_PASS } from "./revoke-commit.ts";
 import { threadCheckpointId } from "./checkpoints.ts";
 import { DENY_POINT } from "./deny-rule.ts";
 import { rootSetMembers } from "./schema.ts";
@@ -72,6 +72,8 @@ interface Cursor {
   edges?: [number, string];
   /** U2: the seed step and the key last committed in it. */
   seed?: [number, string];
+  /** U2: the holding ids of the copy rows the open wrote for a seed it set back to step 0; deleted when the seed activates. */
+  hold?: number[];
   /** U1m: rows done in the current edge step; U1f: rows folded in the current thread; U2: [step, rows done] for a step with no counted total.
    * They only grow inside their step, so the strip moves through a heavy step instead of waiting for it to end (see inStep). */
   edgeRows?: number; fixRows?: number; seedRows?: [number, number];
@@ -778,7 +780,7 @@ class Work {
     const line = stmt(this.db, "SELECT lsn FROM memory_line_lineage WHERE thread_no=? AND message_id=?").get(no, messageId);
     if (!line) return undefined;
     const from = Number(line.lsn);
-    const firstRow = stmt(this.db, "SELECT m.role AS role,m.at AS at,json_extract(m.json,'$.parentId') AS parent FROM memory_line_lineage l JOIN messages m ON m.thread_id=?1 AND m.id=l.message_id WHERE l.thread_no=?2 AND l.lsn=?3");
+    const firstRow = stmt(this.db, "SELECT m.role AS role,m.at AS at,CASE WHEN json_valid(m.json) THEN json_extract(m.json,'$.parentId') END AS parent FROM memory_line_lineage l JOIN messages m ON m.thread_id=?1 AND m.id=l.message_id WHERE l.thread_no=?2 AND l.lsn=?3");
     const parentAt = stmt(this.db, "SELECT at FROM messages WHERE thread_id=? AND id=?");
     const began = new Map<number, boolean>();
     const turnBeganBefore = (turnLsn: number): boolean => {
@@ -807,10 +809,17 @@ class Work {
       if (rows.length < 512) break;
       if (scanned >= FORGET_SCAN_LINES) return undefined;
     }
-    return newest === Number.NEGATIVE_INFINITY ? from : newest + 1;
+    // never below the forgotten line: an older turn that ended after it gives a lower turn + 1, which would leave the line's own copy
+    // and the rest of its own turn outside the range (ASTRA rv-813aab7d91-astra-r2 High 1)
+    return Math.max(from, newest + 1);
   }
   /** U2 drained: its bulk revokes are walked from now on. */
-  activateSeeds(): void { for (const R of this.c.bulk ?? []) if (R > 0) activateBulkRevoke(this.db, R); }
+  activateSeeds(): void {
+    // the copy rows the open held for a seed it set back to step 0 (revoke-commit.ts settleOlderBuildRevokes): the reseed wrote R's own by now
+    for (const H of this.c.hold ?? []) for (const table of [DENY_POINT, "memory_deny_object"]) stmt(this.db, `DELETE FROM ${table} WHERE revoke_id=?`).run(H);
+    delete this.c.hold;
+    for (const R of this.c.bulk ?? []) if (R > 0) activateBulkRevoke(this.db, R);
+  }
   private key(): string { return this.c.seed?.[1] ?? ""; }
   private advance(key: string): void {
     this.worked++;
@@ -832,8 +841,14 @@ class Work {
     }
     this.c.seedCount = [step, total, Math.min(total, finished)];
   }
+  /** Two passes in tombstone id order: the source forgets first, then the rest (key prefix SEED_RECORD_PASS). Ids are random, so a forgotten record
+   * could come before its supporting source's owner forget and write that line's copies up to now, before the forget's bounded range exists;
+   * after the source pass every bound is held and the record's copies follow it (revoke-marker.ts writeRange). A cursor from an older build
+   * (no prefix: its one pass may have committed a record before its source) is set back to the start of step 0 by the open (revoke-commit.ts
+   * settleOlderBuildRevokes), so every root of the step is committed again here and writes its copies under its range's bound. */
   private seedTombstones(): boolean {
-    const rows = stmt(this.db, "SELECT id,target_type AS ty,target_id AS ti,revision AS rv,reason AS why,created_at AS at FROM memory_tombstones WHERE id>? ORDER BY id LIMIT ?").all(this.key(), SEED_BATCH);
+    const records = this.key().startsWith(SEED_RECORD_PASS), after = records ? this.key().slice(SEED_RECORD_PASS.length) : this.key();
+    const rows = stmt(this.db, `SELECT id,target_type AS ty,target_id AS ti,revision AS rv,reason AS why,created_at AS at FROM memory_tombstones WHERE id>? AND target_type${records ? "<>" : "="}'source' ORDER BY id LIMIT ?`).all(after, SEED_BATCH);
     for (const row of rows) {
       const type = String(row.ty), target = String(row.ti);
       if (type === "source") {
@@ -846,9 +861,10 @@ class Work {
         }
         this.commit({ kind: "memory", ref: { kind: "source", id: target }, cause: "forget" });
       } else if (type === "record") this.commit({ kind: "memory", ref: { kind: "record", id: target, ...(row.rv === null ? {} : { version: Number(row.rv) }) }, cause: "forget" });
-      this.advance(String(row.id));
+      this.advance(records ? `${SEED_RECORD_PASS}${String(row.id)}` : String(row.id));
       if (this.over()) throw new SliceOver();
     }
+    if (rows.length < SEED_BATCH && !records) { this.c.seed = [this.c.seed?.[0] ?? 0, SEED_RECORD_PASS]; return false; }
     return rows.length < SEED_BATCH;
   }
   private seedSources(): boolean {
@@ -864,7 +880,7 @@ class Work {
   private seedHidden(): boolean {
     if (this.c.top === 0) return true;
     const from = Number(this.key() || this.c.low - 1);
-    const rows = stmt(this.db, "SELECT rowid AS r,thread_id AS t,id,json_extract(json,'$.withheldFromBots') AS w FROM messages WHERE rowid>? AND rowid<=? ORDER BY rowid LIMIT ?").all(from, this.c.top, SEED_BATCH);
+    const rows = stmt(this.db, "SELECT rowid AS r,thread_id AS t,id,CASE WHEN json_valid(json) THEN json_extract(json,'$.withheldFromBots') END AS w FROM messages WHERE rowid>? AND rowid<=? ORDER BY rowid LIMIT ?").all(from, this.c.top, SEED_BATCH);
     for (const row of rows) {
       const flag = row.w;
       // "checking" was a transient hold (nothing withdrawn); true and "forgotten" are the owner's or the judge's withdrawal
@@ -1022,7 +1038,7 @@ export function lineageDowngradeSlice(db: DatabaseSync, options: { budgetMs?: nu
     if (c.hw !== state.hw || c.gen !== state.gen) c = { step: 0, thread: "", lsn: 0, key: "", ...state, prev: c.prev };
     const upgradeLsn = Number(stmt(db, "SELECT value FROM memory_lineage_lsn_meta WHERE key='lineage_upgrade_lsn'").get()?.value ?? 1);
     const over = () => now() >= deadline;
-    const hide = (thread: string, id: string) => stmt(db, "UPDATE messages SET json=json_set(json,'$.withheldFromBots',json('true')) WHERE thread_id=? AND id=? AND role<>'user' AND (json_extract(json,'$.withheldFromBots') IS NULL OR json_extract(json,'$.withheldFromBots')='checking')").run(thread, id);
+    const hide = (thread: string, id: string) => stmt(db, "UPDATE messages SET json=json_set(json,'$.withheldFromBots',json('true')) WHERE thread_id=? AND id=? AND role<>'user' AND json_valid(json) AND (json_extract(json,'$.withheldFromBots') IS NULL OR json_extract(json,'$.withheldFromBots')='checking')").run(thread, id);
     outer: while (c.step < DOWN_STEPS) {
       if (c.step === 0) {
         // generated lines 1.0.2 wrote: the unprovable root set, thread by thread (a primary-key range per thread)

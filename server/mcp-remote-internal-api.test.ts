@@ -4,8 +4,9 @@
 // and the internal route behind it. Boots node server/index.ts on a throwaway
 // home (testing/index-harness.ts), with a fake remote MCP server in this process.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
 
-import { BASE, MCP_COMMIT_TOKEN as COMMIT_TOKEN, DESKTOP_HEADERS, api, desktopApi, startInternalFixtureTurn, stopFixtureTurn } from "./testing/index-harness.ts";
+import { BASE, MCP_COMMIT_TOKEN as COMMIT_TOKEN, DESKTOP_HEADERS, api, desktopApi, fakeClaudeDump, startInternalFixtureTurn, stopFixtureTurn } from "./testing/index-harness.ts";
 import { startFakeRemoteMcp, type FakeRemoteMcp } from "./testing/fake-remote-mcp.ts";
 
 let fake: FakeRemoteMcp;
@@ -103,14 +104,26 @@ describe("a room turn is offered the owner's servers only to the owner's audienc
       const ownerServers = owner.dump.mcpConfig.mcpServers as Record<string, unknown>;
       expect(ownerServers).toHaveProperty("roomsvc");
       expect(ownerServers).toHaveProperty("roomnotes");
+      expect(ownerServers).toHaveProperty("agents");
       await api("POST", `/api/groups/${room.id}/interrupt`, { threadId: room.threadId });
       await new Promise((resolve) => setTimeout(resolve, 500));
-      // a plain local caller's words are not proven to be the owner's
-      const stranger = await startInternalFixtureTurn(bot.id, room.id, "__fixture_hold_authority__", api);
-      const strangerServers = stranger.dump.mcpConfig.mcpServers as Record<string, unknown>;
-      expect(strangerServers).not.toHaveProperty("roomsvc");
-      expect(strangerServers).not.toHaveProperty("roomnotes");
-      expect(strangerServers).toHaveProperty("agents");
+      // MAIN-RULING :32646 withholds agents on an unproven door turn.
+      // Match the actual launch by its prompt because it may have no per-bot capability.
+      const marker = "unproven-room-mount-fixture";
+      const started = await api("POST", `/api/groups/${room.id}/messages`, { text: `__fixture_hold_authority__ ${marker}` });
+      expect(started.status).toBe(202);
+      let strangerServers: string[] | undefined;
+      await expect.poll(() => {
+        try {
+          const dump = JSON.parse(readFileSync(fakeClaudeDump, "utf8"));
+          if (!JSON.stringify(dump.prompt)?.includes(marker)) return false;
+          strangerServers = Object.keys(dump.mcpConfig.mcpServers);
+          return true;
+        } catch { return false; }
+      }, { timeout: 15_000 }).toBe(true);
+      expect(strangerServers).not.toContain("roomsvc");
+      expect(strangerServers).not.toContain("roomnotes");
+      expect(strangerServers).not.toContain("agents");
     } finally {
       await api("POST", `/api/groups/${room.id}/interrupt`, { threadId: room.threadId });
       await desktopApi("DELETE", `/api/groups/${room.id}`);
@@ -377,7 +390,9 @@ describe("POST /api/internal/mcp-remote/<name>", () => {
         const ended = await relay(token, "oauthsvc", rpc("tools/list", 1));
         expect(ended.status).toBe(401);
         expect(JSON.parse(ended.text)).toMatchObject({ code: "sign-in-ended" });
-        expect(oauthFake.requests.filter((request) => request.method === "POST")).toHaveLength(1);
+        // d0e846e46c8: "Readiness already owns this initialized mounted connection." A mount's initialize is separate from the call.
+        const posts = oauthFake.requests.filter(request => request.method === "POST").map(request => JSON.parse(request.body).method);
+        expect(posts).toEqual(["initialize", "tools/list"]);
         // a fresh token pushed from outside makes the next call work
         expect((await commit("PUT", "/api/mcp/servers/oauthsvc/secrets", { origin: oauthFake.origin, oauth: { accessToken: oauthFake.mintAccessToken() } })).status).toBe(200);
         expect((await relay(token, "oauthsvc", rpc("tools/list", 2))).status).toBe(200);

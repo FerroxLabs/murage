@@ -372,6 +372,16 @@ export function inspectSource(file, source) {
         if (parts.every(part => part !== undefined)) return parts.join(separator);
       }
     }
+    // fn.toString() of a function declared in this file is repository source.
+    if (ts.isCallExpression(node) && !node.arguments.length && ts.isPropertyAccessExpression(node.expression)
+      && node.expression.name.text === "toString" && ts.isIdentifier(node.expression.expression)) {
+      const name = node.expression.expression.text;
+      const declaration = ast.statements.find(item => ts.isFunctionDeclaration(item) && item.name?.text === name && item.body);
+      // Only a name declared once in the file: a shadowing binding leaves the source unresolved (fail closed).
+      const bindings = nodes.filter(item => (ts.isVariableDeclaration(item) || ts.isParameter(item) || ts.isBindingElement(item)
+        || ts.isFunctionDeclaration(item) || ts.isClassDeclaration(item) || ts.isImportSpecifier(item)) && item.name?.getText?.(ast) === name);
+      if (declaration && bindings.length === 1) return declaration.getText(ast).replace(/^export\s+/, "");
+    }
     return undefined;
   }
   for (const node of nodes) {

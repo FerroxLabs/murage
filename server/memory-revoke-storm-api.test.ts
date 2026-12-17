@@ -48,6 +48,15 @@ const turn = async (botId: string, threadId: string, text: string, room?: { id: 
   await expect.poll(async () => await replies(threadId), { timeout: 60000 }).toBe(before + 1);
   await expect.poll(async () => await botIdle(botId), { timeout: 15000 }).toBe(true);
 };
+/** The same owner turn, its readiness returned instead of thrown: the test's single outcome assertion checks every turn's. */
+const settle = async (botId: string, threadId: string, text: string, room: { id: string }) => {
+  const before = await replies(threadId);
+  await api("POST", `/api/groups/${room.id}/messages`, { threadId, text });
+  const replied = await expect.poll(async () => await replies(threadId), { timeout: 60000 }).toBe(before + 1).then(() => true, () => false);
+  const idle = await expect.poll(async () => await botIdle(botId), { timeout: 15000 }).toBe(true).then(() => true, () => false);
+  return `${replied ? "replied" : "no reply"} ${idle ? "idle" : "busy"}`;
+};
+const READY = ["replied idle", "replied idle", "replied idle"];
 const dbFile = () => join(fixture.info.dataDir, "messages.db");
 const pendingLegacy = () => {
   const db = new DatabaseSync(dbFile(), { readOnly: true });
@@ -124,7 +133,7 @@ describe.skipIf(process.platform === "win32")("1.0.3 revoke storm", () => {
       const budget=await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/memory/revoke-budget.ts")).href)});
       budget.REVOKE_PACE.bytesPerMinute=2**50; budget.REVOKE_WRITE_BUDGET.bytesPerMinute=2**50;
       const file=path.join(dir,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
-      cfg.instances.keep={driver:'fakeLateTerminal',environment:{BUMP_GENERATION:'1',FAKE_LATE_HANDBACK:'1',FAKE_LATE_SESSION:'1',FAKE_LATE_DUMP:path.join(dir,'keep-dump')}};
+      cfg.instances.keep={driver:'fakeLateTerminal',environment:{BUMP_GENERATION:'1',FAKE_LATE_HANDBACK:'1',FAKE_LATE_SESSION:'1',FAKE_LATE_DUMP_CONTEXT:'1',FAKE_LATE_DUMP:path.join(dir,'keep-dump')}};
       cfg.instances.nosession={driver:'fakeLateTerminal',environment:{BUMP_GENERATION:'1',FAKE_LATE_HANDBACK:'1',FAKE_LATE_GATE_EACH:'1',FAKE_LATE_SESSION_GATE:path.join(dir,'ns-gate'),FAKE_LATE_DUMP:path.join(dir,'keep-dump')}};
       cfg.instances.plain={driver:'fakeLateTerminal',environment:{HOLD_EACH:'1',FAKE_LATE_DUMP:path.join(dir,'plain-dump')}};
       // a long chat on an engine that keeps its session (Claude's shape: the id comes back with the submission), holds named keephold-<n>
@@ -195,23 +204,22 @@ describe.skipIf(process.platform === "win32")("1.0.3 revoke storm", () => {
     await leaveLegacyJobs([roomBot.threadId]);
     expect(pendingLegacy()).toBe(LEGACY_JOBS);
     const sessionsBefore = count(log(), "context revoked");
-    await turn(roomBot.id, room.threadId, "a first room question under the storm", room);
-    await turn(roomBot.id, room.threadId, "a second room question under the storm", room);
-    await turn(roomBot.id, room.threadId, "a third room question under the storm", room);
+    const ready = [await settle(roomBot.id, room.threadId, "a first room question under the storm", room),
+      await settle(roomBot.id, room.threadId, "a second room question under the storm", room),
+      await settle(roomBot.id, room.threadId, "a third room question under the storm", room)];
     const all = await messages(room.threadId);
-    expect(all.filter(isReply)).toHaveLength(3);
-    expect(errorLines(all)).toEqual([]);
-    expect(all.some(message => /remembered context left out/.test(String(message.tool?.name ?? "")))).toBe(false);
     const text = log();
-    expect(count(text, `context revoked during dispatch on thread ${room.threadId}`)).toBe(0);
-    expect(count(text, `context revoked at a late submission on thread ${room.threadId}`)).toBe(0);
-    expect(count(text, `memory continuation reset thread=${room.threadId}`)).toBe(0);
-    expect(count(text, "context revoked") - sessionsBefore).toBe(0);
     // every dispatch of the room wrote its prompt, and each one reported its session
     const mine = rowsOf(keepDump).filter(row => row.threadId === room.threadId);
-    expect(mine.filter(row => !row.prompt)).toHaveLength(3);
-    expect(mine.filter(row => row.prompt)).toHaveLength(3);
-    expect(pendingLegacy()).toBe(LEGACY_JOBS);
+    expect({
+      ready, replies: all.filter(isReply).length, errors: errorLines(all),
+      leftOut: all.some(message => /remembered context left out/.test(String(message.tool?.name ?? ""))),
+      refused: count(text, `context revoked during dispatch on thread ${room.threadId}`),
+      late: count(text, `context revoked at a late submission on thread ${room.threadId}`),
+      resets: count(text, `memory continuation reset thread=${room.threadId}`),
+      revoked: count(text, "context revoked") - sessionsBefore,
+      sessions: mine.filter(row => !row.prompt).length, writes: mine.filter(row => row.prompt).length, pending: pendingLegacy(),
+    }).toEqual({ ready: READY, replies: 3, errors: [], leftOut: false, refused: 0, late: 0, resets: 0, revoked: 0, sessions: 3, writes: 3, pending: LEGACY_JOBS });
   }, 300000);
 
   it("a room member that keeps its own direct chat: every room turn is answered while 122 legacy jobs are pending (re-prepares recorded)", async () => {
@@ -273,7 +281,9 @@ describe.skipIf(process.platform === "win32")("1.0.3 revoke storm", () => {
     expect(count(text, `re-preparing`) - warned).toBe(2);
     expect(mine).toHaveLength(3);
     expect(all.filter(isReply)).toHaveLength(1);
-    expect(all.filter(message => message.role === "bot" && message.kind === "activity" && /remembered context left out/.test(String(message.tool?.name ?? "")))).toHaveLength(1);
+    // FLIPPED by 1.0.24 q1024-forgetracerace (FRICTION F20): this counted one "remembered context left out" row. The last rebuild is the tier-2 log line; no row.
+    expect(all.filter(message => message.memoryNote === "without-memory" || /remembered context/.test(String(message.tool?.name ?? "")))).toEqual([]);
+    expect(count(log(), `[memory] fence recovery tier=2 thread=${room.threadId} `) + count(log(), `[memory] reply ran without remembered context thread=${room.threadId} `), "the last rebuild is logged").toBeGreaterThan(0);
     expect(errorLines(all)).toEqual([]);
     expect(all.some(message => /MEMORY_CONTEXT_REVOKED/.test(String(message.tool?.name ?? "")))).toBe(false);
     expect(pendingLegacy()).toBe(LEGACY_JOBS);
@@ -333,7 +343,9 @@ describe.skipIf(process.platform === "win32")("1.0.3 revoke storm", () => {
     expect(count(text, `context revoked during dispatch on thread ${bot.threadId} after`)).toBe(0);
     // one reply for the refused turn, one plain line saying it ran without remembered context, never the card or the raw code
     expect(all.filter(isReply)).toHaveLength(4);
-    expect(all.filter(message => message.role === "bot" && message.kind === "activity" && /remembered context left out/.test(String(message.tool?.name ?? "")))).toHaveLength(1);
+    // FLIPPED by 1.0.24 q1024-forgetracerace (FRICTION F20): this counted one "remembered context left out" row. The last rebuild is the tier-2 log line; no row.
+    expect(all.filter(message => message.memoryNote === "without-memory" || /remembered context/.test(String(message.tool?.name ?? "")))).toEqual([]);
+    expect(count(log(), `[memory] fence recovery tier=2 thread=${bot.threadId} `) + count(log(), `[memory] reply ran without remembered context thread=${bot.threadId} `), "the last rebuild is logged").toBeGreaterThan(0);
     expect(errorLines(all)).toEqual([]);
     expect(all.some(message => /could not start this reply|couldn't start this reply|MEMORY_CONTEXT_REVOKED/.test(String(message.tool?.name ?? "")))).toBe(false);
     expect(pendingLegacy()).toBe(LEGACY_JOBS);
@@ -403,7 +415,9 @@ describe.skipIf(process.platform === "win32")("1.0.3 revoke storm", () => {
     const afterEdit = all.slice(all.findIndex(message => message.role === "user" && message.text === edited) + 1);
     expect(all.filter(message => message.role === "user").at(-1)?.text).toBe(edited);
     expect(afterEdit.filter(isReply)).toHaveLength(1);
-    expect(afterEdit.filter(message => message.role === "bot" && message.kind === "activity" && /remembered context left out/.test(String(message.tool?.name ?? "")))).toHaveLength(1);
+    // FLIPPED by 1.0.24 q1024-forgetracerace (FRICTION F20): this counted one "remembered context left out" row. The last rebuild is the tier-2 log line; no row.
+    expect(afterEdit.filter(message => message.memoryNote === "without-memory" || /remembered context/.test(String(message.tool?.name ?? "")))).toEqual([]);
+    expect(count(log(), `[memory] fence recovery tier=2 thread=${bot.threadId} `) + count(log(), `[memory] reply ran without remembered context thread=${bot.threadId} `), "the last rebuild is logged").toBeGreaterThan(0);
     expect(errorLines(all)).toEqual([]);
     expect(all.some(message => /could not start this reply|couldn't start this reply|MEMORY_CONTEXT_REVOKED/.test(String(message.tool?.name ?? "")))).toBe(false);
     expect(pendingLegacy()).toBe(LEGACY_JOBS);
@@ -433,7 +447,9 @@ describe.skipIf(process.platform === "win32")("1.0.3 revoke storm", () => {
     expect(count(text, `context revoked during dispatch on thread ${room.threadId}; re-preparing (2 of 2, room member`)).toBe(1);
     const all = await messages(room.threadId);
     expect(all.filter(isReply)).toHaveLength(1);
-    expect(all.filter(message => message.role === "bot" && message.kind === "activity" && /remembered context left out/.test(String(message.tool?.name ?? "")))).toHaveLength(1);
+    // FLIPPED by 1.0.24 q1024-forgetracerace (FRICTION F20): this counted one "remembered context left out" row. The last rebuild is the tier-2 log line; no row.
+    expect(all.filter(message => message.memoryNote === "without-memory" || /remembered context/.test(String(message.tool?.name ?? "")))).toEqual([]);
+    expect(count(log(), `[memory] fence recovery tier=2 thread=${room.threadId} `) + count(log(), `[memory] reply ran without remembered context thread=${room.threadId} `), "the last rebuild is logged").toBeGreaterThan(0);
     expect(errorLines(all)).toEqual([]);
     expect(pendingLegacy()).toBe(LEGACY_JOBS);
   }, 300000);
@@ -492,4 +508,161 @@ describe.skipIf(process.platform === "win32")("1.0.3 revoke storm", () => {
     expect(rowsOf(unknownDump).filter(row => row.threadId === room.threadId && !row.prompt)).toHaveLength(1);
     expect(count(log(), `context revoked during dispatch on thread ${room.threadId}`)).toBe(0);
   }, 120000);
+
+  // Past the bound (memory/session-proof.ts SESSION_PROOF.ROOM_FLOW_MAX 4096) the isolation read is unproven: the room starts fresh, its turns still answered.
+  it.each([[1000, "keeps"], [4097, "starts fresh"]] as const)("H243 room session through 122 jobs with %i unrelated flow edges %s", async (edges, outcome) => {
+    const bot = await newBot("Room keeper", "keep");
+    const room = await newRoom("Busy installation", bot.id);
+    const db = new DatabaseSync(dbFile());
+    try {
+      db.exec(`PRAGMA busy_timeout=10000;
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<${edges})
+        INSERT INTO memory_thread_flow SELECT 'other-${edges}-'||i,'scope:other-${edges}-'||i,1 FROM n`);
+    } finally { db.close(); }
+    await leaveLegacyJobs([bot.threadId]);
+    expect(pendingLegacy()).toBe(LEGACY_JOBS);
+    const ready: string[] = [];
+    for (const question of ["First", "Second", "Third"]) ready.push(await settle(bot.id, room.threadId, question, room));
+    const rows = rowsOf(keepDump).filter(row => row.threadId === room.threadId);
+    const all = await messages(room.threadId);
+    const text = log();
+    expect({
+      ready, resumed: rows.filter(row => !row.prompt).map(row => row.resumed),
+      writes: rows.filter(row => row.prompt).length, replies: all.filter(isReply).length, errors: errorLines(all),
+      resets: count(text, `memory continuation reset thread=${room.threadId}`),
+      refused: count(text, `context revoked during dispatch on thread ${room.threadId}`),
+      late: count(text, `context revoked at a late submission on thread ${room.threadId}`),
+      pending: pendingLegacy(),
+    }).toEqual({ ready: READY, resumed: outcome === "keeps" ? [false, true, true] : [false, false, false], writes: 3, replies: 3, errors: [], resets: outcome === "keeps" ? 0 : 2, refused: 0, late: 0, pending: LEGACY_JOBS });
+  }, 300000);
+});
+
+describe.skipIf(process.platform === "win32")("retained room quotes", () => {
+  it.each(["preparation", "submission"])("H243 fences a retained quote at %s before the audience revoke reaches the session", async stage => {
+    const { commitRevoke, openBulkRevoke } = await import("./memory/revoke-commit.ts");
+    const { bumpDenyGeneration, markPending } = await import("./memory/revoke-marker.ts");
+    fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
+      const fs=await import('node:fs'); const path=await import('node:path');
+      const {BUILT_IN_DRIVERS}=await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/drivers/builtIn.ts")).href)});
+      const {makeLateTerminalDriver}=await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/testing/fake-late-terminal-driver.ts")).href)});
+      BUILT_IN_DRIVERS.push(makeLateTerminalDriver({fencedDefaults:true}));
+      const dir=process.env.MURAGE_DATA_DIR;
+      const file=path.join(dir,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
+      cfg.instances.keeper={driver:'fakeLateTerminal',environment:{FAKE_LATE_HANDBACK:'1',FAKE_LATE_SESSION:'1',FAKE_LATE_DUMP_CONTEXT:'1',
+        FAKE_LATE_DUMP_FRAME:'1',FAKE_LATE_DUMP:path.join(dir,'dump'),FAKE_LATE_SESSION_GATE:path.join(dir,'gate'),FAKE_LATE_GATE_EACH:'1'}};
+      fs.writeFileSync(file,JSON.stringify(cfg));
+    ` });
+    try {
+      await login();
+      const bot = await newBot("Quote keeper", "keeper");
+      const room = await newRoom("Quote room", bot.id);
+      const gate = join(fixture.info.dataDir, "gate");
+      const roomRows = () => rowsOf(join(fixture.info.dataDir, "dump")).filter(row => row.threadId === room.threadId);
+      writeFileSync(gate, "");
+      await turn(bot.id, bot.threadId, "A synthetic source conversation");
+      for (const text of ["First question", "Second question"]) {
+        writeFileSync(gate, "");
+        await turn(bot.id, room.threadId, text, room);
+      }
+      expect(roomRows().find(row => row.prompt)?.frame).toMatch(/Direct chat with the owner[^\n]*Hello from late/);
+      expect(roomRows().filter(row => !row.prompt).at(-1)?.resumed).toBe(true);
+      const before = roomRows().length;
+      const db = new DatabaseSync(dbFile());
+      try {
+        db.exec("PRAGMA busy_timeout=10000");
+        const receipt = db.prepare(`SELECT bundle_id FROM memory_receipt_lines JOIN memory_disclosures USING(bundle_id)
+          WHERE thread_id=? ORDER BY first_lsn LIMIT 1`).get(bot.threadId);
+        expect(receipt).toBeDefined();
+        db.exec("BEGIN IMMEDIATE");
+        const revoke = openBulkRevoke(db, "receipt-revoked", true);
+        if (stage === "submission") {
+          // Omit the quote from the next prompt before the bulk window extends to the room.
+          markPending(db, revoke, bot.threadId, 1);
+          bumpDenyGeneration(db);
+          db.exec("COMMIT");
+          await api("POST", `/api/groups/${room.id}/messages`, { text: "Third question" });
+          await expect.poll(() => existsSync(`${gate}.waiting`), { timeout: 60000 }).toBe(true);
+          expect(roomRows().slice(before).find(row => !row.prompt)?.resumed).toBe(true);
+          db.exec("BEGIN IMMEDIATE");
+        }
+        commitRevoke(db, { kind: "receipt", bundleId: String(receipt!.bundle_id), cause: "receipt-revoked" }, { into: revoke });
+        db.exec("COMMIT");
+        expect(db.prepare("SELECT state FROM memory_revoke_jobs WHERE revoke_id=?").get(revoke)?.state).toBe("seeding");
+        expect(db.prepare("SELECT 1 FROM memory_deny_session WHERE thread_id=?").get(room.threadId)).toBeUndefined();
+      } finally { db.close(); }
+      if (stage === "preparation") await api("POST", `/api/groups/${room.id}/messages`, { text: "Third question" });
+      await expect.poll(async () => {
+        if (existsSync(`${gate}.waiting`)) writeFileSync(gate, "");
+        return await replies(room.threadId);
+      }, { timeout: 60000 }).toBe(3);
+      await expect.poll(() => botIdle(bot.id), { timeout: 15000 }).toBe(true);
+      const next = roomRows().slice(before);
+      const written = next.filter(row => row.prompt);
+      expect(written).toHaveLength(1);
+      expect(written[0].frame).not.toContain("Direct chat with the owner");
+      if (stage === "preparation") expect(next[0].resumed).toBe(false);
+      expect(next.find(row => row.turnId === written[0].turnId && !row.prompt)?.resumed).toBe(false);
+      expect(errorLines(await messages(room.threadId))).toEqual([]);
+    } finally { await fixture.close(); }
+  }, 180000);
+
+  it.each([["revoke", "direct"], ["control", "direct"], ["revoke", "task"], ["control", "task"]])("H243 one hop %s %s: a retained room session holding another member's reply quoting a revoked conversation", async (mode, source) => {
+    const { commitRevoke, openBulkRevoke } = await import("./memory/revoke-commit.ts");
+    fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
+      const fs=await import('node:fs'); const path=await import('node:path');
+      const {BUILT_IN_DRIVERS}=await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/drivers/builtIn.ts")).href)});
+      const {makeLateTerminalDriver}=await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/testing/fake-late-terminal-driver.ts")).href)});
+      BUILT_IN_DRIVERS.push(makeLateTerminalDriver({fencedDefaults:true}));
+      const dir=process.env.MURAGE_DATA_DIR;
+      const file=path.join(dir,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
+      for (const name of ['keeper','holder']) cfg.instances[name]={driver:'fakeLateTerminal',environment:{FAKE_LATE_HANDBACK:'1',FAKE_LATE_SESSION:'1',
+        FAKE_LATE_DUMP_CONTEXT:'1',FAKE_LATE_DUMP_FRAME:'1',FAKE_LATE_DUMP:path.join(dir,'dump-'+name)}};
+      fs.writeFileSync(file,JSON.stringify(cfg));
+    ` });
+    try {
+      await login();
+      const quoter = await newBot("Quoter", "keeper");
+      const holder = await newBot("Holder", "holder");
+      const room = (await api("POST", "/api/groups", { name: "Hop room", memberIds: [holder.id, quoter.id],
+        setup: { bulletin: "", defaultResponder: { kind: "member", botId: holder.id } } })).group as { id: string; threadId: string };
+      const rows = (name: string) => rowsOf(join(fixture.info.dataDir, `dump-${name}`)).filter(row => row.threadId === room.threadId);
+      // A room task thread is captured into the room's own scope, so its footprint alone cannot tell it apart.
+      const sourceThread = source === "task" ? (await api("POST", `/api/groups/${room.id}/tasks`, { title: "Hop task" })).task.threadId as string : quoter.threadId;
+      await turn(quoter.id, sourceThread, `${source === "task" ? "@Quoter " : ""}A synthetic source conversation`, source === "task" ? room : undefined);
+      // Creating the task made it the room's active thread; switch back to the main room thread.
+      if (source === "task") await api("POST", `/api/groups/${room.id}/tasks/${room.threadId}`);
+      // The quoter answers in the room, so its room reply carries that conversation.
+      await turn(quoter.id, room.threadId, "@Quoter first question", room);
+      console.log("HOP-FRAME", source, JSON.stringify(rows("keeper").find(row => row.prompt)?.frame ?? "").slice(0, 1500));
+      if (source === "direct") expect(rows("keeper").find(row => row.prompt)?.frame).toMatch(/Direct chat with the owner[^\n]*Hello from late/);
+      for (const text of ["Holder first question", "Holder second question"]) await turn(holder.id, room.threadId, text, room);
+      // The holder's own session never saw the direct chat, only the quoter's room reply, and it resumed.
+      expect(rows("holder").filter(row => row.prompt).every(row => !String(row.frame ?? "").includes("Direct chat with the owner"))).toBe(true);
+      expect(rows("holder").filter(row => !row.prompt).at(-1)?.resumed).toBe(true);
+      const before = rows("holder").length;
+      const db = new DatabaseSync(dbFile());
+      try {
+        db.exec("PRAGMA busy_timeout=10000");
+        const receipt = db.prepare(`SELECT bundle_id FROM memory_receipt_lines JOIN memory_disclosures USING(bundle_id)
+          WHERE thread_id=? ORDER BY first_lsn LIMIT 1`).get(sourceThread);
+        expect(receipt).toBeDefined();
+        if (mode === "revoke") {
+          db.exec("BEGIN IMMEDIATE");
+          const revoke = openBulkRevoke(db, "receipt-revoked", true);
+          commitRevoke(db, { kind: "receipt", bundleId: String(receipt!.bundle_id), cause: "receipt-revoked" }, { into: revoke });
+          db.exec("COMMIT");
+          expect(db.prepare("SELECT state FROM memory_revoke_jobs WHERE revoke_id=?").get(revoke)?.state).toBe("seeding");
+        }
+        console.log("HOP", mode, JSON.stringify(db.prepare("SELECT from_thread,to_thread FROM memory_thread_flow WHERE to_thread=?").all(room.threadId)), quoter.threadId);
+        expect(db.prepare("SELECT 1 FROM memory_deny_session WHERE thread_id=?").get(room.threadId)).toBeUndefined();
+      } finally { db.close(); }
+      await turn(holder.id, room.threadId, "Holder third question", room);
+      const next = rows("holder").slice(before);
+      expect(next.filter(row => row.prompt)).toHaveLength(1);
+      // The quoted conversation is under a pending revoke, so the session holding the quoter's reply must not resume.
+      console.log("HOP", mode, JSON.stringify(next.map(row => ({ prompt: Boolean(row.prompt), resumed: row.resumed, reset: row.sessionReset }))));
+      expect(next.find(row => !row.prompt)?.resumed).toBe(mode === "control");
+      expect(errorLines(await messages(room.threadId))).toEqual([]);
+    } finally { await fixture.close(); }
+  }, 180000);
 });

@@ -7,8 +7,14 @@ import { expect, it, vi } from "vitest";
 import { stopCloseConfirmed } from "./contracts.ts";
 import { PendingTurnKeys } from "./fold-steps.ts";
 import { IndependentThreadRuns } from "./independent-thread-runs.ts";
+import { endDirectTurnTracking } from "./message-db.ts";
 import { ENGINE_CLOSED_LATE_NOTE, PROVIDER_STOP_UNCONFIRMED_LINE, releaseOnLateClose } from "./direct-late-close.ts";
+import { TriageProposals } from "./chief-triage.ts";
 import { TurnSubmissionBoundary, guardTurnDispatch, PendingTurnCancellations, RetiredTurnRegistry, isTurnEventQuarantined } from "./turn-dispatch-guard.ts";
+import { WebResults } from "./web-results.ts";
+import { BusyResends } from "./gateway-busy-resend.ts";
+import { RecallDispatchPending, RecallHeld, RecallViewNotReady } from "./memory/recall-readiness.ts";
+import { MemoryPinProjectionPending, RecallPreparationPending, recallPreparationFailure } from "./memory/recall-recovery.ts";
 
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
 const section = (start: string, end: string) => {
@@ -23,7 +29,8 @@ const acceptCode = source.includes("acceptedDirectTurn = directRuns.accepted")
   ? section(acceptStart, "\n      });\n      releaseEngineStart();").slice(acceptStart.length) : "";
 const cancelledCode = section('      if (dispatch.cancelled) {\n        retireProviderTurn(dispatch.value.turnId);', '      bindProviderTurn(turnLineage, dispatch.value.turnId);').split('      if (!acceptedDirectTurn) return;')[0];
 const cleanupCode = source.includes("const stopAcceptedSetup = async")
-  ? section("      const stopAcceptedSetup = async (accepted: { turnId: string }) => {", "      const dispatch = await guardTurnDispatch")
+  // the cleanup body ends at its own closing brace (six-space indent): index.ts now checks engine-command sessions between it and the dispatch
+  ? section("      const stopAcceptedSetup = async (accepted: { turnId: string }) => {", "\n      };\n")
     .slice("      const stopAcceptedSetup = async (accepted: { turnId: string }) => {".length).replace(/      };\s*$/, "")
   : section("        acceptedTurnId=accepted.turnId;\n        retireProviderTurn", "      },(accepted)=>{");
 // Execute the production owner, Stop and catch with fake external ports; no server bootstrap or provider.
@@ -41,6 +48,8 @@ function fixture() {
     taskByThread: () => task,
     setTaskActivity: vi.fn((_botId: string, _threadId: string, activity: string) => { task.busy = activity !== "idle"; }),
     appendMessage: vi.fn(),
+    // the transcript the real requeueUnansweredSteers scans: this fixture's conversation holds no steered line
+    scanNewest: () => {},
   };
   const noop = () => {};
   const stopped = vi.fn(async () => ({ closeConfirmed: true }));
@@ -56,8 +65,12 @@ function fixture() {
     terminalDispatchFor: () => ({ identity: { dispatchGeneration: run.generation } }),
 
     retirementSpy: vi.fn, guardTurnDispatch, directRuns, store, directTurnDispatchClaims, submissionBoundary, instance, bot, threadId, run,
+    directRunInputs: new Map<string, readonly string[]>(), endDirectTurnTracking,
     retireInternalTurn: noop, releaseDecisionProvenance: async () => {}, successfulDecisionGenerations: new Set(), browserExecutions: { forget: noop },
     botOutsideWrites: { release: noop }, botTurnOrigins: new Map(), taskAllowanceSuggestions: new Map(),
+    // the release listener's per-generation records (index.ts directRuns.onReleased): owner-started direct runs and own starts (index.ts:5442/5444,
+    // empty Maps) and the turn's web results (index.ts:2426, the real store; this fixture issues no internal capability, so no active generation)
+    ownerDirectRuns: new Map(), ownerOwnStartRuns: new Map(), webResults: new WebResults(() => undefined),
     ownerStartedRuns: new Set(), highlevelProvenRuns: new Set(), highlevelDesktopRuns: new Set(), highlevelOwnerStartedAt: new Map(),
     sharedThreadFreed: noop, sharedBotFreed: noop,
     directConversationGenerations: new WeakMap(),
@@ -66,10 +79,14 @@ function fixture() {
     projectCardExecutor: { requestStop: noop }, revokeInternalGeneration: noop, recordMemorySettlement: vi.fn(),
     closeOpenApprovals: noop, stopWithoutEngineTurn: { arm: vi.fn(), noteArmed: vi.fn(), note: vi.fn(), dispatching: () => false },
     ownerLimitContinuations: { cancel: noop }, limitApplications: { cancel: noop }, sealDirectAttempts: noop,
-    ownWriteHolds: { stop: noop }, bus: { cancelTurn: noop }, callSpeech: { invalidate: noop }, replyState: { invalidate: noop },
+    ownWriteHolds: { stop: noop }, bus: { captureTurnCancellation: () => noop }, callSpeech: { invalidate: noop }, replyState: { invalidate: noop },
     botForDirectThread: () => bot, randomUUID: () => "fixture-stop", stopEmailForTurn: noop, emailRuntime: {}, emailGeneration: {},
     releaseBrowserCapabilityForThread: async () => {}, registry: new Map([["fixture", instance]]),
     stopCloseConfirmed, refusedTurnOf: () => undefined, stopInterrupts: new Map(), refusalStopGenerations: new Set(), confirmedStopGenerations: new PendingTurnKeys(),
+    RecallDispatchPending, RecallHeld, RecallViewNotReady, MemoryPinProjectionPending, RecallPreparationPending, recallPreparationFailure,
+    ownerTurnsKeptForNextStart: new Set<string>(), engineCommand: undefined,
+    // CHIEF-TRIAGE: a confirmed Stop closes the triage proposals of its generation (index.ts:12775, the real store); this fixture issued none
+    triageProposals: new TriageProposals({ now: Date.now, chiefBinding: () => undefined, patchClosed: () => {} }),
     unconfirmedDirectStop: () => new Error("unconfirmed"), screenPollers: new Map(), finalScreenFrame: noop,
     settleDirectAttempts: noop, watchdog: { settle: noop, settleSetup: noop },
     replySpeakerTurns: { ended: vi.fn() }, finishDirectAttemptEffects: noop, projectTurnLeases: { markStopAsked: vi.fn(), markStopRequested: noop, releaseClosed: vi.fn(), complete: vi.fn() },
@@ -80,21 +97,32 @@ function fixture() {
     activeProviderSelections: new Map(), providerRoute: {},
     memoryRefusalCauses: new Map(), userMessage: { id: "fixture-message" }, isMemoryContextRevoked: () => false,
     nextMemoryRebuild: noop, recordMemoryRefusal: noop, turnRefused: noop, endTurnTrace: vi.fn(), releaseLocalVmThread: vi.fn(),
+    // a Stop notice asks the busy-resend queue whether a resend owns the leaf (index.ts noteDirectClose, busyresendfix 2d06736f74b): the real
+    // queue, empty, since this fixture schedules no resend
+    busyResends: new BusyResends(),
     activeVpsThreads: new Map(), turnUsage: new Map(), retryDelegationsWaitingOn: vi.fn(), drainQueuedSends: vi.fn(),
-    drainConnectorResumes: vi.fn(), drainSecretResumes: vi.fn(), browserSetup: { drain: vi.fn() }, browserExtension: { approvals: { drain: vi.fn(async () => {}) } },
+    drainConnectorResumes: vi.fn(), drainSecretResumes: vi.fn(), browserSetup: { drain: vi.fn() }, browserExtension: { approvals: { drain: vi.fn(async () => {}) }, cancelThread: vi.fn() },
     drainTeamIncidents: vi.fn(), routineToken: undefined,
   };
-  const catchCode = section("      const ownsRejectedConversation = admitted.rejectionOwner.current();", "      if (!ownsLatestGeneration) {");
+  const catchCode = section("      const e = recallSetupFailure(error, opts?.recallHeld === true);", "      if (!ownsLatestGeneration) {");
   const code = section("type DirectTurnCancellationProof", "/** Direct turns refused at a submission")
     + section("const retiredProviderTurns = new RetiredTurnRegistry();", "function directTurnClaimIsCurrent(")
     + section("class DirectTurnSetupCancelled", "const isMemoryContextRevoked")
     + section("function directTurnRejectionOwner(", "type DirectRejectionOwner")
     + section("function clearDirectTurnDispatch(", "/** The browser is an optional tool")
     + section("async function interruptDirectThread(", "/** Provider turns whose direct run a Stop released")
+    // fpfixA r8 (5eb090256c, a0643e9823): the Stop joins only an owned refusal and closes one its own interrupt raised; both are the
+    // production functions it calls (as acffeba12b extracts them for nativecrash-stop-schedules; refusedTurnOf stays this fixture's stub)
+    + section("function ownedRefusalOf(", "/** Refused turns whose owner pressed Stop")
+    + section("async function closeStopRaisedRefusal(", "async function joinRefusedStop(")
     + section("const releasedStoppedTurns=new PendingTurnKeys();", "/** One visible notice per retained generation")
     + section("/** One visible notice per retained generation", "function unconfirmedDirectStop")
     + section("function terminalDirectContext(", "const foldRuntimeEvent")
+    // the setup catch puts unanswered steers back in line (index.ts requeueUnansweredSteers), the production function as written
+    + section("function requeueUnansweredSteers(", "\nfunction drainQueuedSends()")
     + section("directRuns.onReleased =", "// Owner first (owner-first.ts)")
+    + section("function recallSetupFailure(", "/** MAIN 10:22Z (a)")
+    + section("const MURAGE_INTERNAL_CODES:", "/** Gives back a direct turn's thread")
     + `\n
 retireStoppedDirectGeneration = retirementSpy(retireStoppedDirectGeneration);
 return { retireHelper: retireStoppedDirectGeneration, owner: directTurnRejectionOwner, stop: interruptDirectThread, cancel: cancelDirectTurnDispatch,
@@ -124,7 +152,7 @@ return { retireHelper: retireStoppedDirectGeneration, owner: directTurnRejection
       cleanup: async (accepted) => {
         ${cleanupCode}
       },
-      settle: async (admitted, opts = {}) => { const dispatchClaimId = run.generation; const e = new DirectTurnSetupCancelled('stopped'); ${catchCode} } };`;
+      settle: async (admitted, opts = {}) => { const dispatchClaimId = run.generation; const error = new DirectTurnSetupCancelled('stopped'); ${catchCode} } };`;
   const make = new Function("ports", `with (ports) { ${stripTypeScriptTypes(`function build() { ${code} }`)} return build(); }`);
   const implementation = make(ports);
   const admitted = { rejectionOwner: implementation.owner(run, task), reported: false };

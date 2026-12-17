@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { writeFileAtomic } from '../atomic.ts';
+import { forgetHeldDelivery, forgetRow, trackForgetQueue } from '../forget-queues.ts';
 import { DATA_DIR } from '../config.ts';
 import {
   openRequest, decide, executeService, executeServiceSync, presentApprovalSync, answerApprovalSync, attachQueue, presentApproval, readApproval, answerApproval, settle,
@@ -28,7 +29,7 @@ export interface OpenProducerRequest {
   readonly handle: RequestHandle; readonly outcome: Outcome;
   readonly item: Omit<PendingQueueApproval, 'approvalId'>; readonly base: AutoVerdict; readonly baseBranch: boolean;
 }
-type QueueEntry = { progress?:Record<string,unknown>; item: PendingQueueApproval; base: AutoVerdict; state: 'waiting' | 'pending' | 'accepted' | 'failed' | 'cancelled'; answerId?: string; answer?: ApprovalAnswer };
+type QueueEntry = { forgetMasked?: true; forgetHeld?: true; progress?:Record<string,unknown>; item: PendingQueueApproval; base: AutoVerdict; state: 'waiting' | 'pending' | 'accepted' | 'failed' | 'cancelled'; answerId?: string; answer?: ApprovalAnswer };
 type Accept = (item: PendingQueueApproval, answer: ApprovalAnswer) => void | Promise<void>;
 const MAX_QUEUE_BYTES = 1024 * 1024;
 function copy<T>(value: T): T {
@@ -73,7 +74,7 @@ export class MemoryApprovalQueue {
         this.entries.set(item.ref, entry);
       }
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-    this.indexProofs();trackProducerQueue(this);
+    this.indexProofs();trackProducerQueue(this);trackForgetQueue(this.file,this);
   }
   private indexProofs():void {this.byProof.clear();for(const entry of this.entries.values())if(!['accepted','cancelled'].includes(entry.state)){const key=JSON.stringify(entry.item.proof)??'';this.byProof.set(key,(this.byProof.get(key)??0)+1);}}
   hasPendingProof(proof:unknown):boolean {return (this.byProof.get(JSON.stringify(proof)??'')??0)>0;}
@@ -111,9 +112,24 @@ export class MemoryApprovalQueue {
     if (request.outcome.kind !== 'run') return Promise.resolve(request.outcome);
     return executeService(request.handle, operation);
   }
+  /** The Forget's rewrite of this queue (forget-queues.ts): every row's words masked, a changed call held. Answers the changed open cards' ids. */
+  forgetWords(words: readonly string[]): string[] {
+    const next = new Map<string, QueueEntry>(), opened: string[] = []; let changed = false;
+    for (const [ref, entry] of this.entries) {
+      const open = entry.state !== 'accepted' && entry.state !== 'cancelled';
+      const flying = this.flights.has(ref) || this.syncFlights.has(ref) || entry.state === 'pending';
+      const masked = flying ? undefined : forgetRow(entry, words, open);
+      next.set(ref, masked ? {...masked, item:frozen(masked.item)} : entry);
+      if (masked) { changed = true; if (open) opened.push(entry.item.approvalId); }
+    }
+    if (changed) this.commit(next);
+    return opened;
+  }
   stage(request:OpenProducerRequest,ref:ApprovalRef):PendingQueueApproval {
     const item=frozen(copy({...request.item,approvalId:ref.approvalId}));
     const prior=this.entries.get(item.ref);
+    // A Forget rewrote this queued card before it was presented: present its rewritten row, never the request's old words.
+    if(prior?.forgetMasked&&prior.item.approvalId===item.approvalId&&prior.item.epoch===item.epoch)return frozen(copy(prior.item));
     if(prior&&!same(prior.item,item))throw new Error('approval-queue-conflict');
     if(!prior)this.replace({item,base:request.base,state:'waiting'});
     return item;
@@ -122,7 +138,7 @@ export class MemoryApprovalQueue {
     const item=this.stage(request,ref); // queue FIRST, fsynced
     if (accept) this.accepts.set(item.ref,accept);
     if (acceptNow) this.acceptsNow.set(item.ref,acceptNow);
-    attachQueue(ref,{kind:this.kind,ref:item.ref,call:item.call});
+    attachQueue(ref,{kind:this.kind,ref:item.ref,call:request.item.call}); // the call the engine registered; a held row is the Forget's rewrite
     await presentApproval(ref,item.view); // S1 commits record + row together
     return item;
   }
@@ -133,10 +149,11 @@ export class MemoryApprovalQueue {
   presentNow(request:OpenProducerRequest,ref:ApprovalRef,accept?:(item:PendingQueueApproval,answer:ApprovalAnswer)=>void):PendingQueueApproval {
     const item=this.stage(request,ref);
     if(accept){this.accepts.set(item.ref,accept);this.acceptsNow.set(item.ref,accept);}
-    attachQueue(ref,{kind:this.kind,ref:item.ref,call:item.call});presentApprovalSync(ref,item.view);
+    attachQueue(ref,{kind:this.kind,ref:item.ref,call:request.item.call});presentApprovalSync(ref,item.view);
     return item;
   }
   respondNow(item:PendingQueueApproval,answer:ApprovalAnswer,options:Readonly<RequestAnswerOptions>):RequestDelivery {
+    if(answer.behavior==='allow'&&this.entries.get(item.ref)?.forgetHeld)return forgetHeldDelivery();
     const entry=this.exact(item);
     if(!options.answerId||entry.state==='cancelled'||this.flights.has(item.ref)||this.syncFlights.has(item.ref)||entry.answerId&&(entry.answerId!==options.answerId||!same(entry.answer,answer)))return {state:'failed'};
     if(entry.state==='accepted')return {state:'already'};
@@ -177,6 +194,7 @@ export class MemoryApprovalQueue {
     return frozen(copy(entry.base));
   };
   respond(item: PendingQueueApproval, answer: ApprovalAnswer, options: Readonly<RequestAnswerOptions>): Promise<RequestDelivery> {
+    if (answer.behavior === 'allow' && this.entries.get(item.ref)?.forgetHeld) return Promise.resolve(forgetHeldDelivery());
     const entry = this.exact(item);
     if(this.syncFlights.has(item.ref))return Promise.resolve({state:'failed'});
     if (!options.answerId || entry.state==='cancelled' || entry.answerId && (entry.answerId!==options.answerId || !same(entry.answer,answer))) return Promise.resolve({state:'failed'});

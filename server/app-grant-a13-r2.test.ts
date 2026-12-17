@@ -157,7 +157,11 @@ describe("C1 (r2 #1, #2; r3 amendment): one choke point writes every durable gra
     expect(write).toBeGreaterThan(choke.indexOf("if (outcome !== \"allowed-once\")"));
     // no rollback write exists anywhere: nothing can fail to take a grant back
     expect(choke).not.toMatch(/\bundo\b|forget(Bot|AlwaysAllow)/);
-    expect(index).not.toMatch(/forgetBotGrants|forgetAlwaysAllowSet|\bundo:/);
+    // an undo: key on a code line, not in prose (a lock-wait comment reads "goes through the one lock rule with an undo:").
+    // The one undo: key that is not a grant is the Memory drop reply (q1026-proj-sources P07, POST /api/groups/:id/project/memory-drop):
+    // it offers Forget of the dropped file's memory source. Only that exact text, once, is set aside; any other undo: still fails.
+    const grantIndex = index.replace('undo: { action: "forget", kind: "source", id: kept.sourceId }', "");
+    expect(grantIndex).not.toMatch(/forgetBotGrants|forgetAlwaysAllowSet|^(?!\s*\/\/).*\bundo:/m);
     expect(read("./store.ts")).not.toContain("forgetBotGrants(");
     expect(read("./routines.ts")).not.toContain("forgetAlwaysAllowSet(");
   });

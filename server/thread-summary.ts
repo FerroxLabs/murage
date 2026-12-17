@@ -2,8 +2,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { mailboxSealed } from "./mailbox/custody.ts";
-import { MAILBOX_PLACEHOLDER } from "./mailbox/projection.ts";
 import { markerOnly, REPLY_WITHHELD } from "./owner-display.ts";
 import { readIndexState, stepUpRow, writeIndexState } from "./transcript-backfill.ts";
 import { beginWrite, endWrite, undoWrite } from "./write-tx.ts";
@@ -143,18 +141,20 @@ const FILL = "thread_summary";
 export const SUMMARY_WALK_ROWS = 50;
 export interface ThreadSummary { last_at: number | null; last_role: string | null; last_from: string | null; snippet: string }
 
-export function redactThreadSummary(db: DatabaseSync, threadId: string): void {
-  db.prepare("UPDATE thread_summary SET snippet=?,last_from=NULL WHERE thread_id=? AND (snippet IS NOT ? OR last_from IS NOT NULL)")
-    .run(MAILBOX_PLACEHOLDER, threadId, MAILBOX_PLACEHOLDER);
-}
-
 /** Called only inside the message/branch/forget transaction. Never reads more
  * than 50 ancestors, including cards and forgotten lines. No branch fill. */
 export function syncThreadSummary(db: DatabaseSync, threadId: string): void {
-  if (mailboxSealed(db, threadId)) { redactThreadSummary(db, threadId); return; }
+  const summary = currentSummary(db, threadId);
+  if (!summary) { db.prepare("DELETE FROM thread_summary WHERE thread_id = ?").run(threadId); return; }
+  db.prepare("INSERT INTO thread_summary(thread_id,last_at,last_role,last_from,snippet) VALUES(?,?,?,?,?) ON CONFLICT(thread_id) DO UPDATE SET last_at=excluded.last_at,last_role=excluded.last_role,last_from=excluded.last_from,snippet=excluded.snippet")
+    .run(threadId, summary.last_at, summary.last_role, summary.last_from, summary.snippet);
+}
+
+// A stored preview has no sender column. Use the same bounded source selection for scoped readers.
+function currentSummary(db: DatabaseSync, threadId: string, present?: (row: unknown) => Record<string, unknown> | undefined): ThreadSummary | undefined {
   const state = db.prepare("SELECT active_leaf_id FROM thread_state WHERE thread_id = ?").get(threadId);
   let id = (state?.active_leaf_id || db.prepare("SELECT id FROM messages WHERE thread_id = ? ORDER BY rowid DESC LIMIT 1").get(threadId)?.id) as string | undefined;
-  if (!id) { db.prepare("DELETE FROM thread_summary WHERE thread_id = ?").run(threadId); return; }
+  if (!id) return;
   const summary: ThreadSummary = { last_at: null, last_role: null, last_from: null, snippet: "" };
   const seen = new Set<string>();
   // Old standalone transcript files need no memory tables to build a summary.
@@ -171,17 +171,19 @@ export function syncThreadSummary(db: DatabaseSync, threadId: string): void {
       "(SELECT 1 FROM memory_tombstones WHERE target_type = 'source' AND target_id = ?)",
     ).get(source, source)));
     if (!forgotten && m.kind === "text" && typeof m.text === "string" && m.text.trim()) {
-      summary.last_at = typeof m.at === "number" ? m.at : null;
-      summary.last_role = typeof m.role === "string" ? m.role : null;
-      const from = m.from as { name?: unknown } | undefined;
+      const displayed = present ? present(m) : m;
+      if (!displayed || typeof displayed.text !== "string") return;
+      summary.last_at = typeof displayed.at === "number" ? displayed.at : null;
+      summary.last_role = typeof displayed.role === "string" ? displayed.role : null;
+      const from = displayed.from as { name?: unknown } | undefined;
       summary.last_from = typeof from?.name === "string" ? from.name : null;
-      summary.snippet = [...previewSnippet(summary.last_role, m.text.replace(/\s+/g, " ").trim())].slice(0, 160).join("");
+      const text = displayed.text.replace(/\s+/g, " ").trim();
+      summary.snippet = [...(displayed.kind === "text" ? previewSnippet(summary.last_role, text) : text)].slice(0, 160).join("");
       break;
     }
     id = step.parent ?? undefined;
   }
-  db.prepare("INSERT INTO thread_summary(thread_id,last_at,last_role,last_from,snippet) VALUES(?,?,?,?,?) ON CONFLICT(thread_id) DO UPDATE SET last_at=excluded.last_at,last_role=excluded.last_role,last_from=excluded.last_from,snippet=excluded.snippet")
-    .run(threadId, summary.last_at, summary.last_role, summary.last_from, summary.snippet);
+  return summary;
 }
 
 /** MAIN-RULING 2026-11-23T00:58:16Z (redact-marker): a bot line that is only the marker previews as the held-back sentence, the same
@@ -196,11 +198,9 @@ export function readThreadSummary(db: DatabaseSync, threadId: string): ThreadSum
   return row && { ...row, snippet: previewSnippet(row.last_role, row.snippet) };
 }
 
-export function readGenericThreadSummary(db: DatabaseSync, threadId: string) {
+export function readGenericThreadSummary(db: DatabaseSync, threadId: string, present?: (row: unknown) => Record<string, unknown> | undefined) {
   const summary = readThreadSummary(db, threadId);
-  return mailboxSealed(db, threadId)
-    ? { last_at: summary?.last_at ?? null, last_role: summary?.last_role ?? null, last_from: undefined, snippet: MAILBOX_PLACEHOLDER }
-    : summary;
+  return present && summary ? currentSummary(db, threadId, present) : summary;
 }
 export function threadSummaryPending(db: DatabaseSync): boolean {
   return db.prepare("SELECT 1 FROM sqlite_schema WHERE name='thread_summary'").get() !== undefined && readIndexState(db, FILL).done !== 1;

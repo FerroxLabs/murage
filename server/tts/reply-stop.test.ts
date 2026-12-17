@@ -35,13 +35,15 @@ it("S-remote real owner Stop wiring revokes completed playback subscriptions bef
     callSpeech.settle("thread", "bot", "generation", "message", true);
     const interrupt = vi.fn();
     const cancel = vi.fn();
+    const cancelBusyResend = vi.fn();
     const stop = extract("stopDirectThreadForOwner", {
-      replyState: state, callSpeech, interruptDirectThread: interrupt, dropAskerWakes: () => {}, recordStopForThread: () => {}, database: () => db,
+      cancelBusyResend, replyState: state, callSpeech, interruptDirectThread: interrupt, dropAskerWakes: () => {}, recordStopForThread: () => {}, database: () => db,
       markSendsStopped: () => {}, botCalls: { cancel }, stopHeldVenuePosts: () => [], settleVenuePostCard: () => {},
       routines: { activeBotRunForThread: () => undefined },
     });
     broken = true;
     await expect(stop({ id: "bot" }, "thread")).rejects.toMatchObject({ status: 503, code: "durable_stop_failed" });
+    expect(cancelBusyResend).toHaveBeenCalledWith("thread", "stop");
     expect(send).toHaveBeenCalledWith({ kind: "speech.sessionClosed", sessionId: session.sessionId, bootId: state.bootId, reason: "durable_stop_failed" });
     expect(interrupt).toHaveBeenCalledWith("bot", "thread");
     expect(cancel).toHaveBeenCalledWith({ bot: "bot" }, "stop");
@@ -60,9 +62,10 @@ it("S-late real generation-specific interrupt checks replacement before durable 
       replyState: state, callSpeech: { invalidate: vi.fn() }, directRuns: { get: () => ({ generation }) }, internalTurnOwners: new Map(),
       botForDirectThread: () => ({ modelSelection: { instanceId: "fixture" } }), cancelDirectTurnDispatch: () => ({ phase: "dispatching" }),
       ownerLimitContinuations: { cancel: vi.fn() }, limitApplications: { cancel: vi.fn() },
-      sealDirectAttempts: vi.fn(), randomUUID: () => "fixture-stop", ownWriteHolds: { stop: vi.fn() }, bus: { cancelTurn: vi.fn() },
+      sealDirectAttempts: vi.fn(), randomUUID: () => "fixture-stop", ownWriteHolds: { stop: vi.fn() }, bus: { captureTurnCancellation: () => vi.fn() },
       stopEmailForTurn: vi.fn(), emailRuntime: {}, emailGeneration: () => 0, releaseBrowserCapabilityForThread: release,
       refusedTurnOf: () => undefined, stopInterrupts: new Map(), // LLS: no ledger refusal here
+      browserExtension: { cancelThread: vi.fn() }, // H87: a Stop also ends the thread's browser cards
     });
     await stop("bot", "thread", "old"); expect(state.revision("thread")).toBe(0); expect(release).not.toHaveBeenCalled();
     await stop("bot", "thread", "current"); expect(release).toHaveBeenCalledOnce(); expect(state.revision("thread")).toBe(1);

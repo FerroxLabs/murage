@@ -1,5 +1,5 @@
 import { createBackupWork, removeBackupWork } from "./backup-local-work.ts";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inspectInstallationArchive, writeInstallationArchive } from "./installation-archive.ts";
@@ -9,12 +9,15 @@ import { reviewInstallation, activateInstallation } from "./installation-activat
 import { writeInstallationDamagedExport } from "./installation-damaged-export.ts";
 import { writeEncryptedInstallationBackup, inspectEncryptedInstallationBackup, restoreEncryptedInstallationNew, skippedSummary } from "./installation-encrypted-backup.ts";
 import { resolveWindowsBackupRuntime } from "./installation-backup-encryption.ts";
-import { downgradeInstallationMemorySchema, MEMORY_DOWNGRADE_TARGETS, refuseStepBefore102 } from "./installation-memory-downgrade.ts";
+import { downgradeInstallationMemorySchema, MEMORY_DOWNGRADE_TARGETS, refuseStepBefore102, stepBackMemoryFormatTo15 } from "./installation-memory-downgrade.ts";
+import { stepBackMemcoreTo1024 } from "./memcore/step-back.ts";
+import { memcoreFile } from "./memcore/door.ts";
+import { acquireDataDirLeaseForProcess, dataDirLeasePaths } from "../electron/data-dir-lease.mjs";
 import { MAX_BACKUP_BYTES } from "../shared/backup-limits.ts";
 import { MAX_BACKUP_DURATION_MS } from "../shared/backup-budget.mjs";
 import type { BackupProgressReport } from "../shared/backup-progress.mjs";
 
-export const usage = "Usage: installation-recovery backup --data-dir <stopped-installation> --output <new-backup.zip> | export-damaged --data-dir <stopped-installation> --output <private-preservation.zip> | inspect --archive <backup.zip> | plan-restore --archive <backup.zip> | restore --data-dir <stopped-installation> --archive <backup.zip> --sha256 <inspected-hash> | rollback --data-dir <installation> | memory-downgrade --data-dir <stopped-installation> --to 7|8|9|10|11|12|13 | backup-encrypted --data-dir <stopped-installation> --output <new-backup.age> --age-tool <verified-age> --recipient <age-recipient> --credential-policy preserve-in-encrypted-fidelity | inspect-encrypted --archive <backup.age> --age-tool <verified-age> | restore-encrypted-new --data-dir <new-installation> --archive <backup.age> --sha256 <inspected-hash> --age-tool <verified-age>. Encrypted commands read the recovery identity from stdin.";
+export const usage = "Usage: installation-recovery backup --data-dir <stopped-installation> --output <new-backup.zip> | export-damaged --data-dir <stopped-installation> --output <private-preservation.zip> | inspect --archive <backup.zip> | plan-restore --archive <backup.zip> | restore --data-dir <stopped-installation> --archive <backup.zip> --sha256 <inspected-hash> | rollback --data-dir <installation> | memory-downgrade --data-dir <stopped-installation> --to 7|8|9|10|11|12|13|14 | backup-encrypted --data-dir <stopped-installation> --output <new-backup.age> --age-tool <verified-age> --recipient <age-recipient> --credential-policy preserve-in-encrypted-fidelity | inspect-encrypted --archive <backup.age> --age-tool <verified-age> | restore-encrypted-new --data-dir <new-installation> --archive <backup.age> --sha256 <inspected-hash> --age-tool <verified-age>. Encrypted commands read the recovery identity from stdin.";
 
 async function identityFromStdin(): Promise<string> {
   let identity="";
@@ -22,7 +25,7 @@ async function identityFromStdin(): Promise<string> {
   return identity;
 }
 
-export async function installationRecoveryCommand(args: string[], input: { readIdentity?: () => Promise<string>; onProgress?: BackupProgressReport } = {}): Promise<Record<string, unknown>> {
+export async function installationRecoveryCommand(args: string[], input: { readIdentity?: () => Promise<string>; onProgress?: BackupProgressReport; forgetsCarried?: true } = {}): Promise<Record<string, unknown>> {
   const command = args[0];
   const options = new Map<string, string>();
   for (let index = 1; index < args.length; index += 2) {
@@ -86,8 +89,24 @@ export async function installationRecoveryCommand(args: string[], input: { readI
     return { ok: true, operation: "restore", ...await restoreInstallation(options.get("--data-dir")!, options.get("--archive")!, options.get("--sha256")!) };
   }
   if (command === "rollback" && options.size === 1 && options.has("--data-dir")) {
-    return { ok: true, operation: "rollback", ...rollbackInstallationRestore(options.get("--data-dir")!) };
+    // forgetsCarried comes only from the desktop's Undo worker after its carry, never from argv: run by hand, the command refuses to undo a
+    // restore into a separate installation (installation-restore.ts), or a memory forgotten there would come back when the original opens.
+    return { ok: true, operation: "rollback", ...rollbackInstallationRestore(options.get("--data-dir")!, input.forgetsCarried === true ? { forgetsCarried: true } : {}) };
   }
+  // --to 14: the step back from 1.0.25 to 1.0.24 (14 names the release, not a memory format: 1.0.24 = rc/1024-rc14b writes format 15, as
+  // 1.0.25 does, so nothing is converted; DESIGN-MEMRAW-1025 section 9): the 1.0.25 core's notes go to
+  // the bots' notebooks and its file leaves. An older target while the core file is here is refused: step back to 1.0.24 first.
+  // --to 15: the step back from 1.0.26 to 1.0.25 (memory format 16 -> 15, stepBackMemoryFormatTo15). --to 14 takes it first too (1.0.24 reads 15).
+  if (command === "memory-downgrade" && options.size === 2 && options.has("--data-dir") && options.get("--to") === "15") {
+    const root = dataDirLeasePaths(options.get("--data-dir")!).canonicalDataDir, lease = acquireDataDirLeaseForProcess(root);
+    try { return { ok: true, operation: "memory-step-back", ...stepBackMemoryFormatTo15(root) }; } finally { lease.release(); }
+  }
+  if (command === "memory-downgrade" && options.size === 2 && options.has("--data-dir") && options.get("--to") === "14") {
+    const root = dataDirLeasePaths(options.get("--data-dir")!).canonicalDataDir, lease = acquireDataDirLeaseForProcess(root);
+    try { const format = stepBackMemoryFormatTo15(root); return { ok: true, operation: "memory-step-back", ...stepBackMemcoreTo1024(root), ...format }; } finally { lease.release(); }
+  }
+  if (command === "memory-downgrade" && options.has("--data-dir") && existsSync(memcoreFile(dataDirLeasePaths(options.get("--data-dir")!).canonicalDataDir)))
+    throw Object.assign(new Error("MEMORY_STEP_BACK_TO_1024_FIRST"), { code: "MEMORY_STEP_BACK_TO_1024_FIRST" });
   if (command === "memory-downgrade" && options.has("--data-dir") && (options.size === 1 || options.size === 2 && MEMORY_DOWNGRADE_TARGETS.some(to => String(to) === options.get("--to")))) {
     const to = MEMORY_DOWNGRADE_TARGETS.find(target => String(target) === options.get("--to"));
     // no target used to mean 1: a step to 1.0.1's shape or older, which belongs to 1.0.2's own command. The only caller that leaves it out is a hand-run one.

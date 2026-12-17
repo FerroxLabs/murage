@@ -10,7 +10,8 @@
 //    caller can see owns it (audit C4);
 //  - a script's scoped grant reaches one bot and nothing else (audit C9 and
 //    the mcp-access.token finding).
-import { readFileSync } from "node:fs";
+import { pairedProfileHeaders } from "../companion/src/routes.ts";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
@@ -49,7 +50,11 @@ async function newBot(name: string): Promise<{ id: string; threadId: string }> {
 
 posixOnly("local access: archived rooms, saved images and script grants", () => {
   beforeAll(async () => {
-    fixture = await launchVerificationServer(process.env, undefined, { env: { MURAGE_COMPANION_TOKEN: COMPANION_TOKEN } });
+    fixture = await launchVerificationServer(process.env, undefined, {
+      dumpLog: true,
+      instrumentationSource: "process.env.FAKE_CLAUDE_DUMP_EACH_TURN = '1';",
+      env: { MURAGE_COMPANION_TOKEN: COMPANION_TOKEN },
+    });
     const secret = (await (await fetch(url("/api/desktop-secret"))).json() as { secret: string }).secret;
     desktop = { "x-murage-surface": "desktop", "x-murage-surface-secret": secret };
   }, 60000);
@@ -68,18 +73,28 @@ posixOnly("local access: archived rooms, saved images and script grants", () => 
       const exported = await call("GET", `/api/threads/${room.threadId}/export`, { ...bare, ...headers });
       return { list, messages, exported };
     };
-    for (const headers of [door, phone]) {
+    // H122, MAIN :27985 and :29257. A launch token alone does not prove the sender profile.
+    const browser = { ...door, ...pairedProfileHeaders("GET", "", COMPANION_TOKEN) };
+    const paired = { ...browser, ...phone };
+    for (const headers of [browser, paired]) {
       const open = await seen(headers);
       expect(open.list.text).toContain(canary);
       expect(open.messages.status).toBe(200);
+      expect(open.messages.text).toContain(canary);
     }
+    const checkUnsigned = async () => {
+      const unsigned = await seen(door);
+      expect(unsigned.messages.status).toBe(200);
+      for (const result of [unsigned.list, unsigned.messages, unsigned.exported]) expect(result.text).not.toContain(canary);
+    };
+    await checkUnsigned();
     // the room is archived once its turn is over
     let archived = 409;
     for (const started = Date.now(); archived === 409 && Date.now() - started < 30000; await new Promise(resolve => setTimeout(resolve, 200))) {
       archived = (await call("PATCH", `/api/groups/${room.id}`, desktop, { hidden: true })).status;
     }
     expect(archived).toBeLessThan(300);
-    for (const headers of [door, phone]) {
+    for (const headers of [door, phone, browser, paired]) {
       const closed = await seen(headers);
       expect(closed.list.status).toBe(200);
       expect(closed.list.text).not.toContain(canary);
@@ -96,7 +111,8 @@ posixOnly("local access: archived rooms, saved images and script grants", () => 
     // the desktop still opens it
     expect((await seen(desktop)).list.text).toContain(canary);
     expect((await call("PATCH", `/api/groups/${room.id}`, desktop, { hidden: false })).status).toBeLessThan(300);
-    expect((await seen(door)).messages.text).toContain(canary);
+    for (const headers of [browser, paired]) expect((await seen(headers)).messages.text).toContain(canary);
+    await checkUnsigned();
   }, 60000);
 
   it("a saved image is shown to the phone only while a conversation it can see owns it; the body never carries the pixels otherwise", async () => {
@@ -243,11 +259,18 @@ posixOnly("local access: archived rooms, saved images and script grants", () => 
     const sender = await call("POST", "/api/mcp-grants", desktop, { botId: mine.id, send: true });
     const sendToken = (sender.body as { token: string; id: string }).token;
     const sendId = (sender.body as { id: string }).id;
+    const transcript = () => call("GET", `/api/threads/${mine.threadId}/messages`, desktop);
+    const markerCount = async () => {
+      const page = (await transcript()).body as { messages: { kind: string; role: string; text?: string }[] };
+      return page.messages.filter(row => row.kind === "activity" && row.role === "bot" && row.text === "«redacted»").length;
+    };
+    const markersBefore = await markerCount();
     expect((await call("POST", `/api/bots/${mine.id}/messages`, as(sendToken), { text: "from a script" })).status).toBeLessThan(300);
-    // An unproven send never steers a running turn: while the GRANTED_TRANSCRIPT_MARK turn is still going (a loaded macOS
-    // runner) it waits in the queue and lands in the transcript when its own turn starts, so wait for the line, not for luck.
-    await expect.poll(async () => (await call("GET", `/api/threads/${mine.threadId}/messages`, desktop)).text, { timeout: 30_000, interval: 100 })
+    // Unproven words queue for their own engine turn and project as a marker on the desktop.
+    await expect.poll(() => existsSync(fixture.fixtureDumpLogPath) ? readFileSync(fixture.fixtureDumpLogPath, "utf8") : "", { timeout: 30_000 })
       .toContain("from a script");
+    await expect.poll(markerCount, { timeout: 30_000 }).toBe(markersBefore + 1);
+    expect((await transcript()).text).not.toContain("from a script");
     expect((await call("POST", `/api/bots/${other.id}/messages`, as(sendToken), { text: "nope" })).status).toBe(404);
     expect((await call("GET", `/api/threads/${other.threadId}/messages`, desktop)).text).not.toContain("nope");
 

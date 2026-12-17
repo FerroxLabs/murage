@@ -3,7 +3,7 @@
 //
 // The few operating-system calls Node cannot make, which Murage needs before it changes a coding engine's own file:
 //   lock(fd)                       macOS, Linux: take the same whole-file lock the engine takes (flock), waiting up to 1 s
-//   processes()                    all: every process as { pid, ppid, uid, mine, start, comm, exe, argv } (macOS proc_listpids,
+//   processes()                    all: every process as { pid, ppid, uid, mine, start, seq, comm, exe, argv } (macOS proc_listpids,
 //                                  proc_pidpath and KERN_PROCARGS2; Linux /proc; Windows Toolhelp32, QueryFullProcessImageNameW and the
 //                                  process's own command line, split as CommandLineToArgvW splits it). Murage uses it to know whether an
 //                                  engine is running before it touches the engine's files (server/engine-closed.ts). A process that
@@ -221,12 +221,14 @@ static napi_value lock_file(napi_env env, napi_callback_info info) {
 //   comm   the name the system gives it (macOS pbi_comm, Linux /proc/<pid>/comm, Windows the executable's file name); null: could not be read
 //   mine   true: this user's; false: another user's; null: could not be told
 //   start  when it began, in seconds since a fixed point (the same pid with another start is another process)
+//   seq    Windows: the kernel's creation order (ProcessSequenceNumber), one higher for each process created since boot, never
+//          reused and never moved by the system clock; null: macOS, Linux, or could not be read
 //   exe    the program's full path; "" for a process with none (a zombie, a kernel thread); null: could not be read
 //   argv   its arguments, in order; null: could not be read (Windows: the whole command line as the one element)
 // A process that is confirmed gone is left out. A process that could not be inspected is listed with null where it could not be
 // read, never left out: the caller reads a null as "cannot tell", not as "not there".
 static void emit_process(napi_env env, napi_value list, uint32_t index, double pid, double ppid, int mine, double uid, double start,
-                         const char *comm, const char *exe, const char *args, size_t args_len, int args_ok) {
+                         double seq, const char *comm, const char *exe, const char *args, size_t args_len, int args_ok) {
   napi_value item, value;
   if (napi_create_object(env, &item) != napi_ok) return;
   napi_create_double(env, pid, &value); napi_set_named_property(env, item, "pid", value);
@@ -236,6 +238,8 @@ static void emit_process(napi_env env, napi_value list, uint32_t index, double p
   if (uid < 0) napi_get_null(env, &value); else napi_create_double(env, uid, &value);
   napi_set_named_property(env, item, "uid", value);
   napi_create_double(env, start, &value); napi_set_named_property(env, item, "start", value);
+  if (seq < 0) napi_get_null(env, &value); else napi_create_double(env, seq, &value);
+  napi_set_named_property(env, item, "seq", value);
   if (comm) napi_create_string_utf8(env, comm, NAPI_AUTO_LENGTH, &value); else napi_get_null(env, &value);
   napi_set_named_property(env, item, "comm", value);
   if (exe) napi_create_string_utf8(env, exe, NAPI_AUTO_LENGTH, &value); else napi_get_null(env, &value);
@@ -306,7 +310,7 @@ static napi_value list_processes(napi_env env, napi_callback_info info) {
     char path[64];
     struct stat st;
     snprintf(path, sizeof path, "/proc/%ld", pid);
-    if (stat(path, &st) != 0) { if (errno == ENOENT || errno == ESRCH) continue; emit_process(env, list, index++, (double)pid, 0, -1, -1, 0, NULL, NULL, NULL, 0, 0); continue; }
+    if (stat(path, &st) != 0) { if (errno == ENOENT || errno == ESRCH) continue; emit_process(env, list, index++, (double)pid, 0, -1, -1, 0, -1, NULL, NULL, NULL, 0, 0); continue; }
     int mine = st.st_uid == me;
     double uid_out = (double)st.st_uid;
     snprintf(path, sizeof path, "/proc/%ld/stat", pid);
@@ -346,7 +350,7 @@ static napi_value list_processes(napi_env env, napi_callback_info info) {
         free(comm_text);
       }
     }
-    if (!parsed) { emit_process(env, list, index++, (double)pid, 0, mine, uid_out, 0, comm_out, NULL, NULL, 0, 0); continue; }
+    if (!parsed) { emit_process(env, list, index++, (double)pid, 0, mine, uid_out, 0, -1, comm_out, NULL, NULL, 0, 0); continue; }
     char exe[4096];
     const char *exe_out = NULL;
     snprintf(path, sizeof path, "/proc/%ld/exe", pid);
@@ -364,7 +368,7 @@ static napi_value list_processes(napi_env env, napi_callback_info info) {
     int args_rc = read_proc_file(path, &args, &args_length);
     if (args_rc == ENOENT || args_rc == ESRCH) { free(args); continue; }
     double started_seconds = (double)started / (double)(sysconf(_SC_CLK_TCK) > 0 ? sysconf(_SC_CLK_TCK) : 100);
-    emit_process(env, list, index++, (double)pid, (double)ppid, mine, uid_out, started_seconds, comm_out, exe_out, args_rc == 0 ? args : NULL, args_length, args_rc == 0);
+    emit_process(env, list, index++, (double)pid, (double)ppid, mine, uid_out, started_seconds, -1, comm_out, exe_out, args_rc == 0 ? args : NULL, args_length, args_rc == 0);
     if (args_rc == 0) free(args);
   }
   closedir(proc);
@@ -430,7 +434,7 @@ static napi_value list_processes(napi_env env, napi_callback_info info) {
       size_t kinfo_size = sizeof kinfo;
       int kmib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};
       memset(&kinfo, 0, sizeof kinfo);
-      if (sysctl(kmib, 4, &kinfo, &kinfo_size, NULL, 0) != 0) { emit_process(env, list, index++, (double)pid, 0, -1, -1, 0, NULL, NULL, NULL, 0, 0); continue; }
+      if (sysctl(kmib, 4, &kinfo, &kinfo_size, NULL, 0) != 0) { emit_process(env, list, index++, (double)pid, 0, -1, -1, 0, -1, NULL, NULL, NULL, 0, 0); continue; }
       if (kinfo_size == 0) continue;  // the table has no such process: it is gone
       owner = kinfo.kp_eproc.e_ucred.cr_uid;
       parent = (double)kinfo.kp_eproc.e_ppid;
@@ -442,7 +446,7 @@ static napi_value list_processes(napi_env env, napi_callback_info info) {
     int mine = owner == me;
     double uid_out = (double)owner;
     const char *comm_out = comm_buffer[0] ? comm_buffer : NULL;
-    if (zombie) { emit_process(env, list, index++, (double)pid, parent, mine, uid_out, started, comm_out, "", NULL, 0, 1); continue; }
+    if (zombie) { emit_process(env, list, index++, (double)pid, parent, mine, uid_out, started, -1, comm_out, "", NULL, 0, 1); continue; }
     char exe[PROC_PIDPATHINFO_MAXSIZE];
     const char *exe_out = proc_pidpath(pid, exe, sizeof exe) > 0 ? exe : NULL;
     // KERN_PROCARGS2: an int argc, the executable's path, padding NULs, then argc NUL-ended arguments (the environment follows)
@@ -462,7 +466,7 @@ static napi_value list_processes(napi_env env, napi_callback_info info) {
       while (at < limit && seen < argc) { if (*at == '\0') seen++; at++; }
       if (seen == argc) { args = first; args_length = (size_t)(at - first); args_ok = 1; }
     }
-    emit_process(env, list, index++, (double)pid, parent, mine, uid_out, started, comm_out, exe_out, args, args_length, args_ok);
+    emit_process(env, list, index++, (double)pid, parent, mine, uid_out, started, -1, comm_out, exe_out, args, args_length, args_ok);
   }
   free(buffer);
   free(pids);
@@ -544,6 +548,7 @@ static napi_value list_processes(napi_env env, napi_callback_info info) {
       int mine = -1;
       int ended = 0;
       double started = 0;
+      double sequence = -1;
       char *exe = NULL;
       char *command = NULL;
       size_t command_length = 0;
@@ -560,6 +565,14 @@ static napi_value list_processes(napi_env env, napi_callback_info info) {
           if (user) { mine = EqualSid(user->User.Sid, own->User.Sid) ? 1 : 0; free(user); }
           CloseHandle(token);
         }
+        // The kernel's creation order (D55/D64, owner q1026-d55win): ProcessSequenceNumber (information class 92) is the number the
+        // kernel gives a process when it creates it, one higher than the one before, for as long as the system runs. Unlike the
+        // creation time it is not a reading of the system clock, so no step of that clock can make a later process look older or
+        // give a new process an old one's number. Not readable (an older Windows, no access): null, and the parent proof proves nothing.
+        ULONGLONG order = 0;
+        ULONG order_size = 0;
+        if (query && query(process, 92, &order, sizeof order, &order_size) == 0 && order_size == sizeof order && order > 0 && order < (1ULL << 53))
+          sequence = (double)order;
         FILETIME created, exited, kernel, user_time;
         if (GetProcessTimes(process, &created, &exited, &kernel, &user_time)) {
           ULARGE_INTEGER ticks;
@@ -599,8 +612,8 @@ static napi_value list_processes(napi_env env, napi_callback_info info) {
         CloseHandle(process);
       }
       char *comm = wide_to_utf8(entry.szExeFile, (int)wcslen(entry.szExeFile));
-      if (ended) emit_process(env, list, index++, (double)pid, (double)entry.th32ParentProcessID, mine, -1, started, comm, "", NULL, 0, 1);
-      else emit_process(env, list, index++, (double)pid, (double)entry.th32ParentProcessID, mine, -1, started, comm, exe, command, command_length, command != NULL);
+      if (ended) emit_process(env, list, index++, (double)pid, (double)entry.th32ParentProcessID, mine, -1, started, sequence, comm, "", NULL, 0, 1);
+      else emit_process(env, list, index++, (double)pid, (double)entry.th32ParentProcessID, mine, -1, started, sequence, comm, exe, command, command_length, command != NULL);
       free(comm);
       free(exe);
       free(command);
@@ -2200,6 +2213,23 @@ static napi_value process_start(napi_env env, napi_callback_info info) {
   return out;
 }
 
+// systemClock(): the system clock as the kernel reads it right now, in seconds since 1601 (a FILETIME / 1e7): the same clock, in
+// the same unit, as the `start` processes() reports for a process created at this instant. The Windows parent proof compares
+// creation times with "now" and must see a clock that was set back at once; the JavaScript clock (Date.now) can keep running on
+// the old time for up to a minute after a step, this read cannot. Additive (S04, owner q1024-warmmcp-fable): not a
+// WINDOWS_NATIVE_FUNCTIONS member and no version bump; an older build simply lacks the export and the caller proves no parent link.
+static napi_value system_clock(napi_env env, napi_callback_info info) {
+  (void)info;
+  FILETIME now;
+  GetSystemTimeAsFileTime(&now);
+  ULARGE_INTEGER ticks;
+  ticks.LowPart = now.dwLowDateTime;
+  ticks.HighPart = now.dwHighDateTime;
+  napi_value out;
+  napi_create_double(env, (double)ticks.QuadPart / 1e7, &out);
+  return out;
+}
+
 // processPresence(pid): "absent" when no live process holds the pid (OpenProcess fails with ERROR_INVALID_PARAMETER, the
 // kernel's "no such process", or the process object it opens has already exited, so the pid cannot be reused while we
 // look), "present" when a running process holds it, "unknown" for anything else (access denied, any other error: the
@@ -2696,6 +2726,7 @@ NAPI_MODULE_INIT() {
   add(env, exports, "processStart", process_start);
   add(env, exports, "terminateIfStart", terminate_if_start);
   add(env, exports, "processPresence", process_presence);
+  add(env, exports, "systemClock", system_clock);
   add(env, exports, "driveInfo", drive_info);
   add(env, exports, "fileOwnerSid", file_owner_sid);
   add(env, exports, "accountSid", account_sid);

@@ -74,7 +74,7 @@ must already be signed before its manifest is frozen. Normal outer app signing
 and sealing remain enabled. Windows copies only `gepa-worker.exe` separately to
 bypass the directory copy signing transformer; all other signer configuration
 is unchanged, and a GEPA tree with additional EXEs is refused. These options were
-source-checked against installed app-builder-lib 26.15.3 (`macOptions.d.ts`,
+source-checked against installed app-builder-lib 26.15.3 and unchanged in 26.18.0 (`macOptions.d.ts`,
 `mac/MacTargetHelper.js`, `winPackager.js`). Actual codesign/Authenticode trust,
 outer seals, runtime launch and four-platform packaging proof remain pending.
 

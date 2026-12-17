@@ -11,7 +11,8 @@ it.each([false, true])('snapshot: actual historical owner-send migration retains
   const db = new DatabaseSync(':memory:');
   try {
     initializeMessageTables(db); initializeOwnerSends(db);
-    for (const name of ['late_refused', 'isolated', 'via_proof', 'attachments', 'via_device', 'queue_only', 'via', ...(beforeTurn ? ['turn_id'] : [])]) {
+    // q1026-h122-transcript: sender_subject (1.0.26) is newer than every column below, so a historical table lacks it first
+    for (const name of ['sender_subject', 'late_refused', 'isolated', 'via_proof', 'attachments', 'via_device', 'queue_only', 'via', ...(beforeTurn ? ['turn_id'] : [])]) {
       db.exec('ALTER TABLE owner_sends DROP COLUMN ' + name);
     }
     expect(() => inspectInstallationDatabase(db)).not.toThrow();

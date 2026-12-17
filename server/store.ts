@@ -1,26 +1,26 @@
-import { addCacheUsage, legacyTurnUsage, type UsageAccounting } from "../shared/prompt-cache-usage.ts";
-import { genericMailboxMessage, mailboxMessageForRewrite, mailboxSealed, mailboxSealState } from "./mailbox/custody.ts";
+import { addCacheUsage, legacyTurnUsage, unmarkedSplitStands, type UsageAccounting } from "../shared/prompt-cache-usage.ts";
 import { isReadOnly, skippedAtStart } from "./read-only-start.ts";
-import { acknowledgeRecallRosterRevision as acknowledgeViewRosterRevision, prepareRosterRecallViews as prepareViewRoster, queueRecallRosterPreparation as queueViewRosterPreparation, unsettleRecallRoster } from './memory/recall-view.ts';
 import { BotTurnState } from "./bot-turn-state.ts";
 import { permissionsForOrigin, explicitPermission, inheritedPermissions } from "./permission-inheritance.ts";
 import { BrowserModeStorage } from './browser-mode-storage.ts';
+import { migrateBrowserGrant, restoredBrowserGrant } from './browser-grant.ts';
 import type { BrowserChoiceBot, DirectReservation } from './browser-mode-transition.ts';
 /** Typed inventory marker for a persistence boundary accepting whole permission-bearing records. */
 export type BotPermissionWrite<T> = T;
 import { canEmit, assertCardPatch, readRecord } from './decision/records.ts';
+import { forgetWordsInQueues } from './forget-queues.ts';
 import type { ApprovalRef, ApprovalView, PermissionCard, InfoCard } from './decision/types.ts';
-import { bumpChatsGen, redactThreadSummary } from "./thread-summary.ts";
+import { bumpChatsGen } from "./thread-summary.ts";
 import { removeBotFromEveryBotMarks } from "./skill-every-bot.ts";
-import { project } from "./mailbox/projection.ts";
 import type { HeldContinuation } from "./external-context-delivery.ts";
 import type { AskerWakeSnapshot } from "./asker-wake.ts";
 import { formerChiefOutcome } from "../shared/chief-handover.ts";
 import { lastChangeRequestUrl } from "../shared/thread-link.ts";
 import type { ApprovalGrantRequest } from "../shared/approval-grant-request.ts";
-import { renderMurageTools, NEUTRAL_TOOL_SURFACE } from "./murage-tool-surface.ts";
+import { boundRemovedText, redactBotAuthored, redactBotPatch } from "./message-redaction.ts";
 import { assignMissingVoices, pickDefaultVoice } from "./bot-voice.ts";
-import { captureBotDeletion } from "./memory/capture.ts";
+import { hideReplyLine, hideTurnRecord } from "./memory/revoke-commit.ts";
+import { captureBotDeletion, cleanBotSetAside, cleanThreadSetAside } from "./memory/capture.ts";
 import { markPartitions, setExecutionStore, partitionRoots } from "./execution-audience.ts";
 import { teamLabel, TEAM_JOURNAL, teamChangeOpen, assertSectionUnlocked, assertHomeMove, workThreadTitle } from "./team-identities.ts";
 import type { MessageEngine } from "../shared/engine-switch.ts";
@@ -42,7 +42,8 @@ import type { ConnectedAppAccess } from "../shared/bot-access.ts";
 import { mentionedPeers, mentionsEveryone } from "../shared/mention-boundary.ts";
 import type { LocalSetupFailure, ProviderErrorInfo } from "../shared/provider-error.ts";
 import type { RuntimeErrorDiagnostic } from "../shared/error-diagnostic.ts";
-import { existsSync, mkdirSync, readdirSync, rmSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync } from "node:fs";
+import { directory } from "./project-folder-leases.ts";
 import { basename, join } from "node:path";
 
 import { cancelCoalesced, flushCoalesced, hasPendingCoalesced, scheduleCoalesced, tightenOwnerOnlyFile, writeFileAtomic } from "./atomic.ts";
@@ -51,6 +52,7 @@ import { peerAllowKey, type PeerAction } from "./peer-approval-key.ts";
 import { DATA_DIR, loadBrowserProfileIdAliases, loadConfig } from "./config.ts";
 import { clearFollowingPins, followCleanupDone, markFollowCleanupDone } from "./thread-follow-model.ts";
 import * as mdb from "./message-db.ts";
+import { bumpMessagesVersion } from "./inbox-version.ts";
 import type { LineageRef } from "./memory/lineage-types.ts";
 import { murageLine } from "./murage-line.ts";
 import { guardHandoffPrompt, isHandoffPromptId } from "./handoff-stamp.ts";
@@ -60,11 +62,13 @@ import { imagePathsOf, tagImagePaths } from "./message-image-paths.ts";
 import { lineClassesOf } from "./line-classes.ts";
 import { LINE_BOT_EMPTY, LINE_REQUEST_CARD, LINE_TEXT } from "./branch-index.ts";
 import { branchTester, isPrepared as isThreadPrepared, prepareThread as prepareThreadRows } from "./branch-store.ts";
-import { grandfatheredHostComputerConsent, isHostComputerConsent, type HostComputerConsent } from "./host-computer-consent.ts";
+import { grandfatheredHostComputerConsent, isHostComputerConsent, migrateHostConsent, type HostComputerConsent } from "./host-computer-consent.ts";
 import { persistMemoryRoster, reconcileMemoryRoster, recallRosterMatchesPolicySteps } from "./memory/policy.ts";
 import { parseContinuityOptions, type ContinuityOptions } from "./memory/pip-types.ts";
 import { setMemoryCaptureRoster } from "./memory/capture-scope.ts";
 import { database, databaseGeneration, transaction } from "./database.ts";
+import { forgottenForEngine } from "./forget-refs.ts";
+import { scrubSetAsideAtStart } from "./memory/set-aside.ts";
 import { highLevelThreadMarked, markHighLevelThread, type HighLevelThreadMarkState } from "./highlevel/thread-marks.ts";
 import { afterCommit, inTxScope, onRollback } from "./tx-scope.ts";
 import { assertBotCreateRecovered, prepareBotCreateRollback, recoverBotCreates } from "./bot-create-rollback.ts";
@@ -76,18 +80,18 @@ import { workspaceDir } from "./workspace.ts";
 import { newId, type CloudBackend, type EffortLevel, type ModelCatalog, type ModelSelection, type ThreadId } from "./contracts.ts";
 import { fuigoBirthModel, fuigoUsable } from "./default-engine.ts";
 import { pickBotName, DEFAULT_BOT_COLOR } from "./names.ts";
-import { ownerTextFor, sanitizeDisplayTextUnit } from "./transcript-page.ts";
-import { redactSecretsForCard, redactSecretsInText } from "./redact.ts";
 import { checkStoredRow } from "./stored-row-check.ts";
 import { queueExternalUpdate } from "./external-context-delivery.ts";
 import { AVATAR_FOCUS_CENTER, AVATAR_ZOOM_MIN, botAvatarProfile, clampAvatarFocus, clampAvatarZoom, type BotAvatarCrop } from "../shared/bot-avatar.ts";
 import { BOT_PROFILE_LIMITS } from "../shared/bot-profile.ts";
 import type { MascotBodyId } from "../shared/mascot-bodies.ts";
+import type { MascotPropId } from "../shared/mascot-props.ts";
 import type { AutomationRequestCardData } from "../shared/routine-request.ts";
+import type { LibraryAddCard } from "../shared/library-add.ts";
 import type { RoutineRunCardData } from "../shared/routine-run.ts";
 import type { SkillRequestCardData } from "../shared/skill-request.ts";
 import type { GroupGoalRunCardData } from "../shared/group-goal-run.ts";
-import type { ChannelProject } from "../shared/project.ts";
+import { selectProjectMainTask, type ChannelProject } from "../shared/project.ts";
 import type { IntakeCardData } from "../shared/intake-turn.ts";
 import type { SetupCardData } from "../shared/setup-card.ts";
 import type { InstalledPackageMetadata } from "../shared/installed-package.ts";
@@ -98,11 +102,13 @@ import { permissionLevel, type PermissionHolder, type PermissionLevel, type Perm
 import { withoutPreSchemaGrants, withoutStaleGrants } from "../shared/app-action-words.ts";
 import { durableGrantAllowed, withoutRefusedGrants } from "../shared/durable-grant-allowed.ts";
 import { parseAcpToolKey } from "../shared/mount-identity.ts";
+import { fileDisplayOf, type FileDisplay } from "../shared/file-display.ts";
 import { imageApprovalOf, imageAskAfterOf } from "../shared/image-approval-setting.ts";
 import { settledTurnHelpers, type TurnHelper } from "../shared/turn-helpers.ts";
 import { LruMap } from "./thread-cache.ts";
 import { onSeqNumbered } from "./transcript-seq.ts";
 import { sliceSizer } from "./slice-budget.ts";
+import { retiredAnthropicReplacement } from "../shared/retired-anthropic-models.ts";
 
 export type EmberColor =
   | "green"
@@ -243,6 +249,7 @@ export interface OptionCardData {
   /** A durable chat-created routine proposal. The scheduler only applies it
    * after this card is explicitly confirmed by the user. */
   routineRequest?: AutomationRequestCardData;
+  libraryAdd?: LibraryAddCard;
   /** SL-J J2: Undo put back what this applied routine or webhook change replaced. */
   undone?: boolean;
   /** Hash of what this routine proposal SAID when it was rendered — the
@@ -376,7 +383,6 @@ export function dropUnprovenShare<T extends { role?: string; kind?: string; orig
 }
 
 export interface Message {
-  sealed?: true;
   /** Accepted choice still awaiting its durable failover application. */
   limitApplication?: { approvalId: string; principal: string; rowId: string;
     answer: Extract<import("./limit-continuation.ts").LimitCardAnswer, { kind: "engine" }> };
@@ -409,7 +415,7 @@ export interface Message {
   /** On a hand-off's prompt: the sender's "Messaged" row it was handed over by (LINEAGE-DESIGN-S6 rules 6 and 7). The prompt's lineage is that one
    * line; a prompt without it (written before 1.0.3) keeps the asking conversation's prefix. */
   handoffOf?: { threadId: string; messageId: string };
-  automation?: { kind: "schedule"|"manual"|"webhook"|"channel"|"delegation"|"card"|"ask"|"message"|"room"; channel?: "telegram"|"slack"|"discord"|"whatsapp"|"signal"; connectionId?: string; webhookId?: string; routineId?: string };
+  automation?: { kind: "schedule"|"manual"|"webhook"|"channel"|"delegation"|"continuation"|"card"|"ask"|"message"|"room"; channel?: "telegram"|"slack"|"discord"|"whatsapp"|"signal"; connectionId?: string; webhookId?: string; routineId?: string };
   id: string;
   /** Verified durable deliverable identities; raw paths never become download links. */
   artifactIds?: string[];
@@ -419,6 +425,10 @@ export interface Message {
   /** QW Q4: a bot-authored widget (shared/widget.ts), its tree canonical, on a bot `kind: "text"` row whose `text` is its
    * readable version (no new kind: 1.0.3 backs up, restores and reads such a row as its text). Drawn wherever it is present. */
   widget?: import("../shared/widget.ts").WidgetPayload;
+  /** CHIEF-TRIAGE-1023: the Chief's proposal on a bot `kind: "text"` row (its `text` is the readable line, so an older client shows
+   * only that). Names no thread, request or result id; `closed` is written once by TriageProposals.closeProposal. */
+  triage?: { proposalId: string; proposed: number; groups: Array<{ label: string; n: number }>; note: string;
+    closed?: { reason: "applied" | "stale" | "expired" | "superseded" | "stopped" | "empty"; at: number; counts?: { approved: number } } };
   /** Durable provider output stored by the harness. Paths always point into
    * Murage's private attachment directory; renderers receive only the
    * existing allowlisted /api/attachments URL. */
@@ -444,7 +454,7 @@ export interface Message {
    * something — the UI offers setup instead of a retry that cannot work. */
   /** `summary` is a short read of what the call was for — the only thing that
    * tells two chips apart on engines that route every tool through a wrapper. */
-  tool?: { name: string; action?: ReturnType<typeof import("./reply-action-guard.ts").toolAction>; ok?: boolean; /** An engine notice shown in the conversation; never an action or a tool outcome. */ notice?: boolean; spoken?: string; summary?: string; setup?: boolean; authRequired?: boolean; claudeUpdate?: boolean; errorDetails?: string; errorKind?: string; providerError?: ProviderErrorInfo; /** 1.0.18: a Fuigo / Flux refusal that is not a limit (limit-continuation.ts gatewayBusy): the one card's copy. */ busy?: import("./limit-continuation.ts").GatewayBusyFacts; localFailure?: LocalSetupFailure; /** The engine a local failure is about (an engine-folder failure), for the localized line. */ localFailureEngine?: string; diagnostic?: RuntimeErrorDiagnostic; /** Full access approvals collapsed into one line: each step, newest last (bounded), and how many in all. */ steps?: string[]; stepCount?: number;
+  tool?: { name: string; /** F2: the hand-off status chip's ledger link (server/handoff-status.ts). */ handoff?: { id: string; state: string; to: string; detail?: string; /** H27: set once lines were lent; opens them (DelegationPack.tsx). */ pack?: string }; /** F2 S1: a continuation line, shown with Tool calls off. */ continuation?: boolean; action?: ReturnType<typeof import("./reply-action-guard.ts").toolAction>; ok?: boolean; /** An engine notice shown in the conversation; never an action or a tool outcome. */ notice?: boolean; spoken?: string; summary?: string; setup?: boolean; authRequired?: boolean; claudeUpdate?: boolean; errorDetails?: string; errorKind?: string; providerError?: ProviderErrorInfo; /** 1.0.18: a Fuigo / Flux refusal that is not a limit (limit-continuation.ts gatewayBusy): the one card's copy. */ busy?: import("./limit-continuation.ts").GatewayBusyFacts; localFailure?: LocalSetupFailure; /** The engine a local failure is about (an engine-folder failure), for the localized line. */ localFailureEngine?: string; diagnostic?: RuntimeErrorDiagnostic; /** Full access approvals collapsed into one line: each step, newest last (bounded), and how many in all. */ steps?: string[]; stepCount?: number;
     /** 1.0.18 U6 E15: the turn ended with this step still open, so it has no recorded end ("No result"). A late real completion replaces the tool and clears it. */
     unrecorded?: boolean;
     /** An image made without an approval card (server/image-approval.ts): what was asked for and the whole prompt, shown folded like the card's. */
@@ -458,11 +468,16 @@ export interface Message {
   /** a steered message the engine had not confirmed when Murage recorded it
    * (steer() said "uncertain"); cleared by its late echo (`steer.confirmed`) */
   steerUnconfirmed?: boolean;
+  /** 7A-DF D2: the turn ended before the engine could have read this steer (steer.unread). The owner may send it again. */
+  steerUnread?: boolean;
   /** the id the server sent the steer under; the engine's late echo names it */
   steerId?: string;
   /** a line the setup flow itself said, by the step it was said for: the flow
    * finds it by this tag (keyed_card) and never looks through the thread */
   setupEcho?: string;
+  /** user messages: the owner's words that are no turn's input (a call's note, an intake answer, a setup echo). Server-written only: such a
+   * row never starts, moves or ends a direct turn's tracking, and recovery steps over it (message-db.ts writeActiveLeaf, inflightDirectTurn). */
+  notTurnInput?: true;
   /** user messages: images named in this message that a turn left out
    * (per-turn count or bytes, shared/turn-image-note.ts). A later replay of
    * the message leaves them out too, so the bot is never handed their paths. */
@@ -472,6 +487,12 @@ export interface Message {
    * "without-memory" (DELEGATION-HOLD F5): the server's activity row saying a reply ran without remembered context. The chat and the room
    * show it as a quiet note with Settings > Tool calls off. */
   memoryNote?: "export-paste" | "without-memory" | "resend";
+  /** 1.0.25 core (switch on): said while memory was paused or off. Written by the server in the line's own commit (message-db.ts writeMessage)
+   * and carried by every later patch of the row, so the line is never captured, also after memory is on again (DESIGN-MEMRAW-1025 section 6). */
+  memoryOff?: true;
+  /** E11 (2)/M09: a canary test row (the kit's prefixed owner line, or a bot/tool row written under one; message-db.ts writeMessage).
+   * Always written with memoryOff; the turn it starts refuses memory saves (index.ts turn lineage test). */
+  test?: true;
   memoryReplay?: true;
   /** Resend rows: the message this offer is for (the user row the refused turn was answering), its conversation and, in a room, the member.
    * Written by the server where the row is posted; Send again resolves exactly this message and offers nothing when it is not found. */
@@ -541,6 +562,11 @@ export interface Message {
   queueId?: string;
   /** user messages: see MessageOrigin. Server-written only. */
   origin?: MessageOrigin;
+  /** q1026-h122-transcript: who sent the turn this row belongs to, recorded at write time. The owner's subject for this desktop or a
+   * paired device carrying the profile proof, "" for a door context without it. A reply carries its turn's value (appendMessage).
+   * Absent on rows written before 1.0.26 and on rows no door or desktop sent: those stay visible as before (H122 legacy rule).
+   * Stored in the row's JSON, never on the wire (transcript-page.ts wireThread). */
+  senderSubject?: string;
   /** VENUE-POST-1017 route (a): the venue the owner picked with Post in… for this line. Kept only on a proven owner line of a bot's own
    *  direct thread (dropUnprovenPostTo, at every append); never rendered to bots. */
   postTo?: PostTo;
@@ -603,8 +629,16 @@ export interface Message {
    * shared audience may quote it: room shares (room-shares.ts pickExcerpts/releaseShare) skip it. Store-only, never displayed. */
   ownerMasked?: true;
   /** q1023-ownershow: the owner's own view of an ownerMasked row (redact.ts redactOwnerZone), bound by `of` to the strict `text` it
-   * belongs to; read only by the owner's own read and live frame (transcript-page.ts ownerTextOf), never by any other reader. */
-  ownerText?: { text: string; of: string };
+   * belongs to; read only by the owner's own read and live frame (transcript-page.ts ownerTextOf), never by any other reader.
+   * q1024-maskfix: `raw` is the reply exactly as the bot wrote it (the owner's own display never destroys the original); stored
+   * only, never projected to any reader. */
+  ownerText?: { text: string; of: string; raw?: string };
+  /** q1024-maskfix: write input only (index.ts item.completed assistant_text, an ownerMasked row): the reply as the bot wrote it.
+   * redactBotAuthored moves it into ownerText.raw; never stored on its own. */
+  ownerRaw?: string;
+  /** q1026-redactbuild Q4 Rec A (MAIN-RULING 2026-12-03T00:15:18Z): write input only: the owner's own view of an ownerMasked reply (S1),
+   * when the strict `text` is built by the 1.0.25 owner pipeline. redactBotAuthored reads it for ownerText; never stored on its own. */
+  ownerShown?: string;
   /** Bot calls 1.0.9: the call card of one intent (stable row id `botcall-<intentId>`, server/bot-calls-card.ts). Rewritten in
    * place by every transition that owes a card, inside that transition's transaction. */
   botCall?: { intentId: string; botId: string; state: string; outcome: string | null; tier: "A" | "B"; at: number; minutes?: number; ended?: string };
@@ -616,9 +650,19 @@ export interface MessageMurage {
   desk?: { botId: string; threadId: string };
   kind: "failure" | "status" | "queue" | "budget" | "restore" | "milestone" | "result" | "progress" | "cap";
   /** The one row per task that says how many items wait for a tool-capable engine. */
-  held?: { count: number; items?: Array<{ id: string; text: string; rowId?: string; error?: string; botId?: string; state?: HeldContinuation["state"]; restoreGen?: string }> };
+  held?: { count: number; items?: Array<{ id: string; text: string; rowId?: string; error?: string; botId?: string; state?: HeldContinuation["state"]; restoreGen?: string; ended?: true; routineId?: string }> };
   retry?: { requestId: string };
   reassign?: { workItemId: string };
+  /** The 1.0.26 update line's limit sentence (project-updates.ts, kind "budget"): open until the owner presses Keep or Remove limit.
+   * `state` because the transcript page passes only listed display keys (transcript-page.ts DISPLAY_KEYS). */
+  state?: "open" | "kept" | "removed";
+  budgetId?: string;
+  /** The 1.0.26 missed-routine line (project-updates.ts drainCardWork): the routine its [Run now] starts (POST /api/routines/:id/run). */
+  routineId?: string;
+  /** The 1.0.26 update line's work sentence (project-updates.ts, design r4 5 rule 5): "switched" offers [Keep asking] [OK], "turn-on" (a
+   * project that lists other folders) offers [Turn on] [Keep asking]; `answered` is the owner's press (chooseProjectAsk). */
+  ask?: "switched" | "turn-on";
+  answered?: "keep-asking" | "ok" | "turn-on";
   /** The Murage status this row was written from (LINEAGE-DESIGN-S6 rule 11): its key and kept parameters, never its words. A bot reads
    * such a row only as these rendered fresh (bot-read.ts fixedCopy); the owner reads the row as stored. */
   status?: { key: string; data?: Readonly<Record<string, string | number>> };
@@ -636,6 +680,7 @@ export type GroupDefaultResponder =
  * lives here so switching tasks never moves a pin or working directory into
  * another provider context. */
 export interface GroupTaskRecord {
+  titleSenderSubject?: string;
   heldContinuations?: HeldContinuation[];
   heldQueueRowId?: string;
   unreadCount?: number;
@@ -647,6 +692,16 @@ export interface GroupTaskRecord {
   /** Host-admitted local output desks, independently of the engine CWD. */
   localOutputBotIds?: string[];
   pinnedMessageId?: string;
+  /** 1.0.26 projects (D5): when the thread was last marked Done; an owner send after it reopens the thread (index.ts wireDone). */
+  doneAt?: number;
+  /** 1.0.26 projects (D10b): Archive keeps the thread and its messages, out of the open list. */
+  archivedAt?: number;
+  /** 1.0.26 projects (P01, design r4 "Threads"): the one bot this thread is with, for the thread row. */
+  botId?: string;
+}
+
+export function projectMainThreadId(group: Pick<GroupRecord, "id" | "tasks">): string | undefined {
+  return selectProjectMainTask(group)?.threadId;
 }
 
 /** A room: a shared thread where several bots + the user talk. Plain
@@ -684,6 +739,17 @@ export interface GroupRecord {
    * overriding each member's own folder. The room pins its own copy on its
    * first turn (pinnedCwd). Absent = each member's own default. */
   cwd?: string;
+  /** The device and inode `cwd` named when it was set (design r4 5.6): a project folder is a no-ask root only while the folder at that path is
+   * still this one (server/project-work-profile.ts projectFolderRoot). Absent (a folder that was missing, or set before 1.0.26) = no root. */
+  folderId?: string;
+  /** 2 once the 1.0.26 project update has run for this project (design r4 7.3 step 3, server/project-updates.ts); an optional key 1.0.25 keeps. */
+  projectModel?: 2;
+  /** Design r4 7.2: where the old desk files are copied, reserved before anything is made on disk (server/project-old-files.ts). */
+  oldFiles?: { root: string; rootId: string; name: string; made: boolean; targetId?: string; sources?: Record<string, string>; deskStamps?: Record<string, number>; later?: { name: string; made: boolean; targetId?: string }; staging?: { name: string; id: string; payloadId?: string } };
+  /** Last completed pass. Later work can still be owed while this cutoff stays fixed. */
+  filesMergedAt?: number;
+  /** The drive can be offline before we can reserve a name. Never substitute a later cwd. */
+  oldFilesPending?: { root?: string; rootId?: string };
   /** Compatibility mirror of the active task's pinned folder. */
   pinnedCwd?: string | null;
   /** Compatibility mirror of the active task's pinned message. */
@@ -775,6 +841,7 @@ function durableGrantsOnly(patch: Partial<BotRecord>): Partial<BotRecord> {
 function withoutEffortSent<T extends { effortSent?: unknown; resumeSeals?: unknown }>(task: T): T { const { effortSent: _effortSent, resumeSeals: _resumeSeals, ...rest } = task; return rest as T; }
 
 export interface TaskRecord {
+  titleSenderSubject?: string;
   /** Server-owned: what this conversation's hand-offs still owe it (asker-wake.ts), kept so a restart still continues the work. */
   askerWakes?: AskerWakeSnapshot;
   sharedWork?: { teamId: string; createdAt: number; closedAt?: number; closedReason?: "revoked" | "team-deleted" | "restored"; finishing?: { requestId?: string; generation?: string; rootRequestId?: string }; quarantined?: true };
@@ -783,6 +850,8 @@ export interface TaskRecord {
   localOutputs?: true;
   /** Server-owned automation root; retained for reviewed card resumptions. */
   automationEventId?: string;
+  /** L5H 2.1: the Results chat marker (event-results.ts route_key). Set only by the host in createResultsTask, never from an API body, never on the wire. */
+  resultsRoute?: string;
   threadId: ThreadId;
   title: string;
   createdAt: number;
@@ -795,6 +864,8 @@ export interface TaskRecord {
   /** Site 26: private, bounded to one entry per provider slot. */
   resumePolicies?: Record<string, { root: string; sha256: string }>;
   replayPending?: Record<string, { cursor: string }>;
+  /** ACP-EFFORT r9 4.1: per provider slot, what Murage ever sent to each engine session (at most two keys); travels with the cursor. Never on the wire. */
+  effortTouch?: Record<string, { v: 1; sessions: Record<string, "clean" | "pending" | "set"> }>;
   /** SPEC-P 13.1 (lane E1): the audience fingerprint each cursor was made
    * under (owner-audience.ts). A turn for another audience never resumes it.
    * Absent for a cursor from before, which reads as the owner's. */
@@ -860,6 +931,8 @@ export interface TaskRecord {
   /** Runtime only: the running turn actually has the browser mounted (not
    * yielded, held or run without it). Cleared when the task goes idle. */
   browserMounted?: boolean;
+  /** F32 ladder (browser-ladder.ts): the one server-written line about the browser route of this task's latest owner request. */
+  routeLine?: import('./browser-ladder.ts').RouteLine;
   /** which instance dispatched the most recent turn. A cursor alone can't
    * say whether an engine's session is current — another engine may have
    * taken turns since — so this is what decides an inline replay. Absent
@@ -927,168 +1000,6 @@ export interface TaskUsage {
    * written by builds before cost existed lack the field; read as null. */
   costUsd: number | null;
   turns: number;
-}
-
-/** Everything the BOT authored is scrubbed of content-shaped secrets before
- * it is stored: its reply text, a tool title (an ACP engine's title can be
- * the whole command line), a permission card's summary. What the user typed
- * is theirs and stays as typed. Stored, not just displayed: the transcript
- * is replayed into every rebuild, and a leaked key would otherwise be
- * permanent. */
-/** U4 S3: a stored row passes checkStoredRow (server/stored-row-check.ts) at the one decoder and encoder (transcript-seq.ts), so every
- * mdb read is already checked. It is called here only where a row is built or patched in memory, so the copy in memory equals the
- * stored copy. */
-/** A removal row keeps what the guard cut from a bot's reply: bot-authored,
- * so it is redacted and bounded wherever it is written. */
-function boundRemovedText<T extends Partial<Message>>(message: T): T {
-  return typeof message.removedText === "string" ? { ...message, removedText: redactSecretsInText(message.removedText).slice(0, 4096) } : message;
-}
-
-function redactBotAuthored<T extends Omit<Message, "id" | "at"> & { at?: number }>(message: T): T {
-  message = checkStoredRow(message);
-  if (message.role !== "bot") {
-    message = boundRemovedText(message);
-    return typeof message.text === "string" ? { ...message, text: renderMurageTools(message.text, NEUTRAL_TOOL_SURFACE, { agents: "agents", memory: "murage-memory", phone: "phone", browser: "browser" }) } : message;
-  }
-  const out = { ...message };
-  // Display fields form one unit before any leaf is shortened or rewritten.
-  // Approval grants, provider questions/options and tool arguments remain
-  // the original execution record; wireThread projects those on reads.
-  const textFields: Array<{ target: Record<string, unknown>; key: string; text: string }> = [];
-  const take = (target: Record<string, unknown>, keys: readonly string[]) => {
-    for (const key of keys) if (typeof target[key] === "string") textFields.push({ target, key, text: target[key] as string });
-  };
-  take(out as Record<string, unknown>, ["text", "removedText"]);
-  const displayFields = {
-    tool: ["name", "summary", "spoken", "errorDetails", "doneWhen"],
-    card: ["title", "subtitle", "summary", "held", "wants", "pushBody"],
-    routineRun: ["routineName", "summary", "error", "nextStep"],
-    goalRun: ["goal", "coordinatorName", "detail"],
-    connector: ["label", "description", "error"],
-    secret: ["label", "description", "placeholder", "error"],
-    mcpSignIn: ["name", "host", "bot", "title", "body", "phone", "error"],
-  } as const;
-  for (const [key, fields] of Object.entries(displayFields)) {
-    const value = (out as Record<string, unknown>)[key];
-    if (value && typeof value === "object") {
-      const copy = { ...value } as Record<string, unknown>;
-      (out as Record<string, unknown>)[key] = copy;
-      take(copy, fields);
-    }
-  }
-  // A reply holding one inline «redacted …» span (the turn policy's own
-  // redaction) is stored with that span, not as a bare marker for the whole row.
-  const safe = sanitizeDisplayTextUnit(textFields.map(field => field.text), undefined, { markerStays: true });
-  textFields.forEach((field, i) => { field.target[field.key] = safe[i]; });
-  // The unit has already crossed the shared mask on its original bytes.
-  // Re-masking a generated marker can turn a scalar label into a wrapped
-  // label and swallow diagnostic prose. Only format and bound fields here.
-  if (typeof out.text === "string") out.text = renderMurageTools(out.text, NEUTRAL_TOOL_SURFACE, { agents: "agents", memory: "murage-memory", phone: "phone", browser: "browser" });
-  // q1023-ownershow: `text` stays the strict form every reader of a stored row takes (search, recall, quotes, summaries, memory,
-  // rebuilds). A reply built under the owner mask also keeps the owner's own view (redact.ts redactOwnerZone: `token: D-4821` shown),
-  // bound to the exact strict text it belongs to; only the owner's own read and live frame use it (transcript-page.ts ownerTextOf)
-  out.ownerText = ownerTextFor(out, message.text);
-  if (out.ownerText === undefined) delete out.ownerText;
-  if (typeof out.removedText === "string") out.removedText = out.removedText.slice(0, 4096);
-  if (out.tool?.errorDetails) out.tool.errorDetails = out.tool.errorDetails.slice(0, 4096);
-  if (out.card) {
-    const card = { ...out.card } as OptionCardData & { summary?: string };
-    // A connected-app card's rows carry the arguments the bot proposed
-    // (1.0.4, 09-3): kept with the card, so scrubbed like its summary.
-    const grantCard = card as { grantRequest?: { rows?: unknown } };
-    if (grantCard.grantRequest && Array.isArray(grantCard.grantRequest.rows)) {
-      grantCard.grantRequest = {
-        ...grantCard.grantRequest,
-        rows: grantCard.grantRequest.rows.map((row) => row && typeof row === "object" && "arguments" in row ? { ...row, arguments: redactSecretsForCard((row as { arguments: unknown }).arguments) } : row),
-      };
-    }
-    // Routine definitions are executable bot-authored text stored behind the
-    // visible summary. Scrub the durable payload too so nesting it on a card
-    // cannot bypass the transcript's secret-redaction boundary.
-    if (card.routineRequest?.kind === "webhook") {
-      const operation = card.routineRequest.operation;
-      card.routineRequest = {
-        ...card.routineRequest,
-        operation: operation.action === "create"
-          ? { ...operation, webhook: { ...operation.webhook, name: redactSecretsInText(operation.webhook.name), prompt: redactSecretsInText(operation.webhook.prompt) } }
-          : operation.action === "update"
-            ? {
-                ...operation,
-                changes: {
-                  ...operation.changes,
-                  ...(typeof operation.changes.name === "string" ? { name: redactSecretsInText(operation.changes.name) } : {}),
-                  ...(typeof operation.changes.prompt === "string" ? { prompt: redactSecretsInText(operation.changes.prompt) } : {}),
-                },
-              }
-            : { ...operation },
-      };
-    } else if (card.routineRequest) {
-      const operation = card.routineRequest.operation;
-      card.routineRequest = {
-        ...card.routineRequest,
-        operation: operation.action === "create"
-          ? {
-              ...operation,
-              routine: {
-                ...operation.routine,
-                name: redactSecretsInText(operation.routine.name),
-                instructions: redactSecretsInText(operation.routine.instructions),
-              },
-            }
-          : operation.action === "update"
-            ? {
-                ...operation,
-                changes: {
-                  ...operation.changes,
-                  ...(typeof operation.changes.name === "string"
-                    ? { name: redactSecretsInText(operation.changes.name) }
-                    : {}),
-                  ...(typeof operation.changes.instructions === "string"
-                    ? { instructions: redactSecretsInText(operation.changes.instructions) }
-                    : {}),
-                },
-              }
-            : { ...operation },
-      };
-    }
-    if (card.skillRequest) {
-      const originalPreview = card.skillRequest.preview;
-      const preview = originalPreview === undefined
-        ? undefined
-        : redactSecretsInText(originalPreview);
-      // Current skill proposals are scrubbed before staging and their digest
-      // binds the card to the exact SKILL.md bytes that apply will install.
-      // Keep that binding only when this store-wide safety pass is a no-op and
-      // the supplied digest already matches the persisted preview. A caller
-      // that bypassed staging (or an older malformed card) is therefore
-      // safely deny-only instead of showing one document and approving
-      // another.
-      const previewSha256 = preview !== undefined && preview === originalPreview
-        ? createHash("sha256").update(preview).digest("hex")
-        : undefined;
-      const sha256 = card.skillRequest.sha256 !== undefined
-        && (card.skillRequest.sha256 === previewSha256
-          || ["turn_on", "turn_off", "delete"].includes(card.skillRequest.action) && originalPreview === undefined && /^[a-f0-9]{64}$/.test(card.skillRequest.sha256))
-        ? card.skillRequest.sha256
-        : undefined;
-      card.skillRequest = {
-        ...card.skillRequest,
-        ...(card.skillRequest.gist !== undefined ? { gist: redactSecretsInText(card.skillRequest.gist) } : {}),
-        ...(card.skillRequest.source !== undefined ? { source: redactSecretsInText(card.skillRequest.source) } : {}),
-        ...(originalPreview !== undefined ? { preview } : {}),
-        ...(card.skillRequest.sha256 !== undefined ? { sha256 } : {}),
-        ...(card.skillRequest.warnings !== undefined ? { warnings: card.skillRequest.warnings.map(warning => redactSecretsInText(warning)) } : {}),
-      };
-    }
-    out.card = card as Message['card'];
-  }
-  return out;
-}
-
-/** A patch is also a write boundary. Keep owner originals untouched while
- * applying the same display-only field policy to loaded and unloaded bots. */
-function redactBotPatch<T extends Message>(message: T): T {
-  return message.role === "bot" ? redactBotAuthored(message) : boundRemovedText(checkStoredRow(message));
 }
 
 /** What changed, emitted by the store itself right after each write. The
@@ -1172,11 +1083,15 @@ export interface BotRecord {
    * who does the work. Capped small on purpose (BOT_PROFILE_LIMITS.persona);
    * absent, never an empty string. */
   persona?: string;
+  /** Settings v10 G7: the language this bot answers in; absent = the model's own choice. */
+  replyLanguage?: string;
   notifications: boolean;
   color: EmberColor;
   mascotExpression?: EmberExpression | null;
   /** Which mascot body this bot wears; absent means the default Ember flame. */
   mascotBody?: MascotBodyId | null;
+  /** H63: the prop the mascot wears (shared/mascot-props.ts); absent means none. */
+  mascotProp?: MascotPropId;
   /** App-owned attachment served as this bot's custom profile image. */
   avatarUrl?: string;
   /** Mascot, or the crop applied to avatarUrl. */
@@ -1196,8 +1111,12 @@ export interface BotRecord {
   /** Site 26: private, bounded to one entry per provider slot. */
   resumePolicies?: Record<string, { root: string; sha256: string }>;
   replayPending?: Record<string, { cursor: string }>;
+  /** ACP-EFFORT r9 4.1: per provider slot, what Murage ever sent to each engine session (at most two keys); travels with the cursor. Never on the wire. */
+  effortTouch?: Record<string, { v: 1; sessions: Record<string, "clean" | "pending" | "set"> }>;
   /** Presentation only; never excludes the bot from authority or routing. */
   sidebarHidden?: boolean;
+  /** Tools switched off for this bot alone (Settings, Tools, Which bots). Values from PER_BOT_TOOLS; absent means none. Written one tool at a time through setToolOff. */
+  toolsOff?: string[];
   /** Durable replay refusal for the exact reviewed package import. */
   packageImportReceipt?: { reviewHash: string; archiveSha256: string; importId: string; selectionHash?: string;
     /** The source agent's key in the package (1.0.19): how "already hired" is told from a rename. Optional; 1.0.18 keeps it. */
@@ -1213,8 +1132,9 @@ export interface BotRecord {
   /** The team lead that created this bot through create_bot (1.0.16 TEAM-SECTION). Set by the server only; a lead may keep
    * filling a team only while every bot in it carries its own id here (server/team-founding.ts). */
   createdByBotId?: string;
-  /** The one chat note saying local control is off was shown; cleared once control is on. */
-  localControlOffNoted?: boolean;
+  /** 1.0.23 D25-V3: the creator whose connected apps the owner may copy to this bot from its access settings. Written only by
+   * createBot's trusted `appsOff` option; PATCH, imports and bot tools never set it. Absent = no offer. */
+  appsSourceBotId?: string;
   ownServerCloudNoted?: boolean;
   /** Which cloud computer backs `computer: "cloud"`; absent means Box. */
   cloudBackend?: CloudBackend;
@@ -1259,6 +1179,8 @@ export interface BotRecord {
   /** Full access also covers the owner's own Telegram, Slack and Discord
    * messages. Desktop-set; missing or anything but `true` is off. */
   fullAccessChannelMessages?: boolean;
+  /** Changes with a disable so older channel turns cannot regain authority when enabled again. */
+  channelMessagesRevision?: number;
   /** Full access also approves setup requests (learned skills, routine
    * proposals, a folder's own instructions). Desktop-set; missing or
    * anything but `true` is off. */
@@ -1269,6 +1191,7 @@ export interface BotRecord {
    * turns (server/image-approval.ts). Spend authority, so desktop-set only,
    * and a restore resets it. */
   imageApproval?: "ask" | "allow";
+  fileDisplay?: FileDisplay;
   /** "Ask again after N images in one turn": the card comes back for the image
    * that would pass N. Absent means the default of 50. Only ever stricter. */
   imageAskAfter?: number;
@@ -1289,6 +1212,9 @@ export interface BotRecord {
    * Off by default: a hosted voice costs money per character, so speaking
    * is something you turn on, never something that happens to you. */
   speakReplies?: boolean;
+  /** 1.0.26 D9 "Suggest next steps": 2-4 tappable next steps under this bot's replies, made by a local rule
+   * (shared/suggested-next.ts). Absent = on in projects, off in plain chats; set only by the owner. */
+  suggestNextSteps?: boolean;
   /** This bot's own voice id, so a room of bots doesn't sound like one
    * person. Falls back to the app-wide voice in config. */
   voice?: string;
@@ -1369,6 +1295,9 @@ export interface BotRecord {
   continuityGeneration?: number;
   /** Owner-reviewed connected-account/tool limits; absent preserves legacy behavior. */
   connectedAppAccess?: ConnectedAppAccess;
+  /** AG0 levels and decision markers (server/bot-access-levels.ts); siblings so older builds keep them. */
+  connectedAppLevels?: unknown;
+  connectedAppDecisions?: unknown;
   /** Installed from a draft-only profile (package agent `outbound: "draft-only"`):
    * the bot prepares drafts for the owner and never sends. The connected-app
    * relay admits only verified reads for it, whatever its access level or
@@ -1386,7 +1315,7 @@ export interface BotRecord {
   /** 1.0.9 phone tools: what this bot may ask the owner's phone to do. Absent key = off. Owner-only PATCH (S7). */
   phoneApps?: import("../shared/phone-apps.ts").PhoneApps;
   /** Stored grants of Murage's own HighLevel (removed in 1.0.20). Kept as stored so a bot save never rewrites them; nothing
-   *  reads them except the one-time moved line (highlevel-moved-notice.ts). Cleanup is a 1.0.21 row. */
+   *  reads them. */
   highlevelAccess?: unknown;
   /** Id of a named browser profile from config.browserProfiles; absent = the
    * bot's own private session. */
@@ -1405,6 +1334,14 @@ export interface BotRecord {
   useMyChrome?: true;
   /** Explicit extension selection. Absent preserves the legacy inspect route. */
   browserTransport?: "extension";
+  /** DESIGN-JOURNEY-1024 sec 3: "Can use your browser" (server/browser-grant.ts). Unset = not decided. */
+  chrome?: import('./browser-grant.ts').BrowserGrant;
+  /** The screen half of the per-bot OK; only an OK surface that named the screen writes it. */
+  screenWithBrowser?: true;
+  /** The legacy route was read into `chrome` once (browser-grant.ts migrateBrowserGrant). */
+  browserGrantMigrated?: true;
+  /** Grandfathered Auto consent was re-read for Windows/Linux once (host-computer-consent.ts migrateHostConsent). */
+  hostConsentMigrated?: true;
   /** Opaque extension profile identity, never a browser profile filesystem path. */
   browserExtensionProfileId?: string;
   /** How often this bot's browser actions ask the owner (Murage for Chrome, spec 2.2). Absent = "task".
@@ -1475,7 +1412,12 @@ export type { ReachableBot };
  * deduped. The rule lives in shared/mention-boundary.ts so the composer's
  * preview routes the same way. Callers pre-filter the sender out of `peers`. */
 export function mentionedBots<T extends { name: string; hidden?: boolean; staged?: unknown }>(text: string, peers: T[]): T[] {
-  return mentionedPeers(text, peers.filter(peer => peer.hidden !== true && !inertBot(peer)));
+  return mentionedPeers(text, mentionablePeers(peers));
+}
+/** The bots `mentionedBots` can read a mention of (no hidden, no staged bot); also the roster the owner's line of a question card
+ * reads its "@" against (shared/questions.ts answersAsMessage, MC63 H103 ruling 4). */
+export function mentionablePeers<T extends { name: string; hidden?: boolean; staged?: unknown }>(peers: readonly T[]): T[] {
+  return peers.filter(peer => peer.hidden !== true && !inertBot(peer));
 }
 
 /** Normalize persisted or API-provided routing. Old rooms did not have this
@@ -1790,9 +1732,11 @@ function soleUnreadMirrorOnly(before: TaskRecord[] | undefined, after: TaskRecor
     || Object.hasOwn(a, key) === Object.hasOwn(b, key) && Object.is(Reflect.get(a, key), Reflect.get(b, key)));
 }
 
-function persistedBotsJson(bots: readonly BotRecord[], turnStateBase?: string): string {
+function persistedBotsJson(bots: readonly BotRecord[], turnStateBase?: string, chiefEpoch = 0): string {
+  // CHIEF-TRANSFER D4: bots.json stays a bare array, so the Chief epoch rides on every record (all the same number) in the one atomic write
   return JSON.stringify(bots.map(({ busy: _busy, activity: _activity, ...bot }) => ({
     ...bot,
+    chiefEpoch,
     ...(turnStateBase ? { turnStateBase } : {}),
     tasks: bot.tasks?.map(({ busy: _taskBusy, activity: _taskActivity, waitingFor: _taskWaitingFor, turnStartedAt: _taskTurnStartedAt, browserMounted: _taskBrowserMounted, ...task }) => task),
   })));
@@ -1893,27 +1837,23 @@ export interface RecallRosterCertificate {
 
 // Couple certification to the existing publication hooks, not presentation-only counter moves.
 const ACK_RECALL_ROSTER = Symbol('acknowledge-recall-roster');
-/** closer2-1021 (O11 M3): which revision a roster proof covers from. 'proof' records an ack or a changed persist at the live revision and
- * returns the revision of the previous proof when every bump since was flushed through a proof (deferred, coalesced saves included), else
- * undefined; 'unproven' marks a counter bump whose write skipped the memory roster proof (memory not ready, a team change open, a package
- * publication): recall fences every build holding the live token at once, and the next ack carries nothing across it (fail closed). */
-const RECALL_PROOF = Symbol('recall-roster-proof');
 function prepareRosterRecallViews(roster: Store): void {
   roster.queueRecallRosterCertification();
-  prepareViewRoster(roster);
 }
 function queueRecallRosterPreparation(roster: () => Store): void {
-  roster()[RECALL_PROOF]('proof');
   roster().queueRecallRosterCertification();
-  queueViewRosterPreparation(roster);
 }
 function acknowledgeRecallRosterRevision(roster: Store): void {
-  acknowledgeViewRosterRevision(roster, roster[RECALL_PROOF]('proof'));
   roster[ACK_RECALL_ROSTER]();
 }
 
 export class Store {
   /** Persist before exposing HighLevel tools. A failed write refuses the mount. */
+  /** The level a bot the owner creates starts at, from the one resolver (index.ts): the first-run Hire reads it (SWEEP-1210 SC04). */
+  ownerCreatedLevel(): PermissionHolder {
+    return this.ownerPermissionDefault(true);
+  }
+
   markThreadHighLevel(_threadId: string): boolean {
     const threadId = _threadId;
     if (!this.botByThread(threadId) && !this.groupByThread(threadId)) return false;
@@ -2003,14 +1943,6 @@ export class Store {
   private taskRevisions = new Map<string, number>();
   private botRosterCounter = 0;
   private memoryRosterCounter = 0;
-  private recallProofRevision: number | undefined;
-  private recallUnproven = false;
-  [RECALL_PROOF](event: 'proof' | 'unproven'): number | undefined {
-    if (event === 'unproven') { this.recallUnproven = true; unsettleRecallRoster(this); return undefined; }
-    const from = this.recallUnproven ? undefined : this.recallProofRevision;
-    this.recallProofRevision = this.memoryRosterCounter; this.recallUnproven = false;
-    return from;
-  }
   /** Bot snapshot inputs, independent of room-only saves. */
   get botRosterRevision(): number { return this.botRosterCounter; }
   /** Moves before a structural roster edit; turn-state and state-only room writes leave it alone. */
@@ -2058,7 +1990,7 @@ export class Store {
     this.saveBots();
     this.emit({ type: 'bot', botId: id });
   }
-  private ownerPermissionDefault: () => PermissionHolder;
+  private ownerPermissionDefault: (ownerCreated: boolean) => PermissionHolder;
   private memoryReady = true;
   // Producer owner: recall-s3. Consumer owner: recall-scope (S4 background hydration).
   // This certificate is process-local. Durable roster_revision values never cross boots.
@@ -2161,6 +2093,7 @@ export class Store {
 
   finishSharingBoot(): void {
     this.memoryReady = true;
+    try { /* q1026-skiprow r3: a forget made where the set-aside place was not reached (1.0.25) leaves it now */ scrubSetAsideAtStart(database(), bot => this.threadIdsForBot(bot)); } catch (error) { console.warn(`[memory] set-aside place not checked at start: ${(error as Error)?.message ?? error}`); }
     reconcileMemoryRoster(this, { unlessUnchanged: true });
     this.queueRecallRosterCertification();
     prepareRosterRecallViews(this);
@@ -2168,7 +2101,7 @@ export class Store {
 
   // Standalone callers can load records and supply explicit selections without a
   // live engine registry. With no birth dependencies, automatic births stay empty.
-  constructor(birth: (() => ModelSelection) | BirthDeps = () => ({ instanceId: "", model: "" }), completeNewBotSelection: (selection: ModelSelection) => ModelSelection = (selection) => selection, deferMemoryReconcile = false, ownerPermissionDefault: () => PermissionHolder = () => ({})) {
+  constructor(birth: (() => ModelSelection) | BirthDeps = () => ({ instanceId: "", model: "" }), completeNewBotSelection: (selection: ModelSelection) => ModelSelection = (selection) => selection, deferMemoryReconcile = false, ownerPermissionDefault: (ownerCreated: boolean) => PermissionHolder = () => ({})) {
     this.ownerPermissionDefault = ownerPermissionDefault;
     if (!inTxScope()) recoverBotCreates(DATA_DIR);
     // A load reads the files: any deferred write from an earlier instance lands first.
@@ -2186,6 +2119,9 @@ export class Store {
     // Validate both inputs before any migration can save either collection.
     // Only an absent file is a fresh install; damaged state needs recovery.
     this.bots = readPersistedRecords<BotRecord>(BOTS_FILE);
+    // CHIEF-TRANSFER D4: the epoch is store state, never part of a bot record (a package export must not carry it)
+    this.chiefEpoch = this.bots.reduce((max, bot) => { const value = (bot as { chiefEpoch?: unknown }).chiefEpoch; delete (bot as { chiefEpoch?: unknown }).chiefEpoch; return typeof value === "number" && Number.isInteger(value) && value > max ? value : max; }, 0);
+    this.savedChiefId = this.workspaceChief()?.id ?? null;
     this.groups = readPersistedRecords<GroupRecord>(GROUPS_FILE);
     const needsTurnCheckpoint = this.turnState.load(this.bots);
     const browserModesMigrated = this.browserModes.load(this.bots);
@@ -2203,6 +2139,9 @@ export class Store {
       if (b.busy || (b.activity !== undefined && b.activity !== "idle")) botsMigrated = true;
       b.busy = false;
       b.activity = "idle";
+      // q1024-retiredmodels: a bot (or one of its chats, its limit backup, its staged pick) saved on a model Anthropic retired would fail
+      // every turn. Move it to the replacement on load and save that, so the next turn runs and the picker shows what it runs on.
+      if (migrateRetiredSelections(b)) botsMigrated = true;
       if (b.browserProfile) {
         const browserProfile = browserProfileAliases.get(b.browserProfile);
         if (browserProfile && browserProfile !== b.browserProfile) {
@@ -2213,6 +2152,8 @@ export class Store {
       // BrowserModeStorage maps valid legacy records atomically before this
       // sanitizer. Invalid opt-ins are removed; unknown modes and transports
       // stay unchanged rather than being reclassified by transport.
+      // DESIGN-JOURNEY-1024 W13: the legacy route is read into the one grant field once per record (after the overlay above).
+      if (migrateBrowserGrant(b, this.browserModes.storedMode(b.id))) botsMigrated = true;
       // "task" is the default and is stored as absent; anything unknown is dropped, never read as "full".
       if (b.browserApproval !== undefined && b.browserApproval !== "step" && b.browserApproval !== "full") {
         delete b.browserApproval;
@@ -2233,6 +2174,7 @@ export class Store {
       // The Images setting keeps only an exact non-default value, and its
       // guard only a whole number from 1 to 50; anything else reads as the
       // default (follow the permission level, no limit).
+      if (b.fileDisplay !== undefined && fileDisplayOf(b.fileDisplay) === undefined) delete b.fileDisplay;
       if (b.imageApproval !== undefined && imageApprovalOf(b.imageApproval) === undefined) {
         delete b.imageApproval;
         botsMigrated = true;
@@ -2519,6 +2461,8 @@ export class Store {
       for (const b of unevaluated) b.hostComputerConsent = grandfatheredHostComputerConsent(b, evidence);
       if (!isReadOnly()) this.saveBots();   // a read-only start keeps the value in memory; the next normal start writes it
     }
+    // After the grandfathering, so an "allowed" it wrote on Windows or Linux is read again too.
+    if (this.bots.filter((b) => migrateHostConsent(b)).length && !isReadOnly()) this.saveBots();
     if (isReadOnly()) skippedAtStart.push("store.memoryRoster");
     else if (this.memoryReady && !teamChangeOpen()) reconcileMemoryRoster(this);
     // Capture reads the live roster: a room's threads and project desk
@@ -2545,6 +2489,8 @@ export class Store {
    * (banked in the same write, so they stay consistent). Messages live in
    * SQLite and are never in this file. */
   private saveBots(bots: BotPermissionWrite<BotRecord[]> = this.bots, options: { defer?: boolean } = {}) {
+    // q1024-retiredmodels: every roster write (create, PATCH, a pending revision, a failover move) saves a retired model as its replacement.
+    for (const bot of bots) migrateRetiredSelections(bot);
     this.observeChiefOffice(bots);
     this.botRosterCounter++; this.memoryRosterCounter++;
     this.recordRevision++;
@@ -2559,7 +2505,7 @@ export class Store {
     assertBotCreateRecovered(DATA_DIR);
     // Role/config changes permanently revoke scoped grants. Write the revoked
     // candidate before publishing it so changing a role back cannot resurrect access.
-    const { normalized, json } = this.rosterJson(bots);
+    const { normalized, json, chiefEpoch, chiefId } = this.rosterJson(bots);
     // Busy and activity never reach disk, so most saves (a turn starting or
     // ending, a badge) leave the persisted roster byte for byte as it was. Then
     // there is nothing to write and no memory roster to re-persist.
@@ -2570,8 +2516,10 @@ export class Store {
     let committed = false;
     const base = randomUUID();
     const write = () => {
-      writeFileAtomic(BOTS_FILE, persistedBotsJson(normalized, base), { mode: 0o600, syncDir: inTxScope() });
+      writeFileAtomic(BOTS_FILE, persistedBotsJson(normalized, base, chiefEpoch), { mode: 0o600, syncDir: inTxScope() });
       committed = true;
+      // advance only once the file holds it: the epoch a live moveTarget fences on can never run ahead of the epoch recovery reads
+      this.chiefEpoch = chiefEpoch; this.savedChiefId = chiefId;
       this.turnState.checkpoint(normalized, base);
     };
     try {
@@ -2595,15 +2543,23 @@ export class Store {
   }
 
   /** The roster as bots.json holds it (normalized: a changed role bumps its epoch, the app access policy is derived). Reads only. */
-  private rosterJson(bots: BotRecord[]): { normalized: BotRecord[]; json: string } {
+  private rosterJson(bots: BotRecord[]): { normalized: BotRecord[]; json: string; chiefEpoch: number; chiefId: string | null } {
     const normalized = bots.map(bot => {
       const identity = accessRoleBinding({ ...bot, accessRoleEpoch: 0 });
       const prior = this.accessRoles.get(bot.id);
       const next = prior !== undefined && prior !== identity ? { ...bot, accessRoleEpoch: (bot.accessRoleEpoch ?? 0) + 1 } : bot;
       return next.connectedAppAccess === undefined ? next : { ...next, connectedAppAccess: botAccessPolicy(next) };
     });
-    return { normalized, json: persistedBotsJson(normalized) };
+    // the Chief of the records being WRITTEN (not this.bots: setChiefOfStaff mutates in place before it saves) against the Chief the last
+    // successful save recorded: a change is +1 in this same write, whoever the writer is
+    const chiefId = normalized.find(bot => bot.hidden !== true && !inertBot(bot) && isWorkspaceChief(bot))?.id ?? null;
+    const chiefEpoch = chiefId !== this.savedChiefId ? this.chiefEpoch + 1 : this.chiefEpoch;
+    return { normalized, json: persistedBotsJson(normalized, undefined, chiefEpoch), chiefEpoch, chiefId };
   }
+
+  /** CHIEF-TRANSFER D4: +1 whenever a successful roster write changes the workspace Chief; survives restart in bots.json. */
+  chiefEpoch = 0;
+  private savedChiefId: string | null = null;
 
   /** What the last roster save wrote (mode, bots.json, groups). */
   private lastRosterKey: string | undefined;
@@ -2612,7 +2568,6 @@ export class Store {
   private afterRosterSave(bots: BotRecord[], normalized: BotRecord[], audienceUnchanged = false) {
     if(audienceUnchanged)acknowledgeRecallRosterRevision(this);
     if (this.memoryReady && !teamChangeOpen() && !audienceUnchanged) queueRecallRosterPreparation(() => this);
-    else if (!audienceUnchanged) this[RECALL_PROOF]('unproven');
     // The channels save against the roster being written, not the live one it replaces:
     // a stale label there would give a moved team's old name a fresh memory scope.
     if (!teamChangeOpen() && markPartitions({ bots: normalized, groups: this.groups })) this.saveGroupsNow(normalized);
@@ -2630,7 +2585,7 @@ export class Store {
 
   /** Prepare an additive import without changing memory or emitting events.
    * The caller durably commits all returned files before calling publish. */
-  preparePackageAddition(bots: BotPermissionWrite<BotRecord[]>, groups: GroupRecord[], options: { born?: ReadonlySet<string> } = {}) {
+  preparePackageAddition(bots: BotPermissionWrite<BotRecord[]>, groups: GroupRecord[], options: { born?: ReadonlySet<string>; ownerLevel?: true } = {}) {
     // 1.0.15 BIRTH-FUIGO P5: the import's bots with no owner pick are born here, once, inside the caller's synchronous commit: every one
     // gets a value copy of the one birth selection and the mark, in the records staged below (no later write).
     if (bots.some(bot => options.born?.has(bot.id))) {
@@ -2643,6 +2598,16 @@ export class Store {
       if (ids.has(bot.id) || threads.has(bot.threadId) || bot.chiefOfStaff || bot.chiefScope || bot.autoApprove
         || bot.alwaysAllow?.length || Object.keys(bot.resumeCursors).length || bot.tasks?.some(task => task.threadId !== bot.threadId || Object.keys(task.resumeCursors).length)
         || bot.composio !== false || bot.browser !== false || bot.computer !== "off") throw new Error("A package bot must be new and start with no access");
+      // The first-run Hire only (the owner's own press): once checked at Ask, the bot takes the level the owner's own new bot takes, from
+      // the one resolver (SWEEP-1210 SC04, ruling :21186). Every other import stays on Ask.
+      if (options.ownerLevel) {
+        const level = this.ownerCreatedLevel();
+        Object.assign(bot, level);
+        // a turn runs at its task's level (projectBotForTask): the task carries the same flags, as createBot writes them
+        for (const task of bot.tasks ?? []) Object.assign(task, { permissionExplicit: false, autoApprove: level.autoApprove === true, fullAccess: level.fullAccess === true, noLimits: level.noLimits === true });
+      }
+      // The restore rule (browser-grant.ts): an imported record never brings On or the screen bit, and counts as migrated (OPUS 2a3badd5ac).
+      restoredBrowserGrant(bot as unknown as Record<string, unknown>);
       ids.add(bot.id); threads.add(bot.threadId);
     }
     const groupIds = new Set(this.groups.map(group => group.id));
@@ -2656,11 +2621,11 @@ export class Store {
     const turnStateBase = randomUUID();
     return {
       files: new Map([
-        ["bots.json", Buffer.from(persistedBotsJson(nextBots, turnStateBase))],
+        ["bots.json", Buffer.from(persistedBotsJson(nextBots, turnStateBase, this.chiefEpoch))],
         ["groups.json", Buffer.from(JSON.stringify(nextGroups.map(({ busyBotId: _busy, turnStartedAt: _turnStartedAt, ...group }) => group), null, 2))],
       ]),
       publish: () => {
-        this.botRosterCounter++; this.memoryRosterCounter++; this[RECALL_PROOF]('unproven');
+        this.botRosterCounter++; this.memoryRosterCounter++;
         for (const bot of bots) this.indexTaskAssignments(bot);
         this.bots = nextBots; this.groups = nextGroups;
         this.observeChiefOffice();
@@ -2700,7 +2665,6 @@ export class Store {
     if (!stateOnly) this.groupsProofOwed = false;
     if (!stateOnly && !teamChangeOpen()) markPartitions({ bots, groups: this.groups });
     const write = () => writeFileAtomic(GROUPS_FILE, JSON.stringify(this.groups.map(({ busyBotId: _busyBotId, turnStartedAt: _turnStartedAt, ...g }) => g), null, 2), { mode: 0o600, syncDir: inTxScope() });
-    if (!stateOnly && (!this.memoryReady || teamChangeOpen())) this[RECALL_PROOF]('unproven');
     if (stateOnly || !this.memoryReady || teamChangeOpen()) write(); else { const unchanged=persistMemoryRoster({ bots, groups: this.groups, botRosterRevision: this.botRosterRevision, memoryRosterRevision: this.memoryRosterRevision }, write); if(unchanged)acknowledgeRecallRosterRevision(this);else queueRecallRosterPreparation(() => this); }
   }
 
@@ -2728,10 +2692,6 @@ export class Store {
     if (inTxScope()) { afterCommit(() => this.emit(change, tasksChanged)); return; }
     if ((change.type === 'message' || change.type === 'message.patch') && !canEmit(database(), change.threadId, change.message, change.type === 'message.patch')) {
       console.warn('card-emit-dropped', change.type); return;
-    }
-    if (change.type === "message" || change.type === "message.patch") {
-      const message = genericMailboxMessage(database(), change.threadId, change.message);
-      if (message !== change.message) change = { ...change, message, ...("before" in change && change.before ? { before: genericMailboxMessage(database(), change.threadId, change.before) } : {}) };
     }
     // every message write passes here (append, insert before or after, resend): the thread's last activity moves with it
     if (change.type === "message") { const was = this.lastActivity.get(change.threadId); if (was === undefined || was === null || change.message.at > was) this.lastActivity.set(change.threadId, change.message.at); }
@@ -3002,6 +2962,10 @@ export class Store {
     if (!group) return null;
     const previousBusyBotId = group.busyBotId;
     Object.assign(group, patch);
+    if (Object.hasOwn(patch, "cwd")) {
+      let folderId: string | undefined; try { if (group.cwd) { const folder = directory(group.cwd); folderId = `${folder.dev}:${folder.ino}`; } } catch { /* a missing folder pins nothing */ }
+      if (folderId) group.folderId = folderId; else delete group.folderId;
+    }
     // The room's elapsed readout counts the speaker's turn from its claim:
     // stamped on every change to a busy speaker, cleared when the room idles.
     if (Object.prototype.hasOwnProperty.call(patch, "busyBotId")) {
@@ -3020,6 +2984,41 @@ export class Store {
     this.saveGroups(this.bots, { stateOnly: Object.keys(patch).every(key => ["busyBotId", "unread"].includes(key)) });
     this.emit({ type: "group", groupId: group.id });
     return group;
+  }
+
+  /** FORGET WORDS IN THE CHATS (DESIGN-FORGETONE2-1026 step 2 T1): `botId` names the bot whose own chats (its direct chat and its tasks)
+   * are in reach, null every chat (the owner's Settings forget). The rows and titles holding the words are recorded by id, never rewritten (message-db.ts forgetWordsInMessages,
+   * one matcher: memory/forget-match.ts) and every changed chat is dropped from the loaded-thread cache and the messages version moves, so
+   * no later read (a reply-to quote included) is answered from a cached copy (MAIN :13369 (1)). `bots`: whose kept engine sessions may
+   * hold the words (null reach: every bot). No late copy is swept: rev 5d stops those bots' turns before this runs (forget-one.ts, not built yet). */
+  forgetPhraseInChats(phrase: string, botId: string | null): { messages: number; bots: string[] } { return this.forgetWordsInChats([phrase], botId); }
+  /** The same for a list of words (memory/forget-one.ts step 2 T1, inside its transaction). */
+  /** Every project card's title with its project's chat (project_work_items: cards are created by project-cards.ts, the routes and the
+   * lead's turn; all of them land in this one table, so the Forget reads it rather than each creator passing titles). */
+  private projectCardTitles(): Array<{ kind: "card"; threadId: string; id: string; title: string }> {
+    const db = database();
+    if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='project_work_items'").get()) return [];
+    const threadOf = new Map(this.groups.map(group => [group.id, group.threadId] as const));
+    return (db.prepare("SELECT id, group_id, title FROM project_work_items").all() as Array<{ id: string; group_id: string; title: string }>)
+      .flatMap(card => threadOf.has(String(card.group_id)) ? [{ kind: "card" as const, threadId: threadOf.get(String(card.group_id))!, id: String(card.id), title: String(card.title) }] : []);
+  }
+
+  forgetWordsInChats(words: readonly string[], botId: string | null): { messages: number; bots: string[] } {
+    const reach = botId === null ? [...this.bots.flatMap(bot => this.threadIdsForBot(bot.id)), ...this.groups.map(group => group.threadId)] : this.threadIdsForBot(botId);
+    // Queued service cards first (MAIN-RULING round 4, REWRITE + HOLD): a queue write that fails throws before any chat changes, so the
+    // forget is retried whole. A card quotes words from any chat, so every queue is rewritten, whichever bot's forget this is.
+    // A card line already shown keeps its signed title and subtitle (decision/records.ts assertCardPatch): its Allow is held instead.
+    forgetWordsInQueues(words);
+    // the chats whose title holds the words are recorded by id in the same transaction, never renamed (forget-refs.ts, ADDENDUM 4 item 2)
+    const titles: Array<{ kind: "chat" | "card"; threadId: string; id: string; title: string }> = [...this.bots.flatMap(bot => bot.tasks ?? []), ...this.groups.flatMap(group => group.tasks ?? [])]
+      .flatMap(task => typeof task.title === "string" && task.title ? [{ kind: "chat" as const, threadId: task.threadId, id: task.threadId, title: task.title }] : []);
+    // ...and the project cards whose title holds them (by card id, under the project's chat; a card is never renamed, an engine reads "a card")
+    titles.push(...this.projectCardTitles());
+    const done = mdb.forgetWordsInMessages(words, botId === null ? null : reach, mentionablePeers(this.bots), titles);
+    for (const id of done.records) readRecord(database(), id);
+    for (const threadId of done.threads) this.threads.delete(threadId);
+    if (done.messages) bumpMessagesVersion();
+    return { messages: done.messages, bots: done.messages === 0 ? [] : botId === null ? this.bots.map(bot => bot.id) : [botId] };
   }
 
   /** A thread's durable record: DB rows plus any legacy JSON leftovers. */
@@ -3043,20 +3042,37 @@ export class Store {
     // ...together with every conversation of it, so a crash before the per-thread cleanup below leaves proof for each
     // thread's rows (sends, room requests), not only for the channel.
     const groupThreadIds = [...new Set([group.threadId, ...(group.tasks ?? []).map((task) => task.threadId)])];
+    cleanThreadSetAside(database(), groupThreadIds);
+    const fluxAttempt = randomUUID();
+    let recorded: string[] = [];
     transaction((db) => {
-      recordOwnerDeletion(db, groupDeletionKey(id));
-      for (const threadId of groupThreadIds) recordOwnerDeletion(db, threadId);
+      recorded = [];
+      const now = Date.now();
+      for (const key of [groupDeletionKey(id), ...groupThreadIds]) if (recordOwnerDeletion(db, key, now, fluxAttempt)) recorded.push(key);
     });
+    const priorGroups = this.groups;
     this.groups = this.groups.filter((g) => g.id !== id);
     this.refreshPendingThreads(groupThreadIds);
-    this.saveGroups();
+    try {
+      this.saveGroups();
+    } catch (error) {
+      // A step after the file write (the memory roster) can throw too: then groups.json already dropped the room, memory
+      // matches it and the deletion stands. Only while groups.json still has the room does the registry keep it too, and
+      // the proof THIS attempt wrote is withdrawn (same rule as deleteBot): memory never disagrees with disk and boot
+      // repair never deletes a live room's rows. An unreadable file counts as still having it.
+      if (!groupsFileLists(id)) throw error;
+      this.groups = priorGroups;
+      this.refreshPendingThreads(groupThreadIds);
+      try { transaction((db) => { for (const key of recorded) withdrawOwnerDeletion(db, key); withdrawFluxForget(db, fluxAttempt); }); } catch (e) { console.error("store: could not withdraw deletion record", e); }
+      throw error;
+    }
     // Cross-store order (SPEC-P section 2): the JSON save above first, the
     // messages.db rows second, one transaction. A crash between them leaves
     // orphan rows the boot reconciler (reconcileProjectRecords) deletes.
     // Lane E1 will route the open-request cancellation through
     // completeRequest once it owns dispatch.
     transaction((db) => deleteProjectRows(db, id, Date.now()));
-    for (const threadId of new Set([group.threadId, ...(group.tasks ?? []).map((task) => task.threadId)])) {
+    for (const threadId of groupThreadIds) {
       this.deleteThreadRecord(threadId);
     }
     this.emit({type:"workroot",owner:`group:${id}`,paths:null});
@@ -3067,6 +3083,38 @@ export class Store {
   /** Set or clear the archive stamp on every desk task of a project
    * (SPEC-P 3.12): Close and End project set it, Reopen and "Make this a
    * project" clear it. The task record itself is never removed. */
+  /** The 1.0.26 project update's records are done for this project (design r4 7.3 step 3). */
+  setGroupProjectModel(groupId: string): void {
+    const group = this.group(groupId);
+    if (!group || group.projectModel === 2) return;
+    group.projectModel = 2;
+    this.saveGroups();
+  }
+
+  /** The 1.0.26 update's old-files record (project-old-files.ts); saved before the caller makes anything on disk. */
+  patchGroupOldFiles(groupId: string, patch: Pick<GroupRecord, "oldFiles" | "oldFilesPending" | "filesMergedAt">): void {
+    const group = this.group(groupId);
+    if (!group) return;
+    const { oldFiles, oldFilesPending, filesMergedAt } = group;
+    Object.assign(group, patch);
+    if (patch.filesMergedAt !== undefined) delete group.oldFilesPending;
+    try { this.saveGroups(this.bots, { stateOnly: true }); }
+    catch (error) {
+      Object.assign(group, { oldFiles, oldFilesPending, filesMergedAt });
+      throw error;
+    }
+    if (oldFilesPending !== group.oldFilesPending) this.emit({ type: "group", groupId });
+  }
+
+  /** The project folder's pin for a folder trusted on the desktop (project-updates.ts pinProjectFolder); a pin already there is never moved. */
+  pinGroupFolder(groupId: string, folderId: string): void {
+    const group = this.group(groupId);
+    if (!group || group.folderId) return;
+    group.folderId = folderId;
+    // a pin that is not saved is not kept: the folder goes on asking (ASTRA r15 pre-check)
+    try { this.saveGroups(); } catch (error) { delete group.folderId; throw error; }
+  }
+
   setChannelProjectDeskArchived(groupId: string, archivedAt?: number): void {
     let touched = false;
     // the project's desks by the task index: a closed project's 30 s sync looks at its desks, never every task of every bot
@@ -3153,11 +3201,109 @@ export class Store {
     let recovered = 0;
     for (const hit of mdb.threadsEndingOnUserMessage()) {
       if (!ownedThreadIds.has(hit.threadId)) continue;
-      this.appendMessage(hit.threadId, murageLine({
-        role: "bot",
-        kind: "activity",
-        tool: { name: note, ok: false },
-      }));
+      if (this.markInterruptedDirectTurn(hit.threadId, hit.message, note)) recovered += 1;
+    }
+    return recovered;
+  }
+
+  private markInterruptedDirectTurn(threadId: string, head: Message, note: string): Message | null {
+    // Murage's own lines written before the answer may follow the person's message (message-db.ts inflightDirectTurn): the marker goes after them.
+    // The marker is itself Murage's line, so the turn's tracking ends in the transaction that withholds its input (a second start marks nothing).
+    // A line a drain reused mid-thread is tracked by its own id (message-db.ts trackedDirectTurnInputs): one marker closes every tracked input.
+    const end = this.threads.has(threadId) ? this.thread(threadId).activeLeafId : mdb.readActiveLeafOrNewest(threadId);
+    const tracked = mdb.trackedDirectTurnInputs(threadId);
+    if (!end || (end !== head.id && !tracked.some(line => line.id === head.id))) return null;
+    return this.appendAfterHead(threadId, end, murageLine({ role: "bot", kind: "activity", tool: { name: note, ok: false } }), () => this.closeInterruptedInputs(threadId, tracked));
+  }
+
+  /** Withhold every tracked input of the thread and end its tracking, in the caller's transaction. The branch head is followed to the lines sent
+   * with it; a reused line is withheld by its own id only (a late refusal cleared its steer mark, so the walk would read it as an unbound batch). */
+  private closeInterruptedInputs(threadId: string, inputs: readonly Message[]): void {
+    const leafHead = mdb.inflightDirectTurn(threadId);
+    for (const line of inputs) {
+      if (line.id === leafHead?.id && !mdb.isReusedDirectTurn(threadId, line.id)) this.withholdInterruptedInputs(threadId, line);
+      else { hideReplyLine(database(), threadId, line.id); hideTurnRecord(database(), { kind: "source", id: `message:${threadId}:${line.id}` }); }
+    }
+    mdb.endInterruptedDirectTurn(threadId);
+  }
+
+  /** Withhold the person's input of an interrupted turn whose last line is `head` (and the lines sent with it) from replay and recall. */
+  private withholdInterruptedInputs(threadId: string, head: Message): void {
+    const db = database();
+    // A queue drain submits several lines in one generation. A crash before binding still leaves the head.
+    const batch = db.prepare(`SELECT a.message_id FROM send_attempt_bindings b
+      JOIN send_attempts a ON a.attempt_id=b.attempt_id AND a.binding_epoch=b.binding_epoch
+      WHERE b.thread_id=? AND b.generation=(
+        SELECT h.generation FROM send_attempts s JOIN send_attempt_bindings h
+        ON h.attempt_id=s.attempt_id AND h.binding_epoch=s.binding_epoch
+        WHERE s.thread_id=? AND s.message_id=?
+      ) AND a.message_id IS NOT NULL`);
+    // The drain writes its lines before startTurn binds them (steer-queue.ts drain, index.ts bindDirectAttempts): a crash in between leaves
+    // every line of the batch with an open attempt and no binding.
+    const unbound = db.prepare(`SELECT 1 FROM send_attempts a WHERE a.thread_id=? AND a.message_id=? AND a.phase<>'terminal'
+      AND NOT EXISTS (SELECT 1 FROM send_attempt_bindings b WHERE b.attempt_id=a.attempt_id)`);
+    const inputs = new Set<string>();
+    const seen = new Set<string>();
+    // Live steers have no binding of their own. Follow this branch to the send they joined.
+    let line: Message | null = head;
+    while (line && !seen.has(line.id)) {
+      seen.add(line.id);
+      if (line.turnTerminal || (head.dispatchedIn && line.dispatchedIn && head.dispatchedIn !== line.dispatchedIn)) break;
+      // The owner's words that are no turn's input (a call's note) are stepped over, as Murage's own lines are.
+      if (line.role === "user" && line.notTurnInput !== true) {
+        inputs.add(line.id);
+        const members = batch.all(threadId, threadId, line.id);
+        for (const row of members) inputs.add(String(row.message_id));
+        if (members.length) break;
+        if (!line.steered) {
+          // An unbound batch: the lines written just before this one by the same drain are as unbound as it is.
+          const prior: Message | null | undefined = line.parentId && unbound.get(threadId, line.id) ? mdb.readMessage(threadId, line.parentId) : null;
+          if (prior?.role !== "user" || !unbound.get(threadId, prior.id)) break;
+          line = prior;
+          continue;
+        }
+      }
+      line = line.parentId ? mdb.readMessage(threadId, line.parentId) : null;
+    }
+    for (const id of inputs) {
+      // The line mark excludes replay but does not cover captured sources or their checkpoints (deny-rule.ts).
+      hideReplyLine(db, threadId, id);
+      hideTurnRecord(db, { kind: "source", id: `message:${threadId}:${id}` });
+    }
+  }
+
+  /** A send can reach this thread before the after-listen sweep. Check only its pre-boot head. */
+  reconcileInterruptedDirectTurn(threadId: string, note: string, bootAt: number, hasLiveTurn: (id: string) => boolean): void {
+    // Every tracked input, not only the head: a new send would otherwise end a reused line's row before the sweep reads it (writeActiveLeaf).
+    const tracked = mdb.trackedDirectTurnInputs(threadId);
+    if (tracked.length && Math.max(...tracked.map(line => line.at), mdb.directTurnTrackedSince(threadId)) < bootAt && !hasLiveTurn(threadId)) this.markInterruptedDirectTurn(threadId, tracked[0]!, note);
+    // A partial answer of a re-run ended its tracking, so the re-run is found by its open attempt; a send queued behind it starts after this.
+    this.markInterruptedReruns(note, bootAt, id => !hasLiveTurn(id), threadId);
+  }
+
+  /** A sign-in re-run alive before `bootAt`, keyed by its open attempt (it reuses its owner line, so the leaf may already be a sign-in note or a
+   * partial answer): the note goes after it and its line is withheld. `only` limits it to one thread (a filter on the walk of every active binding, so bounded by open attempts, never history). */
+  markInterruptedReruns(note: string, bootAt: number, markable: (threadId: string) => boolean, only?: string): number {
+    const reruns = database().prepare(`SELECT a.thread_id, a.message_id, a.send_id, s.queue_id
+      FROM send_attempt_bindings b INDEXED BY send_attempt_bindings_active
+      CROSS JOIN send_attempts a ON a.attempt_id=b.attempt_id AND a.binding_epoch=b.binding_epoch
+      CROSS JOIN owner_sends s ON s.thread_id=a.thread_id AND s.send_id=a.send_id
+      WHERE b.active=1 AND a.phase IN ('starting','running','stopping') AND a.updated_at<?
+        AND s.status='started' AND s.updated_at<? AND s.isolated=1 AND s.queue_only=1
+        AND s.message_id=a.message_id AND s.existing_message_id=a.message_id AND (? IS NULL OR a.thread_id=?)`).all(bootAt, bootAt, only ?? null, only ?? null);
+    let recovered = 0;
+    for (const row of reruns) {
+      const threadId = String(row.thread_id), lineId = String(row.message_id);
+      if (!markable(threadId)) continue;
+      const line = this.messageById(threadId, lineId, { buildIndex: false });
+      if (line?.role !== "user" || line.sendId === row.send_id || line.queueId === row.queue_id) continue;
+      const id = `interrupted-${lineId}`;
+      if (this.messageById(threadId, id, { buildIndex: false })) continue;
+      // H223: the interrupted re-run's input is withheld from replay and recall in the write that marks it, as closeInterruptedInputs does.
+      this.appendMessage(threadId, murageLine({ role: "bot", kind: "activity", tool: { name: note, ok: false } }), id, () => {
+        hideReplyLine(database(), threadId, lineId);
+        hideTurnRecord(database(), { kind: "source", id: `message:${threadId}:${lineId}` });
+      });
       recovered += 1;
     }
     return recovered;
@@ -3166,7 +3312,7 @@ export class Store {
   /** reconcileInterruptedDirectTurns for a heavy history: the same marker for the same threads, found in slices of thread_state with the loop
    * handed back between them, after the server already listens. A thread whose last message is the person's own is only marked when that message was
    * written before `bootAt` (a send made since the start is a live turn or a queued send, never an interrupted one). */
-  async reconcileInterruptedDirectTurnsInBackground(note: string, bootAt: number, options: { rows?: number; budgetMs?: number; now?: () => number; pause?: () => Promise<void>; hasLiveTurn?: (threadId: string) => boolean } = {}): Promise<number> {
+  async reconcileInterruptedDirectTurnsInBackground(note: string, bootAt: number, options: { rows?: number; budgetMs?: number; now?: () => number; pause?: () => Promise<void>; hasLiveTurn?: (threadId: string) => boolean; silentAtCrash?: () => Array<{ threadId: string; message: Message }> } = {}): Promise<number> {
     const pause = options.pause ?? (() => new Promise<void>((resolve) => setImmediate(resolve)));
     // a slice is bounded by time (about SWEEP_SLICE_MS of loop), not by a row count; `rows` only caps it
     const sizer = sliceSizer({ max: options.rows ?? 400, budgetMs: options.budgetMs });
@@ -3181,8 +3327,14 @@ export class Store {
     const mark = (hit: { threadId: string; message: Message }) => {
       if (!ownedThreadIds.has(hit.threadId) || !(Number(hit.message.at) < bootAt) || options.hasLiveTurn?.(hit.threadId)) return;
       // the thread may have moved on since the row was read (a send made after the start): a point read of its branch head, never its transcript
-      if (this.appendAfterHead(hit.threadId, hit.message.id, murageLine({ role: "bot", kind: "activity", tool: { name: note, ok: false } }))) recovered += 1;
+      if (this.markInterruptedDirectTurn(hit.threadId, hit.message, note)) recovered += 1;
     };
+    // C13 change 4 (DESIGN-C13 (i)): a turn alive at the crash that already wrote a non-text row left direct_turn_inflight (any leaf move clears
+    // it), so its open attempt names it; the hit is its head, so the note goes after the head only while it is still silent there. First, so the
+    // leaf sweep below finds such a thread no longer ending on the owner's line.
+    for (const hit of options.silentAtCrash?.() ?? []) mark(hit);
+    // A rerun reuses its owner line, so the leaf may already be a sign-in note or a partial answer.
+    recovered += this.markInterruptedReruns(note, bootAt, threadId => ownedThreadIds.has(threadId) && !options.hasLiveTurn?.(threadId));
     // An ordinary start reads only the turns the writers kept as in flight (direct_turn_inflight), never the history.
     if (mdb.directTurnsWalked()) {
       for (const hit of mdb.inflightDirectTurns()) mark(hit);
@@ -3214,6 +3366,9 @@ export class Store {
     // (with `notAfter`: only notes written before this launch began, so a check running now is never taken for an abandoned one).
     for (const hit of mdb.pendingBrowserCheckRows() ?? []) {
       if (notAfter !== undefined && !(Number(hit.message.at) < notAfter)) continue;
+      // A note that ends a turn still in flight becomes that turn's marker: its input is withheld first, so a crash in between only repeats this.
+      const inputs = hit.isLeaf ? mdb.trackedDirectTurnInputs(hit.threadId) : [];
+      if (inputs.length) transaction(() => this.closeInterruptedInputs(hit.threadId, inputs));
       const tool = hit.isLeaf
         ? { name: interruptedNote, ok: false }
         : { name: browserUnavailableActivityName(BROWSER_CHECK_FAILED_REASON), ok: true };
@@ -3239,12 +3394,11 @@ export class Store {
       const point = this.messageByIdPoint(threadId, current.id);
       return point ? this.patchMessage(threadId, current.id, patch, undefined, point) : null;
     }
-    current = mailboxMessageForRewrite(database(), threadId, current);
     const next = checkStoredRow(redactBotPatch({ ...current, ...patch, card: patch.card ?? current.card }));
     assertCardPatch(current, next);
     mdb.updateMessage(threadId, next);
     this.emit({ type: "message.patch", threadId, message: next, before: current });
-    return genericMailboxMessage(database(), threadId, next);
+    return next;
   }
 
   // ── channel tasks ────────────────────────────────────────────────────
@@ -3264,13 +3418,14 @@ export class Store {
     return this.groupThreadIndex().tasks.get(group)?.get(threadId);
   }
 
-  createGroupTask(groupId: string, title?: string, activate = true): GroupTaskRecord | null {
+  createGroupTask(groupId: string, title?: string, activate = true, preparedThreadId?: string, botId?: string): GroupTaskRecord | null {
     const group = this.group(groupId);
     if (!group || group.dm) return null;
     const task: GroupTaskRecord = {
-      threadId: newId(),
+      threadId: preparedThreadId ?? newId(),
       title: title?.trim().slice(0, 80) || UNTITLED_TASK,
       createdAt: Date.now(),
+      ...(botId ? { botId } : {}),
     };
     group.tasks = [task, ...(group.tasks ?? [])];
     if (activate) {
@@ -3300,15 +3455,49 @@ export class Store {
     const task = this.groupTaskByThread(groupId, threadId);
     if (!task) return null;
     task.title = title.trim().slice(0, 80) || UNTITLED_TASK;
+    delete task.titleSenderSubject;
     this.saveGroups();
     this.emit({ type: "group", groupId });
     return task;
   }
 
-  titleGroupTaskFromFirstMessage(groupId: string, text: string, threadId?: string) {
+  /** D5/D10b thread marks (the task route keeps Main open). */
+  markGroupTask(groupId: string, threadId: string, mark: { done?: boolean; archived?: boolean }): GroupTaskRecord | null {
+    const task = this.groupTaskByThread(groupId, threadId);
+    if (!task) return null;
+    if (mark.done !== undefined) task.doneAt = mark.done ? Date.now() : undefined;
+    if (mark.archived !== undefined) task.archivedAt = mark.archived ? (task.archivedAt ?? Date.now()) : undefined;
+    this.saveGroups();
+    this.emit({ type: "group", groupId });
+    return task;
+  }
+
+  /** P09 Move (design r4 6.7 b): the task record leaves one project's tasks[] for the other's in one groups.json write, same thread id,
+   * so no message moves. The route checks that the thread may move. */
+  moveGroupTask(fromGroupId: string, toGroupId: string, threadId: string): GroupTaskRecord | null {
+    const from = this.group(fromGroupId), to = this.group(toGroupId);
+    const task = from?.tasks?.find((candidate) => candidate.threadId === threadId);
+    if (!from || !to || from === to || from.dm || to.dm || !task || from.tasks!.length < 2) return null;
+    from.tasks = from.tasks!.filter((candidate) => candidate !== task);
+    if (from.threadId === threadId) {
+      const next = from.tasks[0]!;
+      from.threadId = next.threadId;
+      from.pinnedCwd = next.pinnedCwd;
+      from.pinnedMessageId = next.pinnedMessageId;
+    }
+    delete task.pinnedCwd;
+    to.tasks = [task, ...(to.tasks ?? [])];
+    this.saveGroups();
+    this.emit({ type: "group", groupId: fromGroupId });
+    this.emit({ type: "group", groupId: toGroupId });
+    return task;
+  }
+
+  titleGroupTaskFromFirstMessage(groupId: string, text: string, threadId?: string, senderSubject?: string) {
     const task = threadId ? this.groupTaskByThread(groupId, threadId) : this.activeGroupTask(groupId);
     if (!task || task.title !== UNTITLED_TASK) return;
     task.title = titleFromMessage(text);
+    if (senderSubject !== undefined) task.titleSenderSubject = senderSubject;
     this.saveGroups();
     this.emit({ type: "group", groupId });
   }
@@ -3316,6 +3505,8 @@ export class Store {
   deleteGroupTask(groupId: string, threadId: string): GroupRecord | null {
     const group = this.group(groupId);
     if (!group || group.dm || !group.tasks?.some((task) => task.threadId === threadId)) return null;
+    // SR07 H2: the set-aside place first, before any change (a place that cannot commit leaves the chat listed)
+    cleanThreadSetAside(database(), threadId);
     // A channel always has a conversation. Deleting the last one used to be
     // refused, silently in the channel view; it now leaves a fresh one.
     if (group.tasks.length < 2) this.createGroupTask(groupId, undefined, false);
@@ -3338,8 +3529,25 @@ export class Store {
     const existing = this.messageById(threadId, messageId);
     if (!existing || existing.memoryNote !== "resend") return null;
     if (existing.resendUsed) return { claimed: false };
+    // W4-D7: a Forget recorded the source line (it revoked the turn), so Send again would carry its words back under a new send id
+    if (existing.resendOf?.messageId && forgottenForEngine(database(), existing.resendOf.threadId || threadId).message(existing.resendOf.messageId)) return { claimed: false };
     this.patchMessage(threadId, messageId, { resendUsed: true });
     return { claimed: true };
+  }
+
+  /** FORGET FENCE (DESIGN-FENCEPOST-1216 C, delayed D7): the exact message a chat resend row names (resendOf), for a Send again that carries only
+   * the row's id. The words come from this line, never from the client; a line a Forget recorded, or one that is gone or has pictures, gives
+   * nothing. Read again inside the acceptance's own transaction (index.ts acceptBotSend guard), so a Forget that commits between the read and
+   * the acceptance is seen there. */
+  resendNoteSource(threadId: string, noteId: string, botId: string): { note: Message; source: Message } | { code: "resend_unavailable" | "forget_held"; note?: Message } {
+    const note = this.messageById(threadId, noteId);
+    const of = note?.memoryNote === "resend" ? note.resendOf : undefined;
+    if (!note || !of?.messageId || (of.threadId && of.threadId !== threadId) || (of.botId !== undefined && of.botId !== botId)) return { code: "resend_unavailable" };
+    // the row itself rides along, so the route can answer a reader not shown it as if it were gone (index.ts resendNoteShown)
+    if (forgottenForEngine(database(), threadId).message(of.messageId)) return { code: "forget_held", note };
+    const source = this.messageById(threadId, of.messageId);
+    if (!source || source.role !== "user" || !source.text?.trim() || (source.attachments?.length ?? 0) > 0) return { code: "resend_unavailable" };
+    return { note, source };
   }
 
   /** Toggle an emoji reaction on a message ("user" or a member botId). */
@@ -3358,8 +3566,11 @@ export class Store {
   private threadInFlight(threadId: string): boolean {
     if (this.writes.has(threadId)) return true;
     return this.bots.some((bot) => (bot.busy && bot.threadId === threadId) || Boolean(bot.tasks?.some((task) => task.busy && task.threadId === threadId)))
-      || this.groups.some((group) => Boolean(group.busyBotId) && group.threadId === threadId);
+      || this.laneInFlight(threadId);
   }
+
+  /** 1.0.26 P01b R1: a room thread whose lane has a speaker (the server's speaker record), open on screen or not. */
+  laneInFlight: (threadId: string) => boolean = () => false;
 
   /** Run a write to one thread: the thread is never evicted while it runs,
    * and the cache re-checks its caps once the outermost write ends. */
@@ -3439,7 +3650,7 @@ export class Store {
     // as the read, so a page is wholly legacy or wholly numbered (r8 R8)
     if (!this.threads.has(threadId)) {
       const slice = before ? mdb.readThreadBefore(threadId, before, limit) : mdb.readThreadNewest(threadId, limit);
-      if (slice && (before || slice.hasMore || limit === 0)) {
+      if (slice && (before || slice.hasMore || slice.incomplete || limit === 0)) {
         return {
           messages: this.loadedMessages(slice.messages, slice.previous),
           hasMore: slice.hasMore,
@@ -3545,16 +3756,19 @@ export class Store {
     const start = Math.max(0, Math.min(index - leading, all.length - limit));
     const stop = Math.min(all.length, start + limit);
     const messages = all.slice(start, stop);
-    return { messages: this.isMailboxSealed(threadId) ? messages.map(project) : messages, hasMore: start > 0 };
+    return { messages, hasMore: start > 0 };
   }
 
   /** One message of a thread by id: from memory when the thread is loaded,
    * otherwise a single indexed row. Never materializes the transcript. */
+  /** steer-queue.ts drain: a line already in the transcript runs again (message-db.ts trackReusedDirectTurn). */
+  trackReusedInput(threadId: string, messageId: string): void { mdb.trackReusedDirectTurn(threadId, messageId); }
+
   messageById(threadId: string, messageId: string, options?: { buildIndex: false }): Message | undefined {
     const loaded = this.threads.get(threadId);
     const inCache = loaded && options?.buildIndex !== false ? indexedMessage(loaded.messages, messageId)
       : options?.buildIndex === false ? this.messageByIdPoint(threadId, messageId, loaded) : undefined;
-    if (loaded || options?.buildIndex === false) return inCache && genericMailboxMessage(database(), threadId, inCache);
+    if (loaded || options?.buildIndex === false) return inCache;
     const row = mdb.readMessage(threadId, messageId);
     return row ? this.loadedMessages([row])[0] : undefined;
   }
@@ -3584,7 +3798,7 @@ export class Store {
     if (loaded) {
       const wanted = new Set(ids);
       const rows = loaded.messages.filter((message) => wanted.has(message.id));
-      return this.isMailboxSealed(threadId) ? rows.map(message => genericMailboxMessage(database(), threadId, message)) : rows;
+      return rows;
     }
     return ids.flatMap((id) => {
       const row = mdb.readMessage(threadId, id);
@@ -3608,28 +3822,7 @@ export class Store {
 
   messagesFor(threadId: string): Message[] {
     const messages = this.thread(threadId).messages;
-    return this.isMailboxSealed(threadId) ? messages.map(message => genericMailboxMessage(database(), threadId, message)) : messages;
-  }
-
-  isMailboxSealed(threadId: string): boolean { return mailboxSealed(database(), threadId); }
-
-  /** Mailbox tool entry uses the durable barrier before its driver works on a thread. */
-  beginMailboxSeal(threadId: string): "pending" | "complete" {
-    if (database().isTransaction) throw new Error("Mailbox seal requires its own commit");
-    const state = transaction(db => {
-      const existing = mailboxSealState(db, threadId);
-      if (existing === "deleted") throw new Error("Email conversation was deleted");
-      if (existing) return existing;
-      db.prepare(`
-        INSERT INTO mailbox_sealed_threads(thread_id, generation, state)
-        VALUES (?, (SELECT COALESCE(MAX(generation), 0) + 1 FROM mailbox_sealed_threads), 'pending')
-      `).run(threadId);
-      redactThreadSummary(db, threadId);
-      bumpChatsGen(db);
-      return "pending" as const;
-    });
-    if (state === "pending") this.threads.delete(threadId);
-    return state;
+    return messages;
   }
 
   /** The newest `limit` rows of a thread in stored order, and whether older
@@ -3644,7 +3837,7 @@ export class Store {
     }
     const all = (loaded ?? this.thread(threadId)).messages;
     const rows = all.slice(Math.max(0, all.length - limit));
-    return { messages: this.isMailboxSealed(threadId) ? rows.map(message => genericMailboxMessage(database(), threadId, message)) : rows, hasMore: all.length > limit };
+    return { messages: rows, hasMore: all.length > limit };
   }
 
   /** When this thread last had a message: the task switcher's "last
@@ -3669,6 +3862,17 @@ export class Store {
   messageCount(threadId: string): number {
     const loaded = this.threads.get(threadId);
     return loaded ? loaded.messages.length : mdb.threadRowCount(threadId);
+  }
+
+  /** q1026-h122-transcript: a row that is not the person's own words answers the turn it follows, so it takes that turn's sender
+   * context and is withheld with it. A user row keeps its own (absent when no door or desktop sent it).
+   * An inserted row (a splice after a row, a reply written ahead of a later one) takes the context of the row it is parented on. */
+  private withTurnSender<T extends Omit<Message, "id" | "at">>(threadId: string, input: T, anchorId?: string | null): T {
+    if (input.role === "user" || input.senderSubject !== undefined) return input;
+    const leaf = anchorId === undefined ? this.activeLeaf(threadId) : anchorId;
+    if (!leaf) return input;
+    const parent = this.threads.get(threadId)?.messages.findLast(m => m.id === leaf) ?? mdb.storedMessage(threadId, leaf);
+    return parent?.senderSubject === undefined ? input : { ...input, senderSubject: parent.senderSubject };
   }
 
   activeLeaf(threadId: string): string | null {
@@ -3902,8 +4106,7 @@ export class Store {
   /** The same rows, with whether the read is COMPLETE (Rev 3.3 V1): the index answered exactly AND the open-card part (before the orphan
    *  merge) is under the sweep limit. The merged length never establishes completeness. `limit` is for tests that need a saturated index. */
   openRequestCardRowsStatus(threadId: string, limit: number = OPEN_CARD_SWEEP_LIMIT): { rows: Message[]; complete: boolean } {
-    const status = this.openDecisionCardRowsStatus(threadId, limit);
-    return this.isMailboxSealed(threadId) ? { ...status, rows: status.rows.map(project) } : status;
+    return this.openDecisionCardRowsStatus(threadId, limit);
   }
 
   /** Decision authorization and cleanup read signed cards by thread. */
@@ -3913,11 +4116,11 @@ export class Store {
 
   private openDecisionCardRowsStatus(threadId: string, limit: number): { rows: Message[]; complete: boolean } {
     const loaded = this.threads.get(threadId);
-    const status = mdb.openCanonicalRequestCardsStatus(threadId, limit);
+    const status = mdb.openRequestCardsStatus(threadId, limit);
     const complete = !status.incomplete && status.cards.length < limit;
     const open = status.cards.reverse().map(({ message }) => {
       const cached = loaded?.messages.find(row => row.id === message.id);
-      return cached && !cached.sealed ? cached : message;
+      return cached ?? message;
     });
     // a card the start retired (its run died) is out of the open-card list but still answerable: it counts as open here (keyed family "orphaned")
     const seen = new Set(open.map((row) => row.id));
@@ -3939,7 +4142,6 @@ export class Store {
       const id = row.card?.requestId;
       if (id && wanted.has(id) && !found.has(id) && !row.card?.answered && !row.card?.dismissed) found.set(id, row);
     }
-    if (this.isMailboxSealed(threadId)) for (const [id, row] of found) found.set(id, project(row));
     return { found, unknown: false };
   }
   /** The one-id form of openCardsForRequests: found, authoritatively absent, or unknown (the index cannot say). */
@@ -4188,7 +4390,6 @@ export class Store {
   /** The newest text line of the active branch that `test` accepts (the room's last owner message, for one). */
   newestLineOnBranch(threadId: string, test: (message: Message) => boolean): Message | undefined {
     const loaded = this.threads.get(threadId);
-    if (this.isMailboxSealed(threadId)) return undefined;
     if (loaded && !isThreadPrepared(threadId)) return this.activePath(threadId).findLast((m) => m.kind === "text" && Boolean(m.text) && test(m));
     const found = mdb.topRowsOnBranch(threadId, this.branchLeaf(threadId), LINE_TEXT, 1, test).rows[0];
     return found && found.message;
@@ -4202,7 +4403,8 @@ export class Store {
       for (let i = path.length - 1; i >= 0; i--) if (lineClassesOf(path[i]!).includes(cls) && (!accept || accept(path[i]!))) return { message: path[i]!, position: i, after: (other) => i > other };
       return undefined;
     }
-    const found = mdb.topRowsOnBranch(threadId, this.branchLeaf(threadId), cls, 1, accept).rows[0];
+    // only the row is read here, never hasMore: the scan stops at it instead of paging on past it
+    const found = mdb.topRowsOnBranch(threadId, this.branchLeaf(threadId), cls, 1, accept, true).rows[0];
     return found && mdb.rowPlace(threadId, this.branchLeaf(threadId), found.mrow, found.message);
   }
 
@@ -4211,7 +4413,6 @@ export class Store {
   activeTextLines(threadId: string, limit: number): { messages: Message[]; hasMore: boolean; exact: boolean } {
     const loaded = this.threads.get(threadId);
     if (loaded && !isThreadPrepared(threadId)) {
-      if (this.isMailboxSealed(threadId)) return { messages: [], hasMore: false, exact: true };
       const out: Message[] = [];
       let more = false;
       this.walkActivePath(threadId, (m) => {
@@ -4246,7 +4447,6 @@ export class Store {
   newestTextLines(threadId: string, limit: number): Message[] {
     const loaded = this.threads.get(threadId);
     if (loaded) {
-      if (this.isMailboxSealed(threadId)) return [];
       const out: Message[] = [];
       for (let i = loaded.messages.length - 1; i >= 0 && out.length < limit; i--) { const m = loaded.messages[i]!; if (m.kind === "text" && m.text) out.push(m); }
       return out.reverse();
@@ -4289,10 +4489,30 @@ export class Store {
     return false;
   }
 
+  /** Visit a thread's rows oldest first, as messagesFor() lists them, until `visit` returns true; returns whether it did. A thread
+   * that is not in memory is not loaded for it: its rows are read a page at a time from the oldest, so a walk that stops at the
+   * first rows costs the same in a conversation of 100,000 messages as in one of 10. */
+  walkOldest(threadId: string, visit: (message: Message) => boolean): boolean {
+    if (!this.threads.has(threadId)) {
+      let any = false;
+      for (const row of mdb.threadRowsOldest(threadId, 32)) {
+        if (!row) return false; // A damaged prefix cannot establish a new conversation.
+        any = true;
+        if (visit(row)) return true;
+      }
+      // a thread with no rows takes the full path (its one-time legacy import)
+      if (any) return false;
+    }
+    return this.thread(threadId).messages.some(visit);
+  }
+
   /** Mark the last assistant text on the active branch as this turn's final
    * visible answer. If a provider ends after commentary without emitting a
    * separate answer, that commentary remains visible as the safe fallback. */
   markTerminalAssistantMessage(threadId: string, turnId: string, outcome: MemoryTurnOutcome = "completed", helpers?: unknown): Message | null {
+    return this.markTerminalWritten(threadId, turnId, outcome, helpers);
+  }
+  private markTerminalWritten(threadId: string, turnId: string, outcome: MemoryTurnOutcome, helpers?: unknown): Message | null {
     return this.writing(threadId, () => {
       const t = this.threads.get(threadId);
       let message = undefined as Message | undefined;
@@ -4339,18 +4559,20 @@ export class Store {
     this.messageRewrite = rewrite;
   }
 
-  /** Close output is deduped against durable rows, not a possibly stale cache. */
-  appendProjectCloseMessage(threadId: string, key: string, text: string): void {
-    const id = `project-${createHash('sha256').update(JSON.stringify([threadId,key])).digest('hex')}`;
-    if (database().prepare('SELECT 1 FROM messages WHERE thread_id=? AND id=?').get(threadId,id)) return;
+  /** After an upgrade, a close resuming on Main may already have posted on another task. */
+  appendProjectCloseMessage(threadId: string, key: string, text: string, tasks: readonly GroupTaskRecord[] = []): void {
+    const messageId = (thread: string) => `project-${createHash('sha256').update(JSON.stringify([thread,key])).digest('hex')}`;
+    const id = messageId(threadId);
+    const find = database().prepare('SELECT 1 FROM messages WHERE thread_id=? AND id=?');
+    if (find.get(threadId, id) || tasks.some(task => task.threadId !== threadId && find.get(task.threadId, messageId(task.threadId)))) return;
     this.appendMessage(threadId,{role:'bot',kind:'text',actorKind:'murage',murage:{kind:'status'},text,sendId:key},id);
   }
 
   /** Appends `input` after `headId` only while that is still the thread's branch head; null when it is not. A thread that is not in memory is not
    * loaded for it: the head is one point read and the append writes its own row and the head, so the cost is the same in a conversation of 200,000
    * messages as in one of 20 (the restart marker of an interrupted direct turn). */
-  appendAfterHead(threadId: string, headId: string, input: Omit<Message, "id" | "at">): Message | null {
-    if (this.threads.has(threadId)) return this.thread(threadId).activeLeafId === headId ? this.appendMessage(threadId, input) : null;
+  appendAfterHead(threadId: string, headId: string, input: Omit<Message, "id" | "at">, within?: () => void): Message | null {
+    if (this.threads.has(threadId)) return this.thread(threadId).activeLeafId === headId ? this.appendMessage(threadId, input, undefined, within) : null;
     input = this.boundPostTo(threadId, input);
     return this.writing(threadId, () => {
       if (mdb.readActiveLeafOrNewest(threadId) !== headId) return null;
@@ -4358,9 +4580,9 @@ export class Store {
       if (message === null) return null;
       const full: Message = { id: newId(), at: Date.now(), parentId: headId, ...redactBotAuthored(message) };
       this.speechAttribute(threadId, full);
-      mdb.appendMessage(threadId, full, () => this.speechAccepted(threadId, full));
+      mdb.appendMessage(threadId, full, () => { this.speechAccepted(threadId, full); within?.(); });
       this.emit({ type: "message", threadId, message: full });
-      return genericMailboxMessage(database(), threadId, full);
+      return full;
     });
   }
 
@@ -4370,6 +4592,7 @@ export class Store {
     lineage?: readonly LineageRef[], began?: number): Message {
     input = this.boundPostTo(threadId, input);
     return this.writing(threadId, () => {
+      input = this.withTurnSender(threadId, input);
       // A thread that is not loaded is not loaded to add one row (a screen
       // frame prunes the newest frames, read by index).
       if (!this.threads.has(threadId)) {
@@ -4379,13 +4602,12 @@ export class Store {
       const t = this.thread(threadId);
       if (stableId) { const held = t.messages.find(m => m.id === stableId) ?? mdb.storedMessage(threadId, stableId); if (held) return held; }
       const message = this.messageRewrite ? this.messageRewrite(threadId, input) : input;
-      if (message === null) return genericMailboxMessage(database(), threadId, { id: newId(), at: Date.now(), parentId: t.activeLeafId, ...redactBotAuthored(input) });
-      let full: Message = { id: stableId ?? newId(), at: Date.now(), parentId: t.activeLeafId, ...redactBotAuthored(message) };
+      if (message === null) return { id: newId(), at: Date.now(), parentId: t.activeLeafId, ...redactBotAuthored(input) };
+      const full: Message = { id: stableId ?? newId(), at: Date.now(), parentId: t.activeLeafId, ...redactBotAuthored(message) };
       // Runtime proof of the one dispatch path: a hand-off's prompt id is written only in the transaction that moves its row to started (handoff-stamp.ts).
       this.speechAttribute(threadId, full);
       const inside = () => { this.speechAccepted(threadId, full); within?.(full); };
       mdb.appendMessage(threadId, full, isHandoffPromptId(full.id) ? guardHandoffPrompt(database, full.id, inside) : inside, reply, lineage, began);
-      full = genericMailboxMessage(database(), threadId, full);
       t.messages.push(full);
       t.activeLeafId = full.id;
       this.grew(threadId, t, messageBytes(full));
@@ -4412,10 +4634,9 @@ export class Store {
   displayHostRequestId(threadId: string, message: unknown): string | undefined {
     if (!message || typeof message !== 'object') return undefined;
     const row = message as Message, card = row.card;
-    if (!card?.approvalId || !card.requestId || !/^(?:image-[0-9a-f-]{36}|highlevel-hla_[0-9a-f-]{36}|limit-[0-9a-f-]{36})$/.test(card.requestId)) return undefined;
+    if (!card?.approvalId || !card.requestId || !/^(?:image-[0-9a-f-]{36}|highlevel-hla_[0-9a-f-]{36})$/.test(card.requestId)) return undefined;
     const record = readRecord(database(), card.approvalId);
     return record?.source_kind === 'service' && record.thread_id === threadId && record.chat_message_id === row.id
-      && (!card.requestId.startsWith('limit-') || record.queue_kind === 'event-limit' && card.tool === 'murage_limit_offer')
       && record.request_id === card.requestId && canEmit(database(), threadId, row, false) ? card.requestId : undefined;
   }
 
@@ -4442,13 +4663,12 @@ export class Store {
     if (leaf === null) return null;
     if (stableId) { const held = mdb.storedMessage(threadId, stableId); if (held) return held; }
     const message = this.messageRewrite ? this.messageRewrite(threadId, input) : input;
-    if (message === null) return genericMailboxMessage(database(), threadId, { id: newId(), at: Date.now(), parentId: leaf, ...redactBotAuthored(input) });
+    if (message === null) return { id: newId(), at: Date.now(), parentId: leaf, ...redactBotAuthored(input) };
     const owner = message.role === "user" && message.kind === "text";
     const recent = owner ? this.newestMessages(threadId, APPEND_TAIL_ROWS).messages : [];
-    let full: Message = { id: stableId ?? newId(), at: Date.now(), parentId: leaf, ...redactBotAuthored(message) };
+    const full: Message = { id: stableId ?? newId(), at: Date.now(), parentId: leaf, ...redactBotAuthored(message) };
     this.speechAttribute(threadId, full);
     mdb.appendMessage(threadId, full, () => { this.speechAccepted(threadId, full); within?.(full); }, undefined, lineage, began);
-    full = genericMailboxMessage(database(), threadId, full);
     if (full.kind === "screen") {
       for (const pruned of this.pruneScreenFrames({ messages: this.newestFrames(threadId) }, 4)) {
         mdb.updateMessage(threadId, pruned);
@@ -4504,7 +4724,7 @@ export class Store {
       const t = this.threads.get(threadId);
       const anchorExists = anchorId !== undefined && (t ? t.messages.some((m) => m.id === anchorId) : mdb.readMessage(threadId, anchorId) !== null);
       if (!anchorExists || this.activeLeaf(threadId) === anchorId) return this.appendMessage(threadId, message);
-      let full: Message = { id: newId(), at: Date.now(), ...redactBotAuthored(message), parentId: anchorId };
+      const full: Message = { id: newId(), at: Date.now(), ...redactBotAuthored(this.withTurnSender(threadId, message, anchorId)), parentId: anchorId };
       const children = t ? t.messages.filter((m) => m.parentId === anchorId) : this.childrenStoredAfter(threadId, anchorId!);
       // A splice, not an append: the leaf stays where it is, in memory and on
       // disk. mdb.appendMessage would move the stored leaf to this message,
@@ -4526,7 +4746,6 @@ export class Store {
       const reparented = children.map((child) => checkStoredRow({ ...child, parentId: full.id }));
       this.speechAttribute(threadId, full);
       transaction(() => { mdb.insertMessageAfter(threadId, full, anchorId!, prunedCopies, reparented); this.speechAccepted(threadId, full); });
-      full = genericMailboxMessage(database(), threadId, full);
       if (!t) {
         for (const pruned of prunedCopies) this.emit({ type: "message.patch", threadId, message: pruned });
         this.emit({ type: "message", threadId, message: full });
@@ -4573,10 +4792,10 @@ export class Store {
       const target = t ? t.messages.find((m) => m.id === beforeId) : step ? checkStoredRow({ ...step.message, parentId: step.parent }) : undefined;
       if (!target) return this.appendMessage(threadId, input, stableId, within, reply);
       const message = this.messageRewrite ? this.messageRewrite(threadId, input) : input;
-      if (message === null) return genericMailboxMessage(database(), threadId, { id: newId(), at: Date.now(), parentId: target.parentId, ...redactBotAuthored(input) });
+      if (message === null) return { id: newId(), at: Date.now(), parentId: target.parentId, ...redactBotAuthored(input) };
       // No backfill for unmarked rows: insertion before a row first ships with
       // this marker, so no saved database holds an unmarked inserted row.
-      let full: Message = { id: stableId ?? newId(), at: Date.now(), ...redactBotAuthored(message), parentId: target.parentId, insertedBefore: target.id };
+      const full: Message = { id: stableId ?? newId(), at: Date.now(), ...redactBotAuthored(this.withTurnSender(threadId, message, target.parentId ?? null)), parentId: target.parentId, insertedBefore: target.id };
       const moved = checkStoredRow({ ...target, parentId: full.id });
       this.speechAttribute(threadId, full);
       transaction(() => {
@@ -4585,7 +4804,6 @@ export class Store {
         const inside = within ? () => within(full) : undefined;
         if (isHandoffPromptId(full.id)) guardHandoffPrompt(database, full.id, inside)(); else inside?.();
       });
-      full = genericMailboxMessage(database(), threadId, full);
       if (!t) {
         this.emit({ type: "message", threadId, message: full });
         this.emit({ type: "message.patch", threadId, message: moved, before: target });
@@ -4649,40 +4867,43 @@ export class Store {
    * (same parent, new text) and becomes the active leaf. `sendId` is the
    * client's identity for this edit, so a network retry answers with this
    * fork instead of forking and rerunning again (upstream #1387). */
-  branchMessage(threadId: string, sourceId: string, text: string, origin?: MessageOrigin, sendId?: string): Message | null {
+  branchMessage(threadId: string, sourceId: string, text: string, origin?: MessageOrigin, sendId?: string, senderSubject?: string, within?: (fork: Message) => void): Message | null {
     if (!this.threads.has(threadId)) {
-      const forked = this.branchUnloaded(threadId, sourceId, text, origin, sendId);
+      const forked = this.branchUnloaded(threadId, sourceId, text, origin, sendId, senderSubject, within);
       if (forked !== undefined) return forked;
     }
     return this.writing(threadId, () => {
       const t = this.thread(threadId);
       const stored = t.messages.find((m) => m.id === sourceId);
       if (!stored) return null;
-      const source = mailboxMessageForRewrite(database(), threadId, stored);
       const full: Message = {
         id: newId(),
         at: Date.now(),
         role: "user",
         kind: "text",
         text,
-        parentId: source.parentId ?? null,
-        replyToId: source.replyToId,
+        parentId: stored.parentId ?? null,
+        replyToId: stored.replyToId,
         ...(origin ? { origin } : {}),
         // A fork of a phone line is still a phone line: no caller can launder `via` through an edit.
-        ...(source.via ? { via: source.via } : {}),
+        ...(stored.via ? { via: stored.via } : {}),
         ...(sendId ? { sendId } : {}),
+        // q1026-h122-transcript: the edit is written with the editor's sender context (store.ts Message.senderSubject)
+        ...(senderSubject !== undefined ? { senderSubject } : {}),
       };
       this.speechAttribute(threadId, full);
-      mdb.appendMessage(threadId, full, () => this.speechAccepted(threadId, full));
-      const generic = genericMailboxMessage(database(), threadId, full);
-      t.messages.push(generic);
+      mdb.appendMessage(threadId, full, () => {
+        this.speechAccepted(threadId, full);
+        within?.(full);
+      });
+      t.messages.push(full);
       t.activeLeafId = full.id;
-      this.grew(threadId, t, messageBytes(generic));
+      this.grew(threadId, t, messageBytes(full));
       this.emit({ type: "message", threadId, message: full });
       // A fork is not a child of the old leaf; publish the durable selection
       // after its message so clients can display the server's active branch.
       this.emit({ type: "thread", threadId, activeLeafId: full.id });
-      return generic;
+      return full;
     });
   }
 
@@ -4690,36 +4911,41 @@ export class Store {
    * row written beside it with the branch head moved to it (the same row, events
    * and head as the loaded path), never the transcript. Undefined for a thread
    * with no rows, which takes the full path (its one-time legacy import). */
-  private branchUnloaded(threadId: string, sourceId: string, text: string, origin?: MessageOrigin, sendId?: string): Message | null | undefined {
+  private branchUnloaded(threadId: string, sourceId: string, text: string, origin?: MessageOrigin, sendId?: string, senderSubject?: string, within?: (fork: Message) => void): Message | null | undefined {
     if (!mdb.threadHasRows(threadId)) return undefined;
     return this.writing(threadId, () => {
       const stored = mdb.readMessage(threadId, sourceId);
       if (!stored) return null;
       const prior = this.loadedMessages([stored], stored.parentId === undefined ? mdb.readThreadBefore(threadId, sourceId, 1)?.messages[0] ?? null : null)[0]!;
-      const source = mailboxMessageForRewrite(database(), threadId, prior);
       const full: Message = {
         id: newId(),
         at: Date.now(),
         role: "user",
         kind: "text",
         text,
-        parentId: source.parentId ?? null,
-        replyToId: source.replyToId,
+        parentId: prior.parentId ?? null,
+        replyToId: prior.replyToId,
         ...(origin ? { origin } : {}),
         // A fork of a phone line is still a phone line: no caller can launder `via` through an edit.
-        ...(source.via ? { via: source.via } : {}),
+        ...(prior.via ? { via: prior.via } : {}),
         ...(sendId ? { sendId } : {}),
+        // q1026-h122-transcript: the edit is written with the editor's sender context (store.ts Message.senderSubject)
+        ...(senderSubject !== undefined ? { senderSubject } : {}),
       };
       this.speechAttribute(threadId, full);
-      mdb.appendMessage(threadId, full, () => this.speechAccepted(threadId, full));
+      mdb.appendMessage(threadId, full, () => {
+        this.speechAccepted(threadId, full);
+        within?.(full);
+      });
       this.emit({ type: "message", threadId, message: full });
       this.emit({ type: "thread", threadId, activeLeafId: full.id });
-      return genericMailboxMessage(database(), threadId, full);
+      return full;
     });
   }
 
   /** Point the visible conversation at the branch containing `messageId`,
-   * descending to that branch's most recently active leaf. */
+   * descending to that branch's most recently active leaf. The leaf stored is the one real shared leaf, whoever picks
+   * (q1026-h122-transcript r9, arb-h122-branch-r2 rule 8): a door is answered its projection (index.ts shownLeaf), never a cut. */
   setActiveLeaf(threadId: string, messageId: string): string | null {
     const t = this.thread(threadId);
     if (!t.messages.some((m) => m.id === messageId)) return null;
@@ -4762,18 +4988,18 @@ export class Store {
           : mdb.branchStep(threadId, messageId);
         // the message is gone: the other change is still owed, as on a loaded thread (no conversation is made for it)
         if (!step) { if (within) transaction(() => within()); return null; }
-        const before = mailboxMessageForRewrite(database(), threadId, checkStoredRow({ ...step.message, parentId: step.parent }));
+        const before = checkStoredRow({ ...step.message, parentId: step.parent });
         const next = redactBotPatch({ ...before, ...boundRemovedText(patch), card: patch.card ?? before.card });
         // `within` joins this write too: a card settled with the send it became (QW Q1) is one transaction on an unloaded thread as well
         assertCardPatch(before, next);
         mdb.updateMessage(threadId, next, within);
         if (loaded) this.threads.delete(threadId);
         this.emit({ type: "message.patch", threadId, message: next, before });
-        return genericMailboxMessage(database(), threadId, next);
+        return next;
       }
       const t = loaded!;
       if (idx === undefined) { if (within) transaction(() => within()); return null; }
-      const canonical = mailboxMessageForRewrite(database(), threadId, t.messages[idx]);
+      const canonical = t.messages[idx];
       const next = checkStoredRow(redactBotPatch({ ...canonical, ...patch, card: patch.card ?? canonical.card }));
       assertCardPatch(canonical, next);
       // SQLite is the durable source of truth. Persist before changing memory so
@@ -4781,11 +5007,10 @@ export class Store {
       // while a restart would still show it as pending.
       mdb.updateMessage(threadId, next, within);
       const before = t.messages[idx];
-      const generic = genericMailboxMessage(database(), threadId, next);
-      t.messages[idx] = generic;
-      this.grew(threadId, t, messageBytes(generic) - messageBytes(before));
+      t.messages[idx] = next;
+      this.grew(threadId, t, messageBytes(next) - messageBytes(before));
       this.emit({ type: "message.patch", threadId, message: next, before });
-      return generic;
+      return next;
     });
   }
 
@@ -4804,7 +5029,7 @@ export class Store {
 
   createBot(
     profile: Partial<
-      Pick<BotRecord, "name" | "title" | "description" | "color" | "mascotExpression" | "mascotBody" | "modelSelection" | "section">
+      Pick<BotRecord, "name" | "title" | "description" | "color" | "mascotExpression" | "mascotBody" | "mascotProp" | "modelSelection" | "section">
     > = {},
     opts: {
       /** false = no greeting/onboarding seed. Imported bots must not open
@@ -4815,10 +5040,15 @@ export class Store {
       /** A bot made by a caller that proved nothing (route-policy.ts): no
        *  computer, browser or connected apps until the owner turns them on. */
       noAccess?: boolean;
+      /** 1.0.23 D25-V3: connected apps start off in the first record ever written (never beaten by anything), and `sourceBotId` marks the
+       *  creator whose apps the owner may copy later (server/bot-access.ts). Trusted callers only, never from a request body. */
+      appsOff?: { sourceBotId?: string };
       /** The computer the new bot starts on (config computer.defaultForNewBots, resolved by the caller). Never beats noAccess. */
       computer?: BotRecord["computer"];
       /** 1.0.14 FIRST-ENGINE-REPICK: Murage chose the engine (no owner selection). Trusted callers only, never from a request body. */
       engineAutoPicked?: true;
+      /** F33: the owner made this bot (desktop POST /api/bots, the first Chief). Only these take a fresh install's Automatic seed. Trusted callers only. */
+      ownerCreated?: true;
     } = {},
   ): BotRecord {
     // Control characters never reach a name (imports included; Kimi audit #1).
@@ -4840,23 +5070,29 @@ export class Store {
       color: profile.color ?? (this.bots.length === 0 ? DEFAULT_BOT_COLOR : COLORS[this.bots.length % COLORS.length]),
       ...(profile.mascotExpression ? { mascotExpression: profile.mascotExpression } : {}),
       ...(profile.mascotBody ? { mascotBody: profile.mascotBody } : {}),
+      ...(profile.mascotProp ? { mascotProp: profile.mascotProp } : {}),
       unread: false,
       // 1.0.15 BIRTH-FUIGO: no owner pick means birth decides, here, in the same tick as the write (section 5: one condition, one place).
       modelSelection: this.completeNewBotSelection(born || opts.staged ? this.birthSelection() : profile.modelSelection!),
-      resumeCursors: {}, resumePolicies: undefined, replayPending: undefined,
+      resumeCursors: {}, resumePolicies: undefined, replayPending: undefined, effortTouch: undefined,
       createdAt: Date.now(),
       // a new bot has done nothing yet: Auto asks before it first uses this computer
       hostComputerConsent: "ask",
-      ...(!opts.noAccess ? this.ownerPermissionDefault() : {}),
+      hostConsentMigrated: true,
+      ...(!opts.noAccess && !opts.staged ? this.ownerPermissionDefault(opts.ownerCreated === true) : {}),
+      // A new bot has no legacy browser route to read: it is born migrated, so a later choice of the owner's Chrome is never turned into
+      // the grant at the next boot (browser-grant.ts; OPUS 2a3badd5ac). The grant itself is written only by an OK surface.
+      browserGrantMigrated: true,
     };
     if (section) bot.section = section;
     bot.voice = pickDefaultVoice(this.bots);
     bot.voiceAssigned = true;
     if (opts.computer && !opts.noAccess) bot.computer = opts.computer;
     if (opts.noAccess) { bot.computer = "off"; bot.browser = false; bot.composio = false; }
+    if (opts.appsOff) { bot.composio = false; if (opts.appsOff.sourceBotId) bot.appsSourceBotId = opts.appsOff.sourceBotId; }
     // The one mark write (BIRTH-FUIGO section 5): a born bot, or a trusted caller's explicit mark (R3b), in the record saved below.
     if (born || opts.engineAutoPicked === true) bot.engineAutoPicked = true;
-    bot.tasks = [{ permissionExplicit:false, threadId: bot.threadId, title: UNTITLED_TASK, createdAt: bot.createdAt, resumeCursors: {}, resumePolicies: undefined, replayPending: undefined,autoApprove:bot.autoApprove===true,fullAccess:bot.fullAccess===true,noLimits:bot.noLimits===true,alwaysAllow:[],unread:false }];
+    bot.tasks = [{ permissionExplicit:false, threadId: bot.threadId, title: UNTITLED_TASK, createdAt: bot.createdAt, resumeCursors: {}, resumePolicies: undefined, replayPending: undefined, effortTouch: undefined,autoApprove:bot.autoApprove===true,fullAccess:bot.fullAccess===true,noLimits:bot.noLimits===true,alwaysAllow:[],unread:false }];
     if (opts.staged) {
       bot.staged = structuredClone(opts.staged);
       if (profile.modelSelection) bot.staged.intended.modelSelection = structuredClone(profile.modelSelection);
@@ -4979,11 +5215,15 @@ export class Store {
   emailDeletion?: { record: (id: string) => void; withdraw: (id: string) => void; commit: (id: string, emailConfirm?: string) => void };
 
   /** `emailConfirm` (r3.1 section 6) is the confirmation token the owner saw with the address text; only the single-bot DELETE route passes it. */
-  deleteBot(id: string, options: { emailConfirm?: string } = {}): boolean {
+  deleteBot(id: string, options: { emailConfirm?: string; beforeRemoval?: () => void } = {}): boolean {
     const bot = this.bot(id);
     if (!bot) return false;
     // Before any change: if the launcher still holds this bot's state the error propagates and the bot stays.
     this.releaseBotState?.(id);
+    // SR07 H2: the set-aside place first, before any change of the deletion (the seats below, the deletion record): a place that cannot commit
+    // leaves the bot listed and its seats as they were
+    cleanBotSetAside(database(), id, [...new Set([bot.threadId, ...(bot.tasks ?? []).map((t) => t.threadId)])]);
+    options.beforeRemoval?.();
     const nextBots = this.bots.filter((b) => b.id !== id);
     const seated = this.groups.filter((g) => g.memberIds.includes(id));
     const priorSeats = new Map(seated.map((g) => [g.id, { memberIds: g.memberIds, defaultResponder: g.defaultResponder }]));
@@ -5014,8 +5254,8 @@ export class Store {
       try { transaction((db) => { for (const key of recorded) withdrawOwnerDeletion(db, key); withdrawFluxForget(db, fluxAttempt); this.emailDeletion?.withdraw(id); }); } catch (e) { console.error("store: could not withdraw deletion record", e); }
       throw error;
     }
-    try { this.emailDeletion?.commit(id, options.emailConfirm); } catch (e) { console.error("store: email removal intent stays for boot", e); }
     this.bots = nextBots;
+    try { this.emailDeletion?.commit(id, options.emailConfirm); } catch (e) { console.error("store: email removal intent stays for boot", e); }
     this.browserModes.remove(id);
     this.refreshPendingThreads(botThreadIds);
     this.pruneMessageAllow(id);
@@ -5088,7 +5328,7 @@ export class Store {
     if (patch.modelSelection && patch.modelSelection.connectionId !== bot.modelSelection.connectionId) {
       const tasks = patch.tasks ?? bot.tasks;
       const activeFollows = tasks?.some(task => task.threadId === bot.threadId && task.modelSelection === undefined);
-      patch = { ...patch, ...(activeFollows ? { resumeCursors: {}, resumePolicies: undefined, replayPending: undefined } : {}), ...(tasks ? { tasks: tasks.map(task => task.modelSelection === undefined ? withoutEffortSent({ ...task, resumeCursors: {}, resumePolicies: undefined, replayPending: undefined }) : task) } : {}) };
+      patch = { ...patch, ...(activeFollows ? { resumeCursors: {}, resumePolicies: undefined, replayPending: undefined, effortTouch: undefined } : {}), ...(tasks ? { tasks: tasks.map(task => task.modelSelection === undefined ? withoutEffortSent({ ...task, resumeCursors: {}, resumePolicies: undefined, replayPending: undefined, effortTouch: undefined }) : task) } : {}) };
     }
     const partitionedAt = bot.partitionedAt ?? patch.partitionedAt ?? (patch.sharedWith && patch.sharedWith.mode !== "none" ? Date.now() : undefined);
     const formerName = bot.name;
@@ -5099,8 +5339,11 @@ export class Store {
     // copy the task they edit; an unrelated patch keeps the task list shared.
     const next: BotRecord = { ...bot };
     Object.assign(next, patch);
+    if (patch.fullAccessChannelMessages === false && bot.fullAccessChannelMessages !== false) {
+      next.channelMessagesRevision = (bot.channelMessagesRevision ?? 0) + 1;
+    }
     if (patch.resumeCursors && Object.keys(patch.resumeCursors).length === 0) {
-      next.resumePolicies = undefined; next.replayPending = undefined;
+      next.resumePolicies = undefined; next.replayPending = undefined; next.effortTouch = undefined;
     }
     if (engineWrite) { delete next.engineAutoPicked; Object.assign(next, ownerEngineWrite(next)); }
     if (cloudMurageMove) next.engineAutoPicked = true;
@@ -5120,7 +5363,7 @@ export class Store {
       const task={...next.tasks[0]!},taskLevel=permissionLevel(task);
       // 1.0.4 SL-K K1: the model is no longer mirrored onto the one task (it follows the bot unless picked); the permission mirror stays.
       for(const key of mirroredKeys)Object.assign(task,{[key]:structuredClone(patch[key])});
-      if(Object.hasOwn(patch,"resumeCursors") && Object.keys(task.resumeCursors).length===0){task.resumePolicies=undefined;task.replayPending=undefined;}
+      if(Object.hasOwn(patch,"resumeCursors") && Object.keys(task.resumeCursors).length===0){task.resumePolicies=undefined;task.replayPending=undefined;task.effortTouch=undefined;}
       if(permissionLevel(task)!==taskLevel)Object.assign(task,levelMove(task,taskLevel));
       next.tasks=[task];
     }
@@ -5222,8 +5465,13 @@ export class Store {
 
   /** Owner action from Settings: all records follow the current default. */
   inheritAllPermissions(): void {
-    this.saveBots(this.bots.map(bot => ({...bot, permissionExplicit:false,
-      tasks:bot.tasks?.map(task=>({...task,permissionExplicit:false}))})));
+    try { this.saveBots(this.bots.map(bot => ({...bot, permissionExplicit:false,
+      tasks:bot.tasks?.map(task=>({...task,permissionExplicit:false}))}))); }
+    catch (error) {
+      // the file is written: publish the committed records and tell listeners before the error goes on (same as the other roster writers)
+      if (error instanceof RosterPostCommitError) { for (const live of this.bots) { this.publishCommitted(live, error.normalized); this.emit({ type: "bot", botId: live.id }); } }
+      throw error;
+    }
     for(const bot of this.bots){bot.permissionExplicit=false;for(const task of bot.tasks??[])task.permissionExplicit=false;this.emit({type:"bot",botId:bot.id});}
   }
 
@@ -5432,6 +5680,14 @@ export class Store {
     this.emit({type:"bot",botId},false);
   }
 
+  /** F32 ladder: set (or clear) the route line of this task's latest request. */
+  setTaskRouteLine(botId:string,threadId:string,line:import('./browser-ladder.ts').RouteLine|undefined):void {
+    const task=this.taskByThread(botId,threadId);
+    if(!task||(!task.routeLine&&!line))return;
+    if(line)task.routeLine=line;else delete task.routeLine;
+    this.emit({type:"bot",botId});
+  }
+
   /** Runtime-only waiting marker for a busy task; cleared by any non-working
    * activity, so a stopped or failed turn can never keep showing it. */
   setTaskWaiting(botId:string,threadId:string,waitingFor?:TaskResourceWait):void {
@@ -5623,8 +5879,19 @@ export class Store {
         touch(formerChief);
       }
     }
-    if (changed.length) this.saveBots();
+    let committedError: RosterPostCommitError | undefined;
+    try {
+      if (changed.length) this.saveBots();
+    } catch (error) {
+      if (!(error instanceof RosterPostCommitError)) throw error;
+      for (const bot of changed) {
+        this.publishCommitted(bot, error.normalized);
+        this.accessRoles.set(bot.id, accessRoleBinding({ ...bot, accessRoleEpoch: 0 }));
+      }
+      committedError = error;
+    }
     for (const bot of changed) this.emit({ type: "bot", botId: bot.id });
+    if (committedError) throw committedError;
     return changed;
   }
 
@@ -5719,6 +5986,14 @@ export class Store {
       else if (cursor === undefined || cursor !== previousCursor) {
         if (task.replayPending) { const { [instanceId]: _removed, ...rest } = task.replayPending; task.replayPending = rest; }
       }
+      // ACP-EFFORT r9 S3: the touch record keeps only the key of the cursor it follows. A cursor with no key reads as touched
+      // (pending, never clean); a cleared cursor deletes the entry; the same id keeps its key.
+      if (cursor === undefined) {
+        if (task.effortTouch && Object.hasOwn(task.effortTouch, instanceId)) { const { [instanceId]: _gone, ...rest } = task.effortTouch; task.effortTouch = rest; }
+      } else {
+        const held = task.effortTouch?.[instanceId]?.sessions[String(cursor)];
+        task.effortTouch = { ...task.effortTouch, [instanceId]: { v: 1, sessions: { [String(cursor)]: held ?? "pending" } } };
+      }
       // 1.0.4 SL-K K4: a cleared session takes what it was last sent with it
       if (cursor === undefined && task.effortSent?.instanceId === instanceId) delete task.effortSent;
       // and to the audience it was made for (SPEC-P 13.1)
@@ -5759,8 +6034,38 @@ export class Store {
       bot.resumeCursors[instanceId] = cursor;
       bot.resumePolicies = structuredClone(task?.resumePolicies);
       bot.replayPending = structuredClone(task?.replayPending);
+      bot.effortTouch = structuredClone(task?.effortTouch);
     }
     return true;
+  }
+
+  /** ACP-EFFORT r9 S2: what Murage knows about one engine session of this provider slot, or undefined when the key or entry is missing. */
+  effortTouchOf(botId: string, instanceId: string, threadId: string | undefined, sessionId: string): "clean" | "pending" | "set" | undefined {
+    const task = threadId ? this.taskByThread(botId, threadId) : this.activeTask(botId);
+    return task?.effortTouch?.[instanceId]?.sessions[sessionId];
+  }
+
+  /** ACP-EFFORT r9 S1: an immediate save of one session's effort state. At most two keys: a third drops every key but the current
+   * cursor and the new one. False when the task is gone or the save failed (the in-memory value is then dropped). A null session is a no-op. */
+  setEffortTouch(botId: string, instanceId: string, threadId: string | undefined, sessionId: string | null, state: "clean" | "pending" | "set"): boolean {
+    if (sessionId === null) return true;
+    const bot = this.bot(botId);
+    const task = bot ? (threadId ? this.taskByThread(botId, threadId) : this.activeTask(botId)) : undefined;
+    if (!bot || !task) return false;
+    const before = task.effortTouch;
+    const cursor = task.resumeCursors[instanceId] === undefined ? undefined : String(task.resumeCursors[instanceId]);
+    let sessions = { ...before?.[instanceId]?.sessions, [sessionId]: state };
+    if (Object.keys(sessions).length > 2) sessions = Object.fromEntries(Object.entries(sessions).filter(([id]) => id === sessionId || id === cursor));
+    task.effortTouch = { ...before, [instanceId]: { v: 1, sessions } };
+    if (!threadId || bot.threadId === threadId) bot.effortTouch = structuredClone(task.effortTouch);
+    try {
+      this.saveTaskTurnState(bot, task);
+      return true;
+    } catch {
+      task.effortTouch = before;
+      if (!threadId || bot.threadId === threadId) bot.effortTouch = structuredClone(before);
+      return false;
+    }
   }
 
   /** Instance removal is a lifecycle operation, never a turn/boot backfill. */
@@ -5929,7 +6234,7 @@ export class Store {
 
   /** Whether any record holding this thread has pending work: a bot's task, a room's own thread or a room's task (scanPendingWork's
    * holders), by map look. */
-  private threadHoldsPendingWork(threadId: string): boolean {
+  threadHoldsPendingWork(threadId: string): boolean {
     for (const bot of this.bots) if (Store.holdsPendingWork(this.taskIndex(bot.tasks)?.byThread.get(threadId)?.task)) return true;
     return (this.groupThreadIndex().places.get(threadId) ?? []).some(place => Store.holdsPendingWork(place.pos < 0 ? place.group : place.task));
   }
@@ -5971,7 +6276,7 @@ export class Store {
   }
 
   /** Stable identity deduplicates retries. Entries remain visible until accepted. */
-  holdTaskContinuation(botId: string, threadId: string, text: string, context: Omit<HeldContinuation, "id" | "text" | "at"> & { id?: string } = {}): number {
+  holdTaskContinuation(botId: string, threadId: string, text: string, context: Omit<HeldContinuation, "id" | "text" | "at"> & { id?: string } = {}, waitingForTools = true): number {
     const task = this.continuationHolder(botId, threadId);
     if (!task) throw new Error("The conversation for this card is unavailable.");
     const id = context.id ?? createHash("sha256").update(JSON.stringify([botId,threadId,context.cardId ?? text,context.runId])).digest("hex");
@@ -5982,7 +6287,7 @@ export class Store {
     this.notePendingHolder(threadId, task);
     this.saveBots(); this.saveGroups();
     const card = context.cardId ? this.messageById(threadId, context.cardId) : undefined;
-    if (card?.card) this.patchMessage(threadId, card.id, { card: { ...card.card, held: "Waiting for an engine with tools." } });
+    if (card?.card && waitingForTools) this.patchMessage(threadId, card.id, { card: { ...card.card, held: "Waiting for an engine with tools." } });
     return task.heldContinuations.length;
   }
 
@@ -6067,8 +6372,10 @@ export class Store {
     // turn is an incomplete contribution (prompt-cache-usage.ts), never a zero.
     // A driver with no accounting metadata is read from its reported numbers.
     const contribution = turn.usageAccounting ? turn : legacyTurnUsage(turn);
+    // A task saved before the marks is read by the old rule too, so one more turn does not turn its split into a partial one.
+    const before = previousUsage && !previousUsage.usageAccounting && unmarkedSplitStands(previousUsage) ? { ...previousUsage, ...legacyTurnUsage(previousUsage) } : previousUsage;
     task.usage = {
-      ...addCacheUsage(previousUsage, contribution),
+      ...addCacheUsage(before, contribution),
       costUsd: cost === null ? prevCost : (prevCost ?? 0) + cost,
       turns: prev.turns + 1,
     };
@@ -6254,7 +6561,7 @@ export class Store {
     const botNoLimits=effectiveBot.autoApprove===true&&effectiveBot.fullAccess===true&&effectiveBot.noLimits===true;
     const copiedNoLimits=task.autoApprove===true&&task.fullAccess===true&&task.noLimits===true;
     const level=owner?(!taskExplicit&&(botNoLimits||copiedNoLimits)?effectiveBot:task):guestLevel;
-    return {...bot,permissionExplicit:owner?(taskExplicit||explicitPermission(bot)):true,permissionRev:task.permissionRev??bot.permissionRev,...(!owner?{computer:"off" as const,browser:false,composio:false}:{}),threadId,modelSelection:structuredClone(task.modelSelection??bot.modelSelection),resumeCursors:structuredClone(task.resumeCursors),resumePolicies:structuredClone(task.resumePolicies),replayPending:structuredClone(task.replayPending),autoApprove:level.autoApprove===true,fullAccess:level.autoApprove===true&&level.fullAccess===true,noLimits:level.autoApprove===true&&level.fullAccess===true&&level.noLimits===true,alwaysAllow:owner?structuredClone(task.alwaysAllow??[]):[],unread:task.unread??false,rewound:task.rewound,pinnedMessageId:task.pinnedMessageId,busy:task.busy??false,activity:task.activity??"idle"};
+    return {...bot,permissionExplicit:owner?(taskExplicit||explicitPermission(bot)):true,permissionRev:task.permissionRev??bot.permissionRev,...(!owner?{computer:"off" as const,browser:false,composio:false}:{}),threadId,modelSelection:structuredClone(task.modelSelection??bot.modelSelection),resumeCursors:structuredClone(task.resumeCursors),resumePolicies:structuredClone(task.resumePolicies),replayPending:structuredClone(task.replayPending),effortTouch:structuredClone(task.effortTouch),autoApprove:level.autoApprove===true,fullAccess:level.autoApprove===true&&level.fullAccess===true,noLimits:level.autoApprove===true&&level.fullAccess===true&&level.noLimits===true,alwaysAllow:owner?structuredClone(task.alwaysAllow??[]):[],unread:task.unread??false,rewound:task.rewound,pinnedMessageId:task.pinnedMessageId,busy:task.busy??false,activity:task.activity??"idle"};
   }
   /** Host-only, write-once procedural admission. Never accepted in API patches. */
   pinTaskProcedures(botId:string, threadId:string, pin:ProcedurePin):ProcedurePin {
@@ -6308,12 +6615,12 @@ export class Store {
     // 1.0.4 SL-K: an explicit undefined removes the field (a chat returns to following its bot; a failover marker or effort record ends)
     for(const key of ["modelSelection","effortSent","limitFailover","cwdOwnerSet"] as const)if(Object.hasOwn(patch,key)&&patch[key]===undefined)delete next[key];
     if(pinned===true)next.pinned=true;else if(pinned===false)delete next.pinned;
-    if(patch.title!==undefined)next.title=patch.title.trim().slice(0,80)||UNTITLED_TASK;
+    if (patch.title !== undefined) { next.title = patch.title.trim().slice(0, 80) || UNTITLED_TASK; delete next.titleSenderSubject; }
     if(patch.modelSelection&&patch.modelSelection.connectionId!==(task.modelSelection??bot.modelSelection)?.connectionId)next.resumeCursors={};
     // 1.0.4 SL-K K4: what the engine was last sent belongs to the session; a cursor reset ends it (unless this patch records the new one)
     if(Object.keys(next.resumeCursors??{}).length===0&&Object.keys(task.resumeCursors??{}).length>0&&!Object.hasOwn(patch,"effortSent"))delete next.effortSent;
     // The seal record is bound to the cursors it describes (THREAD-SEAL 3.1): emptied with them in this same write.
-    if(Object.keys(next.resumeCursors??{}).length===0){next.resumeSeals=undefined;next.resumePolicies=undefined;next.replayPending=undefined;}
+    if(Object.keys(next.resumeCursors??{}).length===0){next.resumeSeals=undefined;next.resumePolicies=undefined;next.replayPending=undefined;next.effortTouch=undefined;}
     // The first pick adopts.
     //
     // A bot made before any engine could answer carries the honest-empty
@@ -6333,7 +6640,7 @@ export class Store {
     // Bot learning (B1): an edit or branch switch rewound the conversation, a weak negative.
     if(patch.rewound===true&&task.rewound!==true){try{recordWeakSignal(database(),{botId:bot.id,threadId,action:"rewind",targetMessageId:this.activeLeaf(threadId)},bot);}catch{/* optional */}}
 
-    const mirrors=bot.threadId===threadId?{resumeCursors:{...next.resumeCursors},resumePolicies:structuredClone(next.resumePolicies),replayPending:structuredClone(next.replayPending),rewound:next.rewound,pinnedMessageId:next.pinnedMessageId}:{};
+    const mirrors=bot.threadId===threadId?{resumeCursors:{...next.resumeCursors},resumePolicies:structuredClone(next.resumePolicies),replayPending:structuredClone(next.replayPending),effortTouch:structuredClone(next.effortTouch),rewound:next.rewound,pinnedMessageId:next.pinnedMessageId}:{};
     // 1.0.14 FIRST-ENGINE-REPICK: a task's own pick set or removed (adoption included) is an owner engine write: mark cleared, engineRev moved.
     const engineWrite=Object.hasOwn(patch,"modelSelection");
     const index=this.taskIndex(bot.tasks)!;
@@ -6418,10 +6725,10 @@ export class Store {
       if(task.busy||isBusy(task.threadId)){busy++;return task;}
       switched.push(task.threadId);if(task.limitFailover)endedFailovers.push(task.limitFailover);
       const {modelSelection:_modelSelection,effortSent:_effortSent,limitFailover:_limitFailover,...rest}=task;
-      const next={...rest,resumeCursors:{},resumePolicies:undefined,replayPending:undefined,resumeSeals:undefined};changed.set(task,next);return next;
+      const next={...rest,resumeCursors:{},resumePolicies:undefined,replayPending:undefined,effortTouch:undefined,resumeSeals:undefined};changed.set(task,next);return next;
     });
     if(!switched.length)return {switched,busy,endedFailovers};
-    const mirrors=switched.includes(bot.threadId)?{resumeCursors:{},resumePolicies:undefined,replayPending:undefined}:{};
+    const mirrors=switched.includes(bot.threadId)?{resumeCursors:{},resumePolicies:undefined,replayPending:undefined,effortTouch:undefined}:{};
     // 1.0.14 FIRST-ENGINE-REPICK: an owner engine write: the mark is cleared and engineRev moves in the same write.
     const {engineAutoPicked:_mark,...unmarked}=bot;
     const candidate:BotRecord={...unmarked,...mirrors,tasks,...ownerEngineWrite(bot)};
@@ -6437,16 +6744,18 @@ export class Store {
   /** A fresh context on the same bot: new thread, new session, same
    * persona/tools/computer. Active creation retains the visible model;
    * detached routine tasks use the owner's defaults. */
-  createTask(botId: string, title?: string, activate = true, channelProjectDesk?: TaskRecord["channelProjectDesk"], preparedThreadId?: string, sharedWork?: TaskRecord["sharedWork"]): TaskRecord | null {
+  createTask(botId: string, title?: string, activate = true, channelProjectDesk?: TaskRecord["channelProjectDesk"], preparedThreadId?: string, sharedWork?: TaskRecord["sharedWork"], resultsRoute?: string, titleSenderSubject?: string): TaskRecord | null {
     const bot = this.bot(botId);
     if (!bot || inertBot(bot)) return null;
     const task: TaskRecord = {
       threadId: preparedThreadId ?? newId(),
       title: title?.trim().slice(0,80) || UNTITLED_TASK,
+      ...(titleSenderSubject !== undefined ? { titleSenderSubject } : {}),
       ...(channelProjectDesk ? { channelProjectDesk } : {}),
+      ...(resultsRoute ? { resultsRoute } : {}),
       ...(sharedWork ? { sharedWork, cwd: partitionRoots(bot, { kind: "team", teamId: sharedWork.teamId })[0] } : {}),
       createdAt: Date.now(),
-      resumeCursors: {}, resumePolicies: undefined, replayPending: undefined,
+      resumeCursors: {}, resumePolicies: undefined, replayPending: undefined, effortTouch: undefined,
       // 1.0.4 SL-K K1: born following the bot's model (no copy)
       permissionExplicit:false,autoApprove:bot.autoApprove===true,fullAccess:bot.autoApprove===true&&bot.fullAccess===true,noLimits:bot.autoApprove===true&&bot.fullAccess===true&&bot.noLimits===true,alwaysAllow:structuredClone(bot.alwaysAllow??[]),unread:false,activity:"idle",busy:false,
     };
@@ -6454,12 +6763,18 @@ export class Store {
     if (activate) {
       bot.threadId = task.threadId;
       bot.resumeCursors = {};
-      bot.resumePolicies = undefined; bot.replayPending = undefined; // legacy mirror follows the active task
+      bot.resumePolicies = undefined; bot.replayPending = undefined; bot.effortTouch = undefined; // legacy mirror follows the active task
     }
     this.saveBots();
     this.taskWorkRoot(botId,task);
     this.emit({ type: "bot", botId });
     return task;
+  }
+
+  /** L5H 2.1: the Results chat for a route, made once with the route's reserved thread id and marked with its route key. False when the bot is gone. */
+  createResultsTask(botId: string, title: string, threadId: string, routeKey: string): boolean {
+    // the marker is part of the task's first save: a kill can never leave a chat without it (which would read as target_moved)
+    return this.createTask(botId, title, false, undefined, threadId, undefined, routeKey) !== null;
   }
 
   /** The work thread, or null for an unknown bot or while a team change is finishing. */
@@ -6494,7 +6809,7 @@ export class Store {
     if (!bot || !task) return null;
     bot.threadId = task.threadId;
     bot.resumeCursors = { ...task.resumeCursors };
-    bot.resumePolicies = structuredClone(task.resumePolicies); bot.replayPending = structuredClone(task.replayPending);
+    bot.resumePolicies = structuredClone(task.resumePolicies); bot.replayPending = structuredClone(task.replayPending); bot.effortTouch = structuredClone(task.effortTouch);
     bot.rewound=task.rewound;bot.pinnedMessageId=task.pinnedMessageId;
     this.saveBots(this.bots, { defer: true });
     this.emit({ type: "bot", botId });
@@ -6505,16 +6820,18 @@ export class Store {
     const task = this.bot(botId)?.tasks?.find((t) => t.threadId === threadId);
     if (!task) return null;
     task.title = title.trim().slice(0, 80) || UNTITLED_TASK;
+    delete task.titleSenderSubject;
     this.saveBots();
     this.emit({ type: "bot", botId });
     return task;
   }
 
   /** Name a task after its first message, once. */
-  titleTaskFromFirstMessage(botId: string, text: string, threadId?: string) {
+  titleTaskFromFirstMessage(botId: string, text: string, threadId?: string, senderSubject?: string) {
     const task = threadId ? this.taskByThread(botId, threadId) : this.activeTask(botId);
     if (!task || task.title !== UNTITLED_TASK) return;
     task.title = titleFromMessage(text);
+    if (senderSubject !== undefined) task.titleSenderSubject = senderSubject;
     this.saveBots();
     this.emit({ type: "bot", botId });
   }
@@ -6526,6 +6843,8 @@ export class Store {
   deleteTask(botId: string, threadId: string, nextThreadId?: string): BotRecord | null {
     const bot = this.bot(botId);
     if (!bot || !bot.tasks?.some((t) => t.threadId === threadId)) return null;
+    // SR07 H2: the set-aside place first, before any change (a place that cannot commit leaves the chat listed)
+    cleanThreadSetAside(database(), threadId);
     if (bot.tasks.length < 2) this.createTask(botId, undefined, false);
     bot.tasks = bot.tasks!.filter((t) => t.threadId !== threadId);
     // the deleted task's thread leaves the pending set now, not at the next hourly reconcile
@@ -6537,7 +6856,7 @@ export class Store {
       const next = bot.tasks.find((task) => task.threadId === nextThreadId) ?? bot.tasks[0]!;
       bot.threadId = next.threadId;
       bot.resumeCursors = { ...next.resumeCursors };
-      bot.resumePolicies = structuredClone(next.resumePolicies); bot.replayPending = structuredClone(next.replayPending);
+      bot.resumePolicies = structuredClone(next.resumePolicies); bot.replayPending = structuredClone(next.replayPending); bot.effortTouch = structuredClone(next.effortTouch);
       bot.rewound = next.rewound;
       bot.pinnedMessageId = next.pinnedMessageId;
     }
@@ -6594,14 +6913,14 @@ export class Store {
     const tasks = bot.tasks?.map(task => {
       if (!followsBot(task)) return task;
       const { modelSelection: _pick, limitFailover: _failover, ...rest } = task;
-      return withoutEffortSent({ ...(task === ownerTask ? rest : task), resumeCursors: {}, resumePolicies: undefined, replayPending: undefined, resumeSeals: undefined });
+      return withoutEffortSent({ ...(task === ownerTask ? rest : task), resumeCursors: {}, resumePolicies: undefined, replayPending: undefined, effortTouch: undefined, resumeSeals: undefined });
     });
     const activeFollows = bot.tasks?.some(task => task.threadId === bot.threadId && followsBot(task)) ?? true;
     const { engineAutoPicked: _mark, ...unmarked } = bot;
     const record: BotRecord = {
       ...(move.mark === "keep" && bot.engineAutoPicked ? bot : unmarked),
       modelSelection: selection, engineRev: (bot.engineRev ?? 0) + 1,
-      ...(activeFollows ? { resumeCursors: {}, resumePolicies: undefined, replayPending: undefined } : {}), ...(tasks ? { tasks } : {}),
+      ...(activeFollows ? { resumeCursors: {}, resumePolicies: undefined, replayPending: undefined, effortTouch: undefined } : {}), ...(tasks ? { tasks } : {}),
     };
     if (move.mark === "clear") delete record.engineAutoPicked;
     let normalized: BotRecord[] | undefined;
@@ -6642,6 +6961,28 @@ export class Store {
   seedIfEmpty() {
     if (this.bots.length) return;
     // 1.0.14 FIRST-ENGINE-REPICK: the first-launch Chief's engine is Murage's choice, so it is marked (the selection is BIRTH-FUIGO-1014's).
-    this.createBot({}, { seedMessages: false, engineAutoPicked: true });
+    this.createBot({}, { seedMessages: false, engineAutoPicked: true, ownerCreated: true });
   }
+}
+
+/** q1024-retiredmodels: every saved selection of this record that names a retired Anthropic model moves to its replacement (model only;
+ *  engine, account, effort and variant stay). True when anything changed. */
+export function migrateRetiredSelections(bot: BotRecord): boolean {
+  let changed = false;
+  const move = (selection: ModelSelection | undefined) => {
+    const next = selection ? retiredAnthropicReplacement(selection.model) : null;
+    if (selection && next) { selection.model = next; changed = true; }
+  };
+  move(bot.modelSelection);
+  for (const task of bot.tasks ?? []) move(task.modelSelection);
+  move(bot.limitBackup?.selection);
+  move(bot.staged?.intended?.modelSelection);
+  move(bot.pendingRevision?.fields?.modelSelection);
+  return changed;
+}
+
+/** Whether groups.json on disk lists this room; unreadable or unparsable counts as yes (the deletion did not verifiably land). */
+function groupsFileLists(id: string): boolean {
+  try { return (JSON.parse(readFileSync(GROUPS_FILE, "utf8")) as Array<{ id?: unknown }>).some((group) => group?.id === id); }
+  catch { return true; }
 }

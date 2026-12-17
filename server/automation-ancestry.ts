@@ -87,6 +87,12 @@ export function threadAutomationAncestry(threadId: string): boolean | undefined 
   return byThread.get(threadId)?.at(-1)?.automation;
 }
 
+/** What a hop (an ask, a hand-off, a shared request) made from this thread's running turn carries: automation unless the record says the
+ *  owner's; no record counts as automation. Every hop that states its source's ancestry reads it here, when the hop is made. */
+export function hopAutomationAncestry(sourceThreadId: string): boolean {
+  return threadAutomationAncestry(sourceThreadId) !== false;
+}
+
 /** The ancestry of the turn that was running on the thread at `at` (the newest one admitted at or before it); undefined when the
  *  ledger does not reach back that far. Without `at`: the newest. */
 export function automationAncestryAt(threadId: string, at?: number): boolean | undefined {

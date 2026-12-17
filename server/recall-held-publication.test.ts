@@ -9,26 +9,26 @@ for(const venue of ['bot','channel'] as const)for(const race of ['publication','
   const {registerHooks}=await import('node:module');
   registerHooks({load(url,context,next){
    const result=next(url,context);let text=String(result.source);
-   if(url.endsWith('/server/memory/recall-view.ts')){
-    const needle="export function resolveRecallView(binding: RecallViewBinding, roster: MemoryRoster, issued = false): Held {";
-    if(!text.includes(needle))throw new Error("fixture anchor missing: resolveRecallView");
-    text=text.replace(needle,needle+${JSON.stringify(race==='view-lost'?"try{const current=cache(database(),roster).get(recallContextKey(binding));if(!current)throw Error('cold');assertRecallView(database(),current.handle,binding);}catch{prepareRecallContextSync(binding.botId,binding.threadId,roster,binding.notOwnerAudience);}":"if(!globalThis.fixturePublished || "+JSON.stringify(race==='held-pending')+")throw new RecallPreparationPending();try{const current=cache(database(),roster).get(recallContextKey(binding));if(!current)throw Error('cold');assertRecallView(database(),current.handle,binding);}catch{prepareRecallContextSync(binding.botId,binding.threadId,roster,binding.notOwnerAudience);}")});
-   }
    if(url.endsWith('/server/memory/recall-readiness.ts'))text=text.replace('this.readmitted = true;',"this.readmitted = true;console.warn('fixture readmission');");
    if(url.endsWith('/server/index.ts')){
-    text=text.replace('function turnMemoryAccess(botId: string, threadId: string, generation: string): MemoryAccess {', 'function turnMemoryAccess(botId: string, threadId: string, generation: string): MemoryAccess {if(globalThis.fixtureHeld)console.warn("fixture forbidden memory access");');
+    const access='function turnMemoryAccess(botId: string, threadId: string, generation: string): MemoryAccess {';
+    if(!text.includes(access))throw Error('fixture scope admission moved');
+    // bd84cb51eb: admission uses the authority epoch, without a per-thread view to publish.
+    const unavailable=${JSON.stringify(race==='view-lost'?'':"if(!globalThis.fixturePublished || "+JSON.stringify(race==='held-pending')+")database().prepare('DELETE FROM memory_recall_epoch WHERE id=1').run();")};
+    text=text.replace(access,access+"if(globalThis.fixtureHeld)console.warn('fixture forbidden memory access');"+unavailable);
     const mode=${JSON.stringify(venue==='bot'?'const directMemoryMode = opts?.recallHeld ? "paused" : directStoredMemoryMode;':'const roomMemoryMode = recallHeld ? "paused" : roomStoredMemoryMode;')};
     text=text.replace(mode,mode+\`
       globalThis.fixtureHeld=${venue==='bot'?'Boolean(opts?.recallHeld)':'recallHeld'};
       if(globalThis.fixtureHeld){
        globalThis.fixturePublished=true;
-       globalThis.fixturePrepare(bot.id,threadId,store,${venue==='bot'?'memoryNotOwner':'!roomOwnerAudience'});
+       globalThis.fixtureRestoreAuthority();
        ${race==='mode-change'?"globalThis.fixturePause();":''}
        console.warn('fixture held publication rebuilds='+${venue==='bot'?'(opts?.memoryRedispatch??0)':'memoryRedispatch'});
       }
     \`);
     if(${JSON.stringify(race==='view-lost')}){
-     const assembly=${JSON.stringify(venue==='bot'?'const {access,earlyVerdictHolds}=dispatchAccess(':'roomReader = finalizeRoomReader([], access.view);')};
+     const assembly=${JSON.stringify(venue==='bot'?'const {access,earlyVerdictHolds}=dispatchAccess(':'if(access)roomReader=finalizeRoomReader([],access.view);')};
+     if(!text.includes(assembly))throw Error('fixture send assembly moved');
      text=text.replace(assembly,\`if(!globalThis.fixtureLost){globalThis.fixtureLost=true;console.warn('fixture view lost during assembly');throw new RecallPreparationPending();}\`+assembly);
     }
     const dispatch='async function sendProjectUsageTurn(instance: ProviderInstance, built: BuiltSendTurnInput, fence: EngineFence) {';
@@ -39,10 +39,12 @@ for(const venue of ['bot','channel'] as const)for(const race of ['publication','
   await import(${JSON.stringify(new URL('./memory/settle-target.ts',import.meta.url).href)});
   const {database}=await import(${JSON.stringify(new URL('./database.ts',import.meta.url).href)});
   const {ensureScope}=await import(${JSON.stringify(new URL('./memory/policy.ts',import.meta.url).href)});
-  const {prepareRecallContextSync}=await import(${JSON.stringify(new URL('./memory/recall-view.ts',import.meta.url).href)});
   const {setMemoryMode}=await import(${JSON.stringify(new URL('./memory/repository.ts',import.meta.url).href)});
-  globalThis.fixturePrepare=prepareRecallContextSync;globalThis.fixturePause=()=>setMemoryMode('paused');
+  globalThis.fixturePause=()=>setMemoryMode('paused');
   const scope=ensureScope('bot','fixture-unrelated');database().prepare("INSERT INTO memory_records VALUES('fixture-record',1,?,'constraint','Fixture unpinned memory','owner-statement','active',0,1,NULL,NULL,1)").run(scope);
+  const epoch=database().prepare("SELECT epoch FROM memory_recall_epoch WHERE id=1").get().epoch;
+  globalThis.fixtureRestoreAuthority=()=>database().prepare("INSERT OR IGNORE INTO memory_recall_epoch(id,epoch) VALUES(1,?)").run(epoch);
+
  `;
  const fixture=await launchVerificationServer(process.env,undefined,{separateHome:true,turnLog:{replies:['Fixture reply.','Fixture reply.']},instrumentationSource});
  const run=(args:string[])=>runControlMurage([...args,'--url',fixture.info.url],{env:{MURAGE_DATA_DIR:fixture.info.dataDir}}) as Promise<any>;
@@ -65,7 +67,9 @@ for(const venue of ['bot','channel'] as const)for(const race of ['publication','
   expect(JSON.stringify(rows)).not.toContain('MEMORY_RECALL_UNAVAILABLE');
   if(race==='publication'){
    expect(requests[0].recall).toBe('held');expect(requests[0].memory).toBe(false);expect(requests[0].tools).not.toContain('memory');expect(requests[1].recall).toBe('full');expect(log).toContain('fixture held publication rebuilds=0');
-   expect(rows.messages.filter((row:any)=>row.tool?.name==="Memory wasn't ready, so this reply didn't use what I remember.")).toHaveLength(1);
+   // FRICTION F21 (1.0.24): the held turn is the log line, never a row in the chat
+   expect(log).toContain('turn dispatch recall=held');
+   expect(rows.messages.filter((row:any)=>/Memory wasn't ready/.test(row.tool?.name??''))).toHaveLength(0);
   }
   if(race==='held-pending'){expect(JSON.stringify(rows)).toContain('This reply is still being prepared, so this message was not sent. Send it again in a moment.');expect((log.match(/turn dispatch recall=/g)??[])).toHaveLength(0);}
   if(race==='mode-change')expect(requests.every(request=>request.recall==='off')).toBe(true);

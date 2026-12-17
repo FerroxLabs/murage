@@ -33,10 +33,10 @@ describe("Cloud UI", () => {
     expect(nextReachabilityCheckMs(false)).toBeLessThan(nextReachabilityCheckMs(true));
   });
 
-  it("the switch offers This computer and Cloud home", () => {
+  it("the switch offers This computer and Murage Cloud (BUYCONNECT G2)", () => {
     const html = renderToStaticMarkup(createElement(WorkspaceSwitchView, { view: "computer", onComputer: noop, onCloud: noop }));
     expect(html).toContain("This computer");
-    expect(html).toContain("Cloud home");
+    expect(html).toContain("Murage Cloud");
   });
 
   it("without the bridge (flag off, or a browser) the switch renders nothing", () => {
@@ -112,20 +112,23 @@ describe("Cloud UI", () => {
     const connect = (over: Partial<ConnectHomeViewProps>) => renderToStaticMarkup(createElement(ConnectHomeView, { ...connectBase, ...over }));
     const at = 1_000_000;
 
-    it("idle offers one button and no code entry", () => {
+    it("idle offers the two ways in and no code entry", () => {
       const html = connect({});
-      // 1.0.23 (Sean's top bar): one plain line and a button that says Connect, the word every result line uses.
+      // 1.0.23 (Sean's top bar): one plain line. BUYCONNECT G2 (MC63 2026-12-02): then Connect my Cloud and Get Murage Cloud.
       expect(html).toContain("<p>Your Cloud home is not connected yet.</p>");
-      expect(html).toContain(">Connect</button>");
+      expect(html).toContain(">Connect my Cloud</button>");
+      expect(html).toContain(">Get Murage Cloud</button>");
       expect(html).not.toContain("6-digit");
       expect(html).not.toContain("<input");
     });
 
-    it("pending says to finish in the browser, counts down, and offers Use copied link and Cancel, with no text field", () => {
+    it("pending says to finish in the browser, counts down, and offers Having trouble? and Cancel, with no text field", () => {
       const html = connect({ phase: "pending", secondsLeft: 125 });
       expect(html).toContain("Finish in your browser. This window carries on by itself.");
       expect(html).toContain("2:05");
-      expect(html).toContain(">Use copied link</button>");
+      // BUYCONNECT G8: Use copied link is behind Having trouble?, off the main path.
+      expect(html).not.toContain(">Use copied link</button>");
+      expect(html).toContain(">Having trouble?</button>");
       expect(html).toContain("Cancel");
       expect(html).not.toContain("<input");
       expect(html).not.toContain("Paste link");
@@ -149,18 +152,18 @@ describe("Cloud UI", () => {
       const afterwards = connect({ phase: "idle", lastResult: refused });
       expect(afterwards).toContain("Start adding this computer on My Cloud. It can connect after the 72-hour check.");
       expect(afterwards).toContain('role="alert"');
-      expect(afterwards).toContain(">Connect</button>");
+      expect(afterwards).toContain(">Connect my Cloud</button>");
       const tooLong = connect({ phase: "idle", lastResult: { code: "took-too-long", message: "m", at } });
       expect(tooLong).toContain("That took longer than ten minutes. Press Connect to start again.");
       expect(tooLong).toContain('role="status"');
     });
 
-    it("a lost answer has no countdown and offers Connect again with the same key, Use copied link and Cancel", () => {
+    it("a lost answer has no countdown and offers Connect again with the same key, Having trouble? and Cancel", () => {
       const html = connect({ phase: "attempted", lastResult: { code: "lost", message: "m", at } });
       expect(html).toContain("the answer didn&#x27;t arrive. Press Connect again; it uses the same key, so no new 72-hour check.");
       expect(html).not.toContain("Time left");
       expect(html).toContain(">Connect again</button>");
-      expect(html).toContain(">Use copied link</button>");
+      expect(html).toContain(">Having trouble?</button>"); // G8: Use copied link sits behind it
       expect(html).toContain(">Cancel</button>");
       expect(connect({ phase: "idle", lastResult: { code: "remove-on-my-cloud", message: "m", at } })).toContain("If this computer appears on My Cloud, remove it there.");
     });
@@ -173,7 +176,8 @@ describe("Cloud UI", () => {
       const html = connect({ phase: "idle", lastResult: tries, retrySeconds: 581 });
       expect(html).toContain("Too many tries. Wait ten minutes, then press Connect again.");
       expect(html).toContain("9:41");
-      expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Connect<\/button>/);
+      expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Connect my Cloud<\/button>/);
+      expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Get Murage Cloud<\/button>/);
     });
 
     it("every wire reason and outcome has its own words, from en.json, plain and without dashes or banned words", () => {
@@ -186,6 +190,12 @@ describe("Cloud UI", () => {
         expect(text).not.toMatch(DASHES), expect(text).not.toMatch(BANNED);
       }
       expect(resultText({ code: "something-new", message: "main's own words", at })).toBe("main's own words");
+    });
+
+    it("a read-only (full-disk) home's refusal shows main's message, the home's own words, as an alert (MAIN-RULING 2026-12-06T21:44:54Z)", () => {
+      const words = "Your disk is almost full. Chats are read-only. Free some space, then press Fix it on your Murage Cloud page.";
+      const html = connect({ lastResult: { code: "home-read-only", message: words, at } });
+      expect(html).toMatch(/<p role="alert"[^>]*>Your disk is almost full\. Chats are read-only\. Free some space, then press Fix it on your Murage Cloud page\.<\/p>/);
     });
 
     it("a revoked computer says so; paired offers Open and Disconnect", () => {
@@ -211,8 +221,9 @@ describe("Cloud UI", () => {
       const now = 1_000_000;
       expect(bannerState({ ok: true }, now + REATTACH_WINDOW_MS, now)).toEqual({ kind: "ok" });
       expect(bannerState(down, now + 1, now)).toEqual({ kind: "reconnecting" });
-      expect(bannerState(down, now, now)).toEqual({ kind: "unreachable", message: down.message });
-      expect(bannerState(down, 0, now)).toEqual({ kind: "unreachable", message: down.message });
+      // clouddiskdesk P2: a home that did not answer carries the pointer flag (the view adds the My Cloud line).
+      expect(bannerState(down, now, now)).toEqual({ kind: "unreachable", message: down.message, pointer: true });
+      expect(bannerState(down, 0, now)).toEqual({ kind: "unreachable", message: down.message, pointer: true });
       expect(nextReachabilityCheckMs(false, true)).toBeLessThan(nextReachabilityCheckMs(false));
     });
     it("goes to the Connect panel only when the sign-in is refused", () => {

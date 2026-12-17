@@ -266,7 +266,7 @@ describe("harness HTTP API", () => {
       rmSync(fakeClaudeDump, { force: true });
       expect((await desktopApi("POST", `/api/groups/${room.id}/messages`, { text: "work in this channel" })).status).toBe(202);
       await expect.poll(() => existsSync(fakeClaudeDump), { timeout: 5_000 }).toBe(true);
-      expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { computer: "local" })).status).toBe(200);
+      expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { computer: "local", acknowledgeLocalAuto: true })).status).toBe(200); // 47b11c8c003: a new owner bot is Full access, so this computer needs the Auto warning
       expect((await desktopApi("POST", "/api/local-computer/interrupt", {})).status).toBe(200);
       await expect.poll(async () => {
         const group = (await api("GET", "/api/bots?messages=0")).body.groups.find(
@@ -296,7 +296,7 @@ describe("harness HTTP API", () => {
         return runs.find((run: { id: string }) => run.id === runId)?.status;
       }, { timeout: 5_000 }).toBe("running");
 
-      expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { computer: "local" })).status).toBe(200);
+      expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { computer: "local", acknowledgeLocalAuto: true })).status).toBe(200); // 47b11c8c003: a new owner bot is Full access, so this computer needs the Auto warning
       expect((await desktopApi("POST", "/api/local-computer/interrupt", {})).status).toBe(200);
       await expect.poll(async () => {
         const runs = (await api("GET", "/api/routines")).body.runs;
@@ -1288,7 +1288,8 @@ describe("harness HTTP API", () => {
       // A held turn mounts the broker but does not itself ask permission.
       // Speak the actual permission-proxy protocol to that mounted broker;
       // the synthetic command is only card input and is never executed.
-      const socketPath = dump.mcpConfig.mcpServers.muragebox?.args.at(-1);
+      // afcbc1f5c26: the proxy may take a trailing report-pid argument; the socket is the second argument (as index-4.test.ts:2276)
+      const socketPath = dump.mcpConfig.mcpServers.muragebox?.args[1];
       expect(socketPath).toBeTruthy();
       const { connect } = await import("node:net");
       permissionClient = connect(socketPath!);
@@ -1361,6 +1362,7 @@ describe("harness HTTP API", () => {
   });
 
   it("keeps chat-created routines inert until their durable card is confirmed", async () => {
+    // 36abb7ade4 + 1bdc2a68a7: the cards follow a desktop-signed turn, and the unsigned door withholds signed turns, so cards are read as the owner's desktop; inertness is still read at the door
     const bot = (await desktopApi("POST", "/api/bots", {})).body.bot;
     let routineId = "";
     let orphanRoutineId = "";
@@ -1439,7 +1441,7 @@ describe("harness HTTP API", () => {
 
       const stillInert = await api("GET", "/api/routines");
       expect(stillInert.body.routines.filter((routine: { botId: string }) => routine.botId === bot.id)).toEqual([]);
-      const state = (await api("GET", "/api/bots")).body;
+      const state = (await desktopApi("GET", "/api/bots")).body;
       const card = state.bots
         .find((candidate: { id: string }) => candidate.id === bot.id)
         ?.messages.find((message: { card?: { requestId?: string } }) => message.card?.requestId === proposal.requestId);
@@ -1523,7 +1525,7 @@ describe("harness HTTP API", () => {
       expect(crossProposed.status).toBe(201);
       const crossProposal = z.object({ requestId: z.string() }).passthrough().parse(await crossProposed.json());
       // the card is confirmed in the proposer's conversation and says who it is for
-      const crossState = (await api("GET", "/api/bots")).body;
+      const crossState = (await desktopApi("GET", "/api/bots")).body;
       const crossCard = crossState.bots
         .find((candidate: { id: string }) => candidate.id === bot.id)
         ?.messages.find((message: { card?: { requestId?: string } }) => message.card?.requestId === crossProposal.requestId);
@@ -1566,14 +1568,14 @@ describe("harness HTTP API", () => {
         expect(failedNotice.notification.threadId).toBe(bot.threadId);
 
         await expect.poll(async () => {
-          const current = (await api("GET", "/api/bots")).body.bots
+          const current = (await desktopApi("GET", "/api/bots")).body.bots
             .find((candidate: { id: string }) => candidate.id === bot.id);
           return current?.messages.filter(
             (message: { kind?: string; routineRun?: { runId?: string } }) =>
               message.kind === "routine.run" && message.routineRun?.runId === queued.body.run.id,
           ) ?? [];
         }, { timeout: 5_000 }).toHaveLength(1);
-        const current = (await api("GET", "/api/bots")).body.bots
+        const current = (await desktopApi("GET", "/api/bots")).body.bots
           .find((candidate: { id: string }) => candidate.id === bot.id);
         const runCards = current.messages.filter(
           (message: { kind?: string; routineRun?: { runId?: string } }) =>
@@ -1769,9 +1771,12 @@ describe("harness HTTP API", () => {
         skill_md: "---\nname: room-skill\ndescription: Room skill\n---\n\n# room-skill\n\nDo the reviewed thing.\n" }) });
       expect(skill.status).toBe(201);
       const staged = await skill.json() as { summary: string };
-      const skillMessage = (await api("GET", "/api/bots?messages=50")).body.groups.find((candidate: { id: string }) => candidate.id === room.id)
+      const skillMessage = (await desktopApi("GET", "/api/bots?messages=50")).body.groups.find((candidate: { id: string }) => candidate.id === room.id)
         ?.messages.find((message: { card?: { skillRequest?: unknown } }) => message.card?.skillRequest);
       expect(skillMessage?.from?.botId, staged.summary).toBe(bot.id);
+      // H122 (MAIN :27985) withholds this desktop turn from the unsigned door.
+      const unsignedRoom = (await api("GET", "/api/bots?messages=50")).body.groups.find((candidate: { id: string }) => candidate.id === room.id);
+      expect(unsignedRoom.messages).not.toContainEqual(expect.objectContaining({ id: skillMessage.id }));
       const reviewed = await desktopApi("POST", `/api/threads/${room.threadId}/respond`, { requestId: skillMessage.card.requestId, behavior: "allow", reviewedSha256: skillMessage.card.skillRequest.sha256 });
       expect(reviewed).toMatchObject({ status: 200, body: { outcome: "allowed-once" } });
       // SL-J J1: a room never proposes a routine or a webhook: one plain line, no card, nothing made.
@@ -1784,7 +1789,8 @@ describe("harness HTTP API", () => {
         expect(refused.status).toBe(403);
         expect(((await refused.json()) as { error: string }).error).toBe("Routines and webhooks can only be set up in the owner's own conversation with this bot, not from a routine or webhook run, a channel message, a room or a conversation for someone else.");
       }
-      const roomMessages = (await api("GET", "/api/bots?messages=50")).body.groups.find((candidate: { id: string }) => candidate.id === room!.id)?.messages ?? [];
+      const roomMessages = (await desktopApi("GET", "/api/bots?messages=50")).body.groups.find((candidate: { id: string }) => candidate.id === room!.id)?.messages ?? [];
+      expect(roomMessages).toContainEqual(expect.objectContaining({ id: skillMessage.id }));
       expect(roomMessages.some((message: { card?: { routineRequest?: unknown } }) => message.card?.routineRequest)).toBe(false);
       expect((await api("GET", "/api/routines")).body.routines.some((item: { name: string }) => item.name === "Room brief")).toBe(false);
       expect((await desktopApi("GET", "/api/webhooks")).body.webhooks.some((item: { name: string }) => item.name === "Room hook")).toBe(false);
@@ -1795,6 +1801,7 @@ describe("harness HTTP API", () => {
   });
 
   it("only enables the exact learned-skill proposal a current client reviewed", async () => {
+    // 36abb7ade4 + 1bdc2a68a7: the cards follow a desktop-signed turn, and the unsigned door withholds signed turns, so cards are read as the owner's desktop
     const bot = (await desktopApi("POST", "/api/bots", {})).body.bot;
     try {
       expect((await desktopApi("PATCH", "/api/config", { features: { skillRecorder: true } })).status).toBe(200);
@@ -1834,7 +1841,7 @@ describe("harness HTTP API", () => {
           }),
         });
         expect(response.status).toBe(201);
-        const state = (await api("GET", "/api/bots")).body;
+        const state = (await desktopApi("GET", "/api/bots")).body;
         const cards = state.bots
           .find((candidate: { id: string }) => candidate.id === bot.id)
           ?.messages.filter((message: { card?: { skillRequest?: { name?: string; action?: string } } }) =>
@@ -1858,7 +1865,7 @@ describe("harness HTTP API", () => {
       const first = await stage("reviewed-skill-one", `Use ${stagedSecret} when calling the API.\n`);
       expect(first.skillRequest.preview).not.toContain(stagedSecret);
       expect(first.skillRequest.preview).toContain("redacted");
-      const stagedMessage = (await api("GET", "/api/bots")).body.bots
+      const stagedMessage = (await desktopApi("GET", "/api/bots")).body.bots
         .find((candidate: { id: string }) => candidate.id === bot.id)
         ?.messages.find((message: { card?: { requestId?: string } }) => message.card?.requestId === first.requestId);
       expect((await desktopApi("PATCH", `/api/bots/${bot.id}/cards/${stagedMessage.id}`, {
@@ -1954,7 +1961,7 @@ describe("harness HTTP API", () => {
       });
       expect(staleResponse.status).toBe(422);
       expect(staleResponse.body.error).toMatch(/changed after this update was proposed/);
-      const staleCard = (await api("GET", "/api/bots")).body.bots
+      const staleCard = (await desktopApi("GET", "/api/bots")).body.bots
         .find((candidate: { id: string }) => candidate.id === bot.id)
         ?.messages.find((message: { card?: { requestId?: string } }) =>
           message.card?.requestId === staleUpdate.requestId,
@@ -1966,7 +1973,7 @@ describe("harness HTTP API", () => {
         behavior: "allow",
         reviewedSha256: staleUpdate.skillRequest.sha256,
       })).toMatchObject({ status: 200, body: { outcome: "allowed-once" } });
-      const recoveredCard = (await api("GET", "/api/bots")).body.bots
+      const recoveredCard = (await desktopApi("GET", "/api/bots")).body.bots
         .find((candidate: { id: string }) => candidate.id === bot.id)
         ?.messages.find((message: { card?: { requestId?: string } }) =>
           message.card?.requestId === staleUpdate.requestId,
@@ -2001,7 +2008,7 @@ describe("harness HTTP API", () => {
         requestId: missingStage.requestId,
         behavior: "deny",
       })).toMatchObject({ status: 200, body: { outcome: "rejected" } });
-      const missingStageCard = (await api("GET", "/api/bots")).body.bots
+      const missingStageCard = (await desktopApi("GET", "/api/bots")).body.bots
         .find((candidate: { id: string }) => candidate.id === bot.id)
         ?.messages.find((message: { card?: { requestId?: string } }) =>
           message.card?.requestId === missingStage.requestId,
@@ -2102,13 +2109,13 @@ describe("harness HTTP API", () => {
       ownKeyRetired: false,
     });
     expect(saved.body.opencodeGo).toEqual({ configured: true });
-    expect(saved.body.profile).toEqual({ name: "External Store", email: "" });
+    expect(saved.body.profile).toEqual({ name: "External Store", email: "", subject: expect.stringMatching(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/) });
     expect(JSON.stringify(saved.body)).not.toContain("ak_good");
 
     const disk = JSON.parse(readFileSync(join(home, ".murage", "config.json"), "utf8"));
     expect(disk.composio?.apiKey ?? "").toBe("");
     expect(disk.opencodeGo).toEqual({ apiKey: "" });
-    expect(disk.profile).toEqual({ name: "External Store" });
+    expect(disk.profile).toEqual({ name: "External Store", subject: saved.body.profile.subject });
     expect(JSON.stringify(disk)).not.toContain("ak_good");
     expect(JSON.stringify(disk)).not.toContain("opencode-external");
 
@@ -2124,10 +2131,12 @@ describe("harness HTTP API", () => {
   it("stores and echoes the user profile (not write-only, unlike keys)", async () => {
     const put = await desktopApi("PUT", "/api/config", { profile: { name: "Ada Lovelace", email: "Ada@Example.com" } });
     expect(put.status).toBe(200);
-    expect(put.body.profile).toEqual({ name: "Ada Lovelace", email: "Ada@Example.com" });
+    const subject = put.body.profile.subject;
+    expect(subject).toMatch(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/);
+    expect(put.body.profile).toEqual({ name: "Ada Lovelace", email: "Ada@Example.com", subject });
 
     const after = await desktopApi("GET", "/api/config");
-    expect(after.body.profile).toEqual({ name: "Ada Lovelace", email: "Ada@Example.com" });
+    expect(after.body.profile).toEqual({ name: "Ada Lovelace", email: "Ada@Example.com", subject });
     // any other surface is shown the name, not the email (0.1.61 audit round 2)
     expect((await api("GET", "/api/config")).body.profile).toEqual({ name: "Ada Lovelace", email: "" });
   });

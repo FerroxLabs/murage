@@ -248,3 +248,30 @@ describe("English Settings pack", () => {
     }
   });
 });
+
+// FORGET FENCE copy (MAIN-RULING 19:00Z, joint Fable+Astra table G6; MC63 cl-fenceg1): a chip whose words a Forget held offers Dismiss only,
+// and its notice promises only the future ("will not be sent"), which every held path makes true. No pack says the message was run, asks
+// to run it, or asks to send it again. The 7 translations are the reviewed "will not be sent" table (REVIEW-FENCECOPY1-OPUS-1216).
+it("the forgotten send notice says it will not be sent, never run or send it again, in all eight packs", async () => {
+  const { createHash } = await import("node:crypto");
+  const { SEND_NOTICE_ENGLISH } = await import("../../shared/send-notice");
+  const english = load("en")["sendNotice.forgotten"];
+  expect(english).toBe(SEND_NOTICE_ENGLISH.forgotten);
+  expect(english).toBe("Some words in this message were forgotten, so it will not be sent. Write a new message if you still want it.");
+  const banned: Record<string, RegExp> = {
+    en: /send it again|\brun\b|\bran\b/iu, de: /erneut|ausgeführt|noch einmal senden/iu, es: /de nuevo|ejecut|vuelve a enviar/iu, fr: /renvoie|exécut/iu,
+    hi: /दोबारा भेज|फिर भेज|फिर से भेज|चलाया/u, ja: /もう一度送信|再送信|実行/u, "pt-br": /de novo|execut|reenvi/iu, zh: /重新发送|再次发送|运行|执行/u,
+  };
+  const future: Record<string, RegExp> = {
+    en: /will not be sent/u, de: /wird sie nicht gesendet/u, es: /no se enviará/u, fr: /ne sera pas envoyé/u,
+    hi: /भेजा नहीं जाएगा/u, ja: /送信されません/u, "pt-br": /não será enviada/u, zh: /不会发送/u,
+  };
+  const hashes = JSON.parse(readFileSync(join(LOCALES_DIR, "source-hashes.json"), "utf8")) as { locales: Record<string, Record<string, string>> };
+  for (const code of Object.keys(banned)) {
+    const value = load(code)["sendNotice.forgotten"];
+    expect(value, code).toBeTruthy();
+    expect(value, `${code}: never says run or asks to send it again`).not.toMatch(banned[code]);
+    expect(value, `${code}: promises the future only`).toMatch(future[code]);
+    if (code !== "en") expect(hashes.locales[code]["sendNotice.forgotten"], code).toBe(createHash("sha256").update(english).digest("hex"));
+  }
+});

@@ -31,7 +31,8 @@ describe("job 7: Connect Telegram in four owner steps", () => {
     const save = body("const save = () => run(\"save\"", "const startPair");
     expect(save).toContain("const saved = await refresh(version);");
     expect(save).toContain("const plan = telegramAutoPairPlan(saved, Date.now());");
-    expect(save).toContain("if (plan.pair) await pairWork(version, plan.revokeFirst);");
+    // On this computer; the paired Cloud window stops after the token (Opus 1216 M8, witnessed in channel-cloud-credentials.dom.test.ts).
+    expect(save).toContain("if (plan.pair && !cloud) await pairWork(version, plan.revokeFirst);");
     // A replaced token keeps its saved pairing and never starts a new one.
     expect(save).toContain("if (replaceable) { setNotice(\"Token replaced. Reconnecting with your saved pairing.\"); return; }");
     const replaceAt = save.indexOf("if (replaceable) {");

@@ -1,16 +1,17 @@
 import * as processTree from "./process-tree.ts";
+import * as s2ProcessWitness from "./claude-s2-process-witness.ts";
 import { DatabaseSync } from "node:sqlite";
 import { steerBuilt } from "./engine-input.ts";
 import { fencedTurnInput } from "./engine-input.ts";
 import { buildPrompt, promptPart, noneRef } from "../memory/prompt-parts.ts";
 import { checkedOpenTurns } from "../memory/lineage-write.ts";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi, beforeEach } from "vitest";
 import { mkdtempSync, readFileSync, writeFileSync, chmodSync, rmSync, existsSync, appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { ensureDirs } from "../config.ts";
-import { ClaudeDriver, resetClaudeMcpReadinessForTests } from "./claude.ts";
+import { ClaudeDriver, observeClaudeWarmKeyForTests, resetClaudeMcpReadinessForTests } from "./claude.ts";
 import { resetClaudeVersionGate } from "./claude-guards.ts";
 import { consumingFixture } from "../testing/consuming-fixture.ts";
 import { createProxyReleaseAuthority } from "../consuming-turn-ingress.ts";
@@ -19,6 +20,17 @@ import { createMcpMountAdmission } from "./mcp-mounts.ts";
 import { recordEvents } from "../testing/events.ts";
 import { hasClaudeS2Pending, claudeS2HasLiveTurn, claudeS2SteerAdapter } from "./claude-s2-pending.ts";
 import type { SendTurnInput } from "../contracts.ts";
+import { decorateOwnerTurnInstance, setOwnerTurnResolver } from "../harness/power-owner-adapter.ts";
+import { setWarmS2rSource } from "./warm-s2r-flag.ts";
+// S04: mounted reuse is the warm.s2r flag (MAIN flips it); these suites exercise the reuse path, so it is ON here.
+setWarmS2rSource(() => ({ warmS2r: true }));
+import { CliMountRelay, relayHeld } from "./cli-mount-relay.ts";
+import { warmPool } from "./warm-pool.ts";
+// S04 R1 (relay ticket witness) is proven on the real relay path (claude-s2r-reuse.test.ts W2). This suite's CLI fixture answers
+// reconnects without real relay shims, so the witness reads every mount authenticated, as the allowlist receipt was stubbed before.
+beforeEach(() => { vi.spyOn(CliMountRelay.prototype, "authenticatedMounts").mockImplementation(function (this: CliMountRelay) { return new Set(Object.keys(this.servers)); }); });
+// r3.5 R2: these peers do not start the real mount shims, so no shim pid is ever reported; the process witness has its own rows (claude-s2r-reuse W9-W11).
+beforeEach(() => { vi.spyOn(s2ProcessWitness, "claudeS2ProcessWitness").mockResolvedValue(true); });
 
 // The executable is an isolated wire-protocol fixture, so qualification is
 // an explicit injected receipt at this I/O edge, never an ambient test unlock.
@@ -35,10 +47,28 @@ vi.mock("./process-tree.ts", async original => ({ ...await original<typeof impor
   descendantBaseline: async () => new Set<number>(), untrackedDescendants: async () => new Set<number>(),
 }));
 const stdinProbe = vi.hoisted(() => ({ write: undefined as undefined | ((wire: string) => void) }));
+// q1024-steerquar H1: a kept CLI whose stop can never be confirmed (it is not signalled and never reads stopped).
+// MAIN-RULING :30794: with `connectors` set, every connector (an integration's mount child) spawned from then on is held on its own
+// pid, independently of the engine: never signalled, never confirmed. `launched` sees each engine launch (its command).
+const heldProbe = vi.hoisted(() => ({ pid: null as number | null, connectors: null as Set<number> | null,
+  launched: undefined as undefined | ((command: string) => void),
+  /** Every engine child by pid (not a mount child), so a row can hold one's "close" (holdKeptClose below). */
+  children: new Map<number, import("node:child_process").ChildProcess>() }));
 vi.mock("../procs.ts", async original => {
   const api = await original<typeof import("../procs.ts")>();
-  return { ...api, spawnCli: (...args: Parameters<typeof api.spawnCli>) => {
+  const held = (child: { pid?: number }) => child.pid !== undefined && (child.pid === heldProbe.pid || !!heldProbe.connectors?.has(child.pid));
+  return { ...api,
+    killCliTree: (...args: Parameters<typeof api.killCliTree>) => { if (!held(args[0])) api.killCliTree(...args); },
+    awaitCliTreeStopped: (...args: Parameters<typeof api.awaitCliTreeStopped>) => held(args[0]) ? Promise.resolve(false) : api.awaitCliTreeStopped(...args),
+    cliTreeStoppedSignal: (...args: Parameters<typeof api.cliTreeStoppedSignal>) => held(args[0])
+      ? new Promise<void>(resolve => { const t = setInterval(() => { if (!held(args[0])) { clearInterval(t); resolve(); } }, 50); }).then(() => api.cliTreeStoppedSignal(...args))
+      : api.cliTreeStoppedSignal(...args),
+    cliTreeConfirmedStopped: (...args: Parameters<typeof api.cliTreeConfirmedStopped>) => held(args[0]) ? false : api.cliTreeConfirmedStopped(...args),
+    spawnCli: (...args: Parameters<typeof api.spawnCli>) => {
+    if (args[1]?.[0] !== "-e") heldProbe.launched?.(args[0]);
     const child = api.spawnCli(...args);
+    if (args[1]?.[0] !== "-e" && child.pid !== undefined) heldProbe.children.set(child.pid, child);
+    if (heldProbe.connectors && args[1]?.[0] === "-e" && child.pid !== undefined) heldProbe.connectors.add(child.pid);
     const write = child.stdin.write.bind(child.stdin);
     child.stdin.write = ((chunk: any, ...rest: any[]) => {
       stdinProbe.write?.(String(chunk));
@@ -51,6 +81,9 @@ const cleanup: Array<() => unknown> = [];
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
   stdinProbe.write = undefined;
+  if (heldProbe.pid !== null) { try { process.kill(heldProbe.pid, "SIGKILL"); } catch {} heldProbe.pid = null; }
+  for (const pid of heldProbe.connectors ?? []) { try { process.kill(pid, "SIGKILL"); } catch {} }
+  heldProbe.connectors = null; heldProbe.launched = undefined; heldProbe.children.clear();
   vi.unstubAllEnvs(); resetClaudeMcpReadinessForTests(); resetClaudeVersionGate();
 });
 async function until(check: () => boolean) {
@@ -70,7 +103,9 @@ async function fixture(fail: boolean, incoming?: string, unsupported = false) {
   chmodSync(cli, 0o755);
   const log = join(root, "stdin.jsonl"), release = join(root, "release");
   const failChild = join(root, "fail-one-mount");
-  const mountCode = `const fs=require('node:fs'); const flag=${JSON.stringify(failChild)}; if(fs.existsSync(flag)){fs.unlinkSync(flag);process.exit(1);} process.stdin.resume();`;
+  // MAIN-RULING :30794: while holdConnector exists, a connector outlives the end of its stdin (a real integration still running).
+  const holdConnector = join(root, "hold-connector");
+  const mountCode = `const fs=require('node:fs'); const flag=${JSON.stringify(failChild)}; if(fs.existsSync(flag)){fs.unlinkSync(flag);process.exit(1);} process.stdin.on('end',()=>{ if(fs.existsSync(${JSON.stringify(holdConnector)})) setInterval(()=>{},1000); }); process.stdin.resume();`;
   vi.stubEnv("FAKE_CLAUDE_S2_LOG", log); vi.stubEnv("FAKE_CLAUDE_S2_RELEASE", release);
   vi.stubEnv("FAKE_CLAUDE_S2_FAIL", fail ? "1" : "0"); vi.stubEnv("FAKE_CLAUDE_S2_INCOMING", incoming ?? "");
   vi.stubEnv("FAKE_CLAUDE_S2_UNSUPPORTED", unsupported ? "1" : "0");
@@ -102,7 +137,7 @@ async function fixture(fail: boolean, incoming?: string, unsupported = false) {
   const userFrame = rows().find(r => r.frame.type === "user");
   expect(userFrame, "S2 production fixture first user frame").toBeDefined();
   const pid = userFrame!.pid;
-  return { instance, events, turn, rows, pid, threadId, release, failChild, bindings };
+  return { instance, events, turn, rows, pid, threadId, release, failChild, bindings, cli, holdConnector };
 }
 it("T-S2-S1-PARITY-ELIGIBILITY: unsupported production Claude uses cold processes and never reconnects", async () => {
   const x = await fixture(false, undefined, true);
@@ -345,3 +380,258 @@ it.each([true, false])("S2 exact-turn lease waits for idle inspection, reusable=
     else expect(() => process.kill(x.pid, 0)).toThrow();
   } finally { release(null); inspect.mockRestore(); }
 }, 30_000);
+
+// MAIN-RULING :30772/:30794 (q1026-fxA1f-r8 EVIDENCE.md): holds the S2 cold successor at its pre-launch step (warmPool.beforeSpawn,
+// the await just before the bounded check at claude.ts:5783) until the kept CLI's close handler has quarantined it: the kept child
+// emitted close (its handler, claude.ts:7048, runs first) and every relay stop verdict for it has settled, the handler's own one
+// (claude.ts:7060) unconfirmed, so :7063 -> :7039 followed in that continuation. A successor fence that meets the quarantine asks
+// the kept relay again before the successor's engine spawns (confirmThreadStopped, claude.ts:3983); only then, while the successor
+// waits, is the kept engine tree optionally confirmed. Real dispatch, driver, relay and bounds are unchanged; only the order is fixed.
+function orderColdSuccessor(x: { cli: string }, keptPid: number, confirmEngine: boolean, atLaunch?: () => void) {
+  const original = warmPool.beforeSpawn.bind(warmPool);
+  const finish = CliMountRelay.prototype.finish;
+  const verdicts: Array<Promise<boolean>> = [];
+  let calls = 0, closed = false, released = false, launched = false, quarantinedFirst = false, fenced = false, refusedAfterClose = false;
+  // r15 H2: the order of events on the real path, appended where each happens (the kept CLI's close, the quarantine its handler
+  // sets from an unconfirmed relay verdict, the successor's pre-launch step), so a control can assert the order itself.
+  // r16 H2 (ASTRA arev-foldA1fxf-ca609f0 #2): "kept-quarantined" is the close handler's own transition (quarantineSession,
+  // claude.ts:7053-7055, called at :7082), seen on the kept session itself, which the handler hands to warmPool.release first
+  // (:7068): its stop verdict is set unconfirmed (closedIs(false)) there and nowhere on the retire fence (admitAfterRetire).
+  const order: string[] = [];
+  const pool = warmPool.release.bind(warmPool);
+  const poolSpy = vi.spyOn(warmPool, "release").mockImplementation(member => {
+    const kept = member as { child?: { pid?: number }; closedIs?: (stopped: boolean) => void; closing?: boolean };
+    if (kept.child?.pid === keptPid && kept.closedIs && !order.includes("kept-closed-handler")) {
+      order.push("kept-closed-handler");
+      const closedIs = kept.closedIs;
+      kept.closedIs = stopped => { if (!stopped && !order.includes("kept-quarantined")) order.push("kept-quarantined"); closedIs(stopped); };
+    }
+    return pool(member);
+  });
+  const relaySpy = vi.spyOn(CliMountRelay.prototype, "finish").mockImplementation(function (this: CliMountRelay, cli) {
+    const result = finish.call(this, cli);
+    if (cli?.pid !== keptPid) return result;
+    if (verdicts.length === 0) cli.once("close", () => { closed = true; order.push("kept-closed"); });
+    // A held connector makes the retire's own wait (claude.ts:5367) outlast the kept close, so the quarantine can already be in
+    // place at the successor's dispatch fence (claude.ts:5183), before its pre-launch step: that fence is then the one that asks.
+    if ((released || refusedAfterClose) && !launched && !fenced) { fenced = true; if (confirmEngine) heldProbe.pid = null; }
+    verdicts.push(result);
+    void result.then(ok => { if (!ok && closed) refusedAfterClose = true; });
+    return result;
+  });
+  heldProbe.launched = command => { if (command === x.cli && released && !launched) { launched = true; atLaunch?.(); } };
+  const spy = vi.spyOn(warmPool, "beforeSpawn").mockImplementation(async opts => {
+    order.push("successor-prep");
+    if (calls++ === 0) {
+      await until(() => closed);
+      await new Promise(r => setImmediate(r));
+      const stopped = await Promise.all(verdicts);
+      await new Promise(r => setImmediate(r));
+      // r16 H2 class sweep: the close handler's own quarantine transition, not only an unconfirmed relay verdict.
+      quarantinedFirst = stopped.includes(false) && order.includes("kept-quarantined");
+      released = true;
+    }
+    return original(opts);
+  });
+  cleanup.push(() => { spy.mockRestore(); relaySpy.mockRestore(); poolSpy.mockRestore(); });
+  return { keptQuarantinedFirst: () => quarantinedFirst, successorFenced: () => fenced, order: () => [...order], note: (event: string) => { order.push(event); } };
+}
+
+// MAIN-RULING :30839 (ADDENDUM to :30838): each connector=false row must FORCE the unsafe order, the successor reaching its launch
+// before the kept CLI's close handler quarantines the thread (the reverse of orderColdSuccessor), so the round base launches beside the
+// withheld engine on every run and not only when the close loses a race. The kept child's "close" is swallowed here, kept in order,
+// and replayed once the successor has launched or the send has settled; the kept process itself really ends, only its close event
+// (claude.ts:7067, whose finishClose quarantines the thread at :7080) is late. Nothing else of dispatch, relay or bounds changes.
+function holdKeptClose(keptPid: number) {
+  const child = heldProbe.children.get(keptPid);
+  if (!child) throw new Error("the kept engine child was not recorded");
+  const emit = child.emit;
+  const held: unknown[][] = [];
+  let released = false;
+  child.emit = function (this: typeof child, event: string | symbol, ...args: unknown[]) {
+    if (!released && event === "close") { held.push([event, ...args]); return true; }
+    return (emit as (...a: unknown[]) => boolean).call(this, event, ...args);
+  } as typeof child.emit;
+  const release = () => {
+    if (released) return;
+    released = true; child.emit = emit;
+    for (const a of held) (emit as (...a: unknown[]) => boolean).apply(child, a);
+  };
+  cleanup.push(release);
+  return { release, pending: () => !released && held.length };
+}
+
+// q1024-steerquar H1 (FABLE/ASTRA/OPUS 583d64b809, MAIN "owner sends never fail"): the owner's own send is never refused because
+// this thread's kept CLI (and so its relay) cannot be confirmed stopped, at the S2 key-change retire (claude.ts retained CLI retire)
+// or the S2 cold fallback. It goes on to a fresh process after the bounded wait; any other audience is still refused there.
+// Entry: the registry's owner decorator over the real ClaudeDriver and the isolated S2 wire fixture.
+// MAIN-RULING :30807: the held-connector rows run both audiences through the same launch admission (engine confirmed, connector held).
+// MAIN-RULING :30838: the connector=false rows (kept engine withheld) are refused for both audiences after the bound, then the retry
+// after the engine is gone runs to its reply on one fresh process.
+it.each([
+  ["key-change retire", false, true, false], ["key-change retire", false, false, false], ["cold fallback", true, true, false],
+  ["cold fallback", true, false, true], ["cold fallback", true, true, true],
+] as const)("q1024-steerquar H1 Claude S2 %s with the kept CLI unconfirmed: cold=%s owner=%s connector=%s", async (_row, cold, ownerTurn, connector) => {
+  const x = await fixture(cold);
+  // Before the instance is disposed: the held CLI really ends and its confirmation is no longer withheld.
+  cleanup.push(() => { heldProbe.pid = null; try { process.kill(x.pid, "SIGKILL"); } catch {} });
+  setOwnerTurnResolver(threadId => ownerTurn && threadId === x.threadId);
+  cleanup.push(() => setOwnerTurnResolver(() => false));
+  const adapter = decorateOwnerTurnInstance(x.instance).adapter;
+  heldProbe.pid = x.pid;
+  // MAIN-RULING :30772/:30794: the non-owner cold fallback runs in the fixed order that raced (the kept CLI's close handler
+  // quarantines the thread before the successor's bounded pre-launch check, claude.ts:7039/:7063 then :5783-5793). Its engine tree
+  // is confirmed while the successor waits, so only the mount hold remains; the withheld-engine order is the control below.
+  let atLaunch: { held: number[]; running: number[]; relayHeld: boolean } | undefined;
+  const connectors = new Set<number>();
+  const order = connector ? orderColdSuccessor(x, x.pid, true, () => {
+    const running = [...connectors].filter(pid => { try { process.kill(pid, 0); return true; } catch { return false; } });
+    atLaunch = { held: [...connectors], running, relayHeld: relayHeld(input) };
+  }) : undefined;
+  // MAIN-RULING :30794: in that row the kept CLI's connector of this turn is held on its own (it outlives its stdin and is never
+  // signalled or confirmed), so the bot's relay hold stays while only the engine is confirmed. Read at the successor's launch.
+  if (order) { writeFileSync(x.holdConnector, "hold"); heldProbe.connectors = connectors; }
+  // The S2 wire fixture answers a fresh process's first prompt only when it says "first".
+  const turnInput = () => cold ? x.turn("first again") : { ...x.turn("first again"), sessionReset: true };
+  const input = turnInput();
+  let launches = 0;
+  // :30839: connector=false rows force the successor's launch before the kept close handler can quarantine.
+  const forced = order ? undefined : holdKeptClose(x.pid);
+  if (!order) heldProbe.launched = () => { launches++; setImmediate(forced!.release); };
+  let dispatches = 0;
+  const successorPreparation = connector ? undefined : vi.spyOn(warmPool, "beforeSpawn");
+  if (successorPreparation) {
+    observeClaudeWarmKeyForTests(() => { dispatches++; });
+    cleanup.push(() => { observeClaudeWarmKeyForTests(null); successorPreparation.mockRestore(); });
+  }
+  const t0 = Date.now();
+  const sent = adapter.sendTurn(input).then(({ turnId }) => turnId, (error: unknown) => `refused: ${String(error)}`);
+  const heldConnectorLaunch = async () => {
+    await until(() => x.rows().some(r => r.pid !== x.pid && JSON.stringify(r.frame.message?.content ?? "").includes("first again")));
+    expect(atLaunch, "the successor launched after its fence met the quarantine").toBeDefined();
+    expect(atLaunch!.held, "the kept CLI's own connector of this turn was held").toHaveLength(1);
+    expect(atLaunch!.running, "the kept CLI's connector is still running when the successor launches").toEqual(atLaunch!.held);
+    expect(atLaunch!.relayHeld, "the kept CLI's relay hold is still in place when the successor launches").toBe(true);
+    expect([...heldProbe.connectors!], "the successor started no second copy of the held connector").toEqual(atLaunch!.held);
+  };
+  if (cold) {
+    await until(() => x.rows().some(r => r.frame.request?.subtype === "mcp_reconnect"));
+    writeFileSync(x.release, "release");
+  }
+  let turnId = await sent;
+  if (!connector) {
+    // MAIN-RULING :30838 on :30831 (flips this row): "When the kept engine tree is still unconfirmed after the existing 3 s bound
+    // (CLAUDE_LAUNCH_CLEAR_WAIT_MS, claude.ts:3842), the same-send successor is refused with the existing retryable
+    // CLAUDE_SESSION_NOT_STOPPED (claude.ts:3828) for owner and non-owner alike, and its prompt reaches no process."
+    expect(turnId, "the same-send successor never launches beside the unconfirmed kept engine tree").toMatch(/^refused: .*CLAUDE_SESSION_NOT_STOPPED/);
+    expect(Date.now() - t0, "refused only after the bounded wait").toBeGreaterThanOrEqual(3_000);
+    expect(forced!.pending(), ":30839: the refusal came while the kept close was still withheld, not after its handler quarantined").toBe(1);
+    forced!.release();
+    expect(x.rows().filter(r => JSON.stringify(r.frame.message?.content ?? "").includes("first again")), "the refused prompt reached no process").toEqual([]);
+    expect(launches, "no second engine was launched beside the kept one").toBe(0);
+    expect({ dispatches, spawnPreparations: successorPreparation!.mock.calls.length },
+      "the retire site refuses before cold redispatch or launch setup").toEqual({ dispatches: 1, spawnPreparations: 0 });
+    // :30838 (d): "retry shortly" holds. The kept engine is gone, the same audience sends again and is answered by one fresh process.
+    heldProbe.pid = null;
+    try { process.kill(x.pid, "SIGKILL"); } catch {}
+    turnId = await adapter.sendTurn(turnInput()).then(({ turnId }) => turnId, (error: unknown) => `refused: ${String(error)}`);
+    expect(turnId, "the retry after the kept engine is gone is not refused").not.toMatch(/^refused:/);
+  } else if (!ownerTurn) {
+    expect(turnId, "q1024-relayquar (MAIN: a held mount never blocks a turn): a non-owner send beside the unconfirmed kept CLI is not refused").not.toMatch(/^refused:/);
+    if (cold) {
+      expect(order!.successorFenced(), "the successor's fence met the kept CLI's quarantine, and only then was its engine confirmed").toBe(true);
+      expect(order!.keptQuarantinedFirst(), "the kept CLI was quarantined before the cold successor's pre-launch step").toBe(true);
+      await heldConnectorLaunch();
+    }
+    return;
+  }
+  if (connector) {
+    expect(turnId, "the owner's send is never refused by its own kept CLI's unconfirmed stop").not.toMatch(/^refused:/);
+    expect(order!.successorFenced(), "the owner successor's fence met the kept CLI's quarantine, and only then was its engine confirmed").toBe(true);
+    expect(order!.keptQuarantinedFirst(), "the kept CLI was quarantined before the owner successor's pre-launch step").toBe(true);
+    await heldConnectorLaunch();
+  }
+  const completed = await x.events.until(e => e.type === "turn.completed" && e.turnId === turnId, 30_000).catch((error: unknown) => {
+    console.log(`DIAG events=${JSON.stringify(x.events.events.map(e => [e.type, (e as any).turnId, (e as any).message ?? (e as any).error ?? ""]))}`);
+    console.log(`DIAG rows=${JSON.stringify(x.rows().map(r => [r.pid, r.frame.type, r.frame.request?.subtype ?? r.frame.message?.content ?? ""]))} held=${x.pid}`);
+    throw error;
+  });
+  expect(completed, "the turn runs to its reply").toMatchObject({ ok: true });
+  const users = x.rows().filter(r => r.frame.type === "user");
+  const owned = users.filter(r => JSON.stringify(r.frame.message.content).includes("first again"));
+  expect(owned.length, "the owner's prompt reached one process").toBe(1);
+  expect(owned[0]!.pid, "a fresh process, not the unconfirmed kept CLI").not.toBe(x.pid);
+  if (connector) return;
+  // Only the kept CLI is unconfirmed; its mount child was confirmed gone, so the owner's relay starts that integration again.
+  const notices = x.events.events.filter(e => e.type === "item.started" && (e as { toolKind?: string }).toolKind === "notice").map(e => String((e as { title?: string }).title));
+  expect(notices, "no integration is dropped when only the kept CLI is unconfirmed").toEqual([]);
+}, 90_000);
+
+// MAIN-RULING :30772 control: the same non-owner cold fallback in the same order, but the kept CLI's engine tree is never
+// confirmed. The successor stays fenced (1.0.1: never launch beside an unconfirmed older tree): refused only after the bounded
+// wait, and its prompt reaches no process.
+it("q1024-steerquar H1 Claude S2 cold fallback non-owner stays fenced while the kept engine tree is unconfirmed", async () => {
+  const x = await fixture(true);
+  cleanup.push(() => { heldProbe.pid = null; try { process.kill(x.pid, "SIGKILL"); } catch {} });
+  setOwnerTurnResolver(() => false);
+  cleanup.push(() => setOwnerTurnResolver(() => false));
+  const adapter = decorateOwnerTurnInstance(x.instance).adapter;
+  heldProbe.pid = x.pid;
+  const order = orderColdSuccessor(x, x.pid, false);
+  let launches = 0;
+  heldProbe.launched = () => { launches++; };
+  const t0 = Date.now();
+  const sent = adapter.sendTurn(x.turn("first again")).then(({ turnId }) => turnId, (error: unknown) => { order.note("send-refused"); return `refused: ${String(error)}`; });
+  await until(() => x.rows().some(r => r.frame.request?.subtype === "mcp_reconnect"));
+  writeFileSync(x.release, "release");
+  const turnId = await sent;
+  // MAIN-RULING :30838: the retire itself now runs the launch admission, so the successor no longer reaches the pre-launch step
+  // this order staged (the race it fixed is closed); the refusal, the bound and the unreached prompt below are unchanged.
+  // r15 H2 (ASTRA arev-foldA1fxf-1c92085, MAIN-RULING :30838 (e) keeps this ordered control): the order itself, not only zero launches.
+  // The kept CLI closed and its handler quarantined the thread from the unconfirmed relay verdict BEFORE the send was refused, and the
+  // successor never reached its pre-launch step (warmPool.beforeSpawn).
+  const seen = order.order(); // kept closed, then quarantined, before the refusal; the successor's pre-launch step never ran
+  // r16 H2: the close handler ran, its own quarantine transition followed and both came before the refusal (each event recorded where
+  // it happens: the handler's warmPool.release, the kept session's closedIs(false), the kept child's close, the send's rejection).
+  expect(seen, "the kept CLI was closed and quarantined, in that order, before the send was refused, and the successor never reached its pre-launch step").toEqual(["kept-closed-handler", "kept-closed", "kept-quarantined", "send-refused"]);
+  expect(launches, "no second engine was launched beside the unconfirmed kept one").toBe(0);
+  expect(turnId, "a non-owner successor never launches beside the unconfirmed kept engine tree").toMatch(/^refused: .*CLAUDE_SESSION_NOT_STOPPED/);
+  expect(Date.now() - t0, "refused only after the bounded pre-launch wait").toBeGreaterThanOrEqual(3_000);
+  expect(x.rows().filter(r => JSON.stringify(r.frame.message?.content ?? "").includes("first again")), "the refused prompt reached no process").toEqual([]);
+}, 90_000);
+
+// ASTRA arev-foldA1fxf-1c92085 H1 (MAIN r15): a failed nextGeneration() must not hand the send an engine-unconfirmed admission bypass.
+// The real relay generation build fails (its first mount cannot be started); the kept engine tree is withheld from confirmation. The
+// S2 cold fallback (claude.ts retire of kept.relay) must still ask the kept CLI's own tree, refuse after the bounded wait with the
+// retryable CLAUDE_SESSION_NOT_STOPPED and launch nothing, for owner and non-owner alike. Entry: the owner decorator over the real
+// ClaudeDriver; only the mount launcher of the successor generation is replaced, by one that fails.
+it.each([false, true])("r15 H1 Claude S2 failed next generation with the kept engine unconfirmed is refused, never admitted: owner=%s", async ownerTurn => {
+  const x = await fixture(false);
+  cleanup.push(() => { heldProbe.pid = null; try { process.kill(x.pid, "SIGKILL"); } catch {} });
+  setOwnerTurnResolver(threadId => ownerTurn && threadId === x.threadId);
+  cleanup.push(() => setOwnerTurnResolver(() => false));
+  const adapter = decorateOwnerTurnInstance(x.instance).adapter;
+  heldProbe.pid = x.pid;
+  const real = CliMountRelay.prototype.nextGeneration;
+  let failedGenerations = 0;
+  const generation = vi.spyOn(CliMountRelay.prototype, "nextGeneration").mockImplementation(function (this: CliMountRelay, turn, servers, secrets, onTicketFailure) {
+    return real.call(this, turn, servers, secrets, onTicketFailure, () => { failedGenerations++; throw new Error("successor mount could not start"); });
+  });
+  cleanup.push(() => generation.mockRestore());
+  let launches = 0;
+  heldProbe.launched = () => { launches++; };
+  const t0 = Date.now();
+  const turnInput = () => x.turn("first again");
+  const turnId = await adapter.sendTurn(turnInput()).then(({ turnId }) => turnId, (error: unknown) => `refused: ${String(error)}`);
+  expect(failedGenerations, "the real successor generation was built and failed").toBe(1);
+  expect(turnId, "the send beside the unconfirmed kept engine is refused, not admitted").toMatch(/^refused: .*CLAUDE_SESSION_NOT_STOPPED/);
+  expect(Date.now() - t0, "refused only after the bounded wait").toBeGreaterThanOrEqual(3_000);
+  expect(launches, "no second engine was launched beside the kept one").toBe(0);
+  expect(x.rows().filter(r => JSON.stringify(r.frame.message?.content ?? "").includes("first again")), "the refused prompt reached no process").toEqual([]);
+  // "Retry shortly" holds: once the kept engine is gone the same audience is answered by one fresh process.
+  generation.mockRestore();
+  heldProbe.pid = null;
+  try { process.kill(x.pid, "SIGKILL"); } catch {}
+  const retried = await adapter.sendTurn(turnInput()).then(({ turnId }) => turnId, (error: unknown) => `refused: ${String(error)}`);
+  expect(retried, "the retry after the kept engine is gone is not refused").not.toMatch(/^refused:/);
+}, 90_000);

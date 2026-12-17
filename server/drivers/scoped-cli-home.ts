@@ -29,10 +29,12 @@ import { registerBusyloopPayloadSite } from "../../shared/flux-route.ts";
 // file created only inside a retiring scope is moved into the real folder first.
 import { noteHookRepairFailure } from "../hook-repair-notice.ts";
 import { engineHookRepairFailureLine } from "../../shared/provider-error.ts";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { copyFileSync, writeFileSync } from "../counted-fs.ts";
 import { constants as fsConstants, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, rmdirSync, statSync, symlinkSync, unlinkSync, utimesSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+import { openSqlite } from "../sqlite-open.ts";
 
 import { DATA_DIR } from "../config.ts";
 import { dataRoots } from "../data-roots.ts";
@@ -267,28 +269,85 @@ function folderBytes(path: string, limit: number): number {
 }
 
 const capWarned = new Set<string>();
+/** A lease file that is still unreadable (empty or cut short) this long after it was made is left over, never being written. */
+export const UNREADABLE_LEASE_STALE_MS = 5_000;
 
+/** Whether the lease at `path` is held by nobody: its holder is provably gone, or it stayed unreadable (empty or cut short) past the
+ * window. A lease that cannot be read for another reason (EACCES, EMFILE) is in doubt and kept. */
+function leaseLeftOver(path: string): boolean {
+  let text: string;
+  try { text = readFileSync(path, "utf8"); } catch { return false; }
+  let held: Partial<ProcessRecord> | undefined;
+  try { held = registerBusyloopPayloadSite("read", JSON.parse(text)) as Partial<ProcessRecord>; } catch { /* unreadable */ }
+  try {
+    if (held) return !(typeof held.pid === "number" && processRunning({ pid: held.pid, id: typeof held.id === "string" ? held.id : null }));
+    return Date.now() - statSync(path).mtimeMs >= UNREADABLE_LEASE_STALE_MS;
+  } catch { return false; }
+}
+/** A drive with no hard links (exFAT, FAT32) answers a link with one of these. */
+const NO_HARD_LINKS = new Set(["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS"]);
+/**
+ * Remove the lease at `file` if `remove` says so, under the scope's break lock. Every removal of a lease (a breaker's and a holder's own
+ * release) happens under the lock, and a new lease is only ever put into a vacant path, so while the lock is held the path holds the very
+ * lease judged. The lock is the OS's own file lock (SQLite's exclusive lock on a side file): the OS lets it go the moment its holder ends,
+ * a crash included, so a lock is never judged dead and never removed by name.
+ */
+function underClaim(file: string, remove: (judged: string) => boolean): "removed" | "kept" | "busy" | "gone" {
+  let lock: DatabaseSync | undefined;
+  try {
+    lock = openSqlite(`${file}.break.db`, { timeout: 0 });
+    lock.exec("BEGIN EXCLUSIVE");
+  } catch {
+    try { lock?.close(); } catch { /* not open */ }
+    return "busy";
+  }
+  try {
+    if (!existsSync(file)) return "gone";
+    let goes = false;
+    try { goes = remove(file); } catch { /* in doubt: kept */ }
+    if (!goes) return "kept";
+    try { unlinkSync(file); return "removed"; } catch { return "busy"; }
+  } finally {
+    try { lock.exec("ROLLBACK"); } catch { /* closing lets it go */ }
+    try { lock.close(); } catch { /* gone */ }
+  }
+}
+/** Remove a left-over lease (nobody holds it). True when it is gone. */
+function breakLeftOverLease(file: string): boolean {
+  const outcome = underClaim(file, leaseLeftOver);
+  return outcome === "removed" || outcome === "gone";
+}
 /** Take the scope's exclusive lease (a lock file naming this process). False when a live other process holds it. */
 function acquireLease(root: string): boolean {
   const file = scopeLockPath(root);
   for (let attempt = 0; attempt < 2; attempt++) {
+    // The lease appears whole or not at all: written under a name of its own, then linked into place.
+    const whole = `${file}.new-${process.pid}-${randomBytes(6).toString("hex")}`;
     try {
-      writeFileSync(file, JSON.stringify(ownProcessRecord()), { flag: "wx", mode: 0o600 });
+      writeFileSync(whole, JSON.stringify(ownProcessRecord()), { flag: "wx", mode: 0o600 });
+      linkSync(whole, file);
       return true;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") return false;
-      try {
-        const held = registerBusyloopPayloadSite("read", JSON.parse(readFileSync(file, "utf8"))) as Partial<ProcessRecord>;
-        if (typeof held.pid === "number" && processRunning({ pid: held.pid, id: typeof held.id === "string" ? held.id : null })) return false;
-        unlinkSync(file); // its holder is provably gone
-      } catch { return false; } // unreadable or racing: in doubt, skip
-    }
+      const code = (error as NodeJS.ErrnoException).code;
+      // a data folder on a drive with no hard links (exFAT, FAT32): the plain exclusive create, as before
+      if (code !== undefined && NO_HARD_LINKS.has(code)) {
+        try { writeFileSync(file, JSON.stringify(ownProcessRecord()), { flag: "wx", mode: 0o600 }); return true; } catch (again) {
+          if ((again as NodeJS.ErrnoException).code !== "EEXIST") return false;
+        }
+      } else if (code !== "EEXIST") return false;
+    } finally { try { unlinkSync(whole); } catch { /* not made */ } }
+    if (!breakLeftOverLease(file)) return false;
   }
   return false;
 }
-function releaseLease(root: string): void {
-  try { unlinkSync(scopeLockPath(root)); } catch { /* already gone */ }
+/** Give the lease back: only a lease naming this process is removed, never another holder's, and only under the claim. While another
+ *  claimer judges it, the lease stays (others wait) and the release is tried again shortly. */
+function releaseLease(root: string, holder: number = ownProcessRecord().pid, delay = 20): void {
+  const outcome = underClaim(scopeLockPath(root), judged => (JSON.parse(readFileSync(judged, "utf8")) as Partial<ProcessRecord>).pid === holder);
+  if (outcome === "busy") setTimeout(() => releaseLease(root, holder, Math.min(delay * 2, 1_000)), delay).unref();
 }
+/** For tests: the lease taken and given back exactly as the scope setups above take it. */
+export const leaseForTests = { acquire: acquireLease, release: releaseLease };
 /** True while another live process holds the prune lease on this scope. */
 function leaseHeldByOther(root: string): boolean {
   try {
@@ -481,14 +540,22 @@ const generationOf = (marker: ScopeMarker | null): number => {
   const g = marker?.generation;
   return typeof g === "number" && Number.isInteger(g) && g > 0 ? g : 0;
 };
-const generationRoot = (root: string, n: number): string => (n > 0 ? join(root, `${GENERATION_PREFIX}${n}`) : root);
+/** A generation's folder. A login-gN that is a link (a symlink or junction, maybe into the owner's folder) is never used as one:
+ *  every read, write and sweep by generation number refuses it, never writing through it (ASTRA :23030). */
+const generationRoot = (root: string, n: number): string => {
+  if (n <= 0) return root;
+  const dir = join(root, `${GENERATION_PREFIX}${n}`);
+  if (lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) throw new ScopeUnavailableError(`scope generation ${dir} is a link, not a folder`, false);
+  return dir;
+};
 const subdirOf = (marker: ScopeMarker): string => (typeof marker.subdir === "string" ? marker.subdir : "");
 const validLoginName = (name: unknown): name is string =>
   typeof name === "string" && Boolean(name) && !name.includes("/") && !name.includes("\\") && name !== ".." && name !== ".";
-/** Generations present under a scope root, newest first. */
+/** Generations present under a scope root, newest first. Only a real folder is one: a link (a symlink or junction, maybe into the
+ *  owner's folder) is never read, written or swept as a generation (ASTRA :23030). */
 function generationsOnDisk(root: string): number[] {
   try {
-    return readdirSync(root).flatMap((name) => { const m = GEN_DIR.exec(name); return m ? [Number(m[1])] : []; }).sort((a, b) => b - a);
+    return readdirSync(root, { withFileTypes: true }).flatMap((entry) => { const m = GEN_DIR.exec(entry.name); return m && entry.isDirectory() ? [Number(m[1])] : []; }).sort((a, b) => b - a);
   } catch { return []; }
 }
 /** The scope root of a path that is a scope's engine home (the root itself or one of its generations). */
@@ -511,6 +578,17 @@ function carryEntry(source: string, dest: string): boolean {
     copyFileSync(target, dest);
     return true;
   } catch { return false; }
+}
+
+/** Remove `scoped` only when it is a link to the owner's FILE `real` (a symlink to it, or a hardlink that is still that file): the
+ *  name goes, the owner's file is never touched. A file the scope owns, or a link to anything else, is kept. */
+function dropLink(scoped: string, real: string): boolean {
+  let stat: ReturnType<typeof lstatSync>;
+  try { stat = lstatSync(scoped); } catch { return false; }
+  const owner = statSync(real, { throwIfNoEntry: false });
+  if (stat.isSymbolicLink() ? resolve(dirname(scoped), readlinkSync(scoped)) === resolve(real) && !owner?.isDirectory()
+    : owner?.isFile() === true && stat.isFile() && stat.ino === owner.ino && stat.dev === owner.dev) { unlinkSync(scoped); return true; }
+  return false;
 }
 
 /** Make `dest` carry every entry of the earlier folders (newest first) that it does not have: login names and bookkeeping are
@@ -818,6 +896,14 @@ function scopeSession(spec: ScopedCliHomeSpec, now: number, resolveGeneration: b
     dropOwnedCopies(genBase, earlierGenerated.filter((name) => !(name in generated)), new Set(spec.share), generation > 0);
     // The durable deletion record: every name removed so far and not recreated since. Every carry and rotation excludes these.
     const deleted = [...new Set([...earlierDeleted, ...earlierGenerated.filter((name) => !(name in generated))])].filter((name) => !(name in generated));
+    // A link to an owner FILE at a name this spec does not share (an upgraded Fuigo scope's auth.json, ledger C01; whatever an
+    // earlier marker lists) is removed from every generation home, only the link, never its target, and it is never carried again.
+    const homes = [base, ...generationsOnDisk(root).map((n) => spec.subdir ? join(generationRoot(root, n), spec.subdir) : generationRoot(root, n))];
+    const unshared = new Set<string>();
+    for (const home of homes) for (const name of (() => { try { return readdirSync(home); } catch { return []; } })()) { // a generation home may be gone
+      if (!validLoginName(name) || bookkeeping(name) || spec.share.includes(name) || name in generated) continue;
+      if (dropLink(join(home, name), join(spec.realHome, name))) unshared.add(name);
+    }
     // Recorded as dependencies, so the scope is rebuilt when the owner's folder or one of its logins appears.
     const realFolder = pathExists(spec.realHome, spec.configDependencies ? "identity" : undefined);
     for (const name of spec.share) {
@@ -851,7 +937,7 @@ function scopeSession(spec: ScopedCliHomeSpec, now: number, resolveGeneration: b
     }
     if (generation > 0) {
       // the current generation follows the scope's state: new entries of the earlier folders are carried in
-      const loginNames = new Set(spec.share.filter((n) => !(n in generated)));
+      const loginNames = new Set([...spec.share.filter((n) => !(n in generated)), ...unshared]);
       carryGeneration(root, genRoot, generation, spec.subdir ?? "", loginNames, new Set([...Object.keys(generated), ...earlierGenerated]), new Set(), new Set(deleted)); // written (or removed) below, never carried
     }
     // The generated copies follow the owner's source: written by replacing the file (never through a link or a hardlink that an earlier

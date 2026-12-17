@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isRetiredAnthropicModel } from "../shared/retired-anthropic-models.ts";
 import { lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { PROVIDER_PRESETS, isFluxKeyShape, keyIssuer, parseProviderBank } from "../electron/provider-connections.mjs";
@@ -152,7 +153,8 @@ const presentedModels = new WeakMap<ProviderModel[], ProviderModel[]>();
 function presentModels(models: ProviderModel[]): ProviderModel[] {
  const previous = presentedModels.get(models);
  if (previous) return previous;
- const result = orderModels(models.map(currentCachedModel));
+ // q1024-retiredmodels: an AI service's list never offers a model Anthropic retired (a stale cache or a gateway may still list one).
+ const result = orderModels(models.filter(model => !isRetiredAnthropicModel(model.id)).map(currentCachedModel));
  presentedModels.set(models, result);
  return result;
 }
@@ -212,6 +214,14 @@ export class ProviderConnectionsService {
    if(this.now()-Math.max(catalog.fetchedAt??-Infinity,attemptedAt)<MODEL_CATALOG_REFRESH_MS)continue;
    await this.refresh(connection.id,signal).catch(()=>{});
   }
+ }
+ refreshPlanCatalog(id:string):void {
+  const canonical=this.options.resolveAlias?.(id)?"legacy-flux":id;
+  const connection=this.resolve(canonical);
+  if(connection?.preset!=="flux" || !connection.enabled || "legacyError" in connection)return;
+  const attempt=this.attempted.get(canonical);
+  if(attempt?.revision===connection.revision && this.now()-attempt.at<60_000)return;
+  void this.refresh(canonical).catch(()=>{});
  }
  async refresh(id:string,signal?:AbortSignal):Promise<ProviderCatalog>{
   const connection=this.resolve(id);if(!connection)throw Object.assign(new Error("Model connection not found."),{status:404});

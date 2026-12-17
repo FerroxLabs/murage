@@ -2,11 +2,13 @@
 import { useEffect, useRef, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { t } from "@/lib/i18n";
+import { isCloudOrigin } from "@/lib/cloud-workspace";
+import { WHATSAPP_CLOUD_COPY } from "@/lib/channel-credentials";
 import { api } from "@/state/store";
 import { HowThisWorks, InAdvanced, SetupArea } from "./SettingsPrimitives";
 import type { SettingsMode } from "@/lib/settings-mode";
 
-export type WhatsAppLinkState = "idle" | "linking" | "restarting" | "connected" | "retry" | "logged-out" | "conflict" | "blocked";
+export type WhatsAppLinkState = "idle" | "verifying" | "linking" | "restarting" | "connected" | "retry" | "logged-out" | "conflict" | "blocked";
 export interface WhatsAppGroupEntry { jid: string; name?: string; activation: "mention" | "always" }
 export interface WhatsAppSettingsValue {
   mode: "self-chat" | "contacts"; allowFrom: string[];
@@ -19,9 +21,11 @@ export interface WhatsAppStatus {
   nextRetryAt: number | null; pending: number; uncertain: number; rejected: number; needsReview: number;
   ingressWriteFailed: boolean; catchUpTruncated: boolean; number: string | null; targetBotId?: string;
   qr?: { text: string; version: number }; pairingCode?: { code: string; phone: string };
+  /** Set by a Cloud home's server: the lines that say "this computer" take their Cloud words. */
+  cloud?: boolean;
   pairing: WhatsAppPairingRequest[]; settings: WhatsAppSettingsValue;
 }
-const STATES = new Set<string>(["idle", "linking", "restarting", "connected", "retry", "logged-out", "conflict", "blocked"]);
+const STATES = new Set<string>(["idle", "verifying", "linking", "restarting", "connected", "retry", "logged-out", "conflict", "blocked"]);
 const bad = () => new Error("WhatsApp status unavailable");
 const count = (v: unknown) => { if (!Number.isSafeInteger(v) || Number(v) < 0) throw bad(); return Number(v); };
 const short = (v: unknown, max: number) => { if (typeof v !== "string" || v.length > max) throw bad(); return v; };
@@ -30,6 +34,8 @@ const flag = (v: unknown) => { if (typeof v !== "boolean") throw bad(); return v
 export function whatsappStatusFrom(value: unknown): WhatsAppStatus {
   if (!value || typeof value !== "object") throw bad();
   const v = value as Record<string, unknown>;
+  // The service reports "verifying" while it brings a saved link back (server/channels/whatsapp/service.ts), on this computer and on a
+  // Cloud home alike: that is "Checking WhatsApp…", not "status unavailable".
   if (!STATES.has(String(v.state))) throw bad();
   const s = v.settings as Record<string, unknown> | undefined, g = s?.groups as Record<string, unknown> | undefined;
   if (!s || !g || !Array.isArray(s.allowFrom) || !Array.isArray(g.allow) || !Array.isArray(v.pairing)) throw bad();
@@ -60,6 +66,7 @@ export function whatsappStatusFrom(value: unknown): WhatsAppStatus {
       }) },
     },
   };
+  if (v.cloud === true) result.cloud = true;
   if (v.targetBotId !== undefined) result.targetBotId = short(v.targetBotId, 180);
   const qr = v.qr as Record<string, unknown> | undefined;
   if (qr && typeof qr.text === "string" && qr.text.length <= 4096) result.qr = { text: qr.text, version: Number(qr.version) || 0 };
@@ -72,6 +79,7 @@ export function whatsappMessage(status: WhatsAppStatus | null): string {
   if (!status) return t("whatsapp.health.checking");
   switch (status.state) {
     case "idle": return t("whatsapp.health.idle");
+    case "verifying": return t("whatsapp.health.checking");
     case "linking": return status.pairingCode ? t("whatsapp.state.linkingCode") : t("whatsapp.state.linking");
     case "restarting": return t("whatsapp.state.restarting");
     case "connected": return status.number ? t("whatsapp.state.connected", { number: status.number, device: t("whatsapp.device") }) : t("whatsapp.state.connectedNoNumber", { device: t("whatsapp.device") });
@@ -85,7 +93,7 @@ export function whatsappMessage(status: WhatsAppStatus | null): string {
         case "multidevice-mismatch": return t("whatsapp.state.blocked.update");
         case "retry-limit": return t("whatsapp.state.blocked.retryLimit");
         case "credential-store": return t("whatsapp.state.blocked.credentialStore");
-        case "key-missing": case "auth-unreadable": case "auth-dir": return t("whatsapp.state.blocked.unreadable");
+        case "key-missing": case "auth-unreadable": case "auth-dir": return whatsappCloud(status) ? WHATSAPP_CLOUD_COPY.unreadable : t("whatsapp.state.blocked.unreadable");
         default: return t("whatsapp.state.blocked.other");
       }
   }
@@ -103,12 +111,28 @@ const checkClass = "flex min-h-11 items-center gap-2 text-[12px] text-ink";
 interface PersonChoice { personId: string; label: string }
 interface Groups { jid: string; name: string }
 
+/** A Cloud home's card: the paired window by its origin, so an older home that sends no `cloud` flag (or no status yet) still gets
+ * the Cloud words that only name the place; or a home that says so in its status. */
+export function whatsappCloud(status: Pick<WhatsAppStatus, "cloud"> | null, cloudWindow: boolean = isCloudOrigin()): boolean {
+  return cloudWindow || status?.cloud === true;
+}
+export interface WhatsAppCopy { how: string; local: string | null; phoneCleanup: string | null; unlinkConfirm: string }
+/** The lines that say "this computer" on the desktop, and their approved Cloud words. The storage line ("left out of its backups",
+ * with the phone clause) is true only on a home that leaves the WhatsApp session out of its backups, and only such a home sends
+ * `cloud: true`; on a Cloud window whose home says nothing only its last two sentences stay, which are true on every home
+ * (MAIN-PENDING: a storage line for those homes). The place-only lines (how, unlink) take the Cloud words from the window's origin. */
+export function whatsappCopy(status: Pick<WhatsAppStatus, "cloud"> | null, cloudWindow: boolean = isCloudOrigin()): WhatsAppCopy {
+  const cloud = { how: WHATSAPP_CLOUD_COPY.how, unlinkConfirm: WHATSAPP_CLOUD_COPY.unlinkConfirm };
+  if (status?.cloud === true) return { ...cloud, local: WHATSAPP_CLOUD_COPY.local, phoneCleanup: WHATSAPP_CLOUD_COPY.phoneCleanup };
+  if (cloudWindow) return { ...cloud, local: WHATSAPP_CLOUD_COPY.localGeneric, phoneCleanup: null };
+  return { how: t("whatsapp.risk.how"), local: t("whatsapp.risk.local"), phoneCleanup: null, unlinkConfirm: t("whatsapp.unlinkConfirm") };
+}
 /** SIMPLE-COPY 1: the sentences Simple moves off the card, word for word, in this order. */
-export function WhatsAppHowThisWorks() {
+export function WhatsAppHowThisWorks({ copy = whatsappCopy(null, false) }: { copy?: WhatsAppCopy } = {}) {
   return <>
     <p>{t("whatsapp.intro")}</p>
     <p className="font-medium text-ink">{t("whatsapp.risk.title")}</p>
-    <p>{t("whatsapp.risk.how")}</p><p>{t("whatsapp.risk.unofficial")}</p><p>{t("whatsapp.risk.local")}</p><p>{t("whatsapp.risk.official")}</p>
+    <p>{copy.how}</p><p>{t("whatsapp.risk.unofficial")}</p>{copy.local && <p>{copy.local}</p>}{copy.phoneCleanup && <p>{copy.phoneCleanup}</p>}<p>{t("whatsapp.risk.official")}</p>
     <p>{t("whatsapp.mode.help")}</p>
   </>;
 }
@@ -195,13 +219,15 @@ export function WhatsAppSettings({ mode, arrivalAnchor }: { mode?: SettingsMode;
   for (const g of groups ?? []) shownGroups.push({ ...g, entry: groupsFor?.allow.find(x => x.jid === g.jid) });
   for (const e of groupsFor?.allow ?? []) if (!shownGroups.some(g => g.jid === e.jid)) shownGroups.push({ jid: e.jid, name: e.name ?? t("whatsapp.groups.saved"), entry: e });
   const off = Boolean(busy) || !status || status.busy;
+  const copy = whatsappCopy(status);
 
   return <section aria-labelledby="whatsapp-settings-name" className="min-w-0 rounded-xl border border-hairline/40 bg-card p-4">
     <h3 id="whatsapp-settings-name"className="text-[15px] font-semibold text-ink">{t("whatsapp.title")}</h3>
     <p className="mt-1 text-[12px] leading-relaxed text-ink-secondary">{piped ? t("whatsapp.simple.sentence") : t("whatsapp.intro")}</p>
     {!piped && <div className="mt-3 rounded-lg bg-inset p-3 text-[12px] leading-relaxed text-ink-secondary">
       <h4 className="text-[13px] font-medium text-ink">{t("whatsapp.risk.title")}</h4>
-      <p className="mt-1">{t("whatsapp.risk.how")}</p><p className="mt-2">{t("whatsapp.risk.unofficial")}</p><p className="mt-2">{t("whatsapp.risk.local")}</p>
+      <p className="mt-1">{copy.how}</p><p className="mt-2">{t("whatsapp.risk.unofficial")}</p>{copy.local && <p className="mt-2">{copy.local}</p>}
+      {copy.phoneCleanup && <p className="mt-2">{copy.phoneCleanup}</p>}
       <p className="mt-2">{t("whatsapp.risk.official")}</p>
     </div>}
     <p role="status" className="mt-3 text-[12px] font-medium text-ink">{whatsappMessage(status)}</p>
@@ -241,7 +267,7 @@ export function WhatsAppSettings({ mode, arrivalAnchor }: { mode?: SettingsMode;
       {linkState !== "idle" && !confirmUnlink && <button type="button" className={`${buttonClass} text-danger`} disabled={off} onClick={() => setConfirmUnlink(true)}>{t("whatsapp.unlink")}</button>}
     </div>
     {confirmUnlink && <div role="alertdialog" data-box-exempt="inline confirm inside a section" aria-label={t("whatsapp.unlink")} className="mt-2 rounded-lg bg-inset p-3 text-[12px] text-ink">
-      <p>{t("whatsapp.unlinkConfirm")}</p>
+      <p>{copy.unlinkConfirm}</p>
       <div className="mt-2 flex gap-2">
         <button type="button" className={`${buttonClass} text-danger`} disabled={off} onClick={() => void run("unlink", async expected => { await api("/api/whatsapp/unlink", { method: "POST", body: "{}" }); setConfirmUnlink(false); await refresh(expected); })}>{busy === "unlink" ? t("whatsapp.unlinking") : t("whatsapp.unlinkYes")}</button>
         <button type="button" className={buttonClass} onClick={() => setConfirmUnlink(false)}>{t("whatsapp.cancel")}</button>
@@ -334,6 +360,6 @@ export function WhatsAppSettings({ mode, arrivalAnchor }: { mode?: SettingsMode;
     {refreshError && <p role="alert" className="mt-2 text-[12px] text-warning">{t("whatsapp.error.refreshFailed")}</p>}
     {error && <p role="alert" className="mt-2 text-[12px] text-danger">{error}</p>}
     {notice && <p role="status" className="mt-2 text-[12px] text-ink-secondary">{notice}</p>}
-    {piped && <HowThisWorks id="whatsapp-how-this-works" mode={mode}><WhatsAppHowThisWorks /></HowThisWorks>}
+    {piped && <HowThisWorks id="whatsapp-how-this-works" mode={mode}><WhatsAppHowThisWorks copy={copy} /></HowThisWorks>}
   </section>;
 }

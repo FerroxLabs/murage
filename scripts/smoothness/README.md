@@ -398,13 +398,15 @@ The probe consumes public execution cards by `requestHandle` and submits
 and journals deliberately omit native turn identifiers and stop reasons.
 Recovery must also appear as a `bot` reply in that task's public messages.
 
-The only override is the gate script's **`REAL_ENGINE_EXPLICIT_WAIVER` input**,
-empty/off by default. It requires `GITHUB_EVENT_NAME=workflow_dispatch` and
-`<full RC SHA>: <reviewed reason>`. It emits a warning, records the reason in
-the step summary, and sets `real_engine_waived=true`. `CI_WAIVER` cannot waive
-real engines. The release workflow does not expose this escape hatch today;
-a release owner must explicitly wire the named input if a waiver is needed.
-No engine waiver changes the full CI, slow nightly or native-addon gates.
+There is no real-engine waiver (MAIN-RULING R13E). A `publish=false` dispatch
+may stage the RC with no runner verdict (`real_engine_deferred=true`); its staged,
+signed packages are what the canaries test. Each engine's canary writes one
+receipt (`releaseReceipt` above: RC SHA, package name and sha256, OS, engine
+version, time, pass with a tool turn), and
+`SHA=<RC> node scripts/release-canary/real-engine-receipts.mjs <dir> <SHA256SUMS>`
+must pass before the staged draft is published: all five engines, exact SHA,
+under 72 h, package hash equal to the staged asset. A run that publishes in the
+same dispatch still needs the runner verdict.
 
 Artifacts contain only verdicts and numeric budget evidence. Detailed logs and
 isolated fixture files stay in the job container; do not upload credential-bearing

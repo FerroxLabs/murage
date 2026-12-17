@@ -6,11 +6,43 @@ import { wiring } from './decision-wiring/fixture.ts';
 import { OwnerLimitContinuations, LimitApplications, type OwnerLimitSnapshot } from './owner-limit-continuation.ts';
 import { LimitFailoverStore } from './limit-failovers.ts';
 import { TurnSubmissionBoundary } from './turn-dispatch-guard.ts';
+import { readsSettledView } from './memory/lineage-types.ts';
 import ts from 'typescript';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 
 const snapshot: OwnerLimitSnapshot = { botId: 'bot', threadId: 'thread', generation: 'generation', sourceMessageId: 'source', sourceDigest: 'digest', principal: 'owner', policy: 'unlimited', epoch: 0 };
+it('H3 both automatic routes spend the same durable allowance, in either order', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    const apps = new LimitApplications(() => db);
+    const target = { instanceId: 'backup', model: 'fixture' };
+    const backupFirst = { ...snapshot, sourceMessageId: 'backup-first' };
+    apps.prepare(backupFirst, target, 'automatic');
+    expect(apps.claimBusy(backupFirst.threadId, backupFirst.sourceMessageId, backupFirst.epoch)).toBe(false);
+    expect(apps.claimBusy(snapshot.threadId, snapshot.sourceMessageId, snapshot.epoch)).toBe(true);
+    const restarted = new LimitApplications(() => db);
+    expect(restarted.claimBusy(snapshot.threadId, snapshot.sourceMessageId, snapshot.epoch)).toBe(false);
+    expect(restarted.get(snapshot.threadId, snapshot.sourceMessageId)).toBeUndefined();
+    expect(() => restarted.prepare(snapshot, target, 'automatic')).toThrow('backup-continuation-already-applied');
+    expect(restarted.pending(snapshot.threadId)).toHaveLength(1);
+    // An ordinary failure can still use the legacy backup path. A spent busy source cannot.
+    expect(restarted.allowsBackup(snapshot.threadId, 'untouched-source')).toBe(true);
+    expect(restarted.allowsBackup(backupFirst.threadId, backupFirst.sourceMessageId)).toBe(true);
+    expect(restarted.allowsBackup(snapshot.threadId, snapshot.sourceMessageId)).toBe(false);
+    // Opus M1: a start settles every spent root once; a settled root can never record a fork
+    expect(restarted.busyUnsettled()).toEqual([{ threadId: snapshot.threadId, sourceMessageId: snapshot.sourceMessageId }]);
+    restarted.settleBusy(snapshot.threadId, snapshot.sourceMessageId);
+    expect(restarted.busyUnsettled()).toEqual([]);
+    db.exec('BEGIN');
+    expect(() => restarted.recordBusyFork(snapshot.threadId, snapshot.sourceMessageId, snapshot.epoch, 'fork')).toThrow('busy resend fork was not recorded');
+    db.exec('ROLLBACK');
+    db.exec('BEGIN');
+    expect(apps.claimBusy(snapshot.threadId, 'rollback', snapshot.epoch)).toBe(false);
+    db.exec('ROLLBACK');
+    expect(apps.claimBusy(snapshot.threadId, 'rollback', snapshot.epoch)).toBe(true);
+  } finally { db.close(); }
+});
 it.each(['current','hidden','removed','at-limit','downgrade','Stop','replacement','principal-revision','audience'])(
   'listing await rechecks owner authority and live engines: %s', async mode => {
     const db = new DatabaseSync(':memory:'), applications = new LimitApplications(() => db);
@@ -57,7 +89,8 @@ it('the physical beforeSubmit hook refuses a cancellation after spend authorized
     assertCursorNotSealed(){},store:{taskByThread(){}},bot:{id:'bot'},instanceId:'backup',resumeCursor:undefined,packGuard:{assertCurrent(){}},providerRouteIsCurrent:()=>true,
     providerRoute:undefined,assertBackupStillUsable(){},turnSelection:{},opts:undefined,trace:{mark(){}},memoryReceipt:{accepted},
     memoryState:()=>({mode:'off'}),directStoredMemoryMode:'off',submissionBoundary:new TurnSubmissionBoundary(),
-    assertMemoryPinsAtSubmissionOrRevoked(){},directFencePreparing:false,directFencePreflight:false});
+    assertMemoryPinsAtSubmissionOrRevoked(){},directFencePreparing:false,directFencePreflight:false,directMemoryModeMoved:()=>false,
+    readsSettledView,directFence:{reader:{settled:false}}}); // the owner's unsettled reader: the pins check runs (index.ts validateDirectSubmission)
   vm.runInContext(ts.transpileModule(`globalThis.submit=${initializer!.getText(ast)};`,{compilerOptions:{target:ts.ScriptTarget.ES2023}}).outputText,context);
   context.submit(); expect(accepted).toHaveBeenCalledOnce(); accepted.mockClear();
   applications.cancel('thread');
@@ -84,8 +117,8 @@ it('idle-card Stop commits cancellation before its first await; an exact old-gen
   const owners=new Map(),cancel=vi.fn();
   const {interruptDirectThread}=wiring(['interruptDirectThread'],{
     internalTurnOwners:owners,directRuns:{get:()=>undefined},botForDirectThread:()=>({modelSelection:{instanceId:'fixture'}}),
-    ownerLimitContinuations:{cancel},limitApplications:applications,ownWriteHolds:{stop(){}},bus:{cancelTurn(){}},callSpeech:{invalidate(){}},replyState:{invalidate(){}},cancelDirectTurnDispatch:()=>undefined,
-    stopEmailForTurn:async()=>{},emailRuntime:{},emailGeneration:{},releaseBrowserCapabilityForThread:()=>waiting,
+    ownerLimitContinuations:{cancel},limitApplications:applications,ownWriteHolds:{stop(){}},bus:{captureTurnCancellation:()=>()=>{}},callSpeech:{invalidate(){}},replyState:{invalidate(){}},cancelDirectTurnDispatch:()=>undefined,
+    stopEmailForTurn:async()=>{},emailRuntime:{},emailGeneration:{},browserExtension:undefined,releaseBrowserCapabilityForThread:()=>waiting,
   });
   const stopped=interruptDirectThread('bot','thread');
   expect(applications.cardCurrent('card','thread')).toBe(false);expect(cancel).toHaveBeenCalledOnce();
@@ -121,7 +154,8 @@ it.each([false,true])('a consumed backup cannot automatically replay after a lat
     const boundary=new TurnSubmissionBoundary();
     if(hasGate)boundary.setPersistenceGate({invocation(){},write(){}});
     const context=vm.createContext({submissionBoundary:boundary,directReader:{audience:null},turnLineage:{},dispatchClaimId:'successor',
-      limitActiveDispatches:new Map(consumed?[['successor',{application:{sourceKey:'thread:source'}}]]:[]),instance:{adapter:{capabilities:{fencedWrites:true}}}});
+      limitActiveDispatches:new Map(consumed?[['successor',{application:{sourceKey:'thread:source'}}]]:[]),instance:{adapter:{capabilities:{fencedWrites:true}}},memcoreNoteCheck:undefined,
+      attemptBatch:undefined,opts:undefined}); // a direct dispatch with no queued batch or busy retry
     vm.runInContext(ts.transpileModule(`globalThis.fence=${initializer!.getText(ast)};`,{compilerOptions:{target:ts.ScriptTarget.ES2023}}).outputText,context);
     context.fence.invoked();boundary.refuse(new Error('MEMORY_CONTEXT_REVOKED'));
     expect(boundary.hasReleasedSubmission).toBe(false);

@@ -37,6 +37,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { writeFileAtomic, syncParentDirectoryStatus } from './atomic.ts';
+import { forgetHeldDelivery, forgetRow, trackForgetQueue } from './forget-queues.ts';
 import { parseSwitchMetadata, SWITCH_LIMITS } from './skill-switch-bounds.ts';
 import { automaticSettlement, SkillSwitchRefused, UNCONFIRMED_SKILL_SWITCH, type Settlement, type SkillDeliveryContext, type EffectAuthorization } from './skill-switch-settlement.ts';
 import { DATA_DIR } from './config.ts';
@@ -60,9 +61,10 @@ export interface OpenProducerRequest {
   readonly handle: RequestHandle; readonly outcome: Outcome;
   readonly item: Omit<PendingQueueApproval, 'approvalId'>; readonly base: AutoVerdict; readonly baseBranch: boolean;
 }
-type QueueEntry = { version?: 2; authorization?: EffectAuthorization; result?: string; code?: string; attemptId?: string; renewedFrom?: PendingQueueApproval; progress?:Record<string,unknown>; item: PendingQueueApproval; base: AutoVerdict; state: 'waiting' | 'pending' | 'accepted' | 'failed' | 'cancelled' | 'pending-before-effect' | 'effect-started' | 'unconfirmed' | 'not-run' | 'cancelled-before-effect'; answerId?: string; answer?: ApprovalAnswer };
+type QueueEntry = { forgetMasked?: true; forgetHeld?: true; version?: 2; authorization?: EffectAuthorization; result?: string; code?: string; attemptId?: string; renewedFrom?: PendingQueueApproval; progress?:Record<string,unknown>; item: PendingQueueApproval; base: AutoVerdict; state: 'waiting' | 'pending' | 'accepted' | 'failed' | 'cancelled' | 'pending-before-effect' | 'effect-started' | 'unconfirmed' | 'not-run' | 'cancelled-before-effect'; answerId?: string; answer?: ApprovalAnswer };
 type Accept = (item: PendingQueueApproval, answer: ApprovalAnswer, delivery?: SkillDeliveryContext) => void | Promise<void>;
 const MAX_QUEUE_BYTES = 1024 * 1024;
+const MAX_WAITING_APPROVALS = 256;
 function copy<T>(value: T): T {
   const serialized = JSON.stringify(value);
   if (serialized === undefined || Buffer.byteLength(serialized) > MAX_QUEUE_BYTES) throw new Error('approval-queue-capacity');
@@ -120,8 +122,9 @@ export class ProducerApprovalQueue {
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
     if([...this.entries.values()].some(entry=>entry.item.call.tool==='switch_skill')){try{if(syncParentDirectoryStatus(this.file)==='synced')for(const entry of this.entries.values())if(entry.item.call.tool==='switch_skill'&&entry.state==='accepted')this.confirmedAccepts.add(entry.item.ref);}catch{/* Existing fences still exclude execution. */}}
     this.reindex();
-    if(this.switchCount>1024||this.waitingCount>256)throw new Error('approval-queue-capacity');
+    if(this.switchCount>1024||this.waitingCount>MAX_WAITING_APPROVALS)throw new Error('approval-queue-capacity');
     trackProducerQueue(this);
+    trackForgetQueue(this.file, this);
   }
   private reindex(): void {
     this.byApproval = new Map();this.byProof=new Map(); this.pendingKeys = [];this.switchCount=0;this.waitingCount=0;
@@ -137,7 +140,8 @@ export class ProducerApprovalQueue {
   }
   switchDeliverySlotAvailable():boolean {return this.switchDeliveries===0&&skillSettlementWork.available();}
   hasPendingProof(proof:unknown):boolean {return (this.byProof.get(JSON.stringify(proof)??'')??0)>0;}
-  switchCapacity():boolean {return this.switchCount<1024&&this.waitingCount<256&&this.serializedBytes+SWITCH_LIMITS.snapshot<=MAX_QUEUE_BYTES;}
+  hasWaitingCapacity():boolean {return this.waitingCount<MAX_WAITING_APPROVALS;}
+  switchCapacity():boolean {return this.switchCount<1024&&this.hasWaitingCapacity()&&this.serializedBytes+SWITCH_LIMITS.snapshot<=MAX_QUEUE_BYTES;}
   approval(approvalId: string): PendingQueueApproval | undefined {
     const ref=this.byApproval.get(approvalId), entry=ref && this.entries.get(ref);
     return entry ? frozen(copy(entry.item)) : undefined;
@@ -152,14 +156,14 @@ export class ProducerApprovalQueue {
   private commit(next: Map<string, QueueEntry>): void {
     const terminalEntry=(entry:QueueEntry)=>(entry.state==='cancelled'||entry.state==='cancelled-before-effect')||entry.state==='accepted'&&(entry.item.call.tool!=='request_browser_connection'||entry.progress?.resumed===true);
     const waiting = [...next.values()].filter(entry=>!terminalEntry(entry));
-    if (waiting.length > 256) throw new Error('approval-queue-capacity');
+    if (waiting.length > MAX_WAITING_APPROVALS) throw new Error('approval-queue-capacity');
     const protectedEntries = [...next.values()].filter(entry => entry.item.call.tool === 'switch_skill');
     if (protectedEntries.length > 1024) throw new Error('approval-queue-capacity');
     const room = 1024 - protectedEntries.length;
     const terminal = room ? [...next.values()].filter(entry => terminalEntry(entry) && entry.item.call.tool !== 'switch_skill').slice(-room) : [];
     const entries = [...terminal, ...waiting, ...protectedEntries.filter(terminalEntry)];
     const serialized = JSON.stringify({version:1, entries:entries.map(entry=>({
-      version:entry.version,item:entry.item,base:entry.base,state:entry.state,answerId:entry.answerId,answer:entry.answer,
+      ...(entry.forgetMasked?{forgetMasked:true}:{}),...(entry.forgetHeld?{forgetHeld:true}:{}),version:entry.version,item:entry.item,base:entry.base,state:entry.state,answerId:entry.answerId,answer:entry.answer,
       attemptId:entry.attemptId,result:entry.result,code:entry.code,renewedFrom:entry.renewedFrom,progress:entry.progress,
       ...(entry.authorization?{authorization:{kind:entry.authorization.kind,cause:entry.authorization.cause,principal:entry.authorization.principal}}:{}),
     }))});
@@ -183,6 +187,19 @@ export class ProducerApprovalQueue {
     const entry = this.entries.get(item.ref);
     if (!entry || !same(entry.item,item)) throw new Error('approval-queue-conflict');
     return entry;
+  }
+  /** The Forget's rewrite of this queue (forget-queues.ts): every row's words masked, a changed call held. Answers the changed open cards' ids. */
+  forgetWords(words: readonly string[]): string[] {
+    const next = new Map<string, QueueEntry>(), opened: string[] = []; let changed = false;
+    for (const [ref, entry] of this.entries) {
+      const open = !['accepted','cancelled','cancelled-before-effect','not-run','unconfirmed'].includes(entry.state);
+      const flying = this.flights.has(ref) || this.respondingNow.has(ref) || ['pending','pending-before-effect','effect-started'].includes(entry.state);
+      const masked = flying ? undefined : forgetRow(entry, words, open);
+      next.set(ref, masked ? {...masked, item:frozen(masked.item)} : entry);
+      if (masked) { changed = true; if (open) opened.push(entry.item.approvalId); }
+    }
+    if (changed) this.commit(next);
+    return opened;
   }
   open(input: ProducerRequest): OpenProducerRequest {
     if (!input.authority) throw new Error('A verified service execution claim is required.');
@@ -218,6 +235,8 @@ export class ProducerApprovalQueue {
   stage(request:OpenProducerRequest,ref:ApprovalRef):PendingQueueApproval {
     const item=frozen(copy({...request.item,approvalId:ref.approvalId}));
     const prior=this.entries.get(item.ref);
+    // A Forget rewrote this queued card before it was presented: present its rewritten row, never the request's old words.
+    if(prior?.forgetMasked&&prior.item.approvalId===item.approvalId&&prior.item.epoch===item.epoch)return frozen(copy(prior.item));
     if(prior&&!same(prior.item,item)){
       if (item.call.tool === 'switch_skill') throw new Error('approval-queue-conflict');
       if(!['accepted','cancelled'].includes(prior.state)||prior.item.epoch===item.epoch||prior.item.approvalId===item.approvalId)throw new Error('approval-queue-conflict');
@@ -230,7 +249,7 @@ export class ProducerApprovalQueue {
     const item=this.stage(request,ref); // queue FIRST, fsynced
     if (accept) this.accepts.set(item.ref,accept);
     if (acceptNow) this.acceptsNow.set(item.ref,acceptNow);
-    attachQueue(ref,{kind:this.kind,ref:item.ref,call:item.call});
+    attachQueue(ref,{kind:this.kind,ref:item.ref,call:request.item.call}); // the call the engine registered; a held row is the Forget's rewrite
     await presentApproval(ref,item.view); // S1 commits record + row together
     return item;
   }
@@ -254,10 +273,15 @@ export class ProducerApprovalQueue {
   presentNow(request:OpenProducerRequest,ref:ApprovalRef,accept?:(item:PendingQueueApproval,answer:ApprovalAnswer,delivery?:SkillDeliveryContext)=>void):PendingQueueApproval {
     const item=this.stage(request,ref);
     if(accept){this.accepts.set(item.ref,accept);this.acceptsNow.set(item.ref,accept);}
-    attachQueue(ref,{kind:this.kind,ref:item.ref,call:item.call});presentApprovalSync(ref,item.view);
+    attachQueue(ref,{kind:this.kind,ref:item.ref,call:request.item.call});presentApprovalSync(ref,item.view);
     return item;
   }
+  /** The hold: a row a Forget changed is never run by an Allow (nor by a recovery's automatic run); Deny and cancel still end it. */
+  private forgetHeld(item:PendingQueueApproval,answer:ApprovalAnswer):RequestDelivery|undefined {
+    return answer.behavior==='allow'&&this.entries.get(item.ref)?.forgetHeld?forgetHeldDelivery():undefined;
+  }
   respondNow(item:PendingQueueApproval,answer:ApprovalAnswer,options:Readonly<RequestAnswerOptions>,settlement: Settlement = automaticSettlement()):RequestDelivery {
+    const held=this.forgetHeld(item,answer);if(held)return held;
     if (item.call.tool === 'switch_skill') {
       if(!this.flights.has(item.ref)&&!this.respondingNow.has(item.ref)){const receipt=this.receipt(item);if(receipt)return receipt;}
       return skillSettlementWork.now(()=>this.respondSwitchNow(item,answer,options,settlement))??{state:'failed',code:'capacity',message:'Skill changes are busy. Nothing was changed.'};
@@ -313,6 +337,12 @@ export class ProducerApprovalQueue {
    * leaves the open-card index. Consumed continuations can be compacted. */
   continuations(tool:string):readonly PendingQueueApproval[] {
     return frozen(copy([...this.entries.values()].filter(entry=>entry.item.call.tool===tool&&entry.state!=='cancelled'&&entry.progress?.resumed!==true).map(entry=>entry.item)));
+  }
+  /** Read-only entry state for a producer that must tell an owner answer
+   * (respond writes pending + answerId first) from a core cancel. */
+  entryState(ref: string): { state: QueueEntry['state']; answered: boolean; answerId?: string; answer?: ApprovalAnswer; item: PendingQueueApproval } | undefined {
+    const entry = this.entries.get(ref);
+    return entry ? frozen(copy({ state: entry.state, answered: Boolean(entry.answerId), ...(entry.answerId ? { answerId: entry.answerId, answer: entry.answer } : {}), item: entry.item })) : undefined;
   }
   pendingApproval(ref: string): PendingQueueApproval | undefined {
     const entry = this.entries.get(ref);
@@ -434,6 +464,7 @@ export class ProducerApprovalQueue {
     return done;
   }
   respond(item: PendingQueueApproval, answer: ApprovalAnswer, options: Readonly<RequestAnswerOptions>, settlement: Settlement = automaticSettlement()): Promise<RequestDelivery> {
+    const held = this.forgetHeld(item, answer); if (held) return Promise.resolve(held);
     if (item.call.tool === 'switch_skill') return this.respondSwitch(item, answer, options, settlement);
     const entry = this.exact(item);
     if (!options.answerId || this.respondingNow.has(item.ref) || entry.state==='cancelled' || entry.answerId && (entry.answerId!==options.answerId || !same(entry.answer,answer))) return Promise.resolve({state:'failed'});
@@ -552,6 +583,17 @@ export function serviceQueue(kind: ServiceId): ProducerApprovalQueue {
 export function serviceOwnerNoLimits(authority: ServiceAuthority | undefined): boolean {
   if(!authority?.identity)return false;
   return readTurnPolicy(authority.identity)?.permission.noLimits===true;
+}
+
+/** OVERREACH #4 (Sean 2026-11-26): the owner's own turn reads their own pages as they are. Only the owner's direct turn counts; a routine, a guest
+ * or another person's thread keeps page-output redaction. Missing identity never widens. */
+export function serviceOwnerTurn(authority: ServiceAuthority | undefined): boolean {
+  if(!authority?.identity)return false;
+  return readTurnPolicy(authority.identity)?.actor==='owner';
+}
+/** A page read comes back unredacted on a No limits turn or on the owner's own turn. */
+export function serviceUnredactedRead(authority: ServiceAuthority | undefined): boolean {
+  return serviceOwnerNoLimits(authority)||serviceOwnerTurn(authority);
 }
 
 export function answerProducerRequestSync(queue:ProducerApprovalQueue,threadId:string,requestId:string,behavior:string|undefined):boolean {

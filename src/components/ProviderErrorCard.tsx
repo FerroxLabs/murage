@@ -3,12 +3,13 @@ import { EngineSignInAgain, signInAgainCopy, signInAgainEnv, signInAgainPlan } f
 import { AlertTriangle, ArrowUpRight, RefreshCw, Settings2 } from "lucide-react";
 import { cloudEngineAccountCopy, cloudEngineSignInCopy, FLUX_NOT_READY_COPY, PROVIDER_SAID_MAX, providerErrorPresentation, providerSaidNote, XAI_BILLING_PAGE, type ProviderErrorInfo } from "../../shared/provider-error";
 import { serviceIdentity, type ServiceIdentity } from "../../shared/provider-service";
+import { CLOUD_REFUSED_LINE } from "../../shared/flux-refusal-copy";
 import { isCloudHome } from "@/lib/cloud-workspace";
 import { t } from "@/lib/i18n";
 import { namedProviderVariant, providerErrorCategory, providerErrorTitle, type ProviderErrorCategory } from "@/lib/error-preview";
 import { DiagnosticDetails,type IncidentMessageSelection } from "./DiagnosticDetails";
 import { parseRuntimeErrorDiagnostic } from "../../shared/error-diagnostic";
-import { opensPurchasePages } from "@/lib/native-shell";
+import { opensPurchasePages, storeSafeText } from "@/lib/native-shell";
 import { offersFuigo, runFuigoTap } from "./engine/UseFuigoInstead";
 import type { FuigoWall } from "./engine/SignInWall";
 
@@ -75,7 +76,8 @@ export function ProviderErrorCard({ info, details, diagnostic, turnId, incident,
   const [note, setNote] = useState("");
   if (isCloudHome() && FLUX_REFUSAL_STATUSES.includes(info.httpStatus)) {
     // The Flux line only when the failing turn went through Flux; the customer's own engine sign-in gets a line naming that engine.
-    if (info.provider === "flux-router") return <FluxNotReadyCard onRetry={onRetry} retryLabel={retryLabel} />;
+    // A Flux 401/403 gave no reason: the service refused, Try again (H95); "credit is getting ready" is for a 402 only.
+    if (info.provider === "flux-router") return <FluxNotReadyCard onRetry={onRetry} retryLabel={retryLabel} copy={info.httpStatus === 402 ? undefined : CLOUD_REFUSED_LINE} />;
     const own = info.httpStatus !== 402;
     const label = engineName?.trim() || "engine";
     const button = own && signInAgain ? <EngineSignInAgain bot={signInAgain.bot} engine={signInAgain.engine} label={label} /> : undefined;
@@ -91,10 +93,14 @@ export function ProviderErrorCard({ info, details, diagnostic, turnId, incident,
   const params = { service: service?.name ?? "" };
   // Scope B: what the provider itself said, shown as plain text; a sentence Murage knows gets its plain line as the heading.
   const saidNote = providerSaidNote(info);
-  const said = typeof info.providerSaid === "string" && info.providerSaid.trim() ? [...info.providerSaid].slice(0, PROVIDER_SAID_MAX).join("") : undefined;
+  const said = storeSafeText(typeof info.providerSaid === "string" && info.providerSaid.trim() ? [...info.providerSaid].slice(0, PROVIDER_SAID_MAX).join("") : undefined, undefined);
+  const shownDetails = storeSafeText(details, undefined);
   const team = typeof info.providerTeam === "string" && /^[0-9a-f-]{36}$/.test(info.providerTeam) ? info.providerTeam : undefined;
   const summary = saidNote ? t("providerError.said.xaiSpendLimit.summary") : variant === "payment" || variant === "fluxPayment" ? t(`providerError.named.${variant}.summary`, params) : t(`providerError.${category}.summary`);
-  const resolution = saidNote ? t("providerError.said.xaiSpendLimit.resolution") : variant && variant !== "unknown" ? t(`providerError.named.${variant}.resolution`, params) : t(`providerError.${category}.resolution`);
+  // H116: in the store apps the advice names no way to buy ("Add credit to your Flux plan", in every language): the payment,
+  // xAI spend-limit and spend-cap advice keys give way to the existing "pick another AI" line. Desktop and web are unchanged.
+  const storeAdvice = !opensPurchasePages() && (Boolean(saidNote) || variant === "payment" || variant === "fluxPayment" || ((!variant || variant === "unknown") && category === "spend-cap"));
+  const resolution = storeAdvice ? t("providerError.unavailable.resolution") : saidNote ? t("providerError.said.xaiSpendLimit.resolution") : variant && variant !== "unknown" ? t(`providerError.named.${variant}.resolution`, params) : t(`providerError.${category}.resolution`);
   const hasHttpStatus = Number.isInteger(info.httpStatus) && info.httpStatus >= 100 && info.httpStatus <= 599;
   const parsedDiagnostic = parseRuntimeErrorDiagnostic(diagnostic);
   const hasDiagnostic = parsedDiagnostic?.turnId === turnId && parsedDiagnostic !== undefined;
@@ -141,10 +147,10 @@ export function ProviderErrorCard({ info, details, diagnostic, turnId, incident,
         </button>}
       </div>
       {note ? <p role="status" className="mt-2 text-[12px] text-ink-secondary">{note}</p> : null}
-      {(hasHttpStatus || details || hasDiagnostic) && <details className="mt-3 text-[11px] text-ink-secondary">
+      {(hasHttpStatus || shownDetails || hasDiagnostic) && <details className="mt-3 text-[11px] text-ink-secondary">
         <summary className={"w-fit cursor-pointer rounded py-1 " + focus}>{t("providerError.details")}</summary>
         {hasHttpStatus && <p className="mt-1">{t("providerError.status", { status: info.httpStatus })}</p>}
-        {details && <pre className="mt-2 max-h-64 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[11px]">{details}</pre>}
+        {shownDetails && <pre className="mt-2 max-h-64 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[11px]">{shownDetails}</pre>}
         <DiagnosticDetails diagnostic={diagnostic} turnId={turnId} incident={incident} />
       </details>}
     </section>

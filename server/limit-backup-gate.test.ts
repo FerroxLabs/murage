@@ -3,6 +3,7 @@
 //
 // U22 G20: the one limit-backup gate, and the place each of the 13 call sites asks it (designs/U22-HIDDEN-BACKUP-CHOKEPOINT.md).
 // Each site test names the hole it closes: a hidden or removed engine offered, saved, restored or started.
+import { OWNER_TURN_READER, readsSettledView } from "./memory/lineage-types.ts";
 import {createSpendGate,decodeLimitsBody,SpendGateRefusal,type AccountRead} from './spend-gate.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { OwnerLimitContinuations, LimitApplications, type OwnerLimitSnapshot } from './owner-limit-continuation.ts';
@@ -129,13 +130,16 @@ describe("every limit-backup site asks the one gate", () => {
   });
   it("#13 r5: the picker's reply is cut again after its last await, right before it is sent", () => {
     const route = between("if (method === \"GET\" && path === \"/api/instances\") {", "\n    }\n");
+    // Projects (setup rows) wraps the last await in the cut: offeredSetupRows runs stillOffered in the same synchronous step as the reply.
+    const head = "const instances = offeredSetupRows(", line = `${head}await setupInstanceRows(discovered));`;
     const last = route.lastIndexOf("await ");
-    const cut = route.indexOf("const instances = stillOffered(discovered, (id) => registry.has(id) && !isHiddenEngine(instanceConfigs(cfg), id));");
+    const cut = route.indexOf(line);
     const reply = route.indexOf("return json(res, 200, { instances,");
-    expect(last).toBeGreaterThan(-1);
-    expect(cut).toBeGreaterThan(last);
+    expect(cut).toBeGreaterThan(-1);
+    expect(last).toBe(cut + head.length);
     expect(reply).toBeGreaterThan(cut);
-    expect(route.slice(cut, reply)).not.toMatch(/\bawait\b/);
+    expect(route.slice(cut + line.length, reply)).not.toMatch(/\bawait\b/);
+    expect(source).toContain("const offeredSetupRows = (rows: Awaited<ReturnType<typeof setupInstanceRows>>) =>\n  stillOffered(rows, id => registry.has(id) && !isHiddenEngine(instanceConfigs(cfg), id));");
   });
   it("r5 Low: executes the production room result expression and keeps the backup refusal", () => {
     const ast = ts.createSourceFile("index.ts", source, ts.ScriptTarget.Latest, true);
@@ -173,7 +177,7 @@ describe("every limit-backup site asks the one gate", () => {
   it("#9 restart recovery gates apply and resend, and writes the chat before the row", () => {
     const boot = between("function recoverLimitFailovers(", "function onDirectLimitTurnCompleted(");
     // the order of the steps is runBootRecovery's, run below; this names the wiring it runs with
-    expect(boot).toContain("runBootRecovery(limitFailovers.list(), {");
+    expect(boot).toContain("runBootRecovery(limitFailovers.list().filter(row => limitApplications.allowsBackup(row.threadId, row.sourceMessageId)), {");
     expect(boot).toContain("verdict: (row, at) => backupVerdict(row.from, row.to, at)");
     expect(boot).toContain("refuseFailover(row, reason, failoverRefusalSteps(row))");
     expect(boot).toContain("resend: resendFailover");
@@ -605,16 +609,19 @@ describe("every limit-backup site asks the one gate", () => {
   it("#11/#12 executes the shipped direct and room write callbacks against live gate state after setup", async () => {
     const ast = ts.createSourceFile("index.ts", source, ts.ScriptTarget.Latest, true);
     const declarations = new Map<string, ts.VariableDeclaration>();
+    const moved = new Map<string, ts.VariableDeclaration>();
     const wrappers: ts.ArrowFunction[] = [];
     let gateFunction: ts.FunctionDeclaration | undefined;
     const visit = (node: ts.Node) => {
       if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && ["validateDirectSubmission", "validateRoomSubmission"].includes(node.name.text)) declarations.set(node.name.text, node);
+      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && ["directMemoryModeMoved", "roomMemoryModeMoved"].includes(node.name.text)) moved.set(node.name.text, node);
       if (ts.isPropertyAssignment(node) && node.name.getText(ast) === "beforeSubmit" && ts.isArrowFunction(node.initializer)) wrappers.push(node.initializer);
       if (ts.isFunctionDeclaration(node) && node.name?.text === "assertBackupStillUsable") gateFunction = node;
       ts.forEachChild(node, visit);
     };
     visit(ast);
     expect([...declarations.keys()].sort()).toEqual(["validateDirectSubmission", "validateRoomSubmission"]);
+    expect([...moved.keys()].sort(), "the shipped memory-mode checks the callbacks call").toEqual(["directMemoryModeMoved", "roomMemoryModeMoved"]);
     expect(gateFunction).toBeDefined();
     for (const [name, declaration] of declarations) {
       const wrapper = wrappers.find(node => ts.isCallExpression(node.body) && node.body.arguments.some(arg => ts.isIdentifier(arg) && arg.text === name));
@@ -640,7 +647,7 @@ describe("every limit-backup site asks the one gate", () => {
       const context = vm.createContext({
         assertBackupAtDispatch, backupVerdict:verdict, backupRefusalOf:() => "Kimi is hidden.", submissionBoundary:boundary,
         validateOwnerLimitDispatch, dispatchClaimId: 'fixture-generation',
-        providerRouteIsCurrent:() => true, providerRoute:undefined, limitTurns:{assertCanSubmit(){}}, packGuard:{assertCurrent(){}},
+        providerRouteIsCurrent:() => true, activeProviderRouteIsCurrent:() => true, providerRoute:undefined, limitTurns:{assertCanSubmit(){}}, packGuard:{assertCurrent(){}},
         assertCursorNotSealed(){}, store:{taskByThread(){}}, bot:{id:"bot"}, threadId:"thread", instanceId:"engine", resumeCursor:undefined,
         turnSelection:selection, roomTurnSelection:selection, opts:undefined, trace:{mark(){}}, memoryReceipt:{accepted},
         abandoned:false, isCancelled:undefined, internalGeneration:1, internalTurnOwners:new Map([["thread",{generation:1}]]), internalCapabilities:{activeGeneration:() => 1},
@@ -648,11 +655,19 @@ describe("every limit-backup site asks the one gate", () => {
         ownerSend:undefined,
         // The memory mode is unchanged between setup and submission, so the revoke check passes and the backup gate is what is measured.
         memoryState:() => ({mode:"active"}), directStoredMemoryMode:"active", roomStoredMemoryMode:"active",
+        // The shipped callbacks ask these two closures (index.ts directMemoryModeMoved / roomMemoryModeMoved, 1.0.22 heldrest C: mode moved && not
+        // a message-only attempt); the mode above never moves here, so they answer false and the backup gate is what is measured.
+        directMemoryModeMoved:() => false, roomMemoryModeMoved:() => false,
+        // The pin re-check helpers and the settled-reader test the shipped callbacks now call: nothing is held, so each is a no-op here.
+        directOwnerAudience:true, roomOwnerAudience:true,
         // A pinned memory receipt with nothing held: the pin re-check is the exported stub, not what is measured here.
-        assertMemoryPinsAtSubmission(){}, recallHeld:false, recallReadiness:{assertHeld(){}},
+        assertMemoryPinsAtSubmission(){}, assertMemoryPinsAtSubmissionOrRevoked(){}, recallHeld:false,
+        // MAIN-RULING 2026-11-27T02:36:43Z REMOVAL: the owner's own direct turn reads a settled view and is sent as built (index.ts validateDirectSubmission)
+        readsSettledView, directFence:{reader:OWNER_TURN_READER}, recallReadiness:{assertHeld(){}},
+        directMessageOnly:false, roomLastResort:false,
         directFencePreparing:false, directFencePreflight:false, roomFencePreparing:false, roomFencePreflight:false,
       });
-      const js = ts.transpileModule(`${gateFunction!.getText(ast)}\nconst ${name} = ${declaration.initializer!.getText(ast)}; globalThis.run = ${wrapper!.getText(ast)};`, {compilerOptions:{target:ts.ScriptTarget.ES2023,module:ts.ModuleKind.None}}).outputText;
+      const js = ts.transpileModule(`${gateFunction!.getText(ast)}\nconst ${name} = ${declaration.initializer!.getText(ast)}; globalThis.run = ${wrapper!.getText(ast)};`.replace(/^/, [...moved].map(([movedName, node]) => `const ${movedName} = ${node.initializer!.getText(ast)};\n`).join("")).replace(/^/, ""), {compilerOptions:{target:ts.ScriptTarget.ES2023,module:ts.ModuleKind.None}}).outputText;
       vm.runInContext(js, context);
       const run = context.run as () => void;
       boundary.started(); run();
@@ -706,7 +721,7 @@ describe("every limit-backup site asks the one gate", () => {
     expect(publishScan).toHaveBeenCalledTimes(1);
   });
   it("r4 Low: a late backup refusal keeps its own line on the direct and room settlements", () => {
-    expect(source).toContain("(kind === \"not-started\" ? backupRefusalMessage(submissionBoundary.refusedWith) : undefined) ?? turnRefusedLine(engineNameOf(instance), kind)");
+    expect(source).toContain("(kind === \"not-started\" ? backupRefusalMessage(submissionBoundary.refusedWith) : undefined) ?? turnRefusedLine(engineNameOf(instance), kind, isOutsideInputSource(opts?.automationSource))");
     expect(source).toContain("lateBackupLine = backupRefusalMessage(refusal) ?? lateBackupLine;");
     expect(source).toMatch(/e\.stopReason === "submission_refused" && lateBackupLine\) turnFailure = lateBackupLine;/);
   });
@@ -859,13 +874,16 @@ it.each(['principal','credit','epoch','ticket','live'] as const)('R4 consuming d
  const spendGate=createSpendGate({credentials:()=>[{id:'account',kind:'account',key:()=>key}],enabled:true,limitUsd:()=>100,now:()=>at,
   read:()=>{entered.release();return reading.promise;}});
  const backupVerdict=backupGate(pass),invoked=vi.fn(),bytes:string[]=[];
- const {dispatchSpendTurn}=wiring(['dispatchSpendTurn','claimOwnerLimitDispatch','validateOwnerLimitDispatch','ownerLimitSelectionCurrent','assertBackupStillUsable'],{
+ const {dispatchSpendTurn}=wiring(['dispatchSpendTurn','claimOwnerLimitDispatch','validateOwnerLimitDispatch','ownerLimitSelectionCurrent','assertBackupStillUsable','fluxDispatchScope'],{
   internalTurnOwners:new Map([['thread',{generation:'fixture-generation'}]]),
   limitActiveDispatches:new Map([['fixture-generation',{ticket,application}]]),limitApplications:applications,ownerLimitContinuations:continuations,
   ownerLimitSnapshot:()=>({...snapshot,principal,epoch:applications.epoch('thread')}),DirectTurnSetupCancelled:Error,
   limitFailovers:{get:()=>({rowId:application.rowId,resendSendId:application.sendId,botId:'bot',threadId:'thread',sourceMessageId:'source',hop:1,state:'applied',to:kimi,from})},
   store:{taskByThread:()=>({limitFailover:application.rowId,modelSelection:kimi})},
   spendGate,isFluxHost:()=>true,isFluxModel:()=>true,fluxKey:()=>key,assertBackupAtDispatch,backupVerdict,backupRefusalOf:()=> 'Fixture refusal',
+  // H145 I1 (planpickfix b1b30d469d): the consuming dispatch notes its Flux scope (index.ts fluxDispatchScope); this route has no
+  // connection, so no scope is noted and the recheck under test is unchanged
+  fluxAccessScope:()=>undefined,
  });
  try{
   const pending=dispatchSpendTurn({threadId:'thread',model:'fixture',providerRoute:{preset:'flux',baseUrl:'https://fixture.invalid',apiKey:key}}, {invoked},()=>{bytes.push('provider request');return 'sent';});

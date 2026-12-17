@@ -15,6 +15,8 @@
 //      their original); a cycle, a walk past its limits, or an error means withheld.
 //   3. for every message on that walk: withheld from bots, a captured message, a forgotten source, memory a non-owner audience may not see,
 //      and partition ancestry: the withheld line, never the text.
+//      A line a word Forget recorded (forget-refs.ts, read now, one read per message on the walk, a copy's originals included) takes the
+//      result with it too: Murage's neutral "no longer available" line, the same words a deleted answer gets, so nothing says a Forget ran.
 //   4. three states, never two (REPLY-WITHHELD-CONTRACT C1, R1): a real mark on the walk is `withheld` ("it used something you deleted or
 //      changed"); a check that could not finish (a pending revoke window, a thread whose lineage is not ready, a line with no lineage row,
 //      an unproven captured or copy check, a partition check past its budget, a walk past its limits, an exception) is `checking`, and the
@@ -29,6 +31,7 @@ import type { WorkerMessage } from "./worker-message.ts";
 import type { DatabaseSync } from "node:sqlite";
 import type { HumanPrincipal } from "./human-principals.ts";
 import { denyLookup, lineageLive } from "./memory/deny-read.ts";
+import { forgottenForEngine } from "./forget-refs.ts";
 
 export type { EgressOrigin };
 /** What a line check answers: shown, withheld (a real mark) or checking (an unknown). A boolean answer keeps its old meaning. */
@@ -72,6 +75,16 @@ export interface ResultEgressDeps {
    * bot the result is released to, judged as every bot-facing read is (classified rows, copy and hand-off chains, the row check, lineage
    * verdicts). index.ts supplies `doorEgress(database)`. Absent: the gate's own rules alone (the tests of those rules). */
   doorShown?: (readerBotId: string, threadId: string, messageIds: readonly string[], notOwnerAudience: boolean, scopeIds?: readonly string[]) => boolean | LineVerdictState;
+  /** Whether a word Forget recorded this stored line (forget-refs.ts, read now; index.ts supplies `forgetRecordRead(database)`). A recorded
+   * line anywhere on the walk is withheld as Murage's neutral `result_unavailable` line; a read that throws is checking. Absent: nothing
+   * recorded (the tests of the other rules). */
+  recordedByForget?: (threadId: string, messageId: string) => boolean;
+}
+
+/** The Forget record as the gate reads it: one indexed range read of the line's chat (forget-refs.ts forgottenForEngine), never cached, so a
+ * Forget committed since the result came back is read at release. */
+export function forgetRecordRead(db: () => DatabaseSync): (threadId: string, messageId: string) => boolean {
+  return (threadId, messageId) => forgottenForEngine(db(), threadId).message(messageId);
 }
 
 /** The write-time lookup on a result's lines, for ResultEgressDeps.linesShown: one page lookup per thread. A not-owner audience is judged
@@ -230,6 +243,14 @@ function fold(answer: boolean | LineVerdictState | CheckVerdict | undefined, fla
   if (answer.withheld) { if (answer.unproven) flags.checking = true; else flags.withheld = true; }
 }
 
+/** Every line a stored result stands on: the result itself and each line its `copyOf` chain names, read through the configured gate's own
+ * bounded walk. Empty when no gate is set or the walk cannot finish (the gate then decides: gone, withheld or checking). */
+export function resultCopyLines(origin: EgressOrigin, deps: ResultEgressDeps | undefined = configured): Array<{ threadId: string; messageId: string }> {
+  if (!deps) return [];
+  const walk = walkCopies(deps, origin);
+  return walk.ok ? walk.nodes.map(node => ({ threadId: node.threadId, messageId: node.message.id })) : [];
+}
+
 /** `worker`: the bot that produced the result. `authority.fromBotId` and `destinationThreadId`: who is asking and where the text would go.
  * `text`: the text as it was recorded (a receipt, or the reply just written); read from the stored message when absent. */
 export function releaseStoredResult(
@@ -280,10 +301,12 @@ export function releaseStoredResult(
   if (recorded !== undefined && ids.length === 0) return ref.recordedNotOwner === false && notOwnerAudience ? withheldResult(deps) : { kind: "checking", line: checkingLine(deps) };
   // 3. the message-level rules, for every message on the walk: a mark is withheld, an unknown is checking, withheld wins. A receipt written
   // before results carried their lineage is an unknown too (C1): checking, never "deleted or changed"
-  const flags = { withheld: ref.recordedNotOwner === false && notOwnerAudience, checking: ref.lineageUnknown === true };
+  const flags = { withheld: ref.recordedNotOwner === false && notOwnerAudience, checking: ref.lineageUnknown === true, recorded: false };
   try {
     if (origin && walk?.ok) {
       for (const { threadId, message } of walk.nodes) {
+        // a line a word Forget recorded (the answer itself or any original it was copied from): withheld, read before every other rule
+        if (deps.recordedByForget?.(threadId, message.id) === true) flags.recorded = true;
         // a stored "checking" is no note (never a stored verdict, REPLY-WITHHELD-CONTRACT R2): the live checks below judge the row; any other flag is a mark
         if (message.withheldFromBots !== undefined && message.withheldFromBots !== false && message.withheldFromBots !== "checking") flags.withheld = true;
         if (message.copyOf) fold(deps.copyOriginWithheld(message.copyOf), flags, "withheld-when-true");
@@ -310,6 +333,8 @@ export function releaseStoredResult(
       }
     }
   } catch { flags.checking = true; }
+  // the neutral line a gone answer gets (result_unavailable), never "deleted or changed": nothing a bot reads says a Forget ran
+  if (flags.recorded) return { kind: "withheld", line: status("result_unavailable") };
   if (flags.withheld) return withheldResult(deps);
   if (flags.checking) {
     // the owner's own conversation keeps the words beside the originals while the check runs; any other audience gets the line alone

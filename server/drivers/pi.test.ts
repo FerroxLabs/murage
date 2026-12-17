@@ -305,15 +305,16 @@ describe("PiDriver config + install", () => {
     expect(() => PiDriver.decodeConfig({ fullAuto: "yes" })).toThrow(/boolean/);
   });
 
-  it("publishes the npm installer on every platform and points docs at pi.dev", () => {
+  it("publishes the Pi installer with the Windows npm fallback and points docs at pi.dev", () => {
     expect(PiDriver.install).toMatchObject({
       command: {
-        darwin: "npm install -g --force @earendil-works/pi-coding-agent",
-        linux: "npm install -g --force @earendil-works/pi-coding-agent",
+        darwin: "curl -fsSL https://pi.dev/install.sh | sh",
+        linux: "curl -fsSL https://pi.dev/install.sh | sh",
         win32: "npm install -g --force @earendil-works/pi-coding-agent",
       },
       docsUrl: "https://pi.dev",
       needsNode: true,
+      nodeMinimum: "22.19",
     });
     expect(PiDriver.metadata).toMatchObject({ displayName: "pi", access: "custom" });
   });
@@ -734,6 +735,22 @@ describe("PiDriver turns (fake CLI)", () => {
     const commands = outboundCommands(threadId);
     expect(commands.filter((command) => command === "new_session")).toHaveLength(4);
     expect(commands).not.toContain("switch_session");
+  });
+
+  it("M304 Pi sends only unseen room rows after switching to the requested file", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-room-"));
+    const log = join(dir, "commands.jsonl");
+    try {
+      await create(undefined, { FAKE_PI_COMMAND_LOG: log });
+      const { turnId } = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-room", roomMember: true,
+        resumeCursor: "/fake/room.json", text: "earlier row\npeer reply", roomResumeText: "peer reply" });
+      expect(await recorder.until(e => e.type === "turn.completed" && e.turnId === turnId)).toMatchObject({ ok: true });
+      const commands = readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line));
+      expect(commands.find(row => row.type === "switch_session")).toMatchObject({ sessionPath: "/fake/room.json" });
+      const prompt = commands.find(row => row.type === "prompt").message;
+      expect(prompt).not.toContain("earlier row");
+      expect(prompt).toContain("peer reply");
+    } finally { removeTempDirSync(dir); }
   });
 
   it("fails instead of silently dropping history when a saved session cannot be resumed", async () => {
@@ -1193,6 +1210,20 @@ describe("PiDriver turns (fake CLI)", () => {
     // no prompt reached the engine: nothing was answered
     expect(recorder.events.filter((e) => e.turnId === turnId && (e.type === "content.delta" || e.type === "item.completed"))).toEqual([]);
     expect(recorder.events.filter((e) => e.type === "runtime.error")).toEqual([]);
+  });
+
+  // memred1: a room's cancelled dispatch asks for the exact turn's close after the handback (index.ts acceptedRoomCleanupFailed). A turn
+  // the Stop ended while starting spawned nothing, so that close is confirmed, not "restart Murage before continuing".
+  it.each(["Stop", "Stop All"] as const)("memred1: after a %s while starting, the exact turn's stop and teardown are confirmed (no child)", async (kind) => {
+    await create();
+    const threadId = `t-early-exact-${kind === "Stop" ? "one" : "all"}`;
+    const sent = instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, text: "go" });
+    void (kind === "Stop" ? instance.adapter.interruptTurn(threadId) : instance.adapter.stopAll!()).catch(() => {});
+    const { turnId } = await sent;
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
+    await expect(instance.adapter.interruptTurn(threadId, turnId)).resolves.toMatchObject({ closeConfirmed: true });
+    expect(await instance.adapter.awaitTurnTeardown!(threadId, turnId)).toMatchObject({ closeConfirmed: true });
+    await expect(instance.adapter.awaitTurnClose!(threadId, turnId)).resolves.toBeUndefined();
   });
 
   // STOP-NONACP: interruptTurn records a Stop for a thread that is still starting (earlyStops); stopAll did not.
@@ -1918,6 +1949,21 @@ describe("PiDriver approvals gate (fake CLI)", () => {
     await recorder!.until(e => e.type === "turn.completed" && e.turnId === turnId);
     const replies = readFileSync(dump, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)).filter(r => r.uiResponse);
     expect(replies).toEqual([{ uiResponse: { type: "extension_ui_response", id: "ask-host", value: JSON.stringify({ code }) } }]);
+  });
+
+  // 1.0.25 core (q1025-memcore r17): the driver hands the gate the MURAGE_MEMCORE switch as MURAGE_PI_MEMCORE, and nothing when it is off.
+  it.each([["1", "1"], [undefined, null], ["0", null]] as const)("W-FORGET-NOCARD-PI-ENV with MURAGE_MEMCORE %s the engine is launched with MURAGE_PI_MEMCORE %s", async (set, handed) => {
+    const before = process.env.MURAGE_MEMCORE;
+    if (set === undefined) delete process.env.MURAGE_MEMCORE; else process.env.MURAGE_MEMCORE = set;
+    try {
+      const dump = await create(false, { MURAGE_PI_GATE_MODE: "open" });
+      const threadId = `t-memcore-${newId()}`;
+      const { turnId } = await instance!.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, text: "check" });
+      await recorder!.until(e => e.type === "request.opened" && e.turnId === turnId);
+      expect([argvOf(dump).gate?.mode, (argvOf(dump).gate as any)?.memcore]).toEqual(["bound", handed]);
+      await instance!.adapter.respondToRequest(threadId, "ask-host", { behavior: "allow" });
+      await recorder!.until(e => e.type === "turn.completed" && e.turnId === turnId);
+    } finally { if (before === undefined) delete process.env.MURAGE_MEMCORE; else process.env.MURAGE_MEMCORE = before; }
   });
 
   // Section (d) of APP-GRANT-FIXPLAN-r6 (Rules 74a, 74d): F12 is computed per ask when its card opens, in the generation

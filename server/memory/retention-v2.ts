@@ -35,7 +35,7 @@ const DEAD_JOB_FROM = `FROM memory_jobs j
     AND NOT EXISTS (SELECT 1 FROM memory_evidence_by_source e WHERE e.source_id=j.source_id AND e.source_revision=j.source_revision)
     AND j.rowid<(SELECT max(rowid) FROM memory_jobs)
     AND NOT EXISTS (SELECT 1 FROM memory_scope_bindings b WHERE b.id='checkpoint-debt:'||j.id)
-    AND NOT EXISTS (SELECT 1 FROM memory_disclosure_refs r WHERE r.kind='source' AND CAST(r.ref_id AS TEXT)=j.source_id)`;
+    AND NOT EXISTS (SELECT 1 FROM memory_disclosure_refs r WHERE r.kind='source' AND CAST(r.ref_id AS TEXT)=j.source_id AND EXISTS (SELECT 1 FROM memory_disclosures q WHERE q.bundle_id=r.bundle_id AND q.state!='revoked'))`;
 /** The by-source evidence lookup (memory_evidence_by_source, "did this revision publish a record?") and the receipt refs are each
  * complete only once their background build is ready (memory_late_build 'evidence', memory_revocation_index_build): until both are,
  * no job is deleted and nothing is stubbed (the runner sees no progress and backs off; the builds are lane C's). */
@@ -87,11 +87,11 @@ const STUBBABLE = `SELECT v.rowid AS rid,v.content_hash AS hash FROM memory_sour
     AND v.revision<=s.revision-2 AND v.created_at<?3 AND json_extract(v.payload,'$.pruned') IS NOT 1
     AND NOT EXISTS (SELECT 1 FROM memory_jobs j WHERE j.source_id=v.source_id AND j.status IN ('pending','leased','partial','deferred'))
     AND NOT EXISTS (SELECT 1 FROM memory_checkpoint_exclusions x WHERE x.source_id=v.source_id AND x.source_revision=v.revision)
-    AND NOT EXISTS (SELECT 1 FROM memory_disclosure_refs d WHERE d.kind='source' AND CAST(d.ref_id AS TEXT)=v.source_id)
+    AND NOT EXISTS (SELECT 1 FROM memory_disclosure_refs d WHERE d.kind='source' AND CAST(d.ref_id AS TEXT)=v.source_id AND EXISTS (SELECT 1 FROM memory_disclosures q WHERE q.bundle_id=d.bundle_id AND q.state!='revoked'))
     AND NOT EXISTS (SELECT 1 FROM memory_evidence_by_source e JOIN memory_records r ON r.id=e.record_id AND r.version=e.record_version
       WHERE e.source_id=v.source_id AND e.source_revision=v.revision AND (
         r.state NOT IN ('superseded','archived')
-        OR EXISTS (SELECT 1 FROM memory_disclosure_refs d WHERE d.kind='record' AND CAST(d.ref_id AS TEXT)=r.id)
+        OR EXISTS (SELECT 1 FROM memory_disclosure_refs d WHERE d.kind='record' AND CAST(d.ref_id AS TEXT)=r.id AND EXISTS (SELECT 1 FROM memory_disclosures q WHERE q.bundle_id=d.bundle_id AND q.state!='revoked'))
         OR EXISTS (SELECT 1 FROM memory_lineage_carry c WHERE c.child_kind=3 AND c.child_ref='record:'||r.id||':'||r.version)
         OR EXISTS (SELECT 1 FROM memory_derivations g WHERE g.parent_id=r.id AND g.parent_version=r.version)
         OR EXISTS (SELECT 1 FROM memory_checkpoint_members m WHERE m.record_id=r.id)))`;

@@ -173,8 +173,10 @@ describe.skipIf(process.platform === "win32")("Cloud-home own-server omission", 
         const { installVerificationControl } = await import(${JSON.stringify(new URL("./control-state-verification.fixture.mjs", import.meta.url).href)});
         installVerificationControl(${JSON.stringify(origin)});
         const observation = ${JSON.stringify(`
-          import { openBulkRevoke } from "./memory/revoke-commit.ts";
+          import { activateBulkRevoke, commitRevoke, openBulkRevoke } from "./memory/revoke-commit.ts";
+          import { seedSessionChecksSlice } from "./memory/session-proof.ts";
           import { currentTurnLineage } from "./memory/lineage-write.ts";
+          import { strictReader } from "./memory/lineage-types.ts";
           process.on("message", command => {
             if (!command?.ownServerWitness) return;
             const { ownServerWitness: id, op, threadId, sourceId, sources, revokeId } = command;
@@ -199,25 +201,40 @@ describe.skipIf(process.platform === "win32")("Cloud-home own-server omission", 
                   || parent.kind === "prefix" && parent.threadId === threadId && parent.shown?.includes(sourceId));
                 const held = member.parents.some(parent => parent.kind === "prefix" && parent.threadId === threadId
                   && parent.held != null && lsn >= (parent.heldFrom ?? 0) && lsn <= parent.held);
-                reply({ cited, held, verdict: refsLookup(db, [ref], member.reader) });
+                reply({ cited, held, settled: member.reader.settled === true, verdict: refsLookup(db, [ref], member.reader), strict: refsLookup(db, [ref], strictReader(member.reader)) });
               } else if (op === "pending" || op === "withhold") {
                 // Use the serving process's database. A seeding job owns the pending window until this fixture settles it.
+                // MAIN-RULING n4:32044: the withhold is the production content revoke (commitRevoke: point, range, propagation) added to the
+                // open bulk job and activated; the revoke runner walks it to done like any other.
                 const job = transaction(tx => {
                   const job = op === "pending" ? openBulkRevoke(tx, "fixture-hold", false) : revokeId;
                   for (const source of sources) {
                     const lsn = sourceLsn(source.threadId, source.id);
                     if (!lsn || !job) throw new Error("Fixture obligation requires a concrete source");
-                    if (op === "pending") tx.prepare("INSERT INTO memory_deny_pending VALUES (?, ?, ?)").run(source.threadId, lsn, job);
-                    else tx.prepare("INSERT INTO memory_deny_point VALUES (?, ?, ?, ?, 'fixture-withheld')").run(source.threadId, lsn, job, lsn);
+                    if (op === "pending") tx.prepare("INSERT INTO memory_deny_pending(thread_id,since_lsn,revoke_id) VALUES (?, ?, ?)").run(source.threadId, lsn, job);
+                    else commitRevoke(tx, { kind: "line", threadId: source.threadId, messageIds: [source.id], cause: "hide" }, { into: job });
                   }
-                  if (op === "withhold") {
-                    tx.prepare("DELETE FROM memory_deny_pending WHERE revoke_id=?").run(job);
-                    tx.prepare("UPDATE memory_revoke_jobs SET state='done', phase='done' WHERE revoke_id=? AND state='seeding'").run(job);
+                  if (op === "pending") tx.prepare("UPDATE memory_lineage_lsn_meta SET value=value+1 WHERE key='deny_generation'").run();
+                  else {
+                    tx.prepare("DELETE FROM memory_deny_pending WHERE revoke_id=? AND thread_id<>'*'").run(job);
+                    activateBulkRevoke(tx, job);
                   }
-                  tx.prepare("UPDATE memory_lineage_lsn_meta SET value=value+1 WHERE key='deny_generation'").run();
                   return job;
                 });
                 reply({ revokeId: job });
+              } else if (op === "timing") {
+                // Forces the receipt timing of the thread's retained session before the revoke: "covered" seeds its check through the
+                // newest receipt (the production seeder, with the live turn's own access); "unread" leaves the newest receipt for the proof.
+                if (!owner) throw new Error("No live turn owns the fixture thread");
+                const newest = () => Number(db.prepare("SELECT max(rowid) AS n FROM memory_disclosures WHERE thread_id=?").get(threadId)?.n);
+                const upTo = () => Number(db.prepare("SELECT max(up_to) AS n FROM memory_session_checks WHERE thread_id=?").get(threadId)?.n ?? 0);
+                if (command.timing === "covered") {
+                  const access = turnMemoryAccess(owner.botId, threadId, owner.generation);
+                  for (let n = 0; n < 20 && upTo() < newest(); n++) seedSessionChecksSlice(access);
+                } else db.prepare("UPDATE memory_session_checks SET up_to=? WHERE thread_id=? AND up_to>=?").run(newest() - 1, threadId, newest());
+                reply({ upTo: upTo(), newest: newest() });
+              } else if (op === "job") {
+                reply({ state: database().prepare("SELECT state FROM memory_revoke_jobs WHERE revoke_id=?").get(revokeId)?.state ?? "gone" });
               } else if (op === "capability") {
                 if (!owner) throw new Error("No live turn owns the fixture thread");
                 const token = internalToken(owner.botId, threadId, owner.generation, "computer");
@@ -409,11 +426,14 @@ describe.skipIf(process.platform === "win32")("Cloud-home own-server omission", 
   const noticeRows = (rows: Message[]) => rows.filter(row => row.murage?.kind === "status" && row.text === notice);
   const echoes = (rows: Message[]) => rows.filter(row => row.text?.startsWith("echo: "));
 
-  it("O3 keeps an owner turn with live held context on the ordinary fence path", async () => {
+  // MAIN-RULING n4:32044: both receipt timings, forced: the retained session's check covered the newest receipt before the revoke, or not.
+  it.each(["covered", "unread"] as const)("O3 keeps an owner turn with live held context on the ordinary fence path (receipt %s)", async (timing) => {
     const secret = "The fixture lighthouse has a copper staircase.";
     const vps = await newBot(null, "vps", "ownTwin");
     const control = await newBot("off", "vps", "offTwin");
     const twins = [{ bot: vps, name: "ownTwin" }, { bot: control, name: "offTwin" }];
+    // MAIN-RULING n4:32044: an unaffected session (it never held the revoked line) keeps its reuse after the settled revoke
+    const plain = await newBot(null);
     const reply = "The twin sent its answer.";
     const firstText = "Remember the saved line from earlier.";
     const secondText = "Give the next twin answer.";
@@ -440,13 +460,17 @@ describe.skipIf(process.platform === "win32")("Cloud-home own-server omission", 
     });
     const chunkCount = (name: string) => prompt(name + ".frames.jsonl").split("\n")
       .filter(frame => frame.includes('"agent_message_chunk"') && frame.includes(reply)).length;
-    const sawBothChunks = (count: number) => expect.poll(() => twins.map(({ name }) => chunkCount(name)), { timeout: 10_000 })
+    // the fake engines' frame files outlive one O3 run: count this run's chunks only
+    const chunksBefore = twins.map(({ name }) => chunkCount(name));
+    const sawBothChunks = (count: number) => expect.poll(() => twins.map(({ name }, i) => chunkCount(name) - chunksBefore[i]!), { timeout: 10_000 })
       .toEqual([count, count]);
     try {
       // Start each retained session before the generated line so its LSN is inside the session's recorded held interval.
       for (const gate of gates) allow(gate);
       await start("Open both fixture sessions.");
       await idle();
+      await send(plain, "Open the unaffected fixture session.");
+      await settled(plain);
       for (const gate of gates) unlinkSync(file(gate));
       for (const { bot } of twins) {
         ids.push((await observe({ op: "seed", threadId: bot.threadId, text: secret })).sourceId);
@@ -468,19 +492,29 @@ describe.skipIf(process.platform === "win32")("Cloud-home own-server omission", 
       for (const i of twins.keys()) {
         expect(await inspect(i)).toMatchObject({ held: true, verdict: { state: "shown" } });
       }
+      // Before the obligation opens: a check is not seeded while the pending window holds the thread.
+      for (const { bot } of twins) {
+        const forced = await observe({ op: "timing", threadId: bot.threadId, timing });
+        if (timing === "covered") expect(forced.upTo).toBeGreaterThanOrEqual(forced.newest);
+        else expect(forced.upTo).toBeLessThan(forced.newest);
+      }
       const startLog = serverLog().length;
       const sources = twins.map(({ bot }, i) => ({ threadId: bot.threadId, id: ids[i] }));
       const { revokeId } = await observe({ op: "pending", threadId: vps.threadId, sources });
-      for (const i of twins.keys()) expect(await inspect(i)).toMatchObject({ verdict: { state: "checking", reason: "pending" } });
+      // f17655d46e (1.0.23 denyfable): the owner's own direct turn reads the last settled view, so a pending window is no verdict for it
+      // (durable deny rows decide); the window is still open for every strict reader, the owner turn's own bounded settle included
+      const OWNER_PENDING = { settled: true, verdict: { state: "shown" }, strict: { state: "checking", reason: "pending" } };
+      for (const i of twins.keys()) expect(await inspect(i)).toMatchObject(OWNER_PENDING);
       allow("twin-chunk");
       await sawBothChunks(3);
       await new Promise(resolve => setTimeout(resolve, 50)); // Two fence poll intervals while the obligation remains open.
-      for (const i of twins.keys()) expect(await inspect(i)).toMatchObject({ verdict: { state: "checking", reason: "pending" } });
+      for (const i of twins.keys()) expect(await inspect(i)).toMatchObject(OWNER_PENDING);
       expect(serverLog().slice(startLog)).not.toMatch(/vps relay|vpsRelayMcp|\/vps-mcp|ledger refusal cause=checking:not-built/);
       expect(dockerLog()).toBe("");
 
       const withheldAt = feed.frames.length;
       await observe({ op: "withhold", threadId: vps.threadId, sources, revokeId });
+      await expect.poll(async () => (await observe({ op: "job", threadId: vps.threadId, revokeId })).state, { timeout: 15_000 }).toMatch(/^(done|gone)$/);
       for (const i of twins.keys()) expect(await inspect(i)).toMatchObject({ verdict: { state: "withheld" } });
       allow("twin-finish");
       const second = await idle();
@@ -505,6 +539,13 @@ describe.skipIf(process.platform === "win32")("Cloud-home own-server omission", 
       const afterThird = outcomes(third, second, serverLog().slice(thirdLog));
       expect(afterThird[0]).toEqual(afterThird[1]);
       expect(afterThird[0]?.replies).toBe(1);
+      // MAIN-RULING n4:32044: a settled content revoke of a line the retained session held gives both twins fresh context
+      expect(afterThird[0]?.rebuilds).toBeGreaterThan(0);
+      const plainBefore = await messages(plain), plainLog = serverLog().length;
+      await send(plain, "Continue the unaffected fixture session.");
+      const plainAfter = await settled(plain);
+      expect(outcome(plainAfter, plainBefore, plain.threadId, serverLog().slice(plainLog))).toMatchObject({ refusals: [], rebuilds: 0 });
+      expect(echoes(plainAfter)).toHaveLength(echoes(plainBefore).length + 1);
       for (const { name } of twins) expect(prompt(name + ".prompt.json")).not.toContain(secret);
       for (const [i, rows] of third.entries()) {
         expect(JSON.stringify(rows.filter(row => !first[i]!.some(prior => prior.id === row.id)))).not.toContain(secret);

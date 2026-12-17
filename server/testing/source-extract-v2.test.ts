@@ -254,15 +254,16 @@ it("H-SCOPE-10 a formatter observer requires an actual extracted declaration", a
 
 it("H-SCOPE-10 an exported singleton own-method patch cannot become its first baseline", async () => {
   const {ioBudget}=await import("../io-budget.ts"),{vi}=await import("vitest");
-  const prior=Object.getOwnPropertyDescriptor(ioBudget,"shouldDefer"),forged=vi.fn(()=>false);
-  const unit=extractFunction({file,select:()=>"() => ioBudget.shouldDefer('fixture')"});
+  // shouldDefer left IoBudget with the periodic deferral (b15fd9d34f); walHalfGate is the singleton's remaining pure boolean reader.
+  const prior=Object.getOwnPropertyDescriptor(ioBudget,"walHalfGate"),forged=vi.fn(()=>false);
+  const unit=extractFunction({file,select:()=>"() => ioBudget.walHalfGate()"});
   try {
-    Object.defineProperty(ioBudget,"shouldDefer",{value:forged,configurable:true});
+    Object.defineProperty(ioBudget,"walHalfGate",{value:forged,configurable:true});
     await expect(unit.preflight()).rejects.toThrow("FIXTURE_PORT_TAMPERED");
     expect(forged).not.toHaveBeenCalled();
   } finally {
-    if(prior)Object.defineProperty(ioBudget,"shouldDefer",prior);
-    else Reflect.deleteProperty(ioBudget,"shouldDefer");
+    if(prior)Object.defineProperty(ioBudget,"walHalfGate",prior);
+    else Reflect.deleteProperty(ioBudget,"walHalfGate");
   }
   const control=await unit.preflight();
   expect(typeof control.value()).toBe("boolean");

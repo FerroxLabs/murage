@@ -1,7 +1,8 @@
+import { markProjectDerivedStale } from "./project-tables.ts";
+import { noteProjectForget } from "./project-forget.ts";
 import { deleteFolderTrustActivity } from "./folder-trust-activity.ts";
-import { copyMailboxMessage, genericMailboxMessage, mailboxMessageForRewrite, mailboxSealed, sealSplit } from "./mailbox/custody.ts";
 import { routineMessageAnchor } from "./routine-message-links.ts";
-import { assertCardAuthorized, terminalLegacy } from './decision/records.ts';
+import { assertCardAuthorized, storedRecordAnswer, terminalLegacy } from './decision/records.ts';
 import { DATA_DIR } from "./config.ts";
 import { dataRoots, ownedPath } from "./data-roots.ts";
 import { rebaseDone, rebaseInputKey, rebaseStart } from "./stored-paths.ts";
@@ -12,14 +13,14 @@ import { rebaseAttachmentRecord } from "./attachment-paths.ts";
 // a long computer-use thread reaches megabytes, so each new message cost
 // more disk than the last. This store writes deltas instead: one INSERT
 // per message, one UPDATE per patch, and reads a thread once into the
-// Store's in-memory cache. node:sqlite (built into Node ≥23.4) keeps it
+// Store's in-memory cache. Node's SQLite (built into Node ≥23.4) keeps it
 // dependency-free — nothing new to bundle for the packaged app.
 //
 // Legacy JSON thread files import lazily: the first read of a thread with
 // no rows pulls the old file in, after which the DB is the source of
 // truth (the JSON file is left behind as a one-time backup).
 import { stampEmailDerived } from "./email/external-marks.ts";
-import { redactThreadSummary, syncThreadSummary } from "./thread-summary.ts";
+import { syncThreadSummary } from "./thread-summary.ts";
 import { noteThreadChanged, threadActivitySeq, threadsChangedSince } from "./thread-activity.ts";
 import { bumpForMessage, bumpMessagesVersion } from "./inbox-version.ts";
 import { initializeOwnerSends } from "./send-store.ts";
@@ -28,33 +29,34 @@ import { noteHandoffEvidence } from "./handoff-evidence.ts";
 import type { ProviderReply } from "./provider-reply.ts";
 import { scrubOwnerSendsOfThread } from "./room-requests.ts";
 import { recordOwnerDeletion } from "./owner-deletions.ts";
+import { dropForgetRefs, recordForgetRefs, type ForgetRef } from "./forget-refs.ts";
 import { chmodSync, readFileSync, renameSync } from "node:fs";
 import type { DatabaseSync, SQLInputValue, StatementSync } from "node:sqlite";
 
 import { isOpenCardJson } from "./message-tables.ts";
-import { prioritizeThread, stepPriorityThreads, threadCardsReady, readIndexState, writeIndexState, attachmentNamesIn, keyedCardsOf, mayBeKeyed, startTranscriptBackfill, stepUpRow, type KeyedFamily } from "./transcript-backfill.ts";
+import { prioritizeThread, stepPriorityThreads, threadCardsReady, readIndexState, writeIndexState, attachmentNamesIn, keyedCardsOf, mayBeKeyed, startTranscriptBackfill, onAttachmentIndexDone, stepUpRow, type KeyedFamily } from "./transcript-backfill.ts";
 
-import { SEQ_INDEX, newestSeqOf, nextSeq, rowToMessage, seqOfRow, storedJson, threadNumbered } from "./transcript-seq.ts";
+import { SEQ_INDEX, newestSeqOf, nextSeq, rowToMessage, seqOfRow, storedJson, storedRowBytes, threadNumbered } from "./transcript-seq.ts";
+import { bindOwnerText } from "./transcript-page.ts";
 import { checkStoredRow } from "./stored-row-check.ts";
-import { database as db, databaseGeneration, closeDatabase, transaction, withBusyBudget, BACKGROUND_BUSY_MS, isDatabaseBusy } from "./database.ts";
+import { database as openDatabase, databaseGeneration, closeDatabase, closeDatabaseForShutdown, transaction, withBusyBudget, BACKGROUND_BUSY_MS, isDatabaseBusy } from "./database.ts";
 import { browserCheckIndexExists, isPendingBrowserCheck } from "./message-tables.ts";
 import type { Message } from "./store.ts";
-import { project } from "./mailbox/projection.ts";
 // runtime use only (inside searchDoor): bot-read.ts imports this module, so nothing of it is read while the modules load
 import { rowsShown, type Viewer } from "./bot-read.ts";
 import { attachmentReferencesIn, messageJsonReferences } from "./attachment-access.ts";
+import { attachmentTagSpans } from "../src/lib/composer-attachments.ts";
 import { imagePathsOf, tagImagePaths } from "./message-image-paths.ts";
-import {
-  MIN_INDEXED_QUERY_CODEPOINTS,
-  dropThreadSearchRows,
-  searchableText,
-  trigramQuery,
-  readMessageSearchCandidates,
-  pruneMessageSearchIntents,
-  syncMessageSearchRow,
-} from "./message-search-index.ts";
-import { captureMessage, captureBranchChange, captureThreadDeletion, exportPasteNoted } from "./memory/capture.ts";
+import { wordSpans } from "./memory/forget-match.ts";
+import { inertMaskedLine, type MentionPeers } from "./memory/forgotten-phrases.ts";
+import { WORDS_FORGET_PLACES } from "./memory/forget-words-places.ts";
+import { ANSWERS_JSON_PREFIX, answersJsonPairs, maskQuestionAnswer } from "../shared/questions.ts";
+import { captureMessage, captureBranchChange, captureThreadDeletion, exportPasteNoted, saidWithoutMemory } from "./memory/capture.ts";
+import { isCanaryTestText, testTurnRunning } from "./canary-test.ts";
+import { memcoreOn } from "./memcore/door.ts";
+import { chatRowCommitted, chatWindowsPurged } from "./memcore/chat-windows.ts";
 import { noteFluxCaptureHold } from "./flux-capture-hold.ts";
+import { forgetFuigoMemoryAlias, forgetFuigoRoutedHome } from "./drivers/acp/fuigo-memory-permission.ts";
 import { threadKey as keyOfThread, LINE_TEXT } from "./branch-index.ts";
 import { lineClassesOf } from "./line-classes.ts";
 import { TURN_CANDIDATE, TURN_EXPR, TURN_INDEX, TURN_INDEX_LEGACY_EXPR, TURN_INDEX_LEGACY_CANDIDATE, TURN_INDEX_NOT_READY, TurnIndexNotReadyError } from "./message-tables.ts";
@@ -100,9 +102,9 @@ export function readThread(threadId: string, legacyFile: string): ThreadRows {
       .prepare("SELECT active_leaf_id FROM thread_state WHERE thread_id = ?")
       .get(threadId) as { active_leaf_id: string | null } | undefined;
     const messages = rows.map(rowToMessage);
-    return { messages: mailboxSealed(db(), threadId) ? messages.map(project) : messages, activeLeafId: state?.active_leaf_id ?? null };
+    return { messages, activeLeafId: state?.active_leaf_id ?? null };
   }
-  return mailboxSealed(db(), threadId) ? { messages: [], activeLeafId: null } : importLegacy(threadId, legacyFile);
+  return importLegacy(threadId, legacyFile);
 }
 
 /** A bounded, chronological slice of one thread's rows, untransformed.
@@ -112,6 +114,8 @@ export function readThread(threadId: string, legacyFile: string): ThreadRows {
 export interface ThreadSlice {
   messages: Message[];
   previous: Message | null;
+  /** A page missing damaged rows cannot be cached as a complete thread. */
+  incomplete?: true;
   /** Rows exist before the first returned row. */
   hasMore: boolean;
 }
@@ -170,18 +174,30 @@ export function firstMessageSince(threadId: string, at: number): Message | null 
 /** One row of a thread by id, through the (thread, id) key. Null when this
  * thread has no such message. */
 export function readMessage(threadId: string, messageId: string): Message | null {
-  const row = db().prepare("SELECT seq, json FROM messages WHERE thread_id = ? AND id = ?").get(threadId, messageId) as { json: string } | undefined;
-  return row ? genericMailboxMessage(db(), threadId, rowToMessage(row)) : null;
+  const row = db().prepare("SELECT seq, json FROM messages WHERE thread_id = ? AND id = ?").get(threadId, messageId) as PageRow | undefined;
+  return row ? pageMessage(row) : null;
+}
+
+type PageRow = { seq: number | null; json: string };
+
+function pageMessage(row: PageRow): Message | null {
+  const message = rowToMessage(row);
+  if (!message || typeof message !== "object" || Array.isArray(message)) return null;
+  return message;
+}
+
+function decodeSlice(rows: PageRow[], previous: PageRow | undefined): ThreadSlice {
+  const messages = rows.map(row => pageMessage(row)).filter((m): m is Message => m !== null);
+  return {
+    messages, previous: previous && messages.length ? pageMessage(previous) : null, hasMore: !!previous,
+    ...(messages.length !== rows.length ? { incomplete: true } : {}),
+  };
 }
 
 /** `limit` rows ending just before `rowid` (or at the newest row). */
 function sliceEndingBefore(threadId: string, limit: number, key: PageKey, before?: number): ThreadSlice & { empty: boolean } {
   const rows = rowsDescending(threadId, limit + 1, key, before);
-  const hasMore = rows.length > limit;
-  const sealed = mailboxSealed(db(), threadId);
-  const decode = (row: typeof rows[number]) => sealed ? project(rowToMessage(row)) : rowToMessage(row);
-  const kept = rows.slice(0, limit).reverse().map(decode);
-  return { messages: kept, previous: hasMore && kept.length ? decode(rows[limit]) : null, hasMore, empty: rows.length === 0 };
+  return { ...decodeSlice(rows.slice(0, limit).reverse(), rows[limit]), empty: rows.length === 0 };
 }
 
 /** How many rows a thread holds, read through the thread index. */
@@ -277,8 +293,22 @@ export function readThreadAfter(threadId: string, messageId: string, limit: numb
   const anchor = messageRowid(threadId, messageId);
   if (anchor === null) return null;
   const rows = db().prepare("SELECT seq, json FROM messages WHERE thread_id = ? AND rowid > ? ORDER BY rowid LIMIT ?").all(threadId, anchor, limit) as Array<{ json: string }>;
-  const sealed = mailboxSealed(db(), threadId);
-  return rows.map(row => sealed ? project(rowToMessage(row)) : rowToMessage(row));
+  return rows.map(rowToMessage);
+}
+
+/** A thread's rows in readThread()'s order, oldest first, `page` rows per indexed read: a caller that stops early reads only the
+ * oldest pages, never the transcript. Yields nothing for a thread with no rows. */
+export function* threadRowsOldest(threadId: string, page: number): Generator<Message | null> {
+  const key = pageKey(threadId);
+  const sql = key === "seq"
+    ? `SELECT seq AS k, seq, json FROM messages INDEXED BY ${SEQ_INDEX} WHERE thread_id = ? AND seq > ? ORDER BY seq LIMIT ?`
+    : "SELECT rowid AS k, seq, json FROM messages WHERE thread_id = ? AND rowid > ? ORDER BY rowid LIMIT ?";
+  for (let after = Number.MIN_SAFE_INTEGER; ;) {
+    const rows = db().prepare(sql).all(threadId, after, page) as Array<{ k: number; seq: number | null; json: string }>;
+    for (const row of rows) yield pageMessage(row);
+    if (rows.length < page) return;
+    after = Number(rows.at(-1)!.k);
+  }
 }
 
 export { TURN_INDEX_NOT_READY, TurnIndexNotReadyError };
@@ -397,8 +427,9 @@ export function* branchLinesNewest(threadId: string, leafId: string | null, cls:
  * first), and whether the branch has older ones. Lines are read newest first by storage; a row keeps the key its rowid gives
  * unless a splice put it elsewhere, so the plain rows are already in branch order and a spliced row sits just before a
  * recent row: reading until `n` plain rows are in hand finds every row that can be among the newest, and the rows read are put
- * in branch order before the newest `n` are kept. */
-export function topRowsOnBranch(threadId: string, leafId: string | null, cls: number, n: number, accept: (message: Message) => boolean = () => true): { rows: Array<{ mrow: number; message: Message }>; hasMore: boolean; exact: boolean } {
+ * in branch order before the newest `n` are kept. `stopAtN`: stop once `n` plain rows are in hand, without reading on to learn
+ * `hasMore` (for a caller that reads only the rows): the rows are the same, `hasMore` and `exact` say nothing. */
+export function topRowsOnBranch(threadId: string, leafId: string | null, cls: number, n: number, accept: (message: Message) => boolean = () => true, stopAtN = false): { rows: Array<{ mrow: number; message: Message }>; hasMore: boolean; exact: boolean } {
   if (!leafId || n <= 0) return { rows: [], hasMore: false, exact: true };
   if (!isThreadPrepared(threadId)) {
     // not prepared: the newest rows of the bounded walk up from the leaf (BOUNDED_WALK_ROWS at most), never a fill. A branch longer than
@@ -425,10 +456,13 @@ export function topRowsOnBranch(threadId: string, leafId: string | null, cls: nu
       before = row.mrow;
       const onBranch = branch.contains(row.mrow);
       if (onBranch === undefined) { more = true; unknown = true; continue; }
-      if (!onBranch || !accept(row.message)) continue;
+      if (!onBranch) continue;
+      if (!row.message || typeof row.message !== "object" || Array.isArray(row.message)) { unknown = true; continue; }
+      if (!accept(row.message)) continue;
       if (plain >= n) { more = true; break scan; } // an older one exists beyond the n plain rows in hand
       collected.push(row);
       if (branch.plain(row.mrow)) plain++;
+      if (stopAtN && plain >= n) break scan;
     }
   }
   collected.sort((a, b) => branch.compare(a.mrow, b.mrow));
@@ -444,7 +478,6 @@ export function rowPlace(threadId: string, leafId: string | null, mrow: number, 
 
 /** The newest `limit` text lines of the branch ending at `leafId`, oldest first, and whether the branch has older ones. */
 export function activeTextLines(threadId: string, leafId: string | null, limit: number): { messages: Message[]; hasMore: boolean; exact: boolean } {
-  if (mailboxSealed(db(), threadId)) return { messages: [], hasMore: false, exact: true };
   const top = topRowsOnBranch(threadId, leafId, LINE_TEXT, limit);
   return { messages: top.rows.map((row) => row.message), hasMore: top.hasMore, exact: top.exact };
 }
@@ -457,7 +490,6 @@ export function newestLinesOf(threadId: string, classes: readonly number[], limi
 
 /** The newest `limit` text lines, oldest first. */
 export function newestTextLines(threadId: string, limit: number): Message[] {
-  if (mailboxSealed(db(), threadId)) return [];
   return newestLines(threadId, LINE_TEXT, limit).reverse().map((row) => row.message);
 }
 
@@ -478,7 +510,7 @@ export function branchStepAt(threadId: string, id: string): { position: number; 
  * thread reads it), or null when `id` is not a row of this thread. */
 export function branchStep(threadId: string, id: string): { message: Message; parent: string | null } | null {
   const step = stepUp(threadId, id);
-  return step ? { message: genericMailboxMessage(db(), threadId, step.message), parent: step.parent } : null;
+  return step ? { message: step.message, parent: step.parent } : null;
 }
 
 /** The thread's onboarding suggestion cards nobody has typed past yet, oldest
@@ -551,7 +583,10 @@ function trackAttachmentNames(database: DatabaseSync, threadId: string, message:
   const names = attachmentNamesIn(JSON.stringify(message));
   if (!names.length) return;
   const put = database.prepare("INSERT OR IGNORE INTO attachment_name(name, thread_id, id) VALUES (?, ?, ?)");
-  for (const name of names) put.run(name, threadId, message.id);
+  for (const name of names) {
+    put.run(name, threadId, message.id);
+    if (name.length === 42 && tailPointers?.generation === databaseGeneration()) addTailPointer(tailPointers.byTail, name, { thread_id: threadId, id: message.id });
+  }
 }
 
 /** Keep message_image in step with a written row: every image path it names, by attachment or by tag. A path a later
@@ -635,13 +670,6 @@ function openCardsLongWay(threadId: string, limit: number, order: "ASC" | "DESC"
 /** The thread's open request cards, newest first, at most `limit`, with whether the answer is known to be complete: through the card index when it can
  * answer for the thread (never the thread's rows), else from a bounded look at its newest rows. */
 export function openRequestCardsStatus(threadId: string, limit: number): { cards: Array<{ message: Message; rowid: number }>; incomplete: boolean } {
-  const status = openCanonicalRequestCardsStatus(threadId, limit);
-  if (!mailboxSealed(db(), threadId)) return status;
-  return { ...status, cards: status.cards.map(card => ({ ...card, message: project(card.message) })) };
-}
-
-/** Decision lookup and recovery need the original signed cards. */
-export function openCanonicalRequestCardsStatus(threadId: string, limit: number): { cards: Array<{ message: Message; rowid: number }>; incomplete: boolean } {
   if (limit <= 0) return { cards: [], incomplete: false };
   if (!openCardIndexUsable(threadId)) return openCardsLongWay(threadId, limit, "DESC");
   const rows = db()
@@ -759,6 +787,20 @@ export function startBackfill(): void {
   startTranscriptBackfill(handle, () => { try { return db() === handle; } catch { return false; } });
 }
 
+/** The message database handle. The first use of each open handle (the server's first read at start, long before a phone asks) also reads the rare
+ * 42-character attachment-name pointers (indexedAttachmentRows) once, when the index is already complete, so no phone's request ever pays for that
+ * scan; an index that completes later reads them in the very step that completes it (transcript-backfill.ts indexAttachmentNamesChunk). A failure leaves the first lookup to read them. */
+let warmedGeneration = -1;
+function db(): DatabaseSync {
+  const handle = openDatabase();
+  if (warmedGeneration !== databaseGeneration()) { warmedGeneration = databaseGeneration(); warmTailPointers(handle); }
+  return handle;
+}
+function warmTailPointers(handle: DatabaseSync): void {
+  try { if (readIndexState(handle, "attachment_name").done) tailPointersOf(handle); } catch { /* read at the first lookup instead */ }
+}
+onAttachmentIndexDone(handle => warmTailPointers(handle));
+
 /** Up to `limit` rows of the branch that ends at `fromId`, oldest stored
  * first, found by walking real parent links (never storage order, which says
  * nothing about ancestry once a thread has forked or had a row spliced in).
@@ -778,8 +820,7 @@ export function branchChain(threadId: string, fromId: string, limit: number): { 
   }
   const olderFrom = next && !seen.has(next) && stepUp(threadId, next) ? next : null;
   rows.sort((x, y) => x.position - y.position);
-  const sealed = mailboxSealed(db(), threadId);
-  return { messages: rows.map(row => sealed ? project(row.message) : row.message), hasMore: olderFrom !== null, olderFrom };
+  return { messages: rows.map(row => row.message), hasMore: olderFrom !== null, olderFrom };
 }
 
 /** A `limit`-row window containing `messageId`, positioned exactly as the
@@ -798,14 +839,7 @@ export function readThreadAround(threadId: string, messageId: string, limit: num
   // start = max(0, min(index - leading, length - limit)); expressed relative
   // to the anchor, `newer.length` (capped at limit) is sufficient.
   const included = Math.min(older.length, Math.max(0, -Math.min(-leading, newer.length - limit)));
-  const sealed = mailboxSealed(db(), threadId);
-  const decode = (row: typeof newer[number]) => sealed ? project(rowToMessage(row)) : rowToMessage(row);
-  const messages = [...older.slice(0, included).reverse(), ...newer.slice(0, limit - included)].map(decode);
-  return {
-    messages,
-    previous: older.length > included && messages.length ? decode(older[included]) : null,
-    hasMore: older.length > included,
-  };
+  return decodeSlice([...older.slice(0, included).reverse(), ...newer.slice(0, limit - included)], older[included]);
 }
 
 function importLegacy(threadId: string, legacyFile: string): ThreadRows {
@@ -848,6 +882,7 @@ function importLegacy(threadId: string, legacyFile: string): ThreadRows {
     // not ready until the thread's rows are known to be in time order and the upgrade has passed it (lineage-write.ts readyImportedThread)
     if (messages.length) { markThreadNotReady(db(), threadId); readyImportedThread(db(), threadId); }
     writeActiveLeaf(threadId, activeLeafId);
+    updateDirectTurnInFlight(threadId, activeLeafId);
     setupFactsCache(db()).touch(threadId);
     db().exec("COMMIT");
     bumpMessagesVersion();
@@ -893,31 +928,26 @@ function currentRootAttachments(message: Message): void {
   if (next !== message) message.attachments = next.attachments;
 }
 
-/** INSERT OR REPLACE one row and keep its search-index entry in step: a
- * replace deletes the old row (new rowid), so the old rowid's entry goes too.
+/** INSERT OR REPLACE one row.
  * The row's number (r7 R1): a REPLACE keeps the held key's number (bound explicitly); else a numbered thread (one with no rows
  * included) takes MAX(seq)+1 in this same write transaction; else NULL, and the walk numbers it at its rowid. `message.seq` is
  * set to what was stored (removed for NULL): every delivery path hands this same object on. The JSON never holds it. */
-function replaceRow(insert: StatementSync, threadId: string, message: Message, structure: "append" | "none" = "append", preview: "sync" | "defer" = "sync", generic = message): void {
+function replaceRow(insert: StatementSync, threadId: string, message: Message, structure: "append" | "none" = "append", preview: "sync" | "defer" = "sync"): void {
   assertCardAuthorized(db(), threadId, message);
   currentRootAttachments(message);
   const prior = db().prepare("SELECT rowid AS position, seq FROM messages WHERE thread_id = ? AND id = ?").get(threadId, message.id) as
     | { position: number; seq: number | null }
     | undefined;
   const seq = prior && prior.seq !== null ? Number(prior.seq) : threadNumbered(db(), threadId) ? nextSeq(db(), threadId) : null;
-  const result = insert.run(threadId, message.id, message.at, message.role, message.kind, generic.text ?? null, storedJson(message), seq);
+  const result = insert.run(threadId, message.id, message.at, message.role, message.kind, message.text ?? null, storedJson(message), seq);
   if (seq === null) delete message.seq; else message.seq = seq;
-  if (prior) syncMessageSearchRow(db(), prior.position, null);
   trackOpenCard(db(), threadId, message);
   trackBrowserCheck(db(), threadId, message);
   trackKeyedCards(db(), threadId, message, Boolean(prior));
   afterInsert(db(), threadId, message, Number(result.lastInsertRowid), prior?.position, structure, preview);
-  trackImages(db(), threadId, generic);
-  trackAttachmentNames(db(), threadId, generic);
+  trackImages(db(), threadId, message);
+  trackAttachmentNames(db(), threadId, message);
   if (message.turnId) trackTurnFirst(threadId, message, Number(result.lastInsertRowid));
-  const text = generic.sealed ? null : searchableText(generic);
-  syncMessageSearchRow(db(), Number(result.lastInsertRowid), text);
-  pruneMessageSearchIntents(db());
 }
 
 /** Record a turn's first row as it is written: the lowest position any row of the turn has had. The fill of a thread
@@ -1151,18 +1181,20 @@ function writeMessage(threadId: string, message: Message, lineage: LineageToken,
     if (exportPasteNoted(db(), threadId, message)) message.memoryNote = "export-paste";
     else delete message.memoryNote;
   }
-  const { stored, generic } = sealSplit(db(), threadId, message);
-  if (stored !== message) assertCardAuthorized(db(), threadId, message);
-  replaceRow(messageWrite(db(), MESSAGE_REPLACE_SQL), threadId, stored, structure, preview, generic);
-  if (stored.seq === undefined) delete message.seq; else message.seq = stored.seq;
+  // the no-memory flag (1.0.25 core, switch on): decided once, here, in the line's own commit; never cleared (a mark that came in only leaves more out)
+  // a row written again under the same id (a replace) keeps the flag it already has
+  if (saidWithoutMemory(db()) || (memcoreOn() && db().prepare("SELECT 1 FROM messages WHERE thread_id=? AND id=? AND json_valid(json) AND json_extract(json,'$.memoryOff')").get(threadId, message.id))) message.memoryOff = true;
+  // E11 (2)/M09 (MAIN-RULING :19822 (3)): the canary kit's owner line (canary-test.ts) is a test row, and so is every bot or tool row written
+  // under a test row or while the thread's running turn is a test turn (its reply, tool calls and pieces): memory-off for good, so no
+  // capture, window or extraction ever reads it
+  if (message.role === "user" ? isCanaryTestText(message.text) : testTurnRunning(threadId) || Boolean(message.parentId && db().prepare("SELECT 1 FROM messages WHERE thread_id=? AND id=? AND json_valid(json) AND json_extract(json,'$.test')").get(threadId, message.parentId))) { message.memoryOff = true; message.test = true; }
+  replaceRow(messageWrite(db(), MESSAGE_REPLACE_SQL), threadId, message, structure, preview);
   hideReplay(db(), threadId, message.id, hide);
   // the Flux Memory number hold, before capture and whatever the memory mode (flux-capture-hold.ts)
-  if (!generic.sealed) {
-    noteFluxCaptureHold(db(), threadId, message);
-    captureMessage(db(), threadId, message);
-    // The engine's reply is evidence for the hand-off, recorded in this transaction.
-    noteHandoffEvidence(db(), threadId, message, reply);
-  }
+  noteFluxCaptureHold(db(), threadId, message);
+  captureMessage(db(), threadId, message);
+  // The engine's reply is evidence for the hand-off, recorded in this transaction.
+  noteHandoffEvidence(db(), threadId, message, reply);
   bumpForMessage(message);
   noteThreadChanged(threadId);
 }
@@ -1187,8 +1219,10 @@ function observeAdoption(message: Message): void {
     if (names.length) attachmentAdoptionObserver(names);
   } catch { /* optional signal */ }
 }
-function observeCommitted(threadId: string, message: Message): void {
-  if (mailboxSealed(db(), threadId)) return;
+function observeCommitted(threadId: string, message: Message, patched = false): void {
+  // 1.0.26 capture (memcore/chat-windows.ts): marks the row's window dirty after the commit; never writes here, never throws; a patch never
+  // seeds the chat's capture fence
+  chatRowCommitted(threadId, message.seq, !patched);
   observeAdoption(message);
   if (botReplyObserver && message.role === "bot" && message.kind === "text" && message.text?.trim()) { try { botReplyObserver(threadId, message); } catch { /* optional signal */ } }
   if (!feedbackObserver || message.role !== "user" || message.kind !== "text") return;
@@ -1224,6 +1258,7 @@ export function appendMessage(threadId: string, message: Message, within?: () =>
     const previous = db().prepare("SELECT active_leaf_id FROM thread_state WHERE thread_id=?").get(threadId)?.active_leaf_id;
     writeMessage(threadId, message, recordLineage(threadId, message, lineage, true, began), reply, "append", "defer");
     writeActiveLeaf(threadId, message.id);
+    updateDirectTurnInFlight(threadId, message.id);
     if ((message.parentId ?? null) !== (previous ?? null)) {
       captureBranchChange(db(), threadId, message.id, (previous as string | null | undefined) ?? null);
       // leaving a branch (regenerate, edit and resend) revokes its head: what the abandoned branch led to elsewhere is withheld (2.8). The
@@ -1243,49 +1278,18 @@ export function appendMessage(threadId: string, message: Message, within?: () =>
   observeCommitted(threadId, message);
 }
 
-/** A pending seal already closes readers. Each commit copies and advances exactly the same bounded set of rows. */
-export function migrateMailboxMessageBatch(threadId: string): { copied: number; done: boolean } {
-  return transaction(database => {
-    const marker = database.prepare("SELECT state, cursor FROM mailbox_sealed_threads WHERE thread_id=?").get(threadId);
-    if (marker?.state !== "pending") throw new Error("Mailbox seal is not pending");
-    redactThreadSummary(database, threadId);
-    const rows = database.prepare(`
-      SELECT rowid AS cursor, seq, json FROM messages
-      WHERE thread_id=? AND rowid>? ORDER BY rowid LIMIT 500
-    `).all(threadId, marker.cursor) as Array<{ cursor: number; seq: number | null; json: string }>;
-    for (const row of rows) {
-      const original = rowToMessage(row);
-      const generic = project(original);
-      const signed = Boolean(original.card?.approvalId);
-      if (!signed) copyMailboxMessage(database, threadId, original);
-      database.prepare("UPDATE messages SET text=?, json=? WHERE rowid=?").run(
-        generic.text ?? null, signed ? row.json : storedJson(generic), row.cursor,
-      );
-      syncMessageSearchRow(database, row.cursor, null);
-      trackImages(database, threadId, generic);
-      trackAttachmentNames(database, threadId, generic);
-    }
-    if (rows.length) {
-      database.prepare("UPDATE mailbox_sealed_threads SET cursor=? WHERE thread_id=?").run(rows.at(-1)!.cursor, threadId);
-      pruneMessageSearchIntents(database);
-    }
-    return { copied: rows.length, done: rows.length < 500 };
-  });
-}
-
 /** True while a splice rewrites the parent of the rows it moves: that rewrite is part of the splice, not a change the branch index must refill for. */
 let splicing = false;
 
 /** `within` runs in the same transaction as the update (a change to another row that must commit or roll back with this message); if it throws, nothing is written. */
 export function updateMessage(threadId: string, message: Message, within?: () => void): void {
   transaction(database => {
-    message = mailboxMessageForRewrite(database, threadId, message);
     stampEmailDerived(threadId, message);
     assertStillClassified(database, threadId, message);
     const cardKind = message.kind === 'options' || ['secret','mcpSignIn','connector'].includes(message.kind);
     const prior = database.prepare(
-      "SELECT rowid AS position, seq, kind, text, CASE WHEN json_valid(json) THEN json_extract(json,'$.copyOf') ELSE 'invalid' END AS prior_copy, CASE WHEN kind='activity' AND json_valid(json) THEN json_extract(json, '$.tool.name') END AS tool_name, CASE WHEN json_valid(json) THEN json_type(json, '$.parentId') END AS parent_type, CASE WHEN json_valid(json) THEN json_extract(json, '$.parentId') END AS parent, CASE WHEN kind='options' OR ? THEN json END AS card_json, CASE WHEN json_valid(json) THEN json_remove(json, '$.dispatchedIn', '$.turnTerminal', '$.turnHelpers') END AS replay_json FROM messages WHERE thread_id=? AND id=?",
-    ).get(cardKind ? 1 : 0, threadId, message.id) as { position: number; seq: number | null; kind: string; text: string | null; tool_name: string | null; parent_type: string | null; parent: string | null; card_json: string | null; replay_json: string | null; prior_copy: string | null } | undefined;
+      "SELECT rowid AS position, seq, kind, text, CASE WHEN json_valid(json) THEN json_extract(json,'$.copyOf') ELSE 'invalid' END AS prior_copy, CASE WHEN kind='activity' AND json_valid(json) THEN json_extract(json, '$.tool.name') END AS tool_name, CASE WHEN json_valid(json) THEN json_type(json, '$.parentId') END AS parent_type, CASE WHEN json_valid(json) THEN json_extract(json, '$.parentId') END AS parent, CASE WHEN kind='options' OR ? THEN json END AS card_json, CASE WHEN json_valid(json) THEN json_remove(json, '$.dispatchedIn', '$.turnTerminal', '$.turnHelpers') END AS replay_json, CASE WHEN json_valid(json) THEN json_extract(json, '$.memoryOff') END AS memory_off FROM messages WHERE thread_id=? AND id=?",
+    ).get(cardKind ? 1 : 0, threadId, message.id) as { memory_off: number | null; position: number; seq: number | null; kind: string; text: string | null; tool_name: string | null; parent_type: string | null; parent: string | null; card_json: string | null; replay_json: string | null; prior_copy: string | null } | undefined;
     // A card introduction/erasure remains kind-gated here and is independently
     // enforced by the SQL trigger.
     // Use the persisted action from the same point read, so authorization does
@@ -1295,11 +1299,12 @@ export function updateMessage(threadId: string, message: Message, within?: () =>
     }
     // the patched object carries the row's number from this read (r7 R3), never one copied from elsewhere; the JSON never holds it
     if (prior) { if (prior.seq === null) delete message.seq; else message.seq = Number(prior.seq); }
+    // a line said while memory was paused or off keeps its no-memory flag through every patch, whoever built the patched object (writeMessage)
+    if (prior?.memory_off) message.memoryOff = true;
     const hide = redactRevoked(threadId, message);
     currentRootAttachments(message);
-    const { stored, generic } = sealSplit(database, threadId, message);
-    const encoded = storedJson(stored);
-    const encodedCopy = JSON.parse(encoded).copyOf;
+    const encoded = storedJson(message);
+    const encodedCopy = (storedRowBytes(encoded) as { copyOf?: unknown }).copyOf;
     const copyChanged = prior?.prior_copy !== (encodedCopy === undefined || encodedCopy === null ? null : typeof encodedCopy === "object" ? JSON.stringify(encodedCopy) : typeof encodedCopy === "boolean" ? Number(encodedCopy) : encodedCopy);
     // Authorization still precedes serialization. Compare the exact stored
     // shape under this writer lock; only receipt metadata may be ignored.
@@ -1307,7 +1312,7 @@ export function updateMessage(threadId: string, message: Message, within?: () =>
       && (message.copyOf || message.kind === "text" || prior.kind === "text")
       && prior.replay_json === database.prepare("SELECT json_remove(?, '$.dispatchedIn', '$.turnTerminal', '$.turnHelpers') AS shape").get(encoded)?.shape;
     messageWrite(database, MESSAGE_PATCH_SQL)
-      .run(message.at,message.role,message.kind,generic.text??null,encoded,threadId,message.id);
+      .run(message.at,message.role,message.kind,message.text??null,encoded,threadId,message.id);
     // A generated line patched inside its turn (a streamed reply growing) also rests on what its turn was shown since it was first written:
     // only the refs it does not carry yet are added. A row that is not that turn's engine output (a routine card turned Completed) adds only
     // the refs of what it now quotes. A line with no lineage row keeps none (it reads "checking" until the backfill).
@@ -1320,31 +1325,22 @@ export function updateMessage(threadId: string, message: Message, within?: () =>
     if (prior && prior.kind === "text" && message.kind === "text" && lineAuthor(message) !== "generated" && (prior.text ?? "") !== (message.text ?? ""))
       commitRevoke(database, { kind: "line", threadId, messageIds: [message.id], cause: "edit" });
     hideReplay(database, threadId, message.id, hide);
-    // Streaming patches rewrite a message many times with the same text: only
-    // re-index when what the index holds for this row would change.
-    if (prior) {
-      const before = searchableText({ kind: prior.kind, text: prior.text, tool: { name: prior.tool_name } });
-      const after = generic.sealed ? null : searchableText(generic);
-      if (before !== after) { syncMessageSearchRow(database, prior.position, after); pruneMessageSearchIntents(database); }
-    }
     // An answered or dismissed card is no longer open, or sought on any branch.
     trackOpenCard(database, threadId, message);
     trackBrowserCheck(database, threadId, message);
     trackKeyedCards(database, threadId, message, prior?.kind === "options" || mayBeKeyed(message));
     if (prior) afterUpdate(database, threadId, message, prior.position, (prior.parent_type === null ? undefined : prior.parent) !== message.parentId, splicing, prior.kind, Boolean(replayUnchanged), copyChanged);
-    trackImages(database, threadId, generic);
-    trackAttachmentNames(database, threadId, generic);
-    if (!generic.sealed) {
-      noteFluxCaptureHold(database,threadId,message);
-      captureMessage(database,threadId,message);
-    }
+    trackImages(database, threadId, message);
+    trackAttachmentNames(database, threadId, message);
+    noteFluxCaptureHold(database,threadId,message);
+    captureMessage(database,threadId,message);
     setupFactsCache(database).touch(threadId);
     bumpForMessage(message);
     within?.();
   });
   // a patched message (new words, withheld from bots, a copy) is a change to its thread (thread-activity.ts)
   noteThreadChanged(threadId);
-  observeCommitted(threadId, message);
+  observeCommitted(threadId, message, true);
 }
 
 /** Store `fresh` directly before `target` (which the caller rewrote to `moved`, parent now `fresh`): one transaction for the row, the rewrite and the index. */
@@ -1423,7 +1419,7 @@ export function threadsEndingOnUserMessage(): Array<{ threadId: string; message:
     .prepare(
       "SELECT s.thread_id AS thread_id, m.seq AS seq, m.json AS json FROM thread_state s " +
         "JOIN messages m ON m.thread_id = s.thread_id AND m.id = s.active_leaf_id " +
-        "WHERE m.role = 'user' AND m.kind = 'text'",
+        "WHERE m.role = 'user' AND m.kind = 'text' AND COALESCE(json_extract(m.json, '$.notTurnInput'), 0) = 0",
     )
     .all() as Array<{ thread_id: string; json: string }>;
   return rows.map((row) => ({ threadId: row.thread_id, message: rowToMessage(row) }));
@@ -1435,24 +1431,63 @@ export function threadsEndingOnUserMessageSlice(after: number, upTo: number): Ar
     .prepare(
       "SELECT s.thread_id AS thread_id, m.seq AS seq, m.json AS json FROM thread_state s " +
         "JOIN messages m ON m.thread_id = s.thread_id AND m.id = s.active_leaf_id " +
-        "WHERE s.rowid > ? AND s.rowid <= ? AND m.role = 'user' AND m.kind = 'text'",
+        "WHERE s.rowid > ? AND s.rowid <= ? AND m.role = 'user' AND m.kind = 'text' AND COALESCE(json_extract(m.json, '$.notTurnInput'), 0) = 0 " +
+        "AND NOT EXISTS (SELECT 1 FROM direct_turn_inflight d WHERE d.thread_id = s.thread_id AND d.turn_id = '')",
     )
     .all(after, upTo) as Array<{ thread_id: string; json: string }>;
   return rows.map((row) => ({ threadId: row.thread_id, message: rowToMessage(row) }));
 }
+export function inflightDirectTurn(threadId: string): Message | undefined {
+  const leaf = db().prepare("SELECT m.seq AS seq, m.json AS json FROM thread_state s JOIN messages m ON m.thread_id = s.thread_id AND m.id = s.active_leaf_id WHERE s.thread_id = ? AND m.role = 'user' AND m.kind = 'text' AND COALESCE(json_extract(m.json, '$.notTurnInput'), 0) = 0").get(threadId) as { json: string } | undefined;
+  if (leaf) return rowToMessage(leaf);
+  // Only Murage's own lines and the owner's words that are no turn's input may stand between the in-flight turn's message and the end of the
+  // thread (see writeActiveLeaf).
+  const row = db().prepare("SELECT s.active_leaf_id AS leaf FROM direct_turn_inflight f JOIN thread_state s ON s.thread_id = f.thread_id WHERE f.thread_id = ? LIMIT 1").get(threadId) as { leaf: string | null } | undefined;
+  let line = row?.leaf ? readMessage(threadId, row.leaf) : null;
+  while (line && ((line.role === "bot" && isMurageVoice(line)) || (line.role === "user" && line.notTurnInput === true))) line = line.parentId ? readMessage(threadId, line.parentId) : null;
+  return line && line.role === "user" && line.kind === "text" && db().prepare("SELECT 1 FROM direct_turn_inflight WHERE thread_id = ? AND turn_id = ?").get(threadId, line.id) ? line : undefined;
+}
+/** Whether `lineId` is tracked as a line a drain ran again (trackReusedDirectTurn stamps when the drain ran; a branch head's row carries its line's
+ * own time), so recovery withholds it by its own id and never follows its parents. */
+export function isReusedDirectTurn(threadId: string, lineId: string): boolean {
+  return db().prepare("SELECT 1 FROM direct_turn_inflight f JOIN messages m ON m.thread_id = f.thread_id AND m.id = f.turn_id WHERE f.thread_id = ? AND f.turn_id = ? AND f.started_at <> m.at").get(threadId, lineId) !== undefined;
+}
+/** When the newest tracked input of the thread began (a reused line: when its drain ran it again); 0 for none. */
+export function directTurnTrackedSince(threadId: string): number {
+  return Number((db().prepare("SELECT COALESCE(MAX(started_at), 0) AS at FROM direct_turn_inflight WHERE thread_id = ?").get(threadId) as { at: number }).at);
+}
+/** Every input of the thread still in flight: the branch head (inflightDirectTurn) first, then each line a drain reused mid-thread (a refused
+ * steer run again, trackReusedDirectTurn), tracked by its own id. */
+export function trackedDirectTurnInputs(threadId: string): Message[] {
+  const head = inflightDirectTurn(threadId);
+  const out = head ? [head] : [];
+  for (const row of db().prepare("SELECT turn_id FROM direct_turn_inflight WHERE thread_id = ? ORDER BY started_at, turn_id").all(threadId) as Array<{ turn_id: string }>) {
+    if (row.turn_id === head?.id) continue;
+    const line = readMessage(threadId, row.turn_id);
+    if (line?.role === "user" && line.kind === "text") out.push(line);
+  }
+  return out;
+}
+
+
 /** The threads in flight (see writeActiveLeaf) whose branch head is still the person's own message, one row each; a row that no longer holds is dropped. */
 export function inflightDirectTurns(): Array<{ threadId: string; message: Message }> {
   const out: Array<{ threadId: string; message: Message }> = [];
-  for (const row of db().prepare("SELECT thread_id FROM direct_turn_inflight").all() as Array<{ thread_id: string }>) {
-    const leaf = db().prepare("SELECT m.seq AS seq, m.json AS json FROM thread_state s JOIN messages m ON m.thread_id = s.thread_id AND m.id = s.active_leaf_id WHERE s.thread_id = ? AND m.role = 'user' AND m.kind = 'text'").get(row.thread_id) as { json: string } | undefined;
+  for (const row of db().prepare("SELECT DISTINCT thread_id FROM direct_turn_inflight WHERE turn_id <> ''").all() as Array<{ thread_id: string }>) {
+    const [leaf] = trackedDirectTurnInputs(row.thread_id);
     if (!leaf) { db().prepare("DELETE FROM direct_turn_inflight WHERE thread_id = ?").run(row.thread_id); continue; }
-    out.push({ threadId: row.thread_id, message: rowToMessage(leaf) });
+    out.push({ threadId: row.thread_id, message: leaf });
   }
   return out;
 }
 /** Whether the one-time walk over thread_state (for a file that predates the in-flight table) has finished. */
 export function directTurnsWalked(): boolean { return readIndexState(db(), "direct_turns_walk").done === 1; }
-export function markDirectTurnsWalked(): void { backgroundMark("direct-turns-mark", d => writeIndexState(d, "direct_turns_walk", { done: 1, cursor: 0, skipped: 0 })); }
+export function markDirectTurnsWalked(): void {
+  backgroundMark("direct-turns-mark", () => transaction(d => {
+    writeIndexState(d, "direct_turns_walk", { done: 1, cursor: 0, skipped: 0 });
+    d.exec("DELETE FROM direct_turn_inflight WHERE turn_id = ''");
+  }, { busyMs: BACKGROUND_BUSY_MS, op: "direct-turns-mark" }));
+}
 /** A mark the boot recoveries write after listen (an autocommit statement): within the background budget. A held lock leaves the mark where it
  * was (the walks are resumable from the saved place, so the next slice or the next start writes it again); it is never a failure. */
 function backgroundMark(op: string, write: (database: DatabaseSync) => void): void {
@@ -1620,6 +1655,47 @@ export function toolCardSweepRange(high: number): { floor: number; top: number }
 }
 export function keepToolCardSweepRange(floor: number, top: number): void { backgroundMark("card-sweep-mark", d => writeIndexState(d, TOOL_CARD_SWEEP_MARK, { done: 1, cursor: floor, skipped: top })); }
 
+/** The run of a direct turn was given back (index.ts directRuns.onReleased) with `inputIds` its own lines, or Murage answered the person's line
+ * with no run at all (`inputIds` omitted: the caller checked no turn is live on the thread): if Murage's own line ends the thread, nothing more
+ * answers that turn, so it is no longer in flight. A newer line's turn (another turn_id) and a turn whose own line is still the end of its
+ * thread (nothing answered it: a line kept for the next start) stay tracked. */
+export function endDirectTurnTracking(threadId: string, inputIds?: readonly string[]): void {
+  if (inputIds && !inputIds.length) return;
+  // A row is kept only while its own line ends the thread (a reused line mid-thread is closed by its run's release).
+  db().prepare(`DELETE FROM direct_turn_inflight WHERE thread_id = ? AND (? IS NULL OR turn_id IN (SELECT value FROM json_each(?))) AND NOT EXISTS (SELECT 1 FROM thread_state s
+    WHERE s.thread_id = direct_turn_inflight.thread_id AND s.active_leaf_id = direct_turn_inflight.turn_id)`)
+    .run(threadId, inputIds ? 1 : null, JSON.stringify(inputIds ?? []));
+  const reused = reusedDirectTurns.get(threadId);
+  for (const id of inputIds ?? [...(reused ?? [])]) reused?.delete(id);
+  if (reused && !reused.size) reusedDirectTurns.delete(threadId);
+  if (!inputIds) return;
+  // Given back while its own line still ends the thread (a failed dispatch writes its error line after the release; a line kept for the next start
+  // writes none): the row stays, and a Murage line written after it ends the turn instead of keeping it (writeActiveLeaf).
+  const row = db().prepare("SELECT turn_id FROM direct_turn_inflight WHERE thread_id = ? AND turn_id IN (SELECT value FROM json_each(?))").get(threadId, JSON.stringify(inputIds)) as { turn_id: string } | undefined;
+  if (row) givenBackDirectTurns.set(threadId, row.turn_id);
+}
+/** thread -> its tracked turn whose run was given back with nothing after its line (endDirectTurnTracking); in memory: a restart ends every run. */
+const givenBackDirectTurns = new Map<string, string>();
+/** thread -> the lines a drain reused mid-thread whose runs are live (trackReusedDirectTurn); in memory: a restart ends every run. A newer
+ * person's line keeps their rows (writeActiveLeaf); the engine's output, their run's release or recovery ends them. */
+const reusedDirectTurns = new Map<string, Set<string>>();
+/** A drain runs a line already in the transcript again (steer-queue.ts drain, in the transaction that settles its send row "started"): the line is
+ * not the end of its thread, so it is tracked by its own id. */
+export function trackReusedDirectTurn(threadId: string, lineId: string): void {
+  if (!db().prepare("SELECT 1 FROM messages WHERE thread_id = ? AND id = ? AND role = 'user' AND kind = 'text'").get(threadId, lineId)) return;
+  db().prepare("INSERT OR IGNORE INTO direct_turn_inflight(thread_id, turn_id, started_at) VALUES (?, ?, ?)").run(threadId, lineId, Date.now());
+  const live = reusedDirectTurns.get(threadId) ?? new Set<string>();
+  live.add(lineId);
+  reusedDirectTurns.set(threadId, live);
+}
+/** A new run admitted for these lines (a line kept for the next start, started again): they are in flight again. */
+export function directTurnReadmitted(threadId: string, inputIds: readonly string[]): void {
+  const turn = givenBackDirectTurns.get(threadId);
+  if (turn !== undefined && inputIds.includes(turn)) givenBackDirectTurns.delete(threadId);
+}
+/** Recovery marked the turn interrupted (store.ts, in the transaction that withholds its input): it is no longer in flight. */
+export function endInterruptedDirectTurn(threadId: string): void { db().prepare("DELETE FROM direct_turn_inflight WHERE thread_id = ?").run(threadId); reusedDirectTurns.delete(threadId); }
+
 function writeActiveLeaf(threadId: string, leafId: string | null): void {
   db()
     .prepare(
@@ -1628,23 +1704,308 @@ function writeActiveLeaf(threadId: string, leafId: string | null): void {
     )
     .run(threadId, leafId);
   syncThreadSummary(db(), threadId);
-  // A direct turn is in flight while the visible end of its thread is the person's own message (written when the turn is admitted, removed when anything
-  // answers it): the boot sweep for interrupted turns reads this table alone.
-  db().prepare("DELETE FROM direct_turn_inflight WHERE thread_id = ?").run(threadId);
-  if (leafId) {
-    const leaf = db().prepare("SELECT at FROM messages WHERE thread_id = ? AND id = ? AND role = 'user' AND kind = 'text'").get(threadId, leafId) as { at: number } | undefined;
-    if (leaf) db().prepare("INSERT OR REPLACE INTO direct_turn_inflight(thread_id, turn_id, started_at) VALUES (?, ?, ?)").run(threadId, leafId, Number(leaf.at));
+}
+
+function updateDirectTurnInFlight(threadId: string, leafId: string | null): void {
+  // A direct turn is in flight from the person's message (written when the turn is admitted) until its engine answers, its run is given back
+  // (endDirectTurnTracking) or recovery marks it (endInterruptedDirectTurn): the boot sweep for interrupted turns reads this table alone. A line
+  // Murage writes in its own voice (murage-voice.ts) answers nothing, whenever and by whichever path it is written.
+  const givenBack = givenBackDirectTurns.get(threadId);
+  // One read of the new leaf: whether it is a Murage line, the owner's words that are no turn's input, or the person's text line.
+  const row = leafId ? db().prepare(
+    `SELECT m.at AS at, (m.role = 'bot' AND ${murageVoiceSql("m")}) AS voice, (m.role = 'user' AND COALESCE(json_extract(m.json, '$.notTurnInput'), 0) = 1) AS aside, ` +
+      "(m.role = 'user' AND m.kind = 'text') AS text FROM messages m WHERE m.thread_id = ? AND m.id = ?",
+  ).get(threadId, leafId) as { at: number; voice: number; aside: number; text: number } | undefined : undefined;
+  if (row?.voice) {
+    // A Murage line after a run given back with its own line last ends that turn (and only that one).
+    if (givenBack !== undefined) { givenBackDirectTurns.delete(threadId); db().prepare("DELETE FROM direct_turn_inflight WHERE thread_id = ? AND turn_id = ?").run(threadId, givenBack); }
+    return;
   }
+  // The owner's words that are no turn's input (notTurnInput) leave the tracking as it was.
+  if (row?.aside) return;
+  givenBackDirectTurns.delete(threadId);
+  const leaf = row?.text ? row : undefined;
+  // The person's newer line keeps the reused lines still running (their run takes it as a steer or runs after them); anything else ends them all.
+  const reused = leaf ? [...(reusedDirectTurns.get(threadId) ?? [])] : [];
+  if (!leaf) reusedDirectTurns.delete(threadId);
+  db().prepare("DELETE FROM direct_turn_inflight WHERE thread_id = ? AND turn_id NOT IN (SELECT value FROM json_each(?))").run(threadId, JSON.stringify(reused));
+  if (leaf) db().prepare("INSERT OR REPLACE INTO direct_turn_inflight(thread_id, turn_id, started_at) VALUES (?, ?, ?)").run(threadId, leafId, Number(leaf.at));
 }
 
 export function setActiveLeaf(threadId: string, leafId: string | null): void {
   transaction(database => {
     const previous = (database.prepare("SELECT active_leaf_id FROM thread_state WHERE thread_id=?").get(threadId) as { active_leaf_id: string | null } | undefined)?.active_leaf_id ?? null;
-    writeActiveLeaf(threadId,leafId); captureBranchChange(database,threadId,leafId,previous);
-    // a branch switch revokes the head it leaves (2.8)
-    if (typeof previous === "string" && previous && previous !== leafId) commitRevoke(database, { kind: "line", threadId, messageIds: [previous], cause: "branch-switch" });
+    writeActiveLeaf(threadId, leafId);
+    captureBranchChange(database, threadId, leafId, previous);
+    if (previous !== leafId) {
+      database.prepare("DELETE FROM direct_turn_inflight WHERE thread_id = ?").run(threadId);
+      reusedDirectTurns.delete(threadId);
+      givenBackDirectTurns.delete(threadId);
+      // Until the legacy walk finishes, an empty turn ID records an explicit selection across restarts.
+      if (leafId && !directTurnsWalked()) database.prepare("INSERT INTO direct_turn_inflight(thread_id, turn_id, started_at) VALUES (?, '', 0)").run(threadId);
+      // A branch switch revokes the head it leaves (2.8).
+      if (typeof previous === "string" && previous) commitRevoke(database, { kind: "line", threadId, messageIds: [previous], cause: "branch-switch" });
+    }
   });
 }
+
+/** The words a forget leaves in place of what it removed (DESIGN-MEMRAW-1025 section 6 step 2, decision D2). */
+export const FORGOTTEN_MARK = "[forgotten]";
+/** FORGET A PHRASE IN THE CHAT ITSELF (DESIGN-MEMRAW-1025 section 6 step 2, D2 ruled by MAIN 2026-11-30T10:29Z): every message of
+ * `threadIds` (null: every chat) whose text or stored JSON holds `phrase` exactly has it replaced by "[forgotten]", in one transaction
+ * with secure_delete on, so the old words are zeroed in the freed pages. The row, its id and its seq stay: the chat still reads in order.
+ * There is no chat-search index to sync (q1025-noindex removed it); the chat list's snippet is rebuilt in the same transaction. Owners: this function = q1025-memraw-forget; its callers = memcore/door.ts through
+ * Store.forgetPhraseInChats. Answers the changed rows' chats; past the rows that hold the phrase, only the rows of those chats that hold an
+ * action check are read (a reply's claims point into a rewritten piece of its turn, forgetInActionCheck). */
+/** ONLY SAID WORDS ARE REWRITTEN (Astra r4 passes 1-3: a denylist of reference keys can never be complete; a card's title/subtitle is
+ * hashed into its proposal digest, routine-requests.ts routineProposalDigest, so rewriting it made a confirmed routine refuse). The one
+ * place a person's words are stored as prose is a kind "text" row: its `text` (column and JSON) and its owner view `ownerText.text`/`raw`,
+ * whose `of` binds the view to the strict text and is bound again to the rewritten text (transcript-page.ts bindOwnerText), so the owner
+ * still reads their own view. Every other field (cards, tools, widgets, references, ids, labels, the removal row's removedText) is kept as is:
+ * a phrase left there stays, and "messages" stays in `pending`, so the answer never claims the chats are clean (DECISIONS R11). */
+/** Byte spans (UTF-8) of a text that a forget replaces: memory/forget-match.ts wordSpans for the asked words, or
+ *  memory/forgotten-phrases.ts forgottenPhraseSpans for a bot's forgotten list. One matcher (DESIGN-FORGETONE-1026 section 3). */
+export type ForgetSpans = (text: string) => ReadonlyArray<readonly [number, number]>;
+/** Where `spansOf` matches in `text`, as UTF-16 [start, end) pairs, left to right, never overlapping, never inside an attachment tag or an
+ *  earlier "[forgotten]" (a word of the mark itself is never matched again, so a retry does not grow it). */
+function forgottenAt(text: string, spansOf: ForgetSpans): Array<[number, number]> {
+  const bytes = spansOf(text);
+  if (!bytes.length) return [];
+  const unit: number[] = []; // byte offset -> UTF-16 offset, at every code point start and at the end
+  let byte = 0, index = 0;
+  for (const point of text) { unit[byte] = index; byte += Buffer.byteLength(point); index += point.length; }
+  unit[byte] = index;
+  const kept = attachmentTagSpans(text);
+  for (let i = text.indexOf(FORGOTTEN_MARK); i >= 0; i = text.indexOf(FORGOTTEN_MARK, i + FORGOTTEN_MARK.length)) kept.push([i, i + FORGOTTEN_MARK.length]);
+  const out: Array<[number, number]> = [];
+  for (const [startByte, endByte] of bytes) {
+    const start = unit[startByte], end = unit[endByte];
+    if (start === undefined || end === undefined || end <= start) continue;
+    if (kept.some(([a, b]) => start < b && end > a)) continue;
+    if (out.length && start < out[out.length - 1]![1]) continue;
+    out.push([start, end]);
+  }
+  return out;
+}
+/** `text` with the spans `at` replaced by "[forgotten]". */
+function forgetInProse(text: string, at: ReadonlyArray<readonly [number, number]>): string {
+  let out = "", from = 0;
+  for (const [start, end] of at) { out += text.slice(from, start) + FORGOTTEN_MARK; from = end; }
+  return from ? out + text.slice(from) : text;
+}
+function finishProse(text: string, masked: string, peers: MentionPeers): string {
+  let line = inertMaskedLine(text, masked, peers);
+  if (line === masked) return line;
+  // A full-width at-sign inside an attachment path would point to a different file.
+  for (const [start, end] of attachmentTagSpans(masked)) line = line.slice(0, start) + masked.slice(start, end) + line.slice(end);
+  return line;
+}
+/** A said line with the matched words replaced. A line stored in the JSON layout of 1.0.25 and before ("Answers (JSON):" and a list of
+ *  [question, answer] pairs, shared/questions.ts ANSWERS_JSON_PREFIX) is matched on its decoded words, never on the raw JSON (where a
+ *  line break is a backslash and an "n" glued to the next word), and written back as the same valid JSON (MC63 H103 v4). */
+export function forgetInLine(text: string, spansOf: ForgetSpans, peers: MentionPeers = []): string {
+  const prose = (value: string) => forgetInProse(value, forgottenAt(value, spansOf));
+  const original = answersJsonPairs(text);
+  if (original) {
+    const next = original.map(pair => pair.map(prose));
+    if (JSON.stringify(next) === JSON.stringify(original)) return text;
+    // Decoded readers see real line breaks. Routing sees the serialized line, where even an unchanged escape can become @.
+    const values = next.map((pair, i) => pair.map((value, j) => finishProse(original[i]![j]!, value, peers)));
+    let serialized = ANSWERS_JSON_PREFIX + JSON.stringify(values);
+    // A JSON escape keeps the file name exact for the decoder without making it a routing instruction.
+    if (serialized.includes("@") && serialized.includes("<attached-")) {
+      for (const pair of values) for (const value of pair) for (const [start, end] of attachmentTagSpans(value)) {
+        const tag = JSON.stringify(value.slice(start, end)).slice(1, -1);
+        if (tag.includes("@")) serialized = serialized.replaceAll(tag, () => tag.replaceAll("@", "\\u0040"));
+      }
+    }
+    return inertMaskedLine(text, serialized, peers);
+  }
+  return finishProse(text, prose(text), peers);
+}
+/** A question record's answer (decision/implementation.ts answerQuestionReply, a card's claim): its message and each answer's own words
+ *  and labels rewritten as a said line, so an open question completed after a Forget composes its line from what is left. */
+function forgetInQuestionAnswer(answer: unknown, line: (text: string) => string): unknown {
+  if (!answer || typeof answer !== "object" || Array.isArray(answer)) return answer;
+  const row = answer as Record<string, unknown>, out: Record<string, unknown> = { ...row };
+  if (typeof row.message === "string") out.message = line(row.message);
+  if (typeof row.nextPrompt === "string") out.nextPrompt = line(row.nextPrompt);
+  if (Array.isArray(row.answers)) out.answers = row.answers.map(item => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+    const part = item as Record<string, unknown>;
+    if (typeof part.id === "string" && Array.isArray(part.selected) && part.selected.every(label => typeof label === "string")
+      && (part.other === undefined || typeof part.other === "string")) {
+      return { ...part, ...maskQuestionAnswer({ id: part.id, selected: part.selected, other: part.other }, line) };
+    }
+    return { ...part, ...(typeof part.other === "string" ? { other: line(part.other) } : {}), ...(Array.isArray(part.selected) ? { selected: part.selected.map(label => typeof label === "string" ? line(label) : label) } : {}) };
+  });
+  return out;
+}
+
+/** The queue keeps the words until a transcript line has them. Its replacements keep the same answer. Returns the rows it read (the
+ *  owner-sends place leaves them to this rule). */
+function forgetInQuestionSends(database: DatabaseSync, line: (text: string) => string, threadIds: readonly string[] | null, changed: Set<number> = new Set()): Set<number> {
+  const table = database.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?");
+  if (!table.get("owner_sends")) return new Set();
+  const parents = table.get("send_actions") && table.get("send_attempts") ? `
+    UNION
+    SELECT linked.seq, linked.thread_id, prior.send_id FROM linked
+    JOIN send_actions action ON action.thread_id=linked.thread_id AND action.replacement_send_id=linked.send_id
+    JOIN send_attempts prior ON prior.thread_id=linked.thread_id AND prior.attempt_id=action.target_attempt_id` : "";
+  const sends = database.prepare(`WITH RECURSIVE linked(seq, thread_id, send_id) AS (
+    SELECT seq, thread_id, send_id FROM owner_sends WHERE (text<>'' OR prompt IS NOT NULL)
+    ${threadIds ? "AND thread_id IN (SELECT value FROM json_each(?))" : ""}${parents}
+  )
+  SELECT seq, text, prompt FROM owner_sends WHERE seq IN (
+    SELECT linked.seq FROM linked WHERE EXISTS (
+      SELECT 1 FROM approval_records r WHERE r.thread_id=linked.thread_id AND r.why='question'
+      AND (linked.send_id='ask-'||r.chat_message_id
+        OR linked.send_id=json_extract(CASE WHEN json_valid(r.evidence) THEN r.evidence END,'$.typedSend.press')
+        OR linked.send_id=json_extract(CASE WHEN json_valid(r.answer) THEN r.answer END,'$.finalPress')
+        OR EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(r.evidence) THEN r.evidence END,'$.presses') WHERE value=linked.send_id))
+    ) OR EXISTS (
+      SELECT 1 FROM messages m WHERE m.thread_id=linked.thread_id AND m.kind='options' AND m.id=substr(linked.send_id,5)
+      AND linked.send_id='ask-'||m.id AND json_valid(m.json) AND json_extract(m.json,'$.card.sendId')=linked.send_id
+    )
+  )`).all(...(threadIds ? [JSON.stringify(threadIds)] : [])) as Array<{ seq: number; text: string | null; prompt: string | null }>;
+  const write = database.prepare("UPDATE owner_sends SET text=?, prompt=? WHERE seq=?");
+  for (const row of sends) {
+    const text = row.text === null ? null : line(row.text);
+    const prompt = row.prompt === null ? null : line(row.prompt);
+    if (text !== row.text || prompt !== row.prompt) { write.run(text, prompt, row.seq); changed.add(row.seq); }
+  }
+  return new Set(sends.map(row => row.seq));
+}
+/** An offset into `text` moved to the same place in the rewritten prose; an offset inside a replaced span goes to the mark's
+ * start (`end` false) or end (`end` true), so a span that held part of the words holds the whole mark. */
+function forgottenOffset(offset: number, at: ReadonlyArray<readonly [number, number]>, end: boolean): number {
+  let moved = offset;
+  for (const [start, stop] of at) {
+    if (start >= offset || (!end && stop > offset)) { if (start < offset) moved -= offset - start; break; }
+    if (stop > offset) { moved += start + FORGOTTEN_MARK.length - offset; break; }
+    moved += FORGOTTEN_MARK.length - (stop - start);
+  }
+  return moved;
+}
+/** A reply's action check after its pieces were rewritten (Opus r5 Medium; the claim's words are the reply's own words): each claim
+ * whose piece (pieceId, else the reply itself) was rewritten gets its span moved and its words cut again from the rewritten piece, so
+ * the sidebar's sentence and words read the rewritten text and the words are not kept in a claim. A claim of a piece not rewritten keeps
+ * its span and has the words replaced in its own text. The check's state is kept: a flagged reply stays held. */
+function forgetInActionCheck(message: Record<string, unknown>, threadId: string, spansOf: ForgetSpans, peers: MentionPeers, before: ReadonlyMap<string, string>, after: ReadonlyMap<string, string>): Record<string, unknown> {
+  const check = message.actionCheck as { claims?: unknown } | undefined;
+  if (!check || typeof check !== "object" || !Array.isArray(check.claims)) return message;
+  const claims = check.claims.map(item => {
+    if (!item || typeof item !== "object") return item;
+    const claim = item as Record<string, unknown>, piece = `${threadId}\n${typeof claim.pieceId === "string" ? claim.pieceId : String(message.id)}`;
+    const old = before.get(piece), now = after.get(piece), span = claim.span;
+    if (old !== undefined && now !== undefined && Array.isArray(span) && span.length === 2 && typeof span[0] === "number" && typeof span[1] === "number") {
+      const at = forgottenAt(old, spansOf), moved: [number, number] = [forgottenOffset(span[0], at, false), forgottenOffset(span[1], at, true)];
+      return { ...claim, span: moved, ...(typeof claim.text === "string" ? { text: now.slice(...moved) } : {}) };
+    }
+    return typeof claim.text === "string" ? { ...claim, text: finishProse(claim.text, forgetInProse(claim.text, forgottenAt(claim.text, spansOf)), peers) } : claim;
+  });
+  return { ...message, actionCheck: { ...check, claims } };
+}
+/** The stored message with the matched words replaced in its said words only (see above); the same object when nothing said holds them. */
+function forgetInSaid(message: unknown, prose: (text: string) => string): unknown {
+  if (!message || typeof message !== "object" || Array.isArray(message)) return message;
+  const row = message as Record<string, unknown>;
+  if (row.kind !== "text" || row.sealed === true) return message;
+  const out: Record<string, unknown> = { ...row };
+  if (typeof row.text === "string") out.text = prose(row.text);
+  const view = row.ownerText;
+  if (view && typeof view === "object" && !Array.isArray(view)) {
+    const owner = view as Record<string, unknown>, next: Record<string, unknown> = { ...owner };
+    if (typeof owner.text === "string") next.text = prose(owner.text);
+    if (typeof owner.raw === "string") next.raw = prose(owner.raw);
+    // a view bound to the old strict text is bound to the new one; a view already unbound stays unbound
+    if (typeof row.text === "string" && owner.of === bindOwnerText(row.text)) next.of = bindOwnerText(out.text as string);
+    out.ownerText = next;
+  }
+  return out;
+}
+/** Every kind "text" row of `threadIds` (null: every chat) is read once, with no SQL text filter (forget-match folds in JS only). A Forget
+ *  never rewrites what the owner sees (Sean's locked sentence, DESIGN-FORGET-FENCE-1216 ADDENDUM 2 item 1): the chat lines, card answers,
+ *  question answers, summary and titles stay byte-identical. Every row the old rewrite touched (a said line holding the words, a reply
+ *  whose action check points into one, a card whose answers hold them, the message of a question answer holding them) and every chat or
+ *  card whose title holds them (`titles`) is recorded by id instead, in this transaction (forget-refs.ts), and every engine reader leaves
+ *  them out (forgottenForEngine). Engine-bound copies are still scrubbed here: a waiting send, its prompt and fingerprint (owner-sends),
+ *  a waiting question send, and a question answer's next prompt. `threads`: the chats with a new ref (their memory windows are re-cut). */
+export function forgetSpansInMessages(spansOf: ForgetSpans, threadIds: readonly string[] | null, peers: MentionPeers = [], titles: readonly { kind: "chat" | "card"; threadId: string; id: string; title: string }[] = []): { messages: number; threads: string[]; records: string[] } {
+  const line = (text: string) => forgetInLine(text, spansOf, peers);
+  const done = transaction(database => {
+    noteProjectForget(database, threadIds === null ? text => forgottenAt(text, spansOf).length > 0 : undefined);
+    const texts = database.prepare(`SELECT rowid AS position, thread_id, id, text, json FROM messages WHERE json_valid(json) AND json_extract(json,'$.kind')='text'${threadIds ? " AND thread_id IN (SELECT value FROM json_each(?))" : ""}`)
+      .all(...(threadIds ? [JSON.stringify(threadIds)] : [])) as Array<{ position: number; thread_id: string; id: string; text: string | null; json: string }>;
+    const found = texts.filter(row => (row.text !== null && line(row.text) !== row.text) || JSON.stringify(forgetInSaid(storedRowBytes(row.json), line)) !== JSON.stringify(storedRowBytes(row.json)));
+    // the said text of each piece before and after, by chat and message id, for the action checks that point into it and for the waiting
+    // sends of those lines (owner-sends carry); computed only, never written to the owner's rows
+    const before = new Map<string, string>(), after = new Map<string, string>();
+    for (const row of found) {
+      const parsed = storedRowBytes(row.json) as { id?: unknown; text?: unknown };
+      const said = forgetInSaid(parsed, line) as { text?: unknown };
+      if (typeof parsed.id === "string" && typeof parsed.text === "string" && said.text !== parsed.text) { before.set(`${row.thread_id}\n${parsed.id}`, parsed.text); after.set(`${row.thread_id}\n${parsed.id}`, said.text as string); }
+    }
+    // a reply whose own words lack the words still holds a check into a forgotten piece of its turn: it is read too
+    const seen = new Set(found.map(row => row.position));
+    const checks = before.size === 0 ? [] : (database.prepare("SELECT rowid AS position, thread_id, id, text, json FROM messages WHERE thread_id IN (SELECT value FROM json_each(?)) AND json_valid(json) AND json_type(json,'$.actionCheck.claims')='array'")
+      .all(JSON.stringify([...new Set(found.map(row => row.thread_id))])) as Array<{ position: number; thread_id: string; id: string; text: string | null; json: string }>).filter(row => !seen.has(row.position));
+    markProjectDerivedStale(database, found.map(row => row.id));
+    const refs: ForgetRef[] = [];
+    for (const row of [...found, ...checks]) {
+      const parsed: unknown = storedRowBytes(row.json), rewritten = forgetInSaid(parsed, line);
+      const redacted = JSON.stringify(rewritten && typeof rewritten === "object" && !Array.isArray(rewritten) ? forgetInActionCheck(rewritten as Record<string, unknown>, row.thread_id, spansOf, peers, before, after) : rewritten);
+      const prose = (parsed as { kind?: unknown; sealed?: unknown } | null)?.kind === "text" && (parsed as { sealed?: unknown }).sealed !== true;
+      // the words only outside said words (a key, a reference, a card) are nothing said: such a row is not recorded, as it was not rewritten
+      if (redacted === JSON.stringify(parsed) && (row.text === null || !prose || line(row.text) === row.text)) continue;
+      refs.push({ kind: "message", threadId: row.thread_id, id: row.id });
+    }
+    // a question card's own copy of its answers (card.answers in the message's JSON, written with the owner's line: index.ts card press,
+    // decision/answer-as-send.ts): the card row is recorded when an answer holds the words; its answers stay as the owner gave them
+    const cards = database.prepare(`SELECT thread_id, id, json FROM messages WHERE json_valid(json) AND json_type(json,'$.card.answers')='array'${threadIds ? " AND thread_id IN (SELECT value FROM json_each(?))" : ""}`)
+      .all(...(threadIds ? [JSON.stringify(threadIds)] : [])) as Array<{ thread_id: string; id: string; json: string }>;
+    for (const row of cards) {
+      const parsed = storedRowBytes(row.json) as { card: Record<string, unknown> };
+      const answers = (forgetInQuestionAnswer({ answers: parsed.card.answers }, line) as { answers: unknown }).answers;
+      if (JSON.stringify(answers) !== JSON.stringify(parsed.card.answers)) refs.push({ kind: "message", threadId: row.thread_id, id: row.id });
+    }
+    // the answers waiting in a question (open, or settled and read again) are said words too (MC63 H103 v4 rule 3): the question's message
+    // is recorded; only the answer's next prompt (engine input, never shown to the owner) is scrubbed
+    const records: string[] = [];
+    let questionSends: ReadonlySet<number> = new Set();
+    // G1 (fenceg1 row 22): the question rows this Forget rewrote; the owner-sends place holds them as it holds any other send
+    const questionChanged = new Set<number>();
+    if (database.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='approval_records'").get()) {
+      questionSends = forgetInQuestionSends(database, line, threadIds, questionChanged);
+      const answered = database.prepare(`SELECT id, thread_id, chat_message_id, answer FROM approval_records WHERE why='question' AND json_valid(answer)${threadIds ? " AND thread_id IN (SELECT value FROM json_each(?))" : ""}`)
+        .all(...(threadIds ? [JSON.stringify(threadIds)] : [])) as Array<{ id: string; thread_id: string; chat_message_id: string | null; answer: string }>;
+      const rewrite = database.prepare("UPDATE approval_records SET answer=? WHERE id=?");
+      for (const row of answered) {
+        const answer = storedRecordAnswer(row);
+        if (JSON.stringify(forgetInQuestionAnswer(answer, line)) === JSON.stringify(answer)) continue;
+        if (row.chat_message_id) refs.push({ kind: "message", threadId: row.thread_id, id: row.chat_message_id });
+        const held = answer as { nextPrompt?: unknown } | null;
+        if (held && typeof held === "object" && typeof held.nextPrompt === "string" && line(held.nextPrompt) !== held.nextPrompt) {
+          rewrite.run(JSON.stringify({ ...held, nextPrompt: line(held.nextPrompt) }), row.id);
+          records.push(row.id);
+        }
+      }
+    }
+    // the chats and cards whose title holds the words (the chat-names place's MATCH, ADDENDUM 4 item 2): recorded, never renamed
+    for (const named of titles) if ((threadIds === null || threadIds.includes(named.threadId)) && line(named.title) !== named.title) refs.push({ kind: named.kind, threadId: named.threadId, id: named.id });
+    recordForgetRefs(database, refs);
+    const threads = new Set(refs.map(ref => ref.threadId));
+    // the other places beside the lines (memory/forget-words-places.ts), in this transaction with the same `line`: a line waiting in
+    // owner_sends, its prompt and its fingerprint (DESIGN-liveforget.md place 2)
+    for (const place of WORDS_FORGET_PLACES) if (place.scope === "messages-db" && place.carry) place.carry(database, line, threadIds, { lines: after, questionSends, questionChanged });
+    return { messages: new Set(refs.filter(ref => ref.kind === "message").map(ref => `${ref.threadId}\n${ref.id}`)).size, threads: [...threads], records };
+  });
+  // 1.0.26 capture: every window of a chat the forget named goes (secure-delete + truncate), then is re-cut through the read filter
+  chatWindowsPurged(done.threads);
+  return done;
+}
+/** The asked words (memory/forget-match.ts: whole word, folded) in the chats of `threadIds`. */
+export const forgetWordsInMessages = (words: readonly string[], threadIds: readonly string[] | null, peers: MentionPeers, titles: Parameters<typeof forgetSpansInMessages>[3] = []) => forgetSpansInMessages(text => wordSpans(text, words), threadIds, peers, titles);
 
 export function deleteThread(threadId: string): void {
   transaction(database => {
@@ -1653,10 +2014,9 @@ export function deleteThread(threadId: string): void {
     captureThreadDeletion(database,threadId);
     // the durable proof that the OWNER deleted this conversation, committed with its rows (owner-deletions.ts)
     recordOwnerDeletion(database, threadId);
-    dropThreadSearchRows(database, threadId); // one fixed-size intent in this transaction
     database.prepare("DELETE FROM messages WHERE thread_id=?").run(threadId);
-    database.prepare("DELETE FROM mailbox_sealed_rows WHERE thread_id=?").run(threadId);
-    database.prepare("UPDATE mailbox_sealed_threads SET state='deleted', cursor=0 WHERE thread_id=?").run(threadId);
+    // the Forget refs naming this chat, its lines and cards leave only with it (forget-refs.ts)
+    dropForgetRefs(database, threadId);
     lowerSweepMarks(database);
     setupFactsCache(database).forget(threadId);
     deleteFolderTrustActivity(database, threadId);
@@ -1664,6 +2024,11 @@ export function deleteThread(threadId: string): void {
     database.prepare("DELETE FROM open_card WHERE thread_id=?").run(threadId);
     database.prepare("DELETE FROM browser_check_pending WHERE thread_id=?").run(threadId);
     database.prepare("DELETE FROM keyed_card WHERE thread_id=?").run(threadId);
+    // L5H lifecycle: an app-origin thread's origin row and turn rows leave only with the thread itself (a deleted thread runs no turn)
+    if (database.prepare("SELECT 1 AS x FROM sqlite_master WHERE type='table' AND name='app_origin_threads'").get()) {
+      database.prepare("DELETE FROM app_event_turns WHERE thread_id=?").run(threadId);
+      database.prepare("DELETE FROM app_origin_threads WHERE thread_id=?").run(threadId);
+    }
     database.prepare("DELETE FROM turn_first WHERE thread_id=?").run(threadId);
     forgetThread(database, threadId);
     database.prepare("DELETE FROM message_image WHERE thread_id=?").run(threadId);
@@ -1671,6 +2036,10 @@ export function deleteThread(threadId: string): void {
     // the owner's sends for this conversation go with it (the words of a waiting or unconfirmed one live there)
     initializeOwnerSends(database);
     database.prepare("DELETE FROM owner_sends WHERE thread_id=?").run(threadId);
+    if (database.prepare("SELECT 1 FROM sqlite_schema WHERE name='approval_records' AND type='table'").get()) {
+      database.prepare(`UPDATE approval_records SET answer=json_remove(answer,'$.nextPrompt')
+        WHERE thread_id=? AND why='question' AND json_valid(answer) AND json_type(answer,'$.nextPrompt') IS NOT NULL`).run(threadId);
+    }
     database.prepare("DELETE FROM turn_cleanup_owed WHERE thread_id=? AND kind='publication' AND status='owner_stop'").run(threadId);
     // ...with their spoken-reply prompt markers (D24-SPEECH-RETENTION design r5.1 P)
     deleteSpeechSendMarkers(database, threadId, "thread");
@@ -1679,6 +2048,11 @@ export function deleteThread(threadId: string): void {
     bumpMessagesVersion();
     noteThreadChanged(threadId);
   });
+  // 1.0.26 capture: the chat's windows go with it (memcore/chat-windows.ts)
+  chatWindowsPurged([threadId]);
+  // H104 (1) M4: the chat's memory server name goes with it
+  forgetFuigoMemoryAlias(threadId);
+  forgetFuigoRoutedHome(threadId);
   closeThreadTurns(threadId);
 }
 
@@ -1699,12 +2073,9 @@ export interface SearchHit {
 }
 
 /** Case-insensitive substring search over text messages, newest first.
- * Queries of three or more characters ask the trigram index
- * (message-search-index.ts) for candidate rows, then check each with the same
- * LIKE the search has always used, so the index can narrow a search but never
- * add a hit. Shorter queries (1-2 characters, which includes most CJK words),
- * and any handle whose index is not known complete, scan with LIKE. Either
- * way the result is the rows the scan would return.
+ * There is no index (1.0.25, search-removal.ts): every query walks a bounded
+ * newest-first window of rows with the same LIKE the search has always used,
+ * and says partial with a cursor when rows are left.
  *
  * LIKE is ASCII-case-insensitive on both sides, so the old `lower(text)` is
  * redundant (it was ASCII-only too) and is gone. Only the final page of rows
@@ -1726,11 +2097,9 @@ export interface SearchHit {
  *   Scoping happens **inside** the SQL so `LIMIT` counts rows the caller can
  *   actually see. A post-filter applied to the rows this returns would cut a
  *   full page down to a short one, and can return zero while matches exist. */
-/** The bounded newest window a short or pre-index query is answered from. Never a full-table LIKE on the loop. */
+/** The most rows one search request looks at. Never a full-table LIKE on the loop. */
 export const SHORT_QUERY_WINDOW = 4000;
-/** The most trigram index matches one search examines, in scope or not. A common word matches thousands of rows; the newest-inserted of them
- * answer the search and the result is marked partial when more existed, so the cost no longer grows with how often the word was said, nor with
- * how many matches sit outside the scope. A scope of a few threads whose matches lie past the cap is answered by walking those threads instead. */
+/** The page size the grouped chat search asks for (it was the trigram cap; the window above bounds the work). */
 export const TRIGRAM_CANDIDATE_CAP = 2000;
 /** Candidates verified per statement. */
 export const SEARCH_CHUNK = 200;
@@ -1740,9 +2109,6 @@ export const WINDOW_CHUNK = 500;
  * the workspace) walks the newest rows of the whole table through the at index and applies the scope in the verify: one chunk is then
  * WINDOW_CHUNK index entries whatever the scope, and the window counts rows looked at, in scope or not (the answer says partial when rows are left). */
 export const SCOPED_WINDOW_THREADS = 8;
-/** The most at-index entries an unscoped trigram search walks to put its candidates in time order (about 80 covering-index pages); the
- * candidates not reached by then are read by rowid instead. */
-export const CANDIDATE_WALK_ROWS = 20_000;
 
 /** The reader a non-owner search answers: no bot of the roster (so no partition of one), read through the door as a bot reads, under no
  * turn audience (content checks only). */
@@ -1814,8 +2180,11 @@ export function searchMessagesWithMeta(
   before?: number,
   beforeRowid?: number,
   groupedWalk?: { budget: number; walked: number; position?: { at: number; rowid: number } },
-): { hits: SearchHit[]; partial: boolean } {
+): { hits: SearchHit[]; partial: boolean; position?: RowPosition } {
   let partial = false;
+  /** The last row the window looked at when it stopped with rows left: every newer row was examined, so a caller continues from here
+   * even when the window held no hit (MAIN-RULING n4:12699 H1). */
+  let position: RowPosition | undefined;
   const needle = query.trim().toLowerCase();
   if (!needle) return { hits: [], partial };
   const threadIds = typeof threads === "string" ? [threads] : threads;
@@ -1863,7 +2232,7 @@ export function searchMessagesWithMeta(
     if (ids.length === 0) return [];
     const rows = handle.prepare(
       "SELECT m.thread_id, m.id, m.at, m.role, m.kind, m.text, json_extract(m.json, '$.tool.name') AS tool_name, json_extract(m.json, '$.from.name') AS from_name, m.rowid AS rid" +
-      `${audience.owner && !audience.rendered ? "" : ", m.seq AS seq, m.json AS json"} FROM json_each(?) c CROSS JOIN messages m ON m.rowid = c.value WHERE ${scope}${verify}${withheld}${forgotten}${beforeSql} AND NOT EXISTS (SELECT 1 FROM mailbox_sealed_threads s WHERE s.thread_id = m.thread_id)`,
+      `${audience.owner && !audience.rendered ? "" : ", m.seq AS seq, m.json AS json"} FROM json_each(?) c CROSS JOIN messages m ON m.rowid = c.value WHERE ${scope}${verify}${withheld}${forgotten}${beforeSql}`,
     ).all(JSON.stringify(ids), ...scopeParams, ...verifyParams(), ...beforeParams) as unknown as Array<SearchRow & { seq?: number | null; json?: string }>;
     // a `judge: "door"` caller (thread recall) runs the same door over every hit itself, so it can count what it holds back (checking,
     // could not be judged, partial); judged here too, those rows would vanish uncounted
@@ -1889,60 +2258,10 @@ export function searchMessagesWithMeta(
       verified.push(...verifyChunk(got.map(row => row.rowid)));
       if (verified.length || !got.length || groupedWalk.walked === budget) { partial = walk.more(); break; }
     }
-  } else if ([...needle].length >= MIN_INDEXED_QUERY_CODEPOINTS) {
-    const candidates = readMessageSearchCandidates(handle, trigramQuery(needle), TRIGRAM_CANDIDATE_CAP);
-    partial = candidates.partial;
-    if (!threadIds) verifyNewestCandidates(candidates.rowids);
-    else {
-      // Scope probes on main follow the already-capped search.db snapshot.
-      // Missing live rows still consumed their candidate slot before this probe.
-      const rows = handle.prepare(
-        "SELECT m.rowid AS rowid,m.at AS at,m.thread_id IN (SELECT value FROM json_each(?)) AS ok " +
-        "FROM json_each(?) c CROSS JOIN messages m ON m.rowid=c.value",
-      ).all(...scopeParams, JSON.stringify(candidates.rowids)) as Array<{ rowid: number; at: number; ok: number }>;
-      const scoped = rows.filter(row => row.ok && (before === undefined || row.at < before || row.at === before && beforeRowid !== undefined && row.rowid < beforeRowid));
-      scoped.sort((x,y) => y.at-x.at || y.rowid-x.rowid);
-      for (let i=0; i<scoped.length && !enough(); i+=SEARCH_CHUNK) verified.push(...verifyChunk(scoped.slice(i,i+SEARCH_CHUNK).map(row => row.rowid)));
-    }
   } else walkWindow(perThread);
   if (enough()) partial = true;
 
-  /** The candidates (index matches, newest-inserted first) verified in result order, (at DESC, rowid DESC), until one hit more than the page.
-   * A handful is verified directly: the verify reads those rows anyway and the page is sorted afterwards. More than a verify chunk are put in
-   * order by walking the at index newest first (a covering index, about 250 entries a page) and picking the candidates out as they pass, so a
-   * common word costs the index pages down to its newest page of hits plus the rows verified, never a row read per candidate. The walk is
-   * bounded (CANDIDATE_WALK_ROWS); candidates it has not reached by then are read for their timestamps as before (at most the cap), and they
-   * all sort after everything the walk handed out, so the order is exact either way. */
-  function verifyNewestCandidates(candidates: number[]): void {
-    if (candidates.length <= SEARCH_CHUNK) { verified.push(...verifyChunk(candidates)); return; }
-    const unseen = new Set(candidates);
-    const walk = mergeNewestFirst([newestFirst(handle, "messages m INDEXED BY messages_at", "", [], WINDOW_CHUNK, before, beforeRowid)]);
-    const pending: number[] = [];
-    // verify what the walk has picked out once it can fill the rest of the page, a chunk at a time
-    const flush = (all: boolean) => {
-      while (pending.length > 0 && !enough() && (all || pending.length >= Math.min(SEARCH_CHUNK, limit + 1 - verified.length))) {
-        verified.push(...verifyChunk(pending.splice(0, SEARCH_CHUNK)));
-      }
-    };
-    let walked = 0;
-    while (unseen.size > 0 && !enough() && walked < CANDIDATE_WALK_ROWS) {
-      const got = walk.take(WINDOW_CHUNK);
-      walked += got.length;
-      for (const row of got) if (unseen.delete(row.rowid)) pending.push(row.rowid);
-      flush(false);
-      // the index ran out: a candidate it never named has no message left (its row is gone), so nothing is left to read
-      if (got.length < WINDOW_CHUNK) unseen.clear();
-    }
-    flush(true);
-    if (enough() || unseen.size === 0) return;
-    const rest = handle.prepare("SELECT c.value AS rowid, m.at AS at FROM json_each(?) c CROSS JOIN messages m ON m.rowid = c.value")
-      .all(JSON.stringify([...unseen])) as Array<{ rowid: number; at: number }>;
-    rest.sort((x, y) => y.at - x.at || y.rowid - x.rowid);
-    for (let i = 0; i < rest.length && !enough(); i += SEARCH_CHUNK) verified.push(...verifyChunk(rest.slice(i, i + SEARCH_CHUNK).map((row) => row.rowid)));
-  }
-
-  /** Short queries, no usable index, or a few threads whose matches lie past the trigram cap: newest-first chunks
-   * from a bounded window, never a scan of the whole table on the event loop. Stopping with one hit over the page is exact (the order is total).
+  /** Every query: newest-first chunks from a bounded window, never a scan of the whole table on the event loop. Stopping with one hit over the page is exact (the order is total).
    * Running out of rows first is a complete answer; reaching the window with rows left over is partial. A scope of a few threads walks each
    * thread's text and activity rows through the (kind, thread_id, at) index; any other search walks the whole table's newest rows through the at
    * index and the verify's probes check the scope (the window then counts rows looked at, in scope or not). */
@@ -1959,7 +2278,7 @@ export function searchMessagesWithMeta(
       if (enough()) return;
       // A short chunk means every row the walk could reach has been looked at: the answer is complete, however small (a new install).
       if (got.length < WINDOW_CHUNK) return;
-      if (looked >= SHORT_QUERY_WINDOW) { partial = next.more(); return; }
+      if (looked >= SHORT_QUERY_WINDOW) { partial = next.more(); if (partial && got.length) position = { at: got[got.length - 1]!.at, rowid: got[got.length - 1]!.rowid }; return; }
     }
   }
   const rows = page();
@@ -1988,7 +2307,7 @@ export function searchMessagesWithMeta(
       ...(row.from_name ? { from: row.from_name } : {}),
     };
   });
-  return { hits, partial };
+  return position ? { hits, partial, position } : { hits, partial };
 }
 
 interface RowPosition { rowid: number; at: number }
@@ -2065,25 +2384,87 @@ export function closeMessageDb(): void {
   closeDatabase();
 }
 
+/** Shutdown only: closes the handle and keeps it closed (a later database() refuses instead of reopening the file). */
+export function closeMessageDbForShutdown(): void {
+  closeDatabaseForShutdown();
+}
+
 /** Every thread whose messages mention this stored attachment name (a bare
  * generated filename such as `<uuid>.png`). A bare name carries no LIKE
  * wildcards, and anything else matches nothing. Used to decide whether a
- * paired phone may be shown an image (attachment-access.ts). */
-export function threadsReferencingAttachment(name: string): string[] {
+ * paired phone may be shown an image (attachment-access.ts).
+ * `remote` is the paired phone's or the browser door's request: its work must not grow with history, so a name that is not
+ * `<uuid>.<ext>` (no build stores one: attachments.ts uploadId is a UUID) answers [] at once instead of reading every message.
+ * The desktop's own callers (an upload retry) keep the full read for such a name. */
+export function threadsReferencingAttachment(name: string, opts: { remote?: boolean } = {}): string[] {
   if (!/^[A-Za-z0-9-]+\.(png|jpg|jpeg|gif|webp)$/.test(name)) return [];
+  if (opts.remote && !STORED_ATTACHMENT_NAME.test(name)) return [];
   // LIKE narrows the rows; the shared reference definition decides (a name that only
   // appears inside a longer filename-shaped token is not a reference, for adoption or here).
-  const rows = db().prepare("SELECT thread_id, seq, json FROM messages WHERE json LIKE ?").iterate(`%${name}%`) as Iterable<{ thread_id: string; json: string }>;
+  const rows = (indexedAttachmentRows(name, opts.remote === true) ?? db().prepare("SELECT thread_id, seq, json FROM messages WHERE json LIKE ?").iterate(`%${name}%`)) as Iterable<{ thread_id: string; json: string }>;
   const threads = new Set<string>();
   for (const row of rows) if (!threads.has(row.thread_id) && messageJsonReferences(row.json, name)) threads.add(row.thread_id);
   return [...threads];
+}
+
+/** The rows that may reference a stored `<uuid>.<ext>` name, read through the attachment-name index (trackAttachmentNames) instead of
+ * every message: each phone image GET asks this three times. The indexer holds a reference under the prefix `<uuid>.` (whatever letters or
+ * digits follow it), except where its match for an earlier `<other uuid>.` took the first characters of this uuid as its extension: right
+ * after that dot, or after a picture extension there (`<a>.<uuid>.png`, `<a>.png<uuid>.png`). Those are 42-character names with one of six
+ * extensions, found in tailPointers. Null (the caller reads every row) for a name of another shape, which the index does not hold, and
+ * until the index backfill has reached every row (a remote caller then reads what the index holds, never every row). */
+function indexedAttachmentRows(name: string, remote: boolean): Array<{ thread_id: string; json: string }> | null {
+  const key = name.toLowerCase();
+  if (!STORED_ATTACHMENT_NAME.test(key)) return null;
+  const database = db();
+  // Until the backfill has reached every row a remote request answers from what the index holds (every row written since the table existed, and
+  // the rows the pass has covered) and misses a picture only an older, uncovered row names: a request's work never grows with history, and a
+  // miss only hides a picture for the minutes the one-time pass takes. The desktop's callers read every row instead.
+  const complete = Boolean(readIndexState(database, "attachment_name").done);
+  if (!complete) { tailPointers = null; if (!remote) return null; }
+  // '/' is the character after '.', so the range is exactly the names that start with `<uuid>.`
+  const pointers = database.prepare("SELECT thread_id, id FROM attachment_name WHERE name >= ? AND name < ?").all(key.slice(0, 37), `${key.slice(0, 36)}/`) as AttachmentPointer[];
+  if (complete) {
+    const tails = tailPointersOf(database);
+    const two = key.slice(0, 2), one = key.slice(0, 1);
+    for (const tail of [key.slice(0, 5), `png${two}`, `jpg${two}`, `gif${two}`, `jpeg${one}`, `webp${one}`]) pointers.push(...tails.get(tail) ?? []);
+  }
+  const row = database.prepare("SELECT thread_id, json FROM messages WHERE thread_id = ? AND id = ?");
+  const seen = new Set<string>();
+  return pointers.flatMap(p => {
+    const at = `${p.thread_id}\n${p.id}`;
+    if (seen.has(at)) return [];
+    seen.add(at);
+    const found = row.get(p.thread_id, p.id) as { thread_id: string; json: string } | undefined;
+    return found ? [found] : [];
+  });
+}
+const STORED_ATTACHMENT_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\./i;
+type AttachmentPointer = { thread_id: string; id: string };
+/** The attachment-name pointers whose name is 42 characters (`<uuid>.` and a 5-character extension), by extension: read once per open
+ * database (they are rare: a picture name is 40 or 41), then kept by trackAttachmentNames. A pointer whose row is gone is skipped by its reader. */
+let tailPointers: { generation: number; byTail: Map<string, AttachmentPointer[]> } | null = null;
+function tailPointersOf(database: DatabaseSync): Map<string, AttachmentPointer[]> {
+  if (tailPointers?.generation !== databaseGeneration()) {
+    const byTail = new Map<string, AttachmentPointer[]>();
+    for (const row of database.prepare("SELECT name, thread_id, id FROM attachment_name WHERE length(name) = 42").iterate() as Iterable<AttachmentPointer & { name: string }>) {
+      addTailPointer(byTail, row.name, row);
+    }
+    tailPointers = { generation: databaseGeneration(), byTail };
+  }
+  return tailPointers.byTail;
+}
+function addTailPointer(byTail: Map<string, AttachmentPointer[]>, name: string, pointer: AttachmentPointer): void {
+  const tail = name.slice(37);
+  const list = byTail.get(tail);
+  if (list) { if (!list.some(p => p.thread_id === pointer.thread_id && p.id === pointer.id)) list.push({ thread_id: pointer.thread_id, id: pointer.id }); } else byTail.set(tail, [{ thread_id: pointer.thread_id, id: pointer.id }]);
 }
 
 /** The stored message with this id, if one exists (a redelivered provider event finds the copy it already wrote). */
 export function storedMessage(threadId: string, id: string): Message | null {
   const row = db().prepare("SELECT seq, json FROM messages WHERE thread_id=? AND id=?").get(threadId, id) as { seq: number | null; json?: string } | undefined;
   if (!row?.json) return null;
-  try { return genericMailboxMessage(db(), threadId, rowToMessage({ seq: row.seq, json: row.json })); } catch { return null; }
+  try { return rowToMessage({ seq: row.seq, json: row.json }); } catch { return null; }
 }
 
 export const GROUPED_THREAD_ROWS = 4_000;

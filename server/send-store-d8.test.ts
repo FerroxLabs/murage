@@ -100,7 +100,9 @@ describe("T-D8-DOWNGRADE", () => {
     initializeMessageTables(db);
     accept();
     expect(() => inspectInstallationDatabase(db)).not.toThrow();
+    // the real downgrade (downgradeOwnerSendAskProof) takes the 1.0.26 sender_subject with the proof column (q1026-h122-transcript)
     db.exec("ALTER TABLE owner_sends DROP COLUMN via_proof");
+    db.exec("ALTER TABLE owner_sends DROP COLUMN sender_subject");
     expect(() => inspectInstallationDatabase(db)).not.toThrow();
     db.exec("ALTER TABLE owner_sends ADD COLUMN arbitrary_proof TEXT");
     expect(() => inspectInstallationDatabase(db)).toThrow();

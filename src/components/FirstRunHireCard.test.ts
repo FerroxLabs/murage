@@ -5,6 +5,8 @@ import { FirstRunHireCard, HIRE_ROWS } from "./FirstRunHireCard";
 import { STARTER_TEAM } from "../lib/first-run-starter-team";
 import { MASCOT_BODIES } from "../../shared/mascot-bodies";
 import { DEFAULT_SILHOUETTE } from "./EmberAvatar";
+// the hire card's promise, written out so this witness runs on a tree without the SC04 fix
+const HIRE_AUTOMATIC_CLAUSE = ", and each one starts in Automatic";
 
 vi.mock("@/state/store", () => ({ useStore: () => ({ state: { bots: [] } }), api: vi.fn() }));
 
@@ -22,5 +24,17 @@ describe("G1 hire rows", () => {
       expect(rows[i]).toContain(shape.clip.match(/d="([^"]{40})/)![1]);
       expect(rows[i].includes('checked=""')).toBe(row.fit);
     });
+  });
+});
+
+describe("SWEEP-1210 SC04: the lead follows the hired bots' level (MAIN-RULING :21186)", () => {
+  const render = (subtitle?: string) => renderToStaticMarkup(createElement(FirstRunHireCard, { settled: false, subtitle }));
+  it("says Automatic only when the server's hire card kept the clause", () => {
+    expect(render(`These three cover what most people ask for first${HIRE_AUTOMATIC_CLAUSE}.`)).toContain("each one starts in Automatic");
+    for (const subtitle of ["These three cover what most people ask for first.", undefined]) {
+      const html = render(subtitle);
+      expect(html).not.toContain("starts in Automatic");
+      expect(html).toContain("These three cover what most people ask for first.");
+    }
   });
 });

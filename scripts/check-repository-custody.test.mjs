@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
 import { parse } from "yaml";
-import { candidatePaths, custodyViolations, privateContentPattern, retiredEvidencePath } from "./check-repository-custody.mjs";
+import { candidatePaths, custodyViolations, privateContentRules, retiredEvidencePath } from "./check-repository-custody.mjs";
 import { gitFixture } from "../server/testing/git-fixture.mjs";
 import { removeTempDirSync } from "../server/testing/cleanup.ts";
 
@@ -55,7 +55,7 @@ test.each([
     }
     fixture.git("add", "--force", "--", ...roots);
     const result = spawnSync(process.execPath, ["scripts/check-repository-custody.mjs"], {
-      cwd: fixture.root, env: fixture.env, encoding: "utf8",
+      cwd: fixture.root, env: { ...fixture.env, ...custodyEnv }, encoding: "utf8",
     });
     expect(result.status).toBe(1);
     for (const root of roots) expect(result.stderr).toContain(root + "/receipt.json");
@@ -92,7 +92,6 @@ test.skipIf(process.platform !== "linux")("qualification overrides are refused b
   const commands = [
     ["scripts/ask-regress/fix-round.py", [], "ASK_FIX_EVIDENCE_ROOT"],
     ["scripts/ask-regress/full-shard.py", ["1"], "ASK_FULL_EVIDENCE_ROOT"],
-    ["server/testing/search-index-amend-mutants.py", [], "MUTANT_OUTPUT"],
     ["server/testing/english-inventory.py", ["--output"], null],
   ];
   const fixture = gitFixture(["scripts/evidence_path.py", ...commands.map(([file]) => file)]);
@@ -136,7 +135,6 @@ require('node:fs').writeFileSync(process.argv.find(arg => arg.startsWith('--outp
 test.each([
   ["scripts/verify-gnl-product-cells.mjs", "--out"],
   ["scripts/verify-gnl-r3-cells.mjs", ""],
-  ["scripts/qualify-search/compare.mjs", ""],
 ])("%s rejects a checkout capture before opening inputs", (file, flag) => {
   const fixture = gitFixture(["scripts/evidence-path.mjs", "scripts/check-repository-custody.mjs", file]);
   try {
@@ -174,44 +172,6 @@ test("both cell verifiers publish source inventories to an external job", () => 
       expect(JSON.parse(readFileSync(join(temp, name, "source.json"), "utf8")).files).toEqual({});
     }
     expect(existsSync(join(fixture.root, "evidence"))).toBe(false);
-  } finally {
-    fixture.dispose();
-    removeTempDirSync(temp);
-  }
-});
-
-test.skipIf(process.platform === "win32")("a search comparison cannot overwrite a retained receipt through its final filename", () => {
-  const file = "scripts/qualify-search/compare.mjs";
-  const fixture = gitFixture(["scripts/evidence-path.mjs", "scripts/check-repository-custody.mjs", file]);
-  const temp = mkdtempSync(join(tmpdir(), "murage-compare-custody-"));
-  const archive = join(temp, "retained");
-  const capture = join(temp, "capture");
-  try {
-    mkdirSync(archive);
-    mkdirSync(capture);
-    const receipt = join(archive, "receipt.json");
-    writeFileSync(receipt, "pinned");
-    const leg = { qualification: true, pass: { ready: true }, raw: {
-      bound: Array.from({ length: 100 }, () => ({ statements: 1, frames: 1, scans: [] })),
-    } };
-    for (const name of ["q1-103k", "q1-1m"]) {
-      writeFileSync(join(capture, name + ".json"), JSON.stringify(leg));
-    }
-    const run = directory => spawnSync(process.execPath, [file, directory], {
-      cwd: fixture.root, env: { ...fixture.env, MURAGE_EVIDENCE_ARCHIVE: archive }, encoding: "utf8",
-    });
-    const ok = run(capture);
-    expect(ok.status, ok.stderr).toBe(0);
-    const linked = join(capture, "linked");
-    mkdirSync(linked);
-    for (const name of ["q1-103k", "q1-1m"]) {
-      writeFileSync(join(linked, name + ".json"), JSON.stringify(leg));
-    }
-    symlinkSync(receipt, join(linked, "q1-combined.json"));
-    const rejected = run(linked);
-    expect(readFileSync(receipt, "utf8") === "pinned").toBe(true);
-    expect(rejected.status).toBe(1);
-    expect(rejected.stderr).toContain("overlaps the retained archive");
   } finally {
     fixture.dispose();
     removeTempDirSync(temp);
@@ -290,32 +250,6 @@ runpy.run_path(sys.argv[0], run_name='__main__')
   }
 });
 
-test.skipIf(process.platform === "win32")("the search report checks the final receipt target", async () => {
-  const { Report } = await import("./qualify-search/support.ts");
-  const temp = mkdtempSync(join(tmpdir(), "murage-search-report-"));
-  const archive = join(temp, "archive");
-  const output = join(temp, "output");
-  const oldArchive = process.env.MURAGE_EVIDENCE_ARCHIVE;
-  const oldOutput = process.env.MURAGE_QUAL_EVIDENCE;
-  try {
-    mkdirSync(archive);
-    mkdirSync(output);
-    const receipt = join(archive, "report.json");
-    writeFileSync(receipt, "pinned");
-    symlinkSync(receipt, join(output, "report.json"));
-    process.env.MURAGE_EVIDENCE_ARCHIVE = archive;
-    process.env.MURAGE_QUAL_EVIDENCE = output;
-    expect(() => new Report("report").finish()).toThrow("overlaps the retained archive");
-    expect(readFileSync(receipt, "utf8") === "pinned").toBe(true);
-  } finally {
-    if (oldArchive === undefined) delete process.env.MURAGE_EVIDENCE_ARCHIVE;
-    else process.env.MURAGE_EVIDENCE_ARCHIVE = oldArchive;
-    if (oldOutput === undefined) delete process.env.MURAGE_QUAL_EVIDENCE;
-    else process.env.MURAGE_QUAL_EVIDENCE = oldOutput;
-    removeTempDirSync(temp);
-  }
-});
-
 test("retains real product handoff features, skills and reusable fixtures", () => {
   expect(custodyViolations(["AGENTS.md", "docs/verification/README.md", "server/wipe-proof/regression.test.mjs", "docs/plans/0153-RELEASE-NOTES.md", "scripts/native-fuigo-production-closeout.mjs",
     "electron/fixtures/updater-handoff.cjs", "electron/updater-handoff.electron.test.mjs",
@@ -331,7 +265,7 @@ test("the index gate fails on a synthetic record staged in a copy of the index",
   const { root: dir, env } = fixture;
   try {
     const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: dir, env, input: "synthetic\n", encoding: "utf8" }).trim();
-    const gate = () => spawnSync(process.execPath, ["scripts/check-repository-custody.mjs"], { cwd: dir, env, encoding: "utf8" });
+    const gate = () => spawnSync(process.execPath, ["scripts/check-repository-custody.mjs"], { cwd: dir, env: { ...env, ...custodyEnv }, encoding: "utf8" });
     expect(gate().status).toBe(0);
     for (const path of ["apps/docs/.planning/STATE.md", RECEIPT]) {
       execFileSync("git", ["update-index", "--add", "--cacheinfo", `100644,${blob},${path}`], { cwd: dir, env });
@@ -345,17 +279,43 @@ test("the index gate fails on a synthetic record staged in a copy of the index",
   }
 });
 
-// The private forms are assembled at run time so this file never matches the
-// rule it tests.
-const HOME = "/Users/" + ["sean", "donahoe"].join("");
+const rules = ["account", "folder", "evidence", "volume", "alias", "host"].map(name => `Synthetic-${name}-fixture`);
+const [folder, records, drive, secondary] = ["workspace", "records", "disk", "secondary"].map(name => `Synthetic-${name}-legacy`);
+const original = [rules[0], `\\.${folder}/`, records, `/Volumes/${drive}`, secondary, rules[5]];
+const custodyEnv = { MURAGE_PRIVATE_STRINGS_FILE: "", MURAGE_PRIVATE_STRINGS: [...rules, ...original].join("\n") };
+const HOME = `/Users/${rules[0]}`;
 const PRIVATE_LINES = [
-  `const LONG_PATH = "${HOME}/Library/Application Support/murage/x.json";`,
-  "ls ~/." + "sable/ops/numbers/",
-  "/tmp/" + "murage-qualification-" + "private-20260914/evidence/receipt.json",
-  "const DEFAULT_SOURCE = \"/Volumes/" + "Mando/wayland/app\";",
-  "/volumes/" + "mando/workspace",
-  "ssh " + "sean." + "imsc.example",
+  `const workspace = "${HOME}/Library/Application Support/murage/config";`,
+  `ls ~/${rules[1]}/ops/numbers/`,
+  `/tmp/${rules[2]}/receipts`,
+  `const volume = "/Volumes/${rules[3]}/project/src";`,
+  `/volumes/${rules[3].toLowerCase()}/picked/file`,
+  `ssh ${rules[5]}`,
+  `maintainer: ${rules[4]}`,
 ];
+const { pattern: privateContentPattern } = privateContentRules(custodyEnv);
+
+test("custody fails closed without both six-rule sets and never prints invalid input", () => {
+  for (const value of ["", "  ", rules.slice(1).join("\n"), [...rules.slice(1), rules[1]].join("\n"), rules.join("\n"),
+    [...rules, ...rules].join("\n"), [...rules, ...original.slice(1)].join("\n"),
+    [...rules, ...original.slice(1), original[1]].join("\n"), custodyEnv.MURAGE_PRIVATE_STRINGS + "["]) {
+    expect(() => privateContentRules({ MURAGE_PRIVATE_STRINGS: value })).toThrow(/^Missing or invalid private custody rules$/);
+  }
+  expect(() => privateContentRules({})).toThrow(/^Missing or invalid private custody rules$/);
+});
+
+const parityLines = [
+  PRIVATE_LINES[0], `ls ~/.${folder}/ops/numbers/`, `/tmp/${records}/receipts`,
+  `/Volumes/${drive}/project/src`, `/volumes/${drive.toLowerCase()}/picked/file`, PRIVATE_LINES[5],
+];
+
+test("parity with all six original custody cases using synthetic identities", () => {
+  const old = new RegExp(String.raw`${rules[0]}|\.${folder}/|${records}|/Volumes/${drive}|${secondary}|${rules[5]}`, "i");
+  const publicationOnly = new RegExp(rules.join("|"), "i");
+  expect(parityLines.filter(line => publicationOnly.test(line))).toHaveLength(2);
+  expect(parityLines.map(line => old.test(line))).toEqual(Array(6).fill(true));
+  for (const line of parityLines) expect(privateContentPattern.test(line)).toBe(old.test(line));
+});
 
 test("rejects a maintainer's machine paths and private folder names in file content", () => {
   for (const line of PRIVATE_LINES) expect(privateContentPattern.test(line), line).toBe(true);
@@ -372,15 +332,26 @@ test("the index gate fails on a private path staged in a copy of the index, and 
   const fixture = gitFixture(["scripts/check-repository-custody.mjs"]);
   const { root: dir, env } = fixture;
   try {
-    const gate = () => spawnSync(process.execPath, ["scripts/check-repository-custody.mjs"], { cwd: dir, env, encoding: "utf8" });
+    const gate = () => spawnSync(process.execPath, ["scripts/check-repository-custody.mjs"], { cwd: dir, env: { ...env, ...custodyEnv }, encoding: "utf8" });
     expect(gate().status).toBe(0);
-    const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: dir, env, input: `first line\n${PRIVATE_LINES[0]}\n${PRIVATE_LINES[4]}\n`, encoding: "utf8" }).trim();
+    const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: dir, env, input: `first line\n${PRIVATE_LINES[0]}\n${PRIVATE_LINES[4]}\n${parityLines.join("\n")}\n`, encoding: "utf8" }).trim();
     execFileSync("git", ["update-index", "--add", "--cacheinfo", `100644,${blob},src/e2e/synthetic-private.spec.ts`], { cwd: dir, env });
     const result = gate();
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("src/e2e/synthetic-private.spec.ts:2");
     expect(result.stderr).toContain("src/e2e/synthetic-private.spec.ts:3"); // lower-cased volume path
+    for (let i = 0; i < parityLines.length; i++) {
+      expect(result.stderr).toContain(`src/e2e/synthetic-private.spec.ts:${i + 4}`);
+      expect(result.stderr).not.toContain(parityLines[i]);
+    }
     expect(result.stderr).not.toContain(HOME);
+    expect(result.stderr).not.toContain(rules[3].toLowerCase());
+    const missing = spawnSync(process.execPath, ["scripts/check-repository-custody.mjs"], {
+      cwd: dir, env: { ...env, ...custodyEnv, MURAGE_PRIVATE_STRINGS_FILE: join(dir, rules[0]) }, encoding: "utf8",
+    });
+    expect(missing.status).toBe(1);
+    expect(missing.stderr).toContain("Missing or invalid private custody rules");
+    expect(missing.stderr).not.toContain(rules[0]);
   } finally {
     fixture.dispose();
   }
@@ -389,7 +360,7 @@ test("the index gate fails on a private path staged in a copy of the index, and 
 test("the tree gate (build-image.sh on the unpacked archive) fails on private paths and lines, skips binaries, names only locations", () => {
   const dir = mkdtempSync(join(tmpdir(), "murage-custody-tree-"));
   try {
-    const gate = () => spawnSync(process.execPath, ["scripts/check-repository-custody.mjs", "--tree", dir], { cwd: ROOT, encoding: "utf8" });
+    const gate = () => spawnSync(process.execPath, ["scripts/check-repository-custody.mjs", "--tree", dir], { cwd: ROOT, env: { ...process.env, ...custodyEnv }, encoding: "utf8" });
     mkdirSync(join(dir, "server", "cloud-home"), { recursive: true });
     writeFileSync(join(dir, "server", "cloud-home", "boot.ts"), "export const ok = 1;\n");
     writeFileSync(join(dir, "logo.bin"), Buffer.concat([Buffer.from([0, 1, 2]), Buffer.from(PRIVATE_LINES[0])]));
@@ -397,17 +368,61 @@ test("the tree gate (build-image.sh on the unpacked archive) fails on private pa
     expect(clean.status, clean.stderr).toBe(0);
     mkdirSync(join(dir, "docs", ".planning"), { recursive: true });
     writeFileSync(join(dir, "docs", ".planning", "STATE.md"), "neutral\n");
-    writeFileSync(join(dir, "server", "cloud-home", "notes.md"), `first line\n${PRIVATE_LINES[3]}\n${PRIVATE_LINES[5]}\n`);
+    writeFileSync(join(dir, "server", "cloud-home", "notes.md"), `first line\n${PRIVATE_LINES[3]}\n${PRIVATE_LINES[5]}\n${parityLines[3]}\n`);
     const result = gate();
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("docs/.planning/STATE.md");
     expect(result.stderr).toContain("server/cloud-home/notes.md:2");
     expect(result.stderr).toContain("server/cloud-home/notes.md:3");
+    expect(result.stderr).toContain("server/cloud-home/notes.md:4");
+    expect(result.stderr).not.toContain(rules[5]);
     expect(result.stderr).not.toContain("logo.bin");
+    expect(result.stderr.includes(drive)).toBe(false);
     expect(result.stderr).not.toContain("Mando");
   } finally {
     removeTempDirSync(dir);
   }
+});
+
+// deploy/cloud-home/build-image.sh unpacks the archive into release slot A, links /opt/murage -> murage-releases/current -> A
+// and runs `node /opt/murage/scripts/check-repository-custody.mjs --tree /opt/murage`. Same layout, same command.
+function linkedRelease(files, env) {
+  const opt = mkdtempSync(join(tmpdir(), "murage-custody-release-"));
+  const slot = join(opt, "murage-releases", "A");
+  mkdirSync(join(slot, "scripts"), { recursive: true });
+  writeFileSync(join(slot, "scripts", "check-repository-custody.mjs"), readFileSync(join(ROOT, "scripts/check-repository-custody.mjs")));
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(slot, path)), { recursive: true });
+    writeFileSync(join(slot, path), text);
+  }
+  symlinkSync("A", join(opt, "murage-releases", "current"));
+  symlinkSync("murage-releases/current", join(opt, "murage"));
+  const linked = join(opt, "murage");
+  const clean = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("MURAGE_PRIVATE_STRINGS")));
+  try {
+    return spawnSync(process.execPath, [join(linked, "scripts", "check-repository-custody.mjs"), "--tree", linked], { cwd: opt, env: { ...clean, ...env }, encoding: "utf8" });
+  } finally {
+    removeTempDirSync(opt);
+  }
+}
+
+test("the image tree gate scans when started through the release link: rejected content fails and names only the location", () => {
+  const result = linkedRelease({ "server/cloud-home/notes.md": `first line\n${PRIVATE_LINES[5]}\n` }, custodyEnv);
+  expect(result.status, result.stdout).toBe(1);
+  expect(result.stderr).toContain("server/cloud-home/notes.md:2");
+  expect(result.stderr).not.toContain(rules[5]);
+});
+
+test("the image tree gate scans when started through the release link: a clean tree reports the scan", () => {
+  const result = linkedRelease({ "server/cloud-home/boot.ts": "export const ok = 1;\n" }, custodyEnv);
+  expect(result.stdout).toMatch(/^Repository custody: no prohibited operational files or private paths under .*\/murage\.\n$/);
+  expect(result.status, result.stderr).toBe(0);
+});
+
+test("the image tree gate scans when started through the release link: missing rules stop the build", () => {
+  const result = linkedRelease({ "server/cloud-home/boot.ts": "export const ok = 1;\n" }, {});
+  expect(result.status, result.stdout).toBe(1);
+  expect(result.stderr).toContain("Missing or invalid private custody rules");
 });
 
 test("the tree gate refuses to run without a directory", () => {
@@ -512,32 +527,6 @@ function replayFixture(files) {
     expect(existsSync(join(out, "results.json"))).toBe(false);
   } finally {
     f.dispose();
-  }
-});
-
-test.skipIf(process.platform === "win32")("the search report refuses a hard-linked final receipt", async () => {
-  const { Report } = await import("./qualify-search/support.ts");
-  const temp = mkdtempSync(join(tmpdir(), "murage-search-hardlink-"));
-  const archive = join(temp, "archive");
-  const output = join(temp, "output");
-  const oldArchive = process.env.MURAGE_EVIDENCE_ARCHIVE;
-  const oldOutput = process.env.MURAGE_QUAL_EVIDENCE;
-  try {
-    mkdirSync(archive);
-    mkdirSync(output);
-    const receipt = join(archive, "report.json");
-    writeFileSync(receipt, "pinned");
-    linkSync(receipt, join(output, "report.json"));
-    process.env.MURAGE_EVIDENCE_ARCHIVE = archive;
-    process.env.MURAGE_QUAL_EVIDENCE = output;
-    expect(() => new Report("report").finish()).toThrow("hard-linked");
-    expect(readFileSync(receipt, "utf8") === "pinned").toBe(true);
-  } finally {
-    if (oldArchive === undefined) delete process.env.MURAGE_EVIDENCE_ARCHIVE;
-    else process.env.MURAGE_EVIDENCE_ARCHIVE = oldArchive;
-    if (oldOutput === undefined) delete process.env.MURAGE_QUAL_EVIDENCE;
-    else process.env.MURAGE_QUAL_EVIDENCE = oldOutput;
-    removeTempDirSync(temp);
   }
 });
 
@@ -746,6 +735,33 @@ test.each(profileRows)("%s profile, %s", (word, shape, file, line, flagged) => {
   }
 });
 
+test("the CI content scan fails closed for a pull request without the custody secret", () => {
+  const { root: dir, env, dispose } = gitFixture(["scripts/check-repository-custody.mjs"]);
+  try {
+    const { jobs } = parse(readFileSync(join(ROOT, ".github/workflows/ci.yml"), "utf8"));
+    const job = jobs.custody;
+    expect(job).toBeDefined();
+    const step = job.steps.find(step => step.name === "Reject private strings in staged files");
+    expect(job.if).toBeUndefined();
+    expect(job['continue-on-error']).toBeUndefined();
+    expect(step.if).toBeUndefined();
+    expect(step['continue-on-error']).toBeUndefined();
+    expect(jobs.required.needs).toContain("custody");
+    expect(jobs.required.steps[0].run).toContain('test "$CUSTODY" = success');
+    expect(step.env.MURAGE_PRIVATE_STRINGS).toContain("github.event.repository.private");
+    expect(step.env.MURAGE_PRIVATE_STRINGS).toContain("github.event_name != 'pull_request'");
+    const gate = rules => spawnSync("bash", ["-eo", "pipefail", "-c", step.run], {
+      cwd: dir, env: { ...env, ...custodyEnv, MURAGE_PRIVATE_STRINGS: rules }, encoding: "utf8",
+    });
+    const missing = gate("");
+    expect(missing.status).toBe(1);
+    expect(missing.stderr).toContain("Missing or invalid private custody rules");
+    expect(gate(custodyEnv.MURAGE_PRIVATE_STRINGS).status).toBe(0);
+  } finally {
+    dispose();
+  }
+});
+
 test("the CI custody step rejects a private Windows identity added since the merge base", () => {
   const { root: dir, env, git, dispose } = gitFixture(["scripts/check-repository-custody.mjs"]);
   const step = parse(readFileSync(join(ROOT, ".github/workflows/ci.yml"), "utf8")).jobs.quality.steps
@@ -803,6 +819,112 @@ test("the CI custody step rejects a private Windows identity added since the mer
     expect(manual.status).toBe(1);
     expect(manual.stderr).toBe(result.stderr);
   } finally {
+    dispose();
+  }
+});
+
+// IMGA-PRIVTREE-1216 (board :31890): a Git setting from the caller's environment cannot blind the custody check. Each row
+// plants one finding and runs the real check with one outside setting that, if Git inherited it, would hide the finding:
+// another index, another repository, or an attributes file (global config, system config or GIT_CONFIG_*) that marks
+// every file binary. The clean run of the same fixture fails first, so a row can only pass when the setting changed nothing.
+const PLANTED = {
+  content: { file: "src/planted.ts", text: `first line\n${PRIVATE_LINES[0]}\n`, args: [], found: "src/planted.ts:2" },
+  path: { file: "docs/HANDOFF-fixture.md", text: "neutral\n", args: [], found: "docs/HANDOFF-fixture.md" },
+  windows: { file: "fixture.txt", text: `neutral\n${["S-1-5", "21", "1", "2", "3", "1001"].join("-")}\n`, args: ["--windows-private"], found: "fixture.txt:2 Windows account SID" },
+  "windows added": { file: "fixture.txt", text: `neutral\n${["S-1-5", "21", "1", "2", "3", "1001"].join("-")}\n`, args: ["--windows-private", "--added-since", "fixture-base"], found: "fixture.txt:2 Windows account SID" },
+};
+
+function plantedFixture(planted) {
+  const fixture = gitFixture(["scripts/check-repository-custody.mjs"]);
+  const { root, env, git } = fixture;
+  try {
+    const commit = message => git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "--allow-empty", "-m", message);
+    commit("base");
+    git("tag", "fixture-base");
+    mkdirSync(dirname(join(root, planted.file)), { recursive: true });
+    writeFileSync(join(root, planted.file), planted.text);
+    git("add", "--", planted.file);
+    commit("planted");
+    const outside = mkdtempSync(join(tmpdir(), "custody-outside-"));
+    const attributes = join(outside, "attributes");
+    writeFileSync(attributes, "* -diff\n");
+    const config = join(outside, "config");
+    writeFileSync(config, `[core]\n\tattributesFile = ${attributes.replaceAll("\\", "/")}\n`);
+    const index = join(outside, "empty-index");
+    execFileSync("git", ["read-tree", "--empty"], { cwd: root, env: { ...env, GIT_INDEX_FILE: index } });
+    const other = join(outside, "clean");
+    execFileSync("git", ["init", "--quiet", other], { env });
+    const settings = {
+      "another index": { GIT_INDEX_FILE: index },
+      "another repository": { GIT_DIR: join(other, ".git") },
+      "global attributes": { GIT_CONFIG_GLOBAL: config },
+      "system attributes": { GIT_CONFIG_SYSTEM: config },
+      "GIT_CONFIG_* attributes": { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.attributesFile", GIT_CONFIG_VALUE_0: attributes },
+    };
+    return { ...fixture, settings, dispose: () => { fixture.dispose(); removeTempDirSync(outside); } };
+  } catch (error) {
+    fixture.dispose();
+    throw error;
+  }
+}
+
+// Only the settings that hide each finding from an unprotected check (base 4576febc0b9: exit 0, nothing named). Attributes do
+// not change a path listing; for the added-line scan another repository has no base ref, so that check already stops.
+const blindingRows = [
+  ...["another index", "another repository", "global attributes", "system attributes", "GIT_CONFIG_* attributes"].map(setting => ["content", setting]),
+  ...["another index", "another repository"].map(setting => ["path", setting]),
+  ...["another index", "another repository", "global attributes", "system attributes", "GIT_CONFIG_* attributes"].map(setting => ["windows", setting]),
+  ...["global attributes", "system attributes", "GIT_CONFIG_* attributes"].map(setting => ["windows added", setting]),
+];
+
+test.each(blindingRows)("the %s scan still finds its planted line with %s set by the caller", (mode, setting) => {
+  const planted = PLANTED[mode];
+  const { root, env, settings, dispose } = plantedFixture(planted);
+  const gate = extra => spawnSync(process.execPath, ["scripts/check-repository-custody.mjs", ...planted.args], {
+    cwd: root, env: { ...env, ...custodyEnv, ...extra }, encoding: "utf8",
+  });
+  try {
+    const clean = gate({});
+    expect({ status: clean.status, found: clean.stderr.includes(planted.found) }).toEqual({ status: 1, found: true });
+    const outside = gate(settings[setting]);
+    expect({ status: outside.status, found: outside.stderr.includes(planted.found) }).toEqual({ status: 1, found: true });
+  } finally {
+    dispose();
+  }
+});
+
+test.each(["another index", "another repository"])("the tracked-path list (candidatePaths) is unchanged by %s set by the caller", setting => {
+  const { root, env, settings, dispose } = plantedFixture(PLANTED.path);
+  const list = extra => spawnSync(process.execPath, ["--input-type=module", "-e",
+    `const { candidatePaths } = await import(${JSON.stringify(new URL("./check-repository-custody.mjs", import.meta.url).href)});
+     process.stdout.write(JSON.stringify(candidatePaths(${JSON.stringify(root)})));`], { cwd: root, env: { ...env, ...extra }, encoding: "utf8" });
+  try {
+    expect(JSON.parse(list({}).stdout)).toContain(PLANTED.path.file);
+    expect(JSON.parse(list(settings[setting]).stdout)).toContain(PLANTED.path.file);
+  } finally {
+    dispose();
+  }
+});
+
+// The rule value and unrelated caller secrets never reach a Git child: a recording git first on PATH writes the
+// variable names each Git child received, then runs the real git.
+test.skipIf(process.platform === "win32").each(["content", "windows", "windows added"])("no Git child of the %s scan receives the private rule value or caller secrets", mode => {
+  const planted = PLANTED[mode];
+  const { root, env, dispose } = plantedFixture(planted);
+  const bin = mkdtempSync(join(tmpdir(), "custody-git-"));
+  try {
+    const realGit = execFileSync("sh", ["-c", "command -v git"], { env, encoding: "utf8" }).trim();
+    const log = join(bin, "names.log");
+    writeFileSync(join(bin, "git"), `#!/bin/sh\nenv | cut -d= -f1 >> '${log}'\necho --- >> '${log}'\nexec '${realGit}' "$@"\n`, { mode: 0o755 });
+    const result = spawnSync(process.execPath, ["scripts/check-repository-custody.mjs", ...planted.args], {
+      cwd: root, env: { ...env, ...custodyEnv, FIXTURE_UNRELATED_TOKEN: "fixture-value", PATH: `${bin}:${env.PATH}` }, encoding: "utf8",
+    });
+    expect({ status: result.status, found: result.stderr.includes(planted.found) }).toEqual({ status: 1, found: true });
+    const names = readFileSync(log, "utf8").split("\n");
+    expect(names).toContain("---");
+    expect(names.filter(name => /^(?:MURAGE_|FIXTURE_UNRELATED_TOKEN$|GIT_CONFIG_GLOBAL$|HOME$)/.test(name))).toEqual([]);
+  } finally {
+    removeTempDirSync(bin);
     dispose();
   }
 });

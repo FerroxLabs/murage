@@ -40,7 +40,8 @@ describe("GATE strip-types loadability", () => {
   for (const child of children) {
     it(`${child}: every module it imports loads under node --experimental-strip-types (stderr surfaced)`, () => {
       const text = readFileSync(join(testing, child), "utf8");
-      const targets = [...text.matchAll(/from\s+"(\.{1,2}\/[^"]+\.ts)"/g)].map(match => new URL(match[1]!, `file://${join(testing, child)}`).href);
+      // Children are written with either quote style (wal-crash-child.ts uses single quotes).
+      const targets = [...text.matchAll(/from\s+(["'])(\.{1,2}\/[^"']+\.ts)\1/g)].map(match => new URL(match[2]!, `file://${join(testing, child)}`).href);
       expect(targets.length, "relative .ts imports").toBeGreaterThan(0);
       const script = `for (const t of ${JSON.stringify(targets)}) await import(t);`;
       const run = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", script],

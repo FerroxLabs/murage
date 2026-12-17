@@ -1,3 +1,5 @@
+import { createProxyHandler, createDeviceStreamUpgrade } from "../companion/src/proxy.ts";
+import { cookieName, createBrowserHandler, createBrowserStreamUpgrade } from "../companion/src/browser.ts";
 import WebSocket from "ws";
 // The 0.1.59 call routes on the REAL harness (index.ts wiring, the store, the
 // desktop gate), with the fast model and Flux audio pointed at a local stub so
@@ -8,6 +10,7 @@ import { join } from "node:path";
 import { createServer, type Server } from "node:http";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
+import { openSse, type SseRecorder } from "./testing/sse.ts";
 
 let fixture: VerificationServer;
 let stub: Server;
@@ -24,6 +27,8 @@ const voiceList = (eleven: string[], entitlement = "open") => ({
 let fluxVoiceList: unknown = voiceList(ELEVEN);
 const callSockets: WebSocket[] = [];
 const callHeaders = new Map<string, Record<string, string>>();
+let speechRefusal: number | undefined;
+const speechCanary = "fixture private speech metadata";
 let hostRefusal: { status: number; body: string } | null = null;
 
 beforeAll(async () => {
@@ -41,6 +46,10 @@ beforeAll(async () => {
       if (req.url?.endsWith("/chat/completions") && body?.stream) {
         if (hostRefusal) { res.writeHead(hostRefusal.status, { "content-type": "application/json" }); res.end(hostRefusal.body); return; }
         res.writeHead(200, { "content-type": "text/event-stream" });
+        if (body.messages.at(-1)?.content === "Check the notebook") {
+          const tool_calls = [{ index: 0, function: { name: "hand_down", arguments: JSON.stringify({ request: "Blue notebook" }) } }];
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls } }] })}\n\n`);
+        }
         for (const content of ["Your board is ready. ", "Two approvals are waiting."]) {
           res.write(`data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`);
         }
@@ -53,6 +62,11 @@ beforeAll(async () => {
         return;
       }
       if (req.url?.endsWith("/audio/speech")) {
+        if (speechRefusal) {
+          res.writeHead(speechRefusal, { "content-type": "application/json", "retry-after": "0.001" });
+          res.end(JSON.stringify({ error: { message: speechCanary } }));
+          return;
+        }
         res.writeHead(200, { "content-type": "audio/mpeg" });
         res.end(Buffer.from([0xff, 0xf3, 0x44, 0xc4]));
         return;
@@ -74,6 +88,12 @@ beforeAll(async () => {
       `process.env.MURAGE_FLUX_AUDIO_API=${JSON.stringify(stubUrl)};`,
       `process.env.FLUX_API_KEY="sk-flux-stub-key";`,
       `const { DatabaseSync } = await import("node:sqlite"); const { existsSync } = await import("node:fs"); const { join } = await import("node:path");`,
+      `const fs = await import("node:fs"), file = join(process.env.MURAGE_DATA_DIR, "config.json"), cfg = JSON.parse(fs.readFileSync(file, "utf8"));
+       cfg.instances.caller = { ...cfg.instances.verification, environment: {
+         FAKE_CLAUDE_REPLIES: JSON.stringify(Array(3).fill(["First task saved.", "Second task saved.", "Indigo waterfall.", "Golden garden."]).flat()),
+         FAKE_CLAUDE_REPLY_STATE: join(process.env.MURAGE_DATA_DIR, "call-replies")
+       } };
+       fs.writeFileSync(file, JSON.stringify(cfg));`,
       `const prepare = DatabaseSync.prototype.prepare; DatabaseSync.prototype.prepare = function(sql) { const stmt = prepare.call(this, sql); if (sql.startsWith("INSERT INTO speech_threads(thread_id,revision) VALUES(?,1)")) { const run = stmt.run.bind(stmt); stmt.run = (...args) => { if (existsSync(join(process.env.MURAGE_DATA_DIR, "d24-write-fault"))) throw new Error("fixture durable write failure"); return run(...args); }; } return stmt; };`,
       `const { SseWriter } = await import(${JSON.stringify(new URL("./sse-buffer.ts", import.meta.url).href)}); const send = SseWriter.prototype.send; SseWriter.prototype.send = function(frame) { if (frame.includes('"speech.sessionClosed"') && existsSync(join(process.env.MURAGE_DATA_DIR, "d24-drop-control"))) return false; return send.call(this, frame); };`,
 
@@ -89,8 +109,8 @@ afterAll(async () => {
   await new Promise<void>((resolve) => stub?.close(() => resolve()));
 });
 
-async function api<T = any>(method: string, path: string, body?: unknown, headers = desktop): Promise<{ status: number; body: T; text: string }> {
-  const res = await fetch(fixture.info.url + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+async function api<T = any>(method: string, path: string, body?: unknown, headers = desktop, url = fixture.info.url): Promise<{ status: number; body: T; text: string }> {
+  const res = await fetch(url + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   const text = await res.text();
   let parsed: any = null;
   try {
@@ -99,14 +119,14 @@ async function api<T = any>(method: string, path: string, body?: unknown, header
   return { status: res.status, body: parsed, text };
 }
 
-async function openCall(bot: { id: string; threadId: string }, caller = desktop) {
+async function openCall(bot: { id: string; threadId: string }, caller = desktop, url = fixture.info.url) {
   const device = "desktop:fixture";
-  const opened = await api("POST", "/api/calls/sessions", { botId: bot.id, threadId: bot.threadId, device }, caller);
+  const opened = await api("POST", "/api/calls/sessions", { botId: bot.id, threadId: bot.threadId, device }, caller, url);
   expect(opened.status).toBe(200);
   const callId = opened.body.callId;
-  const ticket = await api("POST", `/api/calls/sessions/${callId}/ticket`, { device }, caller);
+  const ticket = await api("POST", `/api/calls/sessions/${callId}/ticket`, { device }, caller, url);
   expect(ticket.status).toBe(200);
-  const socket = new WebSocket(fixture.info.url.replace("http:", "ws:") + `/api/calls/sessions/${callId}/live?ticket=${ticket.body.ticket}`, { headers: caller });
+  const socket = new WebSocket(url.replace("http:", "ws:") + `/api/calls/sessions/${callId}/live?ticket=${ticket.body.ticket}`, { headers: caller });
   callSockets.push(socket);
   const events: any[] = [];
   socket.on("message", bytes => events.push(JSON.parse(bytes.toString())));
@@ -123,7 +143,7 @@ async function settledBot(): Promise<{ id: string; threadId: string }> {
   await api("POST", `/api/bots/${bot.id}/messages`, { text: "Pull today's board together.", threadId: bot.threadId });
   for (let i = 0; i < 100; i += 1) {
     const { body: thread } = await api("GET", `/api/threads/${bot.threadId}/messages`);
-    if (thread.messages?.some((m: any) => m.role === "bot" && m.text === "hello from fake claude")) return bot;
+    if (thread.messages?.some((m: any) => m.role === "bot" && m.text === "hello from fake claude" && m.turnTerminal)) return bot;
     await new Promise((r) => setTimeout(r, 200));
   }
   throw new Error("the fake engine never answered");
@@ -259,6 +279,24 @@ it("each agent speaks with its own voice service, chosen on the agent", async ()
 });
 
 
+it.each([500, 501, 429])("speaking HTTP %i keeps provider metadata private", async (status) => {
+  const configured = await api("PUT", "/api/config", { tts: { provider: "flux" } });
+  expect(configured.status).toBe(200);
+  const before = seen.length;
+  speechRefusal = status;
+  try {
+    const result = await api("POST", "/api/tts/speak", { text: "Fixture utterance.", voiceId: "marin", call: true });
+    expect(result.status).toBe(status === 429 ? 429 : 502);
+    expect(seen.slice(before).filter(item => item.path.endsWith("/audio/speech"))).toHaveLength(status === 501 ? 1 : 2);
+    expect(result.body).toEqual({ error: status === 429
+      ? "Flux is rate-limiting this account. Wait a moment and try again."
+      : `Speaking failed (${status})` });
+    expect(readFileSync(fixture.info.logPath, "utf8")).not.toContain(speechCanary);
+  } finally {
+    speechRefusal = undefined;
+  }
+});
+
 it("D24 phone code omission moves to the real prepare/speak provider boundary", async () => {
   await api("PUT", "/api/config", { tts: { provider: "flux" } });
   const prepared = await api("POST", "/api/tts/prepare", { text: "Hello.\n```\ncode\n```", voiceId: "marin" });
@@ -388,11 +426,13 @@ it("P-call-admission actual paired direct host audio, hidden revocation and phon
   expect((await api("POST", "/api/tts/call/reply", { callSessionId: next.callSessionId, replyId: next.replyId, threadId: next.threadId }, phone)).status).toBe(404);
 });
 
-it("S-settle real engine dispatch records generation and successful settlement, and idle owner Stop invalidates it", async () => {
+it("S-settle real engine dispatch records settlement, and idle owner Stop retires its automatic playback", async () => {
   const { DatabaseSync } = await import("node:sqlite");
   const { join } = await import("node:path");
   const bot = await settledBot();
+  await api("PATCH", `/api/bots/${bot.id}`, { voiceProvider: "flux", voice: "marin" });
   const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { readOnly: true });
+  let events: SseRecorder | undefined;
   try {
     let settlement: Record<string, unknown> | undefined;
     await vi.waitFor(() => {
@@ -403,11 +443,19 @@ it("S-settle real engine dispatch records generation and successful settlement, 
     expect(settlement!.prompt_id).toBeTruthy(); expect(settlement!.provider_turn_id).toBeTruthy();
     const messages = (await api("GET", `/api/threads/${bot.threadId}/messages`)).body.messages;
     expect(messages.find((message: any) => message.id === settlement!.message_id)).toMatchObject({ turnTerminal: true, speechGenerationId: settlement!.generation_id });
+    events = await openSse(`${fixture.info.url}/api/events`, desktop);
+    const hello = await events.until(event => event.kind === "hello");
+    const session = await api("POST", "/api/tts/reply/session", { threadId: bot.threadId, connectionId: hello.connectionId });
+    expect(session.status).toBe(200);
     const stopped = await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId });
     expect(stopped.status).toBe(200);
-    expect(db.prepare("SELECT state FROM speech_generations WHERE generation_id=?").get(String(settlement!.generation_id))?.state).toBe("invalid");
+    // D24 r5.1 T2 retires automatic playback by bumping the revision while keeping settled history.
+    const automatic = await api("POST", "/api/tts/reply", { sessionId: session.body.sessionId, threadId: bot.threadId,
+      commandSequence: 1, messageId: settlement!.message_id, settlementId: settlement!.settlement_id });
+    expect(automatic.status).toBe(204);
+    expect(db.prepare("SELECT state FROM speech_generations WHERE generation_id=?").get(String(settlement!.generation_id))?.state).toBe("completed");
     expect(Number(db.prepare("SELECT revision FROM speech_threads WHERE thread_id=?").get(bot.threadId)?.revision)).toBeGreaterThan(Number(settlement!.revision));
-  } finally { db.close(); }
+  } finally { events?.close(); db.close(); }
 });
 
 it("D24 real desktop routes bind to live SSE, speak historical stored replies once, and close on stream loss", async () => {
@@ -526,3 +574,94 @@ it("H3 failed durable phone Stop tears down call playback and refuses outstandin
     expect((await api("POST", "/api/tts/call/reply", pending)).status).toBeGreaterThanOrEqual(400);
   } finally { try { unlinkSync(fault); } catch { /* fixture cleanup */ } speaker.stop(); vi.unstubAllGlobals(); }
 });
+
+it.each(["phone", "demo", "browser"] as const)("TS-CALL %s separates snapshots, hand-downs and live replies", async reader => {
+  const harnessPort = Number(new URL(fixture.info.url).port);
+  const companionToken = process.env.MURAGE_TEST_DOOR_TOKEN!;
+  const phone = { harnessPort, companionToken, redeem: () => ({ error: "unused" as const }), serverName: () => "Fixture",
+    authenticate: (t?: string) => t === reader ? { id: reader, cloudDesktopAccess: false, demo: reader === "demo" } : null };
+  const browser = { harnessPort, companionToken, identity: () => ({ scheme: "http" as const, hosts: new Set(["127.0.0.1"]) }),
+    devices: {
+      redeem: phone.redeem, openSession: () => null, closeSession: () => false, renewSession: () => null, signOutDevice: () => null,
+      issuePushTokens: () => null, pushBinding: () => null, authenticatePush: () => null, approvalIdentity: () => null,
+      resolveSession: (value: string | undefined) => value === reader ? {
+        device: { id: reader, name: "Fixture", cloudDesktopAccess: false }, session: { expiresAt: Date.now() + 600_000 }, sessionId: "fixture",
+      } : null, sessionDeadline: () => Date.now() + 600_000,
+    } };
+  const door = reader === "browser" ? createServer(createBrowserHandler(browser)).on("upgrade", createBrowserStreamUpgrade(browser))
+    : createServer(createProxyHandler(phone)).on("upgrade", createDeviceStreamUpgrade(phone));
+  await new Promise<void>(resolve => door.listen(0, "127.0.0.1", resolve));
+  const address = door.address();
+  if (!address || typeof address === "string") throw new Error("no call port");
+  const url = `http://127.0.0.1:${address.port}`;
+  const caller: Record<string, string> = reader === "browser" ? { cookie: `${cookieName("http")}=${reader}`, origin: url } : { authorization: `Bearer ${reader}` };
+  caller["content-type"] = "application/json";
+  const unsigned = { "content-type": "application/json", "x-murage-companion": "1", "x-murage-door-token": companionToken, "x-murage-companion-token": companionToken };
+  const other = reader === "demo" ? desktop : unsigned;
+  const bot = (await api("POST", "/api/bots", { name: "Orchard", modelSelection: { instanceId: "caller", model: "fake" } })).body.bot;
+  const path = `/api/bots/${bot.id}`;
+  const send = async (threadId: string, text: string, own: boolean, reply: string) => {
+    const sent = await api("POST", path + "/messages", { text, threadId }, own ? caller : other, own ? url : fixture.info.url);
+    expect(sent.status, sent.text).toBe(202);
+    let id = "";
+    await vi.waitFor(async () => {
+      const rows = (await api("GET", `/api/threads/${threadId}/messages`)).body.messages;
+      const at = rows.findIndex((m: any) => m.text === text);
+      id = at < 0 ? "" : rows.slice(at + 1).find((m: any) => m.text === reply && m.turnTerminal)?.id;
+      expect(id).toBeTruthy();
+    }, { timeout: 20_000 });
+    return id;
+  };
+  const start = callSockets.length;
+  try {
+    await send(bot.threadId, "Hidden valley", false, "First task saved.");
+    const second = (await api("POST", path + "/tasks", {})).body.task;
+    await send(second.threadId, "Quiet coast", true, "Second task saved.");
+    const { threadId } = (await api("POST", path + "/tasks", {})).body.task;
+    await api("PUT", "/api/config", { tts: { provider: "flux" } });
+    await api("PATCH", path, { voiceProvider: "flux", voice: "marin" });
+    const call = await openCall({ id: bot.id, threadId }, caller, url);
+    const union = await openCall({ id: bot.id, threadId });
+    const host = async (body: object, local = false) => {
+      const before = seen.length;
+      const result = await api("POST", path + "/voice-host", { threadId, ...body }, local ? union.headers : call.headers, local ? fixture.info.url : url);
+      expect(result.status, result.text).toBe(200);
+      const messages = seen.slice(before).find(s => s.path.endsWith("/chat/completions") && s.body?.stream)?.body.messages;
+      expect(messages).toBeDefined();
+      return { prompt: JSON.stringify(messages), events: result.text.split("\n\n").filter(line => line.startsWith("data:")).map(line => JSON.parse(line.slice(5))) };
+    };
+    const first = await host({ text: "Check the notebook" });
+    const handed = first.events.find(event => event.type === "hand_down");
+    expect(handed).toBeDefined();
+    const handDowns = [{ ...handed, at: Date.now(), state: "accepted" }];
+    const foreign = await send(threadId, handed.request, false, "Indigo waterfall.");
+    const status = await host({ text: "Any news?", handDowns });
+    const mine = await send(threadId, "Yellow folder", true, "Golden garden.");
+    const ready = (events: any[]) => events.filter(event => event.type === "call.speech.ready");
+    await vi.waitFor(() => expect(ready(union.events).map(e => e.messageId)).toEqual([foreign, mine]), { timeout: 10_000 });
+    const local = await host({ text: "Read both" }, true);
+    const last = await host({ text: "What is new?" });
+    const replies = ready(call.events);
+    const briefs = [];
+    for (const { replyId, messageId } of replies) {
+      const brief = await host({ brief: true, replyId });
+      const { callSessionId, replyId: audioId } = brief.events.find(event => event.type === "audio");
+      const playback = await api("POST", "/api/tts/call/reply", { callSessionId, replyId: audioId, threadId }, call.headers, url);
+      expect(playback.text).toContain('"type":"complete"');
+      briefs.push([messageId === mine ? "mine" : messageId === foreign ? "foreign" : "unknown", brief.prompt.includes("Indigo waterfall"), brief.prompt.includes("Golden garden")]);
+    }
+    expect({
+      desktop: ["Hidden valley", "Quiet coast", handed.request, "Yellow folder", "Indigo waterfall", "Golden garden"].every(word => local.prompt.includes(word)),
+      foreign: [status, last].some(snapshot => snapshot.prompt.includes("Indigo waterfall") || snapshot.prompt.includes("Owner: " + handed.request)),
+      otherTasks: ["Hidden valley", "Quiet coast"].map(title => first.prompt.includes(title)),
+      current: last.prompt.includes("Current task: " + handed.request),
+      recent: last.prompt.includes("Owner: Yellow folder"),
+      waiting: status.prompt.includes("has not started yet"),
+      briefs,
+    }).toEqual({ desktop: true, foreign: false, otherTasks: [false, true], current: false, recent: true, waiting: true, briefs: [["mine", false, true]] });
+  } finally {
+    for (const socket of callSockets.slice(start)) socket.terminate();
+    door.closeAllConnections();
+    door.close();
+  }
+}, 90_000);

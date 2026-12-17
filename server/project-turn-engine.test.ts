@@ -100,7 +100,7 @@ describe("stop rules after a lead wake (SPEC-P 5.3)", () => {
     expect(recordLeadWake(db, { goalId: "goal", since: 0, now: 10_000_000 }).pause).toBeUndefined();
     const third = recordLeadWake(db, { goalId: "goal", since: 0, now: 10_000_000 });
     expect(third.noProgress).toBe(3);
-    expect(third.pause).toBe('Paused: 3 team steps without progress on "Pricing page". Open the goal and press Resume.');
+    expect(third.pause).toBe('Paused: 3 team steps without progress on "Pricing page".');
     expect((db.prepare("SELECT lead_wakes, no_progress FROM project_goals").get() as Record<string, number>)).toEqual({ lead_wakes: 3, no_progress: 3 });
   });
 
@@ -167,7 +167,7 @@ describe("stop rules after a lead wake (SPEC-P 5.3)", () => {
     expect(recordLeadWake(db, { goalId: "goal", since: 50, now: 10_000_000 }).pause).toBeUndefined();
     const deploy = card({ title: "Deploy", failures: 3, updated_at: 100 });
     db.prepare("INSERT INTO project_activity (id, group_id, at, kind, actor, work_item_id, detail) VALUES ('f3','g',100,'card_failed','server',?,'{}')").run(deploy);
-    expect(recordLeadWake(db, { goalId: "goal", since: 60, now: 10_000_000 }).pause).toBe('Paused: "Deploy" failed 3 times. Open the goal and press Resume.');
+    expect(recordLeadWake(db, { goalId: "goal", since: 60, now: 10_000_000 }).pause).toBe('Paused: "Deploy" failed 3 times.');
     // an edit to that card after the owner resumed is not a new failure
     db.prepare("UPDATE project_work_items SET updated_at=180 WHERE id=?").run(deploy);
     expect(recordLeadWake(db, { goalId: "goal", since: 150, now: 10_000_000 }).pause ?? "").not.toMatch(/failed 3 times/);
@@ -175,7 +175,7 @@ describe("stop rules after a lead wake (SPEC-P 5.3)", () => {
     const asked = insertRoomRequest(db, { groupId: "g", verb: "ask", fromKind: "bot", fromBotId: "dax", toBotId: "moss", parentId: root.id, projectGoalId: "goal", admissionKey: "x1", now: 200, payloadText: "Check the deploy logs" }).request;
     insertRoomRequest(db, { groupId: "g", verb: "assign", fromKind: "bot", fromBotId: "moss", toBotId: "dax", parentId: asked.id, projectGoalId: "goal", admissionKey: "x2", now: 210, payloadText: "Check the deploy logs." });
     const names: Record<string, string> = { dax: "Dax", moss: "Moss" };
-    expect(recordLeadWake(db, { goalId: "goal", since: 150, now: 10_000_000, botName: (id) => names[id] }).pause).toBe("Paused: Dax and Moss keep handing the same work back to each other. Open the goal and press Resume.");
+    expect(recordLeadWake(db, { goalId: "goal", since: 150, now: 10_000_000, botName: (id) => names[id] }).pause).toBe("Paused: Dax and Moss keep handing the same work back to each other.");
   });
 
   // Round 14 (B2): the pause line reaches the room and the goal strip; a
@@ -185,20 +185,20 @@ describe("stop rules after a lead wake (SPEC-P 5.3)", () => {
     it("assigned three times", () => {
       for (let i = 0; i < 3; i += 1) card({ title: "Call Dana at home", assignee_bot_id: "jax", created_at: 10 + i, state: "cancelled", stale: 1 });
       const line = recordLeadWake(db, { goalId: "goal", since: 5, now: 10_000_000 }).pause!;
-      expect(line).toBe(`Paused: card 3 ${removed} was assigned 3 times without finishing. Open the goal and press Resume.`);
+      expect(line).toBe(`Paused: card 3 ${removed} was assigned 3 times without finishing.`);
     });
     it("failed three times", () => {
       const failed = card({ title: "Call Dana at home", failures: 3, updated_at: 100, stale: 1 });
       db.prepare("INSERT INTO project_activity (id, group_id, at, kind, actor, work_item_id, detail) VALUES ('f3','g',100,'card_failed','server',?,'{}')").run(failed);
       const line = recordLeadWake(db, { goalId: "goal", since: 60, now: 10_000_000 }).pause!;
-      expect(line).toBe(`Paused: card 1 ${removed} failed 3 times. Open the goal and press Resume.`);
+      expect(line).toBe(`Paused: card 1 ${removed} failed 3 times.`);
     });
     it("no progress", () => {
       card({ title: "Pricing page", state: "todo" });
       card({ title: "Call Dana at home", state: "todo", stale: 1 });
       for (let i = 0; i < 2; i += 1) recordLeadWake(db, { goalId: "goal", since: 0, now: 10_000_000 });
       const line = recordLeadWake(db, { goalId: "goal", since: 0, now: 10_000_000 }).pause!;
-      expect(line).toBe(`Paused: 3 team steps without progress on "Pricing page", card 2 ${removed}. Open the goal and press Resume.`);
+      expect(line).toBe(`Paused: 3 team steps without progress on "Pricing page", card 2 ${removed}.`);
     });
   });
 
@@ -228,14 +228,14 @@ describe("stop rules after a lead wake (SPEC-P 5.3)", () => {
       const root = rootId();
       const assigned = hop("assign", "nova", "wren", root, "h1", 200);
       hop("assign", "wren", "nova", assigned.id, "h2", 210);
-      expect(pause()).toBe("Paused: Nova and Wren keep handing the same work back to each other. Open the goal and press Resume.");
+      expect(pause()).toBe("Paused: Nova and Wren keep handing the same work back to each other.");
     });
     it("ask, ask back, ask again, each from the one before: pause", () => {
       const root = rootId();
       const first = hop("ask", "nova", "wren", root, "h1", 200);
       const back = hop("ask", "wren", "nova", first.id, "h2", 210);
       hop("ask", "nova", "wren", back.id, "h3", 220);
-      expect(pause()).toBe("Paused: Nova and Wren keep handing the same work back to each other. Open the goal and press Resume.");
+      expect(pause()).toBe("Paused: Nova and Wren keep handing the same work back to each other.");
     });
     // Round 12 (H1): two opposite hops in one root are not a hand-back
     // unless the second came from the first.
@@ -269,21 +269,21 @@ describe("stop rules after a lead wake (SPEC-P 5.3)", () => {
       const root = rootId();
       const delegated = hop("ask", "wren", "nova", root, "ask:delegation:d1", 200);
       cardHop("nova", "wren", delegated.id, "h2", 210, "c1");
-      expect(pause()).toBe("Paused: Wren and Nova keep handing the same work back to each other. Open the goal and press Resume.");
+      expect(pause()).toBe("Paused: Wren and Nova keep handing the same work back to each other.");
     });
     it("a member (not the lead) handing the lead's ask back as a card: pause", () => {
       db.exec("UPDATE project_settings SET lead_bot_id='nova'");
       const root = rootId();
       const asked = hop("ask", "nova", "wren", root, "h1", 200);
       cardHop("wren", "nova", asked.id, "h2", 210, "c1");
-      expect(pause()).toBe("Paused: Nova and Wren keep handing the same work back to each other. Open the goal and press Resume.");
+      expect(pause()).toBe("Paused: Nova and Wren keep handing the same work back to each other.");
     });
     it("the lead handing a member's assignment back as a card: pause", () => {
       db.exec("UPDATE project_settings SET lead_bot_id='nova'");
       const root = rootId();
       const assigned = hop("assign", "wren", "nova", root, "h1", 200);
       cardHop("nova", "wren", assigned.id, "h2", 210, "c1");
-      expect(pause()).toBe("Paused: Wren and Nova keep handing the same work back to each other. Open the goal and press Resume.");
+      expect(pause()).toBe("Paused: Wren and Nova keep handing the same work back to each other.");
     });
     it("three unrelated questions over a long goal in one root: no pause", () => {
       const root = rootId();
@@ -297,7 +297,7 @@ describe("stop rules after a lead wake (SPEC-P 5.3)", () => {
       const assigned = hop("assign", "nova", "wren", root, "h1", 200);
       const wake = insertRoomRequest(db, { groupId: "g", verb: "wake", fromKind: "murage", toBotId: "wren", parentId: assigned.id, projectGoalId: "goal", admissionKey: "h1w", now: 205 }).request;
       hop("assign", "wren", "nova", wake.id, "h2", 210);
-      expect(pause()).toBe("Paused: Nova and Wren keep handing the same work back to each other. Open the goal and press Resume.");
+      expect(pause()).toBe("Paused: Nova and Wren keep handing the same work back to each other.");
     });
     // Round 12 (H2): delegate_bot is an ask with a delegation key, and it
     // hands work over like an assign.
@@ -305,7 +305,7 @@ describe("stop rules after a lead wake (SPEC-P 5.3)", () => {
       const root = rootId();
       const asked = hop("ask", "nova", "wren", root, "h1", 200);
       hop("ask", "wren", "nova", asked.id, "ask:delegation:d1", 210);
-      expect(pause()).toBe("Paused: Nova and Wren keep handing the same work back to each other. Open the goal and press Resume.");
+      expect(pause()).toBe("Paused: Nova and Wren keep handing the same work back to each other.");
     });
     // AFTER-REVIEW (lane/0161-review 774fa78c): both goals paused 1 to 2
     // minutes in. Wren, on the card Nova gave her, used delegate_bot to ask
@@ -353,21 +353,21 @@ describe("stop rules after a lead wake (SPEC-P 5.3)", () => {
       const root = rootId();
       const first = hop("ask", "wren", "reed", root, "ask:delegation:d1", 200, "Write the pricing FAQ");
       hop("ask", "reed", "wren", first.id, "ask:delegation:d2", 210, "Write the pricing FAQ");
-      expect(pause()).toBe("Paused: Wren and Reed keep handing the same work back to each other. Open the goal and press Resume.");
+      expect(pause()).toBe("Paused: Wren and Reed keep handing the same work back to each other.");
     });
     it("a member assigning the very card back to the lead: pause", () => {
       db.exec("UPDATE project_settings SET lead_bot_id='nova'");
       const root = rootId();
       const assigned = cardHop("nova", "wren", root, "h1", 200, "c1", "Write LAUNCH-PLAN.md");
       cardHop("wren", "nova", assigned.id, "h2", 210, "c1");
-      expect(pause()).toBe("Paused: Nova and Wren keep handing the same work back to each other. Open the goal and press Resume.");
+      expect(pause()).toBe("Paused: Nova and Wren keep handing the same work back to each other.");
     });
     it("a member asking the lead to do X, and the lead making X a card for that member: pause", () => {
       db.exec("UPDATE project_settings SET lead_bot_id='nova'");
       const root = rootId();
       const asked = hop("ask", "wren", "nova", root, "h1", 200, "Please write the pricing FAQ");
       cardHop("nova", "wren", asked.id, "h2", 210, "c1", "Write the pricing FAQ");
-      expect(pause()).toBe("Paused: Wren and Nova keep handing the same work back to each other. Open the goal and press Resume.");
+      expect(pause()).toBe("Paused: Wren and Nova keep handing the same work back to each other.");
     });
     // Review of 92888c89: a short title quoted in a short request for
     // inputs, and a member offering to do the work, are not hand-backs.
@@ -396,7 +396,7 @@ describe("stop rules after a lead wake (SPEC-P 5.3)", () => {
       const root = rootId();
       const assigned = hop("assign", "nova", "wren", root, "h1", 200, "Write the full pricing FAQ?");
       hop("ask", "wren", "nova", assigned.id, "ask:delegation:d1", 210, "Write the full pricing FAQ please");
-      expect(pause()).toBe("Paused: Nova and Wren keep handing the same work back to each other. Open the goal and press Resume.");
+      expect(pause()).toBe("Paused: Nova and Wren keep handing the same work back to each other.");
     });
     it("work assigned back with different work: no pause", () => {
       const root = rootId();
@@ -425,14 +425,17 @@ describe("stop rules after a lead wake (SPEC-P 5.3)", () => {
     });
   });
 
-  it("every pause line tells the owner how to go on", () => {
+  // SU01/SU02 (MAIN-RULING 2026-12-15T20:06Z): 1.0.26 has no goal control, so a pause line says what stopped and names no goal Resume.
+  // Both lines are read first and compared once, so a base run shows each.
+  it("every pause line says what stopped and names no goal Resume", () => {
     card({ title: "Same job", assignee_bot_id: "jax", created_at: 10, state: "cancelled" });
     card({ title: "Same job", assignee_bot_id: "jax", created_at: 11, state: "cancelled" });
     card({ title: "Same job", assignee_bot_id: "jax", created_at: 12, state: "cancelled" });
-    expect(recordLeadWake(db, { goalId: "goal", since: 5, now: 10_000_000 }).pause).toBe('Paused: "Same job" was assigned 3 times without finishing. Open the goal and press Resume.');
+    const assigned = recordLeadWake(db, { goalId: "goal", since: 5, now: 10_000_000 }).pause;
     db.prepare("UPDATE project_goals SET replans=3").run();
     db.prepare("INSERT INTO project_activity (id, group_id, at, kind, actor, detail) VALUES ('rp','g',300,'card_moved','lead',?)").run(JSON.stringify({ from: "todo", to: "cancelled" }));
-    expect(recordLeadWake(db, { goalId: "goal", since: 200, now: 10_000_000 }).pause).toBe("Paused: the lead wants to replan a third time. Look at the plan, then open the goal and press Resume.");
+    const replan = recordLeadWake(db, { goalId: "goal", since: 200, now: 10_000_000 }).pause;
+    expect([assigned, replan]).toEqual(['Paused: "Same job" was assigned 3 times without finishing.', "Paused: the lead wants to replan a third time."]);
   });
 
   it("a third replan pauses the goal in the wake it happens", () => {
@@ -444,12 +447,13 @@ describe("stop rules after a lead wake (SPEC-P 5.3)", () => {
 
   // Round 12 (L3): the goal keeps 200 characters of the reason; long titles
   // and names are cut, never the way to go on.
-  it("a pause line with long titles or long names still ends with the way to go on, within what the goal keeps", () => {
+  it("a pause line with long titles or long names still ends with what stopped, names no goal Resume (SU01/SU02), within what the goal keeps", () => {
     for (let i = 0; i < 3; i += 1) card({ title: `${"Research every competitor pricing page in the market ".repeat(2)}${i}`, state: "todo" });
     for (let i = 0; i < 2; i += 1) recordLeadWake(db, { goalId: "goal", since: 0, now: 10_000_000 });
     const stalled = recordLeadWake(db, { goalId: "goal", since: 0, now: 10_000_000 }).pause!;
     expect(stalled).toMatch(/^Paused: 3 team steps without progress on "Research every/);
-    expect(stalled.endsWith(" Open the goal and press Resume.")).toBe(true);
+    expect(stalled.endsWith(".")).toBe(true);
+    expect(stalled).not.toMatch(/Resume|goal/);
     expect(stalled.length).toBeLessThanOrEqual(200);
     expect(pauseProjectGoal(db, { goalId: "goal", reason: stalled, actor: { kind: "server" }, now: 1 }).ok).toBe(true);
     expect((db.prepare("SELECT state_reason FROM project_goals").get() as { state_reason: string }).state_reason).toBe(stalled);
@@ -459,7 +463,7 @@ describe("stop rules after a lead wake (SPEC-P 5.3)", () => {
     const long = (id: string) => `${id} the very thorough research and writing assistant `.repeat(3);
     const cycle = recordLeadWake(db, { goalId: "goal", since: 150, now: 10_000_000, botName: long }).pause!;
     expect(cycle).toMatch(/^Paused: nova the very thorough/);
-    expect(cycle.endsWith(" keep handing the same work back to each other. Open the goal and press Resume.")).toBe(true);
+    expect(cycle.endsWith(" keep handing the same work back to each other.")).toBe(true);
     expect(cycle.length).toBeLessThanOrEqual(200);
   });
 });
@@ -828,7 +832,7 @@ describe("the lead's next step when a card waits on it in goal mode", () => {
     const lead = room();
     lead.dispatcher.pump();
     lead.dispatcher.pump();
-    const line = "Paused: the lead is not in this project. Pick a lead to resume.";
+    const line = "Paused: the lead is not in this project.";
     expect(lead.paused).toEqual([line]);
     expect(db.prepare("SELECT state, state_reason FROM project_goals").get()).toEqual({ state: "paused", state_reason: line });
     expect(roomRequest(db, old!.id)).toMatchObject({ state: "queued", toBotId: "lead" });

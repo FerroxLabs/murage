@@ -39,6 +39,7 @@ describe('S4 real dispatch on the documented isolated fixture', () => {
   },30_000);
   it('boots with ingress first, recover before live requests, and dispatches a real owner turn',async()=>{
     expect((await api('GET','/api/health')).status).toBe(200);
+    expect(trace()[0].type).toBe('ingress-installed');
     const instance=(await api('GET','/api/instances')).body.instances.find((i:any)=>i.instanceId==='verification');
     const made=await api('POST','/api/bots',{name:'S4 fixture owner',modelSelection:{instanceId:'verification',model:instance.models.options[0]?.id||instance.models.default||'fixture-model'}});
     expect(made.status).toBe(201);
@@ -58,10 +59,11 @@ describe('S4 real dispatch on the documented isolated fixture', () => {
     },{timeout:60_000,interval:200}).toBe(true);
     expect(rows.filter(row=>row.card?.requestHandle)).toHaveLength(0);
     const events=trace();
-    expect(events[0].type).toBe('ingress-installed');
     const decided=events.find(e=>e.type==='decided');
     expect(decided).toMatchObject({actor:'owner',level:'unlimited',kind:'run'});
-    expect(events.findIndex(e=>e.type==='recovered')).toBeLessThan(events.findIndex(e=>e.type==='captured'));
+    const recovered=events.findIndex(e=>e.type==='recovered');
+    expect(recovered).toBeGreaterThanOrEqual(0);
+    expect(recovered).toBeLessThan(events.findIndex(e=>e.type==='captured'));
     expect(events.some(e=>e.type==='delivery'&&e.state==='accepted')).toBe(true);
     expect(events.some(e=>e.type==='policy'&&e.initiator==='owner-typed')).toBe(true);
   },90_000);

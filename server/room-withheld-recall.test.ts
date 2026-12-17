@@ -20,7 +20,7 @@ import { closeDatabase, database, transaction } from "./database.ts";
 import { InternalCapabilities } from "./internal-capabilities.ts";
 import { reconcileMemoryRoster, type MemoryRoster } from "./memory/policy.ts";
 import { fixtureMemoryAccess as memoryAccess } from "./testing/recall-access-fixture.ts";
-import { captureSource } from "./memory/capture.ts";
+import { captureSource, captureThreadDeletion } from "./memory/capture.ts";
 import { storeAnchorMessage } from "./memory/testing/anchor-message.ts";
 import { claimMemoryJob, publishMemoryWork } from "./memory/jobs.ts";
 import { captureWork } from "./memory/chunks.ts";
@@ -28,6 +28,9 @@ import { refreshMemoryCheckpoint } from "./memory/consolidate.ts";
 import { correctMemory, ownerMemoryTicket, saveMemoryCandidate } from "./memory/authority.ts";
 import { forgetMemory } from "./memory/forget.ts";
 import { drainRevokeMarker } from "./memory/memory-revocation.ts";
+import { commitRevoke, openBulkRevoke } from "./memory/revoke-commit.ts";
+import { lineageBackfillSlice } from "./memory/lineage-backfill.ts";
+import { downgradeMemorySchema } from "./memory/schema.ts";
 import { buildMemoryBundle, hydrateMemoryRecord } from "./memory/bundle.ts";
 import { MEMORY_HANDLE_LIMIT } from "../shared/memory.ts";
 import { searchMemory, type MemorySearchBridge } from "./memory/search.ts";
@@ -35,9 +38,12 @@ import { filterMemoryReplay, roomReplayWithheld } from "./memory/disclosures.ts"
 import { insertMessage } from "./message-db.ts";
 import { writtenWithReceipts } from "./memory/testing/legacy-file-model.ts";
 import { capturedMessageWithheld } from "./memory/replay-lineage.ts";
+import { lineOf } from "./memory/revoke-marker.ts";
 import { readFileSync } from "node:fs";
 import type { Message } from "./store.ts";
 import { LineageAllowance } from "./memory/lineage-allowance.ts";
+import { denyLookup, memoryLookup } from "./memory/deny-read.ts";
+import { memoryRefKey, OWNER_TURN_READER, type LineageReader } from "./memory/lineage-types.ts";
 
 const roster: MemoryRoster = {
   bots: [
@@ -222,14 +228,21 @@ function mirroredReply() {
   return { record, copy };
 }
 
-it("gap 2: a mirrored copy is withheld with its original, in owner and other rooms", () => {
+// S1 (DESIGN-REVOKE-SIMPLE-1026 NOT PROMISED, SEAN-RULED :20686 (D)): m-original is a reply that READ the forgotten record, so it stays
+// shown, and its copy follows it. The copy goes only with the original line itself (the P1 rows after each S1 row).
+it("gap 2 S1: a mirrored copy of a reply that read a forgotten record stays shown with its original for the owner; another bot keeps its audience hold, never checking", () => {
   const { record, copy } = mirroredReply();
   insertMessage("pair-chat", { id: "m-ask", role: "user", kind: "text", text: "when did the rows go out?", at: Date.now() }); // 1.0.2: once any line row exists, a replayed line with no row reads "checking"; real replays hold only stored lines
   const pair = [{ id: "m-ask", role: "user" }, copy];
   expect([...roomReplayWithheld(LineageAllowance.tool(), "pair-chat", pair)]).toEqual([]);
+  const checking = new Set<string>();
+  const finch = () => filterMemoryReplay(LineageAllowance.tool(), "pair-chat", pair, access("finch", "pair-chat"), { persist: false, checking }).map(m => m.id);
+  expect(finch()).toEqual(["m-ask", "m-copy"]);
   forget(record);
-  expect([...roomReplayWithheld(LineageAllowance.tool(), "pair-chat", pair)]).toEqual(["m-copy"]);
-  expect(filterMemoryReplay(LineageAllowance.tool(), "pair-chat", pair, access("finch", "pair-chat"), { persist: false }).map(m => m.id)).toEqual(["m-ask"]);
+  expect([...roomReplayWithheld(LineageAllowance.tool(), "dax-direct", [{ id: "m-original" }])]).toEqual([]);
+  expect([...roomReplayWithheld(LineageAllowance.tool(), "pair-chat", pair)]).toEqual([]);
+  // another bot's read is unchanged from 1.0.25: the receipt that read the record turns revoked, an audience-only hold (RECEIPTS R-1), and P2 holds
+  expect({ shown: finch(), checking: [...checking] }).toEqual({ shown: ["m-ask"], checking: [] });
 });
 
 it("gap 2: forgetting the original message itself withholds its copy", () => {
@@ -238,23 +251,460 @@ it("gap 2: forgetting the original message itself withholds its copy", () => {
   expect([...roomReplayWithheld(LineageAllowance.tool(), "pair-chat", [copy])]).toEqual(["m-copy"]);
 });
 
-it("gap 2: the copy's own captured chunk leaves recall with the original", () => {
+it("gap 2 S1: the copy's own captured chunk stays in recall when the record its original read is forgotten", () => {
   const { record } = mirroredReply();
   const chunk = chunkOf("message:pair-chat:m-copy");
-  expect(hydrateMemoryRecord(chunk.id, chunk.version, access("finch", "pair-chat"), {allowance: LineageAllowance.tool(1_000_000_000)}).text).toContain("83-86");
+  // a refusal is read as its error text, so the run fails at the assertion below, not inside the read
+  const read = () => { try { return hydrateMemoryRecord(chunk.id, chunk.version, access("finch", "pair-chat"), {allowance: LineageAllowance.tool(1_000_000_000)}).text; } catch (error) { return String(error); } };
+  expect(read()).toContain("83-86");
   forget(record);
+  expect(read()).toContain("83-86");
+});
+
+it("gap 2 P1: the copy's own captured chunk leaves recall with the forgotten original line", () => {
+  mirroredReply();
+  const chunk = chunkOf("message:pair-chat:m-copy");
+  forgetMemory(ownerMemoryTicket(), { kind: "source", id: "message:dax-direct:m-original" });
   expect(() => hydrateMemoryRecord(chunk.id, chunk.version, access("finch", "pair-chat"), {allowance: LineageAllowance.tool(1_000_000_000)})).toThrow(/MEMORY_(EVIDENCE|RECORD)_UNAVAILABLE/); // (1.0.2: the chunk is marked denied (deny-memory), which refuses it as an unavailable record)
 });
 
-it("gap 2: a copy owed to the asking bot's next turn is known withheld (external delivery hands over the withheld line)", () => {
+it("gap 2 S1: a copy owed to the asking bot's next turn is handed over when only the record its original read is forgotten", () => {
   const { record } = mirroredReply();
   expect(capturedMessageWithheld(LineageAllowance.tool(1_000_000_000), "pair-chat", "m-copy")).toBe(false);
   forget(record);
+  expect(capturedMessageWithheld(LineageAllowance.tool(1_000_000_000), "pair-chat", "m-copy")).toBe(false);
+});
+
+it("gap 2 P1: a copy owed to the asking bot's next turn is known withheld once its original line is forgotten (external delivery hands over the withheld line)", () => {
+  mirroredReply();
+  expect(capturedMessageWithheld(LineageAllowance.tool(1_000_000_000), "pair-chat", "m-copy")).toBe(false);
+  forgetMemory(ownerMemoryTicket(), { kind: "source", id: "message:dax-direct:m-original" });
   expect(capturedMessageWithheld(LineageAllowance.tool(1_000_000_000), "pair-chat", "m-copy")).toBe(true);
   // the delivery path reads it this way (server/index.ts, planExternalDelivery input)
   const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
   expect(source).toContain("const verdict = memoryNotOwner ? (personTurnReader ? personCopyHandOver(personCopyReaders, bot.id, threadId, message, personTurnScopes()) : { withheld: true, unproven: false }) : capturedMessageVerdict(allowance, threadId, id);");
   expect(source).toContain("if (verdict.withheld) { pendingWithheld.add(id); return { id, text: withheldRoomLine(message, false, verdict.unproven), source }; }");
+});
+
+/** A later line of Dax's task thread (after m-original, so under the range a forget of m-original writes) and its copy in the pair room. */
+function mirroredLater() {
+  disclose("b-later", "dax-direct", [], ["m-later"]);
+  writtenWithReceipts("dax-direct", "dax", ["b-later"], () => insertMessage("dax-direct", { id: "m-later", role: "bot", kind: "text", text: "Rows 87-90 follow on the 30th.", at: Date.now(), from: { botId: "dax", name: "Dax", color: "#000" } }), () => "m-later");
+  captured("dax-direct", "m-later", "dax", "Rows 87-90 follow on the 30th.");
+  insertMessage("pair-chat", { id: "m-copy-later", role: "bot", kind: "text", text: "Rows 87-90 follow on the 30th.", at: Date.now(), from: { botId: "dax", name: "Dax", color: "#000" }, copyOf: { threadId: "dax-direct", messageIds: ["m-later"] } });
+  captured("pair-chat", "m-copy-later", "dax", "Rows 87-90 follow on the 30th.");
+}
+/** P1 class sweep (q1026-l5revokewalk-r19 SITES.md): every commit site that hides a line of a chat hides that line's mirrored copies too
+ * (revoke-commit.ts writeCopies), one row per site, each through its production entry. The walk did this before the SIMPLE port. */
+const COPY_SITES: ReadonlyArray<readonly [string, () => void, string]> = [
+  ["a source forget, its own line", () => forgetMemory(ownerMemoryTicket(), { kind: "source", id: "message:dax-direct:m-original" }), "m-copy"],
+  ["a source forget, a later line under its range", () => forgetMemory(ownerMemoryTicket(), { kind: "source", id: "message:dax-direct:m-original" }), "m-copy-later"],
+  ["a chat delete, every line of the chat", () => captureThreadDeletion(database(), "dax-direct"), "m-copy-later"],
+  // the chunk captured from m-original is a record whose evidence is that line's source (seedForgetSupport marks the line)
+  ["a record forget, its supporting source's line", () => { forget(chunkOf("message:dax-direct:m-original").id); }, "m-copy"],
+  // the two roots only the upgrade seed commits (lineage-backfill.ts:845 a forgotten line, :895 a receipt the old judge withheld), through the
+  // same commitRevoke it calls
+  ["an upgrade-seeded line forget, a later line under its range", () => { commitRevoke(database(), { kind: "line", threadId: "dax-direct", messageIds: ["m-original"], cause: "forget" }); }, "m-copy-later"],
+  ["an upgrade-seeded receipt-content root, its output's line", () => { commitRevoke(database(), { kind: "receipt", bundleId: "b-later", cause: "receipt-content" }); }, "m-copy-later"],
+  // MAIN-RULING :21877 (3) (FABLE :21625 Medium): the unplaced site (revoke-commit.ts commitRevoke line case, a named line with no lineage row
+  // yet: the whole chat up to now, from FIRST_LSN), through the same commitRevoke the upgrade seed calls
+  ["an upgrade-seeded line forget of a line with no lineage row yet, every line of the chat", () => { commitRevoke(database(), { kind: "line", threadId: "dax-direct", messageIds: ["m-unplaced"], cause: "forget" }); }, "m-copy-later"],
+];
+for (const [site, act, copyId] of COPY_SITES) {
+  it(`gap 2 P1 copies: ${site} withholds its mirrored copy at delivery`, () => {
+    mirroredReply(); mirroredLater();
+    expect(capturedMessageWithheld(LineageAllowance.tool(1_000_000_000), "pair-chat", copyId)).toBe(false);
+    act();
+    expect(capturedMessageWithheld(LineageAllowance.tool(1_000_000_000), "pair-chat", copyId)).toBe(true);
+  });
+}
+
+// ASTRA r65 pass 2 High: a bounded forget (the U2 seed's owner forget ends at the newest affected turn + 1, lineage-backfill.ts:810,844-845)
+// hides a later reply of that turn by its turn lsn (deny-read.ts:418-420) while the reply's own lsn is past the bound; its copy goes too
+it("gap 2 P1 copies: an upgrade-seeded bounded line forget hides a later reply of the bound's turn and withholds that reply's copy", () => {
+  mirroredReply();
+  // one turn of Dax's task thread writing two lines (a preamble, then the reply), and the reply's copy in the pair room
+  const dax = { botId: "dax", name: "Dax", color: "#000" };
+  writtenWithReceipts("dax-direct", "dax", [], () => { insertMessage("dax-direct", { id: "m-pre", role: "bot", kind: "text", text: "Checking rows 87-90.", at: Date.now(), from: dax }); insertMessage("dax-direct", { id: "m-later", role: "bot", kind: "text", text: "Rows 87-90 follow on the 30th.", at: Date.now(), from: dax }); });
+  captured("dax-direct", "m-later", "dax", "Rows 87-90 follow on the 30th.");
+  insertMessage("pair-chat", { id: "m-copy-later", role: "bot", kind: "text", text: "Rows 87-90 follow on the 30th.", at: Date.now(), from: dax, copyOf: { threadId: "dax-direct", messageIds: ["m-later"] } });
+  captured("pair-chat", "m-copy-later", "dax", "Rows 87-90 follow on the 30th.");
+  const later = lineOf(database(), "dax-direct", "m-later")!;
+  const until = Number(later.turn_lsn) + 1;
+  expect(Number(later.lsn)).toBeGreaterThan(until);
+  expect(capturedMessageWithheld(LineageAllowance.tool(1_000_000_000), "pair-chat", "m-copy-later")).toBe(false);
+  commitRevoke(database(), { kind: "line", threadId: "dax-direct", messageIds: ["m-original"], cause: "forget" }, { inline: false, until });
+  expect(denyLookup(database(), { threadId: "dax-direct", lines: [{ messageId: "m-later", author: "generated" }] }, OWNER_READER).get("m-later")!.state).toBe("withheld");
+  expect(capturedMessageWithheld(LineageAllowance.tool(1_000_000_000), "pair-chat", "m-copy-later")).toBe(true);
+});
+
+/** FABLE :21625: one copy of TWO adjacent lines of Dax's task thread, written by the live writer (insertMessage), which carries the two
+ * originals as ONE range carry (lineage-write.ts resolveRefs merges adjacent lines), not as points. */
+function mirroredBoth() {
+  mirroredReply(); mirroredLater();
+  insertMessage("pair-chat", { id: "m-copy-both", role: "bot", kind: "text", text: `${REPLY} Rows 87-90 follow on the 30th.`, at: Date.now(), from: { botId: "dax", name: "Dax", color: "#000" }, copyOf: { threadId: "dax-direct", messageIds: ["m-original", "m-later"] } });
+  captured("pair-chat", "m-copy-both", "dax", `${REPLY} Rows 87-90 follow on the 30th.`);
+  // precondition: the stored carry of the copy is one range over both originals (from < to), the shape the fix must read
+  const carries = database().prepare("SELECT c.from_lsn AS f,c.to_lsn AS t FROM memory_lineage_carry c JOIN memory_thread_no p ON p.no=c.parent_thread_no JOIN memory_thread_no n ON n.no=c.child_thread_no JOIN memory_line_lineage cl ON cl.thread_no=c.child_thread_no AND cl.lsn=CAST(c.child_ref AS INTEGER) WHERE p.thread_id='dax-direct' AND n.thread_id='pair-chat' AND cl.message_id='m-copy-both' AND c.child_kind=0").all() as { f: number; t: number }[];
+  expect(carries.length).toBe(1);
+  expect(Number(carries[0]!.f)).toBeLessThan(Number(carries[0]!.t));
+}
+const RANGE_COPY_SITES: ReadonlyArray<readonly [string, () => void]> = [
+  ...COPY_SITES.map(([site, act]) => [site, act] as const),
+  ["a source forget of the copy's SECOND original only", () => forgetMemory(ownerMemoryTicket(), { kind: "source", id: "message:dax-direct:m-later" })],
+];
+for (const [site, act] of RANGE_COPY_SITES) {
+  it(`gap 2 P1 range copy: ${site} withholds a copy of two adjacent lines at delivery`, () => {
+    mirroredBoth();
+    expect(capturedMessageWithheld(LineageAllowance.tool(1_000_000_000), "pair-chat", "m-copy-both")).toBe(false);
+    act();
+    expect(capturedMessageWithheld(LineageAllowance.tool(1_000_000_000), "pair-chat", "m-copy-both")).toBe(true);
+  });
+}
+// MAIN-RULING :21877 (3) (FABLE :21625 Medium): the settle site (revoke-commit.ts settleIn). A 1.0.25 file opened with an unfinished job and
+// a receipt its owner revoked is settled by the real open (database.ts settleOlderBuildRevokes): the receipt's rows and its copies' point
+// rows, audience-only (memory_revoke_audience), so a bot or person reading the copy is refused and the owner still reads it.
+// the audience reader holds every scope of the store, so only a revoke row withholds the copy (an empty set withholds it by its footprint)
+const OWNER_READER: LineageReader = { audience: null };
+const audienceReader = (): LineageReader => ({ audience: { owner: false, scopeIds: database().prepare("SELECT id FROM memory_scopes").all().map(row => String(row.id)) } });
+const readCopy = (id: string, reader: LineageReader) => denyLookup(database(), { threadId: "pair-chat", lines: [{ messageId: id, author: "generated" }] }, reader).get(id)!.state;
+for (const copyId of ["m-copy-later", "m-copy-both"]) it(`gap 2 P1 copies: the open of a 1.0.25 file settles a revoked receipt and withholds its output's copy ${copyId} from audience readers`, () => {
+  mirroredBoth();
+  expect(readCopy(copyId, audienceReader())).toBe("shown");
+  // the revoke as 1.0.25 left it: the receipt flipped, its job unfinished (the flip queue is the open's to settle, no runner runs here)
+  database().prepare("UPDATE memory_disclosures SET state='revoked' WHERE bundle_id='b-later'").run();
+  database().prepare("INSERT INTO memory_revoke_jobs(revoke_id,kind,root,root_lsn,started_lsn,phase,cursor,state) VALUES(9000,'line','{\"kind\":\"line\"}',1,1,'flow','','active')").run();
+  closeDatabase(); database();
+  expect(database().prepare("SELECT state FROM memory_revoke_jobs WHERE revoke_id=9000").get()).toEqual({ state: "done" });
+  expect(readCopy(copyId, audienceReader()), "audience reader").toBe("withheld");
+  expect(readCopy(copyId, OWNER_READER), "owner").toBe("shown");
+});
+// ASTRA r63 precheck High (MAIN-RULING :21877 (1), the settle site): a 1.0.25 source forget marked the original line and its range, then
+// left the copies to its walk; stopped before the walk reached a copy, the file holds the job unfinished and no row for the copy. This build
+// never walks it: the open settles it 'done', so the open itself must write the copy's row, or the forgotten words are delivered.
+for (const [site, copyId, build] of [["a copy of the forgotten line", "m-copy", mirroredReply], ["a copy of a later line under its range", "m-copy-later", () => { mirroredReply(); mirroredLater(); }], ["a copy of two adjacent lines", "m-copy-both", mirroredBoth]] as const) it(`gap 2 P1 copies: the open of a 1.0.25 file with a source forget stopped before its walk reached ${site} withholds the copy`, () => {
+  build();
+  forgetMemory(ownerMemoryTicket(), { kind: "source", id: "message:dax-direct:m-original" });
+  // the file as 1.0.25 left it: the newest job unfinished, the original's rows written, no row for any copy in the other chat
+  const R = Number((database().prepare("SELECT max(revoke_id) AS r FROM memory_revoke_jobs").get() as { r: number }).r);
+  database().prepare("DELETE FROM memory_deny_point WHERE revoke_id=? AND thread_id='pair-chat'").run(R);
+  database().prepare("UPDATE memory_revoke_jobs SET state='active',phase='flow' WHERE revoke_id=?").run(R);
+  expect(database().prepare("SELECT count(*) AS n FROM memory_deny_range WHERE revoke_id=? AND thread_id='dax-direct'").get(R)).toEqual({ n: 1 });
+  closeDatabase(); database();
+  expect(database().prepare("SELECT state FROM memory_revoke_jobs WHERE revoke_id=?").get(R)).toEqual({ state: "done" });
+  expect(capturedMessageWithheld(LineageAllowance.tool(1_000_000_000), "pair-chat", copyId)).toBe(true);
+});
+// ASTRA r63 BLOCK (astra2.out:3683, MAIN-RULING :27657): the same 1.0.25 walk owed through a U2 seed. A 1.0.25 upgrade stopped mid-U2: its
+// 'seeding' bulk holds the tombstoned source's line root (lineage-backfill.ts seedTombstones), the original's rows written, its copies left
+// to the frontier. The open drops that frontier (this build never walks a non-fold seeding bulk) and the backfill's activation ends the bulk
+// 'done' with its window gone (lineage-backfill.ts:198, revoke-commit.ts activateBulkRevoke), so the open must write the copies' rows first.
+// Control: a copy of a line before the forgotten one stays shown. Fold control: a fold bulk keeps its frontier through the open.
+const U2_SEED_SITES = [["a copy of the forgotten line", "m-copy", mirroredReply], ["a copy of a later line under its range", "m-copy-later", () => { mirroredReply(); mirroredLater(); }], ["a copy of two adjacent lines", "m-copy-both", mirroredBoth]] as const;
+function olderBuildU2Seed(cause: "upgrade-seed" | "fold", messageId: string, seed: [number, string] = [6, ""]): number {
+  // the forgotten line's root, committed into the seed's bulk as U2 commits it
+  const R = transaction(tx => { const R = openBulkRevoke(tx, cause, false); commitRevoke(tx, { kind: "line", threadId: "dax-direct", messageIds: [messageId], cause: "forget" }, { into: R }); return R; });
+  // as 1.0.25 left it: no row for any copy in the other chat, the walk's line node still queued
+  database().prepare("DELETE FROM memory_deny_point WHERE revoke_id=? AND thread_id='pair-chat'").run(R);
+  const lsn = Number((database().prepare("SELECT l.lsn AS l FROM memory_line_lineage l JOIN memory_thread_no n ON n.no=l.thread_no WHERE n.thread_id='dax-direct' AND l.message_id=?").get(messageId) as { l: number }).l);
+  database().prepare("INSERT INTO memory_revoke_frontier(revoke_id,seq,node) VALUES(?,0,?)").run(R, JSON.stringify({ kind: "line", threadId: "dax-direct", lsn }));
+  // the certificate stopped in U2 with every seed step committed: the next slice activates the bulk (lineage-backfill.ts:198)
+  const top = Number((database().prepare("SELECT max(rowid) AS r FROM messages").get() as { r: number }).r);
+  database().prepare("UPDATE memory_lineage_cert SET phase='u2',ready=0,cursor=? WHERE id=1").run(JSON.stringify({ off: top + 2, top, low: 1, rowid: top, seed, bulk: [R, 0] }));
+  return R;
+}
+const seedState = (R: number) => database().prepare("SELECT state FROM memory_revoke_jobs WHERE revoke_id=?").get(R);
+const frontierRows = (R: number) => database().prepare("SELECT count(*) AS n FROM memory_revoke_frontier WHERE revoke_id=?").get(R);
+for (const [site, copyId, build] of U2_SEED_SITES) it(`gap 2 P1 copies: a 1.0.25 U2 seed of a source forget, stopped before its walk reached ${site}, withholds the copy across the open and the activation`, () => {
+  build();
+  expect(capturedMessageWithheld(LineageAllowance.tool(1_000_000_000), "pair-chat", copyId)).toBe(false);
+  const R = olderBuildU2Seed("upgrade-seed", "m-original");
+  closeDatabase(); database();
+  expect(frontierRows(R)).toEqual({ n: 0 });
+  while (lineageBackfillSlice(database()).more) { /* the persisted U2 resumes and activates its bulk */ }
+  expect(seedState(R)).toEqual({ state: "done" });
+  expect(database().prepare("SELECT count(*) AS n FROM memory_deny_pending WHERE revoke_id=?").get(R)).toEqual({ n: 0 });
+  expect(capturedMessageWithheld(LineageAllowance.tool(1_000_000_000), "pair-chat", copyId)).toBe(true);
+});
+// ASTRA r64 precheck (cut off before its verdict): a chat holding 64 ranges merges the forget's range into the sticky coalesced row
+// (revoke-marker.ts coalesceRanges), so the job keeps only its point row; the open must still reach a copy of a later line under the span
+const padRanges = () => { const at = Number.MAX_SAFE_INTEGER - 1000; for (let i = 0; i < 64; i++) database().prepare("INSERT INTO memory_deny_range(thread_id,from_lsn,until_turn_lsn,revoke_id,reason) VALUES('dax-direct',?,?,?,'hide')").run(at + i, at + i, 7000 + i); };
+// (a seeding bulk's range is above its cap, so the merge keeps it beside the merged row: only an unfinished job's range is merged away)
+for (const [path, stop] of [["an unfinished job", () => {
+  forgetMemory(ownerMemoryTicket(), { kind: "source", id: "message:dax-direct:m-original" });
+  const R = Number((database().prepare("SELECT max(revoke_id) AS r FROM memory_revoke_jobs").get() as { r: number }).r);
+  database().prepare("DELETE FROM memory_deny_point WHERE revoke_id=? AND thread_id='pair-chat'").run(R);
+  database().prepare("UPDATE memory_revoke_jobs SET state='active',phase='flow' WHERE revoke_id=?").run(R);
+  return R;
+}], ["an unfinished job holding only a range (a turn range: no point row, ASTRA r64 pass 2)", () => {
+  forgetMemory(ownerMemoryTicket(), { kind: "source", id: "message:dax-direct:m-original" });
+  const R = Number((database().prepare("SELECT max(revoke_id) AS r FROM memory_revoke_jobs").get() as { r: number }).r);
+  database().prepare("DELETE FROM memory_deny_point WHERE revoke_id=?").run(R);
+  database().prepare("UPDATE memory_revoke_jobs SET state='active',phase='flow' WHERE revoke_id=?").run(R);
+  return R;
+}]] as const) it(`gap 2 P1 copies: a 1.0.25 file whose forget's range was coalesced, stopped as ${path} before its walk, withholds a copy of a later line`, () => {
+  mirroredReply(); mirroredLater(); padRanges();
+  const R = stop();
+  expect(database().prepare("SELECT count(*) AS n FROM memory_deny_range WHERE revoke_id=? AND thread_id='dax-direct'").get(R)).toEqual({ n: 0 });
+  closeDatabase(); database();
+  while (lineageBackfillSlice(database()).more) { /* activation */ }
+  expect(seedState(R)).toEqual({ state: "done" });
+  expect(capturedMessageWithheld(LineageAllowance.tool(1_000_000_000), "pair-chat", "m-copy-later")).toBe(true);
+});
+// ASTRA r65 High: the audience-class coalesced row (-2, revoke-marker.ts coalesceRanges) is read through deny-read.ts:399 as a content mark
+// when it is a point, so its copies' rows go under an audience-only id: the owner keeps the copy, an audience reader does not get it
+it("gap 2 P1 copies: a 1.0.25 file holding an audience-only coalesced range keeps a copy of a line under it shown to the owner and withheld from an audience reader", () => {
+  mirroredReply(); mirroredLater();
+  database().prepare("INSERT INTO memory_deny_range(thread_id,from_lsn,until_turn_lsn,revoke_id,reason) VALUES('dax-direct',0,?,-2,'coalesced-audience')").run(Number.MAX_SAFE_INTEGER);
+  const R = Number((database().prepare("SELECT coalesce(max(revoke_id),0)+1 AS r FROM memory_revoke_jobs").get() as { r: number }).r);
+  database().prepare("INSERT INTO memory_revoke_jobs(revoke_id,kind,root,root_lsn,started_lsn,phase,cursor,state) VALUES(?,'bulk',?,0,0,'flow','','active')").run(R, JSON.stringify({ kind: "bulk", cause: "upgrade" }));
+  expect(readCopy("m-copy-later", OWNER_READER)).toBe("shown");
+  closeDatabase(); database();
+  while (lineageBackfillSlice(database()).more) { /* activation */ }
+  expect(seedState(R)).toEqual({ state: "done" });
+  expect(readCopy("m-copy-later", audienceReader())).toBe("withheld");
+  expect(readCopy("m-copy-later", OWNER_READER)).toBe("shown");
+  expect(capturedMessageWithheld(LineageAllowance.tool(1_000_000_000), "pair-chat", "m-copy-later")).toBe(false);
+});
+it("gap 2 P1 copies guard: a 1.0.25 U2 seed of a later line's forget leaves a copy of an earlier line shown across the open and the activation", () => {
+  mirroredBoth();
+  const R = olderBuildU2Seed("upgrade-seed", "m-later");
+  closeDatabase(); database();
+  while (lineageBackfillSlice(database()).more) { /* activation */ }
+  expect(seedState(R)).toEqual({ state: "done" });
+  expect(capturedMessageWithheld(LineageAllowance.tool(1_000_000_000), "pair-chat", "m-copy")).toBe(false);
+  expect(capturedMessageWithheld(LineageAllowance.tool(1_000_000_000), "pair-chat", "m-copy-later")).toBe(true);
+});
+it("gap 2 P1 copies guard: a fold bulk seeding the same forget keeps its frontier through the open and is walked after its activation", () => {
+  mirroredReply();
+  const R = olderBuildU2Seed("fold", "m-original");
+  closeDatabase(); database();
+  expect(frontierRows(R)).toEqual({ n: 1 });
+  while (lineageBackfillSlice(database()).more) { /* activation */ }
+  expect(seedState(R)).toEqual({ state: "active" });
+});
+// ASTRA rv-8db03bb788-astra-r2 LATE High: the U2 seed of an owner forget made before the upgrade bounds the line's range at the newest turn
+// begun before the forget (lineage-backfill.ts:844), and every other root of the same bulk at that line keeps the bound (revoke-marker.ts:494);
+// the copies those roots write follow the same bound, so a reply of a turn begun after the forget stays shown with its mirrored copy. One row
+// per root that writes copies beside the bounded range in the bulk (revoke-commit.ts: the source root, a forgotten record's supporting source).
+const U2_BOUND_SITES: ReadonlyArray<readonly [string, readonly string[]]> = [
+  ["the forgotten source's own root", []],
+  ["a forgotten record's supporting source", ["record"]],
+  // ASTRA r67 precheck High: tombstone ids are random, so the record's may sort before its source's (lineage-backfill.ts seedTombstones)
+  ["a forgotten record's supporting source whose tombstone sorts first", ["record", "first"]],
+] as const;
+for (const [site, extra] of U2_BOUND_SITES) it(`gap 2 P1 copies: an upgrade-seeded owner forget, through ${site}, keeps a clean later reply's copy shown with the reply`, () => {
+  mirroredReply();
+  const dax = { botId: "dax", name: "Dax", color: "#000" };
+  const forgetAt = Date.now() + 1_000;
+  // after the forget the owner asks again, and Dax's answer (a turn begun after the forget, built without the line) is copied to the pair room
+  insertMessage("dax-direct", { id: "m-ask", role: "user", kind: "text", text: "And rows 87-90?", at: forgetAt + 1_000 });
+  writtenWithReceipts("dax-direct", "dax", [], () => insertMessage("dax-direct", { id: "m-later", role: "bot", kind: "text", text: "Rows 87-90 follow on the 30th.", at: forgetAt + 2_000, parentId: "m-ask", from: dax }));
+  captured("dax-direct", "m-later", "dax", "Rows 87-90 follow on the 30th.");
+  insertMessage("pair-chat", { id: "m-copy-later", role: "bot", kind: "text", text: "Rows 87-90 follow on the 30th.", at: forgetAt + 3_000, from: dax, copyOf: { threadId: "dax-direct", messageIds: ["m-later"] } });
+  captured("pair-chat", "m-copy-later", "dax", "Rows 87-90 follow on the 30th.");
+  // the forget as an older build stored it, then the upgrade from the start of its seed (U2 step 0, the tombstones in id order)
+  const tomb = database().prepare("INSERT INTO memory_tombstones(id,target_type,target_id,revision,epoch,reason,created_at) VALUES(?,?,?,NULL,0,'owner-forget',?)");
+  tomb.run("t1-source", "source", "message:dax-direct:m-original", forgetAt);
+  if (extra.includes("record")) tomb.run(extra.includes("first") ? "t0-record" : "t2-record", "record", chunkOf("message:dax-direct:m-original").id, forgetAt);
+  database().prepare("UPDATE memory_lineage_cert SET phase='u2',ready=0,cursor='',done=0 WHERE id=1").run();
+  // MAIN-RULING :27915: through U2 with a restart: one slice stops after its first seeded root, the app restarts, U2 resumes and activates
+  expect(lineageBackfillSlice(database(), { budgetMs: 0 }).more).toBe(true);
+  closeDatabase(); database();
+  while (lineageBackfillSlice(database()).more) { /* U2 resumes, seeds the rest and activates its bulk */ }
+  expect(database().prepare("SELECT phase FROM memory_lineage_cert WHERE id=1").get()).toEqual({ phase: "done" });
+  // the affected turn: the forgotten line and its copy are both withheld (the seed ran); the later clean reply and its copy are both shown
+  expect(denyLookup(database(), { threadId: "dax-direct", lines: [{ messageId: "m-original", author: "generated" }] }, OWNER_READER).get("m-original")!.state).toBe("withheld");
+  expect(capturedMessageWithheld(LineageAllowance.tool(1_000_000_000), "pair-chat", "m-copy")).toBe(true);
+  expect(denyLookup(database(), { threadId: "dax-direct", lines: [{ messageId: "m-later", author: "generated" }] }, OWNER_READER).get("m-later")!.state).toBe("shown");
+  expect(readCopy("m-copy-later", OWNER_READER)).toBe("shown");
+  expect(capturedMessageWithheld(LineageAllowance.tool(1_000_000_000), "pair-chat", "m-copy-later")).toBe(false);
+});
+// ASTRA rv-813aab7d91-astra-r2 High 1: the bound reads only lines after the forgotten one, so when they all belong to an older turn that
+// finished after it (overlapping turns), 1 + that turn's lsn is at or below the forgotten line and below its own turn: every copy-writing
+// root of the bulk then left the forgotten line's own copy readable (lineage-backfill.ts forgetBound; revoke-commit.ts writeCopies)
+for (const [site, extra] of U2_BOUND_SITES) it(`gap 2 P1 copies: an upgrade-seeded owner forget, through ${site}, withholds the forgotten line's copy when an older overlapping turn finished after it`, () => {
+  const forgetAt = Date.now() + 1_000;
+  // Ivy's turn opens first and writes a line, Dax's turn writes the original (and its copy goes to the pair room), Ivy's turn then ends after it
+  writtenWithReceipts("dax-direct", "ivy", [], () => {
+    insertMessage("dax-direct", { id: "m-ivy-pre", role: "bot", kind: "text", text: "Looking at the rows.", at: Date.now(), from: { botId: "ivy", name: "Ivy", color: "#111" } });
+    mirroredReply();
+    insertMessage("dax-direct", { id: "m-ivy-tail", role: "bot", kind: "text", text: "Done looking.", at: Date.now(), from: { botId: "ivy", name: "Ivy", color: "#111" } });
+  });
+  // precondition: the only line after the original belongs to a turn that began before the original's own turn
+  const original = lineOf(database(), "dax-direct", "m-original")!, tail = lineOf(database(), "dax-direct", "m-ivy-tail")!;
+  expect(Number(tail.lsn)).toBeGreaterThan(Number(original.lsn));
+  expect(Number(tail.turn_lsn)).toBeLessThan(Number(original.turn_lsn));
+  expect(capturedMessageWithheld(LineageAllowance.tool(1_000_000_000), "pair-chat", "m-copy")).toBe(false);
+  const tomb = database().prepare("INSERT INTO memory_tombstones(id,target_type,target_id,revision,epoch,reason,created_at) VALUES(?,?,?,NULL,0,'owner-forget',?)");
+  tomb.run("t1-source", "source", "message:dax-direct:m-original", forgetAt);
+  if (extra.includes("record")) tomb.run(extra.includes("first") ? "t0-record" : "t2-record", "record", chunkOf("message:dax-direct:m-original").id, forgetAt);
+  database().prepare("UPDATE memory_lineage_cert SET phase='u2',ready=0,cursor='',done=0 WHERE id=1").run();
+  expect(lineageBackfillSlice(database(), { budgetMs: 0 }).more).toBe(true);
+  closeDatabase(); database();
+  while (lineageBackfillSlice(database()).more) { /* U2 resumes, seeds the rest and activates its bulk */ }
+  expect(database().prepare("SELECT phase FROM memory_lineage_cert WHERE id=1").get()).toEqual({ phase: "done" });
+  expect(denyLookup(database(), { threadId: "dax-direct", lines: [{ messageId: "m-original", author: "generated" }] }, OWNER_READER).get("m-original")!.state).toBe("withheld");
+  expect(capturedMessageWithheld(LineageAllowance.tool(1_000_000_000), "pair-chat", "m-copy")).toBe(true);
+});
+// arb-m18-r2 split 1 proof (MAIN-RULING :28043): the floor and a clean later turn together. An older overlapping turn ends after the forgotten line
+// (without the floor at lineage-backfill.ts forgetBound the bound falls below the line) and a turn begun after the forget answers again (the
+// copies follow the kept bound, revoke-commit.ts source root): the four results hold after activation and again after one more reopen
+const expectOverlapAndLater = () => {
+  expect(denyLookup(database(), { threadId: "dax-direct", lines: [{ messageId: "m-original", author: "generated" }] }, OWNER_READER).get("m-original")!.state).toBe("withheld");
+  expect(capturedMessageWithheld(LineageAllowance.tool(1_000_000_000), "pair-chat", "m-copy")).toBe(true);
+  expect(denyLookup(database(), { threadId: "dax-direct", lines: [{ messageId: "m-later", author: "generated" }] }, OWNER_READER).get("m-later")!.state).toBe("shown");
+  expect(readCopy("m-copy-later", OWNER_READER)).toBe("shown");
+  expect(capturedMessageWithheld(LineageAllowance.tool(1_000_000_000), "pair-chat", "m-copy-later")).toBe(false);
+};
+for (const [site, extra] of U2_BOUND_SITES) it(`gap 2 P1 copies: an upgrade-seeded owner forget, through ${site}, with an older overlapping turn ending after the forgotten line and a clean later turn, withholds the line and its copy and shows the later reply and its copy, also after a reopen`, () => {
+  const forgetAt = Date.now() + 1_000;
+  const ivy = { botId: "ivy", name: "Ivy", color: "#111" }, dax = { botId: "dax", name: "Dax", color: "#000" };
+  writtenWithReceipts("dax-direct", "ivy", [], () => {
+    insertMessage("dax-direct", { id: "m-ivy-pre", role: "bot", kind: "text", text: "Looking at the rows.", at: Date.now(), from: ivy });
+    mirroredReply();
+    insertMessage("dax-direct", { id: "m-ivy-tail", role: "bot", kind: "text", text: "Done looking.", at: Date.now(), from: ivy });
+  });
+  insertMessage("dax-direct", { id: "m-ask", role: "user", kind: "text", text: "And rows 87-90?", at: forgetAt + 1_000 });
+  writtenWithReceipts("dax-direct", "dax", [], () => insertMessage("dax-direct", { id: "m-later", role: "bot", kind: "text", text: "Rows 87-90 follow on the 30th.", at: forgetAt + 2_000, parentId: "m-ask", from: dax }));
+  captured("dax-direct", "m-later", "dax", "Rows 87-90 follow on the 30th.");
+  insertMessage("pair-chat", { id: "m-copy-later", role: "bot", kind: "text", text: "Rows 87-90 follow on the 30th.", at: forgetAt + 3_000, from: dax, copyOf: { threadId: "dax-direct", messageIds: ["m-later"] } });
+  captured("pair-chat", "m-copy-later", "dax", "Rows 87-90 follow on the 30th.");
+  // precondition: the older turn's tail is the only line between the original and the later turn, and the later turn began after the original
+  const original = lineOf(database(), "dax-direct", "m-original")!, tail = lineOf(database(), "dax-direct", "m-ivy-tail")!, later = lineOf(database(), "dax-direct", "m-later")!;
+  expect(Number(tail.lsn)).toBeGreaterThan(Number(original.lsn));
+  expect(Number(tail.turn_lsn)).toBeLessThan(Number(original.turn_lsn));
+  expect(Number(later.turn_lsn)).toBeGreaterThan(Number(tail.lsn));
+  expect(capturedMessageWithheld(LineageAllowance.tool(1_000_000_000), "pair-chat", "m-copy")).toBe(false);
+  const tomb = database().prepare("INSERT INTO memory_tombstones(id,target_type,target_id,revision,epoch,reason,created_at) VALUES(?,?,?,NULL,0,'owner-forget',?)");
+  tomb.run("t1-source", "source", "message:dax-direct:m-original", forgetAt);
+  if (extra.includes("record")) tomb.run(extra.includes("first") ? "t0-record" : "t2-record", "record", chunkOf("message:dax-direct:m-original").id, forgetAt);
+  database().prepare("UPDATE memory_lineage_cert SET phase='u2',ready=0,cursor='',done=0 WHERE id=1").run();
+  expect(lineageBackfillSlice(database(), { budgetMs: 0 }).more).toBe(true);
+  closeDatabase(); database();
+  while (lineageBackfillSlice(database()).more) { /* U2 resumes, seeds the rest and activates its bulk */ }
+  expect(database().prepare("SELECT phase FROM memory_lineage_cert WHERE id=1").get()).toEqual({ phase: "done" });
+  expectOverlapAndLater();
+  closeDatabase(); database();
+  expectOverlapAndLater();
+});
+// ASTRA r67 pass 3 High (astra3.out:2171): a 1.0.25 seed (one pass in tombstone id order) committed the record forget first and stopped before
+// its source's: the bulk holds the supporting source's range to the commit (no bound yet), the record node queued, no copy row. The open must not
+// hide the clean later reply's copy from that range before U2 resumes and bounds it.
+// r69 (r68 Opus NOTE 1): the same seed under a downgrade that was interrupted (phase 'down', the u2 place in prev, lineage-backfill.ts:1028)
+// is the same seed: the backfill resumes it from prev (lineage-backfill.ts:179-186), so the open resolves prev the same way
+const STEP0_SEED_PHASES: Array<[string, (u2: string) => [string, string]]> = [
+  ["u2", u2 => ["u2", u2]],
+  ["an interrupted downgrade over it", u2 => ["down", JSON.stringify({ step: 0, thread: "", lsn: 0, key: "", hw: 0, gen: 0, prev: JSON.stringify(["u2", u2]) })]],
+];
+/** The file as 1.0.25 left a U2 seed stopped in step 0 after a forgotten record and before its source's forget: the record root in the seeding
+ * bulk, its walk queued, no row for any copy in the other chat, the cursor at the record. Returns the bulk's id. */
+function seedStoppedInStepZero(place: (u2: string) => [string, string]): number {
+  mirroredReply();
+  const dax = { botId: "dax", name: "Dax", color: "#000" };
+  const forgetAt = Date.now() + 1_000;
+  insertMessage("dax-direct", { id: "m-ask", role: "user", kind: "text", text: "And rows 87-90?", at: forgetAt + 1_000 });
+  writtenWithReceipts("dax-direct", "dax", [], () => insertMessage("dax-direct", { id: "m-later", role: "bot", kind: "text", text: "Rows 87-90 follow on the 30th.", at: forgetAt + 2_000, parentId: "m-ask", from: dax }));
+  captured("dax-direct", "m-later", "dax", "Rows 87-90 follow on the 30th.");
+  insertMessage("pair-chat", { id: "m-copy-later", role: "bot", kind: "text", text: "Rows 87-90 follow on the 30th.", at: forgetAt + 3_000, from: dax, copyOf: { threadId: "dax-direct", messageIds: ["m-later"] } });
+  captured("pair-chat", "m-copy-later", "dax", "Rows 87-90 follow on the 30th.");
+  const record = chunkOf("message:dax-direct:m-original");
+  const tomb = database().prepare("INSERT INTO memory_tombstones(id,target_type,target_id,revision,epoch,reason,created_at) VALUES(?,?,?,NULL,0,'owner-forget',?)");
+  tomb.run("t0-record", "record", record.id, forgetAt);
+  tomb.run("t1-source", "source", "message:dax-direct:m-original", forgetAt);
+  // as 1.0.25 left it: the record root in the seeding bulk, its walk queued, no row for any copy in the other chat, the cursor at the record
+  const R = transaction(tx => { const R = openBulkRevoke(tx, "upgrade-seed", false); commitRevoke(tx, { kind: "memory", ref: { kind: "record", id: record.id }, cause: "forget" }, { into: R }); return R; });
+  database().prepare("DELETE FROM memory_deny_point WHERE revoke_id=? AND thread_id='pair-chat'").run(R);
+  database().prepare("INSERT INTO memory_revoke_frontier(revoke_id,seq,node) VALUES(?,0,?)").run(R, JSON.stringify({ kind: "record", id: record.id, version: record.version }));
+  const top = Number((database().prepare("SELECT max(rowid) AS r FROM messages").get() as { r: number }).r);
+  database().prepare("UPDATE memory_lineage_cert SET phase=?,ready=0,cursor=?,done=0 WHERE id=1").run(...place(JSON.stringify({ off: top + 2, top, low: 1, rowid: top, seed: [0, "t0-record"], bulk: [R, 0] })));
+  return R;
+}
+// The owner's own turn reads the durable rows only, no pending window (deny-read.ts:390-391, :718-720). The forgotten line's copy m-copy has
+// its own captured source and record; between the open that sets the seed back to step 0 and the reseed's root, they must not read shown to it.
+const ownTurnReads = (id: string) => { const source = `message:pair-chat:${id}`, record = chunkOf(source); return [
+  memoryLookup(database(), [{ kind: "source", id: source }], OWNER_TURN_READER).get(memoryRefKey({ kind: "source", id: source }))!.state,
+  memoryLookup(database(), [{ kind: "record", id: record.id, version: record.version }], OWNER_TURN_READER).get(memoryRefKey({ kind: "record", id: record.id, version: record.version }))!.state] };
+it.each(STEP0_SEED_PHASES)("gap 2 P1 copies: after the open sets a 1.0.25 step-0 seed back (%s), the forgotten line's copy keeps its source and record from the owner's own turn until the reseed, also after a second open", (_name, place) => {
+  seedStoppedInStepZero(place);
+  closeDatabase(); database();
+  expect(ownTurnReads("m-copy")).not.toContain("shown");
+  closeDatabase(); database();
+  expect(ownTurnReads("m-copy")).not.toContain("shown");
+  while (lineageBackfillSlice(database()).more) { /* the reseed commits the record root again and activates the bulk */ }
+  expect(database().prepare("SELECT phase FROM memory_lineage_cert WHERE id=1").get()).toEqual({ phase: "done" });
+  expect(ownTurnReads("m-copy")).not.toContain("shown");
+  expect(ownTurnReads("m-copy-later")).toEqual(["shown", "shown"]);
+});
+it.each(STEP0_SEED_PHASES)("gap 2 P1 copies: a 1.0.25 U2 seed stopped after a forgotten record and before its source's forget (%s) keeps a clean later reply's copy shown with the reply", (_name, place) => {
+  seedStoppedInStepZero(place);
+  closeDatabase(); database();
+  while (lineageBackfillSlice(database()).more) { /* U2 resumes at the source forget, seeds the rest and activates its bulk */ }
+  expect(database().prepare("SELECT phase FROM memory_lineage_cert WHERE id=1").get()).toEqual({ phase: "done" });
+  expect(denyLookup(database(), { threadId: "dax-direct", lines: [{ messageId: "m-original", author: "generated" }] }, OWNER_READER).get("m-original")!.state).toBe("withheld");
+  expect(capturedMessageWithheld(LineageAllowance.tool(1_000_000_000), "pair-chat", "m-copy")).toBe(true);
+  expect(denyLookup(database(), { threadId: "dax-direct", lines: [{ messageId: "m-later", author: "generated" }] }, OWNER_READER).get("m-later")!.state).toBe("shown");
+  expect(readCopy("m-copy-later", OWNER_READER)).toBe("shown");
+  expect(capturedMessageWithheld(LineageAllowance.tool(1_000_000_000), "pair-chat", "m-copy-later")).toBe(false);
+});
+// MAIN-RULING :28043 (arb-m18-r2 split 2, rv-813aab7d91-astra-r2 High 2): OPEN MIGRATION NOTE, reproduced here and not fixed (no deletion of point
+// marks is authorized). The same step-0 seed as the 'u2' row above, then a REAL downgrade to 13 on the file as 1.0.25 left it (schema.ts
+// downgradeMemorySchema: the 14->13 step runs before any 'down' phase, so the certificate keeps its u2 place) and the re-upgrade at the next open.
+// The 'down'/prev row above is a synthetic place, kept as the control and never counted as this conversion. Here the conversion writes an explicit
+// line mark for every generated line under the still-unbounded range (deny-rule-migrate.ts lineFromRange) and the re-upgrade keeps a bulk's rows.
+// Asserted: the conversion happened, and the forgotten line and its copy stay withheld after activation and after one more reopen (fail-closed).
+// Reported, not asserted: the clean later reply's original and copy (M18-MIGRATION-NOTE lines), for MAIN's migration placement.
+it("gap 2 P1 copies migration note: a 1.0.25 U2 step-0 seed through a real downgrade to 13 and the re-upgrade keeps the forgotten line and its copy withheld", () => {
+  mirroredReply();
+  const dax = { botId: "dax", name: "Dax", color: "#000" };
+  const forgetAt = Date.now() + 1_000;
+  insertMessage("dax-direct", { id: "m-ask", role: "user", kind: "text", text: "And rows 87-90?", at: forgetAt + 1_000 });
+  writtenWithReceipts("dax-direct", "dax", [], () => insertMessage("dax-direct", { id: "m-later", role: "bot", kind: "text", text: "Rows 87-90 follow on the 30th.", at: forgetAt + 2_000, parentId: "m-ask", from: dax }));
+  captured("dax-direct", "m-later", "dax", "Rows 87-90 follow on the 30th.");
+  insertMessage("pair-chat", { id: "m-copy-later", role: "bot", kind: "text", text: "Rows 87-90 follow on the 30th.", at: forgetAt + 3_000, from: dax, copyOf: { threadId: "dax-direct", messageIds: ["m-later"] } });
+  captured("pair-chat", "m-copy-later", "dax", "Rows 87-90 follow on the 30th.");
+  const record = chunkOf("message:dax-direct:m-original");
+  const tomb = database().prepare("INSERT INTO memory_tombstones(id,target_type,target_id,revision,epoch,reason,created_at) VALUES(?,?,?,NULL,0,'owner-forget',?)");
+  tomb.run("t0-record", "record", record.id, forgetAt);
+  tomb.run("t1-source", "source", "message:dax-direct:m-original", forgetAt);
+  const R = transaction(tx => { const R = openBulkRevoke(tx, "upgrade-seed", false); commitRevoke(tx, { kind: "memory", ref: { kind: "record", id: record.id }, cause: "forget" }, { into: R }); return R; });
+  database().prepare("DELETE FROM memory_deny_point WHERE revoke_id=? AND thread_id='pair-chat'").run(R);
+  database().prepare("INSERT INTO memory_revoke_frontier(revoke_id,seq,node) VALUES(?,0,?)").run(R, JSON.stringify({ kind: "record", id: record.id, version: record.version }));
+  const top = Number((database().prepare("SELECT max(rowid) AS r FROM messages").get() as { r: number }).r);
+  database().prepare("UPDATE memory_lineage_cert SET phase='u2',ready=0,cursor=?,done=0 WHERE id=1").run(JSON.stringify({ off: top + 2, top, low: 1, rowid: top, seed: [0, "t0-record"], bulk: [R, 0] }));
+  const later = Number(lineOf(database(), "dax-direct", "m-later")!.lsn);
+  // the real conversion: the file is 13, the certificate keeps its u2 place, the clean later line has an explicit 1.0.22 mark of the seed's bulk
+  downgradeMemorySchema(database(), 13);
+  expect(database().prepare("SELECT schema_version AS v FROM memory_meta WHERE id=1").get()).toEqual({ v: 13 });
+  expect(database().prepare("SELECT phase FROM memory_lineage_cert WHERE id=1").get()).toEqual({ phase: "u2" });
+  expect(database().prepare("SELECT count(*) AS n FROM memory_deny_line WHERE thread_id='dax-direct' AND lsn=? AND revoke_id=?").get(later, R)).toEqual({ n: 1 });
+  // the re-upgrade at the next open, U2 resumes and activates its bulk
+  closeDatabase(); database();
+  expect(database().prepare("SELECT count(*) AS n FROM memory_deny_point WHERE thread_id='dax-direct' AND lsn=? AND revoke_id=?").get(later, R)).toEqual({ n: 1 });
+  while (lineageBackfillSlice(database()).more) { /* U2 resumes at the source forget, seeds the rest and activates its bulk */ }
+  expect(database().prepare("SELECT phase FROM memory_lineage_cert WHERE id=1").get()).toEqual({ phase: "done" });
+  for (const pass of ["activated", "reopened"]) {
+    if (pass === "reopened") { closeDatabase(); database(); }
+    expect(denyLookup(database(), { threadId: "dax-direct", lines: [{ messageId: "m-original", author: "generated" }] }, OWNER_READER).get("m-original")!.state).toBe("withheld");
+    expect(capturedMessageWithheld(LineageAllowance.tool(1_000_000_000), "pair-chat", "m-copy")).toBe(true);
+    console.log("M18-MIGRATION-NOTE", JSON.stringify({ pass, mLater: denyLookup(database(), { threadId: "dax-direct", lines: [{ messageId: "m-later", author: "generated" }] }, OWNER_READER).get("m-later")!.state, mCopyLaterOwner: readCopy("m-copy-later", OWNER_READER), mCopyLaterBots: capturedMessageWithheld(LineageAllowance.tool(1_000_000_000), "pair-chat", "m-copy-later") ? "withheld" : "shown" }));
+  }
+});
+// guard (r68, not a base witness): the open writes no copy rows for a seed stopped in step 0, so the seed must commit the forgets it had
+// already passed again: a source forget a 1.0.25 seed committed before it stopped still withholds the forgotten line's copy
+it("gap 2 P1 copies guard: a 1.0.25 U2 seed stopped just after a source forget withholds that line's copy once U2 resumes and activates", () => {
+  mirroredReply();
+  database().prepare("INSERT INTO memory_tombstones(id,target_type,target_id,revision,epoch,reason,created_at) VALUES('t0-source','source','message:dax-direct:m-original',NULL,0,'owner-forget',?)").run(Date.now() + 1_000);
+  const R = olderBuildU2Seed("upgrade-seed", "m-original", [0, "t0-source"]);
+  closeDatabase(); database();
+  while (lineageBackfillSlice(database()).more) { /* U2 resumes in step 0, seeds the rest and activates its bulk */ }
+  expect(seedState(R)).toEqual({ state: "done" });
+  expect(capturedMessageWithheld(LineageAllowance.tool(1_000_000_000), "pair-chat", "m-copy")).toBe(true);
+});
+// guard (self-review M2, not a base witness): a copy of a line BEFORE the forgotten one is not under its range and stays shown
+it("gap 2 P1 range copy guard: forgetting a later line leaves a copy of an earlier line shown", () => {
+  mirroredBoth();
+  forgetMemory(ownerMemoryTicket(), { kind: "source", id: "message:dax-direct:m-later" });
+  expect(capturedMessageWithheld(LineageAllowance.tool(1_000_000_000), "pair-chat", "m-copy")).toBe(false);
 });
 
 // Astra P1 audit #3: the owner rewrites a pinned note that rested on a
@@ -274,7 +724,11 @@ it("P1: an owner's correction of a pin resting on a withheld reply is delivered"
 });
 
 // Astra P1 audit #4: pins left out do not count toward the handle limit.
-it("P1: pins left out do not count toward the pin limit", async () => {
+// 1.0.26 q1026-memtestflakes (a): its own budget. It needs MEMORY_HANDLE_LIMIT + 1 pins (the limit is fixed, so no smaller
+// fixture reaches the assertion), and they never fit the capped pin share (pinBudget), so the first bundle trims about 750 of
+// them one at a time, re-rendering the rest each pass (bundle.ts over-budget loop): 40 s on an idle runner, a 58 s median
+// under parallel load, past the suite's 45 s. Measured, not guessed; the trimming cost is reported to MAIN separately.
+it("P1: pins left out do not count toward the pin limit", { timeout: 150_000 }, async () => {
   const { record } = daxRoomReply();
   const a = access("finch", "closing-chat");
   // The pins are set up in one transaction (each save nests in it): as one

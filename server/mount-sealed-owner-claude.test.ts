@@ -1,7 +1,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The fake Claude initializes MCP through the real relay before reading the owner prompt.
-// The fixture supplies a failed lookup at initialize. The real fence decides whether to seal.
+// The fixture supplies a failed lookup at initialize. The owner turn must keep the settled view it was built from.
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -17,7 +17,8 @@ import { fixturePlatformEnv, stopFixtureServer } from "./testing/platform-fixtur
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const IDLE_LOAD_PRELOAD = pathToFileURL(join(SERVER_DIR, "testing", "idle-load-preload.mjs")).href;
 const FAKE_CLAUDE = join(SERVER_DIR, "testing", "fake-claude-cli.ts");
-const REQUEST_CHECK = "deferringPendingFence(() => emitConsumingTurnResponse(binding, requestDescriptor, { bytes: Buffer.byteLength(text + delimiter), refs: [], write: () => { entered = true; return write(); } }));";
+// The whole request check, as 8f963eafa3 (owner tool exchange) and dfdab4e270 (engine-withdrawn request) left it.
+const REQUEST_CHECK = "deferringPendingFence(() => emitConsumingTurnResponse(binding, requestDescriptor, { bytes: Buffer.byteLength(text + delimiter), refs: [], ownerProposal: ownerToolExchange, write: () => {\n            entered = true;\n            // Retired as the cancellation is forwarded: from here on no reply for that id is released to the engine.\n            if (withdraw !== undefined && requests.delete(withdraw)) withdrawn.add(withdraw);\n            return write();\n          } }));";
 const LOOKUP = "return refsLookup(file, refs, open.reader!, true, open.preparedWindow);";
 const CHECKING_HOOK = `
 import { registerHooks } from "node:module";
@@ -63,7 +64,7 @@ async function poll<T>(read: () => Promise<T | null>, ms = 20_000): Promise<T | 
   for (;;) { const value = await read(); if (value) return value; if (Date.now() > deadline) return null; await new Promise(r => setTimeout(r, 150)); }
 }
 
-describe("owner chat when Claude's first MCP request is refused", () => {
+describe("owner chat when Claude initializes its first MCP mount", () => {
   beforeAll(async () => {
     port = await freePortBlock([0, 1], 18_999, 200);
     base = `http://127.0.0.1:${port}`;
@@ -93,7 +94,7 @@ describe("owner chat when Claude's first MCP request is refused", () => {
   }, 45_000);
   afterAll(async () => { await stopFixtureServer(child); await removeTempDir(home); });
 
-  it("ends with exactly one memory-check failure the owner can retry", async () => {
+  it("delivers the owner reply from the settled view without a memory-check refusal", async () => {
     const created = await api("POST", "/api/bots", { name: "Sealed reply", modelSelection: { instanceId: "sealed", model: "claude-sonnet-5-5" } });
     expect(created.status).toBe(201);
     const bot = created.body.bot as { id: string; threadId: string };
@@ -108,23 +109,23 @@ describe("owner chat when Claude's first MCP request is refused", () => {
     const trace = stderr.slice(before);
     const observed = events.filter(event => trace.includes(event)).join(", ");
     expect(trace.includes("first MCP initialize reads checking:lookup-error"), observed).toBe(true);
-    expect(trace.includes("[memory] retained fence refused"), observed).toBe(true);
-    expect(/mount failure seals the relay [^\n]+cause=refusal/.test(trace), observed).toBe(true);
-    expect(trace.includes("claude first-token"), observed).toBe(false);
-    expect(existsSync(join(home, "claude-dump.json"))).toBe(false);
-    await poll(async () => (await fresh()).some(m => m.tool?.ok === false) || null, 2_000);
+    // db432d6b74 (MAIN-RULING 2026-11-27T02:36:43Z): own direct turns have no release re-judgment.
+    expect(trace.includes("[memory] retained fence refused"), observed).toBe(false);
+    expect(/mount failure seals the relay [^\n]+cause=refusal/.test(trace), observed).toBe(false);
+    expect(trace.includes("claude first-token"), observed).toBe(true);
+    expect(existsSync(join(home, "claude-dump.json"))).toBe(true);
+    await poll(async () => (await fresh()).some(m => m.role === "bot" && m.kind === "text" && m.actorKind !== "murage") || null, 2_000);
     const rows = await fresh();
     const sent = rows.filter(m => m.role === "user" && m.text === "Fixture owner line");
     expect(sent).toHaveLength(1);
-    expect(rows.filter(m => m.role === "bot" && m.kind === "text" && m.actorKind !== "murage")).toEqual([]);
-    expect(rows.filter(m => m.tool?.ok === false).map(m => m.tool.name)).toEqual([
-      "error: Murage couldn’t check memory, so your message was not sent.",
-    ]);
-    expect(rows.at(-1)?.tool?.name).toBe("error: Murage couldn’t check memory, so your message was not sent.");
+    expect(rows.filter(m => m.role === "bot" && m.kind === "text" && m.actorKind !== "murage"))
+      .toEqual([expect.objectContaining({ text: "hello from fake claude" })]);
+    expect(rows.filter(m => m.tool?.ok === false)).toEqual([]);
 
-    // The chat's Retry uses the edit endpoint to rerun the same owner message.
+    // The edit endpoint still reruns the same owner message.
+    const beforeEdit = stderr.length;
     const retried = await api("POST", `/api/bots/${bot.id}/messages/${sent[0].id}/edit`, { threadId: bot.threadId, text: sent[0].text });
     expect(retried.status, JSON.stringify(retried.body)).toBe(202);
-    expect(await poll(async () => /claude first-token/.test(stderr.slice(before)) || null)).toBe(true);
+    expect(await poll(async () => /claude first-token/.test(stderr.slice(beforeEdit)) || null)).toBe(true);
   }, 120_000);
 });

@@ -18,6 +18,11 @@
 //       A test file that a root vitest.*.config.ts names runs only through that config (its transform, pool and
 //       environment): plain lists leave it out, and `--config vitest.<name>.config.ts` selects the gate files it owns.
 //       check refuses an owned gate file unless a blocking ci.yml step lists that config.
+//   node scripts/ci-test-tiers.mjs skipped --os linux|mac|windows [--error] --report <vitest JSON report>...
+//       After a gate shard: prints a ::warning:: for every gate file listed for that OS whose tests all reported skipped
+//       (tests tagged nightly or perf-budget are not counted; ci/skip-by-design.txt names the files skipped on purpose).
+//       It never changes which tests run. With --error it prints ::error:: instead and exits 1 when it lists a file or reads
+//       no report: the flip MAIN makes after one full CI run per OS (ledger SC11b).
 //   node scripts/ci-test-tiers.mjs run-node [--exclude path/glob] [--shard i/n] <node-test globs>...
 //       Expands quoted globs, then runs Node with bounded file concurrency; preserves failures.
 //   node scripts/ci-test-tiers.mjs import <tiers.tsv>
@@ -28,14 +33,17 @@
 
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, globSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, globSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
+
+import { isolatedConfigFor } from "./run-isolated-human-specs.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const GATE = "ci/gate-tests.txt";
 const EXTENDED = "ci/extended-tests.txt";
+const BY_DESIGN = "ci/skip-by-design.txt";
 export const OSES = ["linux", "mac", "windows"];
 
 function fail(message) {
@@ -207,6 +215,19 @@ export function check(root = ROOT) {
     ...stale.map(file => `listed but not a configured test file: ${file}`),
     ...nodeFiles.filter(file => !wired.has(file)).map(file => `unwired node-test file: ${file} (add a blocking CI/nightly Node runner)`),
   ];
+  // A gate row may claim only OSes where the file's body runs: a whole-file skip there passes that OS's shard with nothing tested.
+  const vitest = new Set(files);
+  for (const [file, { oses, osText }] of gate) {
+    if (!vitest.has(file) || !existsSync(join(root, file))) continue;
+    const source = readFileSync(join(root, file), "utf8");
+    const runs = guardedOses(source, importedPlatformNames(root, file, source));
+    if (runs === PLATFORM_GUARD) {
+      if (osText === "all") problems.push(`gate file ${file} claims all but a platform guard decides where its whole body runs: list the OSes it runs on (linux+mac+windows when it runs on all three)`);
+      continue;
+    }
+    const skipped = oses.filter(os => runs !== "all" && !runs.split("+").includes(os));
+    if (skipped.length) problems.push(`gate file ${file} claims ${skipped.join("+")} but its whole body skips there (runs on ${runs}): make it run there or list only ${runs}`);
+  }
   const runners = configGateRunners(root);
   for (const [file, configs] of configOwnedFiles(root)) {
     if (!gate.has(file)) continue;
@@ -214,7 +235,71 @@ export function check(root = ROOT) {
       problems.push(`gate file ${file} runs only through ${config}: add a blocking ci.yml step that runs \`ci-test-tiers.mjs list --tier gate --config ${config}\``);
     }
   }
+  for (const [file, { where }] of readByDesign(root)) if (!gate.has(file)) problems.push(`${where}: ${file} is not a gate file`);
+  problems.push(...deadHumanSpecs(root));
+  // The release run checks the capability database; every wave runs this check first, so a new route family with no
+  // place in scripts/build-capabilities.mjs or a stale shared/capability-db.ts fails here, not in the release run.
+  const capdb = join(root, "scripts/build-capability-db.mjs");
+  if (existsSync(capdb)) {
+    const run = spawnSync(process.execPath, [capdb, "--check"], { cwd: root, encoding: "utf8" });
+    if (run.status !== 0) problems.push(`capability db: \`node scripts/build-capability-db.mjs --check\` failed: ${`${run.stderr ?? ""}${run.stdout ?? ""}`.trim() || run.error?.message || `exit ${run.status}`}`);
+  }
   return { problems, gate: gate.size, extended: extended.size, files: files.length, nodeFiles: nodeFiles.length };
+}
+
+/** SC13: a human spec that can never run passes its CI job as "skipped": an unconditional `test.skip(true)`, `test.skip()` or
+ * `test.describe.skip`, or a skip unless the Playwright project is one that no config running the file defines (first-run-import
+ * wanted "desktop" under the "first-run" config). The configs that run a file: its isolated config (else playwright.config.ts)
+ * and any config whose testMatch names it (a testIgnore entry does not run it). */
+export function deadHumanSpecs(root = ROOT) {
+  const configs = globSync(["playwright*.config.ts", "src/e2e/*.config.ts"], { cwd: root }).map(file => [file, readFileSync(join(root, file), "utf8")]);
+  const problems = [];
+  for (const spec of globSync("src/e2e/*.human.spec.ts", { cwd: root }).sort()) {
+    const base = spec.slice("src/e2e/".length);
+    const source = readFileSync(join(root, spec), "utf8");
+    if (/^\s*test\.(?:(?:skip|fixme)\(\s*(?:true\b|\))|describe\.(?:skip|fixme)\()/m.test(source)) {
+      problems.push(`human spec ${spec} skips tests unconditionally (test.skip(true), test.skip() or test.describe.skip): make it run or delete it`);
+      continue;
+    }
+    const runners = configs.filter(([file, text]) => file === (isolatedConfigFor(base) ?? "playwright.config.ts") || new RegExp(`testMatch[^\\n]*${base.replaceAll(".", "\\.")}`).test(text));
+    const projects = new Set(runners.flatMap(([, text]) => [...text.matchAll(/\bname:\s*["']([\w-]+)["']/g)].map(match => match[1])));
+    if (!projects.size) continue;
+    for (const [, wanted] of source.matchAll(/test\.skip\(\s*\w+\.project\.name\s*!==\s*["']([\w-]+)["']/g)) {
+      if (!projects.has(wanted)) problems.push(`human spec ${spec} runs only on project "${wanted}", which no config running it defines (${[...projects].sort().join(", ")}): it never runs`);
+    }
+  }
+  return problems;
+}
+
+/** ci/skip-by-design.txt: path <TAB> OSes <TAB> why the file skips all its tests there on purpose. */
+function readByDesign(root = ROOT) {
+  const byDesign = new Map();
+  if (!existsSync(join(root, BY_DESIGN))) return byDesign;
+  readFileSync(join(root, BY_DESIGN), "utf8").split("\n").forEach((line, index) => {
+    if (!line.trim() || line.startsWith("#")) return;
+    const where = `${BY_DESIGN}:${index + 1}`;
+    const [path, oses, reason] = line.split("\t");
+    if (!path || !oses || !reason?.trim()) fail(`${where}: need "path<TAB>OSes<TAB>why it skips there"`);
+    if (byDesign.has(path)) fail(`${where}: ${path} is listed twice`);
+    byDesign.set(path, { oses: parseOses(oses, where), where });
+  });
+  return byDesign;
+}
+
+/** SC11b: the gate files listed for `os` whose tests all reported skipped (or todo) in a Vitest JSON report. A static reading
+ * of platform guards can miss one (a helper in another package, a runtime probe); the report is the fact. Tests tagged
+ * nightly or perf-budget are left out (the shards filter them; nightly.yml runs them), and so are the by-design files. */
+export function allSkippedGateFiles(report, os, root = ROOT) {
+  const { gate } = readLists(root);
+  const byDesign = readByDesign(root);
+  const listed = [];
+  for (const result of report.testResults ?? []) {
+    const file = relative(root, result.name).split(sep).join("/");
+    if (!gate.get(file)?.oses.includes(os) || byDesign.get(file)?.oses.includes(os)) continue;
+    const counted = (result.assertionResults ?? []).filter(test => !test.tags?.some(tag => tag === "nightly" || tag === "perf-budget"));
+    if (counted.length && !counted.some(test => test.status === "passed" || test.status === "failed")) listed.push(file);
+  }
+  return listed.sort();
 }
 
 /** Stable, directory-spreading order: sort by a hash of the path, then deal round-robin. */
@@ -247,20 +332,100 @@ export function select({ tier, os, shard, skip = [], config }, root = ROOT) {
 /** OSes a gate file applies to, from its location and its own top-level platform guards. Unsure means all. */
 export function deriveOses(path, source) {
   if (path.startsWith("server/cloud-home/")) return "linux";
+  const runs = guardedOses(source);
+  return runs === PLATFORM_GUARD ? "all" : runs;
+}
+
+/** OSes on which a file's tests run, from their platform guards (at the top level or inside an unguarded describe): `describe.skipIf(process.platform === "win32")(`
+ * written inline, through a top-level boolean (`const windows = process.platform === "win32"`, then `skipIf(windows)` or `runIf(!windows)`)
+ * or through a top-level alias (`const posixOnly = describe.skipIf(...)`, then `posixOnly(`). A guard on anything else means all;
+ * a platform-dependent guard it cannot read (`process.platform === "linux" && mounts`, a constant set from the platform) is
+ * PLATFORM_GUARD, which check refuses to read as all. */
+export const PLATFORM_GUARD = "unread-platform-guard";
+export function guardedOses(source, platformNames = []) {
   const platform = String.raw`process\.platform\s*(===|!==)\s*["'](win32|linux|darwin)["']`;
-  const guard = new RegExp(String.raw`^(?:describe|it|test)\.(skipIf|runIf)\(\s*${platform}\s*\)`);
-  const topLevel = source.split("\n").filter(line => /^(describe|it|test)[.(]/.test(line));
-  if (!topLevel.length) return "all";
-  const union = new Set();
-  for (const line of topLevel) {
-    const match = line.match(guard);
-    if (!match) return "all";
-    const [, kind, op, name] = match;
-    const os = { win32: "windows", linux: "linux", darwin: "mac" }[name];
-    const runsOnlyThere = (kind === "runIf") === (op === "===");
-    for (const each of runsOnlyThere ? [os] : OSES.filter(other => other !== os)) union.add(each);
+  const booleans = new Map();
+  for (const [, name, op, os] of source.matchAll(new RegExp(String.raw`^(?:const|let|var)\s+(\w+)\s*=\s*${platform}\s*;?\s*$`, "gm"))) {
+    booleans.set(name, [op, os]);
   }
-  return union.size === OSES.length ? "all" : OSES.filter(os => union.has(os)).join("+");
+  // Top-level constants set from the platform, directly or through another such name (`const noHost = unavailable()`).
+  const fromPlatform = new Set(platformNames);
+  const declarations = [...source.matchAll(/^(?:const|let|var)\s+(\w+)\s*=([^;]*)/gm)];
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const [, name, value] of declarations) {
+      if (!fromPlatform.has(name) && (/process\.platform/.test(value) || [...value.matchAll(/\w+/g)].some(([word]) => fromPlatform.has(word)))) {
+        fromPlatform.add(name);
+        grew = true;
+      }
+    }
+  }
+  const condition = text => {
+    const inline = text.match(new RegExp(`^${platform}$`));
+    if (inline) return inline.slice(1);
+    const [, not, name] = text.match(/^(!?)\s*(\w+)$/) ?? [];
+    const [op, os] = booleans.get(name) ?? [];
+    if (op) return [not ? { "===": "!==", "!==": "===" }[op] : op, os];
+    return /process\.platform/.test(text) || [...text.matchAll(/\w+/g)].some(([word]) => fromPlatform.has(word)) ? PLATFORM_GUARD : undefined;
+  };
+  const guard = String.raw`(?:describe|it|test)\.(skipIf|runIf)\(\s*([^()]*?(?:\([^()]*\)[^()]*?)*)\s*\)`;
+  const aliases = new Map();
+  for (const [, name, kind, text] of source.matchAll(new RegExp(String.raw`^(?:const|let|var)\s+(\w+)\s*=\s*${guard}\s*;?\s*$`, "gm"))) {
+    const resolved = condition(text);
+    if (resolved) aliases.set(name, resolved === PLATFORM_GUARD ? resolved : [kind, ...resolved]);
+  }
+  const names = ["describe", "it", "test", ...aliases.keys()].join("|");
+  const calls = [...source.matchAll(new RegExp(`^([ \\t]*)(${names})([.(].*)$`, "gm"))];
+  if (!calls.length) return "all";
+  // Blocks nest by indent. A test runs where its own guard and every enclosing block's guard all let it run (an
+  // \`it.skipIf(...)\` inside a plain describe skips that OS as surely as a top-level guard); a block with no test-call line
+  // under it (a one-line describe, tests made by a helper) counts as one test. The file runs on the union over its tests.
+  const blocks = [];
+  const open = [];
+  for (const [, indent, head, rest] of calls) {
+    while (open.length && open.at(-1).indent >= indent.length) open.pop();
+    const parent = open.at(-1);
+    const line = head + rest;
+    const inline = line.match(new RegExp(`^${guard}`));
+    const resolved = inline && condition(inline[2]);
+    const match = aliases.get(head) ?? (resolved === PLATFORM_GUARD ? resolved : resolved && [inline[1], ...resolved]);
+    let runs = OSES;
+    if (Array.isArray(match)) {
+      const [kind, op, name] = match;
+      const os = { win32: "windows", linux: "linux", darwin: "mac" }[name];
+      runs = (kind === "runIf") === (op === "===") ? [os] : OSES.filter(other => other !== os);
+    }
+    const block = { indent: indent.length, oses: (parent?.oses ?? OSES).filter(os => runs.includes(os)), unread: match === PLATFORM_GUARD || !!parent?.unread, children: 0 };
+    if (parent) parent.children++;
+    blocks.push(block);
+    open.push(block);
+  }
+  const tests = blocks.filter(block => !block.children);
+  const union = new Set(tests.filter(test => !test.unread).flatMap(test => test.oses));
+  if (union.size === OSES.length) return "all";
+  if (tests.some(test => test.unread)) return PLATFORM_GUARD;
+  return union.size ? OSES.filter(os => union.has(os)).join("+") : "none";
+}
+
+/** Local names a test imports from a relative module that exports them set from the platform
+ * (`export const rawAgeHost = backupAgePinForTarget(process.platform, ...)`, or a function whose signature reads such a
+ * constant): a guard on one is a platform guard. A guard computed further away is not seen; see NEXT (runtime all-skipped check). */
+export function importedPlatformNames(root, file, source) {
+  const names = [];
+  for (const [, specifiers, from] of source.matchAll(/^import\s*\{([^}]*)\}\s*from\s*["'](\.[^"']+)["']/gm)) {
+    const module = join(root, dirname(file), from);
+    if (!existsSync(module) || !statSync(module).isFile()) continue;
+    const text = readFileSync(module, "utf8");
+    // Its own platform constants, and exported functions whose signature line reads one (a default `pinnedHost = rawAgeHost`).
+    const platformWords = ["process\\.platform", ...[...text.matchAll(/^(?:export\s+)?(?:const|let)\s+(\w+)\s*(?::[^=]+)?=[^;]*?process\.platform/gm)].map(([, name]) => `\\b${name}\\b`)].join("|");
+    for (const specifier of specifiers.split(",")) {
+      const [name, local = name] = specifier.trim().replace(/^type\s+/, "").split(/\s+as\s+/);
+      if (!name) continue;
+      if (new RegExp(`^export\\s+(?:const|let)\\s+${name}\\s*(?::[^=]+)?=[^;]*?process\\.platform`, "m").test(text)
+        || new RegExp(`^export\\s+(?:async\\s+)?function\\s+${name}\\b[^\\n]*(?:${platformWords})`, "m").test(text)) names.push(local);
+    }
+  }
+  return names;
 }
 
 function importTable(table, root = ROOT) {
@@ -305,10 +470,20 @@ function main(argv) {
     for (const problem of result.problems) console.error(`::error::${problem}`);
     if (result.problems.length) process.exit(1);
     console.log(`ok: ${result.files} Vitest files; ${result.gate} gate, ${result.extended} extended; ${result.nodeFiles} Node files wired`);
+  } else if (command === "skipped") {
+    const os = option("os");
+    if (!OSES.includes(os)) fail("skipped needs --os linux|mac|windows");
+    const reports = rest.flatMap((arg, i) => (arg === "--report" ? [rest[i + 1]] : []));
+    const level = rest.includes("--error") ? "error" : "warning";
+    if (!reports.length) console.log(`::${level}::no Vitest JSON report: cannot list the gate files whose tests all skipped on ${os}`);
+    const listed = reports.flatMap(report => allSkippedGateFiles(JSON.parse(readFileSync(report, "utf8")), os)).sort();
+    for (const file of listed) console.log(`::${level} file=${file}::every test in gate file ${file} reported skipped on ${os}, which ${GATE} lists it for: make it run there, list only the OSes it runs on, or name it in ${BY_DESIGN} with the reason`);
+    console.log(`${listed.length} gate file(s) for ${os} reported every test skipped`);
+    if (level === "error" && (listed.length || !reports.length)) process.exitCode = 1; // not exit(): a piped stdout keeps every line
   } else if (command === "run-node") {
     const files = expandNodeTests(rest.filter((arg, i) => arg !== "--shard" && rest[i - 1] !== "--shard"));
     const shard = option("shard");
-    const args = ["--import", fileURLToPath(new URL("../server/testing/safe-wipe-preload.mjs", import.meta.url)), "--test", "--test-concurrency=2", ...(shard ? [`--test-shard=${shard}`] : []), ...files];
+    const args = ["--import", new URL("../server/testing/safe-wipe-preload.mjs", import.meta.url).href, "--test", "--test-concurrency=2", ...(shard ? [`--test-shard=${shard}`] : []), ...files];
     if (!files.length) fail("run-node matched no test files");
     const result = spawnSync(process.execPath, args, { cwd: ROOT, stdio: "inherit" });
     if (result.error) throw result.error;
@@ -328,7 +503,7 @@ function main(argv) {
     if (!rest[0]) fail("import needs a tier table");
     importTable(rest[0]);
   } else {
-    fail("usage: check | list --tier gate|extended|nightly [--os ...] [--shard i/n] [--skip path] [--config vitest.<name>.config.ts] | run-node [--exclude path/glob] [--shard i/n] <globs> | import <tsv>");
+    fail("usage: check | skipped --os ... [--error] --report <json>... | list --tier gate|extended|nightly [--os ...] [--shard i/n] [--skip path] [--config vitest.<name>.config.ts] | run-node [--exclude path/glob] [--shard i/n] <globs> | import <tsv>");
   }
 }
 

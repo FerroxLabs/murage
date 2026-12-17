@@ -82,6 +82,10 @@ export function makeAskDriver(kind: string = ASK_DRIVER_KIND): AnyProviderDriver
           if (dir && turn.integrations?.phoneJobs) writeFileSync(join(dir, "phone-jobs-env.json"), JSON.stringify(turn.integrations.phoneJobs.env));
           const entry = { turnId, interrupted: false };
           active.set(turn.threadId, entry);
+          if (steers && nativeTrace) {
+            const resumeCursor = turn.sessionReset ? undefined : turn.resumeCursor;
+            emit({ type: "session.started", threadId: turn.threadId, turnId, sessionId: typeof resumeCursor === "string" ? resumeCursor : `session-${turnId}` });
+          }
           emit({ type: "turn.started", threadId: turn.threadId, turnId });
           if (dir && existsSync(join(dir, "limit"))) {
             // A provider limit is one attempted turn; ordinary turns are recorded only at prompt ingress below.
@@ -168,7 +172,7 @@ export function makeAskDriver(kind: string = ASK_DRIVER_KIND): AnyProviderDriver
           if (dir && existsSync(join(dir, "refuse-steer"))) { rmSync(join(dir, "refuse-steer"), { force: true }); return "rejected"; }
           if (dir && existsSync(join(dir, "refuse-steer-idle"))) {
             rmSync(join(dir, "refuse-steer-idle"), { force: true });
-            writeFileSync(join(dir, "release"), "");
+            writeFileSync(join(dir, "release"), entry.turnId);
             await new Promise<void>((resolve) => { const poll = setInterval(() => { if (active.get(threadId) !== entry) { clearInterval(poll); resolve(); } }, 10); poll.unref?.(); });
             await new Promise((resolve) => setTimeout(resolve, 300));
             return "rejected";

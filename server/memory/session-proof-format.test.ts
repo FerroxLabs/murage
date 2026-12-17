@@ -6,7 +6,7 @@
 import { mkdirSync } from "node:fs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
-import { closeDatabase, database } from "../database.ts";
+import { closeDatabase, database, memoryHoldCode } from "../database.ts";
 import { stopWalMaintenance } from "../wal-maintenance.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { InternalCapabilities } from "../internal-capabilities.ts";
@@ -18,7 +18,6 @@ import { MemoryDispatchReceipt } from "./dispatch.ts";
 import { LineageAllowance } from "./lineage-allowance.ts";
 import { proveRetainedSession, sessionProofMeter } from "./session-proof.ts";
 import { sessionKeyOf } from "./session-incarnation.ts";
-import { stopRecallViewMaintenance } from "./recall-view.ts";
 import { startLiveSession, storeLiveAnchor } from "./testing/live-session-fixture.ts";
 import { WritetimeFixture } from "./testing/writetime-fixture.ts";
 import { bumpDenyGeneration } from "./revoke-marker.ts";
@@ -26,11 +25,14 @@ import { denyGeneration } from "./deny-read.ts";
 import { proofModule, setupProofFixture, receipts } from "./session-proof-fixture.ts";
 import { commitRevoke } from "./revoke-commit.ts";
 import { sessionProofSchemaObjects } from "./session-proof-schema.ts";
+import { MEMORY_OPEN_HOLD } from "./open-set-aside.ts";
+import { memoryState } from "./repository.ts";
+import { validateMemorySchema } from "./schema.ts";
 
 beforeEach(async () => {
   closeDatabase(); await stopWalMaintenance(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true });
 });
-afterEach(() => { vi.restoreAllMocks(); stopRecallViewMaintenance(); closeDatabase(); });
+afterEach(() => { vi.restoreAllMocks(); closeDatabase(); });
 const empty = { search: async () => ({ hits: [], vectorRows: 0 }) };
 
 /** Reader "a" holds a session whose one receipt cites a record in its own scope resting on evidence in the peer scope. */
@@ -166,7 +168,12 @@ it("F1 W5b: the reopen tolerance is only the deny-generation trigger: a file mis
   fileShapedScopes(database());
   database().exec("DROP TRIGGER memory_session_proof_record");
   closeDatabase();
-  expect(() => database()).toThrow("MEMORY_SCHEMA_UNSUPPORTED");
+  // 1b96336424 keeps chat available when the proof schema cannot open.
+  const db = database();
+  expect(memoryHoldCode()).toBe(MEMORY_OPEN_HOLD);
+  expect(memoryState().mode).toBe("paused");
+  expect(() => validateMemorySchema(db)).toThrow("MEMORY_SCHEMA_UNSUPPORTED");
+  expect(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='memory_session_proof_record'").get()).toBeUndefined();
 });
 
 /** An owner reader whose one receipt cites a record in a readable scope A that rests on evidence in another scope B: proved, checkpointed. */
@@ -246,5 +253,5 @@ it('W2d: an unrelated revoke elsewhere keeps the session, and the next written p
  expect(w.prove()).toEqual({kind:'resume'});
  const later=Date.now()+60_001;vi.spyOn(Date,'now').mockReturnValue(later);
  expect(w.prove()).toEqual({kind:'resume'});
- expect(JSON.parse(w.row().footprint)).toMatchObject({v:2,dg:denyGeneration(w.db)});
+ expect(JSON.parse(w.row().footprint)).toMatchObject({v:3,dg:denyGeneration(w.db)});
 });

@@ -7,12 +7,11 @@ import { closeDatabase, database } from '../database.ts';
 import { InternalCapabilities } from '../internal-capabilities.ts';
 import { removeTempDirSync } from '../testing/cleanup.ts';
 import { ensureScope, memoryAccess, reconcileMemoryRoster, type MemoryRoster } from './policy.ts';
-import { prepareRecallContext, stopRecallViewMaintenance } from './recall-view.ts';
 import { RecallWorkBudget } from './recall-view-index.ts';
 import { recentMemoryHits, recentMemoryHitsSliced, RECENT_VIEW_SLICE } from './recent.ts';
 
 beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); });
-afterEach(() => { stopRecallViewMaintenance(); closeDatabase(); });
+afterEach(() => { closeDatabase(); });
 async function fixture() {
   const roster: MemoryRoster = { memoryRosterRevision: 1, bots: [{ id: 'reader', threadId: 'direct' }], groups: [] };
   reconcileMemoryRoster(roster);
@@ -20,7 +19,7 @@ async function fixture() {
   const insert = db.prepare("INSERT INTO memory_records VALUES(?,1,?,'constraint','zephyr fixture','owner-statement','active',0,1,NULL,NULL,1)");
   for (let n = 0; n < RECENT_VIEW_SLICE + 1; n++) insert.run(`fixture-${n}`, scope);
   insert.run('foreign', foreign);
-  await prepareRecallContext('reader', 'direct', roster); stopRecallViewMaintenance();
+  
   const registry = new InternalCapabilities(), generation = registry.begin('reader', 'direct');
   const token = registry.mint({ botId: 'reader', threadId: 'direct', generation, depth: 0, kind: 'memory', skillAuthoring: false });
   const access = memoryAccess(registry, registry.resolve(`Bearer ${token}`)!, () => roster);
@@ -43,12 +42,19 @@ it('slices the same admitted candidates without enumerating legacy scopes or adm
   } finally { Array.prototype[Symbol.iterator] = slice; }
 });
 it('uses the supplied candidate and byte allowance and marks exhaustion incomplete', async () => {
-  const { access } = await fixture(), workBudget = new RecallWorkBudget(1);
+  // Two rows of allowance: the frame walk (d7545553b3, 261c32787f) charges each list head it reads before it picks the newest, so one
+  // row of allowance ends the walk at the next list with no page; two read and return exactly two hits and stop at the third.
+  const { access } = await fixture(), workBudget = new RecallWorkBudget(2);
   const result = await recentMemoryHitsSliced('zephyr', access, { workBudget, deadlineAt: performance.now() + 5000 });
   expect(result.complete).toBe(false);
-  expect(result.hits).toHaveLength(1);
-  expect(workBudget.raw).toBe(1);
-  expect(workBudget.bytes).toBe(Buffer.byteLength('zephyr fixture'));
+  expect(result.hits).toHaveLength(2);
+  expect(workBudget.raw).toBe(2);
+  expect(workBudget.bytes).toBe(2 * Buffer.byteLength('zephyr fixture'));
+
+  const oneRow = new RecallWorkBudget(1);
+  expect(await recentMemoryHitsSliced('zephyr', access, { workBudget: oneRow, deadlineAt: performance.now() + 5000 })).toEqual({ hits: [], complete: false });
+  expect(oneRow.raw).toBe(1);
+  expect(oneRow.bytes).toBe(0);
 });
 it('does no candidate work after its monotonic deadline', async () => {
   const { access } = await fixture(), workBudget = new RecallWorkBudget();

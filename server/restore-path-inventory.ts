@@ -3,7 +3,6 @@ import type {MoveClass} from "./test-support/restore-path-scan.ts";
 /** Every enumerated move is classified. Generic helpers require caller classifications too. */
 export const RESTORE_PATH_INVENTORY: Record<string,MoveClass> = {
   "server/drivers/scoped-cli-home.ts::mergeSharedDirectory::copyFileSync::0": { "kind": "generic" },
-  "server/drivers/scoped-cli-home.ts::mergeSharedDirectory::copyFileSync::1": { "kind": "generic" },
   "server/drivers/scoped-cli-home.ts::mergeSharedDirectory::mergeSharedDirectory::0": { "kind": "generic" },
   "server/drivers/scoped-cli-home.ts::scopeSession::mergeSharedDirectory::0": {
     "kind": "not-live-db", "reason": "Copies only explicitly shared engine-history directories from committed CLI-home generations into that engine's real home, retaining conflicts; never installs Murage messages.db.",
@@ -248,6 +247,12 @@ export const RESTORE_PATH_INVENTORY: Record<string,MoveClass> = {
   "server/drivers/no-limits-state.ts::linkNoLimitsState::cpSync::0": {
     "kind": "not-live-db", "reason": "Merges preserved provider session, log or configuration entries between provider homes outside the installation database",
   },
+  "server/drivers/no-limits-state.ts::linkNoLimitsState::copyFileSync::0": {
+    "kind": "not-live-db", "reason": "Preserves a provider home's own state file under .before-state-share before it takes the owner's copy (ledger C01)",
+  },
+  "server/drivers/no-limits-state.ts::linkNoLimitsState::copyFileSync::1": {
+    "kind": "not-live-db", "reason": "Gives a provider home its own copy of an owner state file (a file is never linked: ledger C01)",
+  },
   "server/drivers/no-limits-state.ts::linkNoLimitsState::renameSync::1": {
     "kind": "not-live-db", "reason": "Rolls back the scoped provider state entry if linking its shared provider home fails",
   },
@@ -421,10 +426,6 @@ export const RESTORE_PATH_INVENTORY: Record<string,MoveClass> = {
     "reason": "Moves engine configuration, credentials or scoped engine workspace entries."
   },
   "server/drivers/claude.ts::isolationSettingsFile::renameSync::0": {
-    "kind": "not-live-db",
-    "reason": "Moves engine configuration, credentials or scoped engine workspace entries."
-  },
-  "server/drivers/murage-exec.ts::installMurageExec::renameSync::0": {
     "kind": "not-live-db",
     "reason": "Moves engine configuration, credentials or scoped engine workspace entries."
   },
@@ -778,6 +779,10 @@ export const RESTORE_PATH_INVENTORY: Record<string,MoveClass> = {
     "kind": "not-live-db",
     "reason": "Moves a transaction receipt or candidate aside; this call does not install the live database."
   },
+  "server/installation-restore.ts::removeSetAsideOriginal::renameSync::0": {
+    "kind": "not-live-db",
+    "reason": "Retires a completed restore's receipt before the original it set aside is removed (MC63 notes round 2 task 4); installs no database."
+  },
   "server/installation-restore.ts::restoreInstallation::move::0": {
     "kind": "not-live-db",
     "reason": "Moves a transaction receipt or candidate aside; this call does not install the live database."
@@ -788,7 +793,7 @@ export const RESTORE_PATH_INVENTORY: Record<string,MoveClass> = {
   },
   "server/installation-restore.ts::restoreInstallation::move::2": {
     "kind": "installs-live-db",
-    "drop": "server/installation-restore-preparation.ts::prepareInstallationRestore",
+    "drop": "server/restore-prep-core.ts::prepareRestoredDatabase",
     "test": "S5p"
   },
   "server/installation-restore.ts::restoreInstallation::renameSync::0": {
@@ -994,10 +999,6 @@ export const RESTORE_PATH_INVENTORY: Record<string,MoveClass> = {
     "kind": "not-live-db",
     "reason": "Publishes a voice note audio file."
   },
-  "server/workspace-files.ts::writeWorkspaceMarkdown::linkSync::0": {
-    "kind": "not-live-db",
-    "reason": "Publishes or renames an owner workspace document."
-  },
   "server/workspace-files.ts::writeWorkspaceMarkdown::renameSync::0": {
     "kind": "not-live-db",
     "reason": "Publishes or renames an owner workspace document."
@@ -1008,12 +1009,94 @@ export const RESTORE_PATH_INVENTORY: Record<string,MoveClass> = {
   "server/workspace.ts::checkedRename::renameWithRetry::0": {
     "kind": "generic"
   },
-  "server/workspace.ts::saveMemoryFile::checkedRename::0": {
-    "kind": "not-live-db",
-    "reason": "Publishes the owner memory Markdown document in a bot workspace."
-  },
-  "server/workspace.ts::saveMemoryFile::checkedRename::1": {
-    "kind": "not-live-db",
-    "reason": "Publishes the owner memory Markdown document in a bot workspace."
-  }
+  "deploy/cloud-home/murage-commands::publish_backup_runs::os.replace::0": {"kind": "not-live-db", "reason": "Publishes the backup run status JSON. The restored database has a separate swap_in path."},
+  "deploy/cloud-home/murage-turn-launch.py::write_refusal::os.rename::0": {"kind": "not-live-db", "reason": "Publishes the provider refusal notice JSON for this launch."},
+  "server/backup-coordinator.ts::setAsideState::copyFileSync::0": {"kind": "not-live-db", "reason": "Sets aside or returns the backup coordinator state JSON, not the database archived by a run."},
+  "server/backup-coordinator.ts::setAsideState::renameSync::0": {"kind": "not-live-db", "reason": "Sets aside or returns the backup coordinator state JSON, not the database archived by a run."},
+  "server/backup-coordinator.ts::setAsideState::renameSync::1": {"kind": "not-live-db", "reason": "Sets aside or returns the backup coordinator state JSON, not the database archived by a run."},
+  "server/backup-coordinator.ts::setAsideWait::renameSync::0": {"kind": "not-live-db", "reason": "Sets aside the unreadable backup wait status JSON."},
+  "server/backup-run-child.ts::moveOff::rename::0": {"kind": "not-live-db", "reason": "Renames the generated backup archive or its partial in the backup destination folder."},
+  "server/backup-run-child.ts::publish::rename::0": {"kind": "not-live-db", "reason": "Renames the generated backup archive or its partial in the backup destination folder."},
+  "server/counted-fs-promises.ts::copyFile::copyFile::0": {"kind": "generic"},
+  "server/counted-fs.ts::copyFileSync::copyFileSync::0": {"kind": "generic"},
+  "server/counted-fs.ts::cpSync::cpSync::0": {"kind": "generic"},
+  "server/drivers/claude-session-images.ts::shrinkSessionImages::copyFileSync::0": {"kind": "not-live-db", "reason": "Backs up and rewrites the engine's session JSONL after shrinking attached images."},
+  "server/drivers/claude-session-images.ts::shrinkSessionImages::renameSync::0": {"kind": "not-live-db", "reason": "Backs up and rewrites the engine's session JSONL after shrinking attached images."},
+  "server/drivers/murage-exec.ts::installWipeGuardShim::copyFileSync::0": {"kind": "not-live-db", "reason": "Copies the shipped wipe-guard shim or its resources into the launcher directory."},
+  "server/drivers/murage-exec.ts::installWipeGuardShim::cpSync::0": {"kind": "not-live-db", "reason": "Copies the shipped wipe-guard shim or its resources into the launcher directory."},
+  "server/drivers/murage-exec.ts::writeOnce::renameSync::0": {"kind": "not-live-db", "reason": "Publishes a staged executable or launcher file from its temporary sibling."},
+  "server/drivers/scoped-cli-home.ts::acquireLease::linkSync::0": {"kind": "not-live-db", "reason": "Atomically publishes the scoped CLI home's lease marker."},
+  "server/email/send-service.ts::approve::move::5": {"kind": "not-live-db", "reason": "Moves between email send states in SQL. It never replaces a database file."},
+  "server/email/send-service.ts::approve::move::6": {"kind": "not-live-db", "reason": "Moves between email send states in SQL. It never replaces a database file."},
+  "server/email/send-service.ts::approve::move::7": {"kind": "not-live-db", "reason": "Moves between email send states in SQL. It never replaces a database file."},
+  "server/email/send-service.ts::decideWith::move::0": {"kind": "not-live-db", "reason": "Moves between email send states in SQL. It never replaces a database file."},
+  "server/email/send-service.ts::decideWith::move::1": {"kind": "not-live-db", "reason": "Moves between email send states in SQL. It never replaces a database file."},
+  "server/email/send-service.ts::decideWith::move::2": {"kind": "not-live-db", "reason": "Moves between email send states in SQL. It never replaces a database file."},
+  "server/email/send-service.ts::decideWith::move::3": {"kind": "not-live-db", "reason": "Moves between email send states in SQL. It never replaces a database file."},
+  "server/email/send-service.ts::decideWith::move::4": {"kind": "not-live-db", "reason": "Moves between email send states in SQL. It never replaces a database file."},
+  "server/email/send-service.ts::dispatch::move::1": {"kind": "not-live-db", "reason": "Moves between email send states in SQL. It never replaces a database file."},
+  "server/email/send-service.ts::landRefused::move::0": {"kind": "not-live-db", "reason": "Moves between email send states in SQL. It never replaces a database file."},
+  "server/email/send-service.ts::landRefused::move::1": {"kind": "not-live-db", "reason": "Moves between email send states in SQL. It never replaces a database file."},
+  "server/email/send-service.ts::landRefused::move::2": {"kind": "not-live-db", "reason": "Moves between email send states in SQL. It never replaces a database file."},
+  "server/email/send-service.ts::reconcile::move::4": {"kind": "not-live-db", "reason": "Moves between email send states in SQL. It never replaces a database file."},
+  "server/email/send-service.ts::rereadFrozen::move::0": {"kind": "not-live-db", "reason": "Moves between email send states in SQL. It never replaces a database file."},
+  "server/email/send-service.ts::rereadFrozen::move::1": {"kind": "not-live-db", "reason": "Moves between email send states in SQL. It never replaces a database file."},
+  "server/email/send-service.ts::rereadFrozen::move::2": {"kind": "not-live-db", "reason": "Moves between email send states in SQL. It never replaces a database file."},
+  "server/email/send-service.ts::rereadFrozen::move::3": {"kind": "not-live-db", "reason": "Moves between email send states in SQL. It never replaces a database file."},
+  "server/email/send-service.ts::retry::move::5": {"kind": "not-live-db", "reason": "Moves between email send states in SQL. It never replaces a database file."},
+  "server/email/send-service.ts::retry::move::6": {"kind": "not-live-db", "reason": "Moves between email send states in SQL. It never replaces a database file."},
+  "server/email/send-service.ts::threadGone::move::0": {"kind": "not-live-db", "reason": "Moves between email send states in SQL. It never replaces a database file."},
+  "server/email/send-service.ts::tick::move::0": {"kind": "not-live-db", "reason": "Moves between email send states in SQL. It never replaces a database file."},
+  "server/host/custody.ts::reapCustody::renameSync::0": {"kind": "not-live-db", "reason": "Updates the custody marker after attempting to close the orphan child."},
+  "server/io-meter.ts::installCopyMeter::copyFileSync::0": {"kind": "generic"},
+  "server/io-meter.ts::installCopyMeter::cpSync::0": {"kind": "generic"},
+  "server/memcore/index.ts::<module>::copyFileSync::0": {"kind": "not-live-db", "reason": "Rebuilds or preserves the separate memcore index. It does not open or swap messages.db."},
+  "server/memcore/index.ts::<module>::renameSync::0": {"kind": "not-live-db", "reason": "Rebuilds or preserves the separate memcore index. It does not open or swap messages.db."},
+  "server/memory/field-replay/harness.ts::tool::renameSync::0": {"kind": "not-live-db", "reason": "Publishes a replay harness request in the fixture process directory."},
+  "server/memory/index-quarantine.ts::quarantineIndexAny::rename::0": {"kind": "not-live-db", "reason": "Quarantines the disposable memory index and its sidecars away from their active paths."},
+  "server/memory/index-quarantine.ts::quarantineIndexAny::rename::1": {"kind": "not-live-db", "reason": "Quarantines the disposable memory index and its sidecars away from their active paths."},
+  "server/memory/open-set-aside.ts::copyOne::copyFileSync::0": {"kind": "not-live-db", "reason": "Makes a rescue copy in the separate rescue directory."},
+  "server/memory/open-set-aside.ts::putBackAside::renameSync::0": {"kind": "not-live-db", "reason": "Rolls back a partial rescue copy inside the rescue directory. The active database stays in the data directory."},
+  "server/memory/open-set-aside.ts::rescueCopyOnce::copyFileSync::0": {"kind": "not-live-db", "reason": "Replaces the staged files or journal of the separate rescue directory. The active database is only a source."},
+  "server/memory/open-set-aside.ts::rescueCopyOnce::renameSync::0": {"kind": "not-live-db", "reason": "Replaces the staged files or journal of the separate rescue directory. The active database is only a source."},
+  "server/memory/open-set-aside.ts::rescueCopyOnce::renameSync::1": {"kind": "not-live-db", "reason": "Replaces the staged files or journal of the separate rescue directory. The active database is only a source."},
+  "server/memory/open-set-aside.ts::rescueCopyOnce::renameSync::2": {"kind": "not-live-db", "reason": "Replaces the staged files or journal of the separate rescue directory. The active database is only a source."},
+  "server/memory/open-set-aside.ts::writeRescueMarker::renameSync::0": {"kind": "not-live-db", "reason": "Publishes the JSON rescue marker, or resets it to copying if the directory flush fails."},
+  "server/memory/open-set-aside.ts::writeRescueMarker::renameSync::1": {"kind": "not-live-db", "reason": "Publishes the JSON rescue marker, or resets it to copying if the directory flush fails."},
+  "server/memory/upgrade-copies.ts::writeNote::renameSync::0": {"kind": "not-live-db", "reason": "Atomically writes the JSON note for a memory upgrade copy."},
+  "server/no-limits-review.ts::registerNoLimitsReviewRoutes::move::0": {"kind": "not-live-db", "reason": "Gets the permission review plan source. No filesystem operation occurs here."},
+  "server/pay-card.ts::<module>::renameSync::0": {"kind": "not-live-db", "reason": "Publishes the persisted payment guard JSON from its separate staging file."},
+  "server/pay-card.ts::commit::move::0": {"kind": "not-live-db", "reason": "Moves a payment to its committed state through the JSON journal writer."},
+  "server/pay-card.ts::confirm::move::0": {"kind": "not-live-db", "reason": "Moves a payment to its approved or spent state through the JSON journal writer."},
+  "server/pay-card.ts::end::move::0": {"kind": "not-live-db", "reason": "Moves a payment to its terminal state through the JSON journal writer."},
+  "server/pay-card.ts::persist::renameSync::0": {"kind": "not-live-db", "reason": "Publishes the payment card journal JSON atomically."},
+  "server/pay-card.ts::startup::move::0": {"kind": "not-live-db", "reason": "Reconciles pending payment states in the JSON journal after restart."},
+  "server/pay-card.ts::startup::move::1": {"kind": "not-live-db", "reason": "Reconciles pending payment states in the JSON journal after restart."},
+  "server/remote-control.ts::save::renameSync::0": {"kind": "not-live-db", "reason": "Publishes remote control settings JSON atomically."},
+  "server/restore-prep-core.ts::writeRestoreJsonAtomic::renameSync::0": {"kind": "not-live-db", "reason": "Atomically publishes the restore journal JSON. Database swap is classified separately."},
+  "server/routine-runs-journal.ts::compactFile::renameWithRetry::0": {"kind": "not-live-db", "reason": "Publishes the compacted routine runs journal, a JSONL file."},
+  "server/skills-taught.ts::handleTaughtSkills::renameSync::0": {"kind": "not-live-db", "reason": "Publishes a staged written skill into the bot's skills directory."},
+  "server/stop-line-state.ts::forgetRecipient::renameSync::0": {"kind": "not-live-db", "reason": "Publishes the owner's updated recipient list JSON."},
+  "server/store.ts::migrateRetiredSelections::move::0": {"kind": "not-live-db", "reason": "Migrates the saved model selection object to a current route in memory."},
+  "server/store.ts::migrateRetiredSelections::move::1": {"kind": "not-live-db", "reason": "Migrates the saved model selection object to a current route in memory."},
+  "server/store.ts::migrateRetiredSelections::move::2": {"kind": "not-live-db", "reason": "Migrates the saved model selection object to a current route in memory."},
+  "server/store.ts::migrateRetiredSelections::move::3": {"kind": "not-live-db", "reason": "Migrates the saved model selection object to a current route in memory."},
+  "server/store.ts::migrateRetiredSelections::move::4": {"kind": "not-live-db", "reason": "Migrates the saved model selection object to a current route in memory."},
+  "server/telegram-service.ts::channelForPairing::renameSync::0": {"kind": "not-live-db", "reason": "Quarantines the invalid Telegram pairing state JSON before issuing a challenge."},
+  "server/windows-private-directory.ts::persist::renameSync::0": {"kind": "not-live-db", "reason": "Publishes the private directory's ACL verification marker JSON."},
+  "server/wipe-guard/shim/tests/profile_variants.py::<module>::shutil.copytree::0": {"kind": "not-live-db", "reason": "Copies a shim into a test temporary folder to run the profile matrix."},
+  "server/wipe-guard/shim/tests/test_shim.py::setUp::shutil.copyfile::0": {"kind": "not-live-db", "reason": "Copies a shim or fixture executable into a test temporary folder."},
+  "server/wipe-guard/shim/tests/test_shim.py::test_19_missing_libraries_fail_open::shutil.copytree::0": {"kind": "not-live-db", "reason": "Copies a shim or fixture executable into a test temporary folder."},
+  "server/wipe-guard/shim/tests/test_shim.py::test_22_compact_reader_boundaries::shutil.copyfile::0": {"kind": "not-live-db", "reason": "Copies a shim or fixture executable into a test temporary folder."},
+  "server/workspace-files.ts::writeWorkspaceMarkdown::publishNoReplace::0": {"kind": "not-live-db", "reason": "Publishes a workspace Markdown document below the checked destination."},
+  "server/workspace-files.ts::writeWorkspaceMarkdown::renameWithRetry::0": {"kind": "not-live-db", "reason": "Publishes a workspace Markdown document below the checked destination."},
+  "server/workspace.ts::saveNotebookFile::checkedRename::0": {"kind": "not-live-db", "reason": "Writes or replaces the bot's Notebook Markdown within the checked workspace."},
+  "server/workspace.ts::saveNotebookFile::checkedRename::1": {"kind": "not-live-db", "reason": "Writes or replaces the bot's Notebook Markdown within the checked workspace."},
+  "server/counted-fs-promises.ts::copyFile::installCopyMeter::0": { "kind": "not-live-db", "reason": "Installs the filesystem copy meter. No source or destination is opened by this call." },
+  "server/counted-fs-promises.ts::cp::installCopyMeter::0": { "kind": "not-live-db", "reason": "Installs the filesystem copy meter. No source or destination is opened by this call." },
+  "server/counted-fs.ts::<module>::installCopyMeter::0": { "kind": "not-live-db", "reason": "Installs the filesystem copy meter. No source or destination is opened by this call." },
+  "server/counted-fs.ts::copyFileSync::installCopyMeter::0": { "kind": "not-live-db", "reason": "Installs the filesystem copy meter. No source or destination is opened by this call." },
+  "server/counted-fs.ts::cpSync::installCopyMeter::0": { "kind": "not-live-db", "reason": "Installs the filesystem copy meter. No source or destination is opened by this call." },
+  "server/io-child-bootstrap.ts::<module>::installCopyMeter::0": { "kind": "not-live-db", "reason": "Installs the filesystem copy meter. No source or destination is opened by this call." },
+  "server/io-copy-bootstrap.ts::<module>::installCopyMeter::0": { "kind": "not-live-db", "reason": "Installs the filesystem copy meter. No source or destination is opened by this call." },
 };

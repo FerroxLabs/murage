@@ -36,7 +36,9 @@ function seed(from: number, count: number) {
 /** The shape selects that ran, split into full ones and ones past a mark. */
 function shapeSelects(run: () => void) {
   const db = database(), real = db.prepare.bind(db), seen: string[] = [];
-  (db as any).prepare = (sql: string) => { if (sql.includes("json_type(")) seen.push(sql); return real(sql); };
+  // v16 (ce93b7195d) put json_type( into the revocation refs check (schema.ts revocationRefsDiffer, MALFORMED_REF); that check runs under the
+  // same gate as before v16 (full && version >= 8 && revocationIndexReady) and is not a shape select, so it is not counted here
+  (db as any).prepare = (sql: string) => { if (sql.includes("json_type(") && !sql.includes("memory_disclosure_refs")) seen.push(sql); return real(sql); };
   try { run(); } finally { (db as any).prepare = real; }
   return { full: seen.filter(sql => !sql.includes("rowid>?")).length, seeks: seen.filter(sql => sql.includes("rowid>?")).length };
 }

@@ -34,6 +34,27 @@
   const NOTHING_TO_UNDO = "There is no restore on this computer to undo.";
   const UNDO_FIRST = "An earlier restore didn't finish. Choose Undo a restore first, then restore again.";
   const UNDO_RETRY = "Murage couldn't finish undoing the restore because it couldn't update its conversations file, and nothing was changed. Close every other Murage window and anything else using Murage's data folder, then choose Undo a restore again.";
+  // rv-memgate1o item 4: the restore could not read the installation's memory records for a moment (antivirus, a sync app) and refused
+  const RESTORE_RETRY = "Murage couldn't read its memory records to carry your forgotten memories into the restored copy, so nothing was restored and nothing was changed. Close anything else using Murage's data folder, such as antivirus or a sync app, then try again.";
+  // MC63 (rv-restoreforget1 note 1): a memory file a newer Murage wrote is refused, and the way out is to update, never antivirus
+  const BACKUP_NEWER = "This backup was made by a newer version of Murage, so nothing was restored and nothing on this computer changed. Update Murage to the latest version first, then restore this backup again.";
+  const DATA_NEWER = "Murage's data on this computer was last opened by a newer version of Murage, so this version can't use it and nothing was changed. Update Murage to the latest version first, then try again.";
+  const DATA_NEWER_UNDO = "Some of Murage's data was last opened by a newer version of Murage, so this version can't undo the restore without bringing back memories you forgot, and nothing was changed. Update Murage to the latest version first, then choose Undo a restore again.";
+  // MC63 (rv-restoreforget1 note 2): the memory records an Undo needs are damaged. Undoing without them would bring forgotten memories
+  // back, so it is refused for good, with the one safe way out: keep the restored copy, which holds every Forget.
+  const UNDO_MEMORY_DAMAGED = "Murage can't undo this restore: records it needs to keep forgotten memories forgotten, or app actions from running twice, are damaged, and undoing without them could bring those back. Nothing was changed. Keep using the restored copy; if it is still waiting for review, choose Review restored installation, then Approve and open.";
+  // MC63 notes round 2 task 4: an Undo refused for good removes the original the restore set aside, which still held the words forgotten
+  // in the restored copy; the person is told it is gone and that the restored copy is the way on
+  const UNDO_ORIGINAL_REMOVED = "Murage can't undo this restore: records it needs to keep forgotten memories forgotten, or app actions from running twice, are damaged. So that nothing you forgot is kept, Murage removed the installation you had before this restore, and it can't be brought back. Keep using the restored copy; if it is still waiting for review, choose Review restored installation, then Approve and open.";
+  // MC63 notes round 2 task 5: a restore still waiting for review, over an original whose conversations file is damaged. Trying again
+  // cannot help; the restored copy can still be approved.
+  // MC63 restore lane final round, item 5: records of connected app actions may already have been carried into that installation, so
+  // the sentence no longer says nothing was changed; the restored copy is only read
+  const UNDO_ORIGINAL_DAMAGED = "Murage can't undo this restore because the conversations file of the installation you had before it is damaged, so that installation can't be put back. The restored copy was not changed: choose Review restored installation, then Approve and open.";
+  // MC63 restore lane final round, item 1: the restored copy's own records are damaged. The installation from before is the person's
+  // intact data: it is kept exactly as it was, and the way on is support, never a removal
+  const UNDO_COPY_DAMAGED = "Murage can't undo this restore because records in the restored copy are damaged, so what you forgot or did there can't be carried back. The installation you had before this restore is kept exactly as it was, and nothing was changed. Open the diagnostics folder and contact support.";
+  const UNDO_RETRY_APPS = "Murage couldn't finish undoing the restore because it couldn't update its record of connected app actions, and nothing was changed. Close every other Murage window and anything else using Murage's data folder, then choose Undo a restore again.";
   const UNDO_FAILED = "The restore couldn't be undone, and your files were kept as they are. Open the diagnostics folder and contact support.";
   const VM = "Backups can't include a local VM's files yet, so the backup was not made. Open the diagnostics folder and contact support.";
   const PARTS = "Part of your workspace couldn't be read, so the backup was not made. Close anything else using Murage's data folder, then try again.";
@@ -41,6 +62,8 @@
   const CANCELLED = "Stopped. Nothing was changed.";
   const EXPIRED = "Choose the backup again before restoring.";
   const CAPTURE_WINDOWS = "This way of recovering is only available on Windows. Restore from a backup file instead.";
+  // SE05: the recovery copy was tried on Windows and failed; the platform sentence above would tell a Windows owner it needs Windows.
+  const CAPTURE_FAILED = "Murage couldn't make the recovery copy, and nothing was changed. Try again; if it fails again, restore from a backup file, or open the diagnostics folder and send the newest log to support.";
   const LIMITS = "The size or time limit for backups can't be used. Check both under Backups, Advanced, then try again.";
   const DEFAULT = "That didn't work, and nothing was changed. Open the diagnostics folder and send the newest log to support.";
   // A plain file error while the backup file was written (W-D1): about the
@@ -84,8 +107,18 @@
     ["This restored copy has a note to read before it opens. Choose Review restored installation, read the note, then Approve and open.", ["RESTORE_NOTICE_UNACKNOWLEDGED"]],
     [NOT_PAUSED, ["RESTORE_WORK_NOT_PAUSED", "RESTORE_MEMORY_NOT_PAUSED", "INVALID_RESTORE_REVIEW", "REVIEW_HASH_REQUIRED"]],
     [NOTHING_TO_UNDO, ["NO_RESTORE_TO_ROLL_BACK"]],
+    ["This restore went into a separate folder, and Murage can't tell which installation to go back to, so nothing was changed.", ["SEPARATE_RESTORE_UNDO_IN_MURAGE"]],
     [UNDO_FIRST, ["INTERRUPTED_RESTORE_REQUIRES_ROLLBACK", "INVALID_RESTORE_JOURNAL"]],
     [UNDO_FAILED, ["RESTORE_ROLLBACK_FAILED", "RESTORE_PREPARATION_FAILED"]],
+    [BACKUP_NEWER, ["BACKUP_FROM_NEWER_MURAGE"]],
+    [DATA_NEWER, ["MEMORY_SCHEMA_NEWER"]],
+    [UNDO_MEMORY_DAMAGED, ["RESTORE_UNDO_MEMORY_DAMAGED"]],
+    ["This installation's older memory file is damaged, so Murage cannot keep a forgotten memory forgotten in it. Contact support to fix this file.", ["RESTORE_CORE_FORGETS_SUPPORT"]],
+    [UNDO_ORIGINAL_REMOVED, ["RESTORE_UNDO_ORIGINAL_REMOVED"]],
+    ["Murage can't undo this restore. It couldn't finish removing the installation you had before the restore. Keep using the restored copy. Murage will try to finish the removal the next time it opens.", ["RESTORE_UNDO_ORIGINAL_REMOVAL_PENDING"]],
+    [UNDO_ORIGINAL_DAMAGED, ["RESTORE_UNDO_ORIGINAL_DAMAGED"]],
+    ["Murage can't go back to the older version because it would lose the list of memories you asked it to forget. Nothing was changed. Contact support.", ["MEMORY_FORGOTTEN_IDS_UNKEPT"]],
+    [UNDO_COPY_DAMAGED, ["RESTORE_UNDO_COPY_DAMAGED"]],
     [VM, ["VM_WORKSPACE_BACKUP_UNSUPPORTED"]],
     [PARTS, ["BACKUP_SELECTED_COMPONENT_UNAVAILABLE", "BACKUP_REQUIRED_COMPONENT_MISSING", "INSTALLATION_MISSING", "STATE_SNAPSHOT_FAILED"]],
     [UNKNOWN_PART, ["BACKUP_UNCLASSIFIED_COMPONENT"]],
@@ -107,10 +140,13 @@
     ["Murage stopped before removing your newer data. Your newer data is still in place. Keep using this version and keep any preserved copies before trying again.", ["DOWNGRADE_PRESERVATION_FAILED"]],
     ["Some hand-offs are waiting for you. Send again or dismiss them, then try going back to the earlier version.", ["DOWNGRADE_HANDOFFS_HELD"]],
     ["Murage could not finish clearing deleted conversations from search before going back to the earlier version. Your conversations are kept. Try going back to the earlier version again.", ["SEARCH_INDEX_NOT_SETTLED"]],
+    // main.mjs's Prepare-to-reinstall refusal shows the same sentence for this code (PREPARE_WAITING).
+    ["This version keeps saved notes in a file that earlier versions cannot read. Choose Help > Prepare to reinstall Murage 1.0.24 first and install 1.0.24, then go back further from there.", ["MEMORY_STEP_BACK_TO_1024_FIRST"]],
     ["Murage could not finish writing your conversations database before going back to the earlier version. Your conversations are kept. Close anything else using Murage's data, then try going back to the earlier version again.", ["WAL_CHECKPOINT_INCOMPLETE"]],
     [CANCELLED, ["RECOVERY_CAPTURE_CANCELLED", "SNAPSHOT_CANCELLED"]],
     [EXPIRED, ["RECOVERY_SELECTION_EXPIRED"]],
-    [CAPTURE_WINDOWS, ["RECOVERY_CAPTURE_UNAVAILABLE", "RECOVERY_CAPTURE_FAILED", "INVALID_RECOVERY_CAPTURE", "INVALID_RECOVERY_CAPTURE_RESULT"]],
+    [CAPTURE_WINDOWS, ["RECOVERY_CAPTURE_UNAVAILABLE"]],
+    [CAPTURE_FAILED, ["RECOVERY_CAPTURE_FAILED", "INVALID_RECOVERY_CAPTURE", "INVALID_RECOVERY_CAPTURE_RESULT"]],
   ];
   const messages = {
   "BACKUP_UPGRADE_STAGED": "Murage is still installing the update. If this takes more than a few minutes, quit Murage, open Activity Monitor, select the process named ShipIt for Murage, and choose Force Quit. Then open Murage again. Your backup is kept.",
@@ -151,6 +187,8 @@
   const captureMessages = {};
   for (const [sentence, codes] of captureGroups) for (const code of codes) captureMessages[code] = sentence;
   const CAPTURE_ACTIONS = new Set(["backup", "backup-encrypted"]);
+  const RESTORE_ACTIONS = new Set(["restore", "restore-separate", "restore-encrypted-new"]);
+  const CAPTURE_FAILED_CODES = new Set(["RECOVERY_CAPTURE_FAILED", "INVALID_RECOVERY_CAPTURE", "INVALID_RECOVERY_CAPTURE_RESULT"]);
   /** Plain, bounded path inside the data folder, or null. */
   const item = path => typeof path === "string" && path.length <= 1024 && !/[\x00-\x1f\x7f]/.test(path) && !/^(?:[\\/~]|[A-Za-z]:)/.test(path) && !path.split(/[\\/]/).some(part => !part || part === "." || part === "..") ? path : null;
   /** The sentence for `code`. `context.action` is the button that failed,
@@ -161,9 +199,21 @@
     const voice = typeof code === "string" ? /^DOWNGRADE_VOICE_FINISHING_([1-9][0-9]?)$/.exec(code) : null;
     if (voice) return `Murage is finishing a voice reply. Try again in about ${voice[1]} min. Your chats and memories are as they were.`;
     if (code === "RESTORE_ROLLBACK_FAILED" && context.action === "rollback" && context.path === "messages.db") return UNDO_RETRY;
+    if (code === "RESTORE_ROLLBACK_FAILED" && context.action === "rollback" && context.path === "connected-app-ledger.db") return UNDO_RETRY_APPS;
+    if ((code === "RESTORE_ROLLBACK_FAILED" || code === "RESTORE_PREPARATION_FAILED") && context.path === "memcore.db") return "Murage couldn't carry the list of forgotten memories. Nothing was moved. Close any other Murage windows and try again. If this keeps happening, contact support.";
+    if (code === "MEMORY_SCHEMA_NEWER") return context.action === "rollback" ? DATA_NEWER_UNDO : DATA_NEWER;
+    if (code === "RESTORE_UNDO_MEMORY_DAMAGED") return UNDO_MEMORY_DAMAGED;
+    if (code === "RESTORE_CORE_FORGETS_SUPPORT" && context.action === "rollback") return `${messages[code]} Keep using the restored copy.`;
+    if (code === "RESTORE_CORE_FORGETS_SUPPORT" && RESTORE_ACTIONS.has(context.action)) return "The backup's older memory file is damaged, so Murage cannot keep a forgotten memory forgotten in it. Contact support to fix this file.";
+    if (code === "RESTORE_UNDO_ORIGINAL_REMOVED") return UNDO_ORIGINAL_REMOVED;
+    if (code === "RESTORE_UNDO_ORIGINAL_DAMAGED") return UNDO_ORIGINAL_DAMAGED;
+    if (code === "RESTORE_UNDO_COPY_DAMAGED") return UNDO_COPY_DAMAGED;
+    if (code === "RESTORE_PREPARATION_FAILED" && RESTORE_ACTIONS.has(context.action) && context.path === "messages.db") return RESTORE_RETRY;
     const capture = CAPTURE_ACTIONS.has(context.action);
     let text = (capture && captureMessages[code]) || messages[code] || DEFAULT;
     if (code === "RECOVERY_OWNERSHIP_REQUIRED" && context.backupMode) text = OWNER_BACKUP_MODE;
+    // SE05: a recovery copy that ran and failed names its code, so support can tell the three failures apart
+    if (CAPTURE_FAILED_CODES.has(code)) text = `${text} Reference: ${code}.`;
     const named = item(context.path);
     return named ? `${text} The item is ${named} in Murage's data folder.` : text;
   };
@@ -198,5 +248,5 @@
     if (lines.length) lines.push("Everything else was backed up.");
     return lines;
   };
-  root.murageRecoveryMessages = { messages, captureMessages, fallback: DEFAULT, sentence, skippedLines, undoRetry: UNDO_RETRY };
+  root.murageRecoveryMessages = { messages, captureMessages, fallback: DEFAULT, sentence, skippedLines, undoRetry: UNDO_RETRY, restoreRetry: RESTORE_RETRY };
 })(globalThis);

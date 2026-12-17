@@ -41,13 +41,13 @@ describe("call note", () => {
   const bot = { id: "b1", threadId: "t1", tasks: [{ threadId: "t1" }, { threadId: "t2" }] };
 
   it("records the call's length and the owner's own words in the bot's own task, and ignores junk entries (LINEAGE-DESIGN-S6 rule 21)", async () => {
-    const recorded: Array<[string, { minutes: number; ownerWords: string }]> = [];
+    const recorded: Array<[string, { minutes: number; said: Array<{ said: string; outcome: string }> }]> = [];
     const deps: CallNoteDeps = { bot: (id) => (id === "b1" ? bot : null), record: (t, note) => recorded.push([t, note]), readBody: async (r: any) => r.body };
     const r = fakeRes();
     await handleCallNoteRoute("POST", "/api/bots/b1/call-note", { body: { threadId: "t2", durationMs: 60_000, log: [{ said: "hi", outcome: "answered", detail: "the bot's answer" }, { said: "x", outcome: "evil" }, "junk", { said: "book it", outcome: "decision" }] } } as any, r.res, deps);
     expect(r.status()).toBe(200);
     // only what the owner said: never the call's answers (a model's words) and never Murage's lines about them
-    expect(recorded).toEqual([["t2", { minutes: 1, ownerWords: "hi\nbook it" }]]);
+    expect(recorded).toEqual([["t2", { minutes: 1, said: [{ said: "hi", outcome: "answered", detail: "the bot's answer" }, { said: "book it", outcome: "decision" }] }]]);
   });
 
   it("refuses another bot's task and an unknown bot", async () => {

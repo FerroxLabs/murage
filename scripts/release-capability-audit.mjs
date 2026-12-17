@@ -8,11 +8,32 @@ import { interpreterFileInvocations, repositoryTarget } from './release-interpre
 
 export const RELEASE_WORKFLOW = '.github/workflows/release.yml';
 export const RELEASE_JOB = 'assemble';
+// PUBLISH LOCK (SEAN-YES 12-15, owner MAIN): going public is its own job behind the `publish` GitHub environment
+// (required reviewer, no admin bypass, no self-review). assemble creates and verifies the DRAFT with no approval.
+export const PUBLISH_JOB = 'publish';
+export const PUBLISH_ENVIRONMENT = 'publish';
+const RELEASE_JOBS = [RELEASE_JOB, PUBLISH_JOB];
 export const RELEASE_ACTIONS = [
   'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
   'actions/setup-node@820762786026740c76f36085b0efc47a31fe5020',
 ];
-export const RELEASE_COMMANDS = ['bootstrap', 'probe-prepared', 'wait-stage', 'download', 'notes-file', 'upload-prepared', 'verify-digests', 'publish-prepared'];
+export const RELEASE_COMMANDS = ['bootstrap', 'probe-prepared', 'wait-stage', 'download', 'notes-file', 'upload-prepared', 'verify-digests'];
+// Rings (designs/RINGS-DESIGN.md section 5 PUBLISHER HOME; MAIN-RULING 2026-11-27 option A, owner MAIN): the two ring
+// steps follow the release commands as fixed guard commands. Each has its exact condition and its exact env (the
+// guard imports the signing key itself). A ring_op run skips every release barrier and publish-prepared through
+// the one complementary condition RING_OFF, so no release command ever runs without its barriers.
+export const RING_OFF = "needs.prepare.outputs.ring_op == ''";
+const RING_KEY = {GH_TOKEN:'${{ secrets.RELEASES_PAT }}', GPG_PRIVATE_KEY:'${{ secrets.RELEASE_GPG_PRIVATE_KEY }}', GPG_PASSPHRASE:'${{ secrets.RELEASE_GPG_PASSPHRASE }}'};
+export const RING_STEPS = {
+  // Runs in the `publish` job, whose own `if` (inputs.publish, no ring_op) is the only condition.
+  'ring-publish-internal': {if:undefined, env:{...RING_KEY, VERSION:'${{ needs.prepare.outputs.version }}'}},
+  'ring-op': {if:"needs.prepare.outputs.ring_op != ''", env:{...RING_KEY, RING_OP:'${{ needs.prepare.outputs.ring_op }}', RING_VERSION:'${{ inputs.ring_version }}',
+    RING_ARGS:'${{ inputs.ring_args }}', RING_RECEIPTS:'${{ inputs.ring_receipts }}', RING_RULING:'${{ inputs.ring_ruling }}'}},
+};
+export const RING_COMMANDS = Object.keys(RING_STEPS);
+const ASSEMBLE_COMMANDS = [...RELEASE_COMMANDS, 'ring-op'];
+export const PUBLISH_COMMANDS = ['bootstrap', 'download', 'publish-prepared', 'ring-publish-internal'];
+const PUBLISH_IF = "inputs.publish && needs.prepare.outputs.ring_op == '' && needs.prepare.outputs.should_release == 'true' && needs.prepare.outputs.artifact_only == 'false'";
 // G-A 1116-WINSACD2(2): OIDC class owner win-sac-sign-sa; deployment/admission owner MAIN.
 export const WINDOWS_OIDC_JOBS = new Set([
   '.github/workflows/windows-qualsign.yml:sign-collector',
@@ -28,6 +49,8 @@ export const NON_RELEASE_SECRETS = new Set([
   'APPLE_API_KEY_ID', 'APPLE_API_ISSUER_ID', 'AZURE_TENANT_ID', 'AZURE_CLIENT_ID',
   'AZURE_CLIENT_SECRET', 'RELEASE_GPG_PRIVATE_KEY', 'RELEASE_GPG_PASSPHRASE',
   'HETZNER_SSH_KEY', 'HETZNER_HOST', 'FLUX_CONTRACT_KEY',
+  // nightly real-engine provider credentials (env of the real-engine job only; never a release credential)
+  'CLAUDE_CODE_OAUTH_TOKEN', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'FUIGO_API_KEY',
 ]);
 
 // GitHub expressions use single-quoted strings with doubled quote escapes.
@@ -114,6 +137,7 @@ export function auditReleaseCapabilities(root, overrides = new Map(), files = tr
   }
   const expectedWriters = new Map([
     [`${RELEASE_WORKFLOW}:assemble`, {contents:'write', actions:'read'}],
+    [`${RELEASE_WORKFLOW}:${PUBLISH_JOB}`, {contents:'write', actions:'read'}],
     ['.github/workflows/prepare-release.yml:open-pr', {contents:'write', 'pull-requests':'write', actions:'write'}],
     ['.github/workflows/cla.yml:record', {contents:'write'}],
   ]);
@@ -129,7 +153,8 @@ export function auditReleaseCapabilities(root, overrides = new Map(), files = tr
     if (isReusable && doc.on.workflow_call?.secrets) fail(file, 'on.workflow_call.secrets', 'reusable workflows cannot accept secrets');
     workflows.push(...(workflow ? [{file, permissions: doc?.permissions, jobs: Object.fromEntries(Object.entries(jobs).map(([id,j]) => [id,j.permissions ?? doc.permissions]))}] : []));
     for (const [id, job] of Object.entries(jobs)) {
-      const privileged = file === RELEASE_WORKFLOW && id === RELEASE_JOB;
+      const privileged = file === RELEASE_WORKFLOW && RELEASE_JOBS.includes(id), publisher = privileged && id === PUBLISH_JOB;
+      const environmentRefused = publisher ? job.environment !== PUBLISH_ENVIRONMENT : job.environment;
       const assembly = classifyDraftAssembly(file, id, job);
       if (assembly) assemblies.push({file, job: id, ...assembly});
       const key = `${file}:${id}`, expectedPermissions = assembly ? {contents:'write'} : expectedWriters.get(key);
@@ -158,7 +183,7 @@ export function auditReleaseCapabilities(root, overrides = new Map(), files = tr
         writers.add(key);
         if (!equal(job.permissions, expectedPermissions)) fail(file, `jobs.${id}.permissions`, 'write job must have exactly its reviewed permissions');
         if (isReusable || job.uses) fail(file, `jobs.${id}`, 'write jobs cannot be reusable');
-        if (doc.env || doc.defaults || job.env || job.defaults || job.container || job.services || job.environment || job.strategy || job['continue-on-error']) fail(file, `jobs.${id}`, 'write execution context must not be overridden');
+        if (doc.env || doc.defaults || job.env || job.defaults || job.container || job.services || environmentRefused || job.strategy || job['continue-on-error']) fail(file, `jobs.${id}`, 'write execution context must not be overridden');
       } else if (oidc) {
         if (!equal(job.permissions, {contents:'read', 'id-token':'write'})) fail(file, `jobs.${id}.permissions`, 'OIDC job must have exactly its reviewed permissions');
       } else if (job.permissions !== undefined && !readOnly(job.permissions)) fail(file, `jobs.${id}.permissions`, 'job outside exact write allowlist');
@@ -177,8 +202,8 @@ export function auditReleaseCapabilities(root, overrides = new Map(), files = tr
       }
       if (privileged) {
         if (isReusable || job.uses || job.permissions?.contents !== 'write') fail(file, `jobs.${id}`, 'only the non-reusable release job may write');
-        if (doc.env || doc.defaults || job.env || job.defaults || job.container || job.services || job.environment || job.strategy) fail(file, `jobs.${id}`, 'release execution context must not be overridden');
-        const steps = job.steps ?? [];
+        if (doc.env || doc.defaults || job.env || job.defaults || job.container || job.services || job.strategy || environmentRefused) fail(file, `jobs.${id}`, 'release execution context must not be overridden');
+        const steps = job.steps ?? [], commands = publisher ? PUBLISH_COMMANDS : ASSEMBLE_COMMANDS;
         for (const [i, step] of steps.entries()) {
           const path = `jobs.${id}.steps.${i}`;
           if (i < 2) {
@@ -187,23 +212,46 @@ export function auditReleaseCapabilities(root, overrides = new Map(), files = tr
             if (JSON.stringify(step.with) !== JSON.stringify(expected)) fail(file, path, 'unexpected release setup inputs');
           } else {
             const command = String(step.run ?? '').trim().replace(/^node scripts\/release-guard\.mjs /, '');
-            if (step.uses || !RELEASE_COMMANDS.includes(command) || step.run?.trim() !== `node scripts/release-guard.mjs ${command}`) fail(file, path, 'release steps must be fixed release-guard commands');
+            if (step.uses || !commands.includes(command) || step.run?.trim() !== `node scripts/release-guard.mjs ${command}`) fail(file, path, 'release steps must be fixed release-guard commands');
             if (step.shell || step['working-directory']) fail(file, path, 'release shell or directory override');
-            for (const key of Object.keys(step.env ?? {})) if (!['GH_TOKEN','VERSION','SHA','RELEASE_ID','WAIVER_PATH','WAIVER_SHA256','WAIVER_RUN','WAIVER_RUN_URL','WAIVER_APPROVAL','REVIEW_FILE'].includes(key)) fail(file, path, `unexpected release environment: ${key}`);
+            if (RING_STEPS[command]) {
+              if (step.if !== RING_STEPS[command].if) fail(file, path, `ring step ${command} must run on exactly its reviewed condition`);
+              if (!equal(step.env, RING_STEPS[command].env)) fail(file, path, `ring step ${command} must hold exactly its reviewed environment`);
+            } else if (command === 'publish-prepared') {
+              const expected = {
+                GH_TOKEN: '${{ secrets.RELEASES_PAT }}',
+                RELEASE_CI_TOKEN: '${{ github.token }}',
+                VERSION: '${{ needs.prepare.outputs.version }}',
+                RELEASE_ID: '${{ needs.assemble.outputs.release_id }}',
+                SHA: '${{ needs.prepare.outputs.sha }}',
+              };
+              if (!equal(step.env, expected)) fail(file, path, 'publication requires its exact release and custody inputs');
+            } else for (const key of Object.keys(step.env ?? {})) if (!['GH_TOKEN','VERSION','SHA','RELEASE_ID','WAIVER_PATH','WAIVER_SHA256','WAIVER_RUN','WAIVER_RUN_URL','WAIVER_APPROVAL','REVIEW_FILE'].includes(key)) fail(file, path, `unexpected release environment: ${key}`);
           }
           if (step['continue-on-error']) fail(file, path, 'release failures must stop the job');
         }
+        if (publisher) {
+          if (JSON.stringify(job.needs) !== JSON.stringify(['prepare', RELEASE_JOB])) fail(file, `jobs.${id}.needs`, 'publish must wait for the verified draft');
+          if (job.if !== PUBLISH_IF) fail(file, `jobs.${id}.if`, 'publish must run only when asked and never in a ring_op run');
+          if (job.environment !== PUBLISH_ENVIRONMENT) fail(file, `jobs.${id}.environment`, 'publish requires the approval environment');
+          if (steps.some(step => step.if !== undefined)) fail(file, `jobs.${id}.steps`, 'publish steps must be unconditional');
+          if (steps.length !== commands.length + 2 || commands.some((command,i) => steps[i+2]?.run?.trim() !== `node scripts/release-guard.mjs ${command}`)) fail(file, `jobs.${id}.steps`, 'release commands must run in the reviewed order');
+        } else {
         if (JSON.stringify(job.needs) !== JSON.stringify(['prepare'])) fail(file, `jobs.${id}.needs`, 'sole writer must start before builds');
-        for (const step of steps.slice(2, -1)) if (step.if) fail(file, `jobs.${id}.steps`, 'release barriers must be unconditional');
+        // bootstrap is unconditional; every later barrier is skipped only by RING_OFF (a ring_op run), so a
+        // release command never runs while one of its barriers is skipped. publish-prepared is in the publish job.
+        if (steps[2]?.if) fail(file, `jobs.${id}.steps`, 'release barriers must be unconditional');
+        for (const step of steps.slice(3, RELEASE_COMMANDS.length + 2)) if (step.if !== RING_OFF) fail(file, `jobs.${id}.steps`, 'release barriers must be unconditional');
         const probe = steps.find(step => step.run === 'node scripts/release-guard.mjs probe-prepared');
         if (probe?.name !== 'Probe release token before builds' || probe?.env?.GH_TOKEN !== '${{ secrets.RELEASES_PAT }}') fail(file, `jobs.${id}.steps`, 'required early token probe missing');
         if (jobs.preflight?.steps?.at(-1)?.run !== 'node scripts/release-guard.mjs wait-probe' || JSON.stringify(jobs.preflight?.needs) !== JSON.stringify(['prepare'])) fail(file, 'jobs.preflight', 'read-only probe gate required');
         const releaseWriteMode = "needs.prepare.outputs.artifact_only == 'false'";
-        if (job.if !== `needs.prepare.outputs.should_release == 'true' && ${releaseWriteMode}`) fail(file, `jobs.${id}.if`, 'release writer requires explicit write mode');
+        if (job.if !== `(needs.prepare.outputs.should_release == 'true' && ${releaseWriteMode}) || needs.prepare.outputs.ring_op != ''`) fail(file, `jobs.${id}.if`, 'release writer requires explicit write mode');
         if (jobs.preflight?.['continue-on-error'] || jobs.preflight?.steps?.at(-1)?.if !== releaseWriteMode || jobs.preflight?.steps?.some((step, index, steps) => step['continue-on-error'] || (index < steps.length - 1 && step.if))) fail(file, 'jobs.preflight', 'probe failures cannot be skipped or ignored in release write mode');
         for (const platform of ['mac','mac-x64','windows','linux']) if (![jobs[platform]?.needs].flat().includes('preflight')) fail(file, `jobs.${platform}.needs`, 'build must wait for token probe');
         for (const dependency of ['prepare','ci-gate','mac','mac-x64','windows','linux']) if (![jobs.stage?.needs].flat().includes(dependency)) fail(file, 'jobs.stage.needs', 'staging must wait for CI and every build');
-        if (steps.length !== RELEASE_COMMANDS.length + 2 || RELEASE_COMMANDS.some((command,i) => steps[i+2]?.run?.trim() !== `node scripts/release-guard.mjs ${command}`)) fail(file, `jobs.${id}.steps`, 'release commands must run in the reviewed order');
+        if (steps.length !== commands.length + 2 || commands.some((command,i) => steps[i+2]?.run?.trim() !== `node scripts/release-guard.mjs ${command}`)) fail(file, `jobs.${id}.steps`, 'release commands must run in the reviewed order');
+        }
       }
       if (job.uses && (job.permissions?.contents === 'write' || job.secrets)) fail(file, `jobs.${id}`, 'reusable calls cannot receive release credentials or inherited secrets');
     }
@@ -225,7 +273,7 @@ export function auditReleaseCapabilities(root, overrides = new Map(), files = tr
     function visit(value, path = []) {
       if (typeof value === 'string') {
         const location = path.join('.');
-        const privileged = file === RELEASE_WORKFLOW && path[0] === 'jobs' && path[1] === RELEASE_JOB;
+        const privileged = file === RELEASE_WORKFLOW && path[0] === 'jobs' && RELEASE_JOBS.includes(path[1]);
         const assembly = path[0] === 'jobs' && classifyDraftAssembly(file, path[1], jobs[path[1]]);
         if (!privileged && !assembly && ['run', 'script'].includes(path.at(-1))) operations(value, file, location);
         if (!workflow && path[0] === 'runs' && ['main', 'pre', 'post'].includes(path.at(-1))) {
@@ -242,13 +290,25 @@ export function auditReleaseCapabilities(root, overrides = new Map(), files = tr
           const name = rawName.toUpperCase();
           secrets.push({file, path: location, name});
           const builtin = name === 'GITHUB_TOKEN';
-          const guardedEnv = privileged && path[2] === 'steps' && path[4] === 'env' && path[5] === 'GH_TOKEN' && ['probe-prepared','wait-stage','download','notes-file','upload-prepared','verify-digests','publish-prepared'].some(command => jobs[RELEASE_JOB].steps[Number(path[3])]?.run === `node scripts/release-guard.mjs ${command}`);
+          const guardedEnv = privileged && path[2] === 'steps' && path[4] === 'env' && path[5] === 'GH_TOKEN' && ['probe-prepared','wait-stage','download','notes-file','upload-prepared','verify-digests','publish-prepared',...RING_COMMANDS].some(command => jobs[path[1]].steps[Number(path[3])]?.run === `node scripts/release-guard.mjs ${command}`);
           if ((name === 'RELEASES_PAT' || (builtin && privileged)) && !guardedEnv) fail(file, location, 'release credential outside a guarded step env');
-          else if (!builtin && name !== 'RELEASES_PAT' && !NON_RELEASE_SECRETS.has(name)) fail(file, location, `unclassified secret: ${name}`);
+          else if (name === 'MURAGE_PRIVATE_STRINGS') {
+            const step = jobs.custody?.steps?.[Number(path[3])];
+            if (file !== '.github/workflows/ci.yml' || path.length !== 6 || path[0] !== 'jobs' || path[1] !== 'custody' ||
+                path[2] !== 'steps' || path[4] !== 'env' || path[5] !== name ||
+                step?.run !== 'node scripts/check-repository-custody.mjs' || step.if !== undefined || step['continue-on-error'] !== undefined ||
+                value !== "${{ github.event.repository.private && github.event_name != 'pull_request' && secrets.MURAGE_PRIVATE_STRINGS || '' }}") {
+              fail(file, location, 'custody input outside the protected scan');
+            }
+          } else if (!builtin && name !== 'RELEASES_PAT' && !NON_RELEASE_SECRETS.has(name)) fail(file, location, `unclassified secret: ${name}`);
         }
         if (privileged && /\bgithub\s*(?:\.\s*token\b|\[)/i.test(code)) {
-          const step = jobs[RELEASE_JOB].steps[Number(path[3])];
-          if (path[2] !== 'steps' || path[4] !== 'env' || path[5] !== 'GH_TOKEN' || !['wait-stage','download','notes-file'].some(command => step?.run === `node scripts/release-guard.mjs ${command}`)) fail(file, location, 'write-scoped GitHub token outside guarded env');
+          const step = jobs[path[1]].steps[Number(path[3])];
+          const custodyLookup = path[1] === PUBLISH_JOB && path[5] === 'RELEASE_CI_TOKEN' && step?.run === 'node scripts/release-guard.mjs publish-prepared' && value === '${{ github.token }}';
+          const releaseRead = path[5] === 'GH_TOKEN' && ['wait-stage','download','notes-file'].some(command => step?.run === `node scripts/release-guard.mjs ${command}`);
+          if (path.length !== 6 || path[2] !== 'steps' || path[4] !== 'env' || !(releaseRead || custodyLookup)) {
+            fail(file, location, 'write-scoped GitHub token outside guarded env');
+          }
         }
         if (path.at(-1) === 'uses') {
           references.push({file, path: location, target: value});

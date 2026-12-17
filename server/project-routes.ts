@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { projectForgetCut } from "./project-forget.ts";
 import { beginRead, beginWrite, endWrite, undoWrite } from "./write-tx.ts";
 import { afterCommit } from "./tx-scope.ts";
 import { scopedTx } from "./tx-scope.ts";
@@ -13,13 +14,16 @@ import * as goals from "./project-goals.ts";
 import * as records from "./project-records.ts";
 import { patchProjectBrief } from "./project-briefs.ts";
 import { endProjectRows, markProjectViewed, patchProjectSettings } from "./project-settings.ts";
+import { projectCloseHeld } from "./project-restore-hold.ts";
 import { projectBudgetsForGroup, projectsGoalsEnabled, projectsLeadEnabled, type ProjectFeatureFlags } from "./project-defaults.ts";
 
 import { DATA_DIR } from "./config.ts";
-import { canonicalProjectRoots } from "./project-work-profile.ts";
+import { canonicalProjectRoots, isRemovedWorkRoot, removedWorkRootPath } from "./project-work-profile.ts";
 import { createProjectBudgetGate, patchProjectBudget, type ProjectBudgetGate } from "./project-budgets.ts";
-import { createDefaultPeriodBudget, DEFAULT_GOAL_TOKENS, DEFAULT_GOAL_WORK_MINUTES } from "./project-defaults.ts";
+import { createDefaultPeriodBudget } from "./project-defaults.ts";
 import { projectUsage } from "./usage-ledger.ts";
+import { recordProjectKeepAsking } from "./project-updates.ts";
+import { projectMainThreadId, type GroupRecord } from "./store.ts";
 const zone = z.string().refine(value => { try { new Intl.DateTimeFormat("en", { timeZone: value }); return true; } catch { return false; } });
 const budgetFields = { maxWorkMinutes: z.number().int().min(1).max(100000).optional(), maxTokens: z.number().int().positive().optional(), warnAt: z.number().gt(0).lt(1).optional(), tz: zone.optional() };
 const budgetPatch = z.object({ budgetId: z.string(), expectedRevision: z.number().int().nonnegative(), ...budgetFields }).strict();
@@ -45,7 +49,7 @@ export interface ProjectRouteInput {
   path: string;
   query: URLSearchParams;
   body: unknown;
-  group: { id: string; memberIds: string[]; threadId: string; dm?: boolean } | undefined;
+  group: { id: string; memberIds: string[]; threadId: string; dm?: boolean; tasks?: GroupRecord["tasks"] } | undefined;
   now: number;
   flags?: ProjectFeatureFlags;
   budgetGate?: ProjectBudgetGate;
@@ -91,9 +95,11 @@ export function handleProjectRoute(db: DatabaseSync, input: ProjectRouteInput): 
   if (method !== "GET" && lifecycle !== "open") return refused(lifecycle === "ended" ? "This is a channel now" : "This project is closed");
   const { now, query } = input;
   const groupId = group.id;
-  const audience = { origin: input.origin, rootThreadId: group.threadId };
+  // P01b: an owner's board action belongs to the project's Main, never to the thread a screen has open (group.threadId)
+  const root = projectMainThreadId(group) ?? group.threadId;
+  const audience = { origin: input.origin, rootThreadId: root };
   const owner: cards.ProjectActor = { kind: "owner", ...(input.origin === "desktop" || input.origin === "companion" ? {
-    lineage: { origin: input.origin, rootThreadId: group.threadId, audienceFingerprint: audienceFingerprint(group.threadId, audience), notOwnerAudience: !turnAudienceIsOwner(group.threadId, audience) },
+    lineage: { origin: input.origin, rootThreadId: root, audienceFingerprint: audienceFingerprint(root, audience), notOwnerAudience: !turnAudienceIsOwner(root, audience) },
   } : {}) };
   const memberIds = group.memberIds;
   const before = query.has("before") ? Number(query.get("before")) : undefined;
@@ -101,7 +107,10 @@ export function handleProjectRoute(db: DatabaseSync, input: ProjectRouteInput): 
   if ((before !== undefined && (!Number.isFinite(before) || before < 0)) || !Number.isInteger(limit) || limit < 1 || limit > (action === "activity" ? 100 : 50)) return error(400, "Invalid page bounds.");
   if (method === "GET") {
     if (action === "project") {
-      const goal = goalsForRead(db, groupId);
+      const forgetCut = projectForgetCut(db);
+      const savedGoal = goalsForRead(db, groupId);
+      const goal = savedGoal && savedGoal.createdAt > forgetCut ? savedGoal : null;
+      const brief = records.currentReadableProjectBrief(db, groupId, forgetCut);
       const decisions = goals.deriveGroupedDecisions(db, { groupId, openApprovals: input.openApprovals ?? [], now });
       const budgets = projectBudgetsForGroup(db, groupId);
       const activeGoal=records.activeProjectGoal(db,groupId);
@@ -121,7 +130,8 @@ export function handleProjectRoute(db: DatabaseSync, input: ProjectRouteInput): 
         .map(row => ({ cardId: String(row.cardId), reason: row.refusal === "plan_not_approved" ? reason : queuedCardReason(String(row.refusal ?? "")) }));
       const waitingSlots = (db.prepare("SELECT id FROM room_requests WHERE group_id=? AND state='waiting_owner' AND work_item_id IS NOT NULL AND verb IN ('assign','wake')").all(groupId) as Array<{ id: string }>).filter(({ id }) => !cardRequestIsReview(db, roomRequest(db, id)!)).length;
       const parallelCards = input.flags?.projectsParallelCards === false ? 1 : settings.parallelCards;
-      return ok({ lifecycle, closing: records.projectIsClosing(db,groupId), closeStep: records.currentProjectClose(db,groupId)?.step ?? null, settings: { ...settings, effectiveProfiles: input.effectiveProfiles ?? {} }, brief: records.currentProjectBrief(db, groupId), goal, budgets, strip: { reason, queuedCards, line: !projectsLeadEnabled(input.flags) || !settings.leadBotId ? "Paused: the lead is off" : !projectsGoalsEnabled(input.flags) ? "Paused: goals are off" : settings.runState === "paused" ? "Paused" : waitingSlots ? `${waitingSlots} of ${Math.max(parallelCards, waitingSlots)} slots waiting on you` : goal?.title ?? "", needsYou: decisions.count, usage }, sinceYouLeft: { messages, cards: changedCards, decisions: changedDecisions }, revision: settings.revision });
+      const closeStep = records.currentProjectClose(db,groupId);
+      return ok({ lifecycle, closing: records.projectIsClosing(db,groupId), closeStep: closeStep?.step ?? null, ...(closeStep && closeStep.step < 3 && projectCloseHeld(db,groupId,closeStep.closeSeq) ? { closeHeld: true } : {}), settings: { ...settings, effectiveProfiles: input.effectiveProfiles ?? {} }, brief, goal, ...((savedGoal && !goal || !brief && records.currentProjectBrief(db, groupId)) ? { legacyTextWithheld: records.LEGACY_PROJECT_TEXT_WITHHELD } : {}), budgets, strip: { reason, queuedCards, line: !projectsLeadEnabled(input.flags) || !settings.leadBotId ? "Paused: the lead is off" : !projectsGoalsEnabled(input.flags) ? "Paused: goals are off" : settings.runState === "paused" ? "Paused" : waitingSlots ? `${waitingSlots} of ${Math.max(parallelCards, waitingSlots)} slots waiting on you` : goal?.title ?? "", needsYou: decisions.count, usage }, sinceYouLeft: { messages, cards: changedCards, decisions: changedDecisions }, revision: settings.revision });
     }
     if (action === "board") {
       const all = records.projectCardsForGroup(db, groupId, query.get("archived") === "1");
@@ -133,7 +143,10 @@ export function handleProjectRoute(db: DatabaseSync, input: ProjectRouteInput): 
           usage.set(String(row.work_item_id), { workMs: Number(row.work_ms), tokens: Number(row.tokens), tokensReported: row.reported === 1 });
         }
       }
-      return ok({ lifecycle, columns: [...canonicalColumns, ...records.projectBoardColumnsForGroup(db, groupId)], columnsRevision: settings.revision, cards: all.filter(card => (!query.get("goal") || card.goalId === query.get("goal")) && (!query.get("bot") || card.assigneeBotId === query.get("bot"))).map(card => ({ ...card, usage: usage.get(card.id) ?? { workMs: 0, tokens: 0, tokensReported: false } })) });
+      return ok({ lifecycle, columns: [...canonicalColumns, ...records.projectBoardColumnsForGroup(db, groupId)], columnsRevision: settings.revision, cards: all.filter(card => (!query.get("goal") || card.goalId === query.get("goal")) && (!query.get("bot") || card.assigneeBotId === query.get("bot"))).map(card => ({
+        ...cardForRead(card),
+        usage: usage.get(card.id) ?? { workMs: 0, tokens: 0, tokensReported: false },
+      })) });
     }
     if (action === "activity") {
       const cardId = query.get("card");
@@ -142,7 +155,9 @@ export function handleProjectRoute(db: DatabaseSync, input: ProjectRouteInput): 
     }
     if (action === "versions") return ok({ lifecycle, versions: db.prepare("SELECT version, updated_by AS updatedBy, change, updated_at AS updatedAt FROM project_briefs WHERE group_id=? AND version<? ORDER BY version DESC LIMIT ?").all(groupId, before ?? Number.MAX_SAFE_INTEGER, limit) });
     const brief = records.projectBriefVersion(db, groupId, Number(recordId));
-    return brief ? ok({ lifecycle, brief }) : error(404, "no such brief version");
+    if (!brief) return error(404, "no such brief version");
+    if (brief.updatedAt <= projectForgetCut(db)) return refused(records.LEGACY_PROJECT_TEXT_WITHHELD);
+    return ok({ lifecycle, brief: records.projectBriefForRead(brief) });
   }
   return scopedTx(() => {
     beginWrite(db, "project_route");
@@ -186,11 +201,36 @@ export function handleProjectRoute(db: DatabaseSync, input: ProjectRouteInput): 
       if (action === "work-profile" && input.flags?.projectsWorkProfile === false) return refused("Project work profiles are off.");
       if ("roots" in body) {
         try {
-          const roots = canonicalProjectRoots(body.roots,{dataDir:DATA_DIR}).map(root => ({...root,label:root.label ?? "Work folder",addedAt:now}));
+          // A folder already in the list keeps the device and file number it was picked with: re-sending the list (Sources
+          // adds by appending) must never re-aim a slot at whatever now sits at that path (writer-roots.ts fails closed on it).
+          const stored = new Map(settings!.workRoots.map(root => [root.path,root]));
+          if (body.roots.length > 8) throw new Error("Choose up to eight work folders.");
+          const sent = body.roots.map(root => { const kept = stored.get(root.path); return kept ? {...kept,label:root.label ?? kept.label ?? "Work folder"} : {...canonicalProjectRoots([root],{dataDir:DATA_DIR})[0]!,label:root.label ?? "Work folder",addedAt:now}; });
+          // Two slots on one folder (an alias of a kept one) would let a later list hand the old slot the new folder.
+          if (new Set(sent.map(root => root.path)).size !== sent.length) throw new Error("That folder is already in the list.");
+          // While any card holds a folder index, removing a folder never shifts a slot (design r4 6.4): every stored folder
+          // keeps its place, a removed one becomes a path that does not exist, new ones append, and unheld removed tails drop.
+          const held = new Set((db.prepare("SELECT DISTINCT work_root_index AS slot FROM project_work_items WHERE group_id=? AND work_root_index IS NOT NULL").all(groupId) as Array<{slot:number}>).map(row => row.slot));
+          const removed = (slot:number) => ({path:removedWorkRootPath(DATA_DIR,slot,now),dev:"0",ino:"0",label:"Removed",addedAt:now});
+          const roots = !held.size ? sent : settings!.workRoots.map((old,slot) => sent.find(root => root.path === old.path) ?? (isRemovedWorkRoot(old.path,DATA_DIR) ? old : removed(slot)));
+          // A card may hold a slot already past the end (a 1.0.25 Remove or the boot repair shortened the list): it stays
+          // pointing nowhere, so a new folder appends after it and never lands in that card's slot.
+          if (held.size) { for (const slot of held) while (slot < 8 && roots.length <= slot) roots.push(removed(roots.length)); roots.push(...sent.filter(root => !stored.has(root.path))); }
+          while (roots.length && isRemovedWorkRoot(roots.at(-1)!.path,DATA_DIR) && !held.has(roots.length-1)) roots.pop();
+          if (roots.length > 8) throw new Error("Remove one first.");
           db.prepare("UPDATE project_settings SET work_roots=?,revision=revision+1,updated_at=? WHERE group_id=?").run(JSON.stringify(roots),now,groupId);
-          afterCommit(()=>input.workRootsCommitted?.(groupId,roots.map(root=>root.path)));
+          // A writer needs the missing slot to refuse on rollback. A non-writer loses its obsolete reference.
+          const same = (x: { path: string; dev?: unknown; ino?: unknown } | undefined, y: { path: string; dev?: unknown; ino?: unknown }) => x?.path === y.path && x.dev === y.dev && x.ino === y.ino;
+          const kept = settings!.workRoots.flatMap((old,index) => same(roots[index],old) ? [index] : []);
+          db.prepare(`UPDATE project_work_items SET work_root_index=NULL WHERE group_id=? AND writes=0 AND work_root_index IS NOT NULL AND work_root_index NOT IN (${kept.map(() => "?").join(",")})`).run(groupId,...kept);
+          afterCommit(()=>input.workRootsCommitted?.(groupId,roots.map(root=>root.path).filter(path => !isRemovedWorkRoot(path,DATA_DIR))));
         } catch (cause) { return error(400,cause instanceof Error ? cause.message : "Choose a work folder."); }
-      } else db.prepare("UPDATE project_settings SET work_profile=?,revision=revision+1,updated_at=? WHERE group_id=?").run(body.workProfile,now,groupId);
+      } else {
+        // the owner's choice goes to project-updates.json first (design r4 5 rule 5), so a boot repair can only add asking, never undo an Off
+        try { recordProjectKeepAsking(groupId,body.workProfile === "ask",now); }
+        catch { return error(500,"Murage could not save this choice. Nothing was changed."); }
+        db.prepare("UPDATE project_settings SET work_profile=?,revision=revision+1,updated_at=? WHERE group_id=?").run(body.workProfile,now,groupId);
+      }
       records.insertProjectActivity(db,{groupId,kind:action === "work-roots" ? "work_roots" : "settings",actor:"owner",at:now,detail:{field:action}});
       return ok({settings:records.projectSettingsFor(db,groupId)});
     }
@@ -198,39 +238,19 @@ export function handleProjectRoute(db: DatabaseSync, input: ProjectRouteInput): 
       const body = parse(settingsSchema, input.body); if (isError(body)) return body;
       return outcome(patchProjectSettings(db, { ...body, groupId, memberIds, now }));
     }
+    // Design r4 8.2 table (MAIN :31675, :31739, :31925): goal writes are retired. No screen makes or changes a goal in 1.0.26, so the
+    // create, edit and every action (start, sign-off, pause, resume, stop...) are refused with the one line and change nothing;
+    // GET keeps old goals readable.
     if (action === "goal-create") {
       const body = parse(goalCreateSchema, input.body); if (isError(body)) return body;
-      return outcome(goals.createProjectGoal(db, { ...body, groupId, now }));
+      return refused(cards.BOARDS_REPLACED);
     }
     if (action === "goal-patch") {
       const body = parse(goalPatchSchema, input.body); if (isError(body)) return body;
       const goal = records.projectGoalById(db, recordId!);
       if (!goal || goal.groupId !== groupId) return error(404, "no such goal");
-      if (goal.revision !== body.expectedRevision) return { status: 409, body: { error: "changed", goal } };
-      const base = { goalId: goal.id, now };
-      if (body.action && (body.title !== undefined || body.description !== undefined || body.criteria !== undefined)) return error(400, "Edit the goal separately from its action.");
-      switch (body.action) {
-        case "start": {
-          if (input.origin === "companion") {
-            const period = projectBudgetsForGroup(db,groupId).find(b => b.period !== "goal");
-            const used = period ? (input.budgetGate ?? createProjectBudgetGate(db)).usage(period,now) : null;
-            if (!period || !used || period.maxWorkMinutes * 60000 - used.workMs < DEFAULT_GOAL_WORK_MINUTES * 60000
-              || (period.maxTokens !== null && period.maxTokens - used.tokens < DEFAULT_GOAL_TOKENS)) return error(403,"This needs the Murage app on your computer.");
-          }
-          return outcome(goals.startProjectGoal(db, { ...base, tz: projectBudgetsForGroup(db,groupId).find(b => b.period !== "goal")?.tz ?? "UTC", flags: input.flags }));
-        }
-        case "approve_plan": return outcome(goals.approveProjectPlan(db, { ...base, memberIds }));
-        case "change_plan": return outcome(goals.changeProjectPlan(db, { ...base, note: body.note ?? "" }));
-        case "sign_off": return outcome(goals.signOffProjectGoal(db, { ...base, actor: owner }));
-        case "send_back": return outcome(goals.sendProjectGoalBack(db, { ...base, actor: owner, note: body.note ?? "", memberIds }));
-        case "pause": return outcome(goals.pauseProjectGoal(db, { ...base, actor: owner, reason: body.note ?? "Paused by you" }));
-        case "resume": {
-          const verdict=(input.budgetGate??createProjectBudgetGate(db)).check({groupId,goalId:goal.id,kind:"wake",now});
-          return verdict.ok ? outcome(goals.resumeProjectGoal(db, { ...base, flags: input.flags, memberIds })) : refused(verdict.line);
-        }
-        case "stop": return outcome(goals.stopProjectGoal(db, { ...base, actor: owner, reason: body.note }));
-        default: return outcome(goals.patchProjectGoal(db, { ...body, ...base }));
-      }
+      if (goal.createdAt <= projectForgetCut(db)) return refused(records.LEGACY_PROJECT_TEXT_WITHHELD);
+      return refused(cards.BOARDS_REPLACED);
     }
     if (action === "columns") {
       const body = parse(columnsSchema, input.body); if (isError(body)) return body;
@@ -254,19 +274,23 @@ export function handleProjectRoute(db: DatabaseSync, input: ProjectRouteInput): 
     if (action === "card-create") {
       const body = parse(cardCreateSchema, input.body); if (isError(body)) return body;
       if (body.goalId && records.projectGoalById(db, body.goalId)?.groupId !== groupId) return error(400, "No such goal in this project.");
-      return outcome(cards.createProjectCard(db, { ...body, createKey: `card:${groupId}:${body.clientId}`, groupId, memberIds, actor: owner, now }));
+      const created = cards.createProjectCard(db, { ...body, createKey: `card:${groupId}:${body.clientId}`, groupId, memberIds, actor: owner, now });
+      return outcome(created.ok ? { ...created, card: cardForRead(created.card) } : created);
     }
     const body = parse(cardPatchSchema, input.body); if (isError(body)) return body;
     const card = records.projectCardById(db, recordId!);
     if (!card || card.groupId !== groupId) return error(404, "no such card");
+    if (card.stale) return refused(cards.FORGOTTEN_CARD_TEXT);
     if (body.expectedRevision !== card.revision) return { status: 409, body: { error: "changed", card } };
+    if ((body.action === "move" || body.action === "reorder") && body.toState !== card.state
+      && (body.toState === "doing" || (body.toState === "todo" && ["review", "waiting", "failed"].includes(card.state)))) {
+      return refused(cards.BOARDS_REPLACED);
+    }
     const base = { cardId: card.id, actor: owner, memberIds, now };
     switch (body.action) {
       case "move": case "reorder": return outcome(cards.moveProjectCard(db, { ...body, ...base }));
-      case "reassign": return typeof body.assigneeBotId !== "string" ? error(400, "assigneeBotId is required.") : outcome(cards.reassignProjectCard(db, { ...base, assigneeBotId: body.assigneeBotId }));
+      case "reassign": case "start": case "retry": return refused(cards.BOARDS_REPLACED);
       case "take_over": return outcome(cards.takeOverProjectCard(db, base));
-      case "start": { const result = cards.enqueueCardRun(db, base); return result.ok ? ok({ card: records.projectCardById(db, card.id), requestId: result.requestId }) : outcome(result); }
-      case "retry": return outcome(cards.retryProjectCard(db, base));
       case "done": return outcome(cards.finishProjectCardByOwner(db, { ...base, confirm: body.confirm, ...(card.waitingOn?.kind === "restart" ? {reason:"Skipped by you"} : {}) }));
       case "accept": return outcome(cards.acceptProjectCard(db, base));
       case "cancel": return outcome(cards.cancelProjectCard(db, base));
@@ -288,6 +312,12 @@ function goalsForRead(db: DatabaseSync, groupId: string) {
   if (active) return active;
   const latest = db.prepare("SELECT id FROM project_goals WHERE group_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1").get(groupId);
   return latest ? records.projectGoalById(db, String(latest.id)) : null;
+}
+function cardForRead(card: records.ProjectCard): records.ProjectCard {
+  return card.stale ? {
+    ...card, title: cards.FORGOTTEN_CARD_TEXT, description: "", waitingOn: null, reason: null,
+    needs: [], touches: [], sourceMessageIds: [], resultMessageId: null, deskThreadId: null, createKey: null,
+  } : card;
 }
 const canonicalColumns = [
   { id: "todo", title: "To do", state: "todo", position: 0 },
@@ -367,7 +397,7 @@ export async function handleProjectRouteWithInterrupt(db: DatabaseSync, input: P
     const effectiveAction = parsed.success && ["move", "reorder"].includes(parsed.data.action)
       ? parsed.data.toState === "cancelled" ? "cancel" : parsed.data.toState === "done" ? "done" : parsed.data.action
       : parsed.success ? parsed.data.action : undefined;
-    cardAction = !!(parsed.success && card && card.groupId === input.group?.id && ["interrupt", "cancel", "reassign", "take_over", "done"].includes(effectiveAction!));
+    cardAction = !!(parsed.success && card && card.groupId === input.group?.id && ["interrupt", "cancel", "take_over", "done"].includes(effectiveAction!));
     if (cardAction && card?.requestId && ["doing", "waiting"].includes(card.state)) liveCard = card;
   }
   // A GET (project, board, activity, versions, usage) only reads: it keeps one snapshot without the writer lock, so it never

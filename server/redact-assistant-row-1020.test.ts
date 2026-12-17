@@ -12,7 +12,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { ProviderInstance, RuntimeEvent, SourceContext } from "./contracts.ts";
 import { EventBus } from "./harness/bus.ts";
-import { ownerReplyText, REPLY_WITHHELD } from "./owner-display.ts";
+import { ownerStoredReplyText, REPLY_WITHHELD, sharedReplyText } from "./owner-display.ts";
 import { sanitizeBotDisplayMessage } from "./transcript-page.ts";
 
 const MARK = "«redacted»";
@@ -36,14 +36,18 @@ function harness() {
     off?.();
     const execution = seen ?? event;
     const displayed = bus.audienceFor(execution).map(e => e.event).find(e => e.type === "item.completed") as { text?: string } | undefined;
-    return { execution, displayed: displayed?.text, masked: bus.audienceMaskedFor(execution), secret: bus.audienceSecretMaskedFor(execution) };
+    return { execution, displayed: displayed?.text, masked: bus.audienceMaskedFor(execution), secret: bus.audienceSecretMaskedFor(execution), view: () => bus.audienceMaskedValuesFor(execution) };
   };
   return { bus, emit };
 }
 
 /** What index.ts stores as the row (item.completed assistant_text) for the owner's own direct thread or a shared audience. */
+// q1025-owner-display: ownerReplyText is deleted; this is the index.ts expression (the owner's chat masks in place)
+// the stored row's `text` as index.ts item.completed assistant_text builds it. q1026-redactbuild Q4 Rec A (MAIN-RULING
+// 2026-12-03T00:15:18Z): the stored strict text is the 1.0.25 owner pipeline (ownerStoredReplyText, index.ts:14696-14697); the owner's
+// own S1 view (ownerMaskedReplyText) is kept beside it as ownerText and is not what this row text is
 const rowText = (r: ReturnType<ReturnType<typeof harness>["emit"]>, raw: string, ownerOnly: boolean) =>
-  ownerReplyText(r.displayed, raw, ownerOnly, r.secret);
+  ownerStoredReplyText(r.displayed, raw, () => ownerOnly, r.view) ?? sharedReplyText(r.displayed);
 
 describe("1.0.20 redact2: an owner's bot's own words are never stored as a «redacted» bubble", () => {
   it("re-prepare after a fence refusal: an in-flight progress message of the replaced source is stored as the bot's words", () => {
@@ -74,7 +78,9 @@ describe("1.0.20 redact2: an owner's bot's own words are never stored as a «red
     const words = `Found the config: ${FIXTURE_SECRET}`;
     const r = emit(words);
     const stored = rowText(r, words, true);
-    expect(stored).toBe(REPLY_WITHHELD);
+    // FLIPPED by q1025-owner-display (SIMPLIFY row 15, DEEPDIVE-display row 4; Sean owner-chat-no-holds, MAIN PREPARED OPTION B): the owner's chat never holds a reply back; was REPLY_WITHHELD (the deleted ownerReplyText latch): the words with the key masked in place; a shared audience keeps the held-back line
+    expect(stored).toContain("Found the config: ");
+    expect(rowText(r, words, false)).toBe(REPLY_WITHHELD);
     expect(stored).not.toContain(MARK);
     expect(stored).not.toContain("FIXTURESECRET");
   });
@@ -86,7 +92,9 @@ describe("1.0.20 redact2: an owner's bot's own words are never stored as a «red
     expect(hit.secret).toBe(true);
     const later = emit(PROGRESS, source);
     const stored = rowText(later, PROGRESS, true);
-    expect(stored).not.toBe(PROGRESS);
+    // FLIPPED by q1025-owner-display (SIMPLIFY row 15, DEEPDIVE-display row 4; Sean owner-chat-no-holds, MAIN PREPARED OPTION B): the owner's chat never holds a reply back; was REPLY_WITHHELD (the deleted ownerReplyText latch): the clean progress line is shown; a shared audience does not get it raw
+    expect(stored).toBe(PROGRESS);
+    expect(rowText(later, PROGRESS, false)).not.toBe(PROGRESS);
     expect(stored.replaceAll(MARK, "").trim()).not.toBe("");
     expect(rowText(hit, `Here it is: ${FIXTURE_SECRET}`, true)).not.toContain("FIXTURESECRET");
   });
@@ -98,15 +106,19 @@ describe("1.0.20 redact2: an owner's bot's own words are never stored as a «red
     expect(rowText(emit(PROGRESS), PROGRESS, false)).toBe(REPLY_WITHHELD);
   });
 
-  it("index.ts stores the assistant row through ownerReplyText, never a bare marker fallback", () => {
+  it("index.ts stores the assistant row through ownerMaskedReplyText, else sharedReplyText, never a bare marker fallback", () => {
     const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
     expect(source).not.toContain('displayField("text") ?? "«redacted»"');
     // cause22-E (b), MAIN-RULING 2026-11-22T18:02:24Z (1): "an owner fallback never shows an unchecked chunk". The fallback's latch is
     // now the turn's secret latch OR its withheld-unscanned fact (one helper, used by all three owner fallback sites).
     // redact-marker (MAIN-RULING 2026-11-23T00:58:16Z): the owner-only callback also notes a shared audience for the held-back log line
-    expect(source).toMatch(/const displayedText = ownerReplyText\(displayField\("text"\), text, \(\) => !\(sharedAudience = !ownerOnlyDisplayThread\(event\.threadId\)\), \(\) => audienceUnproven\(\)\);/);
-    expect(source).toContain("const audienceUnproven = () => bus.audienceSecretMaskedFor(executionEvent) || bus.audienceWithheldFor(executionEvent);");
-    expect(source.match(/bus\.audienceSecretMaskedFor\(/g)).toHaveLength(1);
+    // q1025-owner-display (SIMPLIFY row 15): the owner fallback and its latch are deleted; the reply row is the owner mask, else the
+    // shared projection whose marker-only form is the held-back sentence
+    // q1026-redactbuild Q4 Rec A (MAIN-RULING 2026-12-03T00:15:18Z): the stored strict text is the 1.0.25 owner pipeline's (was
+    // `ownerMasked ?? sharedReplyText(...)`, ownerMasked now builds only the owner's own view)
+    expect(source).toContain('const storedMasked = ownerStoredReplyText(displayField("text"), text, () => ownerReplyThread(event.threadId), maskedValues);');
+    expect(source).toContain('const replyText = storedMasked ?? sharedReplyText(displayField("text"));');
+    expect(source).not.toContain("ownerReplyText(");
   });
 
   // Was "... for the owner alone" with the shared read keeping MARK: flipped by MAIN-RULING 2026-11-23T00:58:16Z redact-marker ("drop the

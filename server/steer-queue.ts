@@ -23,7 +23,13 @@ import type { SendNoticeCode } from "../shared/send-notice.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, unlinkSync } from "node:fs";
 import { sendFingerprint } from "./send-idempotency.ts";
-import { sendStore, pendingItem, type SendRow } from "./send-store.ts";
+import { sendStore, pendingItem, forgetHeld, type SendRow } from "./send-store.ts";
+import { isLockBusy } from "./db-busy.ts";
+import { murageLine } from "./murage-line.ts";
+import { TURN_INTERRUPTED_NOTE } from "./turn-outcome.ts";
+import { database } from "./database.ts";
+import { replyHiddenFromBots } from "./memory/revoke-commit.ts";
+import { trackedDirectTurnInputs } from "./message-db.ts";
 import type { BotRecord, Message, MessageOrigin } from "./store.ts";
 
 /** The slice of Store this module needs — narrow so tests can fake it. */
@@ -36,6 +42,8 @@ export interface SteerStore {
   /** One row by id (Store.messageById): preferred over `messagesFor`, which reads the whole thread. */
   messageById?(threadId: string, messageId: string): Message | undefined;
   patchMessage(threadId: string, messageId: string, patch: Partial<Message>): Message | null;
+  /** A line already in the transcript runs again: it is in flight by its own id (Store.trackReusedInput). */
+  trackReusedInput?(threadId: string, messageId: string): void;
 }
 
 /** Told which thread's waiting list just changed, so every client's chips can follow. */
@@ -91,7 +99,7 @@ export function queueSteeredMessage(
 export function drainBatch(rows: SendRow[], isCommand?: (row: SendRow) => boolean): SendRow[] {
   const first = rows[0];
   if (!first) return [];
-  const isBoundary = (row: SendRow) => row.via !== null || row.isolated || isCommand?.(row);
+  const isBoundary = (row: SendRow) => row.senderSubject !== first.senderSubject || row.via !== null || row.isolated || isCommand?.(row);
   if (isBoundary(first)) return [first];
   const end = rows.findIndex(isBoundary);
   return end === -1 ? rows : rows.slice(0, end);
@@ -183,6 +191,16 @@ function watch(threadId: string, again: () => void): void {
  * The dispatched marker is committed for every row BEFORE anything runs, so
  * a settle racing another settle can never fire the same row twice, and a
  * crash after the marker never sends it again. */
+/** A drained row whose line write and then its refusal met a lock past the busy wait: left dispatched with no line, it would hold every later
+ * send of its thread. The room sweep makes that refusal (MAIN-RULING n4:17787 (1)); nothing runs the words. A restart leaves it to recovery. */
+const owedRefusals = new Set<number>();
+export function settleOwedRefusals(): void {
+  for (const seq of owedRefusals) {
+    try { const now = sendStore.bySeq(seq); if (now?.status === "dispatched" && !now.messageId) sendStore.refuse(seq); owedRefusals.delete(seq); }
+    catch (error) { if (!isLockBusy(error)) owedRefusals.delete(seq); }
+  }
+}
+
 export function drainSteeredMessages<Command>(
   store: SteerStore,
   run: (
@@ -192,7 +210,7 @@ export function drainSteeredMessages<Command>(
     userMessage: Message,
     excludeIds: string[],
     /** Which kind of batch this is: a share or ask-intent line runs alone, from the phone named here. */
-    batch: { via: "share" | "ask-intent" | null; viaDevice: string | null; viaProof: SendRow["viaProof"]; isolated?: boolean; seqs?: number[]; command?: Command; noSessionAllowed?: boolean; commandStale?: boolean },
+    batch: { via: "share" | "ask-intent" | null; viaDevice: string | null; viaProof: SendRow["viaProof"]; isolated?: boolean; seqs?: number[]; command?: Command; noSessionAllowed?: boolean; commandStale?: boolean; fromLine?: { sendId: string } },
   ) => void | Promise<unknown>,
   /** Holds a queue the thread's own busy flag cannot see, such as the bot
    * speaking in a room turn (upstream OpenMausBot #1664). */
@@ -248,6 +266,37 @@ export function drainSteeredMessages<Command>(
       noSessionAllowed = decision.noSessionAllowed === true;
       commandStale = decision.notice !== undefined;
     }
+    // H201: a row Murage runs again from a stored line (it is isolated, so it drains alone). Its marker, its row naming the line and its
+    // attempt holding the line commit in ONE transaction; if that fails nothing runs and the line keeps the error it already shows.
+    const fromLineRow = rows.length === 1 && rows[0]!.existingMessageId ? rows[0]! : undefined;
+    const fromLine = fromLineRow ? (store.messageById ? store.messageById(threadId, fromLineRow.existingMessageId!) : store.messagesFor?.(threadId).find((message) => message.id === fromLineRow.existingMessageId)) : undefined;
+    if (fromLineRow && fromLine && sendStore.isFromLine(fromLineRow, fromLine)) {
+      try { sendStore.startFromLine(fromLineRow.seq, fromLine.id); } catch (error) {
+        // G1 (fenceg1 row 2): a Forget held the row (or recorded its line): it shows as the held chip, nothing ran, K is finished
+        if ((error as { code?: unknown } | null)?.code === "forget_held") return true;
+        console.error(`send: a stopped line could not be run again from where it is (${error instanceof Error ? error.message : String(error)}); nothing ran`);
+        // nothing ran and K is finished: the rows behind it drain in the next pass (if even that write failed, K waits for the next drain)
+        try { sendStore.failFromLine(fromLineRow.seq, fromLine.id); } catch { return false; }
+        // The line's earlier attempt never finished (Murage closed under it), so it still holds the line and the re-run that was
+        // announced cannot run: say so once, with the existing interrupted words and the boot sweep's id. Nothing is transferred.
+        // H223's boot sweep (store.ts markInterruptedDirectTurn, after listen) says so for a line still tracked in flight, or already did
+        // when it withheld it: one note, never two.
+        const interruptedId = `interrupted-${fromLine.id}`;
+        const withheld = (() => { try { return replyHiddenFromBots(database(), threadId, fromLine.id) || trackedDirectTurnInputs(threadId).some(line => line.id === fromLine.id); } catch { return true; } })();
+        if ((error as { code?: unknown } | null)?.code === "line_already_linked" && !withheld && !store.messageById?.(threadId, interruptedId)) {
+          try { store.appendMessage(threadId, murageLine({ role: "bot", kind: "activity", tool: { name: TURN_INTERRUPTED_NOTE, ok: false } }), interruptedId); } catch { /* the failed row still shows */ }
+        }
+        return true;
+      }
+      let started: unknown;
+      try {
+        started = run(first.ownerId, threadId, fromLineRow.prompt ?? fromLineRow.text ?? fromLine.text ?? "", fromLine, [fromLine.id],
+          { via: null, viaDevice: null, viaProof: null, isolated: true, fromLine: { sendId: fromLineRow.sendId! }, ...(command ? { command, noSessionAllowed, commandStale } : {}), ...(sendStore.attempts() ? { seqs: [fromLineRow.seq] } : {}) });
+      } catch {
+        sendStore.settle(fromLineRow.seq, "failed", fromLine.id);
+      }
+      return settleStart(started, [fromLineRow], [fromLine]);
+    }
     // committed to draining: the marker is durable before anything runs
     try { sendStore.markDispatchedMany(rows.map((row) => row.seq)); } catch { return false; }
     const appended: Message[] = [];
@@ -295,13 +344,14 @@ export function drainSteeredMessages<Command>(
             sendId: row.sendId ?? undefined,
             queueId: row.queueId,
             ...(row.origin ? { origin: row.origin as MessageOrigin } : {}),
+            ...(row.senderSubject !== null ? { senderSubject: row.senderSubject } : {}),
             ...(row.via ? { via: row.via } : {}),
           }, lineId));
-        } catch {
-          // The line could not be written (the thread went away, or the write failed): the accepted
+        } catch (error) {
+          // The line could not be written (the thread went away, the write failed or met a lock): the accepted
           // words are kept as a refused row, a chip the owner can send again or dismiss. Pending
           // sends and startup recovery both list refused rows.
-          try { sendStore.refuse(row.seq); } catch { /* the row stays dispatched; the next start shows it */ }
+          try { sendStore.refuse(row.seq); } catch (refuseError) { if (isLockBusy(refuseError)) owedRefusals.add(row.seq); }
           continue;
         }
       }
@@ -309,7 +359,10 @@ export function drainSteeredMessages<Command>(
       committed.push(row);
       // A line already in the transcript (a refused steer) is its own receipt.
       if (row.existingMessageId && line.id === row.existingMessageId) {
-        try { sendStore.settle(row.seq, "started", line.id); } catch { /* the transcript line carries the queue id; recovery finds it */ }
+        // It is in flight from the same transaction: no newer line follows it, so nothing else would track it.
+        const reused = line;
+        try { sendStore.within(() => { sendStore.settle(row.seq, "started", reused.id); store.trackReusedInput?.(threadId, reused.id); }); }
+        catch { try { store.trackReusedInput?.(threadId, reused.id); } catch { /* the transcript line carries the queue id; recovery finds it */ } }
       }
     }
     const last = appended.at(-1);
@@ -333,10 +386,15 @@ export function drainSteeredMessages<Command>(
       // Settle by captured queue identities, including anonymous sends.
       for (const row of committed) sendStore.settle(row.seq, "failed", row.messageId ?? appended[committed.indexOf(row)]?.id);
     }
+    return settleStart(started, committed, appended);
+  };
+  /** A start that is a promise holds the thread until it settles (admitted, failed or re-queued); see the drain above. */
+  const settleStart = (started: unknown, committed: SendRow[], appended: Message[]): boolean => {
+    const threadId = committed[0]!.threadId;
     if (started && typeof (started as PromiseLike<unknown>).then === "function") {
       const token = Symbol(threadId);
       starting.set(threadId, token);
-      const ownerId = first.ownerId;
+      const ownerId = committed[0]!.ownerId;
       const settle = (outcome: unknown) => {
         if (starting.get(threadId) !== token) return;
         starting.delete(threadId);
@@ -349,12 +407,14 @@ export function drainSteeredMessages<Command>(
         // admitted: the turn now holds the thread and its own end drains; anything else (failed, or a turn already over) drains now
         if (!occupied(ownerId, threadId)) again();
       };
-      Promise.resolve(started).then(settle, () => {
-        try {
-          sendStore.within(() => committed.forEach((row, i) => sendStore.settle(row.seq, "failed", appended[i]?.id)));
-        } catch { return; } // receipt failure retains the starting barrier
-        settle(undefined);
-      });
+      // A start that failed (it resolves "failed": the line says it could not start) or rejected settles its rows failed with their lines,
+      // so none stays started with its attempt open (MAIN-RULING q1025-int :14242). Only a row still started: one the close put back to
+      // waiting meanwhile (index.ts keepQueuedOwnerStarts) runs on the next start. A receipt failure retains the starting barrier.
+      const fail = () => {
+        try { sendStore.within(() => committed.forEach((row, i) => { if (sendStore.bySeq(row.seq)?.status === "started") sendStore.settle(row.seq, "failed", appended[i]?.id); })); } catch { return false; }
+        return true;
+      };
+      Promise.resolve(started).then((outcome) => { if (outcome !== "failed" || fail()) settle(outcome); }, () => { if (fail()) settle(undefined); });
     } else {
       clearRetry(threadId);
     }
@@ -397,7 +457,7 @@ export function queuedSteerCount(threadId: string): number {
 /** The waiting sends of a thread as every client should show them. */
 export function pendingSteerItems(threadId: string): Array<{ queueId: string; sendId?: string; text: string }> {
   return sendStore.queuedRows(threadId, "bot").map((row) => {
-    const { state: _state, ...item } = pendingItem(row);
+    const { state: _state, ...item } = pendingItem(row, forgetHeld(sendStore.database(), row));
     return item;
   });
 }

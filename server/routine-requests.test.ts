@@ -769,7 +769,8 @@ describe("RoutineRequestService", () => {
     expect(routines.routineRequestReceipt(proposal.requestId)).toBeNull();
     expect(store.messagesFor("thread-a")[0]!.card).toMatchObject({
       held: undefined,
-      routineRequest: { appliedAt: receipt?.appliedAt },
+      answeredAt: receipt?.appliedAt,
+      routineRequest: { requestId: proposal.requestId },
     });
 
     // Once the durable card is settled, duplicate clicks are claimed by the

@@ -1,62 +1,43 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// The Flux memory envelope (FLUX-MEMORY-CONTRACT, lane 2.2). On a Flux-routed turn with a Flux
-// key and "Use Flux memory" on, Murage sends request metadata
-//   flux_memory: { mode: "on", fallback_recall: { text, items?, sha256 } }
-// and injects NOTHING locally for that turn: exactly one memory block reaches the model, either
-// Flux's own (header x-flux-memory: flux) or Murage's recall text Flux falls back to (fallback).
-// Local memory itself is always on and has no switch; "Use Flux memory" is the only switch and is
-// on by default whenever a Flux key is present. This file is pure: the wire (drivers) and the
-// decision point (harness/memory-adapter.ts) call into it.
-import { createHash } from "node:crypto";
-
-import { MEMORY_REFERENCE_CLOSE } from "../shared/memory.ts";
+// The Flux memory envelope, on the LIVE Flux contract (MAIN-RULING board :12391, answering CONTRACT-REQ :10208). On a Flux-routed
+// owner turn with a Flux key, "Use Flux memory" on and a proven read space, Murage sends the read header plus request metadata
+//   flux_memory: { enabled: true, request_id, new_message_indices: [...], required: false }
+// and nothing else (Flux answers 422 to mode / fallback_recall). required:false: a Flux memory failure never fails the turn.
+// Flux answers with a receipt (the x-flux-memory-receipt JSON header on a plain answer, a final flux_memory chunk on a stream);
+// there is no x-flux-memory response header. Flux injects ONE quoted-evidence message itself when it recalls: Murage never adds
+// a copy of it. Fallback, fail-closed: Murage's own recall stays in the prompt on every turn, because the receipt that says whether
+// Flux recalled arrives only with the answer (a turn sent without it could not be given it back); the receipt is recorded per turn.
+// Local memory itself is always on and has no switch. This file is pure: the wire (drivers) and the decision point
+// (harness/memory-adapter.ts) call into it.
 import { fluxExternalMemoryOn, isFluxUrl } from "./flux-memory-headers.ts";
 
-/** The fallback text never exceeds this many UTF-8 bytes. */
-export const FLUX_FALLBACK_MAX_BYTES = 8192;
-export const FLUX_MEMORY_SOURCE_HEADER = "x-flux-memory";
-export const FLUX_MEMORY_REASON_HEADER = "x-flux-memory-reason";
+/** Flux's receipt on a non-streamed answer (JSON). A streamed answer carries it as a final chunk's `flux_memory` field. */
+export const FLUX_MEMORY_RECEIPT_HEADER = "x-flux-memory-receipt";
+const FLUX_RECEIPT_MAX_BYTES = 16384;
 
-export interface FluxFallbackRecall { text: string; sha256: string; items?: number }
-export interface FluxMemoryEnvelope { mode: "on"; fallback_recall?: FluxFallbackRecall }
+export interface FluxMemoryEnvelope { enabled: true; request_id: string; new_message_indices: number[]; required: false }
 export type FluxMemorySource = "flux" | "fallback" | "none";
 export interface FluxMemoryReport { source: FluxMemorySource; reason?: string }
 
 /** First-run disclosure line and privacy-policy line (copy rules: plain, true, no price talk, framed as what it does). */
 export const FLUX_MEMORY_DISCLOSURE =
-  "With Use Flux memory on, Murage saves what you tell bots that have memory on to Flux memory in your Flux account, in a space for each bot, whichever engine they use. Bots with memory off, and bots set to ask you before they change anything, send nothing to Flux memory. Bots with learning paused also send nothing. Long turns are saved as excerpts. When you delete a conversation, Murage asks Flux Router to forget that conversation; when you delete a bot, to delete its space; and it keeps asking until it is done. You can switch it off any time in Memory settings.";
+  "With Use Flux memory on, Murage saves what you tell bots that have memory on to Flux memory in your Flux account, in a space for each bot, whichever engine they use. Bots with memory off, and bots set to ask you before they change anything, send nothing to Flux memory. Bots with learning paused also send nothing. Long turns are saved as excerpts. When a bot chats through Flux Router, that bot's Flux memory is then used in its chats. When you delete a conversation, Murage asks Flux Router to forget that conversation; when you delete a bot, to delete its space; and it keeps asking until it is done. You can switch it off any time in Memory settings.";
 export const FLUX_MEMORY_PRIVACY_LINE =
-  "When Use Flux memory is on, Murage sends each finished turn of a bot that has memory on, on any engine, to Flux memory in your Flux account, in a space for each bot, only to Flux Router. Bots with memory off, bots set to ask you before they change anything, other people's messages and background work are never sent. Bots with learning paused also send nothing. Long turns are saved as excerpts. When you delete a conversation, Murage asks Flux Router to forget that conversation; when you delete a bot, to delete its space; and it keeps asking until it is done. Switch it off in Memory settings and, from your next message, nothing new is saved to Flux memory.";
+  "When Use Flux memory is on, Murage sends each finished turn of a bot that has memory on, on any engine, to Flux memory in your Flux account, in a space for each bot, only to Flux Router. Bots with memory off, bots set to ask you before they change anything, other people's messages and background work are never sent. Bots with learning paused also send nothing. Long turns are saved as excerpts. When a bot chats through Flux Router, that bot's Flux memory is then used in its chats. When you delete a conversation, Murage asks Flux Router to forget that conversation; when you delete a bot, to delete its space; and it keeps asking until it is done. Switch it off in Memory settings and, from your next message, nothing new is saved to Flux memory.";
 
-const ITEM_LINE = /^- m\d+ /;
-const sha256 = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
-
-/** The recall block cut at an item boundary to at most `maxBytes` UTF-8 bytes (frame lines stay). null when empty or no item fits. */
-export function cutRecallAtItemBoundary(block: string, maxBytes = FLUX_FALLBACK_MAX_BYTES): { text: string; items: number } | null {
-  if (!block.trim()) return null;
-  const lines = block.split("\n");
-  const first = lines.findIndex((line) => ITEM_LINE.test(line));
-  if (first < 0) return null;
-  let last = first;
-  while (last + 1 < lines.length && ITEM_LINE.test(lines[last + 1]!)) last++;
-  const head = lines.slice(0, first), tail = lines.slice(last + 1);
-  if (!tail.includes(MEMORY_REFERENCE_CLOSE)) return null;
-  const bytes = (parts: string[]): number => Buffer.byteLength(parts.join("\n"), "utf8");
-  const kept: string[] = [];
-  for (const item of lines.slice(first, last + 1)) {
-    if (bytes([...head, ...kept, item, ...tail]) > maxBytes) break;
-    kept.push(item);
-  }
-  if (!kept.length) return null;
-  return { text: [...head, ...kept, ...tail].join("\n"), items: kept.length };
+/** The envelope of one turn: every request of the turn (tool rounds, retries) carries the same request_id. */
+export function buildFluxMemoryEnvelope(requestId: string): FluxMemoryEnvelope {
+  return { enabled: true, request_id: requestId, new_message_indices: [], required: false };
 }
 
-export function buildFluxMemoryEnvelope(recallBlock: string): FluxMemoryEnvelope {
-  const cut = cutRecallAtItemBoundary(recallBlock);
-  if (!cut) return { mode: "on" };
-  return { mode: "on", fallback_recall: { text: cut.text, items: cut.items, sha256: sha256(cut.text) } };
+/** The envelope for one request: new_message_indices names the newest user message of the messages this request sends. */
+export function fluxEnvelopeForMessages(envelope: FluxMemoryEnvelope, messages: unknown): FluxMemoryEnvelope {
+  const list = Array.isArray(messages) ? messages : [];
+  let newest = -1;
+  for (let index = list.length - 1; index >= 0; index--) if ((list[index] as { role?: unknown } | null)?.role === "user") { newest = index; break; }
+  return { enabled: true, request_id: envelope.request_id, new_message_indices: newest >= 0 ? [newest] : [], required: false };
 }
 
 // ---------------------------------------------------------------- switch ----
@@ -89,12 +70,24 @@ export function fluxEnvelopeApplies(
 
 // ---------------------------------------------------------------- response --
 
-/** The x-flux-memory and x-flux-memory-reason response headers, or undefined when Flux sent none. The reason is data: bounded and plain. */
-export function readFluxMemoryResponse(headers: { get(name: string): string | null }): FluxMemoryReport | undefined {
-  const raw = headers.get(FLUX_MEMORY_SOURCE_HEADER)?.trim().toLowerCase();
-  if (raw !== "flux" && raw !== "fallback" && raw !== "none") return undefined;
-  const reason = headers.get(FLUX_MEMORY_REASON_HEADER)?.trim().replace(/[^\x20-\x7e]/g, "").slice(0, 120);
-  return reason ? { source: raw, reason } : { source: raw };
+const plainCode = (code: unknown): string | undefined =>
+  typeof code === "string" && code ? code.replace(/[^\x20-\x7e]/g, "").slice(0, 120) : undefined;
+
+/** A Flux memory receipt ({status, receipts:[{status, code?}]}) as the turn's source: "flux" only when a receipt row says memory_injected. */
+export function fluxMemoryReportFromReceipt(value: unknown): FluxMemoryReport | undefined {
+  const receipts = value && typeof value === "object" ? (value as { receipts?: unknown }).receipts : undefined;
+  if (!Array.isArray(receipts)) return undefined;
+  const rows = receipts.filter((row): row is { status?: unknown; code?: unknown } => Boolean(row) && typeof row === "object");
+  if (rows.some(row => row.status === "memory_injected")) return { source: "flux" };
+  const reason = plainCode(rows.find(row => typeof row.code === "string")?.code);
+  return reason ? { source: "none", reason } : { source: "none" };
+}
+
+/** The x-flux-memory-receipt response header, or undefined when Flux sent none (or it is not a receipt). */
+export function readFluxMemoryReceipt(headers: { get(name: string): string | null }): FluxMemoryReport | undefined {
+  const raw = headers.get(FLUX_MEMORY_RECEIPT_HEADER);
+  if (!raw || raw.length > FLUX_RECEIPT_MAX_BYTES) return undefined;
+  try { return fluxMemoryReportFromReceipt(JSON.parse(raw)); } catch { return undefined; }
 }
 
 const SOURCE_WORDS: Record<FluxMemorySource, string> = {

@@ -11,7 +11,6 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
-import { stopRecallViewMaintenance } from "./recall-view.ts";
 import { reclaimRootSetsWhenIdle, ROOT_SET_RECLAIM_TABLES, setReadTimeJudgeRetired } from "./root-set-reclaim.ts";
 
 const file = join(DATA_DIR, "messages.db");
@@ -28,7 +27,6 @@ beforeEach(() => {
   setReadTimeJudgeRetired(true);
 });
 afterEach(() => {
-  stopRecallViewMaintenance();
   closeDatabase();
   setReadTimeJudgeRetired(false);
   vi.unstubAllEnvs();

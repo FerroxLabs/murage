@@ -1,7 +1,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { createHash, randomUUID } from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from "node:sqlite";
 import { z } from 'zod';
 import { awaitWriterGate, writersHeldForIndexBuild } from '../db-busy.ts';
 import { beginRead, beginWrite, endWrite, undoWrite } from '../write-tx.ts';
@@ -27,7 +27,6 @@ export interface FreshStartOwnerDeps {
   policy?:FreshStartPolicy;
   /** Required release gate: older validators must accept the additive audit schema. */
   schemaCompatible():boolean;
-  storeRevision():number;
   /** Bot-wide activity includes room admissions whose thread is not a task. */
   botBusy(id:string):boolean;
   liveThreads():ReadonlySet<string>;
@@ -54,12 +53,12 @@ export function createFreshStartOwner(deps:FreshStartOwnerDeps) {
   const now = deps.now ?? Date.now;
   const auth = (read:()=>Owner|null) => { const owner=read(); if (!owner?.owner || !owner.session) throw failure(403,'owner-required'); return owner; };
   const bot = (id:string) => { const value=deps.bot(id); if (!value) throw failure(404,'no-such-bot'); return value; };
-  const snapshot = (db:DatabaseSync, b:RepairBot & {name:string}) => digest({
+  // GH18: the owner's bot and the plan itself, never write counters. Memory catching up in the background (another bot's
+  // capture, index work) wrote to the file and made every preview stale; the press plans again and must reach the same result.
+  const snapshot = (b:RepairBot & {name:string}, plan:FreshStartPlan) => digest({
     bot:{id:b.id,name:b.name,tasks:b.tasks?.map(t=>({threadId:t.threadId,cursors:t.resumeCursors,incarnations:t.resumeIncarnations,audiences:t.resumeAudiences}))},
-    storeRevision:deps.storeRevision(),
-    meta:db.prepare('SELECT * FROM memory_meta WHERE id=1').get(),
-    // Includes changes outside memory_meta (holds, lineage, roster revokes) from this handle AND other connections.
-    local:db.prepare('SELECT total_changes() AS n').get(), external:db.prepare('PRAGMA data_version').get(), schema:db.prepare('PRAGMA schema_version').get(),
+    plan:{blocked:plan.blocked,sessionRows:plan.sessionRows,retainedBlocks:plan.retainedBlocks,retainedCapped:plan.retainedCapped,
+      cursorClears:plan.cursorClears.map(c=>({threadId:c.threadId,instanceId:c.instanceId,cursor:c.cursor,incarnation:c.incarnation}))},
   });
   const classify = (db:DatabaseSync,b:RepairBot):FreshStartPlan => {
     const empty:FreshStartPlan={botId:b.id,sessionRows:[],cursorClears:[],retainedBlocks:0,retainedCapped:false,blocked:null};
@@ -160,7 +159,7 @@ export function createFreshStartOwner(deps:FreshStartOwnerDeps) {
           if(!previewRequest.safeParse(req.body).success) throw failure(400,'invalid-request');
           beginRead(db,'gh18_preview');
           let plan:FreshStartPlan, snap:string;
-          try { plan=classify(db,b); snap=snapshot(db,b); endWrite(db,'gh18_preview'); }
+          try { plan=classify(db,b); snap=snapshot(b,plan); endWrite(db,'gh18_preview'); }
           catch(error) { undoWrite(db,'gh18_preview'); throw error; }
           // Bound each owner session to 100 unused tokens, also evict all expired tokens.
           for(const [key,token] of tokens) if(token.expiresAt<=now()) tokens.delete(key);
@@ -195,10 +194,13 @@ export function createFreshStartOwner(deps:FreshStartOwnerDeps) {
               stored(existing); row=existing;
             } else {
               const token=tokens.get(digest(body.previewToken));
-              if(!token || token.expiresAt<=now() || token.owner!==current.owner || token.session!==current.session || token.installation!==currentInstall || token.botId!==b.id || token.snapshot!==snapshot(db,currentBot)) throw failure(409,'stale-preview');
+              if(!token || token.expiresAt<=now() || token.owner!==current.owner || token.session!==current.session || token.installation!==currentInstall || token.botId!==b.id) throw failure(409,'stale-preview');
+              // Planned again inside this writer transaction. A blocked plan removes nothing and is recorded as before;
+              // any other plan must be exactly the previewed one, so nothing the preview did not list is ever removed.
+              const plan=classify(db,currentBot);
+              if(!plan.blocked && token.snapshot!==snapshot(currentBot,plan)) throw failure(409,'stale-preview');
               // Schema admission failure is an error, not an unaudited terminal outcome.
               if(!deps.schemaCompatible()) throw failure(503,'unsupported-schema');
-              const plan=classify(db,currentBot);
               const clearedBlocks=plan.blocked ? 0 : deps.policy!.applyFreshStartRows(db,plan);
               if(!Number.isSafeInteger(clearedBlocks) || clearedBlocks<0 || clearedBlocks>5000) throw failure(503,'policy-unavailable');
               const clears=plan.blocked ? [] : plan.cursorClears;

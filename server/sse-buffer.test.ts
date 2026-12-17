@@ -1,7 +1,5 @@
 import { EventEmitter } from "node:events";
-import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
-import { initializeMailboxCustody } from "./mailbox/custody.ts";
 import { encodeSseFrames, oversizedScreenNotice, SSE_MAX_PENDING_BYTES, SseReplay, SseWriter } from "./sse-buffer.ts";
 
 class Sink extends EventEmitter {
@@ -19,15 +17,13 @@ class Sink extends EventEmitter {
 }
 
 describe("SSE writer", () => {
-  it.each(["committed", "unchanged", "unreadable"])("fences a blocked generic writer queue with the seal ledger %s", ledger => {
-    using db = new DatabaseSync(":memory:");
-    initializeMailboxCustody(db);
+  it("delivers a queued message unchanged when the stream drains", () => {
     const sink = new Sink();
     sink.accepting = false;
     const reasons: string[] = [];
-    const options = { maxFrames: 4, mailboxDatabase: () => db };
+    const options = { maxFrames: 4 };
     const writer = new SseWriter(sink, reason => reasons.push(reason), options);
-    const { primary } = encodeSseFrames("fixture", 2, false, {
+    const { primary } = encodeSseFrames("fixture", 2, {
       kind: "message", threadId: "fixture-thread",
       message: { id: "fixture-row", at: 1, role: "bot", kind: "text", text: "fixture queued body" },
     });
@@ -36,12 +32,10 @@ describe("SSE writer", () => {
     expect(writer.queuedFrames).toBe(1);
     expect(sink.writes).toEqual(["heartbeat"]);
 
-    if (ledger === "committed") db.prepare("INSERT INTO mailbox_sealed_threads(thread_id,generation,state) VALUES('fixture-thread',1,'pending')").run();
-    if (ledger === "unreadable") db.exec("DROP TABLE mailbox_sealed_threads");
     sink.drain();
 
-    expect(sink.writes).toEqual(ledger === "unchanged" ? ["heartbeat", primary] : ["heartbeat"]);
-    expect(reasons).toEqual(ledger === "unchanged" ? [] : ["backpressure"]);
+    expect(sink.writes).toEqual(["heartbeat", primary]);
+    expect(reasons).toEqual([]);
     expect(writer.queuedFrames).toBe(0);
     writer.close();
   });

@@ -2,9 +2,6 @@
   "server/bot-review-notices.ts": {
     "options": 1
   },
-  "server/highlevel/review-cards.ts": {
-    "options": 1
-  },
   "server/index.ts": {
     "options": 4,
     "mcpSignIn": 1,

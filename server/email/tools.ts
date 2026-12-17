@@ -10,7 +10,8 @@ import { readTurnPolicy } from "../decision/index.ts";
 //   email_send, email_reply: the canonical payload goes to the send service (3.4), which applies the bot's email setting (3.3) and holds
 //     what it does not clear on Murage's own card. The tool answers one status line at once; a held email answers the waiting line.
 //   email_trust_offer: refuses any address that is not eligible (3.5) and records the offer for the owner's proposal card.
-// Nothing here reaches Flux for a refusal decided locally (arguments, binding state, attachments, reply-all).
+//   email_reply with reply_all answers every other recipient of the email as cc, so 3.3 judges each one like any cc (LEDGER-1026 H73).
+// Nothing here reaches Flux for a refusal decided locally (arguments, binding state, attachments, the owner's daily rule).
 import { isFilteredMail, isHeldForOwner } from "./inbound.ts";
 import type { EmailStore, SendRow, BindingRow } from "./email-store.ts";
 import type { EmailSendService } from "./send-service.ts";
@@ -22,11 +23,11 @@ import { EMAIL_UNAVAILABLE } from "./admission.ts";
 import { emailGeneration, type EmailTurnRecord } from "./email-turns.ts";
 import { EMAIL_TOOLS, type EmailToolName } from "../drivers/email-tool-schemas.ts";
 import type { BotRecord } from "../store.ts";
-import type { MailboxReadBinding, MailReadPort } from "../mailbox/contract.ts";
+import type { MailReadPort } from "../mailbox/contract.ts";
+import { MAILBOX_SETTINGS_COPY } from "../../shared/email-copy.ts";
 
 /** The tool lines (3.1, 3.4, 6). Murage's own words: no em dashes, no prices. */
 export const EMAIL_LINES = {
-  replyAll: "Reply-all is not available yet; reply to the sender, and add others with cc so the owner can approve them.",
   duplicate: "An identical email already went out (or is still being checked). Change it if you mean to send again.",
   waiting: "This email is waiting for the owner. You will see the outcome later; carry on.",
   paused: "Your email is paused. Tell the owner; do not try another way to reach this person.",
@@ -91,7 +92,7 @@ export function sendLine(row: SendRow): string {
   const ref = emailRef(row.sendId);
   if (row.code === "spend_limit" && ["prepared", "held", "approved_unsent"].includes(row.state)) return `${l2c["ux.l2c.pause.botWaits"].replace("{bot}", "This email")} Reference ${ref}.`;
   switch (row.state) {
-    case "sent": return `Sent (${ref}).`;
+    case "sent": return row.why === "owner_new_contact" ? `Sent (${ref}). It went to an address that is not on the trusted list.` : `Sent (${ref}).`;
     case "prepared": case "awaiting_owner": case "held": return `${EMAIL_LINES.waiting} Reference ${ref}.`;
     case "dispatching": case "approving": return `Sending (${ref}). You will see the outcome later; carry on.`;
     case "unknown": case "unknown_expired": return `Murage is checking whether this email went out (${ref}). You will see the outcome later; do not send it again.`;
@@ -106,12 +107,13 @@ export function sendLine(row: SendRow): string {
 export type EmailToolResult = { text: string; isError?: true };
 const fail = (text: string): EmailToolResult => ({ text, isError: true });
 const ok = (text: string): EmailToolResult => ({ text });
+/** The mailbox channel keeps the pre-H73 reply-all refusal whatever EMAIL_LINES says (same words as before H73; no new copy). */
+const MAILBOX_REPLY_ALL = "Reply-all is not available yet; reply to the sender, and add others with cc so the owner can approve them.";
 
 export interface EmailToolDeps {
   store: EmailStore;
   send: EmailSendService;
   client: MailReadPort;
-  readPortFor?(botId: string): MailboxReadBinding | undefined;
   /** selectFileWorkspace(DATA_DIR, store, botId, threadId)?.root */
   workspaceRoot(botId: string, threadId: string): string | undefined;
   bot(botId: string): BotRecord | undefined;
@@ -179,6 +181,7 @@ const THREAD_PAGE = 5;
 const THREAD_MESSAGE_CHARS = 2_500;
 const PREVIEW_CHARS = 300;
 
+type Reader = { client: MailReadPort; inboxId: string };
 type Message = Record<string, unknown>;
 const list = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
 
@@ -187,27 +190,24 @@ export class EmailTools {
   private readonly deps: EmailToolDeps;
   constructor(deps: EmailToolDeps) { this.deps = deps; this.now = deps.now ?? Date.now; }
 
-  async handle(tool: EmailToolName, record: EmailTurnRecord, generation: string, args: unknown): Promise<EmailToolResult> {
+  async handle(tool: EmailToolName, record: EmailTurnRecord, generation: string, args: unknown, mailbox?: Reader): Promise<EmailToolResult> {
     const refusal = argumentRefusal(tool, args);
     if (refusal) return fail(refusal);
     const body = args as Record<string, unknown>;
     const noLimits = readTurnPolicy({ threadId: record.threadId, generation })?.permission.noLimits === true;
-    const mailbox = this.deps.readPortFor?.(record.botId);
-    if (mailbox) {
-      if (process.env.MURAGE_CLOUD_ROLE === "home" || (tool !== "email_list" && tool !== "email_read")) return fail(EMAIL_UNAVAILABLE);
-      if (mailbox.seal(record.threadId) !== "complete") return fail("Email privacy setup hasn't finished; this conversation is paused.");
-      return tool === "email_list" ? this.list(record, body, noLimits, mailbox) : this.read(record, body, noLimits, mailbox);
-    }
     switch (tool) {
-      case "email_list": return this.list(record, body, noLimits);
-      case "email_read": return this.read(record, body, noLimits);
+      case "email_list": return this.list(record, body, noLimits, mailbox);
+      case "email_read": return this.read(record, body, noLimits, mailbox);
       case "email_send": return this.sendNew(record, generation, body, noLimits);
-      case "email_reply": return this.reply(record, generation, body, noLimits);
+      case "email_reply": return this.reply(record, generation, body, noLimits, mailbox);
       case "email_trust_offer": return this.trustOffer(record, body, noLimits);
     }
   }
 
   private failure(outcome: Exclude<FluxOutcome<unknown>, { kind: "ok" } | { kind: "held" }>, reading: boolean): EmailToolResult {
+    if (outcome.kind === "uncertain" && outcome.reason === "timeout" && outcome.keyId === "local-mailbox") return fail("Your mail server didn't answer; try again shortly.");
+    if (outcome.kind === "uncertain" && outcome.reason === "no_credential" && outcome.keyId === "local-mailbox") return fail(MAILBOX_SETTINGS_COPY.needsPassword);
+    if (outcome.kind === "refused" && outcome.keyId === "local-mailbox") return fail(codeLine(outcome.code));
     if (outcome.kind !== "refused") return fail(reading ? EMAIL_LINES.couldNotRead : EMAIL_LINES.couldNotSend);
     try { this.deps.onRefusal?.(outcome.code); } catch { /* the probe never decides a read */ }
     const line = codeLine(outcome.code);
@@ -225,7 +225,7 @@ export class EmailTools {
   }
 
   /** One message's envelope: Murage's own facts outside, every sender-written field in its own fence. */
-  private envelope(message: Message, botId: string, noLimits = false, mailbox = false): string[] {
+  private envelope(message: Message, botId: string, noLimits = false): string[] {
     const from = addrSpec(message.from) ?? (typeof message.from === "string" ? message.from : "");
     const fence = (value: unknown) => fenceEmail(value, from);
     const scan = isRecord(message.injection_scan) ? message.injection_scan : {};
@@ -236,7 +236,7 @@ export class EmailTools {
       message.thread_id ? `thread ${token(message.thread_id)}` : "",
       direction,
       time ? `at ${time}` : "",
-      mailbox ? "sender not verified" : typeof message.sender_authenticated === "boolean" ? `sender authenticated: ${message.sender_authenticated ? "yes" : "no"}` : "",
+      typeof message.sender_authenticated === "boolean" ? `sender authenticated: ${message.sender_authenticated ? "yes" : "no"}` : "",
       `scan: ${scanWords(scan)}`,
       message.held_for_owner === true ? "held for the owner" : "",
     ].filter(Boolean).join(", ");
@@ -253,7 +253,9 @@ export class EmailTools {
     for (const item of list(message.attachments)) {
       if (!isRecord(item)) continue;
       const size = typeof item.size === "number" && Number.isFinite(item.size) ? `, ${Math.max(0, Math.trunc(item.size))} bytes` : "";
-      lines.push(`Attachment (the owner downloads it in the Email panel)${size}: ${fence(item.filename ?? "")}`);
+      if (typeof message.id === "string" && message.id.startsWith("mbx_")) {
+        lines.push(`Attachment${size}: ${fence(item.filename ?? "")} ${fence(item.type ?? "")}`);
+      } else lines.push(`Attachment (the owner downloads it in the Email panel)${size}: ${fence(item.filename ?? "")}`);
     }
     if (typeof scan.reason === "string" && scan.reason) lines.push(`Scan reason: ${fence(scan.reason)}`);
     // an outbound email Murage sent carries its own reference and state (4.6)
@@ -265,9 +267,9 @@ export class EmailTools {
     return lines;
   }
 
-  private async list(record: EmailTurnRecord, args: Record<string, unknown>, noLimits = false, mailbox?: MailboxReadBinding): Promise<EmailToolResult> {
+  private async list(record: EmailTurnRecord, args: Record<string, unknown>, noLimits: boolean, mailbox?: Reader): Promise<EmailToolResult> {
     const inboxId = mailbox?.inboxId ?? this.readInbox(record.botId);
-    const port = mailbox?.port ?? this.deps.client;
+    const client = mailbox?.client ?? this.deps.client;
     if (!inboxId) return fail(EMAIL_UNAVAILABLE);
     const limit = optInt(args.limit, 1, 25, 10);
     if (limit === null) return fail("limit is 1 to 25.");
@@ -277,8 +279,8 @@ export class EmailTools {
     if (since === null) return fail("since is an ISO time.");
     const threadId = args.thread_id === undefined ? undefined : token(args.thread_id) || null;
     if (threadId === null) return fail("thread_id is an id from email_list.");
-    const outcome = await port.listMessages({ kind: "bot", botId: record.botId }, inboxId, { direction, since, thread_id: threadId, limit });
-    if (outcome.kind !== "ok") return mailbox || outcome.kind === "held" ? fail(EMAIL_LINES.couldNotRead) : this.failure(outcome, true);
+    const outcome = await client.listMessages({ kind: "bot", botId: record.botId }, inboxId, { direction, since, thread_id: threadId, limit });
+    if (outcome.kind !== "ok") return outcome.kind === "held" ? fail(EMAIL_LINES.couldNotRead) : this.failure(outcome, true);
     // 5.2: spam, blocked and unauthenticated mail is hidden from the bot (the owner sees it under Filtered)
     const messages = list((outcome.body as { data?: unknown }).data).filter(isRecord).filter(message => noLimits || !isFilteredMail(message));
     const lines: string[] = [EMAIL_RULE];
@@ -291,7 +293,7 @@ export class EmailTools {
     if (!messages.length) lines.push(EMAIL_LINES.noMatch);
     let shown = 0;
     for (const message of messages) {
-      const next = [...lines, "", ...this.envelope(message, record.botId, noLimits, Boolean(mailbox))];
+      const next = [...lines, "", ...this.envelope(message, record.botId, noLimits)];
       // leave room for the "more emails" line; never a partial envelope
       if (next.filter(line => line !== "").join("\n").length > EMAIL_RESULT_CAP - 200) break;
       lines.splice(0, lines.length, ...next);
@@ -301,9 +303,9 @@ export class EmailTools {
     return ok(bounded(lines));
   }
 
-  private async read(record: EmailTurnRecord, args: Record<string, unknown>, noLimits = false, mailbox?: MailboxReadBinding): Promise<EmailToolResult> {
+  private async read(record: EmailTurnRecord, args: Record<string, unknown>, noLimits: boolean, mailbox?: Reader): Promise<EmailToolResult> {
     const inboxId = mailbox?.inboxId ?? this.readInbox(record.botId);
-    const port = mailbox?.port ?? this.deps.client;
+    const client = mailbox?.client ?? this.deps.client;
     if (!inboxId) return fail(EMAIL_UNAVAILABLE);
     const messageId = args.message_id === undefined ? undefined : token(args.message_id);
     const threadId = args.thread_id === undefined ? undefined : token(args.thread_id);
@@ -312,11 +314,11 @@ export class EmailTools {
     if (part === null) return fail("part is a number from 1.");
     const bot = { kind: "bot" as const, botId: record.botId };
     if (messageId !== undefined) {
-      const outcome = await port.getMessage(bot, inboxId, messageId);
-      if (outcome.kind !== "ok") return mailbox || outcome.kind === "held" ? fail(EMAIL_LINES.couldNotRead) : this.failure(outcome, true);
+      const outcome = await client.getMessage(bot, inboxId, messageId);
+      if (outcome.kind !== "ok") return outcome.kind === "held" ? fail(EMAIL_LINES.couldNotRead) : this.failure(outcome, true);
       const message = outcome.body as Message;
       if (!noLimits && isFilteredMail(message)) return fail(EMAIL_LINES.noMatch);
-      const lines = [EMAIL_RULE, ...this.envelope(message, record.botId, noLimits, Boolean(mailbox))];
+      const lines = [EMAIL_RULE, ...this.envelope(message, record.botId, noLimits)];
       if (!noLimits && message.held_for_owner === true) return ok(bounded([...lines, EMAIL_LINES.heldForOwner]));
       const from = addrSpec(message.from) ?? "";
       const parts = bodyParts(messageText(message));
@@ -325,8 +327,8 @@ export class EmailTools {
       if (part < parts.length) lines.push(`This email continues: call email_read with message_id ${messageId} and part ${part + 1}.`);
       return ok(bounded(lines));
     }
-    const outcome = await port.getThread(bot, inboxId, threadId!);
-    if (outcome.kind !== "ok") return mailbox || outcome.kind === "held" ? fail(EMAIL_LINES.couldNotRead) : this.failure(outcome, true);
+    const outcome = await client.getThread(bot, inboxId, threadId!);
+    if (outcome.kind !== "ok") return outcome.kind === "held" ? fail(EMAIL_LINES.couldNotRead) : this.failure(outcome, true);
     const thread = outcome.body as Message;
     const messages = list(thread.messages).filter(isRecord).filter(message => noLimits || !isFilteredMail(message));
     const pages = Math.max(1, Math.ceil(messages.length / THREAD_PAGE));
@@ -337,7 +339,7 @@ export class EmailTools {
     const participants = list(thread.participants).filter(item => typeof item === "string");
     if (participants.length) lines.push(`Participants: ${fenceEmail(participants.join(", "), firstFrom)}`);
     for (const message of messages.slice((part - 1) * THREAD_PAGE, part * THREAD_PAGE)) {
-      lines.push("", ...this.envelope(message, record.botId, noLimits, Boolean(mailbox)));
+      lines.push("", ...this.envelope(message, record.botId, noLimits));
       if (!noLimits && message.held_for_owner === true) { lines.push(EMAIL_LINES.heldForOwner); continue; }
       const text = messageText(message);
       const cut = text.length > THREAD_MESSAGE_CHARS ? bodyParts(text, THREAD_MESSAGE_CHARS)[0]! : text;
@@ -353,9 +355,11 @@ export class EmailTools {
   }
 
   private async submit(record: EmailTurnRecord, generation: string, draft: EmailDraft, replySource: Parameters<EmailSendService["submit"]>[0]["replySource"] = null): Promise<EmailToolResult> {
+    // H69: the owner's daily rule (off by default) refuses every turn but the owner's own direct order (Sean 2026-12-09), which goes and counts
+    if (!this.deps.send.ownerOrder(record.botId, record.threadId, generation) && this.deps.store.dailyCapReached(record.botId, this.now())) return fail(EMAIL_LINES.dailyCap);
     let holdForOwner = true;
     try { holdForOwner = this.deps.holdForOwner?.(record.threadId, record.botId, generation) ?? false; } catch { /* unknown: held (fail closed) */ }
-    const result = await this.deps.send.submit({ botId: record.botId, generation: emailGeneration(generation), threadId: record.threadId, draft, replySource, ...(holdForOwner ? { holdForOwner } : {}) });
+    const result = await this.deps.send.submit({ botId: record.botId, mailboxId: record.mailboxId, generation: emailGeneration(generation), threadId: record.threadId, draft, replySource, ...(holdForOwner ? { holdForOwner } : {}) });
     if (result.status === "no_inbox") return fail(sendStateRefusal(this.deps.store.getBinding(record.botId)) ?? EMAIL_UNAVAILABLE);
     if (result.status === "duplicate") return fail(EMAIL_LINES.duplicate);
     if (result.row.state === "refused" && result.row.code) {
@@ -375,15 +379,17 @@ export class EmailTools {
     if (!subject?.trim() || /[\r\n\0]/.test(subject)) return fail("subject is one line of at most 300 characters.");
     const text = str(args.text, 100_000);
     if (!text?.trim()) return fail("text is the plain-text body.");
-    const state = sendStateRefusal(this.deps.store.getBinding(record.botId));
+    const state = record.mailboxId ? null : sendStateRefusal(this.deps.store.getBinding(record.botId));
     if (state && !noLimits) return fail(state);
     const files = this.attachments(record, args.attachments, noLimits);
     if (!files.ok) return fail(files.line);
     return this.submit(record, generation, { kind: "send", to, cc, subject, text, attachments: files.files, replyTo: null });
   }
 
-  private async reply(record: EmailTurnRecord, generation: string, args: Record<string, unknown>, noLimits = false): Promise<EmailToolResult> {
-    if (args.reply_all !== undefined && args.reply_all !== false) return fail(EMAIL_LINES.replyAll);
+  private async reply(record: EmailTurnRecord, generation: string, args: Record<string, unknown>, noLimits = false, mailbox?: Reader): Promise<EmailToolResult> {
+    // A mailbox bot has no Flux binding: its reply takes its own path, so no Flux-only reply code (binding address, reply-all) runs for it.
+    if (mailbox) return this.replyMailbox(record, generation, args, noLimits, mailbox);
+    if (args.reply_all !== undefined && typeof args.reply_all !== "boolean") return fail("reply_all is true or false.");
     const messageId = token(args.message_id);
     if (!messageId || messageId !== args.message_id) return fail("message_id is an email id from email_list.");
     const cc = addresses(args.cc, 9, false);
@@ -404,9 +410,50 @@ export class EmailTools {
     if (!noLimits && message.held_for_owner === true) return fail(EMAIL_LINES.heldNoReply);
     const from = addrSpec(message.from);
     if (!from) return fail(EMAIL_LINES.noSender);
+    // H73: reply-all adds every other recipient (not the sender, not this inbox) as cc; Flux gets exactly this list, never its own expansion
+    const own = binding!.address?.toLowerCase();
+    const listed = args.reply_all === true ? [message.to, message.cc].flatMap(value => value === undefined || value === null ? [] : Array.isArray(value) ? value : [value]).map(addrSpec) : [];
+    if (listed.some(address => !address)) return fail(EMAIL_LINES.badAddress);
+    const others = (listed as string[]).filter(address => address !== from && address !== own);
+    const allCc = [...new Set([...cc, ...others])];
+    if (allCc.length > 9) return fail(EMAIL_LINES.tooManyRecipients);
     const scan = isRecord(message.injection_scan) ? message.injection_scan : {};
     const subject = typeof message.subject === "string" ? (/^re:/i.test(message.subject.trim()) ? message.subject.trim() : `Re: ${message.subject.trim()}`).replace(/[\r\n\0]/g, " ").slice(0, 300) : "";
-    return this.submit(record, generation, { kind: "reply", to: [from], cc, subject, text, attachments: files.files, replyTo: messageId }, {
+    return this.submit(record, generation, { kind: "reply", to: [from], cc: allCc, subject, text, attachments: files.files, replyTo: messageId }, {
+      from,
+      senderAuthenticated: message.sender_authenticated === true,
+      scanStatus: typeof scan.status === "string" ? scan.status : "unknown",
+      scanVerdict: typeof scan.verdict === "string" ? scan.verdict : null,
+      listMail: message.list_mail === true || (typeof message.list_unsubscribe === "string" && message.list_unsubscribe !== ""),
+      ...(args.reply_all === true ? { replyAll: true } : {}),
+      ...(args.reply_all === true && !(listed as string[]).includes(own ?? "") ? { blindCopy: true } : {}),
+    });
+  }
+
+  /** The own-mailbox reply (the only recipient is the stored From; reply-all keeps its pre-H73 refusal). */
+  private async replyMailbox(record: EmailTurnRecord, generation: string, args: Record<string, unknown>, noLimits: boolean, mailbox: Reader): Promise<EmailToolResult> {
+    if (args.reply_all !== undefined && args.reply_all !== false) return fail(MAILBOX_REPLY_ALL);
+    const messageId = token(args.message_id);
+    if (!messageId || messageId !== args.message_id) return fail("message_id is an email id from email_list.");
+    const cc = addresses(args.cc, 9, false);
+    if (typeof cc === "string") return fail(cc);
+    const text = str(args.text, 100_000);
+    if (!text?.trim()) return fail("text is the plain-text body.");
+    const files = this.attachments(record, args.attachments, noLimits);
+    if (!files.ok) return fail(files.line);
+    const outcome = await mailbox.client.getMessage({ kind: "bot", botId: record.botId }, mailbox.inboxId, messageId);
+    if (outcome.kind === "refused" && outcome.code === "message_not_found") return fail("That email is no longer in your mailbox.");
+    if (outcome.kind !== "ok") return outcome.kind === "held" ? fail(EMAIL_LINES.couldNotRead) : this.failure(outcome, true);
+    const message = outcome.body as Message;
+    if (message.direction === "outbound") return fail(EMAIL_LINES.outboundReply);
+    if (!noLimits && isFilteredMail(message)) return fail(EMAIL_LINES.noMatch);
+    if (!noLimits && message.held_for_owner === true) return fail(EMAIL_LINES.heldNoReply);
+    const from = addrSpec(message.from);
+    if (!from) return fail(EMAIL_LINES.noSender);
+    if (typeof message.messageId !== "string" || !/^<[^<>\s]+@[^<>\s]+>$/.test(message.messageId)) return fail(EMAIL_LINES.couldNotSend);
+    const scan = isRecord(message.injection_scan) ? message.injection_scan : {};
+    const subject = typeof message.subject === "string" ? (/^re:/i.test(message.subject.trim()) ? message.subject.trim() : `Re: ${message.subject.trim()}`).replace(/[\r\n\0]/g, " ").slice(0, 300) : "";
+    return this.submit(record, generation, { kind: "reply", to: [from], cc, subject, text, attachments: files.files, replyTo: String(message.messageId) }, {
       from,
       senderAuthenticated: message.sender_authenticated === true,
       scanStatus: typeof scan.status === "string" ? scan.status : "unknown",

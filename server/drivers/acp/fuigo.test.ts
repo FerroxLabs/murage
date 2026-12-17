@@ -1,5 +1,7 @@
 import { fixtureEngineFence } from "../../testing/mcp-admission-fixture.ts";
 import { fencedTurnInput } from "../engine-input.ts";
+import { steerBusyDesk } from "../../project-card-executor.ts";
+import { steerReadyWaitMs } from "../../steer-lineage.ts";
 import { buildPrompt, noneRef, promptPart } from "../../memory/prompt-parts.ts";
 
 function steerFence(threadId: string, text: string) {
@@ -40,7 +42,9 @@ import { fixtureBotFolder } from "../../testing/bot-folder-fixture.ts";
 // (core.ts:204-212). The shared `fake-acp-cli.ts` cannot be used for the env
 // half — its dump carries a fixed allowlist of variable names that does not
 // include FUIGO_API_KEY, so every assertion here would pass vacuously.
-import { TURN_ASK_RULES } from "../../../shared/ask-wording.ts";
+// q1024-toolgaps2: the turns below mount no agents server, so nothing serves ask_user or show_widget: the rule line is the
+// fenced-block one (TURN_ASK_FENCE_RULES), never a tool the turn does not have.
+import { TURN_ASK_FENCE_RULES } from "../../../shared/ask-wording.ts";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { cacheEnvFromProcess, markMountIncomplete } from "../../connector-cache.ts";
 import { tmpdir } from "node:os";
@@ -242,6 +246,9 @@ const reconnected = {};
 // models the hash check and the refusals; this fake only echoes the ack). FUIGO_FAKE_ACK_OFF=new|load|reconnect drops
 // the ack from that one answer, as an engine that ignored the policy on it would.
 const ackOff = process.env.FUIGO_FAKE_ACK_OFF ?? "";
+// a warm 1.0.51 engine: its catalog lists the -m pick and the usual picks, and set_model answers with the model it set
+const FAKE_MODELS = [...new Set([argv.includes("-m") ? argv[argv.indexOf("-m") + 1] : "", "flux-auto", "flux-fast", "flux-reasoning", "flux-standard", "claude-opus-5"].filter(Boolean))].map((id) => ({ modelId: id, name: id }));
+const models = (current) => ({ currentModelId: current ?? "flux-auto", availableModels: FAKE_MODELS });
 const withAck = (m, r, kind) => {
   const sha = m.params && m.params._meta && m.params._meta["fuigo/permissionPolicySha256"];
   if (typeof sha !== "string" || ackOff === kind) return r;
@@ -259,7 +266,8 @@ process.stdin.on("data", (d) => {
     try { m = JSON.parse(line); } catch { continue; }
     const ok = (r) => send({ jsonrpc: "2.0", id: m.id, result: r });
     if (m.id === "helper-permission" && !m.method) { helperAnswered(m.result); continue; }
-    if (m.method === "initialize") ok({ protocolVersion: 1, authMethods: [{ id: "fuigo.api_key" }], ...(process.env.FUIGO_FAKE_RETRY_DISCARD ? { agentCapabilities: { _meta: { "fuigo/capabilities": { retryDiscard: { version: 1 } } } } } : {}) });
+    if (m.method === "initialize" && process.env.FUIGO_FAKE_INIT_DELAY_MS) setTimeout(() => ok({ protocolVersion: 1, authMethods: [{ id: "fuigo.api_key" }] }), Number(process.env.FUIGO_FAKE_INIT_DELAY_MS));
+    else if (m.method === "initialize") ok({ protocolVersion: 1, authMethods: [{ id: "fuigo.api_key" }], ...(process.env.FUIGO_FAKE_RETRY_DISCARD ? { agentCapabilities: { _meta: { "fuigo/capabilities": { retryDiscard: { version: 1 } } } } } : {}) });
     else if (m.method === "authenticate") ok({});
     else if (m.method === "session/new") {
       handedServers = m.params?.mcpServers ?? [];
@@ -269,7 +277,9 @@ process.stdin.on("data", (d) => {
       const hasMcp = Array.isArray(m.params?.mcpServers) && m.params.mcpServers.length > 0;
       if (hasMcp) send({ jsonrpc: "2.0", method: "_fuigo/mcp/init_progress", params: { sessionId: SID, total: 1, connected: 0 } });
       if (hasMcp && mcpMode === "before") mcpReady(SID);
-      ok(withAck(m, process.env.FUIGO_FAKE_NEW_MODEL ? { sessionId: SID, models: { currentModelId: process.env.FUIGO_FAKE_NEW_MODEL, availableModels: [] } } : { sessionId: SID }, "new"));
+      // FUIGO_FAKE_NEW_LISTED: the session answer lists exactly these ids (a JSON array; "[]" is a cold engine); otherwise FAKE_MODELS.
+      if (process.env.FUIGO_FAKE_NEW_LISTED) ok(withAck(m, { sessionId: SID, models: { currentModelId: process.env.FUIGO_FAKE_NEW_MODEL ?? "flux-auto", availableModels: JSON.parse(process.env.FUIGO_FAKE_NEW_LISTED).map((modelId) => ({ modelId, name: modelId })) } }, "new"));
+      else ok(withAck(m, { sessionId: SID, models: models(process.env.FUIGO_FAKE_NEW_MODEL) }, "new"));
       order("new-response");
       // 1.0.x advertises its "/" commands right after session/new
       // (session_setup.rs send_available_commands_update), before any prompt.
@@ -314,7 +324,7 @@ process.stdin.on("data", (d) => {
       // re-applied servers are announced again, as 1.0.20 does.
       if (process.env.FUIGO_FAKE_DUMP_DIR) appendFileSync(join(process.env.FUIGO_FAKE_DUMP_DIR, "loads.log"), JSON.stringify(m.params) + "\\n");
       const isReconnect = (m.params?.mcpServers ?? []).some((server) => (server.env ?? []).some((item) => item.name === "MURAGE_MCP_RECONNECT"));
-      ok(withAck(m, process.env.FUIGO_FAKE_CURRENT_MODEL ? { models: { currentModelId: process.env.FUIGO_FAKE_CURRENT_MODEL, availableModels: [] } } : {}, isReconnect ? "reconnect" : "load"));
+      ok(withAck(m, { models: models(process.env.FUIGO_FAKE_CURRENT_MODEL) }, isReconnect ? "reconnect" : "load"));
       if (Array.isArray(m.params?.mcpServers) && m.params.mcpServers.length) mcpReady(m.params.sessionId);
       for (const server of m.params?.mcpServers ?? []) {
         if (process.env.FUIGO_FAKE_MCP_RECONNECT_TO && (server.env ?? []).some((item) => item.name === "MURAGE_MCP_RECONNECT")) reconnected[server.name] = process.env.FUIGO_FAKE_MCP_RECONNECT_TO;
@@ -324,8 +334,17 @@ process.stdin.on("data", (d) => {
       order("set-model");
       if (process.env.FUIGO_FAKE_DUMP_DIR) appendFileSync(join(process.env.FUIGO_FAKE_DUMP_DIR, "set-model.log"), JSON.stringify(m.params) + "\\n");
       if (process.env.FUIGO_FAKE_SET_MODEL_HANG) { /* never answers */ }
+      else if (process.env.FUIGO_FAKE_SET_MODEL_REFUSAL) send({ jsonrpc: "2.0", id: m.id, ...JSON.parse(process.env.FUIGO_FAKE_SET_MODEL_REFUSAL) });
       else if (process.env.FUIGO_FAKE_SET_MODEL_ERROR) send({ jsonrpc: "2.0", id: m.id, error: { code: -32602, message: process.env.FUIGO_FAKE_SET_MODEL_ERROR } });
-      else ok({});
+      else if (process.env.FUIGO_FAKE_SET_MODEL_ERROR_ONCE && !globalThis.setModelFailedOnce) {
+        globalThis.setModelFailedOnce = true;
+        send({ jsonrpc: "2.0", id: m.id, error: { code: -32602, message: process.env.FUIGO_FAKE_SET_MODEL_ERROR_ONCE } });
+      }
+      else if (m.params.modelId.startsWith("murage-local-")) {
+        const toml = readFileSync(join(process.env.FUIGO_HOME || join(process.env.HOME, ".fuigo"), "config.toml"), "utf8");
+        const wire = toml.split("[model." + JSON.stringify(m.params.modelId) + "]\\nmodel = ")[1].split("\\n")[0];
+        ok({ _meta: { model: JSON.parse(wire) } });
+      } else ok({ _meta: { model: m.params.modelId } });
     }
     else if (m.method === "session/prompt") {
       order("prompt");
@@ -359,7 +378,7 @@ process.stdin.on("data", (d) => {
         // The prompt's own durable turn end, ahead of its result.
         send({ jsonrpc: "2.0", method: "_fuigo/session_notification", params: { sessionId: SID,
           update: { sessionUpdate: "turn_completed", prompt_id: "prompt-original", stop_reason: "end_turn" } } });
-        ok({ stopReason: "end_turn" });
+        ok({ stopReason: "end_turn", ...(process.env.FUIGO_FAKE_RESULT_META ? { _meta: JSON.parse(process.env.FUIGO_FAKE_RESULT_META) } : {}) });
         // FUIGO_FAKE_AFTER_SCRIPT: raw messages sent 150 ms after the prompt result.
         if (process.env.FUIGO_FAKE_AFTER_SCRIPT) setTimeout(() => { for (const raw of JSON.parse(process.env.FUIGO_FAKE_AFTER_SCRIPT)) send(raw); }, 150);
         if (process.env.FUIGO_FAKE_PROMPT_EXIT_MS) setTimeout(() => { order("prompt-exit"); process.exit(3); }, Number(process.env.FUIGO_FAKE_PROMPT_EXIT_MS));
@@ -427,7 +446,7 @@ function dump(kind: "models" | "version" | "agent"): { argv: string[]; env: Reco
 
 /** Run one turn and hand back exactly what the CLI was spawned with. */
 async function runTurn(
-  options: { resumeCursor?: string; images?: Array<{ mimeType: string; data: string }>; model?: string; effort?: "low" | "high"; fullAuto?: boolean; environment?: Record<string, string>; integrations?: SendTurnInput["integrations"]; text?: string; system?: string; engineCommand?: SendTurnInput["engineCommand"] } = {},
+  options: { resumeCursor?: string; images?: Array<{ mimeType: string; data: string }>; model?: string; effort?: "low" | "high"; fullAuto?: boolean; environment?: Record<string, string>; integrations?: SendTurnInput["integrations"]; text?: string; system?: string; engineCommand?: SendTurnInput["engineCommand"]; providerRoute?: SendTurnInput["providerRoute"] } = {},
 ): Promise<EventRecorder> {
   instance = await FuigoAgentDriver.create({
     instanceId: "fuigo-test",
@@ -447,6 +466,7 @@ async function runTurn(
     ...(options.model ? { model: options.model } : {}),
     ...(options.effort ? { effort: options.effort } : {}),
     ...(options.integrations ? { integrations: options.integrations } : {}),
+    ...(options.providerRoute ? { providerRoute: options.providerRoute } : {}),
   });
   await recorder.until((e) => e.type === "turn.completed");
   return recorder;
@@ -514,7 +534,7 @@ describe("engine commands", () => {
     // The words share nothing with a capability record, so no facts block joins the prompt.
     await runTurn({ text: "/xyzzy-plugh", system: "You are Moss." });
     const prompt = JSON.parse(readFileSync(join(dumps, "prompt.json"), "utf8")).prompt as Array<{ type: string; text?: string }>;
-    expect(prompt[0]!.text).toBe(`You are Moss.\n\n${TURN_ASK_RULES}\n\n/xyzzy-plugh`);
+    expect(prompt[0]!.text).toBe(`You are Moss.\n\n${TURN_ASK_FENCE_RULES}\n\n/xyzzy-plugh`);
   });
 });
 
@@ -522,7 +542,7 @@ describe("engine commands", () => {
 // its session, so the prompt grew by one stack per turn. It is sent once per
 // native session now, and again only when it changes.
 describe("the system stack", () => {
-  async function turns(steps: Array<{ text: string; system: string; integrations?: SendTurnInput["integrations"] }>, threadId = "t-fuigo-stack"): Promise<string[]> {
+  async function turns(steps: Array<{ text: string; system: string; integrations?: SendTurnInput["integrations"]; memoryAliasReset?: true }>, threadId = "t-fuigo-stack"): Promise<string[]> {
     instance = await FuigoAgentDriver.create({
       instanceId: "fuigo-stack",
       displayName: "Fuigo",
@@ -533,7 +553,7 @@ describe("the system stack", () => {
     recorder = recordEvents(instance.adapter);
     let done = 0;
     for (const step of steps) {
-      await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, text: step.text, system: step.system, ...(done > 0 ? { resumeCursor: "fake-fuigo-session" } : {}), ...(step.integrations ? { integrations: step.integrations } : {}) });
+      await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, text: step.text, system: step.system, ...(done > 0 ? { resumeCursor: "fake-fuigo-session" } : {}), ...(step.integrations ? { integrations: step.integrations } : {}), ...(step.memoryAliasReset ? { memoryAliasReset: step.memoryAliasReset } : {}) });
       done += 1;
       const n = done;
       let seen = 0;
@@ -549,7 +569,7 @@ describe("the system stack", () => {
       { text: "two", system: "You are Moss. Rules: be brief." },
       { text: "three", system: "You are Moss. Rules: be brief." },
     ]);
-    expect(sent).toEqual([`You are Moss. Rules: be brief.\n\n${TURN_ASK_RULES}\n\none`, "two", "three"]);
+    expect(sent).toEqual([`You are Moss. Rules: be brief.\n\n${TURN_ASK_FENCE_RULES}\n\none`, "two", "three"]);
   });
 
   it("goes out again when it changes, and then holds still again", async () => {
@@ -558,19 +578,22 @@ describe("the system stack", () => {
       { text: "two", system: "You are Moss. New rule: no lists." },
       { text: "three", system: "You are Moss. New rule: no lists." },
     ]);
-    expect(sent).toEqual([`You are Moss.\n\n${TURN_ASK_RULES}\n\none`, `You are Moss. New rule: no lists.\n\n${TURN_ASK_RULES}\n\ntwo`, "three"]);
+    expect(sent).toEqual([`You are Moss.\n\n${TURN_ASK_FENCE_RULES}\n\none`, `You are Moss. New rule: no lists.\n\n${TURN_ASK_FENCE_RULES}\n\ntwo`, "three"]);
   });
 
-  it("is alias-free with memory mounted, so it is sent once while each turn's body carries that turn's own alias", async () => {
+  // H104 (1), MAIN-RULING TRAIN 2 REDS :24898: the chat's memory name is kept on every turn and replaced only when its memory is
+  // revoked, rebuilt or turned off or its audience moved (memoryAliasReset). It used to rotate every turn (the earlier last row).
+  it("is alias-free with memory mounted, so it is sent once while each turn's body carries the chat's alias, new only after a memory reset", async () => {
     const memory = (): SendTurnInput["integrations"] => ({ memory: { command: process.execPath, args: [IDLE_MCP], env: {} } });
     const system = "You are Moss.";
     const sent = await turns([
       { text: "one", system, integrations: memory() },
       { text: "two", system, integrations: memory() },
       { text: "three", system, integrations: memory() },
+      { text: "four", system, integrations: memory(), memoryAliasReset: true },
     ]);
     const alias = /murage-memory-[a-f0-9]{20}/;
-    const [body1, body2, body3] = sent.map((text) => text.slice(text.lastIndexOf("For this turn only")));
+    const [body1, body2, body3, body4] = sent.map((text) => text.slice(text.lastIndexOf("For this turn only")));
     // Turn 1 carries the system stack, and the stack names no rotating alias.
     expect(sent[0]).toMatch(/^You are Moss\.\n\n/);
     const stack1 = sent[0]!.slice(0, sent[0]!.indexOf("For this turn only"));
@@ -581,10 +604,11 @@ describe("the system stack", () => {
     expect(sent[1]).not.toContain("Murage tools are MCP tools");
     expect(sent[1]).toMatch(/\n\ntwo$/);
     expect(sent[2]).toMatch(/\n\nthree$/);
-    // The body still names the concrete alias for THIS turn, and it rotates.
-    const aliases = [body1, body2, body3].map((body) => body.match(alias)?.[0]);
+    // The body still names the concrete alias, the chat's: the same on turns 1-3, a new one on the turn whose memory was reset.
+    const aliases = [body1, body2, body3, body4].map((body) => body.match(alias)?.[0]);
     expect(aliases.every(Boolean)).toBe(true);
-    expect(new Set(aliases).size).toBe(3);
+    expect(new Set(aliases.slice(0, 3)).size, "one memory name for the chat across turns 1-3").toBe(1);
+    expect(aliases[3], "a memory reset gives the chat a new name").not.toBe(aliases[2]);
   });
 });
 
@@ -610,7 +634,7 @@ describe("incoming image transport", () => {
     const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aM1sAAAAASUVORK5CYII=";
     await runTurn({ images: [{ mimeType: "image/png", data }] });
     expect(JSON.parse(readFileSync(join(dumps, "prompt.json"), "utf8")).prompt).toEqual([
-      { type: "text", text: `${TURN_ASK_RULES}\n\nhi` }, { type: "image", mimeType: "image/png", data },
+      { type: "text", text: `${TURN_ASK_FENCE_RULES}\n\nhi` }, { type: "image", mimeType: "image/png", data },
     ]);
     expect(readFileSync(join(NATIVE_DIR, "t-fuigo.ndjson"), "utf8")).not.toContain(data);
     expect(instance!.adapter.capabilities.images).toBe(true);
@@ -778,10 +802,12 @@ describe("fuigo model pick over the wire", () => {
     expect(orderOf()).not.toContain("prompt");
   });
 
-  it("skips set_model when the loaded session already runs the picked model", async () => {
+  // MAIN-RULING H99 SAFE SEQUENCE (3) + CUSTOM ADDRESS: never skip set_model because the answer names the pick (it was flipped
+  // from "skips set_model": a loaded session that named the pick ran flux-auto on 1.0.51, 329 of 394 runs)
+  it("sends set_model even when the loaded session already names the picked model", async () => {
     await runTurn({ model: "flux-auto", resumeCursor: "fake-fuigo-session", environment: { FUIGO_FAKE_CURRENT_MODEL: "flux-auto" } });
     expect(lines("loads.log")).toHaveLength(1);
-    expect(lines("set-model.log")).toEqual([]);
+    expect(lines("set-model.log")).toEqual([{ sessionId: "fake-fuigo-session", modelId: "flux-auto" }]);
   });
 
   it("still sends set_model when the loaded session runs a different model", async () => {
@@ -794,9 +820,10 @@ describe("fuigo model pick over the wire", () => {
     expect(lines("set-model.log")).toEqual([]);
   });
 
-  it("session/new advertising the picked model as current sends no set_model", async () => {
+  // flipped from "sends no set_model", same ruling: the answer naming the pick is not proof
+  it("session/new advertising the picked model as current still sends set_model before the prompt", async () => {
     await runTurn({ model: "flux-fast", environment: { FUIGO_FAKE_NEW_MODEL: "flux-fast" } });
-    expect(lines("set-model.log")).toEqual([]);
+    expect(lines("set-model.log")).toEqual([{ sessionId: "fake-fuigo-session", modelId: "flux-fast" }]);
     expect(orderOf()).toContain("prompt");
   });
 
@@ -1110,11 +1137,13 @@ describe("fuigo catalog", () => {
     // Whatever the Flux gate does to the rows, the driver must not have
     // adopted the placeholder ids an unkeyed CLI prints.
     expect(instance.models.options.map((o) => o.id)).not.toContain("gemini-pro");
+    // H145: the four tiers, then every pinned model Murage ships; a live answer only adds to this.
     expect(STATIC_FUIGO_MODELS.options.map((o) => o.id)).toEqual([
       "flux-auto",
       "flux-reasoning",
       "flux-standard",
       "flux-fast",
+      ...(await import("../../../shared/flux-models.ts")).FLUX_PINNED_MODELS,
     ]);
   });
 });
@@ -1871,7 +1900,8 @@ describe("Fuigo keeps one engine process per thread, opt-in (upstream #1575, MUR
     // process and loads the session in a fresh one; either way the new id must
     // reach the engine through set_model.
     expect(lines("loads.log")).toHaveLength(1);
-    expect(lines("set-model.log").map((l) => JSON.parse(l))).toEqual([{ sessionId: "fake-fuigo-session", modelId: "flux-fast" }]);
+    // MAIN-RULING H99 SAFE SEQUENCE (3): turn 1's flux-auto is pinned too, although session/new named it (was: flux-fast only)
+    expect(lines("set-model.log").map((l) => JSON.parse(l))).toEqual([{ sessionId: "fake-fuigo-session", modelId: "flux-auto" }, { sessionId: "fake-fuigo-session", modelId: "flux-fast" }]);
     const order = lines("order.log").map((l) => l.split(" ")[0]);
     expect(order.lastIndexOf("set-model")).toBeLessThan(order.lastIndexOf("prompt"));
     expect(order.lastIndexOf("set-model")).toBeGreaterThan(order.indexOf("prompt"));
@@ -1913,6 +1943,39 @@ describe("steer (fuigo/interject)", () => {
     expect(recorder!.events.filter((e) => /user/i.test(e.type) || JSON.stringify(e).includes("also check the totals"))).toEqual([]);
     expect(recorder!.events.filter((e) => e.type === "turn.started")).toHaveLength(1);
   });
+
+  it("a line sent while the engine is still starting waits for the prompt and is delivered, not queued behind the turn", async () => {
+    instance = await FuigoAgentDriver.create({
+      instanceId: "fuigo-test", displayName: "Fuigo", enabled: true,
+      environment: { HOME: home, FUIGO_FAKE_DUMP_DIR: dumps, FUIGO_FAKE_HOLD_MS: "700" },
+      config: { cli: fakeCli, fullAuto: false },
+    });
+    recorder = recordEvents(instance.adapter);
+    await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-fuigo", text: "work" });
+    await recorder.until((e) => e.type === "turn.started");
+    expect(existsSync(join(dumps, "prompts.log"))).toBe(false);
+    expect(await instance.adapter.steer!("t-fuigo", "and end with a haiku", steerFence("t-fuigo", "and end with a haiku"))).toBe("delivered");
+    expect(interjects()).toHaveLength(1);
+    expect(interjects()[0]).toMatchObject({ text: "and end with a haiku" });
+    await recorder.until((e) => e.type === "turn.completed");
+  });
+
+  it("the send route's steer desk (steerBusyDesk with the wait steerWithQuoteLineage gives Fuigo) delivers a line sent during a slow engine start", async () => {
+    instance = await FuigoAgentDriver.create({
+      instanceId: "fuigo-test", displayName: "Fuigo", enabled: true,
+      environment: { HOME: home, FUIGO_FAKE_DUMP_DIR: dumps, FUIGO_FAKE_HOLD_MS: "700", FUIGO_FAKE_INIT_DELAY_MS: "4600" },
+      config: { cli: fakeCli, fullAuto: false },
+    });
+    recorder = recordEvents(instance.adapter);
+    await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-fuigo", text: "work" });
+    await recorder.until((e) => e.type === "turn.started");
+    const text = "and end with a haiku";
+    const prompt = buildPrompt(undefined, [promptPart(text, [noneRef("owner-turn")])]);
+    const answer = await steerBusyDesk(instance.adapter, "t-fuigo", prompt, true, undefined, "steer-1", steerReadyWaitMs(instance.adapter), undefined, fixtureEngineFence("t-fuigo"));
+    expect(answer).toBe("steer");
+    expect(interjects()).toHaveLength(1);
+    await recorder.until((e) => e.type === "turn.completed");
+  }, 30_000);
 
   it("runs the steer's fence right before the _fuigo/interject write: a refusal writes nothing and returns rejected", async () => {
     const adapter = await startHeld();
@@ -2547,5 +2610,195 @@ describe("busyloop typed retry notices (synthetic)", () => {
     ]) } });
     expect(rec.events.find(e => e.type === "runtime.error")).toMatchObject({ gatewayCode: "credit_exhausted", httpStatus: 402 });
     expect(rec.events.find(e => e.type === "turn.completed")).toMatchObject({ ok: false });
+  });
+});
+
+// H145 (MAIN ruling 2026-12-13, cl-planpick3). Owner of this side: the Fuigo driver lane; the 402 premium_locked side: the Flux router.
+// (a) a paid key's Standard, Reasoning and pin picks run whatever `fuigo models` listed; (b) Flux's refusal of a model the plan does
+// not include, and Fuigo's set_model -32602 for one, end the turn with the one plain line and the planLocked decision (no retry, no
+// payment card); (d) the engine's list always holds every tier and every pin, even when `fuigo models` fails or lists a free plan's two.
+describe("H145 Fuigo plan picks", () => {
+  it.each([false, true])("H145 A6: successful ACP content respects the premium_locked flag value %s", async locked => {
+    const rec = await runTurn({ model: "flux-standard", environment: { FUIGO_FAKE_RESULT_META: JSON.stringify({ premium_locked: locked }) } });
+    const error = rec.events.find(e => e.type === "runtime.error");
+    if (locked) expect(error).toMatchObject({ fluxDecision: { reason: "planLocked", action: "STOP" } });
+    else {
+      expect(error).toBeUndefined();
+      expect(rec.events.some(e => e.type === "content.delta")).toBe(true);
+    }
+    expect(rec.events.find(e => e.type === "turn.completed")).toMatchObject({ ok: !locked });
+  });
+  const FREE_MODELS_OUTPUT = "You are using FUIGO_API_KEY.\n\nDefault model: flux-auto\n\nAvailable models:\n  * flux-auto (default)\n  - flux-fast\n";
+  const PINS = ["flux-pinned-claude-opus-5-5", "flux-pinned-gpt-6-2-sol", "flux-pinned-gemini-4-neon"];
+  const listed = async () => {
+    const created = await FuigoAgentDriver.create({ instanceId: "fuigo-h145", displayName: "Fuigo", environment: { HOME: home, FUIGO_FAKE_DUMP_DIR: dumps }, enabled: true, config: { cli: fakeCli, fullAuto: false } });
+    try { return created.models.options.map((option) => option.id); } finally { await created.dispose(); }
+  };
+
+  it.each([["a free plan's two models", FREE_MODELS_OUTPUT, "0"], ["a failed `fuigo models`", "", "1"], ["an empty answer", "", "0"]])("(d) %s: every tier and every pin is listed", async (_name, output, exit) => {
+    process.env.FUIGO_FAKE_MODELS = output;
+    process.env.FUIGO_FAKE_MODELS_EXIT = exit;
+    const ids = await listed();
+    for (const id of ["flux-auto", "flux-reasoning", "flux-standard", "flux-fast", ...PINS]) expect(ids, id).toContain(id);
+    const { FLUX_PINNED_MODELS } = await import("../../../shared/flux-models.ts");
+    for (const id of FLUX_PINNED_MODELS) expect(ids, id).toContain(id);
+  });
+
+  it.each(["flux-standard", "flux-reasoning", "flux-pinned-claude-opus-5-5"])("(a) a paid pick of %s gets a real answer even when `fuigo models` listed only the free two", async (model) => {
+    process.env.FUIGO_FAKE_MODELS = FREE_MODELS_OUTPUT;
+    expect(await listed()).toContain(model);
+    const rec = await runTurn({ model, environment: { FUIGO_FAKE_CURRENT_MODEL: "flux-auto" } });
+    expect(rec.events.find((e) => e.type === "runtime.error")).toBeUndefined();
+    expect(rec.events.some((e) => e.type === "content.delta" && JSON.stringify(e).includes("ok"))).toBe(true);
+    expect(rec.events.find((e) => e.type === "turn.completed")).toMatchObject({ ok: true });
+  });
+
+  // The router's own refusal (customer_pricing / forge_hook): HTTP 402 with a FastAPI `detail` body; LiteLLM may re-wrap it as text.
+  const PREMIUM = { error: "premium_locked", requested_model: "flux-standard", reason: "Premium models require an active paid plan with a cleared payment.", skip_with: "/home/billing" };
+  it.each(["flux-standard", "flux-reasoning"])("H145 A10: a lapsed %s refusal is plain and the same model works after re-upgrade", async model => {
+    process.env.FUIGO_FAKE_MODELS = FREE_MODELS_OUTPUT;
+    const refusal = { error: { code: -32603, message: "API error (status 402 Payment Required)",
+      data: { http_status: 402, body: { detail: { ...PREMIUM, requested_model: model } } } } };
+    const denied = await runTurn({ model, environment: { FUIGO_FAKE_REFUSAL: JSON.stringify(refusal) } });
+    expect(denied.events.find(e => e.type === "runtime.error")).toMatchObject({
+      message: "That model isn't on your plan", fluxDecision: { reason: "planLocked", action: "STOP" },
+    });
+    expect(denied.events.find(e => e.type === "turn.completed")).toMatchObject({ ok: false });
+    await instance?.dispose();
+    const restored = await runTurn({ model });
+    expect(restored.events.find(e => e.type === "runtime.error")).toBeUndefined();
+    expect(restored.events.some(e => e.type === "content.delta")).toBe(true);
+    expect(restored.events.find(e => e.type === "turn.completed")).toMatchObject({ ok: true });
+  });
+  it.each([
+    ["typed upstream", { error: { code: -32603, message: "API error (status 402 Payment Required)", data: { upstream: { http_status: 402, code: "premium_locked" } } } }],
+    ["legacy data body", { error: { code: -32603, message: "API error (status 402 Payment Required)", data: { http_status: 402, body: { detail: PREMIUM } } } }],
+    ["upstream status with body code", { error: { code: -32603, message: "Request refused", data: { upstream: { http_status: 402 }, body: { detail: PREMIUM } } } }],
+    ["text only", { error: { code: -32603, message: `API error (status 402 Payment Required): ${JSON.stringify({ detail: PREMIUM })}` } }],
+  ])("(b) a 402 premium_locked (%s) ends the turn with the plan decision, no payment card", async (_name, response) => {
+    const rec = await runTurn({ model: "flux-standard", environment: { FUIGO_FAKE_REFUSAL: JSON.stringify(response) } });
+    const error = rec.events.find((e) => e.type === "runtime.error") as { fluxDecision?: { reason: string; action: string }; providerError?: unknown } | undefined;
+    expect(error?.fluxDecision).toMatchObject({ reason: "planLocked", action: "STOP" });
+    expect(error?.providerError).toBeUndefined();
+    expect(error).toMatchObject({ message: "That model isn't on your plan", gatewayCode: "premium_locked" });
+    expect(rec.events.filter((e) => e.type === "turn.retrying")).toHaveLength(0);
+    expect(rec.events.find((e) => e.type === "turn.completed")).toMatchObject({ ok: false });
+  });
+
+  it("H145 F5: a resumed Auto session refused when selecting Standard emits only the plan line", async () => {
+    const refusal = { error: { code: -32603, message: "API error (status 402 Payment Required)",
+      data: { http_status: 402, body: { detail: PREMIUM } } } };
+    const rec = await runTurn({ resumeCursor: "resume-fixture", model: "flux-standard", environment: {
+      FUIGO_FAKE_CURRENT_MODEL: "flux-auto", FUIGO_FAKE_SET_MODEL_REFUSAL: JSON.stringify(refusal),
+    } });
+    expect(readFileSync(join(dumps, "set-model.log"), "utf8")).toContain('"modelId":"flux-standard"');
+    expect(rec.events.filter(e => e.type === "runtime.error")).toEqual([expect.objectContaining({
+      message: "That model isn't on your plan", gatewayCode: "premium_locked", httpStatus: 402,
+      fluxDecision: { reason: "planLocked", action: "STOP", wait: "-" },
+    })]);
+    expect(rec.events.filter(e => e.type === "turn.retrying")).toEqual([]);
+    expect(existsSync(join(dumps, "prompt.json"))).toBe(false);
+  });
+
+  // REDESIGN 4 I4: the structured 402 / premium_locked handling applies only when the turn goes to Flux.
+  it("H145 I4: a non-Flux connection's set_model 402 premium_locked is a failed switch, never the plan line or a payment card", async () => {
+    const refusal = { error: { code: -32603, message: "API error (status 402 Payment Required)", data: { upstream: { http_status: 402, code: "premium_locked" } } } };
+    const rec = await runTurn({ model: "flux-standard", environment: { FUIGO_FAKE_CURRENT_MODEL: "flux-auto", FUIGO_FAKE_SET_MODEL_REFUSAL: JSON.stringify(refusal) },
+      providerRoute: { connectionId: "fixture-other", preset: "openai", protocol: "openai", baseUrl: "http://127.0.0.1:49999/v1", apiKey: "synthetic-unused-key", model: "flux-standard", revision: "1" } });
+    const errors = rec.events.filter(e => e.type === "runtime.error") as Array<{ message?: string; fluxDecision?: unknown; providerError?: { kind?: string }; gatewayCode?: unknown }>;
+    expect(errors).toHaveLength(1);
+    expect(errors[0]!.message).toContain("could not switch to the model");
+    expect(errors[0]!.message).not.toContain("isn't on your plan");
+    expect(errors[0]!.fluxDecision).toBeUndefined();
+    expect(errors[0]!.gatewayCode).toBeUndefined();
+    expect(JSON.stringify(errors[0]!.providerError ?? {})).not.toMatch(/payment|billing|credit/i);
+    expect(existsSync(join(dumps, "prompt.json"))).toBe(false);
+  });
+  it("H145 I4: set_model -32602 naming an unknown model stays the generic switch error", async () => {
+    const rec = await runTurn({ model: "flux-standard", environment: { FUIGO_FAKE_CURRENT_MODEL: "flux-auto", FUIGO_FAKE_SET_MODEL_ERROR: "unknown model flux-standard" } });
+    const error = rec.events.find((e) => e.type === "runtime.error") as { message?: string; fluxDecision?: unknown } | undefined;
+    expect(error?.message).toContain("could not switch to the model");
+    expect(error?.fluxDecision).toBeUndefined();
+  });
+
+  // F1 (train3 Opus, fuigo.ts configureSession): a cold engine (its session answer lists no models yet) answers -32602 for a model
+  // it has not loaded, paid plan or not. So the plan line comes only from the account's own record (fluxKeyMayCall: the key's
+  // fetched Flux catalog, or a recent Flux refusal of that model); with a record that includes the model, or none, the turn ends
+  // with the switch error and its retry, never "not on your plan". A warm engine that listed other models keeps the plan line.
+  // Every row: nothing prompted. A cold row lists no models ([]), so the driver first waits out its listing bound
+  // (FUIGO_MODELS_WAIT_MS, H99) and then sends set_model for the Flux tier.
+  const PLAN_LINE = "That model isn't on your plan";
+  it.each([
+    ["(b) cold engine, the record leaves the model out (free catalog)", "free", [], true],
+    ["(b) cold engine, Flux refused the key that model lately", "refused", [], true],
+    ["F1 cold engine, the record lists the model (paid catalog)", "paid", [], false],
+    ["F1 cold engine, no record yet", "none", [], false],
+    ["F1 warm engine without the model, the record lists it", "paid", ["flux-auto", "flux-fast"], false],
+    ["F1 warm engine without the model, no record yet", "none", ["flux-auto", "flux-fast"], true],
+  ] as const)("%s: set_model -32602 for flux-standard", async (_name, record, listed, planLine) => {
+    const keyModels = await import("../../flux-key-models.ts");
+    onTestFinished(() => keyModels.resetFluxKeyModelsForTests());
+    const keys: string[] = [];
+    if (record === "free") keyModels.setFluxKeyCatalog(key => { keys.push(key); return ["flux-auto", "flux-fast"]; });
+    if (record === "paid") keyModels.setFluxKeyCatalog(key => { keys.push(key); return ["flux-auto", "flux-fast", "flux-standard", "flux-reasoning"]; });
+    if (record === "refused") keyModels.noteFluxModelRefused(FLUX_KEY, "flux-standard");
+    const rec = await runTurn({ model: "flux-standard", environment: { FUIGO_FAKE_SET_MODEL_ERROR: "Invalid params", ...(listed ? { FUIGO_FAKE_NEW_LISTED: JSON.stringify(listed) } : {}) } });
+    expect(readFileSync(join(dumps, "set-model.log"), "utf8")).toContain('"modelId":"flux-standard"');
+    const errors = rec.events.filter((e) => e.type === "runtime.error") as Array<{ message?: string; fluxDecision?: { reason: string }; gatewayCode?: unknown }>;
+    expect(errors).toHaveLength(1);
+    if (planLine) {
+      expect(errors[0]).toMatchObject({ message: PLAN_LINE, fluxDecision: { reason: "planLocked" } });
+    } else {
+      expect(errors[0]!.message).not.toContain(PLAN_LINE);
+      expect(errors[0]!.message).toContain("could not switch to the model");
+      expect(errors[0]!.fluxDecision).toBeUndefined();
+      expect(errors[0]!.gatewayCode).toBeUndefined();
+    }
+    // the record asked is this turn's own key
+    if (record === "paid") expect(keys).toContain(FLUX_KEY);
+    expect(existsSync(join(dumps, "prompt.json"))).toBe(false);
+    expect(rec.events.find((e) => e.type === "turn.completed")).toMatchObject({ ok: false });
+  });
+
+  // F1 stale record (train3 Opus Medium, fuigo.ts configureSession): right after an upgrade the key's fetched catalog is still the
+  // free plan's. Before the plan line the driver asks for the key's catalog once more (bounded, once); a fresh catalog that lists the
+  // model sends set_model once more and the turn goes on. A fresh catalog that still leaves the model out keeps the plan line.
+  const FREE = ["flux-auto", "flux-fast"], PAID = ["flux-auto", "flux-fast", "flux-standard", "flux-reasoning"];
+  it.each([
+    ["F1 upgrade, then a paid pick at once: the fresh catalog lists it, the turn goes on", "upgraded", "once", "answered"],
+    ["F1 upgrade, the engine still answers -32602 after the fresh catalog: the switch error, never the plan line", "upgraded", "always", "switch"],
+    ["(b) a fresh catalog that still leaves the model out keeps the plan line", "free", "always", "plan"],
+    ["(b) the refresh fails (offline): the record stands, the plan line", "offline", "always", "plan"],
+  ] as const)("%s", async (_name, account, engine, outcome) => {
+    const keyModels = await import("../../flux-key-models.ts");
+    onTestFinished(() => keyModels.resetFluxKeyModelsForTests());
+    let catalog: readonly string[] = FREE;
+    const refreshes: string[] = [];
+    keyModels.setFluxKeyCatalog(() => catalog);
+    keyModels.setFluxKeyCatalogRefresh?.(async key => {
+      refreshes.push(key);
+      if (account === "offline") throw new Error("offline");
+      if (account === "upgraded") catalog = PAID;
+    });
+    const rec = await runTurn({ model: "flux-standard", environment: engine === "once" ? { FUIGO_FAKE_SET_MODEL_ERROR_ONCE: "Invalid params" } : { FUIGO_FAKE_SET_MODEL_ERROR: "Invalid params" } });
+    const errors = rec.events.filter((e) => e.type === "runtime.error") as Array<{ message?: string; fluxDecision?: { reason: string } }>;
+    if (outcome === "answered") {
+      expect(errors).toEqual([]);
+      expect(existsSync(join(dumps, "prompt.json"))).toBe(true);
+      expect(rec.events.find((e) => e.type === "turn.completed")).toMatchObject({ ok: true });
+    } else {
+      expect(errors).toHaveLength(1);
+      if (outcome === "plan") expect(errors[0]).toMatchObject({ message: PLAN_LINE, fluxDecision: { reason: "planLocked" } });
+      else {
+        expect(errors[0]!.message).not.toContain(PLAN_LINE);
+        expect(errors[0]!.message).toContain("could not switch to the model");
+        expect(errors[0]!.fluxDecision).toBeUndefined();
+      }
+      expect(existsSync(join(dumps, "prompt.json"))).toBe(false);
+    }
+    // one refresh for this turn's own key; set_model again only when the fresh record lists the model
+    expect(refreshes).toEqual([FLUX_KEY]);
+    const sent = readFileSync(join(dumps, "set-model.log"), "utf8").trim().split("\n");
+    expect(sent).toEqual(Array(account === "upgraded" ? 2 : 1).fill(JSON.stringify({ sessionId: "fake-fuigo-session", modelId: "flux-standard" })));
   });
 });

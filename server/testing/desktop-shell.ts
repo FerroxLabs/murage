@@ -19,6 +19,7 @@
 //
 // Used by server/mcp-link.e2e.test.ts and src/e2e/mcp-link.human.spec.ts.
 import { spawn, type ChildProcess } from "node:child_process";
+import * as fs from "node:fs";
 import http from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -67,6 +68,16 @@ export interface DesktopShellOptions {
   home: string;
   /** Extra environment for the harness (engine fakes read their switches from instance environments instead). */
   env?: Record<string, string>;
+  /** Sent over the parent port right after each spawn, as main.mjs sends its launch secrets beside the fork. */
+  parentMessages?: unknown[];
+  /** How long one start may take (default 30 s); a withheld launch secret waits its 15 s first. */
+  bootDeadlineMs?: number;
+  /** What the in-memory credentials.bin holds before the first start. */
+  credentials?: Record<string, unknown>;
+  /** Keep credentials.bin as a real file here, written by main's own durable writer and read back by main's own reader
+   *  (safeStorage encryption is Electron's, so the bytes are the JSON). Off by default: the MCP tests grep the temp
+   *  directory for tokens. */
+  credentialsFile?: string;
 }
 
 export interface DesktopShell {
@@ -87,6 +98,10 @@ export interface DesktopShell {
   readonly opened: string[];
   readonly log: string[];
   stderr(): string;
+  /** The running harness's process id. */
+  pid(): number | undefined;
+  /** Send one message over the parent port, as main does after the harness is up. */
+  post(message: unknown): void;
   /** Stop the harness and start it again the way the app relaunches it. */
   restart(): Promise<void>;
   stop(): Promise<void>;
@@ -96,6 +111,7 @@ export async function startDesktopShell(options: DesktopShellOptions): Promise<D
   const { createMcpServers } = await electron("mcp-signin/service.mjs");
   const { createSecureCredentialState } = await electron("secure-credential-state.mjs");
   const { workspaceCredentialEnv } = await electron("workspace-credentials.mjs");
+  const { withEmailSecrets } = await electron("email-secrets.mjs");
   const port = await freePortBlock([0, 1]);
   const base = `http://127.0.0.1:${port}`;
   let child: ChildProcess | undefined;
@@ -104,8 +120,19 @@ export async function startDesktopShell(options: DesktopShellOptions): Promise<D
   const privateMessages: Array<Record<string, unknown>> = [];
   const opened: string[] = [];
   const log: string[] = [];
-  let saved: Record<string, unknown> = {};
-  const state: CredentialState = createSecureCredentialState(saved, async (next: Record<string, unknown>) => { saved = structuredClone(next); });
+  let saved: Record<string, unknown> = structuredClone(options.credentials ?? {});
+  let persist = async (next: Record<string, unknown>) => { saved = structuredClone(next); };
+  const file = options.credentialsFile;
+  if (file) {
+    const { writeFileDurable } = await electron("durable-write.mjs");
+    const { readSecureCredentials } = await electron("secure-credentials.mjs");
+    if (options.credentials) writeFileDurable(fs, file, Buffer.from(JSON.stringify(options.credentials)));
+    const read = await readSecureCredentials({ exists: () => fs.existsSync(file), isAvailable: () => true, readFile: () => fs.readFileSync(file), decrypt: (buffer: Buffer) => buffer.toString("utf8"), sleep: async () => {} });
+    if (read.status === "unavailable") throw new Error(`fixture credentials.bin unreadable: ${read.cause}`);
+    saved = read.credentials;
+    persist = async (next) => { writeFileDurable(fs, file, Buffer.from(JSON.stringify(next))); };
+  }
+  const state: CredentialState = createSecureCredentialState(saved, persist);
 
   const request = async (method: string, path: string, body: unknown, extra: Record<string, string>): Promise<Answer> => {
     const response = await fetch(`${base}${path}`, {
@@ -144,6 +171,8 @@ export async function startDesktopShell(options: DesktopShellOptions): Promise<D
       return;
     }
     privateMessages.push(structuredClone(frame));
+    // main.mjs: the server's whole email doc replaces the stored copy in credentials.bin.
+    if (frame.type === "murage:email-secrets-save") void state.update((current: Record<string, unknown>) => withEmailSecrets(current, frame.doc));
     if (frame.type === "murage:mcp-token-rejected") void service.handleTokenRejected(frame.name);
     if (frame.type === "murage:mcp-secrets-stale") void service.handleSecretsStale(frame);
     if (frame.type === "murage:mcp-secrets-renamed") void service.handleSecretsRenamed(frame);
@@ -172,7 +201,8 @@ export async function startDesktopShell(options: DesktopShellOptions): Promise<D
     });
     child.stderr!.on("data", (chunk) => (stderr += chunk));
     child.on("message", onMessage);
-    const deadline = Date.now() + 30_000;
+    for (const message of options.parentMessages ?? []) child.send(message as Parameters<ChildProcess["send"]>[0]);
+    const deadline = Date.now() + (options.bootDeadlineMs ?? 30_000);
     for (;;) {
       if (child.exitCode !== null) throw new Error(`harness exited ${child.exitCode}. stderr:\n${stderr}`);
       try { if ((await fetch(`${base}/api/health`)).ok && secret) break; } catch { /* not up yet */ }
@@ -199,6 +229,8 @@ export async function startDesktopShell(options: DesktopShellOptions): Promise<D
     credentials: () => state.read(),
     privateMessages, opened, log,
     stderr: () => stderr,
+    pid: () => child?.pid,
+    post: (message) => { child?.send(message as Parameters<ChildProcess["send"]>[0]); },
     restart: async () => { await stop(); await start(); },
     stop: async () => { service.dispose(); await stop(); },
   };

@@ -69,6 +69,7 @@ actor PhoneJobRunner {
         var answering = false, revoked = false, posted = false, executing = false, closing = false
         let cancellation = PhoneJobCancellation()
         var providerPending = false
+        var providerAllowedNow = false
         var lease: String?
         var retainedResult: [String: Any]?
         init(_ workspace: WorkspaceOrigin, _ offer: PhoneJobsContract.Offer, _ args: PhoneJobsContract.Args, _ token: String, _ generation: Int) {
@@ -239,6 +240,7 @@ actor PhoneJobRunner {
         job.providerPending = false
         job.answering = true
         guard allow, await environment.recordProvider(job.workspace, job.offer.provider.id) else { await decline(job); return }
+        job.providerAllowedNow = true
         job.answering = false
         if valid(job) { await show(job) } else { await finish(job) }
     }
@@ -267,7 +269,8 @@ actor PhoneJobRunner {
             job.revoked = true; await cards.dismiss(workspace: job.workspace, operationId: job.offer.operationId)
             await post(job, code: "denied"); return
         }
-        let consent = await environment.consent(job.workspace, job.offer)
+        let unnamedNotAsked = job.offer.provider.id == PhoneConsent.unknownProvider && !job.providerAllowedNow
+        let consent = await environment.consent(job.workspace, job.offer) && !unnamedNotAsked
         let permission = await environment.permission(job.offer)
         guard consent, permission, valid(job), !job.posted else { await post(job, code: "denied"); return }
         let precise = await environment.preciseConsent(job.workspace)

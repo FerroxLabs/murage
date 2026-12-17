@@ -12,7 +12,8 @@ const seams = [
   ['bot-access.ts', 'installBotAccessApprovalAccounts'],
   ['memory/authority.ts', 'installMemoryApprovalAccess'],
   ['decision/implementation.ts', 'installEngineApprovalBuilder'],
-  ['memory/send-fence.ts', 'setSendFenceDeps'],
+  // setSendFenceDeps is declared in memory/send-fence-deps.ts (send-fence.ts re-exports it): observe the declaration itself.
+  ['memory/send-fence-deps.ts', 'setSendFenceDeps'],
 ] as const;
 
 const observed: ReadonlyArray<readonly [string,string]> = [...seams,
@@ -75,7 +76,9 @@ describe('production approval boot wiring (H6)', () => {
     const trace = observations();
     const calls = trace.filter(row => row.name === name);
     expect(calls.length, `${name} was never called by the production server`).toBeGreaterThan(0);
-    for (const call of calls) expect(call.stack).toMatch(/server[\\/](?:index|memory[\\/]dispatch)\.ts:/);
+    // memory-revocation.ts installs the send fence's marker drain at module load (dispatch.ts installs its db and classifier); no other seam has it
+    const callers = name === 'setSendFenceDeps' ? /server[\\/](?:index|memory[\\/]dispatch|memory[\\/]memory-revocation)\.ts:/ : /server[\\/](?:index|memory[\\/]dispatch)\.ts:/;
+    for (const call of calls) expect(call.stack).toMatch(callers);
     if (name === 'setSendFenceDeps') expect(calls.some(row => row.classifier === 'classifyDirectSettle')).toBe(true);
     const recovery = trace.findIndex(row => row.name === 'recover');
     // These queue capabilities are explicitly required by the recovery contract.

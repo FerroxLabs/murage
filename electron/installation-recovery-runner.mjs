@@ -2,6 +2,7 @@ import { normalizeBackupAgeDiagnostic } from "./backup-age-attestation.mjs";
 import { captureFailurePath, normalizeCaptureCause } from "../shared/backup-capture-failure.mjs";
 import { awaitOwnedWork } from "./server-child-lifecycle.mjs";
 import { recoveryDesktopSummary } from "./installation-recovery-protocol.mjs";
+import { workPendingReason } from "./prepare-work-pending.mjs";
 import { BACKUP_PROGRESS_MESSAGE, normalizeBackupProgress } from "../shared/backup-progress.mjs";
 
 const fail = code => Object.assign(new Error(code), { code });
@@ -77,8 +78,13 @@ export async function runInstallationRecoveryWorker({ fork, entry, args, env, tr
     // Redacted again here: the worker's record is not trusted to be clean.
     let captureCause=null;try{captureCause=normalizeCaptureCause(result.cause);}catch{/* Log detail never changes the result. */}
     const path=captureFailurePath(result.path);
-    throw Object.assign(fail(code),(process.platform==="win32"||code==="AGE_PROCESS_CLOSE_UNCONFIRMED")&&typeof result.retainedDirectory==="string"&&result.retainedDirectory.length<=8192?{retainedDirectory:result.retainedDirectory}:{},backupAgeAttestation?{backupAgeAttestation}:{},captureCause?{captureCause}:{},path?{path}:{});
+    const reason=code==="DOWNGRADE_WORK_PENDING"?workPendingReason(result.reason):undefined;
+    throw Object.assign(fail(code),reason?{reason}:{},(process.platform==="win32"||code==="AGE_PROCESS_CLOSE_UNCONFIRMED")&&typeof result.retainedDirectory==="string"&&result.retainedDirectory.length<=8192?{retainedDirectory:result.retainedDirectory}:{},backupAgeAttestation?{backupAgeAttestation}:{},captureCause?{captureCause}:{},path?{path}:{});
   }
-  if (result.operation !== args[0]) throw fail("INVALID_RECOVERY_RESULT");
+  // memory-downgrade --to 14 is the 1.0.25 step back to 1.0.24 and answers as memory-step-back; any other answer to it is refused
+  const expected = args[0] === "memory-downgrade" && args[3] === "--to" && args[4] === "14" ? "memory-step-back" : args[0];
+  if (result.operation !== expected) throw fail("INVALID_RECOVERY_RESULT");
+  // a downgrade answers for the version it was asked for: a 1.0.2 prepare (--to 10) never reads a --to 13 answer as done, nor the reverse
+  if (expected === "memory-downgrade" && (args[3] !== "--to" || result.to !== Number(args[4]))) throw fail("INVALID_RECOVERY_RESULT");
   try { return recoveryDesktopSummary(result); } catch { throw fail("INVALID_RECOVERY_RESULT"); }
 }

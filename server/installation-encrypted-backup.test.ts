@@ -63,8 +63,8 @@ it.skipIf(!rawAgeHost)("captures raw fidelity and safe recovery in one encrypted
 },20000);
 
 it.skipIf(!rawAgeHost).each([
-  { mode: "Search Off", source: { provider: "off", readEnabled: true }, recovered: { provider: "off", readEnabled: true } },
-  { mode: "page reading Off", source: { provider: "engine", readEnabled: false }, recovered: { readEnabled: false } },
+  { mode: "Search Off", source: { provider: "off", readEnabled: true }, recovered: { webSearch: { provider: "off" }, webRead: { enabled: true } } },
+  { mode: "page reading Off", source: { provider: "engine", readEnabled: false }, recovered: { webSearch: undefined, webRead: { enabled: false } } },
 ])("keeps $mode after encrypted restore and engine setup", async ({ source, recovered }) => {
   const f = backupFixture();
   const target = join(f.parent, "restored");
@@ -126,10 +126,15 @@ it.skipIf(!rawAgeHost).each([
     expect(hits).toBe(0);
     const config = await (await api("/api/config", "GET")).json();
     expect(config).toMatchObject({ webSearch: { readEnabled: false } });
-    expect(JSON.parse(readFileSync(join(target, "config.json"), "utf8")).webSearch).toEqual(recovered);
+    // v1.0.20 rollback: nothing but provider and keys may sit in the strict webSearch section; the reading switch is top-level webRead
+    const restored = JSON.parse(readFileSync(join(target, "config.json"), "utf8"));
+    expect(restored.webSearch).toEqual(recovered.webSearch);
+    expect(restored.webRead).toEqual(recovered.webRead);
     const inspected = await inspectEncryptedInstallationBackup(archive, f.parent, keys);
     try {
-      expect(JSON.parse(readFileSync(join(inspected.stateDirectory, "recovery", "config.json"), "utf8")).webSearch).toEqual(recovered);
+      const recoveredConfig = JSON.parse(readFileSync(join(inspected.stateDirectory, "recovery", "config.json"), "utf8"));
+      expect(recoveredConfig.webSearch).toEqual(recovered.webSearch);
+      expect(recoveredConfig.webRead).toEqual(recovered.webRead);
     } finally {
       removeTempDirSync(inspected.directory);
     }

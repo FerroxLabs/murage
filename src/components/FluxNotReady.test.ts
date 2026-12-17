@@ -13,11 +13,17 @@ const { ProviderErrorCard } = await import("./ProviderErrorCard");
 const { FLUX_NOT_READY_COPY } = await import("../../shared/provider-error");
 
 const APPROVED = "Your Flux credit is still getting ready. Try again in a minute; if it keeps happening, we've been told and are on it.";
+const REFUSED = "The AI service refused this request and didn't say why. Your message is kept. Try again.";
 const BANNED = /BYOK|bring-your-own-key|Provider settings|Provider payment or account access required|HTTP 40[123]|API key|billing|add credit|–|—/i;
 const text = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ").trim();
 afterEach(() => { cloud.on = false; return setLocale("en"); });
 
 describe("Flux refusals on a Cloud home", () => {
+  it("H95: the chat error row takes the server's refused-without-a-reason line as a Cloud Flux line (copy-only card, Try again)", async () => {
+    const { isCloudFluxLine } = await import("../../shared/provider-error");
+    expect(isCloudFluxLine(REFUSED)).toBe(true);
+    expect(isCloudFluxLine(`${REFUSED} Check your key.`)).toBe(false);
+  });
   it("the shared line is the approved copy, word for word", () => { expect(FLUX_NOT_READY_COPY).toBe(APPROVED); });
   for (const status of [402, 401, 403]) {
     const kind = status === 402 ? "payment" : status === 401 ? "authentication" : "permission";
@@ -25,12 +31,22 @@ describe("Flux refusals on a Cloud home", () => {
       await setLocale("en");
       cloud.on = true;
       const html = renderToStaticMarkup(createElement(ProviderErrorCard, { info: { kind, httpStatus: status, provider: "flux-router" } as never, details: `Fuigo HTTP ${status}: Provider settings`, onOpenProviderSettings: () => {} }));
-      expect(text(html)).toBe(APPROVED);
+      // H95 (MAIN-RULING :22563): a 401/403 gave no reason, so the service refused, Try again; "credit is getting ready" is a 402's.
+      expect(text(html)).toBe(status === 402 ? APPROVED : REFUSED);
       expect(html).not.toMatch(BANNED);
       expect(html).not.toContain("<details");
       expect(html).not.toContain("<a ");
     });
   }
+  it("H95: the chat's error row renders the server's refused line as the Cloud card with Try again, no key, no settings", async () => {
+    await setLocale("en");
+    cloud.on = true;
+    const { ErrorRow } = await import("./ChatView");
+    const html = renderToStaticMarkup(createElement(ErrorRow, { message: REFUSED, details: "Fuigo HTTP 401", onRetry: () => {}, onOpenProviderSettings: () => {} }));
+    expect(html).toContain("data-flux-not-ready");
+    expect(text(html)).toBe(`${REFUSED} Retry`);
+    expect(html).not.toMatch(/key|fluxrouter|Provider settings|<details/i);
+  });
   it("the chat error row hands a server-worded Flux line to the card alone, on a Cloud home only (ChatView renders in a browser, so this reads the source)", () => {
     const source = readFileSync(new URL("./ChatView.tsx", import.meta.url), "utf8");
     expect(source).toContain("if (isCloudHome() && isCloudFluxLine(message)) return <FluxNotReadyCard");
