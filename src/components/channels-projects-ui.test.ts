@@ -26,13 +26,11 @@ const read = (file: string) => readFileSync(fileURLToPath(new URL(file, import.m
 const GROUP_VIEW = read("./GroupView.tsx");
 const SIDEBAR = read("./Sidebar.tsx");
 const DETAILS = read("./ChannelDetailsPanel.tsx");
-const PROJECT_HOME = read("./ProjectHome.tsx");
 
 const LANE_FILES: Array<[string, string]> = [
   ["GroupView.tsx", GROUP_VIEW],
   ["Sidebar.tsx", SIDEBAR],
   ["ChannelDetailsPanel.tsx", DETAILS],
-  ["ProjectHome.tsx", PROJECT_HOME],
 ];
 
 /** Prose inside a string literal or between JSX tags — what a person reads.
@@ -167,18 +165,9 @@ describe("the details panel", () => {
   });
 });
 
-describe("a project's home", () => {
-  it("states the goal and the status, and nothing else is the headline", () => {
-    // The headings come from the en catalogue, so the page can be translated.
-    expect(PROJECT_HOME).toContain('t("projects.home.goalHeading")');
-    expect(PROJECT_HOME).toContain('t("projects.home.statusHeading")');
-    expect(en["projects.home.goalHeading"]).toBe("What this is for");
-    expect(en["projects.home.statusHeading"]).toBe("How it is going");
-    // The word and its note are read through the catalogue; the English table in shared/ stays the server's.
-    expect(PROJECT_HOME).toContain("channelProjectStatusLabel(project.status)");
-    expect(PROJECT_HOME).toContain("channelProjectStatusNote(project.status)");
-  });
-
+// The old project home (ProjectHome.tsx) is deleted (1.0.26 ledger P02, D6); the project page replaces it and is
+// witnessed in project-page-1026.dom.test.ts (W1, W8). The status words and timing line stay in lib/channel-surface.
+describe("a project's status words", () => {
   it("has a plain line under every status word, so the word is never the only clue", () => {
     for (const status of CHANNEL_PROJECT_STATUSES) {
       expect(PROJECT_STATUS_NOTES[status].length).toBeGreaterThan(0);
@@ -194,12 +183,6 @@ describe("a project's home", () => {
     const finished = Date.UTC(2026, 4, 9, 12);
     expect(projectTimingLine({ startedAt: started })).toMatch(/^Started .+\.$/);
     expect(projectTimingLine({ startedAt: started, completedAt: finished })).toMatch(/^Started .+\. Finished .+\.$/);
-  });
-
-  it("is a second view of the same channel, not a second chat", () => {
-    expect(GROUP_VIEW).toContain('tab === "overview" ? "Overview" : "Chat"');
-    expect(GROUP_VIEW).toContain('activeTab === "chat"');
-    expect(GROUP_VIEW).toContain("<ProjectHome");
   });
 });
 

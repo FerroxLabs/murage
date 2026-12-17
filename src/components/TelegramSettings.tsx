@@ -1,11 +1,38 @@
-import { useEffect, useRef, useState } from "react";
-import { api } from "@/state/store";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { api, useStoreActionsIfAny } from "@/state/store";
+import { endPairingNote } from "@/lib/telegram-end-pairing";
 import { shouldPollTelegramStatus, telegramAutoPairPlan, telegramHealthLabel, telegramStatusFrom, type TelegramStatus } from "@/lib/telegram-status";
 import { copyTextOrThrow } from "@/lib/copy-text";
 import type { SettingsMode } from "@/lib/settings-mode";
 import { HowThisWorks, SetupArea } from "./SettingsPrimitives";
 
 interface PairCode { code: string; expiresAt: number; username?: string; botIdentityId: string }
+
+const setupFailed = "Telegram setup could not be completed. Check the token and connection, then refresh or try again.";
+
+interface TokenDraft { token: string; saving: boolean; failed: boolean; pair: PairCode | null }
+
+function createTokenDraft() {
+  let value: TokenDraft = { token: "", saving: false, failed: false, pair: null };
+  const listeners = new Set<() => void>();
+  const update = (next: Partial<TokenDraft>) => {
+    value = { ...value, ...next };
+    for (const listener of listeners) listener();
+  };
+  return {
+    read: () => value,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    update,
+    write: (token: string, saving = false) => update({ token, saving, failed: false }),
+  };
+}
+
+// Keep the credential draft, a failed save and the pairing code in memory for this Settings store's lifetime,
+// so a save that ends after Settings left and came back shows its outcome on the page now open.
+const settingsDrafts = new WeakMap<object, ReturnType<typeof createTokenDraft>>();
 
 /** SIMPLE-COPY 1 and 9 B6: the sentences Simple moves off the card, word for word, as a pure component so every branch
  *  can be rendered on its own. (a) to (d) always; (e) once paired; (f) while a rejected token can be replaced. */
@@ -22,15 +49,27 @@ export function TelegramHowThisWorks({ configured, paired, replaceable }: { conf
 
 export function TelegramSettings({ mode }: { mode?: SettingsMode } = {}) {
   const [status, setStatus] = useState<TelegramStatus | null>(null);
-  const [token, setToken] = useState("");
-  const [pair, setPair] = useState<PairCode | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
+  const piped = mode !== undefined;
+  const storeActions = useStoreActionsIfAny();
+  const owner = piped ? storeActions?.dispatch : undefined;
+  const draft = useMemo(() => {
+    const current = owner && settingsDrafts.get(owner);
+    if (current) return current;
+    const created = createTokenDraft();
+    if (owner) settingsDrafts.set(owner, created);
+    return created;
+  }, [owner]);
+  const { token, saving, failed, pair } = useSyncExternalStore(draft.subscribe, draft.read, draft.read);
+  const setPair = (next: PairCode | null) => draft.update({ pair: next });
+  const [localBusy, setBusy] = useState<string | null>(null);
+  const busy = localBusy ?? (saving ? "save" : null);
   const [error, setError] = useState<string | null>(null);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [now, setNow] = useState(Date.now);
   const gate = useRef(false);
   const actionVersion = useRef(0);
+  const refreshAfterSave = useRef(saving);
   const applyStatus = (next: TelegramStatus, version: number) => {
     if (version !== actionVersion.current) return false;
     setStatus(next); if (next.paired) setPair(null); setRefreshError(null);
@@ -39,10 +78,17 @@ export function TelegramSettings({ mode }: { mode?: SettingsMode } = {}) {
   const refresh = async (version: number) => { const next = telegramStatusFrom(await api("/api/telegram/status")); applyStatus(next, version); return next; };
   const run = async (action: string, work: (version: number) => Promise<unknown>) => {
     if (gate.current) return; gate.current = true; const version = ++actionVersion.current; setBusy(action); setError(null); setNotice(null);
-    try { await work(version); } catch { if (version === actionVersion.current) setError("Telegram setup could not be completed. Check the token and connection, then refresh or try again."); }
+    if (action !== "load") draft.update({ failed: false });
+    try { await work(version); } catch { if (version === actionVersion.current) setError(setupFailed); }
     finally { gate.current = false; setBusy(null); }
   };
-  useEffect(() => { void run("refresh", refresh); }, []);
+  useEffect(() => { void run("load", refresh); }, []);
+  useEffect(() => {
+    if (saving && localBusy !== "save") refreshAfterSave.current = true;
+    if (saving || localBusy || !refreshAfterSave.current) return;
+    refreshAfterSave.current = false;
+    void run("load", refresh);
+  }, [saving, localBusy]);
   const expiresAt = pair?.expiresAt ?? status?.pairingExpiresAt;
   const expired = !status?.paired && Boolean(status?.pairingExpired || (expiresAt && expiresAt <= now));
   const waiting = Boolean(status && !["retry", "blocked", "pair-required"].includes(status.resumeState ?? "") && !status.paired && !expired && (pair || status.pending || status.enabled || status.connecting));
@@ -86,19 +132,35 @@ export function TelegramSettings({ mode }: { mode?: SettingsMode } = {}) {
   }, [status, busy, linked]);
   const save = () => run("save", async version => {
     if (tokenLocked) throw new Error("Revoke first");
+    const { token, saving } = draft.read();
+    if (saving || !token.trim()) return;
+    draft.write(token, true);
+    let submitted = false, saveFailed = false;
     try {
       if (window.muragebox?.setCredential) await window.muragebox.setCredential("telegramBotToken", token.trim());
       else await api("/api/config", { method: "PUT", body: JSON.stringify({ telegram: { botToken: token.trim() } }) });
-    } catch (error) { if (replaceable) await refresh(version).catch(() => {}); throw error; } // the server puts the refusal reason in resumeMessage
-    setToken(""); const saved = await refresh(version);
-    if (version !== actionVersion.current) return;
-    if (replaceable) { setNotice("Token replaced. Reconnecting with your saved pairing."); return; }
-    // Ten jobs (job 7): a first token goes straight on to the pairing code; the owner never presses a second button
-    // for the step that always comes next. Only when nothing is linked yet; a pairing failure shows the usual error.
-    // An expired code left from an earlier try is revoked first, as Pair with Chief does.
-    const plan = telegramAutoPairPlan(saved, Date.now());
-    if (plan.pair) await pairWork(version, plan.revokeFirst);
-    else setNotice("Token saved. Pairing has not started.");
+      submitted = true;
+      draft.write("", true);
+      const saved = await refresh(version);
+      if (version !== actionVersion.current) return;
+      if (replaceable) { setNotice("Token replaced. Reconnecting with your saved pairing."); return; }
+      // The first save goes straight to the next pairing code, revoking an expired code first.
+      const plan = telegramAutoPairPlan(saved, Date.now());
+      if (plan.pair) await pairWork(version, plan.revokeFirst);
+      else setNotice("Token saved. Pairing has not started.");
+    } catch (error) {
+      saveFailed = true;
+      if (!submitted && replaceable) await refresh(version).catch(() => {});
+      throw error;
+    } finally { draft.update({ token: submitted ? "" : token, saving: false, failed: saveFailed }); }
+  });
+  // SU09: the saved token can be removed, not only replaced (an empty value deletes it). Revoke first while connected.
+  const clearToken = () => run("clear", async version => {
+    if (linked) throw new Error("Revoke first");
+    if (window.muragebox?.setCredential) await window.muragebox.setCredential("telegramBotToken", "");
+    else await api("/api/config", { method: "PUT", body: JSON.stringify({ telegram: { botToken: "" } }) });
+    await refresh(version);
+    if (version === actionVersion.current) setNotice("Saved token cleared.");
   });
   const pairWork = async (version: number, revokeFirst: boolean) => {
     if (revokeFirst) { await api("/api/telegram/revoke", { method: "POST", body: "{}" }); setPair(null); }
@@ -110,22 +172,24 @@ export function TelegramSettings({ mode }: { mode?: SettingsMode } = {}) {
   const startPair = () => run("pair", version => pairWork(version, expired));
   const username = pair?.username && /^[A-Za-z0-9_]{5,32}$/.test(pair.username) ? pair.username : null;
   // SIMPLE-COPY: no `mode` prop renders today's card exactly (standalone mounts, first-run). The Settings pages pass `mode`.
-  const piped = mode !== undefined;
   const simple = mode === "simple";
   const botFather = <a href="https://t.me/BotFather" target="_blank" rel="noreferrer" className="text-accent underline">BotFather</a>;
   const tokenField = <label className="mt-3 block text-[12px] text-ink-secondary">Bot token
-    <input ref={tokenInput} data-setting-control="telegram-settings-title" type="password" autoComplete="off" placeholder={status?.configured ? "Token saved" : "Paste your bot token"} value={token} disabled={Boolean(busy) || tokenLocked} onChange={event => setToken(event.target.value)}
+    <input ref={tokenInput} data-setting-control="telegram-settings-title" type="password" autoComplete="off" placeholder={status?.configured ? "Token saved" : "Paste your bot token"} value={token} disabled={Boolean(busy) || tokenLocked} onChange={event => draft.write(event.target.value)}
       className="mt-1 w-full rounded-lg border border-hairline/40 bg-inset px-3 py-2 text-[13px] text-ink disabled:opacity-50" />
   </label>;
   const refreshButton = <button type="button" disabled={Boolean(busy)} onClick={() => void run("refresh", refresh)} className="rounded-lg border border-hairline/40 px-3 py-2 text-[12px] text-ink disabled:opacity-50">Refresh status</button>;
   const saveButton = <button type="button" disabled={Boolean(busy) || tokenLocked || !status || !token.trim()} onClick={() => void save()} className="rounded-lg bg-control px-3 py-2 text-[12px] text-ink disabled:opacity-50">{busy === "save" ? "Saving…" : replaceable ? "Replace token" : "Save token"}</button>;
+  const clearButton = status?.configured && !linked && <button type="button" data-testid="telegram-clear-token" disabled={Boolean(busy)} onClick={() => void clearToken()} className="rounded-lg border border-hairline/40 px-3 py-2 text-[12px] text-danger disabled:opacity-50">{busy === "clear" ? "Clearing…" : "Clear saved token"}</button>;
+  const cancelDraft = piped && token && <button type="button" disabled={Boolean(busy)} onClick={() => draft.write("")} className="rounded-lg border border-hairline/40 px-3 py-2 text-[12px] text-ink disabled:opacity-50">Cancel draft</button>;
   const lockedLine = tokenLocked && <p className="mt-1 text-[12px] text-ink-secondary">Revoke the connection before changing its token.</p>;
   const replaceLine = replaceable && <p className="mt-1 text-[12px] text-ink-secondary">{piped ? "Paste a new token for the same bot. Your pairing is kept." : "Paste a new token for the same bot from BotFather. Your pairing and owner link are kept. A token for a different bot is refused."}</p>;
-  const pairButtons = <div className="mt-3 flex flex-wrap gap-2">
+  const pairButtons = <><div className="mt-3 flex flex-wrap gap-2">
     <button type="button" disabled={Boolean(busy) || !status?.configured || (Boolean(linked) && !expired)} onClick={() => void startPair()} className="rounded-lg bg-accent px-3 py-2 text-[12px] text-accent-ink disabled:opacity-50">{busy === "pair" ? "Pairing…" : expired ? "Create new pairing code" : "Pair with Chief"}</button>
     {refreshButton}
     <button type="button" disabled={Boolean(busy) || (!linked && !pair)} onClick={() => void run("revoke", async version => { await api("/api/telegram/revoke", { method: "POST", body: "{}" }); if (version !== actionVersion.current) return; setPair(null); await refresh(version); if (version === actionVersion.current) setNotice("Telegram connection revoked."); })} className="rounded-lg px-3 py-2 text-[12px] text-danger disabled:opacity-50">Revoke</button>
-  </div>;
+  </div>
+    {linked && <p className="mt-2 text-[12px] text-ink-secondary">{endPairingNote(status)}</p>}</>;
   const codeBox = pair && !expired && <div className="mt-3 rounded-lg bg-inset p-3 text-[12px] text-ink">
     <p>Send this command to your Telegram bot:</p><code className="mt-2 block break-all select-all">/pair {pair.code}</code>
     <button type="button" className="mt-2 rounded-lg border border-hairline/40 px-3 py-2" onClick={() => void run("copy", async () => { await copyTextOrThrow(`/pair ${pair.code}`); setNotice("Pairing command copied."); })} disabled={Boolean(busy)}>Copy pairing command</button>
@@ -140,7 +204,7 @@ export function TelegramSettings({ mode }: { mode?: SettingsMode } = {}) {
     {(status?.uncertain ?? 0) > 0 && <p role="alert" className="mt-2 text-[12px] text-warning">A message delivery is uncertain. Check Telegram before sending it again.</p>}
     {(status?.rejected ?? 0) > 0 && <p role="alert" className="mt-2 text-[12px] text-danger">A message could not be delivered. It will not be retried automatically.</p>}
     {status?.deliveryRetryAt && <p role="status" className="mt-2 text-[12px] text-ink-secondary">A reply is queued for a scheduled delivery retry.</p>}
-    {(error || refreshError || status?.error) && <p role="alert" className="mt-2 text-[12px] text-danger">{error ?? refreshError ?? "Telegram reported a connection problem. Refresh status or review your setup."}</p>}
+    {(error || failed || refreshError || status?.error) && <p role="alert" className="mt-2 text-[12px] text-danger">{error ?? (failed ? setupFailed : null) ?? refreshError ?? "Telegram reported a connection problem. Refresh status or review your setup."}</p>}
     {notice && <p role="status" className="mt-2 text-[12px] text-ink-secondary">{notice}</p>}
   </>;
   if (!piped) return <section aria-labelledby="telegram-settings-name" className="rounded-xl border border-hairline/40 bg-card p-4">
@@ -154,7 +218,7 @@ export function TelegramSettings({ mode }: { mode?: SettingsMode } = {}) {
     {tokenField}
     {lockedLine}
     {replaceLine}
-    <div className="mt-3 flex flex-wrap gap-2">{saveButton}</div>
+    <div className="mt-3 flex flex-wrap gap-2">{saveButton}{clearButton}</div>
     <h4 className="mt-4 text-[13px] font-medium text-ink">3. Pair with your Chief</h4>
     <p className="mt-1 text-[12px] text-ink-secondary">Create a code, then send the command below to your new bot in a private Telegram chat.</p>
     {pairButtons}
@@ -174,7 +238,7 @@ export function TelegramSettings({ mode }: { mode?: SettingsMode } = {}) {
         {tokenField}
         {lockedLine}
         {replaceLine}
-        <div className="mt-3 flex flex-wrap gap-2">{saveButton}</div>
+        <div className="mt-3 flex flex-wrap gap-2">{saveButton}{cancelDraft}{clearButton}</div>
         <h4 className="mt-4 text-[13px] font-medium text-ink">Pair with your Chief</h4>
         {pairButtons}
         {codeBox}
@@ -182,7 +246,7 @@ export function TelegramSettings({ mode }: { mode?: SettingsMode } = {}) {
     </> : <>
       <p className="mt-3 text-[12px] text-ink-secondary">Get a token: in Telegram, open {botFather} and send <code>/newbot</code>.</p>
       {tokenField}
-      <div className="mt-3 flex flex-wrap gap-2">{saveButton}{refreshButton}</div>
+      <div className="mt-3 flex flex-wrap gap-2">{saveButton}{cancelDraft}{clearButton}{refreshButton}</div>
     </>) : <>
       <h4 className="mt-4 text-[13px] font-medium text-ink">1. Create a Telegram bot</h4>
       <p className="mt-1 text-[12px] text-ink-secondary">In Telegram, open {botFather}, send <code>/newbot</code> and copy the token.</p>
@@ -190,7 +254,7 @@ export function TelegramSettings({ mode }: { mode?: SettingsMode } = {}) {
       {tokenField}
       {lockedLine}
       {replaceLine}
-      <div className="mt-3 flex flex-wrap gap-2">{saveButton}</div>
+      <div className="mt-3 flex flex-wrap gap-2">{saveButton}{cancelDraft}{clearButton}</div>
       <h4 className="mt-4 text-[13px] font-medium text-ink">3. Pair with your Chief</h4>
       {pairButtons}
       {codeBox}

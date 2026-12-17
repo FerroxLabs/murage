@@ -57,6 +57,7 @@ import { LazyBoundary, retryableLazy } from "@/components/LazyBoundary";
 import { useTodayView } from "./use-today-view";
 import { TodayViewSwitch } from "./TodayViewSwitch";
 import { PendingJobsLine } from "./PendingJobsLine";
+import { StarHeroCard } from "./StarHeroCard";
 
 // Detailed only: out of the first paint.
 const SpendCardChunk = retryableLazy(() => import("./SpendCard").then((module) => ({ default: module.SpendCard })));
@@ -211,7 +212,8 @@ export function TodayView({ needs, health, firstRun, chiefBotId, remote }: Today
   const timeline = useMemo(() => dayTimeline(state.routines, now), [state.routines, now]);
   const decideOwed = needs.split ? Math.max(0, needs.split.approvals + needs.split.questions - ((needs.rows?.length ?? 0) - kept.rows.length)) : 0;
   const firstToday = timeline.rows[0];
-  const lead = model.firstRun ? "" : leadSentence(leadLine({
+  // H105: "Nothing ran yet today" is a claim about the routine runs: no lead until /api/routines has answered once
+  const lead = model.firstRun || state.routinesLoaded !== true ? "" : leadSentence(leadLine({
     ran: routinesRanToday(state.routineRuns, new Date(now)),
     look: needsShown ? lines.look : 0,
     decide: needsShown ? Math.max(lines.decide, decideOwed) : 0,
@@ -276,7 +278,7 @@ export function TodayView({ needs, health, firstRun, chiefBotId, remote }: Today
       quickAnswer={todayQuickAnswer} onAnswered={(line) => setAnswered((current) => new Set(current).add(line.id))}
       said={said} onSaid={(line, text) => setSaid((current) => (current[line.id] === text ? current : { ...current, [line.id]: text }))} />
   );
-  const yourDay = <YourDay timeline={timeline} now={now} botNames={botNames} chiefName={chiefName} onOpenRoutines={nav.openRoutines} />;
+  const yourDay = <YourDay timeline={timeline} now={now} botNames={botNames} chiefName={chiefName} onOpenRoutines={nav.openRoutines} loaded={state.routinesLoaded === true} />;
   const workingCard = (
     <TodayCard id="today-working" title={t("ux.l2a.working.title")}>
       <WorkingNowCard items={working} now={now} nextLine={nextLine} onWatch={watch} onStop={stop} />
@@ -293,7 +295,7 @@ export function TodayView({ needs, health, firstRun, chiefBotId, remote }: Today
     day: { node: yourDay, className: needsBlock ? undefined : "md:col-span-2" },
     routines: { node: lazyBlock(RoutinesLineChunk.retry, <RoutinesLineChunk.Component routines={state.routines} runs={state.routineRuns} now={now} />), className: "self-end" },
     working: { node: workingCard },
-    done: { node: lazyBlock(DoneDetailedChunk.retry, <DoneDetailedChunk.Component rows={model.done} runs={state.routineRuns} bots={state.bots} instances={state.instances} onOpen={openDone} onOpenResults={() => nav.showNeedsYou("results")} />) },
+    done: { node: lazyBlock(DoneDetailedChunk.retry, <DoneDetailedChunk.Component rows={model.done} runs={state.routineRuns} bots={state.bots} instances={state.instances} onOpen={openDone} onOpenResults={() => nav.showNeedsYou("results")} loaded={state.routinesLoaded === true} />) },
   } : null;
 
   return (
@@ -326,6 +328,8 @@ export function TodayView({ needs, health, firstRun, chiefBotId, remote }: Today
           </div>
         ) : (
           <>
+            {/* The star ask's founder note (C): desktop only, after the 3rd good task on day 3+, until starred or closed. */}
+            {!remote && <div className="mt-5 empty:hidden"><StarHeroCard /></div>}
             {/* UX L7 part 2: the once-only alerts card, phone door only, first on the page. */}
             {remote && <div className="mt-5 empty:hidden md:hidden"><LazyBoundary inline onRetry={PhoneAlertsCard.retry}><Suspense fallback={null}><PhoneAlertsCard.Component /></Suspense></LazyBoundary></div>}
             {tellBot && (
@@ -352,7 +356,7 @@ export function TodayView({ needs, health, firstRun, chiefBotId, remote }: Today
                 </div>
                 <div className="mt-3 grid gap-3 md:grid-cols-2">
                   {workingCard}
-                  <DoneTodayCard rows={model.done} onOpen={openDone} onOpenResults={() => nav.showNeedsYou("results")} />
+                  <DoneTodayCard rows={model.done} onOpen={openDone} onOpenResults={() => nav.showNeedsYou("results")} loaded={state.routinesLoaded === true} />
                 </div>
               </>
             )}

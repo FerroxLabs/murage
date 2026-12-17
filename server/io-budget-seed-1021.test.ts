@@ -34,7 +34,7 @@ describe("io-budget: named one-time seed budgets", () => {
     expect(over(), "no over-budget line for the minute the views were first built").toEqual([]);
     expect(verdict?.tripped, "the minute did not trip").toBe(false);
     expect(seed(), "the minute that used the seed budget prints one named line").toHaveLength(1);
-    expect(seed()[0]).toMatch(/^\[io-budget\] seed: recall-seed wrote 12\.0 MB \(first build of recall views\): 12\.0 MB under its one-time seed budget, 20\.0 of 32 MB left; judged 0\.4 MB\/min against the budget of 1 without them$/);
+    expect(seed()[0]).toMatch(/^\[io-budget\] seed: recall-seed wrote 12\.0 MB \(first build of recall views\): 12\.0 MB under its one-time seed budget, 20\.0 of 32 MB left; judged 0\.4 MB\/min against the budget of 4 without them$/);
     expect(scales, "no poller was slowed for it").toEqual([]);
     expect(budget.pollScale()).toBe(1);
   });
@@ -45,7 +45,7 @@ describe("io-budget: named one-time seed budgets", () => {
     const verdict = minute(20.2, { "recall-seed": 20 });
     expect(verdict?.tripped, "past the per-process total the minute trips").toBe(true);
     expect(over(), "one over-budget line").toHaveLength(1);
-    expect(over()[0]).toMatch(/^\[io-budget\] writing 18\.2 MB\/min \(budget 1, 2\.0 MB\/min planned not counted\); source: recall-seed/);
+    expect(over()[0]).toMatch(/^\[io-budget\] writing 18\.2 MB\/min \(budget 4, 2\.0 MB\/min planned not counted\); source: recall-seed/);
     expect(seed().at(-1)).toMatch(/recall-seed wrote 20\.0 MB \(first build of recall views\): 2\.0 MB under its one-time seed budget, 0\.0 of 32 MB left/);
     expect(minute(5.1, { "recall-seed": 5 })?.tripped, "nothing is left: every later byte counts").toBe(true);
   });
@@ -54,7 +54,7 @@ describe("io-budget: named one-time seed budgets", () => {
     const verdict = minute(20, { "recall-seed": 12, "recall-build": 8 });
     expect(verdict?.tripped, "8 MB of ordinary rebuilds in the same minute").toBe(true);
     // the line blames the writer that was judged, not the seed source whose bytes were excused
-    expect(over()[0]).toMatch(/^\[io-budget\] writing 8\.0 MB\/min \(budget 1, 12\.0 MB\/min planned not counted\); source: recall-build;/);
+    expect(over()[0]).toMatch(/^\[io-budget\] writing 8\.0 MB\/min \(budget 4, 12\.0 MB\/min planned not counted\); source: recall-build;/);
     expect(verdict?.source, "the deferred source is the judged writer").toBe("recall-build");
     expect(seed()).toHaveLength(1);
   });
@@ -65,13 +65,13 @@ describe("io-budget: named one-time seed budgets", () => {
     expect(named.seed()[0]).toMatch(/^\[io-budget\] seed: search-seed wrote 65\.0 MB \(first search index of existing messages\): 65\.0 MB under its one-time seed budget, 4031\.0 of 4096 MB left/);
     const unnamed = rig();
     expect(unnamed.minute(65.3)?.tripped, "the same minute with no named source").toBe(true);
-    expect(unnamed.over()[0]).toMatch(/^\[io-budget\] writing 65\.3 MB\/min \(budget 1\)/);
+    expect(unnamed.over()[0]).toMatch(/^\[io-budget\] writing 65\.3 MB\/min \(budget 4\)/);
     expect(unnamed.seed()).toEqual([]);
   });
   it("a name that is not a seed source gets no room", () => {
     const { minute, over, seed } = rig();
     expect(minute(12.4, { "recall-build": 12 })?.tripped).toBe(true);
-    expect(over()[0]).toMatch(/^\[io-budget\] writing 12\.4 MB\/min \(budget 1\); source: recall-build/);
+    expect(over()[0]).toMatch(/^\[io-budget\] writing 12\.4 MB\/min \(budget 4\); source: recall-build/);
     expect(seed()).toEqual([]);
   });
 });

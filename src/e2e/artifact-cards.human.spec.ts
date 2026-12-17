@@ -79,6 +79,7 @@ test.beforeAll(async () => {
   try {
     const proof = await (await fetch(fixture.info.url + "/api/desktop-secret")).json() as { secret: string };
     headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
+    await api("/api/config", "PATCH", { features: { fileDisplay: "full" } });
     const bot = (await api("/api/bots", "POST", { name: "Inline cards bot", modelSelection: { instanceId: "verification", model: "sonnet" } })).bot as { id: string; threadId: string };
     // The default workspace root for a new task is its own desk under the bot
     // (server/workspace.ts taskWorkspacePath); the harness resolves it itself.
@@ -184,16 +185,18 @@ for (const width of [390, 1200]) for (const skin of ["light", "dark"]) test(`eve
   await expect(page.frameLocator('iframe[title="Preview Saved html"]').getByText("INLINE1_HTML_RESULT: rendered inside the card.", { exact: true })).toBeVisible();
   await expect(card(page, "html")).toContainText("Protected preview: scripts, external resources and app access are blocked.");
 
-  // The PDF keeps exactly today's buttons and note.
+  // The PDF keeps the compact Open and Download actions.
   const pdf = card(page, "pdf");
   await expect(pdf.locator("[data-artifact-inline]")).toHaveCount(0);
-  await expect(pdf).toContainText("Preview is unavailable for this format. Download to review it.");
+  await expect(pdf.getByRole("button", { name: "Open", exact: true })).toBeVisible();
+  await pdf.locator("summary").click();
   await expect(pdf.getByRole("button", { name: "Download", exact: true })).toBeVisible();
+  await pdf.locator("summary").click();
 
-  // No card offers a Preview that leaves the chat; every card keeps Download and Open here.
+  // Every current file opens in the workspace pane and keeps its Download action.
   await expect(page.getByRole("button", { name: "Preview", exact: true })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Download", exact: true })).toHaveCount(7);
-  await expect(page.getByRole("button", { name: /^Open the working file / })).toHaveCount(7);
+  await expect(page.getByRole("button", { name: "Download", exact: true, includeHidden: true })).toHaveCount(7);
+  await expect(page.locator('[data-pane-action="open-here"]')).toHaveCount(7);
 
   await page.screenshot({ path: testInfo.outputPath(`cards-${width}-${skin}.png`), fullPage: true });
   // A full-page capture does not always paint a sandboxed frame below the

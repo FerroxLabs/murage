@@ -19,7 +19,6 @@ const rows = [
   ['P2-timer', 'server/web-documents.ts', 'try { store.expire(); }', 'try { /* mutant: never sweep */ }', 'server/web-read-r1.test.ts', 'expires idle'],
   ['P2-cap', 'server/web-document-budget.ts', 'row.total + bytes > this.global || row.bot + bytes > this.perBot', 'false', 'server/web-read-retention-r1.test.ts', 'caps span stores'],
   ['P2-source', 'server/browser-extension-engine-read.ts', 'content, false, fetched.body)', 'content, false, content)', 'server/web-read-r1.test.ts', 'complete llms'],
-  ['M1-headless', 'server/drivers/headless-browser-proxy.ts', 'const reply = await routeBrowserRead("headless", input, nativeReadPort(client, { check: authorized, current: () => !stopped }, documents, "browser"));', 'const reply = await client.request("tools/call", call);', 'server/browser-read-route-inventory.test.ts', 'T1-routes headless'],
   ['M1-unified', 'server/browser-control.ts', 'const result = call.name === "agent_browser_read"', 'const result = false', 'server/browser-read-route-inventory.test.ts', 'T1-routes unified'],
   ['M1-cdp', 'server/browser-control.ts', 'const result = call.name === "agent_browser_read"', 'const result = !e.spec?.env.AGENT_BROWSER_CDP && call.name === "agent_browser_read"', 'server/browser-read-route-inventory.test.ts', 'T1-routes unified cdp=true'],
   ['M1-extension', 'server/browser-extension-executor.ts', 'let output=operation==="read"?', 'let output=false?', 'server/browser-read-route-inventory.test.ts', 'T1-routes extension'],

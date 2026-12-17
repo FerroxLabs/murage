@@ -93,7 +93,7 @@ jobs:
       - name: Stage the pinned CUA runtime
         run: pnpm build:cua:linux
       - name: Prove overlay-free X11 input routing
-        # cua-driver 0.55.0 sends foreground input only after a window manager
+        # cua-driver (0.55.0 and later) sends foreground input only after a window manager
         # has made the target window active (_NET_ACTIVE_WINDOW).
         run: dbus-run-session -- xvfb-run -a sh -c 'xfwm4 --compositor=off & sleep 2; exec pnpm smoke:cua-x11-input'
       - name: Build and verify pinned GEPA runtime

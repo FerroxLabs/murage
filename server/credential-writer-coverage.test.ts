@@ -106,6 +106,15 @@ fixtures[3] = async data => {
   await store.save(record);
   await store.savePending({ sessionPublicKey: "session-public", sessionPrivateKey: "session-fixture", assertionPublicKey: "assertion-public", assertionPrivateKey: "assertion-fixture", cpEnvironment: "test", startedAt: 1 });
   await store.saveRevocations([{ ...record, cancelledAt: 2 }]);
+  // Both desktop-grant journals use the already protected Cloud credential directory, including their temporary files.
+  const prodState = { environment: "prod", grants: [], disconnects: [] };
+  await store.desktopGrants.save(prodState);
+  const staging = createCloudHomeStore({ safeStorage, directory: join(data, "cloud-homes-staging"),
+    desktopGrantDirectory: join(data, "cloud-homes"), environment: "staging" });
+  const stagingState = { ...prodState, environment: "staging" };
+  await staging.desktopGrants.save(stagingState);
+  expect(await store.desktopGrants.load()).toEqual(prodState);
+  expect(await staging.desktopGrants.load()).toEqual(stagingState);
 };
 fixtures[4] = async data => {
   // @ts-expect-error Electron JavaScript module has no TypeScript declaration.

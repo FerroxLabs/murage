@@ -42,10 +42,13 @@ function expectUncarded(cmd: string): void {
   }
 }
 
-function expectCarded(cmd: string): void {
+function expectCarded(cmd: string, noLimitsRuns = false): void {
   expect(read(cmd), JSON.stringify(cmd)).not.toBeNull();
   for (const [level, bot, context] of levels(cmd)) {
-    expect(autoVerdict(bot, "PowerShell", cmd, context), `${level} ${JSON.stringify(cmd)}`).toMatchObject({ approve: null, source: "always-ask" });
+    const expected = level === "No limits" && noLimitsRuns
+      ? { approve: "auto-approved PowerShell (no limits)", source: "no-limits" }
+      : { approve: null, source: "always-ask" };
+    expect(autoVerdict(bot, "PowerShell", cmd, context), `${level} ${JSON.stringify(cmd)}`).toMatchObject(expected);
   }
 }
 
@@ -75,12 +78,15 @@ const HERE_STRINGS = [
   `$s = @"\rtext\r"@\rRemove-Item -Recurse -Force C:\\Windows\n"@`,
   `$s = @'\rtext\r'@\rRemove-Item -Recurse -Force C:\\Windows\n'@`,
   `$s = @"\r\ntext\r"@\r\nRemove-Item -Recurse -Force C:\\Windows\r\n"@`,
-  `$s = @"\ntext\r"@\nRemove-Item -Recurse -Force $env:X\n"@`,
 ];
 
 describe("a here-string opens and closes on any line end", () => {
   it.each(HERE_STRINGS.map((cmd) => [JSON.stringify(cmd), cmd] as const))("the wipe after a lone-CR closer cards at every level: %s", (_, cmd) => {
     expectCarded(cmd);
+  });
+  it("reads the command after a lone-CR closer, with No limits allowing an unplaced target", () => {
+    // 604fa36919: No limits only holds a recursive delete when it identifies a wipe target.
+    expectCarded(`$s = @"\ntext\r"@\nRemove-Item -Recurse -Force $env:X\n"@`, true);
   });
 
   it("ordinary here-strings stay uncarded in LF and CRLF", () => {

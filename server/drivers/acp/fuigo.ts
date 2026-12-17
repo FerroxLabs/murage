@@ -40,7 +40,7 @@ import { fuigoConfigOverlay } from "../../flux-memory-headers.ts";
 import { catalogFetchAllowed, noteCatalogResult } from "../../flux-key-health.ts";
 import { isFluxKeyShape } from "../../../electron/provider-connections.mjs";
 import { FLUX_TIERS, mergeFluxCatalog } from "../../flux-surface.ts";
-import { FLUX_OPENAI_BASE } from "../../flux-routing.ts";
+import { FLUX_AUTO_MODEL, FLUX_OPENAI_BASE } from "../../flux-routing.ts";
 import { execCli } from "../../procs.ts";
 import { createAcpDriver, type AcpConfig, type AcpSupport } from "./core.ts";
 import { fuigoToolResultDirs, sessionFolders } from "../../own-tool-results.ts";
@@ -54,6 +54,7 @@ import {
   type LocalHost,
 } from "../local-inject.ts";
 import { quoteToml, readTomlConfigForEdit, removeTomlTables, tomlTables } from "./kimi.ts";
+import { readTomlModelId } from "../../engine-setup-readers/toml.ts";
 import { versionAtLeast } from "../codex-hook.ts";
 import { forceHookGatesOff } from "./hook-gates.ts";
 import { applyFuigoPolicyEnv, checkFuigoPolicyAck, ensureFuigoPolicy, fuigoPolicyErrorText, fuigoPolicyFailure, fuigoPolicyFromEnv, fuigoPolicyMeta, pinFuigoPolicyEnv } from "./fuigo-policy.ts";
@@ -122,6 +123,12 @@ export function scrubFuigoCredentialEnv(
  * after this), and the Cloud launcher checks the value against the image's
  * fuigoAgent egress host.
  */
+/** Fuigo's announcement that its background model catalog fetch landed (fuigo 1.0.50): the session's model list changed. */
+export const FUIGO_MODELS_UPDATE = "_fuigo/models/update";
+/** How long a turn waits for the picked model to be listed (MAIN-RULING H99 SAFE SEQUENCE (5): 20 s; fuigo 1.0.51 announces a list that loads at all within about 10 s of start, a slow Flux list later). */
+export const FUIGO_MODELS_WAIT_MS = 20_000;
+export const FUIGO_MODELS_WAIT_TITLE = "Loading Fuigo's model list";
+
 export const FUIGO_FLUX_BASE_ENV = ["FUIGO_API_BASE_URL", "FUIGO_MODELS_BASE_URL"] as const;
 
 /** Point Fuigo's FluxRouter provider at FLUX_OPENAI_BASE (in place), every casing of the names replaced. */
@@ -179,6 +186,10 @@ export const FUIGO_SUBAGENTS_OFF = { FUIGO_SUBAGENTS: "0" } as const;
  */
 export const FUIGO_AGENT_SPAWNS_OFF = { FUIGO_WORKFLOWS: "0", FUIGO_SCHEDULER_BACKGROUND_LOOPS: "0", FUIGO_GOAL: "0" } as const;
 
+/** H96 ADDITION 2: Fuigo's tool that messages a running sub-agent is removed. The env beats the owner's Fuigo config file;
+ *  Murage never uses the tool. The Cloud launcher pins the same value (ENGINE_ENV_PIN fuigoAgent). */
+export const FUIGO_ACTIVE_AGENT_MESSAGES_OFF = { FUIGO_ACTIVE_AGENT_MESSAGES: "0" } as const;
+
 /** Every name Murage pins on a Fuigo bot turn's env, last, over any inherited value. */
 /** Fuigo's own 30 minute limit on ask_user_question off: the owner's answer or Stop ends a question card, and Murage's
  *  note ends one on a turn nobody is at. Read in fuigo-shell toolset.rs at 1.0.32 and 1.0.37: env outranks user and
@@ -203,7 +214,39 @@ export const FUIGO_RETRY_PINS = { FUIGO_MAX_RETRIES: "3", FUIGO_CONNECT_TIMEOUT_
  *  (fuigo-silence.ts). The Cloud launcher pins the same value (ENGINE_ENV_PIN fuigoAgent). */
 export const FUIGO_COMPACTION_PINS = { FUIGO_COMPACTION_WALL_CLOCK_SECS: "300" } as const;
 
-export const FUIGO_TURN_PINS = { ...FUIGO_MODEL_REFRESH_OFF, ...FUIGO_SUBAGENTS_OFF, ...FUIGO_AGENT_SPAWNS_OFF, ...FUIGO_ASK_CLOCK_OFF, ...FUIGO_ENVRC_OFF, ...FUIGO_RETRY_PINS, ...FUIGO_COMPACTION_PINS } as const;
+/** No telemetry: Fuigo's own telemetry and error reporting stay off on every bot turn, whatever the owner's shell exports.
+ *  Fuigo 1.0.50 reads FUIGO_TELEMETRY_ENABLED and turns both off for any NON-EMPTY DISABLE_TELEMETRY or
+ *  DISABLE_ERROR_REPORTING (an empty one leaves them on), so each is pinned to a non-empty value. */
+export const FUIGO_TELEMETRY_OFF = { FUIGO_TELEMETRY_ENABLED: "false", DISABLE_TELEMETRY: "1", DISABLE_ERROR_REPORTING: "1" } as const;
+
+/** H96: Fuigo's own turn summary off. After every successful turn Fuigo makes a second full-context model call to write a
+ *  recap for its own dashboard (fuigo-shell turn_summary.rs, request id `fuigo-turn-summary-`), plus a title refresh
+ *  around turns 3 and 6 (`fuigo-title-refresh-`), all billed to the owner. Murage reads neither (core.ts
+ *  TRAILING_FRAME_UPDATES / METADATA_FRAME_UPDATES only let the frames through a parked process). The first-prompt title is
+ *  a separate call and stays. FUIGO_TURN_SUMMARY switches the recap off (read by 1.0.20 through 1.0.51), FUIGO_TITLE_REFRESH
+ *  the title refresh (MAIN-RULING H96 22:05Z). A default, not a pin: an owner who sets a name on the engine's environment
+ *  keeps it. The Cloud launcher pins the same value (ENGINE_ENV_PIN fuigoAgent), where it always wins. */
+export const FUIGO_TURN_SUMMARY_OFF = { FUIGO_TURN_SUMMARY: "0", FUIGO_TITLE_REFRESH: "0" } as const;
+
+/** H132: Fuigo's own picture tools off (image_gen, image_edit; FUIGO_VIDEO_GEN covers image_to_video and
+ *  reference_to_video), so pictures go through Murage's own generate_image with its card and Images setting. The four
+ *  definitions are 7251 bytes of every model request. Read by 1.0.50 and 1.0.51. A default, not a pin: an owner who sets
+ *  a name on the engine's environment keeps it, and such a call asks below No limits (auto-approve.ts). */
+export const FUIGO_PICTURE_TOOLS_OFF = { FUIGO_IMAGE_GEN: "0", FUIGO_IMAGE_EDIT: "0", FUIGO_VIDEO_GEN: "0" } as const;
+
+/** Each name is defaulted on its own: an owner who sets one keeps it, the others still default to 0. FUIGO_TITLE_REFRESH is
+ *  Fuigo 1.0.50's own switch for the early-session title refresh (features.title_refresh), separate from the recap. */
+export function defaultFuigoOff(env: Record<string, string | undefined>, values: Record<string, string>, platform: NodeJS.Platform = process.platform): void {
+  for (const [key, value] of Object.entries(values)) {
+    const set = Object.keys(env).some((name) => env[name] !== undefined && (platform === "win32" ? name.toUpperCase() === key : name === key));
+    if (!set) env[key] = value;
+  }
+}
+export function defaultFuigoTurnSummaryOff(env: Record<string, string | undefined>, platform: NodeJS.Platform = process.platform): void {
+  defaultFuigoOff(env, FUIGO_TURN_SUMMARY_OFF, platform);
+}
+
+export const FUIGO_TURN_PINS = { ...FUIGO_MODEL_REFRESH_OFF, ...FUIGO_SUBAGENTS_OFF, ...FUIGO_AGENT_SPAWNS_OFF, ...FUIGO_ACTIVE_AGENT_MESSAGES_OFF, ...FUIGO_ASK_CLOCK_OFF, ...FUIGO_ENVRC_OFF, ...FUIGO_RETRY_PINS, ...FUIGO_COMPACTION_PINS, ...FUIGO_TELEMETRY_OFF } as const;
 
 /** Fuigo parks a turn on an uncharged 401 and waits for a credential to heal itself (fuigo-shell flags.rs, env "0" forces
  *  it off; sampler_turn.rs park eligibility). With Murage's Flux key on the turn nothing heals while the turn waits, so
@@ -594,6 +637,17 @@ export function ensureFuigoLocalModel(modelId: string, env: Record<string, strin
   return slug;
 }
 
+/** Match the wire id from the pick's explicit Fuigo model entry. */
+function confirmsModel(pick: string, ran: string, env: Record<string, string | undefined> | undefined): boolean {
+  if (pick === FLUX_AUTO_MODEL || !env) return ran === pick;
+  try {
+    const text = readTomlConfigForEdit(join(fuigoHome(env), "config.toml"), env.HOME || env.USERPROFILE || homedir()) ?? "";
+    return (readTomlModelId(text, pick) ?? pick) === ran;
+  } catch {
+    return false;
+  }
+}
+
 /** Spec A3: drop every `[model."murage-local-<server>-…"]` table for a removed server. */
 export function removeFuigoLocalHost(
   host: LocalHost,
@@ -745,21 +799,59 @@ const support: AcpSupport = {
   // post-resolveTurnModel id, i.e. exactly what spawnArgs passed to `-m`.
   // Any failure fails the turn: running the previous model while the picker
   // shows the new one is worse than an error. No pick, nothing sent.
-  async configureSession({ request, sessionId, turn, currentModelId }) {
+  //
+  // H99 SAFE SEQUENCE (MAIN-RULING :23941, measured on the published 1.0.51): a cold engine home (an Automatic launch's
+  // private home, a first sign-in, a fresh process on session/load) has no model catalog until the engine's own fetch lands and
+  // it sends `_fuigo/models/update`. Until then set_model answers -32602, and neither `-m` nor the session answer's
+  // currentModelId says what runs: the prompt runs on flux-auto. As each session opens:
+  //   (2) wait until the pick is listed, in the session answer or an announcement (bounded, one chip, Stop ends it);
+  //   (3) always set_model, also when the session answer already names the pick;
+  //   (4) prompt only when set_model succeeded AND its answer's `_meta.model` is the pick. Success alone proves nothing.
+  // Never listed in time, refused, or answered with another model: today's message, nothing is sent. flux-auto, the model a
+  // cold home runs anyway, waits for nothing (a cold refusal of it is the engine not knowing its list yet).
+  // A `[model.<pick>]` entry can answer with its configured wire id (1.0.51 W17, W18 and the bundled smoke).
+  // MAIN :24296 still requires a successful flux-auto pin to answer with flux-auto.
+  async configureSession({ request, sessionId, turn, sessionModels, awaitModelsUpdate, cancelled, env }) {
     if (!turn.model) return;
-    // A set_model to the model already in force is not silent in the engine
-    // (model-changed, summary and config-options notifications), so skip it.
-    // No reported current model: send anyway, which fails closed.
-    if (currentModelId && currentModelId === turn.model) return;
-    try {
-      await NotModelRequest("ACP catalog probe or session configuration; no session/prompt is submitted", request("session/set_model", { sessionId, modelId: turn.model }));
-    } catch (e) {
+    const pick = turn.model;
+    const refused = (e: unknown) => {
       const detail = (e instanceof Error ? e.message : String(e)).replaceAll("\u2014", ", ");
-      throw new Error(
-        `Fuigo could not switch to the model "${turn.model}" for this conversation (${detail}). ` +
+      return new Error(
+        `Fuigo could not switch to the model "${pick}" for this conversation (${detail}). ` +
           `The turn was not sent, so no other model answered. Try again, or pick a different model.`,
       );
+    };
+    const stopped = () => new Error("The turn was stopped before Fuigo's model list loaded.");
+    const listed = sessionModels.some((m) => m.modelId === pick);
+    if (!listed && pick !== FLUX_AUTO_MODEL && awaitModelsUpdate) {
+      const update = await awaitModelsUpdate(FUIGO_MODELS_WAIT_MS, FUIGO_MODELS_WAIT_TITLE, (u) => u.ids?.includes(pick) === true);
+      if (update === "aborted" || cancelled?.()) throw stopped();
+      // A Flux tier stays selectable on every plan (planpick H145): at the bound the engine answers for it, and only its own
+      // confirmation below lets the prompt go. Any other pick the list never offered: today's message, nothing sent.
+      if (update === null && !FLUX_TIERS.some((tier) => tier.id === pick)) throw refused(new Error(`Fuigo's model list did not offer it within ${FUIGO_MODELS_WAIT_MS / 1000} s`));
     }
+    if (cancelled?.()) throw stopped();
+    let answer: { _meta?: { model?: unknown } } | null | undefined;
+    try {
+      answer = await NotModelRequest("ACP catalog probe or session configuration; no session/prompt is submitted", request("session/set_model", { sessionId, modelId: pick }));
+    } catch (e) {
+      if (cancelled?.()) throw stopped();
+      const err = e as { code?: unknown } | null;
+      // flux-auto while the engine has no catalog yet (the session listed none): the cold engine runs flux-auto, the pick. A refusal
+      // of flux-auto by an engine that already listed models is a real refusal: today's message.
+      if (pick === FLUX_AUTO_MODEL && sessionModels.length === 0 && err?.code === -32602) return;
+      throw refused(e);
+    }
+    if (cancelled?.()) throw stopped();
+    const ran = answer?._meta?.model;
+    const routeModel = turn.providerRoute?.model;
+    const confirmed = typeof ran === "string" && (routeModel !== undefined
+      ? ran === routeModel
+      : confirmsModel(pick, ran, env));
+    if (!confirmed) {
+      throw refused(new Error(`Fuigo answered with the model "${typeof ran === "string" ? ran : "none"}"`));
+    }
+    return ran;
   },
 
   // Fuigo's own enum: None | Minimal | Low | Medium | High | Xhigh | Max
@@ -787,6 +879,10 @@ const support: AcpSupport = {
     }
   },
   nativeSource: "fuigo.acp",
+  // GH22: Fuigo waits 30 s for a handed MCP server to start, then runs the turn without it (1.0.48, real binary: its gate
+  // reason `timeout-30s`, and session/new waits for a starting server meanwhile). Murage's wrapper let the owner's slow
+  // server (100 tools) go at 10 s, the bound sized for the Claude CLI's 15 s, so the engine's discovery found none.
+  mcpStartTimeoutMs: 30_000,
   loginNote: "Fuigo has no credential: add a Flux Router key in App Settings, or run `fuigo login` in a terminal",
 
   // Murage SHIPS this engine (scripts/prepare-fuigo.mjs stages it into
@@ -802,6 +898,7 @@ const support: AcpSupport = {
       win32: "npm install -g fuigo",
     },
     needsNode: true,
+    nodeMinimum: "20",
     // The npm package page, because it is the only URL that provably exists:
     // the registry serves `fuigo@1.0.4` with NO `homepage` and no
     // `repository`, and the Fuigo repo's own README still carries Grok
@@ -893,6 +990,7 @@ const support: AcpSupport = {
    *  once every server (the user's imported ones too) has settled. The core
    *  holds the first prompt for it, bounded (core.ts MCP_READY_WAIT_MS). */
   mcpReadyNotification: "_fuigo/mcp_initialized",
+  modelsUpdateNotification: FUIGO_MODELS_UPDATE,
   mcpProgressNotification: "_fuigo/mcp/init_progress",
   /** Per-server status (fuigo-shell extensions/mcp.rs `fuigo/mcp/list`, sent
    *  with the ACP `_` prefix): read before the prompt for Murage's required servers. */
@@ -988,6 +1086,12 @@ const support: AcpSupport = {
     if (key && process.env.MURAGE_CLOUD_ROLE === "home") pointFuigoAtFlux(env);
     // 1.0.32: no other provider's key, no startup model refresh, no agent Fuigo starts on its own.
     withholdFuigoProviderEnv(env);
+    // H96: no second, owner-billed model call after each turn unless the owner set the switch on this engine.
+    defaultFuigoTurnSummaryOff(env);
+    // H132: no picture made by Fuigo's own tools; Murage's generate_image makes it, with its card. No deny rule here: the
+    // FUIGO_CONFIG overlay drops the whole permission table, and Murage writes no managed or owner file on the owner's
+    // computer. An owner who switches one back on gets Murage's card below No limits (auto-approve.ts ENGINE_PICTURE_TOOLS).
+    defaultFuigoOff(env, FUIGO_PICTURE_TOOLS_OFF);
     applyFuigoParkPin(env, presentedFuigoKey(env));
   },
   // a provider route replaces the Flux key after transformEnv: the park follows the key the turn finally presents

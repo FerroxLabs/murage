@@ -56,7 +56,7 @@ beforeEach(async () => {
   INLINE_REVOCATION.rows = 1; INLINE_REVOCATION.ms = 0;
   stopMemoryRevocation();
   index = await openTestIndex(indexFile());
-  deletions = new ConversationDeletions({ dataDir: DATA_DIR, database, retryDelaysMs: [] });
+  deletions = new ConversationDeletions({ dataDir: DATA_DIR, database });
   controller = new MemoryWorkerController();
   internals = controller as unknown as Internals;
   internals.child = { connected: true }; internals.ready = true;
@@ -235,7 +235,7 @@ it("an unprojected deletion leaves a visible cleanup state and cannot hold the n
   expect(deletions.pending()).toEqual([]);
   expect(pendingDeletes()).toBeGreaterThanOrEqual(owed);
   // A restart owes cleanup but does not resurrect either removed chat.
-  deletions.dispose(); deletions = new ConversationDeletions({ dataDir: DATA_DIR, database, retryDelaysMs: [] });
+  deletions.dispose(); deletions = new ConversationDeletions({ dataDir: DATA_DIR, database });
   expect(await deletions.reconcile(() => false, () => { throw new Error("removed chat was replayed"); })).toBe(0);
   expect(pendingDeletes()).toBeGreaterThanOrEqual(owed);
   revoke();
@@ -380,7 +380,11 @@ async function mergeToCheckpoint(){
 it("a large index uses one-page merge budgets, resumes mid-merge, and erases raw bytes while retaining other rows", async () => {
   const marker="orchidlargeindexfixture";
   // Many distinct tokens and retained postings: forcing all segments into one cannot fit in one page.
+  const db=(index as unknown as {db:DatabaseSync}).db;
+  // Compact the seeded history before it hits the writer gate, then leave separate tail segments for the scrub.
+  db.exec("INSERT INTO lexical(lexical,rank) VALUES('automerge',4)");
   for(let batch=0;batch<512;batch++){
+    if(batch===480)db.exec("INSERT INTO lexical(lexical,rank) VALUES('automerge',0)");
     await index.sealAndTruncate();
     await put(index, Array.from({length:16},(_,offset)=>{
       const n=batch*16+offset;
@@ -388,8 +392,11 @@ it("a large index uses one-page merge budgets, resumes mid-merge, and erases raw
         text:Array.from({length:80},(_,word)=>`fixtureterm${n}part${word}`).join(" ")+(n<16?` ${marker}`:"")};
     }));
   }
+  expect(db.prepare("SELECT count(*) AS n FROM entries").get()?.n).toBe(8192);
   await put(index, Array.from({length:16},(_,n)=>({id:`large-${n}`,version:1,scopeId:"large-fixture",deleted:true,text:""})));
-  const budgets:number[]=[],durations:number[]=[],walls:number[]=[];
+  const budgets:number[]=[],durations:number[]=[],walls:number[]=[],unqueuedWalls:number[]=[];
+  // Diagnostic only: this thread's kernel run-queue wait (ns field 2 of schedstat), logged beside the raw wall time.
+  const queuedMs=()=>{try{return Number(readFileSync("/proc/thread-self/schedstat","utf8").split(" ")[1])/1e6;}catch{return 0;}};
   let steps=0,restarted=false;
   while(index.deletionScrubPending()&&steps<25_000){
     const db=(index as unknown as {db:DatabaseSync}).db;
@@ -409,10 +416,10 @@ it("a large index uses one-page merge budgets, resumes mid-merge, and erases raw
       }
       return statement;
     });
-    const began=process.cpuUsage(),wallBegan=performance.now();
+    const began=process.cpuUsage(),wallBegan=performance.now(),queuedBegan=queuedMs();
     try{
       await index.scrubDeleted();
-      if(commands){const used=process.cpuUsage(began);durations.push((used.user+used.system)/1000);walls.push(performance.now()-wallBegan);}
+      if(commands){const used=process.cpuUsage(began);durations.push((used.user+used.system)/1000);const wall=performance.now()-wallBegan;walls.push(wall);unqueuedWalls.push(wall-(queuedMs()-queuedBegan));}
       expect(commands).toBeLessThanOrEqual(1);
       expect(exec.mock.calls.some(([sql])=>sql.includes("'optimize'"))).toBe(false);
     }finally{for(const restore of restoreRuns)restore();spy.mockRestore();exec.mockRestore();}
@@ -430,12 +437,16 @@ it("a large index uses one-page merge budgets, resumes mid-merge, and erases raw
   expect(restarted).toBe(true);
   expect(steps).toBeGreaterThan(10);
   expect(index.deletionScrubPending()).toBe(false);
+  // The MEMW page budget measures merge work even when the runner is descheduled.
+  expect(DELETE_SCRUB_MERGE_PAGES).toBe(64);
+  expect(budgets.length).toBeGreaterThan(10);
   expect(budgets[0]).toBe(-DELETE_SCRUB_MERGE_PAGES);
   expect(budgets.slice(1).every(pages=>pages===DELETE_SCRUB_MERGE_PAGES)).toBe(true);
   // CPU-time guard (a loaded build box can delay wall time arbitrarily) complements the one-command, one-page merge budget.
-  // Retain the existing wall-time guard as well as the CPU measurement.
+  // Retain the existing raw wall-time guard as well as the CPU measurement. Wall time less run-queue wait is logged, never asserted.
   // The final checkpoint has its separate 50 ms reader wait and is not a merge step.
-  console.log(`DELETE-SCRUB-MERGE cpu_max_ms=${Math.max(...durations).toFixed(1)} wall_max_ms=${Math.max(...walls).toFixed(1)} steps=${durations.length}`);
+  expect(durations.length).toBe(budgets.length);
+  console.log(`DELETE-SCRUB-MERGE cpu_max_ms=${Math.max(...durations).toFixed(1)} wall_max_ms=${Math.max(...walls).toFixed(1)} unqueued_wall_max_ms=${Math.max(...unqueuedWalls).toFixed(1)} steps=${durations.length}`);
   expect(Math.max(...durations)).toBeLessThan(50);
   expect(Math.max(...walls)).toBeLessThan(50);
   for(const copy of copies(indexFile(),marker))expect(copy.found,copy.path).toBe(false);
@@ -451,6 +462,14 @@ it.each(["during-merge","awaiting-truncate"].flatMap(phase=>[false,true].map(leg
   const first="orchidfirstgeneration",later="orchidlatergeneration";
   const row=(id:string,text:string,deleted=false,rolled=false)=>({id,version:1,scopeId:"generation-fixture",text,deleted,rolled});
   await put(index, [row("first",first),row("later",later),row("retained","retained generation fixture")]);
+  if(phase==="during-merge"){
+    // Use real retained postings so the first bounded command cannot finish the merge.
+    for(let batch=0;batch<8;batch++){
+      await put(index, Array.from({length:64},(_,i)=>row(`retained-${batch}-${i}`,
+        Array.from({length:80},(_,word)=>`retain${batch}doc${i}term${word}`).join(" "))));
+      expect((await index.sealAndTruncate()).truncated).toBe(true);
+    }
+  }
   reader=new DatabaseSync(indexFile());reader.exec("BEGIN");reader.prepare("SELECT text FROM entries").all();
   await put(index, [row("first","",true)]);
   expect(await index.scrubDeleted()).toBe(false);
@@ -458,6 +477,9 @@ it.each(["during-merge","awaiting-truncate"].flatMap(phase=>[false,true].map(leg
     await mergeToCheckpoint();
     expect(await index.scrubDeleted()).toBe(false);
     expect(index.scrubBlocked).toBe(true);
+  } else {
+    expect(scrubMeta("delete_scrub_owed")).toBe("merge");
+    expect(JSON.parse(scrubMeta("delete_scrub_merge")!).started).toBe(true);
   }
   const covered=JSON.parse(scrubMeta("delete_scrub_merge")!).generation;
   await put(index, [row("later","",true,true)]);

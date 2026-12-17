@@ -45,6 +45,12 @@ const DISK = {
   "c:\\windows\\system32": { "bash.exe": F, "cmd.exe": F },
 };
 const GIT_FIRST = fakeDisk(DISK, "C:\\Program Files\\Git\\bin;C:\\Windows\\System32", ".COM;.EXE;.BAT;.CMD", GIT_BASH);
+/** MAIN-RULING :33467(c) 2026-12-16 (TIER A; Sean 11-26 Full access + 11-12 "No limits = wipe check only"): under Full access an ordinary
+ * (not wipe, not key) shell/PowerShell text auto-approves; wipe rows still card and the key guard still holds. Rows: q1026-train7fix
+ * CLASSIFY.md (ORDINARY re-pinned here; the KEY row `.ssh/run.sh` stays held by the key guard). */
+const RUNS_AT_FULL = { approve: "auto-approved shell (full access)", source: "full-access" };
+const FULL_STILL_CARDS = new Set(["bash ./build.sh; Remove-Item x", "bash ./b.sh; Remove-Item -Recurse C:\\", "bash ./b.sh\nRemove-Item x", "bash ./b.sh; rm -rf /"]);
+const FULL_KEY = new Set(["bash ./.ssh/run.sh"]);
 
 /** The engine forms the gate box logged: tool=shell, cmd=pwsh, origin=owner, owner=0 (no owner-started proof), level=full. */
 const CODEX_CALL = (text: string) => ({ engine: "codex", commandShell: "pwsh", toolCall: { name: "shell", input: { command: text } } });
@@ -103,11 +109,18 @@ describe("WIN-PWSH-1018: pwsh `bash ./build.sh` at Full access runs as the Claud
     "bash -c './build.sh'", "bash ./b.sh; Remove-Item -Recurse C:\\", "cmd /c build.bat", "powershell -c ./build.sh",
     "bash ./.ssh/run.sh", "/bin/bash ./build.sh", "bash './build.sh'", "bash ./build.sh extra", "bash ./b.sh\nRemove-Item x",
     "bash ./b.sh; rm -rf /", "bash ./build.sh\"", "bash ./build.sh; iex (gc x)",
-  ])("still cards at Full access: %s", (text) => {
+  ])("at Full access a wipe or Remove-Item row still cards, the key row stays held, an ordinary row runs (MAIN-RULING :33467(c)): %s", (text) => {
     const found = pwsh(FULL, text);
-    expect(found.approve, text).toBeNull();
-    expect(found.source, text).toBe("always-ask");
-    expect(found.rule, text).toBe("unreadable");
+    if (FULL_KEY.has(text)) {
+      expect(found.approve, text).toBeNull();
+      expect(found.source, text).toBe("sensitive-guard");
+    } else if (FULL_STILL_CARDS.has(text)) {
+      expect(found.approve, text).toBeNull();
+      expect(found.source, text).toBe("always-ask");
+      expect(found.rule, text).toBe("unreadable");
+    } else {
+      expect(found, text).toMatchObject(RUNS_AT_FULL);
+    }
   });
   it("a dangerous payload keeps its deny card at Full access, pwsh and direct alike", () => {
     // outside owner mode a deny carries its rule; the typed `classification` is the owner's MARKS read only
@@ -130,11 +143,10 @@ describe("WIN-PWSH-1018: pwsh `bash ./build.sh` at Full access runs as the Claud
       expect(pwsh(NO_LIMITS, text, { ownerStarted: true }), text).toMatchObject({ source: "no-limits" });
     }
   });
-  it("pwsh syntax the reader does not model (or that does not parse) still holds at Full access", () => {
+  it("pwsh syntax the reader does not model (or that does not parse) runs at Full access: not a wipe (MAIN-RULING :33467(c))", () => {
     for (const text of ["bash ./b`$x.sh", "bash $(Get-Item x)", "bash @args", "bash ./build.sh\"", "bash ./build.sh @'\nx"]) {
-      const found = pwsh(FULL, text);
-      expect(found.approve, text).toBeNull();
-      expect(found.rule, text).toBe("unreadable");
+      expect(pwsh(AUTO, text), text).toMatchObject({ approve: null, rule: "unreadable" }); // Auto still holds it as unreadable (n4:6903/:6987)
+      expect(pwsh(FULL, text), text).toMatchObject(RUNS_AT_FULL);
     }
   });
   it("Auto and Ask still card, as they card the Claude Bash tool's own text", () => {
@@ -154,20 +166,29 @@ describe("WIN-PWSH-1018: pwsh `bash ./build.sh` at Full access runs as the Claud
     expect(pwsh(NO_LIMITS, text0, { ownerStarted: true })).toMatchObject({ source: "no-limits" });
   });
   it.each<[string, object]>([
-    ["origin other", { fullAccessOrigin: "other" }], ["origin owner-channel", { fullAccessOrigin: "owner-channel" }],
+    ["origin other", { fullAccessOrigin: "other" }],
     ["no origin, unattended", { fullAccessOrigin: undefined, unattended: true }], ["no origin, automated", { fullAccessOrigin: undefined, automated: true }],
     ["scope set", { scope: "local-computer" }], ["inputCut", { inputCut: true }], ["inputTruncated", { inputTruncated: true }],
     ["inputMissing", { call: { engine: "codex", commandShell: "pwsh", inputMissing: "command", toolCall: { name: "shell", input: {} } } }],
-    ["commandCwdInvalid", { commandCwdInvalid: true }], ["routineLevel", { routineLevel: true }],
+    ["commandCwdInvalid", { commandCwdInvalid: true }],
   ])("Full access still cards on a %s", (_name, extra) => {
     expect(pwsh(FULL, text0, extra).approve).toBeNull();
   });
-  it("a missing script, a junction and no cwd card at Full access", () => {
-    expect(pwsh(FULL, "bash ./nothere.sh").approve).toBeNull();
-    expect(pwsh(FULL, "bash ./junction/x.sh").approve).toBeNull();
-    expect(pwsh(FULL, text0, { commandCwd: undefined, workFolder: undefined }).approve).toBeNull();
+  // MAIN-RULING :33467(c) with :26294 term 1: Full access covers the owner's channel and a routine's turn, so the ordinary text runs there
+  it.each<[string, object]>([["origin owner-channel", { fullAccessOrigin: "owner-channel" }], ["routineLevel", { routineLevel: true }]])("Full access runs on a %s", (_name, extra) => {
+    expect(pwsh(FULL, text0, extra)).toMatchObject(RUNS_AT_FULL);
   });
-  it("on a Windows folder (drive cwd, stubbed disk): the shape runs at Full access; a device name, a junction and an ADS card", () => {
+  it("a missing script, a junction and no cwd run at Full access: not a wipe (MAIN-RULING :33467(c))", () => {
+    for (const bot of [AUTO, ASK]) { // Auto and Ask still card them (n4:6903/:6987)
+      expect(pwsh(bot, "bash ./nothere.sh").approve, JSON.stringify(bot)).toBeNull();
+      expect(pwsh(bot, "bash ./junction/x.sh").approve, JSON.stringify(bot)).toBeNull();
+      expect(pwsh(bot, text0, { commandCwd: undefined, workFolder: undefined }).approve, JSON.stringify(bot)).toBeNull();
+    }
+    expect(pwsh(FULL, "bash ./nothere.sh")).toMatchObject(RUNS_AT_FULL);
+    expect(pwsh(FULL, "bash ./junction/x.sh")).toMatchObject(RUNS_AT_FULL);
+    expect(pwsh(FULL, text0, { commandCwd: undefined, workFolder: undefined })).toMatchObject(RUNS_AT_FULL);
+  });
+  it("on a Windows folder (drive cwd, stubbed disk): the shape runs at Full access, and so do a device name, a junction and an ADS (MAIN-RULING :33467(c))", () => {
     const winDir = "C:\\Users\\o\\bot";
     const links: Record<string, string> = { "c:/users/o/bot/junction/x.sh": "d:/elsewhere/x.sh" };
     const realpath = (path: string) => { const flat = path.replace(/\\/g, "/"); return links[flat.toLowerCase()] ?? flat.replace("c:/Users", "C:/Users"); };
@@ -177,8 +198,11 @@ describe("WIN-PWSH-1018: pwsh `bash ./build.sh` at Full access runs as the Claud
     expect(win("bash ./build.sh").approve, JSON.stringify(win("bash ./build.sh"))).not.toBeNull();
     expect(win("bash ./build.sh").source).toBe(winDirect("bash ./build.sh").source);
     expect(win("bash sub/b.sh").approve).not.toBeNull();
+    // n4:6903/:6987 (97684216ef): these spellings stay outside the D4 admission (Auto holds them) and run at Full access as unreadable non-wipe text
+    const winAuto = (text: string) => pwsh(AUTO, text, { commandCwd: winDir, workFolder: winDir, unseen: { platform: "win32", fs } });
     for (const text of ["bash ./NUL.sh", "bash ./con.txt.sh", "bash ./junction/x.sh", "bash ./b.sh:ads", "bash .\\build.sh", "bash C:\\tmp\\b.sh", "bash ./sub./b.sh"]) {
-      expect(win(text).approve, text).toBeNull();
+      expect(winAuto(text).approve, text).toBeNull();
+      expect(win(text), text).toMatchObject(RUNS_AT_FULL);
     }
   });
 });
@@ -209,11 +233,11 @@ describe("WIN-PWSH-1018 H1: the bare `bash` PowerShell runs must be the engine's
   const LANES = ["payload", "d4", "full"] as const;
   const run = (lane: (typeof LANES)[number], handed: object | undefined, text: string = TEXT[lane]) =>
     autoVerdict((lane === "d4" ? NO_LIMITS : FULL) as never, "shell", text, { ...clean(text), ownerStarted: lane === "d4", handedShellPath: handed } as unknown as Context);
-  /** NOLIM 1.0.19: a held `bash` resolution is an unreadable row, not a wipe row. The payload and Full access lanes keep the card; the
-   * d4 lane (the owner's No limits turn) runs it. */
+  /** NOLIM 1.0.19: a held `bash` resolution is an unreadable row, not a wipe row, so the d4 lane (the owner's No limits turn) runs it.
+   * MAIN-RULING :33467(c): the payload and Full access lanes (owner, Full access, an ordinary echo/script text) run it as Full access. */
   const held = (lane: (typeof LANES)[number], found: { approve: string | null }, label: string) => {
     if (lane === "d4") expect(found.approve, `${label}: No limits runs it`).toBeTruthy();
-    else expect(found.approve, label).toBeNull();
+    else expect(found, label).toMatchObject(RUNS_AT_FULL);
   };
   const disk = (dirs: Record<string, Record<string, Entry>>, path: string | undefined, ext: string | undefined = EXTS, gitBash: string | undefined = GIT_BASH) => fakeDisk(dirs, path, ext, gitBash);
 
@@ -276,7 +300,6 @@ describe("WIN-PWSH-1018 H1: the bare `bash` PowerShell runs must be the engine's
     for (const [name, make] of HOLDS) {
       const found = run(lane, make());
       held(lane, found, `${lane}: ${name}`);
-      if (lane !== "d4") expect(found.source, `${lane}: ${name}`).toBe("always-ask");
     }
   });
   it.each(LANES)("%s: no file index falls back to the exact-case realpath: equal admits, stat failing falls back the same way (R2)", (lane) => {
@@ -305,8 +328,8 @@ describe("WIN-PWSH-1018 H1: the bare `bash` PowerShell runs must be the engine's
   });
   it("sh: an extensionless `sh` ahead, or a different file index for sh.exe, holds (R1, R2)", () => {
     const text = "sh ./build.sh";
-    expect(run("full", disk({ ...BASE, [k(TOOLS)]: { sh: F } }, `${TOOLS};${GIT}`), text).approve).toBeNull();
-    expect(run("full", disk({ ...BASE, [k(TOOLS)]: { "sh.exe": { kind: "file", ino: 98n } } }, `${TOOLS};${GIT}`), text).approve).toBeNull();
+    held("full", run("full", disk({ ...BASE, [k(TOOLS)]: { sh: F } }, `${TOOLS};${GIT}`), text), "full extensionless sh");
+    held("full", run("full", disk({ ...BASE, [k(TOOLS)]: { "sh.exe": { kind: "file", ino: 98n } } }, `${TOOLS};${GIT}`), text), "full sh.exe other index");
     expect(run("full", disk(BASE, `${GIT};${SYS}`), text).approve).not.toBeNull();
   });
   it.each(LANES)("%s: no handed environment at all is held", (lane) => {
@@ -317,9 +340,7 @@ describe("WIN-PWSH-1018 H1: the bare `bash` PowerShell runs must be the engine's
     expect(run("payload", handed, "bash -c 'echo hi'").approve).not.toBeNull();
     for (const text of ["bash.exe -c 'echo hi'", "C:\\Windows\\System32\\bash.exe -c 'echo hi'", "C:\\Program Files\\Git\\bin\\bash.exe -c 'echo hi'",
       "& 'C:\\Program Files\\Git\\bin\\bash.exe' -c 'echo hi'", "\\\\srv\\share\\bash.exe -c 'echo hi'", "/usr/bin/bash -c 'echo hi'", "C:bash -c 'echo hi'", "wsl bash -c 'echo hi'"]) {
-      const found = run("payload", handed, text);
-      expect(found.approve, text).toBeNull();
-      expect(found.source, text).toBe("always-ask");
+      held("payload", run("payload", handed, text), text);
     }
   });
   it("sh resolves the same way: Git's sh.exe (bin or usr\\bin) admits; a wrapper, WSL or another sh.exe holds, on Full access and D4", () => {

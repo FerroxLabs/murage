@@ -252,6 +252,48 @@ describe('cause22 GROUP E (b) round 2: the chunked intake drops nothing and dela
   }, 300_000);
 });
 
+// H250 queued helper rows (q1026-ownchat r3; was OPEN-STOPDESIGN H1 in cl-helperhang1, fixture r2-evidence/H1-queued-stop.fixture.ts).
+// MAIN-RULING E10 (2026-12-16T05:20:43Z): "The owner reads everything exactly as written, on every surface. [...] Real credentials
+// stay masked only where text leaves the owner." This case does not check masking: the chunked intake above is that credential
+// scan, which E10 keeps. It checks that a confirmed Stop does not drop the owner's stopped helper rows that wait behind the scan.
+describe('H250 a confirmed Stop keeps helper rows that wait behind a long reply', () => {
+  const running = [1, 2, 3].map(id => ({ id: `helper-${id}`, label: `Helper ${id}`, status: 'running' as const, startedAt: 1, toolCount: id }));
+  const stoppedRows = running.map(row => ({ ...row, status: 'stopped', endedAt: 2 }));
+  const helperRows = (t: ReturnType<typeof turn>) => t.seen.filter(row => row.event.type === 'turn.subtask').at(-1)?.event;
+  it.each(['plain', 'queued', 'drained'])('H1 keeps three stopped helper rows before the terminal (%s)', async (mode) => {
+    const t = turn();
+    t.send(ev({ type: 'turn.subtask', subtasks: running }));
+    expect(t.seen.at(-1)?.event).toMatchObject({ type: 'turn.subtask', subtasks: Array(3).fill({ status: 'running' }) });
+    if (mode !== 'plain') t.send(ev({ type: 'item.completed', itemType: 'assistant_text', itemId: 'reply', text: PROSE(2 * 1024 * 1024) }));
+    const cancel = t.bus.captureTurnCancellation('thread');
+    const confirmedInterrupt = Promise.resolve().then(() => {
+      t.send(ev({ type: 'turn.subtask', subtasks: stoppedRows }));
+      t.send(ev({ type: 'turn.completed', ok: true, stopReason: 'cancelled' }));
+      return { closeConfirmed: true };
+    });
+    // the Stop route (server/index.ts, stopCall.finally(cancelBusSource)) cancels the source as the confirmed interrupt settles
+    const closeSource = mode === 'drained' ? async () => { await t.idle(); cancel(); } : cancel;
+    expect(await confirmedInterrupt.finally(closeSource)).toEqual({ closeConfirmed: true });
+    await t.idle();
+    expect(t.delivered.at(-1)).toMatchObject({ type: 'turn.completed', stopReason: 'cancelled' });
+    expect(t.seen.at(-1)?.event.type).toBe('turn.completed');
+    expect(helperRows(t)).toMatchObject({ type: 'turn.subtask', subtasks: Array(3).fill({ status: 'stopped', endedAt: 2 }) });
+  }, 300_000);
+
+  it('the Stop still closes the source once the waiting rows are in: a later helper frame is not shown', async () => {
+    const t = turn();
+    t.send(ev({ type: 'turn.subtask', subtasks: running }));
+    t.send(ev({ type: 'item.completed', itemType: 'assistant_text', itemId: 'reply', text: PROSE(2 * 1024 * 1024) }));
+    t.send(ev({ type: 'turn.subtask', subtasks: stoppedRows }));
+    t.bus.captureTurnCancellation('thread')();
+    await t.idle();
+    expect(helperRows(t)).toMatchObject({ subtasks: Array(3).fill({ status: 'stopped' }) });
+    t.send(ev({ type: 'turn.subtask', subtasks: running }));
+    await t.idle();
+    expect(helperRows(t)).toMatchObject({ subtasks: Array(3).fill({ status: 'stopped' }) });
+  }, 300_000);
+});
+
 describe('cause22 GROUP E (b) round 2: markup the parser dropped is never returned (MAIN-RULING 2026-11-22T20:41:56Z redact-cutoff)', () => {
   it('R6 a duplicate attribute the parser drops is not handed back with the source (browser read tool, raw page, and the raw sanitizer)', async () => {
     const canary = 'fixtureCanaryHandlerYs61';

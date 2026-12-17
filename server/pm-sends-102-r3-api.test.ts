@@ -103,7 +103,14 @@ posixOnly("B+C restored room requests (roomsQueue on)", () => {
     const queued = await h.api("POST", `/api/groups/${room.id}/messages`, body);
     expect(queued.status).toBe(202);
     expect(queued.body.queued).toBe(true);
-    const requests = () => h.sql<{ state: string; outcome_note: string | null }>("SELECT state, outcome_note FROM room_requests WHERE verb='owner_send' AND send_id IS NOT NULL ORDER BY rowid");
+    // The setup send now also gets a durable server id (93d7064b43). Verify its single completed root alongside the retry under test.
+    const requests = () => {
+      const rows = h.sql<{ send_id: string; state: string; outcome_note: string | null }>("SELECT send_id, state, outcome_note FROM room_requests WHERE group_id=? AND verb='owner_send' AND send_id IS NOT NULL ORDER BY rowid", room.id);
+      const [lead, ...retries] = rows;
+      expect(lead).toMatchObject({ send_id: expect.stringMatching(/^srv-/), state: "done" });
+      expect(retries.every(row => row.send_id === body.sendId)).toBe(true);
+      return retries.map(({ state, outcome_note }) => ({ state, outcome_note }));
+    };
     expect(requests().map((r) => r.state)).toEqual(["queued"]);
 
     h.restore(); // the backup restore expires the waiting request

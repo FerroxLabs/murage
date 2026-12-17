@@ -75,11 +75,18 @@ it("accepts unsaved headless config and consistently snapshots memory projection
     index.exec("INSERT INTO entries VALUES('unexpected concurrent edit')");expect(inventory.assertUnchanged).toThrow();
   });}finally{index.close();f.db.close();removeTempDirSync(f.parent);}
 });
-it.each(["symlink","hardlink","corrupt","orphan-wal"])("refuses unsafe memory projection: %s",async kind=>{
+// 1b96336424: an unreadable search projection is listed and omitted. Restore rebuilds it from chats.
+it.each(["symlink","hardlink","corrupt","orphan-wal"])("keeps an unsafe memory projection out of the backup: %s",async kind=>{
   const f=backupFixture(),target=join(f.data,"memory-index.db"),outside=join(f.parent,"outside.db");writeFileSync(outside,"outside preserved");
   try{
     if(kind==="symlink")symlinkSync(outside,target);else if(kind==="hardlink")linkSync(outside,target);else if(kind==="corrupt")writeFileSync(target,"not sqlite");else writeFileSync(target+"-wal","orphan");
-    await expect(withOfflineInstallation(f.data,async installation=>{const stage=await stageInstallationStateWhileOwned(installation,f.parent);return inventoryFidelity(installation,stage,selection);})).rejects.toThrow();
+    const inventory=withOfflineInstallation(f.data,async installation=>{const stage=await stageInstallationStateWhileOwned(installation,f.parent);return inventoryFidelity(installation,stage,selection);});
+    if(kind==="orphan-wal"){
+      await expect(inventory).rejects.toThrow("BACKUP_UNCLASSIFIED_COMPONENT");
+    }else{
+      await expect(inventory).resolves.toMatchObject({coverage:{components:expect.arrayContaining([expect.objectContaining({path:"memory-index.db",status:"excluded"})])}});
+      expect((await inventory).sources.some(file=>file.path==="memory-index.db")).toBe(false);
+    }
     expect(readFileSync(outside,"utf8")).toBe("outside preserved");
   }finally{f.db.close();removeTempDirSync(f.parent);}
 });

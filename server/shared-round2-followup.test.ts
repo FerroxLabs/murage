@@ -26,12 +26,18 @@ import { ownerMemoryTicket } from "./memory/authority.ts";
 import { standingContextParts } from "./standing-context.ts";
 import { partitionFileRefusal } from "./partition-files.ts";
 import { autoVerdict, isCommandTool } from "./auto-approve.ts";
-import { windowRuntimeEvent } from "./runtime-event-out.ts";
+import { cardAttention } from "./approval-attention.ts";
+import { cardDetail } from "./approval-text.ts";
+import type { RequestDelivery, RuntimeEventListener } from "./contracts.ts";
+import * as decision from "./decision/index.ts";
 import { noteStartupFileEvent } from "./engine-env.ts";
-import { noteAskItemUnseen } from "./outside-wire.ts";
-import { denyAutomaticApproval, watchApprovalRequest } from "./drivers/acp/approval-delivery.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 import { serviceNoLimits } from "./service-no-limits.ts";
+import { declareNoStoredResponse } from "./consuming-turn-response.ts";
+import { IndependentThreadRuns } from "./independent-thread-runs.ts";
+import { EventBus } from "./harness/bus.ts";
+import { EngineSignInOwed } from "./engine-signin-owed.ts";
+import { EngineSignInResume } from "./engine-signin-resume.ts";
 
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
 const ast = ts.createSourceFile("index.ts", source, ts.ScriptTarget.Latest, true);
@@ -51,9 +57,9 @@ function declaration(name: string, initializerCall?: string) {
   };
   visit(ast); if (initializerCall) expect(matches).toBe(1); if (!found) throw Error(`Missing ${name}`); return found;
 }
-function seam(name: string, deps: Record<string, unknown>, initializerCall?: string) {
+function seam(name: string, deps: Record<string, unknown>, initializerCall?: string, prelude = "") {
   const node = declaration(name, initializerCall);
-  return evaluate(`${ts.isVariableDeclaration(node) ? "const " : ""}${node.getText(ast)}; return ${name};`, deps);
+  return evaluate(`${prelude}\n${ts.isVariableDeclaration(node) ? "const " : ""}${node.getText(ast)}; return ${name};`, deps);
 }
 function value(name: string, deps: Record<string, unknown>, initializerCall?: string) { return seam(name, deps, initializerCall); }
 beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); resetDataRootsForTest(); });
@@ -149,7 +155,10 @@ it("R2.6 unpartitioned agents retain inspect-only rows, individuals and project 
   let route: ts.IfStatement | undefined;
   const visit = (node: ts.Node) => { if (ts.isIfStatement(node) && node.expression.getText(ast) === 'method === "GET" && path === "/api/internal/agents"') route = node; ts.forEachChild(node, visit); };
   visit(ast); expect(route).toBeDefined();
-  const response = evaluate(`return (() => { ${route!.getText(ast)} })();`, { method: "GET", path: "/api/internal/agents", store, partitionRoster, serviceNoLimits, internalClaim: { botId: chief.id, threadId: group.threadId }, url: new URL(`http://fixture/api/internal/agents?self=${chief.id}`), res: {}, json: (_res: unknown, status: number, body: unknown) => ({ status, body }), turnAudienceIsOwner: () => true, organizationRevision: () => "fixture" });
+  // the route answers through index.ts localJson (no-store declaration, then json): the production function as written, over the real declareNoStoredResponse
+  const localJson = ast.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === "localJson")!;
+  expect(localJson).toBeDefined();
+  const response = evaluate(`${localJson.getText(ast)}\nreturn (() => { ${route!.getText(ast)} })();`, { declareNoStoredResponse, method: "GET", path: "/api/internal/agents", store, partitionRoster, serviceNoLimits, internalClaim: { botId: chief.id, threadId: group.threadId }, url: new URL(`http://fixture/api/internal/agents?self=${chief.id}`), res: {}, json: (_res: unknown, status: number, body: unknown) => ({ status, body }), turnAudienceIsOwner: () => true, organizationRevision: () => "fixture" });
   expect(response.status).toBe(200);
   const roster: ReturnType<typeof partitionRoster> = response.body.bots;
   expect(roster.find(b => b.id === specialist.id)).toMatchObject({ reachable: false });
@@ -162,23 +171,69 @@ it("R2.7 index standing prompt path selects Sales and excludes home notes", () =
   const standing = value("standing", { bot: f.iris, threadId: f.work.threadId, threadPartition, standingContextParts, surfacesForOwner: true, worksInWorkspace: false, opts: {}, fullAccessOrigin: "owner" }, "standingContextParts");
   expect(standing.memory).toContain("SALES_NOTE"); expect(JSON.stringify(standing)).not.toContain("HOME_NOTE");
 });
-it("R2.7 real permission event denies cross-partition writes before Full access autoVerdict", () => {
+it("R2.7 real permission event denies cross-partition writes before Full access autoVerdict", async ({ onTestFinished }) => {
   const f = fixture(); Object.assign(f.iris, { autoApprove: true, fullAccess: true, noLimits: true });
-  const respondToRequest = vi.fn(), judged = vi.fn(autoVerdict);
-  // callSpeech: D24's call speech coordinator; no call is live, so no provider turn feeds call speech here
-  const fold = seam("foldRuntimeEvent", { callSpeech: { provider: () => undefined }, fluxMemoryCapture: { begin() {}, observe() {} }, fluxFirstTokenProbe: { begin() {}, observe() {} }, providerReplyOf: () => undefined, accountProjectEvent: vi.fn(), shouldIgnoreProviderEvent: () => false, accountPresentedProjectEvent: () => true, presentedRequests: { publish: vi.fn() }, localVmThreadTargets: new Map(), groupGoalCoordinatorTurns: new Map(), groupGoalCoordinatorTurnForEvent: () => undefined, broadcast: vi.fn(), routines: null, store: f.store, botForDirectThread: () => f.iris, partitionFileRefusal, turnCwdByThread: new Map(), turnEngineByThread: new Map(), registry: { get: () => ({ adapter: { respondToRequest } }) }, autoVerdict: judged,
-    // index.ts imports it from engine-env.ts and calls it for every permission event (Rule 74a): the real one, as in production
-    noteStartupFileEvent,
-    // index.ts imports it from outside-wire.ts and calls it for every request (NOLIMITS v1 V5): the real one, as in production
-    noteAskItemUnseen,
-    // 1.0.8 #19: an automatic denial is tied to its request and turn (approval-delivery.ts), the real ones over a bus that never fires
-    watchApprovalRequest, denyAutomaticApproval, bus: { subscribe: () => () => {} },
-    // the window's copy of every runtime event and the command-tool test, the real ones, as index.ts imports them
-    windowRuntimeEvent, isCommandTool,
-    // lane PF's reply speaker guard: not a project room here, so it guards nothing
-    replyGuardContext: () => null, replySpeakerTurns: { started: vi.fn(), completed: vi.fn(), delta: vi.fn(), item: vi.fn(), removalRow: vi.fn() } });
-  fold({ type: "request.opened", eventId: "event", threadId: f.work.threadId, requestId: "ask", requestType: "permission", tool: "write_file", filePaths: [join(DATA_DIR, "workspaces", f.iris.id, "MEMORY.md")] });
+  const respondToRequest = vi.fn<(threadId: string, requestId: string, answer: decision.ApprovalAnswer) => RequestDelivery>(() => ({ state: "accepted" }));
+  const judged = vi.fn(autoVerdict);
+  const threadId = f.work.threadId, turnId = "fixture-turn", providerInstanceId = "fixture";
+  const noop = () => undefined;
+  const bus = new EventBus(); bus.omitLog(() => true);
+  const store = f.store, botForDirectThread = () => f.iris, groupSpeakers = new Map(), turnCwdByThread = new Map(), turnEngineByThread = new Map(), routines = null;
+  const baseEngineVerdict = seam("baseEngineVerdict", { store, botForDirectThread, groupSpeakers, routines, partitionFileRefusal, turnCwdByThread, autoVerdict: judged });
+  const approvalAttention = cardAttention({ ownsActivity: () => false, activity: noop, setActivity: noop, boardRun: noop, parkBoard: noop, resumeBoard: noop, notify: noop, wait: noop });
+  const handleDecisionRequest = vi.fn(seam("handleDecisionRequest", { ...decision, store, internalTurnOwners: new Map(), baseEngineVerdict, approvalAttention, liveProjectRun: noop, turnEngineByThread, askMessageByRequest: new Map(), shouldReview: () => false, resolveAutoReviewMode: noop, isUnattended: () => false, autoAnsweredAsks: new Set() }));
+  const ownerStream = ast.statements.filter(statement => (ts.isFunctionDeclaration(statement) && ["runtimeMessageWriter", "terminalDirectContext", "terminalDispatchFor", "ownerStreamEmission", "ownerZoneAfter", "ownerHeadSettled"].includes(statement.name?.text ?? ""))
+    || (ts.isVariableStatement(statement) && statement.declarationList.declarations.some(declaration => ts.isIdentifier(declaration.name)
+      && ["ownerStreamTail", "ownerStreamOverWord", "OWNER_STREAM_TAIL_MAX", "OWNER_STREAM_KINDS", "streamDelta", "ownerStreamSeen", "lastLines", "seenBefore"].includes(declaration.name.text))))
+    .map(statement => statement.getText(ast)).join("\n");
+  const fold = seam("foldRuntimeEvent", {
+    store, botForDirectThread, groupSpeakers, turnEngineByThread, routines, bus, cardDetail, handleDecisionRequest, noteStartupFileEvent, isCommandTool,
+    callSpeech: { provider: noop }, fluxMemoryCapture: { observe: noop }, fluxFirstTokenProbe: { observe: noop },
+    providerReplyOf: noop, shouldIgnoreProviderEvent: () => false, accountPresentedProjectEvent: () => true, accountProjectEvent: noop,
+    presentedRequests: { publish: noop }, localVmThreadTargets: new Map(), groupGoalCoordinatorTurns: new Map(), groupGoalCoordinatorTurnForEvent: noop,
+    broadcast: noop, replyGuardContext: () => null, ownerOnlyDisplayThread: () => false, terminalPreparations: new WeakMap(),
+    shellPrepared: new WeakMap(), shellPreparedRecord: new WeakMap(), directRuns: new IndependentThreadRuns(), admittedLedgerLeases: new Map(),
+    engineSignInOwed: new EngineSignInOwed(), engineSignInResume: new EngineSignInResume(),
+  }, undefined, ownerStream);
+  const { event, release } = registerRequest();
+  onTestFinished(release);
+  fold(event);
+  await handleDecisionRequest.mock.results[0].value;
   expect(respondToRequest).toHaveBeenCalledWith(f.work.threadId, "ask", expect.objectContaining({ behavior: "deny" })); expect(judged).not.toHaveBeenCalled();
+
+  function registerRequest() {
+    const event: decision.RequestOpenedEvent = {
+      type: "request.opened", eventId: "event", threadId, turnId, provider: "claude", providerInstanceId,
+      createdAt: new Date().toISOString(), requestId: "ask", requestType: "permission", tool: "write_file",
+      summary: "Write workspace memory", filePaths: [join(DATA_DIR, "workspaces", f.iris.id, "MEMORY.md")],
+    };
+    const removeHost = decision.installDecisionHost({
+      store,
+      enginePartitionRefusal: registration => partitionFileRefusal(f.iris, threadId, registration.snapshot?.event.filePaths),
+      view: () => ({ title: "Approval needed", subtitle: event.summary }),
+    });
+    const removeBuilder = decision.installEngineApprovalBuilder(() => ({ options: ["Allow", "Deny"] }));
+    decision.installProvenanceReader({
+      turnGenerationFor: thread => thread === threadId ? turnId : undefined,
+      provenance: generation => generation === turnId ? {
+        generation, threadId, botId: f.iris.id, principal: "owner", roomOwnerOnly: true, at: 1, initiator: { k: "owner-typed" },
+      } : undefined,
+      live: thread => thread === threadId ? {
+        botId: f.iris.id, turnId, providerInstanceId, principal: "owner", owner: true, level: "full",
+      } : undefined,
+    });
+    decision.installDenySources({ revision: () => [], resolve: () => [] });
+    decision.installDecisionTransport({
+      respond: async (target, answer) => respondToRequest(target.threadId, target.requestId, answer),
+      interrupt: async () => {},
+    });
+    let capture!: RuntimeEventListener;
+    const removeIngress = decision.installRequestIngress({ subscribe(listener) { capture = listener; return noop; } });
+    approvalAttention.admit(threadId, turnId);
+    // The production bus captures the request in the registry before the runtime fold reads it.
+    capture(event);
+    return { event, release() { removeIngress(); removeBuilder(); removeHost(); } };
+  }
 });
 it("R2.7 / R4: the shared-load owner surface is served only where the owner roster and Team settings are", () => {
   const rosterSource = readFileSync(new URL("./shared-bots-roster.ts", import.meta.url), "utf8");

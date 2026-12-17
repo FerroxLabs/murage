@@ -5,7 +5,8 @@
 // index included. testing/schema-1.0.2-fresh.json is sqlite_master of a fresh 1.0.2 install (afbf549ba started once on an empty data
 // folder, then stopped), so this compares the downgrade's result with what 1.0.2 itself makes, never with the current code.
 import { MEMORY_SCHEMA_VERSION } from "./memory/schema.ts";
-import { mkdirSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -15,6 +16,7 @@ import { ensureForgetTable } from "./harness/event-log.ts";
 import { initializeImageOperations } from "./image-operations-schema.ts";
 import { MEMORY_DOWNGRADE_GO_THROUGH_102, MEMORY_DOWNGRADE_GO_THROUGH_102_LINE, downgradeInstallationMemorySchema } from "./installation-memory-downgrade.ts";
 import { DOWNGRADE_WORK_PENDING, downgradeCardTablesTo117 } from "./installation-app-schema-downgrade.ts";
+import { installationRecoveryCommand } from "./installation-recovery-command.ts";
 import { appendMessage, readThreadNewest } from "./message-db.ts";
 import { OPTIONAL_INDEXES } from "./memory/optional-index.ts";
 import { roomShare } from "./room-shares.ts";
@@ -25,6 +27,8 @@ import { settleTestHandles } from "./test-handle-registry.ts";
 import { withLegacyFixtureDb } from "./testing/approval-card.ts";
 import { discardInboxProjection, fillInboxProjection, initializeInbox, isInboxProjectionObject } from "./inbox.ts";
 import { initializeDelegationPacks } from "./delegation-pack/schema.ts";
+import { launchVerificationServer } from "../scripts/control-murage.ts";
+import { initializeReplySchema } from "./tts/reply-schema.ts";
 
 type Row = { type: string; name: string; tbl_name: string; sql: string | null };
 const fresh102 = (JSON.parse(readFileSync(join(import.meta.dirname, "testing", "schema-1.0.2-fresh.json"), "utf8")) as { objects: Row[] }).objects;
@@ -119,7 +123,7 @@ it.each(["held", "posting", "pending", "sharing"].flatMap(state => [10, 12].map(
       }));
       expect(readFileSync(file)).toEqual(before);
     }
-    expect(readFileSync(new URL("../electron/main.mjs", import.meta.url), "utf8")).toContain("DOWNGRADE_WORK_PENDING: downgradeWorkPendingMessage(language)");
+    expect(readFileSync(new URL("../electron/main.mjs", import.meta.url), "utf8")).toContain("DOWNGRADE_WORK_PENDING: downgradeWorkPendingMessage(language, failureReason)");
     const { downgradeWorkPendingMessage } = await import("../electron/prepare-work-pending.mjs");
     expect(downgradeWorkPendingMessage("en")).toBe("Murage can't go back to the earlier version while messages or a restore are pending. Finish or cancel the pending restore first, then send or cancel any waiting messages and try again.");
     const finished = new DatabaseSync(file);
@@ -129,22 +133,108 @@ it.each(["held", "posting", "pending", "sharing"].flatMap(state => [10, 12].map(
   expect(schemaOf(file).filter(row => row.tbl_name === "venue_posts" || row.tbl_name === "room_shares")).toEqual([]);
 });
 
+const downgradeTo102 = () => installationRecoveryCommand(["memory-downgrade", "--data-dir", DATA_DIR, "--to", "10"]);
+
 it("memory-downgrade --to 10 leaves sqlite_master exactly a fresh 1.0.2 install's: every table and index, each with 1.0.2's text", async () => {
   await file103("eager");
   // the owner-pin index is made at every open from 1.0.15 (MEM-PIN-INDEX-BOOT): it is 1.0.2's own idle-built index, kept with 1.0.2's text
   const kept = { missing: [], extra: ["index:memory_records_pinned"], differ: [] };
-  expect(await downgradeInstallationMemorySchema(DATA_DIR, 10)).toMatchObject({ status: "downgraded", to: 10 });
+  expect(await downgradeTo102()).toMatchObject({ status: "downgraded", to: 10 });
   expect(against102(schemaOf(join(DATA_DIR, "messages.db")))).toEqual(kept);
   // a second run changes nothing
-  expect(await downgradeInstallationMemorySchema(DATA_DIR, 10)).toMatchObject({ to: 10 });
+  expect(await downgradeTo102()).toMatchObject({ to: 10 });
   expect(against102(schemaOf(join(DATA_DIR, "messages.db")))).toEqual(kept);
+});
+
+it.each([false, true])("direct Stop before reinstalling 1.0.2 (send custody=%s)", async withSend => {
+  const fixture = await launchVerificationServer({});
+  try {
+    const proof = await (await fetch(fixture.info.url + "/api/desktop-secret")).json() as { secret: string };
+    const post = (path: string, body: unknown) => fetch(fixture.info.url + path, { method: "POST",
+      headers: { "content-type": "application/json", "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret },
+      body: JSON.stringify(body) });
+    expect((await post("/api/memory/action", { action: "configure", mode: "off" })).status).toBe(200);
+    const { bot } = await (await post("/api/bots", { name: "Downgrade fixture" })).json() as { bot: { id: string; threadId: string } };
+    if (withSend) {
+      const text = "__fixture_hold_authority__ Stop before reinstall";
+      expect((await post(`/api/bots/${bot.id}/messages`, { text, threadId: bot.threadId })).status).toBe(202);
+      await expect.poll(() => existsSync(fixture.fixtureDumpPath) && readFileSync(fixture.fixtureDumpPath, "utf8").includes(text), { timeout: 15_000 }).toBe(true);
+    }
+    expect((await post(`/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId })).status).toBe(200);
+    await fixture.stop();
+    const file = join(fixture.info.dataDir, "messages.db");
+    const before = new DatabaseSync(file, { readOnly: true });
+    try {
+      expect(before.prepare("SELECT epoch FROM owner_limit_epochs WHERE thread_id=?").get(bot.threadId)).toEqual({ epoch: 1 });
+      expect(before.prepare("SELECT phase, delivery, terminal_outcome FROM send_attempts WHERE thread_id=?").all(bot.threadId))
+        .toEqual(withSend ? [{ phase: "terminal", delivery: "submitted", terminal_outcome: "stopped" }] : []);
+    }
+    finally { before.close(); }
+    const bytes = readFileSync(file);
+    const downgrade = installationRecoveryCommand(["memory-downgrade", "--data-dir", fixture.info.dataDir, "--to", "10"]);
+    if (withSend) {
+      await expect(downgrade).rejects.toMatchObject({ code: DOWNGRADE_WORK_PENDING });
+      expect(readFileSync(file).equals(bytes)).toBe(true);
+    } else {
+      await expect(downgrade).resolves.toMatchObject({ status: "downgraded", to: 10 });
+      const objects = schemaOf(file).map(key);
+      expect(objects).not.toContain("table:owner_limit_epochs");
+      expect(objects).not.toContain("table:send_attempts");
+    }
+  } finally { await fixture.close(); }
+}, 90_000);
+
+it.each([
+  ["epoch linked to an open approval", `
+    INSERT INTO owner_limit_epochs VALUES ('fixture-thread', 1);
+    INSERT INTO approval_records(id, source_kind, thread_id, request_key, request_id, bot_id, actor_kind, actor_via, level, why,
+      evidence, registration_hash, deny_rev, input_hash, action_hash, chat_message_id, state, created_at)
+    VALUES('fixture-approval','engine','fixture-thread','fixture-item','fixture-request','fixture-bot','owner','owner-typed','ask',
+      'base','{}','fixture-registration','[]','fixture-input','fixture-action','fixture-message','open',1);
+    UPDATE approval_records SET service='event-limit' WHERE id='fixture-approval'
+  `],
+  ["application", "INSERT INTO owner_limit_applications VALUES ('fixture-source', 'fixture-thread', 1, 'submitted', '{}')"],
+  // a card's epoch beside its still-open card (no Stop epoch, so only the card's own epoch can refuse; r6: a settled card's epoch does not)
+  ["approval", `
+    INSERT INTO owner_limit_card_epochs VALUES ('fixture-card', 'fixture-thread', 1);
+    INSERT INTO approval_records(id, source_kind, thread_id, request_key, request_id, bot_id, actor_kind, actor_via, level, why,
+      evidence, registration_hash, deny_rev, input_hash, action_hash, chat_message_id, state, created_at)
+    VALUES('fixture-card','engine','fixture-thread','fixture-item','fixture-request','fixture-bot','owner','owner-typed','ask',
+      'base','{}','fixture-registration','[]','fixture-input','fixture-action','fixture-message','open',1)
+  `],
+  ["failover", "INSERT INTO limit_failover_rows VALUES ('fixture-row', 'fixture-send', '{}')"],
+])("refuses a downgrade to 1.0.2 before changing the database with an owner-limit %s", async (_kind, insert) => {
+  const db = database();
+  db.exec(insert);
+  closeDatabase();
+  await stopWalMaintenance();
+  await settleTestHandles(DATA_DIR);
+  const file = join(DATA_DIR, "messages.db");
+  const before = readFileSync(file);
+  await expect(downgradeTo102()).rejects.toMatchObject({ code: DOWNGRADE_WORK_PENDING });
+  expect(readFileSync(file)).toEqual(before);
+});
+
+// r6: every limit card leaves its epoch for good; once the card is settled the epoch alone never holds the step back to 1.0.2
+it("steps back to 1.0.2 over a settled limit card's epoch", async () => {
+  const db = database();
+  db.exec(`INSERT INTO owner_limit_card_epochs VALUES ('fixture-card', 'fixture-thread', 1);
+    INSERT INTO approval_records(id, source_kind, thread_id, request_key, request_id, bot_id, actor_kind, actor_via, level, why,
+      evidence, registration_hash, deny_rev, input_hash, action_hash, chat_message_id, state, created_at)
+    VALUES('fixture-card','engine','fixture-thread','fixture-item','fixture-request','fixture-bot','owner','owner-typed','ask',
+      'base','{}','fixture-registration','[]','fixture-input','fixture-action','fixture-message','open',1);
+    UPDATE approval_records SET state='answered', settled_at=2 WHERE id='fixture-card'`);
+  closeDatabase();
+  await stopWalMaintenance();
+  await settleTestHandles(DATA_DIR);
+  await expect(downgradeTo102(), "R6 CARDSETTLED102 the step back to 1.0.2 over a settled card's epoch").resolves.toMatchObject({ ok: true, status: "downgraded" });
 });
 
 it("keeps the indexes 1.0.2 builds when idle, and the fill places of the derived tables, so 1.0.2 reads no history again", async () => {
   await file103("all");
   const db = new DatabaseSync(join(DATA_DIR, "messages.db"));
   try { db.exec("INSERT OR REPLACE INTO transcript_index_state(name, done, cursor, skipped) VALUES ('open_card', 1, 7, 0), ('search_fts', 1, 7, 0), ('seq', 1, 7, 0)"); } finally { db.close(); }
-  expect(await downgradeInstallationMemorySchema(DATA_DIR, 10)).toMatchObject({ status: "downgraded", to: 10 });
+  expect(await downgradeTo102()).toMatchObject({ status: "downgraded", to: 10 });
   // the only objects beyond a fresh install are 1.0.2's own idle-built indexes
   expect(against102(schemaOf(join(DATA_DIR, "messages.db")))).toEqual({ missing: [], extra: IDLE_BUILT_BY_102.map(name => `index:${name}`).sort(), differ: [] });
   const after = new DatabaseSync(join(DATA_DIR, "messages.db"), { readOnly: true });
@@ -250,10 +340,11 @@ it("goes back once every Post in… post is answered, and an open room-share dra
 });
 
 
+const retainedAttempt = `INSERT INTO send_attempts(attempt_id,owner_id,bot_id,thread_id,send_id,fingerprint,isolated,queue_only,phase,delivery,replay_policy,revision,binding_epoch,terminal_outcome,terminal_at,cleanup_owed,created_at,updated_at)
+  VALUES('held-attempt','fixture-owner','fixture-bot','fixture-thread','fixture-send','fixture-hash',0,0,'terminal','not_submitted','exclude',1,0,'failed',1,0,1,1)`;
+
 it("target 6 refuses durable send custody before changing its schema or stamp", async () => {
-  const db = database();
-  db.exec(`INSERT INTO send_attempts(attempt_id,owner_id,bot_id,thread_id,send_id,fingerprint,isolated,queue_only,phase,delivery,replay_policy,revision,binding_epoch,terminal_outcome,terminal_at,cleanup_owed,created_at,updated_at)
-    VALUES('held-attempt','fixture-owner','fixture-bot','fixture-thread','fixture-send','fixture-hash',0,0,'terminal','not_submitted','exclude',1,0,'failed',1,0,1,1)`);
+  database().exec(retainedAttempt);
   closeDatabase(); await stopWalMaintenance();
   const file = join(DATA_DIR, "messages.db"), before = schemaOf(file);
   await expect(downgradeInstallationMemorySchema(DATA_DIR, 6, { testOnlyBefore102: true })).rejects.toThrow(expect.objectContaining({ code: DOWNGRADE_WORK_PENDING }));
@@ -262,6 +353,76 @@ it("target 6 refuses durable send custody before changing its schema or stamp", 
   try {
     expect(after.prepare("SELECT attempt_id,delivery FROM send_attempts").all()).toEqual([{ attempt_id: 'held-attempt', delivery: 'not_submitted' }]);
     expect(after.prepare("SELECT schema_version FROM memory_meta WHERE id=1").get()).toEqual({ schema_version: MEMORY_SCHEMA_VERSION });
+  } finally { after.close(); }
+});
+
+it.each([
+  ["attempt", retainedAttempt],
+  ["binding", "INSERT INTO send_attempt_bindings VALUES ('attempt',1,'gen','provider',NULL,NULL,0,0,1,0,'thread')"],
+  ["action", "INSERT INTO send_actions (owner_id,action_id,bot_id,thread_id,kind,target_attempt_id,target_revision,target_binding_epoch,fingerprint,status,created_at) VALUES ('owner','action','bot','thread','stop','attempt',1,1,'fixture','done',1)"],
+  ["exclusion", "INSERT INTO send_replay_exclusions VALUES ('thread','message','attempt','failed',1)"],
+  ["epoch", "INSERT INTO send_replay_epochs VALUES ('thread',1)"],
+  ["cleanup", "INSERT INTO turn_cleanup_owed VALUES ('thread','gen','publication','attempt',NULL,1,'owner_stop')"],
+  ["retirement key", "INSERT INTO send_retirement_keys VALUES ('key',1,'scope','00',1)"],
+  ["retired send", "INSERT INTO retired_send_ids VALUES ('key',1,'digest','send',1)"],
+])("1.0.2 recovery refuses a retained send %s even when it is the only custody row", async (_kind, insert) => {
+  database().exec(insert);
+  closeDatabase();
+  await stopWalMaintenance();
+  await settleTestHandles(DATA_DIR);
+  const file = join(DATA_DIR, "messages.db"), before = readFileSync(file);
+  await expect(downgradeTo102()).rejects.toMatchObject({ code: DOWNGRADE_WORK_PENDING });
+  expect(readFileSync(file).equals(before)).toBe(true);
+});
+
+it("1.0.2 send custody refusal precedes recovery of reserved speech", async () => {
+  const db = database();
+  initializeReplySchema(db);
+  db.exec(`
+    ${retainedAttempt};
+    INSERT INTO speech_accounts VALUES ('binding','version','scope','plan',0);
+    INSERT INTO speech_attempts VALUES ('speech','session',1,'thread','message',NULL,'manual',1,'boot',1,'scope','plan','reserved',NULL)
+  `);
+  closeDatabase();
+  await stopWalMaintenance();
+  await settleTestHandles(DATA_DIR);
+  const file = join(DATA_DIR, "messages.db"), before = readFileSync(file);
+  const failure = await downgradeTo102().catch(error => error);
+  expect(readFileSync(file).equals(before)).toBe(true);
+  expect(failure).toMatchObject({ code: DOWNGRADE_WORK_PENDING });
+});
+
+it("1.0.2 recovery sees custody committed only to a crash-left WAL", async () => {
+  database();
+  closeDatabase();
+  await stopWalMaintenance();
+  await settleTestHandles(DATA_DIR);
+  const file = join(DATA_DIR, "messages.db"), wal = file + "-wal";
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import { DatabaseSync } from "node:sqlite";
+    const db = new DatabaseSync(process.argv[1]);
+    db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0");
+    db.exec(process.argv[2]);
+    process.exit(0);
+  `, file, retainedAttempt], { encoding: "utf8", windowsHide: true });
+  expect(child.status, child.stderr).toBe(0);
+  const before = readFileSync(file), beforeWal = readFileSync(wal);
+  expect(beforeWal.length).toBeGreaterThan(32);
+  await expect(downgradeTo102()).rejects.toMatchObject({ code: DOWNGRADE_WORK_PENDING });
+  expect(readFileSync(file).equals(before)).toBe(true);
+  expect(readFileSync(wal).equals(beforeWal)).toBe(true);
+});
+
+it.each([12, 13])("target %s still retains send custody", async to => {
+  database().exec(retainedAttempt);
+  closeDatabase();
+  await stopWalMaintenance();
+  await settleTestHandles(DATA_DIR);
+  await expect(installationRecoveryCommand(["memory-downgrade", "--data-dir", DATA_DIR, "--to", String(to)])).resolves.toMatchObject({ to });
+  const after = new DatabaseSync(join(DATA_DIR, "messages.db"), { readOnly: true });
+  try {
+    expect(after.prepare("SELECT attempt_id,delivery,terminal_outcome FROM send_attempts").all())
+      .toEqual([{ attempt_id: "held-attempt", delivery: "not_submitted", terminal_outcome: "failed" }]);
   } finally { after.close(); }
 });
 

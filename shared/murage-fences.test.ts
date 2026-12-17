@@ -93,7 +93,8 @@ describe("only the assistant-text fold materialises a fence", () => {
     // the definition and one call
     expect(calls).toHaveLength(2);
     // MAIN RULING 1115-SOURCE-PINS (A1): `shown` was renamed `itemText`; call site, order and the asker guard are unchanged
-    expect(source).toContain(`const said = pushMessage({ role: "bot", kind: "text", text: itemText, turnId: event.turnId }, before, reply);
+    // q1024-maskfix added the owner-mask fields to the same pushMessage; call site, order and the asker guard are unchanged.
+    expect(source).toContain(`const said = pushMessage({ role: "bot", kind: "text", text: itemText, turnId: event.turnId, ...(ownerMasked !== undefined || storedMasked !== undefined ? { ownerMasked: true as const, ownerRaw: text, ownerShown: ownerMasked ?? text } : {}) }, before, reply);
         // QW Q2: the reply's closed \`\`\`murage-question fences become question cards, here and nowhere else
         const asker = bot?.id ?? (group ? speaker?.botId : undefined);
         if (asker && said) materialiseQuestionFences(event.threadId, asker, said, event.turnId);`);

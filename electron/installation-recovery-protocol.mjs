@@ -19,7 +19,7 @@ export function backupSkippedSummary(value) {
   }
   return { count: value.count, items, bots };
 }
-const operations = new Set(["backup", "inspect", "plan-restore", "restore", "rollback", "memory-downgrade", "review", "activate", "backup-encrypted", "inspect-encrypted", "restore-encrypted-new"]);
+const operations = new Set(["backup", "inspect", "plan-restore", "restore", "rollback", "memory-downgrade", "memory-step-back", "review", "activate", "backup-encrypted", "inspect-encrypted", "restore-encrypted-new"]);
 const fields = ["path", "sha256", "snapshotId", "status", "previousDataDir", "receipt", "retainedCandidate", "activationAvailable", "reviewHash", "activationId", "connectionProfileId", "engines", "schedules", "pendingWork", "notice"];
 
 /** The desktop never receives archive content or an unbounded omissions list.
@@ -43,7 +43,16 @@ export function recoveryDesktopSummary(result) {
   if (["inspect", "plan-restore", "restore"].includes(result.operation) && result.activationAvailable !== false) invalid();
   if (result.operation === "restore" && (result.status !== "restored-review-required" || !file(result.receipt) || !(result.previousDataDir === null || file(result.previousDataDir)))) invalid();
   if (result.operation === "rollback" && (result.status !== "rolled-back" || !file(result.receipt) || !(result.retainedCandidate === null || file(result.retainedCandidate)))) invalid();
-  if (result.operation === "memory-downgrade" && (!["downgraded", "already-v10"].includes(result.status) || result.to !== 10 || !Number.isSafeInteger(result.from) || result.from < 1 || result.from > 64 || (result.status === "downgraded" ? result.from <= 10 : result.from > 10))) invalid();
+  // the desktop asks for --to 10 (1.0.2) or --to 13 (1.0.18 prepare, memory/schema.ts downgradeMemorySchema: v13 -> v13 answers
+  // downgraded or already-v13, from 13; a deeper file answers downgraded, from > 13)
+  if (result.operation === "memory-downgrade" && result.to === 13 ? (!["downgraded", "already-v13"].includes(result.status) || !Number.isSafeInteger(result.from) || result.from < 13 || result.from > 64 || (result.status === "already-v13" && result.from !== 13)) : result.operation === "memory-downgrade" && (!["downgraded", "already-v10"].includes(result.status) || result.to !== 10 || !Number.isSafeInteger(result.from) || result.from < 1 || result.from > 64 || (result.status === "downgraded" ? result.from <= 10 : result.from > 10))) invalid();
+  // the 1.0.25 step back to 1.0.24 (memcore/step-back.ts StepBack): how many notes each bot's notebook got, never their text. The
+  // worker and the runner both pass a result through here, so the summary has the same shape it accepts.
+  if (result.operation === "memory-step-back") {
+    const entries = result.exported && typeof result.exported === "object" && !Array.isArray(result.exported) ? Object.entries(result.exported) : null;
+    if (!entries || entries.length > 1000 || entries.some(([bot, count]) => !/^[\w-]{1,160}$/.test(bot) || !Number.isSafeInteger(count) || count < 0) || typeof result.purged !== "boolean" || typeof result.removed !== "boolean" || !Number.isSafeInteger(result.excluded) || result.excluded < 0) invalid();
+    return { ok: true, operation: "memory-step-back", exported: Object.fromEntries(entries), purged: result.purged, removed: result.removed, excluded: result.excluded };
+  }
   const summary = { ok: true, operation: result.operation };
   if(result.operation.includes("encrypted")){
     const coverage=result.coverage;

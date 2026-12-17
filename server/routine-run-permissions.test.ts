@@ -364,7 +364,11 @@ describe("one conversation per routine", () => {
 
   it("an edit cannot point a routine at another conversation", () => {
     const h = conversationHarness();
-    const routine = h.manager.create({ ...input(h.now()), threadId: "someone-else" } as never);
+    // DESIGN-PROJECTS-1026-r4.md:288 (D10c, Repeat on a thread): a routine binds a thread only when that thread "is a live, unarchived room task
+    // of that project. Anything else is refused as today." (routines.ts:2615-2617) A create naming another conversation is refused, not stripped.
+    expect(() => h.manager.create({ ...input(h.now()), threadId: "someone-else" } as never)).toThrow("Choose an open project thread and its bot.");
+    expect(h.manager.listRoutines()).toEqual([]);
+    const routine = h.manager.create(input(h.now()));
     expect(routine).not.toHaveProperty("threadId");
     expect(h.manager.update(routine.id, { threadId: "someone-else" } as never)).not.toHaveProperty("threadId");
   });

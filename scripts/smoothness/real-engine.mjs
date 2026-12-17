@@ -1,10 +1,10 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve, delimiter } from 'node:path';
+import { basename, join, resolve, delimiter } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { isMainModule, judge, waitFor } from './smooth-config.mjs';
 import { packagedLayout, readAppMetadata } from './packaged.mjs';
 
@@ -90,6 +90,22 @@ export function realEngineResult(result, budgets, { engine, sha }) {
     at: new Date().toISOString(), rows: judged.rows.map(({ error, invalid, ...row }) => row), invalid: judged.invalid ? 'packaged evidence incomplete' : null };
 }
 
+/** MAIN-RULING R13E: the receipt's evidence: the packaged run's identity and tool-turn counts, never message text. */
+export function releaseEvidence(result, engine) {
+  const real = result?.scenarios?.realEngine ?? {}, count = value => Number.isFinite(value) ? value : 0;
+  return { schema: 'murage-real-engine-evidence/1', engine, tree: result?.tree ?? null, mode: result?.mode ?? null, engines: result?.engines ?? null,
+    realEngine: { engine: real.engine ?? null, cards: count(real.cards), steers: count(real.steers), stopped: count(real.stopped), completed: count(real.completed) } };
+}
+
+const sha256File = file => createHash('sha256').update(readFileSync(file)).digest('hex');
+
+/** MAIN-RULING R13E: the release receipt (release-canary/real-engine-receipts.mjs checks it against the staged SHA256SUMS). */
+export function releaseReceipt(verdict, { packageFile, evidenceFile, platform = process.platform, version }) {
+  return { ...verdict, schema: 'murage-real-engine-receipt/1', rc_sha: verdict.sha, os: platform, engine_version: version, pass: verdict.status === 'PASS',
+    evidence: evidenceFile ? { file: basename(evidenceFile), sha256: sha256File(evidenceFile) } : null,
+    package: packageFile ? { name: basename(packageFile), sha256: sha256File(packageFile) } : null };
+}
+
 if (isMainModule(import.meta.url, process.argv[1])) {
   const engine = process.argv[2], checkOnly = process.argv.includes('--preflight');
   const out = resolve(process.env.SMOOTH_OUT || join(tmpdir(), 'smooth-real-evidence'));
@@ -121,7 +137,10 @@ if (isMainModule(import.meta.url, process.argv[1])) {
       const budgets = JSON.parse(readFileSync(new URL('./budgets.json', import.meta.url), 'utf8'));
       const verdict = realEngineResult(result, budgets, { engine, sha });
       if (child.status !== 0 && verdict.status !== 'NOT-RUN') verdict.status = 'FAIL';
-      emit(verdict);
+      const version = spawnSync(engine, ['--version'], { encoding: 'utf8', timeout: 30000 }).stdout?.trim().split('\n')[0] || '';
+      const evidenceFile = join(out, `evidence-real-engine-${engine}.json`);
+      writeFileSync(evidenceFile, JSON.stringify(releaseEvidence(result, engine), null, 2) + '\n');
+      emit(releaseReceipt(verdict, { packageFile: process.env.SMOOTH_PACKAGE_FILE, evidenceFile, version }));
       // Evidence and the isolated fixture remain in the ephemeral job container until it exits.
     } catch (error) {
       // Never include provider error text or credentials in the public verdict.

@@ -67,7 +67,7 @@ function forgottenReplies(threadId: string, messages: readonly Message[], withhe
  * with memory, and what the owner forgot since must not come back because
  * memory stopped: the content rule still applies, as a withheld line for the
  * owner's turn and as a dropped line for anyone else. A room that never used
- * memory (no receipt, no copy, no reply with output roots) is read as it is. */
+ * memory can still hold a line quoted by a memory saved in another chat. */
 export function roomTranscriptWithoutMemory(allowance: LineageAllowance, threadId: string, messages: readonly Message[], ownerAudience: boolean, pinnedMessageId?: string, unprovenInOwnerRoom = false, options: { byId?: MessageById; whole?: boolean; reader?: LineageReader } = {}): { messages: Message[]; withheld: Set<string>; forgotten: Set<string>; checking: Set<string>; checked: Set<string> } | undefined {
   // `whole`: a direct conversation's replay window, already bounded by the caller (botWindow); a room is cut to what a member prompt shows.
   const candidates = options.whole ? [...messages] : promptCandidates(messages, pinnedMessageId, GROUP_CONTEXT_MESSAGES, options.byId);
@@ -89,8 +89,11 @@ export function roomTranscriptWithoutMemory(allowance: LineageAllowance, threadI
   if (!database().prepare("SELECT 1 FROM memory_disclosures WHERE thread_id=? LIMIT 1").get(threadId) && !candidates.some(m => m.copyOf)
     && !threadHoldsMemoryLines(threadId)
     && !threadHasForgottenSource(threadId) && !unprovenDrop.size) {
-    if (!audDrop) return undefined;
-    return { messages: candidates.filter(m => !audDrop.has(m.id)), withheld: new Set(), forgotten: new Set(), checking: new Set(), checked: new Set(candidates.map(m => m.id)) };
+    // A sibling keeps the source alive without a tombstone. Drop its line from the engine window only.
+    const ids = candidates.map(m => m.id);
+    const forgotten = forgottenMessageSources(threadId, ids);
+    if (!audDrop && !forgotten.size) return undefined;
+    return { messages: candidates.filter(m => !forgotten.has(m.id) && !audDrop?.has(m.id)), withheld: new Set(), forgotten: new Set(), checking: new Set(), checked: new Set(ids) };
   }
   const checking = new Set<string>();
   const withheld = replayExclusions(allowance, threadId, candidates, null, { failClosed: true, checking });
@@ -147,7 +150,9 @@ function promptCandidates(messages: readonly Message[], pinnedMessageId: string 
     if (found) { have.add(id); extras.push(found); }
   };
   fetch(pinnedMessageId);
+  // every quoted line, and the line it quotes in turn: a prompt can show a quoted line as a line of its own, with its own quote (q1026-roomreplay)
   for (const m of tail) fetch(m.replyToId);
+  for (let index = 0; index < extras.length; index++) fetch(extras[index]!.replyToId);
   return [...extras.sort((a, b) => a.at - b.at), ...tail];
 }
 

@@ -3,11 +3,11 @@ import { Worker } from "node:worker_threads";
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { spawn } from "node:child_process";
 import { monitorEventLoopDelay } from "node:perf_hooks";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path, { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { atomicWriteCount } from "./atomic.ts";
 import { engineHistoryTestHooks, runEngineHistoryOffThread } from "./engine-history-offthread.ts";
 import { executeEnginePlans, type ExecResult } from "./engine-exec.ts";
@@ -177,6 +177,55 @@ describe("path confinement", () => {
     expect(existsSync(join(root, "link"))).toBe(false);
     expect(existsSync(join(outside, "keep", "file.txt"))).toBe(true);
   });
+
+  it("CONFINE-ROOT-SYMLINK: refuses a root that is itself a link, and a root replaced by a file", () => {
+    const outside = fresh("outside");
+    touch(join(outside, "a", "keep.txt"));
+    const holder = fresh("holder");
+    const linkRoot = join(holder, "root-link");
+    symlinkSync(outside, linkRoot);
+    expect(removeConfined(linkRoot, join(linkRoot, "a"))).toBe("refused");
+    expect(existsSync(join(outside, "a", "keep.txt"))).toBe(true);
+    const fileRoot = join(holder, "root-file");
+    touch(fileRoot, "x");
+    expect(removeConfined(fileRoot, join(fileRoot, "a"))).toBe("refused");
+    // a link in an ancestor of the root (a symlinked home) is not the owned tree's own identity: the root is still a real folder
+    const real = fresh("real-root");
+    touch(join(real, "a", "b.txt"));
+    const viaParent = join(holder, "parent-link");
+    symlinkSync(path.dirname(real), viaParent);
+    expect(removeConfined(join(viaParent, path.basename(real)), join(viaParent, path.basename(real), "a"))).toBe("removed");
+  });
+
+  it("CONFINE-ROOT-SYMLINK: a conversation delete whose events root was swapped for a link removes nothing outside and stays pending", async () => {
+    const data = fresh("data");
+    const outside = fresh("outside");
+    touch(join(outside, `${THREAD}.ndjson`), "victim");
+    const db = messagesDb(data);
+    rmSync(join(data, "events"), { recursive: true, force: true });
+    symlinkSync(outside, join(data, "events"));
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db });
+    const { report } = await runConversationDeletion(deletions, { threadIds: [THREAD], engineKinds: [], engineHomes: [] }, () => true, async () => {});
+    expect(existsSync(join(outside, `${THREAD}.ndjson`))).toBe(true);
+    expect(report.failed.some((p) => p.includes(`${THREAD}.ndjson`))).toBe(true);
+  });
+
+  it("CONFINE-ROOT-SYMLINK: an attachments root swapped for a link is never unlinked through the injected attachment deleter", async () => {
+    const data = fresh("data");
+    const outside = fresh("outside");
+    const image = "0b7c1f2e-1111-4222-8333-444455556666.png";
+    touch(join(outside, image), "victim");
+    const db = messagesDb(data);
+    db.prepare("INSERT INTO messages(thread_id,id,at,role,kind,text,json) VALUES(?,?,?,?,?,?,?)").run(THREAD, "m1", 1, "bot", "text", "hi", JSON.stringify({ attachments: [{ kind: "image", path: join(data, "attachments", image) }] }));
+    rmSync(join(data, "attachments"), { recursive: true, force: true });
+    symlinkSync(outside, join(data, "attachments"));
+    // the production callback (attachments.deleteAttachment) checks the lexical parent only, then unlinks through the root
+    const deleteAttachment = (path: string) => unlinkSync(path);
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db, deleteAttachment });
+    const { report } = await runConversationDeletion(deletions, { threadIds: [THREAD], engineKinds: [], engineHomes: [] }, () => true, async () => {});
+    expect(existsSync(join(outside, image))).toBe(true);
+    expect(report.failed.some((p) => p.includes(image))).toBe(true);
+  });
 });
 
 function messagesDb(dir: string) {
@@ -344,6 +393,78 @@ describe("ConversationDeletions", () => {
     const { report } = await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: [{ engine: "claude", home: claudeHome }] }, () => true);
     expect(existsSync(dir)).toBe(true);
     expect(report.leftovers.some((item) => item.what === "Claude Code's history of this conversation")).toBe(true);
+  });
+
+  it("removes a shrunk session's full backup with the session when the folder name is shared with another folder", async () => {
+    const data = fresh("data");
+    const claudeHome = fresh("claude");
+    const db = messagesDb(data);
+    const desk = join(data, "workspaces", BOT, "threads", THREAD);
+    touch(join(desk, "a.md"));
+    const dir = join(claudeHome, "projects", desk.replace(/[^a-zA-Z0-9]/g, "-"));
+    const sid = "0f3a2b1c-0000-4000-8000-00000000aaaa";
+    touch(join(dir, `${sid}.jsonl`), `${JSON.stringify({ cwd: desk, message: { content: "shrunk" } })}\n`);
+    touch(join(dir, `${sid}.jsonl.pre-shrink`), `${JSON.stringify({ cwd: desk, message: { content: MARKER_TEXT } })}\n`);
+    touch(join(dir, "other.jsonl"), `${JSON.stringify({ cwd: `${desk}-other` })}\n`);
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db });
+    const { report } = await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: [{ engine: "claude", home: claudeHome }] }, () => true);
+    expect(report.failed).toEqual([]);
+    expect(existsSync(join(dir, `${sid}.jsonl`))).toBe(false);
+    expect(existsSync(join(dir, `${sid}.jsonl.pre-shrink`))).toBe(false);
+    expect(existsSync(join(dir, "other.jsonl"))).toBe(true);
+  });
+
+  it("removes a shrunk session's full backup that outlived its session file, and keeps another folder's backup", async () => {
+    const data = fresh("data");
+    const claudeHome = fresh("claude");
+    const db = messagesDb(data);
+    const desk = join(data, "workspaces", BOT, "threads", THREAD);
+    touch(join(desk, "a.md"));
+    const dir = join(claudeHome, "projects", desk.replace(/[^a-zA-Z0-9]/g, "-"));
+    const sid = "0f3a2b1c-0000-4000-8000-00000000bbbb";
+    touch(join(dir, `${sid}.jsonl.pre-shrink`), `${JSON.stringify({ cwd: desk, message: { content: MARKER_TEXT } })}\n`);
+    touch(join(dir, "other.jsonl"), `${JSON.stringify({ cwd: `${desk}-other` })}\n`);
+    touch(join(dir, "other.jsonl.pre-shrink"), `${JSON.stringify({ cwd: `${desk}-other`, message: { content: "kept" } })}\n`);
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db });
+    const { report } = await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: [{ engine: "claude", home: claudeHome }] }, () => true);
+    expect(report.failed).toEqual([]);
+    expect(existsSync(join(dir, `${sid}.jsonl.pre-shrink`))).toBe(false);
+    expect(existsSync(join(dir, "other.jsonl.pre-shrink"))).toBe(true);
+  });
+
+  it("removes the temporary copy a killed shrink left beside a shared folder's sessions", async () => {
+    const data = fresh("data");
+    const claudeHome = fresh("claude");
+    const db = messagesDb(data);
+    const desk = join(data, "workspaces", BOT, "threads", THREAD);
+    touch(join(desk, "a.md"));
+    const dir = join(claudeHome, "projects", desk.replace(/[^a-zA-Z0-9]/g, "-"));
+    const sid = "0f3a2b1c-0000-4000-8000-00000000cccc";
+    touch(join(dir, `${sid}.jsonl.shrinking`), `${JSON.stringify({ cwd: desk, message: { content: MARKER_TEXT } })}\n`);
+    touch(join(dir, "other.jsonl"), `${JSON.stringify({ cwd: `${desk}-other` })}\n`);
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db });
+    const { report } = await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: [{ engine: "claude", home: claudeHome }] }, () => true);
+    expect(report.failed).toEqual([]);
+    expect(existsSync(join(dir, `${sid}.jsonl.shrinking`))).toBe(false);
+    expect(existsSync(join(dir, "other.jsonl"))).toBe(true);
+  });
+
+  it("keeps a plan file that only another folder's shrink backup still names", async () => {
+    const data = fresh("data");
+    const claudeHome = fresh("claude");
+    const db = messagesDb(data);
+    const desk = join(data, "workspaces", BOT, "threads", THREAD);
+    touch(join(desk, "a.md"));
+    const dir = join(claudeHome, "projects", desk.replace(/[^a-zA-Z0-9]/g, "-"));
+    touch(join(dir, "mine.jsonl"), `${JSON.stringify({ cwd: desk, slug: "quiet-river" })}\n`);
+    touch(join(dir, "other.jsonl"), `${JSON.stringify({ cwd: `${desk}-other` })}\n`);
+    touch(join(dir, "other.jsonl.pre-shrink"), `${JSON.stringify({ cwd: `${desk}-other`, slug: "quiet-river" })}\n`);
+    touch(join(claudeHome, "plans", "quiet-river.md"), "kept");
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db });
+    const { report } = await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: [{ engine: "claude", home: claudeHome }] }, () => true);
+    expect(report.failed).toEqual([]);
+    expect(existsSync(join(dir, "mine.jsonl"))).toBe(false);
+    expect(existsSync(join(claudeHome, "plans", "quiet-river.md"))).toBe(true);
   });
 
   it("names Fuigo's memory folder the way Fuigo does, outside a git repository", () => {
@@ -713,7 +834,7 @@ describe("engine cleanup survives an interruption and is never reported done whi
     state.prepare("INSERT INTO threads VALUES(?,?)").run(tid, "private-codex-title");
     state.prepare("INSERT INTO logs VALUES(?,?)").run(tid, "private-codex-log");
     state.close();
-    const deletions = new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [] });
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db });
     chmodSync(join(codexHome, "history.jsonl"), 0o444); // history.jsonl cannot be opened for writing, after the rollouts are removed
     try {
       const { report } = await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: [{ engine: "codex", home: codexHome, sqliteHome }] }, () => true);
@@ -723,7 +844,7 @@ describe("engine cleanup survives an interruption and is never reported done whi
     const [saved] = deletions.pending();
     expect(saved).toBeDefined();
     expect(Object.values(saved!.engineDiscovery ?? {}).some((home) => home.threadIds?.includes(tid))).toBe(true);
-    expect(await new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [] }).reconcile(() => false, noRows)).toBe(1);
+    expect(await new ConversationDeletions({ dataDir: data, database: () => db }).reconcile(() => false, noRows)).toBe(1);
     expect(readFileSync(join(codexHome, "history.jsonl"), "utf8")).not.toContain("private-codex-words");
     expect(readFileSync(join(codexHome, "history.jsonl"), "utf8")).toContain("keep");
     const after = new DatabaseSync(join(sqliteHome, "state_1.sqlite"));
@@ -744,14 +865,14 @@ describe("engine cleanup survives an interruption and is never reported done whi
     const index = join(fuigoHome, "sessions", "session_search.sqlite");
     const seeded = fuigoSearchIndex(index, [{ id: "s-private-1", cwd: desk, title: "t", content: "private-fuigo-index" }, { id: "s-other", cwd: "/w/x", title: "k", content: "keep" }]);
     seeded.exec("PRAGMA wal_checkpoint(TRUNCATE)"); seeded.close();
-    const deletions = new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [] });
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db });
     chmodSync(log, 0o444); // the in-place scrub of the shared log cannot open it for writing
     try {
       const { report } = await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: [{ engine: "fuigo", home: fuigoHome }] }, () => true);
       expect(report.failed).toEqual([log]);
     } finally { chmodSync(log, 0o644); }
     expect(existsSync(join(fuigoHome, "sessions", fuigoSessionKey(desk)))).toBe(false);
-    expect(await new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [] }).reconcile(() => false, noRows)).toBe(1);
+    expect(await new ConversationDeletions({ dataDir: data, database: () => db }).reconcile(() => false, noRows)).toBe(1);
     expect(readFileSync(log, "utf8")).not.toContain("private-fuigo-words");
     expect(readFileSync(log, "utf8")).toContain("keep");
     expect(fileHas(index, "private-fuigo-index")).toBe(false);
@@ -769,7 +890,7 @@ describe("engine cleanup survives an interruption and is never reported done whi
     state.prepare("INSERT INTO messages VALUES(?,?)").run(child, "private-hermes-child-words");
     state.close();
     touch(join(hermesHome, "sessions", `${parent}.json`)); touch(join(hermesHome, "sessions", `${child}.jsonl`), "private-hermes-child-words");
-    const deletions = new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [] });
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db });
     const letIn = keepOut(join(hermesHome, "sessions"), 0o555); // transcripts cannot be removed after the rows are deleted (Windows: held open)
     try {
       const { report } = await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: [{ engine: "hermes", home: hermesHome }], sessionIds: { hermesAgent: [parent] } }, () => true);
@@ -778,12 +899,12 @@ describe("engine cleanup survives an interruption and is never reported done whi
     const rows = new DatabaseSync(join(hermesHome, "state.db"));
     expect(rows.prepare("SELECT count(*) AS n FROM sessions").get()?.n).toBe(0); // the child can no longer be found in the database
     rows.close();
-    expect(await new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [] }).reconcile(() => false, noRows)).toBe(1);
+    expect(await new ConversationDeletions({ dataDir: data, database: () => db }).reconcile(() => false, noRows)).toBe(1);
     expect(existsSync(join(hermesHome, "sessions", `${parent}.json`))).toBe(false);
     expect(existsSync(join(hermesHome, "sessions", `${child}.jsonl`))).toBe(false);
   });
 
-  it("finding 2 (Fuigo): an engine reader that pins the log keeps the deletion unfinished; the record stays and a bounded retry finishes it", async () => {
+  it("finding 2 (Fuigo): an engine reader that pins the log keeps the deletion unfinished; the record stays and the next start finishes it", async () => {
     const data = fresh("data"), fuigoHome = fresh("fuigo"), db = messagesDb(data);
     const desk = join(data, "workspaces", BOT, "threads", THREAD);
     touch(join(desk, "a.md"));
@@ -792,16 +913,20 @@ describe("engine cleanup survives an interruption and is never reported done whi
     seeded.exec("PRAGMA wal_checkpoint(TRUNCATE)"); seeded.close();
     const reader = new DatabaseSync(index); // the engine's own connection, mid-read
     reader.exec("BEGIN"); reader.prepare("SELECT count(*) FROM session_docs").get();
-    const deletions = new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [150, 150, 150, 150, 150, 150] });
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db });
     try {
       const { report } = await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: [{ engine: "fuigo", home: fuigoHome }] }, () => true);
       expect(report.failed).toEqual([index]); // not a successful deletion
       expect(deletions.pending()).toHaveLength(1);
       expect(fileHas(index, MARKER_TEXT)).toBe(true); // it really is still readable in the log
     } finally { reader.exec("COMMIT"); reader.close(); }
-    await vi.waitFor(() => expect(deletions.pending()).toEqual([]), { timeout: 10_000 });
-    expect(fileHas(index, MARKER_TEXT)).toBe(false);
     deletions.dispose();
+    // delsimple: nothing retries it while this process runs; the next start's pass does
+    const next = new ConversationDeletions({ dataDir: data, database: () => db });
+    await next.reconcile(() => false, () => {});
+    expect(next.pending()).toEqual([]);
+    expect(fileHas(index, MARKER_TEXT)).toBe(false);
+    next.dispose();
   });
 
   it("finding 2 (ACP engine database): a log that cannot be checkpointed is reported failed, saved as owed, and replayed to completion", async () => {
@@ -816,7 +941,7 @@ describe("engine cleanup survives an interruption and is never reported done whi
     engineDb.exec("PRAGMA wal_checkpoint(TRUNCATE)"); engineDb.close();
     const reader = new DatabaseSync(file);
     reader.exec("BEGIN"); reader.prepare("SELECT count(*) FROM session").get();
-    const deletions = new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [] });
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db });
     try {
       const { report } = await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: [{ engine: "opencode", home }] }, () => true);
       expect(report.failed).toEqual([file]);
@@ -825,7 +950,7 @@ describe("engine cleanup survives an interruption and is never reported done whi
     const [saved] = deletions.pending();
     expect(Object.values(saved!.engineDiscovery ?? {}).some((entry) => entry.dirtyDbs?.includes(file))).toBe(true);
     // the rows are already gone, so only the saved list says this database is still owed a checkpoint
-    expect(await new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [] }).reconcile(() => false, noRows)).toBe(1);
+    expect(await new ConversationDeletions({ dataDir: data, database: () => db }).reconcile(() => false, noRows)).toBe(1);
     expect(fileHas(file, MARKER_TEXT)).toBe(false);
     expect(new ConversationDeletions({ dataDir: data, database: () => db }).pending()).toEqual([]);
   });

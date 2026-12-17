@@ -4,7 +4,6 @@ import { useState } from "react";
 import { RotateCcw } from "lucide-react";
 import { t } from "@/lib/i18n";
 import { resendNoteLabel } from "@/lib/tool-budget-copy";
-import { roomRetryTarget } from "@/lib/room-member-retry";
 import type { Action, Message } from "@/state/store";
 
 /** D7: the server\x27s one line under a blocked rebuild (memory/dispatch.ts RESEND_OFFER_LINE): the message may already have started, so Murage
@@ -36,26 +35,18 @@ export function resendAction(messages: readonly Pick<Message, "id" | "role" | "t
   return text === undefined ? undefined : { type: "send", botId, text, sendId: mintSendId(), threadId };
 }
 
-/** The room's Send again (D7): undefined when there is nothing to offer (no words to send, the member left, or the room is busy); otherwise a
- * function that builds the sendGroup action on each click: the same words to the same member, under a NEW send id each time. */
-export function roomResendSender(transcript: readonly Message[], note: Message, opts: { memberIds: readonly string[]; roomBusy: boolean; groupId: string; threadId: string | undefined }, mintSendId: () => string): (() => Action) | undefined {
-  const target = roomRetryTarget(transcript, note, { memberIds: opts.memberIds, roomBusy: opts.roomBusy });
-  if (!target) return undefined;
-  const words = resendWords(transcript, note, { threadId: opts.threadId, botId: target.responderId });
-  if (words === undefined) return undefined;
-  return () => ({ type: "sendGroup", groupId: opts.groupId, text: words, sendId: mintSendId(), threadId: opts.threadId, mode: "chat", responderId: target.responderId }) as Action;
-}
-
 /** L1: claims Send again once on the server BEFORE dispatching. Fail-conservative (L2): when the claim is refused or its answer is lost, nothing is
- * dispatched; the person can resend from the composer. */
+ * dispatched. A refusal (false) spends the row; a lost answer (rejects) gives the button back with one line, because pressing again only asks the
+ * server once more and the server claims a row at most once (SU12). */
 export type ResendClaim = () => Promise<boolean>;
 
 export function ResendNoteRow({ text, onSendAgain, claim, used }: { text: string; onSendAgain?: () => void; claim?: ResendClaim; used?: boolean }) {
-  const [sent, setSent] = useState(false);
+  const [sent, setSent] = useState(false), [failed, setFailed] = useState(false), [refused, setRefused] = useState(false);
   const press = () => {
-    setSent(true);
+    setSent(true); setFailed(false); setRefused(false);
     if (!claim) { onSendAgain?.(); return; }
-    void claim().then((claimed) => { if (claimed) onSendAgain?.(); }, () => { /* lost answer: nothing sent; the row stays spent */ });
+    // A refusal can follow this row's own lost answer (the server claimed it, the answer never came): nothing was sent, so say so.
+    void claim().then((claimed) => { if (claimed) onSendAgain?.(); else setRefused(true); }, () => { setSent(false); setFailed(true); });
   };
   return (
     <div className="flex justify-start">
@@ -68,6 +59,9 @@ export function ResendNoteRow({ text, onSendAgain, claim, used }: { text: string
             <RotateCcw size={12} aria-hidden="true" />{t("sendNotice.sendAgain")}
           </button>
         )}
+        {/* A lost answer then the row's live update saying it was used: the server won the claim this press never heard, so nothing was sent. */}
+        {(refused || (failed && Boolean(used))) && <span role="status" data-testid="resend-note-used" className="basis-full text-[12px] text-ink-secondary">{t("sendNotice.sendAgainUsed")}</span>}
+        {failed && !used && <span role="alert" data-testid="resend-note-failed" className="basis-full text-[12px] text-ink-secondary">{t("sendNotice.sendAgainFailed")}</span>}
       </div>
     </div>
   );
@@ -79,8 +73,8 @@ export function ChatResendNote({ messages, note, botId, threadId, mintSendId, di
   return <ResendNoteRow text={note.tool?.name ?? ""} onSendAgain={hasWords ? () => { const again = resendAction(messages, note, botId, threadId, mintSendId); if (again) dispatch(again); } : undefined} claim={claim} used={note.resendUsed} />;
 }
 
-/** The room's Send again, as the room draws it: the row, and on a click ONE dispatch of the original words to the same member under a fresh send id. */
-export function RoomResendNote({ transcript, note, memberIds, roomBusy, groupId, threadId, mintSendId, dispatch, claim }: { transcript: readonly Message[]; note: Message; memberIds: readonly string[]; roomBusy: boolean; groupId: string; threadId: string | undefined; mintSendId: () => string; dispatch: (action: Action) => void; claim?: ResendClaim }) {
-  const send = roomResendSender(transcript, note, { memberIds, roomBusy, groupId, threadId }, mintSendId);
-  return <ResendNoteRow text={note.tool?.name ?? ""} onSendAgain={send ? () => dispatch(send()) : undefined} claim={claim} used={note.resendUsed} />;
+/** The room's note for a blocked rebuild: the row only says the message was not sent. A room never offers Send again, so an older stored row that
+ * carries resendOf shows no button either. */
+export function RoomResendNote({ note }: { note: Message }) {
+  return <ResendNoteRow text={note.tool?.name ?? ""} />;
 }

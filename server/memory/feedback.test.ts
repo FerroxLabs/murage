@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import type { Message } from "../store.ts";
 import { WORKSPACE_OWNER } from "../human-principals.ts";
-import { MEMORY_SCHEMA } from "./schema.ts";
+import { MEMORY_SCHEMA, MEMORY_SCHEMA_VERSION } from "./schema.ts";
 import {
   classifierMessages, classifyEdit, ownerCorrectionClause, ownerCorrectionClauseAt, pastedOrQuoted, confirmUnsureFeedback, decideFeedback, detectFeedback, feedbackGate, feedbackId, FEEDBACK_CLASSIFIER_INPUT_CHARS,
   learningConnectionClassifier, linkPriorTurn, parseClassification, planEditLesson, planFeedbackLesson, raiseStrength, recentThreadFeedback, recordFeedback, resolveAction,
@@ -215,7 +215,7 @@ function memoryDb() {
   const db = new DatabaseSync(":memory:");
   db.exec("PRAGMA foreign_keys=ON");
   db.exec(MEMORY_SCHEMA);
-  db.prepare("INSERT INTO memory_meta(id,schema_version,installation_id,mode) VALUES(1,13,?,'active')").run(randomUUID());
+  db.prepare("INSERT INTO memory_meta(id,schema_version,installation_id,mode) VALUES(1,?,?,'active')").run(MEMORY_SCHEMA_VERSION, randomUUID());
   return db;
 }
 const decision = (over: Partial<FeedbackDecision> = {}): FeedbackDecision => ({

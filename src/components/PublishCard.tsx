@@ -47,6 +47,7 @@ export interface PublishCardViewProps {
   title: string;
   /** card.answered: "allow", "deny", "unavailable", "failed", or nothing while it waits. */
   settled?: string;
+  failureDetail?: string;
   /** true on the computer running Murage; anything else is read-only. */
   desktop: boolean | undefined;
   filesOpen?: boolean;
@@ -56,25 +57,25 @@ export interface PublishCardViewProps {
   error?: string;
 }
 
-export function PublishCardView({ data, title, settled, desktop, filesOpen = false, onToggleFiles, onAnswer, onOpen, error }: PublishCardViewProps) {
+export function PublishCardView({ data, title, settled, failureDetail, desktop, filesOpen = false, onToggleFiles, onAnswer, onOpen, error }: PublishCardViewProps) {
   const takeDown = data.action === "take-down";
   const progress = data.progress;
   const files = data.files ?? [];
   const count = files.length;
-  const waiting = !settled && !progress;
+  const waiting = !settled && !progress && !failureDetail;
   const name = data.siteName ?? host(data.url).split(".")[0];
   const frame = cn("w-full max-w-[840px] rounded-2xl border bg-card p-4", waiting ? "border-accent/40" : "border-hairline/30", settled === "deny" || settled === "unavailable" ? "opacity-70" : "");
   const steps: Array<{ key: string; label: string; done: boolean }> = [];
-  if (progress && !takeDown && progress.step !== "failed" && progress.step !== "taken-down") {
+  if (progress && !failureDetail && !takeDown && progress.step !== "failed" && progress.step !== "taken-down") {
     const n = progress.fileCount ?? count;
     const at = progress.step === "uploading" ? 0 : progress.step === "checking" ? 1 : 2;
     steps.push({ key: "uploading", label: t(n === 1 ? "publish.progress.uploading.one" : "publish.progress.uploading.many", { count: String(n) }), done: at > 0 });
     if (at >= 1) steps.push({ key: "checking", label: t("publish.progress.checking"), done: at > 1 });
-    if (at >= 2) steps.push({ key: "live", label: t("publish.progress.live", { url: data.url }), done: true });
+    if (at >= 2) steps.push({ key: "live", label: t("publish.progress.live", { url: progress.url ?? data.url }), done: true });
   }
-  const failure = progress?.step === "failed" ? failureCopy(progress.failure) : null;
+  const failure = failureDetail ? { sentence: failureDetail, next: undefined } : progress?.step === "failed" ? failureCopy(progress.failure) : null;
   return (
-    <div data-publish-card={data.action} data-publish-state={progress?.step ?? (settled ?? "waiting")} className={frame}>
+    <div data-publish-card={data.action} data-publish-state={failure ? "failed" : progress?.step ?? (settled ?? "waiting")} className={frame}>
       <div className="flex items-center gap-2 text-[15px] font-semibold text-ink"><Globe size={16} className="shrink-0 text-accent" aria-hidden />{title}</div>
 
       {waiting && (<>
@@ -142,10 +143,10 @@ export function PublishCardView({ data, title, settled, desktop, filesOpen = fal
       {failure && (
         <div role="status" data-publish-failure={progress?.failure ?? "other"} className="mt-3 text-[13.5px]">
           <p className="text-ink">{failure.sentence}</p>
-          <p className="mt-0.5 text-ink-secondary">{failure.next}</p>
+          {failure.next && <p className="mt-0.5 text-ink-secondary">{failure.next}</p>}
         </div>
       )}
-      {!progress && settled === "allow" && <p role="status" className="mt-3 flex items-center gap-2 text-[13.5px] text-ink"><Loader2 size={14} className="animate-spin text-accent" aria-hidden />{t("publish.progress.starting")}</p>}
+      {!progress && !failureDetail && settled === "allow" && <p role="status" className="mt-3 flex items-center gap-2 text-[13.5px] text-ink"><Loader2 size={14} className="animate-spin text-accent" aria-hidden />{t("publish.progress.starting")}</p>}
       {!progress && settled === "deny" && <p role="status" className="mt-3 flex items-center gap-2 text-[13px] text-ink-secondary"><X size={14} aria-hidden />{t("publish.settled.declined")}</p>}
       {!progress && settled === "unavailable" && <p role="status" className="mt-3 flex items-center gap-2 text-[13px] text-ink-secondary"><X size={14} aria-hidden />{t("publish.settled.unanswered")}</p>}
     </div>
@@ -170,12 +171,13 @@ function ApprovalCard({ threadId, message }: { threadId: string; message: Messag
   const card = message.card;
   const answer = (behavior: "allow" | "deny") => {
     setError("");
-    if (!card.requestId) return;
-    dispatch({ type: "decideRequest", threadId, requestId: card.requestId, behavior, message: behavior === "deny" ? "The owner chose not to." : undefined, onError: (reason: string) => setError(reason) });
+    const requestId = card.requestHandle ?? card.requestId;
+    if (!requestId) return;
+    dispatch({ type: "decideRequest", threadId, requestId, behavior, message: behavior === "deny" ? "The owner chose not to." : undefined, onError: (reason: string) => setError(reason) });
   };
-  const open = () => { openExternalPage(data.url, t("publish.open.blocked")).catch(cause => setError(cause instanceof Error ? cause.message : String(cause))); };
+  const open = () => { openExternalPage(data.progress?.url ?? data.url, t("publish.open.blocked")).catch(cause => setError(cause instanceof Error ? cause.message : String(cause))); };
   const title = t(data.action === "take-down" ? "publish.title.takeDown" : data.action === "update" ? "publish.title.update" : "publish.title.publish");
-  return <PublishCardView data={data} title={title} settled={card.answered} desktop={desktop} filesOpen={filesOpen} onToggleFiles={() => setFilesOpen(value => !value)} onAnswer={answer} onOpen={open} error={error || undefined} />;
+  return <PublishCardView data={data} title={title} settled={card.answered} failureDetail={card.answered ? card.detail : undefined} desktop={desktop} filesOpen={filesOpen} onToggleFiles={() => setFilesOpen(value => !value)} onAnswer={answer} onOpen={open} error={error || undefined} />;
 }
 
 // ---- Connect Netlify (in chat, on the desktop) ----

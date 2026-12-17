@@ -20,28 +20,30 @@ export async function recallViewTurnSample(count:number,venue:'direct'|'room') {
       if(u.endsWith('/memory/search.ts'))s=s.replace('return {hits:selected,','globalThis.__recallViewProbe.result(selected);return {hits:selected,');
       return {...r,source:s};}});
     const {Store}=await import(${source('store.ts')});const {database}=await import(${source('database.ts')});
-    const views=await import(${source('memory/recall-view.ts')});const {ensureScope}=await import(${source('memory/policy.ts')});
+    const views=await import(${source('memory/recall-view.ts')});const {bootSettled}=await import(${source('after-listen.ts')});const {ensureScope}=await import(${source('memory/policy.ts')});
     const {setMemoryMode}=await import(${source('memory/repository.ts')});setMemoryMode('active');
     const {SendStore}=await import(${source('send-store.ts')});const accept=SendStore.prototype.accept;SendStore.prototype.accept=function(...a){try{return accept.apply(this,a);}catch(error){fs.writeFileSync(path.join(process.env.MURAGE_DATA_DIR,'recall-admission-failure.txt'),String(error?.stack??error));throw error;}};
     const finish=Store.prototype.finishSharingBoot;Store.prototype.finishSharingBoot=function(...a){store=this;return finish.apply(this,a);};
     const patch=Store.prototype.patchBot;Store.prototype.patchBot=function(id,p,...a){const r=patch.call(this,id,p,...a);if(p.unread===true&&Object.keys(p).length===1&&String(new Error().stack).includes('foldRuntimeEvent'))finished=true;return r;};
     const patchTask=Store.prototype.patchTask;Store.prototype.patchTask=function(id,thread,p,...a){const result=patchTask.call(this,id,thread,p,...a);if(p.unread===true&&Object.keys(p).length===1&&String(new Error().stack).includes('foldRuntimeEvent'))finished=true;return result;};
     ${countControlSource(`c=>{
-      const dir=process.env.MURAGE_DATA_DIR;
+      const dir=process.env.MURAGE_DATA_DIR;try{
       if(c.prepare){const bot=store.bot(c.bot);const db=database();const scope=ensureScope('conversation',bot.tasks[0].threadId);
         db.prepare("INSERT OR REPLACE INTO memory_records VALUES('fixture-recall-expected',1,?,'constraint','zephyr fixture reference','owner-statement','active',1,1,NULL,NULL,1)").run(scope);
-        views.prepareRosterRecallViews(store);for(let pass=0;pass<2;pass++){for(const b of store.bots)for(const flag of [false,true])views.prepareRecallContextSync(b.id,b.threadId,store,flag);for(const g of store.groups)for(const id of g.memberIds)for(const flag of [false,true])views.prepareRecallContextSync(id,g.threadId,store,flag);}for(const row of db.prepare("SELECT v.view_id,v.generation,v.digest FROM memory_recall_contexts c JOIN memory_recall_views v ON v.view_id=c.view_id AND v.generation=c.generation WHERE v.state='ready' AND v.authority_epoch=(SELECT epoch FROM memory_recall_epoch WHERE id=1)").all()){while(!views.maintainRecallViewSlice({viewId:row.view_id,generation:row.generation,digest:row.digest})){};}
         for(const bot0 of store.bots){bot0.tasks=new Proxy(bot0.tasks,{get(t,k,r){if(active&&typeof k==='string'&&/^[0-9]+$/.test(k)){work.scopeReads++;if(work.scopeReads<=20)console.error('isolated task read',String(new Error().stack).split('\\n').slice(2,7).join(' | '));}return Reflect.get(t,k,r);}});store.taskActivityCounts(bot0);store.threadIdsForBot(bot0.id);store.threadHolder(bot0.threadId);store.taskByThread(bot0.id,bot0.threadId);}
-        views.stopRecallViewMaintenance();fs.writeFileSync(path.join(dir,'recall-ready.json'),'true');}
+        void bootSettled().then(()=>fs.writeFileSync(path.join(dir,'recall-ready.json'),'true'));}
       if(c.arm){finished=false;work={scopeReads:0,ipcBytes:0,ipcMessages:0,hits:[],probes:0,candidates:0};globalThis.__recallBefore=views.recallViewCounters();active=true;fs.writeFileSync(path.join(dir,'recall-armed.json'),'true');}
       if(c.finish){active=false;const n=views.recallViewCounters(),b=globalThis.__recallBefore;work.probes=n.membershipProbes-b.membershipProbes;work.candidates=n.candidateVisits-b.candidateVisits;fs.writeFileSync(path.join(dir,'recall-counts.json'),JSON.stringify(work));}
       if(c.poll)fs.writeFileSync(path.join(dir,'recall-finished.json'),JSON.stringify(finished));
+      }catch(error){fs.writeFileSync(path.join(dir,'recall-control-error.txt'),String(error?.stack??error));}
     }`)}
   `;
   const fixture=await launchVerificationServer({},undefined,{instrumentationSource:instrumentation});let headers:Record<string,string>={};
   const api=async(method:string,path:string,body?:unknown)=>{const response=await fetch(fixture.info.url+path,{method,headers:{...headers,'content-type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});return {status:response.status,body:await response.json() as any};};
   const file=(name:string)=>join(fixture.info.dataDir,name);
-  const control=async(command:object,name:string)=>{writeFileSync(file(name),'null');sendCountCommand(fixture.info.dataDir,command);try{await expect.poll(()=>JSON.parse(readFileSync(file(name),'utf8')),{timeout:20_000}).not.toBeNull();}catch(error){console.error('isolated control diagnostics',readFileSync(fixture.info.logPath,'utf8').slice(-5000));throw error;}};
+  const control=async(command:object,name:string)=>{writeFileSync(file(name),'null');sendCountCommand(fixture.info.dataDir,command);const failed=()=>existsSync(file('recall-control-error.txt'))?readFileSync(file('recall-control-error.txt'),'utf8'):'';
+    try{await expect.poll(()=>failed()||JSON.parse(readFileSync(file(name),'utf8')),{timeout:20_000}).not.toBeNull();}catch(error){console.error('isolated control diagnostics',readFileSync(fixture.info.logPath,'utf8').slice(-5000));throw error;}
+    expect(failed(),'control command threw in the server').toBe('');};
   try {
     headers={'x-murage-surface':'desktop','x-murage-surface-secret':(await api('GET','/api/desktop-secret')).body.secret};
     const model=(await api('GET','/api/instances')).body.instances.find((i:any)=>i.instanceId==='verification').models.options[0].id;

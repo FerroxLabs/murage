@@ -31,6 +31,10 @@ import { TurnSubmissionBoundary } from "../turn-dispatch-guard.ts";
 import { resetIsolationCache } from "./isolation-cache.ts";
 import { HOOK_CONTROL_FRAMES, hookSocketPath } from "./codex-hook.ts";
 import { setWarmS2rSource, warmS2rOn } from "./warm-s2r-flag.ts";
+import { HELD_RELAY_PID, holdBotRelay } from "../testing/held-relay-fixture.ts";
+import { decorateOwnerTurnInstance, setOwnerTurnResolver } from "../harness/power-owner-adapter.ts";
+import { relayHeld } from "./cli-mount-relay.ts";
+import { W4 } from "../testing/sr11-words.ts";
 
 // The process probe, replaceable per test: `probe.override` answers instead of `ps`.
 const probe = vi.hoisted(() => ({ override: null as null | ((pid: number) => Promise<Set<number> | null>) }));
@@ -49,10 +53,13 @@ vi.mock("./process-tree.ts", async (original) => {
 // and every warm key's parts as the driver built them.
 const hooks = vi.hoisted(() => ({ stuck: false, failClear: false, clears: 0,
   stores: [] as Array<{ path: string; mode: number; dirMode: number; isFile: boolean; writes: Array<Record<string, Record<string, string>>> }>,
-  keyParts: [] as unknown[], hang: null as null | Promise<boolean>, releaseStops: async () => {} }));
+  keyParts: [] as unknown[], hang: null as null | Promise<boolean>, releaseStops: async () => {}, ignoredKills: (): number => 0 }));
+// q1024-steerquar: the held relay's stand-in engine and mount children (testing/held-relay-fixture.ts HELD_RELAY_PID; a literal, as a mock factory may not import procs' importers).
+const heldRelayPid = vi.hoisted(() => 2_000_000_017);
 vi.mock("../procs.ts", async (original) => {
   const actual = await original<typeof import("../procs.ts")>();
   const held = new Set<Parameters<typeof actual.killCliTree>[0]>();
+  hooks.ignoredKills = () => held.size;
   hooks.releaseStops = async () => {
     if (hooks.stuck) return;
     const children = [...held]; held.clear();
@@ -62,12 +69,16 @@ vi.mock("../procs.ts", async (original) => {
   };
   return {
     ...actual,
+    // q1024-relayquar: the stand-in pid names no process, so it is "alive" here, or its hold would clear at once (cli-mount-relay.ts childGone).
+    pidAlive: (pid: number) => pid === heldRelayPid || actual.pidAlive(pid),
     // a process that ignores the kill: nothing is signalled and it never reports stopped
     killCliTree: (...args: Parameters<typeof actual.killCliTree>) => {
+      if (args[0].pid === heldRelayPid) return;
       if (hooks.stuck) held.add(args[0]); else actual.killCliTree(...args);
     },
     // a close still in flight: the answer comes when the test says so
-    awaitCliTreeStopped: (...args: Parameters<typeof actual.awaitCliTreeStopped>) => (hooks.hang ? hooks.hang : hooks.stuck ? Promise.resolve(false) : actual.awaitCliTreeStopped(...args)),
+    awaitCliTreeStopped: (...args: Parameters<typeof actual.awaitCliTreeStopped>) => (args[0].pid === heldRelayPid ? Promise.resolve(false) : hooks.hang ? hooks.hang : hooks.stuck ? Promise.resolve(false) : actual.awaitCliTreeStopped(...args)),
+    cliTreeStoppedSignal: (...args: Parameters<typeof actual.cliTreeStoppedSignal>) => (args[0].pid === heldRelayPid ? new Promise<true>(() => {}) : actual.cliTreeStoppedSignal(...args)),
   };
 });
 vi.mock("./turn-credentials.ts", async (original) => {
@@ -116,7 +127,7 @@ describe("CodexDriver warm app-server (fake app-server)", () => {
     catalogSpawns = allSpawns().length;
   };
   const agents = (token: string, bot = "b1") => ({
-    agents: { command: process.execPath, args: [fileURLToPath(new URL("../testing/fake-idle-mcp.mjs", import.meta.url))], env: { MURAGE_BOT_ID: bot, MURAGE_COMMS_TOKEN: token, MURAGE_TURN_DEPTH: "0" } },
+    agents: { command: process.execPath, args: [fileURLToPath(new URL("../testing/fake-idle-mcp.mjs", import.meta.url))], env: { MURAGE_BOT_ID: bot, MURAGE_COMMS_TOKEN: token } },
   });
   let botNamespace = "";
   const identity = (botId = "b1", audience: "owner" | "non-owner" = "owner") => ({ botId: `${botNamespace}:${botId}`, audience });
@@ -217,6 +228,59 @@ describe("CodexDriver warm app-server (fake app-server)", () => {
     expect(warmPool.activityFor("t-drv-guest")).toEqual({ bot: undefined, active: false, nonOwner: true }); // W-DRV-X:non-owner
   });
 
+  // q1024-steerquar (Codex driver path, OPUS 583d64b809 H3 + H2): through the registry's owner decorator, the owner's mounted send
+  // runs past a held bot relay, and its relay starts no second copy of the integration whose held mount child is unconfirmed; an
+  // integration the held relay did not have starts, and a guest send and the held relay stay fenced.
+  it("q1024-steerquar Codex: the owner's mounted send passes a held relay without a second copy of its unconfirmed integration", async () => {
+    expect(HELD_RELAY_PID, "fixture: the mocked pid is the held engine").toBe(heldRelayPid);
+    await create();
+    const marks = join(scratch, "marks"); mkdirSync(marks);
+    const integration = (name: string) => ({ command: process.execPath, args: ["-e", "require('fs').appendFileSync(process.argv[1], 'started\\n'); process.stdin.resume()", join(marks, name)], env: {} });
+    const starts = (name: string) => existsSync(join(marks, name)) ? readFileSync(join(marks, name), "utf8").split("\n").filter(Boolean).length : 0;
+    const held = await holdBotRelay(base.warmIdentity.botId, { notes: integration("notes-held") });
+    setOwnerTurnResolver(threadId => threadId.startsWith("owner-"));
+    try {
+      const adapter = decorateOwnerTurnInstance(instance).adapter;
+      const integrations = { custom: { notes: integration("notes"), calendar: integration("calendar") } };
+      const guest = await adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "guest-quar", text: "one", integrations, warmIdentity: identity("b1", "non-owner") })
+        .then(() => "sent", (error: unknown) => String(error));
+      expect(guest, "q1024-relayquar (MAIN: a held mount never blocks a turn): a guest send to the held bot is not refused").toBe("sent");
+      const owner = await adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "owner-quar", text: "one", integrations, warmIdentity: base.warmIdentity })
+        .then(({ turnId }) => turnId, (error: unknown) => `refused: ${String(error)}`);
+      expect(owner, "the owner's send is never refused by the held relay").not.toMatch(/^refused:/);
+      expect(await recorder.until(e => e.type === "turn.completed" && e.turnId === owner, 20_000), "the owner's turn runs to its reply").toMatchObject({ threadId: "owner-quar", ok: true });
+      // q1024-relayquar: the guest's turn runs too now, so the guest and the owner each started their own calendar.
+      expect(starts("calendar"), "an integration the held relay did not have starts for the guest and the owner").toBe(2);
+      expect(starts("notes"), "no second copy of the integration whose held child is unconfirmed").toBe(0);
+      expect(relayHeld(held), "the held relay stays quarantined").toBe(true);
+    } finally { setOwnerTurnResolver(() => false); }
+  }, 40_000);
+
+  // q1024-steerquar (ASTRA 0faec876bb High, cli-mount-relay.ts #skipHeldMount): a bot switched from Antigravity to Codex. The held relay
+  // ran each integration under Antigravity's key (murage-computer, murage-agents, murage-custom-<name>); Codex mounts the same process
+  // as computer, agents, <name>, with this turn's own env. The owner's send gets no second copy of the held one; one key per row, the
+  // other two start.
+  it.each([["murage-computer", "computer"], ["murage-agents", "agents"], ["murage-custom-notes", "notes"]])("q1024-steerquar Codex after Antigravity: no second copy of a held %s child as %s", async (heldKey, codexName) => {
+    expect(HELD_RELAY_PID, "fixture: the mocked pid is the held engine").toBe(heldRelayPid);
+    await create();
+    const marks = join(scratch, "marks"); mkdirSync(marks);
+    const integration = (name: string) => ({ command: process.execPath, args: ["-e", "require('fs').appendFileSync(process.argv[1], 'started\\n'); process.stdin.resume()", join(marks, name)], env: {} });
+    const starts = (name: string) => existsSync(join(marks, name)) ? readFileSync(join(marks, name), "utf8").split("\n").filter(Boolean).length : 0;
+    const held = await holdBotRelay(base.warmIdentity.botId, { [heldKey]: { ...integration(codexName), env: { FIXTURE_TURN_TOKEN: "earlier-turn" } } });
+    setOwnerTurnResolver(threadId => threadId.startsWith("owner-"));
+    try {
+      const adapter = decorateOwnerTurnInstance(instance).adapter;
+      const integrations = { localComputer: integration("computer"), agents: integration("agents"), custom: { notes: integration("notes") } };
+      const owner = await adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "owner-switch", text: "one", integrations, warmIdentity: base.warmIdentity })
+        .then(({ turnId }) => turnId, (error: unknown) => `refused: ${String(error)}`);
+      expect(owner, "the owner's send is never refused by the held relay").not.toMatch(/^refused:/);
+      expect(await recorder.until(e => e.type === "turn.completed" && e.turnId === owner, 20_000), "the owner's turn runs to its reply").toMatchObject({ threadId: "owner-switch", ok: true });
+      expect(["computer", "agents", "notes"].filter(name => name !== codexName).map(starts), "the integrations the held relay did not have start for the owner").toEqual([1, 1]);
+      expect(starts(codexName), "no second copy of the integration whose held Antigravity child is unconfirmed").toBe(0);
+      expect(relayHeld(held), "the held relay stays quarantined").toBe(true);
+    } finally { setOwnerTurnResolver(() => false); }
+  }, 40_000);
+
   it("a second mounted turn starts a fresh app-server and resumes the conversation", async () => {
     pinQuietProbe();
     await create();
@@ -237,13 +301,27 @@ describe("CodexDriver warm app-server (fake app-server)", () => {
     expect(recorder.events.filter((e) => e.type === "turn.completed" && (e as any).ok === true)).toHaveLength(2);
   });
 
-  // WARM W1 r3.5 W-FLAG (Codex part) [R3.1-2]: the flag reads OFF with no setting written, and in this build `warm.s2r` ON keeps every
-  // mounted Codex turn single use too (fail closed: the CODEX-REUSE short design has no Fable AGREE yet, warm1022-codex QUESTIONS.md).
-  it.each([false, true])("W-FLAG warm.s2r=%s: mounted Codex turns 2+ spawn fresh (mounted-single-use) and resume", async (flag) => {
-    expect(warmS2rOn()).toBe(false);
-    if (flag) setWarmS2rSource(() => ({ warmS2r: true }));
+  // q1024-relayquar H2 (codex.ts mounted-single-use close): a reply that already succeeded, whose mounted process then will not
+  // confirm its stop, ends ok. It used to add runtime.error MOUNT_RELAY_STOP_UNCONFIRMED after the reply, which failed the turn
+  // ("Murage couldn't finish ... reply"); the unconfirmed stop now only keeps the bot hold (cli-mount-relay.ts sweep).
+  it("q1024-relayquar Codex: a successful mounted turn whose stop stays unconfirmed ends ok, with no runtime.error", async () => {
+    await create();
+    hooks.stuck = true;
+    const sent = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-unconfirmed", text: "one", ...base });
+    const completed = await recorder.until((e) => e.type === "turn.completed" && e.turnId === sent.turnId, 20_000);
+    expect(closes(), "fixture: the mounted single-use close ran").toContain("codex close thread=t-unconfirmed reason=mounted-single-use");
+    expect(hooks.ignoredKills(), "fixture: its kills did not land, so its stop stays unconfirmed").toBeGreaterThan(0);
+    expect(recorder.events.filter((e) => e.type === "runtime.error" && e.turnId === sent.turnId), "no error after a successful reply").toEqual([]);
+    expect(completed, "the turn ends ok").toMatchObject({ ok: true });
+  }, 30_000);
+
+  // WARM W1 r3.5 W-FLAG (Codex part) [R3.1-2]: in this build `warm.s2r` ON (now the default with no setting written, q1026-warmon,
+  // MAIN-RULING :19564; Windows explicit true only) keeps every mounted Codex turn single use too (fail closed: the CODEX-REUSE short
+  // design has no Fable AGREE yet, warm1022-codex QUESTIONS.md).
+  it.each([false, true, undefined])("W-FLAG warm.s2r=%s: mounted Codex turns 2+ spawn fresh (mounted-single-use) and resume", async (flag) => {
+    setWarmS2rSource(() => (flag === undefined ? {} : { warmS2r: flag }));
     try {
-      expect(warmS2rOn()).toBe(flag);
+      expect(warmS2rOn()).toBe(flag ?? process.platform !== "win32");
       pinQuietProbe();
       await create();
       const first = await run("t-flag", "one", base);
@@ -284,7 +362,7 @@ describe("CodexDriver warm app-server (fake app-server)", () => {
   });
 
   // MAIN RULING 1114-SC-SAFETY-HSCOPE4: keep the frozen ID; additional coverage has its own ID.
-  it("SC-SAFETY added coverage: memory r3: a submission fence that refuses during adapter setup sends no turn/start, cold or on the reused app-server", async () => {
+  it.each([true, false])("SC-SAFETY added coverage: memory r3: a submission fence that refuses during adapter setup sends no turn/start, cold or on the reused app-server (fencedWrites=%s)", async fencedWrites => {
     const callLog = join(scratch, "calls.log");
     writeFileSync(callLog, "");
     process.env.FAKE_CODEX_CALL_LOG = callLog;
@@ -297,7 +375,7 @@ describe("CodexDriver warm app-server (fake app-server)", () => {
     const boundary = new TurnSubmissionBoundary();
     const notWritten = vi.fn();
     boundary.onNotWritten(notWritten);
-    boundary.started();
+    boundary.started(fencedWrites);
     const driverNotWritten = vi.fn();
     const refused = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-fence", text: "one", ...base, notWritten: driverNotWritten, beforeSubmit: () => { calls++; return boundary.beforeSubmit(() => { throw new Error("MEMORY_CONTEXT_REVOKED"); }); } });
     await recorder.until((e) => e.type === "turn.completed" && e.turnId === refused.turnId);
@@ -307,7 +385,7 @@ describe("CodexDriver warm app-server (fake app-server)", () => {
     expect(notWritten).toHaveBeenCalledOnce();
     // the driver itself makes no arg-less notWritten call (D2): only the boundary withdraws, and only when every attempt is unwritten
     expect(driverNotWritten).not.toHaveBeenCalled();
-    expect(boundary.canRetry).toBe(true);
+    expect(boundary.canRetry).toBe(fencedWrites);
     expect(turnStarts()).toBe(0);
     // a passing fence runs once per write and lets the turn through
     let passes = 0;
@@ -742,6 +820,54 @@ describe("CodexDriver warm app-server (fake app-server)", () => {
       expect(dispatches()).toHaveLength(1);
     });
 
+    it("H115: a confirmed Stop releases the startup slot before the held probe ends", async () => {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      let held!: () => void;
+      const probing = new Promise<void>((resolve) => { held = resolve; });
+      const asked = new Map<number, number>();
+      probe.override = async (pid) => {
+        const n = (asked.get(pid) ?? 0) + 1;
+        asked.set(pid, n);
+        if (n >= 2) { held(); await gate; }
+        return new Set([pid + 1]);
+      };
+      await create();
+      // S1:10: retained settle probes exist only for mount-free turns.
+      const send = instance.adapter.sendTurn.bind(instance.adapter);
+      instance.adapter.sendTurn = input => send({ ...input, integrations: undefined });
+      const { pid } = await run("t-slot", "one", base);
+      if (pid === undefined) throw new Error("Codex fixture did not spawn");
+      let confirmClose!: (stopped: boolean) => void;
+      try {
+        await probing;
+        const keys = hooks.keyParts.length;
+        const second = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-slot", text: "two", resumeCursor: sessions.get("t-slot"), ...base });
+        // After its warm key, startup enters the retained engine's settle wait in the same tick.
+        await eventually(() => hooks.keyParts.length > keys);
+        await expect(instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-slot", text: "three", ...base })).rejects.toThrow(/already running/);
+        hooks.hang = new Promise<boolean>(resolve => { confirmClose = resolve; });
+        let stopReturned = false;
+        const stopping = Promise.resolve(instance.adapter.interruptTurn("t-slot")).then(result => { stopReturned = true; return result; });
+        void stopping.catch(() => {});
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(stopReturned).toBe(false);
+        expect(closes()).toContain("codex close thread=t-slot reason=stop");
+        await eventually(() => exited(pid));
+        confirmClose(true);
+        hooks.hang = null;
+        await expect(stopping).resolves.toEqual({ closeConfirmed: true });
+        const next = instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-slot", text: "after Stop", ...base });
+        await expect(next).resolves.toHaveProperty("turnId");
+        await recorder.until((e) => e.type === "turn.completed" && e.turnId === second.turnId && e.ok && e.stopReason === "cancelled");
+        release();
+        const { turnId } = await next;
+        await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId && e.ok);
+        expect(spawns()).toHaveLength(2);
+        expect(dispatches()).toHaveLength(2);
+      } finally { confirmClose?.(false); hooks.hang = null; release(); }
+    });
+
     // CLOSE-STOP-1014 Rev 3: the before-launch slot reads the latch at its one terminal. A Stop then a quit stays the
     // owner's Stop; when the end arrives against the listener clear is the accepted residual CODEX-PRELAUNCH-QUIT-ORDER.
     it("6b. Stop while a settle probe holds the slot, then quit: any end delivered is the Stop, once", async () => {
@@ -848,6 +974,24 @@ describe("CodexDriver warm app-server (fake app-server)", () => {
   describe("F4: the chosen model answers on a resumed conversation", () => {
     const calls = (seen: any, method: string) => (seen?.calls ?? []).filter((c: { method: string }) => c.method === method).map((c: { params: any }) => c.params);
     afterEach(() => { delete process.env.FAKE_CODEX_RESUME_MODEL; });
+
+    it("M304 Codex sends only unseen rows on live reuse and all rows on a new ephemeral thread", async () => {
+      pinQuietProbe();
+      await create();
+      const room = { warmIdentity: identity(), roomMember: true as const };
+      const first = await run("t-room", "earlier row", room);
+      const next = { ...room, roomResumeText: "peer reply" };
+      const second = await run("t-room", "earlier row\npeer reply", next);
+      expect(second.pid).toBe(first.pid);
+      expect(calls(second.seen, "turn/start")).toHaveLength(2);
+      const resumed = JSON.stringify(calls(second.seen, "turn/start").at(-1).input);
+      expect(resumed).not.toContain("earlier row");
+      expect(resumed).toContain("peer reply");
+      const cold = await run("t-room", "earlier row\nnew message", { ...next, model: "gpt-b", roomResumeText: "new message" });
+      expect(cold.pid).not.toBe(first.pid);
+      expect(calls(cold.seen, "thread/start")).toMatchObject([{ ephemeral: true }]);
+      expect(JSON.stringify(calls(cold.seen, "turn/start").at(-1).input)).toContain("earlier row");
+    });
 
     it("F7: a model switched between turns rides thread/resume, the answer proves it, and the turn runs on the resumed thread", async () => {
       await create();
@@ -1007,7 +1151,7 @@ describe("CodexDriver warm app-server (fake app-server)", () => {
       hooks.stuck = true;
       await expect(instance.adapter.interruptTurn("t-env-stuck")).rejects.toThrow(/still pending/);
       expect(existsSync(envA)).toBe(true);
-      await expect(instance.adapter.sendTurn({ threadId: "t-env-stuck", text: "again", ...unmountedBase, cwd: scratch })).rejects.toThrow(/has not closed yet/);
+      await expect(instance.adapter.sendTurn({ threadId: "t-env-stuck", text: "again", ...unmountedBase, cwd: scratch })).rejects.toThrow(W4("Codex Warm Test"));
       hooks.stuck = false;
       await instance.adapter.interruptTurn("t-env-stuck");
       await eventually(() => !existsSync(envA));
@@ -1031,7 +1175,7 @@ describe("CodexDriver warm app-server (fake app-server)", () => {
       hooks.stuck = true;
       await expect(instance.adapter.interruptTurn("t-env-stuck")).rejects.toThrow(/still pending/);
       expect(existsSync(envA)).toBe(true);
-      await expect(instance.adapter.sendTurn({ threadId: "t-env-stuck", text: "again", ...unmountedBase, cwd: scratch })).rejects.toThrow(/has not closed yet/);
+      await expect(instance.adapter.sendTurn({ threadId: "t-env-stuck", text: "again", ...unmountedBase, cwd: scratch })).rejects.toThrow(W4("Codex Warm Test"));
       hooks.stuck = false;
       await instance.adapter.interruptTurn("t-env-stuck");
       await eventually(() => !existsSync(envA));
@@ -1121,7 +1265,7 @@ describe("CodexDriver intent prewarm (fake app-server)", () => {
   let catalogSpawns = 0;
   const sessions = new Map<string, string>();
   const base = {
-    integrations: { agents: { command: process.execPath, args: [fileURLToPath(new URL("../testing/fake-idle-mcp.mjs", import.meta.url))], env: { MURAGE_BOT_ID: "b1", MURAGE_COMMS_TOKEN: "tok-1", MURAGE_TURN_DEPTH: "0" } } },
+    integrations: { agents: { command: process.execPath, args: [fileURLToPath(new URL("../testing/fake-idle-mcp.mjs", import.meta.url))], env: { MURAGE_BOT_ID: "b1", MURAGE_COMMS_TOKEN: "tok-1" } } },
     warmIdentity: { botId: "b1", audience: "owner" as const },
   } satisfies Partial<SendTurnInput>;
   const spawns = () => readFileSync(spawnLog, "utf8").split("\n").filter(Boolean).slice(catalogSpawns);
@@ -1373,7 +1517,7 @@ describe("CodexDriver intent prewarm (fake app-server)", () => {
       expect(exitedPid(held)).toBe(false);
       hooks.failClear = false;
       // nothing new starts beside the process that is still owned
-      await expect(instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-pw-unclosed", text: "two", ...base })).rejects.toThrow(/has not closed yet/);
+      await expect(instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-pw-unclosed", text: "two", ...base })).rejects.toThrow(W4("Codex Prewarm Test"));
       expect(spawns()).toHaveLength(2);
       await expect(instance.adapter.interruptTurn("t-pw-unclosed")).rejects.toThrow(/still pending/);
       hooks.stuck = false;

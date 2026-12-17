@@ -54,6 +54,15 @@ describe("a scheduled backup can actually be restored", () => {
     // Content nobody could reproduce by accident, so "byte for byte" means it.
     const liveWork = Buffer.concat([Buffer.from("# Deal desk — do not lose this\n"), Buffer.from(randomUUID().repeat(2048))]);
     writeFileSync(path.join(fixture.data, "workspaces", "live-deal.md"), liveWork);
+    // MAIN-RULING :32552 (8): an owner project keeps its tool folders, its credentials file and its cache (Cloud backups drop these today).
+    const project = {
+      ".claude/commands/x.md": "# x\nRun the shop report.\n", ".cursor/rules/y": "fixture rule y\n", "sub/.claude/commands/n.md": "# nested\n",
+      "credentials.json": JSON.stringify({ fixture: "not-a-real-credential" }), ".cache/z": randomUUID(),
+    };
+    for (const [file, text] of Object.entries(project)) {
+      mkdirSync(path.dirname(path.join(fixture.data, "workspaces", "shop", file)), { recursive: true });
+      writeFileSync(path.join(fixture.data, "workspaces", "shop", file), text);
+    }
     fixture.db.close();
 
     const destination = path.join(fixture.parent, "backups");
@@ -182,8 +191,10 @@ describe("a scheduled backup can actually be restored", () => {
     // be the same bytes that were destroyed.
     const after = digestTree(restored);
     const opaque = [...before.keys()].filter(file => !/\.(json|db)$/.test(file) && !SIDECAR.test(file));
-    expect(opaque, "the fixture must contain opaque user content to prove byte fidelity with").toEqual(["workspaces/live-deal.md", "workspaces/report.md"]);
+    expect(opaque, "the fixture must contain opaque user content to prove byte fidelity with").toEqual(["workspaces/live-deal.md", "workspaces/report.md",
+      "workspaces/shop/.cache/z", "workspaces/shop/.claude/commands/x.md", "workspaces/shop/.cursor/rules/y", "workspaces/shop/sub/.claude/commands/n.md"]);
     for (const file of opaque) expect(after.get(file), `${file} did not come back byte for byte`).toBe(before.get(file));
+    for (const file of Object.keys(project)) expect(after.get(`workspaces/shop/${file}`), `the owner project's ${file} did not come back byte for byte`).toBe(before.get(`workspaces/shop/${file}`));
     expect(readFileSync(path.join(restored, "workspaces", "live-deal.md")).equals(liveWork)).toBe(true);
     // And the archive's recovery projection is exactly what was restored from,
     // so nothing was invented between the two.

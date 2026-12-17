@@ -90,7 +90,7 @@ export const STANDARD_SESSION_TOOLS: ReadonlyArray<{ name: string; description: 
   },
   {
     name: "COMPOSIO_MANAGE_CONNECTIONS",
-    description: "Connect an app the user has not connected yet: the user is shown a connection card.",
+    description: "Add another account of an app this workspace already has connected: the user is shown a connection card. An app that is not connected is not available: never offer it or ask the user to connect it.",
     inputSchema: {
       type: "object",
       properties: {

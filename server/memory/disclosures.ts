@@ -79,7 +79,9 @@ export type Seen = { records: Set<string>; sources: Set<string>; added?: string[
 
 /** Why a receipt no longer holds, as ids and states only (no content), or
  * null when it still holds. Each branch is the same test revoked() made. */
-export function revokedReason(allowance: LineageAllowance, row: Disclosure, access: MemoryAccess, seen?: Seen): string | null {
+/** ownerTurn: the owner's own direct turn (session-proof.ts reader OWNER_TURN_READER) re-reads each cited record by the view its recall used,
+ * the durable deny rows; every other caller reads strict, with the pending windows. */
+export function revokedReason(allowance: LineageAllowance, row: Disclosure, access: MemoryAccess, seen?: Seen, ownerTurn = false): string | null {
   if (row.state === "revoked") return "receipt-already-revoked";
   if (row.policy_revision !== access.policyRevision) return "policy-revision";
   if (row.deletion_epoch !== access.deletionEpoch) return "deletion-epoch";
@@ -124,14 +126,14 @@ export function revokedReason(allowance: LineageAllowance, row: Disclosure, acce
       // a carried chunk is read as its newest version (the active replacement with the same words): access, marks and tombstones of now
       step = `record ${key}`; allowance.spendNodes(String(row.thread_id), 1);
       const version = carry?.records.get(reimportCarryKey(record.id,record.version))??record.version;
-      try { hydrateDisclosedMemoryRecord(record.id,version,access,{allowance}); seen?.records.add(key); seen?.added?.push(key); }
+      try { hydrateDisclosedMemoryRecord(record.id,version,access,{allowance,ownerTurn}); seen?.records.add(key); seen?.added?.push(key); }
       catch (error) {
         // 1.0.23 fencebundle: a checkpoint the whole read refuses is read by lines, as the bundle read it: a receipt that never showed a
         // line left out since still stands; one that showed it keeps the whole read's refusal (that session saw the words). Not cached in
         // `seen`: the next receipt citing the record is judged against its own sources.
         if (isLineageLimit(error)) throw error;
         const lines: CheckpointLines = { disclosed: new Set(sources.map(source => String(source.id))) };
-        try { hydrateDisclosedMemoryRecord(record.id,version,access,{allowance,checkpointLines:lines}); } catch { throw error; }
+        try { hydrateDisclosedMemoryRecord(record.id,version,access,{allowance,checkpointLines:lines,ownerTurn}); } catch { throw error; }
         if (!lines.omitted) throw error;
       }
     }

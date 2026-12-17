@@ -60,9 +60,10 @@ it("S-late real generation-specific interrupt checks replacement before durable 
       replyState: state, callSpeech: { invalidate: vi.fn() }, directRuns: { get: () => ({ generation }) }, internalTurnOwners: new Map(),
       botForDirectThread: () => ({ modelSelection: { instanceId: "fixture" } }), cancelDirectTurnDispatch: () => ({ phase: "dispatching" }),
       ownerLimitContinuations: { cancel: vi.fn() }, limitApplications: { cancel: vi.fn() },
-      sealDirectAttempts: vi.fn(), randomUUID: () => "fixture-stop", ownWriteHolds: { stop: vi.fn() }, bus: { cancelTurn: vi.fn() },
+      sealDirectAttempts: vi.fn(), randomUUID: () => "fixture-stop", ownWriteHolds: { stop: vi.fn() }, bus: { captureTurnCancellation: () => vi.fn() },
       stopEmailForTurn: vi.fn(), emailRuntime: {}, emailGeneration: () => 0, releaseBrowserCapabilityForThread: release,
       refusedTurnOf: () => undefined, stopInterrupts: new Map(), // LLS: no ledger refusal here
+      browserExtension: { cancelThread: vi.fn() }, // H87: a Stop also ends the thread's browser cards
     });
     await stop("bot", "thread", "old"); expect(state.revision("thread")).toBe(0); expect(release).not.toHaveBeenCalled();
     await stop("bot", "thread", "current"); expect(release).toHaveBeenCalledOnce(); expect(state.revision("thread")).toBe(1);

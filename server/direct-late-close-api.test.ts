@@ -10,6 +10,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
+import { W1_LINE } from "./testing/sr11-words.ts";
 
 const FAKE_ACP = join(dirname(fileURLToPath(import.meta.url)), "testing", "fake-acp-cli.ts");
 const LATE_NOTE = "Engine closed; you can continue this conversation.";
@@ -35,7 +36,14 @@ beforeAll(async () => {
       const file=path.join(process.env.MURAGE_DATA_DIR,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
       const at=(name)=>path.join(process.env.MURAGE_DATA_DIR,'late-close-'+name);
       const {installCliStopGate}=await import(${JSON.stringify(new URL("./testing/cli-stop-gate.ts", import.meta.url).href)});
-      installCliStopGate('late-close-fixture',at('gate'),at('host-engine-pid'));
+      installCliStopGate('late-close-fixture',at('gate'),at('host-engine-pid'),at('pid'));
+      const {processHandleInfoForPid}=await import(${JSON.stringify(new URL("./platform-process-hooks.ts", import.meta.url).href)});
+      // Model a force request that cannot close this fixture until its own gate opens.
+      const kill=process.kill.bind(process);
+      process.kill=(pid,signal)=>{
+        if(pid < -1 && signal === 'SIGKILL' && !fs.existsSync(at('gate')) && processHandleInfoForPid(-pid).tag === 'late-close-fixture') return true;
+        return kill(pid,signal);
+      };
       cfg.instances.lateClose={driver:'customAcp',displayName:'Late close ACP fixture',config:{cli:${JSON.stringify(FAKE_ACP)}},environment:{MURAGE_PROCESS_TAG:'late-close-fixture',FAKE_ACP_TERM:'gate',FAKE_ACP_PID_FILE:at('pid'),FAKE_ACP_TERM_MARK:at('term'),FAKE_ACP_EXIT_GATE:at('gate')}};
       fs.writeFileSync(file,JSON.stringify(cfg));
   ` });
@@ -53,7 +61,7 @@ it.skipIf(process.platform === "win32")("releases a retained direct run when its
     expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "late close fixture" })).status).toBe(202);
     // The turn ended and its child was asked to stop, but holds on past the deadline: RETAINED.
     await expect.poll(() => existsSync(file("term")), { timeout: 20_000 }).toBe(true);
-    await expect.poll(async () => (await lines(bot.threadId)).some(name => name.includes("provider stop is unconfirmed")), { timeout: 20_000 }).toBe(true)
+    await expect.poll(async () => (await lines(bot.threadId)).some(name => name === W1_LINE), { timeout: 20_000 }).toBe(true)
       .catch(async (error) => { console.error("[late-close diag]", JSON.stringify((await api("GET", `/api/threads/${bot.threadId}/messages?limit=100`)).body).slice(0, 4000), JSON.stringify(await task(bot.id, bot.threadId))); throw error; });
     expect((await task(bot.id, bot.threadId))?.busy).toBe(true);
     expect(await lines(bot.threadId)).not.toContain(LATE_NOTE);

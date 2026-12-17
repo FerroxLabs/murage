@@ -12,7 +12,7 @@ import type { ResticSftpTarget } from "./backup-restic-target.ts";
 import { createSshKeyPair,resolveSshTools,sshFingerprint } from "./backup-sftp.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
-// Pinned restic 0.19.1 and the system OpenSSH client against an unprivileged
+// Pinned restic 0.20.0 and the system OpenSSH client against an unprivileged
 // loopback sshd (internal-sftp) that this test starts on a free port. The same
 // product adapter, runner, ssh arguments and folder probe the app uses; the
 // only difference from a real server is 127.0.0.1. It logs in as the current

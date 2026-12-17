@@ -40,7 +40,7 @@ import {
   AntigravityDriver,
   antigravityAskStopHooks,
 } from "./antigravity.ts";
-import { TURN_ASK_RULES } from "../../shared/ask-wording.ts";
+import { TURN_ASK_FENCE_RULES } from "../../shared/ask-wording.ts";
 import {
   ASK_STOP_NOTE,
   ASK_STOP_PROMPT,
@@ -132,7 +132,8 @@ describe("Ask hard stop: Cursor (ACP, read-only session mode)", () => {
     expect(applied).toContainEqual({ method: "session/set_mode", params: { sessionId: "fake-acp-session", modeId: "ask" } });
     const text = (JSON.parse(readFileSync(promptDump, "utf8")) as Array<{ text?: string }>).map((b) => b.text ?? "").join("");
     // 1.0.4 QW (21e9b0f53): the ask rule line rides in the system text, in front of the Ask preamble and the owner's words.
-    expect(text.startsWith(`${TURN_ASK_RULES}\n\n${ASK_STOP_PROMPT}\n\nread notes.txt`)).toBe(true);
+    // q1024-toolgaps2: this turn mounts no agents server, so nothing serves ask_user or show_widget: the line is the fenced-block one.
+    expect(text.startsWith(`${TURN_ASK_FENCE_RULES}\n\n${ASK_STOP_PROMPT}\n\nread notes.txt`)).toBe(true);
     expect(JSON.parse(readFileSync(dump, "utf8")).argv).toEqual(["acp"]);
   });
 

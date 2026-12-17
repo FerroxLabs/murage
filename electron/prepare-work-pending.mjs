@@ -5,8 +5,11 @@ import { resolveStepUpLanguage, usableText } from "./step-up-locale.mjs";
 const key = "recovery.downgradeWorkPending";
 const cache = new Map();
 
-/** The desktop uses its saved app language; the English CLI uses the same catalogue line. */
-export function downgradeWorkPendingMessage(language = "en") {
+/** The desktop uses its saved app language; the English CLI uses the same catalogue line. A refusal with one plain way out
+ * (its reason, below) gets its own line. */
+export function downgradeWorkPendingMessage(language = "en", reason) {
+  const known = workPendingReason(reason);
+  if (known) return WORK_PENDING_LINES[known];
   const code = resolveStepUpLanguage(language) ?? "en";
   if (code === "en") return en[key];
   if (!cache.has(code)) {
@@ -17,3 +20,10 @@ export function downgradeWorkPendingMessage(language = "en") {
   }
   return cache.get(code);
 }
+
+/** A work-pending refusal with one plain way out carries its reason (server: installation-app-schema-downgrade.ts) and gets its own line. */
+const WORK_PENDING_LINES = {
+  "limit-card": "A limit card is still open, or the choice made on it is still running. Answer or cancel the card in its chat, let the choice finish, then try again.",
+  "write-applying": "A reviewed change is still being applied. Let it finish and check its result in its chat, then try again.",
+};
+export function workPendingReason(value) { return typeof value === "string" && Object.hasOwn(WORK_PENDING_LINES, value) ? value : undefined; }

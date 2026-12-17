@@ -193,13 +193,16 @@ const UNRELATED: Array<[string, (other: string) => void | Promise<void>]> = [
   // r6 (OPUS cb88b8fe82 H2): the runner finishes the job in bounded slices, so it rewrites the row in place (stepJobRow UPDATE) first
   ["an unrelated record is Forgotten over the inline budget and the runner finishes its job in bounded slices (the row is rewritten in place)", async other => { seedOtherStances(); forgetOverBudget(other); await runnerFinishesInSlices(); }],
   ["another connection commits an unrelated write (PRAGMA data_version moves)", () => otherConnection("CREATE TABLE IF NOT EXISTS zq_unrelated(x); INSERT INTO zq_unrelated VALUES(1)")],
+  // DESIGN-REVOKE-SIMPLE-1026 P2 / D-4 (MAIN-RULING :18060 (3)): moved from KEEP. The Forget commits 'done' inside the request and no
+  // pending window is written or read, so the held rows never read "checking" for an unrelated Forget: the call is sent, nothing dropped
+  ["an unrelated record is Forgotten over the inline budget and its job row is not yet run (no pending window: held rows stay shown)", other => { forgetOverBudget(other); }],
 ];
 const KEEP: Array<[string, (site: Site) => void]> = [
   ["the held source is tombstoned", site => { tombstone("source", site.held); }],
   ["another connection pauses memory (a withdrawal)", () => otherConnection("UPDATE memory_meta SET mode='paused' WHERE id=1")],
   ["the held record is tombstoned", site => { tombstone("record", site.heldRecord!); }],
-  // r5: fail closed while an unrelated Forget's revocation is still pending (held rows read "checking" until the marker resolves it)
-  ["an unrelated record is Forgotten over the inline budget and its revocation is still pending (held rows read checking)", () => { forgetOverBudget(unrelatedRecord()); }],
+  // DESIGN-REVOKE-SIMPLE-1026 P2 / D-4 (MAIN-RULING :18060 (3)): the r5 row "unrelated Forget over the inline budget, revocation still
+  // pending (held rows read checking)" is in UNRELATED now: there is no pending window, so the call is sent
 ];
 // the held-record row runs only where the gate holds a record (sites 3 and 5)
 const holdsRecord = (i: number, change: string) => change !== KEEP[2]![0] || i === 3 || i === 5;

@@ -9,6 +9,7 @@ import { awaitCliTreeStopped, killCliTree } from "../procs.ts";
 import { hasPlatformRss, platformRss, processHandleInfo } from "../platform-process-hooks.ts";
 import { windowsListing } from "./process-tree.ts";
 import { reuseStats } from "./reuse-stats.ts";
+import { sendRefusedNotClosedSentence } from "../direct-late-close.ts";
 
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
@@ -112,7 +113,7 @@ const takeoverBoundMs = (): number => {
   return process.env.MURAGE_PREWARM_TAKEOVER_MS !== undefined && Number.isFinite(v) && v > 0 ? v : TAKEOVER_BOUND_MS;
 };
 /** What a send that could not take over a prewarm fails with. */
-export const TAKEOVER_FAILED_MESSAGE = "The engine that was starting for this conversation did not stop in time, so this message was not sent. Try again in a moment; restart Murage if it keeps happening.";
+export const TAKEOVER_FAILED_MESSAGE = sendRefusedNotClosedSentence("The engine");
 
 /** The in-flight prewarms of one driver instance, so a send that arrives meanwhile
  * waits for the engine being started instead of failing as "already running". */
@@ -223,7 +224,7 @@ export class PrewarmRefused extends Error {
  * MCP config, settings, warm identity), without the message, its attachments, the
  * replay transcript or the caller's per-turn callbacks. */
 export function spawnInputsOf(turn: SendTurnInput): SendTurnInput {
-  return { ...turn, text: "", images: undefined, engineCommand: undefined, transcript: undefined, prewarm: undefined, onToolSurface: undefined, beforePrepare: undefined, beforeSubmit: undefined, prepareSubmit: undefined, notWritten: undefined, attemptWritten: undefined, attemptUncertain: undefined, attemptNotWritten: undefined, attemptSettled: undefined, launchFence: undefined };
+  return { ...turn, text: "", roomResumeText: undefined, images: undefined, engineCommand: undefined, transcript: undefined, prewarm: undefined, onToolSurface: undefined, beforePrepare: undefined, beforeSubmit: undefined, prepareSubmit: undefined, notWritten: undefined, attemptWritten: undefined, attemptUncertain: undefined, attemptNotWritten: undefined, attemptSettled: undefined, launchFence: undefined };
 }
 
 /** The spawn inputs of each thread's last real (user) turn, held in memory only,
@@ -660,6 +661,9 @@ export function createWarmPool(overrides: Partial<WarmPoolDeps> = {}) {
   /** Scopes whose login split: engines started on them before this time are closed, now if idle and at settle if busy. */
   const drained = new Map<string, number>();
   const scopeId = (scope: { kind: string; bot: string | null }) => `${scope.kind}\u0000${scope.bot ?? ""}`;
+  /** H76: when the owner's Flux key last changed. An engine spawned at or before it holds the old key: closed now if idle, at settle if busy. */
+  let keyDrainedAt: number | undefined;
+  const staleKey = (info: WarmMember): boolean => keyDrainedAt !== undefined && info.spawnedAt !== undefined && info.spawnedAt <= keyDrainedAt;
   const staleScope = (info: WarmMember): boolean => {
     if (!info.scope) return false;
     const at = drained.get(scopeId(info.scope));
@@ -676,11 +680,19 @@ export function createWarmPool(overrides: Partial<WarmPoolDeps> = {}) {
       }
       return closed;
     },
+    /** A changed Flux key: close every idle engine now (it holds the old key) and every busy one when its turn settles. */
+    drainKey(reason = "flux-key-changed"): number {
+      keyDrainedAt = d.now();
+      let closed = 0;
+      for (const [key, m] of [...idle]) { idle.delete(key); sizes.delete(key); cancelEarly(key); try { m.close(reason); } catch {} closed++; }
+      console.info(`warm pool drain reason=${reason} idleClosed=${closed}`);
+      return closed;
+    },
     /** An engine settled and is idle now (also refreshes its LRU position). */
     markIdle(member: object, info: WarmMember): Promise<void> {
       idle.delete(member);
       if (info.hold) inflightStarts.delete(info.threadId);
-      if (staleScope(info)) { sizes.delete(member); cancelEarly(member); try { info.close("login-split"); } catch {} return Promise.resolve(); }
+      if (staleScope(info) || staleKey(info)) { sizes.delete(member); cancelEarly(member); try { info.close(staleScope(info) ? "login-split" : "flux-key-changed"); } catch {} return Promise.resolve(); }
       // P-AWAY: while away every engine closes as it settles (owner, borrowed, background, prewarm). P-FENCE 1: an unclaimed
       // prewarm admitted before the newest away edge closes too, even if he is present again by now.
       const stale = info.hold === true && !ownerOrder.has(member) && (admittedEpoch.get(info.threadId) ?? presenceEpoch) < presenceEpoch;

@@ -2,11 +2,12 @@ import type { DatabaseSync as Database, SQLInputValue } from "node:sqlite";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { rowToMessage } from "./transcript-seq.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { neutralizeRestoredSends } from "./send-store.ts";
 import { initializeSendAttempts, SendAttemptStore } from "./send-attempt-state.ts";
 
-const fields = ["resumeCursors", "resumePolicies", "replayPending", "resumeSeals", "resumeIncarnations"];
+const fields = ["resumeCursors", "resumePolicies", "replayPending", "effortTouch", "resumeSeals", "resumeIncarnations"];
 /** R3: installation-wide and durable-only, independent of startup recovery. */
 export function clearRetainedContextForAmbiguousAttempts(root: string, db: Database): { ambiguous: number; cleared: number } {
   if (!exists(db, "send_attempts")) return { ambiguous: 0, cleared: 0 };
@@ -47,6 +48,12 @@ export const SEND_ATTEMPT_COMPAT_MEMBER = "send-attempt-compat.v1";
 type TableRows = Record<string, Record<string, SQLInputValue>[]>;
 function checksum(body: string): string { return createHash("sha256").update(body).digest("hex"); }
 
+// SQLite edits the first duplicate key, while the transcript decoder reads the last.
+function assertUnambiguousProjection(db: Database, json: string): void {
+  if (db.prepare("SELECT 1 FROM json_each(?) WHERE key IN ('kind','role','sendAttemptCompat') GROUP BY key HAVING count(*)>1").get(json))
+    throw new Error("ambiguous compatibility projection");
+}
+
 /** PROVISIONAL INTERFACE: I passes a staged archive directory and its database,
  * after confirmed provider closure. No source installation is modified here.
  * The same projection is usable in-place before I lowers the schema stamp. */
@@ -66,13 +73,15 @@ export function exportSendAttemptCompat(root: string, db: Database): void {
     if (exists(db, "messages")) {
       const rows = db.prepare("SELECT m.thread_id,m.id,m.json FROM messages m JOIN send_replay_exclusions x ON x.thread_id=m.thread_id AND x.message_id=m.id").all();
       for (const row of rows) {
-        const message = JSON.parse(String(row.json));
+        const message: Record<string, any> = rowToMessage({ json: String(row.json) });
         if (!message || typeof message !== "object" || Array.isArray(message)) throw new Error("excluded message cannot be projected");
         if (message.sendAttemptCompat) continue;
         if (message.kind !== "text") continue;
-        message.sendAttemptCompat = { version: 1, role: message.role, kind: message.kind };
-        message.role = "bot"; message.kind = "activity";
-        db.prepare("UPDATE messages SET json=? WHERE thread_id=? AND id=?").run(JSON.stringify(message), row.thread_id, row.id);
+        assertUnambiguousProjection(db, String(row.json));
+        // Change only the projection fields. Re-encoding the decoded row can round unrelated numbers or strip fields.
+        const marker = JSON.stringify({ version: 1, role: message.role, kind: message.kind });
+        db.prepare("UPDATE messages SET json=json_set(json,'$.sendAttemptCompat',json(?),'$.role','bot','$.kind','activity') WHERE thread_id=? AND id=?")
+          .run(marker, row.thread_id, row.id);
         affectedThreads.add(String(row.thread_id));
       }
     }
@@ -135,13 +144,14 @@ export function importSendAttemptCompat(root: string, db: Database): boolean {
     // M2 reconciliation before advertising a ready reader on this installation.
     if (exists(db, "messages")) for (const row of db.prepare("SELECT thread_id,id,json FROM messages").all()) {
       let message: Record<string, any>;
-      try { message = JSON.parse(String(row.json)); } catch { continue; }
+      try { message = rowToMessage({ json: String(row.json) }); } catch { continue; }
       const marker = message?.sendAttemptCompat;
       if (!marker) continue;
       if (marker.version !== 1 || marker.kind !== "text" || !["user", "bot"].includes(marker.role)) throw new Error("unsupported compatibility projection");
       if (!db.prepare("SELECT 1 FROM send_replay_exclusions WHERE thread_id=? AND message_id=?").get(row.thread_id, row.id)) continue;
-      message.role = marker.role; message.kind = marker.kind; delete message.sendAttemptCompat;
-      db.prepare("UPDATE messages SET json=? WHERE thread_id=? AND id=?").run(JSON.stringify(message), row.thread_id, row.id);
+      assertUnambiguousProjection(db, String(row.json));
+      db.prepare("UPDATE messages SET json=json_remove(json_set(json,'$.role',?,'$.kind',?),'$.sendAttemptCompat') WHERE thread_id=? AND id=?")
+        .run(marker.role, marker.kind, row.thread_id, row.id);
       affectedThreads.add(String(row.thread_id));
     }
     bumpCompatReplayEpochs(db, affectedThreads);

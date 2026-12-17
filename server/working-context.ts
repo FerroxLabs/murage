@@ -8,8 +8,8 @@ import { executionStore, homeThread, sameThreadPartition, isHomePartition, threa
 // had done in a project ("I don't have a record of work on the Tallyroo Launch
 // project", the baseline simulation). Recall helps only when a query happens
 // to match. This is the deterministic half: a short list, built without any
-// model call, of the threads the bot worked in most recently, each with the
-// first line of its own last reply, the files it made and its routines.
+// model call, of the threads the bot worked in most recently, each with its
+// own last reply on one line (clipped), the files it made and its routines.
 //
 // Rules (the list is the owner's material, an owner-audience surface):
 //  - a task named after its first message is named by kind only: the name
@@ -211,9 +211,10 @@ export function name(text: string, maxChars = 80): string {
   return text.replace(/\s+/g, " ").replace(/[<>]/g, "").trim().slice(0, maxChars);
 }
 
+/** The whole reply on one line, not its first line: a real answer opens with a line of its own ("Here is what I would do.") and the
+ *  answer sits below it, so a first-line quote lost what the bot said one chat ago (1.0.26 C04, recall-prev-chat-1026-api.test.ts). */
 function clip(text: string): string {
-  const first = text.split("\n").map(line => line.trim()).find(Boolean) ?? "";
-  const flat = redactSecretsInText(first.replace(/\s+/g, " "));
+  const flat = redactSecretsInText(text.trim().replace(/\s+/g, " "));
   return flat.length > LINE_CHARS ? `${flat.slice(0, LINE_CHARS - 3).trimEnd()}...` : flat;
 }
 
@@ -540,10 +541,11 @@ function buildWorkingContextScoped(allowance: LineageAllowance, input: WorkingCo
   const projectGroups = input.groups.filter(group => who.kinds.get(group.id) === "project" && !group.dm && group.memberIds.includes(input.botId));
   if (projectGroups.length && projectTableExists(db, "project_work_items")) {
     for (const group of projectGroups) {
-      if (lines.length === MAX_THREADS) break;
+      if (lines.length >= MAX_THREADS - 1) break;
       // a room's chat may have no message yet: its human is read afresh, not kept
       if (!eligible(group.threadId) || !isWorkspaceOwner(threadHumanPrincipal(group.threadId, db))) continue;
-      lines.push(...projectCardLines(db, group, input.botId, MAX_THREADS - lines.length, omissions, refs));
+      // 1.0.26 C04: cards leave one line for the bot's newest reply (a team lead with 8 cards lost what it said one chat ago)
+      lines.push(...projectCardLines(db, group, input.botId, MAX_THREADS - 1 - lines.length, omissions, refs));
     }
   }
   const quoted: WorkingContextQuote[] = [];
@@ -552,20 +554,29 @@ function buildWorkingContextScoped(allowance: LineageAllowance, input: WorkingCo
     lines.push(shown.line);
     quoted.push({ threadId: shown.threadId, messageId: shown.messageId });
   }
+  // the newest reply goes first, so the byte fit below drops it last; the other replies stay after the cards
+  const recordLines = lines.length - quoted.length;
+  if (quoted.length && recordLines) lines.unshift(...lines.splice(recordLines, 1));
   const files = recentFiles(db, input.botId, eligible, omissions, refs);
   const routineList = typeof input.routines === "function" ? input.routines() : input.routines;
   const routines = (who.liveBot?.partitionedAt !== undefined && !isHomePartition(threadPartition(who.liveBot, input.currentThreadId)) ? [] : routineList).filter(routine => routine.botId === input.botId && routine.enabled).map(routine => name(routine.name).slice(0, 60)).filter(Boolean).slice(0, MAX_ROUTINES);
   if (!lines.length && !files.length && !routines.length) return { text: "", quoted: [] };
   // 1.0.18 U6 F38: the rich line only when the host passed details, and never in a non-home partition (routines is [] there)
   let details = routines.length && input.routineDetails ? routineDetailEntries(input.routineDetails.list(), input.botId, input.routineDetails.timeZone) : [];
-  const recordLines = lines.length - quoted.length;
-  let fitted = lines;
-  // the whole block stays inside the budget: routine details go first (down to the names-only line), then the oldest work lines, as before
-  while (details.length && Buffer.byteLength(renderWorkingContext(fitted, files, routines, details)) > WORKING_CONTEXT_MAX_BYTES) details = details.slice(0, -1);
-  while (fitted.length && Buffer.byteLength(renderWorkingContext(fitted, files, routines, details)) > WORKING_CONTEXT_MAX_BYTES) fitted = fitted.slice(0, -1);
-  let text = renderWorkingContext(fitted, files, routines, details);
+  let fitted = lines, shownFiles = files, shownRoutines = routines;
+  const over = () => Buffer.byteLength(renderWorkingContext(fitted, shownFiles, shownRoutines, details)) > WORKING_CONTEXT_MAX_BYTES;
+  // the whole block stays inside the budget: routine details go first (down to the names-only line), then the oldest work lines; the newest
+  // reply goes after the file and routine names (1.0.26 C04: long names alone could fill the budget and drop what the bot said one chat ago)
+  while (details.length && over()) details = details.slice(0, -1);
+  while (fitted.length > (quoted.length ? 1 : 0) && over()) fitted = fitted.slice(0, -1);
+  while (shownFiles.length && over()) shownFiles = shownFiles.slice(0, -1);
+  while (shownRoutines.length && over()) shownRoutines = shownRoutines.slice(0, -1);
+  while (fitted.length && over()) fitted = fitted.slice(0, -1);
+  let text = renderWorkingContext(fitted, shownFiles, shownRoutines, details);
   if (Buffer.byteLength(text) > WORKING_CONTEXT_MAX_BYTES) text = Buffer.from(text).subarray(0, WORKING_CONTEXT_MAX_BYTES).toString("utf8").replace(/\uFFFD+$/, "");
-  return { text, quoted: quoted.slice(0, Math.max(0, fitted.length - recordLines)) };
+  // the fitted lines are a prefix: the newest reply (when there is one), then the cards, then the other replies
+  const newest = quoted.length && fitted.length ? 1 : 0;
+  return { text, quoted: quoted.slice(0, newest + Math.max(0, fitted.length - newest - recordLines)) };
 }
 
 /** The surface: owner-audience turns only (owner-audience.ts). */

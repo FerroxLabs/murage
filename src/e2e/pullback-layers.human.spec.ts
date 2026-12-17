@@ -23,6 +23,9 @@ test.beforeEach(async ({ page }, testInfo) => {
   fixture = new PullbackFixture(); await fixture.start();
   // Refuse every non-fixture request, including analytics and remote catalogs.
   await page.route('**/*', route => new URL(route.request().url()).origin === fixture.origin ? route.continue() : route.abort());
+  // The rejection cases exercise online Retry on a loopback-only runner.
+  await page.context().setOffline(true);
+  await page.context().setOffline(false);
   coldSettings = undefined;
   // Bot Settings now prefetches the shared Settings shell on desktop idle.
   // Install cold-chunk holds before navigation so prefetch cannot warm it.
@@ -337,6 +340,7 @@ test('BF-23 / H1 / D2: full App app-to-bot-to-app Settings remount retains the o
     await returnTarget.evaluate(node => { node.setAttribute('data-focus-count', '0'); if (!node.hasAttribute('data-focus-watch')) { node.setAttribute('data-focus-watch', ''); node.addEventListener('focus', () => node.setAttribute('data-focus-count', String(Number(node.getAttribute('data-focus-count')) + 1))); } });
     await dispatch(page, { type: 'toggleSettings', open: true, botId: BOT });
     await expect.poll(() => names(page)).toEqual(['bot-settings']);
+    await expect(page.getByRole('dialog', { name: 'Bot settings: Pullback bot' }).getByText('No pending approvals', { exact: true })).toBeVisible();
     await expect.poll(async () => (await layers(page))[0].focused).toBe(true);
     await expect(returnTarget, temperature).toHaveAttribute('data-focus-count', '0');
     await dispatch(page, { type: 'toggleAppSettings', open: true });
@@ -575,20 +579,29 @@ for (const name of ['export', 'shortcuts', 'close-project', 'end-project', 'bund
 // map and Skill recorder close onto Today, which has no autofocus, so the opener keeps it.
 // Touch devices deliberately skip composer autofocus to avoid opening the keyboard.
 type FocusAfter = 'opener' | 'composer';
+async function pageOpener(page: Page) {
+  if (!await phoneLayout(page)) return settingsReturnTarget(page);
+  // The phone header unmounts with the chat and Help is hidden. Keep one visible opener outside the replaced slot.
+  await page.evaluate(() => {
+    const button = document.createElement('button');
+    button.textContent = 'Fixture page opener';
+    button.style.cssText = 'position:fixed;top:0;left:0';
+    document.body.append(button);
+  });
+  return page.getByRole('button', { name: 'Fixture page opener', exact: true });
+}
 const appOwners: Array<{ name: string; file: string; action: Action; kind: 'page' | 'window'; focusAfter: FocusAfter }> = [
   { name: 'page-all-chats', file: 'AllChatsPage.tsx', action: { type: 'showAllChats' }, kind: 'page', focusAfter: 'composer' },
   { name: 'page-team-map', file: 'TeamMapPage.tsx', action: { type: 'showTeamMap' }, kind: 'page', focusAfter: 'opener' },
   { name: 'page-routines', file: 'RoutinesPage.tsx', action: { type: 'showRoutines' }, kind: 'page', focusAfter: 'composer' },
-  { name: 'page-skill-recorder', file: 'SkillRecorderPage.tsx', action: { type: 'showSkillRecorder' }, kind: 'page', focusAfter: 'opener' },
+  { name: 'page-skill-recorder', file: 'SkillRecorderPage.tsx', action: { type: 'showSkillRecorder', via: 'entry' }, kind: 'page', focusAfter: 'opener' },
   { name: 'computer', file: 'ComputerPanel.tsx', action: { type: 'toggleComputer', open: true }, kind: 'window', focusAfter: 'opener' },
   { name: 'inspector', file: 'InspectorPanel.tsx', action: { type: 'toggleInspector', open: true }, kind: 'window', focusAfter: 'opener' },
 ];
 for (const row of appOwners) test(`R22-OWNERS: actual App ${row.name} cover activation, focus, upper owner and dismissal`, async ({ page }) => {
   await dispatch(page, { type: 'select', id: BOT });
-  // A page replaces the chat header (including its phone drawer button). Help
-  // stays mounted outside that slot, so it is a usable opener after dismissal.
   const touch = await page.evaluate(() => matchMedia('(pointer: coarse)').matches);
-  const opener = touch && row.kind === 'page' ? page.locator('[data-help-launcher]') : settingsReturnTarget(page);
+  const opener = row.kind === 'page' ? await pageOpener(page) : settingsReturnTarget(page);
   await opener.focus(); await expect(opener).toBeFocused();
   const release = await hold(page, row.file);
   try {
@@ -697,7 +710,7 @@ for (const group of [false, true]) test(`R22-OWNERS: actual ${group ? 'group' : 
 for (const kind of ['browser', 'vm'] as const) test(`R22-OWNERS: actual App ${kind} workspace cover follows its dismissal callback`, async ({ page }) => {
   await dispatch(page, { type: 'select', id: BOT });
   const touch = await page.evaluate(() => matchMedia('(pointer: coarse)').matches);
-  const opener = touch ? page.locator('[data-help-launcher]') : settingsReturnTarget(page);
+  const opener = await pageOpener(page);
   await opener.focus(); await expect(opener).toBeFocused();
   const release = await hold(page, kind === 'browser' ? 'BrowserWorkspace.tsx' : 'LocalVmWorkspace.tsx');
   const releaseComputer = await hold(page, 'ComputerPanel.tsx');

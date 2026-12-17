@@ -42,7 +42,7 @@ it.each(['ordinary','wipe-control','host-denied','browser-off'])('EARLY-HL marke
  await api('PATCH',`/api/bots/${bot.id}`,{cwd:fixture.info.dataDir,computer:'off',browser:false,composio:false,autoReview:'off'});
  await api('PATCH',`/api/bots/${bot.id}/tasks/${bot.threadId}`,{noLimits:true,acknowledgeNoLimits:true});
  if(variant==='host-denied')await api('PATCH',`/api/bots/${bot.id}`,{hostComputerConsent:'declined',computer:null});
- const stream=await openSse(fixture.info.url+'/api/events');
+ const stream=await openSse(fixture.info.url+'/api/events', headers);
  try{
   await stream.until(frame=>frame.kind==='hello');
   await api('POST',`/api/bots/${bot.id}/messages`,{text:variant,threadId:bot.threadId});

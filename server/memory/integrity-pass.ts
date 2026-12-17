@@ -21,8 +21,12 @@
 // looking for in a part of the file it has already passed.
 import type { DatabaseSync } from "node:sqlite";
 import { backgroundWrite, beginBackground } from "../db-busy.ts";
+import { withPreparedStatementReuse } from "../io-budget.ts";
 import { fillReceiptIndexPage, firstLongReceipt, nextBundleBound, outputIndexDiffers, pruneReceiptIndexPage, rebuildOutputIndexSlice, receiptBefore, receiptChangedSinceScan, receiptOutputRowsPage, receiptOutputsPiece, referencesBrokenFrom, rowChecks, startReceiptScan, type BundleRange, type ReceiptScan } from "./schema.ts";
-import { INTEGRITY_TOTAL, integrityHoldOf, readIntegrityPass, writeIntegrityPass, type IntegrityPassRow, type IntegrityPhase } from "./integrity-state.ts";
+import { INTEGRITY_TOTAL, integrityHoldOf, readIntegrityPass, RECHECKED, setAsideRequested, writeIntegrityPass, type IntegrityPassRow, type IntegrityPhase } from "./integrity-state.ts";
+import { AUTO_MOVE_KINDS, AUTO_MOVE_TABLES, autoMoveDamaged, SET_ASIDE_MAX_RUNS, SET_ASIDE_STEP_MAX, setAsideRows, setAsideRun, type NamedRow } from "./set-aside.ts";
+import { executionStore } from "../execution-audience.ts";
+import { MEMORY_OPEN_HOLD, memoryOpenHoldMessage } from "./open-set-aside.ts";
 
 /** The most receipts in one slice of the output-index proof. */
 export const INTEGRITY_RECEIPT_SLICE = 1_000;
@@ -84,7 +88,7 @@ export const HOLD_MESSAGES: Record<string, string> = {
   INVALID_MEMORY_LEARNING_EVENT: "Part of what Murage learned from you points at something that is no longer there, so Murage has set memory aside until it is looked at. Your chats work as usual and nothing was deleted. To get help, make a copy of your data with the installation-recovery command (export-damaged) and send it to support.",
   INVALID_MEMORY_LESSON_EVENT: "Part of what Murage learned from you points at something that is no longer there, so Murage has set memory aside until it is looked at. Your chats work as usual and nothing was deleted. To get help, make a copy of your data with the installation-recovery command (export-damaged) and send it to support.",
 };
-export const holdMessage = (code: string): string => HOLD_MESSAGES[code] ?? HOLD_MESSAGES.INVALID_MEMORY_REFERENCE!;
+export const holdMessage = (code: string): string => code === MEMORY_OPEN_HOLD ? memoryOpenHoldMessage() : HOLD_MESSAGES[code] ?? HOLD_MESSAGES.INVALID_MEMORY_REFERENCE!;
 
 const encodeKey = (key: unknown[]): string => JSON.stringify(key.map(value => typeof value === "bigint" ? { i: value.toString() } : value instanceof Uint8Array ? { b: Buffer.from(value).toString("hex") } : value));
 const decodeKey = (text: string): unknown[] => (JSON.parse(text) as unknown[]).map(value => {
@@ -105,11 +109,12 @@ export interface IntegrityStepOptions {
 }
 export interface IntegrityStepResult { more: boolean; row: IntegrityPassRow | null; slices: number }
 
-function referenceTables(db: DatabaseSync, after: string): string[] {
-  return db.prepare("SELECT m.name AS name FROM sqlite_schema m WHERE m.type='table' AND m.name NOT LIKE 'sqlite_%' AND m.name>? AND EXISTS (SELECT 1 FROM pragma_foreign_key_list(m.name)) ORDER BY m.name").all(after).map(row => String(row.name));
-}
-function allReferenceTableCount(db: DatabaseSync): number {
-  return Number(db.prepare("SELECT count(*) AS n FROM sqlite_schema m WHERE m.type='table' AND m.name NOT LIKE 'sqlite_%' AND EXISTS (SELECT 1 FROM pragma_foreign_key_list(m.name))").get()?.n ?? 0);
+function nextReferenceTable(db: DatabaseSync, after: string): string | undefined {
+  // Order the names before probing keys so SQLite can stop at the first child table.
+  const row = db.prepare(`SELECT m.name FROM (
+    SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name>? ORDER BY name LIMIT -1
+  ) m WHERE EXISTS (SELECT 1 FROM pragma_foreign_key_list(m.name)) LIMIT 1`).get(after);
+  return row && String(row.name);
 }
 /** Where a bundle id sits in the receipts, 0..1, when its leading digits are hex (bundle ids are random); null otherwise. */
 function idFraction(id: string | null): number | null {
@@ -163,11 +168,53 @@ export function stepIntegrityPass(db: DatabaseSync, options: IntegrityStepOption
   if (!row || row.finishedAt !== null) return { more: false, row, slices };
   // the pass's place is an autocommit write: within the background budget too (a held lock is "try later", the place stays where it was)
   const keepPlace = (patch: Parameters<typeof writeIntegrityPass>[1]) => backgroundWrite(db, "integrity-progress", () => writeIntegrityPass(db, patch));
-  const finish = (result: string) => { keepPlace({ phase: "done", cursor: null, done: INTEGRITY_TOTAL, finishedAt: Date.now(), result }); };
-  const hold = (code: string) => { keepPlace({ phase: row!.phase, finishedAt: Date.now(), result: `held:${code}` }); console.warn(`[memory] integrity pass: ${code}; memory is set aside until it is looked at (nothing was deleted)`); };
+  const finish = (result: string) => {
+    const finishedAt = Date.now();
+    keepPlace({ phase: "done", cursor: null, done: INTEGRITY_TOTAL, finishedAt, result });
+    return finishedAt;
+  };
+  const hold = (code: string) => { keepPlace({ phase: row!.phase, cursor: RECHECKED, finishedAt: Date.now(), result: `held:${code}` }); console.warn(`[memory] integrity pass: ${code}; memory is set aside until it is looked at (nothing was deleted)`); };
+  // SR07: in the run the owner asked for (Set aside), a site that would hold names its failing rows instead and they go to the place; the cursor stays,
+  // so the same window is proven again. Rule 2 (a row the button never moves, or no row named) and a refused delete are the plain hold as today.
+  const asked = setAsideRequested(row);
+  // SR07 r3 (q1026-skiprow DESIGN.md): before a hold of a kind whose damage stays in one record, all such records move and the pass runs again
+  const autoMove = (code: string, table: string): boolean => {
+    if (!AUTO_MOVE_KINDS.has(code) || !AUTO_MOVE_TABLES.has(table)) return false;
+    const store = executionStore(); try { return autoMoveDamaged(db, code, store && (bot => store.threadIdsForBot(bot)), () => writeIntegrityPass(db, { phase: "output-index", cursor: null, done: 0, result: null })); }
+    catch (error) { if (/locked|busy|full/i.test(String((error as { code?: unknown })?.code ?? "") + String((error as Error)?.message ?? ""))) throw error; return false; }
+  };
+  const setAside = (code: string, named: (limit: number) => NamedRow[], table: string): void => {
+    if (!asked) { if (autoMove(code, table)) console.warn(`[memory] integrity pass: ${code}; damaged records moved to the place, checking again`); else hold(code); return; }
+    // Let the copy and delete start with a fresh slice budget.
+    if (slices !== 0) return;
+    const cost = setAsideRun(db), began = now();
+    const left = Math.min(budget, INTEGRITY_SLICE_TARGET_MS) - (began - started);
+    // A named row may need its record version and that record's details in the same step.
+    const first = cost.perSetAsideRow === null ? REWRITE_FIRST_PAGE : 3;
+    const limit = Math.max(3, fitting(left, cost.perSetAsideRow, first, SET_ASIDE_STEP_MAX, true));
+    let moved = 0;
+    try { moved = withPreparedStatementReuse(() => setAsideRows(db, code, named(limit), limit)); }
+    catch (error) { if (/locked|busy|full|SQLITE_FULL|DATABASE_BUSY/i.test(String((error as { code?: unknown })?.code ?? "") + String((error as Error)?.message ?? ""))) throw error; moved = 0; }
+    if (!moved) { hold(code); return; }
+    cost.perSetAsideRow = (now() - began) / moved;
+    console.warn(`[memory] integrity pass: ${code}; set ${moved} rows aside at the owner's request (copied to the place first, nothing deleted)`);
+  };
+  // the end of a run the owner asked for: a run that moved something begins again at the first phase (its hold kept); one that moved nothing passes
+  const endOfRun = (): void => {
+    if (!asked) { finish("passed"); return; }
+    const run = setAsideRun(db);
+    if (!run.moved) {
+      const finishedAt = finish("passed");
+      if (run.copied) run.finishedAt = finishedAt;
+      return;
+    }
+    run.moved = false; run.runs++;
+    if (run.runs >= SET_ASIDE_MAX_RUNS) { hold(integrityHoldOf(row) ?? "INVALID_MEMORY_REFERENCE"); return; }
+    keepPlace({ phase: "output-index", cursor: null, done: 0 });
+  };
   // (at least one slice per call, so a budget of zero still moves)
   for (let first = true; first || now() - started < budget; first = false) {
-    row = readIntegrityPass(db)!;
+    if (!first) row = readIntegrityPass(db)!;
     if (row.finishedAt !== null) break;
     if (row.phase === "output-index") {
       const lo = row.cursor;
@@ -278,15 +325,20 @@ export function stepIntegrityPass(db: DatabaseSync, options: IntegrityStepOption
       // cursor: {"t": table, "k": encoded key or null}; a table is done when its walk finishes
       let at: { t: string; k: string | null; d?: boolean } = { t: "", k: null };
       if (row.cursor) { try { at = JSON.parse(row.cursor) as { t: string; k: string | null; d?: boolean }; } catch { /* restart the table list */ } }
-      const tables = !at.t ? referenceTables(db, "") : at.d ? referenceTables(db, at.t) : [at.t, ...referenceTables(db, at.t)];
-      const table = tables[0];
+      const table = at.t && !at.d ? at.t : nextReferenceTable(db, at.t || "");
       if (table === undefined) { keepPlace({ phase: "shapes", cursor: null, done: REFERENCES_END }); slices++; options.afterSlice?.("references"); continue; }
       // one statement window per call, sized by the time the last one took, so no statement runs far past the budget
       const refKey = `ref:${table}`, refSize = options.referenceSlice ?? adaptiveWindow(db, refKey, INTEGRITY_REFERENCE_SLICE), refStarted = now();
       const step = referencesBrokenFrom(db, table, at.k ? decodeKey(at.k) : null, { slice: refSize, stop: options.referenceSlice === undefined ? () => true : () => now() - started >= budget });
       if (options.referenceSlice === undefined) adaptWindow(db, refKey, refSize, now() - refStarted, INTEGRITY_REFERENCE_SLICE);
-      if (step.broken) { hold("INVALID_MEMORY_REFERENCE"); break; }
-      const total = Math.max(1, allReferenceTableCount(db)), index = Math.max(0, total - referenceTables(db, table).length - 1);
+      if (step.broken) {
+        // Naming begins at the first failing child key within this window.
+        setAside("INVALID_MEMORY_REFERENCE", limit => (step.rows?.(limit) ?? []).map(rowid => ({ tbl: table, rowid })), table);
+        break;
+      }
+      const counts = db.prepare(`SELECT count(*) AS total, count(*) FILTER (WHERE m.name>?) AS remaining
+        FROM sqlite_schema m WHERE m.type='table' AND m.name NOT LIKE 'sqlite_%' AND EXISTS (SELECT 1 FROM pragma_foreign_key_list(m.name))`).get(table)!;
+      const total = Math.max(1, Number(counts.total)), index = Math.max(0, total - Number(counts.remaining) - 1);
       const next = step.finished ? { t: table, k: null, d: true } : { t: table, k: encodeKey(step.next!), d: false };
       keepPlace({ cursor: JSON.stringify(next), done: OUTPUT_END + Math.floor((REFERENCES_END - OUTPUT_END) * Math.min(1, (index + (step.finished ? 1 : 0.5)) / total)) });
       slices++; options.afterSlice?.("references");
@@ -303,7 +355,7 @@ export function stepIntegrityPass(db: DatabaseSync, options: IntegrityStepOption
       const newest = Number(db.prepare(`SELECT max(rowid) AS n FROM ${check.table}`).get()?.n ?? 0);
       const hi = Math.min(newest, at.lo + size);
       const shapeStarted = now();
-      if (hi > at.lo && check.bad(db, at.lo, hi)) { hold(check.code); break; }
+      if (hi > at.lo && check.bad(db, at.lo, hi)) { setAside(check.code, limit => check.rows(db, at.lo, hi, limit).map(rowid => ({ tbl: check.table, rowid })), check.table); break; }
       if (options.shapeSlice === undefined && hi > at.lo) adaptWindow(db, shapeKey, size, now() - shapeStarted, INTEGRITY_SHAPE_SLICE);
       const next = hi >= newest ? { i: at.i + 1, lo: 0 } : { i: at.i, lo: hi };
       const share = (at.i + (hi >= newest ? 1 : newest > 0 ? hi / newest : 1)) / checks.length;
@@ -319,22 +371,21 @@ export function stepIntegrityPass(db: DatabaseSync, options: IntegrityStepOption
       const learnStarted = now();
       const lo = Number(cursor.slice(2)), newest = Number(db.prepare(`SELECT max(rowid) AS n FROM ${table}`).get()?.n ?? 0), hi = Math.min(newest, lo + size);
       let bad = false;
-      if (hi > lo) {
-        bad = table === "memory_learning_events"
-          ? Boolean(db.prepare(`SELECT 1 FROM memory_learning_events e WHERE e.rowid>? AND e.rowid<=? AND (
+      const failing = table === "memory_learning_events"
+        ? `FROM memory_learning_events e WHERE e.rowid>? AND e.rowid<=? AND (
               NOT EXISTS(SELECT 1 FROM memory_scopes s WHERE s.id=e.scope_id)
-              OR (e.record_id IS NOT NULL AND e.record_version IS NOT NULL AND NOT EXISTS(SELECT 1 FROM memory_records r WHERE r.id=e.record_id AND r.version=e.record_version))) LIMIT 1`).get(lo, hi))
-          : version >= 5 && Boolean(db.prepare(`SELECT 1 FROM memory_lessons l WHERE l.rowid>? AND l.rowid<=? AND l.state='active'
-              AND (l.learning_event_id IS NULL OR NOT EXISTS(SELECT 1 FROM memory_learning_events e WHERE e.id=l.learning_event_id)) LIMIT 1`).get(lo, hi));
-      }
+              OR (e.record_id IS NOT NULL AND e.record_version IS NOT NULL AND NOT EXISTS(SELECT 1 FROM memory_records r WHERE r.id=e.record_id AND r.version=e.record_version)))`
+        : `FROM memory_lessons e WHERE e.rowid>? AND e.rowid<=? AND e.state='active'
+              AND (e.learning_event_id IS NULL OR NOT EXISTS(SELECT 1 FROM memory_learning_events x WHERE x.id=e.learning_event_id))`;
+      if (hi > lo) bad = (table === "memory_learning_events" || version >= 5) && Boolean(db.prepare(`SELECT 1 ${failing} LIMIT 1`).get(lo, hi));
       if (options.learningSlice === undefined && hi > lo) adaptWindow(db, learnKey, size, now() - learnStarted, INTEGRITY_LEARNING_SLICE);
-      if (bad) { hold(table === "memory_learning_events" ? "INVALID_MEMORY_LEARNING_EVENT" : "INVALID_MEMORY_LESSON_EVENT"); break; }
+      if (bad) { setAside(table === "memory_learning_events" ? "INVALID_MEMORY_LEARNING_EVENT" : "INVALID_MEMORY_LESSON_EVENT", limit => db.prepare(`SELECT e.rowid AS r ${failing} LIMIT ?`).all(lo, hi, limit).map(hit => ({ tbl: table, rowid: Number(hit.r) })), table); break; }
       if (hi >= newest) {
         if (table === "memory_learning_events" && version >= 5) keepPlace({ cursor: "l:0", done: SHAPES_END + 25 });
-        else { finish("passed"); slices++; options.afterSlice?.("learning"); break; }
+        else { endOfRun(); slices++; options.afterSlice?.("learning"); break; }
       } else keepPlace({ cursor: `${cursor.slice(0, 2)}${hi}`, done: SHAPES_END + (table === "memory_learning_events" ? 0 : 25) + 12 });
       slices++; options.afterSlice?.("learning");
-    } else { finish("passed"); break; }
+    } else { endOfRun(); break; }
   }
   row = readIntegrityPass(db);
   return { more: row !== null && row.finishedAt === null, row, slices };

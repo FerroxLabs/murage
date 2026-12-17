@@ -1,14 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { StoreProvider, useStore, type Action, type CommandOutboxEntry, commandOutboxBody, normalizeAudienceWire, createStreamDeltaBuffer, LIVE_REPLY_WITHHELD } from "../state/store";
+import { setDraftSubject } from "../lib/drafts";
+import { initialState, StoreProvider, useStore, type Action, type CommandOutboxEntry, commandOutboxBody, normalizeAudienceWire, createStreamDeltaBuffer, LIVE_REPLY_WITHHELD } from "../state/store";
 import { createOutbox } from "../state/send-delivery";
 import { engineCommandPick, matchEngineCommands, selectedCommandSend } from "../lib/engine-commands-menu";
 
 describe("audience stream regions", () => {
   it("ux.stable-region and ux.reconnect-no-speech fold repeated revisions once", () => {
     let text = "";
-    const buffer = createStreamDeltaBuffer((entries) => { for (const [, delta] of entries) text += delta.text; });
+    // q1024-s-display (5): the reader honours replaceText as the store's reducer does; a withheld region is re-sent whole, never appended to
+    const buffer = createStreamDeltaBuffer((entries) => { for (const [, delta] of entries) text = (delta.replaceText ? "" : text) + delta.text; });
     const push = buffer.push as (...args: unknown[]) => void;
     push("t1", "assistant_text", "«redacted»", { regionId: "r1", itemRevision: 1, speechDisposition: "none" });
     buffer.flush();
@@ -61,17 +63,27 @@ describe("audience stream regions", () => {
 
 
 afterEach(() => vi.unstubAllGlobals());
-async function postAction(action: Action, expectedPosts = 1) {
+async function postAction(action: Action, busyFirst = false) {
   const posts: Array<{ url: string; body: unknown }> = [];
   vi.stubGlobal("fetch", vi.fn(async (url, init) => {
     if (init?.method === "POST") posts.push({ url: String(url), body: JSON.parse(init.body) });
+    if (busyFirst && posts.length === 1) return Response.json({ code: "DATABASE_BUSY" }, { status: 503 });
     return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
   }));
   let dispatch!: (action: Action) => void;
   const Probe = () => { dispatch = useStore().dispatch; return null; };
-  renderToStaticMarkup(createElement(StoreProvider, null, createElement(Probe)));
-  dispatch(action);
-  await vi.waitFor(() => expect(posts).toHaveLength(expectedPosts));
+  const previous = initialState.config;
+  const data = new Map<string, string>();
+  const storage = { getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => data.set(key, value), removeItem: (key: string) => data.delete(key) };
+  vi.stubGlobal("localStorage", storage);
+  vi.stubGlobal("window", { localStorage: storage });
+  setDraftSubject("owner");
+  initialState.config = { profile: { subject: "owner" } } as typeof initialState.config;
+  try {
+    renderToStaticMarkup(createElement(StoreProvider, null, createElement(Probe)));
+    dispatch(action);
+    await vi.waitFor(() => expect(posts).toHaveLength(1));
+  } finally { initialState.config = previous; }
   return posts;
 }
 
@@ -82,17 +94,26 @@ describe("serialized client actions", () => {
       { url: "/api/threads/t1/respond", body: displayAction },
     ]);
   });
-  it("preserves an ordinary room late answer send-then-record flow using handles", async () => {
+  it("posts one ordinary room late answer using handles", async () => {
     const displayAction = { requestHandle: "q.card-1", action: "answer" as const, sentAsMessage: true as const, answers: [{ questionHandle: "q.0", optionHandles: [], other: "  original bytes  " }] };
-    expect(await postAction({ type: "sendQuestionAsMessage", groupId: "g1", threadId: "t1", requestId: "q.card-1", displayAction, answers: [], text: "display text must not execute" }, 2)).toEqual([
-      { url: "/api/groups/g1/messages", body: { threadId: "t1", sendId: "ask-card-1", mode: "chat", ...displayAction } },
+    expect(await postAction({ type: "sendQuestionAsMessage", groupId: "g1", threadId: "t1", requestId: "q.card-1", displayAction, answers: [], text: "preview only" })).toEqual([
       { url: "/api/threads/t1/respond", body: displayAction },
     ]);
   });
-  it("keeps async room and direct late answers on the one-request path", async () => {
+  it("repeats the same late room answer after a busy response", async () => {
     const displayAction = { requestHandle: "q.card-1", action: "answer" as const, sentAsMessage: true as const, answers: [{ questionHandle: "q.0", optionHandles: ["o.0.0"] }] };
-    for (const target of [{ botId: "b1" }, { groupId: "g1", answerAsSend: true }]) {
-      expect(await postAction({ type: "sendQuestionAsMessage", ...target, threadId: "t1", requestId: "q.card-1", displayAction, answers: [], text: "safe preview" })).toEqual([
+    vi.useFakeTimers();
+    try {
+      const posts = await postAction({ type: "sendQuestionAsMessage", groupId: "g1", threadId: "t1", requestId: "q.card-1", displayAction, answers: [], text: "preview only" }, true);
+      await vi.advanceTimersByTimeAsync(1000);
+      const post = { url: "/api/threads/t1/respond", body: displayAction };
+      expect(posts).toEqual([post, post]);
+    } finally { vi.useRealTimers(); }
+  });
+  it("posts room and direct late answer picks with one request", async () => {
+    const displayAction = { requestHandle: "q.card-1", action: "answer" as const, sentAsMessage: true as const, answers: [{ questionHandle: "q.0", optionHandles: ["o.0.0"] }] };
+    for (const target of [{ botId: "b1" }, { groupId: "g1" }]) {
+      expect(await postAction({ type: "sendQuestionAsMessage", ...target, threadId: "t1", requestId: "q.card-1", displayAction, answers: [], text: "preview only" })).toEqual([
         { url: "/api/threads/t1/respond", body: displayAction },
       ]);
     }
@@ -112,9 +133,10 @@ describe("serialized client actions", () => {
 it("rebuilds handles after an outbox reload without using the displayed command", () => {
   const data = new Map<string, string>();
   const storage = { getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => { data.set(key, value); } };
-  const entry: CommandOutboxEntry = { kind: "bot", botId: "b1", threadId: "t1", sendId: "s1", text: "/«redacted»", at: 1, attempts: 0, displayCommand: { commandHandle: "c.0123456789abcdef.0", args: "  exact args  " } };
-  createOutbox(storage).add(entry);
-  const recovered = createOutbox(storage).list()[0]!;
+  vi.stubGlobal("localStorage", storage);
+  const entry: CommandOutboxEntry = { account: "owner", kind: "bot", botId: "b1", threadId: "t1", sendId: "s1", text: "/«redacted»", at: 1, attempts: 0, displayCommand: { commandHandle: "c.0123456789abcdef.0", args: "  exact args  " } };
+  createOutbox(storage, undefined, () => "owner").add(entry);
+  const recovered = createOutbox(storage, undefined, () => "owner").list()[0]!;
   expect(commandOutboxBody(recovered)).toEqual({ threadId: "t1", sendId: "s1", ...entry.displayCommand });
   expect(() => commandOutboxBody({ ...entry, displayCommand: null } as unknown as CommandOutboxEntry)).toThrow("Choose the engine command again.");
 });
@@ -131,7 +153,7 @@ it("normalizes handle-only reconnect cards without mutating the safe wire copy",
 });
 
 
-it("a replacement cannot restore a suppressed region or duplicate a clean revision", () => {
+it("a withheld region reads the plain line until a newer snapshot replaces it, and a clean revision is never duplicated", () => {
   let text = "";
   const buffer = createStreamDeltaBuffer((entries) => { for (const [, delta] of entries) text = (delta.replaceText ? "" : text) + delta.text; });
   buffer.push("t1", "assistant_text", "Safe\n", { regionId: "r1", itemRevision: 1, speechDisposition: "append" });
@@ -141,6 +163,7 @@ it("a replacement cannot restore a suppressed region or duplicate a clean revisi
   buffer.push("t1", "assistant_text", "«redacted»", { regionId: "r1", itemRevision: 2, speechDisposition: "none", op: "replace" });
   // CHANGED (redact2-1020): the suppressed region reads the plain line (was the bare marker); it still cannot be restored
   buffer.flush(); expect(text).toBe(LIVE_REPLY_WITHHELD);
-  buffer.push("t1", "assistant_text", "must not restore", { regionId: "r1", itemRevision: 3, speechDisposition: "none", op: "replace" });
-  buffer.flush(); buffer.dispose(); expect(text).toBe(LIVE_REPLY_WITHHELD);
+  // q1024-s-display (5): the live bubble paints what the server sends; a newer snapshot of the region replaces the plain line
+  buffer.push("t1", "assistant_text", "newer words", { regionId: "r1", itemRevision: 3, speechDisposition: "none", op: "replace" });
+  buffer.flush(); buffer.dispose(); expect(text).toBe("newer words");
 });

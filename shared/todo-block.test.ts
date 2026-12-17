@@ -9,26 +9,26 @@ import { createTodoBlockFilter, extractTodoBlocks, TODO_BLOCK_MAX_CHARS } from "
 const ISSUE_REPLY = [
   "I understand. We'll prioritize resolving the API issue and ensuring we can target by ID.",
   "",
-  "To get started, I'll explore the `TVControl` directory to understand its structure.",
+  "To get started, I'll explore the `FixtureTools` directory to understand its structure.",
   "",
   "<todo>",
-  "- [ ] Explore `C:\\Users\\Alice\\tvcontrol` to understand the current setup and API interface.",
+  "- [ ] Explore `C:\\Users\\Alice\\fixture-tools` to understand the current setup and API interface.",
   "- [ ] Identify the API issue and target-by-ID implementation needs.",
   "</todo>",
   "",
-  "I'll start by listing the contents of the `TVControl` directory.",
+  "I'll start by listing the contents of the `FixtureTools` directory.",
 ].join("\n");
 
 const ISSUE_VISIBLE = [
   "I understand. We'll prioritize resolving the API issue and ensuring we can target by ID.",
   "",
-  "To get started, I'll explore the `TVControl` directory to understand its structure.",
+  "To get started, I'll explore the `FixtureTools` directory to understand its structure.",
   "",
-  "I'll start by listing the contents of the `TVControl` directory.",
+  "I'll start by listing the contents of the `FixtureTools` directory.",
 ].join("\n");
 
 const ISSUE_PLAN: AgentPlanEntry[] = [
-  { content: "Explore `C:\\Users\\Alice\\tvcontrol` to understand the current setup and API interface.", status: "pending" },
+  { content: "Explore `C:\\Users\\Alice\\fixture-tools` to understand the current setup and API interface.", status: "pending" },
   { content: "Identify the API issue and target-by-ID implementation needs.", status: "pending" },
 ];
 

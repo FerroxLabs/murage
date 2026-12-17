@@ -21,7 +21,7 @@ export function wipeFingerprint(operation:OwnerOperation,wipeClass:string,contex
   records=operation.kind==='native'?inspectNativeWipe(operation.effects,operation.rawTool??'',operation.rawInput,scanContext).records
    :inspectWipe(operation.text,{...scanContext,...(operation.kind==='code'?{lang:operation.lang}:{dialect:operation.dialect})}).records;
  }
- const targets=new Set<string>(),commands:unknown[]=[],evidence:unknown[]=[];
+ const targets=new Set<string>(),origins:unknown[]=[],originIndex=new Map<EffectRecord['origin'],number>(),evidence:unknown[]=[];
  let completeness:WipeCompleteness='complete';
  const probe=(token:string,cwd:string|undefined)=>{
   if(!token)return {state:'empty'};
@@ -46,18 +46,23 @@ export function wipeFingerprint(operation:OwnerOperation,wipeClass:string,contex
   const {origin,binding}=record;
   if(origin.cwd.opaque)completeness='unknown-target';
   const cwdValues=origin.cwd.values.length?origin.cwd.values:origin.cwd.k==='known'?[origin.cwd.s]:[undefined];
-  const envelope=[...origin.argv,...origin.redirects.map(redirect=>redirect.target)];
-  const argv=[origin.program,...envelope.flatMap(value=>{const values=alternatives(value);return values.length?values:[undefined];})];
-  // Preserve the established unread-argv hold. An unknown selector with known
-  // argv is represented below and can be answered for exactly that operation.
-  if(argv.some(value=>value===undefined))throw Error('wipe-fingerprint-unknown-argv');
-  const objects:unknown[]=[];
-  for(const cwd of cwdValues)for(let index=0;index<argv.length;index++){
-   const token=argv[index]!,equals=token.indexOf('=');
-   for(const [kind,text]of [['whole',token],...(equals<0?[]:[['equals-suffix',token.slice(equals+1)]])] as [string,string][])
-    objects.push({index,probe:kind,...probe(text,cwd)});
+  // v5: one entry per distinct origin snapshot (by reference, first-seen order), so a
+  // find over N roots reads and serialises its argv once, not once per record (H52 part 1).
+  let at=originIndex.get(origin);
+  if(at===undefined){
+   const envelope=[...origin.argv,...origin.redirects.map(redirect=>redirect.target)];
+   const argv=[origin.program,...envelope.flatMap(value=>{const values=alternatives(value);return values.length?values:[undefined];})];
+   // Preserve the established unread-argv hold. An unknown selector with known
+   // argv is represented below and can be answered for exactly that operation.
+   if(argv.some(value=>value===undefined))throw Error('wipe-fingerprint-unknown-argv');
+   const objects:unknown[]=[];
+   for(const cwd of cwdValues)for(let index=0;index<argv.length;index++){
+    const token=argv[index]!,equals=token.indexOf('=');
+    for(const [kind,text]of [['whole',token],...(equals<0?[]:[['equals-suffix',token.slice(equals+1)]])] as [string,string][])
+     objects.push({index,probe:kind,...probe(text,cwd)});
+   }
+   originIndex.set(origin,at=origins.push({snapshot:origin,argv,objects})-1);
   }
-  commands.push({argv,objects});
   const bound:unknown[]=[];
   if(binding.kind==='unknown-target')completeness='unknown-target';
   else for(const reference of binding.values){
@@ -82,11 +87,14 @@ export function wipeFingerprint(operation:OwnerOperation,wipeClass:string,contex
     if(!identified)completeness='unknown-target';
    }
   }
-  evidence.push({effect:record.effect,origin,binding,bound});
+  evidence.push({effect:record.effect,origin:at,binding,bound});
  }
  // Explicit target-free rules (fork bomb) keep exact-operation approval. A
  // scanner fault with no records is incomplete and still requires its card.
  if(!records.length&&wipeClass!=='fork-bomb'&&wipeClass!=='wipe-cleared')completeness='unknown-target';
  const exactOperation=createHash('sha256').update(canonical({operation,env:context.env,home:context.home,platform:context.platform})).digest('hex');
- return {fingerprint:canonical({version:4,wipeClass,completeness,exactOperation,commands,records:evidence}),resolvedTargets:[...targets].sort(),completeness,exactOperation};
+ // v5 (H52 part 1): approval coverage is exact equality, so a v4 approval never
+ // covers a v5 scan after upgrade and a v5 approval never covers a v4 scan after a
+ // rollback: one new card, no approval ever widens.
+ return {fingerprint:canonical({version:5,wipeClass,completeness,exactOperation,origins,records:evidence}),resolvedTargets:[...targets].sort(),completeness,exactOperation};
 }

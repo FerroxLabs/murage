@@ -2,12 +2,14 @@
 import { createServer, type Server } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
-import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
-import { readFileSync, writeFileSync } from "node:fs";
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { launchVerificationServer } from "../scripts/control-murage.ts";
+import { createChatsReaderAuthority } from "../shared/chats-reader-proof.ts";
 const COMPANION_TOKEN = "c".repeat(64), DOOR_HEADERS = { "x-murage-door-token": COMPANION_TOKEN };
 let BASE: string, PORT: number, home: string, owner: Record<string, string>, fixture: Awaited<ReturnType<typeof launchVerificationServer>>;
 let seeded: any;
+let installedSubject: unknown;
 async function desktopApi(method: string, path: string, body?: unknown) {
   const r = await fetch(BASE + path, { method, headers: { ...owner, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   return { status: r.status, body: await r.json() as any };
@@ -15,35 +17,21 @@ async function desktopApi(method: string, path: string, body?: unknown) {
 async function phoneApi(method: string, path: string) {
   const r = await fetch(BASE + path, { method, headers: { ...DOOR_HEADERS, "x-murage-companion": "1", "x-murage-companion-token": COMPANION_TOKEN } }); return { status: r.status, body: await r.json() as any };
 }
-// Observe worker completion without spending the app's foreground I/O budget.
-// A pending-intent hit alone does not prove the derived index finished rebuilding.
+// 1.0.25 has no search index (search-removal.ts): search reads messages.db, so the seeded rows are found once the probe returns them.
 const ready = async (probe: () => Promise<string[]>, expected: string[]) => {
   const deadline = Date.now() + 10_000;
   let actual: string[] = [];
   for (;;) {
-    let indexed = false;
-    const source = new DatabaseSync(join(home, "messages.db"), {readOnly:true});
-    try {
-      const search = new DatabaseSync(join(home, "search.db"), {readOnly:true});
-      try {
-        const state = search.prepare("SELECT (SELECT v FROM search_state WHERE k='owner') AS owner,(SELECT v FROM search_state WHERE k='applied_seq') AS applied,EXISTS(SELECT 1 FROM search_state WHERE k='built') AS building").get()!;
-        const owner = source.prepare("SELECT done FROM transcript_index_state WHERE name='search_owner'").get()!.done;
-        const newest = source.prepare("SELECT COALESCE(MAX(seq),0) AS n FROM search_intents").get()!.n;
-        indexed = state.owner === String(owner) && state.building === 0 && Number(state.applied) >= Number(newest);
-      } finally { search.close(); }
-    } catch { /* The worker may be replacing its derived file. */ }
-    finally { source.close(); }
-    if (indexed) {
-      actual = await probe();
-      if (JSON.stringify(actual.slice().sort()) === JSON.stringify(expected.slice().sort())) return;
-    }
-    if (Date.now() >= deadline) throw new Error(`Fixture search index did not become ready: ${JSON.stringify({indexed, actual, expected})}`);
+    actual = await probe();
+    if (JSON.stringify(actual.slice().sort()) === JSON.stringify(expected.slice().sort())) return;
+    if (Date.now() >= deadline) throw new Error(`Fixture search did not find the seeded rows: ${JSON.stringify({actual, expected})}`);
     await new Promise(resolve => setTimeout(resolve, 50));
   }
 };
 import { createBrowserHandler } from "../companion/src/browser.ts";
 import { createProxyHandler } from "../companion/src/proxy.ts";
-import { DeviceRegistry } from "../companion/src/devices.ts";
+import { DEMO_HOST_MARKER, DeviceRegistry } from "../companion/src/devices.ts";
+import { DATA_DIR as COMPANION_DIR } from "../companion/src/state.ts";
 import { syncThreadSummary, bumpChatsGen, readChatsGen } from "./thread-summary.ts";
 import { encodeGroupedContinuation, normalizedSearchFilters } from "./chat-search.ts";
 import { openSse } from "./testing/sse.ts";
@@ -85,14 +73,11 @@ beforeAll(async () => {
     store.saveGroups(); store.saveBots();
     writeFileSync(join(process.env.MURAGE_DATA_DIR,'reader-fixture.json'), JSON.stringify({parity,paging,hidden,tasks,ids,scopeBot,archived,dm,project,live,closed,routine,scopeMessages,shared,work,sharedMessage,partial,partialMessage,visible:store.visibleThreadIds()}));
     }
-    // This fixture-only signal models an unavailable derived reader for P7.
-    // No route or app setting exposes it; normal cases use the live worker.
-    const {stopSearchIndex} = await import(${JSON.stringify(new URL("./message-search-index.ts", import.meta.url).href)});
+    // This fixture-only signal once stopped the search index's reader for P7; with no index (1.0.25) it only acknowledges.
     const stopReader = join(process.env.MURAGE_DATA_DIR,'stop-search-reader');
     const stopWatch = setInterval(async () => {
       if (!existsSync(stopReader)) return;
       clearInterval(stopWatch);
-      await stopSearchIndex();
       writeFileSync(stopReader+'.done','stopped');
     },20); stopWatch.unref();
   ` });
@@ -100,13 +85,12 @@ beforeAll(async () => {
   seeded = JSON.parse(readFileSync(join(home, 'reader-fixture.json'), 'utf8'));
   const proof = await (await fetch(BASE + '/api/desktop-secret')).json() as {secret:string};
   owner = { 'x-murage-surface':'desktop', 'x-murage-surface-secret':proof.secret };
-  await desktopApi('PUT','/api/config',{profile:{name:'Chats owner'}});
+  installedSubject = (await desktopApi('PUT','/api/config',{profile:{name:'Chats owner'}})).body.profile?.subject;
   origin = await listen(door = createServer(createBrowserHandler({ harnessPort: PORT, companionToken: COMPANION_TOKEN, devices: registry, identity: () => ({ scheme: "http", hosts: new Set(["127.0.0.1"]) }) })));
-  deviceOrigin = await listen(deviceDoor = createServer(createProxyHandler({ harnessPort: PORT, companionToken: COMPANION_TOKEN, authenticate: () => ({cloudDesktopAccess:false}), redeem: () => ({ error: "unused" }), serverName: () => "Fixture" })));
+  deviceOrigin = await listen(deviceDoor = createServer(createProxyHandler({ harnessPort: PORT, companionToken: COMPANION_TOKEN, authenticate: token => token === "fixture" ? ({id:"fixture-device",cloudDesktopAccess:false}) : null, redeem: () => ({ error: "unused" }), serverName: () => "Fixture" })));
   const paired = registry.redeem(registry.openPairing().code, "Real browser"); if ("error" in paired) throw new Error(paired.error);
   cookie = `murage_session=${registry.openSession(paired.device.id, "Fixture")!.value}`;
-  // The current index is a separate worker-owned database. Wait for the
-  // fixture's seeded rows before measuring paging or live invalidation.
+  // Wait for the fixture's seeded rows before measuring paging or live invalidation.
   // Owner reads keep setup work out of the browser session budget.
   await ready(async () => (await desktopApi("GET", `/api/search?view=chats&q=abc&bot=${seeded.paging.id}`)).body.hits.map((hit: any) => hit.messageId), seeded.ids);
   await ready(async () => (await desktopApi("GET", "/api/search?view=chats&q=sharedabc")).body.hits.map((hit: any) => hit.messageId), [seeded.sharedMessage.id]);
@@ -127,6 +111,23 @@ it("STEP1/H6 existing browser transcript shows a withheld, non-forgotten line", 
     const transcript = await read(`/api/threads/${bot.threadId}/messages`);
     expect(transcript.status).toBe(200); expect(transcript.body.messages).toEqual(expect.arrayContaining([expect.objectContaining({ text: "abc withheld parity", withheldFromBots: true })]));
   } finally { await desktopApi("DELETE", `/api/bots/${bot.id}`); }
+});
+it("H1 preview-only proof cannot read text hidden by the transcript", async () => {
+  const bot = seeded.paging;
+  const headers = { ...DOOR_HEADERS, "x-murage-chats-reader": createChatsReaderAuthority(COMPANION_TOKEN).mint()! };
+  const transcript = await fetch(BASE + `/api/threads/${bot.threadId}/messages`, { headers });
+  expect(transcript.status).toBe(200);
+  const hidden = (await transcript.json() as { messages: Array<{ id: string; text?: string }> }).messages.find(m => m.id === seeded.ids[0])!;
+  expect(hidden).toMatchObject({ kind: "activity", text: "«redacted»" });
+  const chats = await fetch(BASE + `/api/chats?bot=${bot.id}`, { headers });
+  expect(chats.status).toBe(200);
+  const preview = (await chats.json() as { chats: Array<{ threadId: string; snippet?: string }> }).chats.find(row => row.threadId === bot.threadId)!;
+  expect.soft(preview.snippet).toBe(hidden.text);
+  for (const grouped of [false, true]) {
+    const search = await fetch(BASE + `/api/search?view=chats&q=parity&bot=${bot.id}${grouped ? "&group_by=thread" : ""}`, { headers });
+    expect(search.status).toBe(200);
+    expect.soft((await search.json() as { hits: unknown[] }).hits).toEqual([]);
+  }
 });
 it("H1/P1/P2/P3/P6 scoped snippets and three grouped pages match the device door", async () => {
   const bot = seeded.paging, hidden = seeded.hidden, tasks: string[] = seeded.tasks;
@@ -317,3 +318,118 @@ it("P7 partial-walk cursor with a pending thread completes unchanged through bot
   }
   expect(pending).toBe(true); expect(next).toBeNull(); expect(hits.map(h=>h.messageId)).toEqual([seeded.partialMessage.id]);
 });
+it("exposes one owner subject in paired config, live frames and replay after a profile save", async () => {
+  const ordinaryDoor = { ...DOOR_HEADERS, "x-murage-companion": "1" };
+  const paired = await read("/api/config");
+  const subject = paired.body.profile?.subject;
+  const before = await desktopApi("GET", "/api/config");
+  const name = "Renamed fixture owner", email = "fixture@example.invalid";
+  const readers: { url: string; headers: Record<string, string>; owns: boolean; email: string }[] = [
+    { url: BASE, headers: owner, owns: true, email },
+    { url: origin, headers: { cookie }, owns: true, email: "" },
+    { url: deviceOrigin, headers: { authorization: "Bearer fixture" }, owns: true, email: "" },
+    { url: BASE, headers: ordinaryDoor, owns: false, email: "" },
+  ];
+  const hasSubject = typeof subject === "string" && /^[0-9a-f-]{36}$/.test(subject);
+  const ownSubject = (row: any) => hasSubject && row?.profile?.subject === subject;
+  const liveStreams = await Promise.all(readers.map(reader => openSse(reader.url + "/api/events", reader.headers)));
+  try {
+    const hellos = await Promise.all(liveStreams.map(stream => stream.until(frame => frame.kind === "hello")));
+    const saved = await desktopApi("PUT", "/api/config", { profile: { name, email, subject: "client-replacement" } });
+    expect(saved.status).toBe(200);
+    const changed = (frame: any) => frame.kind === "config" && frame.profile?.name === name;
+    const live = await Promise.all(liveStreams.map(stream => stream.until(changed)));
+    const replayStreams = await Promise.all(readers.map((reader, i) =>
+      openSse(reader.url + "/api/events?since=" + encodeURIComponent(hellos[i].cursor), reader.headers)));
+    try {
+      const replay = await Promise.all(replayStreams.map(stream => stream.until(changed)));
+      const device = await read("/api/config", true);
+      const doorOnly = await (await fetch(BASE + "/api/config", { headers: ordinaryDoor })).json() as any;
+      const disk = JSON.parse(readFileSync(join(home, "config.json"), "utf8"));
+      const received = (row: any, i: number) => ({
+        subject: readers[i].owns ? ownSubject(row) : row.profile?.subject === undefined,
+        email: row.profile?.email,
+      });
+      const expectedFrames = readers.map(reader => ({ subject: true, email: reader.email }));
+      expect({
+        generated: hasSubject,
+        desktop: ownSubject(before.body) && installedSubject === subject,
+        saved: ownSubject(saved.body),
+        disk: ownSubject(disk),
+        device: ownSubject(device.body),
+        live: live.map(received),
+        replay: replay.map(received),
+        redacted: [paired.body, device.body].map(row => row.profile?.email),
+        neverUnpaired: doorOnly.profile?.subject === undefined,
+      }).toEqual({
+        generated: true, desktop: true, saved: true, disk: true, device: true,
+        live: expectedFrames, replay: expectedFrames, redacted: ["", ""], neverUnpaired: true,
+      });
+    } finally { replayStreams.forEach(stream => stream.close()); }
+  } finally { liveStreams.forEach(stream => stream.close()); }
+}, 30_000);
+
+it.skipIf(process.platform === "win32").each([true, false])("paired devices receive the subject only for normal pairing (demo=%s)", async isDemo => {
+  const demoCode = "483920";
+  const marker = join(COMPANION_DIR, DEMO_HOST_MARKER);
+  mkdirSync(COMPANION_DIR, { recursive: true });
+  writeFileSync(marker, "demo\n", { mode: 0o600, flag: "wx" });
+  vi.stubEnv("MURAGE_DEMO_HOST", "1");
+  vi.stubEnv("MURAGE_DEMO_PAIRING_CODE", demoCode);
+  const devices = new DeviceRegistry();
+  const server = createServer(createProxyHandler({
+    harnessPort: PORT, companionToken: COMPANION_TOKEN, serverName: () => "Fixture",
+    authenticate: token => devices.authenticate(token),
+    redeem: (credential, name, requestId, ip) => devices.redeem(credential, name, requestId, undefined, undefined, undefined, ip),
+  }));
+  const browser = createServer(createBrowserHandler({
+    harnessPort: PORT, companionToken: COMPANION_TOKEN, devices,
+    identity: () => ({ scheme: "http", hosts: new Set(["127.0.0.1"]) }),
+  }));
+  const streams: Awaited<ReturnType<typeof openSse>>[] = [];
+  try {
+    const url = await listen(server);
+    const browserUrl = await listen(browser);
+    const pair = async (credential: string, deviceName: string) => {
+      const response = await fetch(url + "/api/pair", {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ credential, deviceName }),
+      });
+      expect(response.status).toBe(201);
+      return (await response.json() as { token: string }).token;
+    };
+    const token = await pair(isDemo ? demoCode : devices.openPairing().token, isDemo ? "Reviewer device" : "Owner device");
+    const device = devices.authenticate(token)!;
+    expect(device.demo === true).toBe(isDemo);
+    const readers: { url: string; headers: Record<string, string> }[] = [
+      { url, headers: { authorization: `Bearer ${token}` } },
+      { url: browserUrl, headers: { cookie: `murage_session=${devices.openSession(device.id, "Fixture")!.value}` } },
+    ];
+    const config = await Promise.all(readers.map(async reader => {
+      const response = await fetch(reader.url + "/api/config", { headers: reader.headers });
+      expect(response.status).toBe(200);
+      return (await response.json() as any).profile?.subject;
+    }));
+    for (const reader of readers) streams.push(await openSse(reader.url + "/api/events", reader.headers));
+    const hellos = await Promise.all(streams.map(stream => stream.until(frame => frame.kind === "hello")));
+    const name = "Native pairing privacy fixture";
+    expect((await desktopApi("PUT", "/api/config", { profile: { name } })).status).toBe(200);
+    const changed = (frame: any) => frame.kind === "config" && frame.profile?.name === name;
+    const live = await Promise.all(streams.map(stream => stream.until(changed)));
+    const replay = await Promise.all(readers.map(async (reader, index) => {
+      const stream = await openSse(reader.url + "/api/events?since=" + encodeURIComponent(hellos[index].cursor), reader.headers);
+      streams.push(stream);
+      return stream.until(changed);
+    }));
+    const expected = isDemo ? [undefined, undefined] : [expect.any(String), expect.any(String)];
+    expect({ config, live: live.map(frame => frame.profile?.subject), replay: replay.map(frame => frame.profile?.subject) })
+      .toEqual({ config: expected, live: expected, replay: expected });
+  } finally {
+    streams.forEach(stream => stream.close());
+    for (const door of [server, browser]) {
+      door.closeAllConnections();
+      await new Promise<void>(resolve => door.close(() => resolve()));
+    }
+    vi.unstubAllEnvs();
+    unlinkSync(marker);
+  }
+}, 30_000);

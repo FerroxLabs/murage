@@ -19,8 +19,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
-import { freePortBlock } from "./testing/ports.ts";
+import { bootOnOwnPorts } from "./testing/own-ports.ts";
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
+import { redactSecretsInText } from "./redact.ts";
 import { raiseLevel } from "./testing/raise-level.ts";
 import { fixtureDisplayReply, fixtureMessageEvidence } from "./testing/display-fixture.ts";
 import { readRoutinesWithRuns } from "./routine-runs-journal.ts";
@@ -31,6 +32,25 @@ const FAKE_CLAUDE = join(SERVER_DIR, "testing", "fake-claude-cli.ts");
 const IDLE_LOAD_PRELOAD = pathToFileURL(join(SERVER_DIR, "testing", "idle-load-preload.mjs")).href;
 const MOUNT_PRELOAD = pathToFileURL(join(SERVER_DIR, "testing", "mount-evidence-preload.mjs")).href;
 const TELEGRAM_PRELOAD = pathToFileURL(join(SERVER_DIR, "testing", "telegram-fetch-preload.mjs")).href;
+// M301 protects complete UUIDs even when their digits match the financial scan.
+const BOT_ID = "ee1730c4-43a1-4598-ab9c-66518587e23c";
+const THREAD_ID = "937d2e55-22f9-4e8d-be08-3034909abeaf";
+const BOT_IDS_PRELOAD = "data:text/javascript," + encodeURIComponent(`
+  import { readFileSync, unlinkSync } from "node:fs";
+  import { join } from "node:path";
+  const fixture = join(process.env.HOME, "next-bot-ids.json");
+  const randomUUID = crypto.randomUUID.bind(crypto);
+  let ids = [];
+  crypto.randomUUID = () => {
+    if (!new Error().stack?.includes("at Store.createBot ")) return randomUUID();
+    if (!ids.length) {
+      try { ids = JSON.parse(readFileSync(fixture, "utf8")); }
+      catch (error) { if (error.code === "ENOENT") return randomUUID(); throw error; }
+      unlinkSync(fixture);
+    }
+    return ids.shift() ?? randomUUID();
+  };
+`);
 const TELEGRAM_OWNER = 777;
 const TELEGRAM_TOKEN = "123:abcdefghijklmnopqrstuvwxyz123456";
 /** The launch credential shared by the harness and its companion (the paired phone). */
@@ -83,37 +103,32 @@ async function poll<T>(read: () => Promise<T | null | undefined>, ms: number): P
   }
 }
 
+// Every boot (the restart too) takes a fresh pair that is really its own (H88, testing/own-ports.ts).
 async function boot() {
   stderr = "";
-  // Carry the fake-engine test override into this child process (the native cage has its own suite).
-  child = spawn(process.execPath, ["--import", "data:text/javascript," + encodeURIComponent("process.env.NODE_ENV='test';globalThis[Symbol.for('murage.hostPower.testUnwrapped')]=true;"), "--import", MOUNT_PRELOAD, "--import", TELEGRAM_PRELOAD, "--import", IDLE_LOAD_PRELOAD, join(SERVER_DIR, "index.ts")], {
-    windowsHide: true,
-    cwd: join(SERVER_DIR, ".."),
-    env: {
-      ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
-      HOME: home,
-      USERPROFILE: home,
-      MURAGE_PORT: String(port),
-      MURAGE_WEBHOOK_PORT: String(port + 1),
-      MURAGE_ALLOW_DEV_DESKTOP_SECRET: "1",
-      MURAGE_COMPANION_TOKEN: COMPANION_TOKEN,
-      MURAGE_MODEL_PROVIDER_CONNECTIONS: "",
-      MURAGE_MODEL_PROVIDER_COMMIT_TOKEN: "",
-      FAKE_TELEGRAM_DIR: telegramDir,
-    },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  child.stderr!.on("data", (c) => (stderr += c));
-  const deadline = Date.now() + 30_000;
-  for (;;) {
-    try {
-      if ((await fetch(`${base}/api/health`)).ok) break;
-    } catch {
-      /* not up yet */
-    }
-    if (Date.now() > deadline) throw new Error(`server never came up. stderr:\n${stderr}`);
-    await new Promise((r) => setTimeout(r, 150));
-  }
+  port = (await bootOnOwnPorts((port) => {
+    // Carry the fake-engine test override into this child process (the native cage has its own suite).
+    child = spawn(process.execPath, ["--import", "data:text/javascript," + encodeURIComponent("process.env.NODE_ENV='test';globalThis[Symbol.for('murage.hostPower.testUnwrapped')]=true;"), "--import", MOUNT_PRELOAD, "--import", TELEGRAM_PRELOAD, "--import", IDLE_LOAD_PRELOAD, "--import", BOT_IDS_PRELOAD, join(SERVER_DIR, "index.ts")], {
+      windowsHide: true,
+      cwd: join(SERVER_DIR, ".."),
+      env: {
+        ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
+        HOME: home,
+        USERPROFILE: home,
+        MURAGE_PORT: String(port),
+        MURAGE_WEBHOOK_PORT: String(port + 1),
+        MURAGE_ALLOW_DEV_DESKTOP_SECRET: "1",
+        MURAGE_COMPANION_TOKEN: COMPANION_TOKEN,
+        MURAGE_MODEL_PROVIDER_CONNECTIONS: "",
+        MURAGE_MODEL_PROVIDER_COMMIT_TOKEN: "",
+        FAKE_TELEGRAM_DIR: telegramDir,
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    child.stderr!.on("data", (c) => (stderr += c));
+    return child;
+  }, { from: 18_799, span: 200 }).catch((error) => { throw new Error(`${error.message}. stderr:\n${stderr}`); })).port;
+  base = `http://127.0.0.1:${port}`;
   const proof = await api("GET", "/api/desktop-secret");
   expect(proof.status).toBe(200);
   desktopHeaders = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.body.secret };
@@ -123,9 +138,18 @@ async function boot() {
   expect((await desktopApi("POST", "/api/memory/action", { action: "configure", mode: "off" })).status).toBe(200);
 }
 
-async function makeBot(name: string) {
+async function makeBot(name: string, ids?: { id?: string; threadId?: string }) {
+  if (ids) writeFileSync(join(home, "next-bot-ids.json"), JSON.stringify([ids.id, ids.threadId]));
   const created = await desktopApi("POST", "/api/bots", { name, modelSelection: { instanceId: "holder", model: "fake-model" } });
   expect(created.status).toBe(201);
+  if (ids) {
+    expect(created.body.bot).toMatchObject(ids);
+    for (const id of Object.values(ids)) {
+      expect(redactSecretsInText(id)).toBe(id);
+      const partial = id.replace("-", "");
+      expect(redactSecretsInText(partial)).not.toBe(partial);
+    }
+  }
   expect((await desktopApi("PATCH", `/api/bots/${created.body.bot.id}`, { computer: "off", browser: false, composio: false, autoReview: "off" })).status).toBe(200);
   return created.body.bot as { id: string; threadId: string };
 }
@@ -219,8 +243,6 @@ async function runThread(runId: string) {
 
 describe.skipIf(process.platform === "win32")("SL-J automations from chat over HTTP", () => {
   beforeAll(async () => {
-    port = await freePortBlock([0, 1], 18_799, 200);
-    base = `http://127.0.0.1:${port}`;
     chmodSync(FAKE_CLAUDE, 0o755);
     home = mkdtempSync(join(tmpdir(), "murage-automations-chat-"));
     expect(home.startsWith(tmpdir())).toBe(true);
@@ -234,7 +256,7 @@ describe.skipIf(process.platform === "win32")("SL-J automations from chat over H
       engineDiscovery: "explicit",
       instances: {
         // holds every turn open so the test can call the bot's own tools
-        holder: { driver: "claudeAgent", environment: { FAKE_CLAUDE_MODE: "hang", FAKE_CLAUDE_DUMP: holderDump, FAKE_CLAUDE_FINISH_GATE_DIR: finishGateDir }, config: { cli: FAKE_CLAUDE } },
+        holder: { driver: "claudeAgent", environment: { FAKE_CLAUDE_MODE: "hang", FAKE_CLAUDE_DUMP: holderDump, FAKE_CLAUDE_DUMP_EACH_TURN: "1", FAKE_CLAUDE_FINISH_GATE_DIR: finishGateDir }, config: { cli: FAKE_CLAUDE } },
       },
     }));
     await boot();
@@ -245,8 +267,31 @@ describe.skipIf(process.platform === "win32")("SL-J automations from chat over H
     await removeTempDir(home);
   });
 
+  it("a desktop file watch opens a card for the exact bot and thread IDs", async () => {
+    const bot = await makeBot("Watch files", {
+      id: "ee1730c4-43ab-4598-ab9c-66518587e23c",
+      threadId: "a37d2e55-22f9-4e8d-be08-3034909abeaf",
+    });
+    const workspace = join(home, "watch-workspace");
+    mkdirSync(workspace);
+    writeFileSync(join(workspace, "status.txt"), "ready\n");
+    expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { cwd: workspace })).status).toBe(200);
+
+    const proposed = await desktopApi("POST", `/api/bots/${bot.id}/watch-proposal`, {
+      relativePath: "status.txt", everyMinutes: 5, maxChecks: 2,
+      expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+    });
+    expect(proposed.status, JSON.stringify(proposed.body)).toBe(201);
+    expect(await cardFor(bot.threadId, proposed.body.requestId)).toMatchObject({
+      routineRequest: { botId: bot.id, threadId: bot.threadId, operation: { action: "create" } },
+    });
+    expect((await desktopApi("POST", `/api/threads/${bot.threadId}/respond`, {
+      requestId: proposed.body.requestId, behavior: "deny",
+    })).status).toBe(200);
+  });
+
   it.each(["No limits", "Full access", "Always allow"])("marked routine delete follows owner permission at %s", async (level) => {
-    const bot = await makeBot(`Routine ${level}`);
+    const bot = await makeBot(`Routine ${level}`, level === "Always allow" ? { threadId: THREAD_ID } : undefined);
     if (level !== "Always allow") expect((await raiseLevel(desktopApi, bot.id, level === "No limits"
       ? { noLimits: true, acknowledgeNoLimits: true } : { fullAccess: true, acknowledgeFullAccess: true })).status).toBe(200);
     expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, {
@@ -272,7 +317,7 @@ describe.skipIf(process.platform === "win32")("SL-J automations from chat over H
     } else {
       expect(proposed.body.autoApproved).not.toBe(true);
       const shown = await cardFor(bot.threadId, proposed.body.requestId);
-      expect(shown.routineRequest).toMatchObject({ outsideRead: true, outsideSource: "outside tool" });
+      expect(shown.routineRequest).toMatchObject({ botId: bot.id, threadId: bot.threadId, outsideRead: true, outsideSource: "outside tool" });
       expect(shown.subtitle).toContain("Earlier, this chat read outside content (outside tool).");
       expect(shown.title).toBe('Delete “Morning pictures”?');
       expect(shown.answered).toBeUndefined();
@@ -300,13 +345,13 @@ describe.skipIf(process.platform === "win32")("SL-J automations from chat over H
   }, 60_000);
 
   it("a webhook from chat: one card, Confirm makes it with no usable link, nothing secret reaches the bot or the transcript; Undo from the phone removes it once", async () => {
-    const bot = await makeBot("Hooks");
+    const bot = await makeBot("Hooks", { id: BOT_ID });
     const auth = await heldTurn(bot, bot.threadId);
     const proposed = await proposeWebhook(bot, bot.threadId, auth, "Build alerts", ["build.failed"]);
     expect(proposed.status, JSON.stringify(proposed.body)).toBe(201);
     expect(proposed.body.autoApproved).not.toBe(true);
     const shown = await cardFor(bot.threadId, proposed.body.requestId);
-    expect(shown).toMatchObject({ tool: "create_webhook", options: ["Confirm", "Cancel"], routineRequest: { kind: "webhook", operation: { action: "create" } } });
+    expect(shown).toMatchObject({ tool: "create_webhook", options: ["Confirm", "Cancel"], routineRequest: { botId: bot.id, threadId: bot.threadId, kind: "webhook", operation: { action: "create" } } });
     expect(shown.answered).toBeUndefined();
     expect(await listWebhooks()).toHaveLength(0);
     // MAIN RULING INT-CONFLICT-DEFAULT: normal completion preserves queued cards; Stop cancels them.

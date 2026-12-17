@@ -56,10 +56,12 @@ describe("2 a restored done owner send is not fanned out", () => {
     initializeOwnerSends(db);
     return { db, sends: new SendStore(() => db) };
   };
-  it("the restore fences a childless done root; startup holds it as a chip that only a post-restore Send again runs", () => {
+  it("the restore fences a childless done root with owed fan-out; startup holds it as a chip that only a post-restore Send again runs", () => {
     const { db, sends } = setup();
     const fenced = seed(db, "a", "done", 5, ", result_message_id='m1'");
     const answered = seed(db, "b", "done", 5, ", result_message_id='m2'");
+    db.prepare("INSERT OR REPLACE INTO room_request_owed(kind, request_id, attempts) VALUES('fanout', ?, 1)").run(fenced);
+    db.prepare("INSERT OR REPLACE INTO room_request_owed(kind, request_id, attempts) VALUES('fanout', ?, 1)").run(answered);
     insertRoomRequest(db, { groupId: "g", verb: "room_turn", fromKind: "owner", admissionKey: "child", lineage: lineage("t1"), targetThreadId: "t1", parentId: answered, priority: "coordinator", now: 2 } as never);
     prepareProjectTablesForRestore(db, { groups: [], botIds: new Set(), now: 9 } as never);
     neutralizeRestoredSends(db);
@@ -80,8 +82,16 @@ describe("2 a restored done owner send is not fanned out", () => {
   });
   it("a done root whose line is not the thread's last is not held", () => {
     const { db, sends } = setup();
-    seed(db, "a", "done", 5, ", result_message_id='m1'");
+    const root = seed(db, "a", "done", 5, ", result_message_id='m1'");
+    db.prepare("INSERT OR REPLACE INTO room_request_owed(kind, request_id, attempts) VALUES('fanout', ?, 1)").run(root);
     prepareProjectTablesForRestore(db, { groups: [], botIds: new Set(), now: 9 } as never);
+    expect(db.prepare("SELECT outcome_note FROM room_requests WHERE id=?").get(root)).toEqual({ outcome_note: RESTORE_FANOUT_HELD });
     expect(holdFencedFanouts(db, sends, () => [{ id: "m1", role: "user", text: "words" }, { id: "m2", role: "bot", text: "hi" }])).toBe(0);
+  });
+  it("a childless done root whose fan-out debt was retired is not fenced", () => {
+    const { db } = setup();
+    const root = seed(db, "a", "done", 5, ", result_message_id='m1'");
+    prepareProjectTablesForRestore(db, { groups: [], botIds: new Set(), now: 9 } as never);
+    expect(db.prepare("SELECT outcome_note FROM room_requests WHERE id=?").get(root)).toEqual({ outcome_note: null });
   });
 });

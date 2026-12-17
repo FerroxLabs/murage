@@ -110,8 +110,10 @@ export function TeamRow({ names, meta, onHire }: { names: string; meta: string; 
 /** Done today (1.0.18): runs completed, failed or missed today, failed and missed first (doneToday). Title = the
  *  routine's name; second line = the run's error or the generic line, else the output's first line, else who and
  *  when. The arrow opens the Needs you results. `limit` is Calm's; Detailed (S4) passes Infinity. */
-export function DoneTodayCard({ rows, onOpen, onOpenResults, limit = 5, detailFor }: {
+export function DoneTodayCard({ rows, onOpen, onOpenResults, limit = 5, detailFor, loaded = true }: {
   rows: readonly DoneRow[]; onOpen: (row: DoneRow) => void; onOpenResults: () => void; limit?: number;
+  /** H105: the routines read has answered once; until then no "nothing finished" line (absent = answered) */
+  loaded?: boolean;
   /** Detailed (2b D2): the second line for a row; the row's own line (error or output) moves under it */
   detailFor?: (row: DoneRow) => string;
 }) {
@@ -119,7 +121,7 @@ export function DoneTodayCard({ rows, onOpen, onOpenResults, limit = 5, detailFo
   return (
     <TodayCard id="today-done" title={t("ux.l2a.today.done.title")} arrowLabel={t("ux.l2a.today.openResults")} onArrow={onOpenResults}>
       {shown.length === 0 ? (
-        <p className="px-2 py-2 text-[13px] text-ink-secondary">{t("ux.l2a.today.done.empty")}</p>
+        loaded && <p className="px-2 py-2 text-[13px] text-ink-secondary">{t("ux.l2a.today.done.empty")}</p>
       ) : (
         <ul>
           {shown.map((row) => (

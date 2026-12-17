@@ -134,3 +134,25 @@ test("1.0.12: a desktop that throws on a note still gets the worker's result, an
   assert.equal((await other.result).path, valid.path);
   assert.deepEqual(notes, []);
 });
+test("1.0.25: a memory-downgrade answer for another --to than the one asked is refused, the matching one is read", async () => {
+  const downgrade = to => ["memory-downgrade", "--data-dir", "/data", "--to", to];
+  for (const [to, answer, accepted] of [
+    ["10", { ok: true, operation: "memory-downgrade", status: "downgraded", to: 13, from: 15 }, false],
+    ["13", { ok: true, operation: "memory-downgrade", status: "downgraded", to: 10, from: 12 }, false],
+    ["13", { ok: true, operation: "memory-downgrade", status: "downgraded", to: 13, from: 15 }, true],
+    ["10", { ok: true, operation: "memory-downgrade", status: "downgraded", to: 10, from: 12 }, true],
+  ]) {
+    const f = fixture(500, { args: downgrade(to) }); f.finish(answer);
+    const outcome = await f.result.then(value => ({ operation: value.operation, status: value.status }), error => ({ code: error.code }));
+    assert.deepEqual(outcome, accepted ? { operation: "memory-downgrade", status: "downgraded" } : { code: "INVALID_RECOVERY_RESULT" }, `--to ${to} answered to:${answer.to}`);
+  }
+});
+
+// r8 (MAIN): the work-pending reason reaches the step-back dialog, which names that refusal's own way out; an unknown reason is dropped
+test("a work-pending refusal carries its known reason to the desktop, and only a known one", async () => {
+  for (const [error, reason, expected] of [["DOWNGRADE_WORK_PENDING", "limit-card", "limit-card"], ["DOWNGRADE_WORK_PENDING", "write-applying", "write-applying"], ["DOWNGRADE_WORK_PENDING", "anything else", undefined], ["DOWNGRADE_RESTORE_OPEN", "limit-card", undefined]]) {
+    const f = fixture(); f.finish({ ok: false, error, reason }, 1);
+    const caught = await f.result.then(() => null, value => value);
+    assert.deepEqual({ code: caught.code, reason: caught.reason }, { code: error, reason: expected }, `RUNNER REASON ${error} ${reason}`);
+  }
+});

@@ -63,6 +63,9 @@ for (const { row, ns } of ROWS) {
   it(`WM-C3t ${row}: a wait that ran out on a non-required server does not refuse when the list shows the required ones ready`, async () => {
     vi.stubEnv('MURAGE_ACP_MCP_OWN_READY_MS', '600');
     vi.stubEnv('MURAGE_ACP_MCP_READY_MS', '600');
+    // 1.0.26 GH03 (MAIN-RULING n4:23770/:23801): the optional phoneJobs mount the list names as starting now gets the bounded
+    // bound-starting wait (45 s) before the turn runs without it; this row pins that wait short so the turn ends inside the event wait.
+    vi.stubEnv('MURAGE_MCP_BOUND_STARTING_WAIT_MS', '1000');
     const { done, refused } = await mountedTurn(row, ns, `gw-c3t-${row}`, { FAKE_ACP_MCP_LIST: JSON.stringify({ agents: 'ready', phoneJobs: 'initializing' }) });
     expect(refused.map(r => r.site), 'WM-C3t not refused').toEqual([]);
     expect(done).toMatchObject({ ok: true });

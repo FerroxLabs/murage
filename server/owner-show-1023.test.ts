@@ -18,6 +18,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { POWER_BLOCK_UNWRAP_SOURCE } from "./testing/power-block-test.ts";
+import { r1Providers } from "./testing/r1-provider-fixtures.ts";
 import { openSse, type SseRecorder } from "./testing/sse.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
@@ -36,6 +37,9 @@ const file = (name: string, body: string) => { const path = join(WS, name); writ
 const NOTES = file("notes.txt", `Garage notes\ntoken: ${SHORT}\nopen at 7\n`);
 const KEYS = file("keys.txt", `service config\napi_key: ${LONG24}\nsecret: ${LONG16}\n`);
 const SHAPES = file("shapes.txt", `token: ${SK}\ntoken2: ${GHP}\naws: ${AKIA}\n`);
+const R1_SECRET = r1Providers.find(([name]) => name === "cerebras")![1];
+const R1_REPLY = `Keep token: ${SHORT}. The PIN: 4721 is saved. Before ${R1_SECRET}, after.`;
+const R1_MANDATORY = [["pin", "4721"], ["pwd", "plum"], ["passphrase", "to be or not"]] as const;
 const DIGITS15 = "1234567" + "89012345";
 const PIN = file("pin.txt", `door\npassword: ${DIGITS15}\n`);
 // a short value under a bold label with a sentence after it: the scanner wraps the span over the sentence
@@ -66,6 +70,11 @@ const SCRIPTS: Record<string, Step[]> = {
   os7: [["text", WRAPPED_REPLY]],
   os8: [["text", LINK_REPLY]],
   os9: [["text", UNDERSCORE_REPLY]],
+  osR1: [["text", R1_REPLY]],
+  // R1 reused query: the short password, then the same value inside a link (OS5 rows 1-2 alone, so a run reaches the link row)
+  osR1q: [["text", REPLY_SHORT], ["text", REPLY_QUERY_SHORT]],
+  ...Object.fromEntries(R1_MANDATORY.map(([name, value]): [string, Step[]] => [`r1-${name}`, [["text", `${name}: ${value}`]]])),
+  ...Object.fromEntries(r1Providers.map(([name, value]): [string, Step[]] => [`r1-${name}`, [["text", `Before ${value}, after.`]]])),
   // OS4: the canary turn in a shared room
   os4: [["read", NOTES], ["quote", "token:"]],
 };
@@ -170,8 +179,10 @@ describe("q1023-ownershow, real turn path: the owner's own direct chat shows a s
       expect(where.join("\n"), t.diag).not.toContain(REPLY16);
       expect(where.join("\n"), t.diag).not.toContain(QUERY20);
       expect(where[0], t.diag).toMatch(/^Set it as password: «redacted \d+ chars» and then restart\.$/);
-      expect(where[1], t.diag).toBe(REPLY_SHORT);
-      expect(where[2], t.diag).toBe(REPLY_QUERY_SHORT);
+      // CHANGED ASSERTION, MAIN-RULING ownermask 2026-11-27 (H2; supersedes the 03:17:37Z floor for these labels): password/passphrase/passwd/pwd/pin/secret/private key ALWAYS mask their value in place in the owner's own chat, whatever its length; token and the other labels keep the floor (was: toBe(REPLY_SHORT))
+      expect(where[1], t.diag).toBe("Your password: «redacted 4 chars»");
+      // CHANGED ASSERTION, MAIN-RULING ownermask 2026-11-27 (H1 + H2): the 4-char value is the password the reply before it gave, always masked (H2); this reply repeats it inside a link, so it is masked in place there and the link and the words stay (H1: "masking replaces ONLY the secret value in place; it NEVER drops words after it or cuts the reply") (was: toBe(REPLY_QUERY_SHORT), the value shown, when a short password was shown too)
+      expect(where[2], t.diag).toBe(REPLY_QUERY_SHORT.replace(/=[^=]*$/, "=«redacted 4 chars»"));
       expect(where[3], t.diag).toMatch(/^Callback: https:\/\/example\.invalid\/cb\?token=«redacted \d+ chars»$/);
     }
   }, 180_000);
@@ -190,7 +201,8 @@ describe("q1023-ownershow, real turn path: the owner's own direct chat shows a s
   it("OS6 owner chat: a 15-char labelled value quoted in inline code is shown word for word (the floor counts the value, not its backticks)", async () => {
     const t = await direct("os6", 1);
     expect(t.ended, t.diag).toBe(true);
-    const want = quoted(`password: ${DIGITS15}`, 2);
+    // CHANGED ASSERTION, MAIN-RULING ownermask 2026-11-27 (H2; supersedes the 03:17:37Z floor for these labels): password/passphrase/passwd/pwd/pin/secret/private key ALWAYS mask their value in place in the owner's own chat, whatever its length; token and the other labels keep the floor (was: the 15-char value shown); only the value is replaced, the backticks and the label stay
+    const want = quoted("password: «redacted 15 chars»", 2);
     for (const where of [t.stored, t.read, t.live]) expect(where[0], t.diag).toBe(want);
   }, 180_000);
 
@@ -208,18 +220,52 @@ describe("q1023-ownershow, real turn path: the owner's own direct chat shows a s
     for (const where of [u.stored, u.read, u.live]) expect(where[0], u.diag).toMatch(/^token: «redacted \d+ chars»$/);
   }, 180_000);
 
-  it("OS4 shared room: the same `token: D-4821` line stays masked for the room (live, read and saved)", async () => {
+  it("R1 masks the PIN and provider credential in place across owner storage, read and live delivery", async () => {
+    const t = await direct("osR1", 1);
+    expect(t.ended, t.diag).toBe(true);
+    // CHANGED ASSERTION, MAIN-RULING ownermask 2026-11-27 (H2, fail closed, as merged from 1025-int c8b50e958e): an undelimited value
+    // under a must-mask label is its whole phrase up to the punctuation after it, so `4721 is saved` is one value (was: «redacted 4 chars» is saved)
+    const expected = R1_REPLY.replace("4721 is saved", "«redacted 13 chars»").replace(R1_SECRET, `«redacted ${R1_SECRET.length} chars»`);
+    for (const where of [t.stored, t.read, t.live]) expect(where, t.diag).toEqual([expected]);
+    for (const value of [SHORT, "4721", R1_SECRET]) expect(t.strict.some(text => text.includes(value))).toBe(false);
+  }, 180_000);
+
+  it.each(r1Providers)("R1 %s is masked in the booted owner turn", async (name, value) => {
+    const t = await direct(`r1-${name}`, 1);
+    expect(t.ended, t.diag).toBe(true);
+    for (const where of [t.stored, t.read, t.live]) expect(where, t.diag).toEqual([`Before «redacted ${value.length} chars», after.`]);
+    expect(t.strict.some(text => text.includes(value))).toBe(false);
+  }, 180_000);
+
+  it.each(R1_MANDATORY)("R1 standalone %s is masked in the booted owner turn", async (name, value) => {
+    const t = await direct(`r1-${name}`, 1);
+    expect(t.ended, t.diag).toBe(true);
+    for (const where of [t.stored, t.read, t.live]) expect(where, t.diag).toEqual([`${name}: «redacted ${value.length} chars»`]);
+    expect(t.strict.some(text => text.includes(value))).toBe(false);
+  }, 180_000);
+
+  it("R1 reused query: a password value repeated inside a later link stays masked there (owner chat, live, read and saved)", async () => {
+    const t = await direct("osR1q", 2);
+    expect(t.ended, t.diag).toBe(true);
+    // the link row first, so a run on a build that shows the short password still reaches this check
+    for (const where of [t.stored, t.read, t.live]) expect(where[1], t.diag).toBe(REPLY_QUERY_SHORT.replace(/=[^=]*$/, "=«redacted 4 chars»"));
+    for (const where of [t.stored, t.read, t.live]) expect(where[0], t.diag).toBe("Your password: «redacted 4 chars»");
+  }, 180_000);
+
+  // FLIPPED by q1025-owner-display (BUILD-PLAN-1025 S4, SIMPLIFY row 15: a room with no guest and no channel reads like direct chat; was
+  // "OS4 shared room: the same `token: D-4821` line stays masked for the room", under MAIN-RULING 21:44:41Z; the conflict is posted to
+  // MAIN). The fixture room holds only the owner's own bot: the owner reads the line as in OS1; the strict text every other reader
+  // takes (the room's member engines, snippets, recall) still masks it. A room with a guest keeps the hold (owner-mask-1023 W-OM3G).
+  it("OS4 owner-only room: the same `token: D-4821` line reads as in the owner's direct chat; the strict text still masks it", async () => {
     const bot = await createBot("os4");
     const created = await api("POST", "/api/groups", { name: "Fixture room", memberIds: [bot.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } } });
     expect(created.status, JSON.stringify(created.body)).toBeLessThan(300);
     const room = created.body.group as { id: string; threadId: string };
     const t = await turn(room.threadId, () => api("POST", `/api/groups/${room.id}/messages`, { text: LINE }), 1);
     expect(t.ended, t.diag).toBe(true);
-    for (const where of [t.live, t.read, t.stored]) {
-      expect(where.length, t.diag).toBe(1);
-      expect(where[0], t.diag).not.toContain(SHORT);
-    }
-    // the room line is the masked or held form, never the owner's shown words
-    expect(t.stored[0], t.diag).not.toBe(quoted(`token: ${SHORT}`, 2));
+    const want = quoted(`token: ${SHORT}`, 2);
+    expect(t.strict.join("\n"), t.diag).not.toContain(SHORT);
+    expect(t.read, `owner transcript read ${t.diag}`).toEqual([want]);
+    expect(t.live, `live message frame ${t.diag}`).toEqual([want]);
   }, 180_000);
 });

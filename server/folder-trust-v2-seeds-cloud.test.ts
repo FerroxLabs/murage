@@ -22,6 +22,7 @@ import { CLOUD_SEED_MAX_PATHS, cloudUnroutedFuigoHome } from "./folder-trust-see
 import { removeTempDir } from "./testing/cleanup.ts";
 import { recordEvents, type EventRecorder } from "./testing/events.ts";
 import { folderTrustNotice } from "../shared/folder-trust.ts";
+import { withTrustSnapshot } from "./testing/turn-gate-snapshot.ts";
 
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "testing", "fake-acp-cli.ts");
 const TRUST_REPLY = '{"jsonrpc":"2.0","id":9006,"result":{"outcome":"trust","scope":"configAndCommands"}}';
@@ -89,7 +90,7 @@ posixOnly("an unrouted turn on the real Fuigo driver", () => {
   const log = () => (existsSync(trustLog) ? readFileSync(trustLog, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : []) as Array<{ event: string; raw?: string }>;
   const replies = () => log().filter((entry) => entry.event === "reply").map((entry) => entry.raw);
   const render = () => JSON.parse((JSON.parse(readFileSync(dump, "utf8")).env as Record<string, string>)[TURN_RENDER] ?? "{}") as { fuigoDeclinedFolders?: string[]; fuigoTrustedFolders?: string[] };
-  const gate = (over: Partial<FolderTrustTurnInput> = {}): FolderTrustTurnInput => ({ key: cwd, folder: cwd, sources: [], ...store.turnRecords(), ...over });
+  const gate = (over: Partial<FolderTrustTurnInput> = {}): FolderTrustTurnInput => withTrustSnapshot({ key: cwd, folder: cwd, sources: [], ...store.turnRecords(), ...over });
   const send = async (threadId: string, input: Partial<SendTurnInput> = {}) => (await instance!.adapter.sendTurn({ threadId, text: "go", cwd, folderTrust: gate(), ...input })).turnId;
   const done = (turnId: string) => recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
   const cards = () => recorder.events.filter((e: RuntimeEvent) => e.type === "request.opened");
@@ -104,10 +105,21 @@ posixOnly("an unrouted turn on the real Fuigo driver", () => {
     const other = join(scratch, "elsewhere");
     mkdirSync(other);
     decline(other);
-    await done(await send("cloud-seeded"));
+    // A saved Trust is seeded only at Full access or above (MAIN :19488); this row names the level it needs, assertions unchanged.
+    await done(await send("cloud-seeded", { folderTrustAuthorityNow: () => ({ generation: "fixture-generation", owner: false, level: "full", revision: "fixture-level" }) }));
     expect(render()).toEqual({ fuigoDeclinedFolders: [other], fuigoTrustedFolders: [cwd] });
     expect(cards()).toEqual([]);
     expect(replies()).toEqual([TRUST_REPLY]);
+  }, 60_000);
+
+  it("a Cloud home below Full access: the saved Trust is not in the render, the engine asks and Rule 3 answers", async () => {
+    vi.stubEnv("MURAGE_CLOUD_ROLE", "home");
+    await create();
+    grant(cwd);
+    await done(await send("cloud-below-full", { folderTrustAuthorityNow: () => ({ generation: "fixture-generation", owner: false, level: "ask", revision: "fixture-level" }) }));
+    expect(render().fuigoTrustedFolders, "below Full no saved Trust is seeded on a Cloud home (MAIN :19488)").toBeUndefined();
+    expect(cards()).toEqual([]);
+    expect(replies(), "the engine asked; text-only configuration is trusted at Ask").toEqual([TRUST_REPLY]);
   }, 60_000);
 
   // The byte cap has the same outcome (the plan test in folder-trust-v2-seeds.test.ts); the count fits in this rig's spawn env.
@@ -116,7 +128,7 @@ posixOnly("an unrouted turn on the real Fuigo driver", () => {
     await create();
     grant(cwd);
     for (let index = 0; index <= CLOUD_SEED_MAX_PATHS; index += 1) decline(`/w/${index}`);
-    const turnId = await send("cloud-overflow");
+    const turnId = await send("cloud-overflow", { folderTrust: gate({ snapshot: undefined }) }); // the raw-records seed projection
     await recorder.until((e) => e.type === "request.opened" && e.turnId === turnId);
     expect(render().fuigoTrustedFolders).toBeUndefined();
     expect(render().fuigoDeclinedFolders).toHaveLength(CLOUD_SEED_MAX_PATHS);

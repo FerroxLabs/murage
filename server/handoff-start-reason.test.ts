@@ -13,6 +13,7 @@ import { closeDatabase } from "./database.ts";
 import { _resetPending, onDelegationReceipt, onOwedHandoffReply, queueDelegation } from "./delegations.ts";
 import { startFailureCodeFrom, START_FAILURE_CODES } from "./failure-code.ts";
 import { dispatchHandoff } from "./handoff-dispatch.ts";
+import { SignInRequiredError } from "./cloud-home/engine-signins.ts";
 import { outboundWords, status, statusFromStored } from "./murage-status.ts";
 import { _resetOwnerMigration } from "./pending-delegations-schema.ts";
 import { ownerWorld } from "./testing/handoff-worlds.ts";
@@ -54,12 +55,42 @@ describe("a hand-off that cannot start names its reason", () => {
     }
   });
 
-  it("a provider's failure keeps its kind", () => {
-    expect(startFailureCodeFrom(new Error("429 Too Many Requests"))).toBe("rate_limit");
-    expect(startFailureCodeFrom(new Error("Please sign in to continue"))).toBe("auth");
+  // SE09 (SWEEP-deadend-1210): the kind comes from the error's code only. These two lines used to pin the guess from the words ("429" ->
+  // rate_limit, "sign in" -> auth); that guess is the defect, so a provider kind now needs its code.
+  it("a provider's failure keeps its kind when the error carries it as a code", () => {
+    expect(startFailureCodeFrom(Object.assign(new Error("429 Too Many Requests"), { code: "rate_limit" }))).toBe("rate_limit");
+    expect(startFailureCodeFrom(Object.assign(new Error("Please sign in to continue"), { code: "auth" }))).toBe("auth");
+    expect(startFailureCodeFrom(new Error("Please sign in to continue"))).toBe("setup");
     expect(startFailureCodeFrom(Object.assign(new Error("Sharing is paused."), { code: "shared_paused" }))).toBe("shared_paused");
     expect(startFailureCodeFrom("something nobody named")).toBe("setup");
     expect(startFailureCodeFrom(undefined)).toBe("setup");
+  });
+
+  // SE09: a Murage setup error whose words contain "login" (the Windows shared-login folder link) used to read "it is not signed in to its
+  // provider", and the owner re-did a sign-in that was fine. Driven through dispatchHandoff, the real start path.
+  for (const words of ["Murage could not link the shared login folder for this engine (symlink-required).", "The engine provider folder is unavailable: no such instance."]) {
+    it(`SE09 a setup error with no code reads as setup, never a provider reason: ${words}`, async () => {
+      const w = ownerWorld();
+      w.knobs.failStart = words;
+      const id = queueDelegation(w.bus, w.from, { toBotId: w.target.id, message: "pick this up", depth: 0 }, 2).id!;
+      await quietly(() => dispatchHandoff(id, { bus: w.bus, approvalBus: w.approvalBus }));
+      expect(w.couldNotStart[0]).toMatchObject({ id, why: words });
+      const chip = outboundWords(status("row_could_not_start", { name: canvas, why: w.couldNotStart[0]!.code }));
+      expect(chip).toBe("error: delegation to @Canvas could not start: Murage could not set up its turn. Its conversation has the details");
+    });
+  }
+
+  // SE09 keeps the true sign-in reason: the cloud-home guard throws SignInRequiredError (data.http_status 401, no code) and dispatch
+  // preparation re-wraps it as a plain Error with it as `cause` (server/index.ts onDispatchError). Words are not read; the 401 is.
+  it("SE09 a sign-in refusal wrapped as the start error's cause still reads as not signed in", async () => {
+    const w = ownerWorld();
+    const words = "Sign Canvas in to Claude first. Open Settings, then Connect, to sign in.";
+    w.knobs.failStart = words;
+    w.knobs.failStartCause = new SignInRequiredError(words, "claude", w.target.id);
+    const id = queueDelegation(w.bus, w.from, { toBotId: w.target.id, message: "pick this up", depth: 0 }, 2).id!;
+    await quietly(() => dispatchHandoff(id, { bus: w.bus, approvalBus: w.approvalBus }));
+    expect(w.couldNotStart[0]).toMatchObject({ id, code: "auth" });
+    expect(outboundWords(status("row_could_not_start", { name: canvas, why: w.couldNotStart[0]!.code }))).toBe("error: delegation to @Canvas could not start: it is not signed in to its provider");
   });
 
   it("no start line in any form reads \"it did not say why\", and a kept ending (today's codes, or an earlier build's \"other\") is written again with a reason", () => {

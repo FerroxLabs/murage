@@ -7,6 +7,7 @@
 // the proxy's ceiling), the turn goes on and ends, and then the owner clicks
 // Allow. That card showed "allowed" and no image was made. Now it
 // closes as expired with a plain line, and nothing is sent to the provider.
+import { CARD_1025_INSTRUMENTATION } from "./testing/project-legacy-1025.ts";
 import { chmodSync, existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,7 +27,7 @@ const imageRequests = () => { const file = join(fixture.info.dataDir, "network.l
 
 beforeAll(async () => {
   chmodSync(FAKE_ACP, 0o755);
-  fixture = await launchVerificationServer(process.env, undefined, { env: { MURAGE_MODEL_PROVIDER_CONNECTIONS: bank } as Record<string, string>, instrumentationSource: `${POWER_BLOCK_UNWRAP_SOURCE}
+  fixture = await launchVerificationServer(process.env, undefined, { env: { MURAGE_MODEL_PROVIDER_CONNECTIONS: bank } as Record<string, string>, instrumentationSource: `${CARD_1025_INSTRUMENTATION}${POWER_BLOCK_UNWRAP_SOURCE}
     const fs=await import('node:fs');const path=await import('node:path');
     const originalFetch=globalThis.fetch;
     globalThis.fetch=(input,init)=>{ const url=String(input instanceof Request?input.url:input); if(url.startsWith('https://')){ fs.appendFileSync(path.join(process.env.MURAGE_DATA_DIR,'network.log'),url+'\\n'); return Promise.reject(new Error('External network blocked in this test')); } return originalFetch(input,init); };
@@ -44,7 +45,9 @@ it("a late Allow on a project-held image card whose call ended closes the card a
   const made = await api("POST", "/api/bots", { name: "Pax", modelSelection: { instanceId: "imager", model: instance.models.options[0]?.id || instance.models.default || "fixture-model" } });
   expect(made.status, JSON.stringify(made.body)).toBe(201);
   const bot = made.body.bot;
-  await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false });
+  // the card's premise is Ask: an owner-created bot now starts at Full access (index.ts ownerCreatedLevel, 1f8fe17552d), and Full access makes
+  // images without a card (image-approval.ts "Follow permission level"), so at that level there is no card to answer late
+  expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false, autoApprove: false })).status).toBe(200);
   const group = (await api("POST", "/api/groups", { name: "Images", memberIds: [bot.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } } })).body.group;
   expect((await api("PATCH", `/api/groups/${group.id}`, { channelProject: { goal: "Make a cube" } })).status).toBe(200);
   const card = (await api("POST", `/api/groups/${group.id}/board/cards`, { clientId: "late-allow", title: "Cube image", assigneeBotId: bot.id, writes: false })).body.card;
