@@ -8,15 +8,19 @@ import { initialState, type AppState, type Bot } from "../state/store";
 import { redactSecretsInText } from "../../server/redact";
 import { ChatView } from "./ChatView";
 
-const fixture = vi.hoisted(() => ({ state: {} as AppState, dispatch: vi.fn() }));
+const fixture = vi.hoisted(() => ({
+  state: {} as AppState, dispatch: vi.fn(),
+  api: vi.fn(async (_path: string, _init?: RequestInit) => ({ connections: [], outcomes: [], items: [] })),
+}));
 vi.mock("@/state/store", async original => ({
   ...await original<typeof import("../state/store")>(),
   useStore: () => ({ state: fixture.state, dispatch: fixture.dispatch }),
   useStoreActions: () => ({ dispatch: fixture.dispatch }),
   useStoreSelector: (select: (state: AppState) => unknown) => select(fixture.state),
   useStoreSnapshot: () => () => fixture.state,
-  api: vi.fn(async () => ({ connections: [], outcomes: [], items: [] })),
+  api: fixture.api,
 }));
+vi.mock("@/lib/use-surface", async original => ({ ...await original<typeof import("../lib/use-surface")>(), useDesktopSurface: () => true }));
 vi.mock("./Composer", () => ({ Composer: () => null }));
 vi.mock("./ChatHeader", () => ({ ChatHeader: () => null }));
 vi.mock("./DesktopCapabilities", () => ({ useDesktopCapabilities: () => ({ capabilities: {}, ready: true }) }));
@@ -35,52 +39,42 @@ beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { headers: { "Content-Type": "application/json" } })));
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
-it.each([false, true])("opens masked source in the real chat at phone width %s", async narrow => {
-  window.matchMedia = vi.fn().mockImplementation((media: string) => ({ matches: narrow, media, addEventListener() {}, removeEventListener() {} }));
-  const hidden = ["neutral", "fixture", "private", "value"].join("_");
-  const text = redactSecretsInText(`| Name | Count |\n| Apples | 2 |\n\napi_key=${hidden}`);
-  expect(text).not.toContain(hidden);
-  const bot: Bot = {
-    id: "reading-bot", name: "Fixture", threadId: "reading-thread", color: "blue",
-    title: "Fixture", description: "", notifications: false, unread: false, activity: "idle", busy: false, tasks: [],
-    modelSelection: { instanceId: "fixture", model: "fixture" },
-    messages: [{ id: "answer", at: 1, role: "bot", kind: "text", text }],
-  };
-  fixture.state = { ...initialState, bots: [bot] };
-  const { container } = mount(h(ChatView, { bot }));
-  await settle();
-  expect(container.querySelector("table")).not.toBeNull();
-  expect(container.textContent).not.toContain(hidden);
-  const toggle = Array.from(container.querySelectorAll("button")).find(button => button.textContent === "Markdown text");
-  expect(toggle).toBeDefined();
-  act(() => toggle!.click());
-  expect(container.querySelector("pre")?.textContent).toBe(text);
-  expect(container.textContent).not.toContain(hidden);
-  act(() => toggle!.click());
-  expect(container.querySelector("table")).not.toBeNull();
-  expect(bot.messages[0]!.text).toBe(text);
-  expect(fixture.dispatch).not.toHaveBeenCalled();
+const botWith = (text: string): Bot => ({
+  id: "reading-bot", name: "Fixture", threadId: "reading-thread", color: "blue",
+  title: "Fixture", description: "", notifications: false, unread: false, activity: "idle", busy: false, tasks: [],
+  modelSelection: { instanceId: "fixture", model: "fixture" },
+  messages: [{ id: "answer", at: 1, role: "bot", kind: "text", text }],
 });
-it("toggles masked prose independently of table repair", async () => {
+it.each([
+  ["table", "| Name | Count |\n| Apples | 2 |\n", "table"],
+  ["emphasis", "**Safe** reply with `code`\n", "strong"],
+])("renders a %s reply formatted with no stray Markdown text label", async (_name, text, selector) => {
   const hidden = ["neutral", "fixture", "private", "value"].join("_");
-  const text = redactSecretsInText(`**Safe**\r\napi_key=${hidden}\n`);
-  const bot: Bot = {
-    id: "reading-bot", name: "Fixture", threadId: "reading-thread", color: "blue",
-    title: "Fixture", description: "", notifications: false, unread: false, activity: "idle", busy: false, tasks: [],
-    modelSelection: { instanceId: "fixture", model: "fixture" },
-    messages: [{ id: "answer", at: 1, role: "bot", kind: "text", text }],
+  const bot = botWith(redactSecretsInText(`${text}\napi_key=${hidden}`));
+  fixture.state = { ...initialState, bots: [bot] };
+  const { container } = mount(h(ChatView, { bot }));
+  await settle();
+  expect(container.querySelector(selector)).not.toBeNull();
+  expect(container.textContent).not.toContain(hidden);
+  expect(container.textContent).not.toContain("Markdown text");
+  expect(Array.from(container.querySelectorAll("button")).filter(button => button.textContent === "Markdown text")).toHaveLength(0);
+  expect(container.querySelector("pre")).toBeNull();
+});
+
+it.each([["Turn on", "turn-on"], ["Not now", "not-now"]] as const)("H68d %s on the Chief offer sends only that action", async (label, choice) => {
+  const bot = botWith("Keep an eye on my day");
+  bot.messages[0].id = "day-watch-upgrade-offer";
+  bot.messages[0].card = {
+    title: "Keep an eye on my day", options: ["Turn on", "Not now"], subtitle: "",
   };
   fixture.state = { ...initialState, bots: [bot] };
   const { container } = mount(h(ChatView, { bot }));
   await settle();
-  expect(container.querySelector("strong")?.textContent).toBe("Safe");
-  const toggle = Array.from(container.querySelectorAll("button")).find(button => button.textContent === "Markdown text");
-  expect(toggle).toBeDefined();
-  act(() => toggle!.click());
-  expect(container.querySelector("pre")?.textContent).toBe(text);
-  expect(container.textContent).not.toContain(hidden);
-  act(() => toggle!.click());
-  expect(container.querySelector("strong")?.textContent).toBe("Safe");
-  expect(bot.messages[0]!.text).toBe(text);
-  expect(fixture.dispatch).not.toHaveBeenCalled();
+  const button = [...container.querySelectorAll("button")].find(candidate => candidate.textContent === label);
+  await act(async () => { button?.click(); });
+  const calls = fixture.api.mock.calls.filter(([path]) => path === "/api/routines/day-watch");
+  expect(calls.map(([_path, init]) => ({ method: init?.method, body: JSON.parse(String(init?.body)) }))).toEqual([
+    { method: "POST", body: { threadId: bot.threadId, choice } },
+  ]);
+  expect([...container.querySelectorAll("button")].filter(candidate => ["Turn on", "Not now"].includes(candidate.textContent ?? ""))).toHaveLength(0);
 });

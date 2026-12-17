@@ -213,6 +213,11 @@ export const PRICE_WORDS = {
   "pt-br": /grátis|gratuit[oa]s?|gratuitamente|gratis|sem (?:custo|cobrança)/i,
   zh: /免费|无偿|不收费/,
 };
+// The star ask (q1025-starask) says "free" in the price sense on purpose: Sean approved this copy word for word on 2026-12-01,
+// and the ask never shows in a store build (lib/star-prompt.ts isStoreBuild), which is what the price rule guards. Only these
+// exact keys, in every language; every other string keeps the rule.
+export const PRICE_APPROVED_KEYS = new Set(["starAsk.a.title", "starAsk.a.body", "starAsk.a.thanks", "starAsk.c.body"]);
+
 function priceHit(value, locale) {
   if (locale === "en") return COST_FREE.test(value) || PRICE_WORDS.en.test(value.replace(FREE_SENSES, " "));
   return (PRICE_WORDS[locale] ?? PRICE_WORDS.en).test(value);
@@ -298,7 +303,7 @@ export function ruleIds(entry, ctx = {}) {
   if (tokens.length > 0 && (PURCHASE_CUES[locale] ?? PURCHASE_CUES.en).test(text)) ids.push("purchase-link");
   if (versionHits(value, locale, new Set(tokens.filter((t) => t.kind === "ipv4" && listed.has(t.lower)).map((t) => t.lower))).length) ids.push("four-part-version");
   if (locale !== "en" && !ctx.sameOk && copiedEnglish(value, ctx.english)) ids.push("copied-english");
-  if (priceHit(text, locale)) ids.push("price");
+  if (priceHit(text, locale) && !PRICE_APPROVED_KEYS.has(entry.key)) ids.push("price");
   if (locale === "en" && /\b(?:un)?saf(?:e|ely|ety)\b/i.test(text)) ids.push("safe");
   if (breakageHit(text, locale)) ids.push("breakage");
   if (!enginesLead(value)) ids.push("engine-lead");

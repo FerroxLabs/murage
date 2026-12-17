@@ -205,13 +205,13 @@ describe("an engine's files are changed only while that engine is closed", () =>
     mkdirSync(data, { recursive: true });
     const db = new DatabaseSync(join(data, "messages.db"));
     openDatabases.push(db);
-    const deletions = new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [], owedGraceMs: 0 });
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db, owedGraceMs: 0 });
     engineHistoryTestHooks.createWorker = () => new ScriptedWorker((message, worker) => worker.emit("message", { type: "result", result: runEngineHistoryJob(message) })) as unknown as Worker;
     const release = fake.openEngine("fuigo");
     const first = await runConversationDeletion(deletions, { threadIds: ["2e9018ee-1f45-46be-8ed1-7a02fc022807"], engineHomes: fx.homes }, () => true);
     expect(first.report.failed).toContain(fx.homes[0]!.home);
     expect(writes()).toEqual([]);
-    expect(deletions.notices().map((item) => [item.text, item.tryAgain])).toEqual([["Fuigo is open. Murage finishes removing this conversation from it by itself once Fuigo is closed. Nothing is needed from you.", true]]);
+    expect(deletions.notices().map((item) => [item.text, item.tryAgain])).toEqual([["Fuigo is open, so Murage could not finish removing this conversation yet. A folder in use is cleared at the next start, or press Try again now once it is closed.", true]]);
     release();
     expect((await deletions.retryNow()).finished).toEqual(["fuigo"]);
     expect(deletions.pending()).toEqual([]);
@@ -219,25 +219,6 @@ describe("an engine's files are changed only while that engine is closed", () =>
     deletions.dispose();
   });
 
-  it("the service asks again every openRetryMs while an engine is open, after the schedule has run out, and finishes once it is closed", async () => {
-    const fx = buildFixture("fuigo", scratch);
-    const data = join(fx.root, "data");
-    mkdirSync(data, { recursive: true });
-    const db = new DatabaseSync(join(data, "messages.db"));
-    openDatabases.push(db);
-    const deletions = new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [5], openRetryMs: 20, staleQuietMs: 0 });
-    let jobs = 0;
-    engineHistoryTestHooks.createWorker = () => new ScriptedWorker((message, worker) => { jobs++; worker.emit("message", { type: "result", result: runEngineHistoryJob(message) }); }) as unknown as Worker;
-    const release = fake.openEngine("fuigo");
-    await runConversationDeletion(deletions, { threadIds: ["2e9018ee-1f45-46be-8ed1-7a02fc022807"], engineHomes: fx.homes }, () => true);
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    expect(jobs).toBeGreaterThan(6); // well past the one listed pause
-    expect(deletions.pending().length).toBe(1);
-    release();
-    await expect.poll(() => deletions.pending(), { timeout: 5000 }).toEqual([]);
-    expect(canaryHits(fx.root, fx.canaries)).toEqual([]);
-    deletions.dispose();
-  }, 20_000);
 
   it("the service: Murage's own sessions that cannot be held leave the home untouched, and the owner is not told an engine is open (none was seen)", async () => {
     const fx = buildFixture("fuigo", scratch);
@@ -245,7 +226,7 @@ describe("an engine's files are changed only while that engine is closed", () =>
     mkdirSync(data, { recursive: true });
     const db = new DatabaseSync(join(data, "messages.db"));
     openDatabases.push(db);
-    const deletions = new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [], holdHomes: async () => { throw new Error("close failed"); } });
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db, holdHomes: async () => { throw new Error("close failed"); } });
     engineHistoryTestHooks.createWorker = () => new ScriptedWorker((message, worker) => worker.emit("message", { type: "result", result: runEngineHistoryJob(message) })) as unknown as Worker;
     fake.calls.length = 0;
     const first = await runConversationDeletion(deletions, { threadIds: ["2e9018ee-1f45-46be-8ed1-7a02fc022807"], engineHomes: fx.homes }, () => true);
@@ -257,7 +238,7 @@ describe("an engine's files are changed only while that engine is closed", () =>
   });
 
   it("the owner's words", () => {
-    expect(ownerNoticeText("Codex", "engine-open")).toBe("Codex is open. Murage finishes removing this conversation from it by itself once Codex is closed. Nothing is needed from you.");
+    expect(ownerNoticeText("Codex", "engine-open")).toBe("Codex is open, so Murage could not finish removing this conversation yet. A folder in use is cleared at the next start, or press Try again now once it is closed.");
     expect(ownerNoticeText("Claude Code", "engine-open")).not.toMatch(/—|–|\bsafe(ly|ty)?\b|\bunsafe\b/i);
   });
 });

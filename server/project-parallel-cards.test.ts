@@ -10,7 +10,7 @@ import { database } from "./database.ts";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { initializeProjectTables } from "./project-tables.ts";
-import { createProjectCard, enqueueCardRun, applyCardRunFinished, assignCardReview, applyReviewVerdict, latestReviewVerdict, reassignProjectCard, retryProjectCard, applyCardWaiting, acceptProjectCard } from "./project-cards.ts";
+import { BOARDS_REPLACED, createProjectCard, enqueueCardRun, applyCardRunFinished, assignCardReview, applyReviewVerdict, latestReviewVerdict, reassignProjectCard, retryProjectCard, applyCardWaiting, acceptProjectCard } from "./project-cards.ts";
 import { projectCardById, projectSettingsFor } from "./project-records.ts";
 import { roomRequest, enterOwnerWait, reconcileRoomRequestsAtBoot, completeRequest, insertRoomRequest, type RoomRequest } from "./room-requests.ts";
 import { requestReturnsTo } from "./partition-sources.ts";
@@ -142,6 +142,41 @@ it("retries only a rate-limited start, preserves identity, and keeps its writer 
   expect(f.executor.retryStart(a.requestId, new Error("429"), true)).toBe(false);
   f.executor.finish(a.requestId, { ok: false }); expect(projectCardById(f.db, a.id)?.failures).toBe(1);
 });
+// A rate-limited start whose move back to queued (project-card-executor.ts:169) meets another writer's lock (SQLITE_BUSY, errcode 5, as
+// node:sqlite throws it). The 1.0.25 releasebusy promise (never thrown, requeued after the lock) was retired by the ruling below.
+// MAIN-RULING n4:17674 (4) (q1025-cut1, 8281054382): "the retry family is dead code: delete it. At a synchronous site where a throw
+// AFTER busy_timeout would skip caller work [...], let the error surface as an ordinary failure the owner sees (turn error, card),
+// exactly like a non-lock error there, NOT a hidden retry." The run is kept (failedStarts) and the next pump ends it on the card.
+it("a rate-limited start whose move back to queued meets a held lock surfaces the lock, then the next pump ends it as a failed start, never a hidden retry", () => {
+  const f = fixture(), a = f.card("a"); f.executor.pump();
+  const prepare = f.db.prepare.bind(f.db);
+  f.db.prepare = ((sql: string) => sql.includes("refusal='stagger'") ? { run: () => { throw Object.assign(new Error("database is locked"), { errcode: 5 }); } } : prepare(sql)) as typeof f.db.prepare;
+  let threw: unknown = null;
+  try { f.executor.startFailed(a.requestId, new Error("429 too many requests"), false); } catch (error) { threw = error; }
+  const held = roomRequest(f.db, a.requestId)?.state;
+  f.db.prepare = prepare;
+  f.executor.pump();
+  const after = roomRequest(f.db, a.requestId);
+  expect({ threw: (threw as Error | null)?.message ?? null, held, after: after?.state, refusal: after?.refusal ?? null, note: after?.outcomeNote, starts: f.starts.length })
+    .toEqual({ threw: "database is locked", held: "running", after: "failed", refusal: null, note: "Could not start this card. Try again shortly.", starts: 1 });
+});
+// 1.0.25 q1025-releasebusy (unit, supporting; Opus precheck H1): a Stop asked while the card's start was running, then the start fails
+// rate limited and its finish meets another writer's lock (BEGIN IMMEDIATE busy). After the lock the run ends as the Stop: never requeued as
+// a rate-limit retry (finish clears the Stop before its transaction) and never shown as "Could not start".
+// MAIN-RULING n4:17674 (4): the lock surfaces (no hidden retry); the next pump still ends the run as the Stop, never requeued.
+it("a Stop before a rate-limited start whose finish meets a held lock surfaces the lock, then ends the run stopped, never requeued", () => {
+  const f = fixture(), a = f.card("a"); f.executor.pump();
+  f.executor.requestStop(a.requestId);
+  const exec = f.db.exec.bind(f.db);
+  f.db.exec = ((sql: string) => { if (sql.startsWith("BEGIN IMMEDIATE")) throw Object.assign(new Error("database is locked"), { errcode: 5 }); return exec(sql); }) as typeof f.db.exec;
+  let threw: unknown = null;
+  try { f.executor.startFailed(a.requestId, new Error("429 too many requests"), false); } catch (error) { threw = error; }
+  f.db.exec = exec;
+  f.executor.pump();
+  const request = roomRequest(f.db, a.requestId);
+  expect({ threw: (threw as Error | null)?.message ?? null, state: request?.state, refusal: request?.refusal ?? null, note: request?.outcomeNote, starts: f.starts.length })
+    .toEqual({ threw: "database is locked", state: "failed", refusal: null, note: STOPPED_BY_YOU, starts: 1 });
+});
 it("bounds backoff to four retries and cancels its single timer on shutdown", () => {
   const f = fixture(), a = f.card("a"); f.executor.pump();
   for (const delay of [5000, 15000, 45000, 120000]) {
@@ -224,11 +259,21 @@ it.each(["interrupt", "reassign", "take_over"])("route %s cancels backoff withou
   const current = projectCardById(f.db, a.id)!;
   const result = await handleProjectRouteWithInterrupt(f.db, { method: "PATCH", path: `/api/groups/g/board/cards/${a.id}`, query: new URLSearchParams(), origin: "desktop",
     group: { id: "g", threadId: "room", memberIds: ["lead", "a", "b"] }, now: Date.now(), body: { action, expectedRevision: current.revision, assigneeBotId: "b" } }, async target => {
+    if (action === "reassign") throw new Error("a refused reassign must not reach the interrupt boundary");
     expect(target).toMatchObject({ requestId: a.requestId, backoff: true });
     // Same boundary used by the server callback; backoff has no engine turn.
     if (target.backoff) { const prepared = f.executor.prepareBackoffCancellation(target.requestId!); f.executor.pump(); return prepared; }
     else interrupt(target);
   });
+  if (action === "reassign") {
+    // MAIN-RULING :31927 (q1026-projreds group 2): "boards are retired on purpose in 1.0.26. project-cards.ts:35 BOARDS_REPLACED [...] A 409
+    // with exactly "Boards were replaced by threads in this version" on a CARD or old GOAL action is intended." (project-routes.ts:312)
+    // Kept: the refusal touches neither the card nor its backoff, and no other desk run. Ended with boards: reassign moving a card's run to another bot.
+    expect(result).toMatchObject({ status: 409, body: { reason: BOARDS_REPLACED } }); expect(interrupt).not.toHaveBeenCalled();
+    expect(projectCardById(f.db, a.id)).toMatchObject({ revision: current.revision, assigneeBotId: current.assigneeBotId, requestId: a.requestId });
+    expect(f.rootReleases).toEqual([]); expect(f.executor.cancelBackoff(a.requestId)).toBe(true);
+    return;
+  }
   expect(result?.status).toBe(200); expect(interrupt).not.toHaveBeenCalled();
   expect(f.executor.cancelBackoff(a.requestId)).toBe(false); expect(f.rootReleases).toEqual(["/one"]);
   expect(f.admission.liveTurns({})).toHaveLength(0); expect(f.roots.size).toBe(0);
@@ -335,7 +380,7 @@ it.each(["interrupt throws", "final conflict"])("restores a prepared backoff whe
 });
 
 
-it.each(["Stop goal", "End project"])("%s aborts backoff cancellation if the next live engine cannot stop", async action => {
+it.each(["End project"])("%s aborts backoff cancellation if the next live engine cannot stop", async action => {
   const f = fixture(), a = f.card("a", "g", "/one"), b = f.card("b");
   const made = createProjectGoal(f.db, { groupId: "g", title: "Finish both", now: Date.now() });
   if (!made.ok) throw new Error(made.reason);
@@ -360,6 +405,31 @@ it.each(["Stop goal", "End project"])("%s aborts backoff cancellation if the nex
   vi.advanceTimersByTime(5000);
   expect(f.starts.filter(s => s.id === a.requestId)).toHaveLength(2);
 });
+// MAIN-RULING :31925 (design r4 8.2): the goal's Stop is a retired goal write in 1.0.26: 409 with the one line, the goal keeps its state and
+// revision, no engine is asked to stop and the backoff card still restarts. Ended with goals: "Stop goal aborts backoff cancellation if the
+// next live engine cannot stop"; the same abort stays checked through End project above.
+it("Stop goal is the retired-goal refusal and touches neither the live nor the backoff card", async () => {
+  const f = fixture(), a = f.card("a", "g", "/one"), b = f.card("b");
+  const made = createProjectGoal(f.db, { groupId: "g", title: "Finish both", now: Date.now() });
+  if (!made.ok) throw new Error(made.reason);
+  f.db.prepare("UPDATE project_goals SET state='working' WHERE id=?").run(made.goal.id);
+  for (const card of [a, b]) {
+    f.db.prepare("UPDATE project_work_items SET goal_id=? WHERE id=?").run(made.goal.id, card.id);
+    f.db.prepare("UPDATE room_requests SET project_goal_id=? WHERE id=?").run(made.goal.id, card.requestId);
+  }
+  f.executor.pump(); vi.advanceTimersByTime(2000); f.executor.retryStart(a.requestId, new Error("429"), false);
+  const goal = () => ({ ...f.db.prepare("SELECT state, revision FROM project_goals WHERE id=?").get(made.goal.id) });
+  const before = goal(), liveBefore = f.admission.liveTurns({}).length;
+  const targets: string[] = [];
+  const stopped = await handleProjectRouteWithInterrupt(f.db, { method: "PATCH", path: `/api/groups/g/project/goals/${made.goal.id}`,
+    body: { action: "stop", expectedRevision: made.goal.revision },
+    query: new URLSearchParams(), origin: "desktop", group: { id: "g", threadId: "room", memberIds: ["lead", "a", "b"] }, now: Date.now(),
+  }, async target => { targets.push(target.requestId!); });
+  expect({ stopped, goal: goal(), targets, live: f.admission.liveTurns({}).length })
+    .toEqual({ stopped: { status: 409, body: { error: "not_allowed", reason: "Boards were replaced by threads in this version" } }, goal: before, targets: [], live: liveBefore });
+  vi.advanceTimersByTime(5000);
+  expect(f.starts.filter(s => s.id === a.requestId)).toHaveLength(2);
+});
 
 // Execute the server's Stop wiring against the real executor and request store.
 // Only the engine interrupt and unrelated room/browser services are stand-ins.
@@ -369,7 +439,11 @@ function serverStop(name: string, deps: Record<string, unknown>) {
   expect(begin).toBeGreaterThan(0); expect(end).toBeGreaterThan(begin);
   const code = ts.transpileModule(source.slice(begin, end), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   // the owed asker wakes a bot Stop forgets (lane 0163-delegate-wake) are not under test here
-  const all: Record<string, unknown> = { replyState: { invalidate: () => {} }, askerWakes: { dropBot: () => {} }, dropHeldAskerWakes: () => {}, ...deps };
+  // nor the held hand-offs a bot Stop ends (DESIGN-RELAYCHAIN-1026 T5): this fixture holds none
+  const all: Record<string, unknown> = { replyState: { invalidate: () => {} }, askerWakes: { dropBot: () => {} }, dropHeldAskerWakes: () => {}, stopHeldHandoffs: () => {},
+    stopBrowserSetupContinuations: () => {}, browserExtension: undefined, pendingConnectorResumes: new Map(), pendingSecretResumes: new Map(),
+    // the in-memory project hand-off map a project Stop clears (index.ts projectHandoffs): this fixture holds none
+    projectHandoffs: new Map(), ...deps };
   // a bot Stop also walks the bot's pending threads to drop their held wakes; this fixture holds none
   const store = all.store as Record<string, unknown> | undefined;
   if (store && !("pendingThreadsFor" in store)) all.store = { ...store, tasks: () => [], pendingThreadsFor: () => [] };
@@ -390,10 +464,12 @@ it.each(["Stop all", "bot Stop"])("%s wiring drains live and backoff cards witho
     interruptDirectThread: interrupt, groupSpeakers: new Map(), groupTurnOperations: new Map(),
     database: () => f.db, listRoomRequests, cancelRoomRequest, roomCompletionHooks: f.hooks,
     dropDelegationsOf: vi.fn(), projectContextFor: () => ({}), projectPartFlags: () => ({}), roomRequestsChanged: vi.fn(),
-    projectHooks: { setRunState: () => f.setOpen(false) },
+    projectHooks: { setRunState: () => f.setOpen(false) }, stopHeldHandoffs: vi.fn(),
   };
   if (action === "bot Stop") expect(await serverStop("stopBotEverywhere", deps)("a")).toEqual({ stopped: 2, unconfirmed: 0 });
   else await serverStop("stopProjectEverything", deps)({ id: "g" });
+  // a bot Stop ends exactly that bot's held hand-offs (DESIGN-RELAYCHAIN-1026 T5), never another bot's
+  if (action === "bot Stop") expect(deps.stopHeldHandoffs.mock.calls.map(([match]) => [match({ watched: { toBotId: "a" } }), match({ watched: { toBotId: "b" } })])).toEqual([[true, false]]);
   expect(interrupt).toHaveBeenCalledTimes(1);
   for (const card of [a, b]) expect(roomRequest(f.db, card.requestId)?.state).toBe("failed");
   expect(f.admission.liveTurns({})).toHaveLength(0); expect(f.rootReleases.sort()).toEqual(["/one", "/two"]);

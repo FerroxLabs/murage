@@ -17,7 +17,7 @@ import { adoptScopeSet } from './oneindex.ts';
 import type { MemoryEligibility } from "./eligibility.ts";
 import type { IndexHit, MemoryIndex } from "./index.ts";
 import { byScore, compareRefs } from "./ref-order.ts";
-import { SEARCH_LIST_DEPTH, UNVECTORED_LIMIT, type MemorySearchInput, type MemorySearchResult, type RankedRef } from "./worker-protocol.ts";
+import { UNVECTORED_LIMIT, VECTOR_LIST_DEPTH, type MemorySearchInput, type MemorySearchResult, type RankedRef } from "./worker-protocol.ts";
 
 /** What one search's scan may spend: chunks (8 x 12,000 records) and milliseconds from the start of the answer, whichever
  * ends first (it also ends at the search's own deadline). Mutable only so tests can end a scan early. */
@@ -61,7 +61,7 @@ export function answerQuery(index: MemoryIndex, eligibility: MemoryEligibility, 
       vectorRows += part.vectorRows;
       best = best.concat(part.vectorRanked.map(ref => ({ id: ref[0], version: ref[1], similarity: ref[2]! })));
       best.sort((a, b) => b.similarity - a.similarity || compareRefs(a, b));
-      best.length = Math.min(best.length, SEARCH_LIST_DEPTH);
+      best.length = Math.min(best.length, VECTOR_LIST_DEPTH);
       for (const ref of part.unvectored ?? []) { if (missing.length >= UNVECTORED_LIMIT) { more = true; break; } missing.push(ref); }
       more = more || Boolean(part.unvectoredMore);
     }

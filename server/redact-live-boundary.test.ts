@@ -45,7 +45,8 @@ it('split items: the owner reads both replies (never held back) while provider-e
     // `**password**:` label, but a labelled value is masked in place in the owner chat only at 16 or more characters: both lines are shown
     // q1023-ownershow: the stored owner row is no longer re-masked by the strict pass (store.ts / transcript-page.ts take the owner-zone
     // rule, redact.ts redactOwnerZone), so the empty value after the label is not turned into a `«redacted 0 chars»` marker either
-    expect(replies.map((row: { text: string }) => row.text)).toEqual(['**password**:', 'hunter2\nTAILSECRET']);
+    // CHANGED ASSERTION, MAIN-RULING ownermask 2026-11-27 (H2; supersedes the 03:17:37Z floor for these labels): password/passphrase/passwd/pwd/pin/secret/private key ALWAYS mask their value in place in the owner's own chat, whatever its length; token and the other labels keep the floor: the value on the line below the label is masked in place, the line after it is kept
+    expect(replies.map((row: { text: string }) => row.text)).toEqual(['**password**:', '«redacted 7 chars»\nTAILSECRET']);
     const runtimeFrames=()=>stream.frames.filter((frame:any)=>frame?.kind==='runtime');
     expect(runtimeFrames().length).toBeGreaterThan(0);
     expect(JSON.stringify(runtimeFrames())).not.toMatch(/hunter2|TAILSECRET/);

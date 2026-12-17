@@ -17,7 +17,6 @@ import { buildMemoryBundle } from "./bundle.ts";
 import { captureBranchChange, captureSource } from "./capture.ts";
 import { continuationMemoryRevoked } from "./disclosures.ts";
 import { buildMemoryBundleAfterReset, CONTENT_SESSION_READER, MemoryDispatchReceipt, memorySessionRevoked, retainedSessionInvalid, resumedSessionInvalidAfterRecall } from "./dispatch.ts";
-import { prepareRecallContextSync } from "./recall-view.ts";
 import { memoryAccess, reconcileMemoryRoster, type MemoryRoster } from "./policy.ts";
 import { databaseStamp } from "./replay-lineage.ts";
 import { setMemoryMode } from "./repository.ts";
@@ -36,7 +35,6 @@ beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_
 const registry = new InternalCapabilities();
 function access() {
   registry.begin("bot", "chat", "g");
-  prepareRecallContextSync("bot", "chat", roster);
   return memoryAccess(registry, registry.resolve(`Bearer ${registry.mint({ botId: "bot", threadId: "chat", generation: "g", depth: 0, kind: "memory", skillAuthoring: false })}`)!, () => roster);
 }
 const empty = { async search() { return { hits: [], vectorRows: 0, coverageComplete: false }; } };
@@ -100,7 +98,8 @@ it("an unmoved database skips the recheck, and a session that still holds resume
 
 it("the dispatch path rechecks after the recall await and before the receipt is made", () => {
   const source = readFileSync(new URL("../index.ts", import.meta.url), "utf8");
-  const awaitAt = source.indexOf("bundle=await buildMemoryBundle(query,access,memoryWorker,memoryOptions)");
+  // q1025-recall-owner: the resumed build is waited for like the overlapped one (awaitRecall); the order checked below is unchanged
+  const awaitAt = source.indexOf("bundle=await awaitRecall(buildMemoryBundle(query,access,memoryWorker,{...memoryOptions,signal:stop.signal}),stop)");
   const recheckAt = source.indexOf("resumedSessionInvalidAfterRecall(allowance,threadId,instanceId,resumeKey().nativeSession,access,checkedStamp");
   const resetAt = source.indexOf("bundle=await buildMemoryBundleAfterReset(");
   const receiptAt = source.indexOf("memoryReceipt=new MemoryDispatchReceipt(bundle,access,instanceId,turnLineage");
@@ -157,7 +156,9 @@ it("the image-await check and the live steer both go through the full session va
   const gateAt = source.indexOf("const memorySessionHolds = steerable && steerDoor({ state: steerSessionState(),");
   const steerAt = source.indexOf("memorySessionHolds, {", gateAt);
   // MAIN RULING INT-CONFLICT-DEFAULT and 1115-SOURCE-PINS (A7): retain the exact owner/command/isolation gate and the integrated refusal checks.
-  expect(source.slice(gateAt - 700, gateAt)).toContain('const steerable = !isEngineCommand && !unprovenSend && (!directRuns.get(threadId)?.isolated || answerTurnLive()) && Boolean(steerAdapter && cardSteeringMode(steerAdapter) === "steer");');
+  // The gate only grew stricter: 3a7441e0b2 queues a foreign sender (sameSteerSender) and 50c738b258 (SR03, MAIN-RULING :21288) holds
+  // a bot with an unfinished forget (forgetGateState).
+  expect(source.slice(gateAt - 700, gateAt)).toContain('const steerable = !isEngineCommand && !unprovenSend && sameSteerSender() && forgetGateState(bot.id) === "open" && (!directRuns.get(threadId)?.isolated || answerTurnLive()) && Boolean(steerAdapter && cardSteeringMode(steerAdapter) === "steer");');
   const door = readFileSync(new URL("./steer-door.ts", import.meta.url), "utf8");
   expect(door).toContain("reason=steer-refused sealed");
   expect(door).toContain("noteContinuationReset(threadId, engine, 'steer-refused session-invalid');");
@@ -192,12 +193,13 @@ it("a room member resets only invalid sessions, resumes valid sessions and is ne
   expect(room).toContain("const resetRoomMemberSession = async () => {\n    shellSessions.retire(threadId, instance.instanceId);\n    if(instance.adapter.resetSession)await instance.adapter.resetSession(threadId);");
   expect(room).toContain("const bundle=await buildMemoryBundleAfterReset(query,access,memoryWorker,undefined,");
   // and the engine is told so explicitly, in every memory mode (round 3)
-  expect(room).toContain("...(roomSessionMoved || roomMemoryReset ? { sessionReset: true } : {}),");
+  // 16ba3ca235 (promptcache H104 (1)): the same reset also replaces the chat's memory name
+  expect(room).toContain("...(roomSessionMoved || roomMemoryReset ? { sessionReset: true, memoryAliasReset: true as const } : {}),");
   expect(room).toContain("MEMORY_SESSION_RESET_UNAVAILABLE");
   expect(room).not.toContain("buildMemoryBundle(query");
   // MAIN RULING 1114-RECALL-S1-TYPED-AVAILABILITY: validated retained room
   // sessions must reach the driver too, or idle process eviction discards them.
-  expect(room).toContain('...(roomContinuedSession && !roomMemoryReset && !roomSessionMoved ? { resumeCursor: roomContinuedSession } : {}),');
+  expect(room).toContain('...(roomContinuedSession && !roomMemoryReset && !roomSessionMoved ? { resumeCursor: nativeIdOfKey(database(), threadId, instance.instanceId, roomContinuedSession) } : {}),');
   // MAIN RULING INT-CONFLICT-DEFAULT 22126008182 -> fb8d7c32ec9: an actually refused write requires a fresh rebuild.
   // OLD: no redispatch reset branch. NEW: refusal resets; held/readmitted recovery keeps its count and validated session.
   expect(room).toContain("if (memoryRedispatch >= 1) {\n      const task = store.taskByThread(bot.id, threadId);\n      commitFenceReset(bot.id, threadId, instance.instanceId, task?.resumeCursors[instance.instanceId], task?.resumeIncarnations?.[instance.instanceId]);\n      await resetRoomMemberSession();\n      roomRetainedMemory.delete(roomRetainedKey); roomMemoryReset = true;");
@@ -213,7 +215,9 @@ it("a room member resets only invalid sessions, resumes valid sessions and is ne
   expect(room).toContain("} else if(!roomMemoryReset) roomContinuedSession=keptSession;");
   // MAIN RULING 1114-RECALL-S1-TYPED-AVAILABILITY: retained receipt validation now covers room recovery too.
   // MAIN RULING 1115-RECALL-HELD-REPLACE: room receipts retain their live proof context.
-  expect(room).toContain("memoryReceipt.retains(roomContinuedSession,{access,disclosed:Boolean(retained?.disclosed)})");
+  // 1fc7a6b1b4: the proof context is built once (roomProofContext) and still carries access and the disclosure
+  expect(room).toContain("memoryReceipt.retains(roomContinuedSession,roomProofContext);");
+  expect(room).toContain("roomProofContext=access?{access,roomOnly,disclosed:Boolean(retained?.disclosed)}");
   expect(room).not.toMatch(/steerBusyDesk|steerWithQuoteLineage|\.steer\(/);
   // the one steer call is the owner's send to a bot's own chat (acceptBotSend, 1.0.4 SL-I I4), limited to the bot's own task threads:
   // reached only from the direct-message route, after the bot and its task are resolved, and from a limit failover's resend of the
@@ -226,17 +230,23 @@ it("a room member resets only invalid sessions, resumes valid sessions and is ne
   expect(route).toBeGreaterThan(0);
   expect(direct).toBeGreaterThan(route);
   expect(ownTask).toBeGreaterThan(direct);
-  // the direct route (after its own-task check) and a limit failover's resend are the only two ways into acceptBotSend
+  // the direct route (after its own-task check), a limit failover's resend and (adf0d9d2b1, 1.0.25 U1) the sign-in resume of the
+  // owner's own stopped line in the same thread are the only three ways into acceptBotSend
   const callers = [...source.matchAll(/acceptBotSend\(\{/g)].map(match => match.index!);
-  expect(callers).toHaveLength(2);
+  expect(callers).toHaveLength(3);
   expect(callers.filter(at => at > ownTask && at < source.indexOf("\n    m = path.match(", ownTask))).toHaveLength(1);
   const resend = source.indexOf("function resendFailover(row: FailoverRow): void {");
   expect(resend).toBeGreaterThan(0);
   expect(callers.filter(at => at > resend && at < source.indexOf("\n}\n", resend))).toHaveLength(1);
+  const resume = source.indexOf("function resumeStoppedSend(source: ResumeSource): void {");
+  expect(resume).toBeGreaterThan(0);
+  const afterResume = source.indexOf("\n}\n", resume);
+  expect(callers.filter(at => at > resume && at < afterResume)).toHaveLength(1);
+  expect(source.slice(resume, afterResume)).toContain('if (!bot || !message || message.role !== "user" || typeof message.text !== "string" || !message.text.trim() || message.via) return;');
   // the failover's thread is a task of the bot it fails over (failOverThread resolves it before the resend)
   // (U22 G20 #8: the backup gate may refuse first and return its refusal; it never reaches the resend either)
   // MAIN RULING INT-CONFLICT-DEFAULT: 12a1e5046b -> f61c62cf35 adds the reviewed failover application/ticket metadata; all task/ordering guards below remain.
-  const failOver = source.indexOf("function failOverThread(turn: { botId: string; threadId: string; selection: ModelSelection; sourceMessageId: string; phoneHeld?: boolean; rowId?: string; application?: LimitApplication; ticket?: object }, to: ModelSelection, resetsAt: number | null, now: number): FailoverRow | { refused: BackupRefusal } | null {");
+  const failOver = source.indexOf("function failOverThread(turn: { botId: string; threadId: string; selection: ModelSelection; sourceMessageId: string; phoneHeld?: boolean; rowId?: string; application?: LimitApplication; ticket?: object }, to: ModelSelection, now: number): FailoverRow | { refused: BackupRefusal } | null {");
   expect(failOver).toBeGreaterThan(0);
   const failOverEnd = source.indexOf("\n}\n", failOver);
   const taskCheck = source.indexOf("\n  const task = store.taskByThread(turn.botId, turn.threadId);\n  if (!task) return null;", failOver);
@@ -246,7 +256,8 @@ it("a room member resets only invalid sessions, resumes valid sessions and is ne
   expect(resendCall).toBeLessThan(failOverEnd);
   // QW Q1: acceptBotSend admits through admitDirectSend, which holds the one steer (an ask_user answer shares it)
   const accept = source.indexOf("async function acceptBotSend(");
-  const admit = source.indexOf("return admitDirectSend({ bot, threadId, row, text, replyTo, sendId, origin, unprovenSend, ownerActs: ownerActsFact, ...(phoneCarry ? { phoneCarry } : {}), ...(row.queueOnly ? { queueOnly: true } : {})", accept); // VENUE-POST appends its postTo pick after this
+  // the admitted text is the stored row's own words when it has them (146d6607e5, T11 durable delivery)
+  const admit = source.indexOf("return admitDirectSend({ bot, threadId, row, text: row.text || line || text, replyTo, sendId, origin, unprovenSend, ownerActs: ownerActsFact, ...(phoneCarry ? { phoneCarry } : {}), ...(row.queueOnly ? { queueOnly: true } : {})", accept); // VENUE-POST appends its postTo pick after this
   const admitter = source.indexOf("function admitDirectSend(");
   const steer = source.indexOf("steerWithQuoteLineage(", admitter);
   expect(accept).toBeGreaterThan(0);
@@ -286,15 +297,18 @@ it("a valid held room session needs no direct replay proof, and a later durable 
 it.each([true,false])('room last-resort=%s resets only the rebuild session',async roomLastResort=>{
  const source=readFileSync(new URL('../index.ts',import.meta.url),'utf8');
  const start=source.indexOf('    if(sessionBad||rootsBad||roomSessionMoved');
- const end=source.indexOf('    if(roomMemoryMode',start);
+ // d9b90a3bea (1.0.22 heldrest C) added if(roomMemoryModeMoved()) inside the block, so the end is the full mode check's line
+ const end=source.indexOf('\n    if(roomMemoryMode!=="active"||roomLastResort){',start);
  expect(start).toBeGreaterThan(0);expect(end).toBeGreaterThan(start);
  const run=new Function('roomLastResort',`return (async()=>{
   const sessionBad=false,rootsBad=false,roomSessionMoved=false,sessionWhy={};
-  const threadId='thread',instance={instanceId:'engine'},roomStoredMemoryMode='active';
+  const threadId='thread',instance={instanceId:'engine'},roomMemoryModeMoved=()=>false;
   const memoryState=()=>({mode:'active'}),allowance={renew(){}},noteContinuationReset=()=>{},console={warn(){}};
   let resets=0;const resetRoomMemberSession=async()=>{resets++;};
   const roomRetainedKey='member',roomRetainedMemory=new Map([['member',{}]]),keptSession='kept-session';
-  let roomMemoryReset=false,roomContinuedSession;
+  const roomMemoryModeMoved=()=>memoryState().mode!==roomStoredMemoryMode&&!roomLastResort,retained=undefined;
+  const memcoreRoomSessionMembers=new Map(),memcoreRoomMembers=[],memcoreSessionGiven=()=>{},memcoreRoomKey=member=>member;
+  let roomMemoryReset=false,roomContinuedSession,roomContinuation;
   ${source.slice(start,end)}
   return {resets,roomMemoryReset,roomContinuedSession,retained:roomRetainedMemory.has(roomRetainedKey)};
  })()`);
@@ -317,15 +331,15 @@ it('a resumed room retires shell state before resetting its adapter', async () =
   const events: string[] = [];
   let shellLive = true;
   const reset = new Function('shellSessions', 'instance', 'threadId', 'internalCapabilities', 'internalGeneration',
-    'memoryState', 'roomStoredMemoryMode', 'roomRetainedMemory', 'roomRetainedKey', 'roomRetainedSession',
+    'roomMemoryModeMoved', 'roomRetainedMemory', 'roomRetainedKey', 'roomRetainedSession',
     'deleteSessionChecks', 'database', 'sessionKeyOf',
     'return (' + room.slice(resetStart + declaration.length, resetEnd + 4) + ');')(
       { retire(thread: string, engine: string) { expect([thread, engine]).toEqual(['room-thread', 'engine']); shellLive = false; events.push('retire'); } },
       { instanceId: 'engine', adapter: { async resetSession(thread: string) { expect(thread).toBe('room-thread'); expect(shellLive).toBe(false); events.push('reset'); } } },
-      'room-thread', { activeGeneration: () => 'generation' }, 'generation', () => ({ mode: 'active' }), 'active',
+      'room-thread', { activeGeneration: () => 'generation' }, 'generation', () => false,
       new Map([['retained', 'session']]), 'retained', (value: string) => value,
       (_db: unknown, key: string[]) => { expect(key).toEqual(['room-thread', 'engine', 'session']); events.push('checks'); },
-      database, (...parts: string[]) => parts);
+      database, (...parts: string[]) => parts, () => false);
   await buildMemoryBundleAfterReset('alarm code', access(), empty, reset, { allowance: LineageAllowance.tool(1_000_000_000) });
   expect(events).toEqual(['retire', 'reset', 'checks']);
   expect(room).toContain("const bundle=await buildMemoryBundleAfterReset(query,access,memoryWorker,undefined,");

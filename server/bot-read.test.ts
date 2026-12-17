@@ -363,8 +363,8 @@ describe("16: every bot-facing read goes through the door", () => {
 const RAW_READS: Record<string, number> = {
   // MAIN RULING INT-CONFLICT-DEFAULT 9537dc8215 / f685e86827e / 1cda27c601c:
   // Own approval presentation/terminal rows; no stored words are released by these reads.
-  "channels/registered-questions.ts": 1, "decision/answer-as-send.ts": 1,
-  "decision/implementation.ts": 4, "decision/records.ts": 3, "highlevel/decision-review.ts": 1,
+  "channels/registered-questions.ts": 1,
+  "decision/answer-as-send.ts": 1, "decision/implementation.ts": 12, "decision/records.ts": 3,
   // Source-only decision test doubles are scanned too; they are never production readers.
   "decision-wiring/runtime-fixture.ts": 3,
   // Replay judges read copy metadata, eligibility and existence; no raw text leaves the judge.
@@ -386,8 +386,6 @@ const RAW_READS: Record<string, number> = {
   // frozen-replies.ts (the boot recovery's scan and the rows it judges), handoff-reply.ts and held-replies.ts (an earlier build's held row, retired),
   // index.ts (the retired hold's result row), boundary-ports.ts (a shared request's closing row, terminalFor): server-side reads, never handed to a bot
   "frozen-replies.ts": 5,
-  // HighLevel review cards read their own owner-only card by id to mark it answered; no stored words reach a bot.
-  "highlevel/review-cards.ts": 1,
   "handoff-boundary.ts": 1, "handoff-dispatch.ts": 1, "handoff-evidence.ts": 1, "handoff-reply.ts": 1, "harness/event-log.ts": 5, "held-replies.ts": 1, "human-principals.ts": 1, "inbox-fill-worker.ts": 1, "inbox.base-reference.ts": 4, "inbox.legacy-reference.ts": 1,
   // 1.0.9 share and ask (S37): index.ts adds the share-orphan reclaim's messageNames probe, `SELECT 1 FROM messages WHERE json LIKE ? LIMIT 1`:
   // it answers only whether a saved file's name appears in some message, and returns no row or words to anyone.
@@ -420,7 +418,20 @@ const RAW_READS: Record<string, number> = {
   // eligibleOwnerLimitCards checks its own card and source against private authority;
   // shared/project usage keeps only the current source id/origin (two sites);
   // the indexed engine-limit-notice probe returns existence only. No raw row reaches a bot.
-  "inbox.ts": 6, "index.ts": 114,"installation-activation.ts": 1, "installation-database-snapshot.ts": 7, // 1.0.4: index.ts adds the limit-failover resend (the owner's own user row, through acceptBotSend), the turn's sendIds, and the two owner-only MCP card routes
+  // Remote activity checks only the exact channel submission stamp inside the completed retry.
+  // 1.0.26 Projects (q1026-projreds group 5): +2, neither a bot read. decisionRoomRequestInitiator reads only role, automation and origin of the
+  // owner's own source line to decide a wake's authority (no words leave); telegramProjectResult hands the run's own reply, matched by request,
+  // bot and turn and secret-redacted, to the owner's paired Telegram. The close summary read now also checks owner audience (it replaced the older one).
+  // 1.0.26 H41 (q1026-gapmail): +1, the mailbox approval read (gapmail's 152 + 1 + 1 = 154 on its own base).
+  // 1.0.26 Projects fold (projmerge 7d7d62f09b): +7 in index.ts, +1 steer-queue.ts, +2 store.ts, none a bot read. H201 (f9ef63725a) runs a
+  // stored line again from its own row: the phone failover carries the owner's own line (index.ts carriedLine), the steer queue reads that one
+  // line to drain it alone, and the start-up rerun mark reads the owner's interrupted line and probes for its marker (store.ts). M15 live word
+  // Forget (a29ca8d9db, 27cd59b602, 87841b653a): a drained batch keeps its lines' words as drained, the waiting record keeps each line and the
+  // line it quotes, and after the spend wait each line and quote is read again by id to hold a rewritten one or requeue the rest. Every read is
+  // the owner's own queued line on its own thread, compared or requeued server-side; no other row's words reach a bot.
+  // projpre rehearsal (fpfixA list + train7 a058a023cd): train7's MCP stale-card close re-reads its own card row to mark it held (2de4d71fb3)
+  // and a boot-recovered project close reads only the "at" of the thread's last row (f54b786acb). Neither hands words to a bot.
+  "inbox.ts": 9, "index.ts": 165,"installation-activation.ts": 1, "installation-database-snapshot.ts": 17, // 1.0.4: index.ts adds the limit-failover resend (the owner's own user row, through acceptBotSend), the turn's sendIds, and the two owner-only MCP card routes
   // (dismissMcpCards, mcp-enable-cards); mcp-bot-cards.ts reads only the ids of open cards. None hands a stored row to a bot.
   "mcp-bot-cards.ts": 2, "mcp-signin-card.ts": 1, "memory/branch-change.ts": 3, "murage-anchor.ts": 1, "memory/bring-in.ts": 1, "memory/capture.ts": 5, "memory/deny-read.ts": 2,
   "memory/evolution-forgetting.ts": 1, "memory/learning-wiring.ts": 2, "memory/lineage-backfill.ts": 9,
@@ -434,17 +445,18 @@ const RAW_READS: Record<string, number> = {
   // finishThreadReadiness reads only lsn metadata for this thread's bounded
   // certificate check; it returns the strict lineage verdict, never stored words.
   "memory/continuation-settle.ts": 1,
-  "memory/memory-moments.ts": 5, "memory/outcomes.ts": 4, "memory/past-chats-build.ts": 2, "memory/pip-reflect.ts": 2, "memory/policy.ts": 2, "memory/replay-lineage.ts": 6,
-  "memory/restore.ts": 1, "memory/reveal-capture.ts": 1, "memory/schema.ts": 1, "memory/upgrade-counts.ts": 2, "message-db.ts": 48 /* + S5 site 14 rebaseMessageAttachmentPaths: one SELECT of attachment rows for the data-folder move rebase, decoded through rowToMessage */,
-  // 05c9ae71ff: the isolated search worker owns keyed, byte-bounded index construction reads; never a bot-facing reader.
-  "search-index-worker.ts": 4, "message-tables.ts": 7, "message-walker.ts": 2, "partition-sources.ts": 2, "project-digest.ts": 2, "project-goals.ts": 1, "project-memory-tools.ts": 4, "project-routes.ts": 1, "project-tools.ts": 1, "prompt-quotes.ts": 2,
+  "memory/memory-moments.ts": 5, "memory/outcomes.ts": 4, "memory/past-chats-build.ts": 2, "memory/pip-reflect.ts": 2, "memory/policy.ts": 3, "memory/replay-lineage.ts": 6,
+  "memory/restore.ts": 1, "memory/reveal-capture.ts": 1, "memory/schema.ts": 1, "memory/upgrade-counts.ts": 2, "message-db.ts": 60 /* + S5 site 14 rebaseMessageAttachmentPaths: one SELECT of attachment rows for the data-folder move rebase, decoded through rowToMessage;
+    + H223 trackReusedDirectTurn: an existence probe that the reused line is the person's text line, and writeActiveLeaf's one read of the new leaf
+    (its time and three yes/no flags). Neither returns a row or its words. */,
+  "message-tables.ts": 7, "message-walker.ts": 2, "partition-sources.ts": 2, "project-digest.ts": 2, "project-goals.ts": 1, "project-memory-tools.ts": 4, "project-routes.ts": 1, "project-tools.ts": 1, "prompt-quotes.ts": 2,
   // 1.0.10 ROUTINE-DELIVER-1010: routine-delivery.ts reads back only its own result card by its stable id (rrun-<runId>) to patch it; index.ts
   // passes that one lookup through; message-db.ts artifactRowsBetween reads a routine run's own saved-file rows to list their Files ids on the
   // card. None hands a stored row's words to a bot.
   "routine-delivery.ts": 2,
   // 1.0.18 SMOOTH-FTS T7: settle-copy.ts ORPHAN_IDS names `messages` only inside NOT EXISTS, to find search-index ids whose message is gone
   // in a PRIVATE copy being settled (backup, damaged export, pre-prune snapshot). It returns index ids to delete, never a row or its words.
-  "publish/publish-ops.ts": 3, "room-turn-rows.ts": 3, "settle-copy.ts": 1, "setup-thread-facts.ts": 3, "steer-queue.ts": 1, "storage-attachments.ts": 1, "store.ts": 7,
+  "project-updates.ts": 2, "publish/publish-ops.ts": 4, "room-turn-rows.ts": 3, "settle-copy.ts": 1, "setup-thread-facts.ts": 3, "steer-queue.ts": 2, "storage-attachments.ts": 1, "store.ts": 9,
   // C2 previews: one indexed leaf id, a LIMIT 1 existence probe, MAX(rowid) endpoint and a 100-row backfill page.
   // Ancestor walks stop at 50; only the owner chat list reads summary text, never a bot-facing result.
   "thread-summary.ts": 4,
@@ -455,6 +467,16 @@ const RAW_READS: Record<string, number> = {
   // hear (messageById) to check it is a finished bot text line; its text goes to the owner's own speech provider, never to a bot.
   "tts/reply-target.ts": 1,
   "turn-source-holds.ts": 6, "working-context.ts": 5,
+  // 1.0.26 question answers (146d6607e5e, d02e33ceb6): message-db.ts forgetInQuestionSends asks only whether a question card exists (SELECT 1), and
+  // forgetSpansInMessages reads card.answers to rewrite forgotten words in place; index.ts hands a retried send back its own saved line, found
+  // by that send's own id. None hands a stored row's words to a bot.
+  // Send positions, folder references and reverse media lookups keep only ids or existence.
+  "continuation.ts": 1, "phones/receipts.ts": 2, "stored-paths.ts": 1,
+  // Index maintenance, forget/redaction and native-session proof use scoped rows. Recall still revalidates the live window.
+  // memcore/chat-windows.ts 4 -> 5 (train7 520b6ed957): offline, a restore or Undo reads the folder's own rows (read-only) to cut a window
+  // holding a hidden line again from its other lines; nothing reaches a bot.
+  "memcore/chat-windows.ts": 5, "memcore/step-back.ts": 1, "memory-reset-hidden-rules.ts": 1,
+  "memory/send-fence.ts": 1, "memory/session-proof.ts": 2, "turn-context.ts": 1,
 };
 
 describe("18a: raw reads of stored rows only in the allowlist", () => {

@@ -32,6 +32,9 @@ import type { RedoNotes } from "./project-prompt.ts";
  * call; these functions still check it against the rows. */
 export type OwnerCardLineage = { origin: "desktop" | "companion"; rootThreadId: string; audienceFingerprint: string; notOwnerAudience?: boolean };
 
+export const BOARDS_REPLACED = "Boards were replaced by threads in this version";
+export const FORGOTTEN_CARD_TEXT = "The text of this card was forgotten with its source";
+
 export type ProjectActor =
   | { kind: "owner"; lineage?: OwnerCardLineage }
   | { kind: "lead"; botId: string; lineage?: ReturnType<typeof inheritedRequestLineage> }

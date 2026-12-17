@@ -169,11 +169,11 @@ describe("a renamed running engine is invisible to the process check and is stil
 
 describe("T12: each cause has its own words, and 'is open' is said only when it is open", () => {
   it("the lines", () => {
-    expect(ownerNoticeText("Claude Code", "engine-open")).toBe("Claude Code is open. Murage finishes removing this conversation from it by itself once Claude Code is closed. Nothing is needed from you.");
-    expect(ownerNoticeText("Claude Code", "engine-open", "Claude")).toBe("Claude Code or the Claude app is open. Murage finishes removing this conversation from Claude Code by itself once they are closed. Nothing is needed from you.");
-    expect(ownerNoticeText("Claude Code", "engine-unchecked")).toBe("Murage could not check whether Claude Code is open. It checks again within 10 minutes and finishes removing this conversation by itself.");
-    expect(ownerNoticeText("Codex", "held")).toBe("Another program is using Codex's files. Murage tries again in 10 minutes and finishes removing this conversation by itself.");
-    expect(ownerNoticeText("Kimi", "aside")).toBe("Kimi started a new file while Murage was removing this conversation. Murage joins them and finishes by itself.");
+    expect(ownerNoticeText("Claude Code", "engine-open")).toBe("Claude Code is open, so Murage could not finish removing this conversation yet. A folder in use is cleared at the next start, or press Try again now once it is closed.");
+    expect(ownerNoticeText("Claude Code", "engine-open", "Claude")).toBe("Claude Code or the Claude app is open, so Murage could not finish removing this conversation yet. A folder in use is cleared at the next start, or press Try again now once it is closed.");
+    expect(ownerNoticeText("Claude Code", "engine-unchecked")).toBe("Murage could not check whether Claude Code is open. A folder in use is cleared at the next start, or press Try again now once it is closed.");
+    expect(ownerNoticeText("Codex", "held")).toBe("Another program is using Codex's files. A folder in use is cleared at the next start, or press Try again now once it is closed.");
+    expect(ownerNoticeText("Kimi", "aside")).toBe("Kimi started a new file while Murage was removing this conversation. Murage finishes at the next start.");
     for (const code of ["engine-open", "engine-unchecked", "held", "aside"] as const) expect(ownerNoticeText("X", code, "Y")).not.toMatch(/—|\bunsafe\b|\bsafe\b/);
   });
 
@@ -189,7 +189,7 @@ describe("T12: each cause has its own words, and 'is open' is said only when it 
       mkdirSync(data, { recursive: true });
       const db = new DatabaseSync(join(data, "messages.db"));
       openDatabases.push(db);
-      const deletions = new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [], owedGraceMs: 0 });
+      const deletions = new ConversationDeletions({ dataDir: data, database: () => db, owedGraceMs: 0 });
       engineHistoryTestHooks.createWorker = () => new Scripted() as unknown as Worker;
       setup();
       await runConversationDeletion(deletions, { threadIds: ["2e9018ee-1f45-46be-8ed1-7a02fc022807"], engineHomes: fx.homes }, () => true);
@@ -197,36 +197,15 @@ describe("T12: each cause has its own words, and 'is open' is said only when it 
       deletions.dispose();
       return text;
     };
-    expect(await make(() => { fake.processesFail = true; })).toEqual(["Murage could not check whether Claude Code is open. It checks again within 10 minutes and finishes removing this conversation by itself."]);
+    expect(await make(() => { fake.processesFail = true; })).toEqual(["Murage could not check whether Claude Code is open. A folder in use is cleared at the next start, or press Try again now once it is closed."]);
     fake.processesFail = false;
-    expect(await make(() => { fake.processes = [proc("/Applications/Claude.app/Contents/MacOS/Claude")]; })).toEqual(["Claude Code or the Claude app is open. Murage finishes removing this conversation from Claude Code by itself once they are closed. Nothing is needed from you."]);
+    expect(await make(() => { fake.processes = [proc("/Applications/Claude.app/Contents/MacOS/Claude")]; })).toEqual(["Claude Code or the Claude app is open, so Murage could not finish removing this conversation yet. A folder in use is cleared at the next start, or press Try again now once it is closed."]);
     fake.processes = [];
   });
 });
 
 // ── T11: no gap above ten minutes ─────────────────────────────────────────────────────────────────────────────────────────
 
-describe("T11: the pause between tries never passes 10 minutes while an engine, a file or a new file is what is waited for", () => {
-  it("attempts 0..50 for Claude and Codex", () => {
-    for (const [engine, code] of [["claude", "engine-open"], ["codex", "engine-open"], ["claude", "held"], ["kimi", "aside"], ["claude", "engine-unchecked"]] as const) {
-      const delays: number[] = [];
-      const real = globalThis.setTimeout;
-      globalThis.setTimeout = ((_fn: () => void, ms: number) => { delays.push(ms); return { unref() {}, [Symbol.toPrimitive]: () => 0 } as unknown as NodeJS.Timeout; }) as typeof setTimeout;
-      const data = mkdtempSync(join(scratch, "retry-"));
-      const db = new DatabaseSync(join(data, "messages.db"));
-      openDatabases.push(db);
-      const deletions = new ConversationDeletions({ dataDir: data, database: () => db });
-      const entry = { id: "e1", threadIds: [], owed: { since: 1, homes: [{ engine, code }] } };
-      const internals = deletions as unknown as { scheduleRetry(entry: unknown): void; retries: Map<string, { attempts: number; timer?: unknown }> };
-      try {
-        for (let attempt = 0; attempt <= 50; attempt++) { internals.scheduleRetry(entry); const state = internals.retries.get("e1"); if (state) state.timer = undefined; }
-      } finally { globalThis.setTimeout = real; deletions.dispose(); }
-      expect(delays.length, `${engine}/${code}`).toBeGreaterThan(50);
-      expect(Math.max(...delays), `${engine}/${code}`).toBeLessThanOrEqual(600_000);
-      if (engine === "codex") expect(delays.slice(0, 6)).toEqual([30_000, 30_000, 30_000, 30_000, 30_000, 30_000]);
-    }
-  });
-});
 
 // ── T10: the packaged addon is what it must be ────────────────────────────────────────────────────────────────────────────
 
@@ -285,7 +264,7 @@ describe("T10: the packaging gate loads the real addon for the target and refuse
     expect(() => loadEngineExclusionResource("/p/x.node", "win32", "x64", 4, answer([4, "function", "function", "function", true, ["dropShutdownPrivileges"]]), "/App/Murage.exe", win)).toThrow(/FUNCTIONS/);
     expect(() => loadEngineExclusionResource("/p/x.node", "win32", "x64", 4, answer([4, "function", "function", "function", true]), "/App/Murage.exe", win)).toThrow(/FUNCTIONS/);
     expect(calls.at(-1)!.args[1]).toContain(JSON.stringify(WINDOWS_ADDON_FUNCTIONS));
-    expect([...WINDOWS_ADDON_FUNCTIONS].sort()).toEqual([...new Set(["ioMeterAdd", "ioMeterBytes", "ioMeterTotal", "ioMeterSnapshot", "ioMeterUnknown", "ioGrantBegin", "ioGrantEnd", "ioGrantSnapshot", "ioGrantCharge", "ioFgBegin", "ioFgEnd", "ioAllBg", "openFile", "handleRead", "handleWrite", "handleSync", "handleLock", "handleMarkDelete", "handleId", "handleSize", "handleClose", "removeTree", ...WINDOWS_NATIVE_FUNCTIONS, "terminateIfStart", "processPresence", "environment", "cwdOf"])].sort()); // MAIN RULING 1115-R5RUL-3 (GrokBuild)
+    expect([...WINDOWS_ADDON_FUNCTIONS].sort()).toEqual([...new Set(["ioMeterAdd", "ioMeterBytes", "ioMeterTotal", "ioMeterSnapshot", "ioMeterUnknown", "ioGrantBegin", "ioGrantEnd", "ioGrantSnapshot", "ioGrantCharge", "ioFgBegin", "ioFgEnd", "ioAllBg", "openFile", "handleRead", "handleWrite", "handleSync", "handleLock", "handleMarkDelete", "handleId", "handleSize", "handleClose", "removeTree", ...WINDOWS_NATIVE_FUNCTIONS, "terminateIfStart", "processPresence", "environment", "cwdOf", "systemClock"])].sort()); // MAIN RULING 1115-R5RUL-3 (GrokBuild); systemClock: S04 Windows parent proof (q1024-warmmcp-fable), package list only, the loader stays tolerant
     // for real: this machine's Node loads the built addon
     if (built && process.platform !== "win32") {
       const text = loadEngineExclusionResource(built, process.platform, process.arch, ADDON_VERSION, (command, args, env) => spawnSync(command, args, { windowsHide: true, env: { ...process.env, ...env }, encoding: "utf8" }).stdout, process.execPath);

@@ -1,8 +1,8 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // @vitest-environment jsdom
-// D7, by the real click: the connected chat and room rows (the components ChatView and GroupView draw) are rendered, the Send again button
-// is pressed, and exactly one action reaches dispatch: the ORIGINAL words (never the nearest user row), the intended thread or member, a fresh send id.
+// D7, by the real click: the connected chat row (the component ChatView draws) is rendered, the Send again button is pressed, and exactly one action
+// reaches dispatch: the ORIGINAL words (never the nearest user row), the intended thread, a fresh send id. A room's row never has the button.
 import { act, createElement as h } from "react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Message } from "@/state/store";
@@ -23,7 +23,7 @@ const click = async () => { act(() => { button()!.click(); }); await settle(); }
 
 describe("Send again, by the real click", () => {
   // [A, B, refusal-for-A]: B was sent while A's turn ran (the steer queue), so it sits above the row the refused turn posts when it ENDS
-  const A = user("uA", 1, "message A"), B = user("uB", 2, "message B");
+  const A = user("uA", 1, "message A", { origin: "desktop" }), B = user("uB", 2, "message B", { origin: "desktop" });
 
   it("chat: one click dispatches ONE send of message A (not B), to the chat's thread, under a fresh send id", async () => {
     const dispatch = vi.fn();
@@ -36,13 +36,13 @@ describe("Send again, by the real click", () => {
     expect(dispatch.mock.calls[0][0].text).not.toBe("message B");
   });
 
-  it("room: one click dispatches ONE sendGroup of message A (not B), to the same member and thread, under a fresh send id", async () => {
-    const dispatch = vi.fn();
+  it("room: the row says the message was not sent and has no Send again, even for a stored row that names an owner message", async () => {
     const note = refusal({ messageId: "uA", threadId: "th1", botId: "m1" }, { botId: "m1", name: "Ada", color: "coral" });
-    mount(h(RoomResendNote, { transcript: [A, B, note], note, memberIds: ["m1", "m2"], roomBusy: false, groupId: "g1", threadId: "th1", mintSendId: () => "fresh-2", dispatch }));
-    await click();
-    expect(dispatch).toHaveBeenCalledTimes(1);
-    expect(dispatch).toHaveBeenCalledWith({ type: "sendGroup", groupId: "g1", text: "message A", sendId: "fresh-2", threadId: "th1", mode: "chat", responderId: "m1" });
+    const props = { note, transcript: [A, B, note], memberIds: ["m1"], roomBusy: false, groupId: "room", threadId: "th1", mintSendId: () => "fresh", dispatch: vi.fn() };
+    mount(h(RoomResendNote, props));
+    expect(button()).toBeNull();
+    expect(document.querySelector('[data-testid="resend-note"]')!.textContent).toContain(t("engine.submission.afterSubmissionUncertain"));
+    expect(document.body.textContent).not.toContain(line);
   });
 
   it("offers nothing when the source cannot be resolved (not loaded, another conversation, a picture, an old row)", async () => {

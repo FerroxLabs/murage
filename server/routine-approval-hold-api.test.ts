@@ -64,7 +64,7 @@ async function poll<T>(read: () => Promise<T | null>, ms: number): Promise<T | n
 async function makeBot(name: string) {
   const created = await request("POST", "/api/bots", { name, modelSelection: { instanceId: "asker", model: "fake-model" } });
   expect(created.status).toBe(201);
-  expect((await request("PATCH", `/api/bots/${created.body.bot.id}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
+  expect((await request("PATCH", `/api/bots/${created.body.bot.id}`, { computer: "off", browser: false, composio: false, autoApprove: false })).status).toBe(200);
   return created.body.bot as { id: string; threadId: string; name: string };
 }
 

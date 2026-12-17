@@ -185,6 +185,11 @@ function locales() {
 }
 
 describe("copy-review CLI (propose, record)", () => {
+  it("recognizes the file display reviewer but refuses self-review", () => {
+    const reviewer = "q1026-copyfix";
+    expect(() => record({ reviewer, bundle: { version: 1, author: reviewer } })).toThrow(/the reviewer is the author/);
+  });
+
   it("propose lists every unreviewed string and pinned file, and refuses a string that fails a rule", () => {
     const dir = locales();
     const { bundle, refused } = propose({ dir, base: "abc123", author: "lcf-translator" });

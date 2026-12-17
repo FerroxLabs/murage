@@ -1,24 +1,30 @@
+import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync, existsSync, renameSync, symlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { writeInstallationArchive } from "./installation-archive.ts";
 import { restoreInstallation, rollbackInstallationRestore } from "./installation-restore.ts";
-import { acquireDataDirLease, dataDirLeasePaths } from "../electron/data-dir-lease.mjs";
+import { acquireDataDirLease, currentDataDirLeaseEpoch, dataDirLeasePaths } from "../electron/data-dir-lease.mjs";
 import { assertRestoreReviewed } from "../electron/restore-review.mjs";
+import { initializeMessageTables } from "./message-tables.ts";
+import { LEGACY_FORGET_PASS } from "./memory/legacy-forget-keys.ts";
+import { migrateMemorySchema } from "./memory/schema.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) removeTempDirSync(root); });
-async function fixture() {
+async function fixture(subject?: string) {
   const root = mkdtempSync(join(tmpdir(), "murage-restore-transaction-")); roots.push(root);
   const source = join(root, "source"), target = join(root, "target"), archive = join(root, "backup.zip");
   mkdirSync(source); mkdirSync(target);
   writeFileSync(join(source, "bots.json"), "[]");
   writeFileSync(join(source, "groups.json"), "[]");
   writeFileSync(join(target, "original.txt"), "original installation bytes");
+  if (subject) writeFileSync(join(source, "config.json"), JSON.stringify({ profile: { name: "Fixture", subject } }));
   const backup = await writeInstallationArchive(source, archive);
   return { root, source, target, archive, sha: backup.sha256 };
 }
@@ -43,6 +49,14 @@ it("binds restore to the inspected hash and leaves original bytes intact on mism
   originalIntact(f);
 });
 
+it("preserves the owner subject through a portable backup and restore", async () => {
+  const subject = randomUUID();
+  const f = await fixture(subject);
+  await restoreInstallation(f.target, f.archive, f.sha);
+  const restored = JSON.parse(readFileSync(join(f.target, "config.json"), "utf8"));
+  expect(restored.profile?.subject === subject).toBe(true);
+});
+
 it("requires a new target when requested, preserving default restore behavior", async () => {
   const f = await fixture();
   await expect(restoreInstallation(f.target, f.archive, f.sha, { requireNew: true })).rejects.toMatchObject({ code: "RESTORE_NEW_TARGET_REQUIRED" });
@@ -53,9 +67,43 @@ it("requires a new target when requested, preserving default restore behavior", 
 });
 
 it("refuses a live installation owner before replacing its state", async () => {
-  const f = await fixture(), lease = acquireDataDirLease(f.target);
-  try { await expect(restoreInstallation(f.target, f.archive, f.sha)).rejects.toThrow(); originalIntact(f); }
-  finally { lease.release(); }
+  const f = await fixture();
+  const file = join(f.target, "messages.db");
+  const seed = new DatabaseSync(file);
+  try {
+    initializeMessageTables(seed);
+    migrateMemorySchema(seed);
+    seed.exec("INSERT INTO memory_scopes VALUES('scope','bot','fixture','[]',0)");
+    seed.prepare("INSERT INTO memory_scope_bindings VALUES('memory-revocation:fixture','scope','system','memory-revocation',0,'granted',?)")
+      .run(JSON.stringify({ phases: ["imports"], imports: { id: "source" } }));
+  } finally { seed.close(); }
+  const legacyState = () => {
+    const db = new DatabaseSync(file, { readOnly: true });
+    try {
+      return db.prepare(`SELECT deletion_epoch AS epoch, json_extract(intent,'$.imports.keys') AS keyed
+        FROM memory_meta, memory_scope_bindings WHERE memory_meta.id=1 AND memory_scope_bindings.id='memory-revocation:fixture'`).get();
+    } finally { db.close(); }
+  };
+  const lease = acquireDataDirLease(f.target);
+  try {
+    await expect(restoreInstallation(f.target, f.archive, f.sha)).rejects.toMatchObject({ code: "LEASE_BUSY" });
+    originalIntact(f);
+    expect(legacyState()).toEqual({ epoch: 0, keyed: null });
+  } finally { lease.release(); }
+
+  const leased: boolean[] = [];
+  const previousStep = LEGACY_FORGET_PASS.step;
+  LEGACY_FORGET_PASS.step = phase => {
+    if (phase === "begin" || phase === "commit") leased.push(currentDataDirLeaseEpoch(f.target) !== null);
+  };
+  try {
+    await expect(restoreInstallation(f.target, f.archive, f.sha, { checkpoint: phase => {
+      if (phase === "prepared") throw new Error("fixture cut before switch");
+    } })).rejects.toMatchObject({ code: "RESTORE_INTERRUPTED_REQUIRES_ROLLBACK" });
+    expect(leased).toEqual([true, true]);
+    expect(legacyState()).toEqual({ epoch: 1, keyed: 1 });
+    expect(currentDataDirLeaseEpoch(f.target)).toBeNull();
+  } finally { LEGACY_FORGET_PASS.step = previousStep; }
 });
 
 it("retains the original and keeps a successful restore inactive, then undoes it without deleting either", async () => {
@@ -82,7 +130,10 @@ it("restores and undoes a previously absent installation while retaining the can
   f.target = join(f.root, "fresh");
   const result = await restoreInstallation(f.target, f.archive, f.sha);
   expect(result.previousDataDir).toBeNull();
-  const rollback = rollbackInstallationRestore(f.target);
+  // A separate installation: only the desktop Undo, after carrying its Forgets into the original, may undo it (MC63).
+  expect(() => rollbackInstallationRestore(f.target)).toThrowError(expect.objectContaining({ code: "SEPARATE_RESTORE_UNDO_IN_MURAGE" }));
+  expect(existsSync(join(f.target, "bots.json"))).toBe(true);
+  const rollback = rollbackInstallationRestore(f.target, { forgetsCarried: true });
   expect(existsSync(f.target)).toBe(false);
   expect(existsSync(join(rollback.retainedCandidate!, "bots.json"))).toBe(true);
   expect(() => assertRestoreReviewed(f.target)).not.toThrow();
@@ -204,7 +255,6 @@ it.each(["search.db", "search.db-wal", "search.db-shm"])("T-RESTORE-SWAP / M16: 
 
 it("undo discards only derived search files and retains the original transcript bytes", async () => {
   const { backupFixture } = await import("./testing/backup-fixture.ts");
-  const { DatabaseSync } = await import("node:sqlite");
   const original = backupFixture(); roots.push(original.parent);
   original.db.exec("PRAGMA wal_checkpoint(TRUNCATE)"); original.db.close();
   const before = readFileSync(join(original.data, "messages.db"));

@@ -307,7 +307,12 @@ export function createStopGate(env: GateEnv) {
     })();
   };
 
-  return { enter, leave, ask, close, why, drain, settleOutstanding, step, cleanupStep, launch, bindLive, run, handoff, size: () => entries.size };
+  const hasOpen = (threadId: string): boolean => {
+    for (const entry of entries) if (entry.threadId === threadId) return true;
+    return false;
+  };
+
+  return { enter, leave, ask, close, why, drain, settleOutstanding, step, cleanupStep, launch, bindLive, run, handoff, hasOpen, size: () => entries.size };
 }
 
 export type StopGate = ReturnType<typeof createStopGate>;

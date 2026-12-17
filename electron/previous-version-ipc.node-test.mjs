@@ -16,6 +16,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import { voiceFinishingDialog } from "./prepare-voice-finishing.mjs";
 import { downgradeWorkPendingMessage } from "./prepare-work-pending.mjs";
+import { DOWNGRADE_MEMORY_CHECKPOINTS, MEMORY_CHECKPOINTS_LINE } from "../server/memory/checkpoint-schema.ts";
 
 function handler(state) {
   const source = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
@@ -112,6 +113,30 @@ test("an unfinished restore refusing the step back tells the person to finish re
   assert.doesNotMatch(shown[1].detail, /Code:|DOWNGRADE_RESTORE_OPEN/);
   assert.equal(quit, 1);
   assert.equal(causeAtQuit, "automatic");
+});
+
+// r7: memory checkpoints an older build cannot read refuse the step back with their own code; the desktop names it in plain words (no "Code:")
+test("memory checkpoints refusing the step back show the plain checkpoint line", async () => {
+  const kept = Object.assign(new Error(MEMORY_CHECKPOINTS_LINE), { code: DOWNGRADE_MEMORY_CHECKPOINTS });
+  const { shown, quit } = await prepareDialogs(kept);
+  assert.equal(shown.length, 2);
+  assert.equal(shown[1].detail, `Your chats and memories are as they were. ${MEMORY_CHECKPOINTS_LINE}`, "DESKTOP CKPT the checkpoint refusal's line");
+  assert.doesNotMatch(shown[1].detail, /Code:|DOWNGRADE_MEMORY_CHECKPOINTS/);
+  // r8 (MAIN): a refusal no waiting ends never says "once this is done"; its title says plainly that it cannot go back
+  assert.equal(shown[1].message, "Murage can't go back to 1.0.18.", "DESKTOP NEVER the permanent refusal's title");
+  assert.match(shown[1].detail, /Help > Prepare to reinstall Murage 1\.0\.24\.$/, "DESKTOP WAYOUT the checkpoint line names the way that is left");
+  assert.equal(quit, 1);
+});
+
+// r8 (MAIN): an open limit card and a reviewed change still applying each get their own line; a refusal that ends keeps its title
+for (const [reason, line] of [
+  ["limit-card", "A limit card is still open, or the choice made on it is still running. Answer or cancel the card in its chat, let the choice finish, then try again."],
+  ["write-applying", "A reviewed change is still being applied. Let it finish and check its result in its chat, then try again."],
+]) test(`a ${reason} refusal shows its own line`, async () => {
+  const { shown, quit } = await prepareDialogs(Object.assign(new Error("DOWNGRADE_WORK_PENDING"), { code: "DOWNGRADE_WORK_PENDING", reason }));
+  assert.equal(shown.length, 2);
+  assert.deepEqual({ message: shown[1].message, detail: shown[1].detail }, { message: "Murage will be ready for 1.0.18 once this is done.", detail: `Your chats and memories are as they were. ${line}` }, `DESKTOP REASON ${reason}`);
+  assert.equal(quit, 1);
 });
 
 // Drive the actual offline command, then pass its refusal through the real desktop dialog function.

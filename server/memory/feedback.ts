@@ -21,6 +21,7 @@
 // transaction commits; see INTEGRATOR-PATCHES/b2.md for the wiring.
 import { registerBusyloopPayloadSite } from "../../shared/flux-route.ts";
 import { memoryGate } from "./memory-gate.ts";
+import { memoryCaptures } from "./capture-gate.ts";
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { isOwnerOrigin, type Message } from "../store.ts";
@@ -809,7 +810,10 @@ export function feedbackGate(db: DatabaseSync, threadId: string, message: Messag
   if (message.role !== "user" || message.kind !== "text" || message.queued) return { ok: false, reason: "not-owner-text" };
   const text = message.text ?? "";
   if (!text.trim()) return { ok: false, reason: "empty" };
-  if (db.prepare("SELECT mode FROM memory_meta WHERE id=1").get()?.mode === "off") return { ok: false, reason: "memory-off" };
+  // a line stored memory-off (said while paused or off, or a canary test line: E11 (2)/M09, message-db.ts writeMessage) teaches nothing either
+  if (message.memoryOff) return { ok: false, reason: "memory-off" };
+  // paused and off note nothing from the conversation, feedback included (GAPCHECK row 10)
+  if (!memoryCaptures(db.prepare("SELECT mode FROM memory_meta WHERE id=1").get()?.mode as string | undefined, null)) return { ok: false, reason: "memory-off" };
   if (message.automation && message.automation.kind !== "channel") return { ok: false, reason: "automation" };
   if (!message.automation && message.origin !== "desktop" && message.origin !== "companion") return { ok: false, reason: "not-attended-origin" };
   if (words(text).length > FEEDBACK_MAX_WORDS) return { ok: false, reason: "too-long" };
@@ -856,6 +860,9 @@ export async function detectFeedback(db: DatabaseSync, threadId: string, message
   if (result.kind !== "feedback") return { status: "none", reason: result.reason };
   // SEC-09: the model call took time. If the owner's message was edited or forgotten meanwhile, nothing it said is written.
   if (deps.stillCurrent && !deps.stillCurrent(threadId, message, turn?.messageId ?? null)) return { status: "none", reason: "source-changed" };
+  // The owner may have pressed Paused or Off while the model call ran: decided again now, nothing is written (GAPCHECK row 10).
+  const still = feedbackGate(db, threadId, message);
+  if (!still.ok) return { status: "skipped", reason: still.reason };
   const decision = result.decision;
   const fresh = recordFeedback(db, { id, botId, threadId, messageId: message.id, turn, decision, now, sourceText: message.text ?? "" });
   if (!fresh) return { status: "none", reason: "already-seen" };

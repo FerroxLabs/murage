@@ -84,11 +84,13 @@ const bot = (section: BotSettingsSection, name: string, label: () => string, spe
 export const BOT_SETTINGS_CARDS: readonly BotIndexEntry[] = [
   bot("overview", "setup", () => "What is this bot for?", { keywords: ["purpose", "setup", "set up", "job", "what it does", "help with", "intake", "starter skills"] }),
   bot("overview", "role", () => "Role", { keywords: ["role", "chief", "chief of staff", "leader", "lead", "member", "reports to", "org chart", "team"] }),
+  bot("overview", "file-display", () => t("fileDisplay.title"), { keywords: ["files", "saved files", "preview", "summary", "file cards"] }),
   bot("identity", "avatar", () => t("settings.appearance.title"), { keywords: ["appearance", "avatar", "picture", "photo", "image", "mascot", "look", "face", "color", "colour", "expression", "upload"] }),
   bot("identity", "name", () => t("settings.bot.identity.name"), { keywords: ["name", "rename", "call it"] }),
   bot("identity", "title", () => t("settings.bot.identity.title"), { keywords: ["title", "job title", "position"] }),
   bot("identity", "instructions", () => t("settings.bot.identity.instructions"), { keywords: ["instructions", "description", "prompt", "system prompt", "about", "job", "tell it", "brief"] }),
   bot("identity", "personality", () => t("settings.bot.identity.personality"), { keywords: ["personality", "persona", "tone", "style", "character", "vibe", "snarky"] }),
+  bot("identity", "archive", () => "Archive or delete", { keywords: ["archive", "delete", "remove", "hide", "retire", "bring back", "restore", "delete bot", "delete this bot"] }),
   bot("shapes", "shapes", () => "What shapes this bot", { keywords: ["what it reads", "house rules", "team brief", "instructions order", "read order", "locked", "prompt", "system prompt", "guide"] }),
   bot("skills", "skills", () => sectionLabel("skills"), { keywords: ["skills", "skill", "add a skill", "enable", "disable", "learned skills", "library", "tools", "knowledge"] }),
   bot("learning", "learning", () => sectionLabel("learning"), { keywords: ["learning", "lessons", "feedback", "teach", "undo", "learn", "nudge", "suggestions"] }),
@@ -122,6 +124,7 @@ export const BOT_SETTINGS_CARDS: readonly BotIndexEntry[] = [
   // "Voice notes and transcription", which would lead "voice" alone on the app-first tie-break.
   bot("voice", "voice", () => "Voice", { keywords: ["voice", "change voice", "speech", "speak", "read aloud", "read replies aloud", "elevenlabs", "tts", "talk"] }),
   bot("voice", "notifications", () => t("settings.bot.notifications.title"), { keywords: ["notifications", "notify", "alerts", "alert", "sound", "ping", "badge"] }),
+  bot("voice", "suggest-next-steps", () => t("ux.projsuggest.setting.title"), { keywords: ["suggest", "suggestions", "suggested next", "next steps", "chips"] }),
   // Rendered by BotCallsSettings.tsx in the bot's Voice & alerts (SETTINGS-LOCKED-1019 gap 2).
   bot("voice", "calls", () => t("settings.index.calls.label"), { keywords: ["calls", "call", "ring", "phone call", "urgent", "call me", "only urgent", "rearm"] }),
   bot("history", "history", () => sectionLabel("history"), { keywords: ["history", "conversations", "threads", "tasks", "past chats", "older"] }),

@@ -7,6 +7,7 @@ import * as schema from './memory/schema.ts';
 import { routeAdmits, routeClass, cloudRouteDecision } from './route-policy.ts';
 import type { CursorClear } from './memory/keepall-unwedge.ts';
 import { denyLookup } from './memory/deny-read.ts';
+import { readBotRecords } from './bot-turn-state.ts';
 
 // The base has no handler. RED is an absent-route assertion, never a module resolution failure.
 const ownerPath = './memory/gh18-fresh-start-owner.ts';
@@ -300,25 +301,28 @@ it.each(['gh18_crash_before_flush_reapplies_on_start','gh18_next_turn_opens_new_
       await expect.poll(async () => (await api('GET','/api/bots?messages=0')).body.bots.find((b:any) => b.id===bot.id)?.busy === true,{timeout:30000}).toBe(false);
     };
     await turn('GH18_AUTHORIZED_REPLAY');
-    await expect.poll(() => existsSync(join(fixture.info.dataDir,'bots.json')) && Boolean(JSON.parse(readFileSync(join(fixture.info.dataDir,'bots.json'),'utf8')).find((b:any)=>b.id===bot.id)?.tasks.find((t:any)=>t.threadId===bot.threadId)?.resumeCursors.gh18),{timeout:10000}).toBe(true);
+    const diskBot = () => readBotRecords(fixture.info.dataDir).find(b => b.id === bot.id)!;
+    const diskTask = () => diskBot().tasks!.find(t => t.threadId === bot.threadId)!;
+    await expect.poll(() => Boolean(diskTask().resumeCursors.gh18),{timeout:10000}).toBe(true);
+    // Give the crash fixture the stopped profile so a background write cannot invalidate its preview.
+    await fixture.stop();
     // Use the C4 stub for this slice's commit. Leave its cursor application pending, then exercise real startup recovery.
-    const bots = JSON.parse(readFileSync(join(fixture.info.dataDir,'bots.json'),'utf8'));
-    const saved = bots.find((b:any) => b.id === bot.id); const task = saved.tasks.find((t:any) => t.threadId === bot.threadId);
+    const saved = diskBot(), task = saved.tasks!.find(t => t.threadId === bot.threadId)!;
     expect(task.resumeCursors.gh18).toBeTruthy();
     const db = new DatabaseSync(join(fixture.info.dataDir,'messages.db'));
-    db.exec('PRAGMA busy_timeout=10000'); // The live fixture's checkpoint/marker can hold the writer briefly.
+    db.exec('PRAGMA busy_timeout=10000');
     try {
       const clear = {botId:bot.id,instanceId:'gh18',threadId:bot.threadId,cursor:task.resumeCursors.gh18,incarnation:task.resumeIncarnations?.gh18};
       const service = module.createFreshStartOwner({db:()=>db,bot:()=>saved,schemaCompatible:()=>true,storeRevision:()=>0,botBusy:()=>false,liveThreads:()=>new Set(),ownerDirectThread:()=>true,pendingDeletion:()=>false,
         policy:{planFreshStart:()=>({botId:bot.id,sessionRows:[],cursorClears:[clear],retainedBlocks:0,retainedCapped:false,blocked:null}),applyFreshStartRows:()=>0},
-        clearCursors:(clears:CursorClear[])=>{if(scenario==='gh18_next_turn_opens_new_session_with_authorized_replay_only') throw new Error('fixture crash after commit'); for(const c of clears) delete saved.tasks.find((t:any)=>t.threadId===c.threadId).resumeCursors[c.instanceId];},flush:()=>{throw new Error('fixture crash before flush');},
+        clearCursors:(clears:CursorClear[])=>{if(scenario==='gh18_next_turn_opens_new_session_with_authorized_replay_only') throw new Error('fixture crash after commit'); for(const c of clears) delete saved.tasks!.find(t=>t.threadId===c.threadId)!.resumeCursors[c.instanceId];},flush:()=>{throw new Error('fixture crash before flush');},
       });
       const authenticate = () => ({owner:'local-owner',session:'fixture'});
       const p = await service.request({botId:bot.id,action:'preview',body:{},authenticate});
       expect((await service.request({botId:bot.id,action:'confirm',body:{previewToken:p.body.previewToken,confirm:true,idempotencyKey:'real-startup-key-0001'},authenticate})).status).toBe(scenario==='gh18_crash_before_flush_reapplies_on_start'?202:503);
       const pending=db.prepare('SELECT cursors_applied,outcome_json FROM gh18_operations').get()!;
       expect(pending.cursors_applied).toBe(0); expect(JSON.parse(String(pending.outcome_json)).state).toBe('applying');
-      expect(JSON.parse(readFileSync(join(fixture.info.dataDir,'bots.json'),'utf8')).find((b:any)=>b.id===bot.id).tasks.find((t:any)=>t.threadId===bot.threadId).resumeCursors.gh18).toBeTruthy();
+      expect(diskTask().resumeCursors.gh18).toBeTruthy();
       // A generated line is withdrawn; authorized user replay remains available.
       const line = db.prepare("SELECT l.lsn,l.message_id FROM memory_line_lineage l JOIN memory_thread_no t ON t.no=l.thread_no JOIN messages m ON m.thread_id=t.thread_id AND m.id=l.message_id WHERE t.thread_id=? AND m.role='bot' AND m.kind='text' AND m.text='Hello from late' LIMIT 1").get(bot.threadId);
       expect(line).toBeTruthy();
@@ -334,8 +338,7 @@ it.each(['gh18_crash_before_flush_reapplies_on_start','gh18_next_turn_opens_new_
       expect(JSON.parse(String(audits[0].outcome_json))).toMatchObject({state:'done',freshSessions:1});
     } finally { recovered.close(); }
     await expect.poll(() => { const db = new DatabaseSync(join(fixture.info.dataDir,'messages.db'),{readOnly:true}); try { return db.prepare('SELECT cursors_applied FROM gh18_operations').get()?.cursors_applied; } finally {db.close();} },{timeout:30000}).toBe(1);
-    const after = JSON.parse(readFileSync(join(fixture.info.dataDir,'bots.json'),'utf8')).find((b:any)=>b.id===bot.id);
-    expect(after.tasks.find((t:any)=>t.threadId===bot.threadId).resumeCursors.gh18).toBeUndefined();
+    expect(diskTask().resumeCursors.gh18).toBeUndefined();
     await turn('GH18_NEW_QUESTION');
     const dumps = readFileSync(join(fixture.info.dataDir,'gh18-dump'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
     const latest = dumps.filter(row=>row.threadId === bot.threadId && row.prompt).at(-1);
@@ -429,10 +432,10 @@ it('gh18_live_room_turn_keeps_idle_direct_session_and_blocks_owner_action', asyn
     expect(made.status).toBe(201); const bot=made.body.bot;
     expect((await api('PATCH',`/api/bots/${bot.id}`,{computer:'off',browser:false,composio:false})).status).toBe(200);
     expect((await api('POST',`/api/bots/${bot.id}/messages`,{threadId:bot.threadId,text:'Create the direct session before room work'})).status).toBe(202);
-    const saved=()=>JSON.parse(readFileSync(join(fixture.info.dataDir,'bots.json'),'utf8')).find((b:any)=>b.id===bot.id);
-    await expect.poll(()=>{try{return saved()?.tasks.find((t:any)=>t.threadId===bot.threadId)?.resumeCursors.roomProof;}catch{return null;}},{timeout:30000}).toEqual(expect.any(String));
+    const saved=()=>readBotRecords(fixture.info.dataDir).find(b=>b.id===bot.id)?.tasks?.find(t=>t.threadId===bot.threadId);
+    await expect.poll(()=>saved()?.resumeCursors.roomProof,{timeout:30000}).toEqual(expect.any(String));
     await expect.poll(async()=>(await api('GET','/api/bots?messages=0')).body.bots.find((b:any)=>b.id===bot.id)?.busy,{timeout:30000}).toBe(false);
-    const cursor=saved().tasks.find((t:any)=>t.threadId===bot.threadId).resumeCursors.roomProof;
+    const cursor=saved()!.resumeCursors.roomProof;
     const endpoint=`/api/memory/bots/${bot.id}/fresh-start`;
     expect((await api('POST',endpoint+'/preview',{})).body.state).toBe('ready');
     unlinkSync(gate);
@@ -447,7 +450,89 @@ it('gh18_live_room_turn_keeps_idle_direct_session_and_blocks_owner_action', asyn
     expect(preview).toMatchObject({status:200,body:{state:'blocked',reason:'bot-busy',staleBlocks:0,freshSessions:0}});
     const confirm=await api('POST',endpoint+'/confirm',{previewToken:preview.body.previewToken,confirm:true,idempotencyKey:'gh18-room-busy-key-0001'});
     expect(confirm).toMatchObject({status:200,body:{state:'blocked',reason:'bot-busy',clearedBlocks:0,freshSessions:0}});
-    expect(saved().tasks.find((t:any)=>t.threadId===bot.threadId).resumeCursors.roomProof).toBe(cursor);
+    expect(saved()!.resumeCursors.roomProof).toBe(cursor);
     if(process.env.SC_ISSUES_EVIDENCE)writeFileSync(join(process.env.SC_ISSUES_EVIDENCE,'gh18-room-fixture.json'),JSON.stringify({fixture:fixture.info,room:room.body.group,live,preview,confirm,cursorPreserved:true},null,2));
   } finally {writeFileSync(gate,'release the owned room fixture');await fixture.close();}
+},120000);
+
+// GH18 (1.0.25 and 1.0.26, new memory store off): memory catching up in the background wrote to the file between preview and
+// press, and every press answered stale-preview. The press plans again; only a different plan for this bot is stale.
+const press = (previewToken: string, n: number) => ({ previewToken, confirm: true, idempotencyKey: `idempotency-key-${8000 + n}` }); const backgroundCatchUp = (db: DatabaseSync) => {
+  db.exec("CREATE TABLE IF NOT EXISTS memory_capture_fixture(n INTEGER)"); db.prepare('INSERT INTO memory_capture_fixture VALUES(1)').run();
+  db.exec('UPDATE memory_meta SET data_revision=data_revision+1 WHERE id=1');
+};
+it('gh18_background_memory_write_between_preview_and_press_keeps_the_preview', async () => {
+  const f = fixture(); const shown = await f.request('preview', {});
+  expect(shown.body).toMatchObject({ state: 'ready', staleBlocks: 1, freshSessions: 1 });
+  backgroundCatchUp(f.db);
+  const pressed = await f.request('confirm', press(shown.body.previewToken, 1));
+  expect(pressed).toMatchObject({ status: 200, body: { state: 'done', clearedBlocks: shown.body.staleBlocks, freshSessions: shown.body.freshSessions } });
+  expect(f.counts().marks).toEqual([{ thread_id: 'thread', driver_instance: 'engine', native_session: 'protected', revoke_id: 2 }]);
+});
+it('gh18_owner_change_between_preview_and_press_is_stale_or_the_same_plan', async () => {
+  // Unrelated to this bot (another bot made, memory caught up): planned again, the same result, exactly what the preview listed.
+  const same = fixture(); const shown = await same.request('preview', {});
+  backgroundCatchUp(same.db); same.deps.bot = (id: string) => id === 'bot' ? same.bot : id === 'other-bot' ? { id, name: 'New', tasks: [] } : undefined;
+  expect(await same.request('confirm', press(shown.body.previewToken, 11)))
+    .toMatchObject({ status: 200, body: { state: 'done', clearedBlocks: 1, freshSessions: 1 } });
+  // A change to what this bot's Fresh Start removes (the owner deleted something: a new mark on the same session) is stale and removes nothing.
+  const marked = fixture(); const before = await marked.request('preview', {});
+  marked.db.exec("INSERT INTO memory_deny_session VALUES('thread','engine','old',1)");
+  expect(await marked.request('confirm', press(before.body.previewToken, 12)))
+    .toMatchObject({ status: 409, body: { error: 'stale-preview' } });
+  expect(marked.counts().marks).toHaveLength(3); expect(marked.counts().audits).toHaveLength(0); expect(marked.counts().cursor).toBe('old');
+  // A new chat on this bot is stale too.
+  const chat = fixture(); const open = await chat.request('preview', {});
+  chat.bot.tasks.push({ threadId: 'new-chat', busy: false, resumeCursors: {} });
+  expect(await chat.request('confirm', press(open.body.previewToken, 13)))
+    .toMatchObject({ status: 409, body: { error: 'stale-preview' } });
+  expect(chat.counts().marks).toHaveLength(2); expect(chat.counts().deletes).toBe(0);
+});
+it('gh18_two_windows_first_press_runs_second_is_stale', async () => {
+  const f = fixture(); const one = () => ({ owner: 'owner', session: 'window-1' }), two = () => ({ owner: 'owner', session: 'window-2' });
+  const a = await f.request('preview', {}, one), b = await f.request('preview', {}, two);
+  expect(a.body.state).toBe('ready'); expect(b.body.state).toBe('ready');
+  backgroundCatchUp(f.db);
+  expect(await f.request('confirm', press(a.body.previewToken, 21), one))
+    .toMatchObject({ status: 200, body: { state: 'done', clearedBlocks: 1, freshSessions: 1 } });
+  expect(await f.request('confirm', press(b.body.previewToken, 22), two))
+    .toMatchObject({ status: 409, body: { error: 'stale-preview' } });
+  expect(f.counts().deletes).toBe(1); expect(f.counts().audits).toHaveLength(1);
+});
+it('gh18_started_server_press_after_memory_catch_up_runs', async () => {
+  const fixture=await launchVerificationServer(process.env,undefined,{instrumentationSource:`
+    const fs=await import('node:fs'); const path=await import('node:path');
+    const {BUILT_IN_DRIVERS}=await import(${JSON.stringify(pathToFileURL(join(process.cwd(),'server/drivers/builtIn.ts')).href)});
+    const {makeLateTerminalDriver}=await import(${JSON.stringify(pathToFileURL(join(process.cwd(),'server/testing/fake-late-terminal-driver.ts')).href)});
+    BUILT_IN_DRIVERS.push(makeLateTerminalDriver());
+    const gate=path.join(process.env.MURAGE_DATA_DIR,'gh18-catchup-gate'); fs.writeFileSync(gate,'every turn may finish');
+    const file=path.join(process.env.MURAGE_DATA_DIR,'config.json'),cfg=JSON.parse(fs.readFileSync(file,'utf8'));
+    cfg.instances.catchUpProof={driver:'fakeLateTerminal',environment:{FAKE_LATE_HANDBACK:'1',FAKE_LATE_SESSION:'1',FAKE_LATE_SESSION_GATE:gate}};
+    fs.writeFileSync(file,JSON.stringify(cfg));
+  `});
+  try {
+    const {secret}=await(await fetch(fixture.info.url+'/api/desktop-secret')).json() as any;
+    const headers={'content-type':'application/json','x-murage-surface':'desktop','x-murage-surface-secret':secret};
+    const api=async(method:string,path:string,body?:unknown)=>{const r=await fetch(fixture.info.url+path,{method,headers,body:body===undefined?undefined:JSON.stringify(body)});return {status:r.status,body:await r.json() as any};};
+    await expect.poll(()=>[schema.IDENTITY_CANON_INDEX,schema.IDENTITY_PARTITION_INDEX,schema.WAITING_REVIEW_INDEX,schema.TOMBSTONE_FORGETS_INDEX].every(name=>readFileSync(fixture.info.logPath,'utf8').includes(`index build done name=${name} `)),{timeout:60000}).toBe(true);
+    const makeBot=async(name:string)=>{const made=await api('POST','/api/bots',{name,modelSelection:{instanceId:'catchUpProof',model:'late-1'}});expect(made.status).toBe(201);
+      expect((await api('PATCH',`/api/bots/${made.body.bot.id}`,{computer:'off',browser:false,composio:false})).status).toBe(200);return made.body.bot;};
+    const turn=async(bot:any,text:string)=>{expect((await api('POST',`/api/bots/${bot.id}/messages`,{threadId:bot.threadId,text})).status).toBe(202);
+      await expect.poll(async()=>(await api('GET','/api/bots?messages=0')).body.bots.find((b:any)=>b.id===bot.id)?.busy,{timeout:30000}).toBe(false);};
+    const bot=await makeBot('GH18 fresh start');
+    const saved=()=>readBotRecords(fixture.info.dataDir).find(b=>b.id===bot.id)?.tasks?.find(t=>t.threadId===bot.threadId);
+    expect((await api('POST',`/api/bots/${bot.id}/messages`,{threadId:bot.threadId,text:'Make the session Fresh Start clears'})).status).toBe(202);
+    await expect.poll(()=>saved()?.resumeCursors.catchUpProof,{timeout:30000}).toEqual(expect.any(String));
+    await expect.poll(async()=>(await api('GET','/api/bots?messages=0')).body.bots.find((b:any)=>b.id===bot.id)?.busy,{timeout:30000}).toBe(false);
+    const endpoint=`/api/memory/bots/${bot.id}/fresh-start`;
+    const shown=await api('POST',endpoint+'/preview',{});
+    expect(shown).toMatchObject({status:200,body:{state:'ready',freshSessions:1}});
+    // While the owner reads the preview: another bot's turn ends and its memory is captured, and a second connection writes memory.
+    await turn(await makeBot('GH18 other bot'),'Memory catches up on this one');
+    const other=new DatabaseSync(join(fixture.info.dataDir,'messages.db')); other.exec('PRAGMA busy_timeout=5000');
+    try { other.exec('UPDATE memory_meta SET schema_version=schema_version WHERE id=1'); } finally { other.close(); }
+    const pressed=await api('POST',endpoint+'/confirm',press(shown.body.previewToken,31));
+    expect(pressed).toMatchObject({status:200,body:{state:'done',clearedBlocks:shown.body.staleBlocks,freshSessions:shown.body.freshSessions}});
+    expect(saved()?.resumeCursors.catchUpProof).toBeUndefined();
+  } finally { await fixture.close(); }
 },120000);

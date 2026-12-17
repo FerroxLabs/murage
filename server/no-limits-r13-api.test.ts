@@ -71,7 +71,7 @@ it.each(['clean','quote','cut','env','cleanup','wipe','tainted-quote','tainted-c
   const {bot}=await api('POST','/api/bots',{name:'R13 '+variant,modelSelection:{instanceId:'r13',model:'late-1'}});
   await api('PATCH',`/api/bots/${bot.id}`,{computer:'off',browser:false,composio:false,autoReview:'off'});
   await api('PATCH',`/api/bots/${bot.id}/tasks/${bot.threadId}`,{noLimits:true,acknowledgeNoLimits:true});
-  const stream=await openSse(fixture.info.url+'/api/events');
+  const stream=await openSse(fixture.info.url+'/api/events', headers);
   try {
     await stream.until(frame=>frame.kind==='hello');
     await api('POST',`/api/bots/${bot.id}/messages`,{text:variant+'-fixture',threadId:bot.threadId});

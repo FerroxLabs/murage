@@ -15,6 +15,10 @@ export const HISTORICAL_TEST_PINS = Object.freeze({
   // Public 1.0.2 release: identical runtime/fixture bytes to the former private pin.
   '.v102-ref': '9eabbd81029129ca666d86ab0768ce260d12b6fc',
   '.vrel-ref': 'fc3782abe834bb0a62c96437bff78ac4dbd96eeb',
+  // v1.0.20 memory code for the memory hold step back (server/memhold-set-aside-1026-api.test.ts W11).
+  '.v120-ref': '183ec9be4b0d3fcb5386e39fd7ccac7320718a17',
+  // 1.0.25 runs its own server over a killed set-aside pass in W16.
+  '.v125-ref': 'd352563cfbca72ad184584e4f97622e071c30883',
 });
 const root=resolve(fileURLToPath(new URL('../',import.meta.url)));
 export function prepareHistoricalTestFixtures({repository=root,destination=repository,allowFetch=false,pins=HISTORICAL_TEST_PINS}={}) {

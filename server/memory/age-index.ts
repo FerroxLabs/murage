@@ -18,7 +18,7 @@ import { secureDeleteFts } from './fts-delete.ts';
 // mode F, and only an index reset clears it.
 import { metaPutter } from "./index-wal.ts";
 import { existsSync } from "node:fs";
-import { DatabaseSync } from "../sqlite-open.ts";
+import { type DatabaseSync, openSqlite } from "../sqlite-open.ts";
 import { runtimeMergePages, MEMW_MERGE_PAGES, MEMW_ROW_BYTES, MEMW_SEGMENT_GATE, rowX, SegmentWatch, segmentGateOpen, structureSegments, utf8, type AdmitKind, type IndexWriter, type StepKind, type StepSizer } from "./memw-steps.ts";
 import { runOpenRuleForDowngrade, type ChargeTransport } from "./index-wal.ts";
 
@@ -792,7 +792,7 @@ export async function downgradeMemoryIndexFile(path: string, opts: DowngradeOpti
   const verdict = await runOpenRuleForDowngrade(path, { charge: opts.charge });
   if (verdict.state !== "writable") return false;
   const step = Math.max(1, opts.stepRows ?? 2_048), maxSteps = Math.max(1, opts.maxSteps ?? 1_000_000);
-  const db = new DatabaseSync(path);
+  const db = openSqlite(path);
   try {
     db.exec("PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON; PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=0;");
     if (!hasTable(db, "index_meta")) return true;

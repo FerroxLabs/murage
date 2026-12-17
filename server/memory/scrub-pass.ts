@@ -20,7 +20,8 @@ import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { beginBackground } from "../db-busy.ts";
 import { scrubWalAfterDelete } from "../wal-maintenance.ts";
-import { FINANCIAL_RULE_VERSION, maskFinancialIdentifiers, passesFinancialFastPath } from "../../shared/financial-ids.ts";
+import { FINANCIAL_RULE_VERSION, passesFinancialFastPath } from "../../shared/financial-ids.ts";
+import { maskFinancialIdentifiers } from "../../shared/redact.ts";
 import { integrityHoldOf, integrityRunning, readIntegrityPass } from "./integrity-state.ts";
 import { SCRUB_PASS_TABLE, SCRUB_PHASES, ensureScrubPassTable, readScrubPass, type ScrubPassRow, type ScrubPhase } from "./scrub-state.ts";
 

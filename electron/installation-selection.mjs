@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { dataDirLeasePaths } from "./data-dir-lease.mjs";
+import { acquireDataDirLease, dataDirLeasePaths, inspectDataDirLease } from "./data-dir-lease.mjs";
 import { readRestoreReview } from "./restore-review.mjs";
 import { restoredConnectionProfile } from "./restored-connections.mjs";
 
@@ -77,18 +77,113 @@ function undone(selected) {
   const receipt = entry(path.join(places.container, `.data.restore-${record.transactionId}.receipt.json.rolled-back`));
   return Boolean(receipt?.isFile() && !receipt.isSymbolicLink());
 }
+/** The Undo of the selected restore (only the desktop's, after it carried the copy's Forgets into the original: server/installation-restore.ts
+ * rollbackInstallationRestore) may stop after the copy was moved aside and before its receipt rename. The restore's own journal is then still
+ * the startup barrier beside the missing copy, which is kept as `.retained`, and the selection had nothing to open (MC63 n1c). Only that last
+ * rename was left: it is finished here, under the copy's lease, as the recovery command's rollback would, and the original opens. */
+function finishInterruptedUndo(selected) {
+  const { record, places } = selected;
+  if (entry(places.dataDirectory)) return;
+  const journal = `${dataDirLeasePaths(places.dataDirectory).leasePath}.restore.json`;
+  const base = path.join(places.container, `.data.restore-${record.transactionId}`), receipt = `${base}.receipt.json.rolled-back`, retained = entry(`${base}.retained`);
+  if (entry(receipt) || !retained?.isDirectory() || retained.isSymbolicLink()) return;
+  const raw = bytes(journal);
+  let transaction; try { transaction = JSON.parse(raw); } catch { return; }
+  if (transaction?.version !== 1 || transaction.id !== record.transactionId || transaction.hadOriginal !== false ||
+      transaction.snapshotId !== record.snapshotId || transaction.archiveSha256 !== record.archiveSha256) return;
+  const lease = acquireDataDirLease(places.dataDirectory);
+  try {
+    if (entry(places.dataDirectory) || entry(receipt) || bytes(journal) !== raw) fail();
+    renameSync(journal, receipt); syncParent(receipt);
+  } finally { lease.release(); }
+}
 function retire(selected) {
   const retired = `${selected.places.selector}.${selected.record.id}.retired`;
   if (entry(retired)) fail();
   renameSync(selected.places.selector, retired); syncParent(retired);
 }
-/** Called after a successful undo of the selected installation's restore. */
-export function retireUndoneInstallationSelection(userData, requestedRoot, dataDirectory) {
+/** Called after a successful undo in the selected installation, with that undo's receipt. Returns "kept", the selection kept, when the undo
+ * was of a later restore made inside the selected copy: its receipt is another transaction's, the copy is back as it was and its own
+ * restore's receipt is still there (MC63 n1c). */
+export function retireUndoneInstallationSelection(userData, requestedRoot, dataDirectory, undoneReceipt) {
   const selected = selectedRecord(userData, requestedRoot);
   if (!selected) return false;
-  if (canonical(dataDirectory) !== selected.places.dataDirectory || !undone(selected)) fail();
+  const { record, places } = selected;
+  if (canonical(dataDirectory) !== places.dataDirectory) fail();
+  if (!undone(selected)) {
+    const inner = typeof undoneReceipt === "string" && path.dirname(undoneReceipt) === places.container &&
+      /^\.data\.restore-([a-f0-9-]{36})\.receipt\.json\.rolled-back$/.exec(path.basename(undoneReceipt));
+    const innerReceipt = inner && uuid.test(inner[1]) && inner[1] !== record.transactionId ? entry(undoneReceipt) : null;
+    const own = entry(path.join(places.container, `.data.restore-${record.transactionId}.receipt.json`));
+    if (innerReceipt?.isFile() && !innerReceipt.isSymbolicLink() && own?.isFile() && !own.isSymbolicLink() && entry(places.dataDirectory)) return "kept";
+    fail();
+  }
   retire(selected);
   return true;
+}
+
+/** MC63 (rv-restoreforget1 note 5): a restore into a separate installation that was refused or stopped before its selection was published
+ * leaves a half-made copy holding the backup's words, among them words forgotten since; nothing will ever open it. It is removed. A
+ * marker beside it (`.discard-<id>.json`) is written when the container is allocated (MC63 notes round 2 task 2: a crash or power loss
+ * before the restore finishes leaves it too) and removed only when the selection is published or the copy is gone, so a removal that
+ * fails (a file held open on Windows, a crash) is tried again at the next start (sweepDiscardedSeparateInstallations, from
+ * resolveInstallationSelection). Never removed: a copy the selector names, one whose data a live owner still holds (a restore under
+ * way), or one whose container is no longer the one this start made. "removed", "pending" (the next start goes on) or "kept"; never
+ * throws. */
+export function discardSeparateInstallation(allocated) {
+  try {
+    const current = locations(allocated.userData, allocated.requested, allocated.id);
+    if (current.container !== allocated.container || bytes(current.selector) !== allocated.previous) return "kept";
+    const stat = entry(current.container);
+    if (!stat) return "removed";
+    if (!stat.isDirectory() || stat.isSymbolicLink() || !sameIdentity({ dev: String(stat.dev), ino: String(stat.ino) }, allocated.containerIdentity)) return "kept";
+    const marker = discardMarker(current.storage, allocated.id);
+    if (!entry(marker)) writeDiscardMarker(marker, allocated.id, allocated.containerIdentity, current.selector);
+    return removeDiscarded(current.container, marker) ? "removed" : "pending";
+  } catch (error) {
+    console.warn(`[recovery] a refused separate restore could not be set to be removed (${error?.code ?? "error"})`);
+    return "kept";
+  }
+}
+const discardMarker = (storage, id) => path.join(storage, `.discard-${id}.json`);
+/** The installation a marker belongs to: its selector's file name (one per requested data folder; recovered-installations is shared by
+ * every installation of the profile). MC63 restore lane final round, item 4. */
+const markerOwner = selector => path.basename(selector);
+function writeDiscardMarker(marker, id, containerIdentity, selector) {
+  writeFileSync(marker, JSON.stringify({ version: 1, id, containerIdentity, owner: markerOwner(selector) }) + "\n", { flag: "wx", mode: 0o600, flush: true }); syncParent(marker);
+}
+function removeDiscarded(container, marker) {
+  try {
+    rmSync(container, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+    unlinkSync(marker); syncParent(marker);
+    return true;
+  } catch (error) {
+    console.warn(`[recovery] a refused separate restore's folder is removed at the next start (${error?.code ?? "error"})`);
+    return false;
+  }
+}
+/** The removals discardSeparateInstallation could not finish, and the copies a crash left before their selection was published, removed;
+ * `selectedId` (the copy the selector names) is never touched, only a marker its publication could not remove. A copy whose data a live
+ * owner holds (a restore under way, in this process or another) is left for a later start. Only this installation's markers (`selector`,
+ * markerOwner) are looked at: another installation's copy, published or not, waits for that installation's own start, and a marker that
+ * names no owner (written before the owner was recorded) is never swept (MC63 restore lane final round, item 4). */
+function sweepDiscardedSeparateInstallations(storage, selector, selectedId) {
+  let names;
+  try { names = entry(storage) ? readdirSync(storage) : []; } catch { return; }
+  for (const name of names) {
+    const id = /^\.discard-(.+)\.json$/.exec(name)?.[1];
+    if (!id || !uuid.test(id)) continue;
+    const marker = path.join(storage, name), container = path.join(storage, id);
+    if (id === selectedId) { try { unlinkSync(marker); syncParent(marker); } catch { /* tried again at the next start */ } continue; }
+    try {
+      const record = JSON.parse(bytes(marker));
+      if (record?.id !== id || record.owner !== markerOwner(selector)) continue;
+      const stat = entry(container);
+      if (stat && (!stat.isDirectory() || stat.isSymbolicLink() || !sameIdentity({ dev: String(stat.dev), ino: String(stat.ino) }, record.containerIdentity))) continue;
+      if (stat && inspectDataDirLease(path.join(container, "data")).status !== "available") continue;
+      removeDiscarded(container, marker);
+    } catch { /* tried again at the next start */ }
+  }
 }
 
 /** Selection is scoped to the exact requested root. Never falls back when a
@@ -97,8 +192,10 @@ export function retireUndoneInstallationSelection(userData, requestedRoot, dataD
 export function resolveInstallationSelection(userData, requestedRoot) {
   const initial = locations(userData, requestedRoot);
   const selected = selectedRecord(userData, requestedRoot);
+  sweepDiscardedSeparateInstallations(initial.storage, initial.selector, selected?.record.id ?? null);
   if (!selected) return { dataDirectory: initial.requested, selected: false };
   const { record, places } = selected;
+  finishInterruptedUndo(selected);
   if (undone(selected)) { retire(selected); return { dataDirectory: initial.requested, selected: false }; }
   validRestoredTarget(places.dataDirectory);
   return { dataDirectory: places.dataDirectory, selected: true, originalRoot: record.originalRoot };
@@ -120,7 +217,12 @@ export function allocateSeparateInstallation(plan) {
   directory(current.storage);
   if (canonical(current.storage) !== current.storage) fail();
   mkdirSync(current.container, { mode: 0o700 }); // Exclusive; never adopts an existing destination.
-  return Object.freeze({ ...plan, containerIdentity: identity(current.container) });
+  const containerIdentity = identity(current.container);
+  // before the worker writes a byte of the backup into it: until its selection is published, the copy is owed a removal (MC63 notes
+  // round 2 task 2), so a crash before the restore finishes leaves nothing at rest after the next start
+  try { writeDiscardMarker(discardMarker(current.storage, plan.id), plan.id, containerIdentity, current.selector); }
+  catch (error) { rmSync(current.container, { recursive: true, force: true }); throw error; }
+  return Object.freeze({ ...plan, containerIdentity });
 }
 
 /** Publish only after a successful hash-bound restore and actual worker exit.
@@ -147,5 +249,9 @@ export function publishInstallationSelection(plan, result) {
     if (bytes(current.selector) !== plan.previous) fail();
     renameSync(pending, current.selector); syncParent(current.selector);
   } finally { if (entry(pending)) unlinkSync(pending); }
+  // selected: the copy is no longer owed a removal; a marker left here is dropped by the next start's sweep, which never removes the
+  // selected copy
+  const marker = discardMarker(current.storage, plan.id);
+  try { unlinkSync(marker); syncParent(marker); } catch { /* the next start drops it */ }
   return { dataDirectory: current.dataDirectory, originalRoot: plan.originalRoot };
 }

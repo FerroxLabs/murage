@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { beforeEach, expect, it } from "vitest";
-import { MEMORY_SCHEMA } from "./schema.ts";
+import { MEMORY_SCHEMA, MEMORY_SCHEMA_VERSION } from "./schema.ts";
 import {
   PROPOSAL_TTL_MS, WEAK_SIGNAL_TTL_MS, OWNER_EDIT_SURFACES,
   answerProposal, captureApprovalDecision, captureOwnerEdit, changeOutcome, detectOwnerEditedDraft, detectReask, diffOwnerEdit,
@@ -20,7 +20,7 @@ function addMessage(id: string, role: "bot" | "user", text = "x", threadId = "t1
 beforeEach(() => {
   db = new DatabaseSync(":memory:");
   db.exec(MEMORY_SCHEMA);
-  db.prepare("INSERT INTO memory_meta(id,schema_version,installation_id,mode) VALUES(1,13,?,'active')").run(randomUUID());
+  db.prepare("INSERT INTO memory_meta(id,schema_version,installation_id,mode) VALUES(1,?,?,'active')").run(MEMORY_SCHEMA_VERSION, randomUUID());
   db.exec("CREATE TABLE messages(thread_id TEXT NOT NULL,id TEXT NOT NULL,at INTEGER NOT NULL,role TEXT NOT NULL,kind TEXT NOT NULL,text TEXT,json TEXT NOT NULL,PRIMARY KEY(thread_id,id))");
   addMessage("m1", "bot");
   addMessage("u1", "user", "how do we close the Acme deal", "t1", NOW - 10);

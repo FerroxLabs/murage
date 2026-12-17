@@ -27,24 +27,34 @@ await import(${JSON.stringify(new URL('./testing/claude-retained-session-preload
 const {registerHooks}=await import('node:module');
 let coldCheckPending=false;
 let nextPass=0,currentPass; // Cleared at the next microtask, so an await cannot share this diagnostic pass.
-let seededThrough=0, scopesThrough=0;
-let counts={calls:[],queries:0,pairs:0,scopes:0,plans:[]};
+let seededThrough=0, scopesThrough=0, fixtureCitation;
+const newCounts=()=>({calls:[],queries:0,pairs:0,scopes:0,plans:[],fixtureCites:0,unrelatedScopes:0,excessScopes:0});
+let counts=newCounts();
 const {Session}=await import('node:inspector');const profiler=new Session();profiler.connect();profiler.post('Profiler.enable');
 globalThis.__eldColdCheck=scope=>{if(!coldCheckPending || scope!=='turn')return false;coldCheckPending=false;return true;};
 globalThis.__eldCheck=(stamp,session)=>{if(currentPass===undefined){currentPass=++nextPass;queueMicrotask(()=>{currentPass=undefined;});}counts.calls.push({stamp,session,pass:currentPass,queries:0});};
 registerHooks({load(url,context,next){const result=next(url,context);if(url.endsWith('/server/memory/disclosures.ts')){
- let source=String(result.source).replace('function continuationMemoryRevokedWork(', 'function continuationMemoryRevokedWorkUncounted(');
- source+='\\nfunction continuationMemoryRevokedWork(...args: Parameters<typeof continuationMemoryRevokedWorkUncounted>) { if ((globalThis as any).__eldColdCheck(args[0].scope)) resetSessionHolds(); (globalThis as any).__eldCheck(authorityParts()?.stamp,JSON.stringify(args.slice(1,4))); return continuationMemoryRevokedWorkUncounted(...args); }';
+ let source=String(result.source).replace('export function continuationMemoryRevoked(', 'function continuationMemoryRevokedUncounted(');
+ source+='\\nexport function continuationMemoryRevoked(...args: Parameters<typeof continuationMemoryRevokedUncounted>) { if ((globalThis as any).__eldColdCheck(args[0].scope)) resetSessionHolds(); (globalThis as any).__eldCheck(authorityStamp(),JSON.stringify(args.slice(1,4))); return continuationMemoryRevokedUncounted(...args); }';
  return {...result,source};}return result;}});
 const sqlite=await import('node:sqlite');const prepare=sqlite.DatabaseSync.prototype.prepare;const installed=new WeakSet();
 sqlite.DatabaseSync.prototype.prepare=function(sql,...rest){
  if(sql.startsWith('SELECT DISTINCT s.id,s.kind,s.owner_key')){
-  if(!installed.has(this)){this.function('eld_scope',(_id)=>{counts.scopes++;return 1;});installed.add(this);}
+  if(!installed.has(this)){this.function('eld_scope',(id)=>{counts.scopes++;if(/^eld-s[0-9]+$/.test(id))counts.unrelatedScopes++;return 1;});installed.add(this);}
   const measured=sql+' WHERE eld_scope(s.id)';const db=this;
   const stmt=prepare.call(db,measured,...rest);const all=stmt.all.bind(stmt);
-  stmt.all=(...args)=>{counts.queries++;counts.pairs+=JSON.parse(args[0]).length;if(counts.calls.length)counts.calls.at(-1).queries++;const plan=q=>prepare.call(db,'EXPLAIN QUERY PLAN '+q).all(...args).map(r=>r.detail);
+  stmt.all=(...args)=>{
+    const refs=JSON.parse(args[0]);
+    counts.queries++;counts.pairs+=refs.length;
+    if(refs.some(([id,version])=>id===fixtureCitation?.id&&version===fixtureCitation.version))counts.fixtureCites++;
+    if(currentPass!==undefined&&counts.calls.at(-1)?.pass===currentPass)counts.calls.at(-1).queries++;
+    const plan=q=>prepare.call(db,'EXPLAIN QUERY PLAN '+q).all(...args).map(r=>r.detail);
     const original=plan(sql);if(JSON.stringify(original)!==JSON.stringify(plan(measured)))throw Error('measurement changed query plan');
-    counts.plans.push(original);return all(...args);};return stmt;
+    counts.plans.push(original);
+    const before=counts.scopes,result=all(...args);
+    counts.excessScopes+=Math.max(0,counts.scopes-before-new Set(refs.map(ref=>JSON.stringify(ref))).size);
+    return result;
+  };return stmt;
  }return prepare.call(this,sql,...rest);
 };
 await import(${JSON.stringify(new URL('./testing/recall-ready-preload.mjs', import.meta.url).href)});
@@ -74,13 +84,14 @@ ${countControlSource(`command=>{
  db.exec('COMMIT');seededThrough=command.seed;}catch(e){db.exec('ROLLBACK');throw e;}
  }
  if(command.start){
+ fixtureCitation=command.start;
  // MAIN RULING INT-CONFLICT-DEFAULT: measure a real cold dependency proof;
  // the warmer can refill a hold during fixture preparation. Arm the miss at
  // the first real turn check, immediately before the guarded production check.
  coldCheckPending=true;
  const rows=database().prepare("SELECT count(*) AS n FROM messages WHERE thread_id GLOB 'eld-t[0-9]*'").get().n;
  if(rows!==seededThrough*25)throw Error('seed row count mismatch');
- counts={calls:[],queries:0,pairs:0,scopes:0,plans:[]};profiler.post('Profiler.start');}
+ counts=newCounts();profiler.post('Profiler.start');}
  if(command.dump){profiler.post('Profiler.stop',(error,result)=>{
   if(error)throw error;const p=result.profile,nodes=new Map(p.nodes.map(n=>[n.id,n])),parents=new Map();for(const n of p.nodes)for(const c of n.children??[])parents.set(c,n.id);
   const samples={total:p.samples.length,learningSourceBot:0,threadIsBotsOwn:0};
@@ -95,7 +106,7 @@ async function command(c:object) {
   const old=existsSync(path)?readFileSync(path,'utf8'):'';
   sendCountCommand(fixture.info.dataDir,c);
   await expect.poll(()=>existsSync(path)?readFileSync(path,'utf8'):'',{timeout:60000}).not.toBe(old);
-  return JSON.parse(readFileSync(path,'utf8')).counts as {calls:Array<{stamp:string;session:string;pass:number;queries:number}>;queries:number;pairs:number;scopes:number;plans:string[][];seededMessages:number;profile?:{total:number;learningSourceBot:number;threadIsBotsOwn:number}};
+  return JSON.parse(readFileSync(path,'utf8')).counts as {calls:Array<{stamp:string;session:string;pass:number;queries:number}>;queries:number;pairs:number;scopes:number;fixtureCites:number;unrelatedScopes:number;excessScopes:number;plans:string[][];seededMessages:number;profile?:{total:number;learningSourceBot:number;threadIsBotsOwn:number}};
 }
 beforeAll(async()=>{
  fixture=await launchVerificationServer({},undefined,{instrumentationSource:"process.env.MURAGE_TURN_TRACE='1';\n"+instrumentation,dumpLog:true});
@@ -132,6 +143,7 @@ it('engine switches and stopped turns resolve dependencies by cited rows at 50,0
  const turn=async(text:string)=>{await prepareFixtureRecall(fixture.info.dataDir,bot.id,bot.threadId);const n=await replies();expect((await api('POST',`/api/bots/${bot.id}/messages`,{threadId:bot.threadId,text})).status).toBe(202);await expect.poll(replies,{timeout:30000}).toBe(n+1);await idle();};
  await turn('Remember the history probe colour is blue.');await turn('Repeat the colour.');
  await expect.poll(cited,{timeout:30000,message:'the measured session must really cite its pinned fixture record'}).toBe(true);
+ const fixtureCitation={id:record.body.id,version:record.body.version};
  const results=[];
  let seededThrough=0;
  for(const threads of [2000,20000]){
@@ -149,7 +161,7 @@ it('engine switches and stopped turns resolve dependencies by cited rows at 50,0
    // fixture acknowledgement must drain the entire 500,000-row population.
    await prepareFixtureRecall(fixture.info.dataDir,bot.id,bot.threadId);
   }
-  await command({start:true});
+  await command({start:fixtureCitation});
   const switched=await api('PATCH',`/api/bots/${bot.id}/tasks/${bot.threadId}`,{modelSelection:{instanceId:'verification2',model}});
   expect(switched.status).toBe(200);expect(switched.body.task.modelSelection.instanceId).toBe('verification2');
   await turn('Use the other engine.');await turn('Continue on the other engine.');
@@ -157,7 +169,7 @@ it('engine switches and stopped turns resolve dependencies by cited rows at 50,0
   expect(returned.status).toBe(200);expect(returned.body.task.modelSelection.instanceId).toBe('verification');
   await turn('Return to the first engine.');await turn('Continue on the first engine.');
   const engineSwitch=await command({dump:true});
-  await command({start:true});
+  await command({start:fixtureCitation});
   const dumps=()=>existsSync(fixture.fixtureDumpLogPath)?readFileSync(fixture.fixtureDumpLogPath,'utf8').trim().split('\n').length:0;
   await prepareFixtureRecall(fixture.info.dataDir,bot.id,bot.threadId);
   const n=dumps();
@@ -182,7 +194,14 @@ it('engine switches and stopped turns resolve dependencies by cited rows at 50,0
   // Per-query rows, independent of scheduler-dependent numbers of dispatch checks.
   expect.soft(small.scopes/small.queries,`${scenario}: small scopes per dependency query`).toBeLessThanOrEqual(32);
   expect.soft(large.scopes/large.queries,`${scenario}: large scopes per dependency query`).toBeLessThanOrEqual(32);
-  expect.soft(large.scopes).toBeLessThanOrEqual(small.scopes+32);
+  // The session has more of its own citations by the second run. Normalize by
+  // the exact cited pairs per query and require zero work on the added history.
+  for(const count of [small,large]){
+   expect.soft(count.fixtureCites, `${scenario}: the measured work reads the pinned fixture citation`).toBeGreaterThan(0);
+   expect.soft(count.unrelatedScopes, `${scenario}: unrelated history scope visits`).toBe(0);
+   expect.soft(count.excessScopes, `${scenario}: visits beyond distinct citations per query`).toBe(0);
+   expect.soft(count.calls.length, `${scenario}: retained-session checks`).toBeGreaterThan(0);
+  }
   for(const count of [small,large]){const groups=new Map<string,number>();for(const c of count.calls){const key=JSON.stringify([c.stamp,c.session,c.pass]);groups.set(key,(groups.get(key)??0)+c.queries);}for(const n of groups.values())expect.soft(n).toBeLessThanOrEqual(1);}
   for(const plan of large.plans)expect.soft(plan.some(p=>/SEARCH s .*\(id=\?\)/.test(p))).toBe(true);
  }

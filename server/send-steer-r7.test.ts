@@ -166,8 +166,10 @@ describe("closure and chip are one transaction, or recovered (r6 P1 #5)", () => 
   it("the closing paths all go through the hook, and startup recovery runs after the restart reconcile", () => {
     const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
     expect(source).toContain("ownerWords: (_db, request) => keepRefusedOwnerSend(request),");
-    expect(source).toMatch(/reconcileRoomRequestsAtBoot\(db, Date\.now\(\), roomCompletionHooks\);\n\s*recoverOwnerWords\(\);/);
-    expect(source).toMatch(/outcomeNote: "could not start", ending: status\("delegated_turn_could_not_start", \{ why: "setup" \}\) \}, roomCompletionHooks\)\);\n\s*roomRequestsChanged/);
+    // 47ae4e2382 (attention boot): the dead-owner-wait repair sits between the reconcile and the recovery, order kept
+    expect(source).toMatch(/const boot = reconcileRoomRequestsAtBoot\(db, Date\.now\(\), roomCompletionHooks\);\n(?:\s*\/\/[^\n]*\n){2}\s*\{ const \{ repaired \} = transaction\(tx => reconcileDeadOwnerWaits\(tx, Date\.now\(\)\)\);[^\n]*\n\s*recoverOwnerWords\(\);/);
+    // 47367db792 (q1026-delegfail C08, MAIN-RULING 2026-12-10): the closing also keeps the refusal words as the request's diagnostic
+    expect(source).toMatch(/outcomeNote: "could not start", ending: status\("delegated_turn_could_not_start", \{ why: "setup" \}\), diagnostic: words \}, roomCompletionHooks\)\);\n\s*roomRequestsChanged/);
   });
 });
 

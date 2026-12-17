@@ -247,7 +247,9 @@ it("Astra r1 #3 / review H1: bring-in walks the whole copy chain, and a pair roo
   expect(database().prepare("SELECT count(*) n FROM memory_records WHERE scope_id=?").get(ensureScope("room", "launch"))?.n).toBe(0);
 });
 
-it("Astra r1 #4: a brought-in reply is withheld with the reply when what the reply used is forgotten", () => {
+// SIMPLE S1 (DESIGN-REVOKE-SIMPLE-1026 NOT PROMISED :30-32, MAIN-RULING :18060 (3)): a reply that READ a forgotten note is not chased, so
+// its project copy stays readable; the forgotten note itself is withheld (P1).
+it("Astra r1 #4: a brought-in reply that READ a note stays readable after the note is forgotten (S1); the note itself is withheld (P1)", () => {
   // Dax's reply in its own chat was made with a memory note
   const note = ownerFact("dax-task", "The supplier is Acme.", "k-up");
   // (1.0.2: the receipt, then the reply written by the production writer inside the turn that held it, so the line rests on it)
@@ -260,8 +262,12 @@ it("Astra r1 #4: a brought-in reply is withheld with the reply when what the rep
   expect(result.ok).toBe(true);
   const copy = (result as { recordId: string }).recordId;
   expect(hydrateMemoryRecord(copy, 1, access("finch", "launch-chat"), {allowance: LineageAllowance.tool(1_000_000_000)}).text).toContain("Acme");
+  expect(hydrateMemoryRecord(note, 1, access("dax", "dax-task"), {allowance: LineageAllowance.tool(1_000_000_000)}).text).toContain("Acme");
   forgetMemory(ownerMemoryTicket(), { kind: "record", id: note });
-  expect(() => hydrateMemoryRecord(copy, 1, access("finch", "launch-chat"), {allowance: LineageAllowance.tool(1_000_000_000)})).toThrow();
+  // P1: the forgotten note
+  expect(() => hydrateMemoryRecord(note, 1, access("dax", "dax-task"), {allowance: LineageAllowance.tool(1_000_000_000)})).toThrow();
+  // S1: the copy of the reply that read it
+  expect(hydrateMemoryRecord(copy, 1, access("finch", "launch-chat"), {allowance: LineageAllowance.tool(1_000_000_000)}).text).toContain("Acme");
 });
 
 it("Astra r2 #13/#14/#8: read-messages withholds a copy of a forgotten original; a summary cannot cite a channel person's thread or overflow its sources", () => {

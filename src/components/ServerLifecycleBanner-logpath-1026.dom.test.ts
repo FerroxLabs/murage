@@ -1,0 +1,37 @@
+// @vitest-environment jsdom
+// Copyright 2026 Ferrox Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// SWEEP-1210 SE04 (1.0.26): the "Murage has stopped" banner names the log file the main process reports for THIS computer
+// (electron/main.mjs publishServerLifecycle, app.getPath("logs")), never the macOS Library/Logs folder on Windows or Linux, and
+// offers Open log (preload openServerLog -> desktop:open-server-log). Entry point: the desktop bridge's server-lifecycle subscription.
+import { createElement as h } from "react";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+import { cleanup, installDOMHarness, mount, settle } from "../testing/dom-harness";
+import { ServerLifecycleBanner } from "./ServerLifecycleBanner";
+
+let restore: () => void;
+beforeAll(() => { restore = installDOMHarness(); });
+afterAll(() => restore());
+afterEach(async () => { cleanup(); await settle(); document.body.replaceChildren(); delete (window as any).muragebox; });
+
+it.each([
+  ["Windows", "C:\\Users\\Fixture User\\AppData\\Roaming\\Murage\\logs\\server.log"],
+  ["Linux", "/home/fixture/.config/Murage/logs/server.log"],
+])("SE04 %s: the stopped banner names this computer's server.log and Open log opens it", async (_os, logPath) => {
+  let push: (state: unknown) => void = () => {};
+  const openServerLog = vi.fn(async () => true);
+  (window as any).muragebox = { onServerLifecycle: (cb: (state: unknown) => void) => { push = cb; return () => {}; }, openServerLog };
+  mount(h(ServerLifecycleBanner));
+  await settle();
+  push({ state: "failed", since: 1, attempt: 4, logPath });
+  await settle();
+  const banner = document.querySelector('[role="alert"]');
+  expect(banner, document.body.innerHTML).not.toBeNull();
+  expect(banner!.textContent).toContain(`the reason is in ${logPath}`);
+  expect(banner!.textContent).not.toContain("Library/Logs");
+  const open = [...banner!.querySelectorAll("button")].find(b => b.textContent?.trim() === "Open log");
+  expect(open, banner!.innerHTML).toBeDefined();
+  open!.click();
+  expect(openServerLog).toHaveBeenCalledTimes(1);
+});

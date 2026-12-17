@@ -1243,7 +1243,7 @@ describe.skipIf(process.platform === "win32")("ACP process pool (fake CLI)", () 
       const { turnId } = await instance!.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-b", text: "two", resumeCursor: "t-b-own-session" });
       await until(() => calls("session/prompt").length === 2, "t-b's prompt on the moved process");
       expect(spawns()).toHaveLength(1);
-      await until(() => existsSync(lateLog), "the late request to be answered");
+      await until(() => existsSync(lateLog) && readFileSync(lateLog, "utf8").endsWith("\n"), "the late request to be answered");
       const reply = JSON.parse(readFileSync(lateLog, "utf8").trim()) as { result?: unknown; error?: { message?: string } };
       expect(reply.result).toBeUndefined();
       expect(reply.error?.message).toMatch(/not active/);
@@ -1293,7 +1293,7 @@ describe.skipIf(process.platform === "win32")("ACP process pool (fake CLI)", () 
       const { turnId } = await instance!.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-b", text: "two", resumeCursor: "t-b-own-session" });
       await until(() => calls("session/prompt").length === 2, "t-b's prompt on the moved process");
       expect(spawns()).toHaveLength(1);
-      await until(() => existsSync(lateLog), "the earlier session's late request to be answered");
+      await until(() => existsSync(lateLog) && readFileSync(lateLog, "utf8").endsWith("\n"), "the earlier session's late request to be answered");
       const reply = JSON.parse(readFileSync(lateLog, "utf8").trim()) as { result?: unknown; error?: { message?: string } };
       expect(reply.result).toBeUndefined();
       expect(reply.error?.message).toMatch(/not active/);

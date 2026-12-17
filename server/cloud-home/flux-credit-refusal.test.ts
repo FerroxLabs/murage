@@ -105,12 +105,14 @@ describe("a missing or odd field falls back, never to raw text", () => {
   it("without fromRouter an unrecognised 402 is left to the caller (a customer's own provider keeps its own words)", () => {
     expect(classifyFluxRefusal({ status: 402, body: { error: "other" } })).toBeNull();
   });
-  it("a Flux 401, 402 or 403 on a Cloud home is the one approved line, and a plain provider 401 or 403 is left alone", () => {
+  // H95 (MAIN-RULING :22563): a bare 401/403 gave no reason, so it is the refused line, not "credit is still getting ready";
+  // cloud_home_unfunded keeps the not-ready line. This test pinned the not-ready line for every 401/403 before.
+  it("a Flux 401, 402 or 403 on a Cloud home is its approved line, and a plain provider 401 or 403 is left alone", () => {
     const approved = "Your Flux credit is still getting ready. Try again in a minute; if it keeps happening, we've been told and are on it.";
     expect(TRY_AGAIN_SOON_MESSAGE).toBe(approved);
     for (const status of [401, 402, 403]) {
       for (const options of [{ fromRouter: true }, { owned: true }]) {
-        expect(classifyFluxRefusal({ status, body: { error: "other" } }, options), `${status} ${JSON.stringify(options)}`).toMatchObject({ kind: "payment_other", message: approved });
+        expect(classifyFluxRefusal({ status, body: { error: "other" } }, options), `${status} ${JSON.stringify(options)}`).toMatchObject({ kind: "payment_other", message: status === 402 ? approved : "The AI service refused this request and didn't say why. Your message is kept. Try again." });
       }
       expect(classifyFluxRefusal({ status, body: { error: { code: "cloud_home_unfunded" } } }), `${status} unfunded`).toMatchObject({ message: approved });
       expect(classifyFluxRefusal({ status, body: { error: "other" } }), `${status} not Flux`).toBeNull();

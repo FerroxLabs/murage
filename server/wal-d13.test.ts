@@ -14,7 +14,6 @@ import { checkpointLedger } from "./admission-shared.ts";
 import { ADMISSION_MISS_BACKOFF_MS, ioBudget } from "./io-budget.ts";
 import { JOURNAL_SIZE_LIMIT_BYTES, closeDatabase, database } from "./database.ts";
 import { checkpointPassive, readWalHeader, settleWal, startWalMaintenance, stopWalMaintenance, walMaintenanceCounters, walMaintenanceReady, walResetFence } from "./wal-maintenance.ts";
-import { searchCleanupPending, stopSearchIndex } from "./message-search-index.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 import { TRANSFORM_MARKER } from "./testing/wal-transform.mjs";
 
@@ -61,7 +60,7 @@ const tick = (advance = 0) => rpc(workers[workers.length - 1]!, { walTest: "tick
 const unhandled: unknown[] = [];
 const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
 async function cleanSlate() {
-  closeDatabase(); await stopSearchIndex(); await stopWalMaintenance(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true });
+  closeDatabase(); await stopWalMaintenance(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true });
 }
 beforeEach(() => {
   workers.length = 0; unhandled.length = 0; process.on("unhandledRejection", onUnhandled);
@@ -89,6 +88,7 @@ function stepPorts(db: DatabaseSync) {
     async nudge() { const version = Number(db.prepare("PRAGMA user_version").get()!.user_version); db.exec(`PRAGMA user_version=${version}`); return true; },
     journalSizeLimit: () => Number(db.prepare("PRAGMA journal_size_limit").get()!.journal_size_limit),
     pinJournalSizeLimit: () => { db.exec(`PRAGMA journal_size_limit=${JOURNAL_SIZE_LIMIT_BYTES}`); },
+    setJournalSizeLimit: (bytes: number) => { db.exec(`PRAGMA journal_size_limit=${bytes}`); }, // 1.0.22: as the server ports (database.ts)
   };
 }
 function commit(db: DatabaseSync, megabytes: number) {
@@ -102,8 +102,6 @@ async function drivenReady() {
   await cleanSlate();
   process.env.WAL_TEST_CLOCK = "1";
   const db = database();
-  await vi.waitFor(() => expect(searchCleanupPending(db)).toBe(false), { timeout: 10_000, interval: 10 });
-  await stopSearchIndex();
   await vi.waitFor(() => expect(walMaintenanceReady()).toBe(true), { timeout: 10_000, interval: 5 });
   db.exec("CREATE TABLE IF NOT EXISTS canary(thread_id TEXT, body BLOB)");
   expect(await settleWal({ nudge: true })).toBe(true);

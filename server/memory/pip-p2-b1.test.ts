@@ -36,6 +36,8 @@ import { MEMORY_FRAME_TOKENS } from "./bundle.ts";
 import { LineageAllowance } from "./lineage-allowance.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { storeAnchorMessage } from "./testing/anchor-message.ts";
+import { drainRevokeMarker, INLINE_REVOCATION } from "./memory-revocation.ts";
+import { markerWorkPending } from "./revoke-marker.ts";
 
 const roster = {
   bots: [
@@ -51,6 +53,19 @@ const opened: Array<{ close(): void }> = [];
 
 beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); reconcileMemoryRoster(roster); setMemoryMode("active"); });
 afterEach(() => { for (const handle of opened.splice(0)) try { handle.close(); } catch { /* already closed */ } });
+
+/** An identity write commits a revoke (identity.ts revokeRecordDisclosures) whose "checking" window covers every scope until its marker
+ * closes it. The writer closes it inline only within INLINE_REVOCATION.ms of wall clock, so on a loaded box it stays open for the runner,
+ * and a reader that is not the owner's own turn (these builds pass no ownerTurn) reads every row of the bot's scope "checking" and leaves
+ * it out, down to an empty frame (lineage-types.ts LineageReader.settled: fail closed). A test that expects the written rows waits here
+ * for the window to close, the readiness the runner gives a real turn. */
+function settled() { expect(drainRevokeMarker(database()).pending).toBe(false); }
+/** Every describe that builds a frame after a write runs with no inline close, so its window is open on every box, not only a loaded one. */
+function noInlineRevokeClose() {
+  const inlineMs = INLINE_REVOCATION.ms;
+  beforeEach(() => { INLINE_REVOCATION.ms = 0; });
+  afterEach(() => { INLINE_REVOCATION.ms = inlineMs; });
+}
 
 function pip(kind: "commitment" | "self-trait" | "relation", key: string, text: string, patch: Partial<IdentityWrite> = {}, botId = "moss"): IdentityWrite {
   return { action: "identity-write", botId, kind, key, expectedVersion: 0, text, basis: "owner-fact", audience: "owner-private", ...patch };
@@ -310,8 +325,10 @@ describe("PIP kind list", () => {
 });
 
 describe("the brief is a PIP kind", () => {
+  noInlineRevokeClose();
   it("renders exactly as before", async () => {
     writeBotIdentity(ticket, brief(), roster);
+    settled();
     const off = await buildMemoryBundle("", access(), emptyBridge, {allowance: LineageAllowance.tool()});
     expect(off.text).toMatch(/- m1 \(owner-authored fictional continuity; not world truth; continuity-brief\) "Moss keeps the harbour log and answers briefly\."/);
     expect(off.continuity).toBeUndefined();
@@ -335,9 +352,11 @@ describe("the brief is a PIP kind", () => {
   it("revokes only the disclosures that carried the old brief", async () => {
     writeBotIdentity(ticket, brief(), roster);
     writeBotIdentity(ticket, brief("Neutral keeps the dock log.", "neutral"), roster);
+    settled();
     const mine = await deliver("moss", "private"), other = await deliver("neutral", "neutral-thread");
     expect(mine.state()).toBe("delivered");
     writeBotIdentity(ticket, brief("Moss keeps the log and answers plainly.", "moss", 1), roster);
+    settled();
     expect(mine.state()).toBe("revoked");
     expect(other.state()).toBe("delivered");
     // the next turn rebuilds with the new text
@@ -446,6 +465,7 @@ describe("continuity settings", () => {
 });
 
 describe("PIP bundle order, prefix and cache", () => {
+  noInlineRevokeClose();
   const cacheRow = () => database().prepare("SELECT intent FROM memory_scope_bindings WHERE id='pip-render:moss'").get() as { intent: string } | undefined;
   function seed(withBrief = true) {
     const ids: Record<string, string> = {};
@@ -460,6 +480,7 @@ describe("PIP bundle order, prefix and cache", () => {
     ids.t1 = writeBotIdentity(ticket, pip("self-trait", "plain", "Prefers plain words."), roster).id;
     ids.o1 = observed("o1", "Answer the weekly summary first.", 9000);
     stamp(ids.relation, 500); stamp(ids.c1, 1000); stamp(ids.c2, 2000); stamp(ids.t1, 3000);
+    settled();
     return ids;
   }
 
@@ -510,6 +531,7 @@ describe("PIP bundle order, prefix and cache", () => {
     expect(rebuilt.text).toBe(first.text);
     writeBotIdentity(ticket, pip("commitment", "third", "Call back on Friday."), roster);
     expect(cacheRow()).toBeUndefined();
+    settled();
     await buildMemoryBundle("", access(), emptyBridge, { allowance: LineageAllowance.tool(), continuity: true });
     expect(cacheRow()).toBeDefined();
     deleteBotIdentity(ticket, { action: "identity-delete", botId: "moss", kind: "commitment", key: "first", expectedVersion: 1 }, roster);
@@ -531,6 +553,7 @@ describe("PIP bundle order, prefix and cache", () => {
     writeBotIdentity(ticket, brief(), roster);
     for (let n = 0; n < 24; n++) { const row = writeBotIdentity(ticket, pip("commitment", `a-${n}`, `Attested ${String(n).padStart(2, "0")} ${"x".repeat(90)}`), roster); stamp(row.id, 10000 + n); }
     const obs = [0, 1, 2].map(n => observed(`r${n}`, `Observed ${n} ${"y".repeat(90)}`, 20000 + n));
+    settled();
     const bundle = await buildMemoryBundle("", access(), emptyBridge, { allowance: LineageAllowance.tool(), continuity: true });
     const mounted = bundle.identity.filter(r => obs.includes(r.id));
     expect(mounted.length).toBeGreaterThanOrEqual(1);
@@ -550,6 +573,7 @@ describe("PIP bundle order, prefix and cache", () => {
   it("cuts a brief that does not fit at a sentence boundary and keeps the receipt valid", async () => {
     const sentences = Array.from({ length: 12 }, (_, n) => `Sentence number ${n} says something plain about the harbour.`).join(" ");
     const row = writeBotIdentity(ticket, brief(sentences.slice(0, 760)), roster);
+    settled();
     const tiny = await buildMemoryBundle("", access(), emptyBridge, { allowance: LineageAllowance.tool(), continuity: true, availableContextTokens: 1200 });
     const brief0 = tiny.identity.find(r => r.id === row.id);
     if (brief0) {
@@ -570,6 +594,7 @@ describe("PIP bundle order, prefix and cache", () => {
 
   it("is byte-identical to today for a bot with Continuity off, whatever PIP rows exist", async () => {
     writeBotIdentity(ticket, brief(), roster);
+    settled();
     const baseline = await buildMemoryBundle("", access(), emptyBridge, {allowance: LineageAllowance.tool()});
     seed(false);
     database().prepare("UPDATE memory_records SET state='archived' WHERE kind='reveal-state'").run();
@@ -594,6 +619,23 @@ describe("PIP bundle order, prefix and cache", () => {
     const room = await buildMemoryBundle("", access("moss", "room-thread"), emptyBridge, { allowance: LineageAllowance.tool(), continuity: true });
     expect(room.identity).toEqual([]);
     expect(room.continuity).toBeUndefined();
+  });
+
+  it("keeps the owner's own turn its PIP frame while a write's revoke window is still open, and holds it from any other reader", async () => {
+    writeBotIdentity(ticket, brief(), roster);
+    writeBotIdentity(ticket, pip("commitment", "first", "Send the weekly summary."), roster);
+    expect(markerWorkPending(database())).toBe(true);
+    // the real turn: Continuity is on only for the owner's own direct turn, which reads the last settled view (index.ts ownerMayKeepPending)
+    const owner = await buildMemoryBundle("", access(), emptyBridge, { allowance: LineageAllowance.tool(), continuity: true, ownerTurn: true });
+    expect(owner.text).toContain("harbour log");
+    expect(owner.text).toContain("weekly summary");
+    // any other reader fails closed until the window closes, then reads the same rows
+    const other = await buildMemoryBundle("", access(), emptyBridge, { allowance: LineageAllowance.tool(), continuity: true });
+    expect(other.text).not.toContain("weekly summary");
+    settled();
+    const after = await buildMemoryBundle("", access(), emptyBridge, { allowance: LineageAllowance.tool(), continuity: true });
+    expect(after.text).toContain("harbour log");
+    expect(after.text).toContain("weekly summary");
   });
 });
 

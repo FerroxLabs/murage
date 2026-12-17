@@ -13,7 +13,7 @@
 import { describe, expect, it } from "vitest";
 import type { ProviderInstance, RuntimeEvent, SourceContext } from "./contracts.ts";
 import { EventBus } from "./harness/bus.ts";
-import { ownerReplyText, REPLY_WITHHELD } from "./owner-display.ts";
+import { ownerMaskedReplyText, REPLY_WITHHELD, sharedReplyText } from "./owner-display.ts";
 import { CONTEXT_LIMIT } from "./redact-stream-release.ts";
 
 const MARK = "«redacted»";
@@ -36,7 +36,7 @@ function harness() {
     off?.();
     const execution = seen ?? event;
     const displayed = bus.audienceFor(execution).map(e => e.event).find(e => e.type === "item.completed") as { text?: string } | undefined;
-    return { displayed: displayed?.text, masked: bus.audienceMaskedFor(execution), secret: bus.audienceSecretMaskedFor(execution) };
+    return { displayed: displayed?.text, masked: bus.audienceMaskedFor(execution), secret: bus.audienceSecretMaskedFor(execution), view: () => bus.audienceMaskedValuesFor(execution) };
   };
   /** One assistant item streamed the way the Claude adapter sends it: deltas, then the completed snapshot. */
   const stream = (itemId: string, text: string, source: SourceContext, completed = text) => {
@@ -56,7 +56,8 @@ function longBrief(lastLine: string) {
 
 type Sent = ReturnType<ReturnType<typeof harness>["send"]>;
 /** What index.ts stores as the row (item.completed assistant_text). */
-const rowText = (r: Sent, raw: string, ownerOnly = true) => ownerReplyText(r.displayed, raw, ownerOnly, r.secret);
+// q1025-owner-display: the index.ts item.completed expression (ownerReplyText and its latch are deleted; the owner's chat masks in place)
+const rowText = (r: Sent, raw: string, ownerOnly = true) => ownerMaskedReplyText(r.displayed, raw, () => ownerOnly, r.view) ?? sharedReplyText(r.displayed);
 
 describe("1.0.21 withheld: a long clean brief never withholds the owner's next message", () => {
   it("RED on 1.0.20: the message after a long brief whose last line has no newline is shown, and the brief keeps its last line", () => {
@@ -90,7 +91,9 @@ describe("1.0.21 withheld: a long clean brief never withholds the owner's next m
     const next = stream("next", NEXT, source);
     expect(next.secret).toBe(true);
     const stored = rowText(next, NEXT);
-    expect(stored).not.toBe(NEXT);
+    // FLIPPED by q1025-owner-display (SIMPLIFY row 15, DEEPDIVE-display row 4; Sean owner-chat-no-holds, MAIN PREPARED OPTION B): the owner's chat never holds a reply back; was REPLY_WITHHELD (the deleted ownerReplyText latch): the clean next line is shown; a shared audience does not get it raw
+    expect(stored).toBe(NEXT);
+    expect(rowText(next, NEXT, false)).not.toBe(NEXT);
     expect(stored.replaceAll(MARK, "").trim()).not.toBe("");
   });
 

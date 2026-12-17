@@ -151,6 +151,11 @@ const DRIVERS: Record<string, (f: Fixture) => unknown> = {
   cardOpened: f => expect(f.m.cardOpened(f.thread, "card-1", "Approve the write")).toBe(true),
   cardClosed: f => { f.m.cardOpened(f.thread, "card-1", "Approve the write"); f.m.cardClosed(f.thread, "card-1"); },
   routineRunForThread: f => f.m.routineRunForThread(f.thread),
+  // L5H 2.3: a run with no result marker has nothing owed, held or to clear (the unrouted base path)
+  clearEventResult: f => expect(f.m.clearEventResult(f.running.id, "written")).toBe(false),
+  eventResultsOwed: f => expect(f.m.eventResultsOwed()).toEqual([]),
+  hasMovedWebhookResults: f => expect(f.m.hasMovedWebhookResults(f.webhook.id)).toBe(false),
+  holdEventResult: f => expect(f.m.holdEventResult(f.running.id, "bot_shared")).toBe(false),
   routineForConversation: f => f.m.routineForConversation(f.thread),
   grantAlwaysAllow: f => expect(f.m.grantAlwaysAllow(f.a.id, GRANT)?.alwaysAllow).toEqual([GRANT]),
   revokeAlwaysAllow: f => { f.m.grantAlwaysAllow(f.a.id, GRANT); expect(f.m.revokeAlwaysAllow(f.a.id, GRANT)?.alwaysAllow ?? []).toEqual([]); },
@@ -167,7 +172,16 @@ const DRIVERS: Record<string, (f: Fixture) => unknown> = {
   },
   remove: f => expect(f.m.remove(f.b.id)).toBe(true),
   disableForBot: f => f.m.disableForBot("bot-a"),
+  removeForBot: f => f.m.removeForBot("bot-a"),
   disableForGroup: f => f.m.disableForGroup("group-1"),
+  // 1.0.26 Projects (Archive or Move of a thread, design r4 6.7): an owner-confirmed pause of the routines bound to that thread
+  pauseThreadRoutines: f => {
+    const bound = f.m.create({ name: "P", prompt: "Repeat", botId: "bot-g", target: "room-goal", groupId: "group-1", runOn: "ember", enabled: false, schedule: { type: "interval", everyMinutes: 60, anchorAt: START + HOUR } } as never);
+    Object.assign(internals(f.m).routines.find((routine: { id: string }) => routine.id === bound.id)!, { threadId: "thread-p", enabled: true });
+    const asked = f.m.pauseThreadRoutines("group-1", "thread-p", null, undefined) as { confirmPause: string };
+    expect(f.m.pauseThreadRoutines("group-1", "thread-p", null, asked.confirmPause)).toBeUndefined();
+    expect(f.m.listRoutines().find(routine => routine.id === bound.id)).toMatchObject({ enabled: false });
+  },
   rescheduleForZoneChange: f => {
     const daily = f.m.create({ name: "Daily", prompt: "Report", botId: "bot-a", target: "bot", runOn: "ember", enabled: true, schedule: { type: "daily", time: "09:00", weekdays: [0, 1, 2, 3, 4, 5, 6] } });
     // a next time worked out in the old zone
@@ -233,6 +247,15 @@ const DRIVERS: Record<string, (f: Fixture) => unknown> = {
     f.m.markRunDelivered(f.failing.id);
     expect(f.m.runById(f.failing.id)?.delivery).toEqual({ state: "sent", threadId: "chat-delivered" });
     expect(f.m.pendingDeliveries().some(run => run.id === f.failing.id)).toBe(false);
+  },
+  // q1024-routinebusy: the owner-visible waiting note of an owed result, set and cleared
+  noteResultWaiting: f => {
+    f.m.noteResultWaiting(f.failing.id);
+    expect(f.m.runById(f.failing.id)?.attention).toContain("Waiting for the database");
+    // the note lives in memory only (a rollback to v1.0.20 could not take it off a sent result), so the driver ends where the note ends: the result is sent
+    f.m.recordRunDelivery(f.failing.id, "chat-delivered");
+    f.m.markRunDelivered(f.failing.id);
+    expect(f.m.runById(f.failing.id)?.attention).toBeUndefined();
   },
   nextRunStartAfter: f => { const run = f.m.runById(f.failing.id)!; expect(f.m.nextRunStartAfter(run)).toBeUndefined(); },
   preparePackageAddition: f => {

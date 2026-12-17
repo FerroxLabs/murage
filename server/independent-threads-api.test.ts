@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { once } from "node:events";
-import { connect, type Socket } from "node:net";
+import { availableParallelism } from "node:os";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
@@ -12,13 +12,13 @@ const FAKE_ACP=join(dirname(fileURLToPath(import.meta.url)),"testing","fake-acp-
 const processAlive=(pid:number)=>{try{process.kill(pid,0);return true;}catch(error){return (error as NodeJS.ErrnoException).code==="EPERM";}};
 let fixture:VerificationServer,headers:Record<string,string>,modelOne:string,modelTwo:string;
 const acpFile=(name:string)=>join(fixture.info.dataDir,`close-confirmed-${name}`);
-const sockets:Socket[]=[];
 const api=async(method:string,path:string,body?:unknown,owner=true)=>{
   const response=await fetch(`${fixture.info.url}${path}`,{method,headers:{"content-type":"application/json",...(owner?headers:{})},body:body===undefined?undefined:JSON.stringify(body)});
   return {status:response.status,body:await response.json() as any};
 };
 const botState=async(id:string)=>(await api("GET","/api/bots?messages=0")).body.bots.find((bot:any)=>bot.id===id);
 const messages=async(threadId:string)=>(await api("GET",`/api/threads/${threadId}/messages?limit=100`)).body.messages as any[];
+const pending=async(threadId:string)=>(await messages(threadId)).find(message=>message.card?.requestHandle&&!message.card.answered);
 const dump=(second=false)=>JSON.parse(readFileSync(second?join(fixture.info.dataDir,"second-dump.json"):fixture.fixtureDumpPath,"utf8"));
 beforeAll(async()=>{
   fixture=await launchVerificationServer(process.env,undefined,{instrumentationSource:`
@@ -27,18 +27,22 @@ beforeAll(async()=>{
     const fs=await import('node:fs');const path=await import('node:path');
     const file=path.join(process.env.MURAGE_DATA_DIR,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
     cfg.instances.second={...cfg.instances.verification,displayName:'Second isolated account',environment:{FAKE_CLAUDE_DUMP:path.join(process.env.MURAGE_DATA_DIR,'second-dump.json')}};
+    cfg.instances.hang={...cfg.instances.verification,displayName:'Holding fixture account',environment:{...(cfg.instances.verification.environment??{}),FAKE_CLAUDE_MODE:'hang'}};
     const acp=(name)=>path.join(process.env.MURAGE_DATA_DIR,'close-confirmed-'+name);
     const {installCliStopGate}=await import(${JSON.stringify(new URL("./testing/cli-stop-gate.ts",import.meta.url).href)});
-    installCliStopGate('working-folder-close-fixture',acp('gate'),acp('host-engine-pid'));
+    installCliStopGate('working-folder-close-fixture',acp('gate'),acp('host-engine-pid'),acp('pid'));
     cfg.instances.acpStop={driver:'customAcp',displayName:'Close-confirmed ACP fixture',config:{cli:${JSON.stringify(FAKE_ACP)}},environment:{MURAGE_PROCESS_TAG:'working-folder-close-fixture',FAKE_ACP_MODE:'cancel-ack',FAKE_ACP_TERM:'gate',FAKE_ACP_PID_FILE:acp('pid'),FAKE_ACP_TERM_MARK:acp('term'),FAKE_ACP_EXIT_GATE:acp('gate'),FAKE_ACP_RPC_DUMP:acp('rpc')}};
     fs.writeFileSync(file,JSON.stringify(cfg));process.env.FAKE_CLAUDE_DUMP_EACH_TURN='1';
+    process.env.FAKE_CLAUDE_PERM_TOOL='Write';
+    process.env.FAKE_CLAUDE_PERM_INPUT=JSON.stringify({file_path:path.join(process.env.MURAGE_DATA_DIR,'permission-fixture.txt'),content:'fixture approval'});
+    process.env.FAKE_CLAUDE_PERM_ANY_LINE='1';
   `});
   const proof=await api("GET","/api/desktop-secret",undefined,false);headers={"x-murage-surface":"desktop","x-murage-surface-secret":proof.body.secret};
   const engines=(await api("GET","/api/instances")).body.instances;
   const models=engines.find((engine:any)=>engine.instanceId==="verification").models.options;
   modelOne=models[0].id;modelTwo=models[1]?.id??models[0].id;
 },30000);
-afterAll(async()=>{for(const socket of sockets)socket.destroy();await fixture?.close();});
+afterAll(async()=>{await fixture?.close();});
 async function create(){
   const created=await api("POST","/api/bots",{name:"Independent threads fixture",modelSelection:{instanceId:"verification",model:modelOne}});
   expect(created.status).toBe(201);const bot=created.body.bot;
@@ -78,20 +82,29 @@ it("runs distinct models/accounts concurrently, enforces three, and stops exactl
   for(const threadId of [bot.second,third.threadId])expect((await api("POST",`/api/bots/${bot.id}/interrupt`,{threadId})).status).toBe(200);
 },30000);
 it("keeps simultaneous approval requests on their owning thread and provider",async()=>{
-  const bot=await create();const first=await hold(bot.id,bot.first,"approval-first"),second=await hold(bot.id,bot.second,"approval-second",true);
-  const a=connect(first.mcpConfig.mcpServers.muragebox.args.at(-1)),b=connect(second.mcpConfig.mcpServers.muragebox.args.at(-1));sockets.push(a,b);
-  await Promise.all([once(a,"connect"),once(b,"connect")]);
-  let replyA="",replyB="";a.on("data",bytes=>replyA+=bytes);b.on("data",bytes=>replyB+=bytes);
-  a.write(JSON.stringify({t:"ask",id:"first-ask",tool:"Bash",input:{command:"rm ./NEVER_EXECUTED_FIRST_FIXTURE"}})+"\n");
-  b.write(JSON.stringify({t:"ask",id:"second-ask",tool:"Bash",input:{command:"rm ./NEVER_EXECUTED_SECOND_FIXTURE"}})+"\n");
-  const pending=async(thread:string)=>(await messages(thread)).find(message=>message.card?.requestId&&!message.card.answered);
-  await expect.poll(async()=>Boolean(await pending(bot.first))&&Boolean(await pending(bot.second)),{timeout:5000}).toBe(true);
-  const cardA=(await pending(bot.first)).card,cardB=(await pending(bot.second)).card;
-  expect((await api("POST",`/api/bots/${bot.id}/respond`,{requestId:cardA.requestId,behavior:"deny"})).status).toBe(409);
-  expect((await api("POST",`/api/bots/${bot.id}/respond`,{threadId:bot.first,requestId:cardB.requestId,behavior:"deny"})).body.outcome).toBe("unavailable");
-  expect((await api("POST",`/api/bots/${bot.id}/respond`,{threadId:bot.first,requestId:cardA.requestId,behavior:"deny"})).status).toBe(200);
-  await expect.poll(()=>replyA.length>0).toBe(true);expect(replyB).toBe("");expect(await pending(bot.second)).toBeTruthy();
-  for(const threadId of [bot.first,bot.second])await api("POST",`/api/bots/${bot.id}/interrupt`,{threadId});
+  const bot=await create();
+  const threads=[bot.first,bot.second];
+  const result=async(threadId:string)=>(await messages(threadId)).find(row=>row.role==="bot"&&row.text?.startsWith("permission: "));
+  const respond=(requestHandle:string,threadId?:string)=>api("POST",`/api/bots/${bot.id}/respond`,{requestHandle,action:"deny",threadId});
+  try{
+    for(const threadId of threads){
+      expect((await api("PATCH",`/api/bots/${bot.id}/tasks/${threadId}`,{autoApprove:false,fullAccess:false})).status).toBe(200);
+      expect((await api("POST",`/api/bots/${bot.id}/messages`,{threadId,text:`__fixture_permission_tool__ approval-${threadId===bot.first?"first":"second"}`})).status).toBe(202);
+    }
+    await expect.poll(async()=>Boolean(await pending(bot.first))&&Boolean(await pending(bot.second)),{timeout:5000}).toBe(true);
+    expect(dump().pid).not.toBe(dump(true).pid);
+    expect(JSON.stringify(dump().prompt)).toContain("approval-first");
+    expect(JSON.stringify(dump(true).prompt)).toContain("approval-second");
+    const handleA=(await pending(bot.first)).card.requestHandle,handleB=(await pending(bot.second)).card.requestHandle;
+    expect((await respond(handleA)).status).toBe(409);
+    expect(await respond(handleB,bot.first)).toMatchObject({status:409,body:{error:"request_unavailable"}});
+    expect((await respond(handleA,bot.first)).status).toBe(200);
+    await expect.poll(async()=>(await result(bot.first))?.text).toBe("permission: denied");
+    expect(await result(bot.second)).toBeUndefined();
+    expect((await pending(bot.second))?.card.requestHandle).toBe(handleB);
+  }finally{
+    for(const threadId of threads)await api("POST",`/api/bots/${bot.id}/interrupt`,{threadId});
+  }
 },30000);
 const taskState=async(botId:string,threadId:string)=>(await botState(botId)).tasks.find((task:any)=>task.threadId===threadId);
 it("waits for a competing working folder, keeps the message, and runs when the holder releases",async()=>{
@@ -179,6 +192,63 @@ it("starts a due routine in a free thread slot while another thread on its bot i
     await api("DELETE",`/api/routines/${routine.id}`);
   }
 },30000);
+// H60 (sticky follow-ups, slot half): the owner's own message never waits behind bot work. Three routine runs hold
+// all three threads of the bot; the owner's send is accepted and reaches the engine while all three still run.
+it("starts the owner's own message at once while routine runs hold all three threads of its bot",async()=>{
+  const bot=await create();
+  const runs:{routine:any,runId:string}[]=[];
+  try{
+    for(const n of [1,2,3]){
+      const {routine,runId}=await routineOn(bot.id,`Busy routine ${n}`,`__fixture_hold_authority__ dsh-busy-routine-${n}`);
+      runs.push({routine,runId});
+      await expect.poll(()=>dumped(`dsh-busy-routine-${n}`),{timeout:15000}).toBe(true);
+    }
+    for(const {runId} of runs)expect((await routineRun(runId)).status).toBe("running");
+    const sent=await api("POST",`/api/bots/${bot.id}/messages`,{threadId:bot.first,text:"dsh-owner-now"});
+    expect(sent.status).toBe(202);
+    await expect.poll(()=>dumped("dsh-owner-now"),{timeout:10000}).toBe(true);
+    expect((await taskState(bot.id,bot.first)).waitingFor).toBeUndefined();
+    for(const {runId} of runs)expect((await routineRun(runId)).status).toBe("running");
+  }finally{
+    await api("POST",`/api/bots/${bot.id}/interrupt`,{threadId:bot.first});
+    for(const {routine,runId} of runs){await api("POST",`/api/routine-runs/${runId}/cancel`);await api("DELETE",`/api/routines/${routine.id}`);}
+  }
+},60000);
+// H60 W-S2: the install-wide automatic-run cap (routines.ts automatic cap, index.ts maxConcurrentAutomaticRuns) is for
+// webhook/schedule runs only. Webhook deliveries on separate bots (a holding engine: a webhook prompt ends in its fenced
+// event, so the last-line hold marker cannot fire) fill it until one more is held queued; the owner's own
+// send on a free thread of a cap-holding bot is still accepted and reaches the engine, and the cap stays full around it.
+it("starts the owner's own message at once while webhook runs fill the install-wide automatic cap",async()=>{
+  const hooks:string[]=[],started:{botId:string,runId:string}[]=[];let held:{runId:string}|undefined,owner:{botId:string,threadId:string}|undefined;
+  try{
+    for(let n=1;n<=17&&!held;n++){
+      const bot=(await api("POST","/api/bots",{name:`Cap fixture ${n}`,modelSelection:{instanceId:"hang",model:modelOne}})).body.bot;
+      expect((await api("PATCH",`/api/bots/${bot.id}`,{computer:"off",browser:false,composio:false})).status).toBe(200);
+      const hook=(await api("POST","/api/webhooks",{name:`Cap hook ${n}`,prompt:`__fixture_hold_authority__ dsh-cap-${n}`,botId:bot.id,runOn:"ember"})).body.webhook;
+      expect(hook?.id).toBeTruthy();hooks.push(hook.id);
+      const fired=await api("POST",`/api/webhooks/${hook.id}/test`);expect(fired.status).toBe(202);
+      const runId=fired.body.runId as string;
+      const ran=await expect.poll(()=>dumped(`dsh-cap-${n}`),{timeout:8000}).toBe(true).then(()=>true,()=>false);
+      if(ran){expect((await routineRun(runId))).toMatchObject({status:"running",triggerSource:"webhook"});started.push({botId:bot.id,runId});}
+      else held={runId};
+    }
+    // the cap is full: every earlier webhook run still runs and the last delivery, alone on its own idle bot, is held
+    expect(held).toBeDefined();expect(started.length).toBe(Math.max(2,Math.min(8,Math.floor(availableParallelism()/2))));
+    expect((await routineRun(held!.runId))).toMatchObject({status:"queued",triggerSource:"webhook"});
+    const target=started[0]!.botId;
+    const free=(await api("POST",`/api/bots/${target}/tasks`,{title:"Owner thread"})).body.task;owner={botId:target,threadId:free.threadId};
+    const sent=await api("POST",`/api/bots/${target}/messages`,{threadId:free.threadId,text:"dsh-owner-over-cap"});
+    expect(sent.status).toBe(202);
+    await expect.poll(()=>dumped("dsh-owner-over-cap"),{timeout:10000}).toBe(true);
+    expect((await taskState(target,free.threadId)).waitingFor).toBeUndefined();
+    for(const {runId} of started)expect((await routineRun(runId)).status).toBe("running");
+    expect((await routineRun(held!.runId)).status).toBe("queued");
+  }finally{
+    if(owner)await api("POST",`/api/bots/${owner.botId}/interrupt`,{threadId:owner.threadId});
+    for(const {runId} of [...started,...(held?[held]:[])])await api("POST",`/api/routine-runs/${runId}/cancel`);
+    for(const id of hooks)await api("DELETE",`/api/webhooks/${id}`);
+  }
+},180000);
 it("queues a routine visibly for a free slot while three threads run, then runs it with its record and notification",async()=>{
   const bot=await create();
   expect((await api("PATCH",`/api/bots/${bot.id}`,{notifications:true})).status).toBe(200);
@@ -215,27 +285,32 @@ it("queues a routine visibly for a free slot while three threads run, then runs 
 },40000);
 it("delivers the approval card of a routine that waited for a slot to its own thread and the owner",async()=>{
   const bot=await create();
-  expect((await api("PATCH",`/api/bots/${bot.id}`,{notifications:true})).status).toBe(200);
+  expect((await api("PATCH",`/api/bots/${bot.id}`,{notifications:true,settingsScope:"defaults",autoApprove:false,fullAccess:false})).status).toBe(200);
   const third=(await api("POST",`/api/bots/${bot.id}/tasks`,{title:"Third approval slot"})).body.task;
   expect((await api("PATCH",`/api/bots/${bot.id}/tasks/${third.threadId}`,{modelSelection:{instanceId:"verification",model:modelOne}})).status).toBe(200);
   await hold(bot.id,bot.first,"approval-slot-first");await hold(bot.id,bot.second,"approval-slot-second",true);await hold(bot.id,third.threadId,"approval-slot-third");
   const stream=await openSse(`${fixture.info.url}/api/events`);
-  const {routine,runId,task}=await routineOn(bot.id,"Approval slot routine","__fixture_hold_authority__ approval-slot-routine");
+  const {routine,runId,task}=await routineOn(bot.id,"Approval slot routine","__fixture_permission_tool__ approval-slot-routine");
   try{
     await stream.until(frame=>frame.kind==="hello");
     await expect.poll(async()=>(await task())?.waitingFor?.resource,{timeout:10000}).toBe("thread-slot");
     expect((await api("POST",`/api/bots/${bot.id}/interrupt`,{threadId:third.threadId})).status).toBe(200);
     await expect.poll(()=>dumped("approval-slot-routine"),{timeout:10000}).toBe(true);
-    const routineDump=[dump(),dump(true)].find(item=>JSON.stringify(item.prompt).includes("approval-slot-routine"));
-    const socket=connect(routineDump.mcpConfig.mcpServers.muragebox.args.at(-1));sockets.push(socket);await once(socket,"connect");
-    socket.write(JSON.stringify({t:"ask",id:"routine-ask",tool:"Bash",input:{command:"rm ./NEVER_EXECUTED_ROUTINE_FIXTURE"}})+"\n");
     const routineThread=(await task()).threadId;
-    const frame=await stream.until(frame=>frame.kind==="notify"&&frame.notification?.kind==="approval"&&frame.notification.botId===bot.id,10000);
-    expect(frame.notification.threadId).toBe(routineThread);
-    const card=(await messages(routineThread)).find(message=>message.card?.requestId&&!message.card.answered);
-    expect(card?.card.requestId).toBe(frame.notification.requestId);
+    const approval=()=>stream.frames.find(frame=>frame.kind==="notify"&&frame.notification?.kind==="approval"&&frame.notification.botId===bot.id);
+    await expect.poll(approval,{timeout:10000}).toMatchObject({notification:{threadId:routineThread}});
+    const frame=approval();
+    const card=await pending(routineThread);
+    expect(card?.id).toBe(frame.notification.messageId);
+    expect(card?.card.requestHandle).toBe(`p.${frame.notification.messageId}`);
+    const db=new DatabaseSync(join(fixture.info.dataDir,"messages.db"),{readOnly:true});
+    try{
+      const records=db.prepare("SELECT request_id FROM approval_records WHERE thread_id=? AND chat_message_id=?").all(routineThread,card.id);
+      expect(records).toHaveLength(1);
+      expect(records[0].request_id).toBe(frame.notification.requestId);
+    }finally{db.close();}
     await expect.poll(async()=>(await routineRun(runId))?.status,{timeout:5000}).toBe("waiting");
-    for(const threadId of [bot.first,bot.second])expect((await messages(threadId)).some(message=>message.card?.requestId===card.card.requestId)).toBe(false);
+    for(const threadId of [bot.first,bot.second])expect((await messages(threadId)).some(message=>message.card?.requestHandle===card.card.requestHandle)).toBe(false);
   }finally{
     stream.close();
     await api("POST",`/api/routine-runs/${runId}/cancel`);
@@ -309,7 +384,8 @@ it("keeps a stopped ACP thread's working folder until its engine process has clo
 },30000);
 it("routes owner defaults separately and refuses ambiguous legacy multi-thread settings",async()=>{
   const created=(await api("POST","/api/bots",{name:"Defaults fixture",modelSelection:{instanceId:"verification",model:modelOne}})).body.bot;
-  await api("PATCH",`/api/bots/${created.id}`,{computer:"off"});
+  // Owner-created bots can start at Full access since F33; establish Ask before editing defaults.
+  expect((await api("PATCH",`/api/bots/${created.id}`,{computer:"off",autoApprove:false,fullAccess:false})).status).toBe(200);
   expect((await api("PATCH",`/api/bots/${created.id}`,{settingsScope:"defaults",modelSelection:{instanceId:"second",model:modelTwo},autoApprove:true})).status).toBe(200);
   // 1.0.4 K1: chats with no model of their own follow the bot's new default; permissions stay per chat
   expect((await botState(created.id)).tasks[0]).toMatchObject({followsBotModel:true,autoApprove:false});

@@ -128,16 +128,16 @@ export function postableVenues(db: DatabaseSync, roster: { bots: BotRecord[]; gr
 export function authorizeVenuePost(db: DatabaseSync, claim: { botId: string; threadId: string; generation: string }, body: Record<string, unknown>): VenuePostVerdict {
   try {
     if (!live) return P1();
-    // Q1: the generation's record, written only from a proven owner line that carried postTo
-    const noLimits = readTurnPolicy({ threadId: claim.threadId, generation: claim.generation })?.permission.noLimits === true;
+    // Q1: the generation's record, written only by the mount (a proven owner line that carried postTo, or the No limits audience check);
+    // No limits is an approval level, not an audience (MAIN Q-P6): the call never writes a record the mount refused
     let record = venuePostTurns.get(claim.generation);
+    const noLimits = record?.noLimits === true;
+    if (!record || (noLimits && readTurnPolicy({ threadId: claim.threadId, generation: claim.generation })?.permission.noLimits !== true)
+      || record.botId !== claim.botId || record.threadId !== claim.threadId) return P1();
     if (noLimits) {
-      record = { noLimits: true, botId: claim.botId, threadId: claim.threadId, origin: record?.origin ?? "desktop", attempts: record?.attempts ?? 0,
-        request: { messageId: record?.request.messageId ?? "", textHash: record?.request.textHash ?? textHash(""),
-          postTo: { venueId: body.venueId as string, ...(body.venueThreadId !== undefined ? { venueThreadId: body.venueThreadId as string } : {}) } } };
+      record = { ...record, request: { ...record.request, postTo: { venueId: body.venueId as string, ...(body.venueThreadId !== undefined ? { venueThreadId: body.venueThreadId as string } : {}) } } };
       venuePostTurns.set(claim.generation, record);
     }
-    if (!record || (!noLimits && record.noLimits) || record.botId !== claim.botId || record.threadId !== claim.threadId) return P1();
     // Q2: every attempt counts, before anything else is read
     record.attempts++;
     if (!noLimits && record.attempts > VENUE_POST_ATTEMPTS) return P1();

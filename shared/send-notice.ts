@@ -8,7 +8,7 @@
 // own language on every device, and a pack that has not caught up falls back to
 // the English below.
 
-export const SEND_NOTICE_CODES = ["notRecorded", "lateRefused", "notConfirmed", "refused", "toolTurnRefused", "stepTurnRefused", "compactNeedsSession", "commandNeedsSession", "commandModelChanged"] as const;
+export const SEND_NOTICE_CODES = ["notRecorded", "lateRefused", "notConfirmed", "refused", "toolTurnRefused", "stepTurnRefused", "compactNeedsSession", "commandNeedsSession", "commandModelChanged", "savedForRestart", "forgotten"] as const;
 export type SendNoticeCode = (typeof SEND_NOTICE_CODES)[number];
 export type NativeTurnNoticeCode = Extract<SendNoticeCode, "toolTurnRefused" | "stepTurnRefused">;
 
@@ -26,6 +26,10 @@ export const SEND_NOTICE_ENGLISH: Record<SendNoticeCode, string> = {
   lateRefused: "The bot could not take that message in time and a newer one had already gone ahead, so it was not run. Send it again if you still want it.",
   notConfirmed: "This message may not have reached the bot before Murage closed. It was not sent again. Send it again if you still want it.",
   refused: "This message could not start, so it was not sent. Your words are still here. Send it again when you are ready.",
+  savedForRestart: "Murage is restarting. Your message is saved and will run when Murage is back, so there is no need to send it again.",
+  // a held chip's line that a Forget rewrote (MAIN ruling W). Sent only as a chip's noticeDetail and never stored: an app that does not know
+  // this code (1.0.25, an older phone app) reads the chip's `notice`, "refused" (server/send-store.ts pendingItem)
+  forgotten: "Some words in this message were forgotten. Check it, then send it again if you still want it.",
 };
 
 export function isSendNoticeCode(value: unknown): value is SendNoticeCode {

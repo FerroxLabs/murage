@@ -3,7 +3,11 @@
 Every root Vitest file must appear in exactly one of `ci/gate-tests.txt` or
 `ci/extended-tests.txt`. Run `node scripts/ci-test-tiers.mjs check` after adding,
 renaming or removing a test. Each gate row names its applicable operating
-systems and the user failure it prevents.
+systems and the user failure it prevents. A row may name only systems where the
+file's body runs: `check` refuses a row whose file skips a listed system with a
+top-level `describe.skipIf(process.platform ...)` guard, written inline or through
+an alias such as `const posixOnly = describe.skipIf(...)`. Make the test run there,
+or list only the systems it runs on so the gap stays visible.
 
 Security, authority, privacy, data preservation, backup, restore and downgrade
 checks belong in GATE. Signal park and Cloud email checks are gate tests.

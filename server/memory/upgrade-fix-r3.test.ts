@@ -405,6 +405,8 @@ it("R2-06: the same size and modification time with a different revision is reco
   doomed.stop();
 });
 
+/** An open, through the constructor or the shared opener (openSqlite, sqlite-open.ts). */
+const OPENS_ANY = /new DatabaseSync\(|\bopenSqlite\(/, OPENS = /(?:new DatabaseSync|\bopenSqlite)\([^)]*\)/g;
 it("R2-06: every connection that opens messages.db for writing installs the revision triggers or writes a new epoch", async () => {
   const { readdirSync, readFileSync, statSync } = await import("node:fs");
   const root = join(import.meta.dirname, "..");
@@ -426,7 +428,7 @@ it("R2-06: every connection that opens messages.db for writing installs the revi
   // memory/index-quarantine.ts: read-only open of the caller's memory-index.db path; refuses messages.db (see probeIndexFile)
   // memory/index-wal.ts: the checked write path of memory-index.db only (MEMW WP1), never messages.db, so no revision trigger or epoch applies
   const otherFiles = new Set(["memory/age-index.ts", "memory/index-wal.ts", "memory/index-quarantine.ts", "engine-fs.ts", "engine-structure-check.ts", "memory/cold-index-build.ts", "memory/optional-index.ts", "memory/provenance-stamp.ts", "wal-maintenance.ts", "memory/postings.ts", "inbox-fill-worker.ts", "send-store.ts", "skill-search.ts", "memory/schema.ts", "memory/testdata/v0161-schema.ts", "memory/index.ts", "installation-database-snapshot.ts", "connected-app-journal.ts", "conversation-deletion.ts", "engine-history-deletion.ts", "memory/root-set-compaction.ts", "memory/root-set-reclaim.ts", "memory/upgrade-counts.ts", "memory/eligibility.ts", "memory/index-reader.ts", "memory/owner-list.ts", "installation-activation.ts", "folder-trust.ts", "memory/revocation-index.bench.mjs"]);
-  const found = files.map(path => ({ file: path.slice(root.length + 1).split("\\").join("/"), text: readFileSync(path, "utf8") })).filter(item => /new DatabaseSync\(/.test(item.text));
+  const found = files.map(path => ({ file: path.slice(root.length + 1).split("\\").join("/"), text: readFileSync(path, "utf8") })).filter(item => OPENS_ANY.test(item.text));
   // 1.0.9 Sentinel (GAP-SENTINEL-109): health files open only their own databases, never messages.db, so no revision can move.
   // health/stats-publisher.ts: its build worker creates a NEW db-stats-<generation>.sqlite inside health/ from observed figures
   // sentinel/scan.ts: the scanner's own lease file (an OS-held exclusive lock); sentinel/store.ts: its own state.sqlite (issue history)
@@ -443,6 +445,9 @@ it("R2-06: every connection that opens messages.db for writing installs the revi
   // settle-copy.ts (SMOOTH-FTS-MERGE, 1.0.16) writes only PRIVATE copies of messages.db (a partial being settled, never the live file);
   // each copy site that later replaces or restores messages.db from one already writes its own epoch.
   otherFiles.add("settle-copy.ts");
+  // MAIN-RULING :15169 moved openers onto the shared opener: the scan still finds them (checked before the loop, which stops at its first error)
+  expect(["skill-first-seen.ts", ...readOnlyOpeners].filter(file => !found.some(item => item.file === file))).toEqual([]);
+  expect([...readOnlyOpeners].filter(file => !(found.find(item => item.file === file)?.text.match(OPENS) ?? []).length)).toEqual([]);
   for (const { file, text } of found) {
     if (otherFiles.has(file)) continue;
     if (healthOwnFiles.has(file)) {
@@ -450,7 +455,7 @@ it("R2-06: every connection that opens messages.db for writing installs the revi
       continue;
     }
     if (readOnlyOpeners.has(file)) {
-      const opens = text.match(/new DatabaseSync\([^)]*\)/g) ?? [];
+      const opens = text.match(OPENS) ?? [];
       expect(opens.length, file).toBeGreaterThan(0);
       for (const open of opens) expect(open, `${file} must open messages.db read-only`).toMatch(/\{\s*readOnly:\s*true\s*\}/);
       continue;

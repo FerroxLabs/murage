@@ -10,6 +10,8 @@ import { pipEpisodeId } from "./pip-kinds.ts";
 import type { AdmittedSource } from "./pip-admission.ts";
 import { inheritEdge } from "./revoke-commit.ts";
 import { insertMemoryRecord } from "./record-write.ts";
+import { memcoreOn } from "../memcore/door.ts";
+import { holdsForgottenPhrase, maskForgottenPhrases } from "./forgotten-phrases.ts";
 
 export const EPISODE_MAX_BYTES = 700;
 export const TRACE_MAX_BYTES = 300;
@@ -53,10 +55,14 @@ const handleOf = (a: AdmittedSource): Handle => ({ sourceId: a.sourceId, revisio
 
 /** A model-written episode. At least three and at most twelve owner turns of the thread rest it. */
 export function writeEpisode(db: DatabaseSync, o: { botId: string; scopeId: string; threadId: string; closingMessageId: string; day?: number; text: string; handles: readonly Handle[] }): { written: boolean; reason?: string } {
+  // D4 (lane q1025-memraw-cutover): with the 1.0.25 core switched on no episode is written into the old store, from any caller
+  if (memcoreOn()) return { written: false, reason: "memcore-on" };
   const distinct = [...new Map(o.handles.map(h => [h.sourceId, h])).values()].slice(0, EPISODE_MAX_HANDLES);
   if (distinct.length < EPISODE_MIN_HANDLES) return { written: false, reason: "too-few-turns" };
   const text = noDashes(o.text).trim(), reason = episodeGate(text);
   if (reason) return { written: false, reason };
+  // MAIN-RULING 2026-12-01T08:08:01Z (5): an episode never saves a phrase the owner had this bot forget (memory/forgotten-phrases.ts)
+  if (holdsForgottenPhrase(db, o.botId, text)) return { written: false, reason: "forgotten-phrase" };
   const written = write(db, { botId: o.botId, scopeId: o.scopeId, id: pipEpisodeId(o.botId, o.threadId, o.closingMessageId), text, entities: [o.threadId, o.closingMessageId, ...(o.day === undefined ? [] : ["day:" + dayKey(o.day)])], handles: distinct });
   return { written };
 }
@@ -69,6 +75,7 @@ const dayKey = (at: number) => { const d = new Date(at); return `${d.getFullYear
  *  counts and keeps a bounded tail while it pages, PIP-REDESIGN 2.7: nothing here walks every turn of the day). */
 export interface TraceThread { threadId: string; title: string; count: number; lastHandles: readonly AdmittedSource[] }
 export function writeTraceEpisode(db: DatabaseSync, o: { botId: string; scopeId: string; day: number; byThread: ReadonlyArray<TraceThread> }): { written: boolean; reason?: string } {
+  if (memcoreOn()) return { written: false, reason: "memcore-on" };
   const day = dayKey(o.day);
   if (!o.byThread.some(t => t.count > 0)) return { written: false, reason: "no-turns" };
   const start = new Date(o.day); start.setHours(0, 0, 0, 0);
@@ -80,10 +87,12 @@ export function writeTraceEpisode(db: DatabaseSync, o: { botId: string; scopeId:
         FROM memory_evidence e JOIN memory_source_versions v ON v.source_id=e.source_id AND v.revision=e.source_revision
         WHERE e.record_id=r.id AND e.record_version=r.version) BETWEEN ? AND ?)) LIMIT 1`).get(o.scopeId, "day:" + day, start.getTime(), end.getTime() - 1);
   if (existing) return { written: false, reason: "day-has-episode" };
-  const parts = o.byThread.filter(t => t.count > 0).map(t => `${t.count} ${t.count === 1 ? "message" : "messages"} in "${noDashes(t.title).replace(/\s+/g, " ").slice(0, 40)}"`);
+  const parts = o.byThread.filter(t => t.count > 0).map(t => `${t.count} ${t.count === 1 ? "message" : "messages"} in "${maskForgottenPhrases(db, o.botId, noDashes(t.title).replace(/\s+/g, " ").slice(0, 40))}"`);
   let text = `On ${day} we talked: ${parts.join(", ")}.`;
   while (Buffer.byteLength(text) > TRACE_MAX_BYTES && parts.length > 1) { parts.pop(); text = `On ${day} we talked: ${parts.join(", ")}.`; }
   if (Buffer.byteLength(text) > TRACE_MAX_BYTES) text = Buffer.from(text).subarray(0, TRACE_MAX_BYTES - 1).toString("utf8").replace(/�+$/, "") + ".";
+  // titles are masked after their cut (a cut can turn "Sample" into "Sam"); the whole text is checked again after its own cut
+  if (holdsForgottenPhrase(db, o.botId, text)) return { written: false, reason: "forgotten-phrase" };
   // the last handles of the day in thread order, each thread's in time order: the tail of every thread's bounded tail
   const handles = o.byThread.flatMap(t => t.lastHandles.slice(-EPISODE_MAX_HANDLES)).slice(-EPISODE_MAX_HANDLES).map(handleOf);
   const first = o.byThread.find(t => t.count > 0)!;

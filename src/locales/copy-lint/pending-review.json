@@ -1,5 +1,14 @@
 {
   "version": 1,
   "note": "Strings waiting for a review record. Must be empty at the release cut (scripts/copy-pending-check.mjs).",
-  "strings": {}
+  "strings": {
+    "de:memoryReview.forgetNote": "99c8964012087e6bd349b8272aeac7ef79f9220a0bea0d5545ca7556ff2883a9",
+    "en:memoryReview.forgetNote": "5de4843ade4f50e3d6eb9d06eb4ae9574e0c1185382d0bd5748e1b77a8ba4fa1",
+    "es:memoryReview.forgetNote": "03e0fe225c1477710234f36d1e5616d4da7073612703114fe8a55056698270e7",
+    "fr:memoryReview.forgetNote": "a79f74cebbede6958109af0841edae608211594a01741cfe999e87c6fb0f38f3",
+    "hi:memoryReview.forgetNote": "d7cdb0a0ff249e7610569dcb68b8d14c38eade47e832cb8f411e327d8eef3fb7",
+    "ja:memoryReview.forgetNote": "617c01c519f93e12a55957022667b9be4b0bf66f9513d358c4f48f87f3cfc2fc",
+    "pt-br:memoryReview.forgetNote": "a3573706fc7f01de6a636f991a7204b80934a175c535517321b69dd161c5b400",
+    "zh:memoryReview.forgetNote": "0bdd5fa898b668c474fdae71ca50fcc2a485179f11118550d79141ba441c31ff"
+  }
 }

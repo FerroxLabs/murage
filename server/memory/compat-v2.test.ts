@@ -22,7 +22,6 @@ import { inspectInstallationDatabase, snapshotInstallationDatabase } from "../in
 import { isInboxProjectionObject } from "../inbox.ts";
 import { downgradeInstallationMemorySchema } from "../installation-memory-downgrade.ts";
 import { restoreInstallation } from "../installation-restore.ts";
-import { stopSearchIndex } from "../message-search-index.ts";
 import { stopWalMaintenance } from "../wal-maintenance.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { ownerMemoryTicket } from "./authority.ts";
@@ -67,7 +66,7 @@ it("G-COMPAT: V2 migration and retention leave sqlite_schema text-equal and the 
   // other object is text-equal, and the projection the source holds is not in the copy.
   const outsideProjection = JSON.stringify((JSON.parse(before) as Array<{ type: string; name: string; tbl_name: string }>).filter(row => !isInboxProjectionObject(row)));
   expect(outsideProjection).not.toBe(before);
-  closeDatabase(); resetMigrationV2ForTests();
+  await offline();
   const backup = join(DATA_DIR, "..", `compat-backup-${process.pid}.db`);
   await snapshotInstallationDatabase(DATA_DIR, backup);
   const restored = new DatabaseSync(backup);
@@ -90,8 +89,7 @@ const memorySchemaRows = (file: string | DatabaseSync) => {
 /** The installation offline as the entry points require it: workers joined, the log folded. */
 async function offline() {
   database().exec("PRAGMA wal_checkpoint(TRUNCATE)");
-  closeDatabase(); resetMigrationV2ForTests();
-  await stopSearchIndex(); await stopWalMaintenance();
+  closeDatabase(); resetMigrationV2ForTests(); await stopWalMaintenance();
 }
 
 it("G-COMPAT (3): the real backup archive, restore preparation, review/activation and installation downgrade entry points accept the V2 file", async () => {

@@ -122,6 +122,60 @@ test(classicScrollbar ? 'sidebar roster readability with Ubuntu 12px scrollbar' 
   await page.screenshot({path:testInfo.outputPath('sidebar-phone.png')});
 });
 }
+const longBotName='Senior Regional Market Research and Competitive Analysis Specialist';
+const longGroupName='Quarterly research planning room for the regional analysis team';
+async function openLongNameRoster(page:import('@playwright/test').Page,working=false){
+  await page.setViewportSize({width:1280,height:900});
+  await page.addInitScript(()=>localStorage.setItem('murage.sidebarDensity','comfortable'));
+  await page.route('**/api/config',route=>route.fulfill({json:{features:{}}}));
+  await page.route('**/api/desktop-secret',route=>route.fulfill({json:{secret:'fixture-secret'}}));
+  await page.goto(`${origin}/__hide`);
+  await page.evaluate(()=>document.fonts.ready);
+  await expect(page.getByText('Fixture Chief',{exact:true})).toBeVisible();
+  await page.evaluate(({botName,groupName,working})=>{
+    const fixture=(window as any).fixtureStore;
+    const base=(window as any).fixtureBot;
+    fixture.state.bots=[base,{...base,id:'long',name:botName,chiefOfStaff:false,chiefScope:undefined,section:'Research',...(working?{busy:true,activity:'working'}:{})}];
+    fixture.state.groups=[{id:'room',name:groupName,memberIds:['long'],messages:[],createdAt:Date.now()}];
+    fixture.dispatch({type:'fixtureRoster',bots:fixture.state.bots,groups:fixture.state.groups});
+  },{botName:longBotName,groupName:longGroupName,working});
+}
+// The names really are clipped at this width; without a hover title the owner
+// has no way to read the rest.
+const expectClipped=async(text:import('@playwright/test').Locator)=>{
+  await expect(text).toBeVisible();
+  expect(await text.evaluate(element=>element.scrollWidth>element.clientWidth),'the fixture name must be wider than its column').toBe(true);
+};
+test('a clipped bot name shows the full name on hover, over the name and over the rest of the row',async({page})=>{
+  test.setTimeout(60000);
+  await openLongNameRoster(page);
+  const botText=page.getByText(longBotName,{exact:true});
+  await expectClipped(botText);
+  // Over the name: the nearest title is the name's own (it used to read only "Double-click to rename").
+  expect(await botText.evaluate(element=>element.closest('[title]')?.getAttribute('title')??null),'bot name hover title').toContain(longBotName);
+});
+test('a clipped bot row shows the full name on hover over its avatar and preview too',async({page})=>{
+  test.setTimeout(60000);
+  await openLongNameRoster(page);
+  await expectClipped(page.getByText(longBotName,{exact:true}));
+  // The row wrapper's title is what the pointer is over outside the name.
+  expect(await page.locator('[data-sidebar-bot-row="long"]').evaluate(element=>element.parentElement?.getAttribute('title')??null),'bot row wrapper hover title').toBe(longBotName);
+});
+test('a clipped working bot row keeps the full name in its hover title beside the task line',async({page})=>{
+  test.setTimeout(60000);
+  await openLongNameRoster(page,true);
+  await expectClipped(page.getByText(longBotName,{exact:true}));
+  const title=await page.locator('[data-sidebar-bot-row="long"]').evaluate(element=>element.parentElement?.getAttribute('title')??null);
+  expect(title,'working bot row wrapper hover title').toContain(longBotName);
+  expect(title,'working bot row wrapper hover title keeps the task line').toContain('Working');
+});
+test('a clipped room name shows the full name on hover',async({page})=>{
+  test.setTimeout(60000);
+  await openLongNameRoster(page);
+  const groupText=page.getByText(longGroupName,{exact:true});
+  await expectClipped(groupText);
+  expect(await groupText.evaluate(element=>element.closest('[title]')?.getAttribute('title')??null),'room row hover title').toContain(longGroupName);
+});
 test('hide and restore the last Chief without archiving or changing the selected conversation',async({page},testInfo)=>{
   await page.setViewportSize({width:390,height:844});
   await page.route('**/api/config',route=>route.fulfill({json:{features:{}}}));

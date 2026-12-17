@@ -22,7 +22,6 @@ import { bindConsumingTurn, emitConsumingTurnResponse, registerConsumingDescript
 import { ownerMemoryTicket } from "./authority.ts";
 import { memoryAccess, reconcileMemoryRoster, type MemoryRoster } from "./policy.ts";
 import { commitMemoryImport, previewMemoryImport, syncTrackedMemoryImports } from "./import.ts";
-import { maintainRecallViewSlice, prepareRecallContextSync } from "./recall-view.ts";
 import { buildMemoryBundle } from "./bundle.ts";
 import { MemoryDispatchReceipt } from "./dispatch.ts";
 import { searchMemory } from "./search.ts";
@@ -70,12 +69,12 @@ function routineWrites(text: string) {
   database().exec("UPDATE memory_scope_bindings SET intent=json_set(intent,'$.checkedAt',0) WHERE subject_id='notebook-link'");
   syncTrackedMemoryImports(roster);
 }
+const notebookRevision = () => Number(database().prepare(`SELECT revision FROM memory_sources
+  WHERE id=(SELECT replace(id,'notebook-link:','') FROM memory_scope_bindings WHERE subject_id='notebook-link' AND json_extract(intent,'$.selection.botId')='a')`).get()?.revision);
 function access(bot = "a", thread = "thread-a") {
   const registry = new InternalCapabilities(), generation = registry.begin(bot, thread);
   const token = registry.mint({ botId: bot, threadId: thread, generation, depth: 0, kind: "memory", skillAuthoring: false });
-  prepareRecallContextSync(bot, thread, roster);
   const a = memoryAccess(registry, registry.resolve(`Bearer ${token}`)!, () => roster);
-  while (!maintainRecallViewSlice(a.view)) { /* the recall view is built before the turn */ }
   return a;
 }
 const chunkOf = (index: number) => database().prepare("SELECT id,version,state FROM memory_records WHERE id LIKE ? ORDER BY version").all(`%:chunk:${index}`) as Array<{ id: string; version: number; state: string }>;
@@ -154,8 +153,11 @@ it("C5-1 delegation setup: a hand-off's turn sets up after a routine's count=0 r
   const w = await turnOf("b", "thread-b", DELEGATED, LANTERN, "session-b");
   try {
     expect(w.bundle.recordVersions).toEqual([{ id: lantern().id, version: lantern().version }]);
+    const previous = notebookRevision();
     routineWrites(stamped(19).join("\n"));
-    expect(importLines()).toEqual(["memory receipts revoked scope=records cause=import count=0"]);
+    expect(notebookRevision()).toBe(previous + 1);
+    // b9474936e9 silenced a zero-count revoke; a successful import still replaces the changed chunk.
+    expect(importLines()).toEqual([]);
     const failed = caught(() => w.setUp());
     expect(failed === undefined ? "set up" : `${(failed as Error).message} ${JSON.stringify(fenceOf(failed))}`).toBe("set up");
     expect(refused()).toEqual([]);
@@ -182,8 +184,10 @@ it("C5-2 finished reply: a running hand-off that looks memory up after the count
     expect(w.reply()).toHaveBeenCalledTimes(1);
     holdLedgerLock();
     minuteSpent();
+    const previous = notebookRevision();
     for (const day of [19, 20, 21]) routineWrites(stamped(day).join("\n"));
-    expect(importLines()).toEqual(Array.from({ length: 3 }, () => "memory receipts revoked scope=records cause=import count=0"));
+    expect(notebookRevision()).toBe(previous + 3);
+    expect(importLines()).toEqual([]);
     const early = caught(() => w.reply());
     expect(early === undefined ? "delivered" : `${(early as Error).message} ${JSON.stringify(fenceOf(early))}`).toBe("delivered");
     const looked = await caughtAsync(() => w.lookup(LANTERN));
@@ -215,13 +219,10 @@ it("C5-3 control (fail closed kept): a re-import of the chunk a running turn WAS
   } finally { shown.close(); }
 });
 
-// MEMORY V2 lane C changed one step of this on purpose. Design 4.3 V13: "Owner roots always walk inline up to the inline cap, whatever the
-// minute holds (F31)" (cause5's floor "is kept and generalised by V8, V13, V15": INLINE_FLOOR is a meter now, no longer the condition), so
-// a re-import after the floor's rows no longer waits as a job: it walks at its commit like the first, and is charged like the first. What
-// bounds a commit's walk now is the inline cap itself (576 rows, 8 ms; V3: "A walk that does not fit stays queued exactly as today, window
-// open"), so the "waits as a job with its window, memory withheld under it" half is kept on that bound: the same second re-import, its
-// walk with none of its 8 ms left, leaves the same job and the same windows the spent floor left before.
-it("C5-5 the floor is bounded and charged: past the inline cap the next revoke waits as a job with its window, as before", async () => {
+// DESIGN-REVOKE-SIMPLE-1026 (D-1, D-2, P1-P3; ported by 1cc736932d2) deletes the walk, its floor, inline cap and job windows. C5-5..7 keep
+// their scenarios and assert SIMPLE's guarantee there (MAIN-RULING on q1026-fpfixC Q2): a re-import finishes inside its commit whatever the
+// minute, the floor or the inline deadline hold, and nothing reads "checking". The forgotten-words guard of this file stays C5-3 (unchanged).
+it("C5-5 no floor, cap or inline deadline leaves a job or a window: the worker keeps its memory and the replaced chunk is superseded", async () => {
   seed(lines.join("\n")); seedWorker();
   const shown = await turnOf("a", "thread-a", OWNER, LAST, "session-a");
   shown.reply(); shown.close();
@@ -230,28 +231,27 @@ it("C5-5 the floor is bounded and charged: past the inline cap the next revoke w
   INLINE_FLOOR.changesPerMinute = 1;
   let now = 9_000_000;
   setRevokeBudgetClock(() => now);
-  const before = revokeBytesWritten();
+  // bot a's own chunk 0 (bot b's notebook has a chunk 0 too)
+  const ownChunk0 = chunkOf(LAST)[0]!.id.replace(/:chunk:\d+$/, ":chunk:0");
+  const ownActive = () => { const row = database().prepare("SELECT id,version FROM memory_records WHERE id=? AND state='active'").get(ownChunk0)!; return { id: String(row.id), version: Number(row.version) }; };
+  const old = ownActive();
   routineWrites(stamped(19).join("\n"));
-  // the first walk ran under the floor, and what it changed is in the minute's ledger like any other slice
   expect({ activeJobs: activeJobs(), windows: windows() }).toEqual({ activeJobs: 0, windows: 0 });
-  expect(revokeBytesWritten()).toBeGreaterThan(before);
-  // past the inline cap (was: past the floor's rows a minute) the next revoke waits as a job with its window
+  // the inline deadline gone (was: the next revoke waited as a job with its window): still no job, no window
   INLINE_REVOCATION.ms = Number.MIN_VALUE;
   try { routineWrites(stamped(20).join("\n")); } finally { INLINE_REVOCATION.ms = inlineMs; }
-  expect({ activeJobs: activeJobs(), windows: windows() }).toEqual({ activeJobs: 1, windows: 2 });
-  // under that window the worker's own memory stays withheld from its turn (fail closed, as before the floor)
+  expect({ activeJobs: activeJobs(), windows: windows() }).toEqual({ activeJobs: 0, windows: 0 });
+  // P2: the worker's own memory is not withheld by another bot's re-import
   const w = await turnOf("b", "thread-b", DELEGATED, LANTERN, "session-b");
-  try { expect(w.bundle.recordVersions).toEqual([]); } finally { w.close(); }
-  // V13: in the same minute, the floor's rows long spent, the next count=0 re-import still walks at its commit and is charged (before: it
-  // waited as a second job until the floor had room a minute later); the earlier job still waits for the runner
-  const charged = revokeBytesWritten();
+  try { expect(w.bundle.recordVersions).toEqual([{ id: lantern().id, version: lantern().version }]); } finally { w.close(); }
+  // the same minute and a minute later, likewise
   routineWrites(stamped(21).join("\n"));
-  expect(activeJobs()).toBe(1);
-  expect(revokeBytesWritten()).toBeGreaterThan(charged);
-  // and a minute later likewise, as before
   now += 61_000;
   routineWrites(stamped(22).join("\n"));
-  expect(activeJobs()).toBe(1);
+  expect({ activeJobs: activeJobs(), windows: windows() }).toEqual({ activeJobs: 0, windows: 0 });
+  // the replaced chunk's old version is no longer current (C5-3 keeps the receipt of a turn shown a replaced chunk fail closed)
+  expect(ownActive().version).toBeGreaterThan(old.version);
+  expect(chunkOf(0).find(row => row.id === old.id && row.version === old.version)?.state).toBe("superseded");
 });
 
 // ---- r2 (Astra, cause5 4ae3fb12c5): finished job rows are global. A targeted completion leaves its finished row to the runner
@@ -275,7 +275,7 @@ function reimportOverBacklog(day: number) {
   return { revokes, pruned: had + revokes - finished(), charged: Math.round((revokeBytesWritten() - bytes) / revokeCostPerChange(db)) };
 }
 
-it("C5-6 the floored walk removes finished rows a page at a time: a 1000-row backlog is not deleted in the owner's commit", async () => {
+it("C5-6 the owner's commit leaves a 1000-row finished backlog alone: a re-import writes for its own targets only", async () => {
   seed(lines.join("\n"));
   // a receipt exists, as in C5-1: the re-import commits its write-time revoke
   const shown = await turnOf("a", "thread-a", OWNER, LAST, "session-a");
@@ -286,25 +286,21 @@ it("C5-6 the floored walk removes finished rows a page at a time: a 1000-row bac
   setRevokeBudgetClock(() => now);
   finishedBacklog(1000);
   const first = reimportOverBacklog(19);
-  // the walk itself still finishes at its commit (the cause5 fix is kept)
-  expect(importLines()).toEqual(["memory receipts revoked scope=records cause=import count=0"]);
+  expect(importLines()).toEqual([]);
   expect({ activeJobs: activeJobs(), windows: windows() }).toEqual({ activeJobs: 0, windows: 0 });
+  // P3: O(targets named); the backlog is never deleted in the owner's commit, and nothing walks it later
   expect(first.revokes).toBeGreaterThan(0);
-  // a page for each finished revoke, never the backlog; and the commit stays inside one floored slice for each of its revokes
-  expect(first.pruned).toBeGreaterThan(0);
-  expect(first.pruned).toBeLessThanOrEqual(first.revokes * INLINE_PRUNE.rows);
+  expect(first.pruned).toBe(0);
   expect(first.charged).toBeLessThanOrEqual(first.revokes * SLICE_CEILING);
-  expect(finished()).toBeGreaterThanOrEqual(1000 - first.revokes * INLINE_PRUNE.rows);
-  // batched: the next minute's re-import takes the next page
   now += 61_000;
-  const left = finished(), second = reimportOverBacklog(20);
-  expect(activeJobs()).toBe(0);
-  expect(second.pruned).toBeGreaterThan(0);
-  expect(second.pruned).toBeLessThanOrEqual(second.revokes * INLINE_PRUNE.rows);
-  expect(finished()).toBeLessThan(left);
+  const second = reimportOverBacklog(20);
+  expect({ activeJobs: activeJobs(), windows: windows() }).toEqual({ activeJobs: 0, windows: 0 });
+  expect(second.revokes).toBeGreaterThan(0);
+  expect(second.pruned).toBe(0);
+  expect(finished()).toBeGreaterThanOrEqual(1000);
 });
 
-it("C5-7 the page is inside the slice's write cap: a page larger than the cap removes only what the cap and its reserve have left", async () => {
+it("C5-7 a prune page larger than the slice's cap still deletes nothing of the backlog in the owner's commit", async () => {
   seed(lines.join("\n"));
   const shown = await turnOf("a", "thread-a", OWNER, LAST, "session-a");
   shown.reply(); shown.close();
@@ -316,9 +312,9 @@ it("C5-7 the page is inside the slice's write cap: a page larger than the cap re
   const one = reimportOverBacklog(19);
   expect({ activeJobs: activeJobs(), windows: windows() }).toEqual({ activeJobs: 0, windows: 0 });
   expect(one.revokes).toBeGreaterThan(0);
-  expect(one.pruned).toBeGreaterThan(0);
+  expect(one.pruned).toBe(0);
   expect(one.charged).toBeLessThanOrEqual(one.revokes * SLICE_CEILING);
-  expect(finished()).toBeGreaterThanOrEqual(1000 - one.revokes * SLICE_CEILING);
+  expect(finished()).toBeGreaterThanOrEqual(1000);
 });
 
 it("C5-4 control: the held ledger lock alone refuses no turn and no reply (it is counted, and nothing in the memory fence reads it)", async () => {

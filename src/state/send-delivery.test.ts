@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as draftsModule from "../lib/drafts";
 import { busyRetriesFor, busyRetryDelayMs, createOutbox, deliverEdit, EDIT_DEADLINE_MS, createSendDelivery, isBusyRefusal, isDatabaseBusyAnswer, isDefinitiveFailure, retryWhileBusy, MAX_OUTBOX_ENTRIES, OUTBOX_GIVE_UP_MS, type OutboxEntry } from "./send-delivery";
 
 /** localStorage stand-in that outlives a simulated renderer reload. */
@@ -13,9 +14,12 @@ function fakeStorage() {
   };
 }
 
+beforeEach(() => { vi.stubGlobal("localStorage", fakeStorage()); });
+afterEach(() => vi.unstubAllGlobals());
+
 const entry = (sendId: string, over: Partial<OutboxEntry> = {}): OutboxEntry => ({
   sendId, kind: "bot", botId: "b1", threadId: "t1", text: `words ${sendId}`, at: 1_000, attempts: 0,
-  draft: { draftId: "bot:b1:t1", attemptId: `a-${sendId}`, text: `words ${sendId}`, requestText: `words ${sendId}`, attachments: [] },
+  account: "owner", draft: { draftId: "owner:bot:b1:t1", attemptId: `a-${sendId}`, text: `words ${sendId}`, requestText: `words ${sendId}`, attachments: [] },
   ...over,
 });
 
@@ -23,7 +27,7 @@ const entry = (sendId: string, over: Partial<OutboxEntry> = {}): OutboxEntry => 
 function renderer(storage: ReturnType<typeof fakeStorage>, post: (e: OutboxEntry) => Promise<any>, clock = { now: 2_000 }) {
   const log = { sending: [] as string[], settled: [] as string[], receipts: [] as string[], recovered: [] as string[], timers: [] as Array<() => void> };
   const delivery = createSendDelivery({
-    outbox: createOutbox(storage),
+    outbox: createOutbox(storage, undefined, () => "owner"),
     post,
     now: () => clock.now,
     setTimer: (fn) => { log.timers.push(fn); return 0; },
@@ -32,14 +36,14 @@ function renderer(storage: ReturnType<typeof fakeStorage>, post: (e: OutboxEntry
     receipt: (e) => log.receipts.push(e.sendId),
     recover: (e) => log.recovered.push(e.sendId),
   });
-  return { delivery, log, outbox: createOutbox(storage), clock };
+  return { delivery, log, outbox: createOutbox(storage, undefined, () => "owner"), clock };
 }
 
 describe("send outbox", () => {
   it("is written before the post starts and before anything else can clear the composer", async () => {
     const storage = fakeStorage();
     let outboxAtPost: string[] = [];
-    const r = renderer(storage, async () => { outboxAtPost = createOutbox(storage).list().map((x) => x.sendId); return { ok: true }; });
+    const r = renderer(storage, async () => { outboxAtPost = createOutbox(storage, undefined, () => "owner").list().map((x) => x.sendId); return { ok: true }; });
     await r.delivery.submit(entry("s1"));
     expect(outboxAtPost).toEqual(["s1"]);
     expect(r.log.sending).toEqual(["s1"]);
@@ -49,7 +53,7 @@ describe("send outbox", () => {
     const storage = fakeStorage();
     const r = renderer(storage, async () => ({ ok: true, queued: true, queueId: "q1" }));
     await r.delivery.submit(entry("s1"));
-    expect(createOutbox(storage).list()).toEqual([]);
+    expect(createOutbox(storage, undefined, () => "owner").list()).toEqual([]);
     expect(r.log.receipts).toEqual(["s1"]);
     expect(r.log.settled).toEqual(["s1"]);
   });
@@ -69,7 +73,7 @@ describe("send outbox", () => {
     expect(posts).toEqual(["s9"]);
     expect(second.log.sending).toEqual(["s9"]);
     expect(second.log.recovered).toEqual([]);
-    expect(createOutbox(storage).list()).toEqual([]);
+    expect(createOutbox(storage, undefined, () => "owner").list()).toEqual([]);
   });
 
   it("reload plus server restart: the server lost the request, the same sendId is posted again and runs once", async () => {
@@ -87,7 +91,7 @@ describe("send outbox", () => {
 
   it("drops what the server already holds: a message with that sendId, or a queued record", async () => {
     const storage = fakeStorage();
-    const seed = createOutbox(storage);
+    const seed = createOutbox(storage, undefined, () => "owner");
     seed.add(entry("landed"));
     seed.add(entry("queued"));
     seed.add(entry("missing"));
@@ -105,7 +109,7 @@ describe("send outbox", () => {
     const refused = renderer(storage, async () => { throw Object.assign(new Error("too big"), { status: 413 }); });
     await refused.delivery.submit(entry("s3", { draft: undefined }));
     expect(refused.log.recovered).toEqual(["s3"]);
-    expect(createOutbox(storage).list()).toEqual([]);
+    expect(createOutbox(storage, undefined, () => "owner").list()).toEqual([]);
   });
 
   it("a dropped connection or a server error keeps the words, keeps the line on screen and tries again with the same sendId", async () => {
@@ -120,7 +124,7 @@ describe("send outbox", () => {
     });
     await r.delivery.submit(entry("s4"));
     expect(r.log.recovered).toEqual([]);
-    expect(createOutbox(storage).list()).toHaveLength(1);
+    expect(createOutbox(storage, undefined, () => "owner").list()).toHaveLength(1);
     expect(r.log.settled).toEqual([]);
     r.log.timers.shift()!();
     await new Promise((x) => setTimeout(x, 0));
@@ -128,7 +132,7 @@ describe("send outbox", () => {
     await new Promise((x) => setTimeout(x, 0));
     expect(sendIds).toEqual(["s4", "s4", "s4"]);
     expect(r.log.receipts).toEqual(["s4"]);
-    expect(createOutbox(storage).list()).toEqual([]);
+    expect(createOutbox(storage, undefined, () => "owner").list()).toEqual([]);
   });
 
   it("after the give-up window with no answer the words go back to the person (a resend reuses the same sendId)", async () => {
@@ -141,7 +145,7 @@ describe("send outbox", () => {
     r.log.timers.shift()!();
     await new Promise((x) => setTimeout(x, 0));
     expect(r.log.recovered).toEqual(["s5"]);
-    expect(createOutbox(storage).list()).toEqual([]);
+    expect(createOutbox(storage, undefined, () => "owner").list()).toEqual([]);
   });
 
   it("classifies refusals: only a meant 4xx is definitive", () => {
@@ -169,7 +173,7 @@ describe("send outbox", () => {
     let first = true;
     const log = { timers: [] as Array<() => void>, receipts: [] as string[] };
     const delivery = createSendDelivery({
-      outbox: createOutbox(undefined),
+      outbox: createOutbox(undefined, undefined, () => "owner"),
       post: async (e) => { posts.push(e.sendId); if (first) { first = false; throw new TypeError("offline"); } return { ok: true }; },
       now: () => 2_000,
       setTimer: (fn) => { log.timers.push(fn); return 0; },
@@ -186,13 +190,13 @@ describe("send outbox", () => {
 
   it("never evicts an unresolved send: past the cap a new send is refused and the old ones all stay", async () => {
     const storage = fakeStorage();
-    const outbox = createOutbox(storage);
+    const outbox = createOutbox(storage, undefined, () => "owner");
     for (let i = 0; i < MAX_OUTBOX_ENTRIES; i++) expect(outbox.add(entry(`e${i}`))).toBe("ok");
     expect(outbox.add(entry("overflow"))).toBe("full");
     expect(outbox.list()).toHaveLength(MAX_OUTBOX_ENTRIES);
     expect(outbox.has("e0")).toBe(true);
     expect(outbox.has("overflow")).toBe(false);
-    expect(createOutbox(storage).list()).toHaveLength(MAX_OUTBOX_ENTRIES);
+    expect(createOutbox(storage, undefined, () => "owner").list()).toHaveLength(MAX_OUTBOX_ENTRIES);
     // re-adding an entry it already holds is not growth
     expect(outbox.add(entry("e0"))).toBe("ok");
     // a resolved one frees room
@@ -202,14 +206,14 @@ describe("send outbox", () => {
 
   it("a full outbox hands the new send back to the composer instead of posting it", async () => {
     const storage = fakeStorage();
-    const seed = createOutbox(storage);
+    const seed = createOutbox(storage, undefined, () => "owner");
     for (let i = 0; i < MAX_OUTBOX_ENTRIES; i++) seed.add(entry(`e${i}`));
     const post = vi.fn(async () => ({ ok: true }));
     const r = renderer(storage, post);
     await r.delivery.submit(entry("new"));
     expect(post).not.toHaveBeenCalled();
     expect(r.log.recovered).toEqual(["new"]);
-    expect(createOutbox(storage).has("e0")).toBe(true);
+    expect(createOutbox(storage, undefined, () => "owner").has("e0")).toBe(true);
   });
 
   it("a POST that never settles is abandoned by its own clock and retried with the same sendId", async () => {
@@ -219,7 +223,7 @@ describe("send outbox", () => {
     const sendIds: string[] = [];
     const log = { timers: [] as Array<() => void>, recovered: [] as string[] };
     const delivery = createSendDelivery({
-      outbox: createOutbox(storage),
+      outbox: createOutbox(storage, undefined, () => "owner"),
       post: (e, signal) => { sendIds.push(e.sendId); if (signal) signals.push(signal); return new Promise(() => {}); },
       now: () => 2_000,
       setTimer: (fn) => { log.timers.push(fn); return 0; },
@@ -234,7 +238,7 @@ describe("send outbox", () => {
     expect(signals[0]!.aborted).toBe(true);
     expect(delivery.inFlight("h1")).toBe(false);
     expect(log.recovered).toEqual([]);
-    expect(createOutbox(storage).list()).toHaveLength(1);
+    expect(createOutbox(storage, undefined, () => "owner").list()).toHaveLength(1);
     expect(log.timers).toHaveLength(1); // a retry is scheduled
     log.timers.shift()!();
     await new Promise((x) => setTimeout(x, 0));
@@ -248,7 +252,7 @@ describe("send outbox", () => {
     const timers: Array<() => void> = [];
     const failed: Array<{ sendId: string; text: string }> = [];
     const delivery = createSendDelivery({
-      outbox: createOutbox(storage),
+      outbox: createOutbox(storage, undefined, () => "owner"),
       post: () => new Promise(() => {}),
       now: () => clock.now,
       setTimer: (fn) => { timers.push(fn); return 0; },
@@ -261,7 +265,7 @@ describe("send outbox", () => {
     fires[0]!();
     await first;
     expect(failed).toEqual([{ sendId: "h2", text: "words h2" }]);
-    expect(createOutbox(storage).list()).toEqual([]);
+    expect(createOutbox(storage, undefined, () => "owner").list()).toEqual([]);
     expect(timers).toHaveLength(0);
   });
 });
@@ -277,7 +281,7 @@ describe("r5: a reconnect that finds the accepted send runs the acknowledgement"
     // the server HAD accepted it; hydration shows its line
     r.delivery.reconcile({ messageSendIds: new Set(["lost-ack"]), pendingSendIds: new Set() });
     expect(acknowledged).toHaveBeenCalledTimes(1);
-    expect(createOutbox(storage).has("lost-ack")).toBe(false);
+    expect(createOutbox(storage, undefined, () => "owner").has("lost-ack")).toBe(false);
     expect(r.log.settled).toContain("lost-ack");
     // the scheduled retry finds nothing left to send
     for (const timer of r.log.timers.splice(0)) timer();
@@ -308,7 +312,7 @@ describe("r5: a reconnect that finds the accepted send runs the acknowledgement"
       vi.stubGlobal("window", new EventTarget());
       vi.stubGlobal("localStorage", storage);
       vi.stubGlobal("navigator", { locks });
-      return import("../lib/drafts");
+      const mod = await import("../lib/drafts"); mod.setDraftSubject("owner"); return mod;
     };
     const D = "bot:b1:t1";
     const drafts = await open();
@@ -316,7 +320,7 @@ describe("r5: a reconnect that finds the accepted send runs the acknowledgement"
     await new Promise((x) => setTimeout(x, 0));
     const begun = await drafts.beginDraftSend(D, { text: "reload words", att: [], mode: "chat" }, (sendId, content) => ({ sendId, kind: "bot", botId: "b1", threadId: "t1", text: content.text, at: Date.now(), attempts: 0 }));
     if (!begun.ok) throw new Error(begun.reason);
-    return { storage, begun, reload: open, record: () => JSON.parse(values.get(`murage-draft:${D}`) ?? "null") };
+    return { storage, begun, reload: open, record: () => JSON.parse(values.get(`murage-dr2:owner:${D}`) ?? "null") };
   };
 
   it("after a reload (no composer hook), reconcile settles the draft record that holds the send as acked, on disk (A8)", async () => {
@@ -324,7 +328,7 @@ describe("r5: a reconnect that finds the accepted send runs the acknowledgement"
     const fresh = await disk.reload();
     const post = vi.fn();
     const second = createSendDelivery({
-      outbox: createOutbox(disk.storage, fresh.draftJournal), post, now: () => Date.now(), setTimer: () => 0,
+      outbox: createOutbox(disk.storage, fresh.draftJournal, () => "owner"), post, now: () => Date.now(), setTimer: () => 0,
       showSending: () => {}, settleSending: () => {}, receipt: () => {}, recover: () => {},
     });
     second.reconcile({ messageSendIds: new Set([disk.begun.sendId]), pendingSendIds: new Set() });
@@ -338,7 +342,7 @@ describe("r5: a reconnect that finds the accepted send runs the acknowledgement"
     const ok = await recordsOnDisk();
     const recovered: string[] = [];
     const second = createSendDelivery({
-      outbox: createOutbox(ok.storage, (await ok.reload()).draftJournal), post: async () => ({ ok: true }), now: () => Date.now(), setTimer: () => 0,
+      outbox: createOutbox(ok.storage, (await ok.reload()).draftJournal, () => "owner"), post: async () => ({ ok: true }), now: () => Date.now(), setTimer: () => 0,
       showSending: () => {}, settleSending: () => {}, receipt: () => {}, recover: (e) => recovered.push(e.sendId),
     });
     second.reconcile({ messageSendIds: new Set(), pendingSendIds: new Set() });
@@ -346,7 +350,7 @@ describe("r5: a reconnect that finds the accepted send runs the acknowledgement"
     expect(ok.record().out).toBeUndefined();
     const refused = await recordsOnDisk();
     const third = createSendDelivery({
-      outbox: createOutbox(refused.storage, (await refused.reload()).draftJournal), post: async () => { throw Object.assign(new Error("too large"), { status: 413 }); }, now: () => Date.now(), setTimer: () => 0,
+      outbox: createOutbox(refused.storage, (await refused.reload()).draftJournal, () => "owner"), post: async () => { throw Object.assign(new Error("too large"), { status: 413 }); }, now: () => Date.now(), setTimer: () => 0,
       showSending: () => {}, settleSending: () => {}, receipt: () => {}, recover: (e) => recovered.push(e.sendId),
     });
     third.reconcile({ messageSendIds: new Set(), pendingSendIds: new Set() });
@@ -378,7 +382,7 @@ describe("r8: the refused chip is the one surface for a send id", () => {
     await held.delivery.submit(entry("send-r8-0000000000000002"));
     expect(held.outbox.has("send-r8-0000000000000002")).toBe(true);
     held.delivery.forget("send-r8-0000000000000002");
-    expect(createOutbox(storage).has("send-r8-0000000000000002")).toBe(false);
+    expect(createOutbox(storage, undefined, () => "owner").has("send-r8-0000000000000002")).toBe(false);
   });
 });
 
@@ -388,7 +392,7 @@ describe("r9: one resolution of a send id against a server refusal", () => {
     const released: string[] = [];
     const failed: string[] = [];
     const delivery = createSendDelivery({
-      outbox: createOutbox(storage),
+      outbox: createOutbox(storage, undefined, () => "owner"),
       post: async () => { throw Object.assign(new Error("busy"), { status: 503 }); },
       now: () => 2_000,
       setTimer: () => 0,
@@ -403,7 +407,7 @@ describe("r9: one resolution of a send id against a server refusal", () => {
     delivery.resolveRefused("send-r9-0000000000000001");
     expect(failed).toEqual(["send-r9-0000000000000001"]);
     expect(released).toEqual(["send-r9-0000000000000001"]);
-    expect(createOutbox(storage).has("send-r9-0000000000000001")).toBe(false);
+    expect(createOutbox(storage, undefined, () => "owner").has("send-r9-0000000000000001")).toBe(false);
   });
 
   it("a refusal recorded while the POST is in flight stops the automatic retry after a 503", async () => {
@@ -413,7 +417,7 @@ describe("r9: one resolution of a send id against a server refusal", () => {
     let fail: () => void = () => {};
     let posts = 0;
     const delivery = createSendDelivery({
-      outbox: createOutbox(storage),
+      outbox: createOutbox(storage, undefined, () => "owner"),
       post: () => { posts += 1; return new Promise((_, reject) => { fail = () => reject(Object.assign(new Error("busy"), { status: 503 })); }); },
       now: () => 2_000,
       setTimer: (fn) => { timers.push(fn); return 0; },
@@ -430,7 +434,7 @@ describe("r9: one resolution of a send id against a server refusal", () => {
     expect(timers).toHaveLength(0);
     expect(posts).toBe(1);
     expect(released).toEqual(["send-r9-0000000000000002"]);
-    expect(createOutbox(storage).has("send-r9-0000000000000002")).toBe(false);
+    expect(createOutbox(storage, undefined, () => "owner").has("send-r9-0000000000000002")).toBe(false);
     // Send again is a new attempt and posts.
     void delivery.submit(entry("send-r9-0000000000000002"));
     expect(posts).toBe(2);
@@ -441,7 +445,7 @@ describe("r10: same send id submitted while its POST is in flight", () => {
   const make = (storage: ReturnType<typeof fakeStorage>, posts: Array<{ resolve: (v: any) => void; reject: (e: unknown) => void }>) => {
     const released: string[] = [];
     const delivery = createSendDelivery({
-      outbox: createOutbox(storage),
+      outbox: createOutbox(storage, undefined, () => "owner"),
       post: () => new Promise((resolve, reject) => { posts.push({ resolve, reject }); }),
       now: () => 2_000,
       setTimer: () => 0,
@@ -472,7 +476,7 @@ describe("r10: same send id submitted while its POST is in flight", () => {
     posts[1]!.resolve({ ok: true });
     await again;
     expect(log).toEqual(["first-thawed", "retry-receipt"]);
-    expect(createOutbox(storage).has(id)).toBe(false);
+    expect(createOutbox(storage, undefined, () => "owner").has(id)).toBe(false);
     expect(delivery.audit()).toEqual([]);
   });
 
@@ -515,7 +519,7 @@ describe("r10: same send id submitted while its POST is in flight", () => {
     await again;
     expect(posts).toHaveLength(2);
     expect(log).toEqual(["first-thawed", "retry-receipt"]);
-    expect(createOutbox(storage).has(id)).toBe(false);
+    expect(createOutbox(storage, undefined, () => "owner").has(id)).toBe(false);
     expect(delivery.audit()).toEqual([]);
   });
 });
@@ -548,17 +552,17 @@ describe("a busy answer (DATABASE_BUSY, 503 with Retry-After) is retried with th
     let answers = 2;
     const r = renderer(storage, async (e) => { posts.push(e.sendId); if (answers-- > 0) throw busy(); return { ok: true }; });
     await r.delivery.submit(entry("s-busy"));
-    expect(createOutbox(storage).list().map((x) => x.sendId)).toEqual(["s-busy"]); // kept, not dropped
+    expect(createOutbox(storage, undefined, () => "owner").list().map((x) => x.sendId)).toEqual(["s-busy"]); // kept, not dropped
     expect(r.log.recovered).toEqual([]);
     expect(r.log.receipts).toEqual([]);
     expect(r.log.timers).toHaveLength(1);
     r.log.timers.shift()!();
     await new Promise((res) => setTimeout(res, 0));
-    expect(createOutbox(storage).list()).toHaveLength(1);
+    expect(createOutbox(storage, undefined, () => "owner").list()).toHaveLength(1);
     r.log.timers.shift()!();
     await new Promise((res) => setTimeout(res, 0));
     expect(posts).toEqual(["s-busy", "s-busy", "s-busy"]);
-    expect(createOutbox(storage).list()).toEqual([]);
+    expect(createOutbox(storage, undefined, () => "owner").list()).toEqual([]);
     expect(r.log.receipts).toEqual(["s-busy"]);
     expect(r.log.recovered).toEqual([]);
   });
@@ -679,7 +683,7 @@ describe("a busy answer (DATABASE_BUSY, 503 with Retry-After) is retried with th
     expect(store).toContain("{ signal: action.signal });");
     expect(store).toContain("body: JSON.stringify({ text: action.text, threadId, sendId })");
     expect(store).toContain("busyTries: number = busyRetriesFor(init?.method)");
-    expect(store).toContain("return api(path, init, busyTries - 1, reconnectTries);");
+    expect(store).toContain("return api(path, init, busyTries - 1, reconnectTries, stillActive);");
     const chat = readFileSync(new URL("../components/ChatView.tsx", import.meta.url), "utf8");
     // one draft per message, one edit per message in flight, each answer keyed by its own sendId (lib/edit-drafts.test.ts)
     expect(chat).toContain("const next = beginEdit(editDraftStore.get(botId), messageId, text, newSendId());");
@@ -711,7 +715,7 @@ describe('L8 immutable receipt delivery', () => {
   it('UI-INDEX-RELOAD: maintenance retains the exact send beyond the ordinary give-up deadline', async () => {
     const storage = fakeStorage(); const clock = { now: 2000 }; const e = entry('index', { noSteer: true } as any);
     const r = renderer(storage, async () => { throw Object.assign(new Error('indexing'), { status: 503, body: { code: 'turn_index_not_ready', accepted: false, retryAfterMs: 5000 } }); }, clock);
-    await r.delivery.submit(e); clock.now += OUTBOX_GIVE_UP_MS + 1; r.log.timers[0](); await new Promise(resolve => setTimeout(resolve, 0)); expect(createOutbox(storage).list()).toHaveLength(1);
+    await r.delivery.submit(e); clock.now += OUTBOX_GIVE_UP_MS + 1; r.log.timers[0](); await new Promise(resolve => setTimeout(resolve, 0)); expect(createOutbox(storage, undefined, () => "owner").list()).toHaveLength(1);
     const posted = vi.fn(async () => ({ ok: true })); const next = renderer(storage, posted, clock); next.delivery.reconcile({ messageSendIds: new Set(), pendingSendIds: new Set() }); await new Promise(resolve => setTimeout(resolve, 0)); expect(posted).toHaveBeenCalledWith(expect.objectContaining({ sendId: e.sendId, text: e.text, draft: e.draft, noSteer: true }), expect.anything());
   });
 });
@@ -731,4 +735,193 @@ it('F7-COMPOSER-RELOAD: malformed action acknowledgement keeps the durable actio
 it('F7-COMPOSER durable press: storage failure prevents the action request', async () => {
   const storage = fakeStorage(); storage.setItem = () => { throw Error('quota'); }; const post = vi.fn(); const r = renderer(storage, post);
   await r.delivery.submit(entry('new', { draft: undefined, sendAction: { actionId: 'press' } } as any)); expect(post).not.toHaveBeenCalled(); expect(r.log.recovered).toEqual(['new']);
+});
+
+it("a young failed send whose give-up marker cannot be written is removed before restart can POST it", async () => {
+  vi.useFakeTimers();
+  try {
+    const storage = fakeStorage();
+    const acceptWrite = storage.setItem;
+    const account = "one@example.invalid";
+    const kept = {
+      ...entry("young-failed", { draft: undefined, account }),
+      keep: { draftId: "bot:b1:t1", text: "words young-failed" },
+    };
+    const open = (post: (send: OutboxEntry) => Promise<unknown>) => {
+      const deps = {
+        outbox: createOutbox(storage, undefined, () => account),
+        keepWords: () => false,
+        now: () => kept.at + 120_000,
+        setTimer: setTimeout,
+        showSending: () => {},
+        settleSending: () => {},
+        receipt: () => {},
+        recover: () => {},
+        post,
+      };
+      return createSendDelivery(deps);
+    };
+    const first = open(async () => {
+      storage.setItem = () => { throw Error("quota"); };
+      throw Object.assign(new Error("refused"), { status: 400 });
+    });
+    await first.submit(kept);
+    const persistedBeforeRestart = storage.getItem("murage-send-outbox-1026");
+    storage.setItem = acceptWrite;
+    const post = vi.fn(async () => ({ ok: true }));
+    open(post).reconcile({ messageSendIds: new Set(), pendingSendIds: new Set() });
+    await vi.advanceTimersByTimeAsync(0);
+    expect({ requests: post.mock.calls.length, persistedBeforeRestart }).toEqual({ requests: 0, persistedBeforeRestart: null });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each([true, false])("a refused outbox rewrite gives up without a restart POST (remainder write succeeds: %s)", async restoreRemainder => {
+  vi.useFakeTimers();
+  try {
+    const storage = fakeStorage();
+    const acceptWrite = storage.setItem;
+    let account: string | undefined = "one@example.invalid";
+    const otherAccount = "other@example.invalid";
+    const other = {
+      ...entry("unrelated", { draft: undefined, account: otherAccount }),
+      keep: { draftId: "bot:b2:t2", text: "words unrelated" },
+    };
+    createOutbox(storage, undefined, () => otherAccount).add(other);
+    const remove = storage.removeItem;
+    let removed = false;
+    storage.removeItem = key => { remove(key); removed = true; };
+    const kept = {
+      ...entry("young-failed", { draft: undefined, account }),
+      keep: { draftId: "bot:b1:t1", text: "words young-failed" },
+    };
+    let signedOut = false;
+    const allowed = (owner?: string) => owner !== otherAccount || !signedOut;
+    const open = (post: (send: OutboxEntry) => Promise<unknown>) => {
+      const deps = {
+        outbox: createOutbox(storage, undefined, () => account, {
+          allowed, changed: () => {}, lock: async run => run(),
+        }),
+        keepWords: () => false,
+        now: () => kept.at + 120_000,
+        setTimer: setTimeout,
+        showSending: () => {},
+        settleSending: () => {},
+        receipt: () => {},
+        recover: () => {},
+        post,
+      };
+      return { delivery: createSendDelivery(deps), outbox: deps.outbox };
+    };
+    const first = open(async () => {
+      storage.setItem = (key, value) => {
+        if (key === "murage-send-outbox-1026" && !(restoreRemainder && removed)) throw Error("quota");
+        acceptWrite(key, value);
+      };
+      throw Object.assign(new Error("refused"), { status: 400 });
+    });
+    await first.delivery.submit(kept);
+    const durable = createOutbox(storage, undefined, () => otherAccount).list().map(send => send.sendId);
+    account = otherAccount;
+    const inPage = first.outbox.list().map(send => send.sendId);
+    let afterSignOut: string[] | undefined;
+    if (!restoreRemainder) {
+      signedOut = true;
+      // The durable sign-out fence has already removed rows from shared storage.
+      first.delivery.purgeSignedOut?.(allowed);
+      signedOut = false;
+      afterSignOut = first.outbox.list().map(send => send.sendId);
+    }
+    account = kept.account;
+    storage.setItem = acceptWrite;
+    const post = vi.fn(async () => ({ ok: true }));
+    open(post).delivery.reconcile({ messageSendIds: new Set(), pendingSendIds: new Set() });
+    await vi.advanceTimersByTimeAsync(0);
+    expect({ requests: post.mock.calls.length, durable, inPage, afterSignOut }).toEqual({
+      requests: 0, durable: restoreRemainder ? ["unrelated"] : [], inPage: ["unrelated"],
+      afterSignOut: restoreRemainder ? undefined : [],
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each([true, false])("reads again when another tab replaces a row during admission (Web Locks: %s)", async locks => {
+  vi.useFakeTimers();
+  vi.stubGlobal("navigator", locks ? { locks: { request: async <T>(_name: string, run: () => T) => run() } } : {});
+  try {
+    const storage = fakeStorage();
+    const outboxKey = "murage-send-outbox-1026";
+    const account = "one@example.invalid";
+    const sibling = (id: string) => entry(id, { draft: undefined, account: "two@example.invalid" });
+    storage.setItem(outboxKey, JSON.stringify([sibling("dismissed")]));
+    const outbox = createOutbox(storage, undefined, () => account, {
+      allowed: () => true, changed: () => {}, lock: draftsModule.withDraftLock,
+    });
+    const delivery = createSendDelivery({
+      outbox, now: () => 1_000, setTimer: setTimeout,
+      showSending: () => {}, settleSending: () => {}, receipt: () => {}, recover: () => {},
+      post: () => new Promise(() => {}),
+    });
+    outbox.list();
+    storage.setItem(outboxKey, JSON.stringify([sibling("earlier")]));
+    const read = storage.getItem;
+    let replaced = false;
+    storage.getItem = key => {
+      const current = read(key);
+      if (key === outboxKey && !replaced) {
+        replaced = true;
+        storage.setItem(outboxKey, JSON.stringify([sibling("latest")]));
+      }
+      return current;
+    };
+    void delivery.submit({ ...entry("new", { draft: undefined, account }), keep: { draftId: "bot:b1:t1", text: "words new" } });
+    await vi.advanceTimersByTimeAsync(0);
+    const persisted = JSON.parse(read(outboxKey) ?? "[]") as OutboxEntry[];
+    expect(persisted.map(send => send.sendId)).toEqual([replaced ? "latest" : "earlier", "new"]);
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+it("keeps a sibling signed out during refused outbox recovery off disk", async () => {
+  const storage = fakeStorage();
+  const key = "murage-send-outbox-1026";
+  const failed = { ...entry("rejected", { draft: undefined, account: "one@example.invalid" }), keep: { draftId: "bot:b1:t1", text: "rejected" } };
+  const sibling = { ...failed, sendId: "sibling", account: "two@example.invalid" };
+  const unrelated = { ...sibling, sendId: "unrelated", account: "three@example.invalid" };
+  storage.setItem(key, JSON.stringify([sibling, unrelated]));
+  const write = storage.setItem;
+  const remove = storage.removeItem;
+  let removed = false;
+  let fenced = false;
+  storage.removeItem = name => {
+    remove(name);
+    if (name !== key) return;
+    removed = true;
+  };
+  const delivery = createSendDelivery({
+    outbox: createOutbox(storage, undefined, () => failed.account, {
+      allowed: () => true, changed: () => {}, lock: draftsModule.withDraftLock,
+    }),
+    keepWords: () => false, now: () => failed.at + 120_000,
+    setTimer: setTimeout, showSending: () => {}, settleSending: () => {}, receipt: () => {}, recover: () => {},
+    post: async () => {
+      storage.setItem = (name, value) => {
+        if (name === key && !removed) {
+          write("murage-draft-signed-out-at", JSON.stringify({ [sibling.account]: sibling.at }));
+          fenced = true;
+          throw Error("quota");
+        }
+        write(name, value);
+      };
+      throw Object.assign(new Error("refused"), { status: 400 });
+    },
+  });
+  await delivery.submit(failed);
+  const durable = JSON.parse(storage.getItem(key) ?? "[]") as OutboxEntry[];
+  expect({ fenced, signedOutSibling: durable.some(row => row.sendId === sibling.sendId) }).toEqual({ fenced: true, signedOutSibling: false });
+  expect({ removed, durable }).toEqual({ removed: true, durable: [unrelated] });
 });

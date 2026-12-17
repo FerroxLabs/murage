@@ -39,7 +39,7 @@ async function open(path: string, charge: ChargeTransport = controller()): Promi
 }
 const MB = 1024 * 1024;
 /** Writes about `bytes` of row data (4,000 B rows, about one per page) into table t inside a checked write, then its check. */
-async function fill(o: OpenedIndexWal, kind: "fill" | "open" | "delete", reserve: number, bytes: number): Promise<void> {
+async function fill(o: OpenedIndexWal, kind: "fill" | "open" | "delete" | "group", reserve: number, bytes: number): Promise<void> {
   o.wal.write(kind, reserve, () => {
     o.writable.exec("CREATE TABLE IF NOT EXISTS t(x BLOB)");
     const put = o.writable.prepare("INSERT INTO t VALUES(randomblob(?))");
@@ -161,7 +161,7 @@ it("8e S5: after sealAndTruncate the next write's rise is exactly its frames x F
   expect(readWalHeader(path)?.valid).toBe(true);
 });
 
-it("L > C is an OVERRUN even within the reserve; admission refuses before it", async () => {
+it("a group can cross C inside its checked reserve and stops at its own ceiling", async () => {
   const path = fresh(), o = await open(path);
   await fill(o, "open", 4 * MB, 100_000);
   const reader = new DatabaseSync(path, { readOnly: true });
@@ -169,9 +169,22 @@ it("L > C is an OVERRUN even within the reserve; admission refuses before it", a
   try {
     await grow(o, 22);
     expect(o.wal.admit("open", 7 * MB)).toBe(false); // L + reserve + S > C
-    await expect(fill(o, "open", 12 * MB, 7 * MB)).rejects.toThrow(WalStop);
-    expect(statSync(`${path}-wal`).size).toBeGreaterThan(MEMW_C_BYTES);
+    expect(o.wal.admit("group", 12 * MB)).toBe(true);
+    await expect(fill(o, "group", 12 * MB, 7 * MB)).resolves.toBeUndefined();
+    expect(o.wal.L()).toBeGreaterThan(MEMW_C_BYTES);
+    expect(o.wal.stopped).toBe(false);
+
+    expect(o.wal.admit("group", MB)).toBe(true);
+    await expect(fill(o, "group", MB, 3 * MB)).rejects.toThrow(WalStop);
+    expect((o.wal as IndexWalWriter).stopInfo()).toMatchObject({ kind: "group", reason: "stop_in_place:log_over_c" });
   } finally { reader.exec("COMMIT"); reader.close(); }
+});
+
+it("an admitted non-group write stops when its rise exceeds its reserve below C", async () => {
+  const o = await open(fresh());
+  expect(o.wal.admit("open", MB)).toBe(true);
+  await expect(fill(o, "open", MB, 3 * MB)).rejects.toThrow(WalStop);
+  expect((o.wal as IndexWalWriter).stopInfo()).toMatchObject({ kind: "open", reason: "rise_over_reserve" });
 });
 
 it("a sealed and closed index reopens writable with its file_id (open (e): -walok of the newest seal)", async () => {

@@ -206,6 +206,17 @@ describe("the gate's job list is ci.yml's", () => {
     expect(gate.REQUIRED_JOB).toBe(ci.jobs.required.name);
     expect(gate.VITEST_SHARDS).toEqual(Object.fromEntries(oses.map(os => [os, shardsOf(os).length])));
   });
+  // H05: the jobs API lists each window size of the first-run walk under its own name; neither may be missing or red.
+  it("refuses a full run whose first-run layout walk is missing or red at either window size", () => {
+    const logical = ci.jobs["first-run-layout"].name;
+    const sizes = ci.jobs["first-run-layout"].strategy.matrix.viewport.map(size => logical.replace("${{ matrix.viewport }}", size));
+    const listed = () => fullJobs().filter(item => item.name !== logical).concat(sizes.map(name => job(name)));
+    expect(gate.judgeRun(listed()).proof).toBe("full");
+    for (const name of sizes) {
+      expect(gate.judgeRun(listed().filter(item => item.name !== name)).proof, `${name} missing`).toBe("incomplete");
+      expect(gate.judgeRun(listed().map(item => (item.name === name ? job(name, "failure") : item))).proof, `${name} red`).toBe("incomplete");
+    }
+  });
   it("ci.yml still skips the required job on every scoped dispatch, so a scoped run cannot look complete", () => {
     for (const input of ["windows_only", "vitest_file", "human_files"]) {
       expect(Object.keys(ci.on.workflow_dispatch.inputs)).toContain(input);

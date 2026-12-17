@@ -18,7 +18,40 @@ export const FLUX_REFUSAL_LINES: Partial<Record<Reason, string>> = {
   "keyNotFound": "Flux couldn't find a record for this key. Contact support@fluxrouter.ai. Your message is kept.",
   "keyAccess": "Flux couldn't link this key to an active plan. Contact support@fluxrouter.ai. Your message is kept.",
   "accessUnknown": "Flux couldn't confirm this key's access just now. Contact support@fluxrouter.ai if it keeps happening. Your message is kept.",
-  "keyRefused": "Flux didn't accept this request with this key, and didn't say why. Check the key at fluxrouter.ai/home/keys. Your message is kept.",
+  "keyRefused": "Flux turned this request down and didn't say why. Your message is kept. Send it again in a minute, or check your Flux account if it keeps happening.",
   "fluxStop": "Flux stopped this request and didn't say why. Your message is kept. You can send it again, or check your Flux account.",
   "unknownLimit": "Flux is limiting requests on this key and didn't say for how long. Your message is kept. Send it again in a minute."
 };
+/** H95 (MAIN-RULING :22563): a Cloud home's customer never made a Flux key, so a refusal that gave no reason names no key
+ *  and no Flux page there. The caller passes the home role it already knows, never a guess from the error text. */
+export const CLOUD_REFUSED_LINE = "The AI service refused this request and didn't say why. Your message is kept. Try again.";
+/** H116 (MAIN-RULING :24383): the store apps name no way to buy, upgrade or raise a limit and send no one to Flux.
+ *  Each store line says what happened and what still works, built only from sentences the app already shows. */
+const KEPT = "Your message is kept.";
+const OTHER_AI = "You can also pick another AI in Models & engines.";
+const SOON = "Send it again in a minute.";
+const STORE_REFUSAL_LINES: Partial<Record<Reason, string>> = {
+  "freeCap": `You've used this month's free Flux allowance. ${KEPT} ${OTHER_AI}`,
+  "freeCredit": `Your Flux credit has run out. ${KEPT} ${OTHER_AI}`,
+  "requestCap": `Your Flux plan reached its 10 million request cap. ${KEPT} ${OTHER_AI}`,
+  "planCap": `Your Flux plan's monthly cap is reached. ${KEPT} ${OTHER_AI}`,
+  "planAllowance": `You've used this month's Flux plan allowance. ${KEPT} ${OTHER_AI}`,
+  "spendCap": `The spend cap you set in Flux is reached. ${KEPT} ${OTHER_AI}`,
+  "keyBudget": `This Flux key reached its monthly budget. ${KEPT} ${OTHER_AI}`,
+  "keyTokens": `This Flux key used its monthly token limit. ${KEPT} ${OTHER_AI}`,
+  "botBudget": `This bot reached its monthly Flux budget. ${KEPT} ${OTHER_AI}`,
+  "keyLifetime": `This Flux key used its lifetime spend cap. ${KEPT} ${OTHER_AI}`,
+  "accountCeiling": `Your Flux account reached its monthly spending ceiling. ${KEPT} ${OTHER_AI}`,
+  "credit": `Your Flux credit has run out. ${KEPT} ${OTHER_AI}`,
+  "creditHold": `Flux has put this account's credit on hold. ${KEPT} ${OTHER_AI}`,
+  "keyRevoked": `Flux says this key has been revoked. ${KEPT} ${OTHER_AI}`,
+  "keyNotFound": `Flux couldn't find a record for this key. ${KEPT} ${OTHER_AI}`,
+  "keyAccess": `Flux couldn't link this key to an active plan. ${KEPT} ${OTHER_AI}`,
+  "accessUnknown": `Flux couldn't confirm this key's access just now. ${KEPT} ${SOON}`,
+  "keyRefused": `Flux turned this request down and didn't say why. ${KEPT} ${SOON}`,
+  "fluxStop": `Flux stopped this request and didn't say why. ${KEPT} ${SOON}`,
+};
+export function fluxRefusalLine(reason: Reason, cloudHome: boolean, store = false): string | undefined {
+  if (cloudHome && reason === "keyRefused") return CLOUD_REFUSED_LINE;
+  return (store ? STORE_REFUSAL_LINES[reason] : undefined) ?? FLUX_REFUSAL_LINES[reason];
+}

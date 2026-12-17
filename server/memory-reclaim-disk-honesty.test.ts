@@ -1,0 +1,66 @@
+// H56 (1) disk honesty (MAIN-RULING :23819): the owner's "hand the space back" names the disk as the cause only when SQLite or the OS
+// said so by code (SQLITE_FULL / ENOSPC). Real path: a booted server, POST /api/memory/storage/reclaim (server/index.ts, the v7 branch
+// that runs reclaimLineageSpaceInWorker), then GET /api/memory/storage. The failure is a real one and not about disk: another
+// connection holds the write lock, so the worker's VACUUM ends with "database is locked" (SQLITE_BUSY).
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { expect, it } from "vitest";
+import { removeTempDirSync } from "./testing/cleanup.ts";
+import { freePortBlock } from "./testing/ports.ts";
+import { desktopHeaders, healthOk, startServer, waitExited } from "./testing/strict-fs.ts";
+
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+it("a hand-back that fails for a reason other than disk never reports the disk as short", { timeout: 300_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "reclaim-honesty-")), home = join(root, "home"), data = join(home, ".murage");
+  mkdirSync(data, { recursive: true }); writeFileSync(join(data, "config.json"), JSON.stringify({ instances: {} }));
+  let run: ReturnType<typeof startServer> | undefined;
+  let holder: DatabaseSync | undefined;
+  try {
+    const port = await freePortBlock([0, 1], 19_871, 200);
+    run = startServer(home, port, {});
+    expect(await healthOk(port, run), run.out().slice(-4000)).toBe(true);
+    const headers = await desktopHeaders(port);
+    // an older build's file (as database-shutdown-seal.test.ts makes it): the conversion finished, the space not handed back yet,
+    // and more than 64 MB free inside the file so the worker goes on to the rewrite
+    const setup = new DatabaseSync(join(data, "messages.db"));
+    try {
+      setup.exec("PRAGMA busy_timeout=10000");
+      setup.exec("DELETE FROM memory_lineage_cert");
+      setup.exec("CREATE TABLE IF NOT EXISTS memory_root_set_compaction (id INTEGER PRIMARY KEY CHECK(id=1), total INTEGER NOT NULL CHECK(total>=0), done INTEGER NOT NULL CHECK(done>=0), cursor TEXT NOT NULL DEFAULT '', started_at INTEGER NOT NULL, finished_at INTEGER, reclaimed_at INTEGER)");
+      setup.exec("INSERT OR REPLACE INTO memory_root_set_compaction(id,total,done,started_at,finished_at) VALUES(1,1,1,1,2)");
+      setup.exec("CREATE TABLE fixture_freed(b BLOB)");
+      const put = setup.prepare("INSERT INTO fixture_freed(b) VALUES(zeroblob(1048576))");
+      for (let i = 0; i < 80; i++) put.run();
+      setup.exec("DROP TABLE fixture_freed");
+      setup.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    } finally { setup.close(); }
+    const before = await (await fetch(`http://127.0.0.1:${port}/api/memory/storage`, { headers })).json() as { state: string };
+    expect(before.state, JSON.stringify(before)).toBe("reclaim-available");
+    // someone else holds the write lock for the whole rewrite: a failure that is not about disk
+    holder = new DatabaseSync(join(data, "messages.db"));
+    holder.exec("BEGIN IMMEDIATE");
+    let status = 0;
+    for (let tries = 0; tries < 240 && status !== 202; tries++) {
+      status = (await fetch(`http://127.0.0.1:${port}/api/memory/storage/reclaim`, { method: "POST", headers, body: "{}" })).status;
+      if (status !== 202) await sleep(250);
+    }
+    expect(status, run.out().slice(-4000)).toBe(202);
+    for (let tries = 0; tries < 1000 && !run.out().includes("[memory] the space hand-back was skipped"); tries++) await sleep(250);
+    holder.exec("ROLLBACK"); holder.close(); holder = undefined;
+    // the failure happened and it was the lock (not a setup error, not the disk pre-check)
+    const skipped = run.out().split("\n").find(line => line.includes("[memory] the space hand-back was skipped")) ?? "";
+    expect(skipped, run.out().slice(-4000)).toMatch(/database is locked/);
+    const after = await (await fetch(`http://127.0.0.1:${port}/api/memory/storage`, { headers })).json() as { state: string; message?: string };
+    // the owner can press it again, and nothing says the disk is short
+    expect(after.state, JSON.stringify(after)).toBe("reclaim-available");
+    expect(after.message ?? "", JSON.stringify(after)).not.toMatch(/disk space/);
+  } finally {
+    try { holder?.exec("ROLLBACK"); } catch { /* not in a transaction */ }
+    try { holder?.close(); } catch { /* closed */ }
+    if (run) { run.child.kill("SIGTERM"); await waitExited(run); }
+    removeTempDirSync(root);
+  }
+});

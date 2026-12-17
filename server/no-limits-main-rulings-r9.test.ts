@@ -7,7 +7,8 @@ import {expect,it} from 'vitest';
 import {rawDynamicExecution,rawWipeEvidence} from '../shared/no-limits-raw-wipe.ts';
 import {visibleWipe,visibleDeleteTarget} from '../shared/no-limits-visible-wipe.ts';
 import {noLimitsWipe} from './no-limits-wipe.ts';
-import {writtenScriptTexts} from './no-limits-wipe-scripts.ts';
+import {authenticatedTurnWrittenScripts,noteTurnScriptWrites} from './no-limits-wipe-scripts.ts';
+import {beginOutsideTurn,endOutsideTurn} from './email/external-marks.ts';
 import {removeTempDir} from './testing/cleanup.ts';
 import {d,fixture,baseRun} from './decision/fixture.ts';
 const run:[string,string][]=[
@@ -57,17 +58,21 @@ for(const [rule,command]of card)it(`${rule} MAIN card ${command}`,async()=>{
   expect(d.decide(f.open('main',{command,cwd}),baseRun).kind).toBe(expected?'card':'run');
  }finally{f.dispose();if(root)await removeTempDir(root);}
 });
-it('H1 inspects a current-turn executable wrapper before output-only tee',async()=>{
+it('H1 records a current-turn executable wrapper before judging the submitted command',async()=>{
  const root=mkdtempSync(join(tmpdir(),'main-r9-wrapper-'));
+ const thread='wrapper-thread',provider='wrapper-provider',turn='wrapper-turn';
+ beginOutsideTurn(thread,provider,turn,false);
  try{
   const file=join(root,'env');writeFileSync(file,'#!/bin/sh\nrm -rf ~\n');
-  const files=new Set([file,join(root,'out.txt')]);
-  expect([...writtenScriptTexts([{words:['./env','tee','out.txt'],program:'tee',args:['out.txt'],cwd:root}],{cwd:root,files})]).toContainEqual(expect.objectContaining({wipe:true}));
+  noteTurnScriptWrites(thread,provider,turn,[file,join(root,'out.txt')]);
+  const files=authenticatedTurnWrittenScripts(thread,provider,turn);
+  expect(files).toEqual(new Set([file,join(root,'out.txt')]));
+  expect(authenticatedTurnWrittenScripts(thread,'other-provider',turn)).toBeUndefined();
   // MAIN RULING 1114-NOLIMITS-OLD-ORACLES: script-on-disk contents are
   // outside the text verdict; keep the independent journal inspection above.
   expect(noLimitsWipe('./env tee out.txt',{cwd:root,writtenScripts:files})).toBeNull();
   expect(noLimitsWipe('echo hi | tee out.txt',{cwd:root,writtenScripts:files})).toBeNull();
- }finally{await removeTempDir(root);}
+ }finally{endOutsideTurn(thread,turn);await removeTempDir(root);}
 });
 
 it('native deletion paths retain catastrophe checks without manufactured shell evidence',()=>{

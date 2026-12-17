@@ -125,16 +125,17 @@ posixOnly("a memory-active thread keeps its engine session across ordinary turns
     expect(third).toMatchObject({ resumed: true, built: 1 });
   }, 120000);
 
-  it("ends the session when a bot moves to another team", async () => {
-    // policy.ts treats a team move as an audience change: the policy revision
-    // moves and every receipt is revoked, so no session outlives it. (Adding a
-    // bot withdraws nothing and takes the additive path: SCOPED-REVOKES.md.)
+  it("ends the moved bot's session and keeps an unrelated bot's session", async () => {
+    // ROSTER 1020 scopes a team move to affected readers when nobody is partitioned (388fe0d565).
     const bot = await createBot("Roster bystander");
-    const newcomer = await createBot("Newcomer");
+    const moving = await createBot("Moving bot");
+    await turn(moving, "the blue folder belongs to the design team");
+    expect(await turn(moving, "remember the folder")).toMatchObject({ resumed: true, built: 1 });
     await turn(bot, "first");
     expect((await turn(bot, "second")).resumed).toBe(true);
-    expect((await api("PATCH", `/api/bots/${newcomer.id}`, { section: "Moved team" })).status).toBe(200);
-    expect(await turn(bot, "third")).toMatchObject({ resumed: false, built: 1 });
+    expect((await api("PATCH", `/api/bots/${moving.id}`, { section: "Moved team" })).status).toBe(200);
+    expect(await turn(moving, "what did I ask you to keep?")).toMatchObject({ resumed: false, built: 1 });
+    expect(await turn(bot, "third")).toMatchObject({ resumed: true, built: 1 });
   }, 120000);
 
   it("ends the session when evidence it was given is forgotten", async () => {

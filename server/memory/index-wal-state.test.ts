@@ -11,7 +11,7 @@ import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { removeTempDirSync } from "../testing/cleanup.ts";
-import { MOVED_SUFFIXES, quarantineIndex, removeIndexQuarantines, removeStopMarker } from "./index-quarantine.ts";
+import { MOVED_SUFFIXES, quarantineIndex, indexQuarantines, removeStopMarker } from "./index-quarantine.ts";
 import { INDEX_FILE_SUFFIXES, IndexWalWriter, MEMW_C_BYTES, MEMW_W_STEP_BYTES, openIndexWal, readSidecar, readWalHeader, runOpenRuleForDowngrade, walCheckpointModes, WalStop, walTestHooks, WalUnresolved, writeSidecar, type ChargeTransport, type OpenedIndexWal } from "./index-wal.ts";
 import { walIndexReader } from "../io-written.ts";
 
@@ -235,7 +235,7 @@ it("8t: the guard is open on every path; header 1/1 without a log opens WAL; 1/1
   expect(() => openIndexWal(torn, { charge: grant })).toThrow(Exited);
 });
 
-it("8u: quarantine moves the set (main file + MOVED_SUFFIXES) as `.corrupt-R` and leaves only the stop marker live (r3.2.8 point 1); 8u2 another file's -walstop binds (presence-only); 8u3 the sweep removes every moved member", async () => {
+it("8u: quarantine moves the set (main file + MOVED_SUFFIXES) as `.corrupt-R` and leaves only the stop marker live (r3.2.8 point 1); 8u2 another file's -walstop binds (presence-only); 8u3 the listing keeps every moved member", async () => {
   expect(INDEX_FILE_SUFFIXES).toEqual(["-wal", "-shm", "-walstop", "-walok", "-walattempt"]);
   const path = fresh(), o = await open(path);
   await fill(o, "open", 4 * MB, 100_000);
@@ -259,7 +259,7 @@ it("8u: quarantine moves the set (main file + MOVED_SUFFIXES) as `.corrupt-R` an
   expect(b.verdict).toMatchObject({ state: "stopped", seq: 1 });
   expect(readSidecar(p2, "-walstop")).toMatchObject({ state: "ok", value: { fileId: "12345", seq: 1, kind: "fill" } });
 
-  expect(removeIndexQuarantines(path).removed.sort()).toEqual(["", ...MOVED_SUFFIXES].map(s => `${basename(aside)}${s}`).sort());
+  expect(indexQuarantines(path).sort()).toEqual(["", ...MOVED_SUFFIXES].map(s => `${basename(aside)}${s}`).sort());
 });
 
 // ---- S20-S24 ----

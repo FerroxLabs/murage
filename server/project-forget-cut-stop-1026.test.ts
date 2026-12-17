@@ -1,0 +1,128 @@
+// Copyright 2026 Ferrox Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// q1026-projreds r5 (owner: q1026-projreds; the Forget clock = project-forget.ts; Astra on 82aabd7a67, MAIN-RULING r4 82aabd7a67; OPEN NO-OWNER none).
+// The update creates project_forget_clock and then writes the cut the step back saved. A stop between the two statements left an empty table,
+// and both fallbacks only looked at the file when the TABLE was missing: the next read-only start and a writable retry with an unreadable file
+// read no cut, and a brief written before the words Forget was readable again. Now the create and the merge are one savepoint, and both
+// fallbacks look at the file while the clock holds no time yet. The stop is real: the app's own database open runs in a child process that is
+// killed (SIGKILL) at the clock write. The brief is read through the production route (handleProjectRoute GET .../project/brief/versions/:n,
+// project-routes.ts brief version read). Base 82aabd7a67: RED.
+import { spawnSync } from "node:child_process";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeEach, expect, it } from "vitest";
+import { DATA_DIR } from "./config.ts";
+import { resetDataRootsForTest } from "./data-roots.ts";
+import { closeDatabase, database } from "./database.ts";
+import { downgradeInstallationMemorySchema } from "./installation-memory-downgrade.ts";
+import { noteForgottenPhrases } from "./memory/forgotten-phrases.ts";
+import { noteProjectForget } from "./project-forget.ts";
+import { LEGACY_PROJECT_TEXT_WITHHELD } from "./project-records.ts";
+import { handleProjectRoute } from "./project-routes.ts";
+import { channelToProjectRows } from "./project-settings.ts";
+import { setReadOnly } from "./read-only-state.ts";
+import { removeTempDirSync } from "./testing/cleanup.ts";
+import { useOutsideStoreFixture } from "./testing/outside-store-fixture.ts";
+
+const TREE = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const CUT_FILE = () => join(DATA_DIR, "project-forget-cut.json");
+const scratch = mkdtempSync(join(tmpdir(), "murage-forgetcut-stop-"));
+// The stop: the process dies at the clock write, as power loss or a killed update would leave it.
+const STOP_AT_CLOCK_WRITE = join(scratch, "stop-at-clock-write.mjs");
+writeFileSync(STOP_AT_CLOCK_WRITE, `import { DatabaseSync } from "node:sqlite";
+const prepare = DatabaseSync.prototype.prepare;
+DatabaseSync.prototype.prepare = function (sql, ...rest) { if (/^\\s*INSERT INTO project_forget_clock/.test(String(sql))) process.kill(process.pid, "SIGKILL"); return prepare.call(this, sql, ...rest); };
+`);
+useOutsideStoreFixture();
+afterAll(() => removeTempDirSync(scratch));
+
+beforeEach(() => {
+  closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); resetDataRootsForTest();
+});
+
+const EMPTY_CLOCK_FOLDER = join(scratch, "empty-clock");
+let STOP3_VERSION = 0;
+const GROUP = { id: "g", memberIds: ["lead"], threadId: "room", dm: false };
+/** The brief version as the screen reads it: "withheld" for exactly the withheld refusal, else the status and body. */
+function briefVersion(version: number): string {
+  const result = handleProjectRoute(database(), { origin: "desktop", method: "GET", path: `/api/groups/g/project/brief/versions/${version}`, query: new URLSearchParams(), body: undefined, group: GROUP, now: Date.now() });
+  if (result?.status === 409 && result.body.reason === LEGACY_PROJECT_TEXT_WITHHELD) return "withheld";
+  return `${result?.status} ${JSON.stringify(result?.body)}`;
+}
+
+/** A project brief, then the owner's words Forget after it (its writers: noteForgottenPhrases, noteProjectForget), then the step back. */
+async function briefForgetStepBack(): Promise<number> {
+  const db = database();
+  channelToProjectRows(db, { groupId: "g", bulletin: "Meet at the fixture pier.", leadBotId: "lead", now: Date.now() });
+  const version = Number(db.prepare("SELECT max(version) AS v FROM project_briefs WHERE group_id='g'").get()!.v);
+  expect(briefVersion(version), "setup: the brief version is readable before the Forget").toMatch(/^200 /);
+  await new Promise(resolve => setTimeout(resolve, 5));
+  noteForgottenPhrases(db, "lead", ["fixture pier"]);
+  noteProjectForget(db);
+  expect(briefVersion(version), "setup: after the Forget the version is withheld").toBe("withheld");
+  closeDatabase();
+  await downgradeInstallationMemorySchema(DATA_DIR, 13, { testOnlyBefore102: true });
+  return version;
+}
+
+/** The update, stopped for real between creating the clock table and writing the saved cut into it. */
+function updateStoppedAtClockWrite(): void {
+  const run = spawnSync(process.execPath, ["--experimental-strip-types", "--import", STOP_AT_CLOCK_WRITE, "--input-type=module", "-e",
+    `const { database } = await import(${JSON.stringify(join(TREE, "server/database.ts"))}); database();`],
+  { cwd: TREE, encoding: "utf8", env: { ...process.env, MURAGE_DATA_DIR: DATA_DIR, NODE_ENV: "test" }, timeout: 240_000 });
+  expect(run.signal, `setup: the update stopped at the clock write ${`${run.stdout}\n${run.stderr}`.slice(-2000)}`).toBe("SIGKILL");
+}
+
+/** What the stop left on disk: the clock table, and whether it holds a time. */
+function clockLeft(): string {
+  const db = new DatabaseSync(join(DATA_DIR, "messages.db"), { readOnly: true });
+  try {
+    if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='project_forget_clock'").get()) return "no table";
+    return db.prepare("SELECT 1 FROM project_forget_clock WHERE id=1").get() ? "table with its time" : "empty table";
+  } finally { db.close(); }
+}
+
+/** The folder an interrupted update of an earlier 1.0.26 build leaves: the clock table with no time in it, the saved cut beside it. */
+function emptyClockBesideSavedCut(): void {
+  closeDatabase();
+  const db = new DatabaseSync(join(DATA_DIR, "messages.db"));
+  try { db.exec("DELETE FROM project_forget_clock"); } finally { db.close(); }
+}
+
+// Writable starts first: the read-only switch (read-only-state.ts) stays on for the rest of the process.
+it("STOP-1 a stop between creating the clock and writing the saved cut, then a writable retry with an unreadable file: the brief stays withheld", async () => {
+  const version = await briefForgetStepBack();
+  updateStoppedAtClockWrite();
+  const left = clockLeft();
+  writeFileSync(CUT_FILE(), "{\"version\":1,\"at\":");
+  expect(briefVersion(version), "STOP-1 the brief from before the Forget on the writable retry").toBe("withheld");
+  expect(left, "STOP-1 the stopped update leaves the clock whole or not at all").not.toBe("empty table");
+});
+
+it("STOP-3a an empty clock left by an earlier build, writable retry with an unreadable file: the brief stays withheld", async () => {
+  const version = STOP3_VERSION = await briefForgetStepBack();
+  database(); emptyClockBesideSavedCut();
+  cpSync(DATA_DIR, EMPTY_CLOCK_FOLDER, { recursive: true }); // STOP-3b starts read-only on this same folder
+  writeFileSync(CUT_FILE(), "not json");
+  expect(briefVersion(version), "STOP-3a the brief from before the Forget on the writable retry").toBe("withheld");
+  // the retry keeps the cut it took: the unreadable file going away later (a cleanup, a restore) brings nothing back
+  closeDatabase(); rmSync(CUT_FILE());
+  expect(briefVersion(version), "STOP-3a the brief from before the Forget after the unreadable file is gone").toBe("withheld");
+});
+
+it("STOP-2 a stop between creating the clock and writing the saved cut, then a read-only start (low disk): the brief stays withheld", async () => {
+  const version = await briefForgetStepBack();
+  updateStoppedAtClockWrite();
+  setReadOnly({ since: Date.now(), reason: "fixture low disk", freeBytes: 1, needBytes: 2 });
+  expect(briefVersion(version), "STOP-2 the brief from before the Forget on the read-only start").toBe("withheld");
+});
+
+it("STOP-3b an empty clock left by an earlier build, read-only start with the saved cut: the brief stays withheld", () => {
+  // the read-only switch is on since STOP-2; the folder is STOP-3a's, copied before its file was made unreadable
+  closeDatabase(); removeTempDirSync(DATA_DIR); cpSync(EMPTY_CLOCK_FOLDER, DATA_DIR, { recursive: true }); resetDataRootsForTest();
+  expect(clockLeft(), "setup: the clock table is there with no time in it").toBe("empty table");
+  expect(briefVersion(STOP3_VERSION), "STOP-3b the brief from before the Forget on the read-only start").toBe("withheld");
+});

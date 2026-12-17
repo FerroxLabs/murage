@@ -63,17 +63,26 @@ export function nextOpenTurnsSliceRows(size: number, ms: number, targetMs: numbe
 }
 
 /** Adds one to the start counter. Constant work, done before the server listens: every working turn written from now on carries the new
- * count, every one written before it an earlier count. Returns the new count (0 below v9). */
-export function bumpOpenTurnsBoot(db: DatabaseSync): number {
+ * count, every one written before it an earlier count. Returns the new count (0 below v9). With `ownAbove` (the highest memory_sources rowid
+ * before listen, openTurnsHighWater) it is the count a start could not make before listen, made after it (q1025-bootcounter r3). */
+export function bumpOpenTurnsBoot(db: DatabaseSync, ownAbove?: number): number {
   if (buildRow(db) === undefined) return 0;
-  db.exec("BEGIN IMMEDIATE");
+  // after listen (a count refused before it) the background budget, never a wait on the loop
+  if (ownAbove === undefined) db.exec("BEGIN IMMEDIATE"); else beginBackground(db, "open-turns");
   try {
     if (!buildRow(db)) db.prepare("INSERT INTO memory_open_turns_build(id,boot,ready,cursor,done,started_at) VALUES(1,0,0,NULL,0,?)").run(Date.now());
     db.exec("UPDATE memory_open_turns_build SET boot=boot+1 WHERE id=1");
     const boot = Number(db.prepare("SELECT boot FROM memory_open_turns_build WHERE id=1").get()!.boot);
+    // the turns this start wrote before its late count (a source row above the rowid taken before listen) take the new count with it
+    if (ownAbove !== undefined) db.prepare("UPDATE memory_open_turns SET boot=? WHERE source_id IN (SELECT id FROM memory_sources WHERE rowid>?)").run(boot, ownAbove);
     db.exec("COMMIT");
     return boot;
   } catch (error) { rollback(db); throw error; }
+}
+
+/** The highest memory_sources rowid now: a plain read (no write admission, no lock wait), taken before listen when the count was refused. */
+export function openTurnsHighWater(db: DatabaseSync): number {
+  return Number(db.prepare("SELECT COALESCE(MAX(rowid),0) AS n FROM memory_sources").get()?.n ?? 0);
 }
 
 export type OpenTurnsStepOptions = {
@@ -185,13 +194,13 @@ export type OpenTurnsRun = {
  * is awaited before each slice, so a writer hold is respected. While an owner turn is live (`busy`) the pause is longer, never infinite.
  * Turns written meanwhile are kept by the triggers; the persisted cursor covers the older ones, and a stopped process resumes from it.
  * A lock held by another connection delays the slice; any other failure stops the run quietly (the next start carries on). */
-export function startOpenTurnsReconcile(db: DatabaseSync, interrupt: InterruptOpenTurn, options: { busy?: () => boolean; admit?: () => Promise<void>; live?: (sourceId: string) => boolean; targetMs?: number; pauseMs?: number; busyPauseMs?: number; slice?: number; afterChunk?: () => void; onError?: (error: unknown) => void } = {}): OpenTurnsRun {
+export function startOpenTurnsReconcile(db: DatabaseSync, interrupt: InterruptOpenTurn, options: { busy?: () => boolean; admit?: () => Promise<void>; live?: (sourceId: string) => boolean; targetMs?: number; pauseMs?: number; busyPauseMs?: number; slice?: number; afterChunk?: () => void; onError?: (error: unknown) => void; countAbove?: number } = {}): OpenTurnsRun {
   const target = options.targetMs ?? OPEN_TURNS_SLICE_TARGET_MS, pause = Math.max(1, options.pauseMs ?? OPEN_TURNS_PAUSE_MS), busyPause = Math.max(1, options.busyPauseMs ?? OPEN_TURNS_BUSY_PAUSE_MS);
   const stats: OpenTurnsRun["stats"] = { slices: 0, maxSliceMs: 0, lockedRetries: 0, maxSliceRows: 0, interrupted: 0 };
   let stopped = false, timer: ReturnType<typeof setTimeout> | null = null, resolve!: (value: { finished: boolean }) => void;
   const done = new Promise<{ finished: boolean }>(r => { resolve = r; });
   if (buildRow(db) === undefined) { resolve({ finished: false }); return { done, stop() {}, stats }; }
-  let size = Math.max(1, Math.min(OPEN_TURNS_MAX_ROWS, Math.trunc(options.slice ?? OPEN_TURNS_START_ROWS))), reportedOnce = false;
+  let size = Math.max(1, Math.min(OPEN_TURNS_MAX_ROWS, Math.trunc(options.slice ?? OPEN_TURNS_START_ROWS))), reportedOnce = false, countAbove = options.countAbove;
   const finish = (finished: boolean) => { stopped = true; if (timer) clearTimeout(timer); resolve({ finished }); };
   const tick = async () => {
     timer = null;
@@ -200,6 +209,8 @@ export function startOpenTurnsReconcile(db: DatabaseSync, interrupt: InterruptOp
     try {
       if (options.admit) await options.admit();
       if (stopped) return;
+      // a count refused before listen is made first, once (a held lock is tried again like a slice)
+      if (countAbove !== undefined) { bumpOpenTurnsBoot(db, countAbove); countAbove = undefined; }
       const t0 = performance.now();
       const step = openTurnsStep(db, interrupt, size, { budgetMs: target, ...(options.afterChunk ? { afterChunk: options.afterChunk } : {}), ...(options.live ? { live: options.live } : {}) });
       const ms = performance.now() - t0;

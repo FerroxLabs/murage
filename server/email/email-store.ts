@@ -9,8 +9,10 @@
 // Tables are created by initializeEmailTables (idempotent). They are registered with the installation snapshot (APP_TABLES via
 // APP_SCHEMA_102_ADDITIONS) and the added-table lifecycle (added-table-lifecycle.ts), and they are created only when bot email is in use, so
 // an installation with email off keeps exactly the schema it has today.
+import { mailAccount } from "../mailbox/accounts.ts";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { EMAIL_PARKS_DDL, adoptLegacyParks } from "./restore.ts";
+import { DAILY_CAP } from "./send-policy.ts";
 
 export const EMAIL_TABLES = ["email_bindings", "email_sends", "email_payloads", "email_events", "email_event_cursor", "email_policy_sync", "email_trust", "email_trusted", "email_tombstones", "email_parks"] as const;
 export const EMAIL_INDEXES = ["email_sends_spend_wait", "email_sends_hash", "email_sends_due", "email_sends_inbox", "email_sends_generation", "email_sends_settled", "email_sends_replaces", "email_events_reference", "email_events_received"] as const;
@@ -52,13 +54,14 @@ export const TERMINAL_SEND_STATES: ReadonlySet<SendState> = new Set(["sent", "re
 export const OPEN_SEND_STATES: readonly SendState[] = ["prepared", "awaiting_owner", "dispatching", "held", "approving", "approved_unsent", "unknown", "unknown_expired", "withdraw_pending"];
 
 export interface SendSummary {
+  from?: string;
   to: string[]; cc: string[]; subject: string; textLength: number;
   attachments: Array<{ name: string; contentType: string; size: number; sha256: string }>;
   /** what the reply answers (for 3.3 and the card); null on a send */
   replySource: ReplySource | null;
 }
-export interface ReplySource { from: string; senderAuthenticated: boolean; scanStatus: string; scanVerdict: string | null; listMail: boolean }
-export interface OwnerReceipt { sendId: string; payloadHash: string; revision: number; at: number; device: string; used: boolean; authorization?: import("../approval-decision.ts").ApprovalContext }
+export interface ReplySource { from: string; senderAuthenticated: boolean; scanStatus: string; scanVerdict: string | null; listMail: boolean; /** H73: a reply-all where this inbox was only a blind copy */ blindCopy?: boolean; /** H73: written with reply_all */ replyAll?: boolean }
+export interface OwnerReceipt { sendId: string; payloadHash: string; revision: number; at: number; device: string; used: boolean; ownerOrder?: true; authorization?: import("../approval-decision.ts").ApprovalContext }
 export interface Attempt { suffix: number; keyId: string | null; at: number; route: string; /** #32: Flux answered 2xx (stored under its key) */ answered?: boolean }
 
 export interface SendRow {
@@ -242,6 +245,7 @@ export class EmailStore {
   bindingByInbox(inboxId: string): BindingRow | null { const raw = this.db.prepare("SELECT * FROM email_bindings WHERE inbox_id=?").get(inboxId); return raw ? fromRow<BindingRow>(BINDING_COLUMNS, new Set(), new Set(), raw as Record<string, unknown>) : null; }
   /** Inserts a binding at revision 1 only when none exists (the first writer wins). */
   insertBinding(row: Omit<BindingRow, "revision" | "closingUntil"> & { closingUntil?: string | null }): boolean {
+    if (mailAccount(this.db, row.botId)) return false;
     const keys = (Object.keys(BINDING_COLUMNS) as Array<keyof BindingRow>);
     const values = keys.map(key => key === "revision" ? 1 : (row as BindingRow)[key] ?? null) as SQLInputValue[];
     return Number(this.db.prepare(`INSERT OR IGNORE INTO email_bindings (${keys.map(key => BINDING_COLUMNS[key]).join(",")}) VALUES (${keys.map(() => "?").join(",")})`).run(...values).changes) === 1;
@@ -335,6 +339,18 @@ export class EmailStore {
   deleteKeepClaim(inboxId: string): void { this.db.prepare("DELETE FROM email_event_cursor WHERE scope=?").run(`keepop:${inboxId}`); }
   recordRemovingAuthority(botId: string, kind: string, now: number): void { this.setCursor(`removing-auth:${botId}`, kind, now); }
   removingAuthority(botId: string): string | null { return this.getCursor(`removing-auth:${botId}`); }
+  /** LEDGER-1026 H69 (Sean 11-06): the owner's 25-a-day outbound rule for this bot. Off by default (no row). */
+  setDailyCap(botId: string, on: boolean, now: number): void { this.setCursor(`daily-cap:${botId}`, on ? "on" : "off", now); }
+  dailyCapOn(botId: string): boolean { return this.getCursor(`daily-cap:${botId}`) === "on"; }
+  /** H69: the rule is on and `leaving` (one new email, or these rows) would take the bot's UTC day past DAILY_CAP. The day counts every
+   *  other email written or dispatched today in any state but a definite non-send (held and unknown count: fail closed), so an email held
+   *  yesterday and sent today counts today. */
+  dailyCapReached(botId: string, now: number, leaving: readonly string[] = []): boolean {
+    if (!this.dailyCapOn(botId)) return false;
+    const since = now - now % 86_400_000;
+    const others = Number((this.db.prepare(`SELECT COUNT(*) AS n FROM email_sends WHERE bot_id=? AND send_id NOT IN (${leaving.map(() => "?").join(",")}) AND (created_at>=? OR dispatched_at>=?) AND state NOT IN ('refused','declined','withdrawn','expired')`).get(botId, ...leaving, since, since) as { n: number }).n);
+    return others + Math.max(1, leaving.length) > DAILY_CAP;
+  }
   clearRemovingAuthority(botId: string): void { this.db.prepare("DELETE FROM email_event_cursor WHERE scope=?").run(`removing-auth:${botId}`); }
   setCursor(scope: string, cursor: string, now: number): void { this.db.prepare("INSERT INTO email_event_cursor (scope, cursor, updated_at) VALUES (?,?,?) ON CONFLICT(scope) DO UPDATE SET cursor=excluded.cursor, updated_at=excluded.updated_at").run(scope, cursor, now); }
   /** Every cursor scope that starts with `prefix` (a seek on the primary key). */
@@ -375,6 +391,11 @@ export class EmailStore {
     const rows = this.db.prepare("SELECT entry, rule FROM email_trusted WHERE bot_id=? AND entry IN (?, ?)").all(botId, address, domain) as Array<{ entry: string; rule: string }>;
     if (rows.some(row => row.rule === "block")) return false;
     return rows.some(row => row.rule === "allow" && row.entry === address);
+  }
+  /** The owner's Never email list names this address or its domain. */
+  isBlocked(botId: string, address: string): boolean {
+    const domain = address.slice(address.lastIndexOf("@") + 1);
+    return this.db.prepare("SELECT 1 FROM email_trusted WHERE bot_id=? AND entry IN (?, ?) AND rule='block'").get(botId, address, domain) !== undefined;
   }
   /** One owner Send that went out to `address` (earned-trust counter). */
   noteOwnerSent(botId: string, address: string, now: number): void {

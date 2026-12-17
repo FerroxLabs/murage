@@ -3,7 +3,8 @@
 // Fixture and HTTP consumer owner: r7orph-fx3. Behavior authority: MAIN G17.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ENGINE_CLOSED_LATE_NOTE, PROVIDER_STOP_UNCONFIRMED_LINE } from "./direct-late-close.ts";
+import { ENGINE_CLOSED_LATE_NOTE } from "./direct-late-close.ts";
+import { W1_LINE as PROVIDER_STOP_UNCONFIRMED_LINE } from "./testing/sr11-words.ts";
 import { CLI_CALLER_DEADLINE_MS } from "./procs.ts";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
@@ -136,7 +137,13 @@ beforeAll(async () => {
         await new Promise(resolve=>{const timer=setInterval(()=>{if(fs.existsSync(plan+'.released')){clearInterval(timer);resolve();}},10);});
         if(settings.reject)throw Error('fixture setup rejected after Stop');
         if(!settings.noCompletion)emit('turn.completed');
-        const replay=setInterval(()=>{if(fs.existsSync(plan+'.replay')){clearInterval(replay);emit('turn.completed');}},10);replay.unref();
+        const replay=setInterval(()=>{
+          if(!fs.existsSync(plan+'.replay'))return;
+          clearInterval(replay);
+          const delivered=listeners.size>0;
+          emit('turn.completed');
+          globalThis.__setupEvent({kind:'completion-redelivered',threadId:turn.threadId,turnId,delivered});
+        },10);replay.unref();
         globalThis.__setupEvent({kind:'sync-completed',threadId:turn.threadId,turnId,...globalThis.__directSetupState(turn.threadId)});
         return {turnId};
       };
@@ -218,15 +225,20 @@ it("W5: synchronous production completion before handback cannot settle a replac
     expect(observed.filter(event => event.kind === "completion-ignored")).toHaveLength(1);
     expect(observed.find(event => event.kind === "sync-completed")).toMatchObject({ busy: true, phase: "stopping" });
     expect(observed.find(event => event.kind === "cancelled")).toMatchObject({ proofPhase: "dispatching", proofCanRetry: false, canRetry: false });
-    expect(observed.filter(event => event.kind === "teardown")).toHaveLength(1);
+    // Stop checks the folder lease and the accepted turn handback separately.
+    const stoppedTurn = observed.find(event => event.kind === "inflight").turnId;
+    expect(observed.filter(event => event.kind === "teardown").map(event => event.turnId)).toEqual([stoppedTurn, stoppedTurn]);
     expect(await busy(bot)).toBe(false);
     // Hold the replacement before any adapter call while the old completion is redelivered.
     writeFileSync(file("hold-" + bot.threadId), "dispatching");
     expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "replacement remains busy" })).status).toBe(202);
     await expect.poll(() => existsSync(file("hold-" + bot.threadId + ".waiting")), { timeout: 5_000 }).toBe(true);
     writeFileSync(plan + ".replay", "");
-    await expect.poll(() => events().filter(event => event.kind === "completion-fold" && event.threadId === bot.threadId).length, { timeout: 5_000 }).toBe(2);
-    expect(events().filter(event => event.kind === "completion-ignored" && event.threadId === bot.threadId)).toHaveLength(2);
+    await expect.poll(() => events().filter(event => event.kind === "completion-redelivered" && event.threadId === bot.threadId), { timeout: 5_000 })
+      .toEqual([{ kind: "completion-redelivered", threadId: bot.threadId, turnId: stoppedTurn, delivered: true }]);
+    // The retired dispatch is excluded before the fold, including while its replacement is preparing.
+    expect(events().filter(event => event.kind === "completion-fold" && event.threadId === bot.threadId)).toHaveLength(1);
+    expect(events().filter(event => event.kind === "completion-ignored" && event.threadId === bot.threadId)).toHaveLength(1);
     expect(await busy(bot)).toBe(true);
     expect(events().filter(event => event.threadId === bot.threadId && event.kind === "terminal-capture")).toEqual([]);
     const messages = (await api("GET", `/api/threads/${bot.threadId}/messages`)).body.messages;

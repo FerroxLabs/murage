@@ -57,6 +57,7 @@ export const CREDENTIAL_ENV_NAMES = [
 // Credential-shaped tokens (server/redact.ts parity): unmistakable formats
 // are masked wherever they appear, keyed or not.
 const CREDENTIAL_TOKEN_FORMATS = [
+  /\bmdt_[a-f0-9]{64}\b/g,
   /\bsk-[A-Za-z0-9_-]{16,}/g,
   /\bxai-[A-Za-z0-9]{16,}/g,
   /\bak_[A-Za-z0-9_-]{16,}/g,
@@ -516,11 +517,23 @@ export function summarizeSentinel(summary) {
   return out;
 }
 
+/** H71: the server's "Extra protection on this computer" answer for the report (GET /api/diagnostics/protection, the route the
+ *  Diagnostics card reads), or null when there is no proven caller or no answer. */
+export async function readExtraProtection({ port, surfaceSecret, fetchImpl = fetch }) {
+  if (!surfaceSecret) return null;
+  const body = await fetchImpl(`http://127.0.0.1:${port}/api/diagnostics/protection`, {
+    headers: { "x-murage-surface": "desktop", "x-murage-surface-secret": surfaceSecret },
+    signal: AbortSignal.timeout(3_000), redirect: "error",
+  }).then((res) => (res.ok ? res.json() : null)).catch(() => null);
+  return typeof body?.extraProtection === "string" ? body.extraProtection : null;
+}
+
 export function buildDiagnosticsReport({
   appInfo = {},
   configSummary = {},
   channelSummary = {},
   sentinelSummary = null,
+  extraProtection = null,
   desktopLogTail,
   logTail,
   now = new Date().toISOString(),
@@ -535,6 +548,8 @@ export function buildDiagnosticsReport({
     if (appInfo[key] === undefined || appInfo[key] === null) continue;
     lines.push(`${key}=${String(appInfo[key])}`);
   }
+  // H71: the Diagnostics card's line, only when the server answered On or Not available (never while it is still checking).
+  if (extraProtection === "on" || extraProtection === "not-available") lines.push(`Extra protection on this computer: ${extraProtection === "on" ? "On" : "Not available"}`);
   lines.push("");
   lines.push("## Configuration");
   lines.push("# presence/count/mode only: credentials stay OS-encrypted and are never read");

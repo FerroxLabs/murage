@@ -31,11 +31,6 @@ export function InboxDialog({ onClose, initialView }: { onClose: () => void; ini
     <Inbox initialView={initialView} onOpen={link => { void openSource(link); }} onClose={onClose} refreshKey={state.routineRuns.length}
       onOpenBackups={() => { onClose(); dispatch({ type: "toggleAppSettings", open: true, section: "backups" }); }}
       onOpenSettingsPage={(section, anchor) => { onClose(); dispatch({ type: "toggleAppSettings", open: true, section, ...(anchor ? { anchor } : {}) }); }}
-      onOpenLearning={botId => { onClose(); dispatch({ type: "select", id: botId }); dispatch({ type: "toggleSettings", open: true, intent: { section: "learning" } }); }}
-      onOpenMemory={subject => {
-        onClose();
-        if (subject.kind === "bot") { dispatch({ type: "select", id: subject.id }); window.dispatchEvent(new CustomEvent("murage:open-memory", { detail: { botId: subject.id } })); }
-        else dispatch({ type: "toggleAppSettings", open: true, section: "memory" });
-      }} />
+      onOpenLearning={botId => { onClose(); dispatch({ type: "select", id: botId }); dispatch({ type: "toggleSettings", open: true, intent: { section: "learning" } }); }} />
   </dialog>;
 }

@@ -16,7 +16,7 @@ import { chatsEligible, useChatsGen, type ChatsGen } from "@/lib/chats-gen";
 import { useEffect, useCallback, useMemo, useRef, useState } from "react";
 import { ArrowLeft, ChevronRight, Loader2, Pin, Search, X } from "lucide-react";
 import { t } from "@/lib/i18n";
-import { api, useStore, type Bot, type Group } from "@/state/store";
+import { api, useStore, type AppState, type Bot, type Group } from "@/state/store";
 import { BotAvatar } from "./Avatar";
 import { OpenBotListButton } from "./OpenBotListButton";
 import { cn } from "@/lib/cn";
@@ -55,18 +55,21 @@ const DEBOUNCE_MS = 250;
 
 type Owners = { bots: readonly Bot[]; groups: readonly Group[] };
 
+const scopeFilters = (scope: AppState["allChatsScope"]): ChatFilters => ({ ...(scope?.botId ? { botId: scope.botId } : {}), ...(scope?.groupId ? { groupId: scope.groupId } : {}) });
+
 export function AllChatsPage() {
   const { state, dispatch } = useStore();
   const scope = state.allChatsScope;
-  const [filters, setFilters] = useState<ChatFilters>(() => ({ ...(scope?.botId ? { botId: scope.botId } : {}), ...(scope?.groupId ? { groupId: scope.groupId } : {}) }));
-  useEffect(() => {
-    setFilters({ ...(scope?.botId ? { botId: scope.botId } : {}), ...(scope?.groupId ? { groupId: scope.groupId } : {}) });
-  }, [scope?.botId, scope?.groupId]);
+  const [filters, setFilters] = useState<ChatFilters>(() => scopeFilters(scope));
   const [archiveCounts, setArchiveCounts] = useState<Record<string, number>>({});
   // Archived is a global request; folded and open limits share its count.
   const archiveScope = "archived";
   const rememberArchiveCount = useCallback((count: number) => setArchiveCounts(old => old[archiveScope] === count ? old : { ...old, [archiveScope]: count }), []);
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(scope?.query ?? "");
+  // Each showAllChats is a new scope object: with the page open it is a fresh view. "See all results" replaces the
+  // search, the palette's plain All chats row clears a search it carried, and filters set by hand go too.
+  const shownScope = useRef(scope);
+  useEffect(() => { if (shownScope.current === scope) return; shownScope.current = scope; setQuery(scope?.query ?? ""); setFilters(scopeFilters(scope)); }, [scope]);
   const q = query.trim();
   const path = chatsRequestPath(filters, null, q);
   const list = useChatResource<ChatPage>(path, undefined, q ? DEBOUNCE_MS : 0);

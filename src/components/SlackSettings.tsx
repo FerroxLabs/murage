@@ -92,6 +92,7 @@ export function SlackSettings({ mode, arrivalAnchor }: { mode?: SettingsMode; ar
     catch {
       if (mounted.current && expected === version.current) {
         const errors: Record<string, string> = {
+          clear: "The saved keys could not all be cleared. Refresh status to check which key is still saved, then try Clear again.",
           credentials: "Keys could not all be saved. Refresh status to check which key was saved, then retry in the Murage desktop app.",
           identity: "Workspace details could not be saved. Check the three IDs and refresh status before retrying.",
           pair: "Pairing could not start. Check that a Chief is selected and both keys and workspace details are saved. Revoke any incomplete connection before trying again.",
@@ -135,6 +136,13 @@ export function SlackSettings({ mode, arrivalAnchor }: { mode?: SettingsMode; ar
     } finally { setAppToken(""); setBotToken(""); }
     await refresh(expected); if (mounted.current) setNotice("Keys saved. Pairing has not started.");
   });
+  // SU09: a saved key can be removed, not only replaced (the desktop credential store deletes on an empty value). Revoke first while connected.
+  const clearCredentials = () => run("clear", async expected => {
+    if (!secure || locked) throw new Error("Secure storage unavailable");
+    if (status?.appConfigured) await window.muragebox!.setCredential!("slackAppToken", "");
+    if (status?.botConfigured) await window.muragebox!.setCredential!("slackBotToken", "");
+    await refresh(expected); if (mounted.current) setNotice("Saved keys cleared.");
+  });
   const saveIdentity = () => run("identity", async expected => {
     if (locked || !Object.values(identity).every(value => identityPattern.test(value))) throw new Error("Invalid identity");
     await api("/api/config", { method: "PATCH", body: JSON.stringify({ slack: identity }) }); dirty.current = false;
@@ -164,6 +172,7 @@ export function SlackSettings({ mode, arrivalAnchor }: { mode?: SettingsMode; ar
       <input name="slack-bot-token" type="password" autoComplete="off" spellCheck={false} maxLength={512} value={botToken} disabled={disabled || !secure} onChange={event => setBotToken(event.target.value)} className={inputClass} />
     </label>
     <button type="button" className={`${buttonClass} mt-3 bg-control`} disabled={disabled || !secure || (!appToken.trim() && !botToken.trim())} onClick={() => void saveCredentials()}>{busy === "credentials" ? "Saving keys…" : "Save keys"}</button>
+    {(status?.appConfigured || status?.botConfigured) && <button type="button" data-testid="slack-clear-keys" className={`${buttonClass} mt-3 ml-2 text-danger`} disabled={disabled || !secure} onClick={() => void clearCredentials()}>{busy === "clear" ? "Clearing…" : "Clear saved keys"}</button>}
     {!secure && <p role="status" className="mt-2 text-[12px] text-warning">Saving keys needs the Murage desktop app.</p>}
     {locked && <p className="mt-2 text-[12px] text-ink-secondary">Revoke this connection before changing its keys or owner.</p>}
     <h4 className="mt-5 text-[13px] font-medium text-ink">{simple ? "Choose your workspace and owner" : "2. Choose your workspace and owner"}</h4>
@@ -200,6 +209,9 @@ export function SlackSettings({ mode, arrivalAnchor }: { mode?: SettingsMode; ar
     {(status?.uncertain ?? 0) > 0 && <p role="alert" className="mt-2 text-[12px] text-warning">A reply delivery is uncertain. Check Slack before sending the message again.</p>}
     {(status?.rejected ?? 0) > 0 && <p role="alert" className="mt-2 text-[12px] text-warning">A reply was rejected. Review app access and the task in Murage.</p>}
     {(status?.needsReview ?? 0) > 0 && <p role="alert" className="mt-2 text-[12px] text-warning">A saved task record needs review in Murage. The task will not be run again automatically.</p>}
+    {((status?.uncertain ?? 0) + (status?.rejected ?? 0) + (status?.needsReview ?? 0)) > 0 && <button type="button" className={`${buttonClass} mt-2`} disabled={Boolean(busy) || status?.busy} onClick={() => void run("dismiss", async expected => {
+      await api("/api/slack/dismiss-failed", { method: "POST", body: "{}" }); await refresh(expected); setNotice("Warnings dismissed. Those replies will not be sent again.");
+    })}>{busy === "dismiss" ? "Dismissing…" : "Dismiss these warnings"}</button>}
     {status?.error && <p role="alert" className="mt-3 text-[12px] text-warning">{slackHelp(status.error)}</p>}
     {refreshError && <p role="alert" className="mt-2 text-[12px] text-warning">Status refresh failed. The last confirmed state is still shown. Check the connection, then use Refresh status.</p>}
     {error && <p role="alert" className="mt-2 text-[12px] text-danger">{error}</p>}

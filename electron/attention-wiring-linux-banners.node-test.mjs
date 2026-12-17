@@ -160,7 +160,9 @@ const saved = (origin, change = () => {}) => {
   return normalizeNotifySurfaces(JSON.parse(JSON.stringify(state)), "linux");
 };
 
-test("owner's choice: a new Linux install answers from the notification by default; an upgrade keeps yesterday's plain notice", async () => {
+// D1 (11-09) and MAIN-RULING 12-09 (q1026-notifysurfaces N05): Allow / Deny / Reply are on by default for upgraders too; the
+// earlier "an upgrade keeps yesterday's plain notice" contradicted D1.
+test("owner's choice: a new Linux install and an upgrade both answer from the notification by default (D1)", async () => {
   const fresh = rig({ choice: saved("new") });
   await fresh.offer("local");
   assert.equal(fresh.posted.length, 1, "new install: native notification on, answering on");
@@ -168,9 +170,9 @@ test("owner's choice: a new Linux install answers from the notification by defau
   assert.deepEqual(fresh.plain, []);
   const upgraded = rig({ choice: saved("upgrade") });
   await upgraded.offer("local");
-  assert.deepEqual(upgraded.posted, [], "an upgrade never gains buttons the owner did not choose");
-  assert.equal(upgraded.plain.length, 1);
-  assert.equal(upgraded.connections(), 0);
+  assert.equal(upgraded.posted.length, 1, "upgrade: answering on by default (D1)");
+  assert.ok(upgraded.posted[0][5].includes("allow") && upgraded.posted[0][5].includes("deny") && upgraded.posted[0][5].includes("open"));
+  assert.deepEqual(upgraded.plain, []);
 });
 
 test("owner's choice: the saved switches decide, in every combination, and survive the settings round trip", async () => {

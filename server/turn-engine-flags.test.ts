@@ -9,10 +9,11 @@ import { parseConfigPatch } from "./config.ts";
 import { TURN_ENGINE_FLAGS, turnEngineFlag, turnEngineFlagProjection } from "./turn-engine-flags.ts";
 
 describe("turn-engine flags", () => {
-  it("default on, and off only when explicitly false", () => {
+  it("apply the shipped defaults and require an explicit concurrency opt-in", () => {
     for (const flag of TURN_ENGINE_FLAGS) {
-      expect(turnEngineFlag({}, flag)).toBe(true);
-      expect(turnEngineFlag({ features: {} }, flag)).toBe(true);
+      const defaultEnabled = flag !== "projectsConcurrentThreads";
+      expect(turnEngineFlag({}, flag)).toBe(defaultEnabled);
+      expect(turnEngineFlag({ features: {} }, flag)).toBe(defaultEnabled);
       expect(turnEngineFlag({ features: { [flag]: true } }, flag)).toBe(true);
       expect(turnEngineFlag({ features: { [flag]: false } }, flag)).toBe(false);
     }
@@ -32,6 +33,7 @@ describe("turn-engine flags", () => {
       projectsAutonomy: true,
       projectsAutoWake: true,
       projectsParallelCards: true,
+      projectsConcurrentThreads: false,
     });
   });
 });

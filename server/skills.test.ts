@@ -1187,27 +1187,27 @@ describe("installSkillFromLibrary", () => {
   });
 
   it("installs by id, disabled, with library provenance and the same enable path", () => {
-    const content = SKILL("chart-analysis");
-    writeLibrarySkill(library, "chart-analysis", { version: "2.0.1", content });
+    const content = SKILL("fixture-analysis");
+    writeLibrarySkill(library, "fixture-analysis", { version: "2.0.1", content });
 
-    const installed = installSkillFromLibrary(bot, "chart-analysis", library);
+    const installed = installSkillFromLibrary(bot, "fixture-analysis", library);
     expect(installed).toMatchObject({
-      name: "chart-analysis",
+      name: "fixture-analysis",
       enabled: false,
       editable: false,
-      source: "library:chart-analysis@2.0.1",
+      source: "library:fixture-analysis@2.0.1",
       sha256: createHash("sha256").update(content).digest("hex"),
       warnings: [],
       skippedFiles: [],
     });
     // stored bytes are the reviewed bytes, so the content-hash guard passes
-    expect(readSkillFile(bot, "chart-analysis")).toBe(content);
+    expect(readSkillFile(bot, "fixture-analysis")).toBe(content);
     expect(skillsSystemPrompt(bot)).toBe("");
 
-    expect(setSkillEnabled(bot, "chart-analysis", true)).toMatchObject({ enabled: true });
-    expect(skillsSystemPrompt(bot)).toContain("- chart-analysis:");
+    expect(setSkillEnabled(bot, "fixture-analysis", true)).toMatchObject({ enabled: true });
+    expect(skillsSystemPrompt(bot)).toContain("- fixture-analysis:");
     for (const dir of [".claude/skills", ".agents/skills", ".grok/skills"]) {
-      const path = join(workspaceDir(bot), dir, "chart-analysis");
+      const path = join(workspaceDir(bot), dir, "fixture-analysis");
       expect(existsSync(path), `${dir} link should exist`).toBe(true);
       expect(lstatSync(path).isSymbolicLink()).toBe(true);
     }
@@ -1254,18 +1254,18 @@ describe("installSkillFromLibrary", () => {
   });
 
   it("stores only SKILL.md and names every other file on the review surface", () => {
-    writeLibrarySkill(library, "morning-prep", { extras: ["reference.md", "run.sh"] });
+    writeLibrarySkill(library, "fixture-prep", { extras: ["reference.md", "run.sh"] });
 
-    expect(installSkillFromLibrary(bot, "morning-prep", library)).toMatchObject({
-      name: "morning-prep",
+    expect(installSkillFromLibrary(bot, "fixture-prep", library)).toMatchObject({
+      name: "fixture-prep",
       skippedFiles: ["reference.md", "run.sh"],
       warnings: [expect.stringContaining("reference.md"), expect.stringContaining("run.sh")],
     });
-    const stored = join(workspaceDir(bot), "skills", "morning-prep");
+    const stored = join(workspaceDir(bot), "skills", "fixture-prep");
     expect(existsSync(join(stored, "reference.md"))).toBe(false);
     expect(existsSync(join(stored, "run.sh"))).toBe(false);
     expect(existsSync(join(stored, "manifest.json"))).toBe(false);
-    expect(readFileSync(join(stored, "SKILL.md"), "utf8")).toBe(SKILL("morning-prep"));
+    expect(readFileSync(join(stored, "SKILL.md"), "utf8")).toBe(SKILL("fixture-prep"));
   });
 
   it("carries the import scan warnings a fetched skill would get", () => {
@@ -1279,9 +1279,9 @@ describe("installSkillFromLibrary", () => {
   });
 
   it("refuses traversal ids, missing entries, and a borrowed identity", () => {
-    writeLibrarySkill(library, "learn-from-losses");
+    writeLibrarySkill(library, "fixture-review");
 
-    for (const bad of ["../../etc", "a/b", "..", "Chart-Analysis", ""]) {
+    for (const bad of ["../../etc", "a/b", "..", "Fixture-Analysis", ""]) {
       expect("error" in installSkillFromLibrary(bot, bad, library), `id ${JSON.stringify(bad)}`).toBe(true);
     }
     expect(installSkillFromLibrary(bot, "not-there", library)).toMatchObject({
@@ -1289,24 +1289,24 @@ describe("installSkillFromLibrary", () => {
     });
     // frontmatter name that disagrees with the directory id would install the
     // skill under a name the package's skills[] reference cannot find
-    writeLibrarySkill(library, "pine-develop", { content: SKILL("something-else") });
-    expect(installSkillFromLibrary(bot, "pine-develop", library)).toMatchObject({
+    writeLibrarySkill(library, "fixture-editor", { content: SKILL("something-else") });
+    expect(installSkillFromLibrary(bot, "fixture-editor", library)).toMatchObject({
       // The message has to name both halves of the mismatch: the nine skills
       // that shipped broken were fixable from one read of this line.
       error: expect.stringContaining(
-        'declares frontmatter name "something-else" but its directory and manifest id are "pine-develop"',
+        'declares frontmatter name "something-else" but its directory and manifest id are "fixture-editor"',
       ),
     });
     // a manifest whose id disagrees with its own directory is rejected upstream
-    writeLibrarySkill(library, "strategy-report", { manifest: libraryManifest("other-id") });
-    expect(installSkillFromLibrary(bot, "strategy-report", library)).toMatchObject({
+    writeLibrarySkill(library, "fixture-report", { manifest: libraryManifest("other-id") });
+    expect(installSkillFromLibrary(bot, "fixture-report", library)).toMatchObject({
       error: expect.stringContaining("could not be read"),
     });
     expect(listSkills(bot)).toEqual([]);
   });
 
   it("refuses a symlinked library entry and a directory missing either file", () => {
-    const real = writeLibrarySkill(library, "replay-practice");
+    const real = writeLibrarySkill(library, "fixture-rehearsal");
     symlinkSync(real, join(library, "linked-skill"));
     expect(installSkillFromLibrary(bot, "linked-skill", library)).toMatchObject({
       error: expect.stringContaining("not a symlink or file"),
@@ -1322,12 +1322,12 @@ describe("installSkillFromLibrary", () => {
   });
 
   it("refuses a second install of the same name, exactly as a fetched import does", () => {
-    writeLibrarySkill(library, "strategy-ab-test");
-    expect(installSkillFromLibrary(bot, "strategy-ab-test", library)).toMatchObject({ name: "strategy-ab-test" });
-    expect(installSkillFromLibrary(bot, "strategy-ab-test", library)).toMatchObject({
+    writeLibrarySkill(library, "fixture-comparison");
+    expect(installSkillFromLibrary(bot, "fixture-comparison", library)).toMatchObject({ name: "fixture-comparison" });
+    expect(installSkillFromLibrary(bot, "fixture-comparison", library)).toMatchObject({
       error: expect.stringContaining("already imported"),
     });
-    expect(installSkill(bot, "src", [{ path: "SKILL.md", content: SKILL("strategy-ab-test") }])).toMatchObject({
+    expect(installSkill(bot, "src", [{ path: "SKILL.md", content: SKILL("fixture-comparison") }])).toMatchObject({
       error: expect.stringContaining("already imported"),
     });
     expect(listSkills(bot)).toHaveLength(1);

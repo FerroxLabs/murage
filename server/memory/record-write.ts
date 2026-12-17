@@ -11,6 +11,7 @@
 // server/ spells the insert.
 import type { DatabaseSync, StatementResultingChanges } from "node:sqlite";
 import { redactSecretsInText } from "../redact.ts";
+import { EVIDENCE_UNREADABLE } from "./readable.ts";
 
 export interface MemoryRecordRow {
   id: string;
@@ -51,4 +52,26 @@ export function insertMemoryRecord(db: DatabaseSync, row: MemoryRecordRow, optio
     row.id, row.version, row.scopeId, row.kind, safeMemoryRecordText(row.kind, row.text), row.assertion, row.state,
     row.ownerPinned ?? 0, row.validFrom, row.validTo ?? null, row.supersedesId ?? null, row.createdAt,
   );
+}
+
+/** Kept words that answer a proposal of the same words: active, with no end date, not being forgotten, correcting nothing, and still
+ * readable now (its evidence current: a branch switch that retired its source leaves it unread by recall). A kept fact with an until,
+ * one a Forget is removing, or one recall no longer reads answers nothing: the new proposal waits, so the words never end with it (1.0.26). */
+export const keptForGoodSql = () => `k.state='active' AND k.supersedes_id IS NULL AND k.valid_to IS NULL AND NOT EXISTS (SELECT 1 FROM memory_tombstones t WHERE t.target_type='record' AND t.target_id=k.id)
+  AND NOT ${EVIDENCE_UNREADABLE("k")}`;
+
+/** A kept proposal takes its exact waiting twins with it (1.0.26, owner report 12-09): another proposal of the same words, in the same place,
+ * of the same kind, that corrects nothing, is closed as replaced in the same transaction, so it never waits in Needs you for words already kept.
+ * A closed proposal keeps no words: the owner no longer sees it, so a Forget of the kept words leaves them nowhere. */
+export function closeKeptTwins(db: DatabaseSync, id: string, version: number): number {
+  const kept = db.prepare(`SELECT scope_id,kind,text FROM memory_records k WHERE k.id=? AND k.version=? AND ${keptForGoodSql()}`).get(id, version);
+  if (!kept) return 0;
+  return unindexClosed(db, db.prepare("UPDATE memory_records SET state='superseded',valid_to=?,text='' WHERE scope_id=? AND state='candidate' AND kind=? AND text=? AND supersedes_id IS NULL AND id<>? RETURNING id,version")
+    .all(Date.now(), kept.scope_id as string, kept.kind as string, kept.text as string, id));
+}
+/** Remove the projection an Undo may have left behind, including while memory is paused or off. */
+export function unindexClosed(db: DatabaseSync, rows: ReadonlyArray<Record<string, unknown>>): number {
+  const flip = db.prepare("UPDATE memory_projection_receipts SET lexical_status='delete-pending',embedding_status='delete-pending' WHERE record_id=? AND record_version=? AND lexical_status NOT IN ('deleted','delete-pending')");
+  for (const row of rows) flip.run(row.id as string, row.version as number);
+  return rows.length;
 }

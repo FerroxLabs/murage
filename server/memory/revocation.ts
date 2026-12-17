@@ -30,7 +30,8 @@ export type RevocationScope = "global" | "thread" | "records";
 
 export function noteRevocation(scope: RevocationScope, cause: string, count: number): number {
   // stderr: a helper process that prints JSON on stdout (installation-selection) must stay parseable.
-  console.warn(`memory receipts revoked scope=${scope} cause=${cause} count=${count}`);
+  // a pass that ended nothing leaves no line: the import tick runs every 10 s
+  if (count > 0) console.warn(`memory receipts revoked scope=${scope} cause=${cause} count=${count}`);
   // The v10 flip trigger queued each receipt this just revoked; until the runner commits them as receipt roots their lines read "checking"
   // (a turn built meanwhile is refused at the send fence). Plain SQL here has no other wake, so the runner is woken (a no-op until started;
   // once the caller's transaction is over).
@@ -103,8 +104,9 @@ export function revokeRecordDisclosures(db: DatabaseSync, cause: string, affecte
   // shown (approving a candidate, a pin flag) pass viaSources: false.
   const viaSources = affected.viaSources !== false && !affected.receiptsByRecordOnly ? 1 : 0;
   if (affected.receiptsByRecordOnly) sourceIds.length = 0;
-  // memory_disclosure_refs (schema v8) holds, for every receipt not yet
-  // revoked, exactly the ids its JSON names, so this reads the receipts that
+  // memory_disclosure_refs (schema v8) holds, for every receipt (v16: revoked
+  // ones too; the flip below takes live ones only), exactly the ids its JSON
+  // names, so this reads the receipts that
   // cite an affected id instead of parsing every receipt ever written (F6).
   // Same receipts, same transaction: the old scan is kept as
   // RECORD_REVOCATION_SCAN_SQL and the equivalence tests run both. The index
@@ -141,7 +143,8 @@ function importShownProbe(db: DatabaseSync, sourceIds: readonly string[]): ((id:
     // re-import "shown", so each changed chunk opened a machine-wide window. A flip that cannot be read still answers for everything (null).
     const flipped = queuedFlipCites(db);
     if (!flipped) return null;
-    const live = db.prepare(`SELECT 1 AS x FROM memory_disclosure_refs x WHERE x.kind=?2 AND ${REF_MATCH("SELECT ?1")} LIMIT 1`);
+    // v16: a revoked receipt keeps its refs rows; only a live one makes the record or source shown here, as before
+    const live = db.prepare(`SELECT 1 AS x FROM memory_disclosure_refs x WHERE x.kind=?2 AND ${REF_MATCH("SELECT ?1")} AND EXISTS (SELECT 1 FROM memory_disclosures q WHERE q.bundle_id=x.bundle_id AND q.state!='revoked') LIMIT 1`);
     const sourceShown = new Map<string, boolean>();
     const source = (id: string) => {
       let v = sourceShown.get(id);

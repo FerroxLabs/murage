@@ -1,5 +1,7 @@
 import { fixtureEngineFence } from "../../testing/mcp-admission-fixture.ts";
 import { fencedTurnInput } from "../engine-input.ts";
+import { steerBusyDesk } from "../../project-card-executor.ts";
+import { steerReadyWaitMs } from "../../steer-lineage.ts";
 import { buildPrompt, noneRef, promptPart } from "../../memory/prompt-parts.ts";
 
 function steerFence(threadId: string, text: string) {
@@ -40,7 +42,9 @@ import { fixtureBotFolder } from "../../testing/bot-folder-fixture.ts";
 // (core.ts:204-212). The shared `fake-acp-cli.ts` cannot be used for the env
 // half — its dump carries a fixed allowlist of variable names that does not
 // include FUIGO_API_KEY, so every assertion here would pass vacuously.
-import { TURN_ASK_RULES } from "../../../shared/ask-wording.ts";
+// q1024-toolgaps2: the turns below mount no agents server, so nothing serves ask_user or show_widget: the rule line is the
+// fenced-block one (TURN_ASK_FENCE_RULES), never a tool the turn does not have.
+import { TURN_ASK_FENCE_RULES } from "../../../shared/ask-wording.ts";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { cacheEnvFromProcess, markMountIncomplete } from "../../connector-cache.ts";
 import { tmpdir } from "node:os";
@@ -242,6 +246,9 @@ const reconnected = {};
 // models the hash check and the refusals; this fake only echoes the ack). FUIGO_FAKE_ACK_OFF=new|load|reconnect drops
 // the ack from that one answer, as an engine that ignored the policy on it would.
 const ackOff = process.env.FUIGO_FAKE_ACK_OFF ?? "";
+// a warm 1.0.51 engine: its catalog lists the -m pick and the usual picks, and set_model answers with the model it set
+const FAKE_MODELS = [...new Set([argv.includes("-m") ? argv[argv.indexOf("-m") + 1] : "", "flux-auto", "flux-fast", "flux-reasoning", "flux-standard", "claude-opus-5"].filter(Boolean))].map((id) => ({ modelId: id, name: id }));
+const models = (current) => ({ currentModelId: current ?? "flux-auto", availableModels: FAKE_MODELS });
 const withAck = (m, r, kind) => {
   const sha = m.params && m.params._meta && m.params._meta["fuigo/permissionPolicySha256"];
   if (typeof sha !== "string" || ackOff === kind) return r;
@@ -259,7 +266,8 @@ process.stdin.on("data", (d) => {
     try { m = JSON.parse(line); } catch { continue; }
     const ok = (r) => send({ jsonrpc: "2.0", id: m.id, result: r });
     if (m.id === "helper-permission" && !m.method) { helperAnswered(m.result); continue; }
-    if (m.method === "initialize") ok({ protocolVersion: 1, authMethods: [{ id: "fuigo.api_key" }], ...(process.env.FUIGO_FAKE_RETRY_DISCARD ? { agentCapabilities: { _meta: { "fuigo/capabilities": { retryDiscard: { version: 1 } } } } } : {}) });
+    if (m.method === "initialize" && process.env.FUIGO_FAKE_INIT_DELAY_MS) setTimeout(() => ok({ protocolVersion: 1, authMethods: [{ id: "fuigo.api_key" }] }), Number(process.env.FUIGO_FAKE_INIT_DELAY_MS));
+    else if (m.method === "initialize") ok({ protocolVersion: 1, authMethods: [{ id: "fuigo.api_key" }], ...(process.env.FUIGO_FAKE_RETRY_DISCARD ? { agentCapabilities: { _meta: { "fuigo/capabilities": { retryDiscard: { version: 1 } } } } } : {}) });
     else if (m.method === "authenticate") ok({});
     else if (m.method === "session/new") {
       handedServers = m.params?.mcpServers ?? [];
@@ -269,7 +277,7 @@ process.stdin.on("data", (d) => {
       const hasMcp = Array.isArray(m.params?.mcpServers) && m.params.mcpServers.length > 0;
       if (hasMcp) send({ jsonrpc: "2.0", method: "_fuigo/mcp/init_progress", params: { sessionId: SID, total: 1, connected: 0 } });
       if (hasMcp && mcpMode === "before") mcpReady(SID);
-      ok(withAck(m, process.env.FUIGO_FAKE_NEW_MODEL ? { sessionId: SID, models: { currentModelId: process.env.FUIGO_FAKE_NEW_MODEL, availableModels: [] } } : { sessionId: SID }, "new"));
+      ok(withAck(m, { sessionId: SID, models: models(process.env.FUIGO_FAKE_NEW_MODEL) }, "new"));
       order("new-response");
       // 1.0.x advertises its "/" commands right after session/new
       // (session_setup.rs send_available_commands_update), before any prompt.
@@ -314,7 +322,7 @@ process.stdin.on("data", (d) => {
       // re-applied servers are announced again, as 1.0.20 does.
       if (process.env.FUIGO_FAKE_DUMP_DIR) appendFileSync(join(process.env.FUIGO_FAKE_DUMP_DIR, "loads.log"), JSON.stringify(m.params) + "\\n");
       const isReconnect = (m.params?.mcpServers ?? []).some((server) => (server.env ?? []).some((item) => item.name === "MURAGE_MCP_RECONNECT"));
-      ok(withAck(m, process.env.FUIGO_FAKE_CURRENT_MODEL ? { models: { currentModelId: process.env.FUIGO_FAKE_CURRENT_MODEL, availableModels: [] } } : {}, isReconnect ? "reconnect" : "load"));
+      ok(withAck(m, { models: models(process.env.FUIGO_FAKE_CURRENT_MODEL) }, isReconnect ? "reconnect" : "load"));
       if (Array.isArray(m.params?.mcpServers) && m.params.mcpServers.length) mcpReady(m.params.sessionId);
       for (const server of m.params?.mcpServers ?? []) {
         if (process.env.FUIGO_FAKE_MCP_RECONNECT_TO && (server.env ?? []).some((item) => item.name === "MURAGE_MCP_RECONNECT")) reconnected[server.name] = process.env.FUIGO_FAKE_MCP_RECONNECT_TO;
@@ -325,7 +333,11 @@ process.stdin.on("data", (d) => {
       if (process.env.FUIGO_FAKE_DUMP_DIR) appendFileSync(join(process.env.FUIGO_FAKE_DUMP_DIR, "set-model.log"), JSON.stringify(m.params) + "\\n");
       if (process.env.FUIGO_FAKE_SET_MODEL_HANG) { /* never answers */ }
       else if (process.env.FUIGO_FAKE_SET_MODEL_ERROR) send({ jsonrpc: "2.0", id: m.id, error: { code: -32602, message: process.env.FUIGO_FAKE_SET_MODEL_ERROR } });
-      else ok({});
+      else if (m.params.modelId.startsWith("murage-local-")) {
+        const toml = readFileSync(join(process.env.FUIGO_HOME || join(process.env.HOME, ".fuigo"), "config.toml"), "utf8");
+        const wire = toml.split("[model." + JSON.stringify(m.params.modelId) + "]\\nmodel = ")[1].split("\\n")[0];
+        ok({ _meta: { model: JSON.parse(wire) } });
+      } else ok({ _meta: { model: m.params.modelId } });
     }
     else if (m.method === "session/prompt") {
       order("prompt");
@@ -514,7 +526,7 @@ describe("engine commands", () => {
     // The words share nothing with a capability record, so no facts block joins the prompt.
     await runTurn({ text: "/xyzzy-plugh", system: "You are Moss." });
     const prompt = JSON.parse(readFileSync(join(dumps, "prompt.json"), "utf8")).prompt as Array<{ type: string; text?: string }>;
-    expect(prompt[0]!.text).toBe(`You are Moss.\n\n${TURN_ASK_RULES}\n\n/xyzzy-plugh`);
+    expect(prompt[0]!.text).toBe(`You are Moss.\n\n${TURN_ASK_FENCE_RULES}\n\n/xyzzy-plugh`);
   });
 });
 
@@ -522,7 +534,7 @@ describe("engine commands", () => {
 // its session, so the prompt grew by one stack per turn. It is sent once per
 // native session now, and again only when it changes.
 describe("the system stack", () => {
-  async function turns(steps: Array<{ text: string; system: string; integrations?: SendTurnInput["integrations"] }>, threadId = "t-fuigo-stack"): Promise<string[]> {
+  async function turns(steps: Array<{ text: string; system: string; integrations?: SendTurnInput["integrations"]; memoryAliasReset?: true }>, threadId = "t-fuigo-stack"): Promise<string[]> {
     instance = await FuigoAgentDriver.create({
       instanceId: "fuigo-stack",
       displayName: "Fuigo",
@@ -533,7 +545,7 @@ describe("the system stack", () => {
     recorder = recordEvents(instance.adapter);
     let done = 0;
     for (const step of steps) {
-      await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, text: step.text, system: step.system, ...(done > 0 ? { resumeCursor: "fake-fuigo-session" } : {}), ...(step.integrations ? { integrations: step.integrations } : {}) });
+      await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, text: step.text, system: step.system, ...(done > 0 ? { resumeCursor: "fake-fuigo-session" } : {}), ...(step.integrations ? { integrations: step.integrations } : {}), ...(step.memoryAliasReset ? { memoryAliasReset: step.memoryAliasReset } : {}) });
       done += 1;
       const n = done;
       let seen = 0;
@@ -549,7 +561,7 @@ describe("the system stack", () => {
       { text: "two", system: "You are Moss. Rules: be brief." },
       { text: "three", system: "You are Moss. Rules: be brief." },
     ]);
-    expect(sent).toEqual([`You are Moss. Rules: be brief.\n\n${TURN_ASK_RULES}\n\none`, "two", "three"]);
+    expect(sent).toEqual([`You are Moss. Rules: be brief.\n\n${TURN_ASK_FENCE_RULES}\n\none`, "two", "three"]);
   });
 
   it("goes out again when it changes, and then holds still again", async () => {
@@ -558,19 +570,22 @@ describe("the system stack", () => {
       { text: "two", system: "You are Moss. New rule: no lists." },
       { text: "three", system: "You are Moss. New rule: no lists." },
     ]);
-    expect(sent).toEqual([`You are Moss.\n\n${TURN_ASK_RULES}\n\none`, `You are Moss. New rule: no lists.\n\n${TURN_ASK_RULES}\n\ntwo`, "three"]);
+    expect(sent).toEqual([`You are Moss.\n\n${TURN_ASK_FENCE_RULES}\n\none`, `You are Moss. New rule: no lists.\n\n${TURN_ASK_FENCE_RULES}\n\ntwo`, "three"]);
   });
 
-  it("is alias-free with memory mounted, so it is sent once while each turn's body carries that turn's own alias", async () => {
+  // H104 (1), MAIN-RULING TRAIN 2 REDS :24898: the chat's memory name is kept on every turn and replaced only when its memory is
+  // revoked, rebuilt or turned off or its audience moved (memoryAliasReset). It used to rotate every turn (the earlier last row).
+  it("is alias-free with memory mounted, so it is sent once while each turn's body carries the chat's alias, new only after a memory reset", async () => {
     const memory = (): SendTurnInput["integrations"] => ({ memory: { command: process.execPath, args: [IDLE_MCP], env: {} } });
     const system = "You are Moss.";
     const sent = await turns([
       { text: "one", system, integrations: memory() },
       { text: "two", system, integrations: memory() },
       { text: "three", system, integrations: memory() },
+      { text: "four", system, integrations: memory(), memoryAliasReset: true },
     ]);
     const alias = /murage-memory-[a-f0-9]{20}/;
-    const [body1, body2, body3] = sent.map((text) => text.slice(text.lastIndexOf("For this turn only")));
+    const [body1, body2, body3, body4] = sent.map((text) => text.slice(text.lastIndexOf("For this turn only")));
     // Turn 1 carries the system stack, and the stack names no rotating alias.
     expect(sent[0]).toMatch(/^You are Moss\.\n\n/);
     const stack1 = sent[0]!.slice(0, sent[0]!.indexOf("For this turn only"));
@@ -581,10 +596,11 @@ describe("the system stack", () => {
     expect(sent[1]).not.toContain("Murage tools are MCP tools");
     expect(sent[1]).toMatch(/\n\ntwo$/);
     expect(sent[2]).toMatch(/\n\nthree$/);
-    // The body still names the concrete alias for THIS turn, and it rotates.
-    const aliases = [body1, body2, body3].map((body) => body.match(alias)?.[0]);
+    // The body still names the concrete alias, the chat's: the same on turns 1-3, a new one on the turn whose memory was reset.
+    const aliases = [body1, body2, body3, body4].map((body) => body.match(alias)?.[0]);
     expect(aliases.every(Boolean)).toBe(true);
-    expect(new Set(aliases).size).toBe(3);
+    expect(new Set(aliases.slice(0, 3)).size, "one memory name for the chat across turns 1-3").toBe(1);
+    expect(aliases[3], "a memory reset gives the chat a new name").not.toBe(aliases[2]);
   });
 });
 
@@ -610,7 +626,7 @@ describe("incoming image transport", () => {
     const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aM1sAAAAASUVORK5CYII=";
     await runTurn({ images: [{ mimeType: "image/png", data }] });
     expect(JSON.parse(readFileSync(join(dumps, "prompt.json"), "utf8")).prompt).toEqual([
-      { type: "text", text: `${TURN_ASK_RULES}\n\nhi` }, { type: "image", mimeType: "image/png", data },
+      { type: "text", text: `${TURN_ASK_FENCE_RULES}\n\nhi` }, { type: "image", mimeType: "image/png", data },
     ]);
     expect(readFileSync(join(NATIVE_DIR, "t-fuigo.ndjson"), "utf8")).not.toContain(data);
     expect(instance!.adapter.capabilities.images).toBe(true);
@@ -778,10 +794,12 @@ describe("fuigo model pick over the wire", () => {
     expect(orderOf()).not.toContain("prompt");
   });
 
-  it("skips set_model when the loaded session already runs the picked model", async () => {
+  // MAIN-RULING H99 SAFE SEQUENCE (3) + CUSTOM ADDRESS: never skip set_model because the answer names the pick (it was flipped
+  // from "skips set_model": a loaded session that named the pick ran flux-auto on 1.0.51, 329 of 394 runs)
+  it("sends set_model even when the loaded session already names the picked model", async () => {
     await runTurn({ model: "flux-auto", resumeCursor: "fake-fuigo-session", environment: { FUIGO_FAKE_CURRENT_MODEL: "flux-auto" } });
     expect(lines("loads.log")).toHaveLength(1);
-    expect(lines("set-model.log")).toEqual([]);
+    expect(lines("set-model.log")).toEqual([{ sessionId: "fake-fuigo-session", modelId: "flux-auto" }]);
   });
 
   it("still sends set_model when the loaded session runs a different model", async () => {
@@ -794,9 +812,10 @@ describe("fuigo model pick over the wire", () => {
     expect(lines("set-model.log")).toEqual([]);
   });
 
-  it("session/new advertising the picked model as current sends no set_model", async () => {
+  // flipped from "sends no set_model", same ruling: the answer naming the pick is not proof
+  it("session/new advertising the picked model as current still sends set_model before the prompt", async () => {
     await runTurn({ model: "flux-fast", environment: { FUIGO_FAKE_NEW_MODEL: "flux-fast" } });
-    expect(lines("set-model.log")).toEqual([]);
+    expect(lines("set-model.log")).toEqual([{ sessionId: "fake-fuigo-session", modelId: "flux-fast" }]);
     expect(orderOf()).toContain("prompt");
   });
 
@@ -1871,7 +1890,8 @@ describe("Fuigo keeps one engine process per thread, opt-in (upstream #1575, MUR
     // process and loads the session in a fresh one; either way the new id must
     // reach the engine through set_model.
     expect(lines("loads.log")).toHaveLength(1);
-    expect(lines("set-model.log").map((l) => JSON.parse(l))).toEqual([{ sessionId: "fake-fuigo-session", modelId: "flux-fast" }]);
+    // MAIN-RULING H99 SAFE SEQUENCE (3): turn 1's flux-auto is pinned too, although session/new named it (was: flux-fast only)
+    expect(lines("set-model.log").map((l) => JSON.parse(l))).toEqual([{ sessionId: "fake-fuigo-session", modelId: "flux-auto" }, { sessionId: "fake-fuigo-session", modelId: "flux-fast" }]);
     const order = lines("order.log").map((l) => l.split(" ")[0]);
     expect(order.lastIndexOf("set-model")).toBeLessThan(order.lastIndexOf("prompt"));
     expect(order.lastIndexOf("set-model")).toBeGreaterThan(order.indexOf("prompt"));
@@ -1913,6 +1933,39 @@ describe("steer (fuigo/interject)", () => {
     expect(recorder!.events.filter((e) => /user/i.test(e.type) || JSON.stringify(e).includes("also check the totals"))).toEqual([]);
     expect(recorder!.events.filter((e) => e.type === "turn.started")).toHaveLength(1);
   });
+
+  it("a line sent while the engine is still starting waits for the prompt and is delivered, not queued behind the turn", async () => {
+    instance = await FuigoAgentDriver.create({
+      instanceId: "fuigo-test", displayName: "Fuigo", enabled: true,
+      environment: { HOME: home, FUIGO_FAKE_DUMP_DIR: dumps, FUIGO_FAKE_HOLD_MS: "700" },
+      config: { cli: fakeCli, fullAuto: false },
+    });
+    recorder = recordEvents(instance.adapter);
+    await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-fuigo", text: "work" });
+    await recorder.until((e) => e.type === "turn.started");
+    expect(existsSync(join(dumps, "prompts.log"))).toBe(false);
+    expect(await instance.adapter.steer!("t-fuigo", "and end with a haiku", steerFence("t-fuigo", "and end with a haiku"))).toBe("delivered");
+    expect(interjects()).toHaveLength(1);
+    expect(interjects()[0]).toMatchObject({ text: "and end with a haiku" });
+    await recorder.until((e) => e.type === "turn.completed");
+  });
+
+  it("the send route's steer desk (steerBusyDesk with the wait steerWithQuoteLineage gives Fuigo) delivers a line sent during a slow engine start", async () => {
+    instance = await FuigoAgentDriver.create({
+      instanceId: "fuigo-test", displayName: "Fuigo", enabled: true,
+      environment: { HOME: home, FUIGO_FAKE_DUMP_DIR: dumps, FUIGO_FAKE_HOLD_MS: "700", FUIGO_FAKE_INIT_DELAY_MS: "4600" },
+      config: { cli: fakeCli, fullAuto: false },
+    });
+    recorder = recordEvents(instance.adapter);
+    await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-fuigo", text: "work" });
+    await recorder.until((e) => e.type === "turn.started");
+    const text = "and end with a haiku";
+    const prompt = buildPrompt(undefined, [promptPart(text, [noneRef("owner-turn")])]);
+    const answer = await steerBusyDesk(instance.adapter, "t-fuigo", prompt, true, undefined, "steer-1", steerReadyWaitMs(instance.adapter), undefined, fixtureEngineFence("t-fuigo"));
+    expect(answer).toBe("steer");
+    expect(interjects()).toHaveLength(1);
+    await recorder.until((e) => e.type === "turn.completed");
+  }, 30_000);
 
   it("runs the steer's fence right before the _fuigo/interject write: a refusal writes nothing and returns rejected", async () => {
     const adapter = await startHeld();

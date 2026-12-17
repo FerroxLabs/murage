@@ -48,6 +48,8 @@ function toStartingShape() {
   raw(db => {
     db.exec("UPDATE room_requests SET refusal=parked_refusal WHERE parked_refusal IS NOT NULL");
     db.exec("DROP TRIGGER room_request_park_left");
+    // q1026-h122-transcript: the 1.0.26 sender_subject, appended after the park column, is not in the starting commit either
+    db.exec("ALTER TABLE room_requests DROP COLUMN sender_subject");
     db.exec("ALTER TABLE room_requests DROP COLUMN parked_refusal");
     expect(columnsOf(db)).toEqual(STARTING_COLUMNS);
     expect(db.prepare("SELECT name FROM sqlite_schema WHERE sql LIKE '%parked_refusal%'").all()).toEqual([]);
@@ -67,7 +69,7 @@ it("W-PARK-UPGRADE a starting-commit file opened by this build has the fresh col
   expect(raw(db => rawRow(db, ids.spend))).toEqual({ state: "queued", refusal: "spend_limit" });
   // the first open of the newer build: what every start runs
   const db = database();
-  expect(columnsOf(db)).toEqual([...STARTING_COLUMNS, "parked_refusal"]);
+  expect(columnsOf(db)).toEqual([...STARTING_COLUMNS, "parked_refusal", "sender_subject"]);
   expect(columnsOf(db)).toEqual(freshColumns);
   expect(tableText(db)).toBe(freshText);
   expect(() => inspectInstallationDatabase(db)).not.toThrow();
@@ -89,7 +91,7 @@ it.each([10, 12, 13] as const)("W-PARK-DOWNGRADE target %s: the column leaves, t
   const startingText = raw(tableText);
   database();                                                                  // upgrade: the column is appended, the park converted
   await closed();
-  expect(raw(columnsOf)).toEqual([...STARTING_COLUMNS, "parked_refusal"]);
+  expect(raw(columnsOf)).toEqual([...STARTING_COLUMNS, "parked_refusal", "sender_subject"]);
   expect(await downgradeInstallationMemorySchema(DATA_DIR, target)).toMatchObject({ status: "downgraded", to: target });
   const after = () => raw(db => ({
     columns: columnsOf(db), text: tableText(db), spend: rawRow(db, ids.spend), unknown: rawRow(db, ids.unknown), plain: rawRow(db, ids.plain),
@@ -110,7 +112,7 @@ it.each([10, 12, 13] as const)("W-PARK-DOWNGRADE target %s: the column leaves, t
   expect(after()).toEqual(first);
   // going forward again parks it again, and the file still passes inspection
   const db = database();
-  expect(columnsOf(db)).toEqual([...STARTING_COLUMNS, "parked_refusal"]);
+  expect(columnsOf(db)).toEqual([...STARTING_COLUMNS, "parked_refusal", "sender_subject"]);
   expect(roomRequest(db, ids.spend)).toMatchObject({ state: "queued", refusal: "spend_limit" });
   expect(runnableRoomRequestIds(db)).not.toContain(ids.spend);
   expect(retryRow(db, ids.spend)).toEqual(ids.spendRetry);

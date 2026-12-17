@@ -80,6 +80,8 @@ const packageSchema = z.object({
         color: z.enum(COLORS, { error: "is not supported" }),
         mascotExpression: optionalText(80),
         mascotBody: optionalText(40),
+        // H63: a prop id this build cannot use (a newer release, any length) is dropped, never a failed import.
+        mascotProp: optionalText(40).catch(undefined),
       }),
       playbooks: z.array(key).max(40).optional(),
       /** Bot email (1.0.9, section 7): this bot had an address where it came from. Import keeps email off and offers one. */
@@ -338,6 +340,7 @@ export function packageAgentAsMember(agent: BotPackageAgent): TeamManifestMember
       color: agent.appearance.color,
       ...(agent.appearance.mascotExpression ? { mascotExpression: agent.appearance.mascotExpression } : {}),
       ...(agent.appearance.mascotBody ? { mascotBody: agent.appearance.mascotBody } : {}),
+      ...(agent.appearance.mascotProp ? { mascotProp: agent.appearance.mascotProp } : {}),
     },
   };
 }

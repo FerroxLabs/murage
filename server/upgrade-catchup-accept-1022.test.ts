@@ -21,7 +21,7 @@ import { fakeEngineImportArgs, powerBlockTestEnv } from "./testing/power-block-t
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
-const PORT = 18000 + Math.floor(Math.random() * 20000);
+const PORT = 18000 + Math.floor(Math.random() * 14_000); // under 32768, the kernel ephemeral range (H88)
 const BASE = `http://127.0.0.1:${PORT}`;
 const MINUTE = 60_000;
 const MINUTES = Number(process.env.UPCATCH_MINUTES ?? 10);

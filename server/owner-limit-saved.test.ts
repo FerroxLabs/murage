@@ -22,8 +22,9 @@ function saved() {
     limitApplications: applications, limitDispatches: new Map(), limitAnswersInFlight: new Set(), failoverPhoneCarry: new Map(),
     limitTurns: { observe() {}, get: () => turn, settle: () => turn },
     limitActiveDispatches: new Map(), directRuns: { get: () => ({ generation: 'owner' }) }, internalCapabilities: { activeGeneration: () => 'owner' }, turnSucceeded: () => false, gatewayBusyOfTurn: () => undefined,
-    limitRefusalOfTurn: () => ({ until: 100, resetsAt: 100 }), backupVerdict: () => ({ ok: true }),
+    briefRefusalOfTurn: () => null, acpBriefStreaks: { succeeded() {} }, limitRefusalOfTurn: () => ({ until: 100, resetsAt: 100 }), backupVerdict: () => ({ ok: true }),
     limitOutcome: () => ({ kind: 'failover', to: backup }),
+    limitState: { get: () => ({ resetsAt: 100, at: 0 }) }, engineKey: () => 'fixture',
     store: { bot: () => ({ id: 'bot', limitBackup: { selection: backup } }), taskByThread: () => task,
       messageById: () => ({ role: 'user', text: 'fixture source', origin: 'owner' }),
       patchTask: (_b: string, _t: string, patch: object) => { Object.assign(task, patch); return task; }, appendMessage() {} },
@@ -33,7 +34,7 @@ function saved() {
     bus: { sourceForExecution() {} }, engineLabelOf: () => 'Fixture', failoverLine: () => 'Fixture continued',
     murageLine: (line: unknown) => line, rememberCarry() {}, failoverSendProof: () => ({}), acceptBotSend: sent,
   };
-  const functions = wiring(['observeOwnerLimitProvider', 'onDirectLimitTurnCompleted', 'continueSelectedOwnerLimitTurn', 'failOverThread', 'resendFailover'], globals);
+  const functions = wiring(['observeOwnerLimitProvider', 'onDirectLimitTurnCompleted', 'continueSelectedOwnerLimitTurn', 'failOverThread', 'resendFailover', 'authorizeFailoverResend'], globals);
   return { db, applications, tickets, ticket, sent, task, globals, functions, turn, row: () => row, revoke: () => { current = false; } };
 }
 
@@ -59,7 +60,7 @@ it.each(['restart', 'Stop', 'principal-revision'] as const)('saved backup after 
     expect(h.task.limitFailover).toBe(row.rowId);
     if (mode === 'Stop') { h.applications.cancel('thread'); h.tickets.cancel('thread'); }
     if (mode === 'principal-revision') h.revoke();
-    const restarted = wiring(['resendFailover'], { ...h.globals, acceptBotSend: accepted,
+    const restarted = wiring(['resendFailover', 'authorizeFailoverResend'], { ...h.globals, acceptBotSend: accepted,
       ...(mode === 'restart' ? { limitDispatches: new Map(), ownerLimitContinuations: new OwnerLimitContinuations(() => true) } : {}),
       readApproval: () => undefined,
     });

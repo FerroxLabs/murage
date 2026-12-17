@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Project dispatch producer owner: tri3-g2. Native adapter owner: tri3-g1.
+import { randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import { LimitTurns } from './limit-continuation.ts';
 import { wiring } from './decision-wiring/fixture.ts';
 import { isFluxHost } from './flux-usage-tags.ts';
 import { isFluxModel } from './flux-surface.ts';
 import { assertRecallDispatch } from './memory/recall-readiness.ts';
+import { ShellSessionRegistry } from './shell-session-state.ts';
 
 it.each(['admitted', 'resumed', 'missing-owner', 'missing-retained', 'missing-admission'])('project writer is built only after consuming admission: %s', async mode => {
   const events: string[] = [];
@@ -53,7 +55,8 @@ it.each(['admitted', 'resumed', 'missing-owner', 'missing-retained', 'missing-ad
     },
     turnRequestByGeneration: new Map(), delegationWatch: new Map(), syncAskRequests: new Map(),
     turnIsBackground: () => false, engineLimitText: () => null, engineLimitLine: () => '',
-    fluxFirstTokenProbe: { begin: () => {} }, fluxMemoryCapture: { begin: () => {} },
+    fluxFirstTokenProbe: { begin: () => {} }, fluxMemoryCapture: { begin: () => {}, readSpace: () => undefined },
+    randomUUID, shellSessions: new ShellSessionRegistry(),
     projectGroupForThread: () => null, sharedOwnerUsageTurn: () => null, store: {},
   });
   if (mode === 'admitted' || mode === 'resumed') {
