@@ -13,6 +13,8 @@ vi.mock("./atomic.ts", async (importOriginal) => {
   return { ...real, writeFileAtomic: (...args: Parameters<typeof real.writeFileAtomic>) => { if (fault.failRename) throw new Error("simulated crash during compaction"); return real.writeFileAtomic(...args); } };
 });
 
+// server/testing/setup.ts preloads this module (message-db/atomic -> store.ts -> bot-create-rollback.ts): reset the registry so it loads through the mocks above.
+vi.resetModules();
 const { RoutineRunsJournal, routineRunsDir, routineRunsFileName } = await import("./routine-runs-journal.ts");
 
 const dirs: string[] = [];

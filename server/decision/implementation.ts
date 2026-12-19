@@ -1,22 +1,26 @@
+import { MCP_CARD_STALE } from "../../shared/credential-request.ts";
 import { OWNER_PERMISSION_REPLY_TOO_LARGE } from '../permission-reply.ts';
 import {PERMISSION_UNDELIVERED_STOP_REASON,isStopFailed} from './host-stop-interrupt.ts';
 import { sanitizeDisplayTextUnit } from '../transcript-page.ts';
 import {skillSettlementWork,installSkillSettlementWork} from '../skill-settlement-work.ts';
 import { automaticSettlement, UNCONFIRMED_SKILL_SWITCH, type Settlement } from '../skill-switch-settlement.ts';
 import { approveTextExecWipeOnce } from '../drivers/murage-exec-wipe.ts';
-import { wipeBreaker, nativeEffectsWipe, nativeWipeBreaker, wipeCheckFault } from '../wipe-breaker.ts';
+import { nativeEffectsWipe, nativeWipeBreaker, wipeCheckFault } from '../wipe-breaker.ts';
+import { noLimitsWipe } from '../no-limits-wipe.ts';
 import { degradedWipeContext, wipeContextFor, wipeEnvironment } from '../wipe/context.ts';
+import { sessionScriptContext } from '../no-limits-wipe-scripts.ts';
 import { completeDecisionGeneration, installGenerationRetirement } from "./generation-retirement.ts";
 import { turnSucceeded } from "../turn-outcome.ts";
 import {explicitNoLimits} from '../permission-inheritance.ts';
-import { captureWipeInput } from './wipe-input.ts';
+import { captureWipeInput, retainedWipe } from './wipe-input.ts';
 import { CHANNEL_MESSAGES_OFF, noLimitsAppliesTo, type NoLimitsOrigin } from '../no-limits-origin.ts';
+import { continuationInitiator, providerPermissionForLevel, turnSteer } from '../turn-policy.ts';
 import { appendDecision } from '../decision-log.ts';
-import { cardAuditSummary } from '../approval-text.ts';
+import { boundedToolInput, cardAuditSummary, toolInputIsTruncated } from '../approval-text.ts';
 import { DATA_DIR } from '../config.ts';
 import { afterCommit } from '../tx-scope.ts';
-import { recordableAnswers } from '../question-normalize.ts';
-import { questionsForCard, foldCardQuestions, foldCardChoices } from '../../shared/questions.ts';
+import { answerSendText, recordableAnswers } from '../question-normalize.ts';
+import { QUESTION_LIMITS, questionsForCard, foldCardQuestions, foldCardChoices } from '../../shared/questions.ts';
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { randomUUID } from 'node:crypto';
 import type * as T from './types.ts';
@@ -25,6 +29,7 @@ import { extractInspectedOperation, exactInputHash, type ExtractedOperation } fr
 import { inspectOwnerOperation, type OwnerOperation } from '../no-limits-inspection.ts';
 import { RELEASE_SUPERSEDED, releaseGuard, installReleaseContextReader, inspectReleaseWipes, inspectReleaseOperation, approvedEvidenceCovers, type ReleaseInspection, type ReleaseResult, type ReleaseWipeIdentity } from './release-guard.ts';
 import { installNativeReleaseReader, type NativeReleaseIdentity } from './provider-release.ts';
+import { murageLine } from '../murage-line.ts';
 import { structuredOwnerDecision } from './action.ts';
 import { ownerNlProtectedEvidence } from '../no-limits-authority.ts';
 import { describe,describeOwnerNoLimits,protectedEvidence,wipeEvidence } from './action.ts';
@@ -37,6 +42,12 @@ import { bindProducerTurnReader, bindProducers, producerBindings, trackedProduce
 import { requiresLiveApprovalRecipient, serviceQueue } from '../narrow-denials.ts';
 import { memoryApprovalQueue } from '../memory/authority.ts';
 import { scheduleDelivery } from './dispatch.ts';
+import { maskForgottenPhrases } from '../memory/forgotten-phrases.ts';
+import { sendNoticeError } from '../send-store.ts';
+import { forgottenForEngine } from '../forget-refs.ts';
+import { maskQuestions, mentionablePeers } from '../store.ts';
+import { claimAnswerAsSend } from './answer-as-send.ts';
+import { approvalVisibility } from './answer-visibility.ts';
 const REFUSAL='Murage could not confirm this request. Nothing was run.';
 const reportedRefusalCauses=new Set<string>();
 const engineRefusalCodes=new Set(['engine-approval-builder-missing','invalid-engine-options','request-id-mismatch','queue-identity-missing','reserved-action-field']);
@@ -84,10 +95,16 @@ function shedCompletedRequests():void {
 }
 
 interface Authority {explicitNoLimits?:boolean;noLimitsOrigin?:NoLimitsOrigin;fullAccessChannelMessages?:boolean;actor:T.Registration['actor'];level:T.Registration['level'];botId:string;generation:string;provenance?:T.TurnProvenance}
-interface Entry {approvalIndexId?:string;undeliveredStop?:'pending'|'landed'|'rejected'|'terminal';endedFailed?:boolean;replyTooLargeShown?:boolean;wipeUnknownReleaseUsed?:string;execWipeCreditIssued?:boolean;permissionReplyHold?:string;featureOffNoted?:boolean;wipeReleaseHash?:string;originalOperationHash?:string;releaseRefused?:boolean;successfulRelease?:boolean;releaseUpdatedInput?:T.ApprovalAnswer['updatedInput'];exact?:ExtractedOperation;initialInspection?:ReleaseInspection;releaseApproval?:T.ApprovalRef;handle:T.RequestHandle;registration:T.Registration;authority:Authority;threadId:string;requestId:string;created:number;conflict:boolean;fault?:'reader'|'deny'|'identity'|'overflow';outcome?:T.Outcome;base?:T.BaseVerdictFn;baseValue?:Readonly<ReturnType<T.BaseVerdictFn>>;ref?:T.ApprovalRef;row?:records.RecordRow;attached?:T.QueueAttachment;delivery?:Promise<void>;deliveryStarted?:boolean;execution?:Promise<any>;executionResult?:T.ServiceExecution<any>;executionStarted?:boolean;cancelled?:boolean;cancellation?:'cancelled'|'expired'|'superseded';approvalDeliveryFailed?:boolean;executionCall?:T.ServiceCall;terminal?:boolean;receiptDelivery?:T.DeliveryState;receiptAnswer?:T.ApprovalAnswer}
+interface Entry {approvalIndexId?:string;undeliveredStop?:'pending'|'landed'|'rejected'|'terminal';endedFailed?:boolean;replyTooLargeShown?:boolean;wipeUnknownReleaseUsed?:string;execWipeCreditIssued?:boolean;permissionReplyHold?:string;featureOffNoted?:boolean;refusalFinalized?:boolean;wipeReleaseHash?:string;originalOperationHash?:string;releaseRefused?:boolean;successfulRelease?:boolean;releaseUpdatedInput?:T.ApprovalAnswer['updatedInput'];exact?:ExtractedOperation;initialInspection?:ReleaseInspection;releaseApproval?:T.ApprovalRef;handle:T.RequestHandle;registration:T.Registration;authority:Authority;threadId:string;requestId:string;created:number;conflict:boolean;fault?:'reader'|'deny'|'identity'|'overflow';outcome?:T.Outcome;base?:T.BaseVerdictFn;baseValue?:Readonly<ReturnType<T.BaseVerdictFn>>;ref?:T.ApprovalRef;row?:records.RecordRow;attached?:T.QueueAttachment;delivery?:Promise<void>;deliveryStarted?:boolean;execution?:Promise<any>;executionResult?:T.ServiceExecution<any>;executionStarted?:boolean;cancelled?:boolean;cancellation?:'cancelled'|'expired'|'superseded';approvalDeliveryFailed?:boolean;executionCall?:T.ServiceCall;terminal?:boolean;receiptDelivery?:T.DeliveryState;receiptAnswer?:T.ApprovalAnswer}
 function observe(e:T.DecisionObservation){for(const fn of observers)try{fn(freeze(e));}catch{}}
 function safely<V>(read:()=>V,fallback:V):V {try{return read();}catch{return fallback;}}
 function requiredHost(){if(!host)throw new Error('decision-host-missing');return host;}
+function channelTurnRestricted(botId:string,p:Pick<T.TurnProvenance,'initiator'|'channelMessagesRevision'>):boolean {
+ return p.initiator.k==='owner-channel-dm'&&safely(()=>{
+  const bot=host?.store.bot(botId);
+  return bot?.fullAccessChannelMessages===false||(bot?.channelMessagesRevision??0)!==(p.channelMessagesRevision??0);
+ },true);
+}
 function authority(threadId:string,botId?:string,generation?:string):Authority {
  const g=safely(()=>reader?.turnGenerationFor(threadId),undefined),live=safely(()=>reader?.live(threadId),undefined),p=g?safely(()=>reader?.provenance(g),undefined):undefined;
  const a:Authority={actor:'unproven',level:'ask',botId:live?.botId??botId??'',generation:g??generation??'',provenance:p?freeze(boundedProjection(p)):undefined};
@@ -99,7 +116,7 @@ function authority(threadId:string,botId?:string,generation?:string):Authority {
  const ownerTurn=kind==='owner-typed'||kind==='owner-channel-dm';
  const recovered=!live&&ownerTurn?safely(()=>reader?.ownerThread?.(threadId),undefined):undefined;
  if(recovered&&p.botId===recovered.botId&&p.principal===recovered.principal){
-  const candidate={...a,actor:'owner' as const,level:recovered.level,botId:recovered.botId,noLimitsOrigin:kind==='owner-channel-dm'?'owner-channel' as const:'owner' as const,fullAccessChannelMessages:recovered.fullAccessChannelMessages};
+  const candidate={...a,actor:'owner' as const,level:recovered.level,botId:recovered.botId,noLimitsOrigin:kind==='owner-channel-dm'?'owner-channel' as const:'owner' as const,fullAccessChannelMessages:channelTurnRestricted(recovered.botId,p)?false:recovered.fullAccessChannelMessages};
   if(ownerEligible(candidate))return candidate;
  }
  if(!live||!p||g!==p.generation||p.threadId!==threadId||p.botId!==live.botId||p.principal!==live.principal||(generation&&generation!==g)||(botId&&botId!==live.botId))return a;
@@ -109,8 +126,8 @@ function authority(threadId:string,botId?:string,generation?:string):Authority {
  if(live.owner!==true)return a;
  a.level=live.level;
  const k=p.initiator.k;
- if(!['owner-typed','owner-channel-dm','routine-run','routine-wake','project-room-routine','routine-peer','webhook','other-human','guest','delegation','peer'].includes(k)){a.level='ask';return a;}
- a.fullAccessChannelMessages=live.fullAccessChannelMessages;
+ if(!['owner-typed','owner-channel-dm','routine-run','routine-wake','project-room-routine','routine-peer','webhook','other-human','guest','delegation','peer','murage'].includes(k)){a.level='ask';return a;}
+ a.fullAccessChannelMessages=channelTurnRestricted(live.botId,p)?false:live.fullAccessChannelMessages;
  // MM-2: explicit guest/human provenance cannot inherit an unattended owner's No limits authority.
  a.noLimitsOrigin=k==='guest'?'guest':k==='other-human'?'other-human':k==='webhook'?'webhook':k==='peer'||k==='delegation'?'unattended':!live.owner||!p.roomOwnerOnly?'other-human':k==='owner-channel-dm'?'owner-channel':'unattended';
  a.explicitNoLimits=explicitNoLimits(host?.store.bot(live.botId)??{});
@@ -120,7 +137,7 @@ function authority(threadId:string,botId?:string,generation?:string):Authority {
   if(!r||r.sourceRunId!==i.sourceRunId||r.sourceBotId!==i.sourceBotId||r.recipientGeneration!==g||i.recipientGeneration!==g||!r.owner){a.noLimitsOrigin='unproven';a.level='ask';return a;}
   a.actor=p.roomOwnerOnly?'owner-routine':'other';
   if(a.actor==='owner-routine'){a.noLimitsOrigin='routine';a.level=ownerRoutineLevel(live.level,live.level,!!host?.store.bot(live.botId)?.draftOnly);}
- }else if(k==='owner-typed'||k==='owner-channel-dm')a.actor=live.owner&&p.roomOwnerOnly&&(k!=='owner-channel-dm'||live.fullAccessChannelMessages!==false)?'owner':'other';
+ }else if(k==='owner-typed'||k==='owner-channel-dm')a.actor=live.owner&&p.roomOwnerOnly&&(k!=='owner-channel-dm'||a.fullAccessChannelMessages!==false)?'owner':'other';
  else a.actor='other';
  if(a.actor==='owner'&&k==='owner-typed')a.noLimitsOrigin='owner';
  return a;
@@ -181,7 +198,12 @@ function capture(event:T.RequestOpenedEvent):void {
  const exact=ownerEligible(a)&&raw?extractInspectedOperation(raw):undefined;
  const visibleExact=exact&&raw?visibleOperation(raw,exact):undefined;
  let incomplete=false;
- const projected=boundedProjection(event,()=>{incomplete=true;}) as T.RequestOpenedEvent;
+ let projected=boundedProjection(event,()=>{incomplete=true;}) as T.RequestOpenedEvent;
+ // A partial destination list cannot prove a Codex edit stays inside its partition.
+ if(incomplete&&event.toolEngine==='codex'&&event.filePaths&&
+    (projected.filePaths?.length!==event.filePaths.length||event.filePaths.some((path,i)=>projected.filePaths?.[i]!==path))){
+  projected=freeze({...projected,filePaths:undefined});
+ }
  // BASE reads the bounded projection, so retain loss even when a complete
  // raw sidecar exists or the owner later lowers the permission level.
  // Authenticated No limits still scans its separate original wipe input.
@@ -209,6 +231,7 @@ function describeNoLimits(input:T.RequestSnapshot|T.ServiceCall,threadId:string,
  let context=degradedWipeContext({},botId);
  try{context=wipeContextFor(threadId,botId);}catch{}
  try{context={...context,...host?.executionContext?.(threadId,botId)};}catch{context={...context,degraded:true};}
+ context={...context,...sessionScriptContext(threadId)};
  if(raw===null)return unread();
  // The entire received input is available even when provider metadata says
  // truncated. Presentation limits and native-effect extraction are irrelevant
@@ -218,6 +241,7 @@ function describeNoLimits(input:T.RequestSnapshot|T.ServiceCall,threadId:string,
  let inspected:T.ActionEvidence;
  try{
   inspected=describeOwnerNoLimits(source,{...context,wipeOnly:true});
+  if(!inspected.deletes.length&&(retainedWipe in raw||'event'in raw&&retainedWipe in raw.event))inspected=unread();
  }catch{
   // SCOPE.md:129: a text-check fault must survive caller recovery as a card.
   inspected=unread();
@@ -233,7 +257,7 @@ function describeNoLimits(input:T.RequestSnapshot|T.ServiceCall,threadId:string,
    const ctx={...context,cwd:operation.cwd??context.cwd,cwdOpaque:operation.cwdInvalid,env:commandEnv};
    let hit;
    try{hit=operation.kind==='native'?(operation.effects.length?nativeEffectsWipe(operation.effects,ctx):nativeWipeBreaker(operation.rawTool??source.tool,operation.rawInput??source.input,ctx))
-    :wipeBreaker(operation.text,{...ctx,...(operation.kind==='code'?{lang:operation.lang}:{dialect:operation.dialect})});}
+    :noLimitsWipe(operation.text,{...ctx,...(operation.kind==='code'?{lang:operation.lang}:{dialect:operation.dialect})});}
    catch{hit=wipeCheckFault();}
    const additional:T.ActionEvidence={...inspected,deletes:hit?[{path:({'delete-root':'root','delete-home':'home','delete-system-folder':'system','disk-erase':'disk'} as Record<string,string>)[hit.rule]??hit.rule,op:'delete',note:hit.what}]:[]};
    const deletes=additional.deletes.filter(row=>!inspected.deletes.some(prior=>prior.path===row.path&&prior.op===row.op));
@@ -291,7 +315,10 @@ export function openRequest(source:T.RequestSource):T.RequestHandle {
   e.exact=source.kind==='engine'?captures.get(scope)?.exact:extractInspectedOperation(executionCall??(src as Extract<T.RequestSource,{kind:'service'}>).call);
   if(e.exact&&e.exact.kind!=='incomplete')e.originalOperationHash=e.exact.operationHash;
  }
- handles.set(handle,e);observe({type:'registered',requestKey:key,threadId,inputHash,actor:a.actor,level:a.level});return handle;
+ handles.set(handle,e);observe({type:'registered',requestKey:key,threadId,inputHash,actor:a.actor,level:a.level});
+ // W11: the capacity refusal above is decided here, at registration; decide() returns it without observing.
+ if(e.outcome?.kind==='refuse')observe({type:'decided',requestKey:key,kind:'refuse'});
+ return handle;
 }
 function entry(handle:T.RequestHandle):Entry {const e=handles.get(handle);if(!e)throw new Error('unregistered-request');return e;}
 function refFor(id:string):T.ApprovalRef {let epoch=referenceEpochs.get(id);if(!epoch){epoch={};referenceEpochs.set(id,epoch);if(referenceEpochs.size>2048){const active=new Set([...entries.values()].filter(e=>!e.terminal).map(e=>e.row?.id));for(const key of referenceEpochs.keys()){if(!active.has(key))referenceEpochs.delete(key);if(referenceEpochs.size<=1536)break;}}}const ref=Object.freeze({approvalId:id}) as T.ApprovalRef;refs.set(ref,{id,epoch});return ref;}
@@ -327,8 +354,28 @@ function hostDeclineBlocksRelease(botId:string,allTargets:readonly T.DenyTarget[
  catch { return true; }
 }
 function featureOffMessage(e:Entry):string|undefined {
- if(e.authority.fullAccessChannelMessages===false&&e.authority.noLimitsOrigin==='owner-channel')return CHANNEL_MESSAGES_OFF;
+ const a=e.authority;
+ if((a.noLimitsOrigin==='owner-channel'&&a.fullAccessChannelMessages===false)||(a.provenance&&channelTurnRestricted(a.botId,a.provenance)))return CHANNEL_MESSAGES_OFF;
  return host?.featureOff?.(e.threadId,e.authority.botId,e.registration.action.tool);
+}
+function freezeEngineRefusal(e:Entry,message:string,ownerMessage?:string):T.Outcome {
+ // STOP-VS-REFUSAL: only a receipt already confirmed at the freeze suppresses the row.
+ e.refusalFinalized=host?.stopConfirmed?.(e.authority.generation)===true;
+ return {kind:'refuse',message,...(ownerMessage===undefined?{}:{ownerMessage})};
+}
+function engineEdgeOutcome(e:Entry):T.Outcome|undefined {
+ const r=e.registration;
+ if(r.source.kind!=='engine'||isQuestion(r))return;
+ try {
+  const edge=host?.engineEdge?.(r,e.authority.actor==='owner'&&e.authority.noLimitsOrigin==='owner');
+  if(!edge)return;
+  const wipes=wipeEvidence(r.action);
+  if(wipes.length)return approval(e,'wipe',wipes);
+  if(edge.kind==='note')return {kind:'run',note:edge.message};
+  if(edge.kind==='refuse')return freezeEngineRefusal(e,edge.message,edge.ownerMessage);
+  e.baseValue=freeze(boundedProjection(edge.verdict));
+  return approval(e,'base',[]);
+ }catch{return {kind:'refuse',message:REFUSAL};}
 }
 export function decide(handle:T.RequestHandle,base:T.BaseVerdictFn):T.Outcome {
  const e=entry(handle);e.base=base;
@@ -344,7 +391,9 @@ export function decide(handle:T.RequestHandle,base:T.BaseVerdictFn):T.Outcome {
  const r=e.registration;
  let outcome:T.Outcome;
  const off=isQuestion(r)?undefined:featureOffMessage(e);
+ const partition=!off&&r.source.kind==='engine'?safely(()=>host?.enginePartitionRefusal?.(r),REFUSAL):undefined;
  if(off)outcome={kind:'refuse',message:off};
+ else if(partition)outcome=freezeEngineRefusal(e,partition);
  // Sean ruling 2026-11-15: a saved Never is a refusal at No limits, never an Allow/Deny card.
  else if(r.deny.some(explicitHostDecline)&&owner(e))outcome={kind:'refuse',message:REFUSAL};
  else if(r.deny.some(explicitHostDecline))outcome=approval(e,'deny',r.deny.filter(explicitHostDecline));
@@ -359,14 +408,16 @@ export function decide(handle:T.RequestHandle,base:T.BaseVerdictFn):T.Outcome {
   const wipes=wipeEvidence(r.action);
   if(wipes.length)outcome=approval(e,'wipe',wipes);
   else if(isQuestion(r))outcome=approval(e,'question',[]);
-  else outcome={kind:'run'};
+  else outcome=engineEdgeOutcome(e)??{kind:'run'};
  }else if(r.actor==='unproven'){
   // Excluded origins retain their existing deny and catastrophe evidence.
   if(r.deny.length)outcome=approval(e,'deny',r.deny);
   else if(wipeEvidence(r.action).length)outcome=approval(e,'wipe',wipeEvidence(r.action));
-  else outcome=(e.fault==='reader'||e.fault==='deny')?approval(e,'base',[]):baseVerdict(e).approve!==null?{kind:'run'}:approval(e,'base',[]);
+  else outcome=engineEdgeOutcome(e)??((e.fault==='reader'||e.fault==='deny')?approval(e,'base',[]):baseVerdict(e).approve!==null?{kind:'run'}:approval(e,'base',[]));
  }else { // BASE is actor-first, including all non-owner No-limits faults.
-  const b=baseVerdict(e);outcome=(e.fault==='reader'||e.fault==='deny')?approval(e,'base',[]):b.approve!==null?{kind:'run'}:approval(e,'base',[]);
+  const edge=engineEdgeOutcome(e);
+  if(edge)outcome=edge;
+  else {const b=baseVerdict(e);outcome=(e.fault==='reader'||e.fault==='deny')?approval(e,'base',[]):b.approve!==null?{kind:'run'}:approval(e,'base',[]);}
  }
  e.outcome=freeze(outcome);observe({type:'decided',requestKey:r.key,kind:outcome.kind,...(owner(e)&&outcome.kind==='run'?{ownerAuthority:r.ownerAuthority,ownerTargets:r.action.ownerTargets??r.action.targets}:{}),...('ref'in outcome?{approvalId:outcome.ref.approvalId}:{})});return outcome;
 }
@@ -421,13 +472,15 @@ function approval(e:Entry,why:T.ApprovalRecordView['why'],items:readonly T.Evide
   // diagnostics do not participate in this No limits permission decision.
   try{e.initialInspection=freeze({decisions:[],wipes:inspectReleaseWipes(e.exact.exactOperation,false,entryWipeIdentity(e))});}catch{/* A later release retries the fingerprint without discarding the card. */}
  }
- if(why==='wipe'&&owner(e))action={...action,options:['Run',"Don't"],held:items[0]?.span??'This would wipe a protected root. Run it anyway?'};
+ if(why==='wipe'&&owner(e))action={...action,...wipeCardAction(items)};
  action={...action,approvalId:id,requestRef:e.requestId};const actionHash=hash(actionProjection(action));action.actionHash=actionHash;
- e.row={id,source_kind:r.source.kind,service:r.source.kind==='service'?r.source.service:null,thread_id:e.threadId,request_key:r.key,request_id:e.requestId,bot_id:e.authority.botId,generation:e.authority.generation,actor_kind:r.actor,actor_via:e.authority.provenance?.initiator.k??'unproven',level:r.level,why,evidence:JSON.stringify({items,action,...(r.ownerAuthority?{ownerAuthority:r.ownerAuthority}:{}),...(e.exact&&e.exact.kind!=='incomplete'&&e.initialInspection?{releaseEvidence:{operationHash:e.exact.operationHash,inspection:e.initialInspection}}:{}),initiator:e.authority.provenance?.initiator??{k:'other-human'},target:r.snapshot?targetOf(r.snapshot):undefined,epoch:r.source.kind==='service'?r.source.call.approval?.epoch:undefined}),registration_hash:r.registrationHash,deny_rev:JSON.stringify(r.denyRev),input_hash:r.inputHash,action_hash:actionHash,presented_action:null,chat_message_id:message,queue_kind:priorRow?.queue_kind??null,queue_ref:priorRow?.queue_ref??null,state:'open',answer:null,answer_id:null,delivery:'none',created_at:Date.now(),settled_at:null};
+ e.row={id,source_kind:r.source.kind,service:r.source.kind==='service'?r.source.service:null,thread_id:e.threadId,request_key:r.key,request_id:e.requestId,bot_id:e.authority.botId,generation:e.authority.generation,actor_kind:r.actor,actor_via:e.authority.provenance?.initiator.k??'unproven',level:r.level,why,evidence:JSON.stringify({items,action,...(r.ownerAuthority?{ownerAuthority:r.ownerAuthority}:{}),...(e.exact&&e.exact.kind!=='incomplete'&&e.initialInspection?{releaseEvidence:{operationHash:e.exact.operationHash,inspection:e.initialInspection}}:{}),initiator:e.authority.provenance?.initiator??{k:'other-human'},channelMessagesRevision:e.authority.provenance?.channelMessagesRevision,target:r.snapshot?targetOf(r.snapshot):undefined,epoch:r.source.kind==='service'?r.source.call.approval?.epoch:undefined}),registration_hash:r.registrationHash,deny_rev:JSON.stringify(r.denyRev),input_hash:r.inputHash,action_hash:actionHash,presented_action:null,chat_message_id:message,queue_kind:priorRow?.queue_kind??null,queue_ref:priorRow?.queue_ref??null,state:'open',answer:null,answer_id:null,delivery:'none',created_at:Date.now(),settled_at:null};
  indexApprovalEntry(id,e);e.ref??=refFor(id);
  }
  return {kind:why==='question'?'question':'card',ref:e.ref!};
 }
+/** The owner's wipe card asks about its own evidence: Run/Don't under the first wipe warning. */
+function wipeCardAction(items:readonly T.Evidence[]){return {options:['Run',"Don't"],held:items[0]?.span??'This would wipe a protected root. Run it anyway?'};}
 function refresh(e:Entry):T.Outcome {
  if(e.terminal)return e.outcome??{kind:'refuse',message:REFUSAL};
  let rev:readonly string[]|undefined;try{rev=denials?.revision(e.authority.botId);}catch{}
@@ -457,7 +510,7 @@ export async function presentApproval(ref:T.ApprovalRef,view:T.ApprovalView):Pro
     if(!queueCallMatches(e,item,e.registration.inputHash))throw new Error('queue-action-mismatch');
     if(next.kind==='run')await recoverQueueRun(q,item,e,persisted);else if(persisted)await settle(ref,'cancelled');else await withDeadline(q.cancel(item,'unverifiable'),5000);
    }
-   e.terminal=true;if(next.kind==='refuse')requiredHost().store.appendMessage(e.threadId,{role:'bot',kind:'text',text:next.message.slice(0,160)});
+   e.terminal=true;if(next.kind==='refuse')publishRefusal(e,next);
    return;
   }if(next.ref.approvalId!==ref.approvalId)throw new Error('approval-superseded');row=records.readRecord(database(),ref.approvalId)??e.row!;}
  if(row.source_kind==='service'&&!row.queue_kind)throw new Error('queue-must-be-attached');
@@ -465,7 +518,7 @@ export async function presentApproval(ref:T.ApprovalRef,view:T.ApprovalView):Pro
  const question=row.why==='question';
  const count=records.openRecords(database(),row.thread_id).filter(r=>r.why==='question').length;
  if(question&&count>=8&&!(e&&owner(e))&&!records.readRecord(database(),row.id)){if(e){e.outcome={kind:'refuse',message:'Please answer one question at a time.'};await deliverRequest(e.handle);}return;}
- try {commitPresentation(row,ref,view);}catch(error){if(e&&row.source_kind==='engine'){e.outcome={kind:'refuse',message:REFUSAL};await deliverRequest(e.handle);}throw error;}
+ try {commitPresentation(row,ref,view);}catch(error){if(e&&row.source_kind==='engine'){e.outcome={kind:'refuse',message:REFUSAL};observe({type:'decided',requestKey:e.registration.key,kind:'refuse'});await deliverRequest(e.handle);}throw error;}
 }
 function commitPresentation(row:records.RecordRow,ref:T.ApprovalRef,view:T.ApprovalView){
  const h=requiredHost(),question=row.why==='question';
@@ -483,6 +536,18 @@ function commitPresentation(row:records.RecordRow,ref:T.ApprovalRef,view:T.Appro
     keys.forEach((key,index)=>{action[key]=safe[index+2];});
     row.action_hash=hash(actionProjection(action));action.actionHash=row.action_hash;
     row.evidence=JSON.stringify(payload);
+  }
+  // Probe K (round 10): a question card opened before a Forget and presented after it (server/index.ts openAnswerAsSendCard awaits
+  // between queue.open and queue.present) shows its questions and view with the bot's forgotten phrases masked, as its answer is
+  // (answerSendText); the masked questions are what the action signs. The Forget's own rewrite reaches only cards already shown. Only a
+  // card answered as a send: an engine question's answer is checked against its own unmasked options by the driver.
+  if(fresh&&JSON.parse(row.evidence).action?.answerAsSend===true&&Array.isArray(JSON.parse(row.evidence).action?.questions)){
+    const mask=(text:string)=>maskForgottenPhrases(db,row.bot_id,text);
+    const payload=JSON.parse(row.evidence),action=payload.action as Record<string,unknown>;
+    action.questions=maskQuestions(action.questions as unknown[],mask);
+    row.action_hash=hash(actionProjection(action));action.actionHash=row.action_hash;
+    row.evidence=JSON.stringify(payload);
+    view={...view,title:mask(view.title),subtitle:mask(view.subtitle),...(view.detail?{detail:mask(view.detail)}:{})};
   }
   if(fresh)records.insertRecord(db,row);
   // A question is not an approval: at every level, No limits included, it is
@@ -508,12 +573,22 @@ function projection(row:records.RecordRow):T.ApprovalRecordView{
 export function readApproval(id:string):T.ApprovalRecordView|undefined{const row=records.readRecord(database(),id);return row?projection(row):undefined;}
 export function openApprovals(threadId?:string):readonly T.ApprovalRecordView[]{return freeze(records.openRecords(database(),threadId).map(projection));}
 export function lookupApproval(threadId:string,messageId:string):T.ApprovalRecordView|undefined{const r=records.lookupRecord(database(),threadId,messageId);return r?projection(r):undefined;}
+export function lookupApprovalContinuation(threadId:string,botId:string,messageId:string):T.Initiator|undefined{
+ const row=records.lookupRecord(database(),threadId,messageId);
+ if(!row||row.bot_id!==botId)return;
+ return safely(()=>{
+  const facts:Pick<T.TurnProvenance,'initiator'|'channelMessagesRevision'>=JSON.parse(row.evidence);
+  const actor=!row.generation||channelTurnRestricted(botId,facts)?'other':row.actor_kind as T.Registration['actor'];
+  return continuationInitiator({actor,initiator:facts.initiator});
+ },{k:'other-human'});
+}
 function patchTerminal(row:records.RecordRow,label:string,answer?:T.ApprovalAnswer){
  if(row.queue_kind && row.state!=='open')afterCommit(()=>host?.recoveredAttention?.close(row.thread_id,row.id));
+ if(row.queue_kind==='mcp'&&row.state==='superseded')label=MCP_CARD_STALE;
  // These producers expose canonical terminal values to continuation readers.
  const canonicalService=['peer','event-limit','routine','browser','host-computer'].includes(row.queue_kind??'')||row.queue_kind==='skill'&&JSON.parse(row.evidence).action.tool==='switch_skill';
  if(canonicalService)label=label==='Allowed'?'allow':label==='Denied'?'deny':label==='Cancelled'||label==='Expired'?'unavailable':label;
- const s=requiredHost().store,m=records.decisionMessage(database(),s,row,{buildIndex:false});
+ const s=requiredHost().store,m=s.messageById(row.thread_id,row.chat_message_id,{buildIndex:false});
  const folderExpired=m?.card?.folderTrust&&(row.state==='expired'||row.state==='cancelled');
  const sendExpired=m?.card?.answerAsSend&&(row.state==='expired'||row.state==='cancelled');
  const questionExpired=(row.state==='expired'||row.state==='cancelled')&&!folderExpired&&!sendExpired&&m?.card?.cardClass?.reason==='question';
@@ -554,7 +629,7 @@ function projectSkillResult(row:records.RecordRow|undefined,e:Entry|undefined,re
   const store=requiredHost().store;
   if(!store.messageById(row.thread_id,row.chat_message_id,{buildIndex:false})){
    const id=`skill-settlement-${row.id}`;
-   if(!store.messageById(row.thread_id,id,{buildIndex:false}))store.appendMessage(row.thread_id,{role:'bot',kind:'activity',tool:{name:result.state==='already'?'Skill change completed.':result.message??'The skill change was not run.',ok:result.state==='already'}},id);
+   if(!store.messageById(row.thread_id,id,{buildIndex:false}))store.appendMessage(row.thread_id,murageLine({role:'bot',kind:'activity',tool:{name:result.state==='already'?'Skill change completed.':result.message??'The skill change was not run.',ok:result.state==='already'}}),id);
   }
   if(current?.state!==state||current.delivery!==delivery)transaction(db=>{
    records.updateRecord(db,row.id,{state,delivery,settled_at:row.settled_at??Date.now()});
@@ -573,12 +648,12 @@ function preflightSkillDelivery(row:records.RecordRow|undefined,e:Entry|undefine
  projectSkillResult(row,e,refused);return true;
 }
 /** `retry` (1021 Retry, RETRY-DESIGN-r2): the one-shot driver re-arm of a delivery-failed engine card (never a skill switch). */
-function send(row:records.RecordRow|undefined,e:Entry|undefined,answer:T.ApprovalAnswer,settlement:Settlement=automaticSettlement(),retry?:{rearm:()=>boolean}):Promise<void>{
+function send(row:records.RecordRow|undefined,e:Entry|undefined,answer:T.ApprovalAnswer,settlement:Settlement=automaticSettlement(),retry?:{rearm:()=>boolean},stillVisible?:()=>boolean):Promise<void>{
  const switching=row?.queue_kind==='skill'&&JSON.parse(row.evidence).action.tool==='switch_skill';
- const work=()=>sendInSettlement(row,e,answer,settlement,retry);
+ const work=()=>sendInSettlement(row,e,answer,settlement,retry,stillVisible);
  return !switching?work():settlement.kind==='owner'?skillSettlementWork.owner(work).then(()=>{}):skillSettlementWork.item(work);
 }
-async function sendInSettlement(row:records.RecordRow|undefined,e:Entry|undefined,answer:T.ApprovalAnswer,settlement:Settlement,retry?:{rearm:()=>boolean}):Promise<void>{
+async function sendInSettlement(row:records.RecordRow|undefined,e:Entry|undefined,answer:T.ApprovalAnswer,settlement:Settlement,retry?:{rearm:()=>boolean},stillVisible?:()=>boolean):Promise<void>{
  if(row?.queue_kind){const q=queues.get(row.queue_kind as T.ServiceId),item=q&&queueItem(q,row.id);
   if(item?.call.tool==='switch_skill'){const receipt=q?.receipt?.(item);if(receipt&&projectSkillResult(row,e,receipt))return;if(answer.behavior==='allow'&&settlement.kind==='owner'&&q?.switchDeliverySlotAvailable?.()===false)return;if(answer.behavior==='allow'&&q&&preflightSkillDelivery(row,e,q,item,settlement))return;if(row.delivery==='accepted'){projectSkillResult(row,e,{state:'unconfirmed',message:UNCONFIRMED_SKILL_SWITCH});return;}}
   else if(row.queue_kind==='skill'&&JSON.parse(row.evidence).action.tool==='switch_skill'){projectSkillResult(row,e,{state:'unconfirmed',message:UNCONFIRMED_SKILL_SWITCH});return;}
@@ -595,26 +670,41 @@ async function sendInSettlement(row:records.RecordRow|undefined,e:Entry|undefine
  if(answer.behavior==='allow'&&e?.releaseUpdatedInput&&answer.updatedInput===undefined&&e.exact&&e.exact.kind!=='incomplete'&&e.exact.operationHash!==e.originalOperationHash)answer={...answer,updatedInput:e.releaseUpdatedInput};
  if(answer.behavior==='allow'&&e){const blocked=checkEntryRelease(e,answer,approvedForDelivery);if(blocked)return;}
  const answerId=row?.answer_id??randomUUID();
- if(e){e.receiptDelivery='pending';e.receiptAnswer=freeze(boundedProjection(answer));}
  const partial=row?.why==='question'&&row.state==='open'&&!row.answer_id;
  const prior=row?.answer&&!partial?JSON.parse(row.answer):answer;
  if(row&&(row.delivery==='accepted'||row.source_kind==='engine'&&row.delivery==='failed'))return;
  if(row&&row.answer&&canonical(prior)!==canonical(answer))throw new Error('approval-answer-conflict');
- if(row)try{transaction(db=>{records.updateRecord(db,row.id,{state:'answered',settled_at:row.settled_at??Date.now(),answer:JSON.stringify(prior),answer_id:answerId,delivery:'pending'});if(!retry)patchTerminal({...row,state:'answered'},prior.behavior==='deny'?'Denied':row.queue_kind==='skill'&&JSON.parse(row.evidence).action.tool==='switch_skill'?'Answer received':'Allowed',prior);});}catch(error){
-  if(e&&row.source_kind==='engine'){await send(undefined,e,{behavior:'deny',message:REFUSAL});try{requiredHost().store.appendMessage(e.threadId,{role:'bot',kind:'text',text:REFUSAL});}catch{}}
+ const recordAnswer=()=>{
+  if(e){e.receiptDelivery='pending';e.receiptAnswer=freeze(boundedProjection(answer));}
+  if(row)transaction(db=>{records.updateRecord(db,row.id,{state:'answered',settled_at:row.settled_at??Date.now(),answer:JSON.stringify(prior),answer_id:answerId,delivery:'pending',...records.keepPresses(row,prior.behavior==='answer'?'legacy':undefined)});if(!retry)patchTerminal({...row,state:'answered'},prior.behavior==='deny'?'Denied':row.queue_kind==='skill'&&JSON.parse(row.evidence).action.tool==='switch_skill'?'Answer received':'Allowed',prior);});
+ };
+ if(!stillVisible)try{recordAnswer();}catch(error){
+  if(e&&row?.source_kind==='engine'){await send(undefined,e,{behavior:'deny',message:REFUSAL});try{requiredHost().store.appendMessage(e.threadId,murageLine({role:'bot',kind:'text',text:REFUSAL}));}catch{}}
   throw error;
  }
  const target=e?.registration.snapshot?targetOf(e.registration.snapshot):row?JSON.parse(row.evidence).target:undefined;
  const q=row?.queue_kind?queues.get(row.queue_kind as T.ServiceId):undefined;
  const item=q && row ? queueItem(q,row.id) : undefined;
- if(row?.queue_kind&&(!item||!queueCallMatches(e,item,row.input_hash)))return;
- const respond=()=>{if(row&&e?.cancelled)return {state:'cancelled' as const};if(row?.queue_kind&&(!item||!queueCallMatches(e,item,row.input_hash)))return;const latest=!row&&e&&owner(e)?refresh(e):undefined;const current=!row&&e?.cancelled?{behavior:'deny' as const,message:REFUSAL}:latest?.kind==='refuse'?{behavior:'deny' as const,message:latest.message}:prior;if(current.behavior==='allow'&&e&&checkEntryRelease(e,prior,approvedForDelivery)){return;}creditTextWipe(row,e,current);if(e)e.deliveryStarted=true;if(e)e.receiptAnswer=freeze(boundedProjection(current));
+ if(row?.queue_kind&&(!item||!queueAnswerMatches(e,item,row.input_hash,prior)))return;
+ let dispatched=false;
+ const respond=()=>{
+  if(stillVisible&&!stillVisible())return;
+  if(row&&e?.cancelled)return {state:'cancelled' as const};
+  if(row?.queue_kind&&(!item||!queueAnswerMatches(e,item,row.input_hash,prior)))return;
+  const latest=!row&&e&&owner(e)?refresh(e):undefined;
+  const current=!row&&e?.cancelled?{behavior:'deny' as const,message:REFUSAL}:latest?.kind==='refuse'?{behavior:'deny' as const,message:latest.message}:prior;
+  if(current.behavior==='allow'&&e&&checkEntryRelease(e,prior,approvedForDelivery))return;
+  if(stillVisible&&!dispatched)recordAnswer();
+  dispatched=true;
+  creditTextWipe(row,e,current);
+  if(e){e.deliveryStarted=true;e.receiptAnswer=freeze(boundedProjection(current));}
   // 1021 Retry (RETRY-DESIGN-r2 step 4): the driver re-arm runs only here, after every release check above, one-shot.
   if(retry&&!retry.rearm())return Promise.resolve({state:'failed' as const});
-  return row?.queue_kind?(q&&item?q.respond(item,prior,{answerId},settlement):Promise.resolve({state:'failed' as const})):target&&transport?transport.respond(target,current,{answerId}):Promise.resolve({state:'failed' as const});};
+  return row?.queue_kind?(q&&item?q.respond(item,prior,{answerId},settlement):Promise.resolve({state:'failed' as const})):target&&transport?transport.respond(target,current,{answerId}):Promise.resolve({state:'failed' as const});
+ };
  let accepted=false,deliveryFailed=false,reason='no-target';
  for(let attempt=0;attempt<2;attempt++){
-  try{const run=()=>withDeadline(item?.call.tool==='switch_skill'&&settlement.kind==='owner'?Promise.resolve(respond()):scheduleDelivery<Awaited<ReturnType<typeof respond>>>(respond),10000);const result=e&&owner(e)?await noLimitsSlot(e,run,false):await run();if(!result)return;if(result.state==='cancelled'){reason='cancelled';break;}if(result.state==='not-run'||result.state==='unconfirmed'){projectSkillResult(row,e,result);return;}if(e?.permissionReplyHold&&answer.behavior==='allow')return;if(result.state==='accepted'||result.state==='already'){accepted=true;break;}if(result.state==='failed'){reason=row?.queue_kind?'queue-failed':target?'no-open-entry':'no-target';}if(result.state==='failed'&&target){deliveryFailed=true;break;}}catch(error){if(target&&(error as {terminal?:boolean})?.terminal===true){reason='terminal-throw';deliveryFailed=true;break;}reason='deadline';}
+  try{const run=()=>withDeadline(item?.call.tool==='switch_skill'&&settlement.kind==='owner'?Promise.resolve(respond()):scheduleDelivery<Awaited<ReturnType<typeof respond>>>(respond),10000);const result=e&&owner(e)?await noLimitsSlot(e,run,false):await run();if(!result){if(stillVisible&&dispatched&&!stillVisible())break;return;}if(result.state==='cancelled'){reason='cancelled';break;}if(result.state==='not-run'||result.state==='unconfirmed'){projectSkillResult(row,e,result);return;}if(e?.permissionReplyHold&&answer.behavior==='allow')return;if(result.state==='accepted'||result.state==='already'){accepted=true;break;}if(result.state==='failed'){reason=row?.queue_kind?'queue-failed':target?'no-open-entry':'no-target';}if(result.state==='failed'&&target){deliveryFailed=true;break;}}catch(error){if(stillVisible&&!dispatched)throw error;if(target&&(error as {terminal?:boolean})?.terminal===true){reason='terminal-throw';deliveryFailed=true;break;}reason='deadline';}
   // Native acknowledgements can arrive before the transport's promise ends.
   const receipt=row&&records.readRecord(database(),row.id);
   if(receipt?.answer_id===answerId&&receipt.delivery==='accepted'){accepted=true;break;}
@@ -625,6 +715,9 @@ async function sendInSettlement(row:records.RecordRow|undefined,e:Entry|undefine
  if(item?.call.tool==='switch_skill'){const receipt=q?.receipt?.(item);if(receipt&&projectSkillResult(row,e,receipt))return;}
  // Never-dispatched cancellations were already settled by cancelThread.
  if(row&&e?.cancelled&&!e.deliveryStarted)return;
+ // A release the guard refused re-carded this record (open again, new target): not a delivery failure, the new card waits.
+ // H113: a writer hold renewed this record (new card, answer cleared) while the attempt was in flight; the renewed card owns the pending ask, so this attempt settles nothing on it, also after a Stop closed the renewed card (ASTRA :24308).
+ if(row&&!accepted){const now=records.readRecord(database(),row.id);if(now&&(now.state==='open'||now.answer_id!==answerId))return;}
  const delivery=accepted||e?.receiptDelivery==='accepted'?'accepted':deliveryFailed?'failed':'unconfirmed';
  if(e)e.receiptDelivery=delivery;
  // cause22 caps r3: the owner's changed allow was over the engine's reply cap, so the driver denied that ONE ask with the fixed
@@ -633,7 +726,7 @@ async function sendInSettlement(row:records.RecordRow|undefined,e:Entry|undefine
   e.receiptAnswer=freeze(boundedProjection({behavior:'deny',message:OWNER_PERMISSION_REPLY_TOO_LARGE}));
   // a card's record carries the deny too, so nothing downstream (the outcome, the decision log, a task allowance) reads an allow
   if(row)transaction(db=>{records.updateRecord(db,row.id,{answer:JSON.stringify({behavior:'deny',message:OWNER_PERMISSION_REPLY_TOO_LARGE})});patchTerminal({...row,state:'answered'},OWNER_PERMISSION_REPLY_TOO_LARGE);});
-  try{requiredHost().store.appendMessage(e.threadId,{role:'bot',kind:'text',text:OWNER_PERMISSION_REPLY_TOO_LARGE});}catch{}
+  try{requiredHost().store.appendMessage(e.threadId,murageLine({role:'bot',kind:'text',text:OWNER_PERMISSION_REPLY_TOO_LARGE}));}catch{}
  }
  // 1021 Retry: a failed engine permission card is decided by settleFailed (offered or endFailed), never patched here.
  const retryClass=!accepted&&deliveryFailed&&!!row&&!!e&&!!target&&!!transport&&row.source_kind==='engine'&&!row.queue_kind&&(prior.behavior==='allow'||prior.behavior==='deny')&&!e.replyTooLargeShown&&!e.permissionReplyHold&&!e.cancelled&&!e.cancellation;
@@ -650,7 +743,7 @@ async function sendInSettlement(row:records.RecordRow|undefined,e:Entry|undefine
  // nothing waiting, so the turn goes on; only an answer that may have landed (unconfirmed) or a card answer stops the turn.
  if(!accepted&&deliveryFailed&&target&&!row&&e&&owner(e)&&!e.replyTooLargeShown&&answer.behavior==='allow'){console.warn('[decision] No limits allow not taken by the engine; the turn continues');}
  else if(retryClass){await stopAttempt(e!,target!);settleFailed(row!.id,e);}
- else if(!accepted){if(target&&transport)await withDeadline(transport.interrupt(target,PERMISSION_UNDELIVERED_STOP_REASON),1000).catch(()=>{});if(q&&item){if(row)records.updateRecord(database(),row.id,{delivery:'failed'});await withDeadline(q.cancel(item,'delivery-failed'),5000);}requiredHost().store.appendMessage(e?.threadId??row!.thread_id,{role:'bot',kind:'text',text:e?.replyTooLargeShown?OWNER_PERMISSION_REPLY_TOO_LARGE:'The tool permission could not be delivered. Nothing was confirmed.'});}
+ else if(!accepted){if(target&&transport)await withDeadline(transport.interrupt(target,PERMISSION_UNDELIVERED_STOP_REASON),1000).catch(()=>{});if(q&&item){if(row)records.updateRecord(database(),row.id,{delivery:'failed'});await withDeadline(q.cancel(item,'delivery-failed'),5000);}requiredHost().store.appendMessage(e?.threadId??row!.thread_id,murageLine({role:'bot',kind:'text',text:e?.replyTooLargeShown?OWNER_PERMISSION_REPLY_TOO_LARGE:'The tool permission could not be delivered. Nothing was confirmed.'}));}
  if(e&&(e.registration.source.kind==='service'||e.outcome?.kind!=='card'&&e.outcome?.kind!=='question'))e.terminal=true;
  shedCompletedRequests();
 }
@@ -686,17 +779,42 @@ function patchRetry(row:records.RecordRow,value?:'offered'|'sending'):void{
 }
 function settleFailed(id:string,e:Entry|undefined):void{
  const row=records.readRecord(database(),id);if(!row)return;
- if(retryable(row,e)){patchRetry(row,'offered');return;}
+ if(retryable(row,e)){patchRetry(row,'offered');boundOffer(row.id,e);return;}
  endFailed(row,e);
+}
+/** 1024 hygiene: a Send again offer nobody takes does not stay open for ever. After RETRY_OFFER_MS the card ends as a failed card
+ * (endFailed, the one terminal path) unless the offer was already taken or ended; a sent retry or an ended record is left alone. */
+const RETRY_OFFER_MS=10*60_000;
+const offerTimers=new Map<string,ReturnType<typeof setTimeout>>();
+function boundOffer(id:string,e:Entry|undefined):void{
+ clearTimeout(offerTimers.get(id));
+ const answerId=records.readRecord(database(),id)?.answer_id;
+ const timer=setTimeout(()=>{
+  offerTimers.delete(id);
+  void (async()=>{
+   try{
+    const row=records.readRecord(database(),id);if(!row||row.delivery!=='failed'||row.state!=='answered'||row.answer_id!==answerId||endedRecords.has(id))return;
+    const m=requiredHost().store.messageById(row.thread_id,row.chat_message_id,{buildIndex:false});if(m?.card?.deliveryRetry!=='offered')return;
+    // Same close as a refused retry (retryWork): the ask may still be live, and a card nobody can answer must not leave it waiting.
+    const target=e?.registration.snapshot?targetOf(e.registration.snapshot):undefined;
+    const stop=!!e&&!!target&&!e.cancelled&&safely(()=>transport?.canRedeliver?.(target)===true,false);
+    // The stop never depends on the card writes: a refused write must not leave the ask waiting on a closed card.
+    try{endFailed(row,e);}finally{if(stop)await stopAttempt(e!,target!);}
+   }catch{/* the host or database is gone: nothing left to close */}
+  })();
+ },RETRY_OFFER_MS);
+ timer.unref?.();
+ offerTimers.set(id,timer);
 }
 /** The only terminal transition of a failed engine card, idempotent per record: read-only card, one text row, attention settled. */
 function endFailed(row:records.RecordRow,e:Entry|undefined):void{
+ clearTimeout(offerTimers.get(row.id));offerTimers.delete(row.id);
  if(e)e.endedFailed=true;
  if(endedRecords.has(row.id))return;endedRecords.add(row.id);
  if(endedRecords.size>4096)endedRecords.delete(endedRecords.values().next().value!);
  patchRetry(row);
  patchTerminal({...row,state:'answered'},FAILED_CARD);
- try{requiredHost().store.appendMessage(row.thread_id,{role:'bot',kind:'text',text:FAILED_CARD});}catch{}
+ try{requiredHost().store.appendMessage(row.thread_id,murageLine({role:'bot',kind:'text',text:FAILED_CARD}));}catch{}
  try{host?.deliveryEnded?.(refFor(row.id));}catch{}
 }
 /** The ask left the driver (request.resolved, retire, dispose): a failed card still offering Send again ends. */
@@ -766,7 +884,7 @@ export async function answerApproval(ref:T.ApprovalRef,answer:T.ApprovalAnswer,s
  if(row.state!=='open'&&!row.answer_id)return;
  if(e?.delivery)return e.delivery;
  const flight=answerFlights.get(row.id);if(flight)return flight;
- const work=send(row,e,answer,settlement);answerFlights.set(row.id,work);if(e)e.delivery=work;try{await work;
+ const work=send(row,e,answer,settlement,undefined,approvalVisibility.get(answer));answerFlights.set(row.id,work);if(e)e.delivery=work;try{await work;
   // Log a human skip only after native acceptance. The single answer flight
   // owns the audit write; concurrent clicks and accepted replays add nothing.
   const receipt=records.readRecord(database(),row.id),action=JSON.parse(row.evidence).action;
@@ -779,14 +897,22 @@ export async function answerApproval(ref:T.ApprovalRef,answer:T.ApprovalAnswer,s
 }
 export async function deliverRequest(handle:T.RequestHandle):Promise<void>{
  const e=entry(handle);if(e.registration.source.kind!=='engine')throw new Error('engine-request-required');if(e.delivery)return e.delivery;
- const outcome=refresh(e);if(outcome.kind==='card'||outcome.kind==='question'){try{await presentApproval(outcome.ref,requiredHost().view(e.registration));return;}catch{e.outcome={kind:'refuse',message:REFUSAL};if(!e.delivery)e.delivery=send(undefined,e,{behavior:'deny',message:REFUSAL});await e.delivery;return;}}
+ // W11: the refresh can card a request decide ran (a one-shot outside exemption is spent); a throw presenting it refuses here, once (:505 already observed its own).
+ const outcome=refresh(e);if(outcome.kind==='card'||outcome.kind==='question'){try{await presentApproval(outcome.ref,requiredHost().view(e.registration));return;}catch{if(e.outcome?.kind!=='refuse')observe({type:'decided',requestKey:e.registration.key,kind:'refuse'});e.outcome={kind:'refuse',message:REFUSAL};if(!e.delivery)e.delivery=send(undefined,e,{behavior:'deny',message:REFUSAL});await e.delivery;return;}}
  const work=send(undefined,e,{behavior:outcome.kind==='run'?'allow':'deny',...(outcome.kind==='refuse'?{message:outcome.message}:{})});e.delivery=work;
- if(outcome.kind==='refuse'){if(featureOffMessage(e)===outcome.message)explainFeatureOff(e,outcome);else requiredHost().store.appendMessage(e.threadId,{role:'bot',kind:'text',text:outcome.message.slice(0,160)});}
+ if(outcome.kind==='refuse')publishRefusal(e,outcome);
+ if(outcome.kind==='run'&&outcome.note)requiredHost().store.appendMessage(e.threadId,murageLine({role:'bot',kind:'text',text:outcome.note.slice(0,300)}));
  return work.finally(()=>{if(e.outcome?.kind==='card'||e.outcome?.kind==='question')e.delivery=undefined;});
+}
+function publishRefusal(e:Entry,outcome:Extract<T.Outcome,{kind:'refuse'}>):void {
+ if(e.refusalFinalized)return;
+ if(featureOffMessage(e)===outcome.message)explainFeatureOff(e,outcome);
+ else requiredHost().store.appendMessage(e.threadId,murageLine({role:'bot',kind:'text',text:(outcome.ownerMessage??outcome.message).slice(0,160)}));
+ e.refusalFinalized=true;
 }
 function explainFeatureOff(e:Entry,o:T.Outcome):void {
  if(o.kind!=='refuse'||e.featureOffNoted||featureOffMessage(e)!==o.message)return;
- e.featureOffNoted=true;requiredHost().store.appendMessage(e.threadId,{role:'bot',kind:'text',text:o.message});
+ e.featureOffNoted=true;requiredHost().store.appendMessage(e.threadId,murageLine({role:'bot',kind:'text',text:o.message}));
 }
 export function executeService<V>(handle:T.RequestHandle,execute:(call:T.ServiceCall)=>Promise<V>):Promise<T.ServiceExecution<V>>{
  const e=entry(handle);if(e.registration.source.kind!=='service')throw new Error('service-request-required');if(e.execution)return e.execution;if(e.executionStarted)throw new Error('service-execution-consumed');
@@ -854,6 +980,8 @@ export async function cancelRequests(scope:T.RequestCancellation,state:'cancelle
 }
 async function retireRequests(scope:T.RequestCancellation,state:'cancelled'|'expired'|'superseded',preserveQueued:boolean):Promise<void>{
  const matching=[...entries.values()].filter(e=>e.threadId===scope.threadId&&(scope.kind==='thread'||e.authority.generation===scope.generation)
+  // A Stop keeps an owner-reviewed routine proposal open: it runs under its own durable generation, not the stopped turn's.
+  && !(scope.kind==='thread'&&'keepRoutineOffers' in scope&&e.authority.generation.startsWith('routine-offer:'))
   // Only an unfinished service card remains owned by its durable queue.
   // Completed deliveries retire with unqueued work, outside active capacity.
   && !(scope.kind==='generation'&&preserveQueued&&e.registration.source.kind==='service'&&e.attached&&!e.terminal));
@@ -864,25 +992,154 @@ async function retireRequests(scope:T.RequestCancellation,state:'cancelled'|'exp
 export function initiatorKindFor(generation:string):T.TurnProvenance|undefined{return reader?.provenance(generation);}
 export function readTurnPolicy(identity:T.TurnIdentity):T.TurnPolicy|undefined{
  const a=authority(identity.threadId,undefined,identity.generation);if(a.generation!==identity.generation)return;
- const noLimits=ownerEligible(a);
- const permission=a.level==='ask'?{routeAsks:true as const,askLevel:true as const}:a.level==='auto'?{routeAsks:true as const}:{stopLine:true as const,...(noLimits?{noLimits:true as const}:{})};
- return freeze({actor:a.actor,level:a.level,permission});
+ return freeze({actor:a.actor,level:a.level,steer:turnSteer(a.actor),permission:providerPermissionForLevel(a.level,ownerEligible(a))});
+}
+/** Trust capture receipt (TRUST-DESIGN-1024 section 3): the same authority() the decisions use, never a second computation.
+ * No host, no receipt (decision-host-missing throws); a stale generation returns undefined like readTurnPolicy. */
+export function readTurnAuthority(identity:T.TurnIdentity):{actor:string;level:string;origin:string}|undefined{
+ requiredHost();
+ const a=authority(identity.threadId,undefined,identity.generation);if(a.generation!==identity.generation)return;
+ return freeze({actor:a.actor,level:a.level,origin:a.actor==='unproven'||!a.provenance?'unproven':a.provenance.initiator.k});
 }
 function questionProgress(row:records.RecordRow):T.ApprovalAnswer['answers'] {if(!row.answer||row.answer_id)return [];try{return JSON.parse(row.answer).answers??[];}catch{return [];}}
-function questionText(row:records.RecordRow,n:number,total=n):string{
- const a=JSON.parse(row.evidence).action,answers=questionProgress(row)??[],questions=a.questions??[],q=questions[answers.length],choices=q?q.options.map((o:any)=>o.label):a.options??[];
- return `Question ${questions.length>1?answers.length+1:n} of ${questions.length>1?questions.length:total}\n${q?.question??a.question??a.tool??'Question'}\n${choices.map((v:string,i:number)=>`${i+1}. ${v}`).join('\n')}`;
+function questionText(row:records.RecordRow,n:number,total=n,answered=questionProgress(row)?.length??0):string{
+ const a=JSON.parse(row.evidence).action,questions=a.questions??[],q=questions[answered],choices=q?q.options.map((o:any)=>o.label):a.options??[];
+ return maskForgottenPhrases(database(),row.bot_id,`Question ${questions.length>1?answered+1:n} of ${questions.length>1?questions.length:total}\n${q?.question??a.question??a.tool??'Question'}\n${choices.map((v:string,i:number)=>`${i+1}. ${v}`).join('\n')}`,mentionablePeers(requiredHost().store.bots));
 }
-export async function answerQuestionReply(threadId:string,text:string):Promise<T.QuestionReplyResult>{
- const rows=records.openRecords(database(),threadId).filter(r=>r.why==='question');const first=rows[0];if(!first)return {kind:'send',pending:[]};
+function questionChoice(choices:string[],text:string):number{
+ const input=text.trim();
+ const index=/^\d+$/.test(input)?Number(input)-1:choices.findIndex(choice=>choice.toLowerCase()===input.toLowerCase());
+ return index>=0&&index<choices.length?index:-1;
+}
+function owedQuestionSend(db:ReturnType<typeof database>,row:records.RecordRow,press:string,digest:string,legacy?:{text:string;mayRecover:()=>boolean}):T.QuestionReplyResult|undefined{
+ if(row.state!=='answered')return;
+ const {typedSend,presses,action}=JSON.parse(row.evidence);
+ let matches:boolean;
+ if(typedSend===undefined){
+  if(!legacy||row.delivery!=='accepted'||row.queue_kind!=='peer'||action.answerAsSend!==true||!Array.isArray(presses)||presses.at(-1)!==press)return;
+  const card=requiredHost().store.messageById(row.thread_id,row.chat_message_id,{buildIndex:false})?.card;
+  if(card?.approvalId!==row.id||card.answered!=='answer'||card.sendId||!legacy.mayRecover())return;
+  const final=action.questions?.at(-1);
+  const choices:string[]=final?final.options.map((option:{label:string})=>option.label):action.options??[];
+  const choice=questionChoice(choices,legacy.text);
+  const answer=JSON.parse(row.answer??'null');
+  matches=answer?.behavior==='answer'&&answer.message===(choice<0?legacy.text:choices[choice]);
+ }else{
+  if(typedSend?.press!==press)return;
+  matches=typedSend.fingerprint===digest;
+ }
+ if(!matches)throw Object.assign(new Error('sendId already belongs to another message'),{status:409});
+ const ref=refFor(row.id);
+ const answer=JSON.parse(row.answer??'null');
+ if(typedSend?.atomic)return;
+ const peers=mentionablePeers(requiredHost().store.bots);
+ const mask=(value:string)=>maskForgottenPhrases(db,row.bot_id,value);
+ const raw=legacy?.text??answer?.message??'';
+ const line=action.questions?.length&&(action.questions.length>1||/^[/@]/.test(raw))
+  ?answerSendText(action.questions,recordableAnswers(action.questions,answer?.answers??[]),peers,mask)
+  :maskForgottenPhrases(db,row.bot_id,raw,peers);
+ if(!line.trim())throw sendNoticeError('notRecorded',409);
+ return {kind:'answered',ref,line,commitSend:()=>{
+  const evidence=JSON.parse(requireRow(ref).evidence);
+  records.updateRecord(db,row.id,{evidence:JSON.stringify({...evidence,typedSend:null})});
+ }};
+}
+function assertRecordedQuestionPress(row:records.RecordRow|undefined,press:string,allowOpen=false):asserts row is records.RecordRow{
+ if(!row||!(row.state==='answered'||allowOpen&&row.state==='open'))throw sendNoticeError('notRecorded',409);
+ const {presses,supersededPresses}=JSON.parse(row.evidence);
+ if(supersededPresses?.includes(press)||row.state==='answered'&&
+  (JSON.parse(row.answer??'null')?.behavior!=='answer'||!Array.isArray(presses)||!presses.includes(press)))throw sendNoticeError('notRecorded',409);
+}
+export async function answerQuestionReply(threadId:string,text:string,press?:string,fingerprint?:string,mayRecoverLegacySend?:()=>boolean,claimSend?:(line:string)=>void,skipFreshQuestion?:boolean):Promise<T.QuestionReplyResult>{
+ const db=database();
+ // Even an expired question owns its presses. A retry never reaches the next question.
+ const pressed=press===undefined?undefined:records.questionPressRecord(db,threadId,press);
+ const digest=fingerprint===undefined?undefined:hash(fingerprint);
+ const progress=pressed?.answer&&!pressed.answer_id?JSON.parse(pressed.answer):undefined;
+ const pendingTypedPress=(progress?.typedSend?.atomic===true&&progress.typedSend.press===press)||progress?.pendingTypedPresses?.includes(press);
+ const retry=pressed?.state==='open'&&pendingTypedPress;
+ if(pressed){
+  const evidence=JSON.parse(pressed.evidence);
+  const fingerprints=evidence.pressFingerprints??progress?.pressFingerprints??{};
+  if(Object.hasOwn(fingerprints,press!)&&fingerprints[press!]!==digest)throw Object.assign(new Error('sendId already belongs to another message'),{status:409});
+  if(pressed.state!=='open'&&pendingTypedPress)throw sendNoticeError('notRecorded',409);
+  assertRecordedQuestionPress(pressed,press!,true);
+  if(pressed.state==='answered'&&evidence.action.answerAsSend!==true){
+   const flight=answerFlights.get(pressed.id);
+   let current=pressed;
+   if(flight){
+    await withDeadline(flight,5000).catch(()=>{});
+    const settled=records.readRecord(db,pressed.id);
+    assertRecordedQuestionPress(settled,press!);
+    current=settled;
+   }
+   if(current.delivery!=='accepted')return {kind:'answered',ref:refFor(pressed.id)};
+  }
+  if(!retry){
+   if(press!==undefined&&digest!==undefined){
+    const owed=owedQuestionSend(db,pressed,press,digest,mayRecoverLegacySend?{text,mayRecover:mayRecoverLegacySend}:undefined);
+    if(owed){
+     const flight=answerFlights.get(pressed.id);
+     if(flight){await flight;assertRecordedQuestionPress(records.readRecord(db,pressed.id),press);}
+     return owed;
+    }
+   }
+   const prompt=pressed.state==='open'?(progress?.nextPrompt??questionText(pressed,1,records.openRecords(db,threadId).filter(r=>r.why==='question').length)):undefined;
+   if(prompt&&requiredHost().store.newestMessages(threadId,1).messages[0]?.text!==prompt)requiredHost().store.appendMessage(threadId,{role:'bot',kind:'text',text:prompt});
+   return {kind:'answered',ref:refFor(pressed.id),partial:true};
+  }
+ }
+ const rows=records.openRecords(db,threadId).filter(r=>r.why==='question');
+ const first=retry?pressed:skipFreshQuestion?undefined:rows[0];
+ if(!first)return {kind:'send',pending:[]};
  const a=JSON.parse(first.evidence).action,answers=questionProgress(first)??[],q=a.questions?.[answers.length],choices:string[]=q?q.options.map((o:any)=>o.label):a.options??[];
- let index=/^\d+$/.test(text.trim())?Number(text.trim())-1:choices.findIndex(c=>c.toLowerCase()===text.trim().toLowerCase());if(index<0||index>=choices.length)index=-1;
+ const index=questionChoice(choices,text);
  const free=q?!!q.allowOther:choices.length===0||choices.includes('Other');
  if(index<0&&!free)return {kind:'send',pending:rows.map(r=>refFor(r.id))};
+ if(text.length>QUESTION_LIMITS.otherChars)throw Object.assign(new Error(`An answer can have up to ${QUESTION_LIMITS.otherChars} characters.`),{status:400});
  const ref=refFor(first.id),message=index>=0?choices[index]:text;
  const collected=q?[...answers,{id:q.id,selected:index>=0?[choices[index]]:[],...(index<0?{other:text}:{})}]:undefined;
- if(q&&collected!.length<a.questions.length){records.updateRecord(database(),first.id,{answer:JSON.stringify({behavior:'answer',answers:collected,message})});requiredHost().store.appendMessage(threadId,{role:'bot',kind:'text',text:questionText(records.readRecord(database(),first.id)!,1,rows.length)});return {kind:'answered',ref};}
- await answerApproval(ref,{behavior:'answer',message,...(collected?{answers:collected}:{})});return {kind:'answered',ref};
+ const peers=a.answerAsSend===true?mentionablePeers(requiredHost().store.bots):undefined;
+ const mask=peers?(value:string)=>maskForgottenPhrases(db,first.bot_id,value,peers):undefined;
+ const recorded=collected&&mask?recordableAnswers(a.questions,collected,mask):collected;
+ const saved=first.answer&&!first.answer_id?JSON.parse(first.answer):undefined;
+ const presses=press===undefined?{}:{presses:[...(Array.isArray(saved?.presses)?saved.presses:[]),press],
+  ...(digest?{pressFingerprints:{...saved?.pressFingerprints,[press]:digest}}:{})};
+ // A failed prompt write can be retried using this exact text, including later Forget rewrites.
+ if(collected&&collected.length<a.questions.length){
+  const nextPrompt=questionText(first,1,rows.length,collected.length);
+  records.updateRecord(db,first.id,{answer:JSON.stringify({behavior:'answer',answers:recorded,message:mask?.(message)??message,nextPrompt,...presses})});
+  requiredHost().store.appendMessage(threadId,{role:'bot',kind:'text',text:nextPrompt});
+  return {kind:'answered',ref,partial:true};
+ }
+ // G1 (fenceg1 row 22, Astra High "question answers bypass the permanent hold", MAIN-RULING 19:55Z): the stored earlier parts of this
+ // answer were rewritten by a Forget (it recorded the question's line in the same commit): the answer they would make is a rewritten
+ // instruction and never starts; the owner's part is refused visibly (the held chip), the stored parts and the signed card stay as they are.
+ // fenceg2: the question closes with the refusal (expired; a waiting engine gets the refusal), so the new message the notice asks for is an
+ // ordinary send and is not read as this question's answer and refused again (answerparts7 R1-NEXT)
+ if(answers.length>0&&forgottenForEngine(db,threadId).message(first.chat_message_id)){const e=entryForRef(ref);if(e)await cancelEntry(e,'expired');else await settle(ref,'expired');throw sendNoticeError('refused',409);}
+ const line=mask?(collected&&(a.questions.length>1||/^[/@]/.test(text))
+  ?answerSendText(a.questions,recordableAnswers(a.questions,collected),peers,value=>maskForgottenPhrases(db,first.bot_id,value)):mask(text)):message;
+ const answer={behavior:'answer' as const,message:line,...(recorded?{answers:recorded}:{})};
+ const typedSend=press!==undefined&&digest!==undefined&&a.answerAsSend===true?{press,fingerprint:digest,...(claimSend?{atomic:true}:{})}:undefined;
+ const pendingTypedPresses=typedSend&&saved?.typedSend?.atomic===true?[...(saved.pendingTypedPresses??[]),saved.typedSend.press]:undefined;
+ const kept=press===undefined?undefined:{...saved,...presses,...(typedSend?{typedSend}:{}),...(pendingTypedPresses?{pendingTypedPresses}:{})};
+ if(typedSend&&claimSend){
+  // Bind the press before the claim so a failed insert still belongs to this open question.
+  if(!retry)records.updateRecord(db,first.id,{answer:JSON.stringify(kept)});
+  if(!claimAnswerAsSend(requiredHost().store,ref,answer,false,()=>claimSend(line),typedSend))throw sendNoticeError('notRecorded',409);
+  return {kind:'answered',ref,line};
+ }
+ if(kept)records.updateRecord(db,first.id,{answer:JSON.stringify(kept)});
+ try{await answerApproval(ref,answer);}
+ catch(error){const now=records.readRecord(db,first.id);if(kept&&now?.state==='open'&&!now.answer_id)records.updateRecord(db,first.id,{answer:first.answer});throw error;}
+ if(typedSend){
+  const current=requireRow(ref);
+  const owed=owedQuestionSend(db,current,typedSend.press,typedSend.fingerprint);
+  if(owed)return owed;
+  if(current.state==='answered'&&current.delivery==='accepted')return {kind:'answered',ref,partial:true};
+ }
+ return {kind:'answered',ref};
 }
 
 export async function relistQuestions(threadId:string):Promise<void>{const rows=records.openRecords(database(),threadId).filter(r=>r.why==='question');for(let i=0;i<rows.length;i++){
@@ -890,14 +1147,35 @@ export async function relistQuestions(threadId:string):Promise<void>{const rows=
   // earlier build stored as a text row is listed again.
   if(requiredHost().store.messageById(threadId,rows[i].chat_message_id,{buildIndex:false})?.card)continue;
   requiredHost().store.appendMessage(threadId,{role:'bot',kind:'text',text:questionText(rows[i],i+1,rows.length)});}}
-export async function saveContinuation(key:T.ContinuationKey,parent:T.TurnIdentity):Promise<void>{const a=authority(parent.threadId,key.botId,parent.generation);if(parent.threadId!==key.threadId||a.actor==='unproven'||!a.provenance)throw new Error('unproven-continuation');records.saveContinuationRecord(database(),canonical(key),canonical({level:a.level,actor:a.actor,initiator:a.provenance.initiator,principal:a.provenance.principal,roomOwnerOnly:a.provenance.roomOwnerOnly}));}
-export function readContinuation(key:T.ContinuationKey):T.ContinuationProvenance|undefined{const value=records.readContinuationRecord(database(),canonical(key));return value?freeze(JSON.parse(value)):undefined;}
+export async function saveContinuation(key:T.ContinuationKey,parent:T.TurnIdentity):Promise<void>{const a=authority(parent.threadId,key.botId,parent.generation);if(parent.threadId!==key.threadId||a.actor==='unproven'||!a.provenance)throw new Error('unproven-continuation');records.saveContinuationRecord(database(),canonical(key),canonical({level:a.level,actor:a.actor,initiator:a.provenance.initiator,principal:a.provenance.principal,roomOwnerOnly:a.provenance.roomOwnerOnly,parentGeneration:parent.generation,...(a.provenance.channelMessagesRevision!==undefined?{channelMessagesRevision:a.provenance.channelMessagesRevision}:{})}));}
+export function readContinuation(key:T.ContinuationKey):T.ContinuationProvenance|undefined{
+ return safely(()=>{
+  const value=records.readContinuationRecord(database(),canonical(key));if(!value)return;
+  const {parentGeneration,...saved}:T.ContinuationProvenance&{parentGeneration?:string}=JSON.parse(value);
+  const actor=turnSteer(saved.actor)==='owner'&&(typeof parentGeneration!=='string'||!parentGeneration||channelTurnRestricted(key.botId,saved))?'other':saved.actor;
+  // Keep a routine's source identity for callers that revalidate the run.
+  return freeze({...saved,actor,initiator:'sourceRunId' in saved.initiator?saved.initiator:continuationInitiator({actor,initiator:saved.initiator})});
+ },undefined);
+}
 export async function deleteContinuation(key:T.ContinuationKey):Promise<void>{records.deleteContinuationRecord(database(),canonical(key));}
 const settlementYield=()=>new Promise<void>(resolve=>setImmediate(resolve));
+/** Before recovery ends an open card whose queue row a Forget held (forget-queues.ts), the card shows that row's own view, which the Forget
+ * already masked in the queue file: a crash after that write and before the card rewrite committed leaves no ended card with the words
+ * (round 7 Astra pass 1); the answerAsSend expiry in recover() calls it first (round 8). A question card also shows the row's masked
+ * questions (round 9, Astra r8 High). */
+function showHeldView(row:records.RecordRow,item:T.PendingQueueApproval|undefined){
+ if(row.state!=='open'||!item||(item as {forgetHeld?:unknown}).forgetHeld!==true||item.kind!==row.queue_kind||item.ref!==row.queue_ref||records.isQuestionRecord(row))return;
+ const action=item.call.approval?.action as {questions?:unknown;skillRequest?:unknown}|undefined,questions=action?.questions;
+ try{requiredHost().store.heldCardDisplay(row.id,item.view,Array.isArray(questions)?questions:undefined,action?.skillRequest);}catch{console.error('[decision] held card display not rewritten');}
+}
 async function* queueRecoveryItems(q:T.QueueRecoverySource):AsyncGenerator<T.PendingQueueApproval>{
  if(!q.pendingPage){for(const item of q.pendingApprovals())yield item;return;}
  let after:string|undefined;
  do{const page=q.pendingPage(after,16);for(const item of page.items)yield item;after=page.next;if(page.items.length)await settlementYield();}while(after);
+}
+async function recoveryItem(q:T.QueueRecoverySource,approvalId:string):Promise<T.PendingQueueApproval|undefined>{
+ if(q.approval)return q.approval(approvalId);
+ for await(const item of queueRecoveryItems(q))if(item.approvalId===approvalId)return item;
 }
 async function* recoveryRows(source:'engine'|'service',state:'open'|'answered'):AsyncGenerator<records.RecordRow>{
  let after='';
@@ -919,10 +1197,16 @@ async function recoverQueueRun(q:T.QueueRecoverySource,item:T.PendingQueueApprov
  }catch{}
  records.writeQueueDelivery(db,item.approvalId,{...receipt,delivery:'failed'});observe({type:'delivery',requestKey:e.registration.key,answerId:receipt.answerId,state:'failed'});await withDeadline(q.cancel(item,'delivery-failed'),5000);records.deleteQueueDelivery(db,item.approvalId);throw new Error('queue-delivery-failed');
 }
-function pruneQueueReceipts(){
+function pruneQueueReceipts(after=''):string{
  const db=database();
- const rows=db.prepare("SELECT key,value FROM decision_continuations WHERE key GLOB 'queue-answer:*' ORDER BY key LIMIT 16").all();
- for(const row of rows){const id=String(row.key).slice('queue-answer:'.length),saved=JSON.parse(String(row.value)),q=queues.get(saved.kind as T.ServiceId);if(q?.approval&&!q.approval(id))records.deleteQueueDelivery(db,id);}
+ const rows=db.prepare("SELECT key,value FROM decision_continuations WHERE key GLOB 'queue-answer:*' AND key > ? ORDER BY key LIMIT 16").all(after);
+ for(const row of rows){
+  const id=String(row.key).slice('queue-answer:'.length),saved=JSON.parse(String(row.value)) as records.QueueDelivery;
+  const q=queues.get(saved.kind as T.ServiceId),port=trackedProducerQueue(saved.kind);
+  if(q?.approval&&(!port||port.approval)&&!q.approval(id))records.deleteQueueDelivery(db,id);
+ }
+ // A full page can contain only live approvals and still has to advance.
+ return rows.length===16 ? String(rows[15]!.key) : '';
 }
 let pruneTimer:ReturnType<typeof setInterval>|undefined;
 export async function recover():Promise<void>{return skillSettlementWork.drain(async()=>{
@@ -938,13 +1222,16 @@ export async function recover():Promise<void>{return skillSettlementWork.drain(a
  for await(const row of recoveryRows('service','open')){
   if(!queues.has(row.queue_kind as T.ServiceId))throw new Error('queue-recovery-source-missing');
   if(row.queue_kind==='skill'&&JSON.parse(row.evidence).action.tool==='switch_skill'){const q=queues.get('skill');if(q?.approval&&!q.approval(row.id))projectSkillResult(row,undefined,{state:'unconfirmed',message:UNCONFIRMED_SKILL_SWITCH});}
-  if(row.queue_kind==='peer'&&JSON.parse(row.evidence).action.answerAsSend===true)await settle(refFor(row.id),'expired');
+  if(row.queue_kind==='peer'&&JSON.parse(row.evidence).action.answerAsSend===true){showHeldView(row,await recoveryItem(queues.get('peer')!,row.id));await settle(refFor(row.id),'expired');}
  }
  for(const q of queues.values())for await(let item of queueRecoveryItems(q)){
   const durable=q.receipt?.(item);
   if(item.call.tool==='switch_skill'&&durable){const row=records.readRecord(db,item.approvalId);projectSkillResult(row,undefined,durable);continue;}
   if(item.kind!==q.kind||item.ref!==item.call.approval.queueRef||item.epoch!==item.call.approval.epoch){await withDeadline(q.cancel(item,'conflict'),5000);continue;}
   let row=records.readRecord(db,item.approvalId);
+  // A row a Forget changed and held (forget-queues.ts) no longer matches its open record's call: end the card, so no card is left open
+  // with no queue row to answer it (round 6 B; its Allow was refused anyway).
+  if(row?.state==='open'&&(item as {forgetHeld?:unknown}).forgetHeld===true&&row.queue_kind===item.kind&&row.queue_ref===item.ref&&JSON.parse(row.evidence).epoch===item.epoch&&row.input_hash!==hash(checkedCall(item.call))){showHeldView(row,item);await settle(refFor(row.id),'cancelled');continue;}
   if(row&&(row.queue_kind!==item.kind||row.queue_ref!==item.ref||JSON.parse(row.evidence).epoch!==item.epoch||row.input_hash!==hash(checkedCall(item.call)))){await withDeadline(q.cancel(item,'conflict'),5000);continue;}
   // The queue file can outlive the process that owned its waiting call. Expire it before policy can release it.
   if((!row || row.state==='open') && requiresLiveApprovalRecipient(item)){
@@ -958,7 +1245,7 @@ export async function recover():Promise<void>{return skillSettlementWork.drain(a
     const prior=reopenQueueDelivery(q,item,row);
     if(!prior){await withDeadline(q.cancel(item,'unverifiable'),5000);continue;}
     const answer:T.ApprovalAnswer=JSON.parse(row.answer!);
-    if(answer.behavior!=='allow'||!checkEntryRelease(prior,answer,refFor(row.id))){await send(row,prior,answer,automaticSettlement('recovery'));continue;}
+    if(answer.behavior!=='allow'||!checkEntryRelease(prior,answer,refFor(row.id),true)){await send(row,prior,answer,automaticSettlement('recovery'));continue;}
     records.updateRecord(db,row.id,{state:'superseded',settled_at:Date.now()});patchTerminal({...row,state:'superseded'},'Permission changed before release');prior.terminal=true;
    }
    const renewal={approvalId:randomUUID(),epoch:randomUUID()};
@@ -975,7 +1262,12 @@ export async function recover():Promise<void>{return skillSettlementWork.drain(a
   if(recovered?.state==='open' && recovered.queue?.kind===item.kind && recovered.queue.ref===item.ref && recovered.queue.epoch===item.epoch)
    requiredHost().recoveredAttention?.present(recovered);
  }
- records.pruneRecords(db);pruneQueueReceipts();if(!pruneTimer){pruneTimer=setInterval(()=>{try{records.pruneRecords(database());pruneQueueReceipts();}catch{}},3600000);pruneTimer.unref?.();}
+ records.pruneRecords(db);
+ let receiptAfter=pruneQueueReceipts();
+ if(!pruneTimer){
+  pruneTimer=setInterval(()=>{try{records.pruneRecords(database());receiptAfter=pruneQueueReceipts(receiptAfter);}catch{}},3600000);
+  pruneTimer.unref?.();
+ }
 });}
 
 export function executeServiceSync<V>(handle:T.RequestHandle,execute:(call:T.ServiceCall)=>V):T.ServiceExecution<V>{
@@ -1069,7 +1361,7 @@ function answerApprovalSyncInSettlement(ref:T.ApprovalRef,answer:T.ApprovalAnswe
  if(row.state!=='open'&&!row.answer_id)return {state:'failed'};
  const source=queues.get(row.queue_kind as T.ServiceId),cap=synchronousQueues.get(row.queue_kind as T.ServiceId);
  const item=source ? queueItem(source,row.id) : undefined;
- if(!source||cap?.source!==source||!item||!queueCallMatches(e,item,row.input_hash)){
+ if(!source||cap?.source!==source||!item||!queueAnswerMatches(e,item,row.input_hash,prior)){
   reportDecisionRefusal(!source?'queue-source-missing':cap?.source!==source?'synchronous-queue-capability-missing':!item?'queue-item-missing':'queue-call-mismatch','queue-answer');
   return {state:'failed'};
  }
@@ -1080,7 +1372,7 @@ function answerApprovalSyncInSettlement(ref:T.ApprovalRef,answer:T.ApprovalAnswe
  let result:import('../contracts.ts').RequestDelivery={state:'failed'};let releaseHeld=false;
  try{
   transaction(db=>{records.updateRecord(db,row.id,{state:'answered',settled_at:row.settled_at??Date.now(),answer:JSON.stringify(prior),answer_id:answerId,delivery:'pending'});patchTerminal({...row,state:'answered'},prior.behavior==='deny'?'Denied':row.queue_kind==='skill'&&JSON.parse(row.evidence).action.tool==='switch_skill'?'Answer received':'Allowed');});
-  result=synchronousAck(()=>{if(prior.behavior==='allow'&&checkEntryRelease(e!,prior,ref)){releaseHeld=true;return {state:'failed'};}if(!queueCallMatches(e,item,row.input_hash))return {state:'failed'};return cap.delivery.respondNow(item,prior,{answerId},settlement);});
+  result=synchronousAck(()=>{if(prior.behavior==='allow'&&checkEntryRelease(e!,prior,ref)){releaseHeld=true;return {state:'failed'};}if(!queueAnswerMatches(e,item,row.input_hash,prior))return {state:'failed'};return cap.delivery.respondNow(item,prior,{answerId},settlement);});
   if(releaseHeld)return result;
   if(result.state==='not-run'||result.state==='unconfirmed'){projectSkillResult(row,e,result);return result;}
   const accepted=result.state==='accepted'||result.state==='already';
@@ -1200,8 +1492,16 @@ function entryRelease(e:Entry,answer:T.ApprovalAnswer,approved?:T.ApprovalRef):R
  if(exact.kind==='incomplete')return {kind:'refuse',reason:'operation-integrity'};
  return releaseGuard({requestKey:e.registration.key,threadId:e.threadId,generation:e.authority.generation,exactOperation:exact.exactOperation,operationHash:exact.operationHash,approvedEvidence:approved??e.releaseApproval,releaseKind:e.registration.source.kind==='service'?'service':'native'});
 }
-function checkEntryRelease(e:Entry,answer:T.ApprovalAnswer,approved?:T.ApprovalRef):Exclude<T.Outcome,{kind:'run'}>|undefined {
+/** The resolved destinations a wipe fingerprint binds (its records' bound
+ * operands that exist), not every token it probed; a cleared hit names none. */
+function wipeDestinations(wipes:ReleaseInspection['wipes']):string[]{
+ const out=new Set<string>();
+ for(const wipe of wipes??[])if(wipe.hit.rule!=='wipe-cleared')safely(()=>{for(const record of JSON.parse(wipe.fingerprint!).records)for(const bound of record.bound)if(bound.state==='present'&&typeof bound.target==='string')out.add(bound.target);},undefined);
+ return [...out];
+}
+function checkEntryRelease(e:Entry,answer:T.ApprovalAnswer,approved?:T.ApprovalRef,recovery=false):Exclude<T.Outcome,{kind:'run'}>|undefined {
  if(e.cancelled||hostDeclineBlocksRelease(e.authority.botId,e.registration.action.targets))return {kind:'refuse',message:REFUSAL};
+ if(e.authority.provenance&&channelTurnRestricted(e.authority.botId,e.authority.provenance))return {kind:'refuse',message:CHANNEL_MESSAGES_OFF};
  if(e.permissionReplyHold&&!ownerEligible(authority(e.threadId,e.authority.botId,e.authority.generation))&&answer.behavior==='allow'&&e.outcome?.kind==='card')return e.outcome;
  if(approved&&!issuedRef(approved)&&e.outcome?.kind==='card')return e.outcome;
  // The owner's current No limits posture has one final check: fresh visible
@@ -1217,10 +1517,11 @@ function checkEntryRelease(e:Entry,answer:T.ApprovalAnswer,approved?:T.ApprovalR
   const row=e.row&&(records.readRecord(database(),e.row.id)??e.row);
   const heldDecision=row?.why==='wipe';
   wipes=wipeEvidence(action);
-  if(!wipes.length){if(approved)e.releaseApproval=approved;return;}
+ // Narrow-wipe (Sean 2026-11-13): a held wipe whose fresh read is no wipe runs with 0 cards, by design (MAIN-RULING QUESTIONS-FOR-MAIN.md:24183, H52e/H108).
+ if(!wipes.length){if(approved)e.releaseApproval=approved;return;}
   const wipeOperation=source?visibleOperation(source,answer.updatedInput===undefined?(captures.get(scopedKey(e.threadId,e.registration.key))?.latestExact??e.exact):undefined):e.exact;
-  let releaseWipes:ReleaseInspection['wipes'],scanFailed=false;
-  try{if(wipeOperation&&wipeOperation.kind!=='incomplete')releaseWipes=inspectReleaseWipes(wipeOperation.exactOperation,heldDecision,entryWipeIdentity(e,source));}catch{scanFailed=true;}
+  let releaseWipes:ReleaseInspection['wipes'],scanFailed=false,readFault=false;
+  try{if(wipeOperation&&wipeOperation.kind!=='incomplete')releaseWipes=inspectReleaseWipes(wipeOperation.exactOperation,heldDecision,entryWipeIdentity(e,source));}catch(error){scanFailed=true;readFault=error instanceof Error&&error.message==='wipe-fingerprint-read-fault';}
   const digest=hash({source,operationHash:wipeOperation&&wipeOperation.kind!=='incomplete'?wipeOperation.operationHash:undefined,action:action.deletes,wipes:releaseWipes});
   const heldRelease=row?JSON.parse(row.evidence).releaseEvidence:undefined;
   const heldWipes=heldRelease?.inspection?.wipes;
@@ -1228,6 +1529,13 @@ function checkEntryRelease(e:Entry,answer:T.ApprovalAnswer,approved?:T.ApprovalR
   const completeWipes=releaseWipes?.every(wipe=>wipe.completeness==='complete');
   const originalWipe=row?.why==='wipe'&&!e.conflict&&targetsCovered&&wipeOperation&&wipeOperation.kind!=='incomplete'&&wipeOperation.operationHash===heldRelease?.operationHash;
   const scanUnread=scanFailed||releaseWipes===undefined||!releaseWipes.length||releaseWipes.some(wipe=>!wipe.fingerprint||!wipe.completeness||!wipe.exactOperation)||wipes.some(wipe=>wipe.class==='wipe-input-unread');
+  // MAIN-RULING n4:32898: a failed read gives no fingerprint, so the owner's Allow on that card runs the exact command
+  // it shows: the answer's own checks pass, and so does every provider handoff check while that one answer is being delivered
+  // (ACP and Muse check twice). Only a reader fault: a target that does not resolve still holds. A changed command,
+  // a replay after the delivery, or a new request asks again.
+  const sameFaultOperation=readFault&&!e.conflict&&wipeOperation&&wipeOperation.kind!=='incomplete'&&e.exact&&e.exact.kind!=='incomplete'&&wipeOperation.operationHash===e.exact.operationHash;
+  if(sameFaultOperation&&approved&&issuedRef(approved)&&row?.id===approved.approvalId){e.wipeReleaseHash=digest;e.releaseApproval=approved;return;}
+  if(sameFaultOperation&&!approved&&e.releaseApproval&&issuedRef(e.releaseApproval)&&row?.id===e.releaseApproval.approvalId&&e.deliveryStarted&&e.receiptDelivery==='pending'&&row.delivery==='pending'&&row.answer_id)return;
   if(!scanUnread&&approved&&issuedRef(approved)&&row?.id===approved.approvalId&&((completeWipes&&e.wipeReleaseHash===digest)||originalWipe)){
    e.wipeReleaseHash=digest;e.releaseApproval=approved;return;
   }
@@ -1248,9 +1556,11 @@ function checkEntryRelease(e:Entry,answer:T.ApprovalAnswer,approved?:T.ApprovalR
  if(answer.updatedInput!==undefined){const exact=extractInspectedOperation(releaseSource(e,answer.updatedInput));if(exact.kind!=='incomplete'){if(!e.exact||e.exact.kind==='incomplete'||exact.operationHash!==e.exact.operationHash)e.releaseUpdatedInput=answer.updatedInput;e.exact=exact;if(!wipeOnly)try{inspection=inspectRelease(exact.exactOperation,entryWipeIdentity(e));}catch{}}}
  if(!inspection?.decisions.length&&!wipeOnly){
   e.outcome=freeze({kind:'refuse',message:REFUSAL});
-  if(e.registration.snapshot&&!e.releaseRefused){e.releaseRefused=true;try{requiredHost().store.appendMessage(e.threadId,{role:'bot',kind:'text',text:REFUSAL});}catch{}void transport?.interrupt(targetOf(e.registration.snapshot)).catch(()=>{});}
+  if(e.registration.snapshot&&!e.releaseRefused){e.releaseRefused=true;try{requiredHost().store.appendMessage(e.threadId,murageLine({role:'bot',kind:'text',text:REFUSAL}));}catch{}void transport?.interrupt(targetOf(e.registration.snapshot)).catch(()=>{});}
   return e.outcome;
  }
+ // Recovery owns its replacement (DESIGN-CARRIED-A-1026 A2(d)): recover() alone supersedes, renews and presents once.
+ if(recovery)return {kind:'refuse',message:REFUSAL};
  const current=e.row&&records.readRecord(database(),e.row.id);
  if(result.kind==='hold'&&current?.state==='open'&&e.outcome?.kind==='card'&&e.exact&&e.exact.kind!=='incomplete'){const held=JSON.parse(current.evidence).releaseEvidence;if(held?.operationHash===e.exact.operationHash&&canonical(held.inspection)===canonical(inspection))return e.outcome;}
  e.initialInspection=inspection;e.releaseApproval=undefined;e.terminal=false;e.delivery=undefined;
@@ -1263,7 +1573,14 @@ function checkEntryRelease(e:Entry,answer:T.ApprovalAnswer,approved?:T.ApprovalR
  const persisted=e.row&&records.readRecord(database(),e.row.id);
  if(persisted){
   const payload=JSON.parse(persisted.evidence);payload.items=evidence;payload.ownerAuthority=releaseAuthority;payload.releaseEvidence={operationHash:e.exact&&e.exact.kind!=='incomplete'?e.exact.operationHash:'',inspection};
-  const message=records.decisionMessage(database(),requiredHost().store,persisted);
+  // H206: a renewed wipe card names the target the owner is now approving:
+  // the destinations its wipe binds, never option values, each one in full.
+  // Rebuilt on every renewal, so a destination that no longer resolves drops
+  // the line instead of showing an earlier renewal's target.
+  // Keep a comma or line break in a filename from splitting one destination into several.
+  const targets=wipeOnly?wipeDestinations(inspection?.wipes).map(path=>/[,"\r\n]/.test(path)?JSON.stringify(path):path):[];
+  if(wipeOnly)payload.action.held=[...new Set(evidence.map(item=>item.span)),...targets.length?[`New target: ${targets.join(', ')}`]:[]].join('\n');
+  const message=requiredHost().store.messageById(persisted.thread_id,persisted.chat_message_id);
   const replaceMessage=!!message?.card;
   // Presented terminal cards are immutable. A new evidence version gets a
   // new message and issuer epoch; the old card remains terminal and old refs
@@ -1274,11 +1591,27 @@ function checkEntryRelease(e:Entry,answer:T.ApprovalAnswer,approved?:T.ApprovalR
   // provider's pending request ID in requestRef/row.request_id and the Entry;
   // replaying an old HTTP body must never select this new evidence epoch.
   if(replaceMessage)payload.action.requestId=`release-${messageId}`;
+  // The warning shown (in-app and in a channel offer) is the renewed evidence's, never the replaced card's other target.
+  // H206 composed the renewed warning above (every span plus its New target line); keep that text, masked, over the first span alone.
+  if(why==='wipe'){const card=wipeCardAction(evidence),warning=wipeOnly&&typeof payload.action.held==='string'?payload.action.held:card.held;Object.assign(payload.action,card,{held:sanitizeDisplayTextUnit([warning])[0]});}
+  else {
+   // A protected-destination warning cannot confirm a wipe if No limits returns.
+   e.wipeReleaseHash=undefined;
+   payload.action.held=sanitizeDisplayTextUnit([evidence.map(item=>item.span).join('\n')])[0];
+  }
+  // Keep the original request snapshot for delivery, but show the rewritten input on its replacement.
+  const rewritten=e.registration.snapshot?.event.toolInput&&e.releaseUpdatedInput?boundedToolInput(answer.updatedInput):undefined;
+  if(toolInputIsTruncated(rewritten))payload.action.toolInputTruncated=true;
   const actionHash=hash(actionProjection(payload.action));payload.action.actionHash=actionHash;
   referenceEpochs.set(persisted.id,{});
   records.updateRecord(database(),persisted.id,{state:'open',why,answer:null,answer_id:null,delivery:'none',settled_at:null,evidence:JSON.stringify(payload),action_hash:actionHash,registration_hash:e.registration.registrationHash,...(replaceMessage?{chat_message_id:messageId,presented_action:null}:{})});
   e.row=records.readRecord(database(),persisted.id);indexApprovalEntry(persisted.id,e);e.ref=refFor(persisted.id);e.outcome=freeze({kind:'card',ref:e.ref});
-  if(replaceMessage)commitPresentation(e.row!,e.ref,requiredHost().view(e.registration));
+  // H202: the renewed card is now the card of the provider request still asked (its live ask follows it).
+  if(replaceMessage){
+   const row=e.row!,view=requiredHost().view(e.registration);
+   commitPresentation(row,e.ref,rewritten?{...view,subtitle:rewritten}:view);
+   afterCommit(()=>requiredHost().represented?.(row.thread_id,row.request_id,row.chat_message_id));
+  }
  }else{
   unindexApprovalEntry(e);e.row=undefined;e.ref=undefined;e.outcome=freeze(approval(e,why,evidence));
   if(e.outcome.kind==='card'&&e.registration.source.kind==='engine')commitPresentation(e.row!,e.outcome.ref,requiredHost().view(e.registration));
@@ -1299,7 +1632,7 @@ function guardEngineRelease(identity:NativeReleaseIdentity,updatedInput?:T.Appro
  const off=tool&&host.featureOff?.(identity.threadId,current.botId,tool);
  if(off){
   if(e)explainFeatureOff(e,{kind:'refuse',message:off});
-  else {const key=canonical(identity);if(!nativeOffNotices.has(key)){nativeOffNotices.add(key);host.store.appendMessage(identity.threadId,{role:'bot',kind:'text',text:off});if(nativeOffNotices.size>1024)nativeOffNotices.delete(nativeOffNotices.values().next().value!);}}
+  else {const key=canonical(identity);if(!nativeOffNotices.has(key)){nativeOffNotices.add(key);host.store.appendMessage(identity.threadId,murageLine({role:'bot',kind:'text',text:off}));if(nativeOffNotices.size>1024)nativeOffNotices.delete(nativeOffNotices.values().next().value!);}}
   return false;
  }
  // Stop fences native delivery and cache replay at every permission level.
@@ -1347,6 +1680,11 @@ function reopenQueueDelivery(q:T.QueueRecoverySource,item:T.PendingQueueApproval
 }
 
 
+/** An owner's answer to a queued card: its call still the one asked, or a Deny/Cancel of a row a Forget changed and held (forget-queues.ts;
+ * MAIN round 5 H2: only Allow is held, ending the card always works). */
+function queueAnswerMatches(e:Entry|undefined,item:T.PendingQueueApproval,inputHash:string,answer:T.ApprovalAnswer):boolean {
+ return queueCallMatches(e,item,inputHash)||answer.behavior==='deny'&&(item as {forgetHeld?:unknown}).forgetHeld===true;
+}
 function queueCallMatches(e:Entry|undefined,item:T.PendingQueueApproval,inputHash:string):boolean {
  try{return hash(checkedCall(item.call))===inputHash&&(!e||!owner(e)||!!e.executionCall&&exactInputHash(item.call)===exactInputHash(e.executionCall));}catch{return false;}
 }
@@ -1363,7 +1701,7 @@ function holdPermissionReply(identity:NativeReleaseIdentity,line:string):boolean
  // Replace an existing presentation; no answer reached the engine.
  const persisted=e.row&&records.readRecord(database(),e.row.id);
  if(persisted){
-  const message=records.decisionMessage(database(),requiredHost().store,persisted);
+  const message=requiredHost().store.messageById(persisted.thread_id,persisted.chat_message_id);
   const chatMessageId=message?.card?randomUUID():persisted.chat_message_id;
   if(message?.card)records.updateRecord(database(),persisted.id,{state:'superseded',settled_at:Date.now()});
   if(message?.card)requiredHost().store.patchMessagePoint(e.threadId,message.id,{card:{...message.card,answered:'Permission reply is too large',dismissed:true}});

@@ -348,13 +348,21 @@ describe("ownerNoLimits reads stored fields, each condition alone", () => {
   ])("%s keeps the card", (_name, bot, context) => {
     expect(ownerNoLimits(bot, context)).toBe(false);
     // NOLIM 1.0.19: the finalizer reads the STORED origin, not ownerStarted: a stored owner origin (no flag, flag false, routine level) at No limits
-    // runs the key read, while the wipe proxy keeps the rm; every other row here (no stored origin, other, channel, unattended, automated)
+    // runs the key read, while the wipe proxy keeps the rm; every other row here (no stored origin, other, channel)
     // is unproven or not the owner's and keeps the card, as do Full access and Auto
-    const provenOwner = bot.noLimits === true && (context as { fullAccessOrigin?: string }).fullAccessOrigin === "owner" && (context as { unattended?: boolean }).unattended !== true && (context as { automated?: boolean }).automated !== true;
+    // q1026-nolimcard (MAIN-RULING 2026-12-16 :32903; Sean 2026-11-12, _small/SEAN-NOLIMITS-RULES.md:3-7): the owner's stored turn marked
+    // unattended or automated at No limits is wipe-only too, so it runs both, as the owner's own turn does (siblings re-pinned in 4c32b86fd2)
+    const provenOwner = bot.noLimits === true && (context as { fullAccessOrigin?: string }).fullAccessOrigin === "owner";
     for (const cmd of ['rm -rf "$X"', "cat ~/.aws/credentials"]) {
       const verdict = autoVerdict(bot, "Bash", cmd, { stopLine: null, ...context, commandText: cmd });
-      if (provenOwner) expect(verdict.approve, `${_name}: ${cmd}`).toBeTruthy(); else expect(verdict.approve, `${_name}: ${cmd}`).toBeNull();
+      // OVERREACH #6 (MAIN 2026-11-26): the owner's own Full access turn runs the unknown delete target; the key read keeps its card
+      if (_name === "Full access" && cmd === 'rm -rf "$X"') expect(verdict.approve, `${_name}: ${cmd}`).toBeTruthy();
+      else if (provenOwner) expect(verdict.approve, `${_name}: ${cmd}`).toBeTruthy(); else expect(verdict.approve, `${_name}: ${cmd}`).toBeNull();
     }
+  });
+  // MAIN-RULING :34049(4): wipe-only still means the wipe check, so a real wipe on the owner's automated or unattended turn keeps its card
+  it.each([["unattended", { ...OWNER, unattended: true }], ["automated", { ...OWNER, automated: true }]] as const)("%s: a real wipe still gets its card", (_name, context) => {
+    for (const cmd of ["rm -rf ~", "rm -rf /"]) expect(autoVerdict(NO_LIMITS, "Bash", cmd, { ...context, commandText: cmd }), `${_name}: ${cmd}`).toMatchObject({ approve: null, source: "always-ask" });
   });
   it("all true is true", () => expect(ownerNoLimits(NO_LIMITS, OWNER)).toBe(true));
 });

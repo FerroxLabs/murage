@@ -7,6 +7,7 @@
 // own settlement row went through a full job lifecycle (claim, lease, helper, publish) although the capture stage writes nothing for them,
 // and a patch with the same payload rewrote the stored payload. The counts below are measured on the real connection with many recall
 // views built and a standing queue of other work, and logged as one line (W-F6-COST) so the drop is on record.
+import { randomUUID } from "node:crypto";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { closeDatabase, database, transaction } from "../database.ts";
@@ -20,24 +21,22 @@ import { claimMemoryJob, publishMemoryWork } from "./jobs.ts";
 import { MemoryWorkerController } from "./worker-controller.ts";
 import { ioBudget } from "../io-budget.ts";
 import { ensureScope, reconcileMemoryRoster, type MemoryRoster } from "./policy.ts";
-import { prepareRecallContextSync, stopRecallViewMaintenance } from "./recall-view.ts";
 import { setMemoryMode } from "./repository.ts";
 import { recordMemorySettlement } from "./settlement.ts";
 import { storeAnchorMessage } from "./testing/anchor-message.ts";
 import { freshDataDir } from "./testing/recall-fixture.ts";
 import { WritetimeFixture } from "./testing/writetime-fixture.ts";
-import { settleFixtureRecallViews } from "../testing/recall-access-fixture.ts";
 import type { Message } from "../store.ts";
 
 const VIEWS = 24, QUEUE = 300, STEPS = 20, T = "t-0", TURN = "turn-1";
 const roster: MemoryRoster = { memoryRosterRevision: 1, bots: Array.from({ length: VIEWS }, (_, n) => ({ id: `bot-${n}`, threadId: `t-${n}` })), groups: [] };
 
 beforeEach(() => {
-  freshDataDir("active"); reconcileMemoryRoster(roster); setMemoryMode("active"); stopRecallViewMaintenance();
+  freshDataDir("active"); reconcileMemoryRoster(roster); setMemoryMode("active"); 
   const fixture = new WritetimeFixture(database()).cert(true);
   for (const bot of roster.bots) fixture.ready(bot.threadId, true);
 });
-afterEach(() => { stopRecallViewMaintenance(); closeDatabase(); });
+afterEach(() => { closeDatabase(); });
 
 /** Every statement run on the real connection: how many, how many write transactions, and the row changes of statements that write memory_jobs. */
 function meter(db: DatabaseSync) {
@@ -110,8 +109,9 @@ function standingFixture(db: DatabaseSync) {
   const version = db.prepare("INSERT INTO memory_source_versions VALUES(?,1,?,?,1)");
   const job = db.prepare("INSERT INTO memory_jobs(id,source_id,source_revision,stage,stage_version,status,retry_at,attempts,lease_until,policy_revision,deletion_epoch) VALUES(?,?,1,'capture','1','pending',0,0,0,0,0)");
   transaction(() => { for (let n = 0; n < QUEUE; n++) { source.run(`queued-${n}`, elsewhere, "elsewhere", `q${n}`, `h${n}`); version.run(`queued-${n}`, `h${n}`, JSON.stringify({ text: `queued ${n}` })); job.run(`queued-job-${n}`, `queued-${n}`); } });
-  for (const bot of roster.bots) prepareRecallContextSync(bot.id, bot.threadId, roster);
-  settleFixtureRecallViews();
+  // one ready recall view per bot, as a 1.0.24 file holds them (no 1.0.25 code builds one, del-recallview bd84cb51eb)
+  const view = db.prepare("INSERT OR IGNORE INTO memory_recall_views(view_id,generation,authority_epoch,roster_revision,state,scope_count,digest,room_reader,watermark) VALUES(?,'fixture-g1',0,1,'ready',1,'fixture',0,0)");
+  transaction(() => { for (let n = 0; n < VIEWS; n++) view.run(`fixture-view-${n}`); });
   expect(count(db, "SELECT count(*) AS n FROM memory_recall_views WHERE state='ready'")).toBeGreaterThanOrEqual(VIEWS);
 }
 
@@ -123,7 +123,7 @@ it("W-F6-COST a 20-step turn writes one source, one version and one job per tool
     runTurn(db);
     open = openTurnJobs(db);
     claimed = settleTurn(db);
-    const at = seen.statements; settleFixtureRecallViews(); replay = seen.statements - at;
+    replay = 0;
   } finally { restore(); }
   const after = totals(db);
   const measured = { views: VIEWS, queued: QUEUE, steps: STEPS, statements: seen.statements - replay, viewReplayStatements: replay, commits: seen.commits, rowChanges: after.changes - before.changes,
@@ -722,11 +722,11 @@ it("W-E3-TOMBSTONED a co-owed job whose source has a tombstone while its row sti
   expect(debts(db)).toEqual([]);
 });
 /** `n` finished tool rows of thread T in one transaction (the real capture): one marker, n owed jobs. */
-function bulkRows(db: DatabaseSync, n: number) {
+function bulkRows(db: DatabaseSync, n: number, thread = T) {
   transaction(() => { for (let k = 0; k < n; k++) {
     const id = `bulk-${k}`, text = `step ${k} kept`;
-    storeAnchorMessage(db, T, id, text, "bot");
-    captureMessage(db, T, { at: 1, id, role: "bot", kind: "activity", turnId: TURN, text, tool: { name: "read_file", ok: true } } as never);
+    storeAnchorMessage(db, thread, id, text, "bot");
+    captureMessage(db, thread, { at: 1, id, role: "bot", kind: "activity", turnId: TURN, text, tool: { name: "read_file", ok: true } } as never);
   } });
 }
 it("W-E3-CHUNK a thread owing more than one chunk is rolled oldest first, at most 512 jobs per transaction; its marker carries the rest to the next pass", () => {
@@ -766,6 +766,87 @@ it("W-E3-CHUNK-OWED a capture-owed job whose roll covered one chunk stays owed: 
     internals.recoverCaptureOwedCheckpoints();
     expect(publishedJobs(db)).toBe(600);
     expect([...internals.captureOwedCheckpoints.keys()]).toEqual([]);
+    expect(debts(db)).toEqual([]);
+  } finally { void controller.stop(); vi.restoreAllMocks(); }
+});
+// 918340aea0 removed the grant that shrank chunks. Both live controller paths still roll bounded chunks and keep the debt until it drains.
+const CHUNK_ROLL_SITES = [
+  { site: "capture-owed (worker-controller.ts recoverCaptureOwedCheckpoints)", pass: (controller: MemoryWorkerController, newest: string) => {
+    const internals = controller as unknown as { captureOwedCheckpoints: Map<string, number>; recoverCaptureOwedCheckpoints(): void };
+    if (!internals.captureOwedCheckpoints.size) internals.captureOwedCheckpoints.set(newest, performance.now() + 600_000);
+    internals.recoverCaptureOwedCheckpoints();
+  } },
+  { site: "debt walk (worker-controller.ts recoverCheckpoints)", pass: (controller: MemoryWorkerController) => {
+    const internals = controller as unknown as { recoverCheckpoints(): void; checkpointCursor: bigint };
+    internals.checkpointCursor = 0n;
+    ioBudget.withSource("memory-worker", () => internals.recoverCheckpoints());
+  } },
+];
+it.each(CHUNK_ROLL_SITES)("W-CKPT-CHUNK-GRANT a long thread's owed debt is rolled by the controller in chunks and every owed job publishes ($site)", ({ pass }) => {
+  const db = database();
+  toolRow(db, "seed", "seed kept");
+  expect(refreshMemoryCheckpoint(jobOf(db, "seed")).status).toBe("updated");
+  const family = String(db.prepare("SELECT family_id FROM memory_checkpoint_heads").get()!.family_id);
+  // the thread's history: 20,000 jobs published before (the production shape of a long thread; ids are random UUIDs as capture.ts writes)
+  const old = db.prepare("INSERT INTO memory_checkpoint_publications VALUES(?,?,'old-record',1)");
+  transaction(() => { for (let n = 0; n < 20_000; n++) old.run(family, randomUUID()); });
+  const before = publishedJobs(db);
+  bulkRows(db, 600);
+  const newest = jobOf(db, "bulk-599");
+  const controller = new MemoryWorkerController();
+  vi.spyOn(controller, "completedSource").mockImplementation(() => {});
+  try {
+    pass(controller, newest);
+    expect(publishedJobs(db) - before, "one controller pass publishes only its oldest chunk").toBe(513);
+    expect(debts(db)).toHaveLength(1);
+    pass(controller, newest);
+    expect(publishedJobs(db) - before, "every owed job of the thread is published").toBe(600);
+    expect(debts(db)).toEqual([]);
+    expect(String(headNotes(db).text)).toContain("step 599 kept");
+  } finally { void controller.stop(); vi.restoreAllMocks(); }
+});
+it("W-CKPT-CHUNK-THREAD another thread's roll leaves this thread's remaining chunk owed", () => {
+  const db = database();
+  toolRow(db, "seed", "seed kept");
+  expect(refreshMemoryCheckpoint(jobOf(db, "seed")).status).toBe("updated");
+  const family = String(db.prepare("SELECT family_id FROM memory_checkpoint_heads").get()!.family_id);
+  const old = db.prepare("INSERT INTO memory_checkpoint_publications VALUES(?,?,'old-record',1)");
+  transaction(() => { for (let n = 0; n < 20_000; n++) old.run(family, randomUUID()); });
+  const before = publishedJobs(db);
+  bulkRows(db, 600);
+  const newest = jobOf(db, "bulk-599");
+  const controller = new MemoryWorkerController();
+  vi.spyOn(controller, "completedSource").mockImplementation(() => {});
+  try {
+    CHUNK_ROLL_SITES[0]!.pass(controller, newest);
+    // Another thread independently completes its checkpoint while this one still owes a chunk.
+    bulkRows(db, 5, "t-1");
+    const other = String(db.prepare("SELECT id FROM memory_jobs WHERE source_id=? ORDER BY rowid DESC LIMIT 1").get("message:t-1:bulk-4")!.id);
+    expect(refreshMemoryCheckpoint(other).status).toBe("updated");
+    expect(threadDebts(db), "the other thread cannot consume the long thread's debt").toHaveLength(1);
+    CHUNK_ROLL_SITES[0]!.pass(controller, newest);
+    expect(publishedJobs(db) - before).toBe(600);
+    expect(debts(db)).toEqual([]);
+  } finally { void controller.stop(); vi.restoreAllMocks(); }
+});
+it("W-CKPT-CHUNK-BOUNDED a terminal capture's bounded roll covers the thread's bounded debt whole after a controller chunk", () => {
+  const db = database();
+  toolRow(db, "seed", "seed kept");
+  expect(refreshMemoryCheckpoint(jobOf(db, "seed")).status).toBe("updated");
+  const family = String(db.prepare("SELECT family_id FROM memory_checkpoint_heads").get()!.family_id);
+  const old = db.prepare("INSERT INTO memory_checkpoint_publications VALUES(?,?,'old-record',1)");
+  transaction(() => { for (let n = 0; n < 20_000; n++) old.run(family, randomUUID()); });
+  const before = publishedJobs(db);
+  bulkRows(db, 576);
+  const newest = jobOf(db, "bulk-575");
+  const controller = new MemoryWorkerController();
+  vi.spyOn(controller, "completedSource").mockImplementation(() => {});
+  try {
+    CHUNK_ROLL_SITES[0]!.pass(controller, newest);
+    expect(576 - (publishedJobs(db) - before)).toBe(63);
+    const bounded = refreshMemoryCheckpoint(newest, { maxPayloadBytes: 2 * 65536 });
+    expect(bounded.status, "the bounded roll publishes its remaining jobs together").toBe("updated");
+    expect(publishedJobs(db) - before).toBe(576);
     expect(debts(db)).toEqual([]);
   } finally { void controller.stop(); vi.restoreAllMocks(); }
 });

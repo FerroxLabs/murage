@@ -378,9 +378,12 @@ const eligibleKind = (f: LineageFootprint) => (f.userKind ?? "APPENDED") === "AP
 function rawEpochs(): { epoch: number; structure: number; authority: string | null; deny: number; version: number } | null {
   try {
     const db = database();
-    const row = db.prepare("SELECT (SELECT n FROM temp.lineage_epoch) AS epoch, (SELECT n FROM temp.lineage_structure) AS structure, (SELECT data_version FROM pragma_data_version) AS version").get();
+    const row = db.prepare("SELECT (SELECT n FROM temp.lineage_epoch) AS epoch, (SELECT n FROM temp.lineage_structure) AS structure").get();
     if (!row) return null;
-    return { epoch: Number(row.epoch), structure: Number(row.structure), authority: authorityParts()?.stamp ?? null, deny: denyGeneration(db), version: Number(row.version) };
+    // data_version by the PRAGMA statement on this connection, never the shadowable pragma_data_version table form (MAIN 11-21 DATA_VERSION
+    // READS); the two temp counters move only by this connection's own statements, none of which runs between the two reads
+    const version = Number(db.prepare("PRAGMA data_version").get()?.data_version);
+    return { epoch: Number(row.epoch), structure: Number(row.structure), authority: authorityParts()?.stamp ?? null, deny: denyGeneration(db), version };
   } catch { return null; }
 }
 /** r15.1 Y1: every raw epoch equals the value the clean confirm ran under (the store was applied then and the confirm wrote nothing), and no

@@ -136,10 +136,12 @@ describe("Choose a different folder after Turn off", () => {
 
 
 // First run, end to end through the real host and the real IPC argument check:
-// a fresh data dir, backups on by default, one backup, a checked receipt, and
-// no picker or confirmation dialog anywhere.
-describe("first run turns backups on by default and ends verified", () => {
-  it("fresh install: default folder, key written, one backup, receipt checked, no picker", async () => {
+// a fresh data dir, backups on by default, no backup taken at setup (MAIN
+// 2026-12-07 11:15Z (1): the first one waits for the schedule, so the window
+// does not close), "verified" only once a checked receipt exists, and no
+// picker or confirmation dialog anywhere.
+describe("first run turns backups on by default and takes no backup at setup", () => {
+  it("fresh install: default folder, key written, schedule on, no backup restart, no picker", async () => {
     const { host, bridge, calls } = realHost();
     expect((await host.status()).enabled).toBe(false);
     // The restart a backup makes is simulated: when it relaunches for the
@@ -154,22 +156,28 @@ describe("first run turns backups on by default and ends verified", () => {
     } as unknown as BackupScheduleBridge;
     const result = await ensureFirstRunBackup(withReceipt, { applyStatus: () => {}, createdKey: () => {}, notice: () => {} }, { pollMs: 1, sleep: async () => { relaunched = true; } });
     host.stopPolling();
-    expect(result).toBe("verified");
-    const status = await withReceipt.status();
+    expect(result).toBe("scheduled");
+    const status = await bridge.status();
     expect(status.enabled).toBe(true);
-    expect(backupSetupVerified(status)).toBe(true);
+    expect(backupSetupVerified(status)).toBe(false);
     expect(status.refs?.destinationLabel).toBe("default-backups");
     expect(calls).toContain("default-folder");
     expect(calls).toContain("create-key");
     expect(calls).not.toContain("folder");
     expect(calls).not.toContain("confirm");
-    expect(calls.filter(call => call === "relaunch:backup")).toHaveLength(1);
+    expect(calls).not.toContain("relaunch:backup");
+    // Reopened later with the first scheduled backup checked: verified.
+    relaunched = true;
+    expect(await ensureFirstRunBackup(withReceipt, { applyStatus: () => {}, createdKey: () => {}, notice: () => {} }, { pollMs: 1, sleep: async () => {} })).toBe("verified");
+    host.stopPolling();
+    expect(calls).not.toContain("relaunch:backup");
   });
 
   it("without a checked receipt it never says verified", async () => {
     const { host, bridge } = realHost();
     const result = await ensureFirstRunBackup(bridge, { applyStatus: () => {}, createdKey: () => {}, notice: () => {} }, { pollMs: 1, waitMs: 5, sleep: async () => {} });
     host.stopPolling();
-    expect(result).toBe("unverified");
+    expect(result).not.toBe("verified");
+    expect(result).toBe("scheduled");
   });
 });

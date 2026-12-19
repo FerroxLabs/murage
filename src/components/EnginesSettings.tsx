@@ -9,11 +9,13 @@ import { t } from "@/lib/i18n";
 import { Check, ChevronDown, Loader2, TriangleAlert } from "lucide-react";
 
 import { owedSettingsLines } from "@/lib/deletion-notes";
+import { claimEngineChange, useEngineChanging } from "@/lib/engine-change";
 import { api, useStore, type InstanceInfo, type ShellEnvironment } from "@/state/store";
 import { EngineManagement } from "./EngineManagement";
 import { ClaudeAccountsSettings } from "./ClaudeAccountsSettings";
 import { EngineGroupLabel } from "./EngineGroupLabel";
 import { EngineSetup, needsCli, needsSignIn } from "./EngineSetup";
+import { EngineSignInButton } from "./EngineSignInButton";
 import { InstanceProviderMark } from "./ProviderIcons";
 import { engineFamilies, engineFamilyHeader } from "@/lib/provider-model-picker-dialog";
 import { engineLocalLine, LOCAL_MODELS_TITLE, OPEN_LOCAL_MODELS_EVENT } from "@/lib/local-models-view";
@@ -21,7 +23,8 @@ import { localEngineSupport } from "../../shared/local-models";
 import { cn } from "@/lib/cn";
 import { Card, InAdvanced } from "./SettingsPrimitives";
 import { EngineRow } from "./EngineRow";
-import { routeState, type RouteFixAction } from "@/lib/route-state";
+import { isNetworkOnly, routeState, type RouteFixAction } from "@/lib/route-state";
+import { routeConnectionFor, useModelsKeyConnections } from "./use-models-key";
 import { creditFromHealth } from "@/lib/flux-credit";
 import { useEngineHealthAnswer } from "@/components/today/use-engine-health";
 
@@ -79,7 +82,8 @@ function CustomPicker({ instance, cliDefault, onClose, onSaved }: {
 
   const value = manual.trim() || selected;
   const dirty = value !== (instance.cli ?? "");
-  const busy = probing || saving;
+  const changing = useEngineChanging(instance.instanceId);
+  const busy = probing || saving || changing;
 
   // Editing the path invalidates a previous probe result.
   useEffect(() => {
@@ -88,14 +92,16 @@ function CustomPicker({ instance, cliDefault, onClose, onSaved }: {
 
   const persist = () => {
     if (busy || !value || !dirty) return;
+    const release = claimEngineChange(instance.instanceId);
+    if (!release) return;
     setSaving(true);
     setError(null);
     const committed = value; // freeze: inputs disable during save, but the
     // closure must not see a later keystroke either
     api(`/api/instances/${encodeURIComponent(instance.instanceId)}`, {
       method: "PATCH",
-      body: JSON.stringify({ cli: committed }),
-    })
+      body: JSON.stringify({ cli: committed })
+    }).finally(release)
       // onSaved (refreshInstances) failing must NOT read as "not saved" —
       // the PATCH already returned 200. Close regardless. The store's
       // refreshInstances rejects when GET /api/instances fails (FOLLOW4) and
@@ -236,15 +242,18 @@ function EngineBlock({ instance, settingControl, commandInAdvanced = false }: { 
     setTimeout(() => window.dispatchEvent(new Event(OPEN_LOCAL_MODELS_EVENT)), 0);
   };
   const [switching, setSwitching] = useState(false);
+  const changing = useEngineChanging(instance.instanceId);
+  const busy = switching || changing;
   const [error, setError] = useState<string | null>(null);
   const [confirmationOpen, setConfirmationOpen] = useState(false);
   const [saved, setSaved] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
   // Engine-level reading: no selection and no account; a Flux-routed engine reads its credit from the engine-health answer (4.2).
-  const route = routeState(null, instance, null, creditFromHealth(useEngineHealthAnswer()));
+  const route = routeState(null, instance, routeConnectionFor(instance, useModelsKeyConnections([instance])), creditFromHealth(useEngineHealthAnswer()));
   const onFix = (action: RouteFixAction) => {
     if (action === "turnOn") { void setEnabled(); return; }
     if (action === "addCredit") { window.open("https://flux.ferroxlabs.com", "_blank", "noopener,noreferrer"); return; }
+    if (action === "addKey") { dispatch({ type: "toggleAppSettings", open: true, section: "models", anchor: "models-heading" }); return; }
     // Install, repair, sign in and renew: the steps are the setup card right below this row.
     const target = root.current?.querySelector<HTMLElement>("[data-engine-fix-target]");
     if (!target) {
@@ -257,29 +266,33 @@ function EngineBlock({ instance, settingControl, commandInAdvanced = false }: { 
   const [refreshNote, setRefreshNote] = useState<string | null>(null);
 
   const setEnabled = async () => {
-    if (engineChangeGate.has(instance.instanceId) || switching) return;
-    engineChangeGate.add(instance.instanceId); setSwitching(true); setError(null); setSaved(null); setRefreshNote(null);
+    if (switching) return;
+    const release = claimEngineChange(instance.instanceId);
+    if (!release) return;
+    setSwitching(true); setError(null); setSaved(null); setRefreshNote(null);
     try {
       await api(`/api/instances/${encodeURIComponent(instance.instanceId)}`, {
         method: "PATCH", body: JSON.stringify({ enabled: instance.enabled === false }),
-      });
+      }).finally(release);
       setConfirmationOpen(false);
       setSaved(instance.enabled === false ? "Engine enabled." : "Engine disabled.");
       await Promise.resolve(refreshInstances()).catch(() => { setSaved(null); setRefreshNote("Change saved. Refresh the engine list to see its current status."); });
     } catch (error) { setError(error instanceof Error ? error.message : "Could not update engine"); }
-    finally { engineChangeGate.delete(instance.instanceId); setSwitching(false); }
+    finally { setSwitching(false); }
   };
 
   /** U22 G20 (upstream #4159): out of every model list until Unhide; the CLI and its sign-in stay. The server refuses it while
    *  something uses the engine, and Fuigo never offers it. */
   const hide = async () => {
-    if (engineChangeGate.has(instance.instanceId) || switching) return;
-    engineChangeGate.add(instance.instanceId); setSwitching(true); setError(null); setSaved(null); setRefreshNote(null);
+    if (switching) return;
+    const release = claimEngineChange(instance.instanceId);
+    if (!release) return;
+    setSwitching(true); setError(null); setSaved(null); setRefreshNote(null);
     try {
-      await api(`/api/instances/${encodeURIComponent(instance.instanceId)}`, { method: "PATCH", body: JSON.stringify({ hidden: true }) });
+      await api(`/api/instances/${encodeURIComponent(instance.instanceId)}`, { method: "PATCH", body: JSON.stringify({ hidden: true }) }).finally(release);
       await Promise.resolve(refreshInstances()).catch(() => { setSaved(null); setRefreshNote("Change saved. Refresh the engine list to see its current status."); });
     } catch (error) { setError(error instanceof Error ? error.message : "Could not update engine"); }
-    finally { engineChangeGate.delete(instance.instanceId); setSwitching(false); }
+    finally { setSwitching(false); }
   };
 
   return (
@@ -287,7 +300,7 @@ function EngineBlock({ instance, settingControl, commandInAdvanced = false }: { 
       <div className="flex flex-wrap items-center gap-2 text-[13px]">
         <span className={cn("size-1.5 shrink-0 rounded-full", instance.cli ? "bg-accent" : "bg-raised-hover")} />
         <InstanceProviderMark instance={instance} size={14} />
-        <EngineRow name={instance.displayName} state={route} onFix={onFix} className="min-w-0 flex-1">
+        <EngineRow name={instance.displayName} state={route} onFix={onFix} busy={busy && route.fix?.action === "turnOn"} className="min-w-0 flex-1">
         {/* 1.0.21: no file path on the row, in any mode (the command lines in Advanced show where each engine runs from).
             Hide and Disable sit together at the row's end. */}
         <span className="ml-auto flex shrink-0 items-center gap-3">
@@ -296,7 +309,7 @@ function EngineBlock({ instance, settingControl, commandInAdvanced = false }: { 
             type="button"
             data-hide-engine={instance.instanceId}
             onClick={() => void hide()}
-            disabled={switching}
+            disabled={busy}
             title={t("engines.hideHint")}
             className="shrink-0 text-[12px] text-ink-secondary hover:text-ink disabled:opacity-50"
           >
@@ -306,7 +319,7 @@ function EngineBlock({ instance, settingControl, commandInAdvanced = false }: { 
         <button
           data-setting-control={settingControl}
           onClick={() => { setConfirmationOpen(value => !value); setSaved(null); }}
-          disabled={switching}
+          disabled={busy}
           aria-expanded={confirmationOpen}
           className="shrink-0 rounded-lg border border-hairline/40 px-3 py-1 text-[12px] text-ink disabled:opacity-50"
         >
@@ -343,18 +356,25 @@ function EngineBlock({ instance, settingControl, commandInAdvanced = false }: { 
           </>}
         </p>
       )}
-      {instance.enabled !== false && instance.install && (needsCli(instance) || needsSignIn(instance)) && (
+      {instance.enabled !== false && instance.install && !isNetworkOnly(instance) && (needsCli(instance) || needsSignIn(instance)) && (
         <div data-engine-fix-target tabIndex={-1} className="outline-none"><EngineSetup instance={instance} className="mt-2" commandInAdvanced={commandInAdvanced} /></div>
+      )}
+      {/* SU11(a): a signed-in engine on this computer can change account: its own sign-in runs again and replaces the one it holds. */}
+      {instance.enabled !== false && instance.install?.signInCommand && !isNetworkOnly(instance) && instance.snapshot.state === "available" && instance.snapshot.authenticated === true && (
+        <div data-testid="engine-other-account" className="mt-2">
+          <p className="text-[12px] text-ink-secondary">{t("engines.otherAccount")}</p>
+          <EngineSignInButton secondary className="mt-1" instanceId={instance.instanceId} name={instance.displayName} command={instance.install.signInCommand} />
+        </div>
       )}
       {instance.enabled !== false && !instance.install && instance.snapshot.renewSignIn !== true && instance.snapshot.reason && (route.state === "signIn" || route.state === "install" || route.state === "repair") && (
         <p role="status" data-engine-fix-target tabIndex={-1} className="mt-1 text-[12px] text-ink outline-none">{instance.snapshot.reason}</p>
       )}
-      {instance.enabled !== false && !(instance.install?.native && needsCli(instance)) && <EngineManagement instance={instance} />}
+      {instance.enabled !== false && !isNetworkOnly(instance) && !(instance.install?.native && needsCli(instance)) && <EngineManagement instance={instance} />}
       {confirmationOpen && (
         <div className="mt-2 rounded-lg bg-inset p-3 text-[12px] text-ink">
           <p>{t("ux.lcopyb.engines.availabilityNote")}</p>
           <div className="mt-2 flex gap-2">
-            <button disabled={switching} onClick={() => void setEnabled()} className="rounded-lg bg-raised px-3 py-2 disabled:opacity-50">
+            <button disabled={busy} onClick={() => void setEnabled()} className="rounded-lg bg-raised px-3 py-2 disabled:opacity-50">
               {switching ? "Saving..." : instance.enabled === false ? "Confirm enable" : "Confirm disable"}
             </button>
             <button disabled={switching} onClick={() => setConfirmationOpen(false)} className="rounded-lg px-3 py-2 text-ink-secondary">Cancel</button>
@@ -365,9 +385,6 @@ function EngineBlock({ instance, settingControl, commandInAdvanced = false }: { 
   );
 }
 
-/** One engine's command line, on the engines' Advanced: where its CLI comes from, with Reset and Set CLI. A row
- *  and its command line share one gate per engine, so an enable and a reset never cross. */
-const engineChangeGate = new Set<string>();
 /** Engines whose command line the owner can choose; the others render no "Choose location" button. */
 const cliConfigurableEngine = (instance: InstanceInfo) => !["grok", "openai-compat", "boxAgent"].includes(instance.driverKind);
 function EngineCommandLine({ instance, settingControl }: { instance: InstanceInfo; settingControl?: string }) {
@@ -375,6 +392,7 @@ function EngineCommandLine({ instance, settingControl }: { instance: InstanceInf
   const cliConfigurable = cliConfigurableEngine(instance);
   const [open, setOpen] = useState(false);
   const [switching, setSwitching] = useState(false);
+  const changing = useEngineChanging(instance.instanceId);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
   const wasOpenFor = useRef<string | null>(null);
@@ -385,17 +403,18 @@ function EngineCommandLine({ instance, settingControl }: { instance: InstanceInf
     wasOpenFor.current = instance.cli ?? null;
   }, [instance.cli]);
   const reset = () => {
-    if (switching || engineChangeGate.has(instance.instanceId)) return;
-    engineChangeGate.add(instance.instanceId);
+    if (switching) return;
+    const release = claimEngineChange(instance.instanceId);
+    if (!release) return;
     setSwitching(true);
     setError(null);
     setSaved(null);
-    api(`/api/instances/${encodeURIComponent(instance.instanceId)}`, { method: "PATCH", body: JSON.stringify({ cli: "" }) })
+    api(`/api/instances/${encodeURIComponent(instance.instanceId)}`, { method: "PATCH", body: JSON.stringify({ cli: "" }) }).finally(release)
       // The reset already succeeded once PATCH returns 200. A follow-up list refresh failure should not tell the
       // user the reset itself failed: it says the change is saved and the list needs a refresh.
       .then(() => Promise.resolve(refreshInstances()).catch(() => { setSaved("Change saved. Refresh the engine list to see its current status."); }))
       .catch((e) => setError(e.message))
-      .finally(() => { engineChangeGate.delete(instance.instanceId); setSwitching(false); });
+      .finally(() => setSwitching(false));
   };
   return (
     <div>
@@ -411,7 +430,7 @@ function EngineCommandLine({ instance, settingControl }: { instance: InstanceInf
         {instance.cli && (
           <button
             onClick={reset}
-            disabled={switching || open}
+            disabled={switching || changing || open}
             className="shrink-0 text-[11.5px] text-ink-secondary hover:text-ink disabled:opacity-50"
           >
             {switching ? "Resetting…" : "Reset"}
@@ -420,7 +439,7 @@ function EngineCommandLine({ instance, settingControl }: { instance: InstanceInf
         {cliConfigurable && <button
           data-setting-control={settingControl}
           onClick={() => setOpen((v) => !v)}
-          disabled={switching}
+          disabled={switching || changing}
           aria-expanded={open}
           className={cn(
             "shrink-0 rounded-lg border border-hairline/40 px-3 py-1 text-[12px]",
@@ -493,10 +512,12 @@ export function HiddenEngines() {
     return () => { alive = false; };
   }, [state.instances, readAttempt]);
   const unhide = (instanceId: string) => {
+    const release = claimEngineChange(instanceId);
+    if (!release) return;
     setBusy(instanceId);
     setError(null);
     setSaved(null);
-    api(`/api/instances/${encodeURIComponent(instanceId)}`, { method: "PATCH", body: JSON.stringify({ hidden: false }) })
+    api(`/api/instances/${encodeURIComponent(instanceId)}`, { method: "PATCH", body: JSON.stringify({ hidden: false }) }).finally(release)
       .then(() => Promise.resolve(refreshInstances()).catch(() => { setSaved("Change saved. Refresh the engine list to see its current status."); }))
       .catch((e: unknown) => setError(e instanceof Error ? e.message : "Could not update engine"))
       .finally(() => setBusy(null));
@@ -544,7 +565,7 @@ type EngineFamily = { primary: InstanceInfo; members: InstanceInfo[] };
 /** Not on this computer: no program found, no path the owner chose, nothing installed to repair or update. Fuigo is
  *  built in and never counts. */
 export function engineNotInstalled(instance: InstanceInfo): boolean {
-  return instance.driverKind !== "fuigoAgent" && instance.snapshot.state !== "available" && instance.snapshot.setupAction !== "repair"
+  return instance.driverKind !== "fuigoAgent" && !isNetworkOnly(instance) && instance.snapshot.state !== "available" && instance.snapshot.setupAction !== "repair"
     && !instance.cli && !instance.snapshot.version;
 }
 /** Fuigo first, then the installed engines in the server's order; a family whose every member is not installed goes to "More engines". */
@@ -563,7 +584,7 @@ export function EnginesSettings() {
   // (and a Set CLI… path) for engines the running build doesn't recognize.
   const rows = state.instances.filter((i) => i.enabled !== undefined || i.cli !== undefined || i.cliDefault !== undefined || i.snapshot.state === "unavailable");
   const shellLine = shellEnvironmentLine(state.shellEnvironment);
-  // Engine copies of deleted conversations Murage is still removing: one quiet line, no action (it retries by itself).
+  // Engine copies of deleted conversations Murage is still removing: one quiet line, no action here (the next start clears them; Health has Try again now).
   const owedLines = owedSettingsLines(state.owedNote);
   // 1.0.21 (Sean's live 1.0.20 walk): Fuigo leads, then every engine that is on this computer; the ones that are not
   // installed wait behind one "More engines" row, closed, so a dozen install commands never fill the first screen.

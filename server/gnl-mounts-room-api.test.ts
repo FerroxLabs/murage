@@ -1,6 +1,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterAll, beforeAll, expect, it } from 'vitest';
@@ -11,6 +12,9 @@ import { raiseLevel } from './testing/raise-level.ts';
 let fixture: VerificationServer, desktop: Record<string, string>;
 const evidence: unknown[] = [];
 const evidenceDir = process.env.GNL_ROOM_EVIDENCE ?? (process.env.MURAGE_TEST_EVIDENCE_DIR??'/tmp/murage-test-evidence')+'/room';
+// What the fixture hooks below write for the test to read: each project hand-off's publish outcome and the guest turn's agents capability.
+const fixtureOut = join(tmpdir(), `gnl-room-fixture-${process.pid}-${Date.now()}`);
+mkdirSync(fixtureOut, { recursive: true });
 // Seed a real guest binding and channel-origin room message. All authentication,
 // permission policy, room dispatch, ask admission and queue draining are real.
 const instrumentation = `
@@ -25,13 +29,26 @@ registerHooks({load(url,context,next){
  source=source.replace(taskAnchor,taskAnchor+\`
  if(task && (body.title==='R6 guest destination'||body.title==='R7 guest source')){const id=fixtureObserve({platform:'telegram',authorityId:'r6-fixture',userId:task.threadId,connectionId:'r6-fixture'});fixtureLink(fixtureTicket(),{bindingId:id,expectedRevision:1,as:'person'});fixtureBind(task.threadId,fixtureResolve(id));}
  if(task && body.title==='R6 shared destination'){task.sharedWork={teamId:'r6-other-team',createdAt:1};}
- if(task && body.title==='R7 guest source'){const text='__fixture_hold_authority__ R7_GUEST_DIRECT_SOURCE';const msg=store.appendMessage(task.threadId,{role:'user',kind:'text',text,origin:'unproven'});setTimeout(()=>void startTurn(bot.id,text,{threadId:task.threadId,notOwnerAudience:true,commsDepth:1,userMessage:msg}),0);}
+ if(task && body.title==='R7 guest source'){const text='__fixture_hold_authority__ R7_GUEST_DIRECT_SOURCE';const msg=store.appendMessage(task.threadId,{role:'user',kind:'text',text,origin:'unproven'});setTimeout(()=>void startTurn(bot.id,text,{threadId:task.threadId,notOwnerAudience:true,commsDepth:1,userMessage:msg}),0);
+  const mint=setInterval(()=>{const owner=internalTurnOwners.get(task.threadId);if(!owner)return;clearInterval(mint);process.getBuiltinModule('node:fs').writeFileSync(${JSON.stringify(fixtureOut)}+'/guest-agents-token',internalToken(bot.id,task.threadId,owner.generation,'agents'));},20);}
  \`);
  const anchor='let group = store.createGroup(name, memberIds.filter(id => !stagedMembers.includes(id)), false, section, setup);';
  if(!source.includes(anchor))throw Error('guest seed anchor missing');
  source=source.replace(anchor,anchor+\`
- if(name.startsWith('R4 guest')){const id=fixtureObserve({platform:'telegram',authorityId:'r4-fixture',userId:group.id,connectionId:'r4-fixture'});fixtureLink(fixtureTicket(),{bindingId:id,expectedRevision:1,as:'person'});fixtureBind(group.threadId,fixtureResolve(id));store.appendMessage(group.threadId,{role:'user',kind:'text',text:'__fixture_hold_authority__ R4_GUEST_SOURCE_'+group.id,origin:'unproven'});setTimeout(()=>void runGroupMemberTurn(group.id,group.threadId,memberIds[0],0),0);}
+ if(name.startsWith('R4 guest')){const id=fixtureObserve({platform:'telegram',authorityId:'r4-fixture',userId:group.id,connectionId:'r4-fixture'});fixtureLink(fixtureTicket(),{bindingId:id,expectedRevision:1,as:'person'});fixtureBind(group.threadId,fixtureResolve(id));store.appendMessage(group.threadId,{role:'user',kind:'text',text:'__fixture_hold_authority__ R4_GUEST_SOURCE_'+group.id,origin:'unproven'});setTimeout(()=>void runGroupMemberTurn(group.id,group.threadId,memberIds[0],0),0);
+  const mint=setInterval(()=>{const owner=internalTurnOwners.get(group.threadId);if(!owner)return;clearInterval(mint);process.getBuiltinModule('node:fs').writeFileSync(${JSON.stringify(fixtureOut)}+'/guest-room-token-'+group.id,internalToken(memberIds[0],group.threadId,owner.generation,'agents'));},20);}
  \`);
+ // N1: an admitted project hand-off whose proof no longer matches. PUB tampers the proof the publish checks; ROW tampers only the proof
+ // handed to the published row, after the publish check; each field is named in the ask's own words. The publish outcome is recorded.
+ const fixtureHook=(anchor,replacement)=>{if(!source.includes(anchor))throw Error('N1 anchor missing: '+anchor);source=source.replace(anchor,replacement);};
+ fixtureHook('admitted: item.executionAudience?.admission ? item.executionAudience : undefined,',
+  \`admitted: ((aud)=>{const m=/TAMPER_PUB_(requestId|fromBotId|toBotId|sourceThreadId|personId)/.exec(String(item.message));if(!m||!aud)return aud;const a={...aud.admission};if(m[1]==='personId')a.principal={...a.principal,personId:'fixture-guest'};else a[m[1]]='fixture-mismatch';return {...aud,admission:a};})(item.executionAudience?.admission ? item.executionAudience : undefined),\`);
+ fixtureHook('...(deferred?.admitted ? { admitted: deferred.admitted } : {}),',
+  \`...(deferred?.admitted ? { admitted: ((aud)=>{const m=/TAMPER_ROW_(requestId|fromBotId|toBotId|sourceThreadId)/.exec(String(message));return m?{...aud,admission:{...aud.admission,[m[1]]:'fixture-mismatch'}}:aud;})(deferred.admitted) } : {}),\`);
+ fixtureHook('notOwnerAudience: narrow.notOwnerAudience || parent.notOwnerAudience,',
+  \`notOwnerAudience: narrow.notOwnerAudience || parent.notOwnerAudience || String(message).includes('TAMPER_ROW_notOwner'),\`);
+ fixtureHook('try { published = handoff.publish(); }',
+  \`try { published = ((log)=>{let out;try{out=handoff.publish();}catch(error){log({ id, published:'threw', why:String(error?.message??error) });throw error;}if(out!=='waiting')log({ id, published:out });return out;})((row)=>process.getBuiltinModule('node:fs').appendFileSync(${JSON.stringify(fixtureOut)}+'/publish.log', JSON.stringify(row)+String.fromCharCode(10))); }\`);
  return {format:'module-typescript',shortCircuit:true,source};
 }});
 `;
@@ -87,6 +104,7 @@ afterAll(async () => {
   writeFileSync(join(evidenceDir, 'workflows.json'), JSON.stringify({ fixture: fixture?.info, evidence }, (key, value) => /token|secret|credential|authorization/i.test(key) ? '[redacted]' : value, 2));
 if(fixture){try{writeFileSync(evidenceDir+'/mount-observations.json',JSON.stringify(readFileSync(fixture.fixtureDumpLogPath,'utf8').trim().split('\n').map(line=>{const dump=JSON.parse(line);return {pid:dump.pid,prompt:dump.prompt,mounts:Object.keys(dump.fixtureMounts??{})};}),null,2));}catch{/* No engine may have reached its prompt. */}}
   await fixture?.close();
+  rmSync(fixtureOut, { recursive: true, force: true });
 });
 
 it('a stopped room ask keeps its one cancelled outcome when the synchronous reply settles again', async () => {
@@ -145,7 +163,16 @@ it.each([true, false])('H2 owner No limits busy ask persists admission and drain
   try {
     const queued = await api('POST', '/api/internal/ask-bot', { fromBotId: source.id, fromThreadId: room.threadId, toBotId: target.id, message: marker }, t.auth);
     expect(queued.status, JSON.stringify(queued.body)).toBe(200); expect(queued.body.busy).toBe(true); expect(queued.body.taskId).toBeTruthy();
-    const stored = ledger(queued.body.taskId); evidence.push({ admission: stored });
+    let stored = ledger(queued.body.taskId); evidence.push({ admission: stored });
+    if (project) {
+      // fc52e6b3b4d (W13, project-budget-stop-1026-api.test.ts): a project room's hand-off becomes durable only after its asking turn
+      // succeeds (deferProjectDelegation); nothing is admitted or started while the source turn runs, then it is published under that turn's request
+      // with the owner No limits admission its ask was given while that turn was live (the target is outside this project)
+      expect(stored.request).toBeUndefined(); expect(stored.queue).toBeUndefined(); expect(findDump(marker)).toBeUndefined();
+      finish(t.turn);
+      await expect.poll(() => ledger(queued.body.taskId).request?.parent_id, { timeout: 20000 }).toBeTruthy();
+      stored = ledger(queued.body.taskId); evidence.push({ published: stored });
+    }
     expect(stored.request?.parent_id).toBeTruthy(); expect(stored.request?.state).toBe('queued');
     expect(JSON.parse(String(stored.request?.execution_audience))).toMatchObject({ kind: 'home', admission: {
       kind: 'owner-no-limits-admitted', principal: { personId: 'workspace-owner', bindingId: 'local', revision: 1 },
@@ -157,9 +184,10 @@ it.each([true, false])('H2 owner No limits busy ask persists admission and drain
     }
     expect(JSON.parse(String(stored.queue?.item)).executionAudience).toEqual(JSON.parse(String(stored.request?.execution_audience)));
     expect(findDump(marker)).toBeUndefined();
-    finish(t.turn);
-    // A finished source turn waits for its queued child's answer before the request completes.
-    await expect.poll(() => ledger(String(stored.request?.parent_id)).request?.state, { timeout: 20000 }).toBe('waiting_bot');
+    if (!project) finish(t.turn);
+    // A finished source turn waits for its queued child's answer before the request completes; a project hand-off is published
+    // only once that request has ended its turn with nothing open under it (deferProjectDelegation publish: 'done'), so it is 'done'.
+    await expect.poll(() => ledger(String(stored.request?.parent_id)).request?.state, { timeout: 20000 }).toBe(project ? 'done' : 'waiting_bot');
     await expect.poll(() => ledger(queued.body.taskId).queue?.phase, { timeout: 15000 }).toBe('busy');
     expect(findDump(marker)).toBeUndefined();
     finish(busy);
@@ -177,9 +205,15 @@ it.each([true, false])('guest room keeps its partition rules on a No limits bot 
   const source = await bot('R4 guest source', true), target = await bot('R4 guest target');
   await group(target, 'R4 other guest target project'); const room = await group(source, 'R4 guest source project', project);
   const turn = await dump('R4_GUEST_SOURCE_' + room.id);
-  expect(turn.mcpConfig.mcpServers.agents.env.MURAGE_THREAD_ID).toBe(room.threadId);
+  // MAIN-RULING :32646 row 2 (q1026-ownerdoors 12ab0ce6c0), as for the R7 guest below: a guest's room turn is not the owner's own, so it
+  // mounts no agents tool and its engine is never handed ask_bot or a comms token on a No limits bot
+  expect(turn.mcpConfig?.mcpServers?.agents).toBeUndefined();
+  expect(JSON.stringify(turn.mcpConfig ?? {})).not.toContain('MURAGE_COMMS_TOKEN');
   expect(turn.argv).not.toContain('bypassPermissions');
-  const t = { turn, auth: { authorization: 'Bearer ' + turn.mcpConfig.mcpServers.agents.env.MURAGE_COMMS_TOKEN } };
+  // and the route still refuses a capability minted for this live guest room turn (fixture: internalToken for its own generation)
+  const tokenFile = join(fixtureOut, 'guest-room-token-' + room.id);
+  await expect.poll(() => existsSync(tokenFile), { timeout: 10000 }).toBe(true);
+  const t = { turn, auth: { authorization: 'Bearer ' + readFileSync(tokenFile, 'utf8') } };
   try {
     const out = await api('POST', '/api/internal/ask-bot', { fromBotId: source.id, fromThreadId: room.threadId, toBotId: target.id, message: '__fixture_hold_authority__ R4_GUEST_FORBIDDEN' }, t.auth);
     expect(out.status, JSON.stringify(out.body)).toBe(403);
@@ -265,12 +299,63 @@ it('H4 guest direct ask keeps cross-partition refusal on a No limits bot', async
   expect(task.status).toBe(201);
   const threadId = task.body.task.threadId;
   const turn = await dump('R7_GUEST_DIRECT_SOURCE');
-  expect(turn.mcpConfig.mcpServers.agents.env.MURAGE_THREAD_ID).toBe(threadId);
   try {
-    const out = await api('POST', '/api/internal/ask-bot', { fromBotId: source.id, fromThreadId: threadId, toBotId: target.id, message: '__fixture_hold_authority__ R7_GUEST_FORBIDDEN' }, { authorization: 'Bearer '+turn.mcpConfig.mcpServers.agents.env.MURAGE_COMMS_TOKEN });
+    // a5058e5e420 (index.ts startTurn, `agentsMcp === true && directOwnerAudience`): a turn that is not the owner's own mounts no agents
+    // tool, so the guest's engine is never handed ask_bot or a comms token on a No limits bot
+    expect(turn.mcpConfig?.mcpServers?.agents).toBeUndefined();
+    expect(JSON.stringify(turn.mcpConfig ?? {})).not.toContain('MURAGE_COMMS_TOKEN');
+    // and the route still refuses a capability minted for this live guest turn (fixture: internalToken for its own generation)
+    const tokenFile = join(fixtureOut, 'guest-agents-token');
+    await expect.poll(() => existsSync(tokenFile), { timeout: 10000 }).toBe(true);
+    const out = await api('POST', '/api/internal/ask-bot', { fromBotId: source.id, fromThreadId: threadId, toBotId: target.id, message: '__fixture_hold_authority__ R7_GUEST_FORBIDDEN' }, { authorization: 'Bearer '+readFileSync(tokenFile, 'utf8') });
     expect(out.status, JSON.stringify(out.body)).toBe(403);
+    // owner No limits does not widen a guest turn's reach: the plain team rule refuses it (handoff-boundary.ts resolveCoordinationTarget)
+    expect(out.body.error).toBe("R7 guest direct target isn't in R7 guest direct source's team. To let R7 guest direct source talk to R7 guest direct target, open R7 guest direct source's settings, Permissions, Can talk to, and add R7 guest direct target. Or put them in a project together.");
     expect(findDump('R7_GUEST_FORBIDDEN')).toBeUndefined();
     const db = new DatabaseSync(join(fixture.info.dataDir, 'messages.db'), { readOnly: true });
     try { expect(db.prepare('SELECT COUNT(*) AS n FROM pending_delegations WHERE source_thread_id=?').get(threadId)?.n).toBe(0); } finally { db.close(); }
   } finally { finish(turn); }
 }, 60000);
+
+function publishOutcome(id: string): string | undefined {
+  return publishRow(id)?.published;
+}
+function publishRow(id: string): { published: string; why?: string } | undefined {
+  try { return readFileSync(join(fixtureOut, 'publish.log'), 'utf8').trim().split('\n').map(line => JSON.parse(line)).findLast((row: any) => row.id === id); } catch { return undefined; }
+}
+// Opus r5 NOTE: an admitted owner No limits project hand-off is published with its proof only while that proof is bound to this request,
+// sender, target, source thread and owner. PUB: the proof the publish checks no longer matches (index.ts publish, authorizeQueuedAdmission):
+// nothing is published. ROW: the publish passes but the proof handed to the row does not match (room-requests.ts insertRoomRequest):
+// the row is published without that proof.
+it.each([
+  ...['requestId', 'fromBotId', 'toBotId', 'sourceThreadId', 'personId'].map(field => ['PUB', field]),
+  ...['requestId', 'fromBotId', 'toBotId', 'sourceThreadId', 'notOwner'].map(field => ['ROW', field]),
+])('N1 admitted project hand-off with a %s-stage %s mismatch is not published with that proof', async (stage, field) => {
+  const source = await bot(`N1 ${stage} ${field} source`, true), target = await bot(`N1 ${stage} ${field} target`);
+  await group(target, `N1 ${stage} ${field} target project`); const room = await group(source, `N1 ${stage} ${field} source project`);
+  expect((await api('POST', `/api/bots/${target.id}/messages`, { text: `__fixture_hold_authority__ N1_BUSY_${stage}_${field}` })).status).toBe(202);
+  const busy = await dump(`N1_BUSY_${stage}_${field}`), t = await startRoom(source, room, `N1_SOURCE_${stage}_${field}`);
+  const marker = `__fixture_hold_authority__ N1_TARGET TAMPER_${stage}_${field}`;
+  try {
+    const queued = await api('POST', '/api/internal/ask-bot', { fromBotId: source.id, fromThreadId: room.threadId, toBotId: target.id, message: marker }, t.auth);
+    expect(queued.status, JSON.stringify(queued.body)).toBe(200); expect(queued.body.busy).toBe(true);
+    const id = queued.body.taskId; expect(id).toBeTruthy();
+    expect(ledger(id).request).toBeUndefined();
+    finish(t.turn);
+    await expect.poll(() => publishOutcome(id), { timeout: 20000 }).toBeTruthy();
+    const stored = ledger(id); evidence.push({ n1: { stage, field, published: publishOutcome(id), stored } });
+    if (stage === 'PUB') {
+      // a forged principal is refused before its binding is read (audienceTask assertHumanPrincipal): the publish fails closed and the
+      // owner is told it could not start, instead of a silent drop
+      expect(publishOutcome(id)).toBe(field === 'personId' ? 'threw' : 'dropped');
+      if (field === 'personId') expect(publishRow(id)?.why).toMatch(/^HUMAN_LINK_REQUIRED:/);
+      expect(stored.request).toBeUndefined(); expect(stored.queue).toBeUndefined();
+    } else {
+      // the target is outside the project, so the hand-off is published to its desk, as H2's is
+      expect(publishOutcome(id)).toBe('desk');
+      expect(stored.request?.parent_id).toBeTruthy();
+      expect(JSON.parse(String(stored.request?.execution_audience ?? 'null'))?.admission).toBeUndefined();
+    }
+    expect(findDump(marker)).toBeUndefined();
+  } finally { finish(busy); finish(t.turn); }
+}, 90000);

@@ -45,7 +45,8 @@ export function remoteConnectionNotice(input: {
   return "Can't reach your Murage right now. Anything you type is kept, and this reconnects by itself once your computer is awake and online.";
 }
 
-export function RemoteConnectionBanner({ connected, signedOut }: { connected: boolean; signedOut: boolean }) {
+/** The banner's own words, or null while it is not showing (the grace, connected, signed out). App calls it once, for this banner and for the slow-band gate. */
+export function useRemoteConnectionNotice(connected: boolean, signedOut: boolean): string | null {
   // A browser on a Cloud home has no computer of its own to wake: it gets the Cloud words. The Cloud window has its own banner.
   const cloud = isCloudHome() && !isCloudOrigin();
   // A ref, not state: it only ever flips false -> true, and reading it during
@@ -68,7 +69,7 @@ export function RemoteConnectionBanner({ connected, signedOut }: { connected: bo
     return () => clearTimeout(timer);
   }, [connected]);
 
-  const text = remoteConnectionNotice({
+  return remoteConnectionNotice({
     connected,
     signedOut,
     offlineSince,
@@ -76,6 +77,10 @@ export function RemoteConnectionBanner({ connected, signedOut }: { connected: bo
     everConnected: everConnectedRef.current,
     ...(cloud ? { cloud: true } : {}),
   });
+}
+
+/** Presentational: the shell calls useRemoteConnectionNotice once and hands the result here AND to the slow-band gate, so the two never disagree. */
+export function RemoteConnectionBanner({ notice: text }: { notice: string | null }) {
   if (!text) return null;
   return (
     <div

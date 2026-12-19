@@ -215,7 +215,8 @@ export function RoutineListSheet({ lifecycle,
               <input value={filter} onChange={(event) => setFilter(event.target.value)} placeholder={t("ux.l5b.list.filter")} aria-label={t("ux.l5b.list.filter")} className="min-w-0 flex-1 bg-transparent text-[12.5px] text-ink outline-none" />
             </label>
           )}
-          {model.total === 0 && <p className="px-3 py-2 text-[12.5px] text-ink-secondary">{t("ux.l5b.list.empty")}</p>}
+          {/* H105: "No routines yet" only once /api/routines has answered (store.tsx routinesLoaded) */}
+          {model.total === 0 && state.routinesLoaded === true && <p className="px-3 py-2 text-[12.5px] text-ink-secondary">{t("ux.l5b.list.empty")}</p>}
           {model.total > 0 && model.sections.length === 0 && <p className="px-3 py-2 text-[12.5px] text-ink-secondary">{t("ux.l5b.list.noMatch")}</p>}
           {model.sections.map((section) => (
             <section key={section.key} aria-label={section.title || t("ux.l5b.list.title")}>

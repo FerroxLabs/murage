@@ -20,15 +20,29 @@ export function Pill() {
       if (!result.ok) setError(refusalMessage(result.reason));
     } catch { setError(refusalMessage()); } finally { toggling.current = false; }
   };
+  // N12: Dictate and Call reach the chief of staff from the pill; main opens her chat and starts the mic or the call.
+  const voice = async (token: string | undefined) => {
+    if (refreshing || toggling.current || !token || !window.attentionWindow) return;
+    toggling.current = true;
+    try {
+      const result = await window.attentionWindow.open(token);
+      if (!result.ok) setError(refusalMessage(result.reason));
+    } catch { setError(refusalMessage()); } finally { toggling.current = false; }
+  };
   const state = data?.pill?.state;
   const expanded = state === "expanded" || state === "stacked";
   if (state === "hidden" && !error) return null;
   return <main className="attention-panel pill" data-state={state ?? "loading"} aria-label={t("pill.title")}>
-    {data?.pill && state !== "finished" && <button type="button" className="pill-capsule" aria-expanded={expanded}
+    {state === "home" && data?.chief?.name && <span className="pill-chief">{data.chief.name}</span>}
+    {data?.pill && state !== "finished" && state !== "home" && <button type="button" className="pill-capsule" aria-expanded={expanded}
       disabled={refreshing} onClick={() => void toggle()}>
       <span>{t("pill.capsule", { bot: data.items[0]?.display?.botName || t("pill.waiting"), count: data.pill.count })}</span>
       {expanded && <span className="attention-secondary">{t("pill.collapse")}</span>}
     </button>}
+    {data?.home && <div className="pill-home">
+      <button type="button" disabled={refreshing} onClick={() => void voice(data.home?.dictateToken)}>{t("pill.dictate")}</button>
+      <button type="button" disabled={refreshing} onClick={() => void voice(data.home?.callToken)}>{t("pill.call")}</button>
+    </div>}
     {expanded && <ol className="pill-stack" aria-label={t("pill.requests")}>
       {data?.items.map(item => <li key={item.cardId}>
         <AttentionCard item={item} refreshing={refreshing || stalled} onAnswered={() => void refresh()} openLabel={t("pill.open")}

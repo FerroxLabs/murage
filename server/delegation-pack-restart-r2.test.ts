@@ -20,7 +20,7 @@ it.each([
   expect(from).toBeGreaterThan(0); expect(to).toBeGreaterThan(from);
   const noteSealedTurn = vi.fn();
   const env = { memoryLastResort: false, opts: row.pack ? { delegationRun: 'run', packId: 'pack', packSuppressed: row.suppressed } : {},
-    engineCommand: row.command, task: { lastInstanceId: 'engine' }, instanceId: 'engine', sessionTainted: () => row.tainted,
+    engineCommand: row.command, task: { lastInstanceId: 'engine' }, instanceId: 'engine', tainted: row.tainted, sessionTainted: () => row.tainted,
     rewound: row.rewind, audienceMoved: false, contractMoved: false, engineFresh: false, instance: { keepsNoSession: false },
     noteSealedTurn, threadId: 'thread' };
   const code = ts.transpileModule(source.slice(from, to) + '; return {fresh, sessionRestarted};', { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;

@@ -15,6 +15,7 @@ import { setMemoryMode } from "./repository.ts";
 import { MemoryWorkerController } from "./worker-controller.ts";
 import { resetWorkerLog } from "./worker-log.ts";
 import { resetMemoryClaimCursor } from "./jobs.ts";
+import { stopWithFakeTimers } from "./testing/stop-controller.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 
 const gate = vi.hoisted(() => ({ busy: 0, calls: 0 }));
@@ -43,7 +44,7 @@ beforeEach(() => {
   internals.child = { kill() {}, on() {}, send: (message: any) => { sent.push(message); } };
   internals.ready = true;
 });
-afterEach(async () => { process.off("uncaughtException", onUncaught); for (const release of releases.splice(0)) release(); await controller.stop().catch(() => {}); vi.useRealTimers(); vi.restoreAllMocks(); });
+afterEach(async () => { process.off("uncaughtException", onUncaught); for (const release of releases.splice(0)) release(); await stopWithFakeTimers(controller); vi.restoreAllMocks(); });
 
 it("a busy writer lock during the held-turn tick neither throws nor crashes, and the capture is claimed on the next tick", async () => {
   appendMessage("turn-thread", { id: "p1", at: Date.now(), role: "user", kind: "text", text: "The owner's prompt that this turn sends to its engine" });

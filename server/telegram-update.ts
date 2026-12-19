@@ -41,5 +41,5 @@ export function normalizeTelegramUpdate(value: unknown): TelegramUpdate {
     chatId: String(message.chat.id), chatType: message.chat.type as "private" | "group" | "supergroup",
     senderId: String(message.from.id), messageId: message.message_id, timestampSeconds: message.date,
     ...(message.message_thread_id === undefined ? {} : { topicId: message.message_thread_id }),
-    forwarded: message.forward_origin !== undefined, text: message.text, ...senderDisplay(message.from) };
+    forwarded: message.is_automatic_forward === true || Object.keys(message).some(key => key.startsWith("forward_")), text: message.text, ...senderDisplay(message.from) };
 }

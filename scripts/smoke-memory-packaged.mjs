@@ -83,8 +83,9 @@ export const probeRoster = () => ({ memoryRosterRevision: 1, bots: [{ id: "reade
 /** Seeds the authority the way the app holds it and issues the reader's recall view through the production builder.
  * Since the recall-view work the worker refuses a query that names no view (worker.ts serveQueries: RecallPreparationPending),
  * so a view-less smoke can never reach its first hit. `api` is the app's own modules (database.ts, memory/policy.ts,
- * memory/recall-view.ts, internal-capabilities.ts): the scopes come from ensureScope, the view from prepareRecallContextSync
- * (oracle, scopes, records, verify, publish), the capability from memoryAccess. No view, epoch or membership row is written here.
+ * memory/recall-view.ts, internal-capabilities.ts): the scopes come from ensureScope, and memoryAccess issues the capability with
+ * its scope-set view (ONEINDEX; 1.0.25 deleted the built per-thread view, so there is nothing to prepare). No view, epoch or
+ * membership row is written here.
  * The records are fixture data: "gold" in the reader's own scope, "denied" in the other bot's private thread (outside the view),
  * "deleted-record" deleted the way production deletes (source and record state deleted, text scrubbed, indexed deleted:true:
  * memory-revocation.ts affect, worker-controller.ts) and "deleted-source" whose source is deleted while its record is still
@@ -119,8 +120,6 @@ export function seedRecallFixture(api) {
     }
     db.exec("COMMIT");
   } catch (error) { db.exec("ROLLBACK"); throw error; }
-  api.prepareRecallContextSync("reader", "direct", roster);
-  api.stopRecallViewMaintenance();
   const registry = new api.InternalCapabilities();
   registry.begin("reader", "direct", "smoke-generation");
   const token = registry.mint({ botId: "reader", threadId: "direct", generation: "smoke-generation", depth: 0, kind: "memory", skillAuthoring: false });
@@ -199,7 +198,7 @@ async function probe(configPath) {
   process.env.MURAGE_DATA_DIR = join(config.root, "data");
   mkdirSync(process.env.MURAGE_DATA_DIR, { recursive: true, mode: 0o700 });
   const api = await import(pathToFileURL(schemaPath).href);
-  for (const name of ["database", "closeDatabase", "validateMemorySchema", "reconcileMemoryRoster", "setMemoryMode", "ensureScope", "prepareRecallContextSync", "stopRecallViewMaintenance", "InternalCapabilities", "memoryAccess", "memoryAccessNotOwnerAudience", "recallViewHasScope", "searchMemory", "clearMemorySearchCache", "LineageAllowance"]) {
+  for (const name of ["database", "closeDatabase", "validateMemorySchema", "reconcileMemoryRoster", "setMemoryMode", "ensureScope", "InternalCapabilities", "memoryAccess", "memoryAccessNotOwnerAudience", "recallViewHasScope", "searchMemory", "clearMemorySearchCache", "LineageAllowance"]) {
     assert.equal(typeof api[name], "function", `Fixture module lacks the production ${name}`);
   }
   const { db, records, access } = seedRecallFixture(api);
@@ -344,13 +343,13 @@ export function probeEnvironment({ root, home, resources, backend, systemRoot })
   return env;
 }
 
-/** The fixture module: the app's own schema, database opener, policy and recall-view builder, bundled from this checkout. */
+/** The fixture module: the app's own schema, database opener, policy and recall-view checks, bundled from this checkout. */
 const FIXTURE_EXPORTS = [
   'export { migrateMemorySchema, validateMemorySchema } from "./server/memory/schema.ts";',
   'export { database, closeDatabase } from "./server/database.ts";',
   'export { ensureScope, memoryAccess, memoryAccessNotOwnerAudience, reconcileMemoryRoster } from "./server/memory/policy.ts";',
   'export { setMemoryMode } from "./server/memory/repository.ts";',
-  'export { prepareRecallContextSync, recallViewHasScope, stopRecallViewMaintenance } from "./server/memory/recall-view.ts";',
+  'export { recallViewHasScope } from "./server/memory/recall-view.ts";',
   'export { InternalCapabilities } from "./server/internal-capabilities.ts";',
   'export { searchMemory, clearMemorySearchCache } from "./server/memory/search.ts";',
   'export { LineageAllowance } from "./server/memory/lineage-allowance.ts";',
@@ -436,5 +435,8 @@ async function main() {
   }
 }
 // Run only as a program (the probe copy runs itself too); a test imports probeEnvironment without starting a smoke.
+// A failed run exits once its error is written out: a probe that fails before its own cleanup (the staged-runtime checks) still
+// holds the app database open, and would sit until the parent's 300 s deadline. Exiting from the write callback keeps the whole
+// message, probe output included, where stderr is an asynchronous pipe (macOS).
 const entry = (() => { try { return process.argv[1] ? realpathSync(process.argv[1]) : ""; } catch { return ""; } })();
-if (entry === realpathSync(self)) main().catch(error => { console.error(error?.stack ?? String(error)); process.exitCode = 1; });
+if (entry === realpathSync(self)) main().catch(error => { process.stderr.write(`${error?.stack ?? String(error)}\n`, () => process.exit(1)); });

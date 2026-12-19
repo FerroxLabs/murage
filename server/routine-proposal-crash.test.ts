@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, renameSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,6 +25,8 @@ vi.mock("./counted-fs.ts", async original => {
     return Reflect.apply(real.writeSync, undefined, args);
   } };
 });
+// server/testing/setup.ts preloads this module (message-db/atomic -> store.ts -> bot-create-rollback.ts): reset the registry so it loads through the mocks above.
+vi.resetModules();
 const { RoutineManager, RecoveryRequired } = await import("./routines.ts");
 const { readRoutinesWithRuns } = await import("./routine-runs-journal.ts");
 const roots: string[] = [], managers: InstanceType<typeof RoutineManager>[] = [];
@@ -66,6 +68,24 @@ it("P35 failed append and reconciliation quarantine the run until lifecycle dura
   fault.syncFailures = 2; expect(() => f.m.runNow(f.routine.id, commit as never)).toThrow("fsync");
   expect(f.m.hasLiveRuns()).toBe(false); expect(() => f.m.beginRoutineRequest(request("update"), { before: null })).toThrow(RecoveryRequired);
   f.m.recoverPersistence(); const again = f.reload(); expect(again.listRuns()).toHaveLength(0); expect(again.routineRequestReceipt("run_now")?.resultId).toBeUndefined();
+});
+it("P35 a restored routines file still needs recovery before a webhook can queue", () => {
+  const f = fixture();
+  const enqueue = () => f.m.enqueueWebhook({
+    webhookId: "hook", webhookName: "Fixture hook", prompt: "Fixture", botId: "bot",
+    runOn: "ember", deliveryId: "delivery", receivedAt: NOW,
+  });
+  const moved = f.file + ".moved";
+  renameSync(f.file, moved);
+  try {
+    expect(enqueue).toThrow(RecoveryRequired);
+  } finally {
+    renameSync(moved, f.file);
+  }
+  expect(enqueue, "restoring the original file alone must not lift the recovery fence").toThrow(RecoveryRequired);
+  expect(f.m.listRuns()).toHaveLength(0);
+  f.m.recoverPersistence();
+  expect(enqueue()).toMatchObject({ status: "queued", deliveryId: "delivery" });
 });
 const childSource = `
 import {join} from 'node:path';

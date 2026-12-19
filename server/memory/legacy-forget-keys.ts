@@ -29,11 +29,13 @@
 // Measured there: 2,376 LEGACY jobs among 4,752 queued, 168,703 keys, 10 commits, about 2 s; the next open about 12 ms.
 // Not done here, left to the job as on the older build: ending the sources, the All chats preview line and the project text derived
 // from a forgotten message (memory-revocation.ts forgottenMessages; its hook is registered after the first open), blanking, receipts.
-// Fail closed: an error ends the open (database.ts), as a failed memory migration does; nothing is served, the next start goes on.
+// Fail closed for memory only: an error sets memory aside for the run (database.ts), as a failed memory migration does; no memory is
+// served, chats open, and the next start goes on from the jobs left (1.0.24 q1024-s-data).
 import { existsSync, lstatSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
-import { DatabaseSync as OpenDatabase } from "../sqlite-open.ts";
+import { openSqlite } from "../sqlite-open.ts";
 import { validateMemorySchema } from "./schema.ts";
+import { LEDGER_DAMAGED, LEDGER_LAYOUT_UNREADABLE, readLedger } from "./ledger-read.ts";
 import { holdForgottenSources } from "../turn-source-holds.ts";
 import { forgetRecordKeys, forgetSourceKeys, type RevocationJob } from "./memory-revocation.ts";
 
@@ -56,7 +58,7 @@ export const LEGACY_FORGET_PASS = {
 };
 
 /** Writes the whole deny key set of every Forget an older build left queued (see the head of this file). The caller's connection, no
- * transaction open; throws on any error with nothing half-written (the open then fails closed). `onWork` is told once, before the
+ * transaction open; throws on any error with nothing half-written (the open then sets memory aside for this run). `onWork` is told once, before the
  * first write, when there is any (the start-up note's heartbeat). */
 export function writeLegacyForgetKeys(db: DatabaseSync, onWork?: (jobs: number) => void): LegacyForgetPassStats {
   const t0 = performance.now(), stats: LegacyForgetPassStats = { jobs: 0, commits: 0, keys: 0, ms: 0 };
@@ -115,7 +117,7 @@ export function writeLegacyForgetKeys(db: DatabaseSync, onWork?: (jobs: number) 
       LEGACY_FORGET_PASS.step?.("commit", null);
     } catch (error) {
       if (db.isTransaction) { try { db.exec("ROLLBACK"); } catch { /* already rolled back */ } }
-      console.error(`[memory] the keys of forgets an earlier version left queued could not be written (${error instanceof Error ? error.message : String(error)}); the start ends here and the next start goes on from the jobs left`);
+      console.error(`[memory] the keys of forgets an earlier version left queued could not be written (${error instanceof Error ? error.message : String(error)}); memory is set aside for this run and the next start goes on from the jobs left`);
       throw error;
     }
   }
@@ -135,27 +137,31 @@ const changes = (db: DatabaseSync) => Number(db.prepare("SELECT total_changes() 
  *   for writing; the merge goes on as before (unsafe, unreadable or legacy is still the merge's own case: UNSAFE_MEMORY_LEDGER,
  *   destination-ledger-unreadable, legacy-destination). The writes are the ones the next open of the live file would make, so a rollback
  *   to it (installation-restore.ts keeps it as the previous directory) finds them already made.
- * - A LEGACY job and the pass cannot finish (or the queue cannot be read): the restore is refused, RESTORE_LEGACY_FORGET_INCOMPLETE,
- *   before anything of the candidate is written. Each batch the pass committed stays committed (the next open goes on from the rest). */
+ * - The live file cannot be opened or read for a reason other than damage (locked, busy, I/O): read again for about 1.5 s, then the restore
+ *   is refused, RESTORE_PREPARATION_FAILED (path messages.db), before anything of the candidate is written (ledger-read.ts).
+ * - A LEGACY job and the pass cannot finish: the restore is refused, RESTORE_LEGACY_FORGET_INCOMPLETE, before anything of the candidate
+ *   is written (a queue that cannot be read is refused as above, after the same tries). Each batch the pass committed stays committed (the next open goes on from the rest). */
 export function completeLegacyForgetsBeforeRestore(file: string): LegacyForgetPassStats | null {
   if (!existsSync(file)) return null;
   const stat = lstatSync(file);
   if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) return null;
-  let owed = 0;
-  let read: DatabaseSync;
-  try { read = new OpenDatabase(file, { readOnly: true }); } catch { return null; }
-  try {
-    // the merge's own gate: a file whose memory schema it does not read (damaged, newer, older than memory) carries no ledger, and the
-    // restore of such a file stays possible (audit A-2); nothing is written to it here
-    try { if (!validateMemorySchema(read).size || !read.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='memory_scope_bindings'").get()) return null; }
-    catch { return null; }
-    try { owed = read.prepare(LEGACY_FORGET_JOBS).all().length; }
-    catch (error) { throw refused(error); }
-  } finally { read.close(); }
-  if (!owed) return null;
+  // the merge's own gate: a file whose memory schema it does not read (damaged, older than memory) carries no ledger, and the
+  // restore of such a file stays possible (audit A-2); nothing is written to it here. A newer one is refused (MEMORY_SCHEMA_NEWER, MC63). Only a damaged file is passed over: a file that
+  // could not be opened or read for a passing reason (locked, busy, I/O) is read again and the restore refused if it never is
+  // (ledger-read.ts), so a queued Forget is never left unkeyed because its file was busy for a moment (rv-memgate1o item 4)
+  const owed = readLedger(() => {
+    const read = openSqlite(file, { readOnly: true });
+    try {
+      if (!validateMemorySchema(read).size || !read.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='memory_scope_bindings'").get()) return 0;
+      // a queue that cannot be read is never taken for a damaged file (that would go on with its Forgets unkeyed): read again, then refused
+      try { return read.prepare(LEGACY_FORGET_JOBS).all().length; }
+      catch (error) { throw refused(error); }
+    } finally { read.close(); }
+  }, "RESTORE_PREPARATION_FAILED");
+  if (owed === LEDGER_DAMAGED || owed === LEDGER_LAYOUT_UNREADABLE || !owed) return null;
   let db: DatabaseSync | undefined;
   try {
-    db = new OpenDatabase(file);
+    db = openSqlite(file);
     db.exec("PRAGMA busy_timeout=5000");
     return writeLegacyForgetKeys(db);
   } catch (error) { throw refused(error); }

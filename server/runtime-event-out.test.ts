@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { RuntimeEvent } from "./contracts.ts";
 import { frameSubject } from "./sse-visibility.ts";
+import { encodeSseFrames } from "./sse-buffer.ts";
 import { wiring } from "./decision-wiring/fixture.ts";
 import { EventBus } from "./harness/bus.ts";
 import { ChiefProposalTurns } from "./project-proposal-engines.ts";
@@ -141,22 +142,21 @@ describe("a permission ask leaving the server", () => {
 
   it("is the one projection the server's runtime broadcast uses", () => {
     const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "index.ts"), "utf8");
-    const opener = "broadcast({ kind: \"runtime\", event: ";
-    const calls: string[] = [];
-    for (let at = source.indexOf(opener); at >= 0; at = source.indexOf(opener, at + 1)) calls.push(source.slice(at + opener.length, at + opener.length + 40));
-    // MAIN RULING 1115-SOURCE-PINS-GROK A4: all three sites are pinned; refusal control must also pass the public window projection.
-    expect(calls.length).toBe(3);
+    const calls = [...source.matchAll(/broadcast\(\{ kind: "runtime", event: (.*)$/gm)].map(match => match[1]);
+    // MAIN RULING 1115-SOURCE-PINS-GROK A4: refusal control and both audience branches use the public projection.
+    expect(calls.length).toBe(4);
     // MAIN RULING INT-CONFLICT-DEFAULT e972f2e4fb a62419d6d5: runtime broadcasts consume collector emissions and the coordinator's checked display text.
     const checkedExpressions = [
-      "{ ...publicAssistantEvent, text: coordinatorDisplayText } });",
-      "safe as unknown as RuntimeEvent });",
+      "windowRuntimeEvent(emission.event as unknown as RuntimeEvent) }, undefined, undefined, false, undefined, senderSubject);",
+      "publicAssistantEvent }, undefined, undefined, false, undefined, sender);",
+      "safe as unknown as RuntimeEvent }, undefined, undefined, false, unsaid(safe), sender);",
+      "safe as unknown as RuntimeEvent }, undefined, undefined, false, undefined, sender);",
     ];
-    // file order: the ledger refusal's terminal control (the early site), then the two checked broadcasts
-    expect(calls[0]!.startsWith("windowRuntimeEvent(emission.event as unknown as RuntimeEvent) });".slice(0, 40))).toBe(true);
-    expect(calls.slice(1).map((call, i) => call.startsWith(checkedExpressions[i].slice(0, 40)))).toEqual([true, true]);
-    expect(source).toContain("for (const emission of bus.refuseTurn(threadId, completionSource)) broadcast({ kind: \"runtime\", event: windowRuntimeEvent(emission.event as unknown as RuntimeEvent) });");
+    expect(calls).toEqual(checkedExpressions);
+    expect(source).toContain('for (const emission of bus.refuseTurn(threadId, completionSource)) broadcast({ kind: "runtime", event: ' + checkedExpressions[0]);
     expect(source).toContain("const audience = bus.audienceFor(executionEvent)");
-    expect(source).toContain("for (const emission of audience) {\n    const safe = emission.event;");
+    expect(source).toContain("if (!privateImageEvent && !hiddenSubtask) for (const emission of audience) {\n    const safe = emission.event;");
+    expect(source).toMatch(/const publicAssistantEvent: RuntimeEvent = \{[^}]*\}[^\n]*\n[^;]*text: coordinatorDisplayText,\n    \};/);
     expect(source).toContain("sanitizeDisplayTextUnit([coordinatorVisibleText])");
   });
 
@@ -346,7 +346,7 @@ describe("NOLIMITS L1-L4: a logged tool start is an allowlist (design 4.4)", () 
 
   // row 4 (L1), Set T
   it("row 4 (L1, Set T): raw, detail, spoken, callKey and a future key never reach the log", () => {
-    const row = logged(start({ title: "Read", raw: { text: SECRET }, detail: SECRET, spoken: SECRET, callKey: "k-9", futureField: SECRET }));
+    const row = logged(start({ title: "Read", raw: { text: SECRET }, detail: SECRET, spoken: SECRET, callKey: "k-9", callId: SECRET, futureField: SECRET }));
     setT(row, "key allowlist");
     expect(Object.hasOwn(row, "futureField")).toBe(false);
     expect(row).toMatchObject({ type: "item.started", itemType: "tool", origin: "engine", eventId: "e-log", provider: "fakeAsk", providerInstanceId: "inst-1", threadId: "t-log", turnId: "turn-1", createdAt: "2026-11-06T00:00:00.000Z", itemId: "item-1" });
@@ -381,13 +381,13 @@ describe("NOLIMITS L1-L4: a logged tool start is an allowlist (design 4.4)", () 
     expect(text.title).toBe("reasoning");
   });
   it("row 5: the original event is not mutated, and windowRuntimeEvent still drops input", () => {
-    const event = start({ provider: "codex", title: "cat " + SECRET, summary: SECRET, toolIdentity: { name: "shell" }, input: { command: "cat " + SECRET, cwd: "/w" }, callKey: "k" });
+    const event = start({ provider: "codex", title: "cat " + SECRET, summary: SECRET, toolIdentity: { name: "shell" }, input: { command: "cat " + SECRET, cwd: "/w" }, callKey: "k", callId: "toolu_fixture" });
     const before = structuredClone(event);
     loggedRuntimeEvent(event);
     expect(event).toEqual(before);
     const window = windowRuntimeEvent(event) as unknown as Record<string, unknown>;
     expect(window.input).toBeUndefined();
-    expect(Object.hasOwn(window, "callKey")).toBe(false);
+    for (const field of ["callKey", "callId"]) expect(Object.hasOwn(window, field), `${field} on the live tool start`).toBe(false);
   });
 
   // row 6 (a): the real bus, Set T
@@ -582,6 +582,7 @@ describe("sink allowlist: no marker reaches disk from any frame (Astra r1 H8-H11
     { ...env, type: "plan.updated", entries: [{ content, status: "pending", priority: "high" }] },
     { ...env, type: "engine.commands", commands: [{ name: "review", description: content }] },
     { ...env, type: "steer.confirmed", interjectionId: "j-1" },
+    { ...env, type: "steer.unread", interjectionIds: ["j-1"] },
     { ...env, type: "question.async", questions: [{ id: "q-1", header: content, question: content, options: [{ label: content, description: content }] }] },
     { ...env, type: "request.opened", requestId: "r-1", requestType: "permission", tool: "Write", summary: content, reason: content, choices: [content], toolKind: "edit",
       toolInput: JSON.stringify({ file_path: "/w/a.md", content }), toolCall: { name: "Write", input: { file_path: "/w/a.md", content } }, filePaths: ["/w/a.md"], toolResultDirs: ["/w/r"],
@@ -752,11 +753,11 @@ it('refusal presentation projects private fields before an unscoped desktop rece
   const {admitLedgerLease}=wiring(['admitLedgerLease','broadcast'],{
     chiefProposals:new ChiefProposalTurns(),
     bus:{admitNewTurn:()=>({}),refuseTurn:()=>[{event}]},database:()=>({}),
-    createLedgerLease:(_identity:unknown,hooks:{present:(line:string)=>void})=>{present=()=>hooks.present('Turn refused');return {};},
+    createLedgerLease:(_identity:unknown,hooks:{present:(line:string)=>void})=>{present=()=>hooks.present('Turn refused');return { teardownEnded: new Promise(() => {}) };},
     persistLedgerRefusal:(_db:unknown,work:()=>void)=>{work();return Promise.resolve();},
     transaction:(work:()=>void)=>work(),store:{appendMessage:()=>{}},murageLine:(line:unknown)=>line,randomUUID:()=> 'refusal-notice',
-    noteRefusedLeaseTerminal:()=>{},admittedLedgerLeases:new Map(),ledgerCompletionSources:new Map(),ledgerProviderInstances:new WeakMap(),windowRuntimeEvent,
-    lastSeq:0, STREAM_ID:'fixture-stream', frameSubject,
+    noteRefusedLeaseTerminal:()=>{},admittedLedgerLeases:new Map(),roomLedgerRefusalNotes:new Map(),ledgerCompletionSources:new Map(),ledgerProviderInstances:new WeakMap(),windowRuntimeEvent,
+    lastSeq:0, STREAM_ID:'fixture-stream', frameSubject, encodeSseFrames,
     replayBuffer:{append:(entry:unknown)=>entry}, netMeter:{noteFrame:()=>{}},
     // Drive the shipped broadcaster with an unscoped desktop writer: it receives the whole frame.
     wants:(client:{scoped:boolean})=>!client.scoped,
@@ -816,11 +817,11 @@ it.each([101, -1, 1.5, Number.NaN, "80", null])("PC-F2 incremental cache validat
 it("PC-F2 usage envelope: live counts retain public frame identity and reject raw or arbitrary fields", () => {
   const expected = { type: "thread.token-usage.updated", eventId: "usage-envelope", provider: "fixture", providerInstanceId: "fixture-instance", threadId: "fixture-thread", turnId: "fixture-turn", itemId: "fixture-item", requestId: "fixture-request", createdAt: "2026-11-17T00:00:00.000Z", generation: "fixture-generation", speechDisposition: "none", input: 100, output: 2, cachedInput: 80, usageAccounting: { version: 1, inputComplete: true, cacheComplete: true } };
   const sentinel = "PRIVATE_USAGE_ENVELOPE_SENTINEL";
-  const event = { ...expected, raw: { source: "fixture", payload: { text: sentinel } }, execEnv: { token: sentinel }, callKey: sentinel, callKeyAmbiguous: true, privateText: sentinel, arbitraryNumber: 99 };
+  const event = { ...expected, raw: { source: "fixture", payload: { text: sentinel } }, execEnv: { token: sentinel }, callKey: sentinel, callKeyAmbiguous: true, callId: sentinel, privateText: sentinel, arbitraryNumber: 99 };
   const live = windowRuntimeEvent(event as never);
   expect(live).toEqual(expected);
   for (const out of [live, loggedRuntimeEvent(event)]) {
     expect(JSON.stringify(out)).not.toContain(sentinel);
-    for (const field of ["raw", "execEnv", "callKey", "callKeyAmbiguous", "privateText", "arbitraryNumber"]) expect(out).not.toHaveProperty(field);
+    for (const field of ["raw", "execEnv", "callKey", "callKeyAmbiguous", "callId", "privateText", "arbitraryNumber"]) expect(out).not.toHaveProperty(field);
   }
 });

@@ -5,6 +5,7 @@
 // outbox on the machine's own connection, the dispatch fence's callRinging (without it no ring is ever sent), boot
 // reconcile before the outbox starts, sendNow after commit, the card inside the transition, and the call routes.
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { wpongFlood, wpongSock } from "./testing/wpong.ts";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { WebSocket } from "ws";
@@ -671,6 +672,17 @@ describe("the call channel on a Cloud home (BOT-CALLS-109 5.7)", () => {
     }
     t.runtime.stop();
   });
+  it("W-PONG bot-calls-routes.ts:321 a call view that floods pings and never reads is dropped", async () => {
+    const t = setup(); t.runtime.boot(); const { tickets, port } = await home(t);
+    const opened = await route(t, tickets, "token-a", "POST", "/api/calls/sessions", { botId: "scout", threadId: "t1", device: "desktop:xyz" });
+    const callId = (opened!.body as { callId: string }).callId;
+    const ticket = await ticketOf(route(t, tickets, "token-a", "POST", `/api/calls/sessions/${callId}/ticket`, { device: "desktop:xyz" }));
+    const live = await open(port, livePath(callId, ticket), "token-a");
+    expect(live.status).toBe(101);   // setup: the real call channel upgraded A's view
+    const r = await wpongFlood(wpongSock(live.ws));
+    t.runtime.stop();
+    expect(r.closed, `peer kept after ${r.sent} unread pings`).toBe(true);   // W-PONG assertion
+  }, 60_000);
 });
 
 describe("the session principal backfill (at every open, one transaction)", () => {

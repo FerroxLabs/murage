@@ -28,6 +28,7 @@ import { FORGET_INLINE_ROWS, forgetMemory } from "./forget.ts";
 import { renderLearnedBlock } from "./lessons.ts";
 import { advanceRevocationJob, INLINE_REVOCATION, memoryRevocationIdle, memoryRevocationStats, pipStanceParses, resetMemoryRevocationStats, resetPipStanceParses, runRevocationJobsNow, stopMemoryRevocation, wakeMemoryRevocation } from "./memory-revocation.ts";
 import { ensureScope, reconcileMemoryRoster, type MemoryRoster } from "./policy.ts";
+import { MESSAGES_SQL } from "./testing/writetime-fixture.ts";
 import { fixtureMemoryAccess as memoryAccess } from "../testing/recall-access-fixture.ts";
 import { readableMemoryRecord } from "./readable.ts";
 import { REVOKE_PACE, REVOKE_PACE_COMMIT, REVOKE_WRITE_BUDGET, resetRevokeWriteBudget } from "./revoke-budget.ts";
@@ -353,6 +354,7 @@ it("T4: deleting a conversation of 1k or 100k sources, or a bot of 1k or 50k rec
   database();
   const db = new DatabaseSync(":memory:");
   db.exec("PRAGMA foreign_keys=ON");
+  db.exec(MESSAGES_SQL); // the app's messages table, which every messages.db has: SIMPLE's thread commit reads it (no rows here)
   migrateMemorySchema(db, "active");
   db.exec("INSERT INTO memory_scopes VALUES('w','workspace','owner','[]',0); INSERT INTO memory_scopes VALUES('sb','bot','b-small','[]',0); INSERT INTO memory_scopes VALUES('lb','bot','b-large','[]',0)");
   const room = (thread: string, n: number) => {

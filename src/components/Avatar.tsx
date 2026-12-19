@@ -26,6 +26,7 @@ import {
 } from "./EmberAvatar";
 import { avatarFraming, botAvatarProfile, type BotAvatarCrop } from "../../shared/bot-avatar";
 import { MASCOT_BODIES, MASCOT_BODY_NAMES, botMascotBody, type MascotBodyId } from "../../shared/mascot-bodies";
+import { MASCOT_PROP_MIN_PX, botMascotProp, type MascotPropId } from "../../shared/mascot-props";
 
 /**
  * The pack's baked-in silhouette was exported with the body fill hardcoded
@@ -115,6 +116,8 @@ export type EmberAvatarProps = {
   color: EmberColor;
   /** Mascot body id (shared/mascot-bodies.ts). Absent or unknown means the Ember flame. */
   body?: MascotBodyId | string | null;
+  /** H63: the prop the mascot wears. Unknown ids draw no prop; below MASCOT_PROP_MIN_PX it is not drawn. */
+  prop?: MascotPropId | string | null;
   /** Named behaviour — drives the expression pool, its cadence and blinking. */
   state?: EmberState;
   /** Pin one of the 25 faces and stop the state's own drift. */
@@ -151,6 +154,7 @@ function EmberAvatarComponent(
   {
     color,
     body,
+    prop,
     state = "idle",
     expression,
     size = 44,
@@ -223,6 +227,7 @@ function EmberAvatarComponent(
         expression={expression}
         size={size}
         shape={silhouette}
+        prop={size >= MASCOT_PROP_MIN_PX ? botMascotProp(prop) : null}
         gradient={gradientFor(color)}
         title={label ?? null}
         lookAround={lookAround ?? (forward ? 0 : 1)}
@@ -252,6 +257,7 @@ export type BotAvatarProps = Omit<EmberAvatarProps, "color"> & {
     avatarFocusX?: number;
     avatarFocusY?: number;
     mascotBody?: MascotBodyId | null;
+    mascotProp?: MascotPropId | string | null;
   };
   /** How the call screen shows an image it has looked at (CallAvatar.tsx):
    *  a sprite with transparency is shown whole, uncropped and on no tile,
@@ -275,6 +281,7 @@ export function BotAvatar({ bot, size = 44, label, presentation, ...mascotProps 
         {...mascotProps}
         color={bot.color}
         body={bot.mascotBody}
+        prop={bot.mascotProp}
         size={profile.avatarCrop === "mascot" ? size : Math.round(size * MASCOT_IN_TILE)}
         label={label ?? bot.name}
       />

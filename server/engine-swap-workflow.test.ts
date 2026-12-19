@@ -92,6 +92,7 @@ it("shows a short reply and its engine after an old stored marker", async () => 
   const { DatabaseSync } = await import("node:sqlite");
   const { engineDividers } = await import("../shared/chat-engine-notes.ts");
   const marker = "«redacted»", answer = "The city has a population of about half a million.";
+  const heldBack = "Murage held back this message because it may repeat something that must stay hidden.";
   const server = await launchVerificationServer({}, undefined, {
     turnLog: { replies: [marker, answer] },
     instrumentationSource: `
@@ -133,7 +134,7 @@ it("shows a short reply and its engine after an old stored marker", async () => 
       expect(stored.get(previous.id)?.text).toBe(marker);
       expect(stored.get(reply.id)?.text).toBe(answer);
     } finally { db.close(); }
-    expect(page.find(row => row.id === previous.id)).toMatchObject({ text: marker, engine: { instanceId: "second" } });
+    expect(page.find(row => row.id === previous.id)).toMatchObject({ text: heldBack, engine: { instanceId: "second" } });
     expect(reply).toMatchObject({ text: answer, engine: { instanceId: "verification" } });
     const labels = engineDividers(page, engine => instances.find((instance: any) => instance.instanceId === engine.instanceId)?.displayName ?? engine.instanceId);
     expect(labels.get(reply.id)).toContain("Engine changed: Engine A.");
@@ -145,14 +146,16 @@ it("shows a short reply and its engine after an old stored marker", async () => 
     const legacyDb = new DatabaseSync(join(server.info.dataDir, "messages.db"));
     const detail = "A readable detail from the earlier reply.";
     try {
-      legacyDb.prepare("UPDATE messages SET json=json_set(json, '$.removedText', ?) WHERE id=?").run(detail, previous.id);
+      // R15G (q1026-gg2): a legacy row recorded no sender context, so the unsigned reader below still sees it (H122 legacy rule,
+      // transcript-page.ts senderWithheld); a 1.0.26 row from the desktop is withheld from that reader (MAIN-RULING :27965)
+      legacyDb.prepare("UPDATE messages SET json=json_remove(json_set(json, '$.removedText', ?), '$.senderSubject') WHERE id=?").run(detail, previous.id);
     } finally { legacyDb.close(); }
     await server.restart();
     auth["x-murage-surface-secret"] = (await request(server, {}, "GET", "/api/desktop-secret")).secret;
-    expect((await rows()).find(row => row.id === previous.id)).toMatchObject({ text: marker, removedText: detail });
+    expect((await rows()).find(row => row.id === previous.id)).toMatchObject({ text: heldBack, removedText: detail });
     const shared = await request(server, {}, "GET", route);
-    expect(shared.messages.find((row: any) => row.id === previous.id)).toMatchObject({ text: marker, removedText: marker });
+    expect(shared.messages.find((row: any) => row.id === previous.id)).toMatchObject({ text: heldBack, removedText: marker });
     const external = await request(server, {}, "GET", `/api/threads/${bot.threadId}/export?format=json`);
-    expect(external.messages.find((row: any) => row.id === previous.id)).toMatchObject({ text: marker, removedText: marker });
+    expect(external.messages.find((row: any) => row.id === previous.id)).toMatchObject({ text: heldBack, removedText: marker });
   } finally { await server.close(); }
 }, 60000);

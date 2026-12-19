@@ -14,17 +14,18 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as winAcl from "../electron/backup-windows-acl.mjs";
 import { APPROVAL_OBJECTS } from "./decision/records.ts";
 import { DATA_DIR } from "./config.ts";
 import { closeDatabase, database } from "./database.ts";
-import { stopSearchIndex } from "./message-search-index.ts";
 import { stopWalMaintenance } from "./wal-maintenance.ts";
 import { clearRetainedContextForAmbiguousAttempts, checkPhoneCallsForDowngrade, downgradeInstallationMemorySchema, preservePhoneCallsForDowngrade, removeDataDirNamesAfter102 } from "./installation-memory-downgrade.ts";
 import { downgradeDelegationPacks } from "./installation-app-schema-downgrade.ts";
 import { LEXICAL_AGE_SCHEMA } from "./memory/age-index.ts";
 import { ftsProbeBoth, ftsSettled } from "./settle-copy.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
+import { seedCopyIntents } from "./testing/fts-copy-fixture.ts";
 
 const exec = promisify(execFile);
 const cli = fileURLToPath(new URL("../scripts/installation-recovery.ts", import.meta.url));
@@ -51,7 +52,6 @@ const objectNames = (file: string) => {
 /** Join the workers closeDatabase() asks to stop, then prove the offline file has no sidecars before a byte-for-byte tree read. */
 async function quiesce(dir: string) {
   // Search now owns a read-only messages connection (5d5a791f19). Join it as well as the checkpointer.
-  expect(await stopSearchIndex()).toBe(true);
   expect(await stopWalMaintenance()).toBe(true);
   // A read-only last closer can leave sidecars. Checkpoint/close folds them without deleting files.
   const checkpoint = new DatabaseSync(join(dir, "messages.db"));
@@ -100,21 +100,34 @@ it.each([false, true])('Windows downgrade preserves queues, archives and ended c
   const original = { openSync: fs.openSync, fsyncSync: fs.fsyncSync };
   const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
   const paths = new Map<number, string>();
+  let flushFailed = false;
   fs.openSync = ((path, ...args) => {
     if (fs.existsSync(path) && fs.statSync(path).isDirectory()) throw Object.assign(Error('Windows directory open refused'), { code: 'EPERM' });
     const fd = original.openSync(path, ...args); paths.set(fd, String(path)); return fd;
   }) as typeof fs.openSync;
   fs.fsyncSync = fd => {
-    if (failFlush && paths.get(fd)?.endsWith('payload')) throw Object.assign(Error('fixture sync failure'), { code: 'EIO' });
+    if (failFlush && paths.get(fd)?.endsWith('payload')) {
+      flushFailed = true;
+      throw Object.assign(Error('fixture sync failure'), { code: 'EIO' });
+    }
     original.fsyncSync(fd);
   };
   syncBuiltinESMExports();
   Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
   try {
+    // Simulated Windows has no OS ACL reader for the private preflight directory.
+    if (platform.value !== "win32") {
+      const sid = "fixture-owner";
+      vi.spyOn(winAcl, "currentUserSid").mockReturnValue(sid);
+      vi.spyOn(winAcl, "readAcl").mockReturnValue({
+        owner: sid, protected: true, rules: [{ allow: true, sid, mask: 0x1f01ff, inherited: false }],
+      });
+    }
     if (failFlush) {
       await expect(downgradeInstallationMemorySchema(root, 13)).rejects.toThrow(expect.objectContaining({
         code: 'DOWNGRADE_PRESERVATION_FAILED', message: expect.stringContaining('Your newer data is still in place'),
       }));
+      expect(flushFailed).toBe(true);
       expect(tree(root)).toEqual(before);
     } else {
       const result = await downgradeInstallationMemorySchema(root, 13);
@@ -126,6 +139,7 @@ it.each([false, true])('Windows downgrade preserves queues, archives and ended c
     }
   } finally {
     Object.defineProperty(process, 'platform', platform);
+    vi.restoreAllMocks();
     Object.assign(fs, original); syncBuiltinESMExports();
   }
   if (failFlush) {
@@ -214,7 +228,12 @@ it("the real CLI --to 13 with every call ended: phone-calls.db stays in place, a
   index.exec(LEXICAL_AGE_SCHEMA); index.exec("INSERT INTO lexical_age_keys VALUES('r1',1,1)"); index.close();
   const indexObjects = objectNames(indexFile);
   expect(indexObjects).toEqual(expect.arrayContaining(["lexical_age", "lexical_age_keys"]));
-  const file = join(DATA_DIR, "messages.db"), objects = objectNames(file);
+  const file = join(DATA_DIR, "messages.db");
+  await quiesce(DATA_DIR);
+  // The current initializer no longer creates the queue found in older installations.
+  const legacy = new DatabaseSync(file);
+  try { seedCopyIntents(legacy); } finally { legacy.close(); }
+  const objects = objectNames(file);
   const out = JSON.parse((await exec(process.execPath, [cli, "memory-downgrade", "--data-dir", DATA_DIR, "--to", "13"], { windowsHide: true, timeout: 60_000 })).stdout);
   expect(objectNames(indexFile)).toEqual(indexObjects);
   roots.push(out.phoneCallsPreservedAt);
@@ -242,15 +261,68 @@ it("the real CLI --to 13 with every call ended: phone-calls.db stays in place, a
     "own_write_holds", "own_write_holds_thread", "own_write_holds_due", "own_write_holds_ref", "own_write_holds_open", "own_writer_card_insert", "own_writer_card_update",
     "routine_link_members", "routine_link_nodes", "routine_link_ready", "routine_link_member_order", "routine_link_before_insert", "routine_link_after_insert", "routine_link_before_update", "routine_link_after_update", "routine_link_before_delete",
     "send_attempts", "send_attempt_bindings", "send_actions", "send_replay_exclusions", "send_replay_epochs", "turn_cleanup_owed", "send_retirement_keys", "retired_send_ids",
-    "send_attempts_message", "send_attempt_bindings_provider", "send_attempt_bindings_active", "send_actions_replacement_attempt", "send_actions_replacement_send", "send_replay_exclusions_attempt", "send_retirement_keys_active",
+    "send_attempts_message", "send_attempts_open", "send_attempt_bindings_provider", "send_attempt_bindings_active", "send_actions_replacement_attempt", "send_actions_replacement_send", "send_replay_exclusions_attempt", "send_retirement_keys_active",
+    // 0f5d0a3469 and 6857961202 remove these exact newer objects on the way back.
+    "app_origin_threads", "app_event_turns", "event_result_routes", "app_origin_threads_card_owed", "app_event_turns_run", "app_event_runs_result_owed",
+    "send_replay_sessions", "send_replay_session_nodes",
   ];
   // MAIN RULING INT-CONFLICT-DEFAULT 325f8895b2 d67df5e6dff: closed own-writer inventory, plus this repair's empty custody and derived routine removals.
   expect(out.removed).toEqual(expect.arrayContaining(newerObjects));
-  for (const name of out.removed.filter((name:string) => !newerObjects.includes(name) && !Object.values(APPROVAL_OBJECTS).some(names => (names as readonly string[]).includes(name)))) expect(name).toMatch(/^(search_intents|messages_turn|messages_turn_v2|turn_index_dirty|turn_index_state|memory_capture_deferred(?:_order)?|memory_source_lsn_created|memory_evidence_source_version|memory_revoke_jobs_state_kind_phase|memory_owner_.*|thread_summar.*|chats_.*|venue_posts.*|room_shares.*|speech_.*|delegation_packs.*|highlevel_thread_marks)$/);
+  // The checkpoint, recall-view and session-proof schema, plus the later handoff, push and send objects, postdate 1.0.17.
+  const laterObjects = [
+    // 1.0.26 downgrade drops, each with the commit that made the step back remove it (empty, or refused while it holds work):
+    // owner-limit records and the limit-notice index at a target-13 step back (5f8382156e "Preserve owner-limit records on a target 13
+    // downgrade": downgradeDecisionTables, refused while a continuation is held by assertNoDecisionContinuations), sealed mail custody
+    // (3b0c0b8d2f H129 (5), installation-app-schema-downgrade.ts:75 refuses while a conversation is sealed) and the forget VACUUM mark
+    // (4656843795, installation-memory-downgrade.ts:544, owed again on the next 1.0.26 start)
+    "owner_limit_applications", "owner_limit_card_epochs", "owner_limit_epochs", "owner_limit_pending_thread", "limit_failover_rows",
+    "mailbox_sealed_media", "mailbox_sealed_media_cursor", "mailbox_sealed_rows", "mailbox_sealed_threads", "forget_vacuum_1026",
+    "messages_engine_limit_notice",
+    // the project Forget clock (project-forget.ts, 1.0.26): 9068169d74 drops it on every step back after
+    // saveProjectForgetCutForDowngrade keeps the cut (installation-memory-downgrade.ts:618, MAIN :32095)
+    "project_forget_clock",
+    "handoff_status", "handoff_status_open", "memory_checkpoint_exclusions", "memory_checkpoint_heads", "memory_checkpoint_members",
+    "memory_checkpoint_publications", "memory_deny_object", "memory_deny_pending_late", "memory_deny_pending_unstamped",
+    "memory_deny_point", "memory_line_lineage_turn", "memory_recall_binding_delete", "memory_recall_binding_insert",
+    "memory_recall_binding_replace", "memory_recall_binding_update", "memory_recall_change_cover", "memory_recall_change_trim",
+    "memory_recall_changes", "memory_recall_contains", "memory_recall_contains_storage_d", "memory_recall_contains_storage_i",
+    "memory_recall_context_view", "memory_recall_contexts", "memory_recall_epoch", "memory_recall_excluded",
+    "memory_recall_external_project_settings_delete", "memory_recall_external_project_settings_insert",
+    "memory_recall_external_project_settings_update", "memory_recall_external_team_identities_delete",
+    "memory_recall_external_team_identities_insert", "memory_recall_external_team_identities_update", "memory_recall_job_d",
+    "memory_recall_job_i", "memory_recall_job_u", "memory_recall_jobs_id", "memory_recall_membership_d",
+    "memory_recall_membership_i", "memory_recall_membership_u", "memory_recall_meta", "memory_recall_pending_record",
+    "memory_recall_projection_d", "memory_recall_projection_i", "memory_recall_projection_u", "memory_recall_record_d",
+    "memory_recall_record_i", "memory_recall_record_u", "memory_recall_records_kind", "memory_recall_records_pins",
+    "memory_recall_records_recent", "memory_recall_roster_proof", "memory_recall_roster_proof_delete",
+    "memory_recall_roster_proof_insert", "memory_recall_roster_proof_update", "memory_recall_scope_delete",
+    "memory_recall_scope_insert", "memory_recall_scope_update", "memory_recall_scopes_reverse", "memory_recall_storage",
+    "memory_recall_terms_record", "memory_recall_terms_source", "memory_recall_thread_readers", "memory_recall_view_jobs",
+    "memory_recall_view_jobs_storage_d", "memory_recall_view_jobs_storage_i", "memory_recall_view_pending",
+    "memory_recall_view_pending_storage_d", "memory_recall_view_pending_storage_i", "memory_recall_view_records",
+    "memory_recall_view_records_storage_d", "memory_recall_view_records_storage_i", "memory_recall_view_scopes",
+    "memory_recall_view_scopes_storage_d", "memory_recall_view_scopes_storage_i", "memory_recall_view_terms",
+    "memory_recall_view_terms_storage_d", "memory_recall_view_terms_storage_i", "memory_recall_views",
+    "memory_receipt_lines_session", "memory_records_scope_key", "memory_session_change_log", "memory_session_change_log_id",
+    "memory_session_check_cites", "memory_session_check_cites_ref", "memory_session_check_messages", "memory_session_checks",
+    "memory_session_checks_checked", "memory_session_proof_deny_generation", "memory_session_proof_deny_insert",
+    "memory_session_proof_deny_update", "memory_session_proof_line_delete", "memory_session_proof_line_update",
+    "memory_session_proof_receipt", "memory_session_proof_receipt_bind", "memory_session_proof_receipt_line_insert",
+    "memory_session_proof_receipt_line_update", "memory_session_proof_record", "memory_session_proof_root_insert",
+    "memory_session_proof_root_update", "memory_session_proof_source", "memory_session_proof_tombstone",
+    "memory_session_proof_trim", "memory_session_state", "memory_sources_scope", "owner_limit_card_insert",
+    "owner_limit_card_queue", "push_removal_receipts", "push_removal_receipts_binding", "room_request_park_left",
+    "send_attempt_bindings_generation", "send_replay_epochs_revision", "turn_cleanup_owner_stop",
+  ];
+  const otherNewer = /^(search_intents|messages_turn|messages_turn_v2|turn_index_dirty|turn_index_state|memory_capture_deferred(?:_order)?|memory_source_lsn_created|memory_evidence_source_version|memory_revoke_jobs_state_kind_phase|memory_owner_.*|thread_summar.*|chats_.*|venue_posts.*|room_shares.*|speech_.*|delegation_packs.*|highlevel_thread_marks)$/;
+  expect(out.removed.filter((name:string) => !newerObjects.includes(name) && !Object.values(APPROVAL_OBJECTS)
+    .some(names => (names as readonly string[]).includes(name)) && !laterObjects.includes(name) && !otherNewer.test(name))).toEqual([]);
   // Separate-file search is newer than 1.0.17. Its legacy FTS schema is
   // recreated empty and the fill marker reset so the old build can rebuild.
   const legacyFts = ["messages_fts", "messages_fts_config", "messages_fts_data", "messages_fts_docsize", "messages_fts_idx"];
-  expect(after.filter(name => !objects.includes(name))).toEqual([...legacyFts, ...legacyProjectionIndexes].filter(name => !objects.includes(name)).sort());
+  // 75a60ab6bb restores the legacy deny table names and carries their rows back to schema 13.
+  const legacyDeny = ["memory_deny_line", "memory_deny_memory"];
+  expect(after.filter(name => !objects.includes(name))).toEqual([...legacyFts, ...legacyProjectionIndexes, ...legacyDeny].filter(name => !objects.includes(name)).sort());
   expect(readFileSync(join(DATA_DIR, "phone-calls.db"))).toEqual(calls);
   expect(basename(out.phoneCallsPreservedAt).startsWith(PRESERVED)).toBe(true);
   expect(readFileSync(join(out.phoneCallsPreservedAt, "phone-calls.db"))).toEqual(calls);
@@ -467,7 +539,7 @@ it("delegation downgrade removes owner proof while preserving queue rows, rowids
 
 // T-DOWN: seed the frozen M2 schema independently of the A2 initializer so the
 // unchanged downgrade must reach the preservation assertions on the base.
-function addTurnIndexForDowngrade() {
+async function addTurnIndexForDowngrade() {
   const db = database();
   if (!(db.prepare("PRAGMA table_info(messages)").all() as { name: string }[]).some(row => row.name === "turn_id"))
     db.exec("ALTER TABLE messages ADD COLUMN turn_id TEXT");
@@ -480,13 +552,15 @@ function addTurnIndexForDowngrade() {
   const json = JSON.stringify({id:"m-l8",role:"bot",kind:"text",text:"keep exactly",turnId:"turn-l8"});
   db.prepare("INSERT INTO messages(thread_id,id,at,role,kind,json,seq,turn_id) VALUES('thread-l8','m-l8',1,'bot','text',?,17,'turn-l8')").run(json);
   closeDatabase();
+  // The offline preflight copies the main file and WAL separately. Join the worker before it can checkpoint between those copies.
+  expect(await stopWalMaintenance()).toBe(true);
   return json;
 }
 
 // Merge: index settlement is asynchronous; await it before checking the same schema, rollback and refusal assertions.
 it.each([13,12] as const)("T-DOWN: target %s removes M2 atomically and preserves JSON and target-specific seq", async target => {
   openedBy118();
-  const original = addTurnIndexForDowngrade();
+  const original = await addTurnIndexForDowngrade();
   await downgradeInstallationMemorySchema(DATA_DIR, target);
   const inspect = () => {
     const db = new DatabaseSync(join(DATA_DIR,"messages.db"),{timeout:5000});
@@ -523,11 +597,21 @@ it("F7-DOWN-RETAINED-SESSION: crash before recovery clears every retained holder
   for(const holder of [bots[0],bots[0].tasks[0],groups[0]])
     for(const field of retainedFields) expect(holder[field],field).toBeUndefined();
 });
-it("F7-DOWN-NO-AMBIGUOUS-KEEPS: proven unwritten terminal failure keeps retained sessions",async()=>{
+it.each([false,true])("F7-DOWN-NO-AMBIGUOUS-KEEPS: proven unwritten failure and positive replay schema=%s",async(hasProof)=>{
   openedBy118(); seedAmbiguousForDowngrade("not_submitted");
+  await quiesce(DATA_DIR);
+  if(!hasProof){
+    const db = new DatabaseSync(join(DATA_DIR,"messages.db"));
+    try { db.exec("DROP TABLE send_replay_session_nodes; DROP TABLE send_replay_sessions"); } finally { db.close(); }
+  }
   const before=readFileSync(join(DATA_DIR,"bots.json"),"utf8");
   await downgradeInstallationMemorySchema(DATA_DIR,13);
-  expect(readFileSync(join(DATA_DIR,"bots.json"),"utf8")).toBe(before);
+  const after=readFileSync(join(DATA_DIR,"bots.json"),"utf8");
+  // 6857961202: the old reader cannot validate positive replay proof.
+  if(hasProof){
+    expect(JSON.parse(after)).toEqual([{id:"b",tasks:[{id:"task"}]}]);
+    expect(JSON.parse(readFileSync(join(DATA_DIR,"groups.json"),"utf8"))).toEqual([{id:"g"}]);
+  }else expect(after).toBe(before);
 });
 it.each(["{broken","{}"])("F7-DOWN-UNPARSEABLE-FAILS: invalid retained context %s leaves stamp up",async raw=>{
   openedBy118(); seedAmbiguousForDowngrade("uncertain");
@@ -542,7 +626,7 @@ it.each(["{broken","{}"])("F7-DOWN-UNPARSEABLE-FAILS: invalid retained context %
 
 it("T-DOWN: a failed column rewrite rolls back all M2 objects and can be retried",async()=>{
   openedBy118();
-  const original=addTurnIndexForDowngrade();
+  const original=await addTurnIndexForDowngrade();
   const db=new DatabaseSync(join(DATA_DIR,"messages.db"),{timeout:5000});
   try {db.exec("CREATE INDEX foreign_turn_dependency ON messages(turn_id)");} finally {db.close();}
   // MAIN RULING INT-CONFLICT-DEFAULT 325f8895b2 f2d348b4029: await the async downgrade refusal; rollback assertions remain.

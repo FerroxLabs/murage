@@ -147,7 +147,8 @@ describe("the old key stays out of the child environment and out of backups", ()
   it("the backup's raw config copy omits it, and the source file is untouched", () => {
     const src = readFileSync(new URL("./installation-fidelity-snapshot.ts", import.meta.url), "utf8");
     expect(src).toContain('path==="config.json"');
-    expect(src).toContain('parsed.composio.apiKey=""');
+    // 67db0d0d09 (M9 bedrock r4): the copy is a typed record and fails closed; the key is still blanked in the copy only
+    expect(src).toContain('(record.composio as {apiKey:string}).apiKey="";omitted=true;');
   });
 
   it("startup no longer blanks a saved value it does not recognise", () => {

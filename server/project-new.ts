@@ -3,10 +3,11 @@ import { inertBot } from "./store.ts";
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Ferrox Labs
 import { beginWrite, endWrite, undoWrite } from "./write-tx.ts";
-import { scopedTx } from "./tx-scope.ts";
-import type { DatabaseSync } from 'node:sqlite';
+import { afterCommit, scopedTx } from "./tx-scope.ts";
+import type { DatabaseSync } from "node:sqlite";
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
+import type { ChannelProjectSource } from "../shared/project.ts";
 import type { GroupRecord } from './store.ts';
 import { channelToProjectRows } from './project-settings.ts';
 import { createProjectGoal } from './project-goals.ts';
@@ -193,7 +194,7 @@ export function startCreatedProjectGoal(db: DatabaseSync, groupId: string, start
   try { after(); } catch { /* the next project read shows the started goal */ }
   return {started:true};
 }
-export function createProjectRows(db:DatabaseSync,input:unknown,members:ProjectMember[],now:number) {
+export function createProjectRows(db:DatabaseSync,input:unknown,members:ProjectMember[],now:number,workRootsCommitted?:(groupId:string,paths:readonly string[])=>void,templateSources?:ChannelProjectSource[]) {
   const body = projectCreateInput.parse(input);
   const groupId = body.clientId;
   const existing = projectSettingsFor(db,groupId);
@@ -212,6 +213,8 @@ export function createProjectRows(db:DatabaseSync,input:unknown,members:ProjectM
     channelToProjectRows(db,{groupId,bulletin:body.brief?.rules ?? body.purpose,leadBotId:lead,now});
     db.prepare('UPDATE project_briefs SET summary=?,done_means=? WHERE group_id=? AND version=1').run(body.brief?.summary ?? body.purpose.slice(0,200),body.brief?.doneMeans ?? '',groupId);
     db.prepare('UPDATE project_settings SET mode=?,parts=?,work_roots=? WHERE group_id=?').run(body.mode==='ongoing'?'ongoing':'conversation',JSON.stringify({board:body.mode!=='chat',review:true,digest:false}),JSON.stringify(roots),groupId);
+    // H52 part 2: the work folder is wipe-protected once the create commits, as the work-roots route does (project-routes.ts:193).
+    if (roots.length) afterCommit(()=>workRootsCommitted?.(groupId,roots.map(root=>root.path)));
     let budgetId: string | undefined;
     if (body.mode === 'goal' && body.goal) {
       const made = createProjectGoal(db,{groupId,...body.goal,deadlineAt:body.deadlineAt,now});
@@ -220,7 +223,7 @@ export function createProjectRows(db:DatabaseSync,input:unknown,members:ProjectM
     }
     if (body.mode==='ongoing' || body.budget && !budgetId) budgetId = createDefaultPeriodBudget(db,{groupId,period:'week',tz:body.tz ?? 'UTC',now}).id;
     if (budgetId && body.budget) db.prepare('UPDATE project_budgets SET max_work_minutes=?,max_tokens=? WHERE id=?').run(body.budget.minutes,body.budget.tokens,budgetId);
-    insertProjectActivity(db,{groupId,kind:'settings',actor:'owner',at:now,detail:{creation:'pending',name:body.name ?? body.purpose.slice(0,120),members:body.members,threadId:`project-${groupId}`}});
+    insertProjectActivity(db,{groupId,kind:'settings',actor:'owner',at:now,detail:{creation:'pending',name:body.name ?? body.purpose.slice(0,120),members:body.members,threadId:`project-${groupId}`,...(templateSources?.length ? {templateSources} : {})}});
     endWrite(db, "project_create");
     return {groupId};
   } catch(error) {undoWrite(db, "project_create");throw error;}
@@ -230,9 +233,9 @@ export function projectCreationRecord(db:DatabaseSync,groupId:string): GroupReco
   const row = db.prepare("SELECT detail,at FROM project_activity WHERE group_id=? AND kind='settings' AND json_extract(detail,'$.creation')='pending' ORDER BY rowid LIMIT 1").get(groupId);
   const settings = projectSettingsFor(db,groupId);
   if (!row || !settings) return null;
-  const detail = registerBusyloopPayloadSite("read", JSON.parse(String(row.detail))) as {name:string;members:string[];threadId:string};
+  const detail = registerBusyloopPayloadSite("read", JSON.parse(String(row.detail))) as {name:string;members:string[];threadId:string;templateSources?:ChannelProjectSource[]};
   const at = Number(row.at);
   return {id:groupId,threadId:detail.threadId,name:detail.name,memberIds:detail.members,defaultResponder:settings.leadBotId ? {kind:'member',botId:settings.leadBotId} : {kind:'member',botId:detail.members[0]!},
     bulletin:currentProjectBrief(db,groupId)?.rules ?? '',unread:false,createdAt:at,busyBotId:null,mentionChain:false,setupCompletedAt:at,setupSkippedAt:null,
-    tasks:[{threadId:detail.threadId,title:'Project',createdAt:at}],channelProject:{goal:currentProjectBrief(db,groupId)?.summary || detail.name,status:'active',startedAt:at,updatedAt:at}};
+    tasks:[{threadId:detail.threadId,title:'Project',createdAt:at}],channelProject:{...(detail.templateSources ? {sources:detail.templateSources} : {}),goal:currentProjectBrief(db,groupId)?.summary || detail.name,status:'active',startedAt:at,updatedAt:at}};
 }

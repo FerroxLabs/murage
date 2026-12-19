@@ -21,15 +21,19 @@ it('a pre-handback write refusal throws without publishing a native turn', async
 
 it.each([false, true])('the two-fence fake always executes both fences; observer=%s', async observer => {
   const instance = await create({ FAKE_LATE_TWO_FENCES: '1' });
-  const fence = vi.fn(() => 17), notWritten = vi.fn();
+  const fence = vi.fn(() => 17), settled = vi.fn(), notWritten = vi.fn();
   const events: RuntimeEvent[] = [];
   instance.adapter.onEvent(event => events.push(event));
   vi.useFakeTimers();
   try {
     const result = await instance.adapter.sendTurn({ threadId: 'fixture-thread', text: 'Fixture', beforeSubmit: fence,
-      ...(observer ? { attemptNotWritten: notWritten } : {}) } as SendTurnInput);
+      ...(observer ? { attemptSettled: settled, attemptNotWritten: notWritten } : {}) } as SendTurnInput);
     expect(fence).toHaveBeenCalledTimes(2);
-    if (observer) expect(notWritten).toHaveBeenCalledExactlyOnceWith(17);
+    // 4ab79122ea: the prompt fence keeps the launch binding.
+    if (observer) {
+      expect(settled).toHaveBeenCalledExactlyOnceWith(17);
+      expect(notWritten).not.toHaveBeenCalled();
+    }
     await vi.advanceTimersByTimeAsync(25);
     expect(events.filter(event => event.type === 'turn.completed').map(event => event.turnId)).toEqual([result.turnId]);
   } finally { vi.useRealTimers(); await instance.dispose(); }

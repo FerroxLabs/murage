@@ -1,8 +1,5 @@
-// Saved-file cards inside a chat message (0.1.52 INLINE1). A "Saved file" card
-// shows the thing it is about — the image, the player, the first part of the
-// document — in the card itself, at one glance, without leaving the chat.
-// Preview never navigates to the Files section unless the inline preview
-// could not load; the Files section's own preview is unchanged.
+// This chat card embeds only what the maker's display setting allows.
+// Open uses the working file while it is current, otherwise its saved version.
 //
 // What a card will not do:
 // - Fetch bytes without a capability. Image and player bytes come only from
@@ -30,6 +27,7 @@ import { ImageMedia, type ImageMediaItem } from "./ImageMedia";
 import { MediaPlayerCard, MediaUnplayableCard, unplayableMessage, type MediaSource } from "./MediaPlayer";
 import type { MediaUnplayableReason } from "@/lib/media-resolve";
 import { isMediaCapabilityToken, MEDIA_CAPABILITY_QUERY_PARAM, MEDIA_ROUTES, type MediaAsset, type MediaResolveResponse } from "../../shared/media-assets";
+import { fileDisplayFor, SUMMARY_LINE_LIMIT, SUMMARY_POINT_LIMIT, type FileDisplay } from "../../shared/file-display";
 import type { Artifact, ArtifactPreview } from "../../shared/artifacts";
 import { SandboxedFrame } from "./SandboxedFrame";
 import { fetchRemoteVoiceNote } from "@/lib/voice-note-audio";
@@ -119,29 +117,31 @@ type Inline =
   | { status: "image"; item: ImageMediaItem }
   | { status: "player"; asset: MediaAsset; url: string; expiresAt?: number }
   | { status: "unplayable"; asset: MediaAsset; reason: MediaUnplayableReason }
+  | { status: "summary"; lines: string[]; more: boolean }
   | { status: "text"; content: string }
   | { status: "html"; content: string }
-  | { status: "failed" };
+  | { status: "empty" | "failed" };
 
 const resolveArtifactMedia = (artifactId: string, signal?: AbortSignal) =>
   api(MEDIA_ROUTES.resolve, { method: "POST", body: JSON.stringify({ ref: { source: "artifact", artifactId } }), signal }) as Promise<MediaResolveResponse>;
 
 const link = "rounded px-1.5 py-0.5 text-[12px] text-accent underline decoration-accent/40 hover:decoration-accent focus-visible:outline-2 focus-visible:outline-focus";
 
-function BoundedText({ artifact, content, kind }: { artifact: Artifact; content: string; kind: "markdown" | "code" }) {
+function BoundedText({ artifact, content, kind, onShowLess }: { artifact: Artifact; content: string; kind: "markdown" | "code"; onShowLess?: () => void }) {
   const [expanded, setExpanded] = useState(false);
   const slice = useMemo(() => artifactTextSlice(content, expanded), [content, expanded]);
+  const less = onShowLess ?? (expanded ? () => setExpanded(false) : undefined);
   const scope = useMemo(() => ({ botId: artifact.botId, threadId: artifact.threadId }), [artifact.botId, artifact.threadId]);
   return (
     <div data-artifact-inline={kind} data-artifact-inline-expanded={expanded ? "true" : "false"}>
       {kind === "markdown"
         ? <div className="rounded-lg border border-hairline/40 bg-panel px-3 py-2 text-[13px]"><ChatMarkdown text={slice.text} scope={scope} /></div>
         : <CodeBlock code={slice.text} lang={artifactCodeLanguage(artifact.filename)} streaming={false} />}
-      {(slice.truncated || expanded) && (
+      {(slice.truncated || less) && (
         <p className="mt-1.5 flex flex-wrap items-center gap-x-2 text-[12px] text-ink-secondary">
           {slice.truncated && <span>{t("artifactCard.truncated", { shown: Math.round(slice.text.length / 1024).toLocaleString(), total: Math.max(1, Math.round(content.length / 1024)).toLocaleString() })}</span>}
           {slice.expandable && <button type="button" className={link} onClick={() => setExpanded(true)}>{t("artifactCard.showMore")}</button>}
-          {expanded && <button type="button" className={link} onClick={() => setExpanded(false)}>{t("artifactCard.showLess")}</button>}
+          {less && <button type="button" className={link} onClick={less}>{t("artifactCard.showLess")}</button>}
         </p>
       )}
     </div>
@@ -164,41 +164,68 @@ function HtmlFrame({ artifact, content }: { artifact: Artifact; content: string 
   );
 }
 
-/** One card. The inline content is asked for once per saved version; a
- * change of digest or saved state starts over. */
-export function InlineArtifactCard({ artifact, busy, onDownload, onNativeAction, onOpenHere }: {
-  artifact: Artifact; busy: boolean; onDownload: () => void;
+export function InlineArtifactCard({ artifact, start, busy, onDownload, onNativeAction, onOpenHere }: {
+  artifact: Artifact; start: FileDisplay | undefined; busy: boolean; onDownload: () => void;
   onNativeAction?: (file: Artifact, operation: "open" | "reveal") => void; onOpenHere: () => void;
 }) {
   const kind = artifactInlineKind(artifact);
-  const [inline, setInline] = useState<Inline>(kind === "none" ? { status: "failed" } : { status: "loading" });
+  const isText = kind === "markdown" || kind === "code";
+  const [level, setLevel] = useState(start ?? "card");
+  const [answer, setAnswer] = useState<{ level: FileDisplay; inline: Inline }>();
+  const [summary, setSummary] = useState<Extract<Inline, { status: "summary" }>>();
+  const [expandFailed, setExpandFailed] = useState(false);
+  const shouldLoad = start !== undefined && artifact.savedState === "available" && (
+    kind === "image" || (level === "summary" && (isText || kind === "audio" || kind === "video")) || (level === "full" && kind !== "none")
+  );
   useEffect(() => {
-    if (kind === "none") { setInline({ status: "failed" }); return; }
+    if (!shouldLoad || (level === "summary" && summary)) return;
     const controller = new AbortController();
-    setInline({ status: "loading" });
+    const settle = (inline: Inline) => setAnswer({ level, inline });
+    const fail = () => {
+      if (level === "full" && start === "summary") {
+        setExpandFailed(true);
+        setLevel(start);
+      } else settle({ status: "failed" });
+    };
     void (async () => {
       try {
         if (kind === "image" || kind === "audio" || kind === "video") {
           const response = await resolveArtifactMedia(artifact.id, controller.signal);
           if (controller.signal.aborted) return;
           const accepted = acceptedArtifactMedia(response);
-          if (accepted && kind === "image" && accepted.asset.kind === "image") { setInline({ status: "image", item: artifactMediaImageItem(artifact, accepted.url) }); return; }
-          if (accepted && kind !== "image" && (accepted.asset.kind === "audio" || accepted.asset.kind === "video")) { setInline({ status: "player", ...accepted }); return; }
-          // The harness knows the file but will not stream it here (or it is
-          // not what its name said): say so for media; images fall back.
-          if (kind !== "image" && response?.asset && typeof response.asset.id === "string") { setInline({ status: "unplayable", asset: response.asset, reason: unplayableReasonFor(response.asset) }); return; }
-          setInline({ status: "failed" });
+          if (accepted && kind === "image" && accepted.asset.kind === "image") { settle({ status: "image", item: artifactMediaImageItem(artifact, accepted.url) }); return; }
+          if (accepted && kind !== "image" && (accepted.asset.kind === "audio" || accepted.asset.kind === "video")) { settle({ status: "player", ...accepted }); return; }
+          if (kind !== "image" && response?.asset && typeof response.asset.id === "string") { settle({ status: "unplayable", asset: response.asset, reason: unplayableReasonFor(response.asset) }); return; }
+          fail();
           return;
         }
-        const preview = await api(`/api/artifacts/${artifact.id}/preview`, { signal: controller.signal }) as ArtifactPreview;
+        const head = level === "summary";
+        const signal = head ? AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]) : controller.signal;
+        const preview = await api(`/api/artifacts/${artifact.id}/preview${head ? "?head=1" : ""}`, { signal }) as ArtifactPreview;
         if (controller.signal.aborted) return;
-        if (kind === "html" && preview.mode === "html" && typeof preview.content === "string") { setInline({ status: "html", content: preview.content }); return; }
-        if (kind !== "html" && preview.mode === "text" && typeof preview.content === "string") { setInline({ status: "text", content: preview.content }); return; }
-        setInline({ status: "failed" });
-      } catch { if (!controller.signal.aborted) setInline({ status: "failed" }); }
+        if (preview.mode === "download") {
+          if (head) settle({ status: "empty" });
+          else fail();
+          return;
+        }
+        if (head) {
+          const { lines, more } = preview;
+          if (preview.mode === "text" && Array.isArray(lines) && lines.length <= SUMMARY_LINE_LIMIT && typeof more === "boolean"
+            && lines.every(line => typeof line === "string" && line.length <= 2 * SUMMARY_POINT_LIMIT && [...line].length <= SUMMARY_POINT_LIMIT)) {
+            setSummary({ status: "summary", lines, more });
+          } else fail();
+          return;
+        }
+        if (kind === "html" && preview.mode === "html" && typeof preview.content === "string") { settle({ status: "html", content: preview.content }); return; }
+        if (isText && preview.mode === "text" && typeof preview.content === "string") {
+          settle({ status: "text", content: preview.content });
+          return;
+        }
+        fail();
+      } catch { if (!controller.signal.aborted) fail(); }
     })();
     return () => controller.abort();
-  }, [artifact, kind]);
+  }, [artifact, isText, kind, level, shouldLoad, start, summary]);
   // A player whose capability expired asks for a fresh one for the same
   // pinned version; anything but a ready answer ends playback truthfully.
   const refresh = useCallback(async (): Promise<MediaSource | null> => {
@@ -209,23 +236,34 @@ export function InlineArtifactCard({ artifact, busy, onDownload, onNativeAction,
     return null;
   }, [artifact.id]);
 
-  let content: ReactNode = null;
-  switch (inline.status) {
+  const inline: Inline | undefined = level === "summary" && summary ? summary
+    : answer?.level === level ? answer.inline : shouldLoad ? { status: "loading" } : undefined;
+  const failed = expandFailed || inline?.status === "failed";
+  const changeLevel = (next: FileDisplay) => {
+    setAnswer(undefined);
+    setExpandFailed(false);
+    setLevel(next);
+  };
+  let content: ReactNode;
+  switch (inline?.status) {
     case "loading": content = <p role="status" className="text-[12px] text-ink-secondary" data-artifact-inline="loading">{t("artifactCard.loading")}</p>; break;
-    case "image": content = <div data-artifact-inline="image"><ImageMedia item={inline.item} className="rounded-lg border border-hairline/40 bg-panel" imgClassName="max-h-80 object-contain" /></div>; break;
+    case "image": content = <div data-artifact-inline="image"><ImageMedia item={inline.item} className="rounded-lg border border-hairline/40 bg-panel" imgClassName={level === "full" ? "max-h-80 object-contain" : "max-h-24 object-contain"} /></div>; break;
     case "player": content = <div data-artifact-inline={inline.asset.kind}><MediaPlayerCard key={`${inline.asset.id}:${inline.asset.revision ?? ""}`} asset={inline.asset} url={inline.url} expiresAt={inline.expiresAt} refresh={refresh} /></div>; break;
     case "unplayable": content = <div data-artifact-inline={inline.asset.kind}><MediaUnplayableCard asset={inline.asset} reason={unplayableMessage(inline.reason)} /></div>; break;
-    case "text": content = <BoundedText artifact={artifact} content={inline.content} kind={kind === "markdown" ? "markdown" : "code"} />; break;
+    case "summary": content = <>
+      {inline.lines.length > 0 && <div data-artifact-inline="summary" className="rounded-lg bg-panel px-2 py-1 text-[13px]">{inline.lines.map((line, index) => <div key={index} className="truncate whitespace-pre">{line}</div>)}</div>}
+      {inline.more && <button type="button" className={link} onClick={() => changeLevel("full")}>{t("artifactCard.showMore")}</button>}
+    </>; break;
+    case "text": content = <BoundedText artifact={artifact} content={inline.content} kind={kind === "markdown" ? "markdown" : "code"} onShowLess={start === "summary" ? () => changeLevel(start) : undefined} />; break;
     case "html": content = <HtmlFrame artifact={artifact} content={inline.content} />; break;
-    case "failed": content = null; break;
+    default: content = null; break;
   }
-  // Preview in Files stays only as the fallback for a format the card could
-  // not show here; a card that shows the thing offers no Preview at all.
-  const previewFallback = inline.status === "failed" && (kind === "image" || kind === "html" || kind === "markdown" || kind === "code");
-  return <ArtifactCard artifact={artifact} busy={busy}
+  if (level === "summary" && kind === "html" && artifact.savedState === "available") content = <button type="button" className={link} onClick={() => changeLevel("full")}>{t("fileDisplay.showPreview")}</button>;
+  if (level === "full" && start === "summary" && inline?.status !== "text") content = <>{content}<button type="button" className={link} onClick={() => changeLevel(start)}>{t("artifactCard.showLess")}</button></>;
+  return <ArtifactCard compact artifact={artifact} busy={busy}
     inline={content}
-    inlineNote={previewFallback ? t("artifactCard.previewFailed") : undefined}
-    onPreview={previewFallback || (kind === "none" && artifact.kind !== "other") ? () => openFiles({ artifactId: artifact.id, botId: artifact.botId }) : undefined}
+    inlineNote={failed ? t("artifactCard.previewFailed") : undefined}
+    onPreview={() => openFiles({ artifactId: artifact.id, botId: artifact.botId })}
     onOpenHere={onOpenHere}
     onDownload={onDownload}
     onNativeAction={onNativeAction} />;
@@ -364,16 +402,18 @@ export function filesRefused(reason: unknown): boolean {
 /** IDs are supplied only by the server after registration; never parse paths
  * or prose into cards. Metadata reads do not fetch or execute file content. */
 export function ArtifactCards({ ids, voiceNote }: { ids: string[]; /** The message these ids came on, so a door that is not the desktop can still play its voice note. */ voiceNote?: { threadId: string; messageId: string } }) {
-  const { dispatch } = useStore();
-  const desktop = useDesktopSurface(), [artifacts, setArtifacts] = useState<Artifact[]>([]), [error, setError] = useState<string | null>(null), [busy, setBusy] = useState(false);
+  const { state, dispatch } = useStore();
+  const desktop = useDesktopSurface();
+  const [loaded, setLoaded] = useState<{ key: string; artifacts: Artifact[] }>();
+  const [error, setError] = useState<string | null>(null), [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState(false);
   const key = [...new Set(ids.filter(id => /^[a-f0-9-]{36}$/.test(id)))].slice(0, 20).join(",");
   useEffect(() => {
-    setArtifacts([]); setRefused(false);
+    setLoaded(undefined); setRefused(false);
     if (desktop !== true || !key) return;
     const controller = new AbortController(); setError(null);
     void Promise.all(key.split(",").map(id => api(`/api/artifacts/${id}`, { signal: controller.signal }))).then(values => {
-      if (!controller.signal.aborted) setArtifacts(values.map(value => value.artifact as Artifact));
+      if (!controller.signal.aborted) setLoaded({ key, artifacts: values.map(value => value.artifact as Artifact) });
     }).catch(reason => {
       if (controller.signal.aborted) return;
       // A door answered "desktop" for its settings that still may not open
@@ -395,15 +435,18 @@ export function ArtifactCards({ ids, voiceNote }: { ids: string[]; /** The messa
   const native = artifactNativeAction();
   return <div className="mt-3 space-y-2" aria-label="Saved files">
     {error && <p role="alert" className="text-[12px] text-danger">{error}</p>}
-    {artifacts.map(artifact => artifact.producer === "voice-note" && artifact.savedState === "available"
+    {loaded?.key === key && loaded.artifacts.map(artifact => {
+      const start = state.config === null ? undefined : fileDisplayFor(state.bots.find(bot => bot.id === artifact.botId), state.config.features);
+      return artifact.producer === "voice-note" && artifact.savedState === "available"
       ? <VoiceNoteBubble key={artifact.id} artifact={artifact} busy={busy}
           onDownload={() => { void action(() => downloadSavedArtifact(artifact)); }}
           onReveal={native ? () => { void action(() => native(artifact, "reveal")); } : undefined} />
-      : <InlineArtifactCard key={artifact.id} artifact={artifact} busy={busy}
+      : <InlineArtifactCard key={`${artifact.id}:${artifact.sha256}:${artifact.savedState}:${start}`} artifact={artifact} start={start} busy={busy}
       // Open here (F4-T3): the working file this version came from, in the
       // pane beside this chat, named by the identity the server registered.
       onOpenHere={() => dispatch({ type: "workspacePane", action: { type: "open", scope: { botId: artifact.botId, threadId: artifact.threadId }, relativePath: artifact.relativePath, mode: "preview" } })}
       onDownload={() => { void action(() => downloadSavedArtifact(artifact)); }}
-      onNativeAction={native ? (file, operation) => { void action(() => native(file, operation)); } : undefined} />)}
+      onNativeAction={native ? (file, operation) => { void action(() => native(file, operation)); } : undefined} />;
+    })}
   </div>;
 }

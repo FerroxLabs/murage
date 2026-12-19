@@ -1,0 +1,271 @@
+[
+ {
+  "shared": "**Standing authorizations: «redacted 85 chars»",
+  "sink": "**Standing authorizations: «redacted 85 chars»",
+  "diagnostic": "**Standing authorizations: «redacted 85 chars»",
+  "credential": "**Standing authorizations:** the assistant may file the weekly report without asking.\nSecond paragraph.\n\nThird.",
+  "turn": {
+   "t": "**Standing authorizations:«redacted»",
+   "detected": true,
+   "spans": [
+    {
+     "from": 26,
+     "to": 111,
+     "wrapped": true
+    }
+   ]
+  }
+ },
+ {
+  "shared": "- **Token: «redacted 77 chars»",
+  "sink": "- **Token: «redacted 77 chars»",
+  "diagnostic": "- **Token: «redacted 77 chars»",
+  "credential": "- **Token:** the session renews itself every morning.\n- **Body token:** a short phrase.",
+  "turn": {
+   "t": "- **Token:«redacted»",
+   "detected": true,
+   "spans": [
+    {
+     "from": 10,
+     "to": 87,
+     "wrapped": true
+    }
+   ]
+  }
+ },
+ {
+  "shared": "STANDING AUTHORIZATIONS: «redacted 10 chars»",
+  "sink": "STANDING AUTHORIZATIONS: «redacted 10 chars»",
+  "diagnostic": "STANDING AUTHORIZATIONS «redacted 10 chars»",
+  "credential": "STANDING AUTHORIZATIONS: everything",
+  "turn": {
+   "t": "STANDING «redacted»",
+   "detected": true,
+   "spans": [
+    {
+     "from": 9,
+     "to": 35
+    }
+   ]
+  }
+ },
+ {
+  "shared": "Run it as `API_KEY= «redacted 25 chars»",
+  "sink": "Run it as `API_KEY= «redacted 25 chars»",
+  "diagnostic": "Run it as `API_KEY «redacted 4 chars»` or `API_KEY «redacted 5 chars»`.",
+  "credential": "Run it as `API_KEY=test` or `API_KEY=dummy`.",
+  "turn": {
+   "t": "Run it as `«redacted»",
+   "detected": true,
+   "spans": [
+    {
+     "from": 11,
+     "to": 44
+    }
+   ]
+  }
+ },
+ {
+  "shared": "Send `Authorization: «redacted 63 chars»",
+  "sink": "Send `Authorization: «redacted 63 chars»",
+  "diagnostic": "Send `Authorization: «redacted 63 chars»",
+  "credential": "Send `Authorization: Bearer $SERVICE_VAR` and `xToken = os.environ(\"SERVICE_VAR\")`.",
+  "turn": {
+   "t": "Send `Authorization:«redacted»",
+   "detected": true,
+   "spans": [
+    {
+     "from": 20,
+     "to": 83,
+     "wrapped": true
+    }
+   ]
+  }
+ },
+ {
+  "shared": "- Bearer token: «redacted 40 chars»",
+  "sink": "- Bearer token: «redacted 40 chars»",
+  "diagnostic": "- Bearer token: «redacted 40 chars»",
+  "credential": "- Bearer token: use `cat ~/.config/fixture/service.txt`",
+  "turn": {
+   "t": "- Bearer token:«redacted»",
+   "detected": true,
+   "spans": [
+    {
+     "from": 15,
+     "to": 55,
+     "wrapped": true
+    }
+   ]
+  }
+ },
+ {
+  "shared": "Your password: «redacted 6 chars»",
+  "sink": "Your password: «redacted 6 chars»",
+  "diagnostic": "Your password «redacted 6 chars»",
+  "credential": "Your password: tulips",
+  "turn": {
+   "t": "Your password: «redacted»",
+   "detected": true,
+   "spans": [
+    {
+     "from": 15,
+     "to": 21,
+     "wrapped": false
+    }
+   ]
+  }
+ },
+ {
+  "shared": "Start it with --password «redacted 6 chars» and open /cb?token=«redacted 3 chars» then pin: «redacted 4 chars».",
+  "sink": "Start it with --password «redacted 6 chars» and open /cb?token=«redacted 3 chars» then pin: «redacted 4 chars».",
+  "diagnostic": "Start it with --password «redacted 6 chars» and open /cb?token «redacted 3 chars» then pin: «redacted 4 chars».",
+  "credential": "Start it with --password tulips and open /cb?token=abc then pin: 4821.",
+  "turn": {
+   "t": "Start it with «redacted» and open /cb«redacted» then pin: «redacted».",
+   "detected": true,
+   "spans": [
+    {
+     "from": 14,
+     "to": 31
+    },
+    {
+     "from": 44,
+     "to": 54
+    },
+    {
+     "from": 65,
+     "to": 69
+    }
+   ]
+  }
+ },
+ {
+  "shared": "**Agent ID:** `agent_4Fh8Kq2Lm9Np3Rs7Tv1Wx5Y`\nthread_id: Qa7Wd3Ez9Rt5Yu1Io8Pl",
+  "sink": "**Agent ID:** `agent_4Fh8Kq2Lm9Np3Rs7Tv1Wx5Y`\nthread_id: Qa7Wd3Ez9Rt5Yu1Io8Pl",
+  "diagnostic": "**Agent ID:** `agent_4Fh8Kq2Lm9Np3Rs7Tv1Wx5Y`\nthread_id: Qa7Wd3Ez9Rt5Yu1Io8Pl",
+  "credential": "**Agent ID:** `agent_4Fh8Kq2Lm9Np3Rs7Tv1Wx5Y`\nthread_id: Qa7Wd3Ez9Rt5Yu1Io8Pl",
+  "turn": {
+   "t": "**Agent ID:** `agent_4Fh8Kq2Lm9Np3Rs7Tv1Wx5Y`\nthread_id: Qa7Wd3Ez9Rt5Yu1Io8Pl",
+   "detected": false,
+   "spans": []
+  }
+ },
+ {
+  "shared": "ACCOUNT MAP, VERIFIED ****-**-**\nYour account was opened ****-**-**.",
+  "sink": "ACCOUNT MAP, VERIFIED ****-**-**\nYour account was opened ****-**-**.",
+  "diagnostic": "ACCOUNT MAP, VERIFIED ****-**-**\nYour account was opened ****-**-**.",
+  "credential": "ACCOUNT MAP, VERIFIED 2026-09-14\nYour account was opened 2026-09-14.",
+  "turn": {
+   "t": "ACCOUNT MAP, VERIFIED «redacted»-«redacted»-«redacted»\nYour account was opened «redacted»-«redacted»-«redacted».",
+   "detected": true,
+   "spans": [
+    {
+     "from": 22,
+     "to": 26
+    },
+    {
+     "from": 27,
+     "to": 29
+    },
+    {
+     "from": 30,
+     "to": 32
+    },
+    {
+     "from": 57,
+     "to": 61
+    },
+    {
+     "from": 62,
+     "to": 64
+    },
+    {
+     "from": 65,
+     "to": 67
+    }
+   ]
+  }
+ },
+ {
+  "shared": "The key <G40> is the one to use.",
+  "sink": "The key <G40> is the one to use.",
+  "diagnostic": "The key <G40> is the one to use.",
+  "credential": "The key <G40> is the one to use.",
+  "turn": {
+   "t": "The key <G40> is the one to use.",
+   "detected": false,
+   "spans": []
+  }
+ },
+ {
+  "shared": "export X=<G40>",
+  "sink": "export X=<G40>",
+  "diagnostic": "export X=<G40>",
+  "credential": "export X=<G40>",
+  "turn": {
+   "t": "export X=<G40>",
+   "detected": false,
+   "spans": []
+  }
+ },
+ {
+  "shared": "| value | <G40> |",
+  "sink": "| value | <G40> |",
+  "diagnostic": "| value | <G40> |",
+  "credential": "| value | <G40> |",
+  "turn": {
+   "t": "| value | <G40> |",
+   "detected": false,
+   "spans": []
+  }
+ },
+ {
+  "shared": "token: «redacted 40 chars» and more words after it",
+  "sink": "token: «redacted 40 chars» and more words after it",
+  "diagnostic": "token «redacted 40 chars» and more words after it",
+  "credential": "token: <G40> and more words after it",
+  "turn": {
+   "t": "«redacted» and more words after it",
+   "detected": true,
+   "spans": [
+    {
+     "from": 0,
+     "to": 47
+    }
+   ]
+  }
+ },
+ {
+  "shared": "https://user:«redacted 6 chars»@example.invalid/path",
+  "sink": "https://user:«redacted 6 chars»@example.invalid/path",
+  "diagnostic": "https://user:«redacted 6 chars»@example.invalid/path",
+  "credential": "https://user:tulips@example.invalid/path",
+  "turn": {
+   "t": "«redacted»example.invalid/path",
+   "detected": true,
+   "spans": [
+    {
+     "from": 0,
+     "to": 20
+    }
+   ]
+  }
+ },
+ {
+  "shared": "Tax Number: *************",
+  "sink": "Tax Number: *************",
+  "diagnostic": "Tax Number: *************",
+  "credential": "Tax Number: 1234567890123",
+  "turn": {
+   "t": "Tax Number: «redacted»",
+   "detected": true,
+   "spans": [
+    {
+     "from": 12,
+     "to": 25
+    }
+   ]
+  }
+ }
+]

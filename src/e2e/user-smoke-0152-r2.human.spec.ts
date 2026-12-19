@@ -327,6 +327,7 @@ test.beforeAll(async () => {
   if (!LOCAL_SERVER) ({ server: llama } = await fakeLlamaServer());
   await startHarness();
   try {
+    await api("/api/config", "PATCH", { features: { fileDisplay: "full" } });
     vite = await createServer({ configFile: false, root: ROOT, envFile: false, cacheDir: join(DATA_DIR, "vite-cache"), resolve: { alias: { "@": join(ROOT, "src") } },
       plugins: [react(), tailwindcss()], server: { host: "127.0.0.1", port: UI_PORT, strictPort: true, watch: null, hmr: false, proxy: { "/api": { target: HARNESS_URL } } } });
     await vite.listen();
@@ -486,7 +487,7 @@ test("07 regression sweep: create bot, fake turn, Claude question card, pane Mar
   await expect.poll(() => busy(bot), { timeout: 30_000 }).toBe(false);
   const reportCard = page.locator("main [data-artifact-id]").filter({ hasText: "sweep-report.md" }).first();
   await expect(reportCard).toBeVisible({ timeout: 30_000 });
-  await reportCard.getByRole("button", { name: "Open the working file outputs/sweep-report.md here" }).click();
+  await reportCard.locator('[data-pane-action="open-here"]').and(page.getByRole("button", { name: "Open", exact: true })).click();
   await expect(pane(page)).toBeVisible();
   await page.getByTestId("workspace-document-edit").click();
   await page.getByRole("button", { name: "Markdown text", exact: true }).click();
@@ -720,7 +721,7 @@ test("01 INLINE1: saved-file cards show image, audio, video, bounded Markdown wi
   await inline.getByText(/SMOKE2_TAIL_SENTENCE/).scrollIntoViewIfNeeded();
   await shot(page, "01g-inline-markdown-show-more");
   await expect(filesDialog(page)).toHaveCount(0);
-  await md.getByRole("button", { name: "Open the working file outputs/quarterly-report.md here" }).click();
+  await md.locator('[data-pane-action="open-here"]').and(page.getByRole("button", { name: "Open", exact: true })).click();
   await expect(pane(page)).toBeVisible();
   await expect(page.getByTestId("workspace-markdown-preview")).toContainText("SMOKE2_HEAD_SENTENCE");
   await shot(page, "01h-inline-markdown-open-here-pane");
@@ -745,13 +746,19 @@ test("01 INLINE1: saved-file cards show image, audio, video, bounded Markdown wi
   const pdf = cardFor("deck.pdf");
   await pdf.scrollIntoViewIfNeeded();
   await expect(pdf.locator("[data-artifact-inline]")).toHaveCount(0);
+  await expect(pdf.getByRole("button", { name: "Open", exact: true })).toBeVisible();
+  await pdf.locator("summary").click();
   await expect(pdf.getByRole("button", { name: "Download", exact: true })).toBeVisible();
   await shot(page, "01l-inline-pdf-buttons", { clip: pdf });
 
   // Never bounces to Files for these kinds: no card offers a Preview button
   // (the open workspace pane's own Preview/Edit toggle is not a card action).
   await expect(cards.getByRole("button", { name: "Preview", exact: true })).toHaveCount(0);
-  await expect(cards.getByRole("button", { name: /^Open the working file .+ here$/ })).toHaveCount(haveMp4 ? 8 : 7);
+  await expect(cards.locator('[data-pane-action="open-here"]')).toHaveCount(haveMp4 ? 8 : 7);
+  const open = page.getByRole("button", { name: "Open", exact: true });
+  for (const card of await cards.all()) {
+    await expect(card.locator('[data-pane-action="open-here"]').and(open)).toBeVisible();
+  }
   await expect(filesDialog(page)).toHaveCount(0);
   expect(downloads).toEqual([]);
 });
@@ -772,7 +779,7 @@ test("04 RED2C: a turn whose own memory capture rolls the thread checkpoint is n
   try {
     // The thread's current checkpoint is its family head. Each roll publishes a new record (id family:sequence, version 1) and moves
     // the head; the record it replaces is retained, still active, for the citations it backs (63b6d99a11, consolidate.ts).
-    const checkpoint = () => db.prepare("SELECT h.sequence,r.id,r.version,r.state FROM memory_checkpoint_heads h JOIN memory_scopes s ON s.id=h.scope_id JOIN memory_records r ON r.id=h.record_id AND r.version=h.record_version WHERE h.state='active' AND s.kind='conversation' AND s.owner_key=?").get(bot.threadId) as { sequence: number; id: string; version: number; state: string } | undefined;
+    const checkpoint = () => db.prepare("SELECT h.sequence,r.id,r.version,r.state,r.text FROM memory_checkpoint_heads h JOIN memory_scopes s ON s.id=h.scope_id JOIN memory_records r ON r.id=h.record_id AND r.version=h.record_version WHERE h.state='active' AND s.kind='conversation' AND s.owner_key=?").get(bot.threadId) as { sequence: number; text: string; id: string; version: number; state: string } | undefined;
     const pendingJobs = () => Number((db.prepare("SELECT count(*) AS n FROM memory_jobs WHERE status NOT IN ('complete','cancelled','failed')").get() as { n: number }).n);
     note(`memory mode: ${(await api("/api/memory/status")).mode}`);
     await openApp(page);
@@ -783,19 +790,25 @@ test("04 RED2C: a turn whose own memory capture rolls the thread checkpoint is n
     await expect.poll(() => busy(bot), { timeout: 30_000 }).toBe(false);
     await expect.poll(() => checkpoint()?.state, { timeout: 30_000 }).toBe("active");
     await expect.poll(() => pendingJobs(), { timeout: 30_000 }).toBe(0);
+    await expect.poll(() => db.prepare("SELECT 1 FROM memory_scope_bindings WHERE subject_type='system' AND subject_id='checkpoint-pending' AND json_extract(intent,'$.threadId')=? LIMIT 1").get(bot.threadId), { timeout: 30_000 }).toBeUndefined();
     const selected = checkpoint()!;
     await shot(page, "04a-revoked-context-first-turn");
 
     rmSync(gate, { force: true }); rmSync(`${gate}.waiting`, { force: true });
     const workspace = await workspaceOf(bot);
-    await say(page, bot.name, "Second turn: this one's own capture rolls the checkpoint.");
+    const second = "Second turn: this one's own capture rolls the checkpoint.";
+    await say(page, bot.name, second);
     await expect.poll(() => existsSync(`${gate}.waiting`), { timeout: 20_000 }).toBe(true);
-    await expect.poll(() => checkpoint()?.sequence, { timeout: 30_000 }).toBeGreaterThan(selected.sequence);
-    const rolled = checkpoint()!;
-    const retained = db.prepare("SELECT state FROM memory_records WHERE id=? AND version=?").get(selected.id, selected.version) as { state: string };
-    note(`checkpoint head ${selected.sequence} (${selected.id}) → ${rolled.sequence} (${rolled.id}); the replaced record is ${retained.state} (turn held at the engine handshake)`);
-    expect(rolled.id).not.toBe(selected.id);
-    expect(rolled.state).toBe("active");
+    // A held send is captured, but its words cannot enter the checkpoint until submission settles.
+    const capture = () => db.prepare(`SELECT j.status, p.record_id AS publication, b.subject_id AS debt
+      FROM memory_jobs j JOIN memory_sources s ON s.id=j.source_id AND s.revision=j.source_revision
+      JOIN memory_source_versions v ON v.source_id=s.id AND v.revision=s.revision
+      LEFT JOIN memory_checkpoint_publications p ON p.job_id=j.id
+      LEFT JOIN memory_scope_bindings b ON b.id='checkpoint-debt:'||j.id
+      WHERE j.stage='capture' AND s.thread_id=? AND json_extract(v.payload,'$.text')=?`).get(bot.threadId, second);
+    await expect.poll(capture, { timeout: 30_000 }).toMatchObject({ status: "complete", publication: null, debt: "checkpoint-disposition" });
+    expect(checkpoint()).toEqual(selected);
+    expect(selected.text).not.toContain(second);
     // The engine's shell writes a note during the held turn (fixture stand-in).
     mkdirSync(join(workspace, "outputs"), { recursive: true });
     writeFileSync(join(workspace, "outputs", "roll-notes.md"), "# Roll notes\n\nWritten during the held turn.\n");
@@ -815,7 +828,7 @@ test("04 RED2C: a turn whose own memory capture rolls the thread checkpoint is n
     // The owner saves a workspace file straight away.
     const card = page.locator("main [data-artifact-id]").filter({ hasText: "roll-notes.md" }).first();
     await expect(card).toBeVisible({ timeout: 30_000 });
-    await card.getByRole("button", { name: "Open the working file outputs/roll-notes.md here" }).click();
+    await card.locator('[data-pane-action="open-here"]').and(page.getByRole("button", { name: "Open", exact: true })).click();
     await expect(pane(page)).toBeVisible();
     await page.getByTestId("workspace-document-edit").click();
     await page.getByRole("button", { name: "Markdown text", exact: true }).click();
@@ -827,6 +840,15 @@ test("04 RED2C: a turn whose own memory capture rolls the thread checkpoint is n
     note(`write responses: ${JSON.stringify(saves)}`);
     expect(saves.filter((s) => s.status === 423)).toEqual([]);
     await shot(page, "04d-revoked-context-owner-save-no-423");
+
+    await expect.poll(capture, { timeout: 30_000 }).toMatchObject({ publication: expect.any(String), debt: null });
+    await expect.poll(() => checkpoint()?.text, { timeout: 30_000 }).toContain(second);
+    const rolled = checkpoint()!;
+    expect(rolled.sequence).toBeGreaterThan(selected.sequence);
+    expect(rolled.id).not.toBe(selected.id);
+    expect(rolled.state).toBe("active");
+    expect(db.prepare("SELECT state,text FROM memory_records WHERE id=? AND version=?").get(selected.id, selected.version)).toMatchObject({ state: "active", text: selected.text });
+    note(`checkpoint head ${selected.sequence} → ${rolled.sequence} after submission; the previous record remains active`);
   } finally { writeFileSync(gate, ""); db.close(); }
 });
 

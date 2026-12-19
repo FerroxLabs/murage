@@ -142,7 +142,8 @@ async function createBot(ctx: B34AdapterContext, name: string, model: string): P
   const made = await ctx.setup(null, "POST", "/api/bots", { name, section: "B34Fixture", modelSelection: { instanceId: "verification", model } }, 201);
   const bot = made.body?.bot as Bot | undefined;
   if (!bot || typeof bot.id !== "string" || typeof bot.threadId !== "string") throw new Error("bot create returned no bot");
-  await ctx.setup(null, "PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false }, 200);
+  // Automatic permissions would turn the evaluated skill into an outbound suggestion.
+  await ctx.setup(null, "PATCH", `/api/bots/${bot.id}`, { autoApprove: false, computer: "off", browser: false, composio: false }, 200);
   return bot;
 }
 /** A new task is prepended and becomes the bot's active thread (store.ts:2092-2104). */
@@ -401,11 +402,13 @@ async function runQ14(ctx: B34AdapterContext): Promise<AdapterArtifactsFor<"Q14"
 
   // B2. The owner approves the exact card.
   const page = await get(ctx, `/api/threads/${botA.threadId}/messages?limit=50`, "thread-messages");
-  const card = (Array.isArray(page?.messages) ? page.messages : []).map((message: Json) => message?.card).find((item: Json) => item?.skillRequest?.name === skillName && !item.answered && !item.dismissed);
-  const requestId = card?.requestId, reviewedSha = card?.skillRequest?.sha256;
-  if (typeof requestId !== "string" || typeof reviewedSha !== "string") gate(ctx, "q14-skill-learned-through-owner-card", false, `${stageDetail}; approval card missing`);
+  const cards = (Array.isArray(page?.messages) ? page.messages : []).map((message: Json) => message?.card)
+    .filter((item: Json) => item?.skillRequest?.name === skillName && !item.answered && !item.dismissed && !item.expired);
+  const requestHandle = cards[0]?.requestHandle, reviewedSha = cards[0]?.skillRequest?.sha256;
   const cardShaIsOriginal = reviewedSha === sha256(skillOriginal);
-  await named(ctx, "q14-skill-owner-approves-card", "POST", `/api/bots/${botA.id}/respond`, { threadId: botA.threadId, requestId, behavior: "allow", reviewedSha256: reviewedSha },
+  if (cards.length !== 1 || typeof requestHandle !== "string" || !requestHandle || !cardShaIsOriginal)
+    gate(ctx, "q14-skill-learned-through-owner-card", false, `${stageDetail}; open cards ${cards.length}; handle ${flag(Boolean(requestHandle))}; original digest ${flag(cardShaIsOriginal)}`);
+  await named(ctx, "q14-skill-owner-approves-card", "POST", `/api/bots/${botA.id}/respond`, { threadId: botA.threadId, requestHandle, action: "allow", reviewedSha256: reviewedSha },
     body => ({ ok: body?.outcome === "allowed-once" && cardShaIsOriginal, note: `outcome ${code(body?.outcome)}; card sha is the staged SKILL.md ${flag(cardShaIsOriginal)}` }));
   await ctx.settled("bot", botA.id);
 

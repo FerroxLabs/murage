@@ -26,6 +26,7 @@ import {
   verifyRelease,
 } from "./release-digests.mjs";
 import { safeWipeSync } from "../server/testing/safe-wipe.mjs";
+import { custodyResponses, writeReceipts } from "./release-canary/receipts-fixture.mjs";
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 // Digest behavior is qualified independently of Signal evidence. Stub only in
@@ -33,10 +34,13 @@ const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const guardFixture = mkdtempSync(join(tmpdir(), "murage-digest-guard-module-"));
 after(() => safeWipeSync(guardFixture));
 copyFileSync(join(ROOT, "scripts/release-guard.mjs"), join(guardFixture, "release-guard.mjs"));
+copyFileSync(join(ROOT, "scripts/release-ci-gate.mjs"), join(guardFixture, "release-ci-gate.mjs"));
 writeFileSync(join(guardFixture, "signal-release-prerequisites.mjs"), "export function assertSignalReleaseReady() {}\n");
 const { compareDraftAssets, publishDraft, stagedDigests, uploadDraft } = await import(pathToFileURL(join(guardFixture, "release-guard.mjs")));
 
 const VERSION = "1.2.3";
+const CI_ENV = { GITHUB_REPOSITORY: "fixture/release", SHA: "c".repeat(40) };
+const CI = custodyResponses(CI_ENV.GITHUB_REPOSITORY, CI_ENV.SHA);
 const FILES = { "Murage-1.2.3-arm64.dmg": "signed mac bytes", "latest-mac.yml": "feed bytes" };
 const sha256 = (text) => `sha256:${createHash("sha256").update(text).digest("hex")}`;
 
@@ -71,11 +75,16 @@ function github(views, { published = false, immutable = false } = {}) {
   const calls = [];
   let reads = 0;
   let patched = false;
+  let prerelease = false;
   const run = (command, args) => {
     calls.push([command, ...args]);
+    const ciEndpoint = args.find(arg => arg in CI);
+    if (ciEndpoint) return { status: 0, stdout: CI[ciEndpoint] };
     const method = args[args.indexOf("--method") + 1];
     if (method === "PATCH") {
       patched = true;
+      // GitHub stores what the PATCH sends: rings B6 publishes as a prerelease and confirms it.
+      prerelease = args.includes("prerelease=true");
       return { status: 0, stdout: "{}" };
     }
     if (method === "POST") return { status: 0, stdout: "{}" };
@@ -83,7 +92,7 @@ function github(views, { published = false, immutable = false } = {}) {
     if (endpoint === "repos/FerroxLabs/murage-releases") return http({ permissions: { push: true } });
     const assets = views[Math.min(reads, views.length - 1)];
     if (endpoint.endsWith("/releases/7")) reads += 1;
-    return http({ id: 7, tag_name: `v${VERSION}`, draft: !(published || patched), immutable, assets });
+    return http({ id: 7, tag_name: `v${VERSION}`, draft: !(published || patched), prerelease, immutable, assets });
   };
   return {
     run,
@@ -106,7 +115,7 @@ describe("digest hold before publication", () => {
       if (args.includes("GET")) writeFileSync(join(dir, "latest-mac.yml"), "replaced feed");
       return gh.run(command, args);
     };
-    assert.throws(() => publishDraft(VERSION, 7, dir, run), /refusing to publish/);
+    assert.throws(() => publishDraft(VERSION, 7, dir, run, undefined, CI_ENV), /refusing to publish/);
     assert.deepEqual(gh.patches(), []);
   }));
 
@@ -134,7 +143,7 @@ describe("digest hold before publication", () => {
       assert.deepEqual(sleeps, Array(DEFAULT_DIGEST_POLL_ATTEMPTS).fill(DEFAULT_DIGEST_POLL_INTERVAL_MS));
       assert.equal(gh.gets().length, DEFAULT_DIGEST_POLL_ATTEMPTS + 1);
 
-      assert.throws(() => publishDraft(VERSION, 7, dir, gh.run), /holding publication/);
+      assert.throws(() => publishDraft(VERSION, 7, dir, gh.run, undefined, CI_ENV), /holding publication/);
       assert.throws(() => publishDraft(VERSION, 7, undefined, gh.run), /holding publication/);
       assert.deepEqual(gh.patches(), []);
       assert.deepEqual(gh.posts(), []);
@@ -147,7 +156,7 @@ describe("digest hold before publication", () => {
     const result = await verifyRelease({ version: VERSION, releaseId: "7", assetsDir: dir, run: gh.run, sleep });
     assert.deepEqual(result, { assets: 2, polls: 1 });
     assert.deepEqual(sleeps, [DEFAULT_DIGEST_POLL_INTERVAL_MS]);
-    publishDraft(VERSION, 7, dir, gh.run);
+    publishDraft(VERSION, 7, dir, gh.run, undefined, CI_ENV);
     assert.equal(gh.patches().length, 1);
   }));
 
@@ -170,7 +179,7 @@ describe("digest hold before publication", () => {
         (error) => !(error instanceof DigestHold) && /digest mismatch: latest-mac\.yml/.test(error.message),
       );
       assert.deepEqual(sleeps, []);
-      assert.throws(() => publishDraft(VERSION, 7, dir, gh.run), /refusing to publish/);
+      assert.throws(() => publishDraft(VERSION, 7, dir, gh.run, undefined, CI_ENV), /refusing to publish/);
       assert.deepEqual(gh.patches(), []);
     }
   }));
@@ -201,7 +210,7 @@ describe("digest hold before publication", () => {
         verifyRelease({ version: VERSION, releaseId: "7", assetsDir: dir, run: gh.run, sleep: async () => {} }),
         /published or immutable/,
       );
-      assert.throws(() => publishDraft(VERSION, 7, dir, gh.run), /published or immutable/);
+      assert.throws(() => publishDraft(VERSION, 7, dir, gh.run, undefined, CI_ENV), /published or immutable/);
       assert.deepEqual(gh.patches(), []);
     }
   }));
@@ -240,14 +249,18 @@ describe("release workflow wiring", () => {
   const steps = release.jobs.assemble.steps;
   const uploadIndex = steps.findIndex((step) => step.id === "upload");
   const proofIndex = steps.findIndex((step) => step.name === "Prove the draft holds the exact staged bytes");
-  const publishIndex = steps.findIndex((step) => String(step.name).startsWith("Publish"));
+  // PUBLISH LOCK: the Publish step lives in the approval-gated `publish` job, which needs assemble (and so its proof).
+  const publishStep = release.jobs.publish.steps.find((step) => String(step.name).startsWith("Publish"));
 
   const GH_DOUBLE = `#!${process.execPath}
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 const args = process.argv.slice(2);
 appendFileSync(process.env.CALLS, JSON.stringify(args) + "\\n");
+const ci = ${JSON.stringify(CI)};
+const ciEndpoint = args.find(arg => arg in ci);
+if (ciEndpoint) { process.stdout.write(ci[ciEndpoint]); process.exit(0); }
 const method = args[args.indexOf("--method") + 1];
-if (method === "PATCH") { writeFileSync(process.env.PUBLISHED, "1"); process.exit(0); }
+if (method === "PATCH") { writeFileSync(process.env.PUBLISHED, process.argv.includes("prerelease=true") ? "prerelease" : "1"); process.exit(0); }
 if (method !== "GET") process.exit(1);
 const endpoint = args.at(-1);
 let body;
@@ -257,6 +270,7 @@ else {
   const reads = existsSync(process.env.READS) ? Number(readFileSync(process.env.READS, "utf8")) : 0;
   writeFileSync(process.env.READS, String(reads + 1));
   body = { id: 7, tag_name: "v${VERSION}", draft: !existsSync(process.env.PUBLISHED), immutable: false,
+    prerelease: existsSync(process.env.PUBLISHED) && readFileSync(process.env.PUBLISHED, "utf8") === "prerelease",
     assets: views[Math.min(reads, views.length - 1)] };
 }
 process.stdout.write("HTTP/2.0 200 OK\\r\\nContent-Type: application/json\\r\\n\\r\\n" + JSON.stringify(body));
@@ -265,11 +279,11 @@ process.stdout.write("HTTP/2.0 200 OK\\r\\nContent-Type: application/json\\r\\n\
   /** Run the proof step, then the publish step only when the proof succeeded
    *  (GitHub's default success() gate), unless `forcePublish` simulates a
    *  bypassed gate. */
-  function runAssembleTail(views, { forcePublish = false } = {}) {
+  function runAssembleTail(views, { forcePublish = false, receipts = true } = {}) {
     const dir = mkdtempSync(join(tmpdir(), "murage-release-tail-"));
     try {
       for (const sub of ["bin", "scripts", "assets"]) mkdirSync(join(dir, sub));
-      for (const script of ["release-guard.mjs", "release-digests.mjs"]) {
+      for (const script of ["release-guard.mjs", "release-ci-gate.mjs", "release-digests.mjs"]) {
         copyFileSync(join(ROOT, "scripts", script), join(dir, "scripts", script));
       }
       writeFileSync(join(dir, "scripts/signal-release-prerequisites.mjs"), "export function assertSignalReleaseReady() {}\n");
@@ -278,13 +292,18 @@ process.stdout.write("HTTP/2.0 200 OK\\r\\nContent-Type: application/json\\r\\n\
       // qualification-asset exclusion and then compares the draft against the local staged bytes;
       // no SAC promotion double is supplied, so a guard that still asked for one fails here.
       copyFileSync(join(ROOT, "scripts/qualsign-release-exclusion.mjs"), join(dir, "scripts/qualsign-release-exclusion.mjs"));
+      mkdirSync(join(dir, "scripts/release-canary"));
+      copyFileSync(join(ROOT, "scripts/release-canary/real-engine-receipts.mjs"), join(dir, "scripts/release-canary/real-engine-receipts.mjs"));
       mkdirSync(join(dir, "infra/windows-signing/qualsign"), { recursive: true });
       copyFileSync(join(ROOT, "infra/windows-signing/qualsign/refused-sha256.txt"), join(dir, "infra/windows-signing/qualsign/refused-sha256.txt"));
       for (const [name, body] of Object.entries(FILES)) writeFileSync(join(dir, "assets", name), body);
+      const [packageName, packageBytes] = Object.entries(FILES)[0];
+      if (receipts) writeReceipts(join(dir, "real-engine-receipts"), { sha: CI_ENV.SHA, packageName, packageBytes });
       writeFileSync(join(dir, "views.json"), JSON.stringify(views));
       writeFileSync(join(dir, "calls"), "");
       writeFileSync(join(dir, "bin", "gh"), GH_DOUBLE, { mode: 0o755 });
       const env = {
+        ...CI_ENV,
         PATH: `${join(dir, "bin")}:${dirname(process.execPath)}:/usr/bin:/bin`,
         GH_TOKEN: "test-only-not-a-token",
         VERSION,
@@ -300,7 +319,7 @@ process.stdout.write("HTTP/2.0 200 OK\\r\\nContent-Type: application/json\\r\\n\
         cwd: dir, env, encoding: "utf8", timeout: 30_000,
       });
       const proof = exec(steps[proofIndex]);
-      const publish = proof.status === 0 || forcePublish ? exec(steps[publishIndex]) : null;
+      const publish = proof.status === 0 || forcePublish ? exec(publishStep) : null;
       const calls = readFileSync(join(dir, "calls"), "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
       return { calls, proof, publish };
     } finally {
@@ -310,13 +329,19 @@ process.stdout.write("HTTP/2.0 200 OK\\r\\nContent-Type: application/json\\r\\n\
 
   it("proves digests after upload and before a publish step that cannot bypass the proof", () => {
     assert.ok(uploadIndex >= 0 && proofIndex > uploadIndex, "proof runs after upload");
-    assert.ok(publishIndex > proofIndex, "publish runs after the proof");
+    assert.ok(publishStep, "publish step exists");
+    assert.ok(!steps.some((step) => String(step.name).startsWith("Publish")), "assemble holds no publish step");
+    assert.deepEqual(release.jobs.publish.needs, ["prepare", "assemble"], "publish runs only after assemble and its proof");
+    assert.equal(release.jobs.publish["continue-on-error"], undefined);
+    assert.doesNotMatch(String(release.jobs.publish.if), /always\(\)|failure\(\)|cancelled\(\)/);
     assert.equal(steps[proofIndex].run.trim(), 'node scripts/release-guard.mjs verify-digests');
     assert.equal(steps[proofIndex]["continue-on-error"], undefined);
     assert.equal(release.jobs.assemble["continue-on-error"], undefined);
     // No always()/failure()/cancelled(): a failed proof leaves Publish skipped.
-    assert.equal(steps[publishIndex].if, "${{ inputs.publish }}");
-    assert.match(steps[publishIndex].run, /node scripts\/release-guard\.mjs publish-prepared/);
+    // Rings B7: a ring_op run never publishes (release.yml prepare refuses publish with ring_op as well).
+    assert.equal(publishStep.if, undefined);
+    assert.match(release.jobs.publish.if, /^inputs\.publish && needs\.prepare\.outputs\.ring_op == ''/);
+    assert.match(publishStep.run, /node scripts\/release-guard\.mjs publish-prepared/);
   });
 
   it("fails the checked-in proof step on a null digest so the release is never published", () => {
@@ -341,6 +366,15 @@ process.stdout.write("HTTP/2.0 200 OK\\r\\nContent-Type: application/json\\r\\n\
     assert.match(proof.stderr, /digest mismatch: latest-mac\.yml/);
     assert.equal(publish, null);
     assert.equal(calls.length, 1);
+  });
+
+  it("keeps a digest-verified draft private without engine receipts", () => {
+    const { calls, proof, publish } = runAssembleTail([draftAssets()], { receipts: false });
+    assert.equal(proof.status, 0, proof.stderr);
+    assert.match(proof.stdout, /all digest-verified/);
+    assert.deepEqual(calls.filter((call) => call.includes("PATCH")), []);
+    assert.notEqual(publish.status, 0);
+    assert.match(publish.stderr, /REAL-ENGINE RECEIPTS: receipts unreadable/);
   });
 
   it("verifies complete digests and publishes exactly once", () => {

@@ -72,4 +72,72 @@ entries:
     verified: 1.0.19
     since: 1.0.19
     internal: 1.0.19 "Review the whole change". Restart persistence rests on pendingRevision living on the stored bot record (store.ts); a restart test was not run for this entry. Approve all eligibility is the server's bulk stamp (shared/approve-all-counts.ts).
+
+  - id: settings.whats-new
+    name: Find What's new
+    status: can
+    questions:
+      - Where do I find what's new in this version?
+      - Show What's new again
+      - What changed in this update?
+    answer: >
+      After an update Murage shows What's new once. To see it again, open the menu under your name at the bottom
+      of the sidebar and choose What's new, or open Settings, then About & help. Read the full release notes opens
+      the notes for the release.
+    limits: >
+      Desktop app, and only when the current version has a What's new page.
+    settings_path: Settings → About & help
+    platforms: [mac, windows, linux]
+    engines: [all]
+    anchors:
+      - 'file:src/locales/en.json#"settings.about.whatsNewTitle": "What''s new"'
+    verified: 1.0.24
+    since: 1.0.24
+    doc: features/whats-new-and-tray#what-s-new
+    internal: Q1024-CONCIERGE row 21. The answer pointed at the 0.1.61 changelog.
+
+  - id: settings.needs-you
+    name: The Needs you list
+    status: can
+    questions:
+      - What is the Needs you list in the sidebar?
+      - What does Needs you mean?
+      - Where do I answer a bot's approval or question?
+    answer: >
+      Needs you lists everything waiting for your answer: one row per approval or question from a bot. Answer
+      in place with Approve, Allow once or Deny, or use Approve all for the stack. The menu-bar or tray icon
+      shows the same list, and See all in Inbox opens the full Inbox.
+    limits: >
+      Sensitive approvals open the full card in the app instead of a small menu.
+    platforms: [mac, windows, linux]
+    engines: [all]
+    anchors:
+      - 'file:src/locales/en.json#"notifyMe.badgeCount.needsYou": "Needs you"'
+    verified: 1.0.24
+    since: 1.0.24
+    doc: features/whats-new-and-tray#tray-and-menu-bar
+    internal: Q1024-CONCIERGE row 21. No record explained Needs you.
+
+  - id: settings.phone-app
+    name: Set up Murage on your phone
+    status: can
+    questions:
+      - How do I set up Murage on my phone?
+      - Pair the Murage phone app
+      - Use Murage from my phone
+    answer: >
+      Install the Murage phone app. On the computer, open Settings, then Phone and other devices, and press Turn on.
+      Scan the QR code with the phone app or the phone's camera, or type the six digit code, which works once and
+      expires after about two minutes. Tailscale is the recommended way for the phone to reach the computer.
+    limits: >
+      The computer must be on and running Murage. The phone cannot change keys, engines or apps, and can never switch on No limits.
+    settings_path: Settings → Phone and other devices
+    platforms: [mac, windows, linux]
+    engines: [all]
+    anchors:
+      - file:src/components/CompanionSection.tsx#Sign in on another device
+    verified: 1.0.24
+    since: 1.0.24
+    doc: devices/phone-app#pair-a-phone
+    internal: Q1024-CONCIERGE row 21. Phone setup answered only with Telegram, Slack, Discord and WhatsApp.
 retired: []

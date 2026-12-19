@@ -11,6 +11,7 @@ import { resetParkReconcile, resetParkSweep } from "./park.ts";
 import { setMemoryMode } from "./repository.ts";
 import { MemoryWorkerController } from "./worker-controller.ts";
 import type { MemoryWork } from "./worker-protocol.ts";
+import { stopWithFakeTimers } from "./testing/stop-controller.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 
 const slow = vi.hoisted(() => ({ ms: 0 }));
@@ -75,7 +76,7 @@ it("a finished job is published after the handler returns, and stays held until 
   expect(String(database().prepare("SELECT status FROM memory_jobs WHERE id=?").get(work.id)!.status)).toBe("complete");
 });
 
-it("capture waiting behind an index batch wakes when its pacing gap ends", async () => {
+it("a tick claims waiting capture during indexing before the former pacing deadline", async () => {
   appendMessage("thread", { id: "capture-during-index", at: 1, role: "user", kind: "text", text: "Capture must progress while index checks wait" });
   vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout", "setImmediate", "clearImmediate"] });
   try {
@@ -83,12 +84,15 @@ it("capture waiting behind an index batch wakes when its pacing gap ends", async
     state.indexing=true;state.indexDeadline=Date.now()+60_000;state.nextEligibleWorkAt=performance.now()+200;
     controller.start();
     internals.tick();
-    expect(sent).toHaveLength(0);
+    // 918340aea0 removed the pacing condition from the indexing branch; ddbedd44c7 (MAIN-RULING 2026-12-09T10:12:40Z): a capture behind
+    // an index batch is claimed by the next tick (was: nothing sent until nextEligibleWorkAt)
+    expect(sent).toHaveLength(1);
+    expect(internals.work).not.toBeNull();
     await vi.advanceTimersByTimeAsync(250);
     expect(sent).toHaveLength(1);
     expect(internals.indexing).toBe(true);
     expect(internals.work).not.toBeNull();
-  } finally { await controller.stop(); vi.useRealTimers(); }
+  } finally { await stopWithFakeTimers(controller); }
 });
 
 it("an arrival wakes capture even while an independently acknowledged index batch is in flight", async () => {
@@ -104,5 +108,5 @@ it("an arrival wakes capture even while an independently acknowledged index batc
     expect(sent).toHaveLength(1);
     expect(internals.indexing).toBe(true);
     expect(internals.work).not.toBeNull();
-  } finally {await controller.stop();vi.useRealTimers();}
+  } finally {await stopWithFakeTimers(controller);}
 });

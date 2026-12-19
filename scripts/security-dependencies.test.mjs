@@ -52,7 +52,7 @@ it("stages the patched Jimp and ONNX dependency graphs without relaxing range ch
 it("keeps Electron file matching compatible with the patched minimatch and brace expansion", () => {
   const builder = packageRoot("app-builder-lib", packageRoot("electron-builder", resolve(".")));
   const require = createRequire(join(builder, "package.json"));
-  expect(require("minimatch/package.json").version).toBe("11.0.1");
+  expect(require("minimatch/package.json").version).toBe("11.0.10");
   const matcherRequire = createRequire(join(packageRoot("minimatch", builder), "package.json"));
   expect(matcherRequire("brace-expansion/package.json").version).toBe("5.0.12");
   const { FileMatcher } = require("./out/fileMatcher.js");
@@ -63,7 +63,7 @@ it("keeps Electron file matching compatible with the patched minimatch and brace
   expect(patterns[0].match("server/image.png")).toBe(false);
   expect(patterns[1].match("server/test/index.js")).toBe(false);
   const universal = createRequire(join(packageRoot("@electron/universal", builder), "package.json"));
-  expect(universal("minimatch/package.json").version).toBe("11.0.1");
+  expect(universal("minimatch/package.json").version).toBe("11.0.10");
   expect(universal("minimatch").minimatch("native/addon.node", "*.node", { matchBase: true })).toBe(true);
 });
 

@@ -18,6 +18,10 @@ export function expectRulingForPinnedRow(row:any,actual:{approve:string|null;rul
 /** Explicit reviewed deltas to the immutable R13 fixture. No expected value
  * comes from the observed verdict; unlisted rows retain their exact bytes. */
 export function pinnedBaseRulingExpected(row: {id:string;expected:Record<string,unknown>}): Record<string,unknown> {
+ // MAIN-RULING BASE-PARITY R13 (2026-12-11, NOLIMITS-1022 H1 97684216ef): on a turn Full access covers (owner, routine level, the owner's channel)
+ // the unreadable non-wipe text open('/w/README.md').read() runs; the stop line still holds routineStop-129. Guard rows: base-parity.test.ts R13-DELTA.
+ if (new Set(['delegatedOwnerOrigin-15','manualRoutine-39','scheduledRoutine-63','ownerLowerLevels-87','routineKnownCwd-105','routine-153','channel-177']).has(row.id)) return {approve:'auto-approved Bash (full access)',source:'full-access'};
+ if (row.id === 'routineStop-129') return {approve:null,source:'stop-line',rule:'delete',note:'Delete 1 item outside its folder: ~/Documents/x'};
  // MAIN RULING INT-CONFLICT-DEFAULT dd8141d4ed 70e2850380: a configured routine level without stored provenance cannot grant No limits.
  if (new Set(['routineKnownCwd-108','routine-156','routineKnownCwd-whitespace-336','routineKnownCwd-whitespace-337','routine-whitespace-360','routine-whitespace-361']).has(row.id)) return {approve:null,source:'no-grant'};
  // MAIN RULING INT-CONFLICT-DEFAULT dd8141d4ed 70e2850380: these formerly granted unproven routine deletes now retain the exact destructive hold.
@@ -43,4 +47,14 @@ export function pinnedBaseRulingExpected(row: {id:string;expected:Record<string,
  // MAIN RULING INT-CONFLICT-DEFAULT dd8141d4ed 77f5566081: unproven destructive requests remain held.
  if (new Set(['unproven-278']).has(row.id)) return {approve:null,source:'destructive-guard',rule:String.raw`\brm\s+(-[a-z]*\s+)*-[a-z]*[rf]`};
  return row.expected;
+}
+
+/** OVERREACH #6 (MAIN 2026-11-26): the owner's own Full access turn runs a call the immutable row held on one of the three run rules
+ * (unreadable, unknown-target, protected-path). Only that cell changes; every other byte keeps its comparison. */
+export function fullOwnerRunsPinnedRow(row: {bot:any;context:any;id:string;expected:Record<string,unknown>}, actual: {approve:string|null;source?:string;rule?:string}): boolean {
+ const ctx=row.context??{};
+ if(row.bot?.fullAccess!==true||row.bot?.noLimits===true||ctx.fullAccessOrigin!=='owner'||ctx.ownerStarted!==true||ctx.unattended||ctx.automated||ctx.routineLevel||ctx.channelOwner)return false;
+ if(typeof actual.approve!=='string'||actual.source!=='full-access'||actual.rule!=='held=waived')return false;
+ const pin=pinnedBaseRulingExpected(row);
+ return pin.approve===null&&pin.source==='always-ask'&&['unreadable','unknown-target','protected-path'].includes(String(pin.rule));
 }

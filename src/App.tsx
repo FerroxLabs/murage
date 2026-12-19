@@ -1,4 +1,5 @@
 import { ConnectorReconnectDialog } from "@/components/ConnectorReconnectDialog";
+import { ChatListDockSlot } from "@/lib/chat-list-mode";
 import { ReconnectAppsBanner } from "@/components/ReconnectAppsBanner";
 import { settingsOpener } from "@/lib/settings-leave";
 import { LazyOverlay } from "@/components/LazyOverlay";
@@ -6,6 +7,7 @@ import { EngineChatLinkHost } from "@/components/EngineChatLink";
 import { adjacentSidebarBot, sidebarBotOrder, sidebarCycleDirection } from "@/lib/sidebar-layout";
 import { loadSectionOrder } from "@/lib/sidebar-preferences";
 import { imeComposing } from "@/lib/composer-enter";
+import { NARROW_MEDIA_QUERY } from "@/lib/media-query";
 import { Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Loader2 } from "lucide-react";
 import { api, StoreProvider, useStore } from "@/state/store";
@@ -13,22 +15,22 @@ import { CallOverlaySlot } from "@/components/CallControls";
 import { BotCallRing } from "@/components/BotCallRing";
 import { startupPrivacy } from "@/lib/legacy-analytics-cleanup";
 import { Sidebar } from "@/components/Sidebar";
+import { ChiefTransferSheet } from "@/components/ChiefTransferSheet";
 import { ChatView } from "@/components/ChatView";
 import { preloadConnectedApps } from "@/lib/connected-apps-preload";
 import { UpdateBanner } from "@/components/UpdateBanner";
-import { StarPrompt } from "@/components/StarPrompt";
 import { UpdateStaleNotice } from "@/components/UpdateStaleNotice";
-import { HighLevelMovedNotice } from "@/components/HighLevelMovedNotice";
 import { ServerLifecycleBanner } from "@/components/ServerLifecycleBanner";
 import { LazyMemoryIntegrityStrip } from "@/components/MemoryIntegrityStripLazy";
 import { CloudUnreachableBanner } from "@/components/cloud/CloudUnreachableBanner";
 import { AppUnderCloud, WorkspaceSwitch } from "@/components/cloud/WorkspaceSwitch";
 import { isCloudHome, isCloudOrigin, notificationBridge } from "@/lib/cloud-workspace";
-import { RemoteConnectionBanner } from "@/components/RemoteConnectionBanner";
+import { RemoteConnectionBanner, useRemoteConnectionNotice } from "@/components/RemoteConnectionBanner";
 import { FluxKeyProblemBanner } from "@/components/FluxKeyProblemBanner";
 import { SignedOutCard } from "@/components/SignedOutCard";
 import { DesktopCapabilitiesProvider, useDesktopCapabilities } from "@/components/DesktopCapabilities";
 import { NoEngines } from "@/components/NoEngines";
+import { routeConnectionFor, useModelsKeyConnections } from "@/components/use-models-key";
 import { enginesOnlySwitchedOff } from "@/lib/engines-off";
 import { drawerCloseKey } from "@/lib/drawer-close";
 import { CommandPaletteHost } from "@/components/CommandPaletteHost";
@@ -38,7 +40,7 @@ import { FirstRunWelcome } from "@/components/FirstRunWelcome";
 import { StartupPictureWriter } from "@/components/StartupPictureWriter";
 import { pictureHeld } from "@/lib/startup-picture-schedule";
 import { useRefreshSetupOnBotChange, useSetupView } from "@/components/FirstRunChrome";
-import { firstRunActive, firstRunOwnsMainView } from "@/lib/first-run";
+import { firstRunOwnsMainView } from "@/lib/first-run";
 import { settleSendKeyForUpgrade } from "@/lib/send-key";
 import { BotListDrawerProvider, PhoneBotListBar, useBotListDrawer } from "@/components/OpenBotListButton";
 import { heldComputerControlBotIds } from "@/lib/computer-control";
@@ -64,10 +66,10 @@ import { UndoToastHost } from "@/components/ui/UndoToast";
 import { feedbackSurface } from "@/lib/feedback-surface";
 import { OfflineBand } from "@/components/shell/OfflineBand";
 import { HealthPage, NeedsYouPage, PhoneTabs, useHealthStatus, useNeedsSummary } from "@/components/shell/lane-slots";
-import { doorForView, healthReturn, shellNav, trackShellOrigins, type CalendarOrigin, type HealthOrigin } from "@/components/shell/shell-nav";
+import { calendarReturn, doorForView, healthReturn, shellNav, trackShellOrigins, type CalendarOrigin, type HealthOrigin } from "@/components/shell/shell-nav";
 import type { ShellDoor } from "@/components/shell/shell-contract";
 import { TodayView } from "@/components/today/TodayView";
-import { useConnectivity } from "@/lib/connectivity";
+import { bandConnectivity, useConnectivity } from "@/lib/connectivity";
 import { NewBotSignInStep } from "@/components/cloud/BotSignInOffer";
 import { OwnerCodeDialog } from "@/components/cloud/OwnerCodeDialog";
 import { OwnerExpiredBanner } from "@/components/cloud/OwnerExpiredBanner";
@@ -209,10 +211,22 @@ function Shell() {
   const settingsBot = (state.settingsBotId ? state.bots.find((b) => b.id === state.settingsBotId) : undefined) ?? bot;
   // UX 1.0.13 (L2A): the rail shows on every view, Routines included, so a door is always one click away.
   const { drawerOpen, setDrawerOpen, closeDrawer, returnDrawerFocus, control: drawerControl } = useBotListDrawer(true);
+  const focusAfterPageDismiss = useCallback(() => {
+    if (globalThis.matchMedia?.(NARROW_MEDIA_QUERY).matches) returnDrawerFocus();
+  }, [returnDrawerFocus]);
+  const closeAllChats = useCallback(() => {
+    focusAfterPageDismiss();
+    dispatch({ type: "closeAllChats" });
+  }, [dispatch, focusAfterPageDismiss]);
+  const closePageToToday = () => {
+    focusAfterPageDismiss();
+    dispatch({ type: "showToday" });
+  };
   // One read of each for the whole shell: the rail's door, Today and the phone tabs show the same numbers.
   const needs = useNeedsSummary();
   const health = useHealthStatus(needs.healthLevel);
   const connectivity = useConnectivity();
+  const remoteNotice = useRemoteConnectionNotice(state.connected, state.signedOut === true);
   const nav = shellNav(dispatch, () => state);
   const openDoor = useCallback((door: ShellDoor) => {
     if (door === "today") dispatch({ type: "showToday" });
@@ -259,7 +273,9 @@ function Shell() {
   // bot an engine with an empty `models.default`), so the two readings
   // disagreed: the selector said "no engine", this said "we have one". The
   // condition below is `runnable()` from server/setup.ts, kept deliberately
-  // identical so they cannot drift apart again.
+  // identical so they cannot drift apart again, with one ruled exception: an
+  // OpenAI-compatible engine whose key is a Models connection (murage-releases#17)
+  // has no models of its own, and its models come from that connection.
   //
   // AND IT YIELDS TO THE FIRST RUN, BECAUSE IT WAS SHADOWING IT.
   //
@@ -279,6 +295,9 @@ function Shell() {
   useEffect(() => {
     if (state.activeView === "today" && state.todayLanding && setupOwnsView) dispatch({ type: "cancelTodayLanding" });
   }, [dispatch, setupOwnsView, state.activeView, state.todayLanding]);
+  // murage-releases#17 (MAIN-RULING 2026-12-02T12:16:16Z): an OpenAI-compatible engine whose key is a Models connection
+  // is an engine here, by the same rule the picker uses to list that connection's models under it.
+  const modelsKeys = useModelsKeyConnections(state.instances);
   const noEngines =
     state.connected &&
     state.instances.length > 0 &&
@@ -286,13 +305,14 @@ function Shell() {
     !state.instances.some(
       (i) =>
         i.enabled !== false &&
-        i.snapshot.state === "available" &&
-        (i.models?.default ?? "").trim().length > 0,
+        ((i.snapshot.state === "available" && (i.models?.default ?? "").trim().length > 0) || routeConnectionFor(i, modelsKeys) !== null),
     );
 
-  // Engines switched off (a restored copy) never hide the conversations: the
-  // chat stays, with a notice above it (D7).
-  const enginesOff = noEngines && enginesOnlySwitchedOff(state.instances) && Boolean(bot || group);
+  // No usable engine never hides an open conversation: the chat or room stays, with a notice above it. Engines switched off (a restored
+  // copy, D7) and engines that cannot answer (SU10: none available, or no model) say which; only with no conversation open does the
+  // install screen show.
+  const enginesOff = noEngines && Boolean(bot || group);
+  const enginesSwitchedOff = enginesOff && enginesOnlySwitchedOff(state.instances);
   // App-wide shortcuts: ⌘N new bot · ⌘, Settings · ⌘1–9 jump to bot · ⌘⇧[ / ⌘⇧] prev/next · ⌘⇧K All chats.
   // Kept deliberately small; every panel already closes on Esc.
   useEffect(() => {
@@ -317,7 +337,8 @@ function Shell() {
       } else if (e.shiftKey && !e.altKey && (e.key.toLowerCase() === "k" || e.code === "KeyK")) {
         // All chats; again (or Escape) goes back to the chat
         e.preventDefault();
-        dispatch(state.activeView === "all-chats" ? { type: "closeAllChats" } : { type: "showAllChats" });
+        if (state.activeView === "all-chats") closeAllChats();
+        else dispatch({ type: "showAllChats" });
       } else if (cycleDirection !== null) {
         const next = adjacentSidebarBot(bots, state.selectedId, cycleDirection);
         if (next) {
@@ -328,7 +349,7 @@ function Shell() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [state.bots, state.groups, state.selectedId, state.activeView, dispatch]);
+  }, [state.bots, state.groups, state.selectedId, state.activeView, dispatch, closeAllChats]);
 
   useEffect(() => {
     notificationBridge()?.setUnreadCount?.(unreadCount);
@@ -388,6 +409,10 @@ function Shell() {
     dispatch({ type: "toggleComputer", open: false });
     setLocalVmWorkspaceBotId(botId);
   };
+  const closeLocalVmWorkspace = () => {
+    focusAfterPageDismiss();
+    setLocalVmWorkspaceBotId(null);
+  };
   const openBrowserWorkspace = useCallback((botId: string) => {
     dispatch({ type: "toggleComputer", open: false });
     setBrowserWorkspaceBotId(botId);
@@ -409,19 +434,9 @@ function Shell() {
   };
 
   const closeCalendar = useCallback(() => {
-    if (calendarOriginRef.current === "today") { dispatch({ type: "showToday" }); return; }
-    if (calendarOriginRef.current === "needs-you") { dispatch({ type: "showNeedsYou" }); return; }
-    if (calendarOriginRef.current === "health") { dispatch({ type: "showHealth" }); return; }
-    if (calendarOriginRef.current === "team-map") {
-      dispatch({ type: "showTeamMap" });
-      return;
-    }
-    if (calendarOriginRef.current === "skill-recorder" && skillRecorderAvailable(state.config, desktop, isCloudOrigin(), capabilities.host.platform)) {
-      dispatch({ type: "showSkillRecorder" });
-      return;
-    }
-    dispatch({ type: "select", id: state.selectedId });
-  }, [desktop, dispatch, state.config, state.selectedId]);
+    focusAfterPageDismiss();
+    dispatch(calendarReturn(calendarOriginRef.current, skillRecorderAvailable(state.config, desktop, isCloudOrigin(), capabilities.host.platform), state.selectedId));
+  }, [desktop, dispatch, focusAfterPageDismiss, state.config, state.selectedId]);
   // Reads the latest state through a ref, so Health's Esc listener is bound once, not on every render.
   const leaveHealthState = useRef(state);
   leaveHealthState.current = state;
@@ -482,9 +497,9 @@ function Shell() {
       {/* Only for an owner with Cloud in hand. Its Cloud home view goes in cloudSlot, over the main area; the app stays mounted under it. */}
       <WorkspaceSwitch macInset={capabilities.windowChrome === "mac-inset"} onViewChange={setCloudHomeView} cloudSlot={cloudSlot} />
       {/* The remote counterpart: a phone or browser whose computer went quiet. */}
-      {desktop === false && <RemoteConnectionBanner connected={state.connected} signedOut={state.signedOut === true} />}
+      {desktop === false && <RemoteConnectionBanner notice={remoteNotice} />}
       {/* An owner's browser on a Cloud home counts as the desktop surface, so it needs its own ask. The Cloud window has CloudUnreachableBanner. */}
-      {desktop === true && cloudBrowser && <RemoteConnectionBanner connected={state.connected} signedOut={state.signedOut === true} />}
+      {desktop === true && cloudBrowser && <RemoteConnectionBanner notice={remoteNotice} />}
       {/* The saved Flux key is not one, or Flux refused it: say so, with the fix. */}
       {desktop === true && <FluxKeyProblemBanner />}
       {/* A connected app to sign in again: a band with the rest, so it never covers the rail or the composer. It can be put away (ReconnectAppsBanner.tsx). */}
@@ -492,11 +507,10 @@ function Shell() {
       {/* Only after the door itself said 401 (lib/session-check.ts). */}
       {state.signedOut && <SignedOutCard />}
       {/* UX 1.0.13 band slot: no internet on this device. Bots on the computer keep working; it says what waits. */}
-      <OfflineBand connectivity={connectivity} desktop={desktop} />
+      {/* Not while RemoteConnectionBanner is showing (the phone cannot reach the computer): a slow line beside it would contradict it. */}
+      <OfflineBand connectivity={bandConnectivity(connectivity, { canRender: desktop === false || (desktop === true && cloudBrowser), showing: remoteNotice !== null })} desktop={desktop} />
       {/* The update pop-up is mounted in App, beside the terms gate. */}
       <UpdateStaleNotice />
-      {/* Once, for an owner who had Murage's own HighLevel screen: it now connects through Connected apps. Desktop app only, after the first run. */}
-      <HighLevelMovedNotice ready={desktop === true && !isCloudHome() && Boolean(setupView) && !firstRunActive(setupView) && !setupOwnsView} />
       {/* The first run's phases, as a band ABOVE whatever is in the main view
           rather than on top of it or beside it. It owns its own visibility
           (src/lib/first-run.ts): the server's `view.firstRun` offers it, and
@@ -526,6 +540,7 @@ function Shell() {
           className="absolute inset-0 z-30 bg-black/50 md:hidden"
         />
       )}
+      <ChiefTransferSheet />
       <Sidebar
         onLayoutChange={onSidebarLayout}
         needs={needs}
@@ -546,26 +561,28 @@ function Shell() {
       ) : state.activeView === "health" ? (
         <HealthPage onOpenNeedsYou={() => nav.showNeedsYou()} onLeave={leaveHealth} />
       ) : state.activeView === "all-chats" ? (
-        <LazyOverlay name="page-all-chats" kind="page" covers="while-loading" key="all-chats" onRetry={AllChatsPageLazy.retry} onDismiss={() => dispatch({ type: "closeAllChats" })}><AllChatsPage /></LazyOverlay>
+        <LazyOverlay name="page-all-chats" kind="page" covers="while-loading" key="all-chats" onRetry={AllChatsPageLazy.retry} onDismiss={closeAllChats}><AllChatsPage onClose={closeAllChats} /></LazyOverlay>
       ) : state.activeView === "team-map" ? (
-        <LazyOverlay name="page-team-map" kind="page" covers="while-loading" key="team-map" onRetry={TeamMapPageLazy.retry} onDismiss={() => dispatch({ type: "showToday" })}><TeamMapPage /></LazyOverlay>
+        <LazyOverlay name="page-team-map" kind="page" covers="while-loading" key="team-map" onRetry={TeamMapPageLazy.retry} onDismiss={closePageToToday}><TeamMapPage /></LazyOverlay>
       ) : state.activeView === "routines" ? (
         <LazyOverlay name="page-routines" kind="page" covers="while-loading" key="routines" onRetry={RoutinesPageLazy.retry} onDismiss={closeCalendar}><RoutinesPage onBack={closeCalendar} onOpenRoom={openCalendarRoom} /></LazyOverlay>
       ) : state.activeView === "skill-recorder" && skillRecorderAvailable(state.config, desktop, isCloudOrigin(), capabilities.host.platform) ? (
-        <LazyOverlay name="page-skill-recorder" kind="page" covers="while-loading" key="skill-recorder" onRetry={SkillRecorderPageLazy.retry} onDismiss={() => dispatch({ type: "showToday" })}><SkillRecorderPage /></LazyOverlay>
+        <LazyOverlay name="page-skill-recorder" kind="page" covers="while-loading" key="skill-recorder" onRetry={SkillRecorderPageLazy.retry} onDismiss={closePageToToday}><SkillRecorderPage /></LazyOverlay>
       ) : browserWorkspaceBotId && bot && bot.id === browserWorkspaceBotId ? (
         <LazyOverlay name="page-browser-workspace" kind="page" covers="while-loading" key="browser-workspace" onRetry={BrowserWorkspaceLazy.retry} onDismiss={closeBrowserWorkspace}><BrowserWorkspace bot={bot} onClose={closeBrowserWorkspace} /></LazyOverlay>
       ) : localVmWorkspaceBotId ? (
-        <LazyOverlay name="page-local-vm-workspace" kind="page" covers="while-loading" key="local-vm-workspace" onRetry={LocalVmWorkspaceLazy.retry} onDismiss={() => setLocalVmWorkspaceBotId(null)}><LocalVmWorkspace
+        <LazyOverlay name="page-local-vm-workspace" kind="page" covers="while-loading" key="local-vm-workspace" onRetry={LocalVmWorkspaceLazy.retry} onDismiss={closeLocalVmWorkspace}><LocalVmWorkspace
           primaryBotId={localVmWorkspaceBotId}
           overlayOpen={nativeViewOverlayOpen}
-          onClose={() => setLocalVmWorkspaceBotId(null)}
+          onClose={closeLocalVmWorkspace}
           onOpenComputer={openComputerFromWorkspace}
         /></LazyOverlay>
       ) : enginesOff ? (
         <div className="flex h-full min-w-0 flex-1 flex-col">
           <div role="status" className="flex flex-wrap items-center gap-3 border-b border-hairline/40 bg-inset px-4 py-2 text-[13px] text-ink">
-            <span className="min-w-0 flex-1">Your conversations are all here. AI engines are switched off in this copy, so bots can't answer yet. Turn one on in Settings, then Engines.</span>
+            <span className="min-w-0 flex-1">{enginesSwitchedOff
+              ? "Your conversations are all here. AI engines are switched off in this copy, so bots can't answer yet. Turn one on in Settings, then Engines."
+              : "Your conversations are all here. No AI engine can answer right now, so bots can't reply yet. Check your engines in Settings, then Engines."}</span>
             <button type="button" className="min-h-9 rounded-lg border border-hairline/40 px-3 text-[13px] font-medium text-ink hover:bg-app focus-visible:ring-2 focus-visible:ring-accent-border"
               onClick={() => dispatch({ type: "toggleAppSettings", open: true, section: "engines" })}>Open Engines</button>
           </div>
@@ -574,16 +591,17 @@ function Shell() {
       ) : noEngines ? (
         <NoEngines />
       ) : group ? (
-        <LazyBoundary key={group.id} inline frame={roomFrame} onRetry={GroupViewLazy.retry}><Suspense fallback={<LazyFallback inline />}><GroupView group={group} /></Suspense></LazyBoundary>
+        <><LazyBoundary key={group.id} inline frame={roomFrame} onRetry={GroupViewLazy.retry}><Suspense fallback={<LazyFallback inline />}><GroupView group={group} /></Suspense></LazyBoundary><ChatListDockSlot /></>
       ) : bot ? (
-        <ChatView bot={bot} />
+        <><ChatView bot={bot} /><ChatListDockSlot /></>
       ) : (
         <main className="flex h-full min-w-0 flex-1 flex-col bg-app text-ink-secondary">
           <PhoneBotListBar />
           <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3">
           <Loader2 size={20} className="animate-spin" />
+          {/* H105: "No bots yet" only once the roster has answered (hydrated); until then, and after a failed read, the spinner alone. */}
           <div className="text-[14px]">
-            {state.connected ? "No bots yet" : "Reconnecting to Murage…"}
+            {!state.connected ? "Reconnecting to Murage…" : state.hydrated ? "No bots yet" : null}
           </div>
           {!state.connected && (
             <div className="text-[12px]">
@@ -592,6 +610,7 @@ function Shell() {
                 : "This usually clears on its own once your computer is awake and online."}
             </div>
           )}
+          {state.error && <div role="status" className="text-[12px] text-center">{state.error}</div>}
           </div>
         </main>
       )}
@@ -645,7 +664,7 @@ function Shell() {
       <HelpHost
         surface={feedbackSurface(desktop, isCloudOrigin())}
         noEngines={noEngines}
-        enginesOff={enginesOff}
+        enginesOff={enginesSwitchedOff}
         firstRun={setupOwnsView && setupView ? { next: setupView.next, chiefBotId: setupView.chiefBotId, blocked: setupView.blocked } : null}
       />
       {/* L4C: hints once (each coach mark shows one time on this device; "Show hints again" in help resets them). */}
@@ -707,8 +726,6 @@ export default function App() {
         {/* The update pop-up (above the sidebar footer once it mounts; a top-layer popover inside an open modal window). Beside the gate, not behind it: an update that downloads
             while the terms screen is up still shows, and it sends nothing. It renders nothing without the updater bridge. */}
         <UpdateBanner />
-        {/* A quiet ask for a GitHub star: local counts only, owner's own computer only (lib/star-prompt.ts). */}
-        <StarPrompt />
         {/* A CONFIRMED remote surface only. The desktop app is already an app;
             `undefined` renders nothing, the same neutral answer the welcome
             gate above takes. */}

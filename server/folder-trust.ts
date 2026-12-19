@@ -18,10 +18,10 @@
 // Fuigo's scan stays authoritative for the gate itself: if it gates something
 // this scan did not name, its request still reaches the driver and the card.
 import { buildFolderTrustSnapshot, type FolderTrustIndex } from "./folder-trust-index.ts";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { trustFs } from "./trust-fs.ts";
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
-import { DatabaseSync } from "./sqlite-open.ts";
 
 import { dataRoots, ownedPath } from "./data-roots.ts";
 import type { Partition } from "./execution-audience.ts";
@@ -29,6 +29,7 @@ import { rebaseStoredPath, type Constructors } from "./stored-paths.ts";
 import type { BotRecord, Store } from "./store.ts";
 
 import { writeFileAtomic } from "./atomic.ts";
+import { trustCaptureAuthorityRead } from "./decision/trust-capture.ts";
 import { readPersistedJson } from "./persisted-state.ts";
 import type { FolderTrustDecision } from "../shared/folder-trust.ts";
 
@@ -50,14 +51,14 @@ const CONFIG_DIRS = [".fuigo/hooks", ".fuigo/plugins", ".claude/plugins", ".fuig
 
 function isDir(path: string): boolean {
   try {
-    return statSync(path).isDirectory();
+    return trustFs.statSync(path).isDirectory();
   } catch {
     return false;
   }
 }
 function isFile(path: string): boolean {
   try {
-    return statSync(path).isFile();
+    return trustFs.statSync(path).isFile();
   } catch {
     return false;
   }
@@ -66,7 +67,7 @@ function isFile(path: string): boolean {
 /** The canonical real path, or the resolved path when it does not exist. */
 export function canonicalFolder(path: string): string {
   try {
-    return realpathSync.native(path);
+    return trustFs.realpathNative(path);
   } catch {
     return resolve(path);
   }
@@ -77,7 +78,7 @@ export function canonicalFolder(path: string): string {
 export function gitRootOf(folder: string): string | null {
   let dir = canonicalFolder(folder);
   for (;;) {
-    if (existsSync(join(dir, ".git"))) return dir;
+    if (trustFs.existsSync(join(dir, ".git"))) return dir;
     const parent = dirname(dir);
     if (parent === dir) return null;
     dir = parent;
@@ -86,7 +87,7 @@ export function gitRootOf(folder: string): string | null {
 
 /** `{folder}/.git` exists, as a file or a directory (the generation 2 card's worktree sentence). */
 export function folderHasGit(folder: string): boolean {
-  return existsSync(join(folder, ".git"));
+  return trustFs.existsSync(join(folder, ".git"));
 }
 
 /** The user's home, canonicalized once; a repo that IS the home folder (a
@@ -108,7 +109,7 @@ export function isUnrecordableTrustRoot(key: string): boolean {
 function gitCoreConfig(gitDir: string): { bare: boolean; worktree: string | null } {
   let text: string;
   try {
-    text = readFileSync(join(gitDir, "config"), "utf8");
+    text = trustFs.readFileSync(join(gitDir, "config"));
   } catch {
     return { bare: false, worktree: null };
   }
@@ -150,8 +151,8 @@ export function linkedWorktreeMainRoot(root: string): string | null {
   const dotGit = join(root, ".git");
   let link: string;
   try {
-    if (!statSync(dotGit).isFile()) return null;
-    link = readFileSync(dotGit, "utf8");
+    if (!trustFs.statSync(dotGit).isFile()) return null;
+    link = trustFs.readFileSync(dotGit);
   } catch {
     return null;
   }
@@ -163,7 +164,7 @@ export function linkedWorktreeMainRoot(root: string): string | null {
   let commonRel: string;
   try {
     if (!isFile(join(gitDir, "gitdir"))) return null;
-    commonRel = readFileSync(join(gitDir, "commondir"), "utf8").trim();
+    commonRel = trustFs.readFileSync(join(gitDir, "commondir")).trim();
   } catch {
     return null;
   }
@@ -242,44 +243,30 @@ export function managedWorktreeSourceRepo(folder: string, fuigoHome: string): st
   if (!pathStartsWith(folder, worktreesDir) || relative(worktreesDir, folder) === "") return null;
   const file = join(fuigoHome, UPSTREAM_WORKTREES_DB);
   if (!isFile(file)) return null;
-  let db: DatabaseSync;
-  try {
-    db = new DatabaseSync(file, { readOnly: true });
-  } catch (error) {
-    warnWorktreesDb(file, error);
-    return null;
-  }
-  try {
-    const byPath = db.prepare("SELECT source_repo FROM worktrees WHERE path = ?");
-    let path = folder;
-    while (pathStartsWith(path, worktreesDir) && relative(worktreesDir, path) !== "") {
-      // `WorktreeDb::get` treats a string with a `/` as a path (canonicalized
-      // before the lookup) and anything else as an id or label — so a
-      // backslash-only spelling never matches by path, on the engine's side
-      // and on this one
-      if (path.includes("/")) {
-        const row = byPath.get(canonicalFolder(path)) as { source_repo?: unknown } | undefined;
-        if (row && typeof row.source_repo === "string" && row.source_repo) return row.source_repo;
+  let path = folder;
+  while (pathStartsWith(path, worktreesDir) && relative(worktreesDir, path) !== "") {
+    // `WorktreeDb::get` treats a string with a `/` as a path (canonicalized
+    // before the lookup) and anything else as an id or label — so a
+    // backslash-only spelling never matches by path, on the engine's side
+    // and on this one
+    if (path.includes("/")) {
+      // the open and the query are file calls: answered off the serving thread (trust-fs.ts)
+      const found = trustFs.worktreeSource(file, canonicalFolder(path));
+      if ("error" in found) {
+        warnWorktreesDb(file, found.error);
+        return null;
       }
-      const parent = dirname(path);
-      if (parent === path) break;
-      path = parent;
+      if (found.source) return found.source;
     }
-    return null;
-  } catch (error) {
-    warnWorktreesDb(file, error);
-    return null;
-  } finally {
-    try {
-      db.close();
-    } catch {
-      /* already closed */
-    }
+    const parent = dirname(path);
+    if (parent === path) break;
+    path = parent;
   }
+  return null;
 }
 
-function warnWorktreesDb(file: string, error: unknown): void {
-  const message = `[folder-trust] could not read the Fuigo worktree registry ${file}: ${error instanceof Error ? error.message : String(error)}`;
+function warnWorktreesDb(file: string, error: string): void {
+  const message = `[folder-trust] could not read the Fuigo worktree registry ${file}: ${error}`;
   if (warnedWorktreesDb.has(message)) return;
   warnedWorktreesDb.add(message);
   console.warn(message);
@@ -557,7 +544,7 @@ export function parseUpstreamTrustedFolders(text: string, generation: 1 | 2 = 1)
 export function readUpstreamTrustedFolders(fuigoHome: string, generation: 1 | 2 = 1): Map<string, boolean> {
   let text: string;
   try {
-    text = readFileSync(join(fuigoHome, UPSTREAM_TRUST_FILE), "utf8");
+    text = trustFs.readFileSync(join(fuigoHome, UPSTREAM_TRUST_FILE));
   } catch {
     return new Map();
   }
@@ -581,7 +568,7 @@ export function readUpstreamTrustFile(fuigoHome: string): UpstreamTrustFile {
   const file = join(fuigoHome, UPSTREAM_TRUST_FILE);
   let text: string;
   try {
-    text = readFileSync(file, "utf8");
+    text = trustFs.readFileSync(file);
   } catch (error) {
     return { file, declines: [], unreadable: (error as NodeJS.ErrnoException).code !== "ENOENT" };
   }
@@ -685,7 +672,7 @@ export function folderTrustKindNames(kinds: readonly unknown[]): string[] {
  * upgrade seed (FUIGOTRUST2: a folder a bot, task or room was already
  * working in before 0.1.52 — chosen by the person in Murage back then, so
  * treated as picker-chosen; Forget in the picker asks again). */
-export type FolderTrustSource = "picker" | "card" | "upgrade";
+export type FolderTrustSource = "picker" | "card" | "upgrade" | "auto";
 
 export interface FolderTrustRecord {
   decision: FolderTrustDecision;
@@ -722,7 +709,7 @@ export function folderTrustRejectFor(rejects: readonly FolderTrustReject[], key:
   // a stored `/K/` names the folder `/K`, so it is usable once stripped too
   const exact = rejects.find((reject) => (trustPath(reject.key) === k && usable(trustPath(reject.key))) || (trustPath(reject.folder) === k && usable(trustPath(reject.folder))));
   if (exact) return exact;
-  const onCwdPath = (path: string) => usable(path) && pathStartsWith(realCwd, path) && (path === key || !pathStartsWith(key, path));
+  const onCwdPath = (path: string) => pathStartsWith(realCwd, path) && (path === key || !pathStartsWith(key, path)) && usable(path); // the seed plan only (folder-trust-seed.ts), inside answerFromTrustFs: a turn answers from its snapshot (1.0.24 S03)
   return rejects.find((reject) => onCwdPath(reject.key) || onCwdPath(reject.folder)) ?? null;
 }
 
@@ -733,7 +720,7 @@ function declinesWhere(rejects: readonly FolderTrustReject[], key: string, relat
   const k = trustPath(key);
   const qualifies = (path: string) => {
     const candidate = trustPath(path);
-    return candidate !== k && !isUnrecordableTrustRoot(candidate) && relation(candidate, k);
+    return candidate !== k && relation(candidate, k) && !isUnrecordableTrustRoot(candidate); // prefix first: an unrelated No is never resolved (1.0.24 S03)
   };
   const seen = new Set<string>();
   const out: string[] = [];
@@ -791,7 +778,11 @@ interface PersistedFolderTrust {
   folders: Record<string, FolderTrustRecord>;
   /** The release whose boot seeded pre-existing working folders (once). */
   seededFrom?: string;
+  /** H261 D5: sha256 hex of every key whose Trust the owner forgot and has not trusted again on a card. Present (even empty) once
+   * the 1.0.25 import ran (importForgottenOnce). A digest, so a forgotten folder's path does not stay in the store. */
+  forgotten?: string[];
 }
+export const forgottenDigest = (key: string): string => createHash("sha256").update(key, "utf8").digest("hex");
 
 const isRecord = (value: unknown): value is FolderTrustRecord =>
   Boolean(value) && typeof value === "object" && !Array.isArray(value)
@@ -806,19 +797,22 @@ export class FolderTrustStore {
   private folders = new Map<string, FolderTrustRecord>();
   private readonly file: string;
   private seededFrom: string | undefined;
+  /** H261 D5 Part A: digests of keys whose Trust was forgotten. `forgottenKnown` = the field was in the file or the import wrote it. */
+  private forgotten = new Set<string>();
+  private forgottenKnown = false;
   private authorityReadable = true;
   get readable(): boolean { return this.authorityReadable; }
   private indexed: FolderTrustIndex | undefined;
   private rows: Array<{ key: string } & FolderTrustRecord> | undefined;
   private recordViews = new Map<string, FolderTrustRecordRow[]>();
 
-  index(): FolderTrustIndex { return this.indexed ??= buildFolderTrustSnapshot(this.folders, this.authorityReadable); }
+  index(): FolderTrustIndex { return this.indexed ??= buildFolderTrustSnapshot(this.folders, this.authorityReadable, this.forgotten); }
   snapshot(): FolderTrustIndex { return this.index(); }
 
   private publish(next: Map<string, FolderTrustRecord>): void {
     this.recordViews.clear();
     this.folders = new Map([...next].map(([key, record]) => [key, Object.freeze({ ...record })]));
-    this.indexed = buildFolderTrustSnapshot(next, this.authorityReadable);
+    this.indexed = buildFolderTrustSnapshot(next, this.authorityReadable, this.forgotten);
     this.rows = [...next].map(([key, record]) => ({ key, ...record })).sort((a, b) => b.decidedAt - a.decidedAt || a.key.localeCompare(b.key));
   }
 
@@ -828,12 +822,17 @@ export class FolderTrustStore {
     if (parsed === undefined) { this.publish(this.folders); return; }
     const raw = parsed as Partial<PersistedFolderTrust> | null;
     if (raw && typeof raw === "object" && typeof raw.seededFrom === "string") this.seededFrom = raw.seededFrom;
+    if (raw && typeof raw === "object" && Array.isArray(raw.forgotten)) {
+      this.forgottenKnown = true;
+      for (const digest of raw.forgotten) if (typeof digest === "string") this.forgotten.add(digest);
+    }
     const folders = raw && typeof raw === "object" && raw.folders && typeof raw.folders === "object" ? raw.folders : null;
-    if (!folders || Array.isArray(folders)) { this.authorityReadable = false; this.publish(this.folders); return; }
+    if (!folders || Array.isArray(folders)) { this.authorityReadable = false; trustCaptureAuthorityRead(file, "folders-invalid"); this.publish(this.folders); return; }
     for (const [key, record] of Object.entries(folders)) {
       if (isRecord(record)) this.folders.set(key, record);
       else this.authorityReadable = false;
     }
+    if (!this.authorityReadable) trustCaptureAuthorityRead(file, "record-invalid");
     this.publish(this.folders);
   }
 
@@ -877,7 +876,7 @@ export class FolderTrustStore {
     }
     if (!count && !collisions) return;
     const parent = ownedPath(dirname(this.file), { create: false });
-    const data: PersistedFolderTrust = { version: 1, folders: Object.fromEntries(next), ...(this.seededFrom ? { seededFrom: this.seededFrom } : {}) };
+    const data: PersistedFolderTrust = { version: 1, folders: Object.fromEntries(next), ...(this.seededFrom ? { seededFrom: this.seededFrom } : {}), ...this.forgottenField() };
     writeFileAtomic(join(parent.canonical, basename(this.file)), JSON.stringify(data, null, 2), { mode: 0o600 });
     this.publish(next);
     console.warn(`data-dir-rebase kind=folder-trust count=${count} collisions=${collisions}`);
@@ -898,7 +897,8 @@ export class FolderTrustStore {
     const now = Date.now();
     for (const folder of folders) {
       const key = folderTrustKey(folder);
-      if (isUnrecordableTrustRoot(key) || this.folders.has(key)) continue;
+      // A3b (builder note): no upgrade Trust for a key whose Trust the owner forgot
+      if (isUnrecordableTrustRoot(key) || this.folders.has(key) || this.forgotten.has(forgottenDigest(key))) continue;
       next.set(key, { decision: "trust", decidedAt: now, source: "upgrade", folder: canonicalFolder(folder) });
       count++;
     }
@@ -951,9 +951,12 @@ export class FolderTrustStore {
     // a consent-2 trust. A plain picker record may refresh. FOLDER-PICK-KEEPS-CONSENT.
     const held = source === "picker" ? this.folders.get(key) : undefined;
     if (held && (held.decision === "reject" || held.consent === 2)) return key;
+    // H261 D5 A3b: while the owner's Forget of a Trust stands, only an explicit card Trust may save a Trust for the key (A3 clears the mark)
+    const digest = forgottenDigest(key);
+    if (decision === "trust" && source !== "card" && this.forgotten.has(digest)) return key;
     const next = new Map(this.folders);
     next.set(key, { decision, decidedAt: Date.now(), source, folder: canonicalFolder(folder), ...(options.consent === 2 ? { consent: 2 as const } : {}) });
-    this.commit(next);
+    this.commit(next, decision === "trust" && source === "card" && this.forgotten.has(digest) ? { clear: digest } : undefined);
     return key;
   }
 
@@ -961,19 +964,57 @@ export class FolderTrustStore {
   forget(folder: string, options: FolderTrustKeyOptions = {}): boolean {
     const next = new Map(this.folders);
     let removed = false;
-    for (const key of this.keysFor(folder, options)) removed = next.delete(key) || removed;
-    if (removed) this.commit(next);
+    const marks: string[] = [];
+    for (const key of this.keysFor(folder, options)) {
+      if (this.folders.get(key)?.decision === "trust") marks.push(forgottenDigest(key));
+      removed = next.delete(key) || removed;
+    }
+    // H261 D5 A2: forgetting a Trust marks its key, in the same atomic write as the removal (A1)
+    if (removed) this.commit(next, { add: marks });
     return removed;
   }
 
   /** Forget one stored record by its exact key, whatever folder is asking.
    * Never writes a trust and never touches another key. */
   forgetKey(key: string): boolean {
-    if (!this.folders.has(key)) return false;
+    const record = this.folders.get(key);
+    if (!record) return false;
     const next = new Map(this.folders);
     next.delete(key);
-    this.commit(next);
+    this.commit(next, { add: record.decision === "trust" ? [forgottenDigest(key)] : [] });
     return true;
+  }
+
+  /** H261 D5 A5/A6: the owner forgot a Trust for a key this folder's lookup uses (or the scan's own key), and has not trusted it
+   * again on a card. An unreadable store cannot know its marks, so every folder counts as forgotten (fail closed). */
+  forgottenFor(folder: string, options: FolderTrustKeyOptions & { key?: string } = {}): boolean {
+    return this.forgottenAmong(this.forgottenKeys(folder, options));
+  }
+
+  /** The keys `forgottenFor` reads (file calls: resolve once, inside the turn's snapshot). */
+  forgottenKeys(folder: string, options: FolderTrustKeyOptions & { key?: string } = {}): string[] {
+    return [...this.keysFor(folder, options), ...(options.key ? [options.key] : [])];
+  }
+
+  /** `forgottenFor` over keys already resolved: no file call, safe on the serving thread at every spawn (B4b). */
+  forgottenAmong(keys: readonly string[]): boolean {
+    if (!this.authorityReadable) return true;
+    if (!this.forgotten.size) return false;
+    return keys.some(key => this.forgotten.has(forgottenDigest(key)));
+  }
+
+  /** H261 D5 A7: the first boot that finds no `forgotten` field marks every key Murage once sent a lasting Trust for into the owner's
+   * own home (1.0.25 `saved-choice-sent` / `own-local-home` activity digests) that holds no Trust record now: a Trust record leaves the
+   * store only through Forget. Writing the field (an empty list too) is the done stamp; a failed write leaves it absent for next boot. */
+  importForgottenOnce(sentDigests: Iterable<string> | (() => Iterable<string>)): number {
+    if (this.forgottenKnown || !this.authorityReadable) return -1;
+    // rev5: the reads run only while the field is absent (no work on later boots or turns); a read that throws stamps nothing
+    if (typeof sentDigests === "function") sentDigests = sentDigests();
+    const trusted = new Set([...this.folders].filter(([, record]) => record.decision === "trust").map(([key]) => forgottenDigest(key)));
+    const add = [...new Set(sentDigests)].filter(digest => /^[0-9a-f]{64}$/.test(digest) && !trusted.has(digest) && !this.forgotten.has(digest));
+    this.forgottenKnown = true;
+    try { this.commit(this.folders, { add }); } catch (error) { this.forgottenKnown = false; throw error; }
+    return add.length;
   }
 
   /** The stored records R3 and the seeds read, sorted so the pool digest
@@ -1024,14 +1065,26 @@ export class FolderTrustStore {
       ? Buffer.from(JSON.stringify([revision, offset + records.length, folder, search])).toString('base64url') : null };
   }
 
-  private commit(next: Map<string, FolderTrustRecord>): void {
-    this.persist(next);
+  /** Records and forgotten marks land in one atomic write, or neither changes (H261 D5 A1). */
+  private commit(next: Map<string, FolderTrustRecord>, marks?: { add?: readonly string[]; clear?: string }): void {
+    const forgotten = new Set(this.forgotten);
+    for (const digest of marks?.add ?? []) forgotten.add(digest);
+    if (marks?.clear) forgotten.delete(marks.clear);
+    this.persist(next, forgotten);
+    // a field once written stays: clearing the last mark leaves `forgotten: []`, so the A7 import never runs again over it
+    if (forgotten.size) this.forgottenKnown = true;
+    this.forgotten = forgotten;
     this.publish(next);
   }
 
-  private persist(folders = this.folders): void {
+  /** The `forgotten` field is written once it is known (in the file, or the import ran) or a mark exists. */
+  private forgottenField(forgotten = this.forgotten): Pick<PersistedFolderTrust, "forgotten"> {
+    return this.forgottenKnown || forgotten.size ? { forgotten: [...forgotten].sort() } : {};
+  }
+
+  private persist(folders = this.folders, forgotten = this.forgotten): void {
     if (!this.authorityReadable) throw new Error("Saved folder answers need recovery; the original file was preserved");
-    const data: PersistedFolderTrust = { version: 1, folders: Object.fromEntries(folders), ...(this.seededFrom ? { seededFrom: this.seededFrom } : {}) };
+    const data: PersistedFolderTrust = { version: 1, folders: Object.fromEntries(folders), ...(this.seededFrom ? { seededFrom: this.seededFrom } : {}), ...this.forgottenField(forgotten) };
     writeFileAtomic(this.file, JSON.stringify(data, null, 2), { mode: 0o600 });
   }
 }

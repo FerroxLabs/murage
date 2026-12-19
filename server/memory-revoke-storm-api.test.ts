@@ -5,13 +5,14 @@
 // with MEMORY_CONTEXT_REVOKED. M1: the room fence judges the room's own prefix by content when the turn answers only to the owner (as direct
 // chat and routines already did). M2: a refusal during dispatch that the submission boundary proved unwritten ends in the last rebuild
 // (fresh session, no memory frame, no working context), as a late refusal always did. These run the real server with the fixture engine
-// (server/testing/fake-late-terminal-driver.ts) over a data dir that holds 122 legacy audience jobs, as 1.0.2 left them: each one stays
-// pending for the whole file, because its frontier node does not parse (the marker fails closed on it).
+// (server/testing/fake-late-terminal-driver.ts) over a data dir that 1.0.2 left with 122 legacy audience jobs (a frontier node that does not
+// parse). Since revoke-simple (DESIGN-REVOKE-SIMPLE-1026 UPGRADE steps 1-2; database.ts settleOlderBuildRevokes, ported by 1cc736932d) the
+// open settles them: every one ends 'done' and no pending window is left, so the turns below run on a file that held the storm's backlog.
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 
 const LEGACY_JOBS = 122;
@@ -48,6 +49,15 @@ const turn = async (botId: string, threadId: string, text: string, room?: { id: 
   await expect.poll(async () => await replies(threadId), { timeout: 60000 }).toBe(before + 1);
   await expect.poll(async () => await botIdle(botId), { timeout: 15000 }).toBe(true);
 };
+/** The same owner turn, its readiness returned instead of thrown: the test's single outcome assertion checks every turn's. */
+const settle = async (botId: string, threadId: string, text: string, room: { id: string }) => {
+  const before = await replies(threadId);
+  await api("POST", `/api/groups/${room.id}/messages`, { threadId, text });
+  const replied = await expect.poll(async () => await replies(threadId), { timeout: 60000 }).toBe(before + 1).then(() => true, () => false);
+  const idle = await expect.poll(async () => await botIdle(botId), { timeout: 15000 }).toBe(true).then(() => true, () => false);
+  return `${replied ? "replied" : "no reply"} ${idle ? "idle" : "busy"}`;
+};
+const READY = ["replied idle", "replied idle", "replied idle"];
 const dbFile = () => join(fixture.info.dataDir, "messages.db");
 const pendingLegacy = () => {
   const db = new DatabaseSync(dbFile(), { readOnly: true });
@@ -77,7 +87,104 @@ const leaveLegacyJobs = async (clear: string[] = []) => {
   await fixture.restart();
   await login();
 };
-const ensureLegacyJobs = async (clear: string[] = []) => { if (pendingLegacy() < LEGACY_JOBS) await leaveLegacyJobs(clear); expect(pendingLegacy()).toBe(LEGACY_JOBS); };
+/** The 122 planted jobs, ended 'done' by the open (UPGRADE step 1). */
+const settledLegacy = () => {
+  const db = new DatabaseSync(dbFile(), { readOnly: true });
+  try { return Number((db.prepare("SELECT count(*) AS n FROM memory_revoke_jobs WHERE revoke_id BETWEEN ? AND ? AND state='done'").get(FIRST_LEGACY_ID, FIRST_LEGACY_ID + LEGACY_JOBS - 1) as { n: number }).n); }
+  finally { db.close(); }
+};
+/** The planted jobs' windows still in memory_deny_pending or memory_deny_pending_scope (UPGRADE step 2 deletes both). */
+const legacyWindows = () => {
+  const db = new DatabaseSync(dbFile(), { readOnly: true });
+  try { return Number((db.prepare("SELECT (SELECT count(*) FROM memory_deny_pending WHERE revoke_id BETWEEN ?1 AND ?2) + (SELECT count(*) FROM memory_deny_pending_scope WHERE revoke_id BETWEEN ?1 AND ?2) AS n").get(FIRST_LEGACY_ID, FIRST_LEGACY_ID + LEGACY_JOBS - 1) as { n: number }).n); }
+  finally { db.close(); }
+};
+/** UPGRADE steps 1-2: the open after leaveLegacyJobs left every planted job 'done', none of them pending and none of their windows. */
+const expectSettled = () => expect({ pending: pendingLegacy(), settled: settledLegacy(), windows: legacyWindows() }).toEqual({ pending: 0, settled: LEGACY_JOBS, windows: 0 });
+const ensureLegacyJobs = async (clear: string[] = []) => { if (settledLegacy() < LEGACY_JOBS) await leaveLegacyJobs(clear); expectSettled(); };
+/** An audience revoke still pending over every thread: the open settles the 122 legacy jobs (expectSettled), so a row that needs such a
+ * window over its turns opens one the way a live bulk does while it seeds (revoke-commit.ts openBulkRevoke, audience-only as the legacy jobs
+ * were, its '*' pending row from revoke-marker.ts markPending), and ends it when the row ends the way the product ends one
+ * (activateBulkRevoke: 'done', its window gone), so no later row runs under it. */
+const openPendingWindow = async () => {
+  const { openBulkRevoke } = await import("./memory/revoke-commit.ts");
+  const { markPending } = await import("./memory/revoke-marker.ts");
+  const db = new DatabaseSync(dbFile());
+  try {
+    db.exec("PRAGMA busy_timeout=10000");
+    db.exec("BEGIN IMMEDIATE");
+    const id = openBulkRevoke(db, "receipt-revoked", true);
+    markPending(db, id, "*", 1);
+    db.exec("COMMIT");
+    onTestFinished(() => closePendingWindow(id));
+    return id;
+  } finally { db.close(); }
+};
+/** [job state, '*' pending rows] of a window from openPendingWindow: ['seeding', 1] while it is still open. */
+const windowState = (id: number) => {
+  const db = new DatabaseSync(dbFile(), { readOnly: true });
+  try { return [db.prepare("SELECT state FROM memory_revoke_jobs WHERE revoke_id=?").get(id)?.state, Number(db.prepare("SELECT count(*) AS n FROM memory_deny_pending WHERE revoke_id=? AND thread_id='*'").get(id)?.n)]; }
+  finally { db.close(); }
+};
+const closePendingWindow = async (id: number) => {
+  const { activateBulkRevoke } = await import("./memory/revoke-commit.ts");
+  const db = new DatabaseSync(dbFile());
+  try {
+    db.exec("PRAGMA busy_timeout=10000");
+    db.exec("BEGIN IMMEDIATE");
+    activateBulkRevoke(db, id);
+    db.exec("COMMIT");
+  } finally { db.close(); }
+  expect(windowState(id)).toEqual(["done", 0]);
+};
+
+/** The direct cases' long chat: earlier owner questions, each answered, before the held turn (an edit forks after them, so they survive it). */
+const EARLIER = 3;
+const NEXT_OWNER_QUESTION = "the next owner question after the narrowing";
+/** A thread's dispatch rows (FAKE_LATE_DUMP_CONTEXT), without the frame lines FAKE_LATE_DUMP_FRAME adds once the fence passed. */
+const dispatches = (dump: string, threadId: string) => rowsOf(dump).filter(row => row.threadId === threadId && row.prompt !== true);
+/** The native sessions a revoke denied on a thread (memory_deny_session). */
+const deniedSessions = (threadId: string) => {
+  const db = new DatabaseSync(dbFile(), { readOnly: true });
+  try { return (db.prepare("SELECT native_session FROM memory_deny_session WHERE thread_id=?").all(threadId) as Array<{ native_session: string }>).map(row => row.native_session); }
+  finally { db.close(); }
+};
+/** Each native session of a thread with the last lsn its lineage reached (memory_session_lineage): a resumed session's grows. */
+const sessionReach = (threadId: string) => {
+  const db = new DatabaseSync(dbFile(), { readOnly: true });
+  try { return new Map((db.prepare("SELECT native_session, last_lsn FROM memory_session_lineage WHERE thread_id=?").all(threadId) as Array<{ native_session: string; last_lsn: number }>).map(row => [row.native_session, Number(row.last_lsn)])); }
+  finally { db.close(); }
+};
+/** MAIN-RULING :34984 on :34891 (3): ONE more owner question after the held turn ended, through POST /api/bots/:id/messages, released at its
+ * hold n. Returns its dispatch row and how many of the chat's earlier replies (`an earlier question <k>` answered) the engine was given in
+ * the frame captured after the fence (fake-late-terminal-driver.ts FAKE_LATE_DUMP_FRAME); the held turn's own reply follows another
+ * question and is not counted. The kept-session map (the task's resume cursor, kept in the turn state, not in bots.json) is read by what
+ * it resumes: one follow-up owner question (hold n+1) resumes the session the map holds, and `keptDenied` lists the denied sessions
+ * (memory_deny_session) whose lineage grew over the next turn or the follow-up. */
+const nextOwnerTurn = async (bot: { id: string; threadId: string }, hold: (n: number) => string, n: number, dump: string) => {
+  // the narrowing's deny rows can become durable after the PATCH returned (r15 probe2); the next turn is sent once they are
+  await expect.poll(() => deniedSessions(bot.threadId).length, { timeout: 30000 }).toBeGreaterThan(0);
+  const denied = deniedSessions(bot.threadId);
+  const reach = sessionReach(bot.threadId);
+  expect(denied.every(session => reach.has(session)), "fixture: every denied session is one this chat ran").toBe(true);
+  const ask = async (text: string, at: number) => {
+    const before = await replies(bot.threadId);
+    await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text });
+    await expect.poll(() => existsSync(`${hold(at)}.waiting`), { timeout: 60000 }).toBe(true);
+    expect(readFileSync(`${hold(at)}.waiting`, "utf8")).toBe(bot.threadId);
+    writeFileSync(hold(at), "");
+    await expect.poll(async () => await replies(bot.threadId), { timeout: 60000 }).toBe(before + 1);
+    await expect.poll(async () => await botIdle(bot.id), { timeout: 15000 }).toBe(true);
+    return dispatches(dump, bot.threadId).at(-1);
+  };
+  const turn = await ask(NEXT_OWNER_QUESTION, n);
+  const frame = String(rowsOf(dump).filter(row => row.threadId === bot.threadId && row.prompt === true).at(-1)?.frame ?? "");
+  expect(frame, "fixture: the last engine capture is the next owner turn's").toContain(NEXT_OWNER_QUESTION);
+  const followUp = await ask("a follow-up owner question", n + 1);
+  expect(followUp, "fixture: the follow-up resumes the session the kept-session map holds").toMatchObject({ resumed: true, sessionReset: false });
+  const after = sessionReach(bot.threadId);
+  return { turn, keptDenied: denied.filter(session => (after.get(session) ?? 0) > (reach.get(session) ?? 0)), earlierReplies: frame.match(/User: an earlier question \d+\nAssistant: Hello from late\n/g)?.length ?? 0 };
+};
 
 describe.skipIf(process.platform === "win32")("1.0.3 revoke storm", () => {
   beforeAll(async () => {
@@ -124,15 +231,15 @@ describe.skipIf(process.platform === "win32")("1.0.3 revoke storm", () => {
       const budget=await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/memory/revoke-budget.ts")).href)});
       budget.REVOKE_PACE.bytesPerMinute=2**50; budget.REVOKE_WRITE_BUDGET.bytesPerMinute=2**50;
       const file=path.join(dir,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
-      cfg.instances.keep={driver:'fakeLateTerminal',environment:{BUMP_GENERATION:'1',FAKE_LATE_HANDBACK:'1',FAKE_LATE_SESSION:'1',FAKE_LATE_DUMP:path.join(dir,'keep-dump')}};
+      cfg.instances.keep={driver:'fakeLateTerminal',environment:{BUMP_GENERATION:'1',FAKE_LATE_HANDBACK:'1',FAKE_LATE_SESSION:'1',FAKE_LATE_DUMP_CONTEXT:'1',FAKE_LATE_DUMP:path.join(dir,'keep-dump')}};
       cfg.instances.nosession={driver:'fakeLateTerminal',environment:{BUMP_GENERATION:'1',FAKE_LATE_HANDBACK:'1',FAKE_LATE_GATE_EACH:'1',FAKE_LATE_SESSION_GATE:path.join(dir,'ns-gate'),FAKE_LATE_DUMP:path.join(dir,'keep-dump')}};
       cfg.instances.plain={driver:'fakeLateTerminal',environment:{HOLD_EACH:'1',FAKE_LATE_DUMP:path.join(dir,'plain-dump')}};
       // a long chat on an engine that keeps its session (Claude's shape: the id comes back with the submission), holds named keephold-<n>
-      cfg.instances.plainkeep={driver:'fakeLateTerminal',environment:{HOLD_EACH:'1',HOLD_PREFIX:'keephold-',FAKE_LATE_PLAIN_SESSION:'1',FAKE_LATE_MEMORY_MCP:'1',FAKE_LATE_DUMP_CONTEXT:'1',FAKE_LATE_DUMP:path.join(dir,'plainkeep-dump')}};
+      cfg.instances.plainkeep={driver:'fakeLateTerminal',environment:{HOLD_EACH:'1',HOLD_PREFIX:'keephold-',FAKE_LATE_PLAIN_SESSION:'1',FAKE_LATE_MEMORY_MCP:'1',FAKE_LATE_DUMP_CONTEXT:'1',FAKE_LATE_DUMP_FRAME:'1',FAKE_LATE_DUMP:path.join(dir,'plainkeep-dump')}};
       // 1.0.4 EDIT-REBUILD-LOOP: the same long-chat engine for an edited message (edithold-<n>), a restart mid-rebuild (editrest-<n>), and a
       // room member (roomhold-<n>)
-      cfg.instances.editkeep={driver:'fakeLateTerminal',environment:{HOLD_EACH:'1',HOLD_PREFIX:'edithold-',FAKE_LATE_PLAIN_SESSION:'1',FAKE_LATE_MEMORY_MCP:'1',FAKE_LATE_DUMP_CONTEXT:'1',FAKE_LATE_DUMP:path.join(dir,'editkeep-dump')}};
-      cfg.instances.editrest={driver:'fakeLateTerminal',environment:{HOLD_EACH:'1',HOLD_PREFIX:'editrest-',FAKE_LATE_PLAIN_SESSION:'1',FAKE_LATE_MEMORY_MCP:'1',FAKE_LATE_DUMP_CONTEXT:'1',FAKE_LATE_DUMP:path.join(dir,'editrest-dump')}};
+      cfg.instances.editkeep={driver:'fakeLateTerminal',environment:{HOLD_EACH:'1',HOLD_PREFIX:'edithold-',FAKE_LATE_PLAIN_SESSION:'1',FAKE_LATE_MEMORY_MCP:'1',FAKE_LATE_DUMP_CONTEXT:'1',FAKE_LATE_DUMP_FRAME:'1',FAKE_LATE_DUMP:path.join(dir,'editkeep-dump')}};
+      cfg.instances.editrest={driver:'fakeLateTerminal',environment:{HOLD_EACH:'1',HOLD_PREFIX:'editrest-',FAKE_LATE_PLAIN_SESSION:'1',FAKE_LATE_MEMORY_MCP:'1',FAKE_LATE_DUMP_CONTEXT:'1',FAKE_LATE_DUMP_FRAME:'1',FAKE_LATE_DUMP:path.join(dir,'editrest-dump')}};
       cfg.instances.roomedit={driver:'fakeLateTerminal',environment:{HOLD_EACH:'1',HOLD_PREFIX:'roomhold-',FAKE_LATE_DUMP_CONTEXT:'1',FAKE_LATE_DUMP:path.join(dir,'roomedit-dump')}};
       cfg.instances.unknown={driver:'fakeLateTerminal',environment:{FAKE_LATE_UNKNOWN_ACTION:'1',FAKE_LATE_SESSION_GATE:path.join(dir,'unknown-gate'),FAKE_LATE_DUMP:path.join(dir,'unknown-dump')}};
       fs.writeFileSync(file,JSON.stringify(cfg));
@@ -145,7 +252,7 @@ describe.skipIf(process.platform === "win32")("1.0.3 revoke storm", () => {
   }, 60000);
   afterAll(async () => { await fixture?.close(); });
 
-  it("turns in direct chat, routines and rooms complete while 122 legacy jobs are pending", async () => {
+  it("turns in direct chat, routines and rooms complete on a file 1.0.2 left with 122 legacy jobs (settled at open)", async () => {
     expect((await api("GET", "/api/memory/status")).mode).toBe("active");
     // The room goes first: its member has no other conversation and nothing of another thread exists yet to be remembered, so the room's
     // prompt shows no line of another thread. What the audience windows can then refuse is only the room's own prefix, which an
@@ -183,38 +290,74 @@ describe.skipIf(process.platform === "win32")("1.0.3 revoke storm", () => {
     // every dispatch of the room wrote its prompt: nothing was refused at the late write
     const mine = rowsOf(keepDump).filter(row => row.threadId === room.threadId);
     expect(mine.filter(row => row.prompt)).toHaveLength(mine.filter(row => !row.prompt).length);
-    // the storm itself is untouched: all 122 jobs are still pending
-    expect(pendingLegacy()).toBe(LEGACY_JOBS);
+    // the storm's backlog stays settled: all 122 jobs 'done', none pending, no window of theirs left
+    expectSettled();
   }, 300000);
 
-  it("an owner room on an engine that keeps its session completes every turn while 122 legacy jobs are pending", async () => {
+  it("UPGRADE step 0: a reply whose 1.0.2 receipt was revoked stays withheld from an audience reader after the open settles the job that owed it", async () => {
+    // MAIN-RULING 11:12Z on :34009 (3): the jobs above own no receipt. Here a real reply has the receipt 1.0.2 revoked behind it (state
+    // 'revoked', its output line known) and one more job of the same 1.0.2 shape (audience, pending, a frontier node that does not parse)
+    // owes it. The open ends that job 'done' and deletes its window (steps 1-2); step 0 (revoke-commit.ts settleIn, '0 audience class')
+    // writes the receipt's rows first, so what the job hid stays hidden from every audience reader. The owner reads it by content.
+    const { refsLookup } = await import("./memory/deny-read.ts");
+    const bot = await newBot("Storm receipt", "keep");
+    await turn(bot.id, bot.threadId, "a question whose reply a 1.0.2 receipt carried");
+    const reply = (await messages(bot.threadId)).filter(isReply).at(-1)!;
+    const bundle = "legacy-revoked-receipt", job = FIRST_LEGACY_ID + LEGACY_JOBS + 1000;
+    const db = new DatabaseSync(dbFile());
+    try {
+      db.exec("PRAGMA busy_timeout=10000");
+      const line = db.prepare("SELECT l.thread_no AS t,l.lsn FROM memory_line_lineage l JOIN memory_thread_no n ON n.no=l.thread_no WHERE n.thread_id=? AND l.message_id=?").get(bot.threadId, reply.id) as { t: number; lsn: number } | undefined;
+      expect(line).toBeDefined();
+      db.exec("BEGIN");
+      db.prepare("INSERT INTO memory_disclosures(bundle_id,thread_id,driver_instance,native_session,record_versions,source_versions,output_message_ids,policy_revision,deletion_epoch,token_count,state,created_at) VALUES(?,?,'keep',NULL,'[]','[]',?,0,0,0,'revoked',0)").run(bundle, bot.threadId, JSON.stringify([reply.id]));
+      db.prepare("INSERT INTO memory_receipt_lines(bundle_id,thread_no,first_lsn,session_no) VALUES(?,?,?,NULL)").run(bundle, line!.t, line!.lsn);
+      db.prepare("INSERT INTO memory_revoke_jobs(revoke_id,kind,root,root_lsn,started_lsn,phase,cursor,state) VALUES(?,'receipt',?,1,1,'mark','','active')").run(job, JSON.stringify({ kind: "receipt", bundleId: bundle, cause: "receipt-revoked" }));
+      db.prepare("INSERT INTO memory_revoke_audience(revoke_id) VALUES(?)").run(job);
+      db.prepare("INSERT INTO memory_deny_pending(thread_id,since_lsn,revoke_id) VALUES('*',1,?)").run(job);
+      db.prepare("INSERT INTO memory_revoke_frontier(revoke_id,seq,node) VALUES(?,1,'{unreadable')").run(job);
+      db.exec("COMMIT");
+    } finally { db.close(); }
+    await fixture.restart();
+    await login();
+    const read = new DatabaseSync(dbFile(), { readOnly: true });
+    try {
+      const ref = [{ kind: "line" as const, threadId: bot.threadId, messageId: reply.id }];
+      expect(read.prepare("SELECT state FROM memory_revoke_jobs WHERE revoke_id=?").get(job)).toEqual({ state: "done" });
+      expect(Number((read.prepare("SELECT (SELECT count(*) FROM memory_deny_pending WHERE revoke_id=?1)+(SELECT count(*) FROM memory_deny_pending_scope WHERE revoke_id=?1) AS n").get(job) as { n: number }).n)).toBe(0);
+      expect(refsLookup(read, ref, { audience: { owner: false, scopeIds: [] } }).state).toBe("withheld");
+      // control: the revoke stays audience-only (its class is kept), so the owner's own content reader still reads the reply
+      expect(refsLookup(read, ref, { audience: null }).state).toBe("shown");
+    } finally { read.close(); }
+  }, 300000);
+
+  it("an owner room on an engine that keeps its session completes every turn on a file 1.0.2 left with 122 legacy jobs (settled at open)", async () => {
     // The same storm as above, with a member whose engine reports a native session (session.started) on every turn: the session it keeps
     // is the room's own, which an owner-audience room reads by content (r2 R4), so no audience window refuses or re-prepares any turn.
     const roomBot = await newBot("Storm keeper", "keep");
     const room = await newRoom("Keeper room", roomBot.id);
     await leaveLegacyJobs([roomBot.threadId]);
-    expect(pendingLegacy()).toBe(LEGACY_JOBS);
+    expectSettled();
     const sessionsBefore = count(log(), "context revoked");
-    await turn(roomBot.id, room.threadId, "a first room question under the storm", room);
-    await turn(roomBot.id, room.threadId, "a second room question under the storm", room);
-    await turn(roomBot.id, room.threadId, "a third room question under the storm", room);
+    const ready = [await settle(roomBot.id, room.threadId, "a first room question under the storm", room),
+      await settle(roomBot.id, room.threadId, "a second room question under the storm", room),
+      await settle(roomBot.id, room.threadId, "a third room question under the storm", room)];
     const all = await messages(room.threadId);
-    expect(all.filter(isReply)).toHaveLength(3);
-    expect(errorLines(all)).toEqual([]);
-    expect(all.some(message => /remembered context left out/.test(String(message.tool?.name ?? "")))).toBe(false);
     const text = log();
-    expect(count(text, `context revoked during dispatch on thread ${room.threadId}`)).toBe(0);
-    expect(count(text, `context revoked at a late submission on thread ${room.threadId}`)).toBe(0);
-    expect(count(text, `memory continuation reset thread=${room.threadId}`)).toBe(0);
-    expect(count(text, "context revoked") - sessionsBefore).toBe(0);
     // every dispatch of the room wrote its prompt, and each one reported its session
     const mine = rowsOf(keepDump).filter(row => row.threadId === room.threadId);
-    expect(mine.filter(row => !row.prompt)).toHaveLength(3);
-    expect(mine.filter(row => row.prompt)).toHaveLength(3);
-    expect(pendingLegacy()).toBe(LEGACY_JOBS);
+    expect({
+      ready, replies: all.filter(isReply).length, errors: errorLines(all),
+      leftOut: all.some(message => /remembered context left out/.test(String(message.tool?.name ?? ""))),
+      refused: count(text, `context revoked during dispatch on thread ${room.threadId}`),
+      late: count(text, `context revoked at a late submission on thread ${room.threadId}`),
+      resets: count(text, `memory continuation reset thread=${room.threadId}`),
+      revoked: count(text, "context revoked") - sessionsBefore,
+      sessions: mine.filter(row => !row.prompt).length, writes: mine.filter(row => row.prompt).length, pending: pendingLegacy(),
+    }).toEqual({ ready: READY, replies: 3, errors: [], leftOut: false, refused: 0, late: 0, resets: 0, revoked: 0, sessions: 3, writes: 3, pending: 0 });
   }, 300000);
 
-  it("a room member that keeps its own direct chat: every room turn is answered while 122 legacy jobs are pending (re-prepares recorded)", async () => {
+  it("a room member that keeps its own direct chat: every room turn is answered on a file 1.0.2 left with 122 legacy jobs (settled at open) (re-prepares recorded)", async () => {
     // The preflight case (1.0.3 revoke drain findings, "The 39 re-prepares"): the member also has a direct chat, which the room shows as working
     // context. That is a line of another thread, read for the room's audience, so the pending audience windows may refuse it ("checking");
     // M1 adds no exemption. The turns must still be answered; how many re-prepares they cost is recorded, with the fence's counts-only line.
@@ -242,7 +385,7 @@ describe.skipIf(process.platform === "win32")("1.0.3 revoke storm", () => {
     // at most the bounded rebuilds per turn: every turn completes
     expect(reprepares).toBeLessThanOrEqual(turns * 2);
     expect(fenceLines.length).toBeGreaterThanOrEqual(reprepares);
-    expect(pendingLegacy()).toBe(LEGACY_JOBS);
+    expectSettled();
   }, 300000);
 
   it("room: the last rebuild runs after dispatch refusals proven unwritten", async () => {
@@ -273,17 +416,27 @@ describe.skipIf(process.platform === "win32")("1.0.3 revoke storm", () => {
     expect(count(text, `re-preparing`) - warned).toBe(2);
     expect(mine).toHaveLength(3);
     expect(all.filter(isReply)).toHaveLength(1);
-    expect(all.filter(message => message.role === "bot" && message.kind === "activity" && /remembered context left out/.test(String(message.tool?.name ?? "")))).toHaveLength(1);
+    // FLIPPED by 1.0.24 q1024-forgetracerace (FRICTION F20): this counted one "remembered context left out" row. The last rebuild is the tier-2 log line; no row.
+    expect(all.filter(message => message.memoryNote === "without-memory" || /remembered context/.test(String(message.tool?.name ?? "")))).toEqual([]);
+    expect(count(log(), `[memory] fence recovery tier=2 thread=${room.threadId} `) + count(log(), `[memory] reply ran without remembered context thread=${room.threadId} `), "the last rebuild is logged").toBeGreaterThan(0);
     expect(errorLines(all)).toEqual([]);
     expect(all.some(message => /MEMORY_CONTEXT_REVOKED/.test(String(message.tool?.name ?? "")))).toBe(false);
-    expect(pendingLegacy()).toBe(LEGACY_JOBS);
+    expectSettled();
   }, 300000);
 
-  // 1.0.4 SETUP-LAST-RESORT (Sean, 1.0.3): a long existing chat whose turn is refused at its send, before anything was written, at every
-  // attempt (a revoke walk still pending, a revoke before each submission) ended with "could not start this reply. Send it again.": the
-  // direct setup path rebuilt three times with memory and never ran the last resort the late path and rooms run. Now the second rebuild is
-  // the last resort: a fresh session (no resume, sessionReset), no memory frame, no memory or thread tools, and the reply runs.
-  it("direct: a long chat refused at setup at every attempt ends with a reply from the last resort, a fresh session with no memory", async () => {
+  // 1.0.4 SETUP-LAST-RESORT (Sean, 1.0.3) pinned a long chat refused at its send at every attempt, rebuilt twice and answered by the last
+  // resort. FLIPPED by q1026-t2fixB under MAIN-RULING REMOVAL 2026-11-27T02:36:43Z (board :8085: "On the OWNER OWN DIRECT TURN: build the
+  // recall bundle once from durable rows ..., send it, done. DELETE for owner turns: ... recall-last-resort as an outcome. A forget committed
+  // mid-turn applies from the next turn.") and MAIN-RULING :34891 (3) as corrected by :34984 ("a turn BUILT before the narrowing committed
+  // is sent as built; from the first turn built after it ... the denied session is never resumed"): the owner's held turn is sent once as
+  // built, one reply, no refusal, rebuild or error row. The next owner turn is pinned in two parts (nextOwnerTurn):
+  // (i) SESSION: a fresh session (resumed false, sessionReset true) and the kept-session map (bots.json resumeCursors) no longer holds the
+  //     session the narrowing denied (memory_deny_session);
+  // (ii) OWNER REPLAY: the owner's own chat still replays the chat's earlier bot replies, counted (the 1.0.1 rule, memory/disclosures.ts
+  //     filterDirectReplay ownerChat; :34984: same two readers, the bot's own words). The held turn's own reply is not one of them.
+  // The not-owner side of the same section move (its prompt loses the revoked reply, its session is not continued) is pinned at
+  // receipt-revoke-next-prompt-1026-api.test.ts:129-132 (ROSTER row) and is not repeated here.
+  it("direct: a long chat whose roster narrows while its turn is held is sent once as built; the next turn starts a fresh session and still replays the chat's earlier replies", async () => {
     await ensureLegacyJobs();
     const dump = join(fixture.info.dataDir, "plainkeep-dump");
     rmSync(dump, { force: true });
@@ -298,7 +451,7 @@ describe.skipIf(process.platform === "win32")("1.0.3 revoke storm", () => {
       writeFileSync(hold(held), "");
     };
     // the long chat: earlier turns, each resuming the session the engine keeps
-    for (let n = 1; n <= 3; n++) {
+    for (let n = 1; n <= EARLIER; n++) {
       const before = await replies(bot.threadId);
       await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `an earlier question ${n}` });
       await release();
@@ -306,37 +459,35 @@ describe.skipIf(process.platform === "win32")("1.0.3 revoke storm", () => {
       await expect.poll(async () => await botIdle(bot.id), { timeout: 15000 }).toBe(true);
     }
     const warned = count(log(), "re-preparing");
-    await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "the question that kept being refused" });
-    // a revoke lands after each attempt's prompt was built and before the engine submits it: the first and two rebuilds are refused (proven
-    // unwritten), and the second rebuild, the last resort, still passes
-    for (let attempt = 1; attempt <= 3; attempt++) await release(`Revoke before direct submission ${attempt}`);
-    await expect.poll(async () => await replies(bot.threadId), { timeout: 60000 }).toBe(4);
+    await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "the question held while the roster narrowed" });
+    // the roster narrows (PATCH section, policy.ts endNarrowed roster-narrowed) after the held turn was built and before the engine submits it
+    await release("Revoke before direct submission 1");
+    await expect.poll(async () => await replies(bot.threadId), { timeout: 60000 }).toBe(EARLIER + 1);
     await expect.poll(async () => await botIdle(bot.id), { timeout: 15000 }).toBe(true);
     await new Promise(resolve => setTimeout(resolve, 500));
     const text = log();
     const all = await messages(bot.threadId);
-    const rows = rowsOf(dump).filter(row => row.threadId === bot.threadId);
-    // three earlier dispatches and three for the refused turn; no fourth
-    expect(rows).toHaveLength(6);
+    const rows = dispatches(dump, bot.threadId);
+    // REMOVAL :8085: three earlier dispatches and ONE for the held turn, no rebuild
+    expect(rows).toHaveLength(EARLIER + 1);
     expect(existsSync(`${hold(held + 1)}.waiting`)).toBe(false);
     // it was a long chat: the earlier turns after the first resumed the kept session, memory on
     expect(rows[1]).toMatchObject({ resumed: true, sessionReset: false });
     expect(rows[2]).toMatchObject({ resumed: true, sessionReset: false });
-    const refused = rows.slice(3);
-    expect(refused[0]).toMatchObject({ memory: true });
-    expect(refused[1]).toMatchObject({ memory: true });
-    // the last resort carries no revoked memory: no memory frame, no memory or thread tools, and no retained session to carry it
-    expect(refused[2]).toMatchObject({ memoryContext: false, memory: false, sessionReset: true, resumed: false });
-    expect(count(text, `context revoked during dispatch on thread ${bot.threadId}; re-preparing (1 of 2)`)).toBe(1);
-    expect(count(text, `context revoked during dispatch on thread ${bot.threadId}; re-preparing (2 of 2)`)).toBe(1);
-    expect(count(text, `re-preparing`) - warned).toBe(2);
-    expect(count(text, `context revoked during dispatch on thread ${bot.threadId} after`)).toBe(0);
-    // one reply for the refused turn, one plain line saying it ran without remembered context, never the card or the raw code
-    expect(all.filter(isReply)).toHaveLength(4);
-    expect(all.filter(message => message.role === "bot" && message.kind === "activity" && /remembered context left out/.test(String(message.tool?.name ?? "")))).toHaveLength(1);
+    // the held turn was built before the narrowing committed: sent as built, on the session it resumed, memory on
+    expect(rows[3]).toMatchObject({ memory: true, resumed: true, sessionReset: false });
+    expect(count(text, "re-preparing") - warned).toBe(0);
+    expect(count(text, `context revoked during dispatch on thread ${bot.threadId}`)).toBe(0);
+    // one reply, no refusal, error or left-out row
+    expect(all.filter(isReply)).toHaveLength(EARLIER + 1);
+    expect(all.filter(message => message.memoryNote === "without-memory" || /remembered context/.test(String(message.tool?.name ?? "")))).toEqual([]);
     expect(errorLines(all)).toEqual([]);
     expect(all.some(message => /could not start this reply|couldn't start this reply|MEMORY_CONTEXT_REVOKED/.test(String(message.tool?.name ?? "")))).toBe(false);
-    expect(pendingLegacy()).toBe(LEGACY_JOBS);
+    const next = await nextOwnerTurn(bot, hold, held + 1, dump);
+    expect(next.turn, "NEXT TURN (i) SESSION: fresh, the denied session is not resumed").toMatchObject({ resumed: false, sessionReset: true });
+    expect(next.keptDenied, "NEXT TURN (i) SESSION: the kept-session map no longer holds the denied session (no turn after the narrowing continues it)").toEqual([]);
+    expect(next.earlierReplies, "NEXT TURN (ii) OWNER REPLAY: the chat's earlier bot replies are still replayed to the owner").toBe(EARLIER);
+    expectSettled();
   }, 300000);
 
   // 1.0.4 EDIT-REBUILD-LOOP (Sean, 10-21 01:02, 10-21 12:45, 10-23 09:56): an edited message refused at the send check was rebuilt with
@@ -358,55 +509,64 @@ describe.skipIf(process.platform === "win32")("1.0.3 revoke storm", () => {
   const userMessageId = async (threadId: string, text: string) => (await messages(threadId)).find(message => message.role === "user" && message.text === text)?.id as string;
   const editSendId = (tag: string) => `edit-${tag}-${Date.now()}-0000000000`.slice(0, 64);
 
-  it("direct: an edit refused at the send check forks once, revokes once for the branch change, and the last resort replies on rebuild 2", async () => {
+  // FLIPPED by q1026-t2fixB (REMOVAL :8085, MAIN-RULING :34891 (3) as corrected by :34984; see the long-chat case above): this pinned an edit
+  // refused at its send check and rebuilt twice to the last resort. An edit is the owner's own direct turn, so it is sent once as built
+  // when the roster narrows while it is held; its fork and its one branch-change revoke are pinned as before. The chat's earlier turns come
+  // before the edited question, so they survive the edit and the next turn's owner replay has replies to count.
+  it("direct: an edit held while the roster narrows forks once, revokes once for the branch change, and is sent once as built; the next turn starts a fresh session and still replays the chat's earlier replies", async () => {
     await ensureLegacyJobs();
     const dump = join(fixture.info.dataDir, "editkeep-dump");
     rmSync(dump, { force: true });
     const hold = holdOf("edithold-");
     const bot = await newBot("Editor", "editkeep");
+    for (let n = 1; n <= EARLIER; n++) {
+      await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `an earlier question ${n}` });
+      await releaseHold(hold, n, bot.threadId, bot.id);
+      await expect.poll(async () => await replies(bot.threadId), { timeout: 60000 }).toBe(n);
+      await expect.poll(async () => await botIdle(bot.id), { timeout: 15000 }).toBe(true);
+    }
     await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "the question before the edit" });
-    await releaseHold(hold, 1, bot.threadId, bot.id);
-    await expect.poll(async () => await replies(bot.threadId), { timeout: 60000 }).toBe(1);
+    await releaseHold(hold, EARLIER + 1, bot.threadId, bot.id);
+    await expect.poll(async () => await replies(bot.threadId), { timeout: 60000 }).toBe(EARLIER + 1);
     await expect.poll(async () => await botIdle(bot.id), { timeout: 15000 }).toBe(true);
     const source = await userMessageId(bot.threadId, "the question before the edit");
     expect(source).toBeTruthy();
     const before = log();
-    const edited = "the edited question that kept being refused";
+    const edited = "the edited question held while the roster narrowed";
     const editing = api("POST", `/api/bots/${bot.id}/messages/${source}/edit`, { threadId: bot.threadId, text: edited, sendId: editSendId("once") });
-    // a revoke lands after each attempt's prompt was built and before the engine submits it: the edit's first send and two rebuilds are
-    // refused (proven unwritten), and the second rebuild, the last resort, still passes
-    for (let attempt = 1; attempt <= 3; attempt++) await releaseHold(hold, attempt + 1, bot.threadId, bot.id, `Revoke before edited submission ${attempt}`);
+    // the roster narrows after the edit's prompt was built and before the engine submits it
+    await releaseHold(hold, EARLIER + 2, bot.threadId, bot.id, "Revoke before edited submission 1");
     await editing;
     const answeredAfterEdit = async () => { const all = await messages(bot.threadId); const at = all.findIndex(message => message.role === "user" && message.text === edited); return at >= 0 && all.slice(at + 1).some(isReply); };
     await expect.poll(answeredAfterEdit, { timeout: 60000 }).toBe(true);
     await expect.poll(async () => await botIdle(bot.id), { timeout: 15000 }).toBe(true);
     await new Promise(resolve => setTimeout(resolve, 500));
     const text = log().slice(before.length);
-    const rows = rowsOf(dump).filter(row => row.threadId === bot.threadId);
-    // one earlier dispatch and three for the edit; no fourth
-    expect(rows).toHaveLength(4);
-    expect(existsSync(`${hold(5)}.waiting`)).toBe(false);
-    // ONE copy of the edit, and ONE branch-change revoke: the edit's own fork, never one per rebuild
+    const rows = dispatches(dump, bot.threadId);
+    // the earlier dispatches and ONE for the edit, no rebuild (REMOVAL :8085)
+    expect(rows).toHaveLength(EARLIER + 2);
+    expect(existsSync(`${hold(EARLIER + 3)}.waiting`)).toBe(false);
+    // ONE copy of the edit, and ONE branch-change revoke: the edit's own fork
     expect(editForks(bot.threadId, edited)).toBe(1);
     expect(editForks(bot.threadId, "the question before the edit")).toBe(1);
     expect(count(text, BRANCH_CHANGE)).toBe(1);
-    expect(count(text, `context revoked during dispatch on thread ${bot.threadId}; re-preparing (1 of 2)`)).toBe(1);
-    expect(count(text, `context revoked during dispatch on thread ${bot.threadId}; re-preparing (2 of 2)`)).toBe(1);
-    expect(count(text, `context revoked during dispatch on thread ${bot.threadId} after`)).toBe(0);
-    const refused = rows.slice(1);
-    expect(refused[0]).toMatchObject({ memory: true });
-    // the rebuilds keep the rewind the edit's first send had (no resumed session of the abandoned branch)
-    expect(refused.every(row => row.resumed === false)).toBe(true);
-    expect(refused[2]).toMatchObject({ memoryContext: false, memory: false, sessionReset: true, resumed: false });
-    // the visible branch: the edit and its one reply, one plain line for the last resort, never the card
+    expect(count(text, "re-preparing")).toBe(0);
+    expect(count(text, `context revoked during dispatch on thread ${bot.threadId}`)).toBe(0);
+    // the edit was built before the narrowing committed: sent as built with memory, on the rewind (no resumed session of the abandoned branch)
+    expect(rows.at(-1)).toMatchObject({ memory: true, resumed: false });
+    // the visible branch: the edit and its one reply, no refusal, error or left-out row
     const all = await messages(bot.threadId);
     const afterEdit = all.slice(all.findIndex(message => message.role === "user" && message.text === edited) + 1);
     expect(all.filter(message => message.role === "user").at(-1)?.text).toBe(edited);
     expect(afterEdit.filter(isReply)).toHaveLength(1);
-    expect(afterEdit.filter(message => message.role === "bot" && message.kind === "activity" && /remembered context left out/.test(String(message.tool?.name ?? "")))).toHaveLength(1);
+    expect(afterEdit.filter(message => message.memoryNote === "without-memory" || /remembered context/.test(String(message.tool?.name ?? "")))).toEqual([]);
     expect(errorLines(all)).toEqual([]);
     expect(all.some(message => /could not start this reply|couldn't start this reply|MEMORY_CONTEXT_REVOKED/.test(String(message.tool?.name ?? "")))).toBe(false);
-    expect(pendingLegacy()).toBe(LEGACY_JOBS);
+    const next = await nextOwnerTurn(bot, hold, EARLIER + 3, dump);
+    expect(next.turn, "NEXT TURN (i) SESSION: fresh, the denied session is not resumed").toMatchObject({ resumed: false, sessionReset: true });
+    expect(next.keptDenied, "NEXT TURN (i) SESSION: the kept-session map no longer holds the denied session (no turn after the narrowing continues it)").toEqual([]);
+    expect(next.earlierReplies, "NEXT TURN (ii) OWNER REPLAY: the chat's earlier bot replies are still replayed to the owner").toBe(EARLIER);
+    expectSettled();
   }, 300000);
 
   it("room: a member turn refused at every send check rebuilds on its one prompt row: no copy, no branch-change revoke, the last resort replies", async () => {
@@ -433,32 +593,49 @@ describe.skipIf(process.platform === "win32")("1.0.3 revoke storm", () => {
     expect(count(text, `context revoked during dispatch on thread ${room.threadId}; re-preparing (2 of 2, room member`)).toBe(1);
     const all = await messages(room.threadId);
     expect(all.filter(isReply)).toHaveLength(1);
-    expect(all.filter(message => message.role === "bot" && message.kind === "activity" && /remembered context left out/.test(String(message.tool?.name ?? "")))).toHaveLength(1);
+    // FLIPPED by 1.0.24 q1024-forgetracerace (FRICTION F20): this counted one "remembered context left out" row. The last rebuild is the tier-2 log line; no row.
+    expect(all.filter(message => message.memoryNote === "without-memory" || /remembered context/.test(String(message.tool?.name ?? "")))).toEqual([]);
+    expect(count(log(), `[memory] fence recovery tier=2 thread=${room.threadId} `) + count(log(), `[memory] reply ran without remembered context thread=${room.threadId} `), "the last rebuild is logged").toBeGreaterThan(0);
     expect(errorLines(all)).toEqual([]);
-    expect(pendingLegacy()).toBe(LEGACY_JOBS);
+    expectSettled();
   }, 300000);
 
-  it("direct: a restart while an edit is being rebuilt leaves one copy of the edit, and the edit's retry answers with that copy", async () => {
+  // FLIPPED by q1026-t2fixB (REMOVAL :8085, MAIN-RULING :34891 (3) as corrected by :34984; see the long-chat case above): this pinned a restart
+  // while an edit refused at its send was being rebuilt. The owner's edit is no longer refused or rebuilt when the roster narrows while it is
+  // held: it is sent once as built. The restart then comes after it, and the fork, restart and retry assertions are kept: one copy of the
+  // edit, one branch-change revoke, the client's retry with its sendId answers with that copy. The chat's earlier turns survive the edit.
+  it("direct: an edit held while the roster narrows is sent once as built; after a restart the edit's retry answers with its one copy, and the next turn starts a fresh session and still replays the chat's earlier replies", async () => {
     await ensureLegacyJobs();
+    const dump = join(fixture.info.dataDir, "editrest-dump");
+    rmSync(dump, { force: true });
     const hold = holdOf("editrest-");
     const bot = await newBot("Restart editor", "editrest");
+    for (let n = 1; n <= EARLIER; n++) {
+      await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `an earlier question ${n}` });
+      await releaseHold(hold, n, bot.threadId, bot.id);
+      await expect.poll(async () => await replies(bot.threadId), { timeout: 60000 }).toBe(n);
+      await expect.poll(async () => await botIdle(bot.id), { timeout: 15000 }).toBe(true);
+    }
     await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "the question before the restart" });
-    await releaseHold(hold, 1, bot.threadId, bot.id);
-    await expect.poll(async () => await replies(bot.threadId), { timeout: 60000 }).toBe(1);
+    await releaseHold(hold, EARLIER + 1, bot.threadId, bot.id);
+    await expect.poll(async () => await replies(bot.threadId), { timeout: 60000 }).toBe(EARLIER + 1);
     await expect.poll(async () => await botIdle(bot.id), { timeout: 15000 }).toBe(true);
     const source = await userMessageId(bot.threadId, "the question before the restart");
     const before = log();
-    const edited = "the edited question cut short by a restart";
+    const edited = "the edited question followed by a restart";
     const sendId = editSendId("restart");
     const editing = api("POST", `/api/bots/${bot.id}/messages/${source}/edit`, { threadId: bot.threadId, text: edited, sendId }).catch(() => undefined);
-    // the edit's first send is refused; its first rebuild is built and held at its submission when the server restarts
-    await releaseHold(hold, 2, bot.threadId, bot.id, "Revoke before the edit, then restart");
-    await expect.poll(() => existsSync(`${hold(3)}.waiting`), { timeout: 60000 }).toBe(true);
+    // the roster narrows after the edit's prompt was built and before the engine submits it: sent once as built, one reply, no rebuild
+    await releaseHold(hold, EARLIER + 2, bot.threadId, bot.id, "Revoke before the edit, then restart");
+    await editing;
+    await expect.poll(async () => await replies(bot.threadId), { timeout: 60000 }).toBe(EARLIER + 2);
+    await expect.poll(async () => await botIdle(bot.id), { timeout: 15000 }).toBe(true);
+    expect(dispatches(dump, bot.threadId)).toHaveLength(EARLIER + 2);
+    expect(existsSync(`${hold(EARLIER + 3)}.waiting`)).toBe(false);
     expect(editForks(bot.threadId, edited)).toBe(1);
     const firstLog = log().slice(before.length);
     await fixture.restart();
     await login();
-    await editing;
     // the restarted process counts its holds from 1 again
     for (let n = 1; n <= 8; n++) for (const file of [hold(n), `${hold(n)}.waiting`]) rmSync(file, { force: true });
     // the client repeats the edit with its sendId: the server answers with the fork it made, and forks nothing
@@ -469,6 +646,13 @@ describe.skipIf(process.platform === "win32")("1.0.3 revoke storm", () => {
     expect(editForks(bot.threadId, edited)).toBe(1);
     expect(count(text, BRANCH_CHANGE)).toBe(1);
     expect((await messages(bot.threadId)).filter(message => message.role === "user").at(-1)?.text).toBe(edited);
+    const all = await messages(bot.threadId);
+    expect(errorLines(all)).toEqual([]);
+    expect(all.some(message => /could not start this reply|couldn't start this reply|MEMORY_CONTEXT_REVOKED/.test(String(message.tool?.name ?? "")))).toBe(false);
+    const next = await nextOwnerTurn(bot, hold, 1, dump);
+    expect(next.turn, "NEXT TURN (i) SESSION: fresh, the denied session is not resumed").toMatchObject({ resumed: false, sessionReset: true });
+    expect(next.keptDenied, "NEXT TURN (i) SESSION: the kept-session map no longer holds the denied session (no turn after the narrowing continues it)").toEqual([]);
+    expect(next.earlierReplies, "NEXT TURN (ii) OWNER REPLAY: the chat's earlier bot replies are still replayed to the owner").toBe(EARLIER);
   }, 300000);
 
   it("room: a dispatch refusal that may have started keeps its line and is not re-dispatched", async () => {
@@ -492,4 +676,164 @@ describe.skipIf(process.platform === "win32")("1.0.3 revoke storm", () => {
     expect(rowsOf(unknownDump).filter(row => row.threadId === room.threadId && !row.prompt)).toHaveLength(1);
     expect(count(log(), `context revoked during dispatch on thread ${room.threadId}`)).toBe(0);
   }, 120000);
+
+  // Past the bound (memory/session-proof.ts SESSION_PROOF.ROOM_FLOW_MAX 4096) the isolation read is unproven: the room starts fresh, its turns still answered.
+  // The read runs only under an audience window still pending over the room (deny-read.ts heldVerdict), so the row keeps one open
+  // (openPendingWindow) and checks it was still pending after the third turn.
+  it.each([[1000, "keeps"], [4097, "starts fresh"]] as const)("H243 room session through 122 jobs with %i unrelated flow edges %s", async (edges, outcome) => {
+    const bot = await newBot("Room keeper", "keep");
+    const room = await newRoom("Busy installation", bot.id);
+    const db = new DatabaseSync(dbFile());
+    try {
+      db.exec(`PRAGMA busy_timeout=10000;
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<${edges})
+        INSERT INTO memory_thread_flow SELECT 'other-${edges}-'||i,'scope:other-${edges}-'||i,1 FROM n`);
+    } finally { db.close(); }
+    await leaveLegacyJobs([bot.threadId]);
+    expectSettled();
+    const window = await openPendingWindow();
+    const ready: string[] = [];
+    for (const question of ["First", "Second", "Third"]) ready.push(await settle(bot.id, room.threadId, question, room));
+    const rows = rowsOf(keepDump).filter(row => row.threadId === room.threadId);
+    const all = await messages(room.threadId);
+    const text = log();
+    expect({
+      ready, resumed: rows.filter(row => !row.prompt).map(row => row.resumed),
+      writes: rows.filter(row => row.prompt).length, replies: all.filter(isReply).length, errors: errorLines(all),
+      resets: count(text, `memory continuation reset thread=${room.threadId}`),
+      refused: count(text, `context revoked during dispatch on thread ${room.threadId}`),
+      late: count(text, `context revoked at a late submission on thread ${room.threadId}`),
+      pending: pendingLegacy(), window: windowState(window),
+    }).toEqual({ window: ["seeding", 1], ready: READY, resumed: outcome === "keeps" ? [false, true, true] : [false, false, false], writes: 3, replies: 3, errors: [], resets: outcome === "keeps" ? 0 : 2, refused: 0, late: 0, pending: 0 });
+  }, 300000);
+});
+
+describe.skipIf(process.platform === "win32")("retained room quotes", () => {
+  it.each(["preparation", "submission"])("H243 fences a retained quote at %s before the audience revoke reaches the session", async stage => {
+    const { commitRevoke, openBulkRevoke } = await import("./memory/revoke-commit.ts");
+    const { bumpDenyGeneration, markPending } = await import("./memory/revoke-marker.ts");
+    fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
+      const fs=await import('node:fs'); const path=await import('node:path');
+      const {BUILT_IN_DRIVERS}=await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/drivers/builtIn.ts")).href)});
+      const {makeLateTerminalDriver}=await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/testing/fake-late-terminal-driver.ts")).href)});
+      BUILT_IN_DRIVERS.push(makeLateTerminalDriver({fencedDefaults:true}));
+      const dir=process.env.MURAGE_DATA_DIR;
+      const file=path.join(dir,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
+      cfg.instances.keeper={driver:'fakeLateTerminal',environment:{FAKE_LATE_HANDBACK:'1',FAKE_LATE_SESSION:'1',FAKE_LATE_DUMP_CONTEXT:'1',
+        FAKE_LATE_DUMP_FRAME:'1',FAKE_LATE_DUMP:path.join(dir,'dump'),FAKE_LATE_SESSION_GATE:path.join(dir,'gate'),FAKE_LATE_GATE_EACH:'1'}};
+      fs.writeFileSync(file,JSON.stringify(cfg));
+    ` });
+    try {
+      await login();
+      const bot = await newBot("Quote keeper", "keeper");
+      const room = await newRoom("Quote room", bot.id);
+      const gate = join(fixture.info.dataDir, "gate");
+      const roomRows = () => rowsOf(join(fixture.info.dataDir, "dump")).filter(row => row.threadId === room.threadId);
+      writeFileSync(gate, "");
+      await turn(bot.id, bot.threadId, "A synthetic source conversation");
+      for (const text of ["First question", "Second question"]) {
+        writeFileSync(gate, "");
+        await turn(bot.id, room.threadId, text, room);
+      }
+      expect(roomRows().find(row => row.prompt)?.frame).toMatch(/Direct chat with the owner[^\n]*Hello from late/);
+      expect(roomRows().filter(row => !row.prompt).at(-1)?.resumed).toBe(true);
+      const before = roomRows().length;
+      const db = new DatabaseSync(dbFile());
+      try {
+        db.exec("PRAGMA busy_timeout=10000");
+        const receipt = db.prepare(`SELECT bundle_id FROM memory_receipt_lines JOIN memory_disclosures USING(bundle_id)
+          WHERE thread_id=? ORDER BY first_lsn LIMIT 1`).get(bot.threadId);
+        expect(receipt).toBeDefined();
+        db.exec("BEGIN IMMEDIATE");
+        const revoke = openBulkRevoke(db, "receipt-revoked", true);
+        if (stage === "submission") {
+          // Omit the quote from the next prompt before the bulk window extends to the room.
+          markPending(db, revoke, bot.threadId, 1);
+          bumpDenyGeneration(db);
+          db.exec("COMMIT");
+          await api("POST", `/api/groups/${room.id}/messages`, { text: "Third question" });
+          await expect.poll(() => existsSync(`${gate}.waiting`), { timeout: 60000 }).toBe(true);
+          expect(roomRows().slice(before).find(row => !row.prompt)?.resumed).toBe(true);
+          db.exec("BEGIN IMMEDIATE");
+        }
+        commitRevoke(db, { kind: "receipt", bundleId: String(receipt!.bundle_id), cause: "receipt-revoked" }, { into: revoke });
+        db.exec("COMMIT");
+        expect(db.prepare("SELECT state FROM memory_revoke_jobs WHERE revoke_id=?").get(revoke)?.state).toBe("seeding");
+        expect(db.prepare("SELECT 1 FROM memory_deny_session WHERE thread_id=?").get(room.threadId)).toBeUndefined();
+      } finally { db.close(); }
+      if (stage === "preparation") await api("POST", `/api/groups/${room.id}/messages`, { text: "Third question" });
+      await expect.poll(async () => {
+        if (existsSync(`${gate}.waiting`)) writeFileSync(gate, "");
+        return await replies(room.threadId);
+      }, { timeout: 60000 }).toBe(3);
+      await expect.poll(() => botIdle(bot.id), { timeout: 15000 }).toBe(true);
+      const next = roomRows().slice(before);
+      const written = next.filter(row => row.prompt);
+      expect(written).toHaveLength(1);
+      expect(written[0].frame).not.toContain("Direct chat with the owner");
+      if (stage === "preparation") expect(next[0].resumed).toBe(false);
+      expect(next.find(row => row.turnId === written[0].turnId && !row.prompt)?.resumed).toBe(false);
+      expect(errorLines(await messages(room.threadId))).toEqual([]);
+    } finally { await fixture.close(); }
+  }, 180000);
+
+  it.each([["revoke", "direct"], ["control", "direct"], ["revoke", "task"], ["control", "task"]])("H243 one hop %s %s: a retained room session holding another member's reply quoting a revoked conversation", async (mode, source) => {
+    const { commitRevoke, openBulkRevoke } = await import("./memory/revoke-commit.ts");
+    fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
+      const fs=await import('node:fs'); const path=await import('node:path');
+      const {BUILT_IN_DRIVERS}=await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/drivers/builtIn.ts")).href)});
+      const {makeLateTerminalDriver}=await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/testing/fake-late-terminal-driver.ts")).href)});
+      BUILT_IN_DRIVERS.push(makeLateTerminalDriver({fencedDefaults:true}));
+      const dir=process.env.MURAGE_DATA_DIR;
+      const file=path.join(dir,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
+      for (const name of ['keeper','holder']) cfg.instances[name]={driver:'fakeLateTerminal',environment:{FAKE_LATE_HANDBACK:'1',FAKE_LATE_SESSION:'1',
+        FAKE_LATE_DUMP_CONTEXT:'1',FAKE_LATE_DUMP_FRAME:'1',FAKE_LATE_DUMP:path.join(dir,'dump-'+name)}};
+      fs.writeFileSync(file,JSON.stringify(cfg));
+    ` });
+    try {
+      await login();
+      const quoter = await newBot("Quoter", "keeper");
+      const holder = await newBot("Holder", "holder");
+      const room = (await api("POST", "/api/groups", { name: "Hop room", memberIds: [holder.id, quoter.id],
+        setup: { bulletin: "", defaultResponder: { kind: "member", botId: holder.id } } })).group as { id: string; threadId: string };
+      const rows = (name: string) => rowsOf(join(fixture.info.dataDir, `dump-${name}`)).filter(row => row.threadId === room.threadId);
+      // A room task thread is captured into the room's own scope, so its footprint alone cannot tell it apart.
+      const sourceThread = source === "task" ? (await api("POST", `/api/groups/${room.id}/tasks`, { title: "Hop task" })).task.threadId as string : quoter.threadId;
+      await turn(quoter.id, sourceThread, `${source === "task" ? "@Quoter " : ""}A synthetic source conversation`, source === "task" ? room : undefined);
+      // Creating the task made it the room's active thread; switch back to the main room thread.
+      if (source === "task") await api("POST", `/api/groups/${room.id}/tasks/${room.threadId}`);
+      // The quoter answers in the room, so its room reply carries that conversation.
+      await turn(quoter.id, room.threadId, "@Quoter first question", room);
+      console.log("HOP-FRAME", source, JSON.stringify(rows("keeper").find(row => row.prompt)?.frame ?? "").slice(0, 1500));
+      if (source === "direct") expect(rows("keeper").find(row => row.prompt)?.frame).toMatch(/Direct chat with the owner[^\n]*Hello from late/);
+      for (const text of ["Holder first question", "Holder second question"]) await turn(holder.id, room.threadId, text, room);
+      // The holder's own session never saw the direct chat, only the quoter's room reply, and it resumed.
+      expect(rows("holder").filter(row => row.prompt).every(row => !String(row.frame ?? "").includes("Direct chat with the owner"))).toBe(true);
+      expect(rows("holder").filter(row => !row.prompt).at(-1)?.resumed).toBe(true);
+      const before = rows("holder").length;
+      const db = new DatabaseSync(dbFile());
+      try {
+        db.exec("PRAGMA busy_timeout=10000");
+        const receipt = db.prepare(`SELECT bundle_id FROM memory_receipt_lines JOIN memory_disclosures USING(bundle_id)
+          WHERE thread_id=? ORDER BY first_lsn LIMIT 1`).get(sourceThread);
+        expect(receipt).toBeDefined();
+        if (mode === "revoke") {
+          db.exec("BEGIN IMMEDIATE");
+          const revoke = openBulkRevoke(db, "receipt-revoked", true);
+          commitRevoke(db, { kind: "receipt", bundleId: String(receipt!.bundle_id), cause: "receipt-revoked" }, { into: revoke });
+          db.exec("COMMIT");
+          expect(db.prepare("SELECT state FROM memory_revoke_jobs WHERE revoke_id=?").get(revoke)?.state).toBe("seeding");
+        }
+        console.log("HOP", mode, JSON.stringify(db.prepare("SELECT from_thread,to_thread FROM memory_thread_flow WHERE to_thread=?").all(room.threadId)), quoter.threadId);
+        expect(db.prepare("SELECT 1 FROM memory_deny_session WHERE thread_id=?").get(room.threadId)).toBeUndefined();
+      } finally { db.close(); }
+      await turn(holder.id, room.threadId, "Holder third question", room);
+      const next = rows("holder").slice(before);
+      expect(next.filter(row => row.prompt)).toHaveLength(1);
+      // The quoted conversation is under a pending revoke, so the session holding the quoter's reply must not resume.
+      console.log("HOP", mode, JSON.stringify(next.map(row => ({ prompt: Boolean(row.prompt), resumed: row.resumed, reset: row.sessionReset }))));
+      expect(next.find(row => !row.prompt)?.resumed).toBe(mode === "control");
+      expect(errorLines(await messages(room.threadId))).toEqual([]);
+    } finally { await fixture.close(); }
+  }, 180000);
 });

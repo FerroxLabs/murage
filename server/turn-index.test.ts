@@ -6,9 +6,10 @@
 // process death (testing/turn-index-child.ts). Full scans here are the test's own oracle. message-tables and message-db are namespace imports so that
 // on a base without the index T-SCALE-1 and T-PLAN-1 are red on what they measure, not on a missing import.
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { copyFileSync, createWriteStream, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { pipeline } from "node:stream/promises";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,6 +19,7 @@ import { LINE_BOT_EMPTY, LINE_TEXT, verifyDerivedRows } from "./branch-index.ts"
 import { DATA_DIR } from "./config.ts";
 import { closeDatabase, database, setUpgradeReporterForTest } from "./database.ts";
 import { DEV_TURN_SPAN, downgradeTurnIndexTo117, removeDevTurnSpan } from "./installation-app-schema-downgrade.ts";
+import * as encryption from "./installation-backup-encryption.ts";
 import { inspectInstallationDatabase } from "./installation-database-snapshot.ts";
 import { restoreEncryptedInstallationNew, writeEncryptedInstallationBackup } from "./installation-encrypted-backup.ts";
 import { downgradeInstallationMemorySchema } from "./installation-memory-downgrade.ts";
@@ -29,7 +31,10 @@ import * as Tables from "./message-tables.ts";
 import { Store, type Message } from "./store.ts";
 import { backupFixture, rawAgeHost, testAgeKeys } from "./testing/backup-fixture.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
+import { fixturePlatformEnv } from "./testing/platform-fixtures.ts";
+import { restoreTwinOutcome } from "./testing/restore-twin.ts";
 import { freePortBlock } from "./testing/ports.ts";
+import { stopWalMaintenance } from "./wal-maintenance.ts";
 
 vi.setConfig({ testTimeout: 180_000 });
 const T = Tables as unknown as { TURN_EXPR: string; TURN_INDEX: string; TURN_INDEX_DDL: string };
@@ -57,14 +62,16 @@ function history(db: DatabaseSync, threadId: string, rows: number, turnOf: (i: n
   db.exec("COMMIT");
 }
 const ids = (rows: Array<{ id: string }>) => rows.map(row => row.id);
-function oracle(db: DatabaseSync, threadId: string, turnId: string): Message[] {
+function oracleRows(db: DatabaseSync, threadId: string): Message[] {
   return (db.prepare("SELECT json FROM messages NOT INDEXED WHERE thread_id = ? ORDER BY rowid").all(threadId) as Array<{ json: string }>)
-    .map(row => JSON.parse(row.json) as Message).filter(row => row.turnId === turnId);
+    .map(row => JSON.parse(row.json) as Message);
+}
+function oracle(db: DatabaseSync, threadId: string, turnId: string): Message[] {
+  return oracleRows(db, threadId).filter(row => row.turnId === turnId);
 }
 const hasIndex = (db: DatabaseSync) => db.prepare("SELECT 1 FROM sqlite_schema WHERE type='index' AND name=?").get(INDEX) !== undefined;
 function dropOnFile(): void { closeDatabase(); const db = raw(); db.exec(`DROP INDEX IF EXISTS ${INDEX}`); db.close(); }
-function expectExact(db: DatabaseSync, threadId: string, turnId: string): void {
-  const want = oracle(db, threadId, turnId);
+function expectExact(db: DatabaseSync, threadId: string, turnId: string, want = oracle(db, threadId, turnId)): void {
   expect(ids(M.turnRows(threadId, turnId))).toEqual(ids(want));
   expect(ids(M.turnTextRows(threadId, turnId))).toEqual(ids(want.filter(row => lineClassesOf(row).includes(LINE_TEXT))));
 }
@@ -101,7 +108,13 @@ describe("exact and bounded", () => {
   it("T-EXACT-1: every turn of a 20,000 row thread equals the full parse, through both readers", async () => {
     const db = database();
     history(db, THREAD, 20_000, i => (i % 7 === 0 ? undefined : `t${i % 200}`));
-    for (let i = 0; i < 200; i++) expectExact(db, THREAD, `t${i}`);
+    const expected = new Map<string | undefined, Message[]>();
+    for (const row of oracleRows(db, THREAD)) {
+      const rows = expected.get(row.turnId) ?? [];
+      rows.push(row);
+      expected.set(row.turnId, rows);
+    }
+    for (let i = 0; i < 200; i++) expectExact(db, THREAD, `t${i}`, expected.get(`t${i}`) ?? []);
     expect(M.turnRows(THREAD, "no-such-turn")).toEqual([]);
     expect(M.turnRows("no-such-thread", "t1")).toEqual([]);
   });
@@ -389,9 +402,44 @@ describe("the index is a start-up dependency", () => {
     check.close();
   });
 
+  it.each(["boot", "shutdown"])("reports a %s fault when the deferred throw cannot run", stage => {
+    const databaseUrl = new URL("./database.ts", import.meta.url).href;
+    const serverUrl = new URL("./index.ts", import.meta.url).href;
+    const exitFault = `
+      process.once("exit", () => { throw new Error("fixture exit fault"); });
+      process.getBuiltinModule("node:fs").writeSync(1, "fixture fault armed\\n");
+      process.exit(0);
+    `;
+    const script = stage === "boot" ? `
+      const { registerHooks } = await import("node:module");
+      const serverUrl = ${JSON.stringify(serverUrl)};
+      registerHooks({ load(url, context, next) {
+        const loaded = next(url, context);
+        if (url !== serverUrl) return loaded;
+        const anchor = 'process.on("uncaughtException", absorbLockBusy);';
+        const source = String(loaded.source);
+        if (!source.includes(anchor)) throw new Error("fixture boot hook missing");
+        return { ...loaded, source: source.replace(anchor, anchor + ${JSON.stringify(exitFault)}) };
+      } });
+      await import(serverUrl);
+    ` : `
+      const { closeDatabaseForShutdown } = await import(${JSON.stringify(databaseUrl)});
+      closeDatabaseForShutdown();
+      ${exitFault}
+    `;
+    const child = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      encoding: "utf8", windowsHide: true, timeout: 20_000,
+      env: { ...fixturePlatformEnv(), HOME: DATA_DIR, USERPROFILE: DATA_DIR, MURAGE_DATA_DIR: DATA_DIR },
+    });
+    expect(child.stdout).toContain("fixture fault armed");
+    expect(child.status, child.stderr).toBe(1);
+  });
+
   it("T-READY-1 lock: another connection holding the write lock makes a required build fail, tagged, and it builds once the lock is gone", async () => {
-    database();
-    dropOnFile();
+    database().exec(`DROP INDEX ${INDEX}`);
+    closeDatabase();
+    // Let the checkpointer close its connection before the test takes its own write lock.
+    expect(await stopWalMaintenance()).toBe(true);
     const db = new DatabaseSync(FILE()), holder = new DatabaseSync(FILE());
     const lines = tagged();
     try {
@@ -617,14 +665,69 @@ describe("backup and restore", () => {
     } finally { f.db.close(); removeTempDirSync(f.parent); }
   });
 
-  it.skipIf(!rawAgeHost)("T-BACKUP-1 real API: a file holding the allowed index name with another expression is refused by the real backup", { timeout: 180_000 }, async () => {
+  // SH01 (MAIN-RULING :21189 term 5, reason = that line): the owner's OWN backup of that file succeeds, its private copy taking this
+  // build's text for the index; the live file keeps its own text. The strict check above (T-BACKUP-1) is the restore twin and still refuses.
+  it.skipIf(!rawAgeHost)("T-BACKUP-1 real API: a file holding the allowed index name with another expression backs up and restores with this build's text; the live file keeps its text", { timeout: 180_000 }, async () => {
     const f = backupFixture(), keys = testAgeKeys();
+    const indexSql = (db: DatabaseSync) => (db.prepare("SELECT sql FROM sqlite_schema WHERE type='index' AND name=?").get(INDEX) as { sql: string } | undefined)?.sql;
     try {
+      f.db.exec(T.TURN_INDEX_DDL);
+      const ours = indexSql(f.db);
+      f.db.exec(`DROP INDEX ${INDEX}`);
       f.db.exec(`CREATE INDEX ${INDEX} ON messages(thread_id, json_extract(json,'$.turnId'))`);
+      const older = indexSql(f.db);
+      expect(older).not.toBe(ours);
       f.db.close();
       const selection = { scope: "application-data", credentialPolicy: "preserve-in-encrypted-fidelity" } as const;
-      await expect(writeEncryptedInstallationBackup(f.data, join(f.parent, "refused.age"), { ...keys, selection })).rejects.toMatchObject({ code: "DATABASE_SCHEMA_UNSUPPORTED" });
+      const archive = join(f.parent, "made.age");
+      let outcome = "made", sha256 = "";
+      try { sha256 = (await writeEncryptedInstallationBackup(f.data, archive, { ...keys, selection })).sha256; }
+      catch (error) { outcome = String((error as { code?: string }).code ?? (error as Error).message); }
+      // THE behavioural assertion: on the base the own backup is refused (DATABASE_SCHEMA_UNSUPPORTED)
+      expect(outcome).toBe("made");
+      const live = new DatabaseSync(join(f.data, "messages.db"));
+      try { expect(indexSql(live)).toBe(older); } finally { live.close(); }
+      // the real age round trip: the archive decrypts and restores, and its copy holds this build's text for the index
+      const target = join(f.parent, "restored");
+      const restored = await restoreEncryptedInstallationNew(target, archive, sha256, { ageExecutable: keys.ageExecutable, identity: keys.identity });
+      expect(restored.status).toBe("restored-review-required");
+      const copy = new DatabaseSync(join(target, "messages.db"), { readOnly: true });
+      try { expect(indexSql(copy)).toBe(ours); } finally { copy.close(); }
     } finally { try { f.db.close(); } catch { /* closed above */ } removeTempDirSync(f.parent); }
+  });
+
+  // The same row on every host (the one above needs the verified age tool): only the age process is a pass-through, as in
+  // gh50-backup-1024.test.ts. The archive's copy holds this build's text for the index and restores; the restore twin feeds the older
+  // text to the real restore as an archive file and is refused by the index's name.
+  it("T-BACKUP-1 own backup (age passed through): the older expression backs up, the archive holds this build's index text, restore refuses the older text", { timeout: 180_000 }, async () => {
+    const f = backupFixture();
+    const encrypt = vi.spyOn(encryption, "encryptBackupStream").mockImplementation(async (_tool, _recipient, input, output) => { await pipeline(input, createWriteStream(output)); return undefined as never; });
+    const decrypt = vi.spyOn(encryption, "decryptBackupFile").mockImplementation(async (_tool, _identity, input, output) => { copyFileSync(input, output); return undefined as never; });
+    const indexSql = (db: DatabaseSync) => (db.prepare("SELECT sql FROM sqlite_schema WHERE type='index' AND name=?").get(INDEX) as { sql: string } | undefined)?.sql;
+    const OLDER = `CREATE INDEX ${INDEX} ON messages(thread_id, json_extract(json,'$.turnId'))`;
+    try {
+      f.db.exec(T.TURN_INDEX_DDL);
+      const ours = indexSql(f.db);
+      // the restore twin: an archive file whose database holds the older text is refused by the real restore, naming the index
+      expect(await restoreTwinOutcome(f.data, f.parent, `DROP INDEX ${INDEX}; ${OLDER}`)).toStrictEqual({ outcome: "DATABASE_SCHEMA_UNSUPPORTED", object: INDEX });
+      f.db.exec(`DROP INDEX ${INDEX}`); f.db.exec(OLDER);
+      const older = indexSql(f.db);
+      expect(older).not.toBe(ours);
+      f.db.close();
+      const archive = join(f.parent, "made.age");
+      let outcome = "made", sha256 = "";
+      try { sha256 = (await writeEncryptedInstallationBackup(f.data, archive, { ageExecutable: "/nonexistent/age", identity: "AGE-SECRET-KEY-FIXTURE", recipient: "age1fixture", selection: { scope: "application-data", credentialPolicy: "preserve-in-encrypted-fidelity" } })).sha256; }
+      catch (error) { outcome = String((error as { code?: string }).code ?? (error as Error).message); }
+      // THE behavioural assertion: on the base the own backup is refused (DATABASE_SCHEMA_UNSUPPORTED)
+      expect(outcome).toBe("made");
+      const live = new DatabaseSync(join(f.data, "messages.db"));
+      try { expect(indexSql(live)).toBe(older); } finally { live.close(); }
+      const target = join(f.parent, "restored");
+      const restored = await restoreEncryptedInstallationNew(target, archive, sha256, { ageExecutable: "/nonexistent/age", identity: "AGE-SECRET-KEY-FIXTURE" });
+      expect(restored.status).toBe("restored-review-required");
+      const copy = new DatabaseSync(join(target, "messages.db"), { readOnly: true });
+      try { expect(indexSql(copy)).toBe(ours); } finally { copy.close(); }
+    } finally { encrypt.mockRestore(); decrypt.mockRestore(); try { f.db.close(); } catch { /* closed above */ } removeTempDirSync(f.parent); }
   });
 
   for (const withIndex of [true, false]) {

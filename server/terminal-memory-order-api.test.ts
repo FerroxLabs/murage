@@ -7,7 +7,7 @@ import { expect, it } from 'vitest';
 import { launchMemoryVerificationServer, waitForMemoryFixtureWindow } from './testing/memory-verification-fixture.ts';
 import { POWER_BLOCK_UNWRAP_SOURCE } from './testing/power-block-test.ts';
 
-for (const engine of ['claude', 'acp', 'synchronous', 'duplicate', 'throwing', 'refused'] as const) for (const room of [false, true]) {
+for (const engine of ['claude', 'acp', 'synchronous', 'duplicate', 'throwing', 'refused', 'slow-claim'] as const) for (const room of [false, true]) {
   it(`${engine} ${room ? 'room' : 'direct'}: terminal source commits under its live matched generation before revoke and idle`, async () => {
     const url = (file: string) => JSON.stringify(pathToFileURL(join(process.cwd(), file)).href);
     const fixture = await launchMemoryVerificationServer(process.env, undefined, { instrumentationSource: `${POWER_BLOCK_UNWRAP_SOURCE}
@@ -36,7 +36,9 @@ for (const engine of ['claude', 'acp', 'synchronous', 'duplicate', 'throwing', '
       const {Store}=await import(${url('server/store.ts')});
       const {database}=await import(${url('server/database.ts')});
       const {IoBudget}=await import(${url('server/io-budget.ts')});
-      let refusals=0;
+      let refusals=0, slowClaim;
+      const {ioBudget}=await import(${url('server/io-budget.ts')});
+      const {MEMORY_CLAIM_SQL}=await import(${url('server/memory/jobs.ts')});
       if (${JSON.stringify(engine)}==='refused') {
         const admit=IoBudget.prototype.admit;
         IoBudget.prototype.admit=function(...args){
@@ -65,13 +67,35 @@ for (const engine of ['claude', 'acp', 'synchronous', 'duplicate', 'throwing', '
         }
         const result=mark.call(this,thread,turn,outcome,...rest);
         const source=result?database().prepare('SELECT id,revision FROM memory_sources WHERE id=?').get('message:'+thread+':'+result.id):undefined;
+        if (source && ${JSON.stringify(engine)}==='slow-claim') {
+          const db=database(), prepare=db.prepare;
+          db.prepare=function(sql,...args) {
+            const statement=prepare.call(this,sql,...args);
+            if (sql===MEMORY_CLAIM_SQL.payload && ioBudget.currentSource()==='memory-terminal') {
+              db.prepare=prepare;
+              const get=statement.get;
+              statement.get=function(...values) {
+                statement.get=get;
+                try {
+                  prepare.call(db,'WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<1000000) SELECT sum(x) FROM n').get();
+                  slowClaim='finished';
+                } catch (error) {
+                  slowClaim=error.errcode===9?'interrupted':'failed';
+                  throw error;
+                }
+                return get.apply(this,values);
+              };
+            }
+            return statement;
+          };
+        }
         trace({step:'marker',thread,turn,outcome,live,source:Boolean(source)});return result;
       };
       const complete=InternalCapabilities.prototype.completeProviderTurn;
       InternalCapabilities.prototype.completeProviderTurn=function(thread,turn){
         const db=database(),job=db.prepare("SELECT j.id,j.status,j.cursor,j.coverage FROM memory_sources s JOIN memory_jobs j ON j.source_id=s.id AND j.source_revision=s.revision AND j.stage='capture' AND j.stage_version='1' WHERE s.thread_id=? AND s.turn_id=? AND s.kind='text' AND s.message_id IS NOT NULL AND s.speaker!='owner'").get(thread,turn);
         const publication=job&&db.prepare('SELECT record_id FROM memory_checkpoint_publications WHERE job_id=?').get(job.id);
-        complete.call(this,thread,turn);trace({step:'revoke',thread,turn,live:Boolean(this.activeGeneration(thread)),capture:job?.status,coverage:job?.coverage,checkpoint:Boolean(publication),refusals});
+        complete.call(this,thread,turn);trace({step:'revoke',thread,turn,live:Boolean(this.activeGeneration(thread)),capture:job?.status,coverage:job?.coverage,checkpoint:Boolean(publication),refusals,slowClaim});
       };
     ` });
     try {
@@ -98,12 +122,16 @@ for (const engine of ['claude', 'acp', 'synchronous', 'duplicate', 'throwing', '
       expect(rows.map(row => row.step)).toEqual(engine === 'duplicate' ? ['marker', 'revoke', 'revoke'] : ['marker', 'revoke']);
       expect(rows[0]).toMatchObject({ outcome: 'completed', live: true, source: engine !== 'throwing' });
       expect(rows[1]).toMatchObject({ turn: rows[0].turn, live: false });
-      if (engine !== 'throwing' && engine !== 'refused') {
+      if (engine !== 'throwing' && engine !== 'refused' && engine !== 'slow-claim') {
         expect(rows[1], JSON.stringify(rows)).toMatchObject({ capture: 'complete', checkpoint: true });
         const coverage=JSON.parse(rows[1].coverage);
         expect(coverage.throughByte).toBe(coverage.totalBytes);
       }
       if (engine === 'refused') expect(rows[1]).toMatchObject({ capture: 'pending', checkpoint: false, refusals: 1 });
+      if (engine === 'slow-claim') {
+        expect(rows[1].slowClaim).toBe('interrupted');
+        expect(rows[1]).toMatchObject({ capture: 'pending', checkpoint: false });
+      }
     } finally { await fixture.close(); }
   }, 90_000);
 }

@@ -120,7 +120,7 @@ const enrolBinding = async () => {
   }
   throw new Error("push tables never appeared");
 };
-const detail = (ref: string) => api("GET", `/api/mobile/push/${ref}`, undefined, { ...companion, "x-murage-push-device": DEVICE, "x-murage-push-binding": BINDING, "x-murage-push-scope": "detail" });
+const detail = (ref: string) => api("GET", `/api/mobile/push/${ref}`, undefined, { ...companion, "x-murage-paired-profile": DOOR, "x-murage-push-device": DEVICE, "x-murage-push-binding": BINDING, "x-murage-push-scope": "detail" });
 const genericDone = async (threadId: string, generic: boolean) => {
   await expect.poll(() => pushRows(threadId).filter((r) => r.category === "done").length, { timeout: 30000 }).toBeGreaterThanOrEqual(1);
   const rows = pushRows(threadId).filter((r) => r.category === "done");

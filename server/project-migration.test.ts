@@ -64,6 +64,20 @@ describe("migrateChannelProjects", () => {
     });
   });
 
+  // q1026-projreds group 3: groups.json is read without the schema, so a block without startedAt reaches the boot's migration. Base
+  // b552f6884a bound undefined for the goal's created_at and the boot stopped (forgetsimple-1025's server never came up).
+  it("migrates a stored block without startedAt instead of stopping the boot", async () => {
+    const { store, migration, database } = await freshStore();
+    const bot = store.createBot({ name: "Finch" }, { seedMessages: false });
+    const group = store.createGroup("Launch", [bot!.id], false, undefined, { defaultResponder: { kind: "member", botId: bot!.id } });
+    const stored = { groups: [{ ...store.group(group.id)!, channelProject: { goal: "Launch", status: "active" } }] } as unknown as Parameters<typeof migration.migrateChannelProjects>[0];
+    let migrated: number | undefined;
+    expect(() => { migrated = migration.migrateChannelProjects(stored); }, "the boot's migration of a block without startedAt").not.toThrow();
+    expect(migrated).toBe(1);
+    const goals = database().prepare("SELECT title, created_at FROM project_goals WHERE group_id=?").all(group.id) as Array<Record<string, unknown>>;
+    expect(goals).toEqual([{ title: "Launch", created_at: store.group(group.id)!.createdAt }]);
+  });
+
   it("migrates a done project to a done goal and stamps closed_at from completedAt", async () => {
     const { store, migration, database, records } = await freshStore();
     const bot = store.createBot({ name: "Finch" }, { seedMessages: false });

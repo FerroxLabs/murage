@@ -37,7 +37,7 @@ import { AskForwards, handlePhoneAsk, handlePhoneBearer, handlePhoneBootstrap, i
 import { tmpdir } from "node:os";
 import { join as joinPath } from "node:path";
 import { createHarnessCall, createHarnessStream, handlePushBearer, handlePushSession, isPushSessionRoute, pushBearerExempt, pushBearerScope, readLimited } from "./push-door.ts";
-import { approvalDeviceHeaders, hasLaunchCredential, BROWSER_STATIC, MERMAID_FRAME_FILE, denyReason, isCloudDesktopJoin, isImageUpload, isInboxRoute, isPresenceRoute, doorForwardHeaders, isRoutineWrite, callSourceHeaders, isCallSourceRoute, isStreamTicket, browserProofHeaders, chatsReaderHeaders, isScriptAccessRoute, needsLaunchProof } from "./routes.ts";
+import { approvalDeviceHeaders, hasLaunchCredential, pairedProfileHeaders, BROWSER_STATIC, MERMAID_FRAME_FILE, denyReason, isCloudDesktopJoin, isImageUpload, isInboxRoute, isPresenceRoute, doorForwardHeaders, isRoutineWrite, callSourceHeaders, isCallSourceRoute, isStreamTicket, browserProofHeaders, chatsReaderHeaders, isScriptAccessRoute, needsLaunchProof } from "./routes.ts";
 import { CALL_CHANNEL_UPGRADE, STREAM_UPGRADE_PATH, forwardStreamUpgrade, redactedRequest, rejectUpgrade } from "./stream-upgrade.ts";
 import { createSseScrubber, isJson, scrub } from "./wire.ts";
 import { compressBuffer, compressStream, isCompressible, MIN_COMPRESS_BYTES, negotiateEncoding, type Encoding } from "./encoding.ts";
@@ -110,14 +110,14 @@ export interface BrowserDeviceStore {
    * store without them simply cannot mint (the routes then refuse). */
   deviceByApprovalKeyId?(keyId: string): { ok: true; deviceId: string; point: string } | { ok: false; reason: string };
   issuePhoneJobsToken?(deviceId: string): string | null;
-  authenticatePush(token: string | undefined, scope: "detail" | "respond"): { deviceId: string; bindingId: string } | null;
+  authenticatePush(token: string | undefined, scope: "detail" | "respond"): { deviceId: string; bindingId: string; demo?: true } | null;
   /** Phone jobs (plan S4): resolve a murage_pj_ bearer to its device. Optional: without it every job route is 403. */
   authenticatePhoneJobs?(token: string | undefined): { deviceId: string } | null;
   /** Phone jobs (plan S5): drop the device's token after the harness has revoked its jobs. */
   clearPhoneJobsToken?(deviceId: string, onlyToken?: string): boolean;
   /** Share and ask (plan S26): the ask bearer's mint, check and undo. Optional: without them scope "ask" is refused. */
   issuePhoneAskToken?(deviceId: string): { token: string; generation: number } | null;
-  authenticatePhoneAsk?(token: string | undefined): { deviceId: string; generation: number } | null;
+  authenticatePhoneAsk?(token: string | undefined): { deviceId: string; generation: number; demo?: true } | null;
   clearPhoneAskToken?(deviceId: string, onlyToken?: string): boolean;
   /** True when `redeem` returned this result as a replay of an earlier
    * request (`DeviceRegistry.wasReplay`). Left out, nothing is a replay. */
@@ -2047,6 +2047,7 @@ export function createBrowserHandler(options: BrowserDoorOptions) {
       path,
       method,
       authenticated: Boolean(device),
+      demo: device?.demo,
       chatsReader: Boolean(device) && device?.demo !== true,
       search: new URL(req.url ?? "/", "http://door.invalid").search,
       // This handler is the browser door and only ever that.
@@ -2139,6 +2140,7 @@ export function createBrowserHandler(options: BrowserDoorOptions) {
             // Inbox, a call's routes and an image upload, already refused
             // above without one.
             ...browserProofHeaders(method, path, options.companionToken),
+            ...(resolved && device?.demo !== true ? pairedProfileHeaders(method, path, options.companionToken) : {}),
             ...(device?.demo !== true ? chatsReaderHeaders(method, path, options.companionToken) : {}),
             // Not owner proof: tells the harness this came through the door (audit C5).
             ...doorForwardHeaders(options.companionToken),
@@ -2197,7 +2199,8 @@ export function createBrowserHandler(options: BrowserDoorOptions) {
           harness.on("end", () => {
             // Revoke/sign-out/expiry fence the answer, including a response already in flight.
             // Renewal preserves the record and therefore preserves this permission.
-            if (chatsRead && resolved && options.devices.sessionDeadline(resolved.sessionId) === null) {
+            if ((chatsRead || (method === "GET" && path === "/api/config")) && resolved
+              && options.devices.sessionDeadline(resolved.sessionId) === null) {
               return sendJson(res, 401, { error: "sign in", signIn: "/enter" });
             }
             const raw = Buffer.concat(chunks).toString("utf8");
@@ -2992,6 +2995,7 @@ export function createBrowserStreamUpgrade(options: BrowserDoorOptions) {
       companionToken: options.companionToken,
       principal: `companion:${resolved.device.id}:${resolved.sessionId}`,
       callChannel,
+      pairedProfile: resolved.device.demo !== true,
       slots: callChannel ? callSlots : slots,
       maxOpen: replace ? 2 : 1,
       onOpen: (disconnect) => options.connected?.(resolved.device.id, disconnect, resolved.sessionId) ?? (() => {}),

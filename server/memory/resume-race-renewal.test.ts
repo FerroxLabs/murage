@@ -221,7 +221,8 @@ it("index.ts renews at each reset decision, right after the reset is noted, and 
   const sites = [
     "noteContinuationReset(threadId,instanceId,reason);",
     "noteContinuationReset(threadId,instanceId,`after-recall ${lateWhy.reason??\"check-failed\"}`);",
-    "noteContinuationReset(threadId, instanceId, `memory-${memoryState().mode} ${offWhy.reason ?? \"check-failed\"}`);",
+    // f1f2563f10 names the memory-off reason first (a settled partial replay keeps its own reason); the reset statement takes it
+    "noteContinuationReset(threadId, instanceId, reason);",
     "noteContinuationReset(threadId,instance.instanceId,`room-memory-${memoryState().mode} ${reason}`);",
   ];
   // MAIN RULING 1115-RECALL-R7 (GrokBuild): inspect the current reset statements without counting comment bytes.
@@ -240,6 +241,8 @@ it("index.ts renews at each reset decision, right after the reset is noted, and 
     expect(next?.getText(ast), site).toMatch(/^(?:allowance\.renew\(\);|if\s*\(allowance\.renew\(\)\))/);
   }
   expect(source.split("allowance.renew()").length - 1).toBe(4);
+  // the reason that reset carries is still the memory mode and the check's own reason
+  expect(source).toContain('const reason = offWhy.reason === undefined && partialReplay ? "partial-replay-settled" : `memory-${memoryState().mode} ${offWhy.reason ?? "check-failed"}`;');
   // the after-recall reset redoes the replay filtered on the spent allowance
   expect(source).toContain("if(allowance.renew())replayStamp=undefined;");
   // the warmer's guaranteed slice follows any exhaustion of the turn, renewed or not

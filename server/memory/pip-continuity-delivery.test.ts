@@ -86,10 +86,15 @@ posixOnly("PIP P1 owner-authored Continuity in actual dispatch payloads", () => 
     ` });
     await authenticate();
     const engines = (await api("GET", "/api/instances")).instances;
-    models = engines.find((engine: any) => engine.instanceId === "verification").models.options.map((option: any) => option.id);
-    codexModel = engines.find((engine: any) => engine.instanceId === "codexTwin").models.options[0].id;
-    // the parity case below holds the available context window fixed: both engines resolve the same one
-    windows = [engines.find((engine: any) => engine.instanceId === "verification").models.options.find((option: any) => option.id === models[0])?.contextWindow, engines.find((engine: any) => engine.instanceId === "codexTwin").models.options[0].contextWindow];
+    const claudeOptions = engines.find((engine: any) => engine.instanceId === "verification").models.options;
+    const codexOption = engines.find((engine: any) => engine.instanceId === "codexTwin").models.options[0];
+    codexModel = codexOption.id;
+    // the parity case below holds the available context window fixed: the fixture bots run the first Claude-family
+    // model resolving the Codex model's window (the static list now opens with 1M-window models; Codex declares none)
+    const parity = claudeOptions.find((option: any) => option.contextWindow === codexOption.contextWindow);
+    expect(parity, "a Claude-family fixture model with the Codex model's context window").toBeDefined();
+    models = [parity.id, ...claudeOptions.map((option: any) => option.id).filter((id: string) => id !== parity.id)];
+    windows = [parity.contextWindow, codexOption.contextWindow];
     expect((await api("GET", "/api/memory/status")).mode).toBe("active");
     const create = async (name: string) => {
       const created = (await api("POST", "/api/bots", { name, modelSelection: { instanceId: "verification", model: models[0] } })).bot;

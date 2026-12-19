@@ -16,7 +16,8 @@ import { redactSecretsInText } from "../redact.ts";
 
 /** Servers the turn needs when they are mounted: connected apps, memory and
  * the bot-to-bot tools. Everything else (computer, browser, phone, custom
- * servers) is optional and never holds a turn past MCP_OPTIONAL_WAIT_MS. */
+ * servers) is optional and never holds a turn: its prompt goes out with the
+ * ones that are ready, and one still connecting is named to the bot once. */
 export const REQUIRED_MCP_SERVERS: Readonly<Record<string, string>> = {
   // murage_connectors is the mount; composio is the name releases before 1.0.2 mounted it
   // under, still mounted for a session one of them started (shared/connected-app-names.ts).
@@ -40,19 +41,18 @@ export const MCP_REQUIRED_WAIT_MS = 15_000;
  * and every reconnect (sent together, in parallel) end by it, so three missing
  * servers cost what one does. Far below the 60 s stall watchdog. */
 export const MCP_TURN_RECOVERY_MS = 20_000;
-/** The CLI's own connect bound (MCP_TIMEOUT), which also ends its reconnect. Process-wide for
- * the CLI, custom servers included, so it stays at 15 s: the connector bridge's absolute list
- * deadline (CONNECTOR_LIST_DEADLINE_MS, 8 s) plus its margin is still below it. */
+/** The reconnect wait: Murage's wait for one reconnect, and the CLI's MCP_TIMEOUT only on a CLI
+ * that does not answer mcp_status (claude.ts), where that bound is process-wide (custom servers
+ * included) and also holds the first prompt, so it stays at 15 s there. On the gated branch the CLI
+ * gets mcpEngineConnectBoundMs() below (45 s), so a hung reconnect of a required server can hold
+ * the prompt, and an owner Stop, up to 45 s on that degraded path. The connector bridge's absolute
+ * list deadline (CONNECTOR_LIST_DEADLINE_MS, 8 s) plus its margin is still below either bound. */
 export const MCP_RECONNECT_WAIT_MS = 15_000;
-/** Optional servers: never hold the turn longer than this. */
-export const MCP_OPTIONAL_WAIT_MS = 3_000;
 /** When the wait becomes visible: a chip says what the turn is waiting for. */
 export const MCP_WAIT_CHIP_AFTER_MS = 1_500;
 /** A reconnect is only started with at least this much of the deadline left. */
 const MIN_RECONNECT_WINDOW_MS = 1_000;
 const POLL_MS = 250;
-/** The status check after a reconnect only optional servers needed. */
-const OPTIONAL_RECHECK_MS = 500;
 export const MCP_STATUS_ANSWER_MS = 3_000;
 /** How long a fresh engine's FIRST status answer is waited for. A Claude CLI on
  * Windows takes longer to start reading its control requests: on the 1.0.3 gate
@@ -72,7 +72,6 @@ const envMs = (name: string, fallback: number): number => {
 export const mcpRequiredWaitMs = (): number => envMs("MURAGE_MCP_REQUIRED_WAIT_MS", MCP_REQUIRED_WAIT_MS);
 export const mcpRecoveryMs = (): number => envMs("MURAGE_MCP_RECOVERY_MS", MCP_TURN_RECOVERY_MS);
 export const mcpReconnectWaitMs = (): number => envMs("MURAGE_MCP_RECONNECT_WAIT_MS", MCP_RECONNECT_WAIT_MS);
-export const mcpOptionalWaitMs = (): number => envMs("MURAGE_MCP_OPTIONAL_WAIT_MS", MCP_OPTIONAL_WAIT_MS);
 /** 1.0.22 winfu: a turn bound to its mounts (acp/core.ts boundMounted) is never prompted without them, so when its window ends it
  * is refused, and the owner reads "Murage couldn't start this reply". A mount the engine itself still lists as STARTING is not a
  * failed mount: on a cold computer (the first Fuigo turn of a fresh Windows install starts two new processes per mount) the 15 to
@@ -87,6 +86,12 @@ const envGiven = (name: string): boolean => process.env[name] !== undefined && p
  * window: nothing is added to it unless this wait is named itself. */
 export const mcpBoundStartingWaitMs = (): number => envGiven("MURAGE_MCP_BOUND_STARTING_WAIT_MS") ? envMs("MURAGE_MCP_BOUND_STARTING_WAIT_MS", MCP_BOUND_STARTING_WAIT_MS)
   : envGiven("MURAGE_MCP_RECOVERY_MS") || envGiven("MURAGE_MCP_RECONNECT_WAIT_MS") ? 0 : MCP_BOUND_STARTING_WAIT_MS;
+/** q1025-routinemount (M1-R win): the engine's OWN connect bound for a server it is still starting (Claude MCP_TIMEOUT). When it
+ * runs out the engine abandons every server still pending at once and closes their relay connections; Murage's box cannot be
+ * dropped, so the relay seals and the turn ends before its reply (a Windows routine run on a busy 2-core box: all mounts pending
+ * at 17.8 s, all sockets closed together about 34 s after spawn). A server still starting is not a failed server: the engine
+ * waits for it as long as a bound turn does (MCP_BOUND_STARTING_WAIT_MS), never less than the reconnect wait. */
+export const mcpEngineConnectBoundMs = (): number => Math.max(mcpReconnectWaitMs(), mcpBoundStartingWaitMs());
 
 /** The plain name of a required server, or null for an optional one. */
 export function requiredMcpLabel(name: string): string | null {
@@ -147,6 +152,13 @@ export function toolsMayBeLoadingNotice(labels: string[]): string {
   return `[Murage: the tools for ${list} may still have been loading when this turn started. If they are there, use them as usual. ${ifNeeded(list, wasOrWere(labels))}]`;
 }
 
+/** An optional server still connecting when the prompt goes out: the turn is
+ * not held for it, and the bot hears once which tools may arrive late. */
+export function toolsStillLoadingNotice(names: string[]): string {
+  const list = joinLabels(names);
+  return `[Murage: the tools for ${list} were still loading when this turn started. If they are there when you need them, use them as usual. If you need them and they are not there, tell the user once that ${list} ${names.length > 1 ? "are" : "is"} still loading, and do the rest of the task.]`;
+}
+
 /** The routine outcome for a run whose task needed tools that were not there. */
 export function toolsUnavailableRunError(labels: string[]): string {
   if (!labels.length) return "The tools this run needed were not ready when it started.";
@@ -166,42 +178,6 @@ export type McpServerState = "connected" | "pending" | "failed" | "needs-auth" |
  * all connected, some missing, or the engine could not say. */
 export type McpReadiness = "ready" | "degraded" | "unknown";
 
-/** Servers that keep failing are not waited for or reconnected again on every
- * turn: after a failed recovery a server is skipped for a while (1 min, then
- * doubling to 15 min), still checked once per turn, and cleared the moment it
- * reports connected. Keyed by whatever the caller scopes it to (a thread). */
-export class McpBackoff {
-  private readonly entries = new Map<string, { failures: number; until: number; probedAt: number }>();
-  private readonly now: () => number;
-  private readonly baseMs: number;
-  private readonly maxMs: number;
-  // Plain fields, not parameter properties: the server runs under Node's type stripping.
-  constructor(now: () => number = Date.now, baseMs = 60_000, maxMs = 15 * 60_000) {
-    this.now = now;
-    this.baseMs = baseMs;
-    this.maxMs = maxMs;
-  }
-  blocked(key: string): boolean {
-    const entry = this.entries.get(key);
-    return !!entry && this.now() < entry.until;
-  }
-  failed(key: string): void {
-    const failures = (this.entries.get(key)?.failures ?? 0) + 1;
-    this.entries.set(key, { failures, until: this.now() + Math.min(this.maxMs, this.baseMs * 2 ** (failures - 1)), probedAt: this.now() });
-  }
-  /** True once per base window for a server that is backed off: the caller
-   * sends one cheap reconnect in the background, so a backend that recovered
-   * is not hidden for the whole backoff. */
-  probeDue(key: string): boolean {
-    const entry = this.entries.get(key);
-    if (!entry || this.now() >= entry.until || this.now() - entry.probedAt < this.baseMs) return false;
-    entry.probedAt = this.now();
-    return true;
-  }
-  succeeded(key: string): void { this.entries.delete(key); }
-  clear(): void { this.entries.clear(); }
-}
-
 /** A status answer: the states, "unsupported" (the engine refused the request
  * as one it does not know), or null (no answer within the bound). */
 export type McpStatusAnswer = Map<string, McpServerState> | "unsupported" | null;
@@ -216,8 +192,6 @@ export interface McpGateIo {
   onSlow?: (waitingFor: string[]) => void;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
-  /** Per-server backoff and the key it files a server under. */
-  backoff?: { store: McpBackoff; key: (name: string) => string };
 }
 
 export interface McpGateResult {
@@ -225,8 +199,6 @@ export interface McpGateResult {
   missing: string[];
   /** Required servers a reconnect was sent for. */
   reconnected: string[];
-  /** Required servers skipped (not waited for, not reconnected) under backoff. */
-  backedOff: string[];
   /** Every mounted server (required and optional) not connected when the turn starts, with its last reported state. */
   notConnected: Array<{ name: string; state: McpServerState | "absent" }>;
   /** The engine never answered a status request: nothing was checked. */
@@ -240,31 +212,28 @@ export interface McpGateResult {
 
 /** Wait (bounded) for the turn's required servers, reconnect the failed ones
  * (all at once), and report which are still missing. One deadline covers the
- * whole recovery; optional servers are waited for only within the optional
- * budget. A kept process never meets a failed server again by itself, so its
- * caller asks for `reconnectOptional`: a failed optional server then gets one
- * reconnect, inside the optional budget. On a new process they are left alone.
+ * whole recovery. An optional server is never waited for and never
+ * reconnected here: a new process connects it by itself, and a kept process
+ * reconnects every mount at its reuse barrier before this runs (a failure there
+ * sends the turn to a new process).
  * A server still connecting is not reconnected (that would restart its
- * connect): it is reported missing at the deadline. */
+ * connect): it is reported missing at the deadline. Every turn checks afresh:
+ * no server is skipped because an earlier turn found it failed (1.0.26 L3). */
 export async function awaitRequiredMcp(
   servers: { required: string[]; optional: string[] },
   io: McpGateIo,
-  budgets: { requiredMs?: number; optionalMs?: number; recoveryMs?: number; firstAnswerMs?: number; reconnectOptional?: boolean } = {},
+  budgets: { requiredMs?: number; recoveryMs?: number; firstAnswerMs?: number } = {},
 ): Promise<McpGateResult> {
   const now = io.now ?? Date.now;
   const sleep = io.sleep ?? ((ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms).unref?.(); }));
   const recoveryMs = budgets.recoveryMs ?? mcpRecoveryMs();
   const requiredMs = Math.min(budgets.requiredMs ?? mcpRequiredWaitMs(), recoveryMs);
-  const optionalMs = Math.min(budgets.optionalMs ?? mcpOptionalWaitMs(), recoveryMs);
   const started = now();
   const deadline = started + recoveryMs;
-  const backoffKey = (name: string) => io.backoff?.key(name) ?? name;
-  const backedOff = io.backoff ? servers.required.filter((name) => io.backoff!.store.blocked(backoffKey(name))) : [];
-  const live = servers.required.filter((name) => !backedOff.includes(name));
   const result = (fields: Partial<McpGateResult> & { missing: string[] }): McpGateResult => {
     const unchecked = fields.unchecked ?? false;
     return {
-      reconnected: [], backedOff, unchecked, stopped: false, notConnected: [],
+      reconnected: [], unchecked, stopped: false, notConnected: [],
       readiness: unchecked ? "unknown" : fields.missing.length ? "degraded" : "ready",
       ...fields, waitedMs: now() - started,
     };
@@ -284,7 +253,7 @@ export async function awaitRequiredMcp(
       let answered = false;
       void asking.finally(() => { answered = true; }).catch(() => {});
       await Promise.race([asking, sleep(MCP_WAIT_CHIP_AFTER_MS)]).catch(() => {});
-      if (!answered && !io.stopped()) { slowShown = true; io.onSlow([...live, ...servers.optional]); }
+      if (!answered && !io.stopped()) { slowShown = true; io.onSlow([...servers.required, ...servers.optional]); }
     }
     const answer = await asking;
     if (io.stopped()) return result({ missing: [], stopped: true });
@@ -296,28 +265,17 @@ export async function awaitRequiredMcp(
     const at = now();
     // A failed required server is reconnected the moment it is seen failed,
     // all of them together, each bounded by what is left of the deadline.
-    for (const name of live) {
+    for (const name of servers.required) {
       if (states.get(name) !== "failed" || reconnecting.has(name)) continue;
       const left = deadline - at;
       if (left < MIN_RECONNECT_WINDOW_MS) continue;
       reconnecting.set(name, io.reconnect(name, left).catch(() => {}));
     }
-    if (budgets.reconnectOptional) {
-      for (const name of servers.optional) {
-        if (states.get(name) !== "failed" || reconnecting.has(name)) continue;
-        const left = started + optionalMs - at;
-        if (left < MIN_RECONNECT_WINDOW_MS) continue;
-        reconnecting.set(name, io.reconnect(name, left).catch(() => {}));
-      }
-    }
-    const requiredPending = live.filter((name) => states!.get(name) === "pending" && !reconnecting.has(name));
-    const optionalPending = servers.optional.filter((name) => states!.get(name) === "pending");
-    const waitRequired = requiredPending.length > 0 && at - started < requiredMs;
-    const waitOptional = optionalPending.length > 0 && at - started < optionalMs;
-    if (!waitRequired && !waitOptional) break;
+    const requiredPending = servers.required.filter((name) => states!.get(name) === "pending" && !reconnecting.has(name));
+    if (!requiredPending.length || at - started >= requiredMs) break;
     if (!slowShown && at - started >= MCP_WAIT_CHIP_AFTER_MS) {
       slowShown = true;
-      io.onSlow?.([...(waitRequired ? requiredPending : []), ...(waitOptional ? optionalPending : [])]);
+      io.onSlow?.(requiredPending);
     }
     await sleep(Math.max(0, Math.min(POLL_MS, deadline - at)));
   }
@@ -335,33 +293,13 @@ export async function awaitRequiredMcp(
     }
     if (!settled) await Promise.race([all, sleep(Math.max(0, deadline - now()))]);
     if (io.stopped()) return result({ missing: notConnected(states!), reconnected: [...reconnecting.keys()], stopped: true });
-    // Only optional reconnects: a quick look, they never hold the turn past their own budget.
-    const onlyOptional = ![...reconnecting.keys()].some((name) => live.includes(name));
-    const after = deadline - now() > 0 ? await (onlyOptional ? io.status(OPTIONAL_RECHECK_MS) : statusNow()) : null;
+    const after = deadline - now() > 0 ? await statusNow() : null;
     // No answer after a reconnect: the engine is still busy with it, so
     // nothing it reconnected can be counted on for this turn.
     if (after instanceof Map) states = after;
     else for (const name of reconnecting.keys()) states!.set(name, "failed");
   }
   const missing = notConnected(states!);
-  if (io.backoff && !io.stopped()) {
-    // A backed-off server the engine still reports failed gets one background
-    // reconnect per backoff window; a recovery clears its backoff.
-    const store = io.backoff.store;
-    for (const name of backedOff) {
-      if (states!.get(name) !== "failed" || !store.probeDue(backoffKey(name))) continue;
-      void io.reconnect(name, mcpReconnectWaitMs())
-        .then(() => io.status(MCP_STATUS_ANSWER_MS))
-        .then((after) => { if (after instanceof Map && after.get(name) === "connected") store.succeeded(backoffKey(name)); })
-        .catch(() => {});
-    }
-  }
-  if (io.backoff) {
-    for (const name of servers.required) {
-      if (states!.get(name) === "connected") io.backoff.store.succeeded(backoffKey(name));
-      else if (!backedOff.includes(name)) io.backoff.store.failed(backoffKey(name));
-    }
-  }
   const notConnectedStates = [...servers.required, ...servers.optional]
     .filter((name) => states!.get(name) !== "connected")
     .map((name) => ({ name, state: states!.get(name) ?? ("absent" as const) }));
@@ -468,8 +406,6 @@ export interface AcpMcpGateFacts {
   required: string[];
   /** Every server handed to the engine this turn, required or not. */
   mounted: string[];
-  reconnected: string[];
-  backedOff: string[];
   /** Required servers the engine reports as not ready. */
   missing: string[];
   /** Connected apps ready by status, still on the stand-in tool list. */
@@ -492,7 +428,7 @@ const acpMcpEmpty = (gate: AcpMcpGateFacts): string[] => gate.required.filter((n
 
 /** The same bar as the Claude gate, plus the turn this line exists for: a required server that reports ready and holds no tools. */
 export function acpMcpGateWorthLogging(gate: AcpMcpGateFacts): boolean {
-  return gate.waitedMs >= 1_000 || !!gate.unchecked || gate.missing.length > 0 || gate.reconnected.length > 0 || gate.backedOff.length > 0
+  return gate.waitedMs >= 1_000 || !!gate.unchecked || gate.missing.length > 0
     || gate.standIn.length > 0 || acpMcpNotReady(gate).length > 0 || acpMcpEmpty(gate).length > 0;
 }
 
@@ -510,7 +446,7 @@ export function acpMcpGateLine(gate: AcpMcpGateFacts): string {
   const reasons = notReady.map((name) => `${logName(name)}:${gate.details?.get(name)?.reason ?? (gate.details?.has(name) ? "unreported" : "not-listed")}`);
   const tools = gate.mounted.filter((name) => gate.details?.has(name)).map((name) => `${logName(name)}:${gate.details!.get(name)!.tools}`);
   return `acp mcp gate thread=${gate.threadId} engine=${gate.engine} waitedMs=${gate.waitedMs} readiness=${readiness} wait=${gate.waitOutcome ?? "none"}`
-    + ` reconnected=${logList(gate.reconnected.map(logName))} backedOff=${logList(gate.backedOff.map(logName))} missing=${logList(gate.missing.map(logName))}`
+    + ` missing=${logList(gate.missing.map(logName))}`
     + ` notConnected=${logList(notConnected)} reasons=${logList(reasons)} standIn=${logList(gate.standIn.map(logName))} tools=${logList(tools)}`
     + (gate.unchecked ? ` unchecked=${gate.unchecked}` : "");
 }

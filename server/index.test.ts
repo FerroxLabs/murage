@@ -1,4 +1,5 @@
 import { startImageMcpCall } from "./testing/image-mcp-call.ts";
+import { pairedProfileHeaders } from "../companion/src/routes.ts";
 import { spawnBoundProxy } from "./testing/bound-proxy-fixture.ts";
 import { once } from "node:events";
 import { terminalProxyRefusal } from "./proxy-turn-release.ts";
@@ -33,13 +34,18 @@ import { redactSecretsInText } from "./redact.ts";
 // own new prompt block read "checking" (pending) behind those revokes whenever the earlier tests' marker writes had filled the minute,
 // so "saves prompt blocks" passed or failed with the runner's speed. Set before the harness module starts the child.
 vi.hoisted(() => { process.env.MURAGE_TEST_UNBOUNDED_REVOKE_BUDGET = "1"; });
-import { BASE, phoneApi, DESKTOP_HEADERS, DESKTOP_SECRET, desktopTicketed, FIXTURE_ENGINE_OVERRIDES, PORT, ROOT, SERVER_DIR, STATE_ONLY_SELECTION, api as imageWireApi, desktopApi as imageWireDesktopApi, indexDisplayApis, deferredCheckpointDirectories, expectStoppedTestServerCleanly, fakeClaudeDump, fixtureTurnDiagnostics, home, readJsonFileWhenReady, RUN_START_WAIT_MS, startInternalFixtureTurn, statusWithHeaders, stderr, stopFixtureTurn, uploadAvatar, waitForIsolatedServer } from "./testing/index-harness.ts";
+import { BASE, COMPANION_TOKEN, DOOR_HEADERS, phoneApi, DESKTOP_HEADERS, DESKTOP_SECRET, MCP_COMMIT_TOKEN, desktopTicketed, FIXTURE_ENGINE_OVERRIDES, PORT, ROOT, SERVER_DIR, STATE_ONLY_SELECTION, api as imageWireApi, desktopApi as imageWireDesktopApi, indexDisplayApis, deferredCheckpointDirectories, expectStoppedTestServerCleanly, fakeClaudeDump, fixtureTurnDiagnostics, home, readJsonFileWhenReady, RUN_START_WAIT_MS, startInternalFixtureTurn, statusWithHeaders, stderr, stopFixtureTurn, uploadAvatar, waitForIsolatedServer } from "./testing/index-harness.ts";
 const { api, desktopApi } = indexDisplayApis();
+async function expectUnsignedHidden(threadId: string, value: string) {
+  const page = await api("GET", `/api/threads/${threadId}/messages?limit=200`);
+  expect(page.status).toBe(200);
+  expect(JSON.stringify(page.body)).not.toContain(value);
+}
 // Image cards expose host-issued image controls through trustedRowMetadata.
 // Their original wire assertions must not use the native-request display adapter.
 import { removeTempDirSync } from "./testing/cleanup.ts";
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
-import { PROVIDER_STOP_UNCONFIRMED_LINE } from "./direct-late-close.ts";
+import { W1_LINE as PROVIDER_STOP_UNCONFIRMED_LINE } from "./testing/sr11-words.ts";
 // A Stop that reaches a turn before its engine child exists is not a close-confirmed stop (setup Stop, claude.ts rememberStopProof):
 // the server answers 409 provider_stop_unconfirmed and keeps the thread's lease. A test that wants the confirmed 200 waits for the launch first.
 const awaitEngineLaunch = async (botId: string, threadId: string) => {
@@ -108,7 +114,7 @@ describe("harness HTTP API", () => {
   }, 20000);
 
   for (const mcp of ["notify", "list", "empty"] as const) it(mcp === "empty"
-    ? "refuses a mounted ACP turn when the engine lists no MCP servers"
+    ? "runs the owner ACP turn without unproven mounts when the engine lists no MCP servers"
     : `persists structured provider 402 credit guidance from the real ACP error fold without raw secrets${mcp === "notify" ? "" : " (engine that never announces MCP readiness)"}`, async () => {
     const isolatedHome = mkdtempSync(join(tmpdir(), "murage-provider402-api-"));
     const data = join(isolatedHome, ".murage");
@@ -165,20 +171,8 @@ describe("harness HTTP API", () => {
       events = await openSse(`http://127.0.0.1:${port}/api/events`, DESKTOP_HEADERS);
       await events.until(frame => frame.kind === "hello");
       expect((await request("POST", `/api/bots/${bot.id}/messages`, { text: "Trigger the fake credit-exhausted response only." })).status).toBe(202);
-      if (mcp === "empty") {
-        await expect.poll(async () => {
-          const page = (await request("GET", `/api/threads/${bot.threadId}/messages?limit=50`)).body;
-          return page.messages?.some((message: { text?: string }) => message.text === LEDGER_REFUSAL_LINE);
-        }, { timeout: 30_000 }).toBe(true);
-      }
       const nativeRows = () => readFileSync(nativeTraces[0]!, "utf8").split("\n").filter(Boolean)
         .map((line) => JSON.parse(line) as { dir: string; msg: Record<string, unknown> });
-      if (mcp === "empty") {
-        const rows = nativeRows();
-        expect(rows.filter((row) => row.dir === "lifecycle").map((row) => row.msg.event)).toContain("mcp_ready_timeout");
-        expect(rows.some(row => row.dir === "out" && row.msg.method === "session/prompt")).toBe(false);
-        return;
-      }
       let errorMessage: any;
       // The roster (`?messages=n`) is a preview since rc10-preview2: a row over ROSTER_ROW_BYTES (512 since the rc11 roster bound) loses
       // providerError and errorDetails there, and an opened thread reads its full page. So `busy` comes from the roster and the error row
@@ -188,9 +182,17 @@ describe("harness HTTP API", () => {
         if (state?.busy !== false) return false;
         const page = (await request("GET", `/api/threads/${bot.threadId}/messages?limit=50`)).body;
         errorMessage = page?.messages?.find((message: any) => message.tool?.providerError?.kind === "credits");
-        return Boolean(errorMessage);
+        return Boolean(errorMessage) || (mcp === "empty" && page?.messages?.some((message: { text?: string }) => message.text === LEDGER_REFUSAL_LINE));
         // A loaded runner took over 10 s here, and every check below is what this test is for.
       }, { timeout: 30_000 }).toBe(true);
+      if (mcp === "empty") {
+        // MAIN S14, reviewed at board :8573. This desktop owner turn continues after the mount timeout.
+        const rows = nativeRows();
+        expect(rows.filter(row => row.dir === "lifecycle").map(row => row.msg.event)).toContain("mcp_ready_timeout");
+        expect(rows.filter(row => row.dir === "out" && row.msg.method === "session/prompt")).toHaveLength(1);
+        const page = (await request("GET", `/api/threads/${bot.threadId}/messages?limit=50`)).body;
+        expect(page.messages.map((message: { text?: string }) => message.text)).not.toContain(LEDGER_REFUSAL_LINE);
+      }
       expect(errorMessage).toMatchObject({ role: "bot", kind: "activity", tool: { ok: false, providerError: { kind: "credits", httpStatus: 402 } } });
       expect(errorMessage.tool.name).toContain("account is out of credit");
       expect(errorMessage.tool.errorDetails).toContain("Provider response: HTTP 402");
@@ -611,11 +613,17 @@ describe("harness HTTP API", () => {
           text: "canonical direct",
         },
       });
-      const afterDirect = (await api("GET", "/api/bots?messages=20")).body.bots.find(
+      // H122, MAIN :27985 and :29257. Only the desktop reads back its numbered receipt.
+      const afterDirect = (await desktopApi("GET", "/api/bots?messages=20")).body.bots.find(
         (candidate: { id: string }) => candidate.id === bot.id,
       );
       expect(afterDirect.messages.find((message: { id: string }) => message.id === direct.body.message.id))
         .toEqual(direct.body.message);
+      const unsignedDirect = (await api("GET", "/api/bots?messages=20")).body.bots.find(
+        (candidate: { id: string }) => candidate.id === bot.id,
+      );
+      expect(unsignedDirect.messages).not.toContainEqual(expect.objectContaining({ id: direct.body.message.id }));
+      expect(JSON.stringify(unsignedDirect)).not.toContain("canonical direct");
 
       await awaitEngineLaunch(bot.id, bot.threadId);
       const stopped = await api("POST", `/api/bots/${bot.id}/interrupt`);
@@ -644,11 +652,27 @@ describe("harness HTTP API", () => {
           text: "canonical channel",
         },
       });
-      const afterChannel = (await api("GET", "/api/bots?messages=20")).body.groups.find(
+      const afterChannel = (await desktopApi("GET", "/api/bots?messages=20")).body.groups.find(
         (candidate: { id: string }) => candidate.id === room.id,
       );
       expect(afterChannel.messages.find((message: { id: string }) => message.id === channel.body.message.id))
         .toEqual(channel.body.message);
+      const unsignedChannel = (await api("GET", "/api/bots?messages=20")).body.groups.find(
+        (candidate: { id: string }) => candidate.id === room.id,
+      );
+      expect(unsignedChannel.messages).not.toContainEqual(expect.objectContaining({ id: channel.body.message.id }));
+      expect(JSON.stringify(unsignedChannel)).not.toContain("canonical channel");
+
+      const profile = await fetch(`${BASE}/api/bots?messages=20`, {
+        headers: { ...DOOR_HEADERS, ...pairedProfileHeaders("GET", "/api/bots?messages=20", COMPANION_TOKEN) },
+      });
+      expect(profile.status).toBe(200);
+      const roster = await profile.json() as Record<"bots" | "groups", { id: string; messages: unknown[] }[]>;
+      const stored = (id: string, text: string) => expect.objectContaining({ id, text });
+      expect(roster.bots.find((item) => item.id === bot.id)?.messages)
+        .toContainEqual(stored(direct.body.message.id, "canonical direct"));
+      expect(roster.groups.find((item) => item.id === room.id)?.messages)
+        .toContainEqual(stored(channel.body.message.id, "canonical channel"));
     } finally {
       if (room) await desktopApi("DELETE", `/api/groups/${room.id}`);
       await api("POST", `/api/bots/${bot.id}/interrupt`).catch(() => undefined);
@@ -768,7 +792,7 @@ describe("harness HTTP API", () => {
       });
       expect(invalid.status).toBe(400);
 
-      const accepted = (await api("GET", "/api/bots?messages=50")).body.bots.find(
+      const accepted = (await desktopApi("GET", "/api/bots?messages=50")).body.bots.find(
         (candidate: { id: string }) => candidate.id === bot.id,
       );
       expect(accepted.messages.filter((message: { role: string; sendId?: string }) =>
@@ -776,6 +800,7 @@ describe("harness HTTP API", () => {
       )).toHaveLength(1);
       expect(accepted.messages.some((message: { text?: string }) => message.text === "invalid identity must not land"))
         .toBe(false);
+      await expectUnsignedHidden(originalThreadId, sendId);
 
       await awaitEngineLaunch(bot.id, originalThreadId);
       const stopped = await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: originalThreadId });
@@ -841,12 +866,13 @@ describe("harness HTTP API", () => {
       expect(duplicate.status).toBe(202);
       expect(duplicate.body).toEqual(first.body);
 
-      const snapshot = (await api("GET", "/api/bots?messages=50")).body.groups.find(
+      const snapshot = (await desktopApi("GET", "/api/bots?messages=50")).body.groups.find(
         (candidate: { id: string }) => candidate.id === room.id,
       );
       expect(snapshot.messages.filter((message: { role: string; sendId?: string }) =>
         message.role === "user" && message.sendId === sendId
       )).toHaveLength(1);
+      await expectUnsignedHidden(room.threadId, sendId);
     } finally {
       await api("POST", `/api/groups/${room.id}/interrupt`, {}).catch(() => undefined);
       await desktopApi("DELETE", `/api/groups/${room.id}`);
@@ -928,11 +954,12 @@ describe("harness HTTP API", () => {
     void pending.then(() => { settled = true; }, () => { settled = true; });
     let card: any;
     await expect.poll(async () => {
-      const messages = (await api("GET", `/api/threads/${threadId}/messages?limit=200`)).body.messages as any[];
+      const messages = (await desktopApi("GET", `/api/threads/${threadId}/messages?limit=200`)).body.messages as any[];
       card = messages.map((message) => message.card).find((entry) => entry?.kind === "own-write" && entry.writer?.state === "waiting");
       return Boolean(card) || settled;
     }, { timeout: 10_000 }).toBe(true);
     expect(settled, "the live create_bot call stays held until the owner answers").toBe(false);
+    await expectUnsignedHidden(threadId, card.requestId);
     const before = (await api("GET", "/api/bots?messages=0")).body.bots as Array<{ name: string }>;
     expect(before.some((bot) => bot.name === name), "Ask creates nothing before the owner answers").toBe(false);
     expect((await desktopApi("POST", `/api/threads/${threadId}/respond`, { requestId: card.requestId, behavior, stateRevision: card.writer.stateRevision })).status).toBe(200);
@@ -950,6 +977,8 @@ describe("harness HTTP API", () => {
         name: "Channel Chief",
         section: "Channel creation test",
         chiefOfStaff: true,
+        autoApprove: false, // Ask set here, not left to F33's birth level (see AUTOOP1)
+        fullAccess: false,
         modelSelection: { instanceId: "claude", model: "claude-sonnet-5" },
       });
       expect(selected.status).toBe(200);
@@ -1053,6 +1082,8 @@ describe("harness HTTP API", () => {
       expect((await desktopApi("PATCH", `/api/bots/${chief.id}`, {
         section: "Denied creation test",
         chiefOfStaff: true,
+        autoApprove: false, // Ask set here, not left to F33's birth level (see AUTOOP1)
+        fullAccess: false,
         modelSelection: { instanceId: "claude", model: "claude-sonnet-5" },
       })).status).toBe(200);
       const botCount = (await api("GET", "/api/bots?messages=0")).body.bots.length;
@@ -1120,6 +1151,8 @@ describe("harness HTTP API", () => {
       expect((await desktopApi("PATCH", `/api/bots/${chief.id}`, {
         section: "Ask channel test",
         chiefOfStaff: true,
+        autoApprove: false, // Ask set here, not left to F33's birth level (see AUTOOP1)
+        fullAccess: false,
         modelSelection: { instanceId: "claude", model: "claude-sonnet-5" },
       })).status).toBe(200);
       channel = (await api("POST", "/api/groups", {
@@ -1184,6 +1217,10 @@ describe("harness HTTP API", () => {
       expect((await desktopApi("PATCH", `/api/bots/${chief.id}`, {
         section: "Auto inheritance test",
         chiefOfStaff: true,
+        // F33 (index.ts ownerPermissionDefault): an owner-made bot can start at Full access, which waives the create card. Which level
+        // it is born at depends on what earlier tests left on this install, so step 1's Ask is set here, not inherited from the order.
+        autoApprove: false,
+        fullAccess: false,
         modelSelection: { instanceId: "claude", model: "claude-sonnet-5" },
       })).status).toBe(200);
 
@@ -1318,6 +1355,8 @@ describe("harness HTTP API", () => {
       expect((await desktopApi("PATCH", `/api/bots/${chief.id}`, {
         section: "Auto inheritance test",
         chiefOfStaff: true,
+        autoApprove: false, // Ask set here, not left to F33's birth level (see AUTOOP1)
+        fullAccess: false,
         modelSelection: { instanceId: "claude", model: "claude-sonnet-5" },
       })).status).toBe(200);
       taskB = (await api("POST", `/api/bots/${chief.id}/tasks`, { title: "Auto task" })).body.task.threadId as string;
@@ -1411,16 +1450,40 @@ describe("harness HTTP API", () => {
     }
   });
 
-  it("keeps bot-to-bot channels single-threaded and blocks task changes on an open approval", async () => {
+  it("keeps bot-to-bot channels single-threaded and lets a room open a new task while an approval waits", async () => {
     // a bot-to-bot room is not there for any surface but the desktop's
     expect((await api("POST", "/api/groups/test-dm/tasks", {})).status).toBe(404);
     const dm = await desktopApi("POST", "/api/groups/test-dm/tasks", {});
     expect(dm.status).toBe(400);
     expect(dm.body.error).toMatch(/one canonical conversation/i);
 
-    const blocked = await api("POST", "/api/groups/test-stranded-room/tasks", {});
-    expect(blocked.status).toBe(409);
-    expect(blocked.body.error).toMatch(/waiting on you/i);
+    // Board :31308 and S1 (ee7826ac02, A5a/M56). The imported legacy card expires, so the room can create tasks.
+    const room = "/api/groups/test-stranded-room";
+    const transcript = await desktopApi("GET", "/api/threads/test-stranded-room-thread/messages?limit=50");
+    expect(transcript.body.messages.find((message: { id: string }) => message.id === "stranded-card")?.card)
+      .toMatchObject({ answered: "Expired (upgrade)", orphaned: true });
+    const created = await api("POST", `${room}/tasks`, {});
+    expect(created.status).toBe(201);
+    expect((await desktopApi("DELETE", `${room}/tasks/${created.body.task.threadId}`)).status).toBe(200);
+
+    const bot = (await desktopApi("POST", "/api/bots", { modelSelection: STATE_ONLY_SELECTION })).body.bot;
+    const current = (await desktopApi("POST", "/api/groups", { name: "Approval room", memberIds: [bot.id] })).body.group;
+    try {
+      const path = `/api/groups/${current.id}`;
+      const share = await desktopApi("POST", `${path}/room-shares`, { botId: bot.id, query: "fixture topic" });
+      expect(share).toMatchObject({ status: 200, body: { shareId: expect.any(String) } });
+      try {
+        // 1.0.26 P01bs (Sean :33223, superseding the room-wide wait kept by MAIN :31999): one speaker per thread for everyone,
+        // so an approval waiting on one thread no longer holds a new task (was 409 "waiting on you")
+        const created = await api("POST", `${path}/tasks`, {});
+        expect(created.status).toBe(201);
+      } finally {
+        expect((await desktopApi("POST", `/api/room-shares/${share.body.shareId}/decline`, {})).status).toBe(200);
+      }
+    } finally {
+      await desktopApi("DELETE", `/api/groups/${current.id}`);
+      await desktopApi("DELETE", `/api/bots/${bot.id}`);
+    }
   });
 
   it("keeps direct-message channels folderless at the API boundary", async () => {
@@ -1497,7 +1560,7 @@ describe("harness HTTP API", () => {
       for (const scope of ["section", "workspace"]) {
         const denied = await desktopApi("PATCH", `/api/bots/${bot.id}`, { name: "Must not save", chiefOfStaff: true, chiefScope: scope, individual: false });
         expect(denied.status).toBe(409);
-        expect(denied.body.error).toMatch(/coordinate bots|already Chief/);
+        expect(denied.body.error).toMatch(/coordinate bots|already Chief|Choose a new Chief first/);
         const current = (await api("GET", "/api/bots")).body.bots.find((row: any) => row.id === bot.id);
         expect(current.name).toBe("Capability fixture"); expect(current.chiefOfStaff).toBe(bot.chiefOfStaff);
         expect(current.modelSelection).toEqual(STATE_ONLY_SELECTION);
@@ -1605,10 +1668,12 @@ describe("harness HTTP API", () => {
       const proxy = await spawnBoundProxy("agents", process.execPath, [join(SERVER_DIR,"drivers","agents-proxy.ts")], { windowsHide: true, env: { PATH: process.env.PATH, ...env }, stdio:["pipe","pipe","pipe"] });
       return startImageMcpCall(proxy, "generate_image", args);
     };
-    const pendingCard = async () => { let card:any; await expect.poll(async()=>{const state=(await api("GET","/api/bots?messages=100")).body.bots.find((b:any)=>b.id===bot.id);card=state.messages.find((m:any)=>m.card?.tool==="generate_image"&&!m.card.answered);return Boolean(card);}).toBe(true);return card; };
+    const pendingCard = async () => { let card:any; await expect.poll(async()=>{const state=(await desktopApi("GET","/api/bots?messages=100")).body.bots.find((b:any)=>b.id===bot.id);card=state.messages.find((m:any)=>m.card?.tool==="generate_image"&&!m.card.answered);return Boolean(card);}).toBe(true);return card; };
     const proxies: ChildProcess[]=[];
     let stream: Awaited<ReturnType<typeof openSse>> | undefined;
     try {
+      // MAIN board :7746 (F33) defaults owner bots to Full access. Exercise Ask on the owner surface (H122, :27985 and :29257).
+      expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { autoApprove: false, fullAccess: false })).status).toBe(200);
       expect((await api("GET","/api/images/settings")).status).toBe(404);
       expect((await desktopApi("PATCH","/api/config?secretStorage=external",{imageGen:{key:"fixture-image-key"}})).status).toBe(200);
       const settings = await desktopApi("POST","/api/images/settings",{enabled:true,connectionId:"openai",model:"gpt-image-2"});
@@ -1617,21 +1682,22 @@ describe("harness HTTP API", () => {
       let turn=await startInternalFixtureTurn(bot.id);
       // 0.1.54: an image card is an approval like any other — it buzzes the
       // owner, flips the task to "waiting for you", and waits for an answer.
-      stream=await openSse(`${BASE}/api/events`);await stream.until(frame=>frame.kind==="hello");
+      stream=await openSse(`${BASE}/api/events`, DESKTOP_HEADERS);await stream.until(frame=>frame.kind==="hello");
       const denied=await imageCall(turn.env,{request_id:"deny",prompt:"Synthetic image fixture"});proxies.push(denied.proxy);
       let card=await pendingCard();expect(existsSync(receipt)).toBe(false);
+      await expectUnsignedHidden(bot.threadId, card.card.requestId);
       const buzz=await stream.until(frame=>frame.kind==="notify"&&frame.notification?.messageId===card.id,10_000);
       expect(buzz.notification).toMatchObject({kind:"approval",botId:bot.id,threadId:bot.threadId,messageId:card.id});
       expect(buzz.notification.body).toContain("gpt-image-2");
-      await expect.poll(async()=>(await api("GET","/api/bots?messages=0")).body.bots.find((b:any)=>b.id===bot.id).activity).toBe("waiting-on-you");
+      await expect.poll(async()=>(await desktopApi("GET","/api/bots?messages=0")).body.bots.find((b:any)=>b.id===bot.id).activity).toBe("waiting-on-you");
       expect((await desktopApi("POST",`/api/bots/${bot.id}/respond`,{requestId:card.card.requestId,behavior:"deny"})).status).toBe(200);
       expect((await denied.result).isError).toBe(true);expect(existsSync(receipt)).toBe(false);
       // A second answer to a card the owner already settled (double click, or
       // the Inbox copy) is not a failure: no "Couldn't deliver" chip.
       const repeated=await desktopApi("POST",`/api/bots/${bot.id}/respond`,{requestId:card.card.requestId,behavior:"deny"});
       expect(repeated.status).toBe(200);expect(repeated.body.outcome).toBe("rejected");
-      expect((await api("GET","/api/bots?messages=100")).body.bots.find((b:any)=>b.id===bot.id).messages.some((m:any)=>String(m.tool?.name??"").startsWith("Couldn't deliver"))).toBe(false);
-      const deniedCard=(await api("GET","/api/bots?messages=100")).body.bots.find((b:any)=>b.id===bot.id).messages.find((m:any)=>m.id===card.id);
+      expect((await desktopApi("GET","/api/bots?messages=100")).body.bots.find((b:any)=>b.id===bot.id).messages.some((m:any)=>String(m.tool?.name??"").startsWith("Couldn't deliver"))).toBe(false);
+      const deniedCard=(await desktopApi("GET","/api/bots?messages=100")).body.bots.find((b:any)=>b.id===bot.id).messages.find((m:any)=>m.id===card.id);
       // MAIN RULING INT-CONFLICT-DEFAULT: the reviewed image queue closes
       // its card with the generic terminal spelling. Prove the durable owner
       // deny was accepted, rather than treating dismissal as delivery.
@@ -1642,7 +1708,7 @@ describe("harness HTTP API", () => {
         expect(decision).toMatchObject({state:"answered",delivery:"accepted"});
         expect(JSON.parse(String(decision.answer))).toMatchObject({behavior:"deny"});
       } finally { decisions.close(); }
-      await expect.poll(async()=>(await api("GET","/api/bots?messages=0")).body.bots.find((b:any)=>b.id===bot.id).activity).not.toBe("waiting-on-you");
+      await expect.poll(async()=>(await desktopApi("GET","/api/bots?messages=0")).body.bots.find((b:any)=>b.id===bot.id).activity).not.toBe("waiting-on-you");
       await stopFixtureTurn(bot.id,turn);
       turn=await startInternalFixtureTurn(bot.id);
       const args={request_id:"generate",prompt:"Synthetic image fixture",connection_id:"openai",model:"gpt-image-2"};
@@ -1686,12 +1752,14 @@ describe("harness HTTP API", () => {
       // An async return of the result itself made that wait include CLI startup.
       const { result: pending } = await starting;
       let card:any;
-      await expect.poll(async()=>{const state=(await api("GET","/api/bots?messages=100")).body.bots.find((b:any)=>b.id===bot.id);card=state.messages.find((m:any)=>m.card?.tool==="generate_image"&&!m.card.answered);return Boolean(card);}).toBe(true);
+      await expect.poll(async()=>{const state=(await desktopApi("GET","/api/bots?messages=100")).body.bots.find((b:any)=>b.id===bot.id);card=state.messages.find((m:any)=>m.card?.tool==="generate_image"&&!m.card.answered);return Boolean(card);}).toBe(true);
       expect((await desktopApi("POST",`/api/bots/${bot.id}/respond`,{requestId:card.card.requestId,behavior:"allow"})).status).toBe(200);
       const result=await pending;expect(result.isError).not.toBe(true);
       return { card, payload: JSON.parse(result.content[0].text) };
     };
     try {
+      // MAIN board :7746 (F33) and :29257 (H122). Use Ask and read cards as the owner.
+      expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { autoApprove: false, fullAccess: false })).status).toBe(200);
       expect((await desktopApi("PATCH","/api/config?secretStorage=external",{xai:{key:"xai-fixture-image-key"},openaiCompat:{key:"sk-or-fixture-image-key",url:"https://openrouter.ai/api/v1"}})).status).toBe(200);
       const xaiSettings = await desktopApi("POST","/api/images/settings",{enabled:true,connectionId:"xai",model:"grok-imagine-image-2.0"});
       expect(xaiSettings.status).toBe(200);
@@ -1749,11 +1817,13 @@ describe("harness HTTP API", () => {
       proxies.push(proxy);
       return startImageMcpCall(proxy, name, args);
     };
-    const messages = async () => (await api("GET", "/api/bots?messages=100")).body.bots.find((item: { id: string }) => item.id === bot.id).messages as any[];
+    const messages = async () => (await desktopApi("GET", "/api/bots?messages=100")).body.bots.find((item: { id: string }) => item.id === bot.id).messages as any[];
     const pendingCard = async () => { let card: any; await expect.poll(async () => { card = (await messages()).find(m => m.card?.tool === "generate_image" && !m.card.answered); return Boolean(card); }).toBe(true); return card; };
     const calls = () => existsSync(receipt) ? JSON.parse(readFileSync(receipt, "utf8")).calls as number : 0;
     const fixturePng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=", "base64");
     try {
+      // MAIN board :7746 (F33) and :29257 (H122). Read the seed and edit cards as the owner at Ask.
+      expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { autoApprove: false, fullAccess: false })).status).toBe(200);
       expect((await desktopApi("PATCH", "/api/config?secretStorage=external", { imageGen: { key: "fixture-image-key" } })).status).toBe(200);
       expect((await desktopApi("POST", "/api/images/settings", { enabled: true, connectionId: "openai", model: "gpt-image-2" })).status).toBe(200);
       // A previously generated image of this conversation.
@@ -1856,7 +1926,7 @@ describe("harness HTTP API", () => {
       proxies.push(proxy);
       return startImageMcpCall(proxy, name, args);
     };
-    const messages = async () => (await api("GET", "/api/bots?messages=100")).body.bots.find((item: { id: string }) => item.id === bot.id).messages as any[];
+    const messages = async () => (await desktopApi("GET", "/api/bots?messages=100")).body.bots.find((item: { id: string }) => item.id === bot.id).messages as any[];
     const pendingCard = async () => { let card: any; await expect.poll(async () => { card = (await messages()).find(m => m.card?.tool === "generate_image" && !m.card.answered); return Boolean(card); }).toBe(true); return card; };
     const lock = "Identity: a red fox mascot with a blue scarf, flat colour.";
     try {
@@ -1871,6 +1941,7 @@ describe("harness HTTP API", () => {
       const card = await pendingCard();
       expect(card.card.subtitle).toContain(`Prompt: ${lock.length} characters: brand-lock v1.`);
       expect(card.card.held).toBe(lock);
+      await expectUnsignedHidden(bot.threadId, card.card.requestId);
       expect((await desktopApi("POST", `/api/bots/${bot.id}/respond`, { requestId: card.card.requestId, behavior: "allow" })).status).toBe(200);
       const result = await generated; expect(result.isError, result.content?.[0]?.text).not.toBe(true);
       const payload = JSON.parse(result.content[0].text);
@@ -1926,9 +1997,10 @@ describe("harness HTTP API", () => {
       expect(JSON.stringify(degraded.prompt)).not.toContain(png.toString("base64"));
       // The user message recorded the truth: nothing bound.
       const thread = (await api("GET", "/api/bots?messages=0")).body.bots.find((candidate: { id: string }) => candidate.id === bot.id).threadId;
-      const recorded = ((await api("GET", `/api/threads/${thread}/messages`)).body.messages as Array<{ role: string; text?: string; attachments?: unknown[] }>)
+      const recorded = ((await desktopApi("GET", `/api/threads/${thread}/messages`)).body.messages as Array<{ role: string; text?: string; attachments?: unknown[] }>)
         .find((message) => message.role === "user" && message.text?.includes(unboundPath));
       expect(recorded?.attachments).toEqual([]);
+      await expectUnsignedHidden(thread, unboundPath);
       // And the bot was told it has a path, never that a picture is in front of it.
       expect(degraded.systemPrompt).toMatch(/open that path with your file-read tool/);
       expect(degraded.systemPrompt).not.toMatch(/[Ii]mages attached to this turn are already in front of you/);
@@ -2001,8 +2073,10 @@ describe("harness HTTP API", () => {
       proxies.push(proxy);
       return startImageMcpCall(proxy, "generate_image", args);
     };
-    const messages = async () => (await api("GET", "/api/bots?messages=100")).body.bots.find((item: { id: string }) => item.id === bot.id).messages;
+    const messages = async () => (await desktopApi("GET", "/api/bots?messages=100")).body.bots.find((item: { id: string }) => item.id === bot.id).messages;
     try {
+      // MAIN board :7746 (F33) and :29257 (H122). Read the first render's Ask card as the owner.
+      expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { autoApprove: false, fullAccess: false })).status).toBe(200);
       expect((await desktopApi("PATCH", "/api/config?secretStorage=external", { imageGen: { key: "fixture-image-key" } })).status).toBe(200);
       expect((await desktopApi("POST", "/api/images/settings", { enabled: true, connectionId: "openai", model: "gpt-image-2" })).status).toBe(200);
       const turn = await startInternalFixtureTurn(bot.id);
@@ -2031,6 +2105,93 @@ describe("harness HTTP API", () => {
       for (const proxy of proxies) if (proxy.exitCode === null) await waitForExit(proxy, { signal: "SIGTERM" });
       await desktopApi("PATCH", "/api/config", { imageGen: { key: "", enabled: false } });
       await desktopApi("DELETE", `/api/bots/${bot.id}`);
+    }
+  }, 40_000);
+
+  it("Settings v10 tools: one bot's switch and the app-wide reader switch reach the real routes (T1/T2 wiring)", async () => {
+    const bot = (await desktopApi("POST", "/api/bots")).body.bot;
+    const other = (await desktopApi("POST", "/api/bots")).body.bot;
+    try {
+      // switched off before the turn: the launch names them in what the tool list hides. (A config write revokes a live turn, so the
+      // app-wide reader switch is set here too.)
+      await desktopApi("PATCH", "/api/config", { webRead: { enabled: false } });
+      expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { toolOff: { tool: "web_search", off: true } })).status).toBe(200);
+      expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { toolOff: { tool: "images", off: true } })).status).toBe(200);
+      const turn = await startInternalFixtureTurn(bot.id);
+      expect(JSON.parse(turn.env.MURAGE_TOOLS_HIDDEN)).toEqual(expect.arrayContaining(["web_search", "generate_image"]));
+      expect(JSON.parse(turn.env.MURAGE_TOOLS_HIDDEN)).toContain("web_read");
+      const call = (route: string, input: object) => fetch(`${BASE}${route}`, { method: "POST", headers: turn.headers, body: JSON.stringify({ fromBotId: bot.id, fromThreadId: turn.env.MURAGE_THREAD_ID, ...input }) });
+      const body = async (label: string, response: Response) => { const text = await response.text(); try { return JSON.parse(text); } catch { throw new Error(`${label}: ${response.status} ${text}`); } };
+      const switches = async () => body("tool-switches", await fetch(`${BASE}/api/internal/tool-switches?self=${bot.id}`, { headers: turn.headers }));
+      expect(await switches()).toMatchObject({ webRead: { enabled: false } });
+      // the two quick toggles above both stuck, one tool per request
+      expect((await switches()).toolsOff).toEqual(["web_search", "images"]);
+      expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { toolOff: { tool: "bogus", off: true } })).status).toBe(400);
+      const refused = await call("/api/internal/web-search", { query: "fixture search", maxResults: 2 });
+      expect(refused.status).toBe(409);
+      expect(await body("web-search", refused)).toMatchObject({ code: "tool-off-for-bot", settingRef: { id: "tools.web-search.bots", bot: bot.id } });
+      // the second bot is unchanged
+      expect(((await desktopApi("GET", `/api/bots/${other.id}`)).body.bot.toolsOff ?? [])).toEqual([]);
+      // the app-wide reader switch refuses a new read for every bot
+      const read = await call("/api/internal/web-read", { input: { url: "https://example.com/page" } });
+      expect(read.status).toBe(409);
+      expect(await body("web-read", read)).toMatchObject({ settingRef: { id: "tools.web-read" } });
+      expect((await fetch(`${BASE}/api/internal/tool-switches?self=nobody`, { headers: turn.headers })).status).toBe(403);
+      expect((await fetch(`${BASE}/api/internal/tool-switches?self=${other.id}`, { headers: turn.headers })).status).toBe(403);
+      // the server is the last gate for the tools that are not search or read: images off for this bot refuses at the route itself
+      const image = await call("/api/internal/generate-image", { requestId: "r1", prompt: "a cat" });
+      expect(image.status).toBe(409);
+      expect(await body("generate-image", image)).toMatchObject({ code: "tool-off-for-bot", settingRef: { id: "tools.images.bots" } });
+    } finally {
+      await desktopApi("PATCH", "/api/config", { webRead: { enabled: true } });
+      await api("POST", `/api/bots/${bot.id}/interrupt`);
+      await desktopApi("DELETE", `/api/bots/${bot.id}`);
+      await desktopApi("DELETE", `/api/bots/${other.id}`);
+    }
+  }, 40_000);
+
+  // q1026-connectors (Sean: unconnected integrations are invisible to engines, never prompted, still listed in Tools): with no
+  // Netlify connection the real agents server of a real turn does not offer the publish tools, so no bot is led to ask for it.
+  it("a turn's agents server does not offer Netlify publishing while Netlify is not connected", async () => {
+    const bot = (await desktopApi("POST", "/api/bots")).body.bot;
+    let client: Awaited<ReturnType<typeof persistentAgentsClient>> | undefined;
+    try {
+      const turn = await startInternalFixtureTurn(bot.id);
+      client = await persistentAgentsClient(turn.env);
+      await client.initialize();
+      const names = ((await client.request("tools/list")).tools ?? []).map(tool => tool.name);
+      expect(names).toContain("list_bots");
+      expect(names.filter(name => name === "publish_site" || name === "take_down_site")).toEqual([]);
+    } finally {
+      if (client && client.child.exitCode === null) await waitForExit(client.child, { signal: "SIGTERM" });
+      await api("POST", `/api/bots/${bot.id}/interrupt`);
+      await desktopApi("DELETE", `/api/bots/${bot.id}`);
+    }
+  }, 40_000);
+
+  // q1026-connectors: the other direction. Once the owner pastes a Netlify token (Connect Netlify's own entry, then the
+  // shell's secret push, as netlify-connect.ts connectWithToken does), the next turn's agents server offers both tools.
+  it("a turn's agents server offers Netlify publishing once Netlify is connected", async () => {
+    const bot = (await desktopApi("POST", "/api/bots")).body.bot;
+    const commit = (method: string, path: string, body?: unknown) => fetch(`${BASE}${path}`, {
+      method, headers: { ...DESKTOP_HEADERS, authorization: `Bearer ${MCP_COMMIT_TOKEN}`, ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined,
+    });
+    let client: Awaited<ReturnType<typeof persistentAgentsClient>> | undefined;
+    try {
+      expect((await desktopApi("POST", "/api/mcp/servers", { name: "publish-netlify", command: "node", args: ["-e", "0"], enabled: false })).status).toBe(201);
+      expect((await commit("PUT", "/api/mcp/servers/publish-netlify/secrets", { env: { NETLIFY_AUTH_TOKEN: "fixture-netlify-pat" } })).status).toBe(200);
+      const turn = await startInternalFixtureTurn(bot.id);
+      client = await persistentAgentsClient(turn.env);
+      await client.initialize();
+      const names = ((await client.request("tools/list")).tools ?? []).map(tool => tool.name);
+      expect(names).toContain("list_bots");
+      expect(names.filter(name => name === "publish_site" || name === "take_down_site").sort()).toEqual(["publish_site", "take_down_site"]);
+    } finally {
+      if (client && client.child.exitCode === null) await waitForExit(client.child, { signal: "SIGTERM" });
+      await api("POST", `/api/bots/${bot.id}/interrupt`);
+      await desktopApi("DELETE", `/api/bots/${bot.id}`);
+      await commit("DELETE", "/api/mcp/servers/publish-netlify/secrets");
+      await desktopApi("DELETE", "/api/mcp/servers/publish-netlify");
     }
   }, 40_000);
 
@@ -2255,18 +2416,20 @@ describe("harness HTTP API", () => {
       await desktopApi("PATCH", `/api/groups/${room.id}/setup`, { action: "skip" });
       await desktopApi("PATCH", `/api/groups/${room.id}`, { defaultResponder: { kind: "mentions" } });
       expect((await desktopApi("POST", `/api/groups/${room.id}/messages`, { text: "First thought" })).status).toBe(202);
-      let current = (await api("GET", "/api/bots?messages=20")).body.groups.find(
+      let current = (await desktopApi("GET", "/api/bots?messages=20")).body.groups.find(
         (candidate: { id: string }) => candidate.id === room.id,
       );
       const original = current.messages.at(-1);
+      expect(original).toMatchObject({ text: "First thought" });
       expect((await desktopApi("POST", `/api/groups/${room.id}/messages`, {
         text: "Following up",
         replyToId: original.id,
       })).status).toBe(202);
-      current = (await api("GET", "/api/bots?messages=20")).body.groups.find(
+      current = (await desktopApi("GET", "/api/bots?messages=20")).body.groups.find(
         (candidate: { id: string }) => candidate.id === room.id,
       );
       expect(current.messages.at(-1)).toMatchObject({ text: "Following up", replyToId: original.id });
+      await expectUnsignedHidden(room.threadId, original.id);
       expect((await desktopApi("POST", `/api/groups/${room.id}/messages`, {
         text: "Wrong conversation",
         replyToId: foreign.messages[0].id,
@@ -2392,13 +2555,13 @@ describe("harness HTTP API", () => {
     try {
       await desktopApi("PATCH", `/api/bots/${chief.id}`, { chiefOfStaff: true, chiefScope: "workspace" });
       const filed = await desktopApi("PATCH", `/api/bots/${bruce.id}`, {
-        section: "Smart Trader",
+        section: "Market Fixture",
         chiefOfStaff: false,
         chiefScope: null,
         individual: true,
       });
       expect(filed.status).toBe(200);
-      expect(filed.body.bot).toMatchObject({ section: "Smart Trader", individual: true });
+      expect(filed.body.bot).toMatchObject({ section: "Market Fixture", individual: true });
 
       // survives a re-read, and is not merely an echo of the request
       const bots = (await api("GET", "/api/bots")).body.bots;
@@ -2562,7 +2725,7 @@ describe("harness HTTP API", () => {
       await desktopApi("PATCH", `/api/groups/${room.id}`, { defaultResponder: { kind: "mentions" } });
 
       expect((await desktopApi("POST", `/api/groups/${room.id}/messages`, { text: "@Quill take this" })).status).toBe(202);
-      let state = (await api("GET", "/api/bots?messages=20")).body;
+      let state = (await desktopApi("GET", "/api/bots?messages=20")).body;
       let messages = state.groups.find((group: { id: string }) => group.id === room.id).messages;
       expect(messages.at(-1)).toMatchObject({
         kind: "activity",
@@ -2573,12 +2736,13 @@ describe("harness HTTP API", () => {
       });
 
       const archivedError = "Quill is archived and can't respond: restore it or mention an active room member.";
+      await expectUnsignedHidden(room.threadId, archivedError);
       const beforeMixedMention = messages.filter((message: { tool?: { name?: string } }) =>
         message.tool?.name === archivedError
       ).length;
       await desktopApi("POST", `/api/groups/${room.id}/messages`, { text: "@Quill and @Atlas take this" });
       await expect.poll(async () => {
-        state = (await api("GET", "/api/bots?messages=20")).body;
+        state = (await desktopApi("GET", "/api/bots?messages=20")).body;
         messages = state.groups.find((group: { id: string }) => group.id === room.id).messages;
         return {
           archivedErrors: messages.filter((message: { tool?: { name?: string } }) =>
@@ -2594,7 +2758,7 @@ describe("harness HTTP API", () => {
         defaultResponder: { kind: "member", botId: archived.id },
       });
       await desktopApi("POST", `/api/groups/${room.id}/messages`, { text: "use the default responder" });
-      state = (await api("GET", "/api/bots?messages=20")).body;
+      state = (await desktopApi("GET", "/api/bots?messages=20")).body;
       messages = state.groups.find((group: { id: string }) => group.id === room.id).messages;
       expect(messages.at(-1)?.tool).toEqual({ name: archivedError, ok: false });
 
@@ -2602,14 +2766,14 @@ describe("harness HTTP API", () => {
 
       const beforeUnmentioned = messages.length;
       await desktopApi("POST", `/api/groups/${room.id}/messages`, { text: "no mention" });
-      state = (await api("GET", "/api/bots?messages=20")).body;
+      state = (await desktopApi("GET", "/api/bots?messages=20")).body;
       messages = state.groups.find((group: { id: string }) => group.id === room.id).messages;
       expect(messages).toHaveLength(beforeUnmentioned + 1);
       expect(messages.at(-1)).toMatchObject({ kind: "text", role: "user", text: "no mention" });
 
       await desktopApi("PATCH", `/api/bots/${active.id}`, { hidden: true });
       await desktopApi("POST", `/api/groups/${room.id}/messages`, { text: "hello everyone" });
-      state = (await api("GET", "/api/bots?messages=20")).body;
+      state = (await desktopApi("GET", "/api/bots?messages=20")).body;
       messages = state.groups.find((group: { id: string }) => group.id === room.id).messages;
       expect(messages.at(-1)).toMatchObject({
         kind: "activity",
@@ -2723,12 +2887,28 @@ describe("harness HTTP API", () => {
       expect(statSync(result.path).mode & 0o777).toBe(0o600);
     }
 
-    const unsupported = await fetch(`${BASE}/api/files?name=payload.zip`, {
+    // ZIP is an allowed opaque upload since 44d3717b86, reviewed AGREE as the
+    // archive carry (board FABLE :7991, OPUS :8001 on q1024-upb-chatui): kept
+    // byte for byte under its own suffix, never unpacked. An executable type
+    // (name and MIME) is not on the upload allowlist and stays refused.
+    const unsupported = await fetch(`${BASE}/api/files?name=payload.exe`, {
       method: "POST",
-      headers: { "content-type": "application/zip" },
-      body: Buffer.from("archive"),
+      headers: { "content-type": "application/x-msdownload" },
+      body: Buffer.from("MZ"),
     });
     expect(unsupported.status).toBe(400);
+
+    const archive = Buffer.from("opaque archive");
+    const opaque = await fetch(`${BASE}/api/files?name=payload.zip`, {
+      method: "POST",
+      headers: { "content-type": "application/zip" },
+      body: archive,
+    });
+    expect(opaque.status).toBe(201);
+    const stored = (await opaque.json()) as { path: string; mime: string };
+    expect(stored.mime).toBe("application/zip");
+    expect(stored.path).toMatch(/[\\/]attachments[\\/][0-9a-f-]+\.zip$/);
+    expect(readFileSync(stored.path).equals(archive)).toBe(true);
 
     const missingName = await fetch(`${BASE}/api/files`, {
       method: "POST",

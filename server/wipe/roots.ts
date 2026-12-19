@@ -115,8 +115,13 @@ function physicalParents(port:PathPort,p:string):string|null {
 export function physicalPath(port:PathPort,p:string):string|null {const path=physicalParents(port,p);return path===null?null:port.realpath(path);}
 const mountConfirmCache=new WeakMap<PathPort,Set<string>>();
 const identityCache=new WeakMap<PathPort,Map<string,import('./types.ts').PathStat|null>>();
-const osRoots=['/etc','/usr','/var','/bin','/sbin','/boot','/lib','/lib32','/libx32','/lib64','/libexec','/opt','/System','/Library','/Applications','/Volumes','/mnt','/media','/root','C:\\Windows','C:\\Windows\\System32','C:\\Program Files','C:\\Program Files (x86)','C:\\ProgramData'];
+const osRoots=['/etc','/usr','/var','/bin','/sbin','/boot','/lib','/lib32','/libx32','/lib64','/libexec','/opt','/System','/Library','/Applications','/Volumes','/mnt','/media','/run/media','/root','C:\\Windows','C:\\Windows\\System32','C:\\Program Files','C:\\Program Files (x86)','C:\\ProgramData'];
 const ancestor=(target:string,root:string)=>target===root||root.startsWith(target==='/'?'/':target+'/');
+// WIPE-NARROW mount roots (`/Volumes/<X>`, `/mnt/<x>`, `/media/<u>/<x>`, `/run/media/<u>/<x>`): a whole volume, read by its
+// name like a lexical home when this host cannot see it (item 4(b)); a folder inside one is not a root.
+const lexicalMountRoot=(p:string)=>!/[*?\[\]]/.test(p)&&/^\/(?:Volumes|mnt)\/[^/]+$|^\/(?:run\/)?media\/[^/]+\/[^/]+$/.test(p);
+// MAIN-RULING :32576: a user's volume folder (`/media/<u>`, `/run/media/<u>`) holds all of that user's volumes; deleting it or `/media/<u>/*` is a wipe.
+const userVolumes=(p:string)=>!/[*?\[\]]/.test(p)&&/^\/(?:run\/)?media\/[^/]+$/.test(p);
 export class RootClassifier {
  private staticRoots:{path:string;kind:RootClass}[];
  private lexicalHomes:boolean;
@@ -222,6 +227,7 @@ export class RootClassifier {
   // Byte-exact static roots and their ancestors require no filesystem IO.
   const alias=this.ctx.platform==='darwin'&&raw!==raw.normalize('NFC');
   const direct=alias?undefined:staticClass(lexical);if(direct&&direct!=='project-root')return direct;
+  if(!alias&&userVolumes(lexical))return 'drive-root';
   try{raw=physicalParents(this.port,raw)??raw;}catch{}
   let physical:string|null=null,stat:import('./types.ts').PathStat|null|undefined;
   try{stat=follow?this.port.stat?.(raw):(this.port.lstat??this.port.stat)?.call(this.port,raw);}catch{}
@@ -229,6 +235,7 @@ export class RootClassifier {
   // MAIN RULING 1114-WIPE-FIXTURE-DIRECTION item 4(b): an exact-case user home is a home even when this host
   // cannot see it (the engine may run in WSL, a container or Cloud exec).
   if(this.lexicalHomes&&stat===null&&!alias&&!/[*?\[\]]/.test(lexical)&&(/^\/(?:home|Users)\/[^/]+$/.test(lexical)||/^[a-z]:\/users\/[^/]+$/i.test(lexical)))return 'home';
+  if(this.lexicalHomes&&stat===null&&!alias&&lexicalMountRoot(lexical))return 'drive-root';
   if(stat===null&&direct!=='project-root')return;
   if(!alias)try{if(this.registry.contains(lexical)||direct==='project-root')return 'project-root';}catch{}
   if(stat===null)return;

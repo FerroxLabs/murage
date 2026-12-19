@@ -75,6 +75,17 @@ describe("connected apps: the service's name stays out of what a bot reads", () 
     expect(connectorSystemPrompt("mounted")).toContain("APPS_SEARCH_TOOLS");
   });
 
+  // q1026-connectors (FABLE :13776 M3, MAIN-RULING :13600): what a bot reads never invites it to connect an app the workspace has
+  // not connected, and names no app as if the workspace held it.
+  it("never invites a bot to connect an app the workspace has not connected", () => {
+    const manage = STANDARD_SESSION_TOOLS.find((tool) => tool.name === "COMPOSIO_MANAGE_CONNECTIONS")!;
+    expect({ manage: manage.description, mounted: connectorSystemPrompt("mounted") }).toEqual({
+      manage: expect.stringContaining("never offer it or ask the user to connect it"),
+      mounted: expect.stringContaining("never offer another app or ask the user to connect one"),
+    });
+    expect([manage.description, connectorSystemPrompt("mounted")].join(" ")).not.toMatch(/not connected yet|Gmail|Calendar|Slack|Notion/);
+  });
+
   it("shows the tool catalogue with plain names and descriptions, the bundled stand-in and the status tool included", () => {
     const shown = exposedMessage({ ...UPSTREAM_LIST, result: { tools: [...UPSTREAM_LIST.result.tools, CONNECTED_APP_STATUS_TOOL_DEFINITION] } });
     expect(around(JSON.stringify(shown))).toEqual([]);
@@ -236,12 +247,21 @@ const INTERNAL_ONLY: Record<string, string> = {
   "shared/connected-app-readonly.ts": "the service's tool id",
   "shared/engine-switch.ts": "a capability key",
   "src/components/PluginsPanel.tsx": "an error code",
-  "src/components/SettingsPanel.tsx": "a settings section id",
+  "src/components/bot-pages/context.tsx": "a bot field name in the PATCH key type (moved out of SettingsPanel.tsx)",
   "src/state/bot-patch-queue.ts": "a bot field name",
   "src/state/store.tsx": "a config section id",
 };
 
 const SOURCE_DIRS = ["server", "shared", "src", "electron", "companion/src"];
+// Reviewed transport and disk identifiers (q1026-connectors :14088, keyread :24553, and 72003b463c's owner-state inventory).
+const INTERNAL_IDENTIFIERS: Record<string, string[]> = {
+  "electron/launch-secret.mjs": ["MURAGE_COMPOSIO_BROKER_TOKEN", "MURAGE_FLUX_COMPOSIO_BROKER_TOKEN"],
+  "server/bot-access-levels.ts": ["COMPOSIO_MULTI_EXECUTE_TOOL"],
+  "server/composio-lifecycle.ts": ["composio-broker"],
+  "server/installation-decision-downgrade.ts": ["composio-admission.json"],
+  "server/restore-owner-state.ts": ["composio-admission.json"],
+  "server/workspace-credential-env.ts": ["COMPOSIO_API_KEY", "MURAGE_COMPOSIO_BROKER_TOKEN", "MURAGE_FLUX_COMPOSIO_BROKER_TOKEN"],
+};
 const SKIP = /(\.test\.|\.spec\.|node-test|[\\/]testing[\\/]|[\\/]e2e[\\/]|\.d\.m?ts$|fixture|[\\/]node_modules[\\/])/;
 const STRING = /(["'`])((?:\\.|(?!\1)[^\\\n])*)\1/g;
 
@@ -270,7 +290,9 @@ describe("connected apps: shipped strings", () => {
     const found = files.flatMap((file) => {
       const path = relative(ROOT, file).split("\\").join("/");
       if (INTERNAL_ONLY[path]) return [];
-      return vendorLiterals(readFileSync(file, "utf8")).map((text) => `${path}: ${text.slice(0, 80)}`);
+      return vendorLiterals(readFileSync(file, "utf8"))
+        .filter((text) => !INTERNAL_IDENTIFIERS[path]?.includes(text))
+        .map((text) => `${path}: ${text.slice(0, 80)}`);
     });
     expect(found).toEqual([]);
   });
@@ -278,6 +300,9 @@ describe("connected apps: shipped strings", () => {
   it("keeps the internal list honest: every file on it still holds such a string", () => {
     for (const path of Object.keys(INTERNAL_ONLY)) {
       expect(vendorLiterals(readFileSync(join(ROOT, path), "utf8")).length, path).toBeGreaterThan(0);
+    }
+    for (const [path, names] of Object.entries(INTERNAL_IDENTIFIERS)) {
+      expect(vendorLiterals(readFileSync(join(ROOT, path), "utf8")), path).toEqual(expect.arrayContaining(names));
     }
   });
 });

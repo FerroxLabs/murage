@@ -260,6 +260,18 @@ describe("T13 stuck identity stable and distinct", () => {
 describe("T4b served failure never absorbs; accepted retires without overflow", () => {
   const fill = async (c: Child, from: number, count: number) => { for (let n = from; n < from + count; n++) await c.send({ cmd: "report", type: "restore.aborted", at: BASE_AT + n, id: id16("restore.aborted", `r${n}`) }); };
   const opsOf = () => readRecords(join(dir, "home-events.outbox"))[0];
+  it("takes a held receipt only after the qualification marker is removed", async () => {
+    const marker = join(dir, "hold-ack");
+    const c = await boot({ MURAGE_HOME_EVENTS_HOLD_ACK: marker });
+    advertise();
+    await fill(c, 1, 1);
+    const [item] = await items(c);
+    writeFileSync(marker, "");
+    writeAck({ v: 1, control: 1, acked: [], accepted: [item.id] });
+    expect(await items(c)).toEqual([item]);
+    rmSync(marker);
+    expect(await items(c)).toEqual([]);
+  });
   it("T4b-1 accepted retires without overflow: 31 restore items plus the failure slot, all accepted and never acked, then a new restore item is served directly", async () => {
     const c = await boot();
     advertise();
@@ -615,6 +627,9 @@ describe("T19b a replaced outbox inode is never written through the old descript
     renameSync(path + ".swap", path); // another inode now stands at the path; the child's descriptor names the unlinked one
     writeAck({ v: 1, control: 1, acked: [idY], accepted: [] });
     expect(await items(c)).toEqual([]);
+    const [records, , clean] = readRecords(path);
+    expect(clean).toBe(true);
+    expect(records.flat().filter(op => op.r === "done").map(op => op.id)).toEqual([idY]);
     writeAck({ v: 1, control: 1, acked: [], accepted: [] }); // control restarted without storage: only the file decides
     c.kill();
     c = await boot();

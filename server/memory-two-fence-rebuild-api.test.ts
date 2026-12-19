@@ -8,6 +8,8 @@ import { launchVerificationServer, type VerificationServer } from "../scripts/co
 // 1.0.19 D3, through the real boundary and the real rebuild path (server/index.ts): an engine whose launch fence passed (the process started,
 // no prompt bytes sent: proven unwritten by id) and whose prompt's own second fence is then refused by a revoke is proven unwritten as a whole.
 // The turn rebuilds and the prompt reaches the engine exactly once; it is never left sitting, and never sent twice.
+// MAIN-RULING :32681 (r4 item 2): the owner's own direct turn is never refused because a bot moved team. The direct rows follow that (one
+// engine call, the prompt sent once, the reply delivered, no rebuild); the room rows stay strict (refused at the second fence, rebuilt once).
 let fixture: VerificationServer, gate: string, dump: string, headers: Record<string,string>;
 const api = async (method:string,path:string,body?:unknown) => {
   const response=await fetch(`${fixture.info.url}${path}`,{method,headers:{"content-type":"application/json",...headers},body:body===undefined?undefined:JSON.stringify(body)});
@@ -41,7 +43,7 @@ describe.skipIf(process.platform==="win32")("a refused second fence after an unw
     headers={"x-murage-surface":"desktop","x-murage-surface-secret":proof.secret};
   },30000);
   afterAll(async()=>{await fixture?.close();});
-  for(const room of [false,true])it(`${room?"room":"direct"}: rebuilt once, the prompt is sent exactly once`,async()=>{
+  for(const room of [false,true])it(room?"room: rebuilt once, the prompt is sent exactly once":"direct: the owner's turn is not refused by the team move, the prompt is sent exactly once",async()=>{
     for(const file of [gate,`${gate}.waiting`,dump])rmSync(file,{force:true});
     const bot=(await api("POST","/api/bots",{name:"Two fences",modelSelection:{instanceId:"twofence",model:"late-1"}})).bot;
     await api("PATCH",`/api/bots/${bot.id}`,{computer:"off",browser:false,composio:false});
@@ -59,16 +61,17 @@ describe.skipIf(process.platform==="win32")("a refused second fence after an unw
       return room?!state.groups.find((g:any)=>g.id===group.id)?.busyBotId:!state.bots.find((b:any)=>b.id===bot.id)?.busy;
     },{timeout:20000}).toBe(true);
     const receipts=rows().filter(row=>row.threadId===threadId);
-    // two engine calls: the refused one (no prompt) and the rebuild; one prompt only
-    expect(receipts.filter(row=>!row.prompt)).toHaveLength(2);
+    // room: two engine calls, the refused one (no prompt) and the rebuild; direct: the owner's turn is not refused, one engine call. One prompt only.
+    expect(receipts.filter(row=>!row.prompt)).toHaveLength(room?2:1);
     expect(receipts.filter(row=>row.prompt)).toHaveLength(1);
     const messages=(await api("GET",`/api/threads/${threadId}/messages?limit=100`)).messages;
     expect(messages.some((message:any)=>String(message.text??message.content??"").includes("Hello from late"))).toBe(true);
     expect(messages.some((message:any)=>message.tool?.name?.includes("The earlier submission may have started."))).toBe(false);
+    if(!room)expect(readFileSync(fixture.info.logPath,"utf8")).not.toContain(`context revoked during dispatch on thread ${threadId}`);
   },60000);
   // R3 (Astra 2): an ACCEPTED turn that is entirely unwritten, relaunched, fails its second fence. The launch attempt must be settled before the
   // refusal is classified, or the late refusal reads "a prior submission was released" and the turn gets the no-rebuild ticket (a resend offer, no rebuild).
-  for(const room of [false,true])it(`${room?"room":"direct"}: an accepted, entirely unwritten turn that fails its second fence on a relaunch is rebuilt (redispatch allowed)`,async()=>{
+  for(const room of [false,true])it(room?"room: an accepted, entirely unwritten turn that fails its second fence on a relaunch is rebuilt (redispatch allowed)":"direct: an accepted owner turn on a relaunch is not refused by the team move, its prompt is sent once",async()=>{
     for(const file of [gate,`${gate}.waiting`,dump])rmSync(file,{force:true});
     const bot=(await api("POST","/api/bots",{name:"Accepted relaunch",modelSelection:{instanceId:"accepted",model:"late-1"}})).bot;
     await api("PATCH",`/api/bots/${bot.id}`,{computer:"off",browser:false,composio:false});
@@ -80,49 +83,92 @@ describe.skipIf(process.platform==="win32")("a refused second fence after an unw
     writeFileSync(gate,"");
     await expect.poll(()=>rows().filter(row=>row.prompt).length,{timeout:20000}).toBe(1);
     const receipts=rows().filter(row=>row.threadId===threadId);
-    expect(receipts.filter(row=>!row.prompt)).toHaveLength(2);
+    expect(receipts.filter(row=>!row.prompt)).toHaveLength(room?2:1);
     expect(receipts.filter(row=>row.prompt)).toHaveLength(1);
     const messages=(await api("GET",`/api/threads/${threadId}/messages?limit=100`)).messages;
     expect(messages.some((message:any)=>String(message.text??message.content??"").includes("Hello from late"))).toBe(true);
     expect(messages.filter((message:any)=>message.memoryNote==="resend")).toHaveLength(0);
+    if(!room)expect(readFileSync(fixture.info.logPath,"utf8")).not.toContain(`context revoked during dispatch on thread ${threadId}`);
   },60000);
   // MA-REBUILD ruling (A), deterministic: the rebuild is held INSIDE its own view wait while the thread's replay epoch is bumped.
   // The rebuild captures its replay proof only after that wait, so the bump is already in the proof: it is rebuilt once, its prompt is
   // sent once, and no write is refused send-replay-changed. A proof captured before the wait is stale by then.
-  it("direct: the rebuild captures its replay proof after its view wait, so an epoch bump during the wait refuses nothing",async()=>{
+  it("room: the rebuild captures its replay proof after its view wait, so an epoch bump during the wait refuses nothing",async()=>{
     for(const file of [gate,`${gate}.waiting`,dump])rmSync(file,{force:true});
     const viewGate=join(fixture.info.dataDir,"rebuild-view-gate");
     const bot=(await api("POST","/api/bots",{name:"Epoch wait",modelSelection:{instanceId:"twofence",model:"late-1"}})).bot;
     await api("PATCH",`/api/bots/${bot.id}`,{computer:"off",browser:false,composio:false});
+    // r4 (MAIN-RULING :32681): a team move never refuses the owner's direct turn, so the rebuild this row holds runs on the room route
+    const group=(await api("POST","/api/groups",{name:"Epoch wait room",memberIds:[bot.id],setup:{bulletin:"",defaultResponder:{kind:"member",botId:bot.id}}})).group;
+    const threadId=group.threadId as string;
     const logFrom=readFileSync(fixture.info.logPath,"utf8").length;
-    const epoch=()=>{ const db=new DatabaseSync(join(fixture.info.dataDir,"messages.db"),{readOnly:true}); try { return Number((db.prepare("SELECT revision FROM send_replay_epochs WHERE thread_id=?").get(bot.threadId) as any)?.revision ?? 0); } finally { db.close(); } };
-    await api("POST",`/api/bots/${bot.id}/messages`,{threadId:bot.threadId,text:"epoch moves while the rebuild waits"});
+    const epoch=()=>{ const db=new DatabaseSync(join(fixture.info.dataDir,"messages.db"),{readOnly:true}); try { return Number((db.prepare("SELECT revision FROM send_replay_epochs WHERE thread_id=?").get(threadId) as any)?.revision ?? 0); } finally { db.close(); } };
+    await api("POST",`/api/groups/${group.id}/messages`,{threadId,text:"epoch moves while the rebuild waits"});
     await expect.poll(()=>existsSync(`${gate}.waiting`),{timeout:15000}).toBe(true);
     writeFileSync(`${viewGate}.armed`,"");
     await api("PATCH",`/api/bots/${bot.id}`,{section:"Revoke between the fences"});
     writeFileSync(gate,"");
     // the rebuild is in its view wait: nothing more has reached the engine
     await expect.poll(()=>existsSync(`${viewGate}.waiting`),{timeout:15000}).toBe(true);
-    expect(rows().filter(row=>row.threadId===bot.threadId&&row.prompt)).toHaveLength(0);
-    // the thread's replay ancestry moves while the rebuild waits (the bump a revoke settle or a row write makes, branch-store.ts), forced here
+    expect(rows().filter(row=>row.threadId===threadId&&row.prompt)).toHaveLength(0);
+    // the thread's replay ancestry moves while the rebuild waits (the bump a revoke settle or a row write makes, branch-store.ts:36), forced here
+    // with the same upsert (a room thread may have no row yet)
     const before=epoch();
-    { const db=new DatabaseSync(join(fixture.info.dataDir,"messages.db")); try { db.exec("PRAGMA busy_timeout=5000"); db.prepare("UPDATE send_replay_epochs SET revision=revision+1 WHERE thread_id=?").run(bot.threadId); } finally { db.close(); } }
+    { const db=new DatabaseSync(join(fixture.info.dataDir,"messages.db")); try { db.exec("PRAGMA busy_timeout=5000"); db.prepare("INSERT INTO send_replay_epochs(thread_id,revision) VALUES(?,1) ON CONFLICT(thread_id) DO UPDATE SET revision=revision+1").run(threadId); } finally { db.close(); } }
     expect(epoch()).toBe(before+1);
     writeFileSync(viewGate,"");
-    await expect.poll(()=>rows().filter(row=>row.threadId===bot.threadId&&row.prompt).length,{timeout:20000}).toBe(1);
-    await expect.poll(async()=>!(await api("GET","/api/bots?messages=0")).bots.find((b:any)=>b.id===bot.id)?.busy,{timeout:20000}).toBe(true);
-    const mine=rows().filter(row=>row.threadId===bot.threadId);
+    await expect.poll(()=>rows().filter(row=>row.threadId===threadId&&row.prompt).length,{timeout:20000}).toBe(1);
+    await expect.poll(async()=>!(await api("GET","/api/bots?messages=0")).groups.find((g:any)=>g.id===group.id)?.busyBotId,{timeout:20000}).toBe(true);
+    const mine=rows().filter(row=>row.threadId===threadId);
     expect(mine.filter(row=>!row.prompt)).toHaveLength(2);
     expect(mine.filter(row=>row.prompt)).toHaveLength(1);
     const served=readFileSync(fixture.info.logPath,"utf8").slice(logFrom);
     expect(served).not.toContain("send-replay-changed");
-    expect(served).not.toContain(`thread ${bot.threadId}; re-preparing (2 of 2)`);
-    const messages=(await api("GET",`/api/threads/${bot.threadId}/messages?limit=100`)).messages;
+    expect(served).not.toContain(`thread ${threadId}; re-preparing (2 of 2`);
+    const messages=(await api("GET",`/api/threads/${threadId}/messages?limit=100`)).messages;
     expect(messages.some((message:any)=>String(message.text??message.content??"").includes("Hello from late"))).toBe(true);
+  },60000);
+  // r6 (r4 Opus Medium #2): the direct epoch witness the team-move change took away. The owner's own direct turn is still refused when its
+  // replay proof goes stale before its prompt's fence (index.ts refreshPreparedReplayProof, 1.0.25 heldrebuild) and is rebuilt; that rebuild
+  // captures its own proof only after its view wait, so a second bump during the wait refuses nothing. No team move: the owner's turn is
+  // refused by its own thread's replay ancestry moving, never by authority (MAIN-RULING :32681).
+  it("direct: an owner turn whose replay proof goes stale before its prompt is rebuilt once; the rebuild's proof is taken after its view wait",async()=>{
+    for(const file of [gate,`${gate}.waiting`,dump])rmSync(file,{force:true});
+    const viewGate=join(fixture.info.dataDir,"rebuild-view-gate");
+    for(const file of [viewGate,`${viewGate}.waiting`,`${viewGate}.armed`])rmSync(file,{force:true});
+    const bot=(await api("POST","/api/bots",{name:"Direct epoch",modelSelection:{instanceId:"twofence",model:"late-1"}})).bot;
+    await api("PATCH",`/api/bots/${bot.id}`,{computer:"off",browser:false,composio:false});
+    const threadId=bot.threadId as string;
+    const logFrom=readFileSync(fixture.info.logPath,"utf8").length;
+    const bump=()=>{ const db=new DatabaseSync(join(fixture.info.dataDir,"messages.db")); try { db.exec("PRAGMA busy_timeout=5000"); db.prepare("INSERT INTO send_replay_epochs(thread_id,revision) VALUES(?,1) ON CONFLICT(thread_id) DO UPDATE SET revision=revision+1").run(threadId); } finally { db.close(); } };
+    await api("POST",`/api/bots/${bot.id}/messages`,{threadId,text:"the owner's epoch moves twice"});
+    await expect.poll(()=>existsSync(`${gate}.waiting`),{timeout:15000}).toBe(true);
+    writeFileSync(`${viewGate}.armed`,"");
+    // first bump: the proof this turn captured at setup is stale when its prompt's own fence asks
+    bump();
+    writeFileSync(gate,"");
+    await expect.poll(()=>existsSync(`${viewGate}.waiting`),{timeout:15000}).toBe(true);
+    expect(rows().filter(row=>row.threadId===threadId&&row.prompt)).toHaveLength(0);
+    // second bump, while the rebuild waits for its view: a proof taken before the wait would be stale now
+    bump();
+    writeFileSync(viewGate,"");
+    await expect.poll(()=>rows().filter(row=>row.threadId===threadId&&row.prompt).length,{timeout:20000}).toBe(1);
+    await expect.poll(async()=>!(await api("GET","/api/bots?messages=0")).bots.find((b:any)=>b.id===bot.id)?.busy,{timeout:20000}).toBe(true);
+    const mine=rows().filter(row=>row.threadId===threadId);
+    expect(mine.filter(row=>!row.prompt)).toHaveLength(2);
+    expect(mine.filter(row=>row.prompt)).toHaveLength(1);
+    const served=readFileSync(fixture.info.logPath,"utf8").slice(logFrom);
+    expect(served).not.toContain("send-replay-changed");
+    expect(served).not.toContain(`thread ${threadId}; re-preparing (2 of 2`);
+    // the owner's reply is built with what the bot remembers, not the no-memory last resort
+    expect(served).not.toContain(`reply ran without remembered context thread=${threadId}`);
+    const messages=(await api("GET",`/api/threads/${threadId}/messages?limit=100`)).messages;
+    expect(messages.filter((message:any)=>String(message.text??message.content??"").includes("Hello from late"))).toHaveLength(1);
+    expect(messages.some((message:any)=>/SEND_REPLAY_CHANGED|send-replay-changed/i.test(JSON.stringify(message)))).toBe(false);
   },60000);
   // Terminal fallback (Astra), both routes: a rebuild whose own view never comes in time takes the last resort (no memory) once, never a card
   // and never a second wait; every exit leaves the bot (room) free and nothing held, so the next message is answered normally.
-  for(const room of [false,true])it(`${room?"room":"direct"}: a rebuild whose view wait expires takes the last resort once and leaves nothing held`,async()=>{
+  for(const room of [false,true])it(room?"room: a rebuild whose view wait expires takes the last resort once and leaves nothing held":"direct: the owner's turn is not refused by the team move, so no view wait or last resort, and nothing is held",async()=>{
     for(const file of [gate,`${gate}.waiting`,dump])rmSync(file,{force:true});
     const viewGate=join(fixture.info.dataDir,"rebuild-view-gate");
     const bot=(await api("POST","/api/bots",{name:"Wait expires",modelSelection:{instanceId:"twofence",model:"late-1"}})).bot;
@@ -138,9 +184,11 @@ describe.skipIf(process.platform==="win32")("a refused second fence after an unw
     writeFileSync(gate,"");
     await expect.poll(()=>rows().filter(row=>row.threadId===threadId&&row.prompt).length,{timeout:20000}).toBe(1);
     await expect.poll(idle,{timeout:20000}).toBe(true);
-    expect(existsSync(`${viewGate}.expire`)).toBe(false);
+    // direct (MAIN-RULING :32681): the owner's turn is not refused, so no rebuild waits for a view and the expiry is never taken
+    expect(existsSync(`${viewGate}.expire`)).toBe(!room);
+    rmSync(`${viewGate}.expire`,{force:true});
     const served=readFileSync(fixture.info.logPath,"utf8").slice(logFrom);
-    expect(served).toContain(`recall view not ready after 2000ms on thread ${threadId}; last resort`);
+    expect(served.includes(`recall view not ready after 2000ms on thread ${threadId}; last resort`)).toBe(room);
     expect(served).not.toContain(`thread ${threadId}; re-preparing (2 of 2)`);
     let messages=(await api("GET",`/api/threads/${threadId}/messages?limit=100`)).messages;
     expect(messages.filter((message:any)=>String(message.text??message.content??"").includes("Hello from late"))).toHaveLength(1);

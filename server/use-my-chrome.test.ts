@@ -151,18 +151,13 @@ const stop = async (bot: any) => {
   await new Promise(resolve => setTimeout(resolve, 1_500));
 };
 const mountedBrowser = (captured: any) => captured?.mcpConfig?.mcpServers?.browser;
-const browserRpc = (token: string) => fetch(`${fixture.info.url}/api/internal/unified-browser`, {
-  method: "POST",
-  headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-  body: JSON.stringify({ method: "tools/list" }),
-});
 /** Drive one turn's browser and return the session it landed on. */
 const driven = async (bot: any, label: string, second: boolean) => {
   const mounted = mountedBrowser(await startTurn(bot, label, second));
   const panel = mounted ? null : await api("GET", `/api/bots/${bot.id}/browser`);
   expect(mounted, `expected a browser to be mounted: ${panel?.body?.problem ?? panel?.body?.error ?? "no panel problem"}`).toBeTruthy();
   const mark = sessionLog().length;
-  expect((await browserRpc(mounted.env.MURAGE_CONTROL_TOKEN)).status).toBe(200);
+  expect((await browserCall(mounted.env.MURAGE_CONTROL_TOKEN)).status).toBe(200);
   await expect.poll(() => sessionLog().slice(mark).some(entry => entry.kind === "request"), { timeout: 10_000 }).toBe(true);
   return sessionLog().slice(mark).find(entry => entry.kind === "request")!.session;
 };
@@ -335,15 +330,16 @@ it("says plainly how to turn Chrome's remote debugging on when it is off", async
   } finally { await api("PATCH", `/api/bots/${bot.id}`, { useMyChrome: false }); }
 }, 60_000);
 
-it("runs a turn without the browser when the owner's Chrome is unreachable, and says so once in the chat", async () => {
+it("keeps the owner's unreachable Chrome mounted, and says so once when the bot browses", async () => {
   disableRemoteDebugging();
   const bot = await makeBot("Chrome unreachable turn", "verification", { useMyChrome: true });
   const notes = async () => ((await api("GET", `/api/threads/${bot.threadId}/messages?limit=200`)).body.messages as any[])
     .filter((m) => m.kind === "activity" && String(m.tool?.name ?? "").startsWith(BROWSER_UNAVAILABLE_PREFIX));
   try {
-    const captured = await startTurn(bot, "chrome unreachable turn", false);
-    // The turn itself went ahead, without browser tools.
-    expect(mountedBrowser(captured)).toBeUndefined();
+    const mounted = mountedBrowser(await startTurn(bot, "chrome unreachable turn", false));
+    expect(mounted).toBeDefined();
+    expect(await notes()).toEqual([]);
+    for (const _ of [1, 2]) expect((await browserCall(mounted.env.MURAGE_CONTROL_TOKEN)).status).toBe(409);
     await stop(bot);
     const [note, ...more] = await notes();
     expect(more).toEqual([]);
@@ -351,7 +347,9 @@ it("runs a turn without the browser when the owner's Chrome is unreachable, and 
     expect(note.tool.ok).toBe(true);
     expect(readBrowserFailure(note.tool.name.slice(BROWSER_UNAVAILABLE_PREFIX.length + 1))).toMatchObject({code:'chrome_closed'});
     // One per turn: the next turn adds its own, not a pile.
-    await startTurn(bot, "chrome unreachable second turn", false);
+    const next = mountedBrowser(await startTurn(bot, "chrome unreachable second turn", false));
+    expect(await notes()).toHaveLength(1);
+    expect((await browserCall(next.env.MURAGE_CONTROL_TOKEN)).status).toBe(409);
     await stop(bot);
     expect(await notes()).toHaveLength(2);
   } finally { await api("PATCH", `/api/bots/${bot.id}`, { useMyChrome: false }); }

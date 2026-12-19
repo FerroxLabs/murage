@@ -4,36 +4,50 @@ import { writeSignalFileAtomic } from "./channels/signal/private-writer.ts";
 import { snapshotChannelLedgerWhileOwned } from "./installation-database-snapshot.ts";
 import { downgradeInboxProjectionToV4 } from "./inbox.ts";
 import { dropRecallViewSchema } from "./memory/recall-view-schema.ts";
+import { dropForgetStores, FORGET_CORE_IDS, FORGET_OWED, forgetRows, hasForgetRows, keepCoreIdsAsTombstones } from "./memory/forgotten-phrases.ts";
 import { beginWrite, endWrite, undoWrite } from "./write-tx.ts";
-import { payDownInheritedSearchPile } from "./legacy-search-merge.ts";
 import { syncDirectory } from "./atomic.ts";
-import { assertEmptySendAttemptTablesFor101, assertNoFluxMemoryForDowngrade, downgradeFluxMemoryTables } from "./installation-app-schema-downgrade.ts";
+import { projectForgetCut, readProjectForgetCutFile, saveProjectForgetCutForDowngrade } from "./project-forget.ts";
+import { initializeImageLibrary, savePromptBlockSavesForDowngrade } from "./image-operations-schema.ts";
+import { hideForgottenPromptBlockSaves } from "./image-library-shown.ts";
+import { assertEmptyMailboxCustodyForDowngrade, assertNoOpenMailboxSendsForDowngrade, DOWNGRADE_WORK_PENDING, assertEmptyOwnerLimitStorageForDowngrade, assertEmptySendAttemptTablesForDowngrade, assertNoFluxMemoryForDowngrade, downgradeEmptyOwnerLimitStorage, downgradeFluxMemoryTables, downgradeMailboxCustody } from "./installation-app-schema-downgrade.ts";
+import { createBackupWork, removeBackupWork } from "./backup-local-work.ts";
 import { assertNoDecisionContinuations, DATA_DIR_NAMES_AFTER_118, downgradeDecisionTables, preservePost118Data, removePost118Data } from "./installation-decision-downgrade.ts";
 import { preserveSignalForDowngrade } from "./channels/signal/park-downgrade.ts";
 import type { ParkOptions } from "./channels/signal/park.ts";
 import { downgradeChatsPreviewTables } from "./thread-summary.ts";
 import { downgradeTranscriptSeqTo102 } from "./transcript-seq.ts";
-import { copyFileSync } from "./counted-fs.ts";
+import { constants, copyFileSync } from "./counted-fs.ts";
 import { chmodSync, closeSync, fsyncSync, mkdtempSync, openSync, existsSync, lstatSync, readFileSync, rmSync, unlinkSync } from "node:fs";
 import { downgradePushPhoneUsedTo102, downgradePushRetentionIndexesTo102 } from "./mobile-push-store.ts";
-import { downgradeAppTriggers } from "./app-trigger-store.ts";
+import { assertNoAppResultsOwedForDowngrade, downgradeAppTriggers, downgradeL5hObjects } from "./app-trigger-store.ts";
 import { downgradeBotCallsTo108 } from "./bot-calls-schema.ts";
 import { downgradeMessageIdIndexTo102 } from "./message-id-index.ts";
 import { downgradeOutputPublicationTurnTo102 } from "./artifacts.ts";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { DatabaseSync } from "./sqlite-open.ts";
+import { pathToFileURL } from "node:url";
+import { type DatabaseSync, openSqlite } from "./sqlite-open.ts";
+import { checkedTruncate } from "./wal-maintenance.ts";
 import { acquireDataDirLeaseForProcess, dataDirLeasePaths } from "../electron/data-dir-lease.mjs";
-import { downgradeMemorySchema, dropIndexOverrun, suffixedSessionKeys, validateMemorySchema, type MemoryDowngradeTarget } from "./memory/schema.ts";
+import { assertNoLateMemoryWork, downgradeMemorySchema, dropIndexOverrun, suffixedSessionKeys, validateMemorySchema, type MemoryDowngradeTarget } from "./memory/schema.ts";
+import { assertCheckpointDowngradeSafe } from "./memory/checkpoint-schema.ts";
 import { askTombstonePathFor, readAskTombstone, readTombstone, tombstonePathFor } from "./phones/revocation-tombstone.ts";
 import { downgradeMemoryIndexFile } from "./memory/age-index.ts";
 import { downgradeEmptySendAttemptTables, downgradeRoomRequestPark, downgradeRoutineMessageLinks, downgradeTurnIndexTo117, assertNoHeldVenuePosts, assertNoRestoreWindowOpen, assertNoOwedWorkForDowngrade, assertNoPendingPhoneWork, assertNoSpeechHeld, downgradeApplicationSchemaTo101, downgradeMessageSearch, finishBranchChangeForDowngrade, downgradeCardTablesTo117, downgradeDelegationPacks, downgradePhoneAskOptIns, downgradePhoneObjectsTo108, downgradeOwnerSendAskProof, downgradeSpeechTablesTo117, markInFlightSpeechInterrupted } from "./installation-app-schema-downgrade.ts";
 import { writeFileAtomic } from "./atomic.ts";
+import { RESCUE_MARKER } from "./memory/open-set-aside.ts";
 import { foldBotTurnStateForDowngrade } from "./bot-turn-state.ts";
 import { foldRoutineStateForDowngrade } from "./routine-runs-journal.ts";
 import { deleteFtsOrphans, removeMessageSearchFiles, expectPragma, ftsProbeBoth, ftsSettled, optimizeUntilSettled } from "./settle-copy.ts";
 
 function fail(code: string): never { throw Object.assign(new Error(code), { code }); }
+
+function failPreservation(cause?: unknown): never {
+  throw Object.assign(new Error("Downgrade stopped before removing newer data. Your newer data is still in place. Keep using this version and keep any preserved copies before trying again."), { code: "DOWNGRADE_PRESERVATION_FAILED", cause });
+}
+
+const RESCUE_NOTES = [RESCUE_MARKER, `${RESCUE_MARKER}.next`];
 
 /** The schema objects of messages.db as type:name (a trigger may share a name with a table, so both parts are the key; sqlite's own sqlite_* objects left out). */
 function schemaObjectKeys(db: DatabaseSync): string[] {
@@ -64,7 +78,7 @@ export function resetRetainedSessionCursors(root: string): number {
     let changed = false;
     const clear = (holder: Record<string, unknown>) => {
       if (Object.hasOwn(holder, "resumeCursors") && nonEmpty(holder.resumeCursors)) { holder.resumeCursors = {}; cleared++; changed = true; }
-      for (const field of ["resumePolicies", "replayPending"]) if (Object.hasOwn(holder, field)) { delete holder[field]; changed = true; }
+      for (const field of ["resumePolicies", "replayPending", "effortTouch"]) if (Object.hasOwn(holder, field)) { delete holder[field]; changed = true; }
       if (Object.hasOwn(holder, "resumeSeals")) { delete holder.resumeSeals; changed = true; }
     };
     for (const record of records) {
@@ -112,7 +126,7 @@ function clearRetainedContext(root: string): number {
       if (!holder || typeof holder !== "object" || Array.isArray(holder)) throw new Error(`Invalid retained context holder: ${name}`);
       const row = holder as Record<string, unknown>;
       let touched = false;
-      for (const field of ["resumeCursors", "resumePolicies", "replayPending", "resumeSeals", "resumeIncarnations"]) {
+      for (const field of ["resumeCursors", "resumePolicies", "replayPending", "effortTouch", "resumeSeals", "resumeIncarnations"]) {
         if (Object.hasOwn(row, field)) { delete row[field]; touched = true; }
       }
       if (touched) { cleared++; changed = true; }
@@ -181,7 +195,7 @@ export function resetIncarnatedSessionCursors(root: string, db: DatabaseSync): n
         if (!later.has(pair(instance, String(cursor))) && !(n >= 2)) continue;
         delete (cursors as Record<string, unknown>)[instance];
         if (counted) delete counted[instance];
-        for (const field of ["resumePolicies", "replayPending"]) if (holder[field] && typeof holder[field] === "object") delete (holder[field] as Record<string, unknown>)[instance];
+        for (const field of ["resumePolicies", "replayPending", "effortTouch"]) if (holder[field] && typeof holder[field] === "object") delete (holder[field] as Record<string, unknown>)[instance];
         if (holder.resumeSeals && typeof holder.resumeSeals === "object") delete (holder.resumeSeals as Record<string, unknown>)[instance];
         cleared++; changed = true;
       }
@@ -217,12 +231,18 @@ export function resetIncarnatedSessionCursors(root: string, db: DatabaseSync): n
  * it leaves, and the next 1.0.20 or later start writes it again.
  * The start-up note (boot-progress.json, 1.0.20: the step before listen a start is in, removed at listen) names no data; 1.0.2 never reads it.
  * The saved ChatGPT plan refusals (chatgpt-refused-models.json, 1.0.22: models the plan refused for the current sign-in) are runtime state; 1.0.2 never reads them.
+ * The day-watch note (day-watch.json, 1.0.26 day-watch.ts: whether the install predates "Keep an eye on my day") is never restored and a
+ * missing note is decided again from setup.json; 1.0.2 never reads it.
  * The automation ancestry ledger (automation-ancestry.json, 1.0.21 automation-ancestry.ts: which recent turns descended from a routine) is
  * never restored and a missing ledger fails closed; 1.0.2 never reads it.
  * The pre-upgrade copies note (memory-upgrade-copies.json and its unfinished write, 1.0.22 memory/upgrade-copies.ts: clean opens counted
  * since each messages.pre-memory-v*.db copy appeared) is never restored and a missing note starts the count again; 1.0.2 never reads it.
+ * The last-boot note (last-boot.json, 1.0.26 owed-reboot.ts: the boot Murage last started on) is never restored; a missing note holds a
+ * crash-stuck chat until the next restart of the computer; 1.0.2 never reads it.
+ * The Flux route success record (flux-model-access.json, 1.0.26 flux-model-access.ts: which Flux routes last answered) is never restored and a
+ * missing record only means no success is known, so a plan-lock hold waits for the next one; 1.0.2 never reads it.
  * The Cloud-only names are never on a desktop that reinstalls 1.0.2. */
-export const DATA_DIR_NAMES_AFTER_102 = ["browser-window", "model-catalogs", "claude-private", "claude-signin-answers.json", "data-version.json", "draft-only-cwd", "email-capabilities.json", "email-capabilities.json.tmp", "env", "feedback-install-id", "frozen-replies-recovery.json", "learning-paused-left.json", "memory-model-adopted.json", "memory-model-adopted.json.tmp", "memory-repairs.json", "memory-repairs.json.tmp", "memory-repairs-selfheal.json", "pending-grants.json", "setup-backup.json", "cloud-computer-turns.json", "cloud-computer-turns.json.unreadable", "news-signup.json", "health", "health-key", "sentinel-delivery.json", "power-guard-notice.json", "highlevel", ".signal-owner-only.json", "sentinel-io", "memory-index.db-walstop", "memory-index.db-walok", "memory-index.db-walattempt", "boot-progress.json", "automation-ancestry.json", "memory-upgrade-copies.json", "memory-upgrade-copies.json.tmp", "chatgpt-refused-models.json"] as const;
+export const DATA_DIR_NAMES_AFTER_102 = ["browser-window", "model-catalogs", "claude-private", "claude-signin-answers.json", "data-version.json", "draft-only-cwd", "email-capabilities.json", "email-capabilities.json.tmp", "env", "feedback-install-id", "frozen-replies-recovery.json", "learning-paused-left.json", "memory-model-adopted.json", "memory-model-adopted.json.tmp", "memory-repairs.json", "memory-repairs.json.tmp", "memory-repairs-selfheal.json", "pending-grants.json", "setup-backup.json", "cloud-computer-turns.json", "cloud-computer-turns.json.unreadable", "news-signup.json", "health", "health-key", "sentinel-delivery.json", "power-guard-notice.json", "highlevel", ".signal-owner-only.json", "sentinel-io", "memory-index.db-walstop", "memory-index.db-walok", "memory-index.db-walattempt", "boot-progress.json", "automation-ancestry.json", "memory-upgrade-copies.json", "memory-upgrade-copies.json.tmp", "chatgpt-refused-models.json", "day-watch.json", "last-boot.json", "backup-runs.json", "engine-compaction-marks.json", "hosted-custody.jsonl", "memory-rescue.json", "memory-rescue.json.next", "no-limits-move.json", "flux-model-access.json", "project-exports", "run", "settings-journal.json", "skill-first-seen.db", "skills-bulk"] as const;
 /** Owner-kept notes written after 1.0.2 (backed up, so they are not in the derived list above), that 1.0.2's backup does not classify
  * either. The follow-model marker (thread-follow-model.ts) only records that the one-time chat model cleanup ran; 1.0.2 never reads
  * it. Removing it lets 1.0.2 take a backup; a later upgrade runs the cleanup once more, which drops only pins proved equal to the
@@ -249,7 +269,7 @@ export function checkPhoneCallsForDowngrade(root: string): string[] {
   if (lstatSync(file).size > 0) {
     let probe: DatabaseSync | undefined;
     try {
-      probe = new DatabaseSync(file, { readOnly: true });
+      probe = openSqlite(file, { readOnly: true });
       if (probe.prepare("SELECT 1 FROM phone_calls WHERE status NOT IN ('ended', 'cancelled', 'abandoned') LIMIT 1").get()) fail("PHONE_CALLS_PENDING");
     } catch (error) {
       if ((error as { code?: string }).code === "PHONE_CALLS_PENDING") throw error;
@@ -266,7 +286,7 @@ export function preservePhoneCallsForDowngrade(root: string, family: string[] = 
   // and the private copy is the whole history (a call the log marked ended is ended in the copy and in a re-run).
   const wal = join(root, "phone-calls.db-wal");
   if (existsSync(wal) && lstatSync(wal).size > 0) {
-    const calls = new DatabaseSync(join(root, "phone-calls.db"));
+    const calls = openSqlite(join(root, "phone-calls.db"));
     try { calls.exec("PRAGMA busy_timeout=1000"); checkedTruncate(calls); } finally { calls.close(); }
     family = DATA_DIR_DATABASES_AFTER_102.filter(name => existsSync(join(root, name)));
   }
@@ -288,17 +308,21 @@ export function preservePhoneCallsForDowngrade(root: string, family: string[] = 
  * it. Removing it lets 1.0.2 take a backup, and a later 1.0.18 start reads the missing record as a first sight: the same as an upgrade
  * from 1.0.17, which had no record (each linked root is recorded silently, no card, nothing under any root is touched). */
 export const DATA_DIR_RECORDS_AFTER_102 = ["browser-modes.json", ".murage-root.json"] as const;
+/** 1.0.22 to 1.0.26 owner data 1.0.2's backup does not classify: the memory core and the set-aside memory rows (with their sidecars), the
+ * Chief handover and remote pause records, the project update record, the Library proposals and the sealed mail media. Any of them may be
+ * the owner's only copy, so the downgrade copies them to the preserved sibling folder (preservePost118Data) before it removes them. */
+export const DATA_DIR_OWNER_DATA_AFTER_102 = ["memcore.db", "memcore.db-wal", "memcore.db-shm", "memcore.db-journal", "memory-set-aside.db", "memory-set-aside.db-wal", "memory-set-aside.db-shm", "memory-set-aside.db-journal", "chief-transfer.json", "remote-control.json", "project-updates.json", "library-proposals", "mailbox-sealed-media"] as const;
 /** Removes those names from the data folder (a link is removed, never followed). Idempotent; returns the names removed. */
 export function removeDataDirNamesAfter102(root: string, alreadyPreserved = false): string[] {
-  if (!alreadyPreserved) { preservePhoneCallsForDowngrade(root); preservePost118Data(root); }
+  if (!alreadyPreserved) { preservePhoneCallsForDowngrade(root); preservePost118Data(root, DATA_DIR_OWNER_DATA_AFTER_102); }
   const removed: string[] = [];
   // The phone family leaves sidecars first, the main file last: a stop part way then leaves a family whose main file is still there, which the
   // preflight reads and a re-run finishes. The other order leaves sidecars with no main file, and the re-run refuses (PHONE_CALLS_UNREADABLE).
-  for (const name of [...DATA_DIR_NAMES_AFTER_102, ...DATA_DIR_OWNER_NOTES_AFTER_102, ...[...DATA_DIR_DATABASES_AFTER_102].reverse(), ...DATA_DIR_RECORDS_AFTER_102, ...DATA_DIR_NAMES_AFTER_118]) {
+  for (const name of [...DATA_DIR_NAMES_AFTER_102, ...DATA_DIR_OWNER_NOTES_AFTER_102, ...[...DATA_DIR_DATABASES_AFTER_102].reverse(), ...DATA_DIR_RECORDS_AFTER_102, ...DATA_DIR_OWNER_DATA_AFTER_102, ...DATA_DIR_NAMES_AFTER_118]) {
     const path = join(root, name);
     let stat;
     try { stat = lstatSync(path); } catch { continue; }
-    if (stat.isDirectory()) rmSync(path, { recursive: true, force: true });
+    if (stat.isDirectory() && !RESCUE_NOTES.includes(name)) rmSync(path, { recursive: true, force: true });
     else unlinkSync(path);
     removed.push(name);
   }
@@ -318,6 +342,41 @@ export function removeDataDirNamesAfter102(root: string, alreadyPreserved = fals
 export type DowngradeSearchPoint = "optimized" | "config-restored" | "index-file-removed" | "names-removed" | "checkpointed" | "marker-deleted";
 
 const hasTable = (db: DatabaseSync, name: string) => db.prepare("SELECT 1 AS x FROM sqlite_master WHERE type='table' AND name=?").get(name) !== undefined;
+
+// Every target loses both the completed phrase holds and any cleanup still owed (dropForgetStores), so a row of either refuses.
+function assertNoUnpreservedState(db: DatabaseSync): void {
+  if (hasForgetRows(db, "forgotten_phrases") || hasForgetRows(db, FORGET_OWED)) failPreservation();
+}
+
+/** Recovery of a committed WAL or hot rollback journal belongs to the private copy, even when the probe refuses: the refusals that read
+ * rows a crash may have left there (words Forget, send custody before 1.0.2, an open limit card) run on it before anything opens the live
+ * file, and keep their own code. Returns the project Forget cut the copy holds for a step to 1.0.2 or older (-1: none, or a newer target). */
+function assertPreservableDatabase(file: string, to: MemoryDowngradeTarget): number {
+  let scratch: string | undefined;
+  try {
+    scratch = createBackupWork(dirname(file));
+    const copy = join(scratch, "messages.db");
+    for (const suffix of ["", "-wal", "-journal"]) {
+      const source = file + suffix;
+      const stat = lstatSync(source, { throwIfNoEntry: false });
+      if (!stat && suffix) continue;
+      if (!stat?.isFile() || stat.nlink !== 1) failPreservation();
+      copyFileSync(source, copy + suffix, constants.COPYFILE_FICLONE | constants.COPYFILE_EXCL);
+    }
+    const probe = openSqlite(copy);
+    try {
+      assertNoUnpreservedState(probe);
+      if (to <= 10) assertEmptySendAttemptTablesForDowngrade(probe);
+      if (to !== 13) assertEmptyOwnerLimitStorageForDowngrade(probe);
+      return to <= 10 ? projectForgetCut(probe) : -1;
+    } finally { probe.close(); }
+  } catch (error) {
+    if ((error as { code?: unknown }).code === DOWNGRADE_WORK_PENDING) throw error;
+    return failPreservation(error);
+  } finally {
+    if (scratch) removeBackupWork(scratch);
+  }
+}
 
 /** The live file's search index settles before the older build sees it (SMOOTH-FTS-MERGE R6 section 4): after every
  * `DELETE FROM messages_fts` of this command (trimUnfinishedSearchFill inside downgradeApplicationSchemaTo101, already committed).
@@ -351,15 +410,6 @@ function settleSearchIndexForDowngrade(db: DatabaseSync, at: (point: DowngradeSe
   at("config-restored");
 }
 
-/** The WAL fold is checked (R6 section 4): busy 0 and every frame of the log checkpointed, else the downgrade fails. */
-function checkedTruncate(db: DatabaseSync) {
-  let row: { busy?: unknown; log?: unknown; checkpointed?: unknown } | undefined;
-  // a reader holding the log can surface as SQLITE_BUSY instead of busy=1: the same unfinished fold
-  try { row = db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get() as typeof row; }
-  catch (error) { throw Object.assign(new Error("WAL_CHECKPOINT_INCOMPLETE"), { code: "WAL_CHECKPOINT_INCOMPLETE", cause: error }); }
-  if (!row || Number(row.busy) !== 0 || Number(row.log) !== Number(row.checkpointed)) fail("WAL_CHECKPOINT_INCOMPLETE");
-}
-
 /** Both phone revocation files are parsed with the readers that later read them back (phones/revocation-tombstone.ts). A file that cannot be read
  * stops the downgrade in the preflight with nothing written, because the step that merges into it would otherwise fail halfway. A missing file is fine. */
 function assertTombstonesReadable(db: DatabaseSync): void {
@@ -373,12 +423,108 @@ function assertTombstonesReadable(db: DatabaseSync): void {
   }
 }
 
+/** MC63 n2: where the ids in forgotten_core_ids (memcore/restore-forgets.ts: a core forget's note and record ids, kept in messages.db while the
+ * folder had no core file) can live once the downgrade drops that table: as tombstones in messages.db (memory/forgotten-phrases.ts
+ * CORE_ID_TOMBSTONE; every older build keeps memory_tombstones and its restores carry it), and in the core file's forgotten_ids when there is
+ * one (an older build leaves memcore.db alone). This build reads both back, so a backup restored later that still holds the note does not bring
+ * it back. `unkept`: ids and neither place. */
+function forgottenCoreIdsPlace(db: DatabaseSync, root: string): { rows: Array<{ kind: string; id: string }>; tombstones: boolean; core: string | null; unkept: boolean } {
+  const rows = db.prepare(`SELECT kind,id FROM ${forgetRows(db, FORGET_CORE_IDS)}`).all() as Array<{ kind: string; id: string }>;
+  const path = join(root, "memcore.db"), stat = rows.length && existsSync(path) ? lstatSync(path) : null;
+  let core: string | null = null;
+  if (stat?.isFile() && !stat.isSymbolicLink()) {
+    try {
+      // a normal connection held to reading, as the probe above: a read-only open of a WAL file would leave -wal and -shm behind
+      const probe = openSqlite(path);
+      try { probe.exec("PRAGMA busy_timeout=5000; PRAGMA query_only=ON"); if (hasTable(probe, "forgotten_ids")) core = path; } finally { probe.close(); }
+    } catch { core = null; } // a core file that cannot be read is no place to keep them
+  }
+  const tombstones = hasTable(db, "memory_tombstones");
+  return { rows, tombstones, core, unkept: rows.length > 0 && !tombstones && !core };
+}
+const FORGOTTEN_CORE_IDS_UNKEPT = "Murage cannot go back to the older version: it would lose its list of memories you asked it to forget, and they could come back. Nothing was changed. Contact support.";
+function refuseForgottenCoreIdsUnkept(): never { throw Object.assign(new Error(FORGOTTEN_CORE_IDS_UNKEPT), { code: "MEMORY_FORGOTTEN_IDS_UNKEPT" }); }
+/** MAIN-RULING 2026-12-18T10:06:20Z (:35525): 1.0.2 has no place for a project Forget cut its backup keeps (it refuses the root file), so a step to
+ * 1.0.2 or older refuses, before the first data write, while the cut logic sees one: owed (Infinity), kept, or an unreadable cut file. The
+ * database's cut is read on the private copy (assertPreservableDatabase), so a crash-left WAL, -shm or hot journal stays as it was. */
+function assertNoProjectForgetCutForStep102(root: string, cutInDatabase: number): void {
+  const saved = readProjectForgetCutFile(root);
+  const cut = saved === "unreadable" ? Infinity : Math.max(saved ?? -1, cutInDatabase);
+  if (cut >= 0) throw Object.assign(new Error(FORGOTTEN_CORE_IDS_UNKEPT), { code: "MEMORY_PROJECT_FORGET_CUT_UNKEPT" });
+}
+/** Keeps forgotten_core_ids's ids (forgottenCoreIdsPlace) before `drop` removes the forget tables: the core file's forgotten_ids first (its own
+ * transaction), then the tombstones and `drop` in one frame of messages.db. A stop in between runs again whole (both writes add nothing twice). */
+function keepForgottenCoreIds(db: DatabaseSync, root: string, drop: () => void): void {
+  const place = forgottenCoreIdsPlace(db, root);
+  if (place.unkept) refuseForgottenCoreIdsUnkept();
+  if (place.core) {
+    const core = openSqlite(place.core);
+    try {
+      core.exec("PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL");
+      beginWrite(core, "keep_forgotten_core_ids");
+      try {
+        const keep = core.prepare("INSERT OR IGNORE INTO forgotten_ids(kind,id) VALUES(?,?)");
+        for (const row of place.rows) keep.run(row.kind === "record" ? "record" : "note", String(row.id));
+        endWrite(core, "keep_forgotten_core_ids");
+      } catch (error) { try { undoWrite(core, "keep_forgotten_core_ids"); } catch { /* the error below is the one that counts */ } throw error; }
+    } finally { core.close(); }
+  }
+  beginWrite(db, "downgrade_forget_tables");
+  try {
+    if (place.rows.length && place.tombstones) keepCoreIdsAsTombstones(db);
+    drop();
+    endWrite(db, "downgrade_forget_tables");
+  } catch (error) {
+    try { undoWrite(db, "downgrade_forget_tables"); } catch { /* original failure wins */ }
+    throw error;
+  }
+}
+
 /** The memory schema versions `memory-downgrade --to` recognizes. 7 to 13 run (10: 1.0.2; 11: 1.0.3 before the lineage door epoch; 12: 1.0.3 to 1.0.6;
  * 13: 1.0.17, the same version, where only the 1.0.18 optional memory indexes leave and the source stamps stay);
  * a 1.0.23 file (schema 14) asked for 13 or lower first takes the 14 -> 13 deny-rule step (downgradeMemorySchema, deny-rule-migrate.ts: the
  * 1.0.22 mark tables rebuilt with every implied mark, one transaction, the file stays at 14 on any failure), then the step asked for;
  * 1 to 6, like no target at all, get the one sentence below. */
 export const MEMORY_DOWNGRADE_TARGETS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] as const satisfies readonly MemoryDowngradeTarget[];
+/** --to 15 (and first in --to 14): the step back from 1.0.26 to 1.0.25, memory format 16 -> 15 (MAIN-RULING :33312; the command 1.0.25's
+ * MEMORY_SCHEMA_NEWER names). Only the format step runs (downgradeMemorySchema 16 -> 15, one transaction of its own, proven with the v15 proof
+ * before it commits): the v15 refs triggers come back and the refs rows v15 does not hold leave; every other row and object stays, because
+ * 1.0.25 has them, except the two 1.0.25 refuses (below). A file already at 15 or below has its format left as it is; no messages.db, nothing.
+ * The caller holds the data folder's lease. */
+export const STEP_BACK_MAILBOX_CONNECTED = "STEP_BACK_MAILBOX_CONNECTED";
+export function stepBackMemoryFormatTo15(dataDir: string): { memoryFormat: { from: number | null; to: number | null } } {
+  const file = join(dataDir, "messages.db");
+  if (!existsSync(file)) return { memoryFormat: { from: null, to: null } };
+  const db = openSqlite(file);
+  try {
+    db.exec("PRAGMA busy_timeout=5000");
+    // DESIGN-M300-FIRSTOPEN-WAL-1026 (iii): a purge a 1.0.26 start left in the log is folded under check before any change, so no step back
+    // goes on with zeroed pages still only in the -wal (a reader that holds the log: WAL_CHECKPOINT_INCOMPLETE, nothing changed)
+    checkedTruncate(db);
+    const version = () => db.prepare("SELECT 1 FROM sqlite_schema WHERE name='memory_meta'").get() ? Number(db.prepare("SELECT schema_version AS v FROM memory_meta WHERE id=1").get()?.v) : null;
+    const from = version();
+    // A connected bot mailbox (mailbox/accounts.ts, 1.0.26) is in two tables 1.0.25 refuses at its backup and restore. They are not dropped
+    // here, which would end the connection unasked: the step back stops before any change, and disconnecting the last mailbox drops both.
+    if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name IN ('mail_accounts','mail_send_commits')").get()) {
+      throw Object.assign(new Error("Step back stopped before any change: a bot mailbox is connected, and Murage 1.0.25 cannot keep it. Disconnect each bot's mailbox in this version, then run this command again."), { code: STEP_BACK_MAILBOX_CONNECTED });
+    }
+    // (H100 q1026-stepback25) the two objects of this build 1.0.25 refuses at its backup and restore (DATABASE_SCHEMA_UNSUPPORTED): the project
+    // Forget clock, its cut saved first as the full step back does (MAIN :32095; the next start takes it back, initializeProjectForgetClock),
+    // and the open-attempts index, made again by the next start (initializeSendAttempts)
+    saveProjectForgetCutForDowngrade(dataDir, projectForgetCut(db));
+    // (MAIN q1026-stepback25 round 8) the prompt block save keys, which 1.0.25 refuses too: every reply Forget is applied to the versions its
+    // turn saved first (on this format, before the step below), then the keys are kept as transcript_index_state rows for the next start (initializeImageLibrary) and dropped.
+    // The keys an earlier step back saved go back first: the next start puts them back only when the library opens, so a reply forgotten
+    // before that would otherwise find no key here (Astra e194809e93 High).
+    initializeImageLibrary(db);
+    savePromptBlockSavesForDowngrade(db);
+    hideForgottenPromptBlockSaves(db);
+    if (from === 16) downgradeMemorySchema(db, 15);
+    // each drop is whole on its own and a rerun repeats it (IF EXISTS)
+    db.exec("DROP TABLE IF EXISTS project_forget_clock; DROP INDEX IF EXISTS send_attempts_open; DROP TABLE IF EXISTS image_prompt_block_saves");
+    return { memoryFormat: { from, to: version() } };
+  } finally { db.close(); }
+}
 /** The search index file did not finish going back (a stop it keeps, or a bound step): nothing after it ran, a rerun resumes it. */
 export const MEMORY_INDEX_NOT_READY = "MEMORY_INDEX_NOT_READY";
 export const MEMORY_DOWNGRADE_GO_THROUGH_102 = "MEMORY_DOWNGRADE_GO_THROUGH_102";
@@ -407,25 +553,40 @@ export async function downgradeInstallationMemorySchema(dataDir: string, to: Mem
   // does not know the name and leaves it out of its backup, it does not refuse it) and a private copy is kept beside the folder, as on every other target.
   const to117 = to === 13;
   try {
+    // A directory where the derived rescue note belongs may hold the owner's files. Check under the lease, before opening messages.db or changing any data.
+    if (!to117 && RESCUE_NOTES.some(name => lstatSync(join(root, name), { throwIfNoEntry: false })?.isDirectory())) failPreservation();
     // RESTORE WINDOW (read-only, before the first write): an owner restore that has not finished leaves its preparation owed to the next start of THIS build,
     // and an older build opened in between would write into that database, so the step back refuses until this build has finished the recovery.
     assertNoRestoreWindowOpen(root);
     if (!hasDatabase && !existsSync(routines)) fail("MEMORY_DATABASE_MISSING");
+    const cutInDatabase = hasDatabase ? assertPreservableDatabase(file, to) : -1;
+    if (to <= 10) assertNoProjectForgetCutForStep102(root, cutInDatabase);
+    if (hasDatabase && to <= 10) {
+      // The offline lease fences this check. Read an existing journal rather than ignoring it; on a clean file avoid creating WAL sidecars.
+      const source = existsSync(file + "-wal") || existsSync(file + "-journal") ? file : pathToFileURL(file).href + "?immutable=1";
+      const probe = openSqlite(source, { readOnly: true, timeout: 5000 });
+      try { assertEmptySendAttemptTablesForDowngrade(probe); } finally { probe.close(); }
+    }
     // PREP: an attempt a crash left reserved or streaming is marked interrupted (the one write before the preflight, so its refusal ends)
     if (hasDatabase) {
       // An attempt a crash left reserved or streaming is marked interrupted and its account held ten minutes first, durably, exactly as a start does, so the refusal below ends
       // ten minutes later instead of repeating forever (installation-app-schema-downgrade.ts markInFlightSpeechInterrupted).
-      const marker = new DatabaseSync(file);
-      try { marker.exec("PRAGMA busy_timeout=5000"); markInFlightSpeechInterrupted(marker); } finally { marker.close(); }
+      const marker = openSqlite(file);
+      try {
+        marker.exec("PRAGMA busy_timeout=5000");
+        if (to117) assertNoDecisionContinuations(marker, true);
+        markInFlightSpeechInterrupted(marker);
+      } finally { marker.close(); }
     }
     // PREFLIGHT (read-only, every target): an unfinished or unreadable phone call; a phone line still waiting to send, a held Post in… post, a voice reply
     // still held or inside its rate window; a send or restore hold, an owed card delivery, a held hand-off, an owed hand-off reply (once 1.0.1's alone);
     // a memory schema the step cannot read; a search index in a state the settle cannot read. Nothing below may have run when the owner is told.
     const phoneFamily = checkPhoneCallsForDowngrade(root);
+    let projectCut = -1;
     if (hasDatabase) {
       // a normal connection held to reading (query_only): a read-only open of a WAL file leaves -wal and -shm behind, a normal close folds and removes
       // them, so a refusal leaves every byte as it was
-      const probe = new DatabaseSync(file);
+      const probe = openSqlite(file);
       // the same wait the main connection gets: a connection still leaving the file holds it for a moment, and the probe waits it out rather than failing
       try {
         probe.exec("PRAGMA busy_timeout=5000");
@@ -433,13 +594,25 @@ export async function downgradeInstallationMemorySchema(dataDir: string, to: Mem
         assertTombstonesReadable(probe);
         assertNoPendingPhoneWork(probe); assertNoHeldVenuePosts(probe); assertNoSpeechHeld(probe);
         assertNoDecisionContinuations(probe);
-        if (to <= 6) assertEmptySendAttemptTablesFor101(probe);
+        // every target but 13, which ran it above on the marker: an open limit card or approval refuses, a settled one does not
+        if (!to117) assertEmptyOwnerLimitStorageForDowngrade(probe);
+        assertEmptyMailboxCustodyForDowngrade(probe);
+        assertNoOpenMailboxSendsForDowngrade(probe);
         assertNoFluxMemoryForDowngrade(probe);
-        if (probe.prepare("SELECT 1 FROM sqlite_schema WHERE name='own_write_holds'").get() && probe.prepare("SELECT 1 FROM own_write_holds WHERE state='applying' LIMIT 1").get()) throw new Error('A reviewed change may still be running. Check its result before downgrading.');
+        // WARM C-R4 [R3.4-M3]: unfinished late-attach work refuses here, on the read-only probe, before the real downgrade changes any file
+        assertNoLateMemoryWork(probe);
+        // an applying reviewed change refuses in here, coded (DOWNGRADE_WORK_PENDING), with the owed work it sits beside
         assertNoOwedWorkForDowngrade(probe, root);
+        // L5H: an unfinished connected-app run or a result still owed or held refuses here, on every target, before anything is written
+        assertNoAppResultsOwedForDowngrade(probe);
+        // MC63 n2: forgotten core ids this step drops with no place to keep them refuse here, before anything is written
+        if (forgottenCoreIdsPlace(probe, root).unkept) refuseForgottenCoreIdsUnkept();
         if (!probe.prepare("SELECT 1 FROM sqlite_schema WHERE name='memory_meta'").get()) fail("MEMORY_SCHEMA_UNSUPPORTED");
         validateMemorySchema(probe);
+        // checkpoint metadata an older build cannot rebuild refuses here, before any write (memory/schema.ts downgradeMemorySchema checks it again)
+        assertCheckpointDowngradeSafe(probe);
         if (ftsProbeBoth(probe) === "unknown") fail("SEARCH_INDEX_NOT_SETTLED");
+        projectCut = projectForgetCut(probe);
       } finally { probe.close(); }
     }
     // PREFLIGHT, channel receipts: each delivery store is copied into private scratch (the source is never opened) and every row parsed there.
@@ -454,10 +627,15 @@ export async function downgradeInstallationMemorySchema(dataDir: string, to: Mem
         }
       } finally { rmSync(scratch, { recursive: true, force: true }); }
     }
+    // PRESERVE, the project Forget cut (MAIN :32095): written before anything changes, because project_forget_clock leaves below
+    try { saveProjectForgetCutForDowngrade(root, projectCut); }
+    catch (cause) {
+      throw Object.assign(new Error("Downgrade stopped before removing newer data. Your newer data is still in place. Keep using this version and keep any preserved copies before trying again."), { code: "DOWNGRADE_PRESERVATION_FAILED", cause });
+    }
     // PRESERVE, channel receipts: the v1 files an older build reads, written before Signal's custody moves its folder.
     try { await exportChannelLedgersForDowngrade(root, dir => dir.startsWith("channels/signal") ? writeSignalFileAtomic : undefined); }
     catch (cause) {
-      throw Object.assign(new Error("Downgrade stopped before removing newer data. Your newer data is still in place. Keep using this version and keep any preserved copies before trying again."), { code: "DOWNGRADE_PRESERVATION_FAILED", cause });
+      failPreservation(cause);
     }
     // Signal and connector custody is completed on every supported target, including 13, before removal/stamp.
     const signalPreservation = preserveSignalForDowngrade(root,testing.signal);
@@ -466,14 +644,14 @@ export async function downgradeInstallationMemorySchema(dataDir: string, to: Mem
     let phoneCallsPreservedAt: string | undefined, applicationDataPreservedAt: string | undefined;
     try {
       phoneCallsPreservedAt = preservePhoneCallsForDowngrade(root, phoneFamily);
-      applicationDataPreservedAt = preservePost118Data(root);
+      applicationDataPreservedAt = preservePost118Data(root, to117 ? [] : DATA_DIR_OWNER_DATA_AFTER_102);
     } catch (cause) {
-      throw Object.assign(new Error("Downgrade stopped before removing newer data. Your newer data is still in place. Keep using this version and keep any preserved copies before trying again."), { code: "DOWNGRADE_PRESERVATION_FAILED", cause });
+      failPreservation(cause);
     }
     foldRoutineStateForDowngrade(routines);
     foldBotTurnStateForDowngrade(root);
     if (!hasDatabase) fail("MEMORY_DATABASE_MISSING");
-    const db = new DatabaseSync(file);
+    const db = openSqlite(file);
     try {
       // the wait first (as database.ts does): a connection still leaving the file holds it for a moment, and journal_mode reads it
       db.exec("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;");
@@ -484,6 +662,7 @@ export async function downgradeInstallationMemorySchema(dataDir: string, to: Mem
       clearRetainedContextForAmbiguousAttempts(root, db);
       downgradeReplaySessionsTo117(root, db);
       downgradeTurnIndexTo117(db, { beforeEnd: testing.turnIndexBeforeEnd });
+      if (to <= 10) downgradeEmptyOwnerLimitStorage(db);
       // FINISH (to 1.0.1 only, before any removal): a branch switch a crash cut short is finished, or the owner is told with nothing removed
       if (to <= 6) finishBranchChangeForDowngrade(db);
       // Going back to a build before 1.0.2: its waiting handoffs return to delegations.json (the file it reads), the ones whose turn was taken are
@@ -493,12 +672,14 @@ export async function downgradeInstallationMemorySchema(dataDir: string, to: Mem
       // every older build lacks the 1.0.18 chats preview tables: they leave, whatever the target (thread-summary.ts)
       downgradeRoutineMessageLinks(db);
       downgradeEmptySendAttemptTables(db);
-      downgradeDecisionTables(db);
+      downgradeDecisionTables(db, to117);
       downgradeOwnerSendAskProof(db);
       // every older build lacks the spend-park column on room_requests: the park returns to its earlier form and the column leaves, whatever the target
       downgradeRoomRequestPark(db);
       downgradeChatsPreviewTables(db);
       if (!to117) downgradeBotCallsTo108(db);
+      // every older build lacks the L5H lineage and results objects (1.0.17 included): they leave first, whatever the target (app-trigger-store.ts)
+      downgradeL5hObjects(db);
       // every build before 1.0.12 lacks the connected-app trigger tables: they leave first on the way to one (app-trigger-store.ts)
       if (!to117) downgradeAppTriggers(db);
       // every older build lacks the 1.0.18 card tables (venue_posts, room_shares): they leave first, whatever the target (installation-app-schema-downgrade.ts)
@@ -512,6 +693,28 @@ export async function downgradeInstallationMemorySchema(dataDir: string, to: Mem
       // HighLevel marks are newer than every supported downgrade target.
       // DROP TABLE also removes its primary-key index before the legacy stamp.
       db.exec("DROP TABLE IF EXISTS highlevel_thread_marks");
+      // Removal receipts (settings v10 P1) are newer than every supported downgrade target; DROP TABLE takes its indexes with it.
+      db.exec("DROP TABLE IF EXISTS push_removal_receipts");
+      // sealed mail custody (1.0.26, message-tables.ts) is newer than every supported downgrade target; a row refuses (checked again here)
+      downgradeMailboxCustody(db);
+      // an own mailbox (1.0.26, mailbox/accounts.ts) is newer than every supported downgrade target: its account row and SMTP commit marks leave
+      // (an unfinished mailbox email refused the downgrade in the preflight); the password stays in the credential store, as a bot email key does
+      db.exec("DROP TABLE IF EXISTS mail_send_commits; DROP TABLE IF EXISTS mail_accounts");
+      // the notebook clean-up owed after a Forget (1.0.24, memory/notebook-forget-owed.ts) is newer than every supported downgrade target
+      db.exec("DROP TABLE IF EXISTS notebook_forget_owed");
+      // a words forget's phrase list and call rows (1.0.26, memory/forgotten-phrases.ts) are newer than every supported downgrade target
+      // (MC63 n2) the ids a core forget took out that only forgotten_core_ids holds are kept first (keepForgottenCoreIds), in the same frame
+      // A populated phrase list or owed cleanup refuses inside that frame (MAIN :27231): without it, background learning keeps forgotten words again.
+      keepForgottenCoreIds(db, root, () => { assertNoUnpreservedState(db); dropForgetStores(db); });
+      // the project Forget clock (1.0.26, project-forget.ts) leaves with them; its cut was saved above and initializeProjectForgetClock reads it on the next upgrade
+      db.exec("DROP TABLE IF EXISTS project_forget_clock");
+      // the turn that saved a prompt block version (1.0.26, image-library-shown.ts M21) is newer than every supported downgrade target:
+      // as on the --to 15 step back, each reply Forget is applied to the versions it links and the keys are kept for the next upgrade first.
+      // A file whose image library was never made has no version to hide: the library is not made here (1.0.2 refuses its tables).
+      if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='image_prompt_blocks'").get()) initializeImageLibrary(db);
+      savePromptBlockSavesForDowngrade(db);
+      hideForgottenPromptBlockSaves(db);
+      db.exec("DROP TABLE IF EXISTS image_prompt_block_saves");
       // The device-id disclosure choice is 1.0.19 state. Every supported
       // downgrade target predates it, including 1.0.17 which keeps phone registrations.
       downgradePhoneAskOptIns(db);
@@ -539,11 +742,9 @@ export async function downgradeInstallationMemorySchema(dataDir: string, to: Mem
       // every build before memory schema 12 resumes by the raw cursor (rule 27): a session with a later incarnation never resumes there
       if (to < 12) resetIncarnatedSessionCursors(dirname(file), db);
       downgradeMessageSearch(db);
-      if (to <= 6) {
+      if (to <= 10) {
         // Remove the derived AUTOINCREMENT view log before the existing offline
-        // VACUUM. Otherwise SQLite retains sqlite_sequence for that log and the
-        // later memory step drops its last user only after compaction; 1.0.1's
-        // closed archive inventory then rejects the empty bookkeeping table.
+        // VACUUM. Both legacy inventories reject the stray sqlite_sequence table.
         // The memory version stamp is still newer, so interruption stays closed.
         beginWrite(db, "downgrade_recall_before_compaction");
         try { dropSessionProofSchema(db); dropRecallViewSchema(db); endWrite(db, "downgrade_recall_before_compaction"); }
@@ -585,4 +786,16 @@ export async function downgradeInstallationMemorySchema(dataDir: string, to: Mem
       return app.exported || app.interrupted ? { ...reported, handoffs: app.exported, handoffsStarted: app.interrupted } : reported;
     } finally { db.close(); }
   } finally { lease.release(); }
+}
+
+/** Offline: pays the inherited 1.0.1 index's owed merges down in separate bounded steps before the downgrade settles it (moved here
+ * whole from legacy-search-merge.ts, its only caller). */
+function payDownInheritedSearchPile(db: DatabaseSync): void {
+  const changes = db.prepare("SELECT total_changes() AS n");
+  for (let steps = 0; steps < 1_000_000; steps++) {
+    const before = Number(changes.get()!.n);
+    db.exec("INSERT INTO messages_fts(messages_fts, rank) VALUES('merge', 16)");
+    if (Number(changes.get()!.n) - before < 2) return;
+  }
+  throw new Error("inherited search merge did not settle");
 }

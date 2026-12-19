@@ -18,7 +18,8 @@ for (const engine of ['claude', 'acp'] as const) for (const recovery of ['held',
         const result=next(url,context);let source=String(result.source);
         if(url.endsWith('/server/index.ts')) {
           source=source.replace('const resetRoomMemberSession = async () => {','const resetRoomMemberSession = async () => {console.warn("fixture room reset");');
-          const needle='const access=await admittedRecallAccess(recallReadiness,bot.id,threadId,internalGeneration,memoryRedispatch>0&&memoryCause==="changed");';
+          const needle='const access=await admittedRecallAccess(recallReadiness,bot.id,threadId,internalGeneration,memoryRedispatch>0,roomOwnerAudience);';
+          if(!source.includes(needle))throw Error('fixture room recall entry moved');
           source=source.replace(needle,\`if(latestUser?.text?.includes('Recover room') && globalThis.fixtureRecoveryMessage!==latestUser.id){
             globalThis.fixtureRecoveryMessage=latestUser.id;console.warn('fixture room recovery ${recovery}');
             ${recovery === 'held' ? 'await recallReadiness.access(()=>{throw new RecallPreparationPending();},new AbortController().signal);' : 'throw new RecallPreparationPending();'}

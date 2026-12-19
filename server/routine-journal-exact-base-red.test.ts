@@ -10,16 +10,19 @@ vi.mock("node:fs", async original => {
   const wrapped = { ...real,
     openSync: ((path: unknown, ...args: unknown[]) => { if (fault.open && String(path).endsWith(".jsonl")) { fault.open = false; throw new Error("first-file fault"); } const fd = (real.openSync as (...args: unknown[]) => number)(path, ...args); fault.paths.set(fd, String(path)); return fd; }) as typeof real.openSync,
     closeSync: ((fd: number) => { fault.paths.delete(fd); real.closeSync(fd); }) as typeof real.closeSync,
-    writeSync: ((fd: number, data: string | Uint8Array, ...args: unknown[]) => {
-      if (fault.short && fault.paths.get(fd)?.endsWith(".jsonl")) {
-        const buffer = typeof data === "string" ? Buffer.from(data) : data, offset = typeof data === "string" ? 0 : Number(args[0] ?? 0), length = typeof data === "string" ? buffer.length : Number(args[1] ?? buffer.length);
-        return real.writeSync(fd, buffer, offset, Math.min(length, 7));
-      }
-      return (real.writeSync as (...args: unknown[]) => number)(fd, data, ...args);
-    }) as typeof real.writeSync,
     fsyncSync: ((fd: number) => { real.fsyncSync(fd); if (fault.sync && fault.paths.get(fd)?.endsWith(".jsonl")) { fault.sync = false; throw new Error("landed fsync fault"); } }) as typeof real.fsyncSync,
   }; return { ...wrapped, default: wrapped };
 });
+vi.mock("./counted-fs.ts", async original => {
+  const real = await original<typeof import("./counted-fs.ts")>();
+  const { writeJournalPrefix } = await import("./testing/journal-write-fixture.ts");
+  return { ...real, writeSync: (...args: unknown[]) => {
+    if (fault.short && fault.paths.get(args[0] as number)?.endsWith(".jsonl")) return writeJournalPrefix(real.writeSync, args, 7);
+    return Reflect.apply(real.writeSync, undefined, args);
+  } };
+});
+// server/testing/setup.ts preloads this module (message-db/atomic -> store.ts -> bot-create-rollback.ts): reset the registry so it loads through the mocks above.
+vi.resetModules();
 const { RoutineRunsJournal, readRoutineRuns, routineRunsDir, routineRunsFileName } = await import("./routine-runs-journal.ts");
 const roots: string[] = [];
 afterEach(() => { fault.short = false; fault.sync = false; fault.open = false; roots.splice(0).forEach(root => removeTempDirSync(root)); });
@@ -33,7 +36,9 @@ for (const writer of ["append", "sync"] as const) it(`exact-base P18/P30 ${write
 it("exact-base P18 failed fsync of a new append still requires a durable deletion", () => {
   const dir = root(), journal = new RoutineRunsJournal(dir); journal.load(0, "generation"); fault.sync = true;
   expect(() => journal.append({ runs: [run], routines: [], removed: [] })).toThrow();
+  expect(journal.durabilityKnown).toBe(false);
   journal.append({ runs: [], routines: [], removed: [run] }); expect(readRoutineRuns(dir, 0), "failed append must not resurrect after deletion reconciliation").toEqual([]);
+  expect(journal.durabilityKnown).toBe(true);
 });
 it("exact-base P30 failed first open has registered unclean file metadata", () => {
   const dir = root(), journal = new RoutineRunsJournal(dir); journal.load(0, "generation"); fault.open = true;

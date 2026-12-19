@@ -136,7 +136,7 @@ describe("All chats answers a Cloud home's paired phone as the phone (chats slic
     // chatsReader, not companionAuthorized: the owner browser (Sean 10-30, full owner) is admitted; a chat-only browser is not
     expect(source).toContain('if (chatsView && !chatsReader(req.headers, url.searchParams)) return json(res, 404, { error: "no such route" });');
     expect(source).toContain("const visible = chatsDesktop ? null : new Set(store.visibleThreadIds());");
-    expect(source).toContain("orderedScope = chatSearchRows(chatSource(chatsDesktop), filters).filter(row => !visible || visible.has(row.threadId));");
+    expect(source).toContain("orderedScope = chatSearchRows(chatSource(chatsDesktop, transcriptViewer(req, url)), filters).filter(row => !visible || visible.has(row.threadId));");
     const chats = source.slice(source.indexOf('if (method === "GET" && path === "/api/chats") {'));
     expect(chats).toMatch(/^[^]*?const desktop = isDesktopApp\(req\.headers, url\.searchParams\);\s*if \(!chatsReader\(req\.headers, url\.searchParams\)\) return json\(res, 404, \{ error: "no such route" \}\);/);
   });

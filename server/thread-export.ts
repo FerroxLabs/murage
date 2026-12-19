@@ -44,7 +44,10 @@ export function markdownLinesFor(msg: Message, who: string, activityLine: (msg: 
 /** One message as an element of the pretty-printed `messages` array. */
 export function jsonElementFor(msg: Message): string {
   // pixels stripped: an export is for reading and archiving, and a base64 desktop frame is neither
-  const { png: _png, mime: _mime, ...rest } = msg;
+  // q1026-redactbuild (design r2 W-CROSS, thread-export.ts is a reader that is not the owner's screen): an export file carries the strict
+  // stored text only, never the owner's own view (ownerText: under S1 it shows labelled values) nor the reply as the bot wrote it (raw)
+  // q1026-ownerverb H1: nor the owner's own view of a tool or error row (ownerTool: its fields as written)
+  const { png: _png, mime: _mime, ownerText: _ownerText, ownerTool: _ownerTool, ...rest } = msg;
   return JSON.stringify(rest, null, 2).replace(/\n/g, "\n    ");
 }
 

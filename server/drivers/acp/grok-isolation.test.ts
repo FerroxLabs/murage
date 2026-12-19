@@ -38,7 +38,7 @@ function ownerHome(): string {
   mkdirSync(join(plugins, "loose", ".claude-plugin"), { recursive: true });
   writeFileSync(join(plugins, "loose", ".claude-plugin", "plugin.json"), JSON.stringify({ name: "loose-plugin" }));
   writeFileSync(join(claude, "CLAUDE.md"), "PERSONAL INSTRUCTIONS");
-  writeFileSync(join(home, ".claude.json"), JSON.stringify({ mcpServers: { tradingview: { command: "tv" } } }));
+  writeFileSync(join(home, ".claude.json"), JSON.stringify({ mcpServers: { "quote-feed": { command: "tv" } } }));
   const grok = join(home, ".grok");
   mkdirSync(join(grok, "plugins", "native", ".grok-plugin"), { recursive: true });
   writeFileSync(join(grok, "plugins", "native", ".grok-plugin", "plugin.json"), JSON.stringify({ name: "grok-native" }));
@@ -128,7 +128,7 @@ describe("grok personal setup isolation", () => {
       });
       expect(mounted.some((server) => server.args.includes("fixture-agents"))).toBe(true);
       expect(mounted.some((server) => server.args.includes("fixture-memory"))).toBe(true);
-      expect(JSON.stringify(mounted)).not.toMatch(/tradingview|personal-mcp/);
+      expect(JSON.stringify(mounted)).not.toMatch(/quote-feed|personal-mcp/);
     } finally { observeRelay.mockRestore(); recorder.stop(); await instance.dispose(); }
   }, 30000);
 

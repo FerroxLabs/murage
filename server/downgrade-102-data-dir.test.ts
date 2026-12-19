@@ -15,7 +15,7 @@ import { DATA_DIR } from "./config.ts";
 import { closeDatabase, database } from "./database.ts";
 import { classifyDataDirEntry, DATA_DIR_ENTRIES } from "./data-dir-inventory.ts";
 import { DataRoots } from "./data-roots.ts";
-import { SEARCH_FILES } from "./message-search-index.ts";
+import { SEARCH_FILES } from "./search-removal.ts";
 import { DATA_DIR_DATABASES_AFTER_102, DATA_DIR_NAMES_AFTER_102, DATA_DIR_OWNER_NOTES_AFTER_102, DATA_DIR_RECORDS_AFTER_102, downgradeInstallationMemorySchema, removeDataDirNamesAfter102 } from "./installation-memory-downgrade.ts";
 import { readOwnerPrefs } from "./owner-prefs.ts";
 import { UPGRADE_COPY_NOTE } from "./memory/upgrade-copies.ts";
@@ -29,7 +29,13 @@ const OUTPUT_PUBLICATIONS_102 = `CREATE TABLE output_publications (
     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
     UNIQUE(producer,bot_id,thread_id,run_id,path_token,sha256))`;
 import { classifyDataDirEntry as frozen102 } from "./testing/frozen/inventory-102.ts";
+/** 1.0.22 to 1.0.26 owner data 1.0.2 does not classify (memory core, set-aside memory rows, Chief handover, remote pause, project updates,
+ * Library proposals, sealed mail media): the downgrade keeps a copy in the preserved folder, then removes it. Named here, not imported. */
+const OWNER_DATA_AFTER_102 = ["memcore.db", "memcore.db-wal", "memcore.db-shm", "memcore.db-journal", "memory-set-aside.db", "memory-set-aside.db-wal", "memory-set-aside.db-shm", "memory-set-aside.db-journal", "chief-transfer.json", "remote-control.json", "project-updates.json", "library-proposals", "mailbox-sealed-media"];
 const CUSTODY_SOURCES = ["signal", "connector-health.json", "connector-notice-receipts.json"];
+/** 1.0.26 names whose presence makes the step back to 1.0.2 refuse before any write (MAIN-RULING :35525): the project Forget cut note
+ * (project-forget.ts). A step back that ran never leaves one behind, so 1.0.2's backup never meets it (behaviour checked below). */
+const REFUSED_AT_102 = ["project-forget-cut.json"];
 /** Whether 1.0.2's backup classifies this top-level name (its patterns are 1.0.3's, unchanged). */
 const classifiedBy102 = (name: string) => frozen102(name) !== undefined;
 /** 1.0.3 names only a Cloud home writes (server/cloud-home/, the cloud browser and timezone): a Cloud home never reinstalls desktop 1.0.2. */
@@ -45,7 +51,7 @@ describe("1.0.3 data-folder names after memory-downgrade --to 10", () => {
 
   it("every 1.0.3 name 1.0.2 does not know is removed by the downgrade or written only by a Cloud home", async () => {
     const newer = Object.keys(DATA_DIR_ENTRIES).filter(name => !classifiedBy102(name)).sort();
-    expect(newer).toEqual([...DATA_DIR_NAMES_AFTER_102, ...DATA_DIR_OWNER_NOTES_AFTER_102, ...DATA_DIR_DATABASES_AFTER_102, ...DATA_DIR_RECORDS_AFTER_102, ...SEARCH_FILES, ...CLOUD_ONLY, ...CUSTODY_SOURCES, ...DATA_DIR_NAMES_AFTER_118].sort());
+    expect(newer).toEqual([...DATA_DIR_NAMES_AFTER_102, ...DATA_DIR_OWNER_NOTES_AFTER_102, ...DATA_DIR_DATABASES_AFTER_102, ...DATA_DIR_RECORDS_AFTER_102, ...OWNER_DATA_AFTER_102, ...SEARCH_FILES, ...CLOUD_ONLY, ...CUSTODY_SOURCES, ...REFUSED_AT_102, ...DATA_DIR_NAMES_AFTER_118].sort());
     // Every listed derived name is actually removed; confinement keeps sibling files intact.
     const scratch = mkdtempSync(join(tmpdir(), "downgrade-derived-"));
     try {
@@ -63,6 +69,13 @@ describe("1.0.3 data-folder names after memory-downgrade --to 10", () => {
     for (const name of DATA_DIR_OWNER_NOTES_AFTER_102) expect(DATA_DIR_ENTRIES[name]?.backup, name).toBe("owner-file");
     // the phone call history is a backed-up database (in every newer backup); only it and its own sidecars are on this list
     for (const name of DATA_DIR_DATABASES_AFTER_102) expect(DATA_DIR_ENTRIES[name]?.backup, name).toBe(name.endsWith(".db") ? "database" : "sidecar");
+  });
+
+  it("a name refused at 1.0.2 (the project Forget cut note) stops the step back to 1.0.2 and stays as it was", async () => {
+    writeFileSync(join(DATA_DIR, "routines.json"), JSON.stringify({ routines: [] }));
+    for (const name of REFUSED_AT_102) writeFileSync(join(DATA_DIR, name), `${JSON.stringify({ version: 1, at: 5 })}\n`);
+    await expect(downgradeInstallationMemorySchema(DATA_DIR, 10), "the step back refuses").rejects.toMatchObject({ code: "MEMORY_PROJECT_FORGET_CUT_UNKEPT" });
+    for (const name of REFUSED_AT_102) expect(readFileSync(join(DATA_DIR, name), "utf8"), name).toBe(`${JSON.stringify({ version: 1, at: 5 })}\n`);
   });
 
   it("removes the 1.0.3 notes and env/, keeps the owner's files, and leaves only names 1.0.2's backup classifies", async () => {
@@ -135,6 +148,9 @@ describe("1.0.3 data-folder names after memory-downgrade --to 10", () => {
     writeFileSync(join(DATA_DIR, "boot-progress.json"), JSON.stringify({ v: 1, state: "starting", pid: 1, step: "database.memory", seq: 1, startedAt: 0, updatedAt: 0 }), { mode: 0o600 });
     // the saved ChatGPT plan refusals (1.0.22 model-signin.ts via index.ts; runtime state, 1.0.2 never reads it)
     writeFileSync(join(DATA_DIR, "chatgpt-refused-models.json"), JSON.stringify({ revision: "r1", models: [] }), { mode: 0o600 });
+    writeFileSync(join(DATA_DIR, "day-watch.json"), JSON.stringify({ preexisting: false }), { mode: 0o600 });
+    // the last-boot note (1.0.26 owed-reboot.ts: the boot Murage last started on; 1.0.2 never reads it)
+    writeFileSync(join(DATA_DIR, "last-boot.json"), JSON.stringify({ v: 1, boot: "fixture-boot" }), { mode: 0o600 });
     // the automation ancestry ledger (1.0.21 automation-ancestry.ts, owner-only; 1.0.2 never reads it)
     writeFileSync(join(DATA_DIR, "automation-ancestry.json"), JSON.stringify({ v: 1, threads: {}, requests: {} }), { mode: 0o600 });
     // the S5 root record (1.0.18 data-roots.ts; 1.0.2 never reads it)
@@ -146,10 +162,15 @@ describe("1.0.3 data-folder names after memory-downgrade --to 10", () => {
     const upgradeCopyNotes = [UPGRADE_COPY_NOTE, `${UPGRADE_COPY_NOTE}.tmp`];
     writeFileSync(join(DATA_DIR, UPGRADE_COPY_NOTE), JSON.stringify({ "messages.pre-memory-v4.db": { size: 1, mtimeMs: 1, opens: 1, since: 1 } }), { mode: 0o600 });
     writeFileSync(join(DATA_DIR, `${UPGRADE_COPY_NOTE}.tmp`), "{", { mode: 0o600 });
-    expect(readdirSync(DATA_DIR).filter(name => !classifiedBy102(name)).sort()).toEqual([...new Set([...DATA_DIR_NAMES_AFTER_102, ...DATA_DIR_OWNER_NOTES_AFTER_102, ...DATA_DIR_DATABASES_AFTER_102, ...DATA_DIR_RECORDS_AFTER_102, ...SEARCH_FILES, ...upgradeCopyNotes])].sort());
+    // 1.0.22 to 1.0.26 runtime notes and folders, local to this computer (backup-runs, compaction marks, the No limits move, the Flux route record, the settings journal, skills, run/)
+    for (const name of ["backup-runs.json", "engine-compaction-marks.json", "hosted-custody.jsonl", "memory-rescue.json", "memory-rescue.json.next", "no-limits-move.json", "flux-model-access.json", "settings-journal.json", "skill-first-seen.db"]) writeFileSync(join(DATA_DIR, name), "fixture", { mode: 0o600 });
+    for (const folder of ["project-exports", "run", "skills-bulk"]) mkdirSync(join(DATA_DIR, folder), { mode: 0o700 });
+    // The test seeds the boot note even on a build that has not learned to remove it.
+    expect(readdirSync(DATA_DIR).filter(name => !classifiedBy102(name)).sort()).toEqual([...new Set([...DATA_DIR_NAMES_AFTER_102, ...DATA_DIR_OWNER_NOTES_AFTER_102, ...DATA_DIR_DATABASES_AFTER_102, ...DATA_DIR_RECORDS_AFTER_102, ...SEARCH_FILES, ...upgradeCopyNotes, "last-boot.json"])].sort());
 
     expect(await downgradeInstallationMemorySchema(DATA_DIR, 10)).toMatchObject({ status: "downgraded", to: 10 });
 
+    expect(existsSync(join(DATA_DIR, "last-boot.json")), "the downgrade removed the boot note").toBe(false);
     expect(readdirSync(DATA_DIR).filter(name => !classifiedBy102(name))).toEqual([]);
     expect(readFileSync(join(DATA_DIR, "about-me.md"), "utf8")).toBe("owner words");
     // a later upgrade reads the removed prefs as the defaults: the caution shows again, Today opens Calm, nothing throws
@@ -159,6 +180,28 @@ describe("1.0.3 data-folder names after memory-downgrade --to 10", () => {
     expect(existsSync(join(DATA_DIR, "messages.db"))).toBe(true);
     // a second run (already v10) finds nothing more to remove and still succeeds
     expect(await downgradeInstallationMemorySchema(DATA_DIR, 10)).toMatchObject({ to: 10 });
+  });
+
+  it("a step back to 1.0.2 leaves no 1.0.22+ memory or owner copy in the data folder, and keeps each owner file byte-equal in the preserved folder", async () => {
+    database();
+    closeDatabase();
+    // fixture bytes only: the downgrade never opens these files, it copies them and takes them away
+    const owner: Record<string, string> = Object.fromEntries(OWNER_DATA_AFTER_102.filter(name => !["library-proposals", "mailbox-sealed-media"].includes(name)).map(name => [name, `fixture ${name}`]));
+    for (const [name, bytes] of Object.entries(owner)) writeFileSync(join(DATA_DIR, name), bytes, { mode: 0o600 });
+    for (const folder of ["library-proposals", "mailbox-sealed-media"]) { mkdirSync(join(DATA_DIR, folder), { mode: 0o700 }); writeFileSync(join(DATA_DIR, folder, "item.json"), `fixture ${folder}`); }
+    const derived = ["backup-runs.json", "engine-compaction-marks.json", "hosted-custody.jsonl", "memory-rescue.json", "memory-rescue.json.next", "no-limits-move.json", "settings-journal.json", "skill-first-seen.db"];
+    for (const name of derived) writeFileSync(join(DATA_DIR, name), "fixture", { mode: 0o600 });
+    for (const folder of ["project-exports", "run", "skills-bulk"]) mkdirSync(join(DATA_DIR, folder), { mode: 0o700 });
+    expect(readdirSync(DATA_DIR).filter(name => !classifiedBy102(name)).length).toBe(OWNER_DATA_AFTER_102.length + derived.length + 3);
+
+    const result = await downgradeInstallationMemorySchema(DATA_DIR, 10) as { status: string; applicationDataPreservedAt?: string };
+    expect(result).toMatchObject({ status: "downgraded", to: 10 });
+    try {
+      expect(readdirSync(DATA_DIR).filter(name => !classifiedBy102(name)), "names 1.0.2 does not know, left in the data folder").toEqual([]);
+      expect(result.applicationDataPreservedAt, "the preserved folder").toBeTruthy();
+      for (const [name, bytes] of Object.entries(owner)) expect(readFileSync(join(result.applicationDataPreservedAt!, name), "utf8"), name).toBe(bytes);
+      for (const folder of ["library-proposals", "mailbox-sealed-media"]) expect(readFileSync(join(result.applicationDataPreservedAt!, folder, "item.json"), "utf8"), folder).toBe(`fixture ${folder}`);
+    } finally { if (result.applicationDataPreservedAt) removeTempDirSync(result.applicationDataPreservedAt); }
   });
 
   it("takes output_publications.turn_id (1.0.3) away, so 1.0.2's database check finds the table exactly as 1.0.2 wrote it", async () => {

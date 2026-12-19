@@ -1,14 +1,11 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // MEMINDEX-BUSY-109. The memory search index is a projection of messages.db: a damaged one is set aside and rebuilt from messages.db
-// (index.ts), so the set-aside copy is never read again. It still holds the words of every conversation it indexed, including ones the
-// owner deleted after it was set aside, and nothing scrubs it. So it is removed as soon as the new index is open, and so is any copy an
-// earlier build left. Only the index's own directory is looked at (never recursively), only names `<index file>.corrupt-<digits>` and
-// their `-wal`/`-shm`, only regular files (never a link or a directory). No other quarantine (messages.db's included) is touched.
+// (index.ts). Forget lists the set-aside files until the owner removes them.
 import { closeSync, fsyncSync, lstatSync, openSync, readdirSync, renameSync, unlinkSync, type Stats } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { traceSlowStep } from "./claim-trace.ts";
-import { DatabaseSync } from "../sqlite-open.ts";
+import { type DatabaseSync, openSqlite } from "../sqlite-open.ts";
 
 /** SQLITE_CORRUPT and SQLITE_NOTADB: the only errors that say the file itself is damaged. */
 const DAMAGED_CODES: ReadonlySet<number> = new Set([11, 26]);
@@ -84,13 +81,14 @@ export function quarantineIndex(path: string, now = Date.now(), rename: (from: s
     for (const suffix of ["", ...MOVED_SUFFIXES]) {
       const from = `${path}${suffix}`, to = `${aside}${suffix}`;
       if (suffix) { const stat = entry(from); if (!stat) continue; if (!stat.isFile() || stat.isSymbolicLink()) throw new Error(UNSAFE); }
+      if (entry(to)) throw new Error("index safety copy already exists");
       rename(from, to);
       moved.push([from, to]);
     }
   } catch (error) {
     // Logs first, the index file last. If a log cannot be put back, the index file stays aside: restored without its log it could pass
     // the check while missing the log's writes (deletions among them). With no index file the next start removes any log at the live
-    // name (prepareIndexOpen) and rebuilds; the sweep removes the set-aside copies.
+    // name (prepareIndexOpen) and rebuilds.
     let whole = true;
     for (const [from, to] of moved.reverse()) {
       if (from === path && !whole) break;
@@ -111,6 +109,7 @@ export function quarantineIndexAny(path: string, now = Date.now(), rename: (from
     for (const suffix of ["", ...MOVED_SUFFIXES]) {
       const from = `${path}${suffix}`, to = `${aside}${suffix}`;
       if (!entry(from)) continue;
+      if (entry(to)) throw new Error("index safety copy already exists");
       rename(from, to);
       moved.push([from, to]);
     }
@@ -150,7 +149,7 @@ function probeCore(path: string, resetId: number | undefined): IndexProbe {
   if (!main) return "absent";
   let db: DatabaseSync | null = null;
   try {
-    db = new DatabaseSync(path, { readOnly: true, timeout: 0 });
+    db = openSqlite(path, { readOnly: true, timeout: 0 });
     const row = db.prepare("SELECT value FROM index_meta WHERE key='reset_done'").get();
     if (row === undefined) return "healthy";
     return resetId !== undefined && String(row.value) === String(resetId) ? "holds-R" : "healthy";
@@ -190,20 +189,11 @@ function quarantinePattern(indexPath: string): RegExp {
   return new RegExp(`^${name}\\.corrupt-\\d+(?:${LOG_SUFFIXES.map(x => x.replace(".", "\\.")).join("|")})?$`);
 }
 
-/** Unlinks every set-aside copy of this index (and its log files) in the index's own directory. A file that cannot be removed now
- * (held open elsewhere, on Windows) is named in `left`; the memory controller tries again (worker-controller.ts sweepIndexQuarantines).
- * `left` is also set when the directory could not be read. */
-export function removeIndexQuarantines(indexPath: string): { removed: string[]; left: string[] } {
-  const directory = dirname(indexPath), pattern = quarantinePattern(indexPath), removed: string[] = [], left: string[] = [];
-  let names: string[];
-  try { names = readdirSync(directory); } catch (error) { return { removed, left: (error as { code?: unknown })?.code === "ENOENT" ? [] : [directory] }; }
-  for (const name of names) {
-    if (!pattern.test(name)) continue;
-    const file = join(directory, name);
-    let stat: Stats | null;
-    try { stat = entry(file); } catch { left.push(name); continue; } // could not be looked at now: tried again later, never taken as gone
-    if (!stat || !stat.isFile() || stat.isSymbolicLink()) continue;
-    try { unlinkSync(file); removed.push(name); } catch (error) { if ((error as { code?: unknown })?.code !== "ENOENT") left.push(name); }
-  }
-  return { removed, left };
+/** Include files we cannot stat. A failed directory read must not look like an empty directory. */
+export function indexQuarantines(indexPath: string): string[] {
+  const directory = dirname(indexPath), pattern = quarantinePattern(indexPath);
+  return readdirSync(directory).filter(name => {
+    if (!pattern.test(name)) return false;
+    try { return entry(join(directory, name))?.isFile() === true; } catch { return true; }
+  });
 }
