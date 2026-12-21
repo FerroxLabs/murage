@@ -26,6 +26,8 @@ export interface CallRow {
   analysisDue?: number;
   endedAt?: number;
   transcriptCleared?: boolean;
+  /** F3: the owner's Cancel reached the vendor after the call had started (409), so it could not be cancelled. */
+  cancelTooLate?: boolean;
   reconcileScan?: { ranges: [start: number, end: number][] } | "unpageable";
   /** The bot whose turn placed the call. Rows from before this field carry none (legacy, Q6). */
   botId?: string;
@@ -148,6 +150,8 @@ export interface PhoneOwnerCard extends PhoneResultCard {
   reference?: string;
   dashboard: string;
   bookingState?: "booked" | "cancelling" | "cancelled" | "unclear";
+  /** The result line as a phoneCalls copy key (section 5.9). */
+  line?: string;
 }
 
 export type PhoneDeleteOutcome = { ok: true } | {

@@ -1,0 +1,755 @@
+// Copyright 2026 Ferrox Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// H100 step back (MAIN-RULING 2026-12-16T09:06:02Z, arev-stepback-backup PICK): 1.0.26 -> 1.0.25 -> 1.0.26 keeps every sender context and
+// every Forget, through 1.0.25's own backup and restore. 1.0.25 refuses a messages.db holding a table it does not know or a column appended to
+// room_requests / owner_sends (installation-database-snapshot.ts at 685e4130ed, DATABASE_SCHEMA_UNSUPPORTED), so this build writes neither:
+// the sender context and the Forget records are rows of transcript_index_state, which 1.0.25 carries and ignores by name. A step back here is
+// a plain connection (no TEMP object of this build), a 1.0.25 delete is a plain DELETE, and its backup and restore a copy of the file.
+import { spawn } from "node:child_process";
+import fs, { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path, { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { DATA_DIR } from "./config.ts";
+import { closeDatabase, database } from "./database.ts";
+import { downgradeApplicationSchemaTo101 } from "./installation-app-schema-downgrade.ts";
+import { inspectInstallationDatabase } from "./installation-database-snapshot.ts";
+import { installationRecoveryCommand } from "./installation-recovery-command.ts";
+import { STEP_BACK_MAILBOX_CONNECTED } from "./installation-memory-downgrade.ts";
+import { initializeMailAccounts } from "./mailbox/accounts.ts";
+import { getPromptBlock, listPromptBlocksForBot, savePromptBlock } from "./image-library.ts";
+import { imageLibraryRef, recordPromptBlockSave, shownPromptBlocks } from "./image-library-shown.ts";
+import { appendMessage, closeMessageDb } from "./message-db.ts";
+import { closeTurnLineage, openTurnLineage } from "./memory/lineage-write.ts";
+import { drainRevokeMarker } from "./memory/memory-revocation.ts";
+import { recordTurnObject } from "./memory/prompt-parts.ts";
+import { commitRevoke } from "./memory/revoke-commit.ts";
+import { FORGET_CORE_ID_KEY, FORGET_CORE_IDS, FORGET_MARK_KEY, FORGET_MARKS, FORGET_OWED_KEY, FORGOTTEN_PHRASE_KEY, forgetRows, holdsForgottenPhrase, LEGACY_1026_FORGET_DDL, noteForgottenPhrases, putCoreId, putMark, putOwed } from "./memory/forgotten-phrases.ts";
+import { cleanSetAside, openSetAsidePlace, SET_ASIDE_FILE, SET_ASIDE_STEP_MAX, setAsideRows } from "./memory/set-aside.ts";
+import { mergeDestinationMemoryDeletions } from "./memory/restore.ts";
+import { forgetVacuumOwed } from "./memory/root-set-compaction.ts";
+import { insertRoomRequest, roomRequest, type RoomRequestLineage } from "./room-requests.ts";
+import { SendStore } from "./send-store.ts";
+import { removeTempDirSync } from "./testing/cleanup.ts";
+import { settleTestHandles } from "./test-handle-registry.ts";
+import { stopWalMaintenance } from "./wal-maintenance.ts";
+
+const FILE = join(DATA_DIR, "messages.db");
+/** The objects 1.0.25 refuses (arev-stepback-backup section 1), with the two Train 7 tables (forgotten_phrase_marks, forgotten_core_ids). */
+const REFUSED_BY_25 = ["forgotten_phrases", "forget_owed", "forget_vacuum_1026", "forgotten_phrase_marks", "forgotten_core_ids", "sqlite_autoindex_forgotten_phrases_1",
+  "sqlite_autoindex_forget_owed_1", "sqlite_autoindex_forgotten_phrase_marks_1"];
+/** room_requests and owner_sends as 1.0.25 (685e4130ed) accepts them: its fresh definitions, nothing appended. */
+const ROOM_REQUESTS_25 = ["id", "root_id", "parent_id", "card_generation", "attempt", "group_id", "target_thread_id", "project_goal_id", "work_item_id", "verb",
+  "from_kind", "from_bot_id", "to_bot_id", "payload_text", "reply_to_id", "send_id", "mode", "origin", "root_thread_id", "audience_fingerprint", "not_owner_audience",
+  "unattended", "execution_audience", "source_message_id", "return_thread_id", "return_bot_id", "admission_key", "priority", "state", "refusal", "created_at",
+  "dispatched_at", "deadline_at", "finished_at", "owner_wait_ms", "waiting_since", "result_message_id", "outcome_note", "handoff", "shared_work", "parked_refusal"];
+const OWNER_SENDS_25 = ["seq", "kind", "owner_id", "thread_id", "send_id", "queue_id", "fingerprint", "text", "prompt", "reply_to_id", "origin", "mode", "responder_id",
+  "existing_message_id", "message_id", "status", "dispatched", "created_at", "updated_at", "notice", "restore_held", "restore_gen", "stopped", "stop_gen", "action_id",
+  "turn_id", "via", "queue_only", "via_device", "attachments", "via_proof", "isolated", "late_refused"];
+const lineage: RoomRequestLineage = { rootThreadId: "room-t", origin: "desktop", audienceFingerprint: "owner", notOwnerAudience: false, unattended: false };
+const columnsOf = (db: DatabaseSync, table: string) => (db.prepare(`PRAGMA main.table_info(${table})`).all() as Array<{ name: string }>).map(column => column.name);
+const mainObjects = (db: DatabaseSync) => (db.prepare("SELECT name FROM main.sqlite_schema").all() as Array<{ name: string }>).map(row => row.name);
+async function closed() { closeMessageDb(); closeDatabase(); await stopWalMaintenance(); await settleTestHandles(DATA_DIR); }
+/** A connection as 1.0.25 has it: none of this build's TEMP views or fences. */
+function as25<T>(use: (db: DatabaseSync) => T): T { const db = new DatabaseSync(FILE); try { return use(db); } finally { db.close(); } }
+/** 1.0.25's backup and restore of messages.db: a consistent copy of the file, put back in its place. */
+function backupAndRestore25() {
+  const copy = join(DATA_DIR, "..", `stepback25-copy-${process.pid}.db`);
+  rmSync(copy, { force: true });
+  as25(db => db.exec(`VACUUM INTO '${copy.replace(/'/g, "''")}'`));
+  for (const suffix of ["", "-wal", "-shm"]) rmSync(FILE + suffix, { force: true });
+  copyFileSync(copy, FILE);
+  rmSync(copy, { force: true });
+}
+function seed() {
+  const db = database();
+  const room = insertRoomRequest(db, { groupId: "g1", verb: "owner_send", fromKind: "owner", admissionKey: "owner_send:g1:s-1", lineage, payloadText: "hello", sendId: "s-1", now: 1000, senderSubject: "fixture-subject-room" }).request;
+  const gone = insertRoomRequest(db, { groupId: "g1", verb: "owner_send", fromKind: "owner", admissionKey: "owner_send:g1:s-2", lineage, payloadText: "later", sendId: "s-2", now: 1001, senderSubject: "fixture-subject-gone" }).request;
+  const unsigned = insertRoomRequest(db, { groupId: "g1", verb: "owner_send", fromKind: "owner", admissionKey: "owner_send:g1:s-3", lineage, payloadText: "door", sendId: "s-3", now: 1002, senderSubject: "" }).request;
+  const sends = new SendStore(() => database());
+  const accepted = sends.accept({ kind: "bot", ownerId: "bot-1", threadId: "t-1", sendId: "send-1", fingerprint: "fp-1", text: "hello bot", senderSubject: "fixture-subject-send" });
+  if (accepted.kind !== "new") throw new Error("fixture send not new");
+  noteForgottenPhrases(db, "bot-1", ["Zanzibar"], 7);
+  // a words forget's call row, a phrase mark and a forgotten core id, written by the build's own writers
+  putOwed(db, "bot-1", "fixture-owed", 4);
+  putMark(db, "bot-1", "fixture-digest", "fixture-mark");
+  putCoreId(db, "note", "fixture-note");
+  return { room: room.id, gone: gone.id, unsigned: unsigned.id, send: accepted.row.queueId };
+}
+
+beforeEach(async () => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); });
+afterEach(async () => { closeDatabase(); });
+
+it("W-STEPBACK25-ROUNDTRIP a 1.0.26 home holds only what 1.0.25 accepts, and after 1.0.25, its backup and its restore keeps every sender context and Forget", async () => {
+  const ids = seed();
+  await closed();
+  // 1.0.25 opens the file: nothing it refuses is there
+  as25(db => {
+    expect(mainObjects(db).filter(name => REFUSED_BY_25.includes(name))).toEqual([]);
+    expect(columnsOf(db, "room_requests")).toEqual(ROOM_REQUESTS_25);
+    expect(columnsOf(db, "owner_sends")).toEqual(OWNER_SENDS_25);
+    // 1.0.25 deletes a request (it has no fence for the value beside it)
+    db.prepare("DELETE FROM room_requests WHERE id=?").run(ids.gone);
+  });
+  backupAndRestore25();
+  // back on 1.0.26
+  const db = database();
+  expect(roomRequest(db, ids.room)?.senderSubject).toBe("fixture-subject-room");
+  expect(roomRequest(db, ids.unsigned)?.senderSubject).toBe("");
+  expect(new SendStore(() => database()).byQueueId("bot-1", ids.send)?.senderSubject).toBe("fixture-subject-send");
+  // a word forgotten before the step back never comes back
+  expect(holdsForgottenPhrase(db, "bot-1", "a trip to zanzibar")).toBe(true);
+  expect((db.prepare(`SELECT units FROM ${forgetRows(db, "forget_owed")} WHERE bot_id='bot-1' AND digest='fixture-owed'`).get() as { units: number } | undefined)?.units).toBe(4);
+  expect(db.prepare(`SELECT mark FROM ${forgetRows(db, FORGET_MARKS)} WHERE bot_id='bot-1' AND digest='fixture-digest'`).all()).toEqual([{ mark: "fixture-mark" }]);
+  expect(db.prepare(`SELECT kind,id FROM ${forgetRows(db, FORGET_CORE_IDS)}`).all()).toEqual([{ kind: "note", id: "fixture-note" }]);
+  expect(forgetVacuumOwed(db)).toBe(false);
+  // the value of the request 1.0.25 deleted went at this open
+  expect(db.prepare("SELECT count(*) AS n FROM transcript_index_state WHERE name LIKE 'sender_subject_1026:r:%' AND name LIKE ?").get(`%${ids.gone}%`)).toEqual({ n: 0 });
+  // a request deleted here takes its value at once
+  db.prepare("DELETE FROM room_requests WHERE id=?").run(ids.room);
+  expect(db.prepare("SELECT count(*) AS n FROM transcript_index_state WHERE name LIKE ?").get(`sender_subject_1026:r:${ids.room}%`)).toEqual({ n: 0 });
+  // this build's own backup check still accepts the file (after the 1.0.25 checks above, so a table 1.0.25 refuses fails there first)
+  expect(() => inspectInstallationDatabase(db)).not.toThrow();
+});
+
+// The step back to 1.0.25 runs this build's own command first (1.0.25 names it in MEMORY_SCHEMA_NEWER: memory-downgrade --to 15). Real 1.0.25
+// (685e4130ed) refused the stepped-back folder at its backup with DATABASE_SCHEMA_UNSUPPORTED: table project_forget_clock, then index
+// send_attempts_open (q1026-stepback25 r7, run on 685e4130ed). RED on 6566fb1f3e (the command left both).
+it("W-STEPBACK25-STEPBACK-COMMAND the --to 15 step back leaves nothing 1.0.25 refuses, keeps the project Forget cut, and the next start makes both again", async () => {
+  seed(); await closed();
+  const before = as25(db => mainObjects(db));
+  expect(["project_forget_clock", "send_attempts_open"].filter(name => before.includes(name)), "setup: a 1.0.26 start made both").toEqual(["project_forget_clock", "send_attempts_open"]);
+  const started = Date.now();
+  expect(await installationRecoveryCommand(["memory-downgrade", "--data-dir", DATA_DIR, "--to", "15"])).toMatchObject({ ok: true, memoryFormat: { from: 16, to: 15 } });
+  // the words Forget's call row is still owed (seed putOwed), so the cut saved is the step back's own time
+  const cut = existsSync(join(DATA_DIR, "project-forget-cut.json")) ? Number(JSON.parse(readFileSync(join(DATA_DIR, "project-forget-cut.json"), "utf8")).at) : null;
+  expect({ objects: as25(db => mainObjects(db)).filter(name => ["project_forget_clock", "send_attempts_open", ...REFUSED_BY_25].includes(name)), cut: cut !== null && cut >= started },
+    "W-STEPBACK25-STEPBACK-COMMAND").toEqual({ objects: [], cut: true });
+  const db = database();
+  expect(mainObjects(db).filter(name => name === "project_forget_clock" || name === "send_attempts_open").sort()).toEqual(["project_forget_clock", "send_attempts_open"]);
+  expect(Number((db.prepare("SELECT at FROM project_forget_clock WHERE id=1").get() as { at: number } | undefined)?.at)).toBeGreaterThanOrEqual(cut!);
+});
+
+// OPUS q1026-stepback25 06837b83af High: a connected bot mailbox keeps mail_accounts and mail_send_commits, which 1.0.25 refuses at every
+// backup and restore (685e4130ed has neither). The step back stops before any change and names the way out; nothing is dropped unasked.
+it("W-STEPBACK25-STEPBACK-MAILBOX with a bot mailbox connected the --to 15 step back stops before any change and keeps the mailbox", async () => {
+  seed();
+  initializeMailAccounts(database());
+  await closed();
+  const before = as25(db => ({ objects: mainObjects(db).sort(), format: db.prepare("SELECT schema_version AS v FROM memory_meta WHERE id=1").get() }));
+  let refused: unknown; try { refused = await installationRecoveryCommand(["memory-downgrade", "--data-dir", DATA_DIR, "--to", "15"]); } catch (error) { refused = (error as { code?: unknown }).code; }
+  expect({ refused, after: as25(db => ({ objects: mainObjects(db).sort(), format: db.prepare("SELECT schema_version AS v FROM memory_meta WHERE id=1").get() })), cut: existsSync(join(DATA_DIR, "project-forget-cut.json")) },
+    "W-STEPBACK25-STEPBACK-MAILBOX").toEqual({ refused: STEP_BACK_MAILBOX_CONNECTED, after: before, cut: false });
+});
+
+it("W-STEPBACK25-MOVE a file an earlier 1.0.26 build wrote is moved at the open, in one step, into the form 1.0.25 accepts, losing nothing", async () => {
+  const ids = seed();
+  await closed();
+  // the earlier 1.0.26 layout: the appended columns hold the values, the Forget records are tables
+  as25(db => {
+    for (const table of ["room_requests", "owner_sends"]) if (!columnsOf(db, table).includes("sender_subject")) db.exec(`ALTER TABLE ${table} ADD COLUMN sender_subject TEXT`);
+    db.prepare("UPDATE room_requests SET sender_subject=? WHERE id=?").run("fixture-subject-room", ids.room);
+    db.prepare("UPDATE room_requests SET sender_subject='' WHERE id=?").run(ids.unsigned);
+    db.prepare("UPDATE owner_sends SET sender_subject=? WHERE queue_id=?").run("fixture-subject-send", ids.send);
+    db.exec(LEGACY_1026_FORGET_DDL);
+    const at = (key: string, i: number) => `json_extract(substr(name,${key.length + 1}),'$[${i}]')`;
+    db.exec(`INSERT OR IGNORE INTO forgotten_phrases SELECT ${at(FORGOTTEN_PHRASE_KEY, 0)},${at(FORGOTTEN_PHRASE_KEY, 1)},done,cursor FROM transcript_index_state WHERE name LIKE '${FORGOTTEN_PHRASE_KEY}%'`);
+    db.exec(`INSERT OR IGNORE INTO forget_owed SELECT ${at(FORGET_OWED_KEY, 0)},${at(FORGET_OWED_KEY, 1)},done FROM transcript_index_state WHERE name LIKE '${FORGET_OWED_KEY}%'`);
+    db.exec(`INSERT OR IGNORE INTO forgotten_phrase_marks SELECT ${at(FORGET_MARK_KEY, 0)},${at(FORGET_MARK_KEY, 1)},${at(FORGET_MARK_KEY, 2)} FROM transcript_index_state WHERE name LIKE '${FORGET_MARK_KEY}%'`);
+    db.exec(`INSERT OR IGNORE INTO forgotten_core_ids SELECT ${at(FORGET_CORE_ID_KEY, 0)},${at(FORGET_CORE_ID_KEY, 1)} FROM transcript_index_state WHERE name LIKE '${FORGET_CORE_ID_KEY}%'`);
+    db.exec("DELETE FROM forget_vacuum_1026; INSERT INTO forget_vacuum_1026 VALUES(5)");
+    db.exec(`DELETE FROM transcript_index_state WHERE name LIKE '${FORGOTTEN_PHRASE_KEY}%' OR name LIKE '${FORGET_OWED_KEY}%' OR name LIKE '${FORGET_MARK_KEY}%' OR name LIKE '${FORGET_CORE_ID_KEY}%' OR name LIKE 'sender_subject_1026:%' OR name='forget_vacuum_1026'`);
+    expect(db.prepare("SELECT (SELECT count(*) FROM forget_owed WHERE digest='fixture-owed') AS owed,(SELECT count(*) FROM forgotten_phrase_marks WHERE mark='fixture-mark') AS marks,(SELECT count(*) FROM forgotten_core_ids) AS ids").get(), "setup: the earlier layout holds the rows").toEqual({ owed: 1, marks: 1, ids: 1 });
+    expect(mainObjects(db).filter(name => REFUSED_BY_25.includes(name)).sort()).toEqual([...REFUSED_BY_25].sort());
+    // an archive of this file still restores on this build
+    expect(() => inspectInstallationDatabase(db)).not.toThrow();
+  });
+  database();
+  await closed();
+  as25(raw => {
+    expect(mainObjects(raw).filter(name => REFUSED_BY_25.includes(name))).toEqual([]);
+    expect(columnsOf(raw, "room_requests")).toEqual(ROOM_REQUESTS_25);
+    expect(columnsOf(raw, "owner_sends")).toEqual(OWNER_SENDS_25);
+  });
+  const again = database();
+  expect(roomRequest(again, ids.room)?.senderSubject).toBe("fixture-subject-room");
+  expect(roomRequest(again, ids.unsigned)?.senderSubject).toBe("");
+  expect(new SendStore(() => database()).byQueueId("bot-1", ids.send)?.senderSubject).toBe("fixture-subject-send");
+  expect(holdsForgottenPhrase(again, "bot-1", "a trip to zanzibar")).toBe(true);
+  expect((again.prepare(`SELECT units FROM ${forgetRows(again, "forget_owed")} WHERE bot_id='bot-1' AND digest='fixture-owed'`).get() as { units: number } | undefined)?.units).toBe(4);
+  expect(again.prepare(`SELECT mark FROM ${forgetRows(again, FORGET_MARKS)} WHERE bot_id='bot-1' AND digest='fixture-digest'`).all()).toEqual([{ mark: "fixture-mark" }]);
+  expect(again.prepare(`SELECT kind,id FROM ${forgetRows(again, FORGET_CORE_IDS)}`).all()).toEqual([{ kind: "note", id: "fixture-note" }]);
+  expect(forgetVacuumOwed(again)).toBe(false);
+});
+
+// MAIN-RULING 2026-12-16T10:33:51Z item 4. With the memory core off (the 1.0.26 default) memcore.db is never made (memcore/door.ts memcoreOn,
+// memory/routes.ts), so what 1.0.25 would drop is memory-set-aside.db: 1.0.25 does not know the name and its backup leaves it out, its restore
+// makes a folder without it. The owner's set-aside rows are also rows of transcript_index_state (set-aside.ts SET_ASIDE_KEY), so the next open
+// here makes the place again; a Forget after the step back reaches them all the same and they do not come back.
+const ASIDE = join(DATA_DIR, SET_ASIDE_FILE);
+const placeRows = () => { const place = new DatabaseSync(ASIDE); try { return (place.prepare("SELECT tbl, body FROM set_aside").all() as Array<{ tbl: string; body: string }>).map(row => [row.tbl, JSON.parse(row.body).text]).sort((a, b) => String(a[1]).localeCompare(String(b[1]))); } finally { place.close(); } };
+function setAsideLesson(id: string, text: string, bot = "bot-1") {
+  const db = database();
+  db.prepare("INSERT INTO memory_lessons(id,version,bot_id,scope,kind,text,origin,state,created_at) VALUES(?,1,?,'bot','note',?,'typed','active',1)").run(id, bot, text);
+  const rowid = Number((db.prepare("SELECT rowid AS r FROM memory_lessons WHERE id=?").get(id) as { r: number }).r);
+  expect(setAsideRows(db, "fixture-hold", [{ tbl: "memory_lessons", rowid }], SET_ASIDE_STEP_MAX)).toBe(1);
+}
+it("W-STEPBACK25-SETASIDE the owner's set-aside rows come back after 1.0.25, its backup and its restore, and a Forget after it reaches them", async () => {
+  setAsideLesson("lesson-kept", "fixture kept lesson");
+  setAsideLesson("lesson-forgotten", "fixture lesson about Zanzibar");
+  expect(placeRows()).toEqual([["memory_lessons", "fixture kept lesson"], ["memory_lessons", "fixture lesson about Zanzibar"]]);
+  await closed();
+  // 1.0.25's backup leaves the file out and its restore is a folder without it
+  backupAndRestore25();
+  rmSync(ASIDE, { force: true });
+  // back on 1.0.26: the place is made again, with both rows
+  database();
+  expect(existsSync(ASIDE)).toBe(true);
+  expect(placeRows()).toEqual([["memory_lessons", "fixture kept lesson"], ["memory_lessons", "fixture lesson about Zanzibar"]]);
+  // 1.0.25 again: the place is gone, and a Forget of words in one row reaches its row in messages.db
+  await closed();
+  backupAndRestore25();
+  rmSync(ASIDE, { force: true });
+  database();
+  rmSync(ASIDE, { force: true });
+  expect(cleanSetAside([], { words: text => text.includes("Zanzibar") })).toBe(1);
+  expect(existsSync(ASIDE)).toBe(false);
+  await closed();
+  database();
+  expect(placeRows()).toEqual([["memory_lessons", "fixture kept lesson"]]);
+  expect(database().prepare("SELECT count(*) AS n FROM transcript_index_state WHERE instr(name,'Zanzibar')>0").get()).toEqual({ n: 0 });
+});
+
+it("W-STEPBACK25-SETASIDE-EARLIER a place an earlier 1.0.26 build made (no rows of it in messages.db) is carried through 1.0.25 too", async () => {
+  database(); await closed();
+  // the place as an earlier 1.0.26 build left it: the file only
+  const place = openSetAsidePlace(ASIDE);
+  try { place.prepare("INSERT INTO set_aside(code,tbl,row_id,body) VALUES('fixture-hold','memory_lessons',7,?)").run(JSON.stringify({ id: "lesson-earlier", text: "fixture earlier lesson" })); } finally { place.close(); }
+  database(); await closed();
+  backupAndRestore25();
+  rmSync(ASIDE, { force: true });
+  database();
+  expect(existsSync(ASIDE)).toBe(true);
+  expect(placeRows()).toEqual([["memory_lessons", "fixture earlier lesson"]]);
+});
+
+it("W-STEPBACK25-SETASIDE-DENIED a set-aside row of a bot deleted under 1.0.25 is not made again on return; another bot's row is", async () => {
+  setAsideLesson("lesson-gone-bot", "fixture lesson of a deleted bot", "bot-gone");
+  setAsideLesson("lesson-kept-bot", "fixture lesson of a kept bot", "bot-kept");
+  await closed();
+  // 1.0.25 deletes bot-gone: its bot scope is denied (memory_deny, a table 1.0.25 writes on a bot deletion)
+  as25(db => { db.exec("INSERT OR IGNORE INTO memory_scopes(id,kind,owner_key,audience,revision) VALUES('scope-bot-gone','bot','bot-gone','[]',0)");
+    db.exec("INSERT INTO memory_deny(kind,id,epoch,created_at) VALUES('scope','scope-bot-gone',1,1)"); });
+  backupAndRestore25();
+  rmSync(ASIDE, { force: true });
+  const db = database();
+  expect(existsSync(ASIDE)).toBe(true);
+  expect(placeRows()).toEqual([["memory_lessons", "fixture lesson of a kept bot"]]);
+  expect(db.prepare("SELECT count(*) AS n FROM transcript_index_state WHERE instr(name,'deleted bot')>0").get()).toEqual({ n: 0 });
+});
+
+it("W-STEPBACK25-SETASIDE-RESTORE restoring an older backup without its place file: a source deleted since leaves the backup's set-aside rows too", async () => {
+  database(); await closed();
+  // the older backup: its messages.db holds two set-aside rows (set-aside.ts SET_ASIDE_KEY) and, as a 1.0.25 restore, no place file
+  const candidate = join(DATA_DIR, "older-backup"); mkdirSync(candidate);
+  as25(db => db.exec(`VACUUM INTO '${join(candidate, "messages.db").replace(/'/g, "''")}'`));
+  const mirrored = (tag: string) => "set_aside_1026:" + JSON.stringify(["fixture-hold", "memory_source_versions", 1, JSON.stringify({ id: `src-${tag}`, revision: 1, text: `fixture ${tag} passage` })]);
+  { const db = new DatabaseSync(join(candidate, "messages.db")); try { for (const tag of ["gone", "kept"]) db.prepare("INSERT INTO transcript_index_state(name,done,cursor,skipped) VALUES(?,1,0,0)").run(mirrored(tag)); } finally { db.close(); } }
+  // since that backup the owner deleted the source here
+  database().prepare("INSERT INTO memory_tombstones(id,target_type,target_id,revision,content_hash,epoch,reason,created_at) VALUES('tomb-1','source','src-gone',NULL,NULL,1,'user-delete',1)").run();
+  await closed();
+  mergeDestinationMemoryDeletions(DATA_DIR, candidate);
+  const db = new DatabaseSync(join(candidate, "messages.db"));
+  try { expect((db.prepare("SELECT name FROM transcript_index_state WHERE substr(name,1,15)='set_aside_1026:'").all() as Array<{ name: string }>).map(row => row.name)).toEqual([mirrored("kept")]); }
+  finally { db.close(); }
+});
+
+// ASTRA q1026-stepback25 3b307b15b3 High (restore.ts unreadable-ledger refusal): this folder's deletion ledger cannot be read, and the older
+// backup keeps its set-aside rows only in messages.db (no place file, as 1.0.25 restores it). Its open would make those rows again with no
+// deletion history to refuse them, so the restore is refused. RED on 3b307b15b3 (the refusal looked only for the place file).
+it("W-STEPBACK25-SETASIDE-RESTORE-UNREADABLE restoring an older backup whose set-aside rows live only in messages.db over an unreadable ledger is refused", async () => {
+  database(); await closed();
+  const candidate = join(DATA_DIR, "older-backup"); mkdirSync(candidate);
+  as25(db => db.exec(`VACUUM INTO '${join(candidate, "messages.db").replace(/'/g, "''")}'`));
+  const mirrored = "set_aside_1026:" + JSON.stringify(["fixture-hold", "memory_source_versions", 1, JSON.stringify({ id: "src-held", revision: 1, text: "fixture held passage" })]);
+  { const db = new DatabaseSync(join(candidate, "messages.db")); try { db.prepare("INSERT INTO transcript_index_state(name,done,cursor,skipped) VALUES(?,1,0,0)").run(mirrored); } finally { db.close(); } }
+  expect(existsSync(join(candidate, SET_ASIDE_FILE)), "setup: the backup has no place file").toBe(false);
+  // this folder's messages.db (the deletion ledger) is damaged
+  for (const suffix of ["", "-wal", "-shm"]) rmSync(FILE + suffix, { force: true });
+  writeFileSync(FILE, Buffer.alloc(8192, 7));
+  let refused = "";
+  try { mergeDestinationMemoryDeletions(DATA_DIR, candidate); refused = "merged"; } catch (error) { refused = error instanceof Error ? error.message : String(error); }
+  expect(refused).toBe("UNSAFE_MEMORY_LEDGER");
+});
+
+// ASTRA q1026-stepback25 ca53039608 High (restore.ts restoreForgottenPhrases): the owner forgot words here since the older backup, which keeps
+// its set-aside rows only in messages.db (no place file, as 1.0.25 restores it). The restore's words clean must reach those rows, or the next
+// open makes them again holding the forgotten words. RED on 02e74b500d (the words clean was not given the candidate's messages.db).
+it("W-STEPBACK25-SETASIDE-RESTORE-WORDS restoring an older backup whose set-aside rows live only in messages.db: words forgotten since leave those rows", async () => {
+  database(); await closed();
+  const candidate = join(DATA_DIR, "older-backup"); mkdirSync(candidate);
+  as25(db => db.exec(`VACUUM INTO '${join(candidate, "messages.db").replace(/'/g, "''")}'`));
+  const mirrored = (id: string, text: string) => "set_aside_1026:" + JSON.stringify(["fixture-hold", "memory_lessons", 1, JSON.stringify({ id, bot_id: "bot-1", text })]);
+  { const db = new DatabaseSync(join(candidate, "messages.db")); try { for (const [id, text] of [["lesson-forgotten", "fixture lesson about Zanzibar"], ["lesson-kept", "fixture kept lesson"]]) db.prepare("INSERT INTO transcript_index_state(name,done,cursor,skipped) VALUES(?,1,0,0)").run(mirrored(id, text)); } finally { db.close(); } }
+  expect(existsSync(join(candidate, SET_ASIDE_FILE)), "setup: the backup has no place file").toBe(false);
+  // since that backup the owner forgot the word here
+  noteForgottenPhrases(database(), "bot-1", ["Zanzibar"]);
+  await closed();
+  mergeDestinationMemoryDeletions(DATA_DIR, candidate);
+  const db = new DatabaseSync(join(candidate, "messages.db"));
+  try { expect((db.prepare("SELECT name FROM transcript_index_state WHERE substr(name,1,15)='set_aside_1026:'").all() as Array<{ name: string }>).map(row => row.name)).toEqual([mirrored("lesson-kept", "fixture kept lesson")]); }
+  finally { db.close(); }
+});
+
+it("W-STEPBACK25-SETASIDE-DENIED-INPLACE a bot deleted under 1.0.25 on the same folder (the place file still there) loses its set-aside row on return", async () => {
+  setAsideLesson("lesson-gone-bot", "fixture lesson of a deleted bot", "bot-gone");
+  setAsideLesson("lesson-kept-bot", "fixture lesson of a kept bot", "bot-kept");
+  await closed();
+  as25(db => { db.exec("INSERT OR IGNORE INTO memory_scopes(id,kind,owner_key,audience,revision) VALUES('scope-bot-gone','bot','bot-gone','[]',0)");
+    db.exec("INSERT INTO memory_deny(kind,id,epoch,created_at) VALUES('scope','scope-bot-gone',1,1)"); });
+  const db = database();
+  expect(placeRows()).toEqual([["memory_lessons", "fixture lesson of a kept bot"]]);
+  expect(db.prepare("SELECT count(*) AS n FROM transcript_index_state WHERE instr(name,'deleted bot')>0").get()).toEqual({ n: 0 });
+});
+
+it("W-STEPBACK25-SETASIDE-FORGET-PLACED a Forget on 1.0.26 while the place file is there removes the row from messages.db too, so 1.0.25 and its restore do not bring it back", async () => {
+  setAsideLesson("lesson-kept", "fixture kept lesson");
+  setAsideLesson("lesson-forgotten", "fixture lesson about Zanzibar");
+  // the live Forget of words in one row, the place present (the everyday case on 1.0.26)
+  expect(existsSync(ASIDE)).toBe(true);
+  expect(cleanSetAside([], { words: text => text.includes("Zanzibar") })).toBe(1);
+  expect(placeRows()).toEqual([["memory_lessons", "fixture kept lesson"]]);
+  expect(database().prepare("SELECT count(*) AS n FROM transcript_index_state WHERE instr(name,'Zanzibar')>0").get()).toEqual({ n: 0 });
+  await closed();
+  backupAndRestore25();
+  rmSync(ASIDE, { force: true });
+  database();
+  expect(existsSync(ASIDE)).toBe(true);
+  expect(placeRows()).toEqual([["memory_lessons", "fixture kept lesson"]]);
+});
+
+// Astra on 299cf7351e: a set-aside record takes its details row with it (set-aside.ts keyedTo); 1.0.25 deleting the record's bot denies the
+// scope only, so on return the details (the record's extracted claims) must leave with the record, on both open paths
+for (const path of ["rebuilt", "in-place"] as const) {
+  it(`W-STEPBACK25-SETASIDE-DENIED-DETAILS a set-aside record of a bot deleted under 1.0.25 leaves with its details row on return (${path})`, async () => {
+    const db = database();
+    for (const bot of ["gone", "kept"]) {
+      db.prepare("INSERT INTO memory_scopes(id,kind,owner_key,audience,revision) VALUES(?,'bot',?,'[]',0)").run(`scope-bot-${bot}`, `bot-${bot}`);
+      db.prepare("INSERT INTO memory_records(id,version,scope_id,kind,text,assertion,state,valid_from,created_at) VALUES(?,1,?,'fact','fixture record text','observed','active',0,0)").run(`rec-${bot}`, `scope-bot-${bot}`);
+      db.prepare("UPDATE memory_record_details SET entities=? WHERE record_id=?").run(JSON.stringify([`fixture claim of ${bot}`]), `rec-${bot}`);
+      const rowid = Number((db.prepare("SELECT rowid AS r FROM memory_records WHERE id=?").get(`rec-${bot}`) as { r: number }).r);
+      expect(setAsideRows(db, "fixture-hold", [{ tbl: "memory_records", rowid }], SET_ASIDE_STEP_MAX)).toBe(2);
+    }
+    await closed();
+    as25(raw => raw.exec("INSERT INTO memory_deny(kind,id,epoch,created_at) VALUES('scope','scope-bot-gone',1,1)"));
+    if (path === "rebuilt") { backupAndRestore25(); rmSync(ASIDE, { force: true }); }
+    const again = database();
+    expect(existsSync(ASIDE)).toBe(true);
+    const place = new DatabaseSync(ASIDE);
+    try {
+      const left = place.prepare("SELECT tbl, coalesce(json_extract(body,'$.id'), json_extract(body,'$.record_id')) AS rec FROM set_aside ORDER BY tbl").all().map(row => [row.tbl, row.rec]);
+      expect(left).toEqual([["memory_record_details", "rec-kept"], ["memory_records", "rec-kept"]]);
+    } finally { place.close(); }
+    expect(again.prepare("SELECT count(*) AS n FROM transcript_index_state WHERE instr(name,'rec-gone')>0").get()).toEqual({ n: 0 });
+  });
+}
+
+// Astra on d55eb22daa: a record set aside with its evidence (memhold-set-aside-1026-api W2/W3) whose conversation 1.0.25 deletes (the thread
+// denied, the source kept as a row) must not come back with its details on return, on both open paths; a record of a kept conversation does
+for (const path of ["rebuilt", "in-place"] as const) {
+  it(`W-STEPBACK25-SETASIDE-DENIED-SOURCE a set-aside record whose conversation 1.0.25 deleted leaves with its evidence and details on return (${path})`, async () => {
+    const db = database();
+    db.exec("INSERT OR IGNORE INTO memory_scopes(id,kind,owner_key,audience,revision) VALUES('scope-bot-1','bot','bot-1','[]',0)");
+    for (const tag of ["gone", "kept"]) {
+      db.prepare("INSERT INTO memory_scopes(id,kind,owner_key,audience,revision) VALUES(?,'conversation',?,'[]',0)").run(`scope-th-${tag}`, `th-${tag}`);
+      db.prepare("INSERT INTO memory_sources(id,scope_id,thread_id,message_id,turn_id,revision,content_hash,kind,speaker,outcome,branch_id,state) VALUES(?,?,?,NULL,NULL,1,'h','message','owner','ok',NULL,'active')").run(`src-${tag}`, `scope-th-${tag}`, `th-${tag}`);
+      db.prepare("INSERT INTO memory_source_versions(source_id,revision,content_hash,payload,created_at) VALUES(?,1,'h','{}',0)").run(`src-${tag}`);
+      db.prepare("INSERT INTO memory_records(id,version,scope_id,kind,text,assertion,state,valid_from,created_at) VALUES(?,1,'scope-bot-1','fact',?,'observed','active',0,0)").run(`rec-${tag}`, `fixture claim from ${tag} chat`);
+      db.prepare("INSERT INTO memory_evidence(record_id,record_version,source_id,source_revision,start_byte,end_byte) VALUES(?,1,?,1,0,5)").run(`rec-${tag}`, `src-${tag}`);
+      const rowid = Number((db.prepare("SELECT rowid AS r FROM memory_evidence WHERE record_id=?").get(`rec-${tag}`) as { r: number }).r);
+      expect(setAsideRows(db, "fixture-hold", [{ tbl: "memory_evidence", rowid }], SET_ASIDE_STEP_MAX)).toBe(3);
+    }
+    await closed();
+    // 1.0.25 deletes the conversation th-gone: the thread is denied, its source row stays (memory_sources is never moved)
+    as25(raw => raw.exec("INSERT INTO memory_deny(kind,id,epoch,created_at) VALUES('thread','th-gone',1,1)"));
+    if (path === "rebuilt") { backupAndRestore25(); rmSync(ASIDE, { force: true }); }
+    const again = database();
+    expect(existsSync(ASIDE)).toBe(true);
+    const place = new DatabaseSync(ASIDE);
+    let left: unknown[] = [];
+    try { left = place.prepare("SELECT tbl, coalesce(json_extract(body,'$.record_id'), json_extract(body,'$.id')) AS rec FROM set_aside ORDER BY tbl").all().map(row => [row.tbl, row.rec]); } finally { place.close(); }
+    expect(left).toEqual([["memory_evidence", "rec-kept"], ["memory_record_details", "rec-kept"], ["memory_records", "rec-kept"]]);
+    expect(again.prepare("SELECT count(*) AS n FROM transcript_index_state WHERE instr(name,'rec-gone')>0").get()).toEqual({ n: 0 });
+  });
+}
+
+// ARB on 656f18dfc7 (Astra pass 4): a copy (settings.ts promote: a memory_derivations row, set aside with its child by rule 3) whose original
+// 1.0.25 forgets (its forget tombstones the original only) must not come back with its details on return, on both open paths; a copy of a kept
+// original does
+for (const path of ["rebuilt", "in-place"] as const) {
+  it(`W-STEPBACK25-SETASIDE-DENIED-COPY a set-aside copy whose original 1.0.25 forgot leaves with its derivation and details on return (${path})`, async () => {
+    const db = database();
+    db.exec("INSERT OR IGNORE INTO memory_scopes(id,kind,owner_key,audience,revision) VALUES('scope-bot-1','bot','bot-1','[]',0)");
+    db.exec("INSERT OR IGNORE INTO memory_scopes(id,kind,owner_key,audience,revision) VALUES('scope-bot-2','bot','bot-2','[]',0)");
+    for (const tag of ["gone", "kept"]) {
+      const insert = db.prepare("INSERT INTO memory_records(id,version,scope_id,kind,text,assertion,state,valid_from,created_at) VALUES(?,1,?,'fact',?,?,'active',0,0)");
+      insert.run(`orig-${tag}`, "scope-bot-1", `fixture copied claim ${tag}`, "tool-observation");
+      insert.run(`copy-${tag}`, "scope-bot-2", `fixture copied claim ${tag}`, "owner-statement");
+      db.prepare("INSERT INTO memory_derivations VALUES(?,1,?,1)").run(`orig-${tag}`, `copy-${tag}`);
+      const rowid = Number((db.prepare("SELECT rowid AS r FROM memory_derivations WHERE child_id=?").get(`copy-${tag}`) as { r: number }).r);
+      expect(setAsideRows(db, "fixture-hold", [{ tbl: "memory_derivations", rowid }], SET_ASIDE_STEP_MAX)).toBe(3);
+    }
+    await closed();
+    // 1.0.25 forgets the original orig-gone: one tombstone of the target (685e4130ed forget.ts:95), nothing reaches the copy in the place
+    as25(raw => raw.exec("INSERT INTO memory_tombstones(id,target_type,target_id,revision,content_hash,epoch,reason,created_at) VALUES('tomb-orig','record','orig-gone',NULL,NULL,1,'owner-forget',1)"));
+    if (path === "rebuilt") { backupAndRestore25(); rmSync(ASIDE, { force: true }); }
+    const again = database();
+    expect(existsSync(ASIDE)).toBe(true);
+    const place = new DatabaseSync(ASIDE);
+    let left: unknown[] = [];
+    try { left = place.prepare("SELECT tbl, coalesce(json_extract(body,'$.child_id'), json_extract(body,'$.record_id'), json_extract(body,'$.id')) AS rec FROM set_aside ORDER BY tbl").all().map(row => [row.tbl, row.rec]); } finally { place.close(); }
+    expect(left).toEqual([["memory_derivations", "copy-kept"], ["memory_record_details", "copy-kept"], ["memory_records", "copy-kept"]]);
+    expect(again.prepare("SELECT count(*) AS n FROM transcript_index_state WHERE instr(name,'copy-gone')>0").get()).toEqual({ n: 0 });
+  });
+}
+
+// Astra on 237a39221a: a duplicate on the bytes of a record (the Forget closure's arm S), set aside with its evidence, whose original 1.0.25
+// forgets (its closure reads the live evidence only, so the duplicate gets no tombstone) must not come back with its details on return, on both
+// open paths; a duplicate of a kept original does
+for (const path of ["rebuilt", "in-place"] as const) {
+  it(`W-STEPBACK25-SETASIDE-DENIED-DUPLICATE a set-aside duplicate on the bytes of an original 1.0.25 forgot leaves with its evidence and details on return (${path})`, async () => {
+    const db = database();
+    db.exec("INSERT OR IGNORE INTO memory_scopes(id,kind,owner_key,audience,revision) VALUES('scope-bot-1','bot','bot-1','[]',0)");
+    for (const tag of ["gone", "kept"]) {
+      db.prepare("INSERT INTO memory_scopes(id,kind,owner_key,audience,revision) VALUES(?,'conversation',?,'[]',0)").run(`scope-th-${tag}`, `th-${tag}`);
+      db.prepare("INSERT INTO memory_sources(id,scope_id,thread_id,message_id,turn_id,revision,content_hash,kind,speaker,outcome,branch_id,state) VALUES(?,?,?,NULL,NULL,1,'h','message','owner','ok',NULL,'active')").run(`src-${tag}`, `scope-th-${tag}`, `th-${tag}`);
+      db.prepare("INSERT INTO memory_source_versions(source_id,revision,content_hash,payload,created_at) VALUES(?,1,'h','{}',0)").run(`src-${tag}`);
+      for (const rec of [`orig-${tag}`, `dup-${tag}`]) {
+        db.prepare("INSERT INTO memory_records(id,version,scope_id,kind,text,assertion,state,valid_from,created_at) VALUES(?,1,'scope-bot-1','fact',?,'tool-observation','active',0,0)").run(rec, `fixture duplicated claim ${tag}`);
+        db.prepare("INSERT INTO memory_evidence(record_id,record_version,source_id,source_revision,start_byte,end_byte) VALUES(?,1,?,1,0,5)").run(rec, `src-${tag}`);
+      }
+      const rowid = Number((db.prepare("SELECT rowid AS r FROM memory_evidence WHERE record_id=?").get(`dup-${tag}`) as { r: number }).r);
+      expect(setAsideRows(db, "fixture-hold", [{ tbl: "memory_evidence", rowid }], SET_ASIDE_STEP_MAX)).toBe(3);
+    }
+    await closed();
+    // 1.0.25 forgets the original orig-gone: its tombstone; its closure finds no duplicate in the live table (the duplicate is in the place)
+    as25(raw => raw.exec("INSERT INTO memory_tombstones(id,target_type,target_id,revision,content_hash,epoch,reason,created_at) VALUES('tomb-orig','record','orig-gone',NULL,NULL,1,'owner-forget',1)"));
+    if (path === "rebuilt") { backupAndRestore25(); rmSync(ASIDE, { force: true }); }
+    const again = database();
+    expect(existsSync(ASIDE)).toBe(true);
+    const place = new DatabaseSync(ASIDE);
+    let left: unknown[] = [];
+    try { left = place.prepare("SELECT tbl, coalesce(json_extract(body,'$.record_id'), json_extract(body,'$.id')) AS rec FROM set_aside ORDER BY tbl").all().map(row => [row.tbl, row.rec]); } finally { place.close(); }
+    expect(left).toEqual([["memory_evidence", "dup-kept"], ["memory_record_details", "dup-kept"], ["memory_records", "dup-kept"]]);
+    expect(again.prepare("SELECT count(*) AS n FROM transcript_index_state WHERE instr(name,'dup-gone')>0").get()).toEqual({ n: 0 });
+  });
+}
+
+// OPUS-RV stepback25 on dc04e4383e: a set-aside copy whose live original 1.0.25 left refused by the reader without a record tombstone (its
+// source forgotten, the original marked deleted, or the original row gone) must not come back with its details on return, on both open paths,
+// as the live reader drops it (replay-lineage.ts derivationAncestryCurrentWork, index-reader.ts DIRECT_ANCESTRY); a copy of a kept original does
+const LIVE_PARENT_GONE_25 = {
+  "source-forgotten": "INSERT INTO memory_tombstones(id,target_type,target_id,revision,content_hash,epoch,reason,created_at) VALUES('tomb-src','source','src-orig-gone',NULL,NULL,1,'owner-forget',1)",
+  "original-deleted": "UPDATE memory_records SET state='deleted' WHERE id='orig-gone'",
+  "original-missing": "DELETE FROM memory_evidence WHERE record_id='orig-gone'; DELETE FROM memory_records WHERE id='orig-gone'",
+} as const;
+for (const [arm, as25Write] of Object.entries(LIVE_PARENT_GONE_25)) for (const path of ["rebuilt", "in-place"] as const) {
+  it(`W-STEPBACK25-SETASIDE-DENIED-COPY-LIVE a set-aside copy whose live original the reader refuses after 1.0.25 (${arm}) leaves with its derivation and details on return (${path})`, async () => {
+    const db = database();
+    db.exec("INSERT OR IGNORE INTO memory_scopes(id,kind,owner_key,audience,revision) VALUES('scope-bot-1','bot','bot-1','[]',0)");
+    db.exec("INSERT OR IGNORE INTO memory_scopes(id,kind,owner_key,audience,revision) VALUES('scope-bot-2','bot','bot-2','[]',0)");
+    for (const tag of ["gone", "kept"]) {
+      db.prepare("INSERT INTO memory_scopes(id,kind,owner_key,audience,revision) VALUES(?,'conversation',?,'[]',0)").run(`scope-th-${tag}`, `th-${tag}`);
+      db.prepare("INSERT INTO memory_sources(id,scope_id,thread_id,message_id,turn_id,revision,content_hash,kind,speaker,outcome,branch_id,state) VALUES(?,?,?,NULL,NULL,1,'h','message','owner','ok',NULL,'active')").run(`src-orig-${tag}`, `scope-th-${tag}`, `th-${tag}`);
+      db.prepare("INSERT INTO memory_source_versions(source_id,revision,content_hash,payload,created_at) VALUES(?,1,'h','{}',0)").run(`src-orig-${tag}`);
+      const insert = db.prepare("INSERT INTO memory_records(id,version,scope_id,kind,text,assertion,state,valid_from,created_at) VALUES(?,1,?,'fact',?,?,'active',0,0)");
+      insert.run(`orig-${tag}`, "scope-bot-1", `fixture copied claim ${tag}`, "tool-observation");
+      insert.run(`copy-${tag}`, "scope-bot-2", `fixture copied claim ${tag}`, "owner-statement");
+      db.prepare("INSERT INTO memory_evidence(record_id,record_version,source_id,source_revision,start_byte,end_byte) VALUES(?,1,?,1,0,5)").run(`orig-${tag}`, `src-orig-${tag}`);
+      db.prepare("INSERT INTO memory_derivations VALUES(?,1,?,1)").run(`orig-${tag}`, `copy-${tag}`);
+      const rowid = Number((db.prepare("SELECT rowid AS r FROM memory_derivations WHERE child_id=?").get(`copy-${tag}`) as { r: number }).r);
+      expect(setAsideRows(db, "fixture-hold", [{ tbl: "memory_derivations", rowid }], SET_ASIDE_STEP_MAX)).toBe(3);
+    }
+    await closed();
+    // 1.0.25 leaves the original orig-gone refused without a record tombstone: nothing reaches the copy in the place
+    as25(raw => raw.exec(as25Write));
+    expect(as25(raw => raw.prepare("SELECT count(*) AS n FROM memory_tombstones WHERE target_type='record'").get())).toEqual({ n: 0 });
+    if (path === "rebuilt") { backupAndRestore25(); rmSync(ASIDE, { force: true }); }
+    const again = database();
+    expect(existsSync(ASIDE)).toBe(true);
+    const place = new DatabaseSync(ASIDE);
+    let left: unknown[] = [];
+    try { left = place.prepare("SELECT tbl, coalesce(json_extract(body,'$.child_id'), json_extract(body,'$.record_id'), json_extract(body,'$.id')) AS rec FROM set_aside ORDER BY tbl").all().map(row => [row.tbl, row.rec]); } finally { place.close(); }
+    expect(left).toEqual([["memory_derivations", "copy-kept"], ["memory_record_details", "copy-kept"], ["memory_records", "copy-kept"]]);
+    expect(again.prepare("SELECT count(*) AS n FROM transcript_index_state WHERE instr(name,'copy-gone')>0").get()).toEqual({ n: 0 });
+  });
+}
+
+// Astra on 1e5103dbda: a set-aside copy of a live copy (A -> B -> C, C set aside) whose first original's source 1.0.25 forgot must leave too, as
+// the live reader walks the whole chain (replay-lineage.ts derivationAncestryCurrentWork), on both open paths; the same chain of a kept original stays
+for (const path of ["rebuilt", "in-place"] as const) {
+  it(`W-STEPBACK25-SETASIDE-DENIED-COPY-CHAIN a set-aside copy of a live copy whose original's source 1.0.25 forgot leaves with its derivation and details on return (${path})`, async () => {
+    const db = database();
+    db.exec("INSERT OR IGNORE INTO memory_scopes(id,kind,owner_key,audience,revision) VALUES('scope-bot-1','bot','bot-1','[]',0)");
+    db.exec("INSERT OR IGNORE INTO memory_scopes(id,kind,owner_key,audience,revision) VALUES('scope-bot-2','bot','bot-2','[]',0)");
+    for (const tag of ["gone", "kept"]) {
+      db.prepare("INSERT INTO memory_scopes(id,kind,owner_key,audience,revision) VALUES(?,'conversation',?,'[]',0)").run(`scope-th-${tag}`, `th-${tag}`);
+      db.prepare("INSERT INTO memory_sources(id,scope_id,thread_id,message_id,turn_id,revision,content_hash,kind,speaker,outcome,branch_id,state) VALUES(?,?,?,NULL,NULL,1,'h','message','owner','ok',NULL,'active')").run(`src-orig-${tag}`, `scope-th-${tag}`, `th-${tag}`);
+      db.prepare("INSERT INTO memory_source_versions(source_id,revision,content_hash,payload,created_at) VALUES(?,1,'h','{}',0)").run(`src-orig-${tag}`);
+      const insert = db.prepare("INSERT INTO memory_records(id,version,scope_id,kind,text,assertion,state,valid_from,created_at) VALUES(?,1,?,'fact',?,?,'active',0,0)");
+      insert.run(`orig-${tag}`, "scope-bot-1", `fixture chained claim ${tag}`, "tool-observation");
+      insert.run(`mid-${tag}`, "scope-bot-2", `fixture chained claim ${tag}`, "owner-statement");
+      insert.run(`copy-${tag}`, "scope-bot-1", `fixture chained claim ${tag}`, "owner-statement");
+      db.prepare("INSERT INTO memory_evidence(record_id,record_version,source_id,source_revision,start_byte,end_byte) VALUES(?,1,?,1,0,5)").run(`orig-${tag}`, `src-orig-${tag}`);
+      db.prepare("INSERT INTO memory_derivations VALUES(?,1,?,1)").run(`orig-${tag}`, `mid-${tag}`);
+      db.prepare("INSERT INTO memory_derivations VALUES(?,1,?,1)").run(`mid-${tag}`, `copy-${tag}`);
+      const rowid = Number((db.prepare("SELECT rowid AS r FROM memory_derivations WHERE child_id=?").get(`copy-${tag}`) as { r: number }).r);
+      expect(setAsideRows(db, "fixture-hold", [{ tbl: "memory_derivations", rowid }], SET_ASIDE_STEP_MAX)).toBe(3);
+    }
+    await closed();
+    // 1.0.25 forgets the source of orig-gone: a source tombstone, no record tombstone; the live mid-gone stays a row, nothing reaches the place
+    as25(raw => raw.exec("INSERT INTO memory_tombstones(id,target_type,target_id,revision,content_hash,epoch,reason,created_at) VALUES('tomb-src','source','src-orig-gone',NULL,NULL,1,'owner-forget',1)"));
+    expect(as25(raw => raw.prepare("SELECT id, state FROM memory_records WHERE id IN ('orig-gone','mid-gone') ORDER BY id").all().map(row => [row.id, row.state]))).toEqual([["mid-gone", "active"], ["orig-gone", "active"]]);
+    if (path === "rebuilt") { backupAndRestore25(); rmSync(ASIDE, { force: true }); }
+    const again = database();
+    expect(existsSync(ASIDE)).toBe(true);
+    const place = new DatabaseSync(ASIDE);
+    let left: unknown[] = [];
+    try { left = place.prepare("SELECT tbl, coalesce(json_extract(body,'$.child_id'), json_extract(body,'$.record_id'), json_extract(body,'$.id')) AS rec FROM set_aside ORDER BY tbl").all().map(row => [row.tbl, row.rec]); } finally { place.close(); }
+    expect(left).toEqual([["memory_derivations", "copy-kept"], ["memory_record_details", "copy-kept"], ["memory_records", "copy-kept"]]);
+    expect(again.prepare("SELECT count(*) AS n FROM transcript_index_state WHERE instr(name,'copy-gone')>0").get()).toEqual({ n: 0 });
+  });
+}
+
+// MAIN q1026-stepback25 round 8 (OPUS fix-check 382e649cbd BLOCK installation-memory-downgrade.ts:467): a bot that saved a prompt block in a turn
+// leaves image_prompt_block_saves (image-operations-schema.ts), which real 1.0.25 (685e4130ed) refuses at its backup. The step back drops it, and
+// first applies every reply Forget to the versions it links (image-library-shown.ts M21), so nothing forgotten shows under 1.0.25 or after the return.
+/** A bot turn that saves one prompt block and replies, written the way the save route writes it (index.ts, POST /api/internal/image-prompt-blocks). */
+function savingTurn(threadId: string, n: number, name: string, text: string) {
+  const db = database();
+  appendMessage(threadId, { id: `o${n}`, role: "user", kind: "text", text: `fixture ask ${n}`, at: Date.now(), ...(n > 1 ? { parentId: `a${n - 1}` } : {}) });
+  const turn = openTurnLineage(db, { threadId, turnId: `turn-${n}` });
+  try {
+    appendMessage(threadId, { id: `a${n}`, role: "bot", kind: "text", text: `fixture reply ${n}`, at: Date.now(), parentId: `o${n}` });
+    const saved = savePromptBlock(db, { scope: "bot", botId: "lib", name, text, createdBy: "bot:lib" });
+    recordPromptBlockSave(db, saved.id, recordTurnObject(db, threadId, imageLibraryRef("lib", "prompt-block", name)));
+  } finally { closeTurnLineage(turn); }
+  return `a${n}`;
+}
+function forgetReply(threadId: string, replyId: string) {
+  commitRevoke(database(), { kind: "line", threadId, messageIds: [replyId], cause: "forget" });
+  expect(drainRevokeMarker(database()).pending, "setup: the forget is done").toBe(false);
+}
+/** The bot's library as the list and get routes hand it out (index.ts: shownPromptBlocks over listPromptBlocksForBot / getPromptBlock). */
+const library = () => shownPromptBlocks(database(), "lib", listPromptBlocksForBot(database(), "lib")).filter(block => block.scope === "bot").map(block => block.name).sort();
+const gets = (name: string) => { try { return shownPromptBlocks(database(), "lib", [getPromptBlock(database(), { kind: "bot", botId: "lib" }, name)]).length === 1; } catch { return false; } };
+/** 1.0.25's list of the bot's blocks (685e4130ed image-library.ts: the latest version of each live name; it has no save key to hide by). */
+const library25 = () => as25(db => (db.prepare("SELECT DISTINCT name FROM image_prompt_blocks WHERE scope='bot' AND bot_id='lib' AND deleted_at IS NULL ORDER BY name").all() as Array<{ name: string }>).map(row => row.name));
+function seedLibrary() {
+  savePromptBlock(database(), { scope: "workspace", botId: "", name: "house-style", text: "fixture workspace words", createdBy: "owner" });
+  const kept = savingTurn("T-img", 1, "kept-look", "fixture kept block words");
+  const secret = savingTurn("T-img", 2, "secret-look", "fixture forgotten block words");
+  expect(library(), "setup: both blocks are the bot's").toEqual(["kept-look", "secret-look"]);
+  forgetReply("T-img", secret);
+  expect(library(), "setup: 1.0.26 hides the version the forgotten reply's turn saved").toEqual(["kept-look"]);
+  return { kept };
+}
+
+// RED on 382e649cbd: the step back left image_prompt_block_saves.
+it("W-STEPBACK25-IMAGE-SAVES with prompt block saves present the --to 15 step back leaves nothing 1.0.25 refuses", async () => {
+  seed(); seedLibrary(); await closed();
+  expect(as25(db => mainObjects(db)).includes("image_prompt_block_saves"), "setup: a turn saved a block").toBe(true);
+  expect(await installationRecoveryCommand(["memory-downgrade", "--data-dir", DATA_DIR, "--to", "15"])).toMatchObject({ ok: true, memoryFormat: { from: 16, to: 15 } });
+  expect(as25(db => mainObjects(db)).filter(name => ["image_prompt_block_saves", "project_forget_clock", "send_attempts_open", ...REFUSED_BY_25].includes(name)), "W-STEPBACK25-IMAGE-SAVES").toEqual([]);
+});
+
+// A reply forgotten before the step back keeps its saved version hidden under 1.0.25, through 1.0.25's backup and restore, and after the
+// return; a reply forgotten after the return still hides the version its turn saved (the save keys come back). RED on 382e649cbd at the
+// 1.0.25 list (nothing hid the version there).
+it("W-STEPBACK25-IMAGE-FORGET a reply forgotten before the step back stays hidden in the image library under 1.0.25 and after the return", async () => {
+  seed(); const { kept } = seedLibrary(); await closed();
+  expect(await installationRecoveryCommand(["memory-downgrade", "--data-dir", DATA_DIR, "--to", "15"])).toMatchObject({ ok: true });
+  const under25 = library25();
+  backupAndRestore25();
+  const back = { list: library(), secret: gets("secret-look"), kept: gets("kept-look") };
+  forgetReply("T-img", kept);
+  expect({ under25, back, afterLaterForget: library() }, "W-STEPBACK25-IMAGE-FORGET")
+    .toEqual({ under25: ["kept-look"], back: { list: ["kept-look"], secret: false, kept: true }, afterLaterForget: [] });
+});
+
+// Astra e194809e93 High (image-library-shown.ts:57): after the return the save keys come back only when the library is first opened. A reply
+// forgotten before that, then a second step back, still hides the version its turn saved. RED on e194809e93 at the 1.0.25 list.
+it("W-STEPBACK25-IMAGE-SECOND a reply forgotten after the return, before the library opens, stays hidden through a second step back", async () => {
+  seed(); const { kept } = seedLibrary(); await closed();
+  expect(await installationRecoveryCommand(["memory-downgrade", "--data-dir", DATA_DIR, "--to", "15"])).toMatchObject({ ok: true });
+  // back on 1.0.26: the owner forgets the kept block's reply before anything opens the image library, then steps back again
+  forgetReply("T-img", kept);
+  await closed();
+  expect(await installationRecoveryCommand(["memory-downgrade", "--data-dir", DATA_DIR, "--to", "15"])).toMatchObject({ ok: true });
+  expect(library25(), "W-STEPBACK25-IMAGE-SECOND").toEqual([]);
+});
+
+// q1026-gg2 (downgrade-102-schema :143/:239): the full step back opens the image library again only on a file that holds it, so a file that
+// never opened it gets none of its tables. On a file that holds it the reopen stays: the keys an earlier --to 15 step back kept go back first,
+// so a reply forgotten after the return, before the library opens, still hides its version on the full step back (--to 13 and older).
+it("W-STEPBACK25-IMAGE-SECOND-FULL a reply forgotten after the return, before the library opens, stays hidden through a full step back", async () => {
+  const { kept } = seedLibrary(); await closed();
+  expect(await installationRecoveryCommand(["memory-downgrade", "--data-dir", DATA_DIR, "--to", "15"])).toMatchObject({ ok: true });
+  forgetReply("T-img", kept);
+  await closed();
+  expect(await installationRecoveryCommand(["memory-downgrade", "--data-dir", DATA_DIR, "--to", "13"])).toMatchObject({ ok: true });
+  expect(library25(), "W-STEPBACK25-IMAGE-SECOND-FULL").toEqual([]);
+});
+
+// Astra + Opus 1c9f831553 High: 1.0.25's restore into a new folder carries messages.db and its own files, never a file of this build (the
+// real 685e4130ed run left image-prompt-block-saves.json behind), so the save keys travel as rows of messages.db. RED on 1c9f831553 at the
+// later Forget (the keys were in the file left behind, and the block stayed shown).
+it("W-STEPBACK25-IMAGE-NEWFOLDER after a 1.0.25 restore into a new folder a reply forgotten after the return still hides its block", async () => {
+  seed(); const { kept } = seedLibrary(); await closed();
+  expect(await installationRecoveryCommand(["memory-downgrade", "--data-dir", DATA_DIR, "--to", "15"])).toMatchObject({ ok: true });
+  backupAndRestore25();
+  // the new folder holds messages.db alone: every file this build wrote beside it stays in the old folder
+  for (const name of readdirSync(DATA_DIR)) if (name !== "messages.db") rmSync(join(DATA_DIR, name), { recursive: true, force: true });
+  const back = library();
+  forgetReply("T-img", kept);
+  expect({ back, afterLaterForget: library() }, "W-STEPBACK25-IMAGE-NEWFOLDER").toEqual({ back: ["kept-look"], afterLaterForget: [] });
+});
+
+// OPUS q1026-stepback25 1c9f831553 H2 (round 10): the full downgrade (--to 13 and older, installation-memory-downgrade.ts) drops
+// image_prompt_block_saves too, after the Forget stores leave. A reply forgotten before it keeps its saved version hidden in the build stepped
+// back to, and the save keys stay as rows for the next upgrade. RED on 382e649cbd at the older build's list (the drop hid nothing, kept no key).
+it("W-STEPBACK25-IMAGE-FULL a reply forgotten before the full downgrade keeps its saved version hidden in the older build, and the keys stay", async () => {
+  seedLibrary();
+  const saves = (database().prepare("SELECT block_id FROM image_prompt_block_saves ORDER BY block_id").all() as Array<{ block_id: string }>).map(row => row.block_id);
+  await closed();
+  expect(await installationRecoveryCommand(["memory-downgrade", "--data-dir", DATA_DIR, "--to", "13"])).toMatchObject({ ok: true });
+  const keys = as25(db => (db.prepare("SELECT json_extract(substr(name,30),'$[0]') AS id FROM transcript_index_state WHERE name LIKE 'image_prompt_block_save_1026:%' ORDER BY 1").all() as Array<{ id: string }>).map(row => row.id));
+  expect({ older: library25(), table: as25(db => mainObjects(db)).includes("image_prompt_block_saves"), keys }, "W-STEPBACK25-IMAGE-FULL")
+    .toEqual({ older: ["kept-look"], table: false, keys: saves });
+});
+
+// MAIN-RULING :34079 (q1026-stepback25 round 9, ledger H100m): the packaged app runs this step back from Help > "Prepare to reinstall Murage
+// 1.0.25…". Entry point: electron/main.mjs's own Help menu source and prepareForPreviousVersion, its own runDesktopRecovery argv, the real
+// runner (electron/installation-recovery-runner.mjs), the real worker process (scripts/installation-recovery-worker.ts, which applies
+// electron/installation-recovery-protocol.mjs) and the real recovery command, the harness of memcore-step-back-desktop-1025.test.ts.
+// Stubbed: Electron's dialog, app, Menu and utilityProcess (a node child stands in for the utility process).
+const { runInstallationRecoveryWorker } = await import(new URL("../electron/installation-recovery-runner.mjs", import.meta.url).href) as { runInstallationRecoveryWorker: (options: Record<string, unknown>) => Promise<Record<string, unknown>> };
+const { createServerChildLifecycle } = await import(new URL("../electron/server-child-lifecycle.mjs", import.meta.url).href) as { createServerChildLifecycle: unknown };
+const { voiceFinishingDialog } = await import(new URL("../electron/prepare-voice-finishing.mjs", import.meta.url).href) as { voiceFinishingDialog: (failure: unknown, language: string) => unknown };
+const mainSource = readFileSync(fileURLToPath(new URL("../electron/main.mjs", import.meta.url)), "utf8");
+const WORKER = fileURLToPath(new URL("../scripts/installation-recovery-worker.ts", import.meta.url));
+const between = (start: string, end: string) => {
+  const at = mainSource.indexOf(start); expect(at).toBeGreaterThan(-1);
+  const to = mainSource.indexOf(end, at); expect(to).toBeGreaterThan(at);
+  return mainSource.slice(at, to);
+};
+const desktopArgs = new Function("operation", "parameters", "dataDirectory", "ageTool", `${between('  const args = operation === "backup-encrypted"', "\n  if (!args ||")}\nreturn args;`) as (operation: string, parameters: Record<string, unknown>, dataDirectory: string, ageTool: null) => string[];
+const prepareSource = between("/** Help menu: prepare the previous release", "// The renderer reports the ready notice");
+const menuSource = between("  if (app.isPackaged) {\n    const prepare", "\n  if (app.isPackaged) { acquireDesktopDataOwner();");
+type Box = { title?: string; message: string; detail: string };
+/** One run of the worker the way runDesktopRecovery forks it. */
+const runWorker = (args: string[], entry = WORKER) => runInstallationRecoveryWorker({ fork: (file: string, argv: string[], options: Record<string, unknown>) => spawn(process.execPath, [file, ...argv], options),
+  entry, args, env: { ...process.env }, track: createServerChildLifecycle, timeoutMs: 60_000 });
+function desktop(data: string) {
+  const calls: Array<{ args: string[]; summary?: Record<string, unknown>; error?: string }> = [], boxes: Box[] = [];
+  let quits = 0;
+  const scope = {
+    app: { isPackaged: true, quit: () => { quits++; } },
+    dialog: { showMessageBox: async (...args: unknown[]) => { boxes.push(args.at(-1) as Box); return { response: 0 }; } },
+    mainWindow: undefined, desktopDataOwner: {}, desktopDataDir: data,
+    desktopStepUpLanguage: () => "en", systemLanguage: () => "en", fs, path, ownedDesktopDataDir: () => data,
+    downgradeWorkPendingMessage: () => "work pending", voiceFinishingDialog, noteShutdownCause: () => {},
+    runDesktopRecovery: async (operation: string, parameters: Record<string, unknown>) => {
+      const call: { args: string[]; summary?: Record<string, unknown>; error?: string } = { args: desktopArgs(operation, parameters, data, null) }; calls.push(call);
+      try { call.summary = await runWorker(call.args); return call.summary; } catch (error) { call.error = (error as { code?: string }).code; throw error; }
+    },
+  };
+  const prepare = new Function("scope", `let {app,dialog,mainWindow,desktopDataOwner,desktopDataDir,desktopStepUpLanguage,systemLanguage,fs,path,ownedDesktopDataDir,downgradeWorkPendingMessage,voiceFinishingDialog,noteShutdownCause,runDesktopRecovery}=scope;
+let desktopRecoveryMode=false,desktopShutdownStarted=false;
+${prepareSource}
+return prepareForPreviousVersion;`)(scope) as (version?: string) => Promise<void>;
+  // the Help menu as main.mjs builds it; a click runs prepare as the item's own click does
+  const items: Array<{ label: string; click: () => void }> = [], runs: Array<Promise<void>> = [];
+  const helpItem = { role: "help", submenu: { append: (item: { label: string; click: () => void }) => { items.push(item); } } };
+  new Function("app", "Menu", "MenuItem", "prepareForPreviousVersion", menuSource)({ isPackaged: true }, { getApplicationMenu: () => ({ items: [helpItem] }), setApplicationMenu: () => {} },
+    class { constructor(item: object) { Object.assign(this, item); } }, (version?: string) => { const run = prepare(version); runs.push(run); return run; });
+  return { prepare, items, runs, calls, boxes, quits: () => quits };
+}
+const format = () => as25(db => Number(db.prepare("SELECT schema_version AS v FROM memory_meta WHERE id=1").get()?.v));
+const STOPPED_LINE = "The step back may have done part of its work. Open this version of Murage again and prepare again before installing 1.0.25.";
+
+// RED on facafa59c9: Help has no 1.0.25 item (and "15" maps to --to 13 at both main.mjs sites).
+it("W-STEPBACK25-DESKTOP-READY Help > Prepare to reinstall Murage 1.0.25 runs memory-downgrade --to 15 on the real worker to the Ready dialog", async () => {
+  seed(); seedLibrary(); await closed();
+  const d = desktop(DATA_DIR);
+  const first = d.items[0];
+  if (first?.label === "Prepare to reinstall Murage 1.0.25…") { first.click(); await Promise.all(d.runs); }
+  const confirm = d.boxes[0], last = d.boxes.at(-1);
+  expect({ first: first?.label, argv: d.calls[0]?.args.slice(3), answer: d.calls[0]?.summary?.memoryFormat ?? d.calls[0]?.error, format: format(), confirm: confirm?.title, final: last?.message, done: last?.detail, under25: library25(), quits: d.quits() },
+    "W-STEPBACK25-DESKTOP-READY").toEqual({ first: "Prepare to reinstall Murage 1.0.25…", argv: ["--to", "15"], answer: { from: 16, to: 15 }, format: 15, confirm: "Prepare to reinstall Murage 1.0.25",
+    final: "Ready for Murage 1.0.25.", done: "Install it now; your chats and memories are kept.", under25: ["kept-look"], quits: 1 });
+  expect(confirm?.detail).toContain("A saved prompt block that came from a reply you forgot leaves the image library.");
+  expect(d.items.map(item => item.label)).toEqual(["Prepare to reinstall Murage 1.0.25…", "Prepare to reinstall Murage 1.0.24…", "Prepare to reinstall Murage 1.0.18…", "Prepare to reinstall Murage 1.0.2…"]);
+}, 120_000);
+
+// RED on facafa59c9 at the real --to 15 answer: the worker's protocol refused it after the step back committed (RECOVERY_OPERATION_FAILED,
+// file already at 15). A step back's answer is taken for its own release only: a 1.0.24 answer to a --to 15 ask, and the reverse, are refused.
+it("W-STEPBACK25-DESKTOP-TARGET the runner takes the --to 15 answer for --to 15 only and refuses an answer for the other step back", async () => {
+  seed(); await closed();
+  let real: unknown; try { real = (await runWorker(["memory-downgrade", "--data-dir", DATA_DIR, "--to", "15"])).memoryFormat; } catch (error) { real = (error as { code?: string }).code; }
+  const scratch = mkdtempSync(join(tmpdir(), "stepback25-answer-"));
+  try {
+    const answer = (value: object) => { const file = join(scratch, `answer-${Math.random().toString(36).slice(2)}.mjs`); writeFileSync(file, `process.stdout.write(${JSON.stringify(JSON.stringify(value))});`); return file; };
+    const as15 = { ok: true, operation: "memory-step-back", memoryFormat: { from: 16, to: 15 } };
+    const as14 = { ok: true, operation: "memory-step-back", exported: { "bot-1": 1 }, purged: false, removed: true, excluded: 0, memoryFormat: { from: 16, to: 15 } };
+    const ask = async (to: string, value: object) => { try { return Object.keys(await runWorker(["memory-downgrade", "--data-dir", DATA_DIR, "--to", to], answer(value))).sort().join(","); } catch (error) { return (error as { code?: string }).code; } };
+    expect({ real, format: format(), fifteenTo15: await ask("15", as15), fourteenTo15: await ask("15", as14), fifteenTo14: await ask("14", as15), fourteenTo14: await ask("14", as14), newerTo15: await ask("15", { ...as15, memoryFormat: { from: 16, to: 16 } }) },
+      "W-STEPBACK25-DESKTOP-TARGET").toEqual({ real: { from: 16, to: 15 }, format: 15, fifteenTo15: "memoryFormat,ok,operation", fourteenTo15: "INVALID_RECOVERY_RESULT", fifteenTo14: "INVALID_RECOVERY_RESULT",
+      fourteenTo14: "excluded,exported,ok,operation,purged,removed", newerTo15: "INVALID_RECOVERY_RESULT" });
+  } finally { removeTempDirSync(scratch); }
+}, 120_000);
+
+// RED on facafa59c9: the dialog said the chats and memories were as they were. Here the step back stops after its first write (the saved
+// Forget cut is on disk), where it cannot keep the prompt block keys (a fixture trigger refuses that row).
+it("W-STEPBACK25-DESKTOP-STOPPED a 1.0.25 step back that stopped part way never says the chats and memories are as they were", async () => {
+  seed(); seedLibrary(); await closed();
+  as25(db => db.exec("CREATE TRIGGER fixture_stop BEFORE INSERT ON transcript_index_state WHEN NEW.name LIKE 'image_prompt_block_save_1026:%' BEGIN SELECT RAISE(ABORT, 'fixture stop'); END"));
+  const d = desktop(DATA_DIR);
+  await d.prepare("1.0.25");
+  const last = d.boxes.at(-1);
+  expect({ stopped: typeof d.calls[0]?.error, partWay: existsSync(join(DATA_DIR, "project-forget-cut.json")), message: last?.message, line: last?.detail.startsWith(`${STOPPED_LINE} Code: `), asTheyWere: /as they were/.test(last?.detail ?? ""), quits: d.quits() },
+    "W-STEPBACK25-DESKTOP-STOPPED").toEqual({ stopped: "string", partWay: true, message: "Murage is not ready for 1.0.25 yet.", line: true, asTheyWere: false, quits: 1 });
+}, 120_000);
+
+// RED on facafa59c9: the 1.0.25 item did not exist, and its run fell to the 1.0.18 step. A connected mailbox stops the step back before any
+// change, with its own line: never "Code: ..." and never "after another start".
+it("W-STEPBACK25-DESKTOP-MAILBOX a connected bot mailbox refuses the 1.0.25 step back before any change, with its own line", async () => {
+  seed(); initializeMailAccounts(database()); await closed();
+  const objects = () => as25(db => ({ objects: mainObjects(db).sort(), format: db.prepare("SELECT schema_version AS v FROM memory_meta WHERE id=1").get() }));
+  const before = objects();
+  const d = desktop(DATA_DIR);
+  await d.prepare("1.0.25");
+  const last = d.boxes.at(-1);
+  expect({ refused: d.calls[0]?.error, argv: d.calls[0]?.args.slice(3), after: objects(), cut: existsSync(join(DATA_DIR, "project-forget-cut.json")), message: last?.message, detail: last?.detail, quits: d.quits() },
+    "W-STEPBACK25-DESKTOP-MAILBOX").toEqual({ refused: STEP_BACK_MAILBOX_CONNECTED, argv: ["--to", "15"], after: before, cut: false, message: "Murage will be ready for 1.0.25 once this is done.",
+    detail: "Your chats and memories are as they were. A bot mailbox is connected, and Murage 1.0.25 can't keep it. Disconnect each bot's mailbox in this version, then try again.", quits: 1 });
+}, 120_000);
+
+// RED on 55a803a076: the oldest step back drops transcript_index_state while this connection's sender context delete fences still name it,
+// so rebuilding room_requests and owner_sends fails ("error in trigger room_requests_sender_subject_d") and the step back rolls back.
+it("W-STEPBACK25-FENCE-101 the step back to 1.0.1 on a connection this build opened removes its sender context fences first and keeps every row", async () => {
+  const db = database();
+  const ids = ["s-1", "s-2"].map((sendId, index) => insertRoomRequest(db, { groupId: "g1", verb: "owner_send", fromKind: "owner", admissionKey: `owner_send:g1:${sendId}`, lineage,
+    payloadText: "hello", sendId, now: 1000 + index, senderSubject: `fixture-subject-${index}` }).request.id);
+  // finished work only: the step back refuses while anything is still owed
+  db.exec("UPDATE room_requests SET state='done', finished_at=2000");
+  let error: string | null = null;
+  try { downgradeApplicationSchemaTo101(db, DATA_DIR); } catch (caught) { error = String(caught); }
+  const fences = db.prepare("SELECT name FROM temp.sqlite_schema WHERE type='trigger' AND name LIKE '%sender_subject%'").all();
+  const rooms = (db.prepare("SELECT id FROM main.room_requests ORDER BY id").all() as Array<{ id: string }>).map(row => row.id);
+  expect({ error, fences, rooms, state: db.prepare("SELECT 1 AS x FROM main.sqlite_schema WHERE name='transcript_index_state'").get() ?? null }, "W-STEPBACK25-FENCE-101")
+    .toEqual({ error: null, fences: [], rooms: ids.sort(), state: null });
+}, 120_000);

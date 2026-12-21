@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import { fencedTurnInput } from "../drivers/engine-input.ts";
 import { openTurnLineage, closeTurnLineage } from "./lineage-write.ts";
+import { prepareRetainedFence } from "./send-fence.ts";
 import { buildPrompt, promptPart, ownReplayRefs } from "./prompt-parts.ts";
 import { CONTENT, WritetimeFixture } from "./testing/writetime-fixture.ts";
 import type { TurnLineage } from "./lineage-types.ts";
@@ -13,6 +14,9 @@ it("R1 prompt: competing writer is busy at actual stdin enqueue, then commits an
   const f = fixture = new WritetimeFixture().reply("T", "X", 1);
   f.db.exec("PRAGMA journal_mode=WAL");
   turn = openTurnLineage(f.db, { threadId: "T", turnId: "atomic" });
+  // bound as every product turn is before its prompt goes out (index.ts prepareRetainedFence); since dea602d3457 an unbound turn's input is a
+  // wiring fault and refused before any byte (engine-input.ts checkEngineInput -> lineage-write.ts checkedOpenTurns)
+  prepareRetainedFence(turn, CONTENT, () => {}, f.db);
   const second = new DatabaseSync(String(f.db.prepare("PRAGMA database_list").all().find(row => row.name === "main")!.file));
   second.exec("PRAGMA busy_timeout=0");
   const hide = () => second.exec("INSERT INTO memory_deny(kind,id,epoch,created_at) VALUES('thread','T',1,0)");

@@ -104,7 +104,7 @@ function launchRig(states, { wanted = () => true, shutting = () => false } = {})
     log: (line) => box.lines.push(line),
   });
   box.settle = () => new Promise((r) => setImmediate(r));
-  box.fire = async () => { const t = box.timers.shift(); t.fn(); await box.settle(); return t.ms; };
+  box.fire = async () => { const t = box.timers.shift(); assert.ok(t, "a retry is scheduled"); t.fn(); await box.settle(); return t.ms; };
   return box;
 }
 
@@ -119,15 +119,32 @@ test("a launch start that fails twice is retried at 5 s and 15 s and comes up", 
   assert.equal(x.timers.length, 0);
 });
 
-test("a launch start that never comes up stops after 5, 15 and 30 s", async () => {
-  const x = launchRig([timedOut, timedOut, timedOut, timedOut, up]);
+test("a launch start that keeps failing is never abandoned: 5, 15, 30 s, then 60 s until it comes up", async () => {
+  const x = launchRig([timedOut, timedOut, timedOut, timedOut, timedOut, timedOut, up]);
   const done = x.r.launchStart();
   await x.settle();
-  const gaps = [await x.fire(), await x.fire(), await x.fire()];
-  assert.deepEqual(gaps, [5_000, 15_000, 30_000]);
-  assert.deepEqual(await done, timedOut);
-  assert.equal(x.starts, 4);
-  assert.match(x.lines.at(-1), /giving up until the app restarts/);
+  const gaps = [];
+  for (let i = 0; i < 6; i++) gaps.push(await x.fire());
+  assert.deepEqual(gaps, [5_000, 15_000, 30_000, 60_000, 60_000, 60_000]);
+  assert.deepEqual(await done, up);
+  assert.equal(x.starts, 7);
+  assert.equal(x.lines.some((line) => /giving up/.test(line)), false);
+});
+
+test("a truly dead companion reports its real reason on every try and stops when the phone is turned off", async () => {
+  let on = true;
+  const dead = { enabled: false, error: "the companion could not start (it exited with code 1: port 8810 is in use). Check the log" };
+  const x = launchRig([dead, dead, dead, dead, dead, dead], { wanted: () => on });
+  const done = x.r.launchStart();
+  await x.settle();
+  for (let i = 0; i < 5; i++) await x.fire();
+  const failures = x.lines.filter((line) => line.startsWith("companion start failed: "));
+  assert.equal(failures.length, 6);
+  assert.ok(failures.every((line) => line.includes("it exited with code 1: port 8810 is in use")));
+  on = false;
+  await x.fire();
+  assert.deepEqual(await done, dead);
+  assert.match(x.lines.at(-1), /no longer wanted here/);
 });
 
 test("turning the phone off during a wait cancels the retry", async () => {

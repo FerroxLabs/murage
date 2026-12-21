@@ -30,6 +30,8 @@ export interface RepickRegistry {
   readonly generation: number;
   scanTicket(): number;
   get(instanceId: string): LiveInstance | null;
+  /** ProviderRegistry.onCatalogChange: an engine added, replaced or dropped, or a catalogue refresh that changed its models. */
+  onCatalogChange?(listener: () => void): () => void;
 }
 
 export interface RepickStore {
@@ -96,6 +98,8 @@ export function createEngineRepick(deps: {
   sleep?: (ms: number) => Promise<void>;
   log?: (line: string) => void;
   ladder?: readonly number[];
+  /** false on a Cloud home, which moves engines only through its launcher-aware pass. */
+  followCatalog?: boolean;
 }) {
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
   const log = deps.log ?? ((line: string) => console.log(line));
@@ -161,15 +165,24 @@ export function createEngineRepick(deps: {
     return attemptZero;
   }
 
+  function request(trigger: string): Promise<void> {
+    if (trigger === "key") freshWanted = true;
+    if (!running) return start();
+    if (!queued) { let resolve!: () => void; const promise = new Promise<void>(r => { resolve = r; }); queued = { promise, resolve }; }
+    return queued.promise;
+  }
+
+  // A catalogue that forms after the key-save ladder has ended (more than 15 s) starts one more pass, the same pass, while a marked bot
+  // still waits. The setup peek poll starts none, so without this an empty Chief waited for a full setup read or a restart.
+  if (deps.followCatalog !== false) deps.registry.onCatalogChange?.(() => {
+    if (!deps.store.bots.some(bot => couldMoveEngine(deps.registry, bot))) return;
+    void request("catalog").catch(error => log(`engine: pass after a catalogue change failed: ${error instanceof Error ? error.message : String(error)}`));
+  });
+
   return {
     /** Start a pass for `trigger`. Resolves when attempt 0 of a pass that STARTED after this call has finished; a call during a pass
      * runs one more pass after it (single flight, run again). A trigger decides nothing. */
-    request(trigger: string): Promise<void> {
-      if (trigger === "key") freshWanted = true;
-      if (!running) return start();
-      if (!queued) { let resolve!: () => void; const promise = new Promise<void>(r => { resolve = r; }); queued = { promise, resolve }; }
-      return queued.promise;
-    },
+    request,
     /** Resolves when no pass is running (tests). */
     async idle(): Promise<void> { while (running) await running; },
   };

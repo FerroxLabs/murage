@@ -3,7 +3,7 @@
  *
  * Package manifests, SKILL.md frontmatter and scouted GitHub profiles are all
  * written by someone else, and their prose is Markdown by habit — a bot package
- * whose description opens "You are **Smart Trader**" rendered the asterisks on
+ * whose description opens "You are **a researcher**" rendered the asterisks on
  * screen. These strings land in blurbs and single-line subtitles, so rendering
  * them as real Markdown is the wrong answer too: a heading or a list in a
  * centred one-liner breaks the layout instead of the wording.

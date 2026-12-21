@@ -1,0 +1,159 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "delsimple1025-copyrev",
+    "account": "claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 delsimple Health deletion strings (not their author)"
+  },
+  "author": "claude-opus-5-5",
+  "date": "2026-12-01",
+  "base": "bdb98a04ed",
+  "scope": "1.0.25 delsimple copy batch: Health deleted-conversations card (MAIN-RULING 2026-12-01T21:44:37Z approves the :12814 REC wording)",
+  "strings": {
+    "en:ux.l2b.health.issue.deletion.matters": {
+      "text": "No. A folder in use is cleared at the next start, or press Try again now once it is closed.",
+      "en": "No. A folder in use is cleared at the next start, or press Try again now once it is closed.",
+      "verdict": "pass",
+      "note": "Word-for-word equal to approved wording."
+    },
+    "en:ux.l2b.health.issue.deletion.mattersSomeUpdate": {
+      "text": "No. A folder in use is cleared at the next start, or press Try again now once it is closed. Some of it is tried again after Murage's next update.",
+      "en": "No. A folder in use is cleared at the next start, or press Try again now once it is closed. Some of it is tried again after Murage's next update.",
+      "verdict": "pass",
+      "note": "Word-for-word equal to approved wording."
+    },
+    "en:ux.l2b.health.deletion.retryFailed": {
+      "text": "Murage could not try again just now. A folder in use is cleared at the next start.",
+      "en": "Murage could not try again just now. A folder in use is cleared at the next start.",
+      "verdict": "pass",
+      "note": "Word-for-word equal to approved wording."
+    },
+    "de:ux.l2b.health.issue.deletion.matters": {
+      "text": "Nein. Ein Ordner, der gerade benutzt wird, wird beim nächsten Start aufgeräumt, oder klicke auf „Jetzt erneut versuchen“, sobald er geschlossen ist.",
+      "en": "No. A folder in use is cleared at the next start, or press Try again now once it is closed.",
+      "verdict": "pass",
+      "note": "Faithful; informal du (klicke) matches pack; „Jetzt erneut versuchen“ exact; aufgeräumt matches card term."
+    },
+    "de:ux.l2b.health.issue.deletion.mattersSomeUpdate": {
+      "text": "Nein. Ein Ordner, der gerade benutzt wird, wird beim nächsten Start aufgeräumt, oder klicke auf „Jetzt erneut versuchen“, sobald er geschlossen ist. Einiges davon wird nach dem nächsten Update von Murage erneut versucht.",
+      "en": "No. A folder in use is cleared at the next start, or press Try again now once it is closed. Some of it is tried again after Murage's next update.",
+      "verdict": "pass",
+      "note": "Faithful, no auto promise. Optional polish: \"Ein Teil davon\" instead of \"Einiges davon\"."
+    },
+    "de:ux.l2b.health.deletion.retryFailed": {
+      "text": "Murage konnte es gerade nicht erneut versuchen. Ein Ordner, der gerade benutzt wird, wird beim nächsten Start aufgeräumt.",
+      "en": "Murage could not try again just now. A folder in use is cleared at the next start.",
+      "verdict": "pass",
+      "note": "Faithful; consistent with matters (aufgeräumt, erneut versuchen)."
+    },
+    "es:ux.l2b.health.issue.deletion.matters": {
+      "text": "No. Una carpeta en uso se limpia en el próximo inicio, o pulsa «Reintentar ahora» cuando esté cerrada.",
+      "en": "No. A folder in use is cleared at the next start, or press Try again now once it is closed.",
+      "verdict": "pass",
+      "note": "Faithful; tú (pulsa) matches pack; «Reintentar ahora» exact."
+    },
+    "es:ux.l2b.health.issue.deletion.mattersSomeUpdate": {
+      "text": "No. Una carpeta en uso se limpia en el próximo inicio, o pulsa «Reintentar ahora» cuando esté cerrada. Parte de esto se vuelve a intentar tras la próxima actualización de Murage.",
+      "en": "No. A folder in use is cleared at the next start, or press Try again now once it is closed. Some of it is tried again after Murage's next update.",
+      "verdict": "pass",
+      "note": "Faithful; no auto promise; terminology consistent."
+    },
+    "es:ux.l2b.health.deletion.retryFailed": {
+      "text": "Murage no pudo reintentarlo ahora mismo. Una carpeta en uso se limpia en el próximo inicio.",
+      "en": "Murage could not try again just now. A folder in use is cleared at the next start.",
+      "verdict": "pass",
+      "note": "Faithful; reintentar consistent with button."
+    },
+    "fr:ux.l2b.health.issue.deletion.matters": {
+      "text": "Non. Un dossier en cours d'utilisation est nettoyé au prochain démarrage, ou appuie sur « Réessayer maintenant » une fois qu'il est fermé.",
+      "en": "No. A folder in use is cleared at the next start, or press Try again now once it is closed.",
+      "verdict": "pass",
+      "note": "Faithful; tu (appuie) matches pack; « Réessayer maintenant » exact with spaces."
+    },
+    "fr:ux.l2b.health.issue.deletion.mattersSomeUpdate": {
+      "text": "Non. Un dossier en cours d'utilisation est nettoyé au prochain démarrage, ou appuie sur « Réessayer maintenant » une fois qu'il est fermé. Une partie est réessayée après la prochaine mise à jour de Murage.",
+      "en": "No. A folder in use is cleared at the next start, or press Try again now once it is closed. Some of it is tried again after Murage's next update.",
+      "verdict": "pass",
+      "note": "Faithful; no auto promise; réessayer consistent."
+    },
+    "fr:ux.l2b.health.deletion.retryFailed": {
+      "text": "Murage n'a pas pu réessayer à l'instant. Un dossier en cours d'utilisation est nettoyé au prochain démarrage.",
+      "en": "Murage could not try again just now. A folder in use is cleared at the next start.",
+      "verdict": "pass",
+      "note": "Faithful; consistent terms."
+    },
+    "hi:ux.l2b.health.issue.deletion.matters": {
+      "text": "नहीं। इस्तेमाल में चल रहा फ़ोल्डर अगली बार शुरू होने पर साफ़ हो जाता है, या उसके बंद होने के बाद “अभी फिर कोशिश करें” दबाएँ।",
+      "en": "No. A folder in use is cleared at the next start, or press Try again now once it is closed.",
+      "verdict": "pass",
+      "note": "Faithful; “अभी फिर कोशिश करें” exact; आप-imperative matches pack."
+    },
+    "hi:ux.l2b.health.issue.deletion.mattersSomeUpdate": {
+      "text": "नहीं। इस्तेमाल में चल रहा फ़ोल्डर अगली बार शुरू होने पर साफ़ हो जाता है, या उसके बंद होने के बाद “अभी फिर कोशिश करें” दबाएँ। इसमें से कुछ की Murage के अगले अपडेट के बाद फिर कोशिश की जाती है।",
+      "en": "No. A folder in use is cleared at the next start, or press Try again now once it is closed. Some of it is tried again after Murage's next update.",
+      "verdict": "pass",
+      "note": "Faithful; passive, no auto promise; फिर कोशिश consistent."
+    },
+    "hi:ux.l2b.health.deletion.retryFailed": {
+      "text": "Murage अभी फिर कोशिश नहीं कर सका। इस्तेमाल में चल रहा फ़ोल्डर अगली बार शुरू होने पर साफ़ हो जाता है।",
+      "en": "Murage could not try again just now. A folder in use is cleared at the next start.",
+      "verdict": "pass",
+      "note": "Faithful; consistent terms."
+    },
+    "ja:ux.l2b.health.issue.deletion.matters": {
+      "text": "いいえ。使用中のフォルダーは次回の起動時に消去されます。または、閉じたあとに「今すぐもう一度試す」を押してください。",
+      "en": "No. A folder in use is cleared at the next start, or press Try again now once it is closed.",
+      "verdict": "pass",
+      "note": "Faithful; 「今すぐもう一度試す」 exact; 消去 matches card term (消去中)."
+    },
+    "ja:ux.l2b.health.issue.deletion.mattersSomeUpdate": {
+      "text": "いいえ。使用中のフォルダーは次回の起動時に消去されます。または、閉じたあとに「今すぐもう一度試す」を押してください。一部はMurageの次のアップデートのあとにもう一度試します。",
+      "en": "No. A folder in use is cleared at the next start, or press Try again now once it is closed. Some of it is tried again after Murage's next update.",
+      "verdict": "pass",
+      "note": "Faithful; no 自動; もう一度試す consistent with button."
+    },
+    "ja:ux.l2b.health.deletion.retryFailed": {
+      "text": "Murageは今はもう一度試せませんでした。使用中のフォルダーは次回の起動時に消去されます。",
+      "en": "Murage could not try again just now. A folder in use is cleared at the next start.",
+      "verdict": "pass",
+      "note": "Faithful; もう一度試す now matches button and siblings; no 自動; 消去 consistent."
+    },
+    "pt-br:ux.l2b.health.issue.deletion.matters": {
+      "text": "Não. Uma pasta em uso é limpa no próximo início, ou clique em “Tentar de novo agora” depois que ela for fechada.",
+      "en": "No. A folder in use is cleared at the next start, or press Try again now once it is closed.",
+      "verdict": "pass",
+      "note": "Faithful; “Tentar de novo agora” exact. Optional polish: \"na próxima inicialização\" for \"no próximo início\"."
+    },
+    "pt-br:ux.l2b.health.issue.deletion.mattersSomeUpdate": {
+      "text": "Não. Uma pasta em uso é limpa no próximo início, ou clique em “Tentar de novo agora” depois que ela for fechada. Parte disso é tentada de novo depois da próxima atualização do Murage.",
+      "en": "No. A folder in use is cleared at the next start, or press Try again now once it is closed. Some of it is tried again after Murage's next update.",
+      "verdict": "pass",
+      "note": "Faithful; no auto promise; tentar de novo consistent."
+    },
+    "pt-br:ux.l2b.health.deletion.retryFailed": {
+      "text": "O Murage não conseguiu tentar de novo agora há pouco. Uma pasta em uso é limpa no próximo início.",
+      "en": "Murage could not try again just now. A folder in use is cleared at the next start.",
+      "verdict": "pass",
+      "note": "Faithful; \"agora há pouco\" acceptable for \"just now\"; consistent terms."
+    },
+    "zh:ux.l2b.health.issue.deletion.matters": {
+      "text": "没有影响。使用中的文件夹会在下次启动时清除，或在它关闭后点按“立即重试”。",
+      "en": "No. A folder in use is cleared at the next start, or press Try again now once it is closed.",
+      "verdict": "pass",
+      "note": "Faithful; “立即重试” exact; 清除 matches card term (仍在清除)."
+    },
+    "zh:ux.l2b.health.issue.deletion.mattersSomeUpdate": {
+      "text": "没有影响。使用中的文件夹会在下次启动时清除，或在它关闭后点按“立即重试”。其中一部分会在 Murage 下次更新后再试。",
+      "en": "No. A folder in use is cleared at the next start, or press Try again now once it is closed. Some of it is tried again after Murage's next update.",
+      "verdict": "pass",
+      "note": "Faithful; no 自动; consistent."
+    },
+    "zh:ux.l2b.health.deletion.retryFailed": {
+      "text": "Murage 暂时无法重试。使用中的文件夹会在下次启动时清除。",
+      "en": "Murage could not try again just now. A folder in use is cleared at the next start.",
+      "verdict": "pass",
+      "note": "Faithful; 重试 consistent with button; old 自动 promise removed."
+    }
+  },
+  "files": {}
+}

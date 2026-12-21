@@ -60,6 +60,8 @@ describe.each(['owner', 'routine'] as const)('lexer recovery: %s', origin => {
       const context = { ...originContext, commandText: command };
       const full = { ...bot, noLimits: false };
       // Captured on d3284bec4b before Round 3. Never update for No limits recovery.
+      // Re-pinned 2026-12-16 for the Full access rulings only (n4:6903/:6987 97684216ef, n4:26294 routine): 19 owner rows lose the held=waived
+      // tag (still run), 19 routine non-key rows run, 21 routine rows stay held on the key guard; finalized is unchanged in every row.
       expect({ verdict: autoVerdict(full, 'Bash', command, context), finalized: finalizeNoLimits(full, 'Bash', command, context, held) }).toMatchSnapshot();
     });
   });

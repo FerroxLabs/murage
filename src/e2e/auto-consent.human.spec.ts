@@ -22,8 +22,8 @@ type Launcher = (environment: NodeJS.ProcessEnv, signal?: AbortSignal, options?:
 let fixture: Fixture, vite: ViteDevServer, origin: string, owner: Record<string, string>;
 const botId = "auto-consent-bot";
 // The harness and the renderer agree on the host: a default destination
-// mounts this computer on macOS only. Elsewhere Auto needs no warning.
-const mountsThisComputer = process.platform === "darwin";
+// mounts this computer on macOS, Linux and Windows (MAIN-RULING n4:13486 B). Elsewhere Auto needs no warning.
+const mountsThisComputer = ["darwin", "linux", "win32"].includes(process.platform);
 test.beforeAll(async () => {
   const { launchVerificationServer } = await import(new URL("../../scripts/control-murage.ts", import.meta.url).href) as { launchVerificationServer: Launcher };
   // No `computer` key: the bot never chose a destination.
@@ -66,7 +66,10 @@ test("the settings Auto switch on a bot with no chosen computer asks before the 
   await page.getByRole("button", { name: "Open bot settings", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Bot settings: Consent proof bot", exact: true }); await expect(dialog).toBeVisible();
   await dialog.getByRole("searchbox", { name: "Search settings" }).fill("permissions");
+  // F33 (board :8586) moved the Auto level under Advanced.
+  await dialog.locator("[data-level-advanced] summary").click();
   const auto = dialog.getByRole("radio", { name: "Auto", exact: true });
+  await expect(auto).toBeVisible();
   await expect(auto).not.toBeChecked();
   expect((await storedBot()).computer).toBeUndefined();
   const warning = page.getByRole("dialog", { name: "Allow Auto mode on this computer?", exact: true });
@@ -125,7 +128,10 @@ test.describe("a browser whose UA names another platform (FOLLOW5)", () => {
     await page.getByRole("button", { name: "Open bot settings", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Bot settings: Consent proof bot", exact: true }); await expect(dialog).toBeVisible();
     await dialog.getByRole("searchbox", { name: "Search settings" }).fill("permissions");
+    // F33 (board :8586) moved the Auto level under Advanced.
+    await dialog.locator("[data-level-advanced] summary").click();
     const auto = dialog.getByRole("radio", { name: "Auto", exact: true });
+    await expect(auto).toBeVisible();
     await expect(auto).not.toBeChecked();
     expect((await storedBot()).computer).toBeUndefined();
     const warning = page.getByRole("dialog", { name: "Allow Auto mode on this computer?", exact: true });

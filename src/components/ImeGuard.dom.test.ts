@@ -131,7 +131,8 @@ describe("candidate confirmation stays in the text field", () => {
   it("ChannelDetailsPanel: only ordinary modified Enter saves instructions", async () => {
     await render(createElement(ChannelDetailsPanel, { group, onClose: () => {}, triggerRef: { current: null } }));
     await type(input("textarea"), "New instructions");
-    await guarded(input("textarea"), () => fixture.dispatch.mock.calls.length, { ctrlKey: true });
+    // SE12 (q1026-fix-errors2): About saves without an optimistic dispatch, so a save is counted as its PATCH request
+    await guarded(input("textarea"), () => fixture.api.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === "PATCH").length, { ctrlKey: true });
   });
   it("NewTeamDialog: only ordinary Enter creates the team", async () => {
     await render(createElement(NewTeamDialogBody, {

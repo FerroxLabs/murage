@@ -39,6 +39,8 @@ export interface UpgradeState {
   blocked: { code: string } | null;
   /** Earlier memory is being checked in the background outside the upgrade's own jobs (a large set's proof in this process): the owner is told so. */
   checking: Tri;
+  /** The owner action on an integrity hold, when supported by the health producer. */
+  setAside?: "available" | "checking" | "recovered";
 }
 export type ParsedUpgradeState = { ok: true; state: UpgradeState } | { ok: false; reason: string };
 export const SOURCES: readonly UpgradeSource[];

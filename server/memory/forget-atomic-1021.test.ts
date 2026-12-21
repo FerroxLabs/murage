@@ -18,7 +18,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
 import { ensureWorkspace } from "../workspace.ts";
@@ -34,15 +34,20 @@ import { LEGACY_FORGET_JOBS, LEGACY_FORGET_PASS } from "./legacy-forget-keys.ts"
 import { writetimeRecordRefusal } from "./readable.ts";
 import { INLINE_REVOCATION } from "./memory-revocation.ts";
 import { mergeDestinationMemoryDeletions } from "./restore.ts";
-import { stopWalMaintenance } from "../wal-maintenance.ts";
+import * as walMaintenance from "../wal-maintenance.ts";
+import { stopWalMaintenance, walMaintenanceCounters } from "../wal-maintenance.ts";
 
 // bot "a" keeps the notebook under test; bot "b" keeps the attic, the notebook an older build's queued Forgets are of (another scope,
 // so none of its import keys is in the scope the witnesses import into). The revokes of those Forgets stay pending in this file (no
 // marker and no job runs), and a pending revoke holds every scope's reads at "checking": a copy is asserted "shown" BEFORE `upgrade()`
 // and "withheld" (the definite refusal, by its key) after the Forget under test; without that key it stays "checking".
 const roster = { bots: [{ id: "a", threadId: "thread-a" }, { id: "b", threadId: "thread-b" }], groups: [] };
-beforeEach(() => {
-  closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true });
+beforeEach(async () => {
+  closeDatabase();
+  expect(await stopWalMaintenance()).toBe(true);
+  removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true });
+  // The restore owns this fixture's database as it would under the installation lease.
+  vi.spyOn(walMaintenance, "startWalMaintenance").mockImplementation(() => {});
   reconcileMemoryRoster(roster);
   database().exec("UPDATE memory_meta SET mode='active'");
   revokeBudget.resetRevokeWriteBudget();
@@ -50,7 +55,12 @@ beforeEach(() => {
   (importer as { resetMemoryImportPreviews?: () => void }).resetMemoryImportPreviews?.();
 });
 const inlineMs = INLINE_REVOCATION.ms;
-afterEach(() => { INLINE_REVOCATION.ms = inlineMs; importer.IMPORT_CHUNK_DIFF.keep = true; closeDatabase(); });
+afterEach(async () => {
+  INLINE_REVOCATION.ms = inlineMs; importer.IMPORT_CHUNK_DIFF.keep = true;
+  closeDatabase();
+  vi.restoreAllMocks();
+  expect(await stopWalMaintenance()).toBe(true);
+});
 /** The import as 1.0.20 and 1.0.21 as shipped ran it: a version and a handle of every chunk at every notebook revision (this build
  * keeps an unchanged chunk's one handle and moves it: import.ts IMPORT_CHUNK_DIFF). */
 function asOlderBuild<T>(run: () => T): T {
@@ -149,7 +159,7 @@ const ATTIC_REVISIONS = 66;
  * changed), forgot that chunk and then the whole attic, and left both jobs queued owing the keys of its older revisions; this build
  * then opens the file, and its start-up pass keys them before the open returns (legacy-forget-keys.ts). Nothing is asserted here about
  * the pass: each witness states what it needs of it in its own body. Returns the attic, what the queue owed before the open
- * (LEGACY_FORGET_JOBS), and what the pass of that open did. The Forget's job slice stays spent (`busy`): no job runs in this file. */
+ * (LEGACY_FORGET_JOBS), and what the pass of that open did. This Forget's job slice stays spent (`busy`): no job runs in this file. */
 function upgrade(): { attic: string; owed: number; pass: { jobs: number; keys: number } } {
   const lines = Array.from({ length: 33 }, (_, i) => line(i, "attic"));
   asOlderBuild(() => {
@@ -194,12 +204,18 @@ async function restoreBackupFromBefore(id: string, forget: () => void): Promise<
   mkdirSync(candidate, { recursive: true });
   const jobIds = () => all("SELECT id FROM memory_scope_bindings WHERE subject_id='memory-revocation' AND state IN ('granted','revoked')").map(row => String(row.id));
   const earlier = new Set(jobIds());
-  await backup(database(), join(candidate, "messages.db"));
+  expect(walMaintenanceCounters(), "no checkpointer holds the restore fixture open").toBeNull();
+  closeDatabase();
+  expect(await stopWalMaintenance()).toBe(true);
+  // Give the backup its own read-only handle after all fixture writers have closed.
+  const original = new DatabaseSync(join(DATA_DIR, "messages.db"), { readOnly: true });
+  try { await backup(original, join(candidate, "messages.db")); } finally { original.close(); }
   forget();
   // the Forget's own job (a job queued before the backup is in the backup, and is not the Forget's)
   const owed = jobIds().filter(job => !earlier.has(job));
   expect(owed.length).toBeGreaterThan(0);
-  closeDatabase(); await stopWalMaintenance();
+  closeDatabase();
+  expect(await stopWalMaintenance()).toBe(true);
   // the backup holds nothing of the Forget: not its job, not one deny key (it was taken before the Forget's commit)
   const before = new DatabaseSync(join(candidate, "messages.db"), { readOnly: true });
   try {
@@ -318,8 +334,13 @@ it("FA5 after an upgrade: a source Forget, a crash, then a backup from before th
   expect(keyedRevisions(id)).toEqual(range(1, 71));
   expect(count("SELECT count(*) AS n FROM memory_sources WHERE id=?", copy)).toBe(1);
   expect(copyState(copy)).toEqual(["withheld", "withheld"]);
-  topicFile("again.md", first);
-  expect(() => importTopic("again.md")).toThrow("MEMORY_IMPORT_FORGOTTEN");
+  let text = first;
+  for (const revision of range(1, 71)) {
+    importer.resetMemoryImportPreviews();
+    topicFile("again.md", text);
+    expect(() => importTopic("again.md"), `restored revision ${revision}`).toThrow("MEMORY_IMPORT_FORGOTTEN");
+    text += line(329 + revision, "routine");
+  }
   topicFile("other.md", garden());
   expect(importTopic("other.md").imported).toBe(1);
 });

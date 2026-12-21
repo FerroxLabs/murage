@@ -74,15 +74,20 @@ it('compiles repeated terminal authority queries once and executes each check', 
   } finally { prepare.mockRestore(); }
 });
 
-it('true idle refuses even with byte room; a duplicate delivery cannot buy another allowance', () => {
+// MAIN-RULING 2026-12-09T08:01:43Z (1) (Sean DIRECT, "DELETE PACING NOW"): background memory work no longer waits on an idle minute;
+// it yields only to an in-flight owner turn. b15fd9d34fa removed the deferral from materializeTerminalMemory (terminal.ts), so true
+// idle with byte room completes the capture; a duplicate delivery of the same claim is not attempted again (terminal.ts attempted) and
+// adds no second job.
+it('true idle no longer holds a terminal capture with byte room; a duplicate delivery is not attempted again', () => {
   const t = turn();
   ioBudget.setIsIdle(() => true);
   try {
     expect(ioBudget.backgroundRoom()).toBeGreaterThan(0);
-    expect(materializeTerminalMemory(t.registry, t.claim, 'terminal')).toBe('pending');
+    expect(materializeTerminalMemory(t.registry, t.claim, 'terminal')).toBe('complete');
   } finally { ioBudget.setIsIdle(() => false); }
   expect(materializeTerminalMemory(t.registry, t.claim, 'terminal')).toBe('pending');
-  expect(jobs()[0]).toMatchObject({ status: 'pending', cursor: 0 });
+  expect(jobs()).toHaveLength(1);
+  expect(jobs()[0]).toMatchObject({ status: 'complete' });
 });
 
 it('a source above two slices stays partial with exact coverage and no checkpoint', () => {
@@ -212,7 +217,7 @@ it('native expiry interrupts a running SQL statement before it completes', () =>
 it.each([undefined, 20])('the terminal admission interrupts a slow claim within the shared window (remaining %s)', remaining => {
   const t = turn('The fixture gate is green.', 'terminal', remaining), db = database(), prepare = db.prepare.bind(db);
   const actualBegin = native.beginBgGrant, actualWall = native.ioMeterWallTime, expirations: number[] = [];
-  let started: number | undefined;
+  let started: number | undefined, interrupts = 0;
   const wall = vi.spyOn(native, 'ioMeterWallTime').mockImplementation(() => { const at = actualWall(); started ??= at; return at; });
   const begin = vi.spyOn(native, 'beginBgGrant').mockImplementation(ticket => { expirations.push(ticket.expiresAt); actualBegin(ticket); });
   const spy = vi.spyOn(db, 'prepare').mockImplementation(sql => {
@@ -220,7 +225,11 @@ it.each([undefined, 20])('the terminal admission interrupts a slow claim within 
     if (sql === MEMORY_CLAIM_SQL.payload) {
       const get = statement.get.bind(statement);
       statement.get = (...args) => {
-        prepare('WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<1000000) SELECT sum(x) FROM n').get();
+        try { prepare('WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<1000000) SELECT sum(x) FROM n').get(); }
+        catch (error) {
+          if ((error as { errcode?: number }).errcode === 9) interrupts++;
+          throw error;
+        }
         return Reflect.apply(get, statement, args);
       };
     }
@@ -229,6 +238,7 @@ it.each([undefined, 20])('the terminal admission interrupts a slow claim within 
   try { expect(materializeTerminalMemory(t.registry, t.claim, 'terminal')).toBe('pending'); }
   finally { spy.mockRestore(); wall.mockRestore(); begin.mockRestore(); }
   expect(started).toBeDefined();
+  expect(interrupts).toBe(1);
   expect(expirations.length).toBeGreaterThan(0);
   for (const expiry of expirations) expect(expiry).toBeLessThanOrEqual(Math.min(started! + 25, t.claim.expiresAt));
   expect(jobs()[0]).toMatchObject({ status: 'pending', cursor: 0 });

@@ -16,10 +16,10 @@ function generalPane() {
 }
 
 describe("Backups settings section", () => {
-  it("is its own desktop-only section, first under App since the 0.1.62 groups", () => {
+  it("is its own desktop-only section under This app, after General (1.0.26 H17, the v10 rail)", () => {
     const entry = SETTINGS_SECTIONS.find((candidate) => candidate.id === "backups");
     expect(entry, "no backups section").toMatchObject({ group: "app", desktopOnly: true });
-    expect(SETTINGS_SECTIONS.filter((candidate) => candidate.group === "app")[0]?.id).toBe("backups");
+    expect(SETTINGS_SECTIONS.filter((candidate) => candidate.group === "app").map((candidate) => candidate.id)).toEqual(["general", "aboutMe", "backups", "storage", "about"]);
     expect(settingsSectionLabel("backups")).toBe("Backups");
     expect(modal).toContain("backups: Archive,");
     for (const keyword of ["backup", "restore", "recovery", "schedule", "s3", "off-site", "remote", "restic", "age", "key"]) expect(SETTINGS_KEYWORDS.backups).toContain(keyword);

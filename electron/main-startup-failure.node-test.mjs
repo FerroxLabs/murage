@@ -28,7 +28,7 @@ function run(reasonFor, { onSpawn = () => {} } = {}) {
     mcpServers: { resume: async () => {} }, slog: () => {},
     setTimeout: (done, ms) => { pauses.push(ms); done(); return 0; },
   };
-  const body = `let memoryUpgradeBlocked=null, serverStartSlow=false, serverStartConflictOnly=false, serverProc=null, SERVER_PORT=0;
+  const body = `let memoryUpgradeBlocked=null, serverStartSlow=false, serverStartLowDisk=false, serverStartConflictOnly=false, serverProc=null, SERVER_PORT=0;
     ${source}
     return startServerPackaged().then((ready) => ({ ready, serverStartSlow, serverStartConflictOnly, serverProc, SERVER_PORT }));`;
   return new Function(...Object.keys(scope), body)(...Object.values(scope)).then((result) => ({ ...result, spawned, supervised, pauses }));
@@ -57,17 +57,19 @@ test("a child that does serve on a later try is supervised exactly once", async 
   const spawned = [], supervised = [];
   const scope = {
     assertDesktopStartupActive: () => {},
-    startServerOn: async (port) => { spawned.push(port); return spawned.length === 4 ? { proc: { pid: 1 }, lifecycle: {} } : { proc: null, reason: "exited" }; },
+    setCuaHarnessPort() {},
+    startServerOn: async (port) => { spawned.push(port); return spawned.length === 4 ? { proc: { pid: 1 }, lifecycle: {}, bootNonce: "fourth" } : { proc: null, reason: "exited" }; },
     superviseServerChild: (...args) => { supervised.push(args); },
     attentionWiring: null, attentionMain: null, attentionSurfaces: null,
     mcpServers: { resume: async () => {} }, slog: () => {},
     setTimeout: (done) => { done(); return 0; },
   };
-  const body = `let memoryUpgradeBlocked=null, serverStartSlow=false, serverStartConflictOnly=false, serverProc=null, SERVER_PORT=0;
+  const body = `let memoryUpgradeBlocked=null, serverStartSlow=false, serverStartLowDisk=false, serverStartConflictOnly=false, serverProc=null, SERVER_PORT=0;
     ${source}
-    return startServerPackaged().then((ready) => ({ ready, SERVER_PORT }));`;
+    let serverBootNonce, serverLaunchId;
+    return startServerPackaged().then((ready) => ({ ready, SERVER_PORT, serverBootNonce }));`;
   const result = await new Function(...Object.keys(scope), body)(...Object.values(scope));
-  assert.deepEqual(result, { ready: true, SERVER_PORT: 8799 });
+  assert.deepEqual(result, { ready: true, SERVER_PORT: 8799, serverBootNonce: "fourth" });
   assert.equal(supervised.length, 1);
   assert.equal(spawned.length, 4);
 });

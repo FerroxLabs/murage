@@ -1,5 +1,5 @@
 import { serviceQueue, serviceOwnerNoLimits, waitForProducerApproval, answerProducerRequestSync, producerBase, type ServiceAuthority } from "../narrow-denials.ts";
-import { readApproval } from "../decision/index.ts";
+import { isAllowedAnswer, readApproval } from "../decision/index.ts";
 import { SiteRegistry } from "./site-registry.ts";
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Ferrox Labs
@@ -17,7 +17,7 @@ import { SiteRegistry } from "./site-registry.ts";
 //     or a result.
 import { randomUUID } from "node:crypto";
 import type { Message, Store } from "../store.ts";
-import { publishFailureOf, type PublishCardData, type PublishProgress } from "../../shared/publish-card.ts";
+import type { PublishCardData, PublishProgress } from "../../shared/publish-card.ts";
 import { type PublishedSite } from "../../shared/published-sites.ts";
 import { PublishError } from "./errors.ts";
 import { createSite, deleteDeploy, deleteSite, deployZip, findSiteByAddress, getDeploy, getSite, isPublicHttpsUrl, liveCheck } from "./netlify.ts";
@@ -58,8 +58,8 @@ export function expectedFingerprint(index: Buffer): string {
 const kb = (bytes: number) => bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : bytes >= 1024 ? `${Math.round(bytes / 1024)} KB` : `${bytes} B`;
 const plural = (n: number) => `${n} file${n === 1 ? "" : "s"}`;
 const NOT_YOURS = "That site is not one this bot published or was given, so I did not change it. Only the sites I put online can be updated or taken down from here.";
-/** Errors the owner should see on a card even when no approval card was raised. */
-const SHOWN_ON_CARD = new Set(["rate-limited", "host-down", "too-large", "too-many-files", "name-taken", "not-live"]);
+/** Errors the owner should see even when no approval card was raised. */
+const SHOWN_WITHOUT_APPROVAL = new Set(["rate-limited", "host-down", "too-large", "too-many-files", "name-taken", "not-live"]);
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NETLIFY_LABEL = /^[a-z0-9][a-z0-9-]{0,62}$/;
@@ -151,7 +151,7 @@ export class PublishOperations {
 
   async publish(actor: PublishActor, input: { folder?: string; name?: string; siteId?: string }): Promise<PublishResult> {
     input={...input};
-    return this.exclusive(actor, () => this.shownFailures(actor, { action: input.siteId ? "update" : "publish", url: this.guessUrl(actor.botId, input, serviceOwnerNoLimits(actor.authority)) }, async (mark) => {
+    return this.exclusive(actor, () => this.shownFailures(actor, async (mark) => {
       const noLimits = serviceOwnerNoLimits(actor.authority);
       const token = this.token(), fetchImpl = this.options.fetchImpl;
       const workspace = this.options.workspaceFor(actor.botId, actor.threadId);
@@ -169,7 +169,6 @@ export class PublishOperations {
       const dir = resolveSiteFolder(workspace, input.folder ?? "site", noLimits);
       const listing = listSite(dir, undefined, noLimits);
       const target = update ? await getSite({ token, siteId: siteId!, fetchImpl }) : { siteId: undefined, url: `https://${slug}.netlify.app` };
-      mark.url = target.url;
       const data: PublishCardData = { action: update ? "update" : "publish", host: "netlify", url: target.url, ...(update ? { siteId: target.siteId } : { siteName: slug }),
         files: listing.files.map(file => ({ path: file.rel, size: file.size })), totalBytes: listing.bytes, ...(listing.skipped.length ? { skipped: listing.skipped } : {}) };
       const lines = listing.files.map(file => `${file.rel}  (${kb(file.size)})`);
@@ -179,7 +178,7 @@ export class PublishOperations {
         held: lines.join("\n") + (listing.skipped.length ? `\n\nLeft out (private): ${listing.skipped.join(", ")}` : ""),
         data, pushBody: "Publish this site?",
       });
-      mark.messageId = messageId; mark.shown = true;
+      mark.messageId = messageId;
       this.settled(answer, "publish");
       mark.approved = true;
       actor.assertActive();
@@ -187,7 +186,7 @@ export class PublishOperations {
       const fresh = listing;
       const phases: string[] = [];
       let url = target.url, created = false, currentSite = target.siteId;
-      const phase = (name: string, progress: PublishProgress, _url?: string) => { phases.push(name); this.progress(actor, messageId, progress, url); };
+      const phase = (name: string, progress: PublishProgress) => { phases.push(name); this.progress(actor, messageId, progress); };
       const zip = zipStore(fresh.files);
       const index = fresh.files.find(file => file.rel === "index.html")!;
       const marker = expectedFingerprint(index.data);
@@ -229,7 +228,7 @@ export class PublishOperations {
       if (!serviceOwnerNoLimits(actor.authority) && record && !this.registry.forTurn(actor.botId, false).some(item => item.siteId === record.siteId)) throw new PublishError("not-yours", NOT_YOURS);
       try { this.saveSite(actor.botId, { siteId: currentSite!, name: record?.name ?? (slug || new URL(url).hostname.split(".")[0] || "site"), url, lastPublishedAt: Date.now(), lastFileCount: fresh.files.length, origin: record?.origin ?? (update ? "assigned" : "created") }, noLimits); }
       catch (error) { await rollback(); throw error; }
-      phase(`Live at ${url}`, { step: "live", fileCount: fresh.files.length }, url);
+      phase(`Live at ${url}`, { step: "live", fileCount: fresh.files.length, ...(url !== target.url ? { url } : {}) });
       return { status: "live", url, siteId: currentSite!, deployId, fileCount: fresh.files.length, totalBytes: fresh.bytes, ...(fresh.skipped.length ? { skipped: fresh.skipped } : {}), phases,
         summary: `Your site is live at ${url}. Anyone with the link can see it.` } satisfies PublishResult;
     }));
@@ -237,14 +236,13 @@ export class PublishOperations {
 
   async takeDown(actor: PublishActor, input: { siteId: string; deployId?: string }): Promise<PublishResult> {
     input={...input};
-    return this.exclusive(actor, () => this.shownFailures(actor, { action: "take-down", url: this.registry.forTurn(actor.botId, serviceOwnerNoLimits(actor.authority)).find(item => item.siteId === input.siteId)?.url }, async (mark) => {
+    return this.exclusive(actor, () => this.shownFailures(actor, async (mark) => {
       const noLimits = serviceOwnerNoLimits(actor.authority);
       const token = this.token(), fetchImpl = this.options.fetchImpl;
       if (typeof input.siteId !== "string" || !ID.test(input.siteId)) throw new PublishError("bad-id", "That site id does not look right. Use the id I gave you when the site was published.");
       if (input.deployId !== undefined && !ID.test(input.deployId)) throw new PublishError("bad-id", "That deploy id does not look right.");
       if (!noLimits) this.owned(actor.botId, input.siteId);
       const site = await getSite({ token, siteId: input.siteId, fetchImpl });
-      mark.url = site.url;
       // A saved version is removed only if it belongs to the site the card names.
       if (input.deployId && (await getDeploy({ token, deployId: input.deployId, fetchImpl })).siteId !== site.siteId) throw new PublishError("bad-id", "That version does not belong to this site, so I did not remove anything.");
       const data: PublishCardData = { action: "take-down", host: "netlify", url: site.url, siteId: site.siteId, ...(input.deployId ? { deployId: input.deployId } : {}) };
@@ -254,7 +252,7 @@ export class PublishOperations {
         held: `${site.url}\nSite id: ${site.siteId}${input.deployId ? `\nVersion id: ${input.deployId}` : ""}`,
         data, pushBody: "Take this site down?",
       });
-      mark.messageId = messageId; mark.shown = true;
+      mark.messageId = messageId;
       this.settled(answer, "take-down");
       mark.approved = true;
       actor.assertActive();
@@ -268,37 +266,34 @@ export class PublishOperations {
     }));
   }
 
-  /** Run one operation. A failure the owner should know about lands on the card:
-   * the approval card itself when one was raised, else a closed notice card. */
-  private async shownFailures<T>(actor: PublishActor, shape: { action: PublishCardData["action"]; url?: string }, run: (mark: { messageId?: string; shown?: boolean; approved?: boolean; url?: string }) => Promise<T>): Promise<T> {
-    const mark: { messageId?: string; shown?: boolean; approved?: boolean; url?: string } = { url: shape.url };
+  private async shownFailures<T>(actor: PublishActor, run: (mark: { messageId?: string; approved?: boolean }) => Promise<T>): Promise<T> {
+    const mark: { messageId?: string; approved?: boolean } = {};
     try { return await run(mark); } catch (error) {
-      const code = error instanceof PublishError ? error.code : "cancelled";
-      const progress: PublishProgress = { step: "failed", failure: publishFailureOf(code) };
-      if (code === "reconnect") this.connectNotice(actor);
-      if (mark.approved && mark.messageId) this.progress(actor, mark.messageId, progress);
-      else if (!mark.shown && error instanceof PublishError && SHOWN_ON_CARD.has(code)) this.failureNotice(actor, shape.action, mark.url ?? shape.url, progress);
+      const failure = error instanceof PublishError ? error : undefined;
+      if (mark.approved && mark.messageId) {
+        const { store } = this.options;
+        const card = store.messageById(actor.threadId, mark.messageId)?.card;
+        // The reason belongs to the settled presentation, outside the signed action.
+        if (card?.answered) store.patchMessage(actor.threadId, mark.messageId, { card: { ...card, detail: failure?.message ?? "This did not finish." } });
+      } else if (failure?.code === "reconnect") {
+        this.failureNotice(actor, CONNECT_TEXT);
+      } else if (!mark.messageId && failure && SHOWN_WITHOUT_APPROVAL.has(failure.code)) {
+        this.failureNotice(actor, failure.message);
+      }
       throw error;
     }
   }
 
-  private guessUrl(botId: string, input: { name?: string; siteId?: string }, includeAll: boolean): string | undefined {
-    const slug = siteSlug(input.name ?? "");
-    return this.registry.forTurn(botId, includeAll).find(item => item.siteId === input.siteId || (slug && siteSlug(item.name) === slug))?.url ?? (slug ? `https://${slug}.netlify.app` : undefined);
-  }
-
-  /** Patch the card the owner is looking at with how far along it is. */
-  private progress(actor: PublishActor, messageId: string, progress: PublishProgress, _url?: string) {
-    const current=this.options.store.messageById(actor.threadId,messageId);
-    if(!current)return;
-    this.options.store.appendMessage(actor.threadId,murageLine({role:'bot',kind:'activity',tool:{name:progress.step,ok:progress.step!=='failed'}}));
-  }
-
-  /** The "Connect Netlify" card: one per chat until it is used. */
-  private connectNotice(actor: PublishActor) {
+  private progress(actor: PublishActor, messageId: string, progress: PublishProgress) {
     const { store } = this.options;
+    const card = store.messageById(actor.threadId, messageId)?.card;
+    if (card?.publish && isAllowedAnswer(card.answered))
+      store.patchMessage(actor.threadId, messageId, { card: { ...card, publish: { ...card.publish, progress } } });
+  }
+
+  private failureNotice(actor: PublishActor, text: string) {
     const from = this.options.speaker?.(actor.threadId, actor.botId);
-    store.appendMessage(actor.threadId, murageLine({ role: "bot", kind: "text", ...(from ? { from } : {}), text: CONNECT_TEXT }));
+    this.options.store.appendMessage(actor.threadId, murageLine({ role: "bot", kind: "text", ...(from ? { from } : {}), text }));
   }
 
   /** The bot a connect card was raised for. */
@@ -316,13 +311,6 @@ export class PublishOperations {
     // its displayed outcome changes; connecting never reopens an approval.
     store.patchMessage(threadId, messageId, { card: { ...current.card, answered: "Connected", subtitle: "Netlify is connected." } });
     return true;
-  }
-
-  /** A closed card for a problem found before any approval was asked for: nothing waits on the owner. */
-  private failureNotice(actor: PublishActor, action: PublishCardData["action"], _url: string | undefined, _progress: PublishProgress) {
-    const from = this.options.speaker?.(actor.threadId, actor.botId);
-    const title = action === "take-down" ? "Take this site down?" : action === "update" ? "Update your live site?" : "Publish this site?";
-    this.options.store.appendMessage(actor.threadId,murageLine({role:'bot',kind:'text',...(from?{from}:{}),text:title}));
   }
 
   private async exclusive<T>(actor: PublishActor, run: () => Promise<T>): Promise<T> {

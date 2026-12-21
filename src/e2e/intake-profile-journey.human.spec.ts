@@ -6,8 +6,9 @@ import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { readFileSync, existsSync } from "node:fs";
 import { launchVerificationServer, type VerificationServer } from "../../scripts/control-murage.ts";
+import { welcomeShouldShow } from "../lib/first-run-welcome";
 // The mobile project has a touch screen, where Return is a newline (composer-enter.ts).
-import { SEND_KEY } from "./fixtures.ts";
+import { dismissFirstRunWelcome, SEND_KEY } from "./fixtures.ts";
 let fixture:VerificationServer,vite:ViteDevServer,origin:string,headers:Record<string,string>,chiefId:string;
 let seeded:{id:string;threadId:string;chiefOfStaff?:boolean};
 const root=fileURLToPath(new URL("../../",import.meta.url));
@@ -56,8 +57,11 @@ test("companion surface renders profile guidance without desktop installation ac
 });
 
 test("Tango keeps its identity/history/Chief while conversationally adopting reviewed Cowork",async({page},info)=>{
+  const setup = await api("GET","/api/setup");
   await page.addInitScript(()=>{localStorage.setItem("murage-email-gate","skipped");localStorage.setItem("murage-flux-invite-dismissed","1");localStorage.setItem("help.seen.chat.level-chip","1");});
   await page.setViewportSize({width:1440,height:1000});await page.goto(origin);
+  // The companion case can already have made this a returning workspace.
+  if (welcomeShouldShow(setup, false)) await dismissFirstRunWelcome(page);
   await expect(page.getByRole("button",{name:"Open Fixture Chief's profile",exact:true}).first()).toBeVisible();
   const beforeRoster=(await api("GET","/api/bots")).bots;
   await page.getByRole("button",{name:"New or share",exact:true}).click();await page.getByRole("button",{name:"New Bot",exact:true}).click();
@@ -65,8 +69,9 @@ test("Tango keeps its identity/history/Chief while conversationally adopting rev
   await page.getByRole("button",{name:"Start blank →",exact:true}).click();
   await expect.poll(async()=>(await api("GET","/api/bots")).bots.length).toBe(beforeRoster.length+1);
   const target=(await api("GET","/api/bots")).bots.find((bot:any)=>!beforeRoster.some((old:any)=>old.id===bot.id));
-  await api("PATCH",`/api/bots/${target.id}`,{name:"Tango",computer:"off",browser:false,composio:false});
-  const composer=page.getByRole("textbox",{name:"Message Tango",exact:true});await expect(composer).toBeVisible();
+  const engine=(await api("GET","/api/instances")).instances.find((instance:any)=>instance.instanceId==="verification");
+  await api("PATCH",`/api/bots/${target.id}`,{name:"Tango",computer:"off",browser:false,composio:false,modelSelection:{instanceId:engine.instanceId,model:engine.models.options[0].id}});
+  const composer=page.getByRole("textbox",{name:"Message Tango",exact:true});await expect(composer).toBeVisible();await expect(composer).toBeEditable();
   await expect(page.getByTestId("chat-scroll").getByText("What do you actually want me for?",{exact:true})).toBeVisible();
   await composer.fill("I want cowork");await composer.press(SEND_KEY);
   const current=async()=>(await api("GET","/api/bots")).bots.find((bot:any)=>bot.id===target.id);
@@ -106,15 +111,19 @@ test("Tango keeps its identity/history/Chief while conversationally adopting rev
   // was answered, read from the fake's own turn record and the parent links.
   expect(before.messages.filter((message:any)=>message.role==="user"&&message.text==="I want cowork")).toHaveLength(1);
   const logLines=()=>existsSync(fixture.fixtureTurnLogPath)?readFileSync(fixture.fixtureTurnLogPath,"utf8").split("\n").filter(Boolean).map(line=>JSON.parse(line)):[];
-  // launch lines of Tango's turns (each names the provider turn from its credential file); steer lines name the turn they went into
-  const turns=()=>logLines().filter((turn:any)=>turn.botId===target.id&&turn.steer===undefined);
+  // Join the fake's provider turn receipt to the owner rows, which still name the turn after MCP stopped exposing bot identity.
+  const turns=(messages:Array<{role:string;text:string;dispatchedIn?:string}>)=>{
+    const ids=new Set(messages.filter(message=>message.role==="user"&&message.dispatchedIn
+      && (message.text==="I want cowork"||message.text==="That's about right")).map(message=>message.dispatchedIn));
+    return logLines().filter((turn:any)=>turn.steer===undefined&&ids.has(turn.turnId));
+  };
   const steerLines=(turnId:string)=>logLines().filter((line:any)=>line.steer!==undefined&&line.turnId===turnId);
   const ancestors=(messages:any[],id:string)=>{const byId=new Map(messages.map((message:any)=>[message.id,message]));const out=new Set<string>();for(let cur=byId.get(id)?.parentId;cur&&!out.has(cur);cur=byId.get(cur)?.parentId)out.add(cur);return out;};
   const botRow=(messages:any[],text:string)=>messages.find((message:any)=>message.role==="bot"&&message.kind==="text"&&message.text===text);
   // Settled: both sentences are on the transcript (a queued one lands when it is drained, as its turn starts),
   // Tango is idle, and every launched turn has answered.
-  await expect.poll(async()=>{const bot=await current();const launched=turns().length;return bot.busy!==true&&launched>0&&bot.messages.some((message:any)=>message.role==="user"&&message.text==="That's about right")&&REPLIES.slice(0,launched).every(reply=>botRow(bot.messages,reply));},{timeout:30_000}).toBe(true);
-  const launches=turns();const messages=(await current()).messages;
+  await expect.poll(async()=>{const bot=await current();const launched=turns(bot.messages).length;return bot.busy!==true&&launched>0&&bot.messages.some((message:any)=>message.role==="user"&&message.text==="That's about right")&&REPLIES.slice(0,launched).every(reply=>botRow(bot.messages,reply));},{timeout:30_000}).toBe(true);
+  const messages=(await current()).messages;const launches=turns(messages);
   expect(launches.length,JSON.stringify(launches.map((turn:any)=>turn.prompt))).toBeLessThanOrEqual(2);
   const steered=launches.length===1;
   const first=messages.find((message:any)=>message.role==="user"&&message.text==="I want cowork");

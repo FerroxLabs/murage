@@ -10,9 +10,9 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
-import { insertRoomRequest, type RoomRequestLineage } from "./room-requests.ts";
+import { insertRoomRequest, isTerminalRoomRequestState, type RoomRequestState, type RoomRequestLineage } from "./room-requests.ts";
 
 let fixture: VerificationServer, headers: Record<string, string>;
 const at = (name: string) => join(fixture.info.dataDir, name);
@@ -39,7 +39,7 @@ const withDb = <T>(run: (db: DatabaseSync) => T): T => {
   const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"));
   try { db.exec("PRAGMA busy_timeout=10000"); return run(db); } finally { db.close(); }
 };
-const rowState = (id: string) => withDb(db => (db.prepare("SELECT state FROM room_requests WHERE id=?").get(id) as { state: string } | undefined)?.state);
+const rowState = (id: string) => withDb(db => (db.prepare("SELECT state FROM room_requests WHERE id=?").get(id) as { state: RoomRequestState } | undefined)?.state);
 const lineage = (threadId: string): RoomRequestLineage => ({ rootThreadId: threadId, origin: "desktop", audienceFingerprint: "owner", notOwnerAudience: false, unattended: false });
 /** An asker waiting on its ask (the room's root, `waiting_bot`), so the owner may cancel it; optionally a child room turn for the member. */
 const tree = (room: { id: string; threadId: string }, botId: string, child?: "queued" | "running") => withDb(db => {
@@ -79,7 +79,7 @@ describe.skipIf(process.platform === "win32")("CANCEL-TREE R1 v2: a room setup r
       const {Store}=await import(${href("server/store.ts")});
       const {TurnSubmissionBoundary}=await import(${href("server/turn-dispatch-guard.ts")});
       const dir=process.env.MURAGE_DATA_DIR; const at=name=>path.join(dir,name);
-      const driver=makeLateTerminalDriver(); const create=driver.create.bind(driver);
+      const driver=makeLateTerminalDriver({ fencedDefaults: true }); const create=driver.create.bind(driver);
       driver.create=async input=>{
         const instance=await create(input); const interrupt=instance.adapter.interruptTurn.bind(instance.adapter);
         instance.adapter.interruptTurn=async threadId=>{fs.appendFileSync(at('interrupts'),threadId+'\\n');return interrupt(threadId);};
@@ -143,7 +143,12 @@ describe.skipIf(process.platform === "win32")("CANCEL-TREE R1 v2: a room setup r
     writeFileSync(at("refuse-once"), "");
     holdPrepare(room.threadId, 1);
     await pump(room, bot.id);
-    await expect.poll(() => existsSync(at("prep-held")), { timeout: 30000 }).toBe(true);
+    await vi.waitUntil(() => {
+      const state = rowState(queued.turnId!);
+      expect(state && isTerminalRoomRequestState(state), "the refused attempt ended the row before re-dispatch").toBe(false);
+      return existsSync(at("prep-held"));
+    }, { timeout: 30000 });
+    expect(existsSync(at("prep-held"))).toBe(true);
     expect(existsSync(at("refuse-once"))).toBe(false);   // the first attempt's submission was the refused one
     expect(submissions(room.threadId)).toBe(1);
     expect(rowState(queued.turnId!)).toBe("running");     // claimed: the re-dispatch holds the row in roomTurnRequests, with no generation yet

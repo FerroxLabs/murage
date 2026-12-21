@@ -29,6 +29,8 @@ import { discardInboxProjection } from "./inbox.ts";
 import { downgradeInstallationMemorySchema } from "./installation-memory-downgrade.ts";
 import { _resetOwnerMigration, delegationAdmissionHeld, ensureHandoffPairGuard, delegationTurnKey, initializePendingDelegations, onDelegationAdmissionOpen, runOwnerHandoffMigration } from "./pending-delegations-schema.ts";
 import { recordOwnerDeletion } from "./owner-deletions.ts";
+import { forgetWordsInMessages } from "./message-db.ts";
+import { forgetHeldRequest } from "./forget-refs.ts";
 import { completeRequest, insertRoomRequest, isTerminalRoomRequestState, markRequestDispatched, reconcileRoomRequestsAtBoot, roomRequest } from "./room-requests.ts";
 import { configureSharedDrain, drainSharedWork, enqueueSharedWork, sharedRequestDeleted } from "./shared-work.ts";
 import { createWorkAdmission } from "./work-admission.ts";
@@ -230,11 +232,11 @@ function sharedWorld() {
     turnOptions: () => ({}),
     text: (request) => request.payloadText ?? "",
   });
-  const handoff = (id: string, sender = sales) => {
-    const inserted = enqueueSharedWork(store, { fromBotId: sender.id, sourceThreadId: sender.threadId, toBotId: iris.id, message: "shared hand-off", admissionKey: `ask:delegation:${id}`, ownerAudience: true, now: 1, id });
+  const handoff = (id: string, sender = sales, message = "shared hand-off") => {
+    const inserted = enqueueSharedWork(store, { fromBotId: sender.id, sourceThreadId: sender.threadId, toBotId: iris.id, message, admissionKey: `ask:delegation:${id}`, ownerAudience: true, now: 1, id });
     if (!inserted.ok) throw new Error(inserted.code);
     database().prepare("INSERT INTO pending_delegations(id, source_thread_id, to_bot_id, from_bot_id, phase, retry_at, item, origin, turn_key, target_thread_id) VALUES(?,?,?,?,?,?,?,?,?,?)")
-      .run(id, sender.threadId, iris.id, sender.id, "fresh", null, JSON.stringify({ message: "shared hand-off", depth: 0, attempts: 0 }), "shared", delegationTurnKey(id), inserted.request.targetThreadId);
+      .run(id, sender.threadId, iris.id, sender.id, "fresh", null, JSON.stringify({ message, depth: 0, attempts: 0 }), "shared", delegationTurnKey(id), inserted.request.targetThreadId);
     return inserted.request;
   };
   const crash = () => { for (const claim of claims.splice(0)) claim.release(); _simulateRestart(); };
@@ -291,6 +293,61 @@ describe("F2. shared hand-offs are stamped by their start, after the approval wa
     expect(promptsIn(roomRequest(database(), b.id)!.targetThreadId!)).toBe(1);
     expect(w.turns.slice(0, 2).sort()).toEqual(["sh-a", "sh-b"]);                    // both started (in the arbiter's fair order), then sh-a once more
     expect(w.turns[2]).toBe("sh-a");
+  });
+});
+
+
+// ── FORGET FENCE, Astra fencebuild3 item 8 (MC63 cl-fencebuild6; the guarded requeue room-requests.ts requeueRequest = MC63 cl-fencebuild5) ──
+// A shared hand-off whose words a word Forget took (scrubbed and held: room-requests.ts forgetInRoomRequests) is never put back in line by the
+// two requeues that used to bypass the guard: the boot requeue of an unstarted shared request (delegations.ts requeueUnstartedSharedRange) and
+// the shared start's own requeue (handoff-dispatch.ts requeue). ITEM8-BOOT base 3b82ef2161: queued again and started again with the
+// rewritten words. The start's requeue is reached only by a request that is running after the approval wait (a Forget during that wait
+// closes it, forgetInRoomRequests) or whose start threw (its run is ended, not requeued): ITEM8-START is a regression guard on both sides.
+// Made-up words only.
+describe("FENCE-ITEM8 a shared hand-off a Forget held is never requeued", () => {
+  const state = (id: string) => roomRequest(database(), id)!.state;
+  it("ITEM8-BOOT a running, unstarted shared request a Forget held when the process died: the boot requeue closes it, nothing starts again", async () => {
+    const w = sharedWorld(), word = "Quorrelind";
+    w.handoff("fx-boot", w.sales, `shared hand-off: price the ${word} order`);
+    // the state a death leaves between the shared dispatch and the start's stamp (handoff-dispatch.ts dispatchShared: request running, row
+    // not started), with the Forget that ran in that window (it holds a running request and leaves it running: forgetInRoomRequests)
+    database().prepare("UPDATE room_requests SET state='running', dispatched_at=2 WHERE id=?").run("fx-boot");
+    forgetWordsInMessages([word], null, []);
+    const before = { state: state("fx-boot"), phase: rowOf("fx-boot")?.phase, held: forgetHeldRequest(database(), roomRequest(database(), "fx-boot")!.rootThreadId, "fx-boot") };
+    w.crash();
+    reconcileStartedDelegations();
+    reconcileRoomRequestsAtBoot(database(), 20);
+    drainSharedWork(w.iris.id);
+    for (let i = 0; i < 20; i++) await tick();
+    console.info("FENCE-ITEM8-BOOT", JSON.stringify({ before, after: state("fx-boot"), turns: w.turns, row: rowOf("fx-boot") }));
+    expect(before, "setup: the Forget held the running, unstarted request").toEqual({ state: "running", phase: "fresh", held: true });
+    expect({ queued: ["queued", "running"].includes(state("fx-boot")), turns: w.turns }).toEqual({ queued: false, turns: [] });
+  });
+  it("ITEM8-START (regression guard: a failed start ends its run, so the requeue it never reaches is guarded too) a start that fails after the Forget took its words: the start's requeue closes it, the next drain starts nothing", async () => {
+    const w = sharedWorld(), word = "Thessaly-brook";
+    w.handoff("fx-start", w.sales, `shared hand-off: book the ${word} van`);
+    let failed = false;
+    w.gate.beforeStamp = () => { if (!failed) { failed = true; forgetWordsInMessages([word], null, []); throw new Error("fixture: the start failed"); } };
+    drainSharedWork(w.iris.id);
+    await turnsStarted(w, 1);
+    for (let i = 0; i < 20; i++) await tick();
+    const first = state("fx-start");
+    drainSharedWork(w.iris.id);
+    for (let i = 0; i < 20; i++) await tick();
+    console.info("FENCE-ITEM8-START", JSON.stringify({ first, after: state("fx-start"), turns: w.turns, abandoned: w.abandoned }));
+    expect({ first: ["queued", "running"].includes(first), turns: w.turns }).toEqual({ first: false, turns: ["fx-start"] });
+  });
+  it("ITEM8-CLEAN control: the same failed start of a hand-off no Forget touched is requeued and started again", async () => {
+    const w = sharedWorld();
+    w.handoff("fx-clean", w.sales, "shared hand-off: book the blue van");
+    let failed = false;
+    w.gate.beforeStamp = () => { if (!failed) { failed = true; throw new Error("fixture: the start failed"); } };
+    drainSharedWork(w.iris.id);
+    await turnsStarted(w, 1);
+    for (let i = 0; i < 20; i++) await tick();
+    drainSharedWork(w.iris.id);
+    await turnsStarted(w, 2);
+    expect(w.turns).toEqual(["fx-clean", "fx-clean"]);
   });
 });
 
@@ -554,7 +611,7 @@ describe("F8. a 1.0.1 table that 1.0.2 grew is rebuilt from the executable origi
     queueDelegation(s.b, s.from, { toBotId: s.target.id, message: "keep me", depth: 0 }, 9);
     const rows = count("SELECT COUNT(*) AS n FROM room_requests");
     database().exec("ALTER TABLE room_requests ADD COLUMN grown_by_a_later_build TEXT");
-    closeDatabase();
+    closeDatabase(); await stopWalMaintenance(); /* as F5: the downgrade copies the side files the checkpointer's late close removes (MAIN-RULING :30759) */
     const result = await downgradeInstallationMemorySchema(DATA_DIR, 6, { testOnlyBefore102: true }) as { status: string };
     expect(result.status).toBe("downgraded");
     const db = new DatabaseSync(join(DATA_DIR, "messages.db"));
@@ -574,7 +631,7 @@ describe("F8. a 1.0.1 table that 1.0.2 grew is rebuilt from the executable origi
 it("a stop before legacy compaction retains the newer stamp and owner rows, and a retry removes obsolete sequence metadata", async () => {
   const s = setup("room");
   s.store.appendMessage(s.from.threadId, { role: "user", kind: "text", text: "Retained owner note.", at: 1 }, "retained-owner-note");
-  closeDatabase();
+  closeDatabase(); await stopWalMaintenance(); /* as F5: the downgrade copies the side files the checkpointer's late close removes (MAIN-RULING :30759) */
   await expect(downgradeInstallationMemorySchema(DATA_DIR, 6, {
     testOnlyBefore102: true, at: point => { if (point === "optimized") throw new Error("fixture stop before compaction"); },
   })).rejects.toThrow("fixture stop before compaction");

@@ -7,6 +7,7 @@ import { withHideInherit } from "../shared/win-hide-child-process.mjs";
 // and only then releases port 8812. An orphan connector can therefore never
 // expose whatever process happens to bind a reusable local port later.
 import { spawn } from "node:child_process";
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -97,20 +98,38 @@ async function terminateConnector(child, graceMs = 250) {
 }
 
 function ownerLoss(ownerInput, signalSource) {
-  return new Promise((resolve) => {
+  let finish;
+  const lost = new Promise((resolve) => {
     let settled = false;
-    const finish = () => {
+    finish = () => {
       if (settled) return;
       settled = true;
       resolve({ kind: "owner" });
     };
-    ownerInput.once("end", finish);
-    ownerInput.once("close", finish);
-    ownerInput.once("error", finish);
-    signalSource.once("SIGINT", finish);
-    signalSource.once("SIGTERM", finish);
-    ownerInput.resume?.();
   });
+  ownerInput.once("end", finish);
+  ownerInput.once("close", finish);
+  ownerInput.once("error", finish);
+  // Persistent, not once: a repeated SIGTERM must never hit the default
+  // handler and kill this guardian while cloudflared is still exiting.
+  signalSource.on("SIGINT", finish);
+  signalSource.on("SIGTERM", finish);
+  ownerInput.resume?.();
+  return {
+    lost,
+    dispose() {
+      signalSource.off("SIGINT", finish);
+      signalSource.off("SIGTERM", finish);
+    },
+  };
+}
+
+// The owner checks this PID itself, so the guardian's own exit is never taken
+// as proof that cloudflared exited. Written synchronously before any await.
+function reportConnectorToOwner(pid) {
+  try {
+    fs.writeSync(1, `connector ${pid}\n`);
+  } catch {}
 }
 
 /** Run one guardian lifetime. Exported for deterministic lifecycle tests. */
@@ -126,6 +145,7 @@ export async function runManagedCompanionGuardian({
   spawnProcess = spawn,
   isTargetAlive = ({ pid }) => processIsAlive(pid),
   createGateway = createCompanionOriginGateway,
+  reportConnector = reportConnectorToOwner,
 } = {}) {
   if (!path.isAbsolute(cloudflaredBinary ?? "") || !path.isAbsolute(tokenFile ?? "")) {
     throw new Error("The managed connector paths are invalid");
@@ -172,6 +192,8 @@ export async function runManagedCompanionGuardian({
     throw error;
   }
 
+  if (Number.isSafeInteger(connector.pid)) reportConnector(connector.pid);
+  const owner = ownerLoss(ownerInput, signalSource);
   const connectorExit = new Promise((resolve) => {
     connector.once("exit", (code) => resolve({ kind: "connector", code: code ?? 1 }));
     connector.once("error", () => {
@@ -180,10 +202,11 @@ export async function runManagedCompanionGuardian({
       }
     });
   });
-  const outcome = await Promise.race([connectorExit, ownerLoss(ownerInput, signalSource)]);
+  const outcome = await Promise.race([connectorExit, owner.lost]);
 
   gateway.invalidate();
   if (outcome.kind === "owner") await terminateConnector(connector);
+  owner.dispose();
   await gateway.close();
   return outcome.kind === "connector" ? outcome.code : 0;
 }

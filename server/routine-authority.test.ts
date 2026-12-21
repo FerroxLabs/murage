@@ -7,7 +7,6 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-
 import * as atomic from "./atomic.ts";
 import type { SendTurnInput } from "./contracts.ts";
 import type { AutoApprover } from "./auto-approve.ts";
@@ -15,6 +14,7 @@ import * as routinePermissions from "./routine-permissions.ts";
 import { RoutineManager, routinesPrePinFile, type RoutineInput, type RoutineManagerOptions } from "./routines.ts";
 import { botPermissionMode, effectiveRoutinePermissionMode } from "./routine-permissions.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
+import { RoutineRunsJournal, routineRunsDir, routineRunsFileName } from "./routine-runs-journal.ts";
 
 const NOW = Date.UTC(2026, 9, 3, 12);
 const dirs: string[] = [];
@@ -224,6 +224,221 @@ describe("routine authority", () => {
     const migrated = readFileSync(f.file, "utf8");
     expect(f.load().listRoutines()[0]!.permissionMode).toBe("auto");
     expect(readFileSync(f.file, "utf8")).toBe(migrated);
+  });
+
+  // H207 (MAIN-RULING :25011): a file with no pin pending still gets its commit baseline written once, and no pre-pin copy.
+  it("writes the baseline once and no pre-pin copy for a file with no pin pending", () => {
+    const f = fixture({ botMode: () => "auto" });
+    writeFileSync(f.file, JSON.stringify({ version: 1, runs: [], routines: [record("current", { permissionMode: "ask", permissionExplicit: true })] }));
+    expect(f.load().listRoutines()[0]!.permissionMode).toBe("ask");
+    expect(atomic.atomicWriteCount(f.file)).toBe(1);
+    expect(Number.isSafeInteger(JSON.parse(readFileSync(f.file, "utf8")).runsCommit)).toBe(true);
+    expect(existsSync(routinesPrePinFile(f.file))).toBe(false);
+  });
+
+  // H207 guard: the held baseline reaches routines.json before the migrating save appends tagged journal lines, so a crash before the
+  // save's routines.json write never leaves a file without runsCommit next to lines the next start would accept as committed.
+  it("pins the baseline before a migrating save writes tagged journal lines", () => {
+    let now = NOW;
+    const f = fixture({ botMode: () => "auto", now: () => now });
+    const legacyRun = { id: "run-a", routineId: "legacy", status: "completed", output: "done", createdAt: NOW };
+    const original = JSON.stringify({ version: 1, runs: [legacyRun], routines: [record("legacy")] });
+    writeFileSync(f.file, original);
+    const prePinFile = routinesPrePinFile(f.file);
+    const journal = join(routineRunsDir(dirname(f.file)), routineRunsFileName("legacy"));
+    mkdirSync(dirname(journal), { recursive: true });
+    writeFileSync(journal, JSON.stringify({ ...legacyRun, id: "running", status: "running" }) + "\n");
+    const write = atomic.writeFileAtomic;
+    let copyAtPin: string | null | undefined;
+    const interrupted = vi.spyOn(atomic, "writeFileAtomic").mockImplementation((path, data, options) => {
+      if (path === f.file) {
+        if (String(data).includes('"stateGeneration"')) throw new Error("fixture crash before the save lands");
+        if (copyAtPin === undefined) copyAtPin = existsSync(prePinFile) ? readFileSync(prePinFile, "utf8") : null;
+      }
+      write(path, data, options);
+    });
+    expect(() => f.load()).toThrow("fixture crash before the save lands");
+    const crashCommit = JSON.parse(readFileSync(f.file, "utf8")).runsCommit;
+    expect(readFileSync(journal, "utf8").trimEnd().split("\n").map(line => JSON.parse(line))).toContainEqual(
+      expect.objectContaining({ id: "running", $c: 1, status: "failed", finishedAt: NOW }),
+    );
+    interrupted.mockRestore();
+
+    now += 1_000;
+    const runs = f.load().listRuns();
+    expect({ recovered: runs.find(run => run.id === "running"), crashCommit, copyAtPin }).toMatchObject({
+      recovered: { status: "failed", finishedAt: now }, crashCommit: 0, copyAtPin: original,
+    });
+    expect(runs.find(run => run.id === legacyRun.id)).toMatchObject(legacyRun);
+  });
+
+  // H207 pin-first case (MAIN-RULING :25281 term 2): when the migrating save writes tagged lines, the pre-pin copy is still the byte original
+  // and lands, with its folder entry synced, before the pin rewrites routines.json.
+  it("writes the pre-pin copy before the pin when the migrating save moves legacy runs", () => {
+    const f = fixture({ botMode: () => "auto" });
+    const legacyRun = { id: "run-a", routineId: "legacy", status: "completed", output: "done", createdAt: NOW };
+    const original = JSON.stringify({ version: 1, runs: [legacyRun], routines: [record("legacy")] });
+    writeFileSync(f.file, original);
+    const write = atomic.writeFileAtomic;
+    const copyOptions: unknown[] = [];
+    const injected = vi.spyOn(atomic, "writeFileAtomic").mockImplementation((path, data, options) => {
+      if (path === routinesPrePinFile(f.file)) { copyOptions.push(options); throw new Error("fixture interrupted copy"); }
+      write(path, data, options);
+    });
+    expect(() => f.load()).toThrow("fixture interrupted copy");
+    expect(readFileSync(f.file, "utf8")).toBe(original);
+    expect(existsSync(routinesPrePinFile(f.file))).toBe(false);
+    injected.mockRestore();
+    expect(f.load().listRoutines()[0]!.permissionMode).toBe("auto");
+    expect(readFileSync(routinesPrePinFile(f.file), "utf8")).toBe(original);
+    expect(copyOptions).toEqual([expect.objectContaining({ syncDir: true })]);
+    expect(atomic.atomicWriteCount(f.file)).toBe(2);
+  });
+
+  // H207: a copy whose folder sync failed is still on disk at the next start; its folder is synced before the pin rewrites routines.json.
+  it("syncs a left-over pre-pin copy's folder before the pin on the next start", () => {
+    const f = fixture({ botMode: () => "auto" });
+    const legacyRun = { id: "run-a", routineId: "legacy", status: "completed", output: "done", createdAt: NOW };
+    const original = JSON.stringify({ version: 1, runs: [legacyRun], routines: [record("legacy")] });
+    writeFileSync(f.file, original);
+    const write = atomic.writeFileAtomic;
+    const injected = vi.spyOn(atomic, "writeFileAtomic").mockImplementation((path, data, options) => {
+      if (path === routinesPrePinFile(f.file)) { write(path, data, { ...options, syncDir: false }); throw new Error("fixture folder sync failed"); }
+      write(path, data, options);
+    });
+    expect(() => f.load()).toThrow("fixture folder sync failed");
+    const projectionAfterFault = readFileSync(f.file, "utf8");
+    const copyAfterFault = readFileSync(routinesPrePinFile(f.file), "utf8");
+    injected.mockRestore();
+    const events: string[] = [];
+    const sync = atomic.syncParentDirectory;
+    vi.spyOn(atomic, "syncParentDirectory").mockImplementation((path, platform) => { events.push(`sync:${path}`); sync(path, platform); });
+    vi.spyOn(atomic, "writeFileAtomic").mockImplementation((path, data, options) => { events.push(`write:${path}`); write(path, data, options); });
+    expect(f.load().listRoutines()[0]!.permissionMode).toBe("auto");
+    expect(events).toContain(`sync:${routinesPrePinFile(f.file)}`);
+    expect(events.indexOf(`sync:${routinesPrePinFile(f.file)}`)).toBeLessThan(events.indexOf(`write:${f.file}`));
+    expect(events.slice(0, events.indexOf(`write:${f.file}`))).toEqual([
+      `sync:${routinesPrePinFile(f.file)}`, `sync:${dirname(routinesPrePinFile(f.file))}`,
+    ]);
+    expect(projectionAfterFault).toBe(original);
+    expect(copyAfterFault).toBe(original);
+  });
+
+  it("syncs the directory when a single migrating save publishes the deferred baseline", () => {
+    const f = fixture({ botMode: () => "auto" });
+    writeFileSync(f.file, JSON.stringify({ version: 1, runs: [], routines: [record("legacy")] }));
+    const writes = vi.spyOn(atomic, "writeFileAtomic");
+    const sync = vi.spyOn(atomic, "syncParentDirectory");
+
+    f.load();
+
+    expect(writes.mock.calls.map(([path, , options]) => [path, options?.syncDir])).toEqual([
+      [routinesPrePinFile(f.file), true], [f.file, true],
+    ]);
+    expect(sync.mock.calls.map(([path]) => path)).toContain(dirname(routinesPrePinFile(f.file)));
+    expect(sync.mock.invocationCallOrder[0]).toBeLessThan(writes.mock.invocationCallOrder[1]!);
+    expect(JSON.parse(readFileSync(f.file, "utf8")).runsCommit).toBe(1);
+  });
+
+  it("pins a deferred baseline before compacting already-committed history", () => {
+    const f = fixture();
+    const original = JSON.stringify({ version: 1, routines: [] });
+    writeFileSync(f.file, original);
+    const dir = dirname(f.file);
+    const journalFile = join(routineRunsDir(dir), routineRunsFileName("legacy"));
+    mkdirSync(dirname(journalFile), { recursive: true });
+    const run = { id: "run-a", routineId: "legacy" };
+    const history = (JSON.stringify({ ...run, $c: 7 }) + "\n").repeat(53);
+    writeFileSync(journalFile, history);
+    const journal = new RoutineRunsJournal(dir);
+
+    journal.load(undefined, undefined, { deferPin: true });
+    const documentAfterLoad = readFileSync(f.file, "utf8");
+    const write = atomic.writeFileAtomic;
+    let commitAtRewrite: number | undefined;
+    const interrupted = vi.spyOn(atomic, "writeFileAtomic").mockImplementation((path, data, options) => {
+      if (path === journalFile) {
+        commitAtRewrite = JSON.parse(readFileSync(f.file, "utf8")).runsCommit;
+        throw new Error("fixture interrupted compaction");
+      }
+      write(path, data, options);
+    });
+    expect(() => journal.compact()).toThrow("fixture interrupted compaction");
+    expect({ documentAfterLoad, commitAtRewrite }).toEqual({ documentAfterLoad: original, commitAtRewrite: 7 });
+    expect(JSON.parse(readFileSync(f.file, "utf8")).runsCommit).toBe(7);
+    expect(readFileSync(journalFile, "utf8")).toBe(history);
+    interrupted.mockRestore();
+
+    journal.compact();
+    expect(readFileSync(journalFile, "utf8")).toBe(JSON.stringify(run) + "\n");
+  });
+
+  it("preserves both originals if the untagged migration is interrupted at publication", () => {
+    const f = fixture({ botMode: () => "auto" });
+    const original = JSON.stringify({ version: 1, runs: [], routines: [record("legacy")] });
+    writeFileSync(f.file, original);
+    const write = atomic.writeFileAtomic;
+    vi.spyOn(atomic, "writeFileAtomic").mockImplementation((path, data, options) => {
+      if (path === f.file && String(data).includes('"stateGeneration"')) throw new Error("fixture interrupted publication");
+      write(path, data, options);
+    });
+
+    expect(() => f.load()).toThrow("fixture interrupted publication");
+    expect(readFileSync(f.file, "utf8")).toBe(original);
+    expect(readFileSync(routinesPrePinFile(f.file), "utf8")).toBe(original);
+  });
+
+  it.each(["cursor replacement", "empty file removal"])("holds off %s until the deferred pin succeeds", (operation) => {
+    const f = fixture();
+    const original = JSON.stringify({ version: 1, routines: [] });
+    writeFileSync(f.file, original);
+    const dir = dirname(f.file);
+    const file = join(routineRunsDir(dir), routineRunsFileName("legacy"));
+    mkdirSync(dirname(file), { recursive: true });
+    // More than 256 live rows and twice the live count plus 50 lines force a cursor.
+    const runs = Array.from({ length: 257 }, (_, i) => ({ id: String(i), routineId: "legacy" }));
+    const history = operation === "cursor replacement"
+      ? runs.map(run => JSON.stringify({ ...run, $c: 7 }) + "\n").join("").repeat(3)
+      : JSON.stringify({ $del: "gone", $c: 7 }) + "\n";
+    writeFileSync(file, history);
+    const journal = new RoutineRunsJournal(dir);
+    journal.load(undefined, undefined, { deferPin: true });
+    const write = atomic.writeFileAtomic;
+    const fault = vi.spyOn(atomic, "writeFileAtomic").mockImplementation((path, data, options) => {
+      if (path === f.file) throw new Error("fixture interrupted pin");
+      write(path, data, options);
+    });
+    expect(() => journal.compact(), operation).toThrow("baseline-pin");
+    expect(readFileSync(f.file, "utf8")).toBe(original);
+    expect(readFileSync(file, "utf8")).toBe(history);
+    fault.mockRestore();
+
+    journal.compact();
+    expect(JSON.parse(readFileSync(f.file, "utf8")).runsCommit, operation).toBe(7);
+    if (operation === "cursor replacement") expect(readFileSync(file, "utf8")).toBe(runs.map(run => JSON.stringify(run) + "\n").join(""));
+    else expect(existsSync(file)).toBe(false);
+  });
+
+  it("publishes the migrated projection once before startup compacts history", () => {
+    const f = fixture({ botMode: () => "auto" });
+    const original = JSON.stringify({ version: 1, runs: [], routines: [record("legacy")] });
+    writeFileSync(f.file, original);
+    const file = join(routineRunsDir(dirname(f.file)), routineRunsFileName("legacy"));
+    mkdirSync(dirname(file), { recursive: true });
+    const run = { id: "run-a", routineId: "legacy", status: "completed", createdAt: NOW };
+    writeFileSync(file, (JSON.stringify({ ...run, $c: 7 }) + "\n").repeat(53));
+    const write = atomic.writeFileAtomic;
+    let commitAtRewrite: number | undefined;
+    vi.spyOn(atomic, "writeFileAtomic").mockImplementation((path, data, options) => {
+      if (path === file) commitAtRewrite = JSON.parse(readFileSync(f.file, "utf8")).runsCommit;
+      write(path, data, options);
+    });
+
+    f.load();
+    expect({ writes: atomic.atomicWriteCount(f.file), commitAtRewrite }).toEqual({ writes: 1, commitAtRewrite: 8 });
+    expect(readFileSync(routinesPrePinFile(f.file), "utf8")).toBe(original);
+    expect(readFileSync(file, "utf8")).toBe(JSON.stringify(run) + "\n");
+    expect(f.load().listRuns()).toMatchObject([run]);
   });
 
   it("keeps an existing pre-pin copy when another legacy file needs migration", () => {

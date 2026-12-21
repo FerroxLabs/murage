@@ -27,7 +27,8 @@ describe("invalid command folder under No limits", () => {
 
   it("owner work runs with no card and one auto line", () => {
     const info = vi.spyOn(console, "info").mockImplementation(() => undefined);
-    for (const origin of [{ fullAccessOrigin: "owner" }, { fullAccessOrigin: "routine", routineLevel: true, automated: true },
+    // q1026-nolimcard (Sean 2026-11-12, _small/SEAN-NOLIMITS-RULES.md:3-7): the owner's stored unattended turn at No limits is wipe-only
+    for (const origin of [{ fullAccessOrigin: "owner" }, { fullAccessOrigin: "owner", unattended: true }, { fullAccessOrigin: "routine", routineLevel: true, automated: true },
       { fullAccessOrigin: "owner-channel", channelOwner: true, unattended: true, automated: true }] as Partial<AutoContext>[]) {
       info.mockClear();
       const verdict = commandFolderVerdict(NO_LIMITS, "Bash", "touch out", refusal(), ctx(origin));
@@ -39,7 +40,7 @@ describe("invalid command folder under No limits", () => {
   });
 
   it("another person's work, a missing or conflicting origin keep the deny card", () => {
-    for (const origin of [{ fullAccessOrigin: "other" }, {}, { fullAccessOrigin: "owner", unattended: true }] as Partial<AutoContext>[]) {
+    for (const origin of [{ fullAccessOrigin: "other" }, {}, { fullAccessOrigin: "other", unattended: true }, { fullAccessOrigin: "owner", channelOwner: true }] as Partial<AutoContext>[]) {
       const verdict = commandFolderVerdict(NO_LIMITS, "Bash", "touch out", refusal(), ctx(origin));
       expect(verdict, JSON.stringify(origin)).toMatchObject({ approve: null, classification: "deny", rule: "D3-command-cwd" });
     }

@@ -749,6 +749,28 @@ test("a handed-down turn that fails is said out loud, not left running in silenc
   await expect.poll(() => h.hostBodies.at(-1).history).toContainEqual({ role: "host", text: "That didn't work. Grok CLI is not signed in, run grok login in a terminal." });
 });
 
+const stuckChatSentence = "The engine did not confirm it stopped, so this chat stays busy until it does. You can continue in a new chat. If anything else has to wait for this chat, restart Murage.";
+for (const [locale, sentence] of [
+  ["en", stuckChatSentence],
+  ["de", "Die Engine hat ihren Stopp noch nicht bestätigt. Dieser Chat bleibt bis dahin belegt. Du kannst in einem neuen Chat weitermachen. Wenn etwas anderes auf diesen Chat warten muss, starte Murage neu."],
+]) {
+  test(`SR11c tells the owner how to continue when a chat stays busy (${locale})`, async ({ page }) => {
+    await page.addInitScript(language => localStorage.setItem("murage-ui-language", language), locale);
+    const h = await harness(page);
+    await expect.poll(() => page.locator("html").getAttribute("lang")).toBe(locale);
+    h.replies.push([{ type: "sentence", text: "Let me look into that." }, { type: "hand_down", request: "Check the project" }, { type: "done" }]);
+    await page.evaluate(() => (window as any).__say("Check the project"));
+    await expect.poll(async () => (await actions(page)).at(-1)).toMatchObject({ type: "send" });
+    await expect.poll(() => h.spoken.at(-1)).toBe("Let me look into that.");
+    const beforeFailure = h.spoken.length;
+    await page.evaluate(text => (window as any).__setBot({ busy: true, messages: [
+      { id: "held-close", role: "bot", kind: "activity", at: 5, tool: { name: `error: ${text}`, ok: false, errorDetails: "Process termination is unconfirmed." } },
+    ] }), stuckChatSentence);
+    await expect.poll(() => h.spoken).toHaveLength(beforeFailure + 1);
+    expect(h.spoken[beforeFailure]).toBe(sentence);
+  });
+}
+
 test("while the engine works and the call is quiet, the bot says what it is doing, now and then", async ({ page }) => {
   await page.clock.install();
   const h = await harness(page);
@@ -1073,7 +1095,7 @@ test("words the recognizer guesses from a noise (no speech heard) neither interr
   await page.evaluate(() => (window as any).__say("What's on the board?"));
   await expect(page.getByText("Here is a long summary of the whole board.")).toBeVisible();
   const asked = h.hostBodies.length;
-  // a TradingView beep, which the recognizer hears as words; Silero hears no speech
+  // an alert beep, which the recognizer hears as words; Silero hears no speech
   await page.evaluate(() => { (window as any).__vadNoise = true; });
   await page.waitForTimeout(1_700);
   await page.evaluate(() => (window as any).__say("have your", true));

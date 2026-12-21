@@ -24,7 +24,7 @@ test('T-GRADLE-STRICT: reviewed metadata covers the complete closure', () => {
   assert.match(metadata, /<key-servers enabled="false"/);
   assert.doesNotMatch(metadata, /<trusted-artifact\b|<ignored-artifact\b|<trusted-key\b/);
   const artifacts = [...metadata.matchAll(/<artifact name="([^"]+)">([\s\S]*?)<\/artifact>/g)];
-  assert.equal(artifacts.length, 342, 'review the complete D102 closure when updating metadata');
+  assert.equal(artifacts.length, 348, 'review the complete D102 closure when updating metadata');
   for (const [, name, verification] of artifacts) {
     assert.match(verification, /<sha256 value="[a-f0-9]{64}"/, name);
   }
