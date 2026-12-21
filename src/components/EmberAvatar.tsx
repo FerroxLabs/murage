@@ -22,6 +22,7 @@
 import React, { useEffect, useId, useMemo, useRef } from 'react'
 import { runAvatar, prefersReducedMotion as osPrefersReducedMotion } from '../lib/avatar-ticker'
 import { trustedSvg, useSanitizerReady } from '../lib/trusted-html'
+import { MASCOT_PROP_ART, type MascotPropId, type MascotPropShape } from '../../shared/mascot-props'
 
 /* ------------------------------------------------------------------- shape */
 
@@ -2170,6 +2171,8 @@ export interface EmberAvatarProps {
   life?: boolean
   /** Silhouette to wear. Defaults to the baked-in SHAPE. */
   shape?: EmberSilhouette
+  /** H63: a prop worn on the face (shared/mascot-props.ts). Drawn at the face anchor, above the face, unclipped. */
+  prop?: MascotPropId | null
   gradient?: [string, string, string]
   eyeColor?: string
   title?: string | null
@@ -2207,6 +2210,7 @@ export const EmberAvatar = React.forwardRef<EmberAvatarHandle, EmberAvatarProps>
       sequenceName,
       life = true,
       shape = SHAPE,
+      prop = null,
       gradient = DEFAULT_GRADIENT,
       eyeColor = "#ffffff",
       title,
@@ -2673,6 +2677,11 @@ export const EmberAvatar = React.forwardRef<EmberAvatarHandle, EmberAvatarProps>
               )}
             </g>
           </g>
+          {prop && Object.hasOwn(MASCOT_PROP_ART, prop) && (
+            <g data-mascot-prop={prop} transform={anchorTransform(shape.anchor)}>
+              {MASCOT_PROP_ART[prop].map(propShape)}
+            </g>
+          )}
           </g>
           <g ref={glyphLayer} style={{ opacity: 0 }} />
           </g>
@@ -2689,6 +2698,19 @@ export const EmberAvatar = React.forwardRef<EmberAvatarHandle, EmberAvatarProps>
 )
 
 /* ----------------------------------------------------------------- helpers */
+
+function propShape(s: MascotPropShape, i: number) {
+  switch (s.kind) {
+    case 'circle':
+      return <circle key={i} cx={s.cx} cy={s.cy} r={s.r} fill={s.fill ?? 'none'} stroke={s.stroke} strokeWidth={s.strokeWidth} />
+    case 'rect':
+      return <rect key={i} x={s.x} y={s.y} width={s.width} height={s.height} rx={s.rx} fill={s.fill ?? 'none'} stroke={s.stroke} strokeWidth={s.strokeWidth} />
+    case 'polygon':
+      return <polygon key={i} points={s.points.map(p => p.join(',')).join(' ')} fill={s.fill ?? 'none'} stroke={s.stroke} strokeWidth={s.strokeWidth} strokeLinejoin="round" />
+    case 'polyline':
+      return <polyline key={i} points={s.points.map(p => p.join(',')).join(' ')} fill="none" stroke={s.stroke} strokeWidth={s.strokeWidth} strokeLinecap="round" strokeLinejoin="round" />
+  }
+}
 
 function displayed(e: { current: Ring[]; target: Ring[]; morph: number }): Ring[] {
   const m = clamp(e.morph, 0, 1)

@@ -90,6 +90,7 @@ export interface AdmissionInput {
   ownerOrigin: boolean;
   /** PF deviation from SPEC-P 5.3: an owner-issued assign approves its own card. */
   ownerApprovedCard?: boolean;
+  handoff?: boolean;
   audience: { ownerAudience: boolean; fingerprint: string; execution?: ExecutionAudience };
   now: number;
 }
@@ -113,6 +114,9 @@ export interface AdmissionClaim {
   readonly turnGeneration: string;
   readonly startedAt: number;
   readonly writerRoot?: WriterRoot;
+  /** An owner room turn that took the one reserved slot above the thread ceiling. */
+  readonly ownerSlot?: true;
+  readonly handoff?: true;
   release(): void;
 }
 
@@ -197,13 +201,14 @@ export function createWorkAdmission(deps: WorkAdmissionDeps): WorkAdmission {
     // 2. autonomy (budgets off forces it off, SPEC-P 14)
     const flags = deps.flags();
     if (flags.budgets && budgetGate === PLACEHOLDER_BUDGET_GATE) return refuse("budget_reached", "Project budgets are still starting.");
-    if (AUTONOMOUS_KINDS.has(input.kind) && !ownerReply && !input.closeSummary && (!flags.autonomy || !flags.budgets)) {
+    const autonomous = AUTONOMOUS_KINDS.has(input.kind) || input.handoff === true;
+    if (autonomous && !ownerReply && !input.closeSummary && (!flags.autonomy || !flags.budgets)) {
       return refuse("autonomy_off", "Projects work on their own is off");
     }
     // projects.autoWake off: results still post, but wake nobody (SPEC-P 14)
     if (input.kind === "wake" && !input.closeSummary && flags.autoWake === false) return refuse("autonomy_off", "Waking is off");
     // 3. project paused (and the goal dispatch gate, 5.3)
-    if (project?.isProject && AUTONOMOUS_KINDS.has(input.kind) && !ownerReply && !input.closeSummary) {
+    if (project?.isProject && autonomous && !ownerReply && !input.closeSummary) {
       const goalStopped = input.project?.goalId && (project.goalState === "paused" || project.goalState === "stopped" || project.goalState === "failed");
       const leadOff = (input.kind === "wake" || input.kind === "lead_turn") && !project.leadBotId;
       const boardOff = input.kind === "card_run" && !project.boardOn;
@@ -248,14 +253,18 @@ export function createWorkAdmission(deps: WorkAdmissionDeps): WorkAdmission {
     if (roomKind && (deps.speakingInRoom(input.botId) || live((claim) => claim.botId === input.botId && (claim.kind === "room_turn" || claim.kind === "wake" || claim.kind === "lead_turn")).length)) {
       return refuse("speaking_in_room", `${name(input.botId)} is answering in another room`);
     }
-    // 8. thread ceiling (owner first: one reserved slot above it) [AMB-6]
-    const held = live((claim) => claim.botId === input.botId && claim.kind !== "owner_direct");
+    // 8. thread ceiling (owner first: one reserved slot above it) [AMB-6]; the
+    // owner's own words in a room (hop 0, H60o) take the same one slot
+    const ownerSlot = (claim: AdmissionClaim) => claim.kind === "owner_direct" || claim.ownerSlot === true;
+    const held = live((claim) => claim.botId === input.botId && !ownerSlot(claim));
     const used = deps.directThreads(input.botId) + held.length;
+    let takesOwnerSlot = false;
     if (used >= deps.maxThreads) {
-      const reservedFree = !live((claim) => claim.botId === input.botId && claim.kind === "owner_direct").length;
-      if (!(ownerDirect && input.ownerOrigin && reservedFree && used < deps.maxThreads + 1)) {
+      const reservedFree = !live((claim) => claim.botId === input.botId && ownerSlot(claim)).length;
+      if (!((ownerDirect || input.kind === "room_turn") && input.ownerOrigin && reservedFree && used < deps.maxThreads + 1)) {
         return refuse("bot_thread_ceiling", `${name(input.botId)} is busy in another conversation`);
       }
+      takesOwnerSlot = input.kind === "room_turn";
     }
     // 9-11. card caps (coordinator kinds never take a card slot)
     let groupCards = 0;
@@ -268,7 +277,13 @@ export function createWorkAdmission(deps: WorkAdmissionDeps): WorkAdmission {
       if (input.kind === "card_run" && groupCards >= Math.max(1, project?.parallelCards ?? 1)) {
         return refuse("project_card_cap", "Waiting for a free slot");
       }
-      if (input.kind === "card_run" && live((claim) => claim.kind === "card_run").length >= deps.installCardCap) {
+    }
+    if (input.handoff || (input.kind === "card_run" && !reservation)) {
+      const groupLimit = Math.min(5, Math.max(1, project?.parallelCards ?? 1));
+      if (input.handoff && live((claim) => claim.handoff === true && claim.groupId === project?.groupId).length >= groupLimit) {
+        return refuse("project_card_cap", "Waiting for a free slot");
+      }
+      if (live((claim) => claim.handoff === true || claim.kind === "card_run").length >= deps.installCardCap) {
         return refuse("install_card_cap", "Waiting for a free slot");
       }
     }
@@ -305,6 +320,8 @@ export function createWorkAdmission(deps: WorkAdmissionDeps): WorkAdmission {
       turnGeneration,
       startedAt: input.now,
       ...(writerRoot ? { writerRoot } : {}),
+      ...(takesOwnerSlot ? { ownerSlot: true as const } : {}),
+      ...(input.handoff ? { handoff: true as const } : {}),
       release: () => {
         if (released) return;
         released = true;

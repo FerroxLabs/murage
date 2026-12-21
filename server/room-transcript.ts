@@ -16,6 +16,7 @@
 import { filterMemoryReplay, roomReplayWithheld } from "./memory/disclosures.ts";
 import type { MemoryAccess } from "./memory/policy.ts";
 import { database } from "./database.ts";
+import { forgottenForEngine } from "./forget-refs.ts";
 import { messageMadeWithMemory, forgottenMessageSources, replayExclusions, threadHoldsMemoryLines, type LineageAllowance } from "./memory/replay-lineage.ts";
 import { GROUP_CONTEXT_MESSAGES, withholdRoomReplies } from "./room-context.ts";
 import type { Message } from "./store.ts";
@@ -47,6 +48,9 @@ export type MessageById = (id: string) => Message | undefined;
  * `widen(lines)` reads the same rows for a wider window of text lines (room-turn-rows.ts): a filtered transcript that
  * drops lines asks for older ones until its window is full, or the room has no more. */
 export function roomTranscriptForTurn(allowance: LineageAllowance, threadId: string, messages: readonly Message[], ownerAudience: boolean, access: MemoryAccess, pinnedMessageId?: string, byId?: MessageById, widen?: (lines: number) => { rows: Message[] }): RoomTranscript {
+  // the lines a word Forget recorded are left out whole before any window is cut (forget-refs.ts, the one engine-input filter): a pin, a
+  // quoted line or a wider window reads them through the same filter
+  ({ messages, byId, widen } = withoutForgottenRoom(threadId, messages, byId, widen));
   if (!ownerAudience && widen) return widenedFilter(allowance, threadId, messages, access, widen);
   if (!ownerAudience) return boundedFilter(allowance, threadId, messages, access, pinnedMessageId, byId);
   const candidates = promptCandidates(messages, pinnedMessageId, GROUP_CONTEXT_MESSAGES, byId);
@@ -55,6 +59,18 @@ export function roomTranscriptForTurn(allowance: LineageAllowance, threadId: str
   const forgotten = forgottenReplies(threadId, candidates, withheld);
   for (const id of forgotten) checking.delete(id);
   return { messages: withholdRoomReplies(candidates, withheld, forgotten, checking), withheld, forgotten, checking, checked: new Set(candidates.map(m => m.id)) };
+}
+
+/** The room's rows, its by-id read and its widened read with every line a word Forget recorded left out. */
+function withoutForgottenRoom(threadId: string, messages: readonly Message[], byId?: MessageById, widen?: (lines: number) => { rows: Message[] }) {
+  const forgotten = forgottenForEngine(database(), threadId);
+  if (!forgotten.any) return { messages, byId, widen };
+  const kept = (row: Message) => !forgotten.message(row.id) && !forgotten.card(row.id);
+  return {
+    messages: messages.filter(kept),
+    byId: byId && ((id: string) => { const row = byId(id); return row && kept(row) ? row : undefined; }),
+    widen: widen && ((lines: number) => { const read = widen(lines); return { ...read, rows: read.rows.filter(kept) }; }),
+  };
 }
 
 /** The withheld lines whose own source the owner forgot (the owner's own lines too: 1.0.2 revoke-bounded r3). */
@@ -67,8 +83,12 @@ function forgottenReplies(threadId: string, messages: readonly Message[], withhe
  * with memory, and what the owner forgot since must not come back because
  * memory stopped: the content rule still applies, as a withheld line for the
  * owner's turn and as a dropped line for anyone else. A room that never used
- * memory (no receipt, no copy, no reply with output roots) is read as it is. */
+ * memory can still hold a line quoted by a memory saved in another chat. */
 export function roomTranscriptWithoutMemory(allowance: LineageAllowance, threadId: string, messages: readonly Message[], ownerAudience: boolean, pinnedMessageId?: string, unprovenInOwnerRoom = false, options: { byId?: MessageById; whole?: boolean; reader?: LineageReader } = {}): { messages: Message[]; withheld: Set<string>; forgotten: Set<string>; checking: Set<string>; checked: Set<string> } | undefined {
+  const room = withoutForgottenRoom(threadId, messages, options.byId);
+  // `undefined` below tells the caller to read its own rows as they are: never when the fence left a row out
+  const fenced = room.messages.length !== messages.length;
+  messages = room.messages; options = { ...options, byId: room.byId };
   // `whole`: a direct conversation's replay window, already bounded by the caller (botWindow); a room is cut to what a member prompt shows.
   const candidates = options.whole ? [...messages] : promptCandidates(messages, pinnedMessageId, GROUP_CONTEXT_MESSAGES, options.byId);
   // A thread with no receipt of its own may still hold replies built on
@@ -89,8 +109,11 @@ export function roomTranscriptWithoutMemory(allowance: LineageAllowance, threadI
   if (!database().prepare("SELECT 1 FROM memory_disclosures WHERE thread_id=? LIMIT 1").get(threadId) && !candidates.some(m => m.copyOf)
     && !threadHoldsMemoryLines(threadId)
     && !threadHasForgottenSource(threadId) && !unprovenDrop.size) {
-    if (!audDrop) return undefined;
-    return { messages: candidates.filter(m => !audDrop.has(m.id)), withheld: new Set(), forgotten: new Set(), checking: new Set(), checked: new Set(candidates.map(m => m.id)) };
+    // A sibling keeps the source alive without a tombstone. Drop its line from the engine window only.
+    const ids = candidates.map(m => m.id);
+    const forgotten = forgottenMessageSources(threadId, ids);
+    if (!audDrop && !forgotten.size && !fenced) return undefined;
+    return { messages: candidates.filter(m => !forgotten.has(m.id) && !audDrop?.has(m.id)), withheld: new Set(), forgotten: new Set(), checking: new Set(), checked: new Set(ids) };
   }
   const checking = new Set<string>();
   const withheld = replayExclusions(allowance, threadId, candidates, null, { failClosed: true, checking });
@@ -147,7 +170,9 @@ function promptCandidates(messages: readonly Message[], pinnedMessageId: string 
     if (found) { have.add(id); extras.push(found); }
   };
   fetch(pinnedMessageId);
+  // every quoted line, and the line it quotes in turn: a prompt can show a quoted line as a line of its own, with its own quote (q1026-roomreplay)
   for (const m of tail) fetch(m.replyToId);
+  for (let index = 0; index < extras.length; index++) fetch(extras[index]!.replyToId);
   return [...extras.sort((a, b) => a.at - b.at), ...tail];
 }
 

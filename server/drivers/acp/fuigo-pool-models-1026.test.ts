@@ -1,0 +1,168 @@
+// Copyright 2026 Ferrox Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// H99 SAFE SEQUENCE (2) (MAIN-RULING :23941): the pick counts as listed once it appeared in the session answer OR any
+// announcement since THIS PROCESS started. With the opt-in pool (MURAGE_ACP_POOL=1) a thread's second turn reuses the
+// process and its session without a new session answer; the first answer, which listed the pick, still counts, so that
+// turn neither waits for a model list nor is refused. Entry: FuigoAgentDriver sendTurn (the real ACP driver dispatch)
+// on a fake engine that lists the pick only in its session answer and never announces a list. Every value here is fake.
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+import { ensureDirs, NATIVE_DIR } from "../../config.ts";
+import type { ProviderDriver } from "../../contracts.ts";
+import { recordEvents } from "../../testing/events.ts";
+import { removeTempDirSync } from "../../testing/cleanup.ts";
+import { createAcpDriver, type AcpConfig } from "./core.ts";
+import { FuigoAgentDriver } from "./fuigo.ts";
+
+const cli = fileURLToPath(new URL("../../testing/fake-acp-cli.ts", import.meta.url));
+let home = "";
+beforeEach(() => { ensureDirs(); home = mkdtempSync(join(tmpdir(), "murage-fuigo-pool-models-")); process.env.MURAGE_ACP_POOL = "1"; });
+afterEach(() => { delete process.env.MURAGE_ACP_POOL; removeTempDirSync(home); });
+
+it.skipIf(process.platform === "win32")("W16 pooled process: the second turn on the pick runs at once on it (the first session answer listed it)", async () => {
+  const dump = join(home, "spawn.json");
+  const driver = FuigoAgentDriver as unknown as ProviderDriver<AcpConfig>;
+  const instance = await driver.create({ instanceId: "fuigo-pool-models", displayName: "Fuigo", enabled: true,
+    config: driver.decodeConfig({ cli }),
+    environment: { HOME: home, USERPROFILE: home, FAKE_ACP_MODE: "happy", FAKE_ACP_DUMP: dump, FAKE_ACP_MCP_READY: "1",
+      FAKE_ACP_SESSION_MODELS: "other-pick,fixture-pick", FUIGO_API_KEY: "sk-flux-fixture-only" } });
+  const recorder = recordEvents(instance.adapter);
+  try {
+    const first = await instance.adapter.sendTurn({ threadId: "pool-models", text: "one", cwd: home, model: "fixture-pick" });
+    expect(await recorder.until((e) => e.type === "turn.completed" && e.turnId === first.turnId, 15000)).toMatchObject({ ok: true });
+    const started = recorder.events.find((e) => e.type === "session.started" && e.turnId === first.turnId);
+    const cursor = started?.type === "session.started" ? started.sessionId : undefined;
+    expect(cursor).toEqual(expect.any(String));
+    expect(JSON.parse(readFileSync(`${dump}.setmodel.json`, "utf8"))).toEqual(["fixture-pick"]);
+    const startedAt = Date.now();
+    const second = await instance.adapter.sendTurn({ threadId: "pool-models", text: "two", cwd: home, model: "fixture-pick", resumeCursor: cursor });
+    const done = await recorder.until((e) => e.type === "turn.completed" && e.turnId === second.turnId, 30000);
+    const waited = Date.now() - startedAt;
+    const errors = recorder.events.filter((e) => e.type === "runtime.error" && e.turnId === second.turnId).map((e) => JSON.stringify(e));
+    const pool = recorder.events.filter((e) => e.turnId === second.turnId).map((e) => e.type);
+    console.log(`W16 second turn: ok=${(done as { ok?: boolean }).ok} waitedMs=${waited} setModel=${readFileSync(`${dump}.setmodel.json`, "utf8")} errors=${errors.join(" | ")} events=${pool.join(",")}`);
+    expect(errors, "the reused process's own session answer listed the pick: no refusal").toEqual([]);
+    expect(done).toMatchObject({ ok: true });
+    expect(waited, "no wait for a model list the process already gave").toBeLessThan(10000);
+    expect(JSON.parse(readFileSync(`${dump}.setmodel.json`, "utf8")), "SAFE SEQUENCE (7): one confirmed pin on a kept session").toEqual(["fixture-pick"]);
+  } finally { recorder.stop(); await instance.dispose(); }
+}, 60000);
+
+it.skipIf(process.platform === "win32").each([
+  ["W21 a kept engine remembers the pick announced while idle when it loads another session", "transfer"],
+  ["G23 a kept engine that changed its model must pin again", "changed"],
+  ["W24 a model change revokes a kept pin before prompt submission", "late"],
+  ["W25 an update following a fresh pin response in the same read revokes it", "fresh"],
+] as const)("%s", async (_name, scenario) => {
+  vi.stubEnv("MURAGE_ACP_CROSS_THREAD_SPARE", "1");
+  const transfer = scenario === "transfer";
+  const late = scenario === "late";
+  const fresh = scenario === "fresh";
+  const gate = join(home, "announce");
+  const tap = join(home, "catalog.mjs");
+  writeFileSync(tap, `#!${process.execPath}
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { createInterface } from "node:readline";
+const args = process.argv.slice(2);
+const pick = args[args.indexOf("-m") + 1];
+const child = spawn(process.execPath, [${JSON.stringify(cli)}, ...args], { stdio: ["pipe", "pipe", "inherit"] });
+child.on("exit", (code) => process.exit(code ?? 1));
+const send = (frame) => process.stdout.write(JSON.stringify(frame) + "\\n");
+let load, pin, prompt, session;
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "session/load") load = msg.id;
+  if (msg.method === "session/set_model") pin = msg.id;
+  if (msg.method === "session/prompt") prompt = msg.params.sessionId;
+  child.stdin.write(line + "\\n");
+});
+createInterface({ input: child.stdout }).on("line", (line) => {
+  let msg;
+  try { msg = JSON.parse(line); } catch { process.stdout.write(line + "\\n"); return; }
+  if (typeof msg.result?.sessionId === "string") session = msg.result.sessionId;
+  if (load !== undefined && msg.id === load && msg.result) msg.result.models = { currentModelId: pick, availableModels: [] };
+  if (${fresh} && pin !== undefined && msg.id === pin && msg.result?._meta) {
+    const change = { jsonrpc: "2.0", method: "session/update", params: { sessionId: session, update: { sessionUpdate: "model_changed", model_id: "other-pick" } } };
+    process.stdout.write(JSON.stringify(msg) + "\\n" + JSON.stringify(change) + "\\n");
+    return;
+  }
+  if (${scenario === "changed"} && prompt && typeof msg.result?.stopReason === "string") {
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: prompt, update: { sessionUpdate: "model_changed", model_id: "other-pick" } } });
+  }
+  send(msg);
+});
+const timer = setInterval(() => {
+  if (!existsSync(${JSON.stringify(gate)})) return;
+  clearInterval(timer);
+  if (${late}) {
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: prompt, update: { sessionUpdate: "model_changed", model_id: "other-pick" } } });
+  } else for (const id of [pick, "later-partial-pick"]) {
+    send({ jsonrpc: "2.0", method: "_fuigo/models/update", params: { models: [id] } });
+  }
+}, 10);
+timer.unref();
+`, { mode: 0o755 });
+
+  const trace = (id: string) => readFileSync(join(NATIVE_DIR, `${id}.ndjson`), "utf8");
+  const outbound = (id: string) => trace(id).trim().split("\n").map((line) => JSON.parse(line))
+    .filter((entry) => entry.dir === "out" && entry.source === "fuigo.acp" && entry.msg?.jsonrpc === "2.0");
+  const driver = late || fresh ? createAcpDriver({
+    driverKind: "fuigoAgent", displayName: "Fuigo", nativeSource: "fuigo.acp", defaultCli: tap, loginNote: "Fixture",
+    models: { default: "fixture-pick", options: [{ id: "fixture-pick", label: "Fixture" }] },
+    fluxReach: () => "elsewhere", isAuthenticated: () => true, pickAuthMethod: () => null, authFailure: "continue",
+    spawnArgs: (_config, turn) => ["agent", "--no-leader", "-m", turn.model!, "stdio"],
+    pooledSessions: true,
+    async configureSession({ request, sessionId, turn }) {
+      const { _meta } = await request("session/set_model", { sessionId, modelId: turn.model });
+      if (_meta?.model !== turn.model) throw new Error("The fixture could not pin the requested model.");
+      return _meta.model;
+    },
+    prePrompt: { notice: () => undefined, refusal: "The fixture model change did not arrive.", async apply({ turn }) {
+      if (!fresh && turn.text !== "reply-two") return;
+      if (late) writeFileSync(gate, "");
+      await vi.waitFor(() => expect(trace(turn.threadId)).toContain('"sessionUpdate":"model_changed"'), { timeout: 5000 });
+    } },
+  }) : FuigoAgentDriver as unknown as ProviderDriver<AcpConfig>;
+  const instance = await driver.create({ instanceId: "fuigo-catalog-spare", displayName: "Fuigo", enabled: true,
+    config: driver.decodeConfig({ cli: tap }),
+    environment: { HOME: home, USERPROFILE: home, FUIGO_API_BASE_URL: "http://127.0.0.1:9/v1", FAKE_ACP_MODE: "happy", FAKE_ACP_MCP_READY: "1",
+      FAKE_ACP_NAMED_UPDATES: "1" } });
+  const recorder = recordEvents(instance.adapter);
+  try {
+    const turn = { text: "reply", cwd: home, model: late || fresh ? "fixture-pick" : "ollama::fixture-model" };
+    const donor = `catalog-${scenario}`;
+    const recipient = transfer ? "catalog-recipient" : donor;
+    const first = await instance.adapter.sendTurn({ ...turn, threadId: donor });
+    const firstDone = await recorder.until((e) => e.type === "turn.completed" && e.turnId === first.turnId, 15_000);
+    expect(firstDone).toMatchObject({ ok: !fresh });
+    if (fresh) {
+      expect(recorder.events.find((event) => event.type === "runtime.error" && event.turnId === first.turnId))
+        .toMatchObject({ message: expect.stringContaining("changed model before the prompt") });
+      expect(outbound(donor).find((entry) => entry.msg.method === "session/prompt")).toBeUndefined();
+      return;
+    }
+    await vi.waitFor(() => expect(trace(donor)).toContain('"acpPool":"park"'), { timeout: 5000 });
+    if (transfer) {
+      writeFileSync(gate, "");
+      await vi.waitFor(() => {
+        const parked = trace(donor).split('"acpPool":"park"')[1];
+        expect(parked?.match(/"dir":"in","source":"fuigo\.acp","msg":\{"jsonrpc":"2\.0"\}/g)).toHaveLength(2);
+      }, { timeout: 5000 });
+    }
+    const second = await instance.adapter.sendTurn({ ...turn, text: "reply-two", threadId: recipient, resumeCursor: transfer ? "fixture-session" : "fake-acp-session" });
+    const done = await recorder.until((e) => e.type === "turn.completed" && e.turnId === second.turnId, 30_000);
+    expect(trace(recipient)).toContain(transfer ? '"crossThread":true' : '"acpPool":"reuse"');
+    expect(done).toMatchObject({ ok: !late });
+    const sent = outbound(recipient);
+    expect(sent.filter((entry) => entry.msg.method === "session/set_model")).toHaveLength(scenario === "changed" ? 2 : 1);
+    expect(sent.filter((entry) => entry.msg.method === "session/prompt")).toHaveLength(scenario === "changed" ? 2 : 1);
+    if (late) expect(recorder.events.find((event) => event.type === "runtime.error" && event.turnId === second.turnId))
+      .toMatchObject({ message: expect.stringContaining("changed model before the prompt") });
+  } finally { recorder.stop(); await instance.dispose(); vi.unstubAllEnvs(); }
+}, 60_000);

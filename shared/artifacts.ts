@@ -10,7 +10,7 @@ export interface Artifact {
   savedState: "available" | "missing" | "unavailable";
   sourceConversationAvailable: boolean;
 }
-export interface ArtifactQuery { query?: string; botId?: string; threadId?: string; kind?: ArtifactKind; since?: number; until?: number; page?: number; pageSize?: number }
+export interface ArtifactQuery { head?: boolean; query?: string; botId?: string; threadId?: string; kind?: ArtifactKind; since?: number; until?: number; page?: number; pageSize?: number }
 export interface ArtifactPage { items: Artifact[]; total: number; page: number; pageSize: number }
-export interface ArtifactPreview { artifact: Artifact; mode: "html" | "text" | "image" | "download"; content?: string }
+export interface ArtifactPreview { artifact: Artifact; mode: "html" | "text" | "image" | "download"; content?: string; lines?: string[]; more?: boolean }
 export interface ArtifactRegistration { botId: string; threadId: string; relativePath: string; name?: string }

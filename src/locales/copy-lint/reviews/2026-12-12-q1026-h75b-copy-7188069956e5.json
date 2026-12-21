@@ -1,0 +1,135 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "sol",
+    "account": "gpt-6.1-sol read-only, codex acct2 and acct6"
+  },
+  "author": "q1026-copypass-r8",
+  "date": "2026-12-12",
+  "base": "46c85aff97723675c4851fc61e9aca2a4bbc62bd",
+  "scope": "H75b COPY, three approved messages in the eight shipped languages",
+  "strings": {
+    "en:err.calm.offline": {
+      "text": "No connection right now. Try again when you're back online.",
+      "en": "No connection right now. Try again when you're back online.",
+      "verdict": "pass"
+    },
+    "en:err.calm.noAnswer": {
+      "text": "Couldn't reach Murage over this connection. Try again in a moment.",
+      "en": "Couldn't reach Murage over this connection. Try again in a moment.",
+      "verdict": "pass"
+    },
+    "en:err.calm.writeDropped": {
+      "text": "The connection dropped before Murage answered. Check whether it went through before you try again.",
+      "en": "The connection dropped before Murage answered. Check whether it went through before you try again.",
+      "verdict": "pass"
+    },
+    "de:err.calm.offline": {
+      "text": "Im Moment besteht keine Verbindung. Versuche es erneut, sobald du wieder online bist.",
+      "en": "No connection right now. Try again when you're back online.",
+      "verdict": "pass"
+    },
+    "de:err.calm.noAnswer": {
+      "text": "Murage war über diese Verbindung nicht erreichbar. Versuche es gleich noch einmal.",
+      "en": "Couldn't reach Murage over this connection. Try again in a moment.",
+      "verdict": "pass"
+    },
+    "de:err.calm.writeDropped": {
+      "text": "Die Verbindung wurde unterbrochen, bevor Murage antworten konnte. Prüfe vor einem neuen Versuch, ob deine Aktion ausgeführt wurde.",
+      "en": "The connection dropped before Murage answered. Check whether it went through before you try again.",
+      "verdict": "pass"
+    },
+    "es:err.calm.offline": {
+      "text": "No hay conexión en este momento. Inténtalo de nuevo cuando vuelvas a estar en línea.",
+      "en": "No connection right now. Try again when you're back online.",
+      "verdict": "pass"
+    },
+    "es:err.calm.noAnswer": {
+      "text": "No se pudo contactar con Murage a través de esta conexión. Inténtalo de nuevo en un momento.",
+      "en": "Couldn't reach Murage over this connection. Try again in a moment.",
+      "verdict": "pass"
+    },
+    "es:err.calm.writeDropped": {
+      "text": "La conexión se interrumpió antes de que Murage respondiera. Comprueba si tu solicitud se completó antes de volver a intentarlo.",
+      "en": "The connection dropped before Murage answered. Check whether it went through before you try again.",
+      "verdict": "pass"
+    },
+    "fr:err.calm.offline": {
+      "text": "Tu es hors ligne pour le moment. Réessaie quand tu seras de nouveau en ligne.",
+      "en": "No connection right now. Try again when you're back online.",
+      "verdict": "pass"
+    },
+    "fr:err.calm.noAnswer": {
+      "text": "Impossible de joindre Murage avec cette connexion. Réessaie dans un instant.",
+      "en": "Couldn't reach Murage over this connection. Try again in a moment.",
+      "verdict": "pass"
+    },
+    "fr:err.calm.writeDropped": {
+      "text": "La connexion a été interrompue avant que Murage réponde. Vérifie si ta demande a été prise en compte avant de réessayer.",
+      "en": "The connection dropped before Murage answered. Check whether it went through before you try again.",
+      "verdict": "pass"
+    },
+    "hi:err.calm.offline": {
+      "text": "अभी इंटरनेट कनेक्शन नहीं है। फिर से ऑनलाइन होने पर दोबारा कोशिश करें।",
+      "en": "No connection right now. Try again when you're back online.",
+      "verdict": "pass"
+    },
+    "hi:err.calm.noAnswer": {
+      "text": "इस कनेक्शन पर Murage से संपर्क नहीं हो सका। थोड़ी देर बाद फिर कोशिश करें।",
+      "en": "Couldn't reach Murage over this connection. Try again in a moment.",
+      "verdict": "pass"
+    },
+    "hi:err.calm.writeDropped": {
+      "text": "Murage का जवाब आने से पहले कनेक्शन टूट गया। दोबारा कोशिश करने से पहले देख लें कि आपका अनुरोध पूरा हुआ या नहीं।",
+      "en": "The connection dropped before Murage answered. Check whether it went through before you try again.",
+      "verdict": "pass"
+    },
+    "ja:err.calm.offline": {
+      "text": "現在、接続できません。オンラインに戻ってから、もう一度お試しください。",
+      "en": "No connection right now. Try again when you're back online.",
+      "verdict": "pass"
+    },
+    "ja:err.calm.noAnswer": {
+      "text": "この接続ではMurageにアクセスできませんでした。少し待ってから、もう一度お試しください。",
+      "en": "Couldn't reach Murage over this connection. Try again in a moment.",
+      "verdict": "pass"
+    },
+    "ja:err.calm.writeDropped": {
+      "text": "Murageから応答がある前に接続が切れました。もう一度試す前に、操作が反映されたか確認してください。",
+      "en": "The connection dropped before Murage answered. Check whether it went through before you try again.",
+      "verdict": "pass"
+    },
+    "pt-br:err.calm.offline": {
+      "text": "Sem conexão no momento. Tente novamente quando voltar a ficar online.",
+      "en": "No connection right now. Try again when you're back online.",
+      "verdict": "pass"
+    },
+    "pt-br:err.calm.noAnswer": {
+      "text": "Não foi possível acessar o Murage por esta conexão. Tente novamente daqui a pouco.",
+      "en": "Couldn't reach Murage over this connection. Try again in a moment.",
+      "verdict": "pass"
+    },
+    "pt-br:err.calm.writeDropped": {
+      "text": "A conexão caiu antes de o Murage responder. Antes de tentar novamente, confira se a solicitação foi concluída.",
+      "en": "The connection dropped before Murage answered. Check whether it went through before you try again.",
+      "verdict": "pass"
+    },
+    "zh:err.calm.offline": {
+      "text": "目前没有网络连接。请在恢复联网后重试。",
+      "en": "No connection right now. Try again when you're back online.",
+      "verdict": "pass"
+    },
+    "zh:err.calm.noAnswer": {
+      "text": "无法通过当前的网络连接访问 Murage。请稍后重试。",
+      "en": "Couldn't reach Murage over this connection. Try again in a moment.",
+      "verdict": "pass"
+    },
+    "zh:err.calm.writeDropped": {
+      "text": "Murage 还没响应，连接就断开了。重试前，请先确认刚才的操作是否已生效。",
+      "en": "The connection dropped before Murage answered. Check whether it went through before you try again.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

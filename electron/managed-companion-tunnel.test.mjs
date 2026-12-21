@@ -1,3 +1,4 @@
+import { execFile, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
@@ -14,6 +15,11 @@ import {
   withManagedCompanionTunnelAccess,
   withoutManagedCompanionTunnelAccess,
 } from "./managed-companion-tunnel.mjs";
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal();
+  return { ...actual, execFile: vi.fn(actual.execFile) };
+});
 
 const TOKEN = `eyJ${"a".repeat(120)}=`;
 const ENDPOINT = "https://c-installation.murage.ai";
@@ -64,6 +70,23 @@ function fakeChild(pid = 4242) {
   return child;
 }
 
+// A guardian whose stdout carries connector reports and closes on exit.
+function reportingChild(pid, chunks) {
+  const child = fakeChild(pid);
+  const stdout = new EventEmitter();
+  // The manager sets the encoding just before it listens: report after that.
+  stdout.setEncoding = () => queueMicrotask(() => {
+    for (const chunk of chunks) stdout.emit("data", chunk);
+  });
+  stdout.closed = false;
+  child.stdout = stdout;
+  child.once("exit", () => queueMicrotask(() => {
+    stdout.closed = true;
+    stdout.emit("close");
+  }));
+  return child;
+}
+
 function healthyResponse() {
   return {
     ok: true,
@@ -72,6 +95,9 @@ function healthyResponse() {
 }
 
 afterEach(() => {
+  vi.mocked(execFile).mockReset();
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   vi.useRealTimers();
   for (const directory of temporaryDirectories.splice(0)) {
     fs.rmSync(directory, { recursive: true, force: true });
@@ -379,4 +405,311 @@ describe("managed connector lifecycle", () => {
     expect(fs.existsSync(live)).toBe(true);
     expect(fs.existsSync(unrelated)).toBe(true);
   });
+});
+
+describe("H216 connector exit proof", () => {
+  const access = { endpoint: ENDPOINT, token: TOKEN, originTarget: ORIGIN_TARGET };
+  const tunnel = (overrides) => createManagedCompanionTunnel({
+    binaryPath: BINARY,
+    guardianEntry: GUARDIAN,
+    runtimeExecutable: RUNTIME,
+    runtimeRoot: path.join(temporaryDirectory(), "runtime"),
+    fetchImpl: vi.fn(async () => healthyResponse()),
+    stopGraceMs: 50,
+    ...overrides,
+  });
+
+  it("reads only complete newline-terminated reports, so a split write is never PID 1", async () => {
+    // "connector 1" + "999999999\n" is one report of a PID that is not running.
+    const child = reportingChild(4242, ["connector 1", "999999999\n"]);
+    const manager = tunnel({ spawnProcess: vi.fn(() => child) });
+    await expect(manager.start(access)).resolves.toMatchObject({ status: "ready" });
+    await manager.stop();
+    await vi.waitFor(() => expect(manager.getStatus().status).toBe("stopped"));
+  });
+
+  it("keeps a reported live PID running even when the report arrives in pieces", async () => {
+    const child = reportingChild(4242, ["conn", `ector ${process.pid}`, "\n"]);
+    const manager = tunnel({ spawnProcess: vi.fn(() => child) });
+    await manager.start(access);
+    await expect(manager.stop()).resolves.toMatchObject({ status: "stopping" });
+  });
+
+  it("on Windows the guardian's exit proves the connector gone when no PID was reported: cloudflared shares its kill-on-close job", async () => {
+    const children = [fakeChild(4242), fakeChild(4343)];
+    const spawnProcess = vi.fn(() => children[spawnProcess.mock.calls.length - 1]);
+    const manager = tunnel({ platform: "win32", spawnProcess });
+    await manager.start(access);
+    await expect(manager.stop()).resolves.toMatchObject({ status: "stopped" });
+    expect(children[0].kill).not.toHaveBeenCalled();
+    await expect(manager.start(access)).resolves.toMatchObject({ status: "ready" });
+    expect(spawnProcess).toHaveBeenCalledTimes(2);
+  });
+
+  it("on Windows a reported connector PID that is gone proves the exit", async () => {
+    const child = reportingChild(4242, ["connector 1999999999\n"]);
+    const manager = tunnel({ platform: "win32", spawnProcess: vi.fn(() => child) });
+    await manager.start(access);
+    await expect(manager.stop()).resolves.toMatchObject({ status: "stopped" });
+  });
+
+  it("asks the owner to restart once a connector stays unproven past the bound, and never starts a second one", async () => {
+    const child = reportingChild(4242, [`connector ${process.pid}\n`]);
+    const spawnProcess = vi.fn(() => child);
+    const manager = tunnel({ spawnProcess, exitProofLimitMs: 0 });
+    await manager.start(access);
+    await expect(manager.stop()).resolves.toMatchObject({
+      status: "stopping",
+      restartRequired: true,
+      error: "Restart Murage to finish turning off phone access.",
+    });
+    await expect(manager.start(access)).resolves.toMatchObject({ status: "stopping", restartRequired: true });
+    expect(spawnProcess).toHaveBeenCalledOnce();
+  });
+});
+
+// macOS and Linux only: on Windows a connector cannot outlive its guardian.
+describe.skipIf(process.platform === "win32")("H216 connector record across launches", () => {
+  const access = { endpoint: ENDPOINT, token: TOKEN, originTarget: ORIGIN_TARGET, issuer: "https://cp.example.test" };
+  const tunnel = (runtimeRoot, overrides) => createManagedCompanionTunnel({
+    binaryPath: BINARY,
+    guardianEntry: GUARDIAN,
+    runtimeExecutable: RUNTIME,
+    runtimeRoot,
+    fetchImpl: vi.fn(async () => healthyResponse()),
+    stopGraceMs: 50,
+    ...overrides,
+  });
+  const recordOf = (runtimeRoot) => `${runtimeRoot}.connector.json`;
+  const linuxBoot = "00000000-0000-4000-8000-000000000001";
+  const connectorPid = 1999999999;
+  const ticks = "12345";
+  const macBoot = "00000000-0000-4000-8000-0000000000a1";
+  const utcStart = "Wed Dec  2 12:34:56 2026";
+
+  function writeConnectorRecord(runtimeRoot, pid, created) {
+    fs.writeFileSync(recordOf(runtimeRoot), JSON.stringify({
+      version: 1,
+      issuer: null,
+      guardian: { pid: 1999999997, startedAtMs: Date.now() },
+      connector: { pid, created },
+    }));
+  }
+
+  function mockLinuxProcess(boot = { id: linuxBoot }) {
+    const readFileSync = fs.readFileSync;
+    return vi.spyOn(fs, "readFileSync").mockImplementation((file, ...args) => {
+      if (file === "/proc/sys/kernel/random/boot_id") {
+        if (boot.id === null) throw new Error("boot ID unavailable");
+        return `${boot.id}\n`;
+      }
+      if (file === `/proc/${connectorPid}/stat`) {
+        return `${connectorPid} (fixture) S ${"0 ".repeat(18)}${ticks} 0\n`;
+      }
+      return readFileSync(file, ...args);
+    });
+  }
+
+  function mockConnectorAlive() {
+    vi.useFakeTimers();
+    return vi.spyOn(process, "kill").mockImplementation(() => true);
+  }
+
+  function mockMacProcess(boot = { id: macBoot }, psAvailable = true) {
+    vi.mocked(execFile).mockImplementation((file, _args, options, done) => {
+      if (file === "/usr/sbin/sysctl") {
+        done(boot.id === null ? new Error("boot ID unavailable") : null, `${boot.id?.toUpperCase() ?? ""}\n`);
+        return;
+      }
+      const zone = options.env?.TZ ?? process.env.TZ;
+      const startedAt = zone === "UTC" ? utcStart : zone === "Pacific/Honolulu"
+        ? "Wed Dec  2 02:34:56 2026"
+        : "Wed Dec  2 07:34:56 2026";
+      done(psAvailable ? null : new Error("creation time unavailable"), `${startedAt}\n`);
+    });
+  }
+
+  async function captureMacRecord(runtimeRoot) {
+    const manager = tunnel(runtimeRoot, {
+      platform: "darwin",
+      spawnProcess: vi.fn(() => reportingChild(4242, [`connector ${connectorPid}\n`])),
+    });
+    await manager.start(access);
+    return JSON.parse(fs.readFileSync(recordOf(runtimeRoot), "utf8")).connector;
+  }
+
+  it("on Linux a connector from another boot is gone even when PID and start ticks match", async () => {
+    const runtimeRoot = path.join(temporaryDirectory(), "runtime");
+    const boot = { id: linuxBoot };
+    const readFile = mockLinuxProcess(boot);
+    const kill = mockConnectorAlive();
+    const first = tunnel(runtimeRoot, {
+      platform: "linux",
+      spawnProcess: vi.fn(() => reportingChild(4242, [`connector ${connectorPid}\n`])),
+    });
+    await first.start(access);
+    const record = JSON.parse(fs.readFileSync(recordOf(runtimeRoot), "utf8"));
+    boot.id = "00000000-0000-4000-8000-000000000002";
+    kill.mockClear();
+    readFile.mockClear();
+    const next = tunnel(runtimeRoot, { platform: "linux", spawnProcess: vi.fn(() => fakeChild(4343)) });
+    const stopped = await next.stop();
+
+    expect(kill).not.toHaveBeenCalledWith(connectorPid, "SIGKILL");
+    expect(stopped.status).toBe("stopped");
+    expect(fs.existsSync(recordOf(runtimeRoot))).toBe(false);
+    expect(kill).not.toHaveBeenCalled();
+    expect(readFile).not.toHaveBeenCalledWith(`/proc/${connectorPid}/stat`, "utf8");
+    expect(record.connector).toEqual({ pid: connectorPid, created: `${linuxBoot}:${ticks}` });
+  });
+
+  it.each([
+    ["legacy ticks", ticks, linuxBoot],
+    ["an unavailable boot ID", `${linuxBoot}:${ticks}`, null],
+  ])("on Linux never ends a live PID with %s", async (_label, created, bootId) => {
+    const runtimeRoot = path.join(temporaryDirectory(), "runtime");
+    writeConnectorRecord(runtimeRoot, connectorPid, created);
+    mockLinuxProcess({ id: bootId });
+    const kill = mockConnectorAlive();
+    const spawnProcess = vi.fn(() => fakeChild(4343));
+    const manager = tunnel(runtimeRoot, { platform: "linux", spawnProcess, exitProofLimitMs: 0 });
+
+    expect(await manager.start(access)).toMatchObject({ status: "stopping", restartRequired: true });
+    expect(kill).not.toHaveBeenCalled();
+    expect(spawnProcess).not.toHaveBeenCalled();
+  });
+
+  it("on macOS a timezone change still identifies the same connector as ours", async () => {
+    const runtimeRoot = path.join(temporaryDirectory(), "runtime");
+    mockMacProcess();
+    const kill = mockConnectorAlive();
+    vi.stubEnv("TZ", "Pacific/Honolulu");
+    const record = await captureMacRecord(runtimeRoot);
+    vi.stubEnv("TZ", "America/New_York");
+    vi.stubEnv("LC_ALL", "fr_FR.UTF-8");
+    const next = tunnel(runtimeRoot, { platform: "darwin" });
+    await next.stop();
+
+    expect(kill).toHaveBeenCalledWith(connectorPid, "SIGKILL");
+    expect(record).toEqual({ pid: connectorPid, created: `${macBoot}:${utcStart}` });
+    expect(execFile).toHaveBeenCalledWith("/bin/ps", ["-o", "lstart=", "-p", String(connectorPid)],
+      expect.objectContaining({ env: expect.objectContaining({ TZ: "UTC", LC_ALL: "C", PATH: process.env.PATH }) }),
+      expect.any(Function));
+  });
+
+  it("on macOS a connector from another boot is gone even when PID and start time match", async () => {
+    const runtimeRoot = path.join(temporaryDirectory(), "runtime");
+    const boot = { id: macBoot };
+    mockMacProcess(boot);
+    const kill = mockConnectorAlive();
+    await captureMacRecord(runtimeRoot);
+    boot.id = "00000000-0000-4000-8000-0000000000a2";
+    kill.mockClear();
+    vi.mocked(execFile).mockClear();
+    const next = tunnel(runtimeRoot, { platform: "darwin" });
+    const stopped = await next.stop();
+
+    expect(kill).not.toHaveBeenCalledWith(connectorPid, "SIGKILL");
+    expect(stopped.status).toBe("stopped");
+    expect(fs.existsSync(recordOf(runtimeRoot))).toBe(false);
+    expect(kill).not.toHaveBeenCalled();
+    expect(execFile).toHaveBeenCalledExactlyOnceWith("/usr/sbin/sysctl", ["-n", "kern.bootsessionuuid"],
+      expect.any(Object), expect.any(Function));
+  });
+
+  it.each([
+    ["a legacy start time", utcStart, macBoot, true],
+    ["an unavailable boot ID", `${macBoot}:${utcStart}`, null, true],
+    ["an unavailable start time", `${macBoot}:${utcStart}`, macBoot, false],
+  ])("on macOS never ends a live PID with %s", async (_label, created, bootId, psAvailable) => {
+    const runtimeRoot = path.join(temporaryDirectory(), "runtime");
+    vi.stubEnv("TZ", "UTC");
+    mockMacProcess({ id: bootId }, psAvailable);
+    const kill = mockConnectorAlive();
+    const spawnProcess = vi.fn(() => fakeChild(4343));
+    writeConnectorRecord(runtimeRoot, connectorPid, created);
+    const manager = tunnel(runtimeRoot, { platform: "darwin", spawnProcess, exitProofLimitMs: 0 });
+
+    expect(kill).not.toHaveBeenCalledWith(connectorPid, "SIGKILL");
+    expect(await manager.start(access)).toMatchObject({ status: "stopping", restartRequired: true });
+    expect(kill).not.toHaveBeenCalledWith(connectorPid, "SIGKILL");
+    if (created === utcStart || bootId === null) expect(kill).not.toHaveBeenCalled();
+    expect(spawnProcess).not.toHaveBeenCalled();
+  });
+
+  it("records the guardian, its connector and the issuer beside the runtime folder, never a secret, and removes it once the exit is proven", async () => {
+    const runtimeRoot = path.join(temporaryDirectory(), "runtime");
+    const child = reportingChild(4242, ["connector 1999999999\n"]);
+    const manager = tunnel(runtimeRoot, { spawnProcess: vi.fn(() => child), processCreatedAt: async () => "C1" });
+    await manager.start(access);
+    await vi.waitFor(() => expect(JSON.parse(fs.readFileSync(recordOf(runtimeRoot), "utf8"))).toMatchObject({
+      version: 1,
+      issuer: "https://cp.example.test",
+      guardian: { pid: 4242 },
+      connector: { pid: 1999999999, created: "C1" },
+    }));
+    expect(fs.readFileSync(recordOf(runtimeRoot), "utf8")).not.toContain(TOKEN);
+    await expect(manager.stop()).resolves.toMatchObject({ status: "stopped" });
+    expect(fs.existsSync(recordOf(runtimeRoot))).toBe(false);
+  });
+
+  it("a fresh launch ends the previous launch's own connector, matched by PID and creation time, before it starts one", async () => {
+    const runtimeRoot = path.join(temporaryDirectory(), "runtime");
+    const orphan = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+    await new Promise((resolve) => orphan.once("spawn", resolve));
+    const orphanExit = new Promise((resolve) => orphan.once("exit", resolve));
+    mockLinuxProcess();
+    const created = `${linuxBoot}:12345`;
+    writeConnectorRecord(runtimeRoot, orphan.pid, created);
+    const spawnProcess = vi.fn(() => fakeChild(4343));
+    const manager = tunnel(runtimeRoot, {
+      spawnProcess,
+      platform: "linux",
+      processCreatedAt: async (pid) => (pid === orphan.pid ? created : null),
+    });
+    const started = manager.start(access);
+    await orphanExit;
+    await expect(started).resolves.toBeDefined();
+    await vi.waitFor(() => expect(manager.getStatus().status).toBe("ready"), { timeout: 5_000 });
+    expect(spawnProcess).toHaveBeenCalledOnce();
+  }, 10_000);
+
+  it("never ends a process whose PID matches but whose creation time does not", async () => {
+    const runtimeRoot = path.join(temporaryDirectory(), "runtime");
+    const other = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+    await new Promise((resolve) => other.once("spawn", resolve));
+    try {
+      mockLinuxProcess();
+      writeConnectorRecord(runtimeRoot, other.pid, `${linuxBoot}:12344`);
+      const manager = tunnel(runtimeRoot, {
+        spawnProcess: vi.fn(() => fakeChild(4343)),
+        platform: "linux",
+        processCreatedAt: async () => `${linuxBoot}:${ticks}`,
+      });
+      await expect(manager.start(access)).resolves.toMatchObject({ status: "ready" });
+      expect(other.exitCode).toBeNull();
+      expect(other.signalCode).toBeNull();
+    } finally {
+      other.kill("SIGKILL");
+    }
+  });
+
+  it.each([
+    ["corrupt", "{not json"],
+    ["an older format", JSON.stringify({ guardian: 4242 })],
+  ])("a %s record starts nothing and, after the bound, asks for a restart and is dropped", async (_label, text) => {
+    const runtimeRoot = path.join(temporaryDirectory(), "runtime");
+    fs.mkdirSync(path.dirname(runtimeRoot), { recursive: true });
+    fs.writeFileSync(recordOf(runtimeRoot), text);
+    const spawnProcess = vi.fn(() => fakeChild(4343));
+    const manager = tunnel(runtimeRoot, { spawnProcess, exitProofLimitMs: 300 });
+    await expect(manager.start(access)).resolves.toMatchObject({ status: "stopping" });
+    await vi.waitFor(() => expect(manager.getStatus()).toMatchObject({
+      status: "stopping",
+      restartRequired: true,
+      error: "Restart Murage to finish turning off phone access.",
+    }), { timeout: 5_000 });
+    expect(fs.existsSync(recordOf(runtimeRoot))).toBe(false);
+    expect(spawnProcess).not.toHaveBeenCalled();
+  }, 10_000);
 });

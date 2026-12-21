@@ -509,7 +509,7 @@ export function QuestionCard({
       onSendAsMessage={(answers, text) => {
         setBusy(true);
         setError(null);
-        dispatch({ type: "sendQuestionAsMessage", botId, groupId, threadId, requestId, displayAction: questionDisplayAction(card, message.id, answers, true), text, answers, ...(card.answerAsSend ? { answerAsSend: true } : {}), onError: failed });
+        dispatch({ type: "sendQuestionAsMessage", botId, groupId, threadId, requestId, displayAction: questionDisplayAction(card, message.id, answers, true), text, answers, onError: failed });
       }}
     />
   );

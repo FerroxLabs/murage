@@ -12,7 +12,7 @@ import {BrowserExtensionSites} from '../../server/browser-extension-sites.ts';
 import {BrowserExtensionApprovals} from '../../server/browser-extension-approvals.ts';
 import {removeTempDir} from '../../server/testing/cleanup.ts';
 import {attachFixtureExtension,fixtureExtensionEngine} from './browser-fixture.mjs';
-it('the selected fixture profile executes through the real browser service with its saved Never rule intact',async()=>{
+it('the selected fixture profile executes and then enforces the saved Never rule through the real browser service',async()=>{
  const root=mkdtempSync(join(tmpdir(),'nolim-live-browser-'));let broker,service,hits=0;
  const site=createServer((_req,res)=>{hits++;res.end('Fixture service page');});
  await new Promise(resolve=>site.listen(0,'127.0.0.1',resolve));
@@ -22,7 +22,7 @@ it('the selected fixture profile executes through the real browser service with 
   store.patchBot(bot.id,{autoApprove:true,fullAccess:true,noLimits:true,permissionExplicit:true});
   const authority=serviceDecisionFixture(store,{botId:bot.id,threadId:bot.threadId,generation:'fixture-generation'},()=> 'unlimited');
   const approvals=new BrowserExtensionApprovals({store,broadcast(){},authorityFor:()=>authority});
-  const sites=new BrowserExtensionSites(join(root,'sites.json'));sites.set(bot.id,'default',origin,'never');
+  const sites=new BrowserExtensionSites(join(root,'sites.json'));
   const directory=join(root,'native');mkdirSync(directory,{mode:0o700});
   broker=await startBrowserExtensionBroker({stateDir:directory});await attachFixtureExtension(broker);
   service=await createBrowserExtensionService({broker,workspaceId:'fixture',stateFile:join(root,'state.json'),createEngine:fixtureExtensionEngine,protectedOrigins:[],
@@ -35,6 +35,9 @@ it('the selected fixture profile executes through the real browser service with 
   const binding=await service.ensureBinding({botId:bot.id,threadId:bot.threadId,profileId:'default'});
   const result=await service.dispatch(binding.bindingId,'agent_browser_open',{url},()=>true);
   expect(JSON.stringify(result)).toContain('Fixture service page');expect(hits).toBe(1);
+  sites.set(bot.id,'default',origin,'never');
+  await expect(service.dispatch(binding.bindingId,'agent_browser_open',{url},()=>true)).rejects.toMatchObject({code:'site_denied'});
+  expect(hits).toBe(1);
   expect(sites.list(bot.id,'default')).toEqual([{origin,rule:'never'}]);
   expect(service.status().bindings.find(b=>b.bindingId===binding.bindingId).profileId).toBe('default');
   expect(store.messagesFor(bot.threadId).filter(m=>m.kind==='options')).toEqual([]);

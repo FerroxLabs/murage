@@ -406,7 +406,7 @@ describe("queued starts: the thread fill before admission is bounded", () => {
     const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "index.ts"), "utf8");
     const drain = source.slice(source.indexOf("function drainQueuedSends() {"), source.indexOf("// ── live screen"));
     expect(drain).toMatch(/prepare: \(\) => store\.prepareThread\(threadId\)/);
-    expect(source).toMatch(/if \(turnThread\) await store\.prepareThread\(turnThread\);/); // direct sends keep the unbounded wait
+    expect(source).toMatch(/if \(turnThread\) \{?\s*await store\.prepareThread\(turnThread\);/); // direct sends keep the unbounded wait (H223 opens a block after it for the interrupted-turn recovery)
   });
 });
 
@@ -425,7 +425,9 @@ describe("index.ts wiring", () => {
     const drain = source.slice(source.indexOf("function drainQueuedSends() {"), source.indexOf("// ── live screen"));
     expect(drain).toMatch(/return runQueuedStart\(\{/);
     expect(drain).toMatch(/occupied: \(\) => directThreadBusy\(botId, threadId\) \|\| Boolean\(activeGroupTurnForBot\(botId\)\)/);
-    expect(drain).toMatch(/\(botId, threadId\) => directThreadBusy\(botId, threadId\),\n  \);/);
+    // 7a441d22cd: the busy check also reconciles an interrupted direct turn before the boot drain appends behind it, and the
+    // queue now takes the command recognizer after it; the direct run still holds the thread through directThreadBusy
+    expect(drain).toMatch(/\(botId, threadId\) => \{\n\s*if \(directThreadBusy\(botId, threadId\)\) return true;\n(?:\s*\/\/[^\n]*\n)*\s*store\.reconcileInterruptedDirectTurn\(threadId, TURN_INTERRUPTED_NOTE, bootAt, directTurnLiveAtRecovery\);\n\s*return false;\n\s*\},\n\s*\{\n\s*recognize: recognizeCommand,/);
     expect(source).toMatch(/sendStore\.blockedByEarlier\(threadId, row\.seq\) \|\| queuedStartPending\(threadId\)/);
   });
 });

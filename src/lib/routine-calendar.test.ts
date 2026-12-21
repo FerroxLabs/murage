@@ -333,3 +333,44 @@ describe("defaultOnceMoment", () => {
     }
   });
 });
+
+// SP12: the server fires a daily routine on the owner's clock (their chosen zone); the grid runs on the computer's.
+// The computer here is in London, the owner chose New York (or Auckland): the marker sits at the real run time and a
+// drag saves the owner's time.
+describe("SP12 the calendar places and moves daily routines on the owner's clock", () => {
+  const DAY = 86_400_000;
+  const routine = (weekdays: number[]): Routine => ({
+    id: "r-zone", name: "Morning brief", prompt: "Summarize", target: "bot", botId: "b1", runOn: "ember", enabled: true,
+    schedule: { type: "daily", time: "09:00", weekdays }, durationMinutes: 30, nextRunAt: null, createdAt: Date.parse("2026-12-01T00:00:00Z"), updatedAt: Date.parse("2026-12-01T00:00:00Z"),
+  } as Routine);
+  const inLondon = (body: () => void) => {
+    const before = process.env.TZ;
+    process.env.TZ = "Europe/London";
+    try { body(); } finally { if (before === undefined) delete process.env.TZ; else process.env.TZ = before; }
+  };
+
+  it.each([
+    ["America/New_York", [1], "2026-12-14", "2026-12-14T14:00:00.000Z"],
+    ["Pacific/Auckland", [1], "2026-12-13", "2026-12-13T20:00:00.000Z"],
+  ])("SP12 owner in %s: a 09:00 marker sits at the real run time", (zone, weekdays, gridDay, runAt) => inLondon(() => {
+    const from = startOfDay(Date.parse(`${gridDay}T12:00:00Z`));
+    const items = projectedRoutineItems([routine(weekdays)], [], from, from + DAY, zone);
+    expect(items.map((item) => new Date(item.at).toISOString())).toEqual([runAt]);
+  }));
+
+  // 02:30 never shows in New York on 8 March 2026 (clocks go forward); the server, running in that zone, fires at 03:30 EDT.
+  it("SP12 owner in New York: a 02:30 marker on the spring-forward night sits where the server fires it", () => inLondon(() => {
+    const from = startOfDay(Date.parse("2026-03-08T12:00:00Z"));
+    const items = projectedRoutineItems([{ ...routine([0]), createdAt: Date.parse("2026-03-01T00:00:00Z"), schedule: { type: "daily", time: "02:30", weekdays: [0] } } as Routine], [], from, from + DAY, "America/New_York");
+    const before = process.env.TZ; process.env.TZ = "America/New_York";
+    const serverFires = new Date(2026, 2, 8, 2, 30).getTime();
+    process.env.TZ = before;
+    expect(serverFires).toBe(Date.parse("2026-03-08T07:30:00Z"));
+    expect(items.map((item) => new Date(item.at).toISOString())).toEqual([new Date(serverFires).toISOString()]);
+  }));
+
+  it("SP12 owner in New York: dragging the marker saves the owner's time and weekday", () => inLondon(() => {
+    const occurrence = Date.parse("2026-12-14T14:00:00Z"), dropped = Date.parse("2026-12-15T15:30:00Z");
+    expect(scheduleAt({ type: "daily", time: "09:00", weekdays: [1] }, occurrence, dropped, "America/New_York")).toEqual({ type: "daily", time: "10:30", weekdays: [2] });
+  }));
+});

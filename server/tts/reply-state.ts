@@ -163,7 +163,7 @@ export class ReplyState {
     this.now = options.now ?? Date.now; this.emit = options.emit ?? (() => {});
   }
   boot(): void {
-    this.ready = false;
+    this.ready = false; this.closeOwed = false;
     this.ambiguous.clear(); this.sweepLater.clear(); this.unconfirmed.length = 0; this.pending.clear(); this.unclosed.clear();
     this.tx(db => {
       const now = this.clock(db);
@@ -184,11 +184,7 @@ export class ReplyState {
   closeAll(): void {
     this.check();
     try {
-      this.tx(db => {
-        // running rows only: the new incarnation below makes every earlier settlement fail reserve's boot check (design r5.1 T2)
-        db.exec(`${SPEECH_RETIRE_RUNNING}; ${SPEECH_CLOSE_ACTIVE};`);
-        endAttempts(db, "UPDATE speech_attempts INDEXED BY speech_attempt_live_session SET state='cancelled',outcome='disposed' WHERE state IN ('reserved','streaming') RETURNING attempt_id,state,outcome");
-      });
+      this.tx(db => this.closeDurable(db));
       for (const [sessionId, listener] of this.listening) {
         let sent = false;
         try { sent = listener.connection.send({ kind: "speech.sessionClosed", sessionId, bootId: this.bootId, reason: "closed" }); } catch { /* terminate below */ }
@@ -196,11 +192,17 @@ export class ReplyState {
       }
     } catch {
       for (const threadId of new Set([...this.listening.values()].map(listener => listener.threadId))) this.quarantine(threadId);
-      this.ready = false;
+      // speech stays closed only until the recovery clock commits the same close (SR01: never until a restart)
+      this.ready = false; this.closeOwed = true; this.armRecovery();
       throw new SpeechRefusal(503, "durable_stop_failed");
     } finally {
       this.abortWhere(() => true); this.listening.clear(); this.revoked.clear(); this.ambiguous.clear(); this.sweepLater.clear(); this.unconfirmed.length = 0; this.pending.clear(); this.unclosed.clear(); this.incarnation = randomUUID();
     }
+  }
+  private closeDurable(db: DatabaseSync): void {
+    // running rows only: the new incarnation (closeAll's finally) makes every earlier settlement fail reserve's boot check (design r5.1 T2)
+    db.exec(`${SPEECH_RETIRE_RUNNING}; ${SPEECH_CLOSE_ACTIVE};`);
+    endAttempts(db, "UPDATE speech_attempts INDEXED BY speech_attempt_live_session SET state='cancelled',outcome='disposed' WHERE state IN ('reserved','streaming') RETURNING attempt_id,state,outcome");
   }
   private check(threadId?: string): void { if (!this.ready || threadId && this.quarantined.has(threadId)) throw new SpeechRefusal(409, "speech_unavailable"); }
   private clock(db: DatabaseSync): number {
@@ -262,8 +264,22 @@ export class ReplyState {
       });
     } catch { this.quarantine(threadId); throw new SpeechRefusal(503, "durable_stop_failed"); }
   }
+  private recoveryTimer?: NodeJS.Timeout;
+  /** A fleet close met a held lock: speech (and so every owner send) is refused until the recovery clock commits it. */
+  private closeOwed = false;
+  /** The recovery clock runs only while a thread is quarantined or a fleet close is owed: either arms it, neither lets it lapse. */
+  private armRecovery(): void {
+    if (this.recoveryTimer) return;
+    this.recoveryTimer = setTimeout(() => {
+      this.recoveryTimer = undefined;
+      this.recoverPending();
+      if (this.quarantined.size || this.closeOwed) this.armRecovery();
+    }, 1000);
+    this.recoveryTimer.unref();
+  }
   private quarantine(threadId: string): void {
     this.quarantined.add(threadId);
+    this.armRecovery();
     for (const [sessionId, listener] of this.listening) if (listener.threadId === threadId) {
       this.revoked.add(sessionId);
       this.abortWhere(job => job.sessionId === sessionId);
@@ -273,8 +289,15 @@ export class ReplyState {
     }
     this.abortWhere(job => job.threadId === threadId);
   }
-  /** Only the coordinator recovery clock calls this; reconnect never clears quarantine. */
+  /** True while the thread's speech is closed because a durable stop met a held lock and its recovery has not committed yet. */
+  recovering(threadId: string): boolean { return this.ready && this.quarantined.has(threadId); }
+  /** The recovery clock (armRecovery) calls this; reconnect never clears quarantine. An owner send that met the quarantine on the idle
+   * room's start path runs recover() in the owner write line (1.0.25 q1025-settlecrash, MAIN-RULING :14298, :14355). */
   recoverPending(): void {
+    if (this.closeOwed) {
+      try { this.retire(db => this.closeDurable(db)); } catch { return; }
+      this.closeOwed = false; this.ready = true;
+    }
     let attempted = 0;
     for (const threadId of this.quarantined) {
       try { this.recover(threadId); }

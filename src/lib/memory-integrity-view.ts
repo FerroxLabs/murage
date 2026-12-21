@@ -28,6 +28,7 @@ export interface StripView {
   elapsed: string | null;
   /** True once an estimate has risen: the work is taking longer than first said. */
   slow: boolean;
+  setAside?: MachineContext["setAside"];
 }
 
 const PHASE_KEYS: Record<string, LocaleKey> = {
@@ -60,9 +61,12 @@ function elapsedText(selection: StripSelection): string | null {
 }
 
 /** The words for a selection of the reducer. */
-export function stripViewOf(selection: StripSelection | null): StripView | null {
-  if (!selection) return null;
+export function stripViewOf(selection: StripSelection | null, setAside?: MachineContext["setAside"]): StripView | null {
   const base = { phaseLabel: null, left: null, counter: null, elapsed: null, slow: false } as const;
+  if (setAside === "available") return { ...base, kind: "hold", role: "alert", text: t("memoryStrip.setAside.hold"), percent: null, setAside };
+  if (setAside === "checking") return { ...base, kind: "working", role: "status", text: t("memoryStrip.setAside.checking"), percent: null, setAside };
+  if (setAside === "recovered") return { ...base, kind: "done", role: "status", text: t("memoryStrip.setAside.recovered"), percent: null, setAside };
+  if (!selection) return null;
   if (selection.kind === "hold") return { kind: "hold", role: "alert", text: holdText(selection.holdKey), percent: null, ...base };
   if (selection.kind === "done") return { kind: "done", role: "status", text: t("memoryStrip.done"), ...base, percent: 100 };
   const left = selection.left === null ? null : leftPhrase(selection.left);
@@ -75,8 +79,8 @@ export function stripViewOf(selection: StripSelection | null): StripView | null 
   return { kind: "working", role: "status", text, percent, phaseLabel: phaseLabel(selection.phaseId), left, counter: counterText(selection.counter), elapsed: elapsedText(selection), slow: selection.slow };
 }
 /** The strip and the detail rows, both from the one reducer context. */
-export function stripView(ctx: MachineContext): StripView | null { return stripViewOf(selectStrip(ctx)); }
-export function detailView(ctx: MachineContext): StripView | null { return stripViewOf(selectDetail(ctx)); }
+export function stripView(ctx: MachineContext): StripView | null { return stripViewOf(selectStrip(ctx), ctx.setAside); }
+export function detailView(ctx: MachineContext): StripView | null { return stripViewOf(selectDetail(ctx), ctx.setAside); }
 
 const SETTINGS_KEYS: Record<SettingsKey, LocaleKey> = {
   held: "memoryStrip.mode.held", paused: "memoryStrip.mode.paused", pausedNoted: "memoryStrip.mode.pausedNoted", off: "memoryStrip.mode.off",

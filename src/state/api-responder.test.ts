@@ -9,6 +9,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api } from "./store.tsx";
+import { setLocale } from "../lib/i18n";
 
 const OURS = "launch-ours";
 const originalFetch = globalThis.fetch;
@@ -102,4 +103,19 @@ describe("api() and a responder that is not this launch's engine", () => {
     const { value } = await settled(api("/api/bots"));
     expect(value).toMatchObject({ ok: true });
   });
+});
+
+
+it("SR11c localizes the restore refusal from our launch and preserves the raw response", async () => {
+  const raw = "An engine that used this project folder has not finished closing, so the files were not restored. Restart Murage, then restore them.";
+  const body = { error: raw, code: "restore_folder_in_use" };
+  responders(json(409, body, OURS));
+  await setLocale("de");
+  try {
+    const { error } = await settled(api("/api/bots/bot/checkpoints/restore", { method: "POST" }));
+    expect(error?.message).toBe("Eine Engine, die diesen Projektordner verwendet hat, wird noch geschlossen. Die Dateien wurden nicht wiederhergestellt. Starte Murage neu und stell die Dateien dann wieder her.");
+    expect(error).toMatchObject({ status: 409, body });
+  } finally {
+    await setLocale("en");
+  }
 });

@@ -3,8 +3,11 @@ import { browserCopy } from '../shared/browser-copy.ts';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-/** Owner-only fixed launch. No page, command, profile or flag comes from a request. */
-export async function openOwnerChrome(platform: NodeJS.Platform = process.platform): Promise<void> {
+/** Chrome's own remote-debugging switch (DESIGN-BROWSER-1026 3.4 step 3). Opened in Chrome, never printed on screen. */
+export const CHROME_DEBUGGING_PAGE='chrome://inspect/#remote-debugging';
+/** Owner-only fixed launch. No command, profile or flag comes from a request; `page` is chosen by the server (the debugging switch
+ *  above, or this build's own Chrome Web Store listing), so a page always opens in Chrome itself, never the OS default browser. */
+export async function openOwnerChrome(page?: string, platform: NodeJS.Platform = process.platform): Promise<void> {
   let command: string; let args: string[]=[];
   if(platform==='darwin'){command='/usr/bin/open';args=['-a','Google Chrome'];}
   else if(platform==='win32'){
@@ -13,5 +16,10 @@ export async function openOwnerChrome(platform: NodeJS.Platform = process.platfo
   }else{
     const found=['/usr/bin/google-chrome-stable','/usr/bin/google-chrome'].find(existsSync);if(!found)throw new Error(browserCopy("browser.server.browser-open-chrome.3"));command=found;
   }
-  await new Promise<void>((resolve,reject)=>{const child=spawn(command,[...args],withHideInherit({detached:true,stdio:'ignore',windowsHide:true}));child.once('error',reject);child.once('spawn',()=>{child.unref();resolve();});});
+  // macOS `open` launches Chrome and exits: non-zero = Chrome is not installed, so it waits for that answer (B16). Chrome itself
+  // (Windows, Linux) keeps running, so there the launch is the answer.
+  const waitExit=platform==='darwin';
+  await new Promise<void>((resolve,reject)=>{const child=spawn(command,[...args,...(page?[page]:[])],withHideInherit({detached:true,stdio:'ignore',windowsHide:true}));child.once('error',reject);
+    if(waitExit)child.once('exit',code=>code===0?resolve():reject(new Error(browserCopy("browser.server.browser-open-chrome.2"))));
+    else child.once('spawn',()=>{child.unref();resolve();});});
 }

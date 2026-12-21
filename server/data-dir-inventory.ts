@@ -21,7 +21,7 @@
 //                restorable stage; reported "missing" when absent
 //   owner-file   optional owner file copied into the restorable stage
 //   owner-folder folder of owner work copied into the restorable stage
-//   database     messages.db, connected-app-ledger.db and phone-calls.db, captured through a consistent SQLite snapshot
+//   database     messages.db, connected-app-ledger.db, phone-calls.db and memcore.db, captured through a consistent SQLite snapshot
 //   sidecar      SQLite -wal/-shm files covered by their database's snapshot
 //   retained     kept in the encrypted backup but never restored by itself
 //   excluded     runtime, cache, rebuildable, trust or credential state;
@@ -50,6 +50,7 @@ const LEFTOVER = "Temporary files left by an interrupted task; not restored";
 const DERIVED_SKILLS = "Derived skill search index rebuilt from the skill library; not restored";
 const RESTORE_MARKER = "Written by a restore into the installation it made; not restored";
 const OS_METADATA = "Folder metadata the operating system writes; not restored";
+const VM_WORKSPACE = "VM workspace: not quiesced, holds browser credentials; never in a backup";
 const UNRECOGNISED_WHY = "Not recognised by Murage, so the backup leaves it out; it stays where it is in the data folder";
 
 const record = (): DataDirEntry => ({ backup: "record", why: APPLICATION });
@@ -66,6 +67,10 @@ export const DATA_DIR_ENTRIES: Readonly<Record<string, DataDirEntry>> = Object.f
   "config.json": record(), "bots.json": record(), "browser-modes.json": record(), "groups.json": record(), "routines.json": record(),
   "calendar-calls.json": record(), "webhooks.json": record(), "delegations.json": record(),
   "delegation-receipts.json": record(), "section-contexts.json": record(), "browser-cleanups.json": record(),
+  // the 1.0.26 project update's per-project record (project-updates.ts): whether the owner chose Keep asking
+  "project-updates.json": record(),
+  // the words-Forget cut a step back saves for the next update (project-forget.ts, MAIN :32095): a version and a time, no words
+  "project-forget-cut.json": ownerFile(),
 
   // Owner files present only in some installations. setup.json holds the
   // Chief of Staff and brief routine first run chose (setup.ts);
@@ -80,6 +85,7 @@ export const DATA_DIR_ENTRIES: Readonly<Record<string, DataDirEntry>> = Object.f
   "mcp-grants.json": excluded("Script access grants, switched on again by the owner after a restore; not restored"),
   // The note that the owner was told once that this computer runs bots without the power block (host-power.ts hostPowerGapNoticeDue).
   "power-guard-notice.json": excluded("Start-up note saying the one-time line about this computer's protections was shown; not restored"),
+  "last-boot.json": excluded("Start-up note naming the boot of this computer Murage last started on, so a chat a crash left held is freed only after a restart of the computer (owed-reboot.ts); a missing note holds it until the next restart, so it is not restored"),
   "send-ledger.json": excluded("Retired: sends are rows of messages.db now (owner_sends). A leftover file is deleted at startup, not restored"),
   "sentinel-io": excluded("Authenticated Sentinel runtime receipts and host key; never restored"),
   // The ChatGPT plan models the plan refused for the current sign-in revision (model-signin.ts planRefusalsPath). Runtime state of this
@@ -99,7 +105,7 @@ export const DATA_DIR_ENTRIES: Readonly<Record<string, DataDirEntry>> = Object.f
   "cloud-computer-calls.json": { backup: "owner-file", why: BOX_STATE },
   "setup.json": ownerFile(), "queued-messages.json": ownerFile(), "whats-new.json": ownerFile(),
   "announcements.json": ownerFile(), "house-rules.md": ownerFile(), "house-rules.json": ownerFile(),
-  "about-me.md": ownerFile(),
+  "about-me.md": ownerFile(), "chief-transfer.json": ownerFile(), "remote-control.json": ownerFile(),
   // Bounded unread/month deltas, generation-bound to bots.json (bot-turn-state.ts).
   // Downgrade folds these into the checkpoint before removing the sidecar.
   "bot-turn-state.json": ownerFile(),
@@ -178,6 +184,18 @@ export const DATA_DIR_ENTRIES: Readonly<Record<string, DataDirEntry>> = Object.f
   "phone-calls.db-wal": { backup: "sidecar", why: APPLICATION },
   "phone-calls.db-shm": { backup: "sidecar", why: APPLICATION },
   "phone-calls.db-journal": { backup: "sidecar", why: APPLICATION },
+  // The 1.0.26 memory core (server/memcore/door.ts memcoreFile): the owner's saved notes, the 1.0.24 bring-over row and what a forget still
+  // owes. Captured through the same consistent SQLite snapshot and restored whole (MAIN-RULING :12105, the phone-calls.db precedent).
+  "memcore.db": { backup: "database", why: "The bots' saved notes and what a forget still owes, so a restored computer keeps them and brings older memory over only once" },
+  "memcore.db-wal": { backup: "sidecar", why: APPLICATION },
+  "memcore.db-shm": { backup: "sidecar", why: APPLICATION },
+  "memcore.db-journal": { backup: "sidecar", why: APPLICATION },
+  // SR07 (DESIGN-MEMHOLD-1026 section 2): the rows the owner's Set aside button moved out of messages.db, kept whole. Captured through the same
+  // consistent SQLite snapshot and restored whole, as memcore.db: a backup taken after the press holds the only copy of those rows.
+  "memory-set-aside.db": { backup: "database", why: "The damaged memory rows the owner set aside, kept whole so a restored computer still has them" },
+  "memory-set-aside.db-wal": { backup: "sidecar", why: APPLICATION },
+  "memory-set-aside.db-shm": { backup: "sidecar", why: APPLICATION },
+  "memory-set-aside.db-journal": { backup: "sidecar", why: APPLICATION },
   "memory-index.db-wal": { backup: "sidecar", why: APPLICATION },
   "memory-index.db-shm": { backup: "sidecar", why: APPLICATION },
   // Local worker open/reset markers travel with the disposable index, never
@@ -190,6 +208,7 @@ export const DATA_DIR_ENTRIES: Readonly<Record<string, DataDirEntry>> = Object.f
   "memory-index.db": { backup: "retained", why: "Consistent memory search projection retained encrypted only; rebuild from paused messages.db authority after review" },
   "decision-gate.jsonl": excluded("Release gate diagnostic observations; not restored"),
   "decision-queues": { backup: "retained", why: "Durable approval source data retained encrypted only; requests from the prior installation never resume after restore" },
+  "library-proposals": { backup: "retained", why: "Library approval pins, owner taps and import journals retained encrypted only; restoring a backup never resumes a proposal" },
   "channels": { backup: "retained", why: "Channel bindings and receipt history retained encrypted only; re-pairing required before use" },
   "highlevel": excluded("HighLevel connection record (ids, location name and a token fingerprint, never the token) and change journal; not in a backup: the token is added again and the location checked again on the restored computer"),
   // MAIN 20:09Z: this formerly unclassified owner file must survive backup plus restore.
@@ -215,6 +234,7 @@ export const DATA_DIR_ENTRIES: Readonly<Record<string, DataDirEntry>> = Object.f
   // 1.0.3 names the static scan found unclassified (each one stopped every backup once written):
   "env": excluded("Kept copy of the owner's login-shell environment (env-path.ts), used only when a fresh capture fails; the next capture writes it again, and it can hold secrets, so it is not restored"),
   "pending-grants.json": excluded("Remembered approvals still waiting for their answer to land (pending-grants.ts); no reader treats a row as a grant, and an unanswered one is simply asked again, so it is not restored"),
+  "day-watch.json": excluded("Whether this install had its first run before \"Keep an eye on my day\" shipped (day-watch.ts); a missing record is decided again from setup.json, so it is not restored"),
   "setup-backup.json": excluded("The harness's record of the first-run backup step (setup-backup.ts); a missing record means the step is not owed, and a restored folder already has backups, so it is not restored"),
   "memory-upgrade-counts.json": excluded("Cache of the exact message counts the upgrade screen shows, keyed on messages.db's write revision; recounted when absent or stale"),
   // How far the start-up recovery of delegated replies an earlier build froze as withheld has read messages.db (frozen-replies.ts). Written
@@ -225,6 +245,12 @@ export const DATA_DIR_ENTRIES: Readonly<Record<string, DataDirEntry>> = Object.f
   // The newest Murage version that opened this data (shared/data-version-marker.mjs), so an older build can say which version to install.
   // It describes this folder only: a restore leaves the destination's own.
   "data-version.json": excluded("Which Murage version last wrote this data folder at the newest; written again by each start; not restored"),
+  "memory-rescue.json.next": excluded(LEFTOVER),
+  "memory-rescue.json": excluded("Start-up note naming the one rescue copy made when memory could not be read (1.0.22); local to this computer"),
+  // P09 Export (project-export-folder.ts): one <project>.json per project naming the hidden folder an export is writing in the owner's work
+  // folder, by path and this disk's device and inode numbers, so the next export removes only that folder. Those numbers mean nothing on
+  // another computer and the folder is not in the data folder, so it never travels.
+  "project-exports": excluded("Which unfinished export folder the next project export removes, by this computer's disk identity; local to this computer, not restored"),
   "memory-upgrade-status.json": excluded("Start-up note written while the memory upgrade runs (progress, or why it could not run); removed when the upgrade finishes"),
   // Installation-local recovery notice obligations must not replay in a restored installation.
   "fence-notices": excluded(RUNTIME),
@@ -239,9 +265,12 @@ export const DATA_DIR_ENTRIES: Readonly<Record<string, DataDirEntry>> = Object.f
   "claude-signin-answers.json": excluded("Remembered answers to the Claude sign-in card, keyed by this install's own secret salt; not restored, the card asks again"),
   "models": excluded(RUNTIME), "logs": excluded(RUNTIME), "tmp": excluded(RUNTIME), "connector-tools-cache": excluded(DOWNLOADED), "browser-profiles": excluded(RUNTIME),
   "browser-engine": excluded(RUNTIME),
+  "run": excluded(RUNTIME), "engine-compaction-marks.json": excluded(RUNTIME), "hosted-custody.jsonl": excluded(RUNTIME),
+  "skills-bulk": excluded(RUNTIME), "skill-first-seen.db": excluded(RUNTIME), "backup-runs.json": excluded(RUNTIME),
   "model-catalogs": excluded("Cached engine model and thinking discovery per engine environment, refreshed from the installed engine at startup; never restored"),
   "browser-window": excluded("Downloaded Chrome and machine-bound package verification evidence; downloaded and verified again when needed, not restored"),
   "engine-redo": excluded("Crash journal of a coding-engine history rewrite (offsets and fill kinds, never any text); finished at the next start and removed; not restored"),
+  "mailbox-sealed-media": excluded(RUNTIME), "settings-journal.json": excluded(RUNTIME), "no-limits-move.json": excluded(RUNTIME),
   // Handoff budgets that expire after 24 hours (coordination-budget.ts) and
   // who holds each native browser session (browser-control.ts).
   "coordination-roots.json": excluded(RUNTIME), "browser-control.json": excluded(RUNTIME),
@@ -308,6 +337,9 @@ export const DATA_DIR_ENTRIES: Readonly<Record<string, DataDirEntry>> = Object.f
   "credentials.bin": excluded(CREDENTIAL), "companion": excluded(CREDENTIAL), "connection-profiles": excluded(CREDENTIAL),
   "providers": excluded(CREDENTIAL), "flux-hermes-home": excluded(CREDENTIAL), "flux-composio-broker-token.json": excluded(CREDENTIAL),
   "local-models": excluded(CREDENTIAL), "browser-engine-key": excluded(CREDENTIAL), "telegram": excluded(CREDENTIAL),
+  // Plan-lock hold release record (flux-model-access.ts, H145 I1): the newest successful start per Flux connection, key revision and
+  // model. Its keys name connections in "providers", which is not restored either, so a restored hold waits for fresh proof on its route.
+  "flux-model-access.json": excluded("Which Flux routes last answered on this computer, keyed by connections that are added again; not restored"),
   // WhatsApp linked-device session (channels/whatsapp/bridge.ts): the encrypted auth records, the inbound and outbound
   // journals and the media cache. The records are useless without the key in the desktop credential store, which
   // does not travel either, so a restored installation relinks (channels/ stays retained: it holds no secret).
@@ -358,10 +390,10 @@ export const DATA_DIR_ENTRIES: Readonly<Record<string, DataDirEntry>> = Object.f
 
   ".DS_Store": excluded(OS_METADATA), "Thumbs.db": excluded(OS_METADATA), "desktop.ini": excluded(OS_METADATA),
 
-  // Workspaces bind-mounted into a local VM also hold native browser
-  // profiles the installation lease cannot quiesce.
-  "vm-home": { backup: "refused", why: "VM workspace not quiesced; includes native browser credentials", code: "VM_WORKSPACE_BACKUP_UNSUPPORTED" },
-  "vm-homes": { backup: "refused", why: "VM workspace not quiesced; includes native browser credentials", code: "VM_WORKSPACE_BACKUP_UNSUPPORTED" },
+  // Workspaces bind-mounted into a local VM (container-computer.ts) also hold native browser profiles the installation lease cannot
+  // quiesce. They are left out and listed, never stored (1.0.24 q1024-s-data: refusing them stopped every backup from the first use of
+  // the container computer on, and nothing ever removes the folder); the damaged-installation export already left them out.
+  "vm-home": excluded(VM_WORKSPACE), "vm-homes": excluded(VM_WORKSPACE),
   // An interrupted bot-package import is recovered at the next start. Until
   // then bots.json may sit between two rosters, so it stays refused.
   ".package-import-transaction": { backup: "refused", why: "Bot import not yet recovered", code: "BACKUP_UNCLASSIFIED_COMPONENT" },
@@ -377,11 +409,14 @@ export const BROWSER_EXTENSION_FILES: Readonly<Record<string, string>> = Object.
   "sites.json": "The approved sites list for each bot and browser profile (Allow, Ask, Never); chosen again on this computer after a restore",
   "activity": "What each bot did in the browser, one log per connection (action, site, level, decision, never typed text); kept 30 days on this computer only",
   "native-host": "The helper launcher and receipt registered with this computer's browsers; registered again with Connect",
+  "pay-cards.json": "Full-access pay and terms cards a bot is waiting on (merchant, item, amounts shown by the page, state), never card numbers; closed after a restore",
 });
 
+export const BOT_CREATE_JOURNAL_NAME = /^\.bot-create-[a-f0-9-]{36}\.json$/;
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 /** Names with a variable part. `example` is a real instance, checked by the test. */
 export const DATA_DIR_PATTERNS: ReadonlyArray<{ pattern: RegExp; entry: DataDirEntry; example: string }> = Object.freeze([
+  { pattern: BOT_CREATE_JOURNAL_NAME, entry: { backup: "refused", why: "Bot create not yet recovered", code: "BACKUP_UNCLASSIFIED_COMPONENT" }, example: ".bot-create-00000000-0000-4000-8000-000000000001.json" },
   { pattern: new RegExp(`^composio-admission\\.json\\.${UUID}\\.tmp$`), entry: DATA_DIR_ENTRIES["composio-admission.json"]!, example: "composio-admission.json.00000000-0000-4000-8000-000000000001.tmp" },
   // Legacy per-thread transcripts, projected like the other records.
   { pattern: /^messages-[\w-]+\.json$/, entry: record(), example: "messages-thread-1.json" },
@@ -426,6 +461,9 @@ export const DATA_DIR_PATTERNS: ReadonlyArray<{ pattern: RegExp; entry: DataDirE
   // A memory index that failed its integrity check is set aside and rebuilt
   // (memory/index.ts). The copy is derived from messages.db.
   { pattern: /^memory-index\.db\.corrupt-\d+(?:-wal|-shm)?$/, entry: excluded("Damaged memory search index set aside and rebuilt from messages.db; not restored"), example: "memory-index.db.corrupt-1790000000000" },
+  // A memory core file that failed its check is set aside and a new one made (memcore/index.ts). It may hold words of notes the owner
+  // forgot, so it never travels in a backup.
+  { pattern: /^memcore\.db\.corrupt-\d+(?:-wal|-shm)?$/, entry: excluded("Damaged memory core file set aside; it may hold forgotten notes, so it is not restored"), example: "memcore.db.corrupt-1790000000000" },
   // An unreadable handoff-budget file set aside at startup (coordination-budget.ts).
   { pattern: /^coordination-roots\.json\.invalid-\d+$/, entry: excluded("Unreadable handoff-budget file set aside; not restored"), example: "coordination-roots.json.invalid-1790000000000" },
   // A consistent copy of messages.db taken before the boot-time project-row

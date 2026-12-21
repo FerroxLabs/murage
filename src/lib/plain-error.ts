@@ -6,6 +6,34 @@
 // a sentence a person or a bot wrote is never rewritten.
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
+import { plainTurnError } from "../../shared/turn-error-code.ts";
+import { ENGINE_STOP_UNCONFIRMED_SENTENCE, RESTORE_ENGINE_NOT_CLOSED_ERROR, engineNotClosedSentence, sendRefusedNotClosedSentence } from "../../shared/engine-close-copy.ts";
+import { SIDEBAR_TEXT_CHARS } from "../../shared/sidebar-line.ts";
+
+const namedCloseMessages = [
+  [engineNotClosedSentence, "engineClose.named"],
+  [sendRefusedNotClosedSentence, "engineClose.sendRefused"],
+] as const;
+
+/** Localize the fixed server sentences while keeping stored activity and API replies readable in English. */
+export function localizedEngineClose(message: string, sidebar = false): string | undefined {
+  const marker = /^error:\s*/.exec(message)?.[0] ?? "";
+  const raw = message.slice(marker.length).trim();
+  const line = plainTurnError(raw) ?? raw;
+  const truncated = sidebar && [...message].length === SIDEBAR_TEXT_CHARS;
+  const matches = (sentence: string) => line === sentence || (truncated &&
+    [...`${marker}${sentence}`].slice(0, SIDEBAR_TEXT_CHARS).join("") === message);
+  if (matches(ENGINE_STOP_UNCONFIRMED_SENTENCE)) return t("engineClose.stopUnconfirmed");
+  if (line === RESTORE_ENGINE_NOT_CLOSED_ERROR) return t("engineClose.restoreBlocked");
+  const separator = line.indexOf(" has not finished closing");
+  if (separator <= 0) return undefined;
+  const engine = line.slice(0, separator);
+  if (/[\r\n]/.test(engine)) return undefined;
+  for (const [sentence, key] of namedCloseMessages) {
+    if (matches(sentence(engine))) return t(key, { engine: engine === "The engine" ? t("engineClose.engine") : engine });
+  }
+  return undefined;
+}
 
 export interface PlainError {
   /** What to show. */
@@ -36,6 +64,8 @@ export function plainError(message: string): PlainError {
   const text = message.trim();
   const keep: PlainError = { line: message, details: null };
   if (!text) return keep;
+  const engineClose = localizedEngineClose(text);
+  if (engineClose !== undefined) return { line: engineClose, details: engineClose === message ? null : message };
   const plain = (key: LocaleKey): PlainError => ({ line: t(key), details: message });
   if (NETWORK.test(text) || /^E(?:CONNREFUSED|CONNRESET|NOTFOUND|TIMEDOUT|HOSTUNREACH|NETUNREACH|AI_AGAIN)\b/.test(text)) return plain("err.plain.network");
   const status = STATUS.exec(text);

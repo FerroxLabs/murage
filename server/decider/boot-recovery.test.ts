@@ -29,7 +29,9 @@ describe("boot recovery in an auto room", () => {
     expect(start).toBeGreaterThan(0);
     expect(end).toBeGreaterThan(start);
     const boot = INDEX.slice(start, end);
-    expect(boot).toContain("roomResponders(message.text, members, group.defaultResponder");
+    // MAIN-RULING :17057 (b): a room never answers by itself after a restart; the owed fan-out picks no responder and queues no member turn
+    expect(boot).toContain("settleOwedFanouts(db, (row, decided)");
+    expect(boot).not.toMatch(/roomResponders\(|verb: "room_turn"/);
     expect(boot).not.toMatch(/autoRoomRoute|decideRoomResponder|appDecider|autoRoute/);
   });
 });

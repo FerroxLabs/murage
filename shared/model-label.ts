@@ -39,7 +39,7 @@ export const FLUX_TIER_LABELS: Readonly<Record<string, string>> = Object.freeze(
   "flux-fast": "Flux Fast",
 });
 
-const FLUX_PINNED_LABELS: ReadonlyMap<string, string> = new Map([
+export const FLUX_PINNED_LABELS: ReadonlyMap<string, string> = new Map([
   ["flux-pinned-gemini-4-neon", "Gemini 4 Neon"],
   ["flux-pinned-gpt-6-2-sol", "GPT-6.2 Sol"],
   ["flux-pinned-gpt-6-2-astra", "GPT-6.2 Astra"],
@@ -62,6 +62,7 @@ export function bareModelId(id: string): string {
 const BRAND_CASING: Readonly<Record<string, string>> = Object.freeze({
   gpt: "GPT",
   deepseek: "DeepSeek",
+  minimax: "MiniMax",
 });
 
 /** A trailing build date such as `20250805`. Never part of the name. */

@@ -10,6 +10,8 @@ import { Sidebar } from './Sidebar';
 import { initialState } from '../state/store';
 import { SIDEBAR_COLLAPSED_SECTIONS_KEY } from '../lib/sidebar-preferences';
 import { userSectionId } from '../lib/sidebar-layout';
+import { setLocale } from '../lib/i18n';
+import { sidebarLineOf } from '../../shared/sidebar-line';
 
 const fixture = vi.hoisted(() => ({ state: {} as Record<string, unknown>, api: vi.fn(async () => ({})) }));
 vi.mock('../lib/updater', () => ({ useUpdaterState: () => ({ status: 'idle', version: 'fixture' }) }));
@@ -50,4 +52,22 @@ describe('sidebar section header on the real Sidebar', () => {
     expect(el.textContent).not.toMatch(/18/);
     expect(document.body.textContent).toContain('Bot 1');
   });
+});
+
+it.each([
+  ['CLAUDE_SESSION_NOT_STOPPED', 'Claude wird in diesem Chat noch geschlossen. Die Nachricht wurde nicht gesendet. Versuch es gleich noch einmal oder mach in einem neuen Chat weiter. Wenn etwas anderes auf diesen Chat warten muss, starte Murage neu.'],
+  ['The engine did not confirm it stopped, so this chat stays busy until it does. You can continue in a new chat. If anything else has to wait for this chat, restart Murage.', 'Die Engine hat ihren Stopp noch nicht bestätigt. Dieser Chat bleibt bis dahin belegt. Du kannst in einem neuen Chat weitermachen. Wenn etwas anderes auf diesen Chat warten muss, starte Murage neu.'],
+  ['Muse Code has not finished closing in this chat, so this message was not sent. Try again in a moment, or continue in a new chat. If anything else has to wait for this chat, restart Murage.', 'Muse Code wird in diesem Chat noch geschlossen. Die Nachricht wurde nicht gesendet. Versuch es gleich noch einmal oder mach in einem neuen Chat weiter. Wenn etwas anderes auf diesen Chat warten muss, starte Murage neu.'],
+])('SR11c shows the activity preview for %s', async (message, sentence) => {
+  const [bot] = bots(1);
+  fixture.state.bots = [{ ...bot, unread: true, sidebarLine: sidebarLineOf({
+    id: 'refusal', at: 1, role: 'bot', kind: 'activity', tool: { name: `error: ${message}`, ok: false },
+  }) }];
+  await setLocale('de');
+  try {
+    await open(false);
+    expect(document.querySelector('[data-sidebar-bot-row="b1"] span[dir="auto"]')?.textContent).toBe(sentence);
+  } finally {
+    await setLocale('en');
+  }
 });

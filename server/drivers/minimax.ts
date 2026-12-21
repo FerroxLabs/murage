@@ -84,6 +84,7 @@ export const MinimaxDriver: ProviderDriver<MinimaxConfig> = {
     },
     signInCommand: "mmx auth login --api-key YOUR_MINIMAX_API_KEY",
     needsNode: true,
+    nodeMinimum: "18",
   },
   decodeConfig: decodeMinimaxConfig,
   defaultConfig: () => decodeMinimaxConfig({}),

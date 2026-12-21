@@ -5,7 +5,6 @@ import { randomUUID } from 'node:crypto';
 import { dirname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path';
 import { currentUserSid, nativeUserSidScope } from './win-acl.ts';
 import { restrictArguments } from './sentinel/win-acl.ts';
-import { PROTECT_SCRIPT, protectWindowsParkEntries } from './channels/signal/park-windows-protect.ts';
 import { defaultSecurityRunner, defaultAsyncSecurityRunner, type SecurityRunner, type AsyncSecurityRunner } from './channels/signal/windows-security-runner.ts';
 
 type DirectoryIdentity = Pick<fs.BigIntStats, 'dev' | 'ino'>;
@@ -123,26 +122,15 @@ async function protectPending(root: string, state: RetryState, options: PrivateD
     if (!win32.isAbsolute(systemRoot)) throw new Error('Invalid Windows root');
     sid = options.sid ? options.sid() : /"(S-1-[0-9-]+)"/.exec(await run(win32.join(systemRoot, 'System32', 'whoami.exe'), ['/user','/fo','csv','/nh'], {env:process.env, timeout:1_000}))?.[1] ?? null;
   } catch { /* SID reads are retried, never cached as failed. */ }
-  let success = false;
   if (sid && /^S-1-(?:\d+-){1,14}\d+$/.test(sid)) {
-    // Keep each environment value bounded; oversized batches use the per-path fallback.
-    const entries = JSON.stringify(directories.map(([path]) => ({path, directory:true})));
-    if (directories.length > 1 && entries.length < 30_000) {
-      try {
-        success = (await run(win32.join(systemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe'), ['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-Command','-'], {
-          input:PROTECT_SCRIPT, env:{...process.env,MURAGE_SIGNAL_NEW:entries,MURAGE_SIGNAL_SID:sid}, timeout:2_000,
-        })).trim() === 'MURAGE_SIGNAL_PROTECTED';
-      } catch { /* Restricted or hung PowerShell leaves time for icacls within the same deadline. */ }
-    }
+    // icacls per directory, never PowerShell: startup is background app work (H224).
     for (const [path, before] of directories) {
-      let protectedOne = success;
-      if (!protectedOne) {
-        try {
-          assertSameDirectory(path, before);
-          await run(win32.join(systemRoot,'System32','icacls.exe'), restrictArguments(path,sid,true), {env:process.env,timeout:ATTEMPT_MS});
-          protectedOne = true;
-        } catch { /* Keep this identity for the next attempt or next startup. */ }
-      }
+      let protectedOne = false;
+      try {
+        assertSameDirectory(path, before);
+        await run(win32.join(systemRoot,'System32','icacls.exe'), restrictArguments(path,sid,true), {env:process.env,timeout:ATTEMPT_MS});
+        protectedOne = true;
+      } catch { /* Keep this identity for the next attempt or next startup. */ }
       assertSameDirectory(path, before);
       if (protectedOne) state.pending.delete(path);
     }
@@ -189,8 +177,16 @@ export function createPrivateWindowsDirectories(paths: readonly string[], option
     if (!created.size) return;
     const run = options.run ?? defaultSecurityRunner;
     const sid = options.sid ? options.sid() : currentUserSid((file,args) => run(file,args,{env:process.env,timeout:15_000}),process.env,options.run ?? nativeUserSidScope);
-    if (!sid || !protectWindowsParkEntries([...created.keys()].map(path => ({path,directory:true})),sid,Date.now()+120_000,run)) throw new Error('Private directory protection failed');
-    for (const [path,before] of created) assertSameDirectory(path,before);
+    if (!sid || !/^S-1-(?:\d+-){1,14}\d+$/.test(sid)) throw new Error('Private directory protection failed');
+    const systemRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT ?? 'C:\\Windows', deadline = Date.now() + 120_000;
+    if (!win32.isAbsolute(systemRoot)) throw new Error('Private directory protection failed');
+    for (const [path,before] of created) {
+      assertSameDirectory(path,before);
+      const remaining = deadline - Date.now();
+      try { if (remaining <= 0) throw new Error('Private directory protection failed'); run(win32.join(systemRoot,'System32','icacls.exe'), restrictArguments(path,sid,true), {env:process.env,timeout:remaining}); }
+      catch { throw new Error('Private directory protection failed'); }
+      assertSameDirectory(path,before);
+    }
   } catch (error) {
     for (const [path,before] of [...created].reverse()) {
       try { assertSameDirectory(path,before); if (fs.readdirSync(path).length === 0) fs.rmdirSync(path); } catch { /* Preserve changed or populated directories. */ }

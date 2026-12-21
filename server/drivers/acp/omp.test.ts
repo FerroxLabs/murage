@@ -151,7 +151,7 @@ describe("OMP ACP driver", () => {
     const errors = recorder.events.filter((event) => event.type === "runtime.error") as Array<{ message: string }>;
     expect(errors.map((event) => event.message).join("\n")).toContain("isn't installed");
     expect(existsSync(join(scratch, "launch.json"))).toBe(false);
-    expect(ompSupport.install?.command?.linux).toBe("npm install -g @oh-my-pi/pi-coding-agent");
+    expect(ompSupport.install?.command?.linux).toBe("curl -fsSL https://omp.sh/install | sh");
   });
 
   it("runs `omp acp` with its provider keys and the picked model, and without a workspace credential", async () => {

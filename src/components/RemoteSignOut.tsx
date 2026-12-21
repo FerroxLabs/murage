@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
 
-import { afterSignOut, signOutThisDevice } from "../lib/remote-sign-out";
+import { afterSignOut, manualSignOutPending, signOutThisDevice } from "../lib/remote-sign-out";
+import { keptOwnerAccount, useHasKeptSends } from "../lib/drafts";
+import { t } from "../lib/i18n";
+import { useStoreIfAny } from "../state/store";
 import { doorSessionConfirmed } from "../lib/session-check";
 import { Card } from "./SettingsPrimitives";
 
@@ -19,7 +22,7 @@ export function RemoteSignOut() {
       live = false;
     };
   }, []);
-  return paired ? <RemoteSignOutCard /> : null;
+  return paired || manualSignOutPending() ? <RemoteSignOutCard /> : null;
 }
 
 /** The one piece of device management that belongs on the device: removing
@@ -28,14 +31,19 @@ export function RemoteSignOut() {
  * Two taps, because the way back is a QR code on a computer that may be at
  * home. */
 export function RemoteSignOutCard() {
-  const [confirming, setConfirming] = useState(false);
+  const store = useStoreIfAny();
+  const profile = store?.state.config?.profile;
+  const account = keptOwnerAccount(profile);
+  const hasKeptSends = useHasKeptSends(account, profile?.email);
+  const DRAFT_SIGN_OUT_WARNING = t("settings.remoteSignOut.drafts");
+  const [confirming, setConfirming] = useState(manualSignOutPending);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const signOut = async () => {
     setBusy(true);
     setError(null);
-    const result = await signOutThisDevice();
+    const result = await signOutThisDevice(fetch, account ?? "", profile?.email);
     if (result.ok) {
       await afterSignOut();
       return;
@@ -51,9 +59,10 @@ export function RemoteSignOutCard() {
     >
       {confirming ? (
         <div className="flex flex-wrap items-center gap-2">
+          {(profile?.subject || hasKeptSends) && <p className="basis-full text-[13px] text-ink-secondary">{DRAFT_SIGN_OUT_WARNING}</p>}
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || (store != null && !store.state.config)}
             onClick={() => void signOut()}
             className="min-h-11 rounded-lg bg-danger px-4 text-[13px] font-medium text-white disabled:opacity-40"
           >

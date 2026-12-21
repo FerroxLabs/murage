@@ -6,6 +6,7 @@
 // chained set; a proof in progress is never evicted for room; a proof slice counts nested work, hands back within its time and runs only when no owner
 // turn waits; no background slice reads a history-sized list in one go; the background upgrade waits while the I/O budget holds it back; and a file a
 // preview wrote with the proof table restores, upgrades and downgrades.
+import { enforceBudget } from "../testing/timing.ts";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -177,7 +178,7 @@ it("r9 (Astra r8 #3): a proof slice counts the members of sets nested under its 
     const step = advanceRootSetProofs(4_000, 50);
     slices.push({ ms: performance.now() - started, walked: rootSetWork().members, reported: step.members });
     // the first slice is where a walk of every nested set would land: checked at once
-    if (guard === 0) { expect(slices[0]!.walked).toBeLessThanOrEqual(4_000); expect(slices[0]!.ms).toBeLessThan(150); }
+    if (guard === 0) { expect(slices[0]!.walked).toBeLessThanOrEqual(4_000); enforceBudget(`r9 first slice ${slices[0]!.ms.toFixed(1)} ms (limit 150)`, () => expect(slices[0]!.ms).toBeLessThan(150)); }
   }
   const worst = slices.reduce((a, b) => ({ ms: Math.max(a.ms, b.ms), walked: Math.max(a.walked, b.walked), reported: Math.max(a.reported, b.reported) }), { ms: 0, walked: 0, reported: 0 });
   console.log(`R9-NESTED slices=${slices.length} worst=${JSON.stringify(worst)} first=${JSON.stringify(slices[0])}`);
@@ -186,8 +187,10 @@ it("r9 (Astra r8 #3): a proof slice counts the members of sets nested under its 
   for (const slice of slices) expect(slice.reported).toBeGreaterThanOrEqual(slice.walked); // what was walked is what is charged
   const p95 = slices.map(slice => slice.ms).sort((a, b) => a - b)[Math.floor(slices.length * 0.95)]!;
   console.log(`R9-NESTED p95_ms=${p95.toFixed(1)}`);
-  expect(p95).toBeLessThanOrEqual(50);
-  expect(worst.ms).toBeLessThan(150); // the cap with room for a pause of a loaded test machine
+  enforceBudget(`r9 slice p95 ${p95.toFixed(1)} ms (limit 50), worst ${worst.ms.toFixed(1)} ms (limit 150)`, () => {
+    expect(p95).toBeLessThanOrEqual(50);
+    expect(worst.ms).toBeLessThan(150); // the cap with room for a pause of a loaded test machine
+  });
   expect(sessionCheck()).toEqual({ bad: false, reason: undefined });
 });
 

@@ -32,11 +32,9 @@ export type CommandRunner = (
   timeout?: number,
 ) => Promise<{ stdout: string }>;
 
-// The Local VM installs Cua's PyPI wheel, not the npm/GitHub build the Linux and
-// Mac hosts bundle (0.55.0). PyPI publishes no cua-driver 0.55.0 wheel, so this pin
-// cannot follow the host bundle; move it only to a published wheel, with both wheel
-// hashes, IMAGE_LAYER_VERSION and the serve/status/call readiness CLI checked together.
-export const CUA_DRIVER_VERSION = "0.20.0";
+// The managed container uses PyPI Linux wheels. Advance both wheel hashes and
+// IMAGE_LAYER_VERSION together after checking serve, status, call and MCP.
+export const CUA_DRIVER_VERSION = "0.73.1";
 export const BASE_IMAGE_REPOSITORY = "docker.io/trycua/xfce-cua";
 // Official multi-architecture Cua XFCE 0.1.0 manifest (amd64 + arm64).
 export const BASE_IMAGE_DIGEST = "sha256:274eb636f5cf3fc58f705916ee72b7a701270b3877369d08533a385c5325be9b";
@@ -47,7 +45,7 @@ export const BASE_IMAGE = `${BASE_IMAGE_REPOSITORY}@${BASE_IMAGE_DIGEST}`;
 // Image and container labels below remain the authoritative compatibility
 // check, not the mutable tag.
 export const IMAGE_REPOSITORY = "localhost/murage/cua-local-vm";
-export const IMAGE_LAYER_VERSION = "5";
+export const IMAGE_LAYER_VERSION = "7";
 export const IMAGE_LAYER_LABEL = "com.murage.image-layer";
 export const IMAGE = `${IMAGE_REPOSITORY}:driver-${CUA_DRIVER_VERSION}-v${IMAGE_LAYER_VERSION}`;
 export const CONTAINER = "murage-computer";
@@ -115,12 +113,12 @@ export function perBotLocalVmTarget(botId: string): LocalVmTarget {
 
 const LINUX_WHEELS = {
   x86_64: {
-    url: "https://files.pythonhosted.org/packages/fa/d7/a43008a328a40c85e7bc706fc20235b9abedc75e28b413817655153157ff/cua_driver-0.20.0-py3-none-manylinux_2_31_x86_64.whl",
-    sha256: "f60c35696a37f37ac954935e478ae4754f220856d022036625c9400d72185961",
+    url: "https://files.pythonhosted.org/packages/88/cd/4f170ae78347a24a6bd44f503c4f14155babf21c380153a34c5bf5bba5d0/cua_driver-0.73.1-py3-none-manylinux_2_31_x86_64.whl",
+    sha256: "9b3cc6f56c9fe8d87ce3d3ebb49f0a4993eb1cb622a5a25c18d2c2f6f29a79fa",
   },
   aarch64: {
-    url: "https://files.pythonhosted.org/packages/94/9d/1c1838b69067e83266c3d2aae02d74eef353a43dc8644884ccf03fe7f933/cua_driver-0.20.0-py3-none-manylinux_2_31_aarch64.whl",
-    sha256: "48833bc5e4c60e701fc9eefb57dbac36ec77ef3990f816fbbe85b4e954af2c77",
+    url: "https://files.pythonhosted.org/packages/c6/c0/01a5fbd9699df4710cd476d105125bc82228dfa0dbca1cbb227df0e04b9d/cua_driver-0.73.1-py3-none-manylinux_2_31_aarch64.whl",
+    sha256: "c17c045487d673530cdec1c9d1b5768ab98e336f4f0618280a53689cf09b12ca",
   },
 } as const;
 
@@ -173,10 +171,14 @@ RUN printf '%s\\n' \\
       '  name="$1"' \\
       '  source="$HOME/.config/$name"' \\
       '  target="$profiles/$name"' \\
-      '  if [ -d "$source" ] && [ ! -L "$source" ] && [ -z "$(find "$target" -mindepth 1 -print -quit)" ]; then' \\
-      '    cp -a "$source"/. "$target"/' \\
+      '  if [ -d "$source" ] && [ ! -L "$source" ] && [ "$(cd "$source" && pwd -P)" = "$(cd "$target" && pwd -P)" ]; then return 0; fi' \\
+      '  if [ -d "$source" ] && [ ! -L "$source" ]; then' \\
+      '    if [ ! -L "$target" ] && [ -z "$(find "$target" -mindepth 1 -print -quit)" ]; then cp -a "$source"/. "$target"/; fi' \\
+      '    if [ ! -L "$target" ] && diff -rq --no-dereference "$source" "$target" >/dev/null 2>&1; then rm -rf "$source"; else' \\
+      '      mkdir -p "$profiles/unmigrated"; mv "$source" "$profiles/unmigrated/$name-$(date +%s)"' \\
+      '    fi' \\
       '  fi' \\
-      '  rm -rf "$source"' \\
+      '  rm -f "$source"' \\
       '  ln -s "$target" "$source"' \\
       '}' \\
       'migrate_profile google-chrome' \\
@@ -1154,7 +1156,7 @@ export function setupCommands(
     install,
     runtimeStart,
     // This is the inspectable base download. The normal Prepare button also
-    // builds the checksum-pinned 0.20.0 derivative automatically.
+    // builds the checksum-pinned derivative automatically.
     pull: command(["pull", BASE_IMAGE]),
     run:
       runtime === "container" && target.key !== SHARED_LOCAL_VM_TARGET.key

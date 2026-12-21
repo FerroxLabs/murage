@@ -28,7 +28,6 @@ import { plausiblyReadable } from "./readable.ts";
 import { noteReceiptOutput } from "./receipt-outputs.ts";
 import { setMemoryMode } from "./repository.ts";
 import { commitRevoke, hideTurnRecord, inheritEdges, undoRevoke } from "./revoke-commit.ts";
-import { markerSlice } from "./revoke-marker.ts";
 import { testThreadNo } from "./testing/writetime-fixture.ts";
 
 const inline = { ...INLINE_REVOCATION };
@@ -170,9 +169,9 @@ describe("W-A1 same verdicts, bounded rows: what rests on a revoke is withheld a
       console.info(`Q23A W-A1 ${trigger.name} n=${n} rows=${rows}`);
       if (trigger.bounded) expect(rows).toBeLessThanOrEqual(ROW_BOUND);
       if (trigger.name === "line forgotten") {
-        // late children (written after the walk finished): a record extracted from a source that is withheld only through the rule (no row
-        // of its own) inherits the revoke at its write, and so does the record derived from it at its own write (each writer calls
-        // inheritEdges for the version it writes: a just-written child has no consumers, revoke-commit.ts inheritMarks)
+        // late children: a record extracted from a source that is withheld only through the rule (no row of its own) is withheld through
+        // its evidence (P1, design :20-22: a record whose evidence is a hidden source); the record derived from it with no evidence of its
+        // own is S1 (design :30-32 NOT PROMISED, FABLE n4:21048, MAIN-RULING :18060 (3)) and reads shown. The base walk withheld it too.
         transaction(tx => {
           tx.prepare("INSERT INTO memory_records VALUES('late-1',1,?,'fact','late','assistant-inference','active',0,1,NULL,NULL,1)").run(f.scope);
           tx.prepare("INSERT INTO memory_records VALUES('late-2',1,?,'fact','later','assistant-inference','active',0,1,NULL,NULL,1)").run(f.scope);
@@ -183,8 +182,9 @@ describe("W-A1 same verdicts, bounded rows: what rests on a revoke is withheld a
         });
         drain();
         allDone();
-        expect(notIn("withheld", "record", ["late-1", "late-2"])).toEqual([]);
-        gone.records = [...gone.records, "late-1", "late-2"];
+        expect(notIn("withheld", "record", ["late-1"]), "P1: the record whose evidence is the hidden source").toEqual([]);
+        expect(notIn("shown", "record", ["late-2"]), "S1: the record derived from it, with no evidence of its own").toEqual([]);
+        gone.records = [...gone.records, "late-1"];
       }
       if (trigger.undo === "refused") {
         expect(() => transaction(tx => undoRevoke(tx, revoke))).toThrow("MEMORY_REVOKE_UNDO_BULK");
@@ -233,15 +233,14 @@ describe("W-A1 same verdicts, bounded rows: what rests on a revoke is withheld a
 });
 
 describe("W-H3 (MAIN-RULING OPUS DENYRULE H3) a child written while its parent's revoke is still closing", () => {
-  // Entry points: commitRevoke (the owner's forget), the writers' inheritEdges at the child's own write, the marker through
-  // runRevocationJobsNow, the reader memoryLookup. The parent source has NO row of its own (the rule withholds it through its anchor line),
-  // so the child reaches the revoke only if the write-time inheritance reads the rule's revoke ids (revoke-commit.ts refRevokes).
-  it("a record extracted mid-closure, and the record derived from it, are never shown: not while the revoke is in flight, not after it ends; undo restores both", { timeout: 240_000 }, () => {
+  // Entry points: commitRevoke (the owner's forget), the writers' inheritEdges at the child's own write, the reader memoryLookup. The parent
+  // source has NO row of its own (the rule withholds it through its anchor line). On SIMPLE (MAIN-RULING :18060 (3), FABLE n4:21048) there is no
+  // closing window: the forget writes its rows in its commit. A record extracted from the hidden source is withheld through its evidence (P1);
+  // records derived from a withheld record with no evidence of their own are S1 (design :30-32) and read shown. The base walk withheld them.
+  it("a record extracted from the hidden source after the forget is withheld (P1); the records derived from withheld records read shown (S1); undo leaves every record shown", { timeout: 240_000 }, () => {
     const f = build(10);
     stopJobs();
     const revoke = transaction(tx => commitRevoke(tx, { kind: "line", threadId: "T", messageIds: ["root"], cause: "forget" }));
-    // the revoke is committed and its walk has not finished: the closing window
-    expect(count("SELECT count(*) AS n FROM memory_revoke_jobs WHERE revoke_id=? AND state='active'", revoke)).toBe(1);
     expect(count(`SELECT count(*) AS n FROM ${markTables().object} WHERE kind='source' AND id=?`, f.sources[3]!)).toBe(0);
     transaction(tx => {
       tx.prepare("INSERT INTO memory_records VALUES('mid-1',1,?,'fact','mid','assistant-inference','active',0,1,NULL,NULL,1)").run(f.scope);
@@ -253,8 +252,9 @@ describe("W-H3 (MAIN-RULING OPUS DENYRULE H3) a child written while its parent's
     });
     drain(); allDone(); // (then, the walk over: mid-3 is derived from a record that is withheld through the rule alone, with no row to inherit from)
     transaction(tx => { tx.prepare("INSERT INTO memory_records VALUES('mid-3',1,?,'fact','derived','assistant-inference','active',0,1,NULL,NULL,1)").run(f.scope); tx.prepare("INSERT INTO memory_derivations VALUES(?,1,'mid-3',1)").run(f.records[5]!); inheritEdges(tx, { id: "mid-3", version: 1 }); }); drain(); allDone();
-    // mid-2 and mid-3 have no evidence source of their own: only the inherited walk withholds them (mid-3's parent record has no row either)
-    expect(notIn("withheld", "record", ["mid-1", "mid-2", "mid-3"])).toEqual([]);
+    expect(notIn("withheld", "record", ["mid-1"]), "P1: the record whose evidence is the hidden source").toEqual([]);
+    // mid-2 and mid-3 have no evidence source of their own; they were derived from a withheld record (mid-3's parent has no row either)
+    expect(notIn("shown", "record", ["mid-2", "mid-3"]), "S1: records derived from a withheld record").toEqual([]);
     expect(notIn("shown", "record", [f.pre.record, f.kept.record])).toEqual([]);
     transaction(tx => undoRevoke(tx, revoke));
     drain();
@@ -318,14 +318,14 @@ describe("W-A2 every reader withholds an object that is denied only through the 
 });
 
 describe("W-A3 (H1) a deleted conversation's receipt survives: the start-up replay of the deletion writes nothing", () => {
-  it("a second deleteThread of the same conversation (the boot reconcile's replay) commits no revoke, before and after the first one's job row is pruned", () => {
+  it("a second deleteThread of the same conversation (the boot reconcile's replay) commits no revoke, before and after a later deletion of another conversation", () => {
     setMemoryMode("capture");
     stopJobs();
     const text = (id: string, words: string) => ({ id, text: words, parentId: null, at: 1, role: "user" as const, kind: "text" as const });
     messages.appendMessage("gone", text("m1", "a detail of the deleted conversation"));
     messages.appendMessage("other", text("m2", "another conversation"));
     messages.deleteThread("gone");
-    const revoke = lastRevoke();
+    expect(lastRevoke(), "the first deletion committed its revoke").toBeGreaterThan(0);
     const receipts = () => count(`SELECT count(*) AS n FROM ${markTables().point} WHERE thread_id='gone' AND reason='delete-conversation'`);
     expect(receipts()).toBe(1);
     drain();
@@ -338,51 +338,12 @@ describe("W-A3 (H1) a deleted conversation's receipt survives: the start-up repl
       expect(receipts()).toBe(1);
     };
     replay();
-    // a later deletion prunes the first one's finished job row: the receipt is all that is left of it, and still stops the replay
+    // a later deletion of another conversation: the receipt still stops the replay (on SIMPLE the first one's job row is not pruned by the
+    // walk's tidy, which is gone; that housekeeping is no reader outcome, :18060 (3))
     messages.deleteThread("other");
     drain();
-    expect(count("SELECT count(*) AS n FROM memory_revoke_jobs WHERE revoke_id=?", revoke)).toBe(0);
     replay();
   });
 });
-
-describe("W-A4 (H3) a child written while the revoke is still walking is withheld once the walk ends, though its parent has no row of its own", () => {
-  // MAIN-RULING OPUS DENYRULE H3. This build keeps the 1.0.22 walk (frontier, pending rows, inheritMarks at write), so a child written in the
-  // closing window is found at its own write, under the writer's transaction. What is new: its parent may be withheld only through the rule
-  // (no explicit row), so the write-time lookup must read the rule's rows too (revoke-commit.ts refRevokes). late-2 is derived from late-1,
-  // whose only evidence is a source withheld through its anchor line: nothing at read time ties late-2 to the revoke except its inherited mark.
-  // Green on the base by design (1.0.22 gives every reached object an explicit row); proved by the mutant that drops the rule arms.
-  for (const n of [10, 1000]) it(`line forgotten, ${n} dependent objects, child written mid-walk`, { timeout: 240_000 }, () => {
-    const f = build(n);
-    stopJobs();
-    const revoke = transaction(tx => commitRevoke(tx, { kind: "line", threadId: "T", messageIds: ["root"], cause: "forget" }));
-    // step the marker one row at a time into the closing window: the walk has read past every node (its frontier is empty, so it will not
-    // come back to the parents), the job is still active (past its mark phase, not yet done)
-    const window = () => ({ ...database().prepare("SELECT phase,state FROM memory_revoke_jobs WHERE revoke_id=?").get(revoke) as { phase: string; state: string },
-      frontier: count("SELECT count(*) AS n FROM memory_revoke_frontier WHERE revoke_id=?", revoke) });
-    const seen: string[] = [];
-    for (let i = 0; i < 20_000; i++) {
-      const w = window();
-      if (seen.at(-1) !== w.phase) seen.push(w.phase);
-      if (w.state !== "active" || (w.phase !== "mark" && w.frontier === 0)) break;
-      transaction(db => { markerSlice(db, 1); });
-    }
-    console.info(`Q23A W-A4 n=${n} phases=${seen.join(">")}`);
-    expect({ ...window(), closing: window().phase !== "mark" }).toMatchObject({ state: "active", frontier: 0, closing: true });
-    transaction(tx => {
-      tx.prepare("INSERT INTO memory_records VALUES('late-1',1,?,'fact','late','assistant-inference','active',0,1,NULL,NULL,1)").run(f.scope);
-      tx.prepare("INSERT INTO memory_records VALUES('late-2',1,?,'fact','later','assistant-inference','active',0,1,NULL,NULL,1)").run(f.scope);
-      tx.prepare("INSERT INTO memory_evidence VALUES('late-1',1,?,1,0,5)").run(f.sources[3]!);
-      tx.prepare("INSERT INTO memory_derivations VALUES('late-1',1,'late-2',1)").run();
-      inheritEdges(tx, { id: "late-1", version: 1 });
-      inheritEdges(tx, { id: "late-2", version: 1 });
-    });
-    drain();
-    allDone();
-    expect(objectRows("source", f.sources[3]!)).toBe(0);
-    const late2 = notIn("withheld", "record", ["late-2"]);
-    expect(late2).toEqual([]);
-    expect(notIn("withheld", "record", ["late-1", ...f.records])).toEqual([]);
-    expect(notIn("shown", "record", [f.pre.record, f.kept.record])).toEqual([]);
-  });
-});
+// W-A4 (H3, a child written in the walk's closing window) is retired on SIMPLE: there is no walk and no closing window (MAIN-RULING
+// :18060 (3)). Its late-1 / late-2 children are the W-A1 "line forgotten" rows: late-1 withheld (P1), late-2 shown (S1, FABLE n4:21048).

@@ -82,14 +82,21 @@ declare global {
   interface Env {
     /** "1": door v2 is the only door (CLOUD-DOOR-V2-DESIGN.md 4B): no v1 ticket is minted and a home is marked ready only after it advertised v2. */
     DOOR_V2_REQUIRED?: string;
+    /** "1": the door serves the homes' idle code (cloud-sessions.ts idleCode, MURAGE_DOOR_IDLE_CODE): a phone key is known only at a home whose
+     *  device list says idleCode true, and an earlier emailed proof carries the ticket. Either side may go on first. Unset: today's behaviour. */
+    DOOR_IDLE_CODE?: string;
   }
   namespace Cloudflare {
     interface Env {
       DOOR_V2_REQUIRED?: string;
+      DOOR_IDLE_CODE?: string;
     }
   }
 }
 export { doorV2Required };
+/** The idle code switch: off unless exactly "1". Off: phone keys are not known and no earlier emailed proof is preferred. A desktop ticket
+ *  carries proof only for a door_proof=1 home whose own device list says idleCode true (no home said so at 38af84deff), switch on or off. */
+export const doorIdleCode = (env: { DOOR_IDLE_CODE?: string }): boolean => env.DOOR_IDLE_CODE === "1";
 
 export const DOOR_TICKET_TTL_MS = 60_000;
 const DOOR_STEP_UP_MAX_AGE_MS = DOOR_STEP_UP_MAX_AGE_SECONDS * 1000;
@@ -390,15 +397,21 @@ export async function sweepDoorNotices(env: Env, nowMs = Date.now(), dependencie
  *  - "unknown": the answer omits fullScopeEver (an older image). Never read as "never enrolled", and never a hold on that alone: a ready
  *    hold is reserved and claimed when there is one, else the ticket is minted as before and the home's exchange decides. */
 type DesktopHistory = "had" | "never" | "unknown";
-async function desktopHistory(env: Env, homeId: string, account: { id: string; email: string }, dependencies: DoorDependencies, bind: string)
-  : Promise<{ history: DesktopHistory; consumed: string[]; knownBind: boolean; devices: { scope: string; bind: string | null }[] }> {
+async function desktopHistory(env: Env, homeId: string, account: { id: string; email: string }, dependencies: DoorDependencies, bind: string, cpIdle: boolean)
+  : Promise<{ history: DesktopHistory; consumed: string[]; knownBind: boolean; homeIdle: boolean; devices: { scope: string; bind: string | null }[] }> {
   const list = await listHomeDevices(env, homeId, account, { homeFetch: dependencies.homeFetch, keyWrapper: dependencies.keyWrapper });
   const consumed = list.consumedHoldIds ?? [];
   // Plain compare on validated hex (devices.ts deviceBind): an active owner-desktop device whose bind is the request's. Exactly the scope the
   // home's own 4F exchange requires (cloud-sessions.ts): an enrolled owner-phone (or any other non-browser scope) is not a known desktop bind.
-  const knownBind = list.devices.some((d) => d.scope === "owner-desktop" && d.bind !== null && d.bind === bind);
-  if (list.fullScopeEver === true || list.devices.some((d) => d.scope !== "browser") || consumed.length > 0) return { history: "had", consumed, knownBind, devices: list.devices };
-  return { history: list.fullScopeEver === false ? "never" : "unknown", consumed, knownBind, devices: list.devices };
+  // `homeIdle`: this home's own answer says its idle code is on (idleCode true; an older image or one switched off omits it). Only then,
+  // with the CP switch on a door_proof=1 home (`cpIdle`), an owner-phone counts too: that home's exchange looks the key up in both scopes,
+  // so an idle phone comes back on one emailed code (the home still demands its key proof and, when idle, proof "email"). A home with its
+  // idle code off looks up computers only, so for it a phone key still takes the pair hold that adds it.
+  const homeIdle = list.idleCode;
+  const scopes = cpIdle && homeIdle ? ["owner-desktop", "owner-phone"] : ["owner-desktop"];
+  const knownBind = list.devices.some((d) => scopes.includes(d.scope) && d.bind !== null && d.bind === bind);
+  if (list.fullScopeEver === true || list.devices.some((d) => d.scope !== "browser") || consumed.length > 0) return { history: "had", consumed, knownBind, homeIdle, devices: list.devices };
+  return { history: list.fullScopeEver === false ? "never" : "unknown", consumed, knownBind, homeIdle, devices: list.devices };
 }
 
 /** 409 door_needs_hold: with the running pair hold's end time when one is running, nothing else otherwise. */
@@ -451,9 +464,14 @@ export async function doorRoute(request: Request, env: Env, identity: Identity, 
   const kind = v2 ? body.kind! : null;
   const bind = v2 ? body.bind! : "";
   // r4.2: a desktop ticket for a home that has had a full-scope device carries a reserved pair hold, or is not minted.
-  const known = kind === "desktop" ? await desktopHistory(env, homeId, { id: account.id, email: session.user.email }, dependencies, bind) : null;
+  const idle = doorIdleCode(env) && home.door_proof === 1;
+  const known = kind === "desktop" ? await desktopHistory(env, homeId, { id: account.id, email: session.user.email }, dependencies, bind, idle) : null;
   const history: DesktopHistory | null = known?.history ?? null;
   const knownDevice = known?.knownBind === true;
+  // A desktop ticket for a door_proof=1 home whose own list says its idle code is on: the home refuses an idle computer or phone without
+  // proof "email", so the ticket carries proof whatever the CP switch (Astra idleflagon1 #1, the home switched on first). A home that does
+  // not say so gets the 38af84deff desktop ticket (no proof).
+  const homeIdle = home.door_proof === 1 && known?.homeIdle === true;
   // The first computer of a home (browser-owner design 3.6, settled: one fresh EMAILED step-up, an immediate connection, a mail after; no hold,
   // no link to press). The home needs no pair hold for it, so a trusted authenticator alone would let anyone holding a stolen Supabase session
   // connect the first "computer", whose scope skips every code. The step-up must have been an emailed code (an emailed sign-in, a granted
@@ -465,6 +483,14 @@ export async function doorRoute(request: Request, env: Env, identity: Identity, 
     if (!emailed.length) throw new HTTPError(403, "step_up_required", { step_up: { reason: "email_code_required" } });
     stepped = freshest(emailed);
     steppedAt = stepped.at;
+  }
+  // Idle code (on, door_proof=1): a known computer or phone of a home whose idle code is on, or any browser (its mint reads no device list),
+  // may be idle and then comes back only on proof "email" (cloud-sessions.ts, inside DOOR_IDLE_PROOF_MS, which is longer than this window).
+  // So an emailed proof still inside the window carries the ticket, even when an authenticator was proved after it; the ticket's stepUpAt
+  // is that emailed proof's time (doorProofs lists only proofs inside the window, so an older email never replaces a fresher authenticator).
+  if (idle && (kind === "browser" || (kind === "desktop" && knownDevice && homeIdle))) {
+    const emailed = proofs.filter((p) => p.proof !== "factor");
+    if (emailed.length) { stepped = freshest(emailed); steppedAt = stepped.at; }
   }
   // Door device confirmation (device-join.ts), only with DOOR_JOIN_REQUIRED=1. Known key: nothing recorded. First computer: the emailed proof above
   // (and newer than the last No), a row and a connection mail. Later computer: a customer hold, a ready join, or a join that waits (409).
@@ -547,9 +573,11 @@ export async function doorRoute(request: Request, env: Env, identity: Identity, 
         if (pairHold) reservedWith = nonce;
         else if (history === "had") throw await needsHold(env, homeId, home.generation);
       }
-      // §4.1: a browser ticket for a home advertising the owner factor carries proof of this sign-in's second step —
-      // amr|granted|intent collapse to "email", a trusted authenticator stays "factor". Desktop tickets never carry it.
-      const proof: "email" | "factor" | undefined = home.door_proof === 1 && kind === "browser" ? (stepped.proof === "factor" ? "factor" : "email") : undefined;
+      // §4.1: a browser ticket for a home advertising the owner factor carries proof of this sign-in's second step:
+      // amr|granted|intent collapse to "email", a trusted authenticator stays "factor". A desktop ticket for a home whose idle code is on
+      // (homeIdle) carries it too: an idle computer or phone (canonical b) comes back only on proof "email"; the home reads it for nothing
+      // else on a desktop. A home that does not say its idle code is on: desktop tickets never carry it (the bytes 38af84deff minted).
+      const proof: "email" | "factor" | undefined = home.door_proof === 1 && (kind === "browser" || homeIdle) ? (stepped.proof === "factor" ? "factor" : "email") : undefined;
       claims = { type: "murage-door-v2", ...common, bind, kind: kind!, ...(pairHold ? { pairHold } : {}), ...(proof ? { proof } : {}) };
     }
     try { return { claims, envelope: await signPayload(env, claims) }; }

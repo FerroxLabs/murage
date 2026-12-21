@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Boot tolerance (docs/designs/boot-tolerance/ACCEPTANCE.md), row E3: deterministic deaths at named points, the child pattern of boot-settle-108. Each death is a
 // spawned child (testing/boot-settle-109-child.ts) that builds a real data directory, prints `REACHED <point>` and exits 9. The next normal start is the real
-// server (server/index.ts, a fresh process) on that directory: it settles the class. One more start of the real server changes nothing: the pack's full
-// snapshot (every table, the file inventory, every *.json) taken after the first start equals the one taken after the second.
+// server (server/index.ts, a fresh process) on that directory: it settles the class. One more start of the real server changes nothing but the paced memory
+// work the recovering start still owed (OWED below), and it runs that work; the start after it changes nothing: the pack's full snapshot (every table, the
+// file inventory, every *.json) taken after the third start equals the one taken after the second (design q1025-lowdiskdesign-r3 rev4 D1/D2).
 // What is on disk is read by the production readers in a further child, on a COPY of the directory, so the directory itself is opened only by the starts.
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -84,13 +85,29 @@ const PER_START_ROWS: Record<string, (row: Row) => Row> = {
   // start writes its own two marker rows after its check, so the next start reads them and moves the mark (once; the other marks stay compared)
   memory_scope_bindings: row => row.id === "memory-last-run-version" ? { ...row, intent: withoutKey(row.intent, value => { delete value.at; }) }
     : row.id === "memory-shape-check" ? { ...row, intent: withoutKey(row.intent, value => { delete (value.marks as Row)["memory_scope_bindings.intent"]; }) } : row,
-  // search_intents, the marker row (rowid=0, no thread): each start writes a new marker for the search index, a new seq and a random nonce (message-search-index.ts)
-  search_intents: row => String(row.rowid) === "0" && row.thread_key === null ? { ...row, seq: START, nonce: START } : row,
+  // (no search_intents row: 1.0.25 has no search index and a writable start removes an earlier build's queue, search-removal.ts; the table, if any
+  // were left, is compared in full with the rest of the snapshot)
   // speech_clock id=1: the single clock row of the spoken replies, advanced to this start's instant
   speech_clock: row => String(row.id) === "1" ? { ...row, value: START } : row,
   // app_write_revision: read whole here; its counter is compared separately (see `left`)
   app_write_revision: row => row,
 };
+// PACED MEMORY WORK A STOPPED START STILL OWES (design q1025-lowdiskdesign-r3 D3). A start that wrote periodic bytes is held by the shared periodic
+// pace (io-budget.ts noteBytes/deferredForMs) and is stopped here before it has run this work; the next start runs it. Left out ONLY of the first
+// comparison (expectSettledOnce); the comparison after it (expectUnchanged) is in full. The list is closed: a name outside it in that diff is a failure.
+// - memory_scope_bindings rows memory-v2:M2..M5: the memory V2 migration cursors (memory/migration-v2.ts), held by ioBudget.shouldDefer("memory-upgrade")
+// - memory_scope_bindings row memory-shape-check, marks memory_records.assertion/.details only: rows read by the next start's shape check (schema.ts)
+// - the recall-view tables: the view of the records the first start captured, built after the capture the pace held (memory/recall-view.ts)
+const OWED_TABLES = ["memory_recall_changes", "memory_recall_epoch", "memory_recall_storage", "memory_recall_view_pending",
+  "memory_recall_view_records", "memory_recall_view_terms", "memory_recall_views"];
+const OWED_MARKS = ["memory_records.assertion", "memory_records.details"];
+const OWED_ROW = /^memory-v2:M[2-5]$/;
+function withoutOwed(same: Left["same"]): Left["same"] {
+  const tables = { ...same.tables }; for (const name of OWED_TABLES) { expect(tables[name], `${name} is in the snapshot`).toBeDefined(); delete tables[name]; }
+  const bindings = same.rows.memory_scope_bindings!.map(text => JSON.parse(text) as Row).filter(row => !OWED_ROW.test(String(row.id)))
+    .map(row => JSON.stringify(row.id === "memory-shape-check" ? { ...row, intent: withoutKey(row.intent, value => { for (const mark of OWED_MARKS) delete (value.marks as Row)[mark]; }) } : row));
+  return { ...same, tables, rows: { ...same.rows, memory_scope_bindings: bindings } };
+}
 const HEALTH_LOG = join("health", "server.current.ndjson");
 /** Files a start only appends to: the health log gains this start's one line, the outside-run journal this start's one seal line. The earlier bytes are compared. */
 const APPENDED = [HEALTH_LOG, "outside-state.jsonl"];
@@ -135,8 +152,8 @@ function left(data: string) {
  * `rewrites`: the transcript writes this start makes that leave every row as it was. None, except in the card worlds: every start hands each changed
  * file-watch run to the card writer again (server/index.ts, after projects.linkLegacyRuns), which patches the existing card with the same content: the
  * `messages` table is equal, the write counter is exactly one higher. */
-function expectUnchanged(again: Left, settled: Left, rewrites: 0 | 1 = 0): void {
-  expect(again.same, "one more start changes nothing").toEqual(settled.same);
+function expectUnchanged(again: Left, settled: Left, rewrites: 0 | 1 = 0, view: (same: Left["same"]) => Left["same"] = same => same): void {
+  expect(view(again.same), "one more start changes nothing").toEqual(view(settled.same));
   expect(again.writes, "the transcript write counter").toBe(settled.writes + rewrites);
   expect(again.upgradeKey).toBe(settled.upgradeKey === NO_COUNTS_FILE ? NO_COUNTS_FILE : settled.upgradeKey.replace(/:\d+$/, `:${settled.writes + rewrites}`));
   for (const name of APPENDED) {
@@ -144,12 +161,34 @@ function expectUnchanged(again: Left, settled: Left, rewrites: 0 | 1 = 0): void 
     expect(again.appended[name]!.slice(settled.appended[name]!.length).trim().split("\n"), `${name}: one line for the one start`).toHaveLength(1);
   }
 }
+/** The start after the recovery changed nothing but the paced memory work the recovering start still owed (OWED above). */
+const expectSettledOnce = (again: Left, settled: Left, rewrites: 0 | 1 = 0) => expectUnchanged(again, settled, rewrites, withoutOwed);
+// The records a ready view must carry: every version of every record in a scope the view reads in full (memory/recall-view.ts:954, lineage_only=0), except
+// a checkpoint whose family head (memory/checkpoints.ts:67 checkpointFamily, by its newest member row) is not active or is another version (projectRecord :358-359, recordFacts :412-413).
+const IN_READY_VIEW = `FROM memory_recall_views v JOIN memory_recall_view_scopes s ON s.view_id=v.view_id AND s.generation=v.generation AND s.lineage_only=0
+  JOIN memory_records r ON r.scope_id=s.scope_id WHERE v.state='ready' AND (r.kind<>'checkpoint' OR coalesce((SELECT h.state='active' AND h.record_id=r.id
+  AND h.record_version=r.version FROM memory_checkpoint_members m JOIN memory_checkpoint_heads h ON h.family_id=m.family_id WHERE m.record_id=r.id
+  ORDER BY m.record_version DESC LIMIT 1), 1))`;
+/** The start after the recovery ran the owed work: the four migration cursors are done and a ready recall view carries every record it must. Without this,
+ * starts that are all stopped under the pace would compare equal. Read from the data directory after that start stopped. */
+function expectOwedDone(second: Left, data: string, pairs: number): void {
+  const done = second.same.rows.memory_scope_bindings!.map(text => JSON.parse(text) as Row).filter(row => OWED_ROW.test(String(row.id)) && (JSON.parse(String(row.intent)) as Row).done === true);
+  expect(done.map(row => row.id).sort(), "the second start finished the memory V2 migration").toEqual(["memory-v2:M2", "memory-v2:M3", "memory-v2:M4", "memory-v2:M5"]);
+  expect(count(data, "SELECT count(*) AS n FROM memory_recall_views WHERE state='building'"), "no recall view is left half built").toBe(0);
+  expect(count(data, "SELECT count(*) AS n FROM memory_recall_views WHERE state='ready'"), "a recall view is published").toBeGreaterThan(0);
+  expect(count(data, `SELECT count(*) AS n ${IN_READY_VIEW} AND NOT EXISTS(SELECT 1 FROM memory_recall_view_records x
+    WHERE x.view_id=v.view_id AND x.generation=v.generation AND x.record_id=r.id AND x.version=r.version)`), "every record a view must carry is in a ready view").toBe(0);
+  expect(count(data, `SELECT count(*) AS n ${IN_READY_VIEW}`), "the worlds' records a ready view must carry").toBe(pairs);
+}
 /** One number read from the message database while a server has it open (a separate read-only connection): only to wait for the start's own recovery.
  * `idle`: the start has also finished building its skill index (a derived file it builds in the background; stopped mid-build it leaves a temp file). */
 function count(data: string, sql: string): number {
   const db = new DatabaseSync(join(data, "messages.db"), { readOnly: true });
   try { return Number((db.prepare(sql).get() as { n: number }).n); } finally { db.close(); }
 }
+/** What the worlds' memory holds for its ready views once the owed work ran: (view, record version) pairs selected by IN_READY_VIEW, counted on the
+ * worlds the child builds (r20 logs/e2-tip): the card worlds hold their run's records (group 8, task 6), the venue worlds 8. */
+const OWED_RECORDS = { group: 8, task: 6, venue: 8 } as const;
 const idle = (data: string) => existsSync(join(data, "skill-index.db"));
 const cardWritten = (data: string) => () => idle(data) && count(data, "SELECT count(*) AS n FROM messages WHERE kind='routine.run'") > 0;
 const postMoved = (data: string) => () => idle(data) && count(data, "SELECT count(*) AS n FROM venue_posts WHERE state='posted'") > 0;
@@ -163,7 +202,7 @@ interface VenueState { state: string | null; answered: string | null }
 
 describe("E3 deterministic deaths at named points", () => {
   for (const kind of ["group", "task"] as const) {
-    it(`card:after-unread (${kind}): the unread survived, the card did not; the next normal start writes the card; one more start changes nothing`, { timeout: 120_000 }, async () => {
+    it(`card:after-unread (${kind}): the unread survived, the card did not; the next normal start writes the card; one more start changes nothing but the paced memory work still owed; the start after it changes nothing`, { timeout: 120_000 }, async () => {
       const root = mkdtempSync(join(tmpdir(), "boot-settle-109-")); const { home, data } = world(root);
       try {
         die(home, data, `card:after-unread:${kind}`, "card:after-unread");
@@ -178,15 +217,20 @@ describe("E3 deterministic deaths at named points", () => {
         expect(after.cards[0]!.status).toBe("completed");
         expect(after.unread, "the unread mark is still there").toBe(true);
 
-        expectUnchanged(await normalStart(home, data, port, cardWritten(data)), settled, 1);
+        const second = await normalStart(home, data, port, cardWritten(data));
+        expectSettledOnce(second, settled, 1);
         expect(read<CardState>(root, data, `inspect:card:${kind}`)).toEqual(after);
         // the run handed to the card writer once more: an existing card is patched, never added or announced again
+        expect(read<{ run: boolean; cards: number; unread: boolean; notified: number }>(root, data, `replay:card:${kind}`)).toEqual({ run: true, cards: 1, unread: true, notified: 0 });
+        expectOwedDone(second, data, OWED_RECORDS[kind]);
+        expectUnchanged(await normalStart(home, data, port, cardWritten(data)), second, 1);
+        expect(read<CardState>(root, data, `inspect:card:${kind}`)).toEqual(after);
         expect(read<{ run: boolean; cards: number; unread: boolean; notified: number }>(root, data, `replay:card:${kind}`)).toEqual({ run: true, cards: 1, unread: true, notified: 0 });
       } finally { removeTempDirSync(root); }
     });
   }
 
-  it("venue:after-move: the death inside the transaction rolls the move back; the next normal start settles row and card; one more start changes nothing", { timeout: 120_000 }, async () => {
+  it("venue:after-move: the death inside the transaction rolls the move back; the next normal start settles row and card; one more start changes nothing but the paced memory work still owed; the start after it changes nothing", { timeout: 120_000 }, async () => {
     const root = mkdtempSync(join(tmpdir(), "boot-settle-109-")); const { home, data } = world(root);
     try {
       die(home, data, "venue:after-move", "venue:after-move");
@@ -200,12 +244,16 @@ describe("E3 deterministic deaths at named points", () => {
       expect(after.state, "the next normal start moved the row").toBe("posted");
       expect(after.answered, "the next normal start settled the card").toBe(VENUE_POST_CARD_POST);
 
-      expectUnchanged(await normalStart(home, data, port, postMoved(data)), settled);
+      const second = await normalStart(home, data, port, postMoved(data));
+      expectSettledOnce(second, settled);
+      expect(read<VenueState>(root, data, "inspect:venue")).toEqual(after);
+      expectOwedDone(second, data, OWED_RECORDS.venue);
+      expectUnchanged(await normalStart(home, data, port, postMoved(data)), second);
       expect(read<VenueState>(root, data, "inspect:venue")).toEqual(after);
     } finally { removeTempDirSync(root); }
   });
 
-  it("upgrade:first-start (MAIN 2026-11-17 Q6): a first start with upgrade work left writes the counts file; one more start changes nothing, the file compared exactly", { timeout: 120_000 }, async () => {
+  it("upgrade:first-start (MAIN 2026-11-17 Q6): a first start with upgrade work left writes the counts file; one more start changes nothing but the paced memory work still owed; the start after it changes nothing, the file compared exactly", { timeout: 120_000 }, async () => {
     const root = mkdtempSync(join(tmpdir(), "boot-settle-109-")); const { home, data } = world(root);
     try {
       const fixture = child(home, data, "readonly:fixture");
@@ -221,11 +269,14 @@ describe("E3 deterministic deaths at named points", () => {
       const settled = await normalStart(home, data, port, walked);
       expect(settled.same.upgradeCounts, "the first start with upgrade work wrote the counts file").not.toBeNull();
       expect(settled.upgradeKey).toMatch(/^.+:\d+$/);
-      expectUnchanged(await normalStart(home, data, port, walked), settled);
+      const second = await normalStart(home, data, port, walked);
+      expectSettledOnce(second, settled);
+      expectOwedDone(second, data, OWED_RECORDS.venue);
+      expectUnchanged(await normalStart(home, data, port, walked), second);
     } finally { removeTempDirSync(root); }
   });
 
-  it.skipIf(!onStrictMount)("readonly:after-listen: a read-only server killed after it listens left the post alone; the next normal start settles it; one more start changes nothing", { timeout: 300_000 }, async () => {
+  it.skipIf(!onStrictMount)("readonly:after-listen: a read-only server killed after it listens left the post alone; the next normal start settles it; one more start changes nothing but the paced memory work still owed; the start after it changes nothing", { timeout: 300_000 }, async () => {
     const root = join(STRICT, "e3-ro"); rmSync(root, { recursive: true, force: true });
     const { home, data } = world(root);
     try {
@@ -252,7 +303,11 @@ describe("E3 deterministic deaths at named points", () => {
       expect(after.state, "the next normal start moved the row").toBe("posted");
       expect(after.answered, "the next normal start settled the card").toBe(VENUE_POST_CARD_POST);
 
-      expectUnchanged(await normalStart(home, data, port, postMoved(data)), settled);
+      const second = await normalStart(home, data, port, postMoved(data));
+      expectSettledOnce(second, settled);
+      expect(read<VenueState>(root, data, "inspect:venue")).toEqual(after);
+      expectOwedDone(second, data, OWED_RECORDS.venue);
+      expectUnchanged(await normalStart(home, data, port, postMoved(data)), second);
       expect(read<VenueState>(root, data, "inspect:venue")).toEqual(after);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });

@@ -304,7 +304,7 @@ describe("what the client is shown", () => {
     const a = accept(sendStore, "now", "send-mmmmmmmmmmmmmmm1").row;
     const b = accept(sendStore, "later", "send-mmmmmmmmmmmmmmm2").row;
     sendStore.queue(b.seq);
-    expect(sendStore.pending("t1").map(pendingItem)).toEqual([
+    expect(sendStore.pending("t1").map(row => pendingItem(row))).toEqual([
       { queueId: "sending:send-mmmmmmmmmmmmmmm1", sendId: "send-mmmmmmmmmmmmmmm1", text: "now", state: "sending", at: a.createdAt },
       { queueId: b.queueId, sendId: "send-mmmmmmmmmmmmmmm2", text: "later", state: "queued", at: b.createdAt },
     ]);
@@ -380,7 +380,7 @@ describe("round 5: a transition and its visible effect are committed together", 
     drainChannelMessages(() => false, () => ({ refused: true }));
     const kept = sendStore.byQueueId("g-r5", queued.id)!;
     expect(kept).toMatchObject({ status: "refused", notice: "refused", text: "cannot start" });
-    expect(sendStore.pending("gt-r5").map(pendingItem)).toEqual([
+    expect(sendStore.pending("gt-r5").map(row => pendingItem(row))).toEqual([
       { queueId: queued.id, sendId: "send-r5b-bbbbbbbbbbbb", text: "cannot start", state: "refused", notice: "refused", mode: "chat", responderId: "gone", at: kept.createdAt },
     ]);
     // it does not hold the line, and it is not drained again

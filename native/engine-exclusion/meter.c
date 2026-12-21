@@ -98,7 +98,8 @@ static void meter_bytes(int bucket,uint64_t bytes) {
   unlock_meter();
 }
 static void meter_failed(void) { lock_meter(); meter_unknown=1; unlock_meter(); }
-typedef struct MeterFile { sqlite3_file base; sqlite3_file *real; int bucket, wal; uint64_t sqlite_page, first_frame, grant_generation; sqlite3_io_methods methods; } MeterFile;
+// paid_from/paid_to: the page-aligned range of this file already charged in background grant paid_generation (b34race B1).
+typedef struct MeterFile { sqlite3_file base; sqlite3_file *real; int bucket, wal; uint64_t sqlite_page, first_frame, grant_generation, paid_from, paid_to, paid_generation; int paid_commit; sqlite3_io_methods methods; } MeterFile;
 #define MF(p) ((MeterFile *)(p))
 #define REAL(p) (MF(p)->real)
 #define CALL(p,method) (REAL(p)->pMethods->method)
@@ -117,13 +118,25 @@ static int m_write(sqlite3_file *p,const void *b,int n,sqlite3_int64 o) {
     uint64_t frame=((uint64_t)o-32)/(f->sqlite_page+24)+1;
     if(f->grant_generation!=grant.generation){f->first_frame=frame;f->grant_generation=grant.generation;}
     if(!f->first_frame)f->first_frame=frame;
+    // The next transaction's first frame starts a new paid range: each commit really rewrites its boundary page (ASTRA :16199 M1).
+    if(f->paid_commit){f->paid_to=f->paid_from;f->paid_commit=0;}
     if(be32((const unsigned char *)b+4)!=0) {
+      f->paid_commit=1;
       uint64_t regions=wal_region(frame)-wal_region(f->first_frame)+1;
       if(!grant_charge(f->bucket,(8*regions+1)*4096))return SQLITE_IOERR_WRITE;
       f->first_frame=0;
     }
   }
-  if(!grant_charge(f->bucket,page_span((uint64_t)o,(uint64_t)n)))return SQLITE_IOERR_WRITE;
+  // Within one background grant an OS page of this file is charged the first time a write touches it (b34race B1): a 4 KiB
+  // SQLite frame no longer pays the whole 16 KiB page again for its header and its payload. Charge >= bytes written always;
+  // a write not touching or abutting the paid range pays its whole span; the check runs even when nothing is owed.
+  uint64_t from=(uint64_t)o/os_page_size*os_page_size,to=from+page_span((uint64_t)o,(uint64_t)n),charge=to-from;
+  const int track=grant.live && !grant.foreground;
+  const int paid=track && f->paid_generation==grant.generation && f->paid_to>f->paid_from && from<=f->paid_to && to>=f->paid_from;
+  if(paid)charge=(from<f->paid_from?f->paid_from-from:0)+(to>f->paid_to?to-f->paid_to:0);
+  if(!grant_charge(f->bucket,charge))return SQLITE_IOERR_WRITE;
+  if(paid){if(from<f->paid_from)f->paid_from=from;if(to>f->paid_to)f->paid_to=to;}
+  else if(track){f->paid_from=from;f->paid_to=to;f->paid_generation=grant.generation;}
   int rc=CALL(p,xWrite)(REAL(p),b,n,o);
   if (rc==SQLITE_OK) { thread_raw+=(uint64_t)n;if(grant.live)grant.raw+=(uint64_t)n;meter_bytes(f->bucket,(uint64_t)n); } else meter_failed();
   return rc;

@@ -21,6 +21,8 @@
 // transaction commits; see INTEGRATOR-PATCHES/b2.md for the wiring.
 import { registerBusyloopPayloadSite } from "../../shared/flux-route.ts";
 import { memoryGate } from "./memory-gate.ts";
+import { forgottenForEngine, withoutForgotten } from "../forget-refs.ts";
+import { memoryCaptures } from "./capture-gate.ts";
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { isOwnerOrigin, type Message } from "../store.ts";
@@ -809,7 +811,10 @@ export function feedbackGate(db: DatabaseSync, threadId: string, message: Messag
   if (message.role !== "user" || message.kind !== "text" || message.queued) return { ok: false, reason: "not-owner-text" };
   const text = message.text ?? "";
   if (!text.trim()) return { ok: false, reason: "empty" };
-  if (db.prepare("SELECT mode FROM memory_meta WHERE id=1").get()?.mode === "off") return { ok: false, reason: "memory-off" };
+  // a line stored memory-off (said while paused or off, or a canary test line: E11 (2)/M09, message-db.ts writeMessage) teaches nothing either
+  if (message.memoryOff) return { ok: false, reason: "memory-off" };
+  // paused and off note nothing from the conversation, feedback included (GAPCHECK row 10)
+  if (!memoryCaptures(db.prepare("SELECT mode FROM memory_meta WHERE id=1").get()?.mode as string | undefined, null)) return { ok: false, reason: "memory-off" };
   if (message.automation && message.automation.kind !== "channel") return { ok: false, reason: "automation" };
   if (!message.automation && message.origin !== "desktop" && message.origin !== "companion") return { ok: false, reason: "not-attended-origin" };
   if (words(text).length > FEEDBACK_MAX_WORDS) return { ok: false, reason: "too-long" };
@@ -830,6 +835,8 @@ export function feedbackGate(db: DatabaseSync, threadId: string, message: Messag
 
 /** The hook beside captureMessage. Run it after the message transaction commits; failures are the caller's to swallow. */
 export async function detectFeedback(db: DatabaseSync, threadId: string, message: Message, deps: FeedbackDeps): Promise<FeedbackResult> {
+  // The message itself may be a row a Forget recorded, read again after the Forget (a reaction patches it): its words are not sent.
+  if (forgottenForEngine(db, threadId).message(message.id)) return { status: "skipped", reason: "forgotten" };
   const gate = feedbackGate(db, threadId, message);
   if (!gate.ok) return { status: "skipped", reason: gate.reason, ...(gate.outcomeHint ? { outcomeHint: true } : {}) };
   const id = feedbackId(threadId, message.id);
@@ -838,6 +845,11 @@ export async function detectFeedback(db: DatabaseSync, threadId: string, message
   let thread = deps.readThread(threadId, 40);
   // A Reply on an old message: widen the window until it is found, so the feedback lands on the right reply.
   if (message.replyToId && !thread.some(m => m.id === message.replyToId)) thread = deps.readThread(threadId, 5000);
+  // The classifier is an engine reader: a row a Forget recorded is left out whole (ADDENDUM 3 item 3) from the turn text. The prospect check
+  // below only compares a candidate lesson with the chat and sends or keeps nothing of it, so it keeps every line: a forgotten customer
+  // line still keeps its wording out of lessons.
+  const whole = thread;
+  thread = withoutForgotten(db, threadId, thread);
   const turn = linkPriorTurn(message, thread);
   const botId = deps.resolveBotId(threadId, turn);
   if (!botId) return { status: "skipped", reason: "no-bot" };
@@ -854,12 +866,19 @@ export async function detectFeedback(db: DatabaseSync, threadId: string, message
     classifier: deps.classifier, signal: deps.signal,
   });
   if (result.kind !== "feedback") return { status: "none", reason: result.reason };
+  // A Forget that recorded the owner's line or a piece of the turn while the model call ran has already purged what was learned from it
+  // (message-db.ts forgetSpansInMessages): nothing is written after it (MAIN-RULING :35718 (4))
+  const recorded = forgottenForEngine(db, threadId);
+  if (recorded.any && [message.id, turn?.messageId, ...(turn?.textMessageIds ?? []), ...(turn?.actions.map(action => action.messageId) ?? [])].some(id => typeof id === "string" && recorded.message(id))) return { status: "skipped", reason: "forgotten" };
   // SEC-09: the model call took time. If the owner's message was edited or forgotten meanwhile, nothing it said is written.
   if (deps.stillCurrent && !deps.stillCurrent(threadId, message, turn?.messageId ?? null)) return { status: "none", reason: "source-changed" };
+  // The owner may have pressed Paused or Off while the model call ran: decided again now, nothing is written (GAPCHECK row 10).
+  const still = feedbackGate(db, threadId, message);
+  if (!still.ok) return { status: "skipped", reason: still.reason };
   const decision = result.decision;
   const fresh = recordFeedback(db, { id, botId, threadId, messageId: message.id, turn, decision, now, sourceText: message.text ?? "" });
   if (!fresh) return { status: "none", reason: "already-seen" };
-  const prospectTexts = thread.filter(m => m.role === "user" && m.id !== message.id && m.kind === "text" && !isOwnerOrigin(m.origin) && (m.text ?? "").trim()).map(m => m.text as string);
+  const prospectTexts = whole.filter(m => m.role === "user" && m.id !== message.id && m.kind === "text" && !isOwnerOrigin(m.origin) && (m.text ?? "").trim()).map(m => m.text as string);
   const lesson = planFeedbackLesson(db, { id, botId, messageId: message.id, now, decision, threadId, ...(turn?.messageId ? { targetMessageId: turn.messageId } : {}), fromChannel: message.automation?.kind === "channel" }, settings);
   if (lesson && prospectTexts.length) lesson.prospectTexts = prospectTexts;
   let lessonId: string | null = null;

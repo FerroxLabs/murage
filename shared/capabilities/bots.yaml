@@ -40,4 +40,37 @@ entries:
     verified: 1.0.10
     doc: features/chat-and-teams#rooms
     internal: The card label is "Time limit for bot activity in channels" (settings.l1.card.botDefaults.channel-turns), not "Channel turns".
+
+  - id: bots.automatic-mode
+    name: Automatic mode and Ask first
+    status: can
+    questions:
+      - What does Automatic mean in Murage?
+      - Is Automatic the default for new bots?
+      - How do I make my bot ask me before every action?
+      - Switch a bot to Ask first
+      - What permission levels can I pick?
+      - What permission levels can I pick, and what are they called?
+      - Will my bots stop asking permission after I upgrade?
+      - What does Murage always ask me about even in Automatic?
+    answer: >
+      New installs start new bots on Automatic: they work in their own folders and on your computer
+      without asking. Always asked, at every level: deleting a lot at once, spending money because a
+      web page, email or file told the bot to, messaging someone new, and posting where other people
+      will see it. To approve each change instead, click Automatic under the message box to switch
+      to Ask first, or choose it in Bot settings, Permissions, Approvals. Auto and No limits are under
+      Advanced. An upgraded install keeps every bot's level.
+    limits: >
+      The notice above the message box and the Automatic and Ask first switch are in the desktop app.
+    settings_path: Bot settings → Permissions → Approvals
+    platforms: [mac, windows, linux]
+    engines: [all]
+    anchors:
+      - settings-control:permissions/approvals
+      - file:src/components/AutomaticModeNotice.tsx#Automatic is now the default.
+      - 'file:src/components/BotPermissionDefault.tsx#{ mode: "ask", label: "Ask first" }'
+    verified: 1.0.24
+    since: 1.0.24
+    doc: features/approvals-and-inspector#approval-levels-automatic-ask-first-auto-and-no-limits
+    internal: Q1024-CONCIERGE row 21. Self-knowledge answered "Ask, Auto, Full access, No limits" and did not know Automatic. Stored level for Automatic is full (server/automatic-default.ts).
 retired: []

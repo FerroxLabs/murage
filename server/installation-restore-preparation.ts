@@ -3,14 +3,15 @@ import { randomUUID } from "node:crypto";
 import { copyFileSync, writeFileSync } from "./counted-fs.ts";
 import { constants, lstatSync, mkdirSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
-import { DatabaseSync } from "./sqlite-open.ts";
+import { openSqlite } from "./sqlite-open.ts";
 import { inspectInstallationArchive, type ArchiveLimits, type InstallationArchiveManifest } from "./installation-archive.ts";
 import { InstallationSnapshotError, inspectInstallationDatabase } from "./installation-database-snapshot.ts";
-import { projectWebSearchPermission } from "./installation-state-snapshot.ts";
+import { projectWebReadPermission, projectWebSearchPermission } from "./installation-state-snapshot.ts";
 import { DEFAULT_INSTANCES } from "./default-instances.ts";
 import { RESTORED_CONNECTIONS_FILE } from "../electron/restored-connections.mjs";
 import { RESTORE_REVIEW_FILE } from "../electron/restore-review.mjs";
 import { isRestorableDataDirName } from "./data-dir-inventory.ts";
+import { fileDisplayOf } from "../shared/file-display.ts";
 /** Said in the restore review for a name that is not an exact inventory row. */
 export const RESTORE_UNRECOGNISED = "Not something Murage restores, so the restore leaves it out";
 import { notificationPreferencesSchema } from "../shared/notification-preferences.ts";
@@ -187,13 +188,17 @@ export async function prepareInstallationRestore(archive: string, outputParent: 
         for (const key of ["profile", "language", "rooms", "localVm", "browserProfiles", "notifications"]) if (Object.hasOwn(config, key)) safe[key] = config[key];
         const webSearch = projectWebSearchPermission(config.webSearch, "INVALID_RESTORE_CONFIG");
         if (webSearch) safe.webSearch = webSearch;
+        const webRead = projectWebReadPermission(config.webSearch, config.webRead, "INVALID_RESTORE_CONFIG");
+        if (webRead) safe.webRead = webRead;
         // Once 0.1.61 has pinned Hermes profiles, a restore must not pin them
         // again from whatever Hermes' sticky default is on this computer.
         if (config.hermesProfilesPinned === true) safe.hermesProfilesPinned = true;
         // The new-bot effort default comes back only when it is a level this
         // version knows: an unknown one would fail the whole stored config.
         if (object(config.newBots) && typeof config.newBots.effort === "string" && (EFFORT_LEVELS as readonly string[]).includes(config.newBots.effort)) safe.newBots = { effort: config.newBots.effort };
-        safe.features = { browser: false, skillRecorder: false, showToolCalls: object(config.features) && config.features.showToolCalls === true };
+        const features = object(config.features) ? config.features : {};
+        const fileDisplay = fileDisplayOf(features.fileDisplay);
+        safe.features = { browser: false, skillRecorder: false, showToolCalls: features.showToolCalls === true, ...(fileDisplay ? { fileDisplay } : {}) };
         if (config.instances !== undefined) {
           if (!object(config.instances)) fail("INVALID_RESTORE_CONFIG");
           Object.assign(instances, Object.fromEntries(Object.entries(config.instances).map(([key, value]) => {
@@ -213,10 +218,11 @@ export async function prepareInstallationRestore(archive: string, outputParent: 
       for (const [path, roster] of [["bots.json", sharingBots], ["groups.json", sharingGroups]] as const) writeRestoreJsonAtomic(join(state, path), roster);
     };
     if (files.has("messages.db")) {
-      const db = new DatabaseSync(join(state, "messages.db"));
+      const db = openSqlite(join(state, "messages.db"));
       try {
         // Derived data from an untrusted archive: gone before anything reads
-        // or writes its messages (dropping fires no trigger), rebuilt on first open.
+        // or writes its messages (dropped with foreign keys off, so no cascade,
+        // trigger or archive expression runs: H56 (2)), rebuilt on first open.
         discardInboxProjection(db);
         const counts = inspectInstallationDatabase(db);
         if (inspected.manifest.database.status !== "copied" || counts.messages !== inspected.manifest.database.messages || counts.threads !== inspected.manifest.database.threads) fail("INVALID_DATABASE_MANIFEST");
@@ -241,11 +247,14 @@ export async function prepareInstallationRestore(archive: string, outputParent: 
         disposition = "delete-on-failure";
         throw new InstallationSnapshotError("RESTORE_PREPARATION_FAILED", { cause: error });
       }
-      const finished = new DatabaseSync(join(state, "messages.db"), { readOnly: true });
+      const finished = openSqlite(join(state, "messages.db"), { readOnly: true });
       try { inspectInstallationDatabase(finished); } finally { finished.close(); }
     } else persistRosters();
     validateSharingPaused(sharingBots, sharingGroups);
     materializeOwnerEntries(state, inspected.manifest, modifications);
+    // q1024-memtruth row 8: memory the backup could not read and left out is named in the restore result, never silently missing
+    const memoryLeftOut = (inspected.manifest.skipped ?? []).filter(item => item.path.startsWith("messages.db/memory/")).length;
+    if (memoryLeftOut) modifications.push({ component: "messages.db", action: `Memory omitted: ${memoryLeftOut} memory item(s) could not be read when this backup was made and are not in this restore; chats and files are restored` });
     write(RESTORED_CONNECTIONS_FILE, { version: 1, id: randomUUID() });
     modifications.push({ component: RESTORED_CONNECTIONS_FILE, action: "Fresh Murage credentials and companion/device state; native engine globals remain untouched" });
     const notes = foldReviewNotes(modifications);

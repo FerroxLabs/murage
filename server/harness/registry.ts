@@ -16,10 +16,12 @@ import { MODEL_CATALOG_REFRESH_MS } from "../model-catalog-refresh.ts";
 export const EMPTY_CATALOG_RETRY_MS = 1500;
 export const EMPTY_CATALOG_RETRIES = 5;
 import { filterFluxRows } from "../flux-surface.ts";
+import { withoutRetiredModels } from "../../shared/retired-anthropic-models.ts";
 import { runInLocalProbeScope } from "../drivers/local-inject.ts";
 import { decorateMemoryInstance } from "./memory-adapter.ts";
 import { decorateHoldInstance, InstanceHolds, type HoldResult } from "./instance-holds.ts";
 import { decorateAskNoteInstance } from "./ask-note-adapter.ts";
+import { decorateOwnerTurnInstance } from "./power-owner-adapter.ts";
 import { decorateConsumingMcpInstance } from "./consuming-mcp-policy.ts";
 import { decorateDraftOnlyInstance } from "./draft-only-adapter.ts";
 import type {
@@ -234,14 +236,14 @@ export class ProviderRegistry {
       if (rawCli) this.cliByInstance.set(instanceId, rawCli);
       const created = await driver.create({
         instanceId,
-        displayName: entry.displayName ?? driver.metadata.displayName,
+        displayName: entry.driver === "claudeAgent" ? driver.metadata.displayName : entry.displayName ?? driver.metadata.displayName,
         environment: entry.environment ?? {},
         enabled: entry.enabled ?? true,
         config,
       });
       const live = decorateConsumingMcpInstance(created);
       // Outermost: every engine call for a draft-only bot is judged here before any other wrapper runs (draft-only-adapter.ts).
-      const decorated = decorateDraftOnlyInstance(decorateAskNoteInstance(decorateHoldInstance(decorateMemoryInstance(live), this.holds)));
+      const decorated = decorateDraftOnlyInstance(decorateOwnerTurnInstance(decorateAskNoteInstance(decorateHoldInstance(decorateMemoryInstance(live), this.holds))));
       this.catalogRefreshes.set(decorated, { attemptedAt: this.now() });
       return [instanceId, { instanceId, builtFrom, live: decorated }];
     } catch (e) {
@@ -298,11 +300,6 @@ export class ProviderRegistry {
     return this.holds.hold(instanceIds, waitMs, async (id) => this.get(id)?.adapter.holdIdle?.());
   }
 
-  /** Calls `wake` once, when none of these instances has a running turn and one of them saw a turn end at or after `since`
-   * (instance-holds.ts `whenFree`). Returns how to stop waiting. */
-  whenInstancesFree(instanceIds: readonly InstanceId[], since: number, wake: () => void): () => void {
-    return this.holds.whenFree(instanceIds, since, wake);
-  }
 
   get(instanceId: InstanceId): ProviderInstance | null {
     return this.byId.get(instanceId)?.live ?? null;
@@ -486,14 +483,15 @@ export class ProviderRegistry {
         return {
           instanceId: inst.instanceId,
           driverKind: inst.driverKind,
-          displayName: inst.displayName ?? inst.driverKind,
+          displayName: entry.builtFrom.displayName ?? inst.displayName ?? inst.driverKind,
           enabled: inst.enabled,
           snapshot,
           // Backstop for the per-engine Flux gate: describe() is the one choke
           // point every catalog crosses on its way to the UI, so a driver that
           // forgets mergeFluxCatalog still cannot offer a Flux row on an engine
           // with no Flux surface (or with no key configured).
-          models: (() => { const catalog = filterFluxRows(inst.models, inst.driverKind); return { ...catalog, options: orderModels(catalog.options) }; })(),
+          // q1024-retiredmodels: and no engine's list (built-in or live) offers a model Anthropic retired.
+          models: (() => { const catalog = withoutRetiredModels(filterFluxRows(inst.models, inst.driverKind)); return { ...catalog, options: orderModels(catalog.options) }; })(),
           capabilities: {
             computerMcp: inst.adapter.capabilities.computerMcp === true,
             agentsMcp: inst.adapter.capabilities.agentsMcp === true,
