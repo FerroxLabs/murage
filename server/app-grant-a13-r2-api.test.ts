@@ -68,7 +68,10 @@ describe.skipIf(process.platform === "win32")("Astra a13 r2: every grant write a
     chmodSync(FAKE_CLI, 0o755);
     home = mkdtempSync(join(tmpdir(), "murage-a13-r2-"));
     mkdirSync(join(home, ".murage"), { recursive: true });
+    // MAIN-RULING 2026-12-15 (:31718): a bot the owner creates starts at Full access unless the owner chose a new-bot level; this
+    // suite is about the Ask card, so it sets that level itself, as an owner would (1e10774310, 39a8be3d1a).
     writeFileSync(join(home, ".murage", "config.json"), JSON.stringify({
+      newBots: { permissionLevel: "ask" },
       instances: {
         asker: {
           driver: "grokAgent",

@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createWriteStream, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -162,9 +163,9 @@ it("rejects a symlink entry rather than writing or following it", async () => {
   await expect(inspectInstallationArchive(f.archive, f.parent)).rejects.toMatchObject({ code: "UNSAFE_ARCHIVE_ENTRY" });
 });
 
-it("checks file content against manifest hashes", async () => {
+it.each(["item", "env/owner-env.fixture"])("checks %s content against manifest hashes", async path => {
   const f = fixture();
-  await crafted(f, [{ path: "item", text: "correct" }], manifest => { manifest.files[0].sha256 = "0".repeat(64); });
+  await crafted(f, [{ path, text: "correct" }], manifest => { manifest.files[0].sha256 = "0".repeat(64); });
   await expect(inspectInstallationArchive(f.archive, f.parent)).rejects.toMatchObject({ code: "ARCHIVE_HASH_MISMATCH" });
 });
 
@@ -215,3 +216,49 @@ it.each(["mcp-grants.json", "MCP-grants.json", "Mcp-Grants.JSON", "credentials.b
   expect(result.modifications.filter(item => item.component === top)).toEqual([{ component: top, action: RESTORE_UNRECOGNISED }]);
   expect(readFileSync(f.archive)).toEqual(original);
 });
+
+it.each([
+  ["plan-restore", "env"],
+  ["plan-restore", "ENV"],
+  ["restore", "env"],
+  ["restore", "ENV"],
+])("%s leaves no staged %s cache after an interrupted ZIP extraction", async (command, envName) => {
+  const f = fixture();
+  await crafted(f, [
+    { path: `${envName}/owner-env.fixture`, text: '{"SHELL":"fixture"}' },
+    { path: "bots.json", text: "[]" },
+  ]);
+  const archive = readFileSync(f.archive);
+  const target = join(f.parent, "restored");
+  const args = [command, "--archive", f.archive];
+  if (command === "restore") args.push("--data-dir", target, "--sha256", sha(archive));
+  // Stop after opening the next real ZIP entry, before preparation can prune anything.
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    import { join } from "node:path";
+    const open = fs.openSync;
+    fs.openSync = (path, ...args) => {
+      const fd = open(path, ...args);
+      if (typeof path === "string" && path.includes(".murage-archive-inspection-") &&
+          path.endsWith(join("state", "bots.json"))) process.exit(71);
+      return fd;
+    };
+    syncBuiltinESMExports();
+    const { installationRecoveryCommand } = await import(${JSON.stringify(new URL("./installation-recovery-command.ts", import.meta.url).href)});
+    await installationRecoveryCommand(${JSON.stringify(args)});
+  `], {
+    encoding: "utf8", timeout: 15_000, windowsHide: true,
+    env: { ...process.env, TMPDIR: f.parent, TMP: f.parent, TEMP: f.parent, MURAGE_DATA_DIR: join(f.parent, "child-private") },
+  });
+  expect(child.status, child.stderr).toBe(71);
+  const parent = command === "plan-restore"
+    ? join(f.parent, readdirSync(f.parent).find(name => name.startsWith("murage-restore-plan-command-"))!)
+    : f.parent;
+  const stage = readdirSync(parent).find(name => name.startsWith(".murage-archive-inspection-"))!;
+  const entries = readdirSync(join(parent, stage, "state"));
+  expect(entries).toContain("bots.json");
+  expect(entries, `${command} wrote the archived ${envName} cache`).not.toContain(envName);
+  expect(readdirSync(f.parent)).not.toContain("restored");
+  expect(readFileSync(f.archive)).toEqual(archive);
+}, 20_000);

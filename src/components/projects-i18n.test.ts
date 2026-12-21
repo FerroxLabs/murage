@@ -13,14 +13,14 @@ afterEach(() => setLocale("en"));
 
 const banner = (props: Partial<Parameters<typeof ProjectLifecycleBanner>[0]> = {}) =>
   renderToStaticMarkup(createElement(ProjectLifecycleBanner, { closing: false, closed: true, reopening: false, onReopen: () => {}, ...props }));
-const tabs = () => renderToStaticMarkup(createElement(ProjectTabs, { isProject: true, value: "chat", onChange: () => {}, onSettings: () => {} }));
+const tabs = () => renderToStaticMarkup(createElement(ProjectTabs, { value: "chat", onChange: () => {}, onSettings: () => {} }));
 
 describe("project screens follow the chosen language", () => {
   it("renders English through the catalogue, word for word", () => {
     expect(banner()).toContain("This project is closed. Routines stay paused until you resume each one.");
     expect(banner()).toContain(">Reopen<");
-    expect(tabs()).toContain('aria-label="Project views"');
-    expect(tabs()).toContain(">Board<");
+    expect(tabs()).toContain('aria-label="Channel views"');
+    expect(tabs()).toContain(">Files<");
   });
 
   it("renders German when the locale is de", async () => {
@@ -29,10 +29,10 @@ describe("project screens follow the chosen language", () => {
     expect(banner()).toContain(">Wieder öffnen<");
     expect(banner()).not.toContain("This project is closed");
     const html = tabs();
-    expect(html).toContain('aria-label="Projektansichten"');
-    expect(html).toContain(">Überblick<");
-    expect(html).toContain('aria-label="Projekteinstellungen"');
-    expect(html).not.toContain("Project views");
+    expect(html).toContain('aria-label="Kanalansichten"');
+    expect(html).toContain(">Dateien<");
+    expect(html).toContain('aria-label="Kanaleinstellungen"');
+    expect(html).not.toContain("Channel views");
   });
 
   it("interpolates placeholders in a translated string", async () => {

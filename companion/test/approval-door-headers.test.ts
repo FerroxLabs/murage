@@ -140,3 +140,32 @@ describe("the device door's approval headers", () => {
     expect(headers).toBeUndefined();
   });
 });
+
+describe("the device door and a chat widget press (GH51)", () => {
+  const press = async (companionToken: string | undefined, path: string, token = "murage_tok") => {
+    const { harness, seen, port: harnessPort } = await stub();
+    const door = createServer(createProxyHandler({
+      harnessPort, companionToken,
+      authenticate: (t) => (t === "murage_tok" ? { id: "paired", cloudDesktopAccess: false } : null),
+      approvalIdentity: (id) => (id === "paired" ? REGISTRY : null),
+      redeem: () => ({ error: "unused" }), serverName: () => "Test",
+    }));
+    const port = await listen(door);
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}${path}`, { method: "POST", body: "{}", headers: { ...lying, authorization: `Bearer ${token}` } });
+      return { status: res.status, headers: seen.at(-1), reached: seen.length };
+    } finally { await close(door); await close(harness); }
+  };
+  for (const action of ["respond", "reopen"]) {
+    it(`forwards a widget ${action} to the harness with the launch proof`, async () => {
+      const { status, headers } = await press(LAUNCH, `/api/threads/t1/widgets/w-1/${action}`);
+      expect(status).toBe(200);
+      expect(headers!["x-murage-companion-token"]).toBe(LAUNCH);
+    });
+  }
+  it("refuses an unpaired caller before the harness sees anything", async () => {
+    const { status, reached } = await press(LAUNCH, "/api/threads/t1/widgets/w-1/respond", "stolen");
+    expect(status).toBe(401);
+    expect(reached).toBe(0);
+  });
+});

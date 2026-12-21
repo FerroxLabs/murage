@@ -1,3 +1,4 @@
+import { projectForgetCut } from "./project-forget.ts";
 import { beginWrite, endWrite, undoWrite } from "./write-tx.ts";
 import { partitionSourcesAllowed } from "./partition-sources.ts";
 // SPDX-License-Identifier: AGPL-3.0-or-later
@@ -14,7 +15,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { DatabaseSync } from "node:sqlite";
 
-import { acceptProjectCard, changesRequestedCount, CHANGES_BEFORE_LEAD_DECIDES, editProjectCard, cancelProjectCard, reassignProjectCard, retryProjectCard, sendProjectCardBack, type CardFailure } from "./project-cards.ts";
+import { FORGOTTEN_CARD_TEXT, acceptProjectCard, changesRequestedCount, CHANGES_BEFORE_LEAD_DECIDES, editProjectCard, cancelProjectCard, reassignProjectCard, retryProjectCard, sendProjectCardBack, type CardFailure } from "./project-cards.ts";
 import { applyGoalEnvelopeV2, projectRequestSourceMessages } from "./project-envelope.ts";
 import { leadProjectBriefUpdate, type BriefFailure } from "./project-briefs.ts";
 import { inheritedRequestLineage, activeProjectGoal, projectCardById, projectGoalById, projectSettingsFor, roomRequestById } from "./project-records.ts";
@@ -112,7 +113,9 @@ function projectToolAcceptImpl(db: DatabaseSync, ctx: ProjectToolContext, body: 
   if (typeof body.cardId !== "string") return badRequest("cardId is required.");
   const lead = leadOnly(db, ctx);
   if (!("leadBotId" in lead)) return lead;
-  if (projectCardById(db, body.cardId)?.groupId !== ctx.groupId) return forbidden("This card is not in this project.");
+  const card = projectCardById(db, body.cardId);
+  if (!card || card.groupId !== ctx.groupId) return forbidden("This card is not in this project.");
+  if (card.stale) return conflict(FORGOTTEN_CARD_TEXT);
   const accepted = acceptProjectCard(db, { cardId: body.cardId, actor: { kind: "lead", botId: ctx.botId }, now: ctx.now });
   if (!accepted.ok) return conflict(failureReason(accepted));
   return { status: 200, body: { ok: true, card: accepted.card } };
@@ -137,6 +140,7 @@ function projectToolCardManageImpl(
   if (!("leadBotId" in lead)) return lead;
   const card = projectCardById(db, body.cardId);
   if (!card || card.groupId !== ctx.groupId) return forbidden("This card is not in this project.");
+  if (card.stale) return conflict(FORGOTTEN_CARD_TEXT);
   if (action === "reassign" && typeof body.assigneeBotId !== "string") return badRequest("assigneeBotId is required.");
   // lane cards (b): after two changes verdicts a reassignment says why
   const note = typeof body.note === "string" ? body.note.trim() : "";
@@ -187,7 +191,7 @@ function projectToolCardManageImpl(
 /** The goal of an envelope-shaped tool call: the caller's active goal. */
 function activeGoalOr409(db: DatabaseSync, ctx: ProjectToolContext): { goalId: string } | ProjectToolResult {
   const goal = activeProjectGoal(db, ctx.groupId);
-  if (!goal) return conflict("This project has no active goal.");
+  if (!goal || goal.createdAt <= projectForgetCut(db)) return conflict("This project has no active goal.");
   if (!["planning", "working", "awaiting_signoff"].includes(goal.state)) return conflict("This goal is paused.");
   return { goalId: goal.id };
 }

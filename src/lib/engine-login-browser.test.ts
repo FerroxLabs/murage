@@ -53,8 +53,8 @@ describe("browser engine sign-in bridge", () => {
 describe("the sign-in offer in a browser", () => {
   it("shows for the engines a browser can sign in, and never for one it cannot", () => {
     const browserOnly = { homePage: true, bridge: false };
-    for (const engine of ["claudeAgent", "codex", "antigravityAgent", "grokAgent", "kimiAgent"]) expect(signInOfferHere(engine, browserOnly)).toBe(true);
-    for (const engine of ["opencodeGo"]) expect(signInOfferHere(engine, browserOnly)).toBe(false);
+    for (const engine of ["claudeAgent", "codex", "grokAgent", "kimiAgent"]) expect(signInOfferHere(engine, browserOnly)).toBe(true);
+    for (const engine of ["opencodeGo", "antigravityAgent"]) expect(signInOfferHere(engine, browserOnly)).toBe(false);
     expect(BROWSER_SIGNIN_ENGINES).not.toContain("opencodeGo");
   });
 });

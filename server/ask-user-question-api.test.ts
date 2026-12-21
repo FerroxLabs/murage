@@ -28,6 +28,11 @@ const api = fixtureDisplayApi(() => join(fixture.info.dataDir, "messages.db"), a
   const text = await response.text();
   return { status: response.status, body: (text ? JSON.parse(text) : {}) as any };
 });
+// H122 (MAIN :27985) requires the current launch's proof to see the owner's cards.
+async function proveDesktop() {
+  const proof = await api("GET", "/api/desktop-secret");
+  headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.body.secret };
+}
 const messages = async (threadId: string) =>
   (await api("GET", `/api/threads/${threadId}/messages?limit=200`)).body.messages as any[];
 const transcript = async (threadId: string) => JSON.stringify(await messages(threadId));
@@ -89,8 +94,7 @@ beforeAll(async () => {
       fs.writeFileSync(file,JSON.stringify(cfg));
     `,
   });
-  const proof = await api("GET", "/api/desktop-secret");
-  headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.body.secret };
+  await proveDesktop();
   model = (await api("GET", "/api/instances")).body.instances.find((instance: any) => instance.instanceId === "verification")
     .models.options[0].id;
 }, 60000);
@@ -269,7 +273,7 @@ it("Stop expires an open question, and it still gets a late answer to the bot", 
   // route, then the card records that it did
   const sent = await api("POST", `/api/bots/${bot.id}/messages`, {
     threadId: bot.threadId,
-    text: "Q: Which format should the report use?\nA: Summary\nQ: Which sections should it include?\nA: Intro, Findings",
+    text: '"Which format should the report use?": Summary\n"Which sections should it include?": Intro, Findings',
   });
   expect(sent.status).toBe(202);
   const recorded = await api("POST", `/api/threads/${bot.threadId}/respond`, {
@@ -287,7 +291,8 @@ it("Stop expires an open question, and it still gets a late answer to the bot", 
   expect(fixtureExecutionMessage(after).card.answers).toEqual(ANSWERS);
   // recording it twice would post the answer twice
   expect((await api("POST", `/api/threads/${bot.threadId}/respond`, { requestId, behavior: "answer", answers: ANSWERS, sentAsMessage: true })).status).toBe(409);
-  expect(await transcript(bot.threadId)).toContain("A: Intro, Findings");
+  // the owner's line in the approved layout (arb-answerparts5/LAYOUT.md): every question in quotation marks in front of its answer
+  expect((await messages(bot.threadId)).map((message) => message.text)).toContain('"Which format should the report use?": Summary\n"Which sections should it include?": Intro, Findings');
 
   await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId });
 }, 60000);
@@ -302,6 +307,7 @@ it("marks a question left open by a previous run as expired, never silently drop
   expect(card.card.expired).toBeFalsy();
 
   await fixture.restart();
+  await proveDesktop();
 
   // the sweep of a previous run's cards runs after the server listens (index.ts sweepCardsOfDeadRun), so wait for it, not for the first read
   const sweptCard = async () => (await messages(bot.threadId)).find((message) => message.card?.requestId === requestId);

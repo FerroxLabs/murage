@@ -300,15 +300,37 @@ wg_main() {
         if wg_plain_rm "$@"; then wg_exec "$@"; fi
         # Path resolution and argv scanning live in the on-demand library.
         wg_load_request || wg_unchecked "$@" || wg_exec "$@"
+        # PC05: Git Bash names a folder entered by its Windows path (a cd to
+        # D:/..., the folder a Windows program started it in) through its mount
+        # table, e.g. /tmp/... for %TEMP%, while roots read as /d/... and the
+        # app reads /d/... as D:/. Take the drive spelling of the folder once,
+        # on this slow path only; cd -P keeps a /d/... spelling as given.
+        case ${OSTYPE-} in msys*|cygwin*)
+            if wg_win_cwd=$(pwd -W 2>/dev/null); then
+                wg_path=$wg_win_cwd; wg_drive_path
+                case $wg_path in /[a-z]/*)
+                    if CDPATH= cd -P -- "$wg_path" 2>/dev/null; then wg_cwd=$PWD
+                    else CDPATH= cd -P -- "$wg_cwd" 2>/dev/null || wg_unchecked "$@" || wg_exec "$@"
+                    fi ;;
+                esac
+            fi ;;
+        esac
         # Canonicalize the roots once as well (also normalizes Windows forms).
-        wg_k=1
+        # PC05n: the Windows writer spells every root C:/... (A:/ first), so a
+        # drive-spelled root marks a Windows guard file; only then does a /x/
+        # path fold its backslashes (wg_drive_path).
+        wg_k=1; wg_win_roots=0
         while [ "$wg_k" -le "$wg_roots" ]; do
             eval 'wg_value=${wg_root_'"$wg_k"'}'
             # Guard-file roots are already canonical by contract. Only unusual
             # forms (including Git Bash drive paths) need normalization here.
             case $wg_value in
                 '') wg_exec "$@" ;;
-                [a-zA-Z]:*|/[a-zA-Z]/*|*/../*|*/./*|*/..|*/.|*/)
+                [a-zA-Z]:*)
+                    wg_win_roots=1
+                    if ! wg_canon_root "$wg_value"; then wg_unchecked "$@" || wg_exec "$@"; fi
+                    eval "wg_root_$wg_k=\$wg_path" ;;
+                /[a-zA-Z]/*|*/../*|*/./*|*/..|*/.|*/)
                     if ! wg_canon_root "$wg_value"; then wg_unchecked "$@" || wg_exec "$@"; fi
                     eval "wg_root_$wg_k=\$wg_path" ;;
             esac

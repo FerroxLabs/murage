@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "q1026-fpfixA-copyrev2",
+    "account": "claude opus 5.5 subagent, second fresh read-only copy seat for q1026-fpfixA r4: the de and hi Drop words the first seat (q1026-fpfixA-copyrev) proposed, and this reviewers list; wrote, proposed and reviewed none of them before"
+  },
+  "author": "q1026-fpfixA-copyrev",
+  "date": "2026-12-16",
+  "base": "e7fd53a63d5528221579e02fad0188bcf11aef24",
+  "scope": "the first seat's own proposed words for de:memoryNeeds.dropped and hi:memoryNeeds.drop/dropped, adopted by q1026-fpfixA",
+  "strings": {
+    "de:memoryNeeds.dropped": {
+      "text": "Verworfen. Es wird nicht behalten.",
+      "en": "Dropped. It won't be remembered.",
+      "verdict": "pass",
+      "note": "Matches Verwerfen button; \"nicht behalten\" mirrors Behalten/keptBot, avoids Vergessen/gelöscht; \"Es\" matches movedLater style."
+    },
+    "hi:memoryNeeds.drop": {
+      "text": "खारिज करें",
+      "en": "Drop",
+      "verdict": "pass",
+      "note": "Reject/dismiss sense reads as opposite of रखें, distinct from अभी नहीं/पूर्ववत करें; not भूल जाएँ or हटाएँ; same verb as delegationHeld.dismiss, acceptable."
+    },
+    "hi:memoryNeeds.dropped": {
+      "text": "खारिज कर दिया गया। इसे याद नहीं रखा जाएगा।",
+      "en": "Dropped. It won't be remembered.",
+      "verdict": "pass",
+      "note": "Natural, same meaning; mirrors keptBot passive (रखा गया) and avoids भूल/हटा."
+    }
+  },
+  "files": {}
+}

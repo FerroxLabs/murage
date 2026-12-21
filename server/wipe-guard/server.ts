@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import "../../shared/win-hide-child-process.mjs";
-import { withHideInherit } from "../../shared/win-hide-child-process.mjs";
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, rmdirSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmdirSync } from 'node:fs';
 import { Worker, MessageChannel, receiveMessageOnPort, type MessagePort } from 'node:worker_threads';
 import { createServer, type Socket } from 'node:net';
 import { basename, dirname, isAbsolute, join, win32 } from 'node:path';
@@ -13,6 +11,7 @@ import { registeredWipeProjects } from '../wipe/registry.ts';
 import { BoundedPathPort, canonicalPath, RootClassifier } from '../wipe/roots.ts';
 import { known, type Verdict, type WipeContext, type WipeEffect } from '../wipe/types.ts';
 import { secureGuardFilePath, writeGuardFile } from './guard-file.ts';
+import { loadExclusionAddon } from '../engine-exclusion.ts';
 
 export const GUARD_LIMITS = Object.freeze({ requestBytes: 64 * 1024, strings: 256, stringBytes: 4096,
   roots: 8192, concurrent: 8, requests: 128, approvals: 32, directoryEntries: 8192,
@@ -75,64 +74,13 @@ const pathOf = (value: string, cwd: string, platform?: NodeJS.Platform) => canon
 // Everyone read access. Replace the named pipe object's DACL before publishing
 // its address/token. All instances share the named NPFS object's security.
 // https://learn.microsoft.com/windows/win32/ipc/named-pipe-security-and-access-rights
-// Failure is fatal to startup; never silently fall back to the broad descriptor.
-const WINDOWS_PIPE_ACL = String.raw`
-$ErrorActionPreference = 'Stop'
-Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-using System.Security.AccessControl;
-using System.Security.Principal;
-public static class GuardPipeAcl {
-  [DllImport("advapi32.dll", CharSet=CharSet.Unicode, EntryPoint="SetNamedSecurityInfoW")]
-  static extern uint SetNamed(string name, int type, uint information, IntPtr owner, IntPtr group, IntPtr dacl, IntPtr sacl);
-  [DllImport("advapi32.dll", CharSet=CharSet.Unicode, EntryPoint="GetNamedSecurityInfoW")]
-  static extern uint GetNamed(string name, int type, uint information, out IntPtr owner, out IntPtr group, out IntPtr dacl, out IntPtr sacl, out IntPtr descriptor);
-  [DllImport("advapi32.dll", SetLastError=true)]
-  static extern bool GetSecurityDescriptorDacl(IntPtr descriptor, out bool present, out IntPtr dacl, out bool defaulted);
-  [DllImport("advapi32.dll")] static extern uint GetSecurityDescriptorLength(IntPtr descriptor);
-  [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr memory);
-  public static void Apply(string name) {
-    string sid = WindowsIdentity.GetCurrent().User.Value;
-    var descriptor = new RawSecurityDescriptor("D:P(A;;FA;;;SY)(A;;FA;;;" + sid + ")");
-    byte[] data = new byte[descriptor.BinaryLength]; descriptor.GetBinaryForm(data, 0);
-    var pinned = GCHandle.Alloc(data, GCHandleType.Pinned);
-    try {
-      bool present, defaulted; IntPtr dacl;
-      if (!GetSecurityDescriptorDacl(pinned.AddrOfPinnedObject(), out present, out dacl, out defaulted) || !present)
-        throw new InvalidOperationException("guard pipe DACL missing");
-      uint result = SetNamed(name, 1, 0x80000004u, IntPtr.Zero, IntPtr.Zero, dacl, IntPtr.Zero);
-      if (result != 0) throw new InvalidOperationException("guard pipe DACL restriction failed");
-    } finally { pinned.Free(); }
-    IntPtr owner, group, acl, sacl, actual;
-    if (GetNamed(name, 1, 4, out owner, out group, out acl, out sacl, out actual) != 0)
-      throw new InvalidOperationException("guard pipe DACL unreadable");
-    try {
-      byte[] bytes = new byte[GetSecurityDescriptorLength(actual)]; Marshal.Copy(actual, bytes, 0, bytes.Length);
-      var checkedDescriptor = new RawSecurityDescriptor(bytes, 0);
-      if (checkedDescriptor.DiscretionaryAcl == null || (checkedDescriptor.ControlFlags & ControlFlags.DiscretionaryAclProtected) == 0)
-        throw new InvalidOperationException("guard pipe DACL not private");
-      bool user = false;
-      foreach (GenericAce ace in checkedDescriptor.DiscretionaryAcl) {
-        var allow = ace as CommonAce;
-        if (allow == null || allow.AceQualifier != AceQualifier.AccessAllowed || allow.IsInherited || allow.IsCallback)
-          throw new InvalidOperationException("guard pipe DACL unexpected");
-        string granted = allow.SecurityIdentifier.Value;
-        if (granted != sid && granted != "S-1-5-18") throw new InvalidOperationException("guard pipe DACL broad");
-        if (granted == sid) user = true;
-      }
-      if (!user) throw new InvalidOperationException("guard pipe owner absent");
-    } finally { LocalFree(actual); }
-  }
-}
-'@
-[GuardPipeAcl]::Apply($env:MURAGE_WIPE_PIPE)
-`;
+// H236: the engine-exclusion addon sets and reads back the DACL in this process
+// (exclusion.c secure_pipe), never a PowerShell per guard start. Failure, or an
+// addon without securePipe, is fatal to startup; never the broad descriptor.
 function secureWindowsGuardPipe(pipe: string): void {
-  const root = process.env.SystemRoot ?? process.env.SYSTEMROOT ?? 'C:\\Windows';
-  execFileSync(win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-    ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(WINDOWS_PIPE_ACL, 'utf16le').toString('base64')],
-    withHideInherit({ env: { SystemRoot: root, MURAGE_WIPE_PIPE: pipe }, windowsHide: true, timeout: 10_000, maxBuffer: 16 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }));
+  const addon = loadExclusionAddon();
+  if (!addon || typeof addon.securePipe !== 'function') throw Error('guard pipe DACL restriction failed');
+  addon.securePipe(pipe);
 }
 
 // Internal English diagnostics inventory (startup-only; never sent to a card/client):
@@ -310,10 +258,36 @@ export async function startWipeGuardTurn(options: GuardTurnOptions): Promise<Gua
   const probes = new GuardProbes();
   const pruneApprovals = () => { for (const [key, until] of approvals) if (until <= Date.now()) approvals.delete(key); };
   const roots = new Set(options.roots.map(p => canonicalPath(p)));
+  // PC05: a root reached by a second spelling (a bind mount, a Git Bash mount such as /tmp for %TEMP%) is the
+  // same folder. Only roots with the same last name are compared, by identity, so other paths cost one lookup.
+  const rootsByName = new Map<string, string[]>();
+  for (const root of roots) { const name = basename(root).toLowerCase(); rootsByName.set(name, [...rootsByName.get(name) ?? [], root]); }
+  // Astra :38546: the reverse, a root that is itself a mount point reached through its source folder under any name. The
+  // mount table is read fresh, at most once per check and only after the same-name roots miss (Linux). An unreadable table
+  // fails the probes, so the request is refused as a check fault rather than a silent miss.
+  const mountRoots = () => {
+    if (process.platform !== 'linux') return [];
+    try {
+      return readFileSync('/proc/self/mountinfo', 'utf8').split('\n')
+        .map(row => row.split(' ')[4]?.replace(/\\([0-7]{3})/g, (_, octal: string) => String.fromCharCode(parseInt(octal, 8))))
+        .filter((dir): dir is string => !!dir && roots.has(canonicalPath(dir)));
+    } catch { probes.failed = true; return []; }
+  };
+  const sameAsRoot = (p: string, port: NonNullable<WipeContext['pathPort']>, mounted: () => string[], platform?: NodeJS.Platform) => {
+    const same = (candidates: string[]) => {
+      const stat = candidates.length ? port.stat?.(p) : undefined;
+      return !!stat && candidates.some(root => { const other = port.stat!(root); return !!other && other.dev === stat.dev && other.ino === stat.ino; });
+    };
+    const named = rootsByName.get(basename(canonicalPath(p, platform)).toLowerCase()) ?? [];
+    return same(named) || same(mounted().filter(root => !named.includes(root)));
+  };
   const context = (): WipeContext => {
     const current = typeof options.context === 'function' ? options.context() : options.context;
     const registry = current.registry ?? registeredWipeProjects;
-    return { ...current, pathPort: current.pathPort ?? probes, registry: { contains: p => roots.has(canonicalPath(p, current.platform)) || registry.contains(p),
+    const port = current.pathPort ?? probes;
+    let mounted: string[] | undefined;
+    const mountedRoots = () => mounted ??= mountRoots();
+    return { ...current, pathPort: port, registry: { contains: p => roots.has(canonicalPath(p, current.platform)) || registry.contains(p) || sameAsRoot(p, port, mountedRoots, current.platform),
       ...(registry.containsIdentity ? { containsIdentity: stat => registry.containsIdentity!(stat) } : {}) } };
   };
   const live = () => { try { return !ended && !options.signal?.aborted && options.isLive(); } catch { return false; } };

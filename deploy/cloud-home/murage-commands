@@ -24,6 +24,9 @@ runs each command at most once, and reports it: POST commands/ack, or POST logs 
   collect_logs       recent journal lines of the allow-listed Murage units; only allowed diagnostic events (the shared
                      contract's logEvents) are sent, any other line becomes a count; scrubbed here and again by the
                      control plane; engine sign-in directories are never read
+  backup_now         one backup run now (a staff "back up now"): the same murage-backup.service the nightly timer starts, so a
+                     run already going (the nightly, or an earlier request) is joined, never doubled; verified (a new complete
+                     snapshot and a repository check); one entry per trigger in state/backup-now/runs.json (no paths, no contents)
   export_archive     tar of /data without credentials, zstd, age-encrypted to a one-time key (given to age-keygen on
                      stdin, never written), at most maxBytes and never below the data disk's headroom, both enforced while
                      it is produced; uploaded to the backup space at the contract path; the key is sent once with
@@ -56,6 +59,7 @@ import signal
 import socket
 import stat
 import struct
+import select
 import subprocess
 import sys
 import tarfile
@@ -84,7 +88,8 @@ REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 REASON = re.compile(r"[a-z_:]{1,64}")
 MAX_SAFE = 9007199254740991
 PRE_RESET_TAG = "murage-pre-reset"
-WORK_DIRS = (".murage-reset", ".murage-export", "lost+found")
+BACKUP_STAGE_DIR = ".murage-backup"
+WORK_DIRS = (".murage-reset", ".murage-export", "lost+found", ".murage-homework", BACKUP_STAGE_DIR)  # BKRO4: HOME_WORK of murage-backup's as_home
 # The only log sources: these units, by the unit journald recorded (never a field a process can set). Anything else is dropped.
 LOG_UNITS = {"murage-home.service": "murage", "murage-control.service": "system", "murage-commands.service": "update",
              "murage-backup.service": "backup", "murage-tunnel.service": "tunnel", "murage-proxy.service": "system",
@@ -98,6 +103,9 @@ CREDENTIAL_SUFFIXES = (".config/opencode", ".local/share/opencode")
 # The launcher's versioned sign-in stores (murage-turn-launch.py ENGINE_ROOT, SIGNIN_DIR): engine-homes/<engine>/signin and
 # engine-homes/<engine>/bots/<bot>/signin, every generation. Never in a backup or an export (backup-excludes.txt), so kept across a reset.
 SIGNIN_ROOT, SIGNIN_DIR = "engine-homes", "signin"
+# ds-restore1 I2 (G1): the owner's own-server connection (private key, connection.json, confirmed host key). Never in a backup
+# (backup-excludes.txt), so a reset or undo keeps the current one and carries it like a sign-in (credential_paths); Undo never loses it.
+KEPT_CURRENT = ("home/own-server",)
 # Never in an export: the sealed secret store (sign-ins, keys) and the proxy's sockets.
 EXPORT_SKIP = ("home/secrets", "proxy")
 
@@ -165,8 +173,14 @@ def _export(payload):
             or not _int(payload["maxBytes"], 1)):
         raise Unsupported()
 
+def _backup_now(payload):
+    # The Cloud's fixed shape (HOME-CONTRACT s2): {runId, verify: true}; the run id equals the command id (checked in handle).
+    _exact(payload, ("runId", "verify"))
+    if not isinstance(payload["runId"], str) or not UUID.fullmatch(payload["runId"]) or payload["verify"] is not True:
+        raise Unsupported()
+
 SHAPES = {"restart_service": _reason, "safe_mode": _reason, "update_software": _update, "reset_from_backup": _reset,
-          "undo_reset": _undo, "collect_logs": _logs, "export_archive": _export}
+          "undo_reset": _undo, "collect_logs": _logs, "export_archive": _export, "backup_now": _backup_now}
 
 def command_envelope(value):
     """The outer command. A malformed id cannot be acknowledged, so it is skipped (None)."""
@@ -253,6 +267,24 @@ def run_process(argv, env=None, stdin=None, limit=8 << 20, timeout=None):
         return 124, b""
     return process.returncode, out[:limit]
 
+def run_drained(argv, env=None, timeout=None):
+    """restorehome2 (1): an argument vector, never a shell, whose output is read to the end and dropped as it comes (any size, nothing
+    kept or written). The exit code; 124 when it ran past timeout (killed)."""
+    if not isinstance(argv, list) or not all(isinstance(a, str) and "\0" not in a for a in argv):
+        raise ValueError("Invalid argument vector")
+    process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                               env=env if env is not None else {"PATH": "/usr/bin:/bin"}, close_fds=True)
+    end = None if timeout is None else time.monotonic() + timeout
+    with process.stdout:
+        while True:
+            if end is not None and (time.monotonic() >= end or not select.select([process.stdout], [], [], max(0.0, end - time.monotonic()))[0]):
+                process.kill()
+                process.wait()
+                return 124
+            if not os.read(process.stdout.fileno(), 1 << 20):
+                break
+    return process.wait()
+
 def systemctl(*args):
     return run_process(["/usr/bin/systemctl"] + list(args), timeout=300)[0]
 
@@ -277,9 +309,10 @@ def default_context(binding, backup_module=None, control_module=None):
     def app_healthy():
         # The Murage app answering /api/health through Caddy (murage-control's probe), never the unit merely running.
         return bool(control_module and control_module.app_responding(binding.get("publicOrigin", "")))
-    return {"binding": binding, "request": machine_request, "systemctl": systemctl, "run": run_process, "fetch": fetch,
+    return {"binding": binding, "request": machine_request, "systemctl": systemctl, "run": run_process, "drain": run_drained, "fetch": fetch,
             "now": lambda: int(time.time() * 1000), "sleep": time.sleep, "backup": backup_module,
             "upload": upload_export, "environs": process_environs, "unit_state": unit_state, "app_healthy": app_healthy,
+            "complete_nightly": control_module and control_module.complete_nightly,
             "disk_free": disk_free, "spawn": subprocess.Popen, "verify": verify_signature, "peer": peer_identity, "gate": None,
             "paths": {"data": DATA, "state": STATE, "config": CONFIG, "run": RUN, "libexec": LIBEXEC, "releases": RELEASES,
                       "update_state": UPDATE_STATE, "trust": TRUST, "gate": GATE_RUN}}
@@ -331,7 +364,7 @@ def journal_claim(ctx, command_id, record):
 def journal_prune(ctx, keep_ms=30 * 86400000):
     directory = path(ctx, "state", "commands")
     cutoff = ctx["now"]() - keep_ms
-    for name in os.listdir(directory) if os.path.isdir(directory) else []:
+    for name in os.listdir(directory) if present(directory) else []:
         record = journal_read(ctx, name[:-5]) if name.endswith(".json") else None
         if record and record.get("state") == "finished" and record.get("acked") and record.get("startedAt", 0) < cutoff:
             os.unlink(os.path.join(directory, name))
@@ -373,8 +406,10 @@ def handle(ctx, command):
             if kind not in SHAPES:
                 raise Unsupported()
             SHAPES[kind](command["payload"])
+            if kind == "backup_now" and command["payload"]["runId"] != cid:
+                raise Unsupported()  # the run id is the command id
             before_deadline(ctx, command)  # never started after its run deadline
-            if kind in BLOCKED_BY_RECOVERY and recovery_pending(ctx):
+            if kind in BLOCKED_BY_RECOVERY and (recovery_pending(ctx) or swaps_in(ctx, HOLD_OTHERS)):
                 raise Blocked()  # an unfinished reset/undo recovery or an update in flight owns the home: no conflicting work until it completes
             outcome = RUNNERS[kind](ctx, command)
         except Unsupported:
@@ -385,14 +420,16 @@ def handle(ctx, command):
             # The update is in flight (verify, rollback, or Stuck): its command stays "running", never acked; driven every loop and at start.
             print("Self-service recovery pending", file=sys.stderr)
             return "pending"
-        if swap_state(ctx, record) in ("swap", "committed"):
+        if swap_state(ctx, record) in UNRESOLVED:
             # Data may be swapped in with sign-ins not yet carried, or a rollback not finished: never reported as done (or failed).
             # The command stays "running" with its swap record; recovery is retried every loop and at start.
             print("Self-service recovery pending", file=sys.stderr)
             return "pending"
-        if outcome == "failed" and swap_state(ctx, record) == "carried":
-            outcome = "done"  # fully installed (sign-ins carried): whatever failed after that, the reset (or undo) happened
+        if outcome == "failed" and swap_state(ctx, record) == "healthy":
+            outcome = "done"  # installed and answering its health check: whatever failed after that, the reset (or undo) happened
         record.update(state="finished", outcome=outcome)
+        if kind == "backup_now" and outcome in ("done", "failed"):
+            record["verify"] = ctx.get("backupVerifyWord", {}).pop(cid, "not_run")
         if outcome == "reported":  # logs / export-ready acknowledged it
             record.update(outcome="done", acked=True)
         write_private(journal_file(ctx, cid), record)
@@ -404,7 +441,14 @@ def handle(ctx, command):
         except Exception:
             print("Self-service recovery pending", file=sys.stderr)
             return "pending"  # still "running": retried on the next poll and at start, never reported as a guess
+        if record.get("kind") == "backup_now" and cid not in ctx.get("backupNowLogged", ()):
+            try:
+                log_backup_trigger(ctx, command, outcome, record.get("startedAt", ctx["now"]()))  # interrupted before its entry was written
+            except Exception:
+                pass
         record.update(state="finished", outcome=outcome)
+        if record.get("kind") == "backup_now" and outcome in ("done", "failed"):
+            record["verify"] = "not_run"  # interrupted: nothing was checked
         write_private(journal_file(ctx, cid), record)
         forget_results(ctx, cid, record)
     if not record.get("acked"):
@@ -423,17 +467,18 @@ class Blocked(Exception):
 
 DATA_KINDS = ("reset_from_backup", "undo_reset", "update_software", "export_archive")
 # Restart and safe mode would start the home's writers under an unfinished recovery: refused like data work.
-BLOCKED_BY_RECOVERY = DATA_KINDS + ("restart_service", "safe_mode")
+BLOCKED_BY_RECOVERY = DATA_KINDS + ("restart_service", "safe_mode", "backup_now")
 
 def swap_state(ctx, record):
-    """The phase of this command's swap record: None (no swap began), "swap", "committed", "carried" or "rolled_back".
+    """The phase of this command's swap record: None (no swap began), "swap", "committed", "carried", "checking", "closing_undo", "healthy", "reverting" or
+    "rolled_back". Either terminal verdict stays "retaining" until its move is durable.
     An unreadable record counts as unfinished."""
     swap = _swap_of(record)
     try:
         found = read_swap(ctx, *swap) if swap else None
-    except ValueError:
+    except (ValueError, OSError):
         return "swap"
-    return found["phase"] if found else None
+    return home_helpers().swap_phase(found) if found else None
 
 def recovery_pending(ctx):
     """True while the home must not be started by this runner and no data command may run: an update in flight, a journal or trust root
@@ -448,21 +493,27 @@ def recovery_pending(ctx):
     if state["inflight"] is not None:
         return True
     directory = path(ctx, "state", "commands")
-    for name in sorted(os.listdir(directory)) if os.path.isdir(directory) else []:
+    for name in sorted(os.listdir(directory)) if present(directory) else []:
         if not name.endswith(".json"):
             continue
         record = journal_read(ctx, name[:-5])
-        if isinstance(record, dict) and record.get("state") == "running" and swap_state(ctx, record) in ("swap", "committed"):
+        if isinstance(record, dict) and record.get("state") == "running" and swap_state(ctx, record) in HOLD_HOME:
             return True
-    swaps = path(ctx, "state", "swaps")
-    for name in os.listdir(swaps) if os.path.isdir(swaps) else []:
-        try:
-            with open(os.path.join(swaps, name), "rb") as handle:
-                if json.loads(handle.read(1 << 20)).get("phase") in ("swap", "committed"):
-                    return True
-        except (OSError, ValueError, AttributeError):
-            return True
-    return False
+    return swaps_in(ctx, HOLD_HOME)
+
+def swaps_in(ctx, phases):
+    return home_helpers().swaps_in(path(ctx, "state"), phases)
+
+def drop_temporary_records(ctx):
+    """arb-restorehome1 (2): at start, the temporary files a crash left next to the records are removed; they never count."""
+    for folder in ("swaps", "commands", "resets", "retained-swaps"):
+        directory = path(ctx, "state", folder)
+        for name in os.listdir(directory) if present(directory) else []:
+            if name.startswith(".tmp-"):
+                try:
+                    os.unlink(os.path.join(directory, name))
+                except OSError:
+                    print("Self-service start: a temporary record could not be removed (it never counts)", file=sys.stderr)
 
 def forget_results(ctx, cid, record):
     forget_swaps(ctx, record)  # the update journal's lastResult is never unlinked: the next update overwrites it
@@ -471,7 +522,7 @@ def forget_swaps(ctx, record):
     """The swap record outlives the staging tree until the terminal outcome is journaled (never before), and is kept while any
     staging is left (a rollback that needs a person)."""
     swap = _swap_of(record)
-    if swap and not os.path.isdir(work_dir(ctx, *swap)):
+    if swap and not present(work_dir(ctx, *swap)):
         try:
             os.unlink(swap_record(ctx, *swap))
         except FileNotFoundError:
@@ -481,7 +532,7 @@ def retry_unacknowledged(ctx):
     """Finished results the control plane has not acknowledged are re-sent on their own, whether or not the command is still listed
     (a reset that happened must never stay reported as failed or lost because a poll stopped listing it)."""
     directory = path(ctx, "state", "commands")
-    for name in sorted(os.listdir(directory)) if os.path.isdir(directory) else []:
+    for name in sorted(os.listdir(directory)) if present(directory) else []:
         if not name.endswith(".json") or not UUID.fullmatch(name[:-5]):
             continue
         record = journal_read(ctx, name[:-5])
@@ -491,8 +542,10 @@ def retry_unacknowledged(ctx):
 
 def acknowledge(ctx, cid, record):
     try:
-        answer = ctx["request"](ctx["binding"], "commands/ack",
-                                {"generation": ctx["binding"]["generation"], "commandId": cid, "outcome": record["outcome"]})
+        body = {"generation": ctx["binding"]["generation"], "commandId": cid, "outcome": record["outcome"]}
+        if record.get("kind") == "backup_now" and record.get("verify") in ("passed", "failed", "not_run"):
+            body["verify"] = record["verify"]  # the one word staff read (HOME-CONTRACT s3); never contents, paths or keys
+        answer = ctx["request"](ctx["binding"], "commands/ack", body)
         if answer != {"acknowledged": True}:
             return
     except urllib.error.HTTPError as error:
@@ -500,6 +553,10 @@ def acknowledge(ctx, cid, record):
             return
     except Exception:
         return  # the command stays listed; the next poll acknowledges again without running it
+    else:
+        if record.get("kind") == "reset_from_backup" and record.get("outcome") == "done":
+            # The control plane starts its seven days at acknowledgement, which can arrive late.
+            set_undo_window(ctx, record["resetId"], ctx["now"]() + 7 * DAY_MS)
     record["acked"] = True
     write_private(journal_file(ctx, cid), record)
 
@@ -530,8 +587,9 @@ def recover(ctx, record, command=None, cid=None):
 def recover_interrupted(ctx):
     """At start: every journaled command still "running" was interrupted. Resets and undos are rolled back or finished now,
     whether or not the control plane still lists them (it may have failed the job already); each is then reported once."""
+    drop_temporary_records(ctx)
     directory = path(ctx, "state", "commands")
-    for name in sorted(os.listdir(directory)) if os.path.isdir(directory) else []:
+    for name in sorted(os.listdir(directory)) if present(directory) else []:
         if not name.endswith(".json") or not UUID.fullmatch(name[:-5]):
             continue
         record = journal_read(ctx, name[:-5])
@@ -543,6 +601,13 @@ def recover_interrupted(ctx):
             print("Self-service recovery pending", file=sys.stderr)
             continue
         record.update(state="finished", outcome=outcome)
+        if record.get("kind") == "backup_now" and outcome in ("done", "failed"):
+            record["verify"] = "not_run"  # interrupted: nothing was checked
+            if name[:-5] not in ctx.get("backupNowLogged", ()):
+                try:
+                    log_backup_trigger(ctx, {"id": name[:-5]}, outcome, record.get("startedAt", ctx["now"]()))
+                except Exception:
+                    pass
         write_private(journal_file(ctx, name[:-5]), record)
         forget_results(ctx, name[:-5], record)
         acknowledge(ctx, name[:-5], record)
@@ -1790,6 +1855,41 @@ def wait_healthy(ctx, seconds=UPDATE_HEALTH_SECONDS, passes=UPDATE_HEALTH_PASSES
     return False
 
 
+# arb-restorehome1 (7): the restored Cloud's check, on the clock (never a count of probes). It fails when the app has not answered twice
+# in a row and no database migration moved for 180 s; a migration that reports progress (server/memory/upgrade-overall.ts writes its
+# share to memory-upgrade-overall.json in the data folder, at least 0.5 % a step) keeps it going, never past 1 h from the start.
+# A probe or a systemctl call in flight at the limit ends first (app_responding 5 s, systemctl 300 s).
+CHECK_STALL_SECONDS, CHECK_LIMIT_SECONDS = 180, 3600
+UPGRADE_OVERALL_FILE = "memory-upgrade-overall.json"
+
+def upgrade_progress(ctx):
+    try:
+        fd = os.open(os.path.join(ctx["paths"]["data"], HOME_DIR, UPGRADE_OVERALL_FILE), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            value = json.loads(os.read(fd, 4096)).get("overall")
+        finally:
+            os.close(fd)
+    except (OSError, ValueError, AttributeError):
+        return None
+    return value if type(value) in (int, float) and 0 <= value <= 1 else None
+
+def restore_answers(ctx, passes=UPDATE_HEALTH_PASSES):
+    clock = ctx.get("monotonic", time.monotonic)
+    start = moved = clock()
+    seen, good = upgrade_progress(ctx), 0
+    while clock() - start < CHECK_LIMIT_SECONDS and clock() - moved < CHECK_STALL_SECONDS:
+        if ctx["systemctl"]("is-active", "--quiet", HOME_UNIT) == 0 and ctx["app_healthy"]():
+            good += 1
+            if good >= passes:
+                return True
+        else:
+            good = 0
+        now = upgrade_progress(ctx)
+        if now is not None and (seen is None or now > seen):
+            seen, moved = now, clock()
+        ctx["sleep"](3)
+    return False
+
 # ---- reset and undo -----------------------------------------------------------------------------------------------------
 
 def backup_config(ctx):
@@ -1841,21 +1941,41 @@ def ops_lock(ctx, wait_seconds=7200):
 def work_dir(ctx, reset_id, operation):
     return path(ctx, "data", ".murage-reset", operation + "-" + reset_id)
 
+def reset_dir_checked(ctx):
+    """IMG1024BK3 B1: the reset staging folder sits in the home-writable data root, so before any cleanup, folder or restic write
+    under it, it must be a real folder owned by this runner (root in the image) that no group or other may write (made here if
+    missing; murage-home-launch makes it at boot). A link, a file or a folder the home user made fails closed, never followed."""
+    folder = path(ctx, "data", ".murage-reset")
+    try:
+        os.mkdir(folder, 0o700)
+    except FileExistsError:
+        pass
+    info = os.lstat(folder)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        print("restore failed: .murage-reset is not a folder only the runner may write", file=sys.stderr)
+        raise ValueError("Restore failed")
+
 def swap_record(ctx, reset_id, operation):
-    """The durable swap manifest and commit marker: on the state disk, outside the staging tree the swap deletes."""
+    """The durable swap manifest and commit marker: on the state disk, outside the retained staging tree."""
     return path(ctx, "state", "swaps", operation + "-" + reset_id + ".json")
+
+def retained_swap_receipt(ctx, reset_id, operation, token):
+    return path(ctx, "state", "retained-swaps", operation + "-" + reset_id + "-" + token + ".json")
 
 def read_swap(ctx, reset_id, operation):
     try:
-        with open(swap_record(ctx, reset_id, operation), "rb") as handle:
-            record = json.loads(handle.read(1 << 20))
+        return home_helpers().checked_swap(swap_record(ctx, reset_id, operation))
     except FileNotFoundError:
         return None
-    if (not isinstance(record, dict) or record.get("phase") not in ("swap", "committed", "carried", "rolled_back")
-            or not all(isinstance(record.get(k), list) and all(isinstance(n, str) and "/" not in n and n not in ("", ".", "..") for n in record[k])
-                       for k in ("aside", "incoming"))):
-        raise ValueError("Invalid swap record")
-    return record
+
+# restorehome2 (4): "carried" now keeps the previous tree in the staging folder until the home answers its health check ("healthy",
+# then it is moved aside) or does not ("reverting", then "rolled_back"). "checking" is durable before the inhibition is lifted for that
+# check: the installed tree is complete (sign-ins carried), so the home may start on it, but the command is not finished.
+# UNRESOLVED: never reported (the command stays running). HOLD_HOME: the home stays stopped (inhibition kept, nothing starts it).
+HOLD_HOME = ("swap", "committed", "carried", "reverting")
+# arb-restorehome1 (8): no other command of BLOCKED_BY_RECOVERY runs while a check is unfinished, as in the phases before it.
+HOLD_OTHERS = ("checking", "closing_undo", "retaining")
+UNRESOLVED = HOLD_HOME + HOLD_OTHERS
 
 # Every unit that writes /data. The home unit's own stop also stops the slices (ExecStopPost), but that is not waited for.
 WRITERS = (HOME_UNIT, "murage-turns.slice", "murage-browsers.slice")
@@ -1871,10 +1991,42 @@ def inhibit_path(ctx):
 def inhibit_starts(ctx):
     """Publishes the inhibition durably (file and directory entry flushed) before anything stops a writer. An inhibition already present
     is flushed again: it may have been published by a run that crashed before its directory reached the disk."""
-    if not os.path.exists(inhibit_path(ctx)):
+    if not present(inhibit_path(ctx)):
         write_private(inhibit_path(ctx), {"since": ctx["now"]()})
     else:
         fsync_dir(os.path.dirname(inhibit_path(ctx)))
+
+# arb-restorehome1 (3): the door. Customers reach the Cloud only through the tunnel (Caddy listens on 127.0.0.1, where the check probes it).
+# The durable door file blocks tunnel starts until a terminal swap permits reopening, so
+# a boot or the recovery timer never opens it during a check. It opens only once no swap is unresolved: the check passed and "healthy"
+# is recorded, or the state before is back. Once open, nothing puts the restored tree back by itself.
+TUNNEL_UNIT = "murage-tunnel.service"
+DOOR = "door-closed"
+
+def door_path(ctx):
+    return path(ctx, "state", DOOR)
+
+def close_door(ctx):
+    try:
+        os.unlink(door_path(ctx) + ".opening")
+        fsync_dir(os.path.dirname(door_path(ctx)))
+    except FileNotFoundError:
+        pass
+    write_private(door_path(ctx), {"since": ctx["now"]()})
+    if ctx["systemctl"]("stop", TUNNEL_UNIT) != 0 or ctx["unit_state"](TUNNEL_UNIT) not in ("inactive", "failed"):
+        raise ValueError("Door still open")
+
+def open_door(ctx):
+    door = door_path(ctx)
+    if not present(door) or swaps_in(ctx, UNRESOLVED):
+        return
+    # Permit systemd to start the tunnel while retaining the durable retry obligation.
+    write_private(door + ".opening", {"since": ctx["now"]()})
+    if ctx["systemctl"]("start", TUNNEL_UNIT) != 0 or ctx["unit_state"](TUNNEL_UNIT) != "active":
+        return
+    os.unlink(door)
+    os.unlink(door + ".opening")
+    fsync_dir(os.path.dirname(door))
 
 def start_home(ctx):
     """The only way the runner starts the home after a data transition: lifts the inhibition, then starts it. While any other reset or
@@ -1888,12 +2040,15 @@ def start_home(ctx):
         fsync_dir(os.path.dirname(inhibit_path(ctx)))
     except FileNotFoundError:
         pass
-    return ctx["systemctl"]("start", HOME_UNIT)
+    started = ctx["systemctl"]("start", HOME_UNIT)
+    open_door(ctx)
+    return started
 
 def release_stale_inhibit(ctx):
     """An inhibition with nothing unresolved behind it (all recovered) is lifted and the home started."""
-    if os.path.exists(inhibit_path(ctx)) and not recovery_pending(ctx):
+    if present(inhibit_path(ctx)) and not recovery_pending(ctx):
         start_home(ctx)
+    open_door(ctx)  # arb-restorehome1 (3): a door left closed by a run that stopped after "healthy" or "rolled_back" was recorded
 
 def stop_writers(ctx):
     """Inhibits every start of the home first, then stops the home and its turn/browser slices and confirms each is inactive.
@@ -1935,7 +2090,7 @@ def placeholder_frozen(full):
     """True when full is a real directory (never through a link at its last component) carrying FS_IMMUTABLE_FL."""
     try:
         fd = os.open(full, PLACEHOLDER_OPEN)
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return False
     try:
         return bool(inode_flags(fd) & FS_IMMUTABLE_FL)
@@ -1963,7 +2118,10 @@ def frozen_placeholders(root):
     whose folder is inside a .fuigo folder has placeholders below it). Links are never followed, and a credential-named folder is never
     entered: it moves whole, with whatever is frozen inside it (what an owner keeps in a .claude folder is not read)."""
     found = []
-    for current, dirs, _files in os.walk(os.path.join(root, WORKSPACES), followlinks=False):
+    workspace = os.path.join(root, WORKSPACES)
+    if not present(workspace):
+        return []
+    for current, dirs, _files in os.walk(workspace, followlinks=False, onerror=walk_failed):
         for name in [d for d in dirs if d in PLACEHOLDER_NAMES]:
             full = os.path.join(current, name)
             if placeholder_frozen(full):
@@ -1975,7 +2133,7 @@ def frozen_placeholders(root):
 def thaw_tree(root):
     """Clears FS_IMMUTABLE_FL on every directory left under root (the moved-aside tree, about to be deleted, with every writer stopped):
     nothing frozen anywhere in it can keep the reset from finishing. Links are never followed."""
-    for current, dirs, _files in os.walk(root, followlinks=False):
+    for current, dirs, _files in os.walk(root, followlinks=False, onerror=walk_failed):
         for name in dirs:
             full = os.path.join(current, name)
             if placeholder_frozen(full):
@@ -1999,33 +2157,35 @@ def placeholder_rel(rel):
     return (len(parts) >= 4 and "/".join(parts[:2]) == WORKSPACES and parts[-1] in PLACEHOLDER_NAMES
             and all(p not in ("", ".", "..") for p in parts))
 
-def credential_paths(root, depth=None, skip_top=()):
-    """Engine sign-in paths under root (relative), never descending into them: names only, nothing is opened. At every depth by
-    default: the reset deletes the tree it moved aside, so a sign-in folder the search did not reach would be lost with it."""
+def credential_paths(root, skip_top=()):
+    """Find every sign-in without opening its contents. An incomplete walk cannot certify a carry."""
     found = []
-    for current, dirs, files in os.walk(root, followlinks=False):
+    for current, dirs, files in os.walk(root, followlinks=False, onerror=walk_failed):
         rel_dir = os.path.relpath(current, root)
         if rel_dir == ".":
             dirs[:] = [d for d in dirs if d not in skip_top]
-        if depth is not None and rel_dir != "." and rel_dir.count("/") >= depth:
-            dirs[:] = []
-            continue
         for name in list(dirs) + files:
             rel = name if rel_dir == "." else rel_dir + "/" + name
-            if is_credential(rel):
+            if is_credential(rel) or rel in KEPT_CURRENT:
                 found.append(rel)
                 if name in dirs:
                     dirs.remove(name)
     return found
+
+def present(target):
+    """Only ENOENT is absence. A failed lookup must leave the swap pending."""
+    return staged_lookup(target, os.path.basename(target)) is not None
+
+def retain_staging(work, token=None):
+    if staged_folder(work, "swap staging") is not None:
+        home_helpers().move_aside(work, os.path.dirname(work), token)
 
 def ensure_parent(data, previous, rel):
     """Creates the missing parents of data/rel like their counterparts in previous (owner, mode). Never through a link."""
     current, source = data, previous
     for part in rel.split("/")[:-1]:
         current, source = os.path.join(current, part), os.path.join(source, part)
-        if os.path.lexists(current):
-            if os.path.islink(current) or not os.path.isdir(current):
-                raise ValueError("Unsafe sign-in parent")
+        if staged_folder(current, rel) is not None:
             continue
         info = os.lstat(source)
         os.mkdir(current, 0o700)
@@ -2040,29 +2200,38 @@ def carry_preflight(data, restored):
         current = restored
         for part in rel.split("/")[:-1]:
             current = os.path.join(current, part)
-            if not os.path.lexists(current):
+            if staged_folder(current, rel) is None:
                 break
-            if os.path.islink(current) or not os.path.isdir(current):
-                raise ValueError("Sign-in path blocked in the restored data")
 
-def carry_credentials(previous, data, displaced=None, extra=()):
+def carry_credentials(previous, data, displaced=None, extra=(), skip_top=()):
     """Engine sign-ins never leave the home (never in a backup): a reset or undo keeps the ones it had. Missing parents are recreated;
-    the current sign-in wins over anything at the same path; every one is verified moved before the previous tree may be deleted.
-    extra: credential-named placeholders found at any depth (credential_paths stops at its depth), carried the same way."""
-    found = credential_paths(previous)
-    for rel in found + [r for r in extra if r not in found]:
-        if not os.path.lexists(os.path.join(previous, rel)):
+    the current sign-in wins over anything at the same path; every one is verified moved before the home can start.
+    extra: credential-named placeholders found at any depth, carried the same way."""
+    found = credential_paths(previous, skip_top=skip_top)
+    every = found + [r for r in extra if r not in found]
+    for rel in every:
+        if not present(os.path.join(previous, rel)):
             continue  # inside a folder carried whole just before, or carried by an earlier, interrupted run
         target = os.path.join(data, rel)
         ensure_parent(data, previous, rel)
-        if os.path.lexists(target):
+        if present(target):
             if displaced is None:
                 raise ValueError("Sign-in path occupied")
             os.makedirs(displaced, mode=0o700, exist_ok=True)
             os.rename(target, os.path.join(displaced, rel.replace("/", "%")))
         os.rename(os.path.join(previous, rel), target)
-    if credential_paths(previous) or any(os.path.lexists(os.path.join(previous, r)) for r in extra):
+    if credential_paths(previous, skip_top=skip_top) or any(present(os.path.join(previous, r)) for r in extra):
         raise ValueError("Sign-ins not carried")
+    # restorehome2 (3): every move (and every parent made for it) is on the data volume before the caller records the carry, so a power
+    # cut can never leave a sign-in or the own-server key in a tree that a later step deletes. A run resumed after a cut syncs the same.
+    synced = set()
+    for rel in every:
+        for root in (previous, data):
+            parts = rel.split("/")[:-1]
+            synced.update(os.path.join(root, *parts[:i]) for i in range(len(parts) + 1))
+    for directory in sorted(synced):
+        if staged_folder(directory, "sign-in parent") is not None:
+            fsync_dir(directory)
 
 # The home's own sign-in state (paired devices, revocations, recovery and pair-hold ledgers) lives in the app database. It is never
 # rolled back by a reset or undo: the current rows replace the restored ones before the swap. Outstanding pairing codes are carried
@@ -2073,31 +2242,57 @@ HOME_DIR = "home"
 AUTH_DB = os.path.join(HOME_DIR, "messages.db")
 AUTH_TABLES = ("cloud_meta", "cloud_devices", "cloud_browser_factors", "cloud_owner_watermarks", "cloud_recovery", "cloud_access", "cloud_challenges", "cloud_codes",
                "cloud_nonces", "cloud_lockout", "cloud_code_limits", "cloud_source_limits")
+# ARB-IMG1024BK L2 (F3): a sign-in table missing from the restored database is made from this checked-in schema (the tables as
+# server/cloud-sessions.ts leaves them, its added columns included), never from sql read out of the live database's sqlite_master.
+# server/cloud-home/home-commands.test.ts pins it to what the server makes.
+AUTH_SCHEMA = {
+    "cloud_meta": "CREATE TABLE cloud_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+    "cloud_devices": "CREATE TABLE cloud_devices (id TEXT PRIMARY KEY, account TEXT NOT NULL, scope TEXT NOT NULL, publicKey TEXT NOT NULL, "
+                     "assertionKey TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0, addedAt INTEGER NOT NULL DEFAULT 0, "
+                     "lastSeenAt INTEGER NOT NULL DEFAULT 0)",
+    "cloud_browser_factors": "CREATE TABLE cloud_browser_factors (device TEXT PRIMARY KEY, payload TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'passkey', "
+                             "issuedAt INTEGER NOT NULL DEFAULT 0, expiresAt INTEGER, keyHash TEXT, stepUpAt INTEGER, revokedAt INTEGER)",
+    "cloud_owner_watermarks": "CREATE TABLE cloud_owner_watermarks (bind TEXT PRIMARY KEY, revokedAt INTEGER NOT NULL)",
+    "cloud_recovery": "CREATE TABLE cloud_recovery (id TEXT PRIMARY KEY, account TEXT NOT NULL, started INTEGER NOT NULL, state TEXT NOT NULL)",
+    "cloud_access": "CREATE TABLE cloud_access (hash TEXT PRIMARY KEY, device TEXT NOT NULL, expires INTEGER NOT NULL)",
+    "cloud_challenges": "CREATE TABLE cloud_challenges (id TEXT PRIMARY KEY, device TEXT NOT NULL, purpose TEXT NOT NULL, expires INTEGER NOT NULL)",
+    "cloud_codes": "CREATE TABLE cloud_codes (hash TEXT PRIMARY KEY, payload TEXT NOT NULL, expires INTEGER NOT NULL)",
+    "cloud_nonces": "CREATE TABLE cloud_nonces (nonce TEXT PRIMARY KEY, expires INTEGER NOT NULL)",
+    "cloud_lockout": "CREATE TABLE cloud_lockout (id INTEGER PRIMARY KEY, failures INTEGER NOT NULL, untilAt INTEGER NOT NULL)",
+    "cloud_code_limits": "CREATE TABLE cloud_code_limits (hash TEXT PRIMARY KEY, failures INTEGER NOT NULL)",
+    "cloud_source_limits": "CREATE TABLE cloud_source_limits (source TEXT PRIMARY KEY, failures INTEGER NOT NULL, untilAt INTEGER NOT NULL)",
+}
 
-def carry_auth_state(current_db, restored_db, generation=None):
+def copy_auth_rows(current_db, restored_db, generation):
+    """The sign-in rows of current_db replace those of restored_db (None: the live home has no database, so the restored one keeps no
+    sign-in row: a device revoked after the nightly never comes back). Runs only in the home user's child (sqlite_as_home)."""
     import sqlite3
-    if not os.path.isfile(current_db):
-        return
-    owner = os.lstat(current_db)
-    created = not os.path.exists(restored_db)
-    if created:
-        os.makedirs(os.path.dirname(restored_db), mode=0o700, exist_ok=True)
     connection = sqlite3.connect(restored_db, isolation_level=None)
     try:
-        connection.execute("ATTACH DATABASE ? AS cur", (current_db,))
+        if current_db is not None:
+            connection.execute("ATTACH DATABASE ? AS cur", (current_db,))
         connection.execute("BEGIN IMMEDIATE")
         try:
             for table in AUTH_TABLES:
-                row = connection.execute("SELECT sql FROM cur.sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
+                row = None if current_db is None else connection.execute(
+                    "SELECT sql FROM cur.sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
                 exists = connection.execute("SELECT 1 FROM main.sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
                 if row is None:
                     if exists:
                         connection.execute('DELETE FROM main."%s"' % table)
                     continue
                 if not exists:
-                    connection.execute(row[0])
+                    connection.execute(AUTH_SCHEMA[table])
                 mine = [c[1] for c in connection.execute('PRAGMA main.table_info("%s")' % table)]
                 theirs = [c[1] for c in connection.execute('PRAGMA cur.table_info("%s")' % table)]
+                if set(mine) < set(theirs):
+                    # restorehome1 D3: a snapshot older than this image (a nightly before an update, or a pre-reset snapshot an Undo
+                    # restores after one) lacks the columns the server added since. Its rows are replaced whole below, so the table is
+                    # made again from the checked-in schema (the server makes its indexes again at boot); a column set the schema does
+                    # not give still refuses.
+                    connection.execute('DROP TABLE main."%s"' % table)
+                    connection.execute(AUTH_SCHEMA[table])
+                    mine = [c[1] for c in connection.execute('PRAGMA main.table_info("%s")' % table)]
                 if sorted(mine) != sorted(theirs):
                     raise ValueError("Sign-in tables differ")
                 columns = ",".join('"%s"' % c.replace('"', '""') for c in mine)
@@ -2111,14 +2306,78 @@ def carry_auth_state(current_db, restored_db, generation=None):
             raise
     finally:
         connection.close()
-    if created and os.geteuid() == 0:
-        os.chown(restored_db, owner.st_uid, owner.st_gid)
-    os.chmod(restored_db, 0o600)
+
+_HOME_HELPERS = None
+
+def home_helpers():
+    """BKRO2 (MC63 ruling: root never runs SQLite on a home-written file): the home user's child (home_ids, as_home) is one helper,
+    murage-backup's, installed beside this script (BACKUP in the image); the nightly and the restore share it."""
+    global _HOME_HELPERS
+    if _HOME_HELPERS is None:
+        _HOME_HELPERS = load_module("murage_backup_home", os.path.join(os.path.dirname(os.path.abspath(__file__)), "murage-backup"))
+    return _HOME_HELPERS
+
+def sqlite_as_home(home, restored_db, original, job):
+    """PINPRE2 C1: root never opens a SQLite file the home user can write. The restored messages.db is moved into a new folder owned by
+    the home user beside the live home/ (the data root, which that user can walk; SQLite opens by full path, so the root-only staging
+    tree cannot hold it); job("messages.db") runs there in a forked child that has the home user's uid and gid, no supplementary group
+    and no capability (as_home, shared with the nightly). A hot journal the home user planted can then only delete what that user may
+    delete. Root touches the folder only through its descriptor, and lstat-checks the result (a regular file of the home user, one
+    link, nothing else in the folder) before moving it back. Any failure fails the restore."""
+    helpers = home_helpers()
+    try:
+        helpers.home_ids(home)
+    except ValueError:
+        print("restore failed: the live %s is not a folder of the home user" % HOME_DIR, file=sys.stderr)
+        raise ValueError("Restore failed")
+
+    def before(fd, uid, gid):
+        if original is not None:
+            info = staged_lookup(restored_db, "messages.db")
+            if info is None or not stat.S_ISREG(info.st_mode) or not os.path.samestat(info, original):
+                raise placement_failed("messages.db", "restored file missing or changed")
+            os.rename(restored_db, "messages.db", dst_dir_fd=fd)
+            if os.geteuid() == 0:
+                os.chown("messages.db", uid, gid, dir_fd=fd, follow_symlinks=False)
+
+    def after(fd, uid, status):
+        if status != 0:
+            raise ValueError("Restore failed")
+        names = sorted(os.listdir(fd))
+        info = os.lstat("messages.db", dir_fd=fd) if names == ["messages.db"] else None
+        if info is None or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != uid:
+            raise placement_failed("messages.db", "not a plain file of the home user")
+        if original is not None and not os.path.samestat(info, original):
+            raise placement_failed("messages.db", "replaced during sign-in carry")
+        os.chmod("messages.db", 0o600, dir_fd=fd)
+        os.makedirs(os.path.dirname(restored_db), mode=0o700, exist_ok=True)
+        os.rename("messages.db", restored_db, src_dir_fd=fd)
+
+    helpers.as_home(home, lambda folder: job(os.path.join(folder, "messages.db")), before=before, after=after,
+                    prefix=".murage-carry-", label="restore failed: sign-in carry", timeout=helpers.COPY_TIMEOUT)  # ARB-BKRO L2
+
+def carry_auth_state(current_db, restored_db, generation=None, may_create=True, home=None, mark=None):
+    """ROUND 11 A2: may_create False (the stage had messages.db): a restored database that is not there fails the restore; the carry
+    never makes a replacement for it. current_db is the path live_home_quiet verified with lstat (None: the live home has none, and
+    the restored database keeps no sign-in row). mark (reset_id, operation): the restore_pending row is written in the same child.
+    PINPRE2 C1: every SQLite open runs as the home user (sqlite_as_home), never as root."""
+    original = staged_lookup(restored_db, "messages.db")
+    if original is None:
+        if not may_create:
+            raise placement_failed("messages.db", "not in the restored tree")
+        if current_db is None:
+            return  # no database on either side: nothing to carry or mark
+
+    def job(name):
+        copy_auth_rows(current_db, name, generation)
+        if mark is not None and not mark_restored(name, *mark):
+            raise placement_failed("messages.db", "restore marker was not written")
+    sqlite_as_home(home or os.path.dirname(current_db), restored_db, original, job)
 
 def mark_restored(restored_db, reset_id, operation):
     """Writes a restore_pending row into the staged messages.db (RESTORE-PARK r3.1 section 5), in one transaction. The marker travels
     inside the database file, so the swap installs data and marker together; the server consumes it at its next boot and parks bot
-    email removals. No staged database: nothing to park, nothing written."""
+    email removals. No staged database: nothing to park, nothing written. Runs only in the home user's child (carry_auth_state)."""
     import sqlite3
     if not os.path.isfile(restored_db) or os.path.islink(restored_db):
         return False
@@ -2140,6 +2399,8 @@ def swap_in(ctx, work, restored, reset_id, operation):
     """Moves the current top level of /data aside and the restored one in. The swap record (names on both sides) is durable before
     the first rename and marked committed after the last, so recover_swap undoes or finishes it exactly at any interruption."""
     data = ctx["paths"]["data"]
+    restored_marker_checked(ctx, restored)
+    home_helpers().require_move_space(data)
     previous = os.path.join(work, "previous")
     os.makedirs(previous, mode=0o700, exist_ok=True)
     record = {"phase": "swap", "aside": sorted(n for n in os.listdir(data) if n not in WORK_DIRS),
@@ -2152,30 +2413,108 @@ def swap_in(ctx, work, restored, reset_id, operation):
     fsync_dir(data)
     write_private(swap_record(ctx, reset_id, operation), dict(record, phase="committed"))
     finish_swap(ctx, work, reset_id, operation, record)
+    return settle_swap(ctx, work, reset_id, operation, record)
+
+def require_staging(work):
+    for folder in (work, os.path.join(work, "previous")):
+        if staged_folder(folder, "swap staging") is None:
+            raise ValueError("Missing swap staging")
 
 def finish_swap(ctx, work, reset_id, operation, record):
     data = ctx["paths"]["data"]
-    if os.path.isdir(work):
-        previous = os.path.join(work, "previous")
-        # Every caller has the writers confirmed stopped (swap_in after stop_writers, recover_swap after its own), so no turn holds a
-        # mask on a placeholder. Which ones were frozen is durable before any flag is cleared: a recovery after a crash at any step
-        # here clears and freezes the same set again (each step is idempotent), never losing one that was already cleared or moved.
-        # The set lives in the staging folder (as long as it is needed, and of any size), never in the small swap record.
-        manifest = os.path.join(work, "frozen.json")
-        known = read_frozen(manifest)
-        frozen = sorted(set(known) | set(frozen_placeholders(previous)))
-        if frozen != known:
-            write_private(manifest, frozen)
+    require_staging(work)
+    previous = os.path.join(work, "previous")
+    # Every caller has the writers confirmed stopped (swap_in after stop_writers, recover_swap after its own), so no turn holds a
+    # mask on a placeholder. Which ones were frozen is durable before any flag is cleared: a recovery after a crash at any step
+    # here clears and freezes the same set again (each step is idempotent), never losing one that was already cleared or moved.
+    # The set lives in the staging folder (as long as it is needed, and of any size), never in the small swap record.
+    manifest = os.path.join(work, "frozen.json")
+    known = read_frozen(manifest)
+    frozen = sorted(set(known) | set(frozen_placeholders(previous)))
+    if frozen != known:
+        write_private(manifest, frozen)
+    for rel in frozen:
+        freeze_placeholder(os.path.join(previous, rel), False)
+    carry_credentials(previous, data, os.path.join(work, "displaced"), [r for r in frozen if os.path.basename(r) in CREDENTIAL_NAMES])
+    for rel in frozen:
+        freeze_placeholder(os.path.join(data, rel), True)
+    thaw_tree(previous)
+    # restorehome2 (4): the previous tree stays in the staging folder until settle_swap has seen the home answer.
+    write_private(swap_record(ctx, reset_id, operation), dict(record, phase="carried", kept=True))
+
+def finish_retention(ctx, reset_id, operation, record):
+    """Record the verdict before the move, but hold backup and acknowledgement until the move is durable."""
+    target = swap_record(ctx, reset_id, operation)
+    work = work_dir(ctx, reset_id, operation)
+    write_private(target, dict(record, retentionPending=True))
+    token = record.get("retainedToken")
+    retain_staging(work, token)
+    fsync_dir(os.path.dirname(work))
+    record.pop("retentionPending", None)
+    if record["phase"] == "healthy" and isinstance(token, str) and re.fullmatch(r"[0-9a-f]{16}", token):
+        # Completion discards the recovery journal. Keep the prune authorization until the tree expires.
+        write_private(retained_swap_receipt(ctx, reset_id, operation, token), record)
+        fsync_dir(path(ctx, "state"))
+    write_private(target, record)
+
+def retain_unused(ctx, reset_id, operation):
+    try:
+        retain_staging(work_dir(ctx, reset_id, operation))
+    except OSError:
+        write_private(swap_record(ctx, reset_id, operation),
+                      {"phase": "rolled_back", "retentionPending": True, "aside": [], "incoming": []})
+        raise
+
+def commit_healthy(ctx, reset_id, operation, record):
+    target = swap_record(ctx, reset_id, operation)
+    if operation == "undo":
+        # Health passed. Recovery can now retry only the window close, without another restore or rollback.
+        write_private(target, dict(record, phase="closing_undo"))
+        set_undo_window(ctx, reset_id, 0)
+    record = dict(record, phase="healthy", verifiedAt=ctx["now"](), homeId=ctx["binding"]["homeId"],
+                  retainedToken=random_source.token_hex(8), retainedInode=os.lstat(work_dir(ctx, reset_id, operation)).st_ino)
+    finish_retention(ctx, reset_id, operation, record)
+
+def settle_swap(ctx, work, reset_id, operation, record):
+    """restorehome2 (4): "done" only once the home on the installed tree answers its health check; then the previous tree is retained.
+    Otherwise the home is stopped and everything goes back to the state before the swap by itself ("failed")."""
+    require_staging(work)
+    # Durable before start_home lifts the inhibition: a power cut during the check never leaves a lifted inhibition in front of a
+    # record that holds the home (Astra SELFSERVICE6 #1); the recovery after it checks again from "checking".
+    close_door(ctx)
+    record = dict(record, phase="checking")
+    write_private(swap_record(ctx, reset_id, operation), record)
+    if start_home(ctx) == 0 and restore_answers(ctx):
+        commit_healthy(ctx, reset_id, operation, record)
+        open_door(ctx)
+        return "done"
+    print("restore failed: the home did not answer its health check, the state before is put back", file=sys.stderr)
+    if not stop_writers(ctx):
+        raise ValueError("Writers still running")
+    revert_swap(ctx, work, record, reset_id, operation)
+    return "failed"
+
+def revert_swap(ctx, work, record, reset_id, operation):
+    """From "carried" (the home did not answer): the current sign-ins go back into the previous tree, every name now in /data (the
+    restored tree and what its start made) goes to staging and the previous names come back (rollback_swap). The names to move are
+    durable ("reverting") before the first move, so a resumed run moves the same ones."""
+    data = ctx["paths"]["data"]
+    previous = os.path.join(work, "previous")
+    if record.get("phase") != "reverting":
+        record = dict(record, phase="reverting", incoming=sorted(n for n in os.listdir(data) if n not in WORK_DIRS))
+        write_private(swap_record(ctx, reset_id, operation), record)
+    if record.get("carriedBack") is not True:
+        # Once only: after the first name comes back, /data holds the previous tree's own sign-ins again.
+        frozen = read_frozen(os.path.join(work, "frozen.json"))
         for rel in frozen:
-            freeze_placeholder(os.path.join(previous, rel), False)
-        carry_credentials(previous, data, os.path.join(work, "displaced"), [r for r in frozen if os.path.basename(r) in CREDENTIAL_NAMES])
+            freeze_placeholder(os.path.join(data, rel), False)
+        carry_credentials(data, previous, os.path.join(work, "displaced-back"), [r for r in frozen if os.path.basename(r) in CREDENTIAL_NAMES],
+                          skip_top=WORK_DIRS)
         for rel in frozen:
-            freeze_placeholder(os.path.join(data, rel), True)
-        thaw_tree(previous)
-        write_private(swap_record(ctx, reset_id, operation), dict(record, phase="carried"))
-        shutil.rmtree(work)
-    else:
-        write_private(swap_record(ctx, reset_id, operation), dict(record, phase="carried"))
+            freeze_placeholder(os.path.join(previous, rel), True)
+        record = dict(record, carriedBack=True)
+        write_private(swap_record(ctx, reset_id, operation), record)
+    rollback_swap(ctx, work, record, reset_id, operation)
 
 def rollback_swap(ctx, work, record, reset_id, operation):
     """Exactly the state before the swap: every installed restored name goes back into staging, every moved name comes back."""
@@ -2184,26 +2523,27 @@ def rollback_swap(ctx, work, record, reset_id, operation):
     restored = os.path.join(work, "restore", data.lstrip("/"))
     stray = os.path.join(work, "stray")
     for name in record["incoming"]:
-        if not os.path.lexists(os.path.join(restored, name)) and os.path.lexists(os.path.join(data, name)):
+        if not present(os.path.join(restored, name)) and present(os.path.join(data, name)):
             os.makedirs(restored, mode=0o700, exist_ok=True)
             os.rename(os.path.join(data, name), os.path.join(restored, name))
     for name in record["aside"]:
-        if os.path.lexists(os.path.join(previous, name)):
-            if os.path.lexists(os.path.join(data, name)):  # never expected (the home is stopped): kept aside, not deleted
+        if present(os.path.join(previous, name)):
+            if present(os.path.join(data, name)):  # never expected (the home is stopped): kept aside, not deleted
                 os.makedirs(stray, mode=0o700, exist_ok=True)
                 os.rename(os.path.join(data, name), os.path.join(stray, name))
             os.rename(os.path.join(previous, name), os.path.join(data, name))
+        elif not present(os.path.join(data, name)):
+            raise ValueError("Missing original during rollback")
     fsync_dir(data)
-    if os.path.isdir(stray):
+    if present(stray):
         raise ValueError("Unexpected data during the swap")  # recovery stays pending for a person; nothing is deleted
-    write_private(swap_record(ctx, reset_id, operation), dict(record, phase="rolled_back"))
-    shutil.rmtree(work, ignore_errors=True)
+    finish_retention(ctx, reset_id, operation, dict(record, phase="rolled_back"))
 
 RECOVERY_LOCK_SECONDS = 60
 
 def recover_swap(ctx, reset_id, operation, locked=False):
-    """From the swap record: none means no rename ever happened (staging is dropped, failed); "swap" is rolled back exactly (failed);
-    "committed"/"carried" is finished (done). Runs under the data-operation lock with every writer confirmed stopped before anything
+    """From the swap record: none means no rename ever happened (staging is retained, failed); "swap" is rolled back exactly (failed);
+    "committed"/"carried" is finished, then kept only if the home answers (done) or put back (failed); "reverting" is put back (failed). Runs under the data-operation lock with every writer confirmed stopped before anything
     is moved; the home is started again only once the swap is resolved (carried or rolled back). Any error leaves the writers stopped
     and the recovery pending (raised)."""
     work = work_dir(ctx, reset_id, operation)
@@ -2211,19 +2551,35 @@ def recover_swap(ctx, reset_id, operation, locked=False):
     try:
         if not stop_writers(ctx):
             raise ValueError("Writers still running")
+        reset_dir_checked(ctx)
         record = read_swap(ctx, reset_id, operation)
         if record is None:
-            shutil.rmtree(work, ignore_errors=True)
+            retain_unused(ctx, reset_id, operation)
             outcome = "failed"
         elif record["phase"] == "swap":
             rollback_swap(ctx, work, record, reset_id, operation)
             outcome = "failed"
         elif record["phase"] == "rolled_back":
-            shutil.rmtree(work, ignore_errors=True)
+            finish_retention(ctx, reset_id, operation, record)
             outcome = "failed"
+        elif record["phase"] == "reverting":
+            revert_swap(ctx, work, record, reset_id, operation)
+            outcome = "failed"
+        elif record["phase"] in ("closing_undo", "healthy"):
+            if record["phase"] == "closing_undo":
+                if operation != "undo":
+                    raise ValueError("Invalid Undo recovery")
+                commit_healthy(ctx, reset_id, operation, record)
+            else:
+                if operation == "undo":
+                    set_undo_window(ctx, reset_id, 0)  # older images wrote healthy first
+                finish_retention(ctx, reset_id, operation, record)
+            outcome = "done"
+        elif record["phase"] == "checking":
+            outcome = settle_swap(ctx, work, reset_id, operation, record)  # carried before the check began: nothing left to carry
         else:
             finish_swap(ctx, work, reset_id, operation, record)
-            outcome = "done"
+            outcome = settle_swap(ctx, work, reset_id, operation, record)
     finally:
         if lock is not None:
             lock.close()
@@ -2231,73 +2587,366 @@ def recover_swap(ctx, reset_id, operation, locked=False):
     return outcome
 
 def swap_unresolved(ctx, reset_id, operation):
-    """True while this reset's (or undo's) swap is neither carried nor rolled back: the home must stay stopped."""
+    """True while this reset's (or undo's) swap holds the home (HOLD_HOME): the home must stay stopped."""
     try:
         found = read_swap(ctx, reset_id, operation)
-    except ValueError:
+    except (ValueError, OSError):
         return True
-    return found is not None and found["phase"] in ("swap", "committed")
+    return found is not None and found["phase"] in HOLD_HOME
 
-BACKUP_STAGE_DIR = ".murage-backup"
 RESTORE_PROVENANCE_FILE = "restore-provenance.json"
+# ARB-BKIMG2 L2: a hot rollback journal from an older snapshot is dropped with the -wal and -shm when a staged copy is put back.
+STAGED_SIDE_FILES = ("-wal", "-shm", "-journal")
+
+def walk_failed(error):
+    raise ValueError("Restore failed") from error
+
+def owned_like_home(home, target):
+    """ARB-BKIMG2 L6 + ROUND 9 (4): a staged database keeps the owner and mode the nightly recorded on it (F2), which restic restores.
+    Only a root-owned one (older snapshots: 20f's messages.db is root 0600) is given the owner of home/, so the server uid can open
+    it after a reset or undo."""
+    if os.geteuid() == 0 and os.lstat(target).st_uid == 0:
+        info = os.lstat(home)
+        os.chown(target, info.st_uid, info.st_gid, follow_symlinks=False)
+
+def placement_failed(rel, error=None):
+    """ROUND 9 (5): a staged database that cannot be put back fails the restore, naming it (never a silent skip)."""
+    print("restore failed: staged database %s could not be placed%s" % (rel, ": %s" % error if error else ""), file=sys.stderr)
+    return ValueError("Restore failed")
+
+def place_staged(home, source, target, rel, placed_targets=()):
+    """One staged database put back at target: its -wal/-shm/-journal from an older snapshot dropped first, then the rename.
+    ROUND 12 (Astra 1): a side-file name that is a database this restore already placed is never dropped."""
+    try:
+        info = os.lstat(source)
+        if not stat.S_ISREG(info.st_mode):
+            raise placement_failed(rel, "not a regular file")
+        for suffix in STAGED_SIDE_FILES:
+            if target + suffix not in placed_targets and present(target + suffix):
+                os.unlink(target + suffix)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        os.replace(source, target)
+        owned_like_home(home, target)
+    except OSError as error:
+        raise placement_failed(rel, error.strerror or type(error).__name__) from error
+
+# ROUND 11 A1: murage-backup's list of the databases in its stage (their paths in the stage). A2: any lookup error but ENOENT on the
+# stage, the list or a database fails the restore naming it (never read as absent).
+BACKUP_STAGE_MANIFEST = "manifest.json"
+SQLITE_HEADER = b"SQLite format 3\x00"
+
+def staged_lookup(source, rel):
+    """The lstat of a staged entry; None only when it is not there (ENOENT). Any other error fails the restore naming it."""
+    try:
+        return os.lstat(source)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise placement_failed(rel, error.strerror or type(error).__name__) from error
+
+def staged_folder(path, rel):
+    """ROUND 12 (Astra 2, 5): a folder of the stage is a real folder: a link, a file or any lookup error but ENOENT fails the restore
+    naming it. None when it is not there."""
+    info = staged_lookup(path, rel)
+    if info is not None and not stat.S_ISDIR(info.st_mode):
+        raise placement_failed(rel, "not a folder in the stage")
+    return info
+
+def stage_manifest(stage):
+    """The stage's list of databases, or None for an older snapshot that has none. A list that cannot be read fails the restore."""
+    source = os.path.join(stage, BACKUP_STAGE_MANIFEST)
+    info = staged_lookup(source, BACKUP_STAGE_MANIFEST)
+    if info is None:
+        return None
+    try:
+        if not stat.S_ISREG(info.st_mode) or info.st_size > (1 << 20):
+            raise ValueError("not a regular file")
+        fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            names = json.loads(os.read(fd, (1 << 20) + 1).decode()).get("databases")
+        finally:
+            os.close(fd)
+        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+            raise ValueError("no database list")
+    except (OSError, ValueError, AttributeError) as error:
+        raise placement_failed(BACKUP_STAGE_MANIFEST, str(error)) from error
+    for name in names:
+        parts = name.split("/")
+        if not (name == "messages.db" or (len(parts) > 1 and parts[0] == "home")) or any(p in ("", ".", "..") for p in parts):
+            raise placement_failed(name, "not a stage path")
+    return names
+
+def is_sqlite_file(source):
+    """An older stage (no list): a database is told by its SQLite header, never by its name."""
+    try:
+        fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as error:
+        raise placement_failed(source, error.strerror or type(error).__name__) from error
+    try:
+        return os.read(fd, 16) == SQLITE_HEADER
+    finally:
+        os.close(fd)
 
 def place_database_snapshot(restored):
     """A nightly snapshot holds the home database as SQLite's online backup in a staging folder (murage-backup), not the live
-    WAL files. Put it where the home reads it and drop any -wal/-shm that came with an older snapshot. Absent: nothing to do."""
+    WAL files. Put it where the home reads it and drop any -wal/-shm that came with an older snapshot. Absent: nothing to do.
+    ROUND 11 A1: a stage with a list places every database it lists (a listed one missing fails the restore) and nothing else; an
+    older stage places every SQLite file in it. Returns the stage paths placed."""
     stage = os.path.join(restored, BACKUP_STAGE_DIR)
     staged = os.path.join(stage, "messages.db")
-    if os.path.isfile(staged) and not os.path.islink(staged):
-        live = os.path.join(restored, AUTH_DB)
-        for suffix in ("-wal", "-shm"):
-            if os.path.lexists(live + suffix):
-                os.unlink(live + suffix)
-        os.makedirs(os.path.dirname(live), exist_ok=True)
-        os.replace(staged, live)
-    shutil.rmtree(stage, ignore_errors=True)
+    home = os.path.join(restored, "home")
+    if staged_folder(stage, BACKUP_STAGE_DIR) is None:
+        return []
+    listed = stage_manifest(stage)
+    placed = []
+    targets = set()
+    if listed is not None:
+        for name in sorted(listed):
+            source = os.path.join(stage, name)
+            # ROUND 12 (Astra 5): every folder between the stage and the listed file is a real folder (never a link out of the stage).
+            folder = stage
+            for part in name.split("/")[:-1]:
+                folder = os.path.join(folder, part)
+                if staged_folder(folder, os.path.relpath(folder, stage)) is None:
+                    raise placement_failed(name, "listed in the stage but not in the snapshot")
+            if staged_lookup(source, name) is None:
+                raise placement_failed(name, "listed in the stage but not in the snapshot")
+            target = os.path.join(restored, AUTH_DB) if name == "messages.db" else os.path.join(home, name.split("/", 1)[1])
+            folder = restored
+            for part in os.path.relpath(os.path.dirname(target), restored).split(os.sep):
+                folder = os.path.join(folder, part)
+                staged_folder(folder, name)
+            place_staged(home, source, target, name, targets)
+            targets.add(target)
+            placed.append(name)
+        home_helpers().move_aside(stage, os.path.dirname(restored))
+        return placed
+    if staged_lookup(staged, "messages.db") is not None:
+        place_staged(home, staged, os.path.join(restored, AUTH_DB), "messages.db")
+        targets.add(os.path.join(restored, AUTH_DB))
+        placed.append("messages.db")
+    # ARB-BKIMG L1: every other WAL database the nightly staged sits at <stage>/home/<its path under home> and goes back there the
+    # same way. A target under a symlinked folder would write outside the restored home: the restore fails instead.
+    # ARB-BKIMG2 L4: a folder the walk cannot read fails the restore (never a subtree skipped and its staged copies dropped).
+    # ROUND 9 Mb: only databases are put back: a -journal, -wal or -shm in the stage is never placed (it goes with the stage).
+    # ROUND 12 (Astra 2): EIO on the stage's home/ fails the restore (never read as absent).
+    tree = os.path.join(stage, "home")
+    for root, _dirs, files in os.walk(tree, onerror=walk_failed) if staged_folder(tree, "home") is not None else ():
+        for name in sorted(files):
+            source = os.path.join(root, name)
+            # A regular file that is not a database (an older snapshot's side file) stays with the stage; anything else that is
+            # not a regular file fails the placement below, naming it.
+            info = staged_lookup(source, os.path.relpath(source, tree))
+            if info is not None and stat.S_ISREG(info.st_mode) and not is_sqlite_file(source):
+                continue
+            rel = os.path.relpath(source, tree)
+            target = os.path.join(home, rel)
+            folder = restored
+            for part in os.path.relpath(os.path.dirname(target), restored).split(os.sep):
+                folder = os.path.join(folder, part)
+                staged_folder(folder, name)
+            place_staged(home, source, target, rel, targets)
+            targets.add(target)
+            placed.append("home/" + rel)
+    home_helpers().move_aside(stage, os.path.dirname(restored))
+    return placed
 
-def restore_into_place(ctx, cfg, snapshot, reset_id, operation, check_deadline=lambda: None):
+def restored_home_checked(top, restored):
+    """IMG1024BK2 A1: every folder from the restore target down to the restored home/ is a real folder (home/ may be missing) and the
+    restored home/messages.db, if there, is a regular file: never a link or a file in their place. Otherwise the restore fails before
+    any placement, provenance marker or sign-in write, so nothing is written through a link to another folder on the data disk."""
+    folder = top
+    for part in [os.curdir] + os.path.relpath(os.path.join(restored, HOME_DIR), top).split(os.sep):
+        folder = os.path.normpath(os.path.join(folder, part))
+        try:
+            info = os.lstat(folder)
+        except FileNotFoundError:
+            if part == HOME_DIR and os.path.dirname(folder) == os.path.normpath(restored):
+                return
+            raise ValueError("Restore failed")
+        if not stat.S_ISDIR(info.st_mode):
+            print("restore failed: %s in the restored tree is not a folder" % os.path.relpath(folder, top), file=sys.stderr)
+            raise ValueError("Restore failed")
+    # IMG1024BK3 B2: one lstat; only ENOENT reads as absent (EIO or any other error fails the restore).
+    try:
+        info = os.lstat(os.path.join(restored, AUTH_DB))
+    except FileNotFoundError:
+        return
+    except OSError as error:
+        print("restore failed: %s in the restored tree: %s" % (AUTH_DB, error.strerror or type(error).__name__), file=sys.stderr)
+        raise ValueError("Restore failed") from error
+    if not stat.S_ISREG(info.st_mode):
+        print("restore failed: %s in the restored tree is not a regular file" % AUTH_DB, file=sys.stderr)
+        raise ValueError("Restore failed")
+
+def restored_side_files_checked(restored):
+    """IMG1024BK3 B3: SQLite opens the restored home/messages.db as root below (sign-in carry, restore mark). A -journal, -wal or -shm
+    beside it that place_staged did not drop came straight from the snapshot: a crafted hot journal names a super-journal that SQLite
+    deletes anywhere on the disk. Any such side file fails the restore; a staged messages.db has had its side files dropped."""
+    for suffix in STAGED_SIDE_FILES:
+        try:
+            os.lstat(os.path.join(restored, AUTH_DB) + suffix)
+        except FileNotFoundError:
+            continue
+        print("restore failed: %s%s in the restored tree did not come from the stage" % (AUTH_DB, suffix), file=sys.stderr)
+        raise ValueError("Restore failed")
+
+# ARB-IMG1024BK P1+P2: the side files of the live messages.db that make it not quiet.
+LIVE_SIDE_FILES = ("-journal", "-wal", "-shm")
+
+def live_home_quiet(data):
+    """ARB-IMG1024BK P1+P2: root never snapshots or opens a live home whose messages.db is not quiet. Called in run_reset and run_undo
+    right after stop_writers succeeds, so nothing of the home uid runs. data/home must be a real folder and home/messages.db a regular
+    file or absent (lstat, never followed; only ENOENT reads as absent); a -journal, -wal or -shm beside it means a writer did not close
+    it (F1: the pre-reset snapshot would keep the -wal and Undo could never restore it; F2: a planted hot journal makes SQLite delete
+    the super-journal it names when root opens the database). Returns (True, the verified messages.db path or None when absent) or
+    (False, None): nothing is kept or changed, the home is started again and the -wal rows stay in it (the next clean stop checkpoints
+    them, and the owner retries)."""
+    try:
+        home = os.lstat(os.path.join(data, HOME_DIR))
+    except OSError:
+        home = None
+    if home is None or not stat.S_ISDIR(home.st_mode):
+        print("reset failed: the live %s is not a real folder" % HOME_DIR, file=sys.stderr)
+        return False, None
+    current = os.path.join(data, AUTH_DB)
+    try:
+        if not stat.S_ISREG(os.lstat(current).st_mode):
+            print("reset failed: the live %s is not a regular file" % AUTH_DB, file=sys.stderr)
+            return False, None
+    except FileNotFoundError:
+        current = None
+    except OSError as error:
+        print("reset failed: the live %s: %s" % (AUTH_DB, error.strerror or type(error).__name__), file=sys.stderr)
+        return False, None
+    # PINPRE2 C2: Undo writes home/restore-provenance.json over the one this snapshot keeps (and home/messages.db, checked above). Any
+    # other kind of entry there (a folder, a link) would make that write fail on every retry of the Undo: refused before the snapshot.
+    try:
+        if not stat.S_ISREG(os.lstat(os.path.join(data, HOME_DIR, RESTORE_PROVENANCE_FILE)).st_mode):
+            print("reset failed: the live %s/%s is not a regular file" % (HOME_DIR, RESTORE_PROVENANCE_FILE), file=sys.stderr)
+            return False, None
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        print("reset failed: the live %s/%s: %s" % (HOME_DIR, RESTORE_PROVENANCE_FILE, error.strerror or type(error).__name__), file=sys.stderr)
+        return False, None
+    for suffix in LIVE_SIDE_FILES:
+        try:
+            os.lstat(os.path.join(data, AUTH_DB) + suffix)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            pass
+        print("reset failed: the live %s%s is there (its writer did not close it)" % (AUTH_DB, suffix), file=sys.stderr)
+        return False, None
+    return True, current
+
+def restore_into_place(ctx, cfg, snapshot, reset_id, operation, live_db, check_deadline=lambda: None, undo_bytes=0):
+    reset_dir_checked(ctx)
     work = work_dir(ctx, reset_id, operation)
-    shutil.rmtree(work, ignore_errors=True)
+    retain_unused(ctx, reset_id, operation)
     os.makedirs(work, mode=0o700)
     target = os.path.join(work, "restore")
     code, _ = restic(ctx, cfg, ["restore", snapshot, "--target", target])
     data = ctx["paths"]["data"]
     restored = os.path.join(target, data.lstrip("/"))
     try:
-        if code != 0 or not os.path.isdir(restored):
+        if code != 0 or staged_folder(restored, "restore") is None:
             raise ValueError("Restore failed")
-        place_database_snapshot(restored)
+        restored_home_checked(target, restored)
+        restored_marker_checked(ctx, restored)
+        placed = place_database_snapshot(restored)
+        restored_side_files_checked(restored)
         # The restored home must never read as a fresh one (no welcome over someone's history), even when the snapshot is only a
         # seeded Chief or channel history: the marker travels with the restored tree.
         # Inside HOME_DIR: that is the folder the server reads (server/restore-provenance.ts), not the disk root.
         os.makedirs(os.path.join(restored, HOME_DIR), exist_ok=True)
         write_private(os.path.join(restored, HOME_DIR, RESTORE_PROVENANCE_FILE), {"restoredFrom": snapshot, "resetId": reset_id, "operation": operation})
-        # The current sign-in state replaces the restored one in the staged copy, before anything is swapped.
-        carry_auth_state(os.path.join(data, AUTH_DB), os.path.join(restored, AUTH_DB), ctx["binding"].get("generation"))
-        mark_restored(os.path.join(restored, AUTH_DB), reset_id, operation)  # bot email removals park at the next boot
+        # The current sign-in state replaces the restored one in the staged copy, before anything is swapped (ROUND 11 A2: never a
+        # new messages.db in place of the one the stage had).
+        # The restore_pending row is written in the same home-user child: bot email removals park at the next boot.
+        carry_auth_state(live_db, os.path.join(restored, AUTH_DB), ctx["binding"].get("generation"),
+                         may_create="messages.db" not in placed, home=os.path.join(data, HOME_DIR), mark=(reset_id, operation))
         carry_preflight(data, restored)
+        # Recheck after allocation and sign-in carry, when the staged database's actual size is known.
+        incoming = staged_lookup(os.path.join(restored, AUTH_DB), "messages.db")
+        margin = max(incoming.st_size if incoming else 0, os.lstat(live_db).st_size if live_db else 0)
+        if ctx.get("disk_free", disk_free)(data) < undo_bytes + START_FLOOR_BYTES + margin:
+            raise ValueError("Insufficient space after restore")
         check_deadline()  # the swap is the irreversible step: never begun after the run deadline
     except Exception:
-        shutil.rmtree(work, ignore_errors=True)
+        retain_unused(ctx, reset_id, operation)
         raise
     try:
-        swap_in(ctx, work, restored, reset_id, operation)
+        return swap_in(ctx, work, restored, reset_id, operation)
     except Exception:
         if recover_swap(ctx, reset_id, operation, locked=True) != "done":
             raise
+        return "done"
+
+MACHINE_MARKER = ".murage-home-machine"
+
+def read_marker(full, parent=None):
+    """The machine marker as murage-home-launch accepts it (validate_volume_marker): a regular file of this runner (root in the image),
+    no group or other bits, at most 130 bytes ending in a newline. None: missing or not like that."""
+    try:
+        fd = os.open(full, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077 or info.st_size > 130:
+            return None
+        value = os.read(fd, 131)
+    finally:
+        os.close(fd)
+    return value if len(value) == info.st_size and value.endswith(b"\n") else None
+
+def bound_markers(ctx, candidate):
+    home_id = ctx["binding"].get("homeId")
+    if not isinstance(home_id, str) or not REQUEST_ID.fullmatch(home_id):
+        return False
+    expected = (home_id + "\n").encode()
+    return candidate == expected and read_marker(path(ctx, "data", MACHINE_MARKER)) == expected
+
+def restored_marker_checked(ctx, restored):
+    if not bound_markers(ctx, read_marker(os.path.join(restored, MACHINE_MARKER))):
+        print("restore failed: the restored volume is not bound to this machine", file=sys.stderr)
+        raise ValueError("Restore failed")
 
 def keep_record(ctx, reset_id):
     return path(ctx, "state", "resets", reset_id + ".json")
 
 DAY_MS = 86400000
 
+def valid_ms(value):
+    """A keep date as written here: an integer of epoch milliseconds (never a bool, null, text or a negative number)."""
+    return type(value) is int and 0 < value <= 2 ** 53
+
 def keep_snapshot_from_now(ctx, reset_id):
     """The pre-reset snapshot is kept keepDays from the reset's completion, so Undo has its full window."""
     target = keep_record(ctx, reset_id)
     with open(target) as handle:
         record = json.load(handle)
-    record["keepUntil"] = ctx["now"]() + int(record.get("keepDays", 9)) * DAY_MS
+    now = ctx["now"]()
+    record["keepUntil"] = now + int(record.get("keepDays", 9)) * DAY_MS
+    record["undoUntil"] = now + 7 * DAY_MS
     write_private(target, record)
+
+def set_undo_window(ctx, reset_id, until):
+    target = keep_record(ctx, reset_id)
+    try:
+        with open(target) as handle:
+            record = json.load(handle)
+    except FileNotFoundError:
+        return
+    if until == 0:
+        # Rewrite even a visible zero if the previous directory fsync failed.
+        record["undoUntil"] = 0
+        write_private(target, record)
+    elif record.get("undoUntil") != 0 and valid_ms(record.get("keepUntil")):
+        record["undoUntil"] = min(until, record["keepUntil"])
+        write_private(target, record)
 
 def pre_reset_snapshot(ctx, cfg, payload):
     """Keeps the current /data as a complete restic snapshot (exit 0 only: exit 3 means files were left out) and returns its exact id,
@@ -2305,6 +2954,8 @@ def pre_reset_snapshot(ctx, cfg, payload):
     data = ctx["paths"]["data"]
     code, out = restic(ctx, cfg, ["backup", "--json", "--quiet", data, "--exclude-file", path(ctx, "config", "backup-excludes.txt")]
                        + [arg for name in WORK_DIRS[:2] for arg in ("--exclude", os.path.join(data, name))]
+                       # ARB-BKIMG2 F6: a nightly's stage left by a crash is never kept, so an undo cannot put stale databases back.
+                       + ["--exclude", os.path.join(data, BACKUP_STAGE_DIR)]
                        + ["--one-file-system", "--tag", PRE_RESET_TAG, "--tag", payload["snapshotTag"]])
     if code != 0:
         return None
@@ -2323,26 +2974,125 @@ def pre_reset_snapshot(ctx, cfg, payload):
         return None
     return matches[0]["id"]
 
+def excludes_complete(ctx):
+    """restorehome2 (2): the nightly's own rule (murage-backup REQUIRED_EXCLUDES): every required exclusion is in the list, else nothing
+    is backed up (a sign-in or the own-server key would leave the home)."""
+    try:
+        with open(path(ctx, "config", "backup-excludes.txt")) as handle:
+            entries = {l.strip() for l in handle if l.strip() and not l.startswith("#")}
+    except OSError:
+        return False
+    return all(r in entries for r in ctx["backup"].REQUIRED_EXCLUDES)
+
+def snapshot_readable(ctx, cfg, snapshot):
+    """restorehome2 (1): every file of the snapshot read back from the repository (restic dump of the whole tree as tar: every tree and
+    data blob it names is downloaded, decrypted and its hash checked), streamed into nothing. True only for restic exit 0."""
+    backup = ctx["backup"]
+    return ctx["drain"](["restic", "dump", "--archive", "tar", snapshot, "/"] + backup.restic_options(cfg), env=backup.restic_env(cfg),
+                        timeout=4 * 3600) == 0
+
+def pin_checked(ctx, cfg, snapshot, tag):
+    """arb-restorehome1 (4): what Undo checks before it changes anything, run by Reset on its pin before the swap and by Undo again: the
+    exact id is listed under the reset's tag and holds this machine's marker, the one restored_marker_checked will compare."""
+    if not isinstance(snapshot, str) or not HEX64.fullmatch(snapshot) or snapshot not in [s["id"] for s in list_snapshots(ctx, cfg, [tag])]:
+        return False
+    return snapshot_bound(ctx, cfg, snapshot)
+
+def snapshot_bound(ctx, cfg, snapshot):
+    data = ctx["paths"]["data"]
+    code, out = restic(ctx, cfg, ["dump", snapshot, os.path.join(data, MACHINE_MARKER)])
+    return code == 0 and bound_markers(ctx, out)
+
+# server/read-only-start.ts START_FLOOR_BYTES: a start below it opens read-only (a migration is refused).
+START_FLOOR_BYTES = 128 << 20
+
+def restore_size(ctx, cfg, snapshot):
+    code, out = restic(ctx, cfg, ["stats", "--json", "--mode", "restore-size", snapshot])
+    size = json.loads(out)["total_size"] if code == 0 else None
+    if type(size) is not int or size < 0:
+        raise ValueError("Invalid snapshot size")
+    return size
+
+def room_for(ctx, cfg, snapshot, undo_bytes=0):
+    """Check before stopping writers, then include the verified pin before installing a Reset.
+    The previous tree stays on disk. Reserve the larger migration copy for either start."""
+    data = ctx["paths"]["data"]
+    paths = [os.path.join(data, AUTH_DB), os.path.join(data, BACKUP_STAGE_DIR, "messages.db")]
+    try:
+        size = restore_size(ctx, cfg, snapshot) + undo_bytes
+        current = staged_lookup(paths[0], "messages.db")
+        db = current.st_size if current else 0
+        marker = os.path.join(data, MACHINE_MARKER)
+        code, out = restic(ctx, cfg, ["ls", "--json", snapshot, marker] + paths)
+        if code != 0 or len(out) >= 16 << 20 or not out.endswith(b"\n"):
+            return False
+        header, *nodes = map(json.loads, out.splitlines())
+        if header.get("struct_type") != "snapshot" or header.get("id") != snapshot:
+            return False
+        seen = set()
+        for entry in nodes:
+            name = entry.get("path")
+            if (entry.get("struct_type") != "node" or name not in [marker] + paths or name in seen
+                    or entry.get("type") != "file" or type(entry.get("size")) is not int or entry["size"] < 0):
+                return False
+            seen.add(name)
+            if name in paths:
+                db = max(db, entry["size"])
+        if marker not in seen:
+            return False
+        if ctx.get("disk_free", disk_free)(data) >= size + START_FLOOR_BYTES + db:
+            return True
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    print("restore refused: insufficient or unknown space on the data volume", file=sys.stderr)
+    return False
+
 def run_reset(ctx, command):
     payload = command["payload"]
     cfg = backup_config(ctx)
+    if not excludes_complete(ctx):
+        print("reset refused: exclusion list incomplete", file=sys.stderr)
+        return "failed"  # nothing was stopped, kept or changed
     lock = ops_lock(ctx)
     try:
+        # A pin kept for Undo alone must never authorize a new Reset.
+        if not ctx["complete_nightly"](path(ctx, "state", "backup-last")):
+            return "failed"
         last_good = last_good_snapshot(ctx, cfg)
         if last_good is None:
             return "failed"  # no confirmed complete backup to reset to; nothing was changed
+        if not room_for(ctx, cfg, last_good):
+            return "failed"  # nothing was stopped or changed
         try:
             if not stop_writers(ctx):
                 return "failed"  # something still writes /data: nothing is kept or changed
+            quiet, live_db = live_home_quiet(ctx["paths"]["data"])
+            if not quiet:
+                return "failed"  # P1+P2: never a snapshot holding a side file, never root opening a hot journal; the home starts again
+            # restorehome1 D1: recorded before restic runs, so a snapshot it wrote that this run never verified (exit 3 still stores a
+            # partial one) or whose id a power cut kept from the record is forgotten at keepUntil too (prune forgets by the reset's tag);
+            # with no snapshotId in it, Undo refuses.
+            keep = {"homeId": ctx["binding"]["homeId"], "resetId": payload["resetId"], "snapshotTag": payload["snapshotTag"],
+                    "keepDays": payload["keepSnapshotDays"], "keepUntil": ctx["now"]() + payload["keepSnapshotDays"] * DAY_MS}
+            write_private(keep_record(ctx, payload["resetId"]), keep)
             kept = pre_reset_snapshot(ctx, cfg, payload)
             if kept is None:
                 return "failed"  # the current state could not be kept completely: do not touch it
+            if not snapshot_readable(ctx, cfg, kept):
+                print("reset failed: the pre-reset snapshot could not be read back in full", file=sys.stderr)
+                return "failed"  # Undo could not bring the current state back: do not touch it
+            if not pin_checked(ctx, cfg, kept, payload["snapshotTag"]):
+                print("reset failed: Undo would refuse the pre-reset snapshot", file=sys.stderr)
+                return "failed"
+            undo_bytes = restore_size(ctx, cfg, kept)
+            if not room_for(ctx, cfg, last_good, undo_bytes):
+                return "failed"
             # Recorded before the swap (so an aborted reset's snapshot is still forgotten in time); restarted from completion below.
             # Undo restores exactly this snapshot id.
             write_private(keep_record(ctx, payload["resetId"]),
-                          {"snapshotTag": payload["snapshotTag"], "snapshotId": kept, "keepDays": payload["keepSnapshotDays"],
-                           "keepUntil": ctx["now"]() + payload["keepSnapshotDays"] * DAY_MS})
-            restore_into_place(ctx, cfg, last_good, payload["resetId"], "reset", lambda: before_deadline(ctx, command))
+                          dict(keep, snapshotId=kept, keepUntil=ctx["now"]() + keep["keepDays"] * DAY_MS))
+            if restore_into_place(ctx, cfg, last_good, payload["resetId"], "reset", live_db, lambda: before_deadline(ctx, command), undo_bytes) != "done":
+                return "failed"  # the home did not answer on the restored tree: the state before is back
             try:
                 keep_snapshot_from_now(ctx, payload["resetId"])
             except Exception:
@@ -2361,19 +3111,24 @@ def run_undo(ctx, command):
             record = json.load(handle)
     except FileNotFoundError:
         return "failed"  # this home never ran that reset, or its window ended
-    if record.get("snapshotTag") != payload["snapshotTag"] or record.get("keepUntil", 0) <= ctx["now"]():
+    # restorehome2 (5): a missing or damaged date is never read as expired (the control plane holds the window).
+    if record.get("snapshotTag") != payload["snapshotTag"] or (valid_ms(record.get("keepUntil")) and record["keepUntil"] <= ctx["now"]()):
         return "failed"
     cfg = backup_config(ctx)
     lock = ops_lock(ctx)
     try:
         kept = record.get("snapshotId")
-        if not isinstance(kept, str) or not HEX64.fullmatch(kept) or kept not in [s["id"] for s in list_snapshots(ctx, cfg, [payload["snapshotTag"]])]:
+        if not pin_checked(ctx, cfg, kept, payload["snapshotTag"]):
             return "failed"  # exactly the snapshot that reset verified, or nothing
+        if not room_for(ctx, cfg, kept):
+            return "failed"
         try:
             if not stop_writers(ctx):
                 return "failed"
-            restore_into_place(ctx, cfg, kept, payload["resetId"], "undo", lambda: before_deadline(ctx, command))
-            return "done"
+            quiet, live_db = live_home_quiet(ctx["paths"]["data"])
+            if not quiet:
+                return "failed"  # P1+P2, the same rule as the reset
+            return restore_into_place(ctx, cfg, kept, payload["resetId"], "undo", live_db, lambda: before_deadline(ctx, command))
         finally:
             if not swap_unresolved(ctx, payload["resetId"], "undo"):
                 start_home(ctx)  # never while a swap or its sign-in carry is unfinished
@@ -2381,28 +3136,168 @@ def run_undo(ctx, command):
         lock.close()
 
 
+QUARANTINE_BYTES = 8 << 20
+
+def quarantine_record(directory, name):
+    folder = os.path.join(directory, "quarantine")
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    with home_helpers().private_folder(folder) as fd:
+        label = name if UUID.fullmatch(name[:-5]) else "unknown.json"
+        saved = "%020d-%s-%s" % (time.time_ns(), random_source.token_hex(8), label)
+        os.rename(os.path.join(directory, name), saved, dst_dir_fd=fd)
+        os.fsync(fd)
+        fsync_dir(directory)
+
+def trim_quarantine(directory):
+    folder = os.path.join(directory, "quarantine")
+    if staged_folder(folder, "quarantine") is None:
+        return
+    with home_helpers().private_folder(folder) as fd:
+        items = []
+        total = 0
+        for name in sorted(os.listdir(fd)):
+            if not re.fullmatch(r"[0-9]{20}-[0-9a-f]{16}-(?:unknown|" + UUID.pattern + r")\.json", name):
+                continue
+            info = os.lstat(name, dir_fd=fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.geteuid():
+                raise ValueError("Invalid quarantined file")
+            size = max(info.st_size, info.st_blocks * 512, 4096)
+            total += size
+            items.append((name, size))
+        for name, size in items:
+            if total <= QUARANTINE_BYTES:
+                break
+            os.unlink(name, dir_fd=fd)
+            total -= size
+        os.fsync(fd)
+
+def checked_keep(ctx, reset_id, raw):
+    record = strict_json(raw)
+    if not isinstance(record, dict) or not valid_ms(record.get("keepUntil")):
+        raise ValueError("Invalid keep date")
+    tag = record.get("snapshotTag")
+    home = ctx["binding"]["homeId"]
+    if (not UUID.fullmatch(reset_id) or tag != PRE_RESET_TAG + "-" + reset_id
+            or ("homeId" in record) != ("resetId" in record)
+            or record.get("resetId", reset_id) != reset_id or record.get("homeId", home) != home):
+        raise ValueError("Invalid reset owner")
+    if "keepDays" in record and (not _int(record["keepDays"], 7) or record["keepDays"] > 30):
+        raise ValueError("Invalid retention period")
+    if "undoUntil" in record and (not _int(record["undoUntil"]) or record["undoUntil"] > record["keepUntil"]):
+        raise ValueError("Invalid Undo window")
+    # A partial backup may have stored one snapshot before the runner could record its id.
+    if "snapshotId" not in record and ("undoUntil" in record or "keepDays" not in record):
+        raise ValueError("Missing reset snapshot")
+    if "snapshotId" in record and (not isinstance(record["snapshotId"], str) or not HEX64.fullmatch(record["snapshotId"])):
+        raise ValueError("Invalid reset snapshot")
+    return record
+
+def expired_snapshot(ctx, cfg, reset_id, record):
+    """Legacy records lack explicit owners. Always prove the reset by tag and the home by both markers."""
+    tag = record["snapshotTag"]
+    for operation in ("reset", "undo"):
+        swap = read_swap(ctx, reset_id, operation)
+        if swap and home_helpers().swap_phase(swap) in UNRESOLVED:
+            raise ValueError("Reset recovery pending")
+    code, out = restic(ctx, cfg, ["snapshots", "--json", "--tag", tag])
+    snapshots = strict_json(out.decode()) if code == 0 else None
+    if not isinstance(snapshots, list) or len(snapshots) != 1:
+        raise ValueError("Ambiguous reset snapshot")
+    snapshot = snapshots[0]
+    sid = snapshot["id"]
+    if (not HEX64.fullmatch(sid) or record.get("snapshotId", sid) != sid
+            or not isinstance(snapshot["tags"], list) or sorted(snapshot["tags"]) != [PRE_RESET_TAG, tag]
+            or not snapshot_bound(ctx, cfg, sid)):
+        raise ValueError("Unverified reset snapshot")
+    return sid
+
+def prune_retained_trees(ctx):
+    """Only a healthy retention receipt can authorize removal of its exact previous tree. Protect ties for newest."""
+    folder = path(ctx, "data", ".murage-reset")
+    if staged_folder(folder, "reset staging") is None or swaps_in(ctx, UNRESOLVED):
+        return
+    helpers = home_helpers()
+    with helpers.private_folder(folder) as parent:
+        candidates = []
+        for name in os.listdir(parent):
+            match = re.fullmatch(r"(reset|undo)-(" + UUID.pattern + r")-([0-9a-f]{16})-\d{8}T\d{6}Z", name)
+            if not match:
+                continue
+            operation, reset_id, token = match.groups()
+            receipt = retained_swap_receipt(ctx, reset_id, operation, token)
+            try:
+                record = helpers.checked_swap(receipt)
+            except FileNotFoundError:
+                continue
+            if helpers.swap_phase(record) != "healthy" or record.get("retainedToken") != token:
+                continue
+            journal = read_swap(ctx, reset_id, operation)
+            if journal is not None and journal != record:
+                continue
+            info = os.lstat(name, dir_fd=parent)
+            at = record.get("verifiedAt")
+            if (not valid_ms(at) or record.get("homeId") != ctx["binding"]["homeId"]
+                    or record.get("retainedInode") != info.st_ino or not stat.S_ISDIR(info.st_mode)):
+                raise ValueError("Invalid retained tree")
+            with helpers.private_folder(name, parent) as tree, helpers.private_folder("previous", tree) as previous:
+                if not bound_markers(ctx, read_marker(MACHINE_MARKER, previous)):
+                    raise ValueError("Unverified previous home")
+            candidates.append((at, info.st_ctime_ns, name, receipt))
+        newest = max((at for at, _, _, _ in candidates), default=0)
+        cutoff = ctx["now"]() - 9 * DAY_MS
+        for at, moved, name, receipt in candidates:
+            if at < newest and at <= cutoff and moved <= cutoff * 1000000:
+                helpers.remove_entries(parent, [name])
+                os.fsync(parent)
+                try:
+                    os.unlink(receipt)
+                except FileNotFoundError:
+                    pass
+
 def prune_reset_snapshots(ctx):
     """At keepSnapshotUntil the pre-reset snapshot is forgotten (the nightly prune then frees its data)."""
+    lock = ops_lock(ctx, 0)
+    try:
+        prune_retained_trees(ctx)
+    except (OSError, ValueError):
+        print("Reset housekeeping: retained tree cleanup on hold", file=sys.stderr)
+    finally:
+        lock.close()
     directory = path(ctx, "state", "resets")
-    if not os.path.isdir(directory):
+    if staged_folder(directory, "resets") is None:
         return
     now, cfg = ctx["now"](), None
     for name in sorted(os.listdir(directory)):
         if not name.endswith(".json"):
             continue
-        with open(os.path.join(directory, name)) as handle:
-            record = json.load(handle)
-        if record.get("keepUntil", 0) > now or not re.fullmatch(PRE_RESET_TAG + "-" + UUID.pattern, str(record.get("snapshotTag"))):
+        try:
+            target = os.path.join(directory, name)
+            info = os.lstat(target)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.geteuid():
+                raise ValueError("Invalid keep record")
+            with open(target, "rb") as handle:
+                raw = handle.read((1 << 20) + 1)
+            if len(raw) != min(info.st_size, (1 << 20) + 1):
+                raise OSError("Incomplete keep record")
+            # Only proven local damage is quarantined. I/O and repository failures retry in place.
+            try:
+                if len(raw) > 1 << 20:
+                    raise ValueError("Oversize keep record")
+                record = checked_keep(ctx, name[:-5], raw.decode())
+            except (ValueError, RecursionError):
+                quarantine_record(directory, name)
+                print("Reset housekeeping: damaged keep record quarantined, snapshot held", file=sys.stderr)
+                continue
+            if record["keepUntil"] > now:
+                continue
+            cfg = cfg or backup_config(ctx)
+            sid = expired_snapshot(ctx, cfg, name[:-5], record)
+            if restic(ctx, cfg, ["forget", sid])[0] == 0:
+                os.unlink(target)
+        except Exception:
+            print("Reset housekeeping: a keep record could not be handled and was kept", file=sys.stderr)
             continue
-        cfg = cfg or backup_config(ctx)
-        # restic forget needs snapshot ids (a bare --tag filter with no policy removes nothing).
-        code, out = restic(ctx, cfg, ["snapshots", "--json", "--tag", record["snapshotTag"]])
-        if code != 0:
-            continue
-        ids = [s["id"] for s in json.loads(out.decode()) if isinstance(s, dict) and re.fullmatch(r"[0-9a-f]{64}", str(s.get("id")))
-               and record["snapshotTag"] in (s.get("tags") or [])]
-        if not ids or restic(ctx, cfg, ["forget"] + ids)[0] == 0:
-            os.unlink(os.path.join(directory, name))
+    trim_quarantine(directory)
 
 
 # ---- redaction (logs and the export's secret scan) ---------------------------------------------------------------------
@@ -2498,7 +3393,7 @@ LOG_EVENTS = (
     r"Self-service (?:command poll|housekeeping|start-up recovery) unavailable",
     r"Self-service (?:command runner refused|recovery pending|update rollback unhealthy)",
     # The Cloud door (server/cloud-home/door-log.ts): one fixed line per outcome, no ticket, key, cookie, id or address.
-    r"Cloud door (?:state|enter): (?:source_locked|budget_closed|internal_error|origin_refused|query_token_refused|bearer_refused|body_too_large|body_malformed|state_answered|state_rate_limited|door_unconfigured|home_unbound|ticket_malformed|ticket_wrong_type|ticket_bad_signature|ticket_wrong_home|ticket_expired|ticket_bad_times|ticket_stale_step_up|ticket_reused|account_suspended|account_mismatch|device_key_invalid|device_bind_refused|device_proof_refused|assertion_proof_refused|device_limit|desktop_hold_required|pair_hold_refused|signed_in_first|signed_in_known|signed_in_added)",
+    r"Cloud door (?:state|enter): (?:source_locked|budget_closed|internal_error|origin_refused|query_token_refused|bearer_refused|body_too_large|body_malformed|state_answered|state_rate_limited|door_unconfigured|home_unbound|ticket_malformed|ticket_wrong_type|ticket_bad_signature|ticket_wrong_home|ticket_expired|ticket_bad_times|ticket_stale_step_up|ticket_reused|account_suspended|account_mismatch|device_key_invalid|device_bind_refused|device_proof_refused|assertion_proof_refused|device_limit|desktop_hold_required|pair_hold_refused|device_idle|device_id_mismatch|signed_in_first|signed_in_known|signed_in_added)",
     r"Cloud door page: (?:no_ticket|device_load|device_save|device_forget|refresh|bounce|v1_record|unexpected|unknown) (?:none|NotAllowedError|AbortError|InvalidStateError|SecurityError|NotSupportedError|ConstraintError|UnknownError|DataError|QuotaExceededError|TimeoutError|TypeError|NetworkError|OperationError|VersionError|ReadOnlyError|SyntaxError|unknown)",
     r"Cloud door page: device_open (?:timeout|blocked|error|unknown) (?:chrome|safari|firefox|edge|other|unknown)",
     r"Cloud owner factor: (?:owner_factor_issued|owner_factor_renewed|owner_factor_withheld)(?: (?:stale_proof|proof_kind_after_revoke))?",
@@ -2877,7 +3772,7 @@ def run_export(ctx, command):
 def run(ctx, monotonic=time.monotonic):
     # Before any command is accepted: an update in flight is driven forward or back, abandoned export staging removed, and
     # interrupted resets and undos recovered.
-    for step in (drive_pending_update, clean_export_staging, recover_interrupted, release_stale_inhibit):
+    for step in (drive_pending_update, clean_export_staging, recover_interrupted, release_stale_inhibit, publish_backup_runs):
         try:
             step(ctx)
         except Exception:
@@ -2907,8 +3802,143 @@ def run(ctx, monotonic=time.monotonic):
         ctx["sleep"](POLL_SECONDS)
 
 
+# ---- backup now -----------------------------------------------------------------------------------------------------------
+# A staff "back up now" (MurageCloud staff-ops E4). The run is the nightly's own unit, so there is one backup path, one ops lock and
+# one retention policy; `systemctl start` of a oneshot unit that is already activating waits for that run, which is how a second
+# request joins the running one. The run id is the command id of the request that started it; a request issued before a recorded run
+# finished joins that run (same id, no second start). Staff only trigger: the log holds the run id, times, the outcome and the verify
+# booleans, never a path, a snapshot id or a byte of backup content.
+
+BACKUP_UNIT = "murage-backup.service"
+BACKUP_RUN_LINES = 500
+CLOCK_SKEW_MS = 0  # restic stamps a snapshot with this host's clock when it starts, the same clock as `started`: no allowance, so a nightly's snapshot never passes for this run's
+
+def backup_now_log(ctx):
+    return path(ctx, "state", "backup-now", "runs.json")
+
+def backup_now_runs(ctx):
+    try:
+        with open(backup_now_log(ctx), "rb") as handle:
+            value = json.loads(handle.read(4 << 20))
+    except (FileNotFoundError, ValueError):
+        return []
+    runs = value.get("runs") if isinstance(value, dict) else None
+    return [r for r in runs if isinstance(r, dict)] if isinstance(runs, list) else []
+
+def publish_backup_runs(ctx, runs=None):
+    """The owner's copy: the home server runs as an unprivileged user and cannot open the root-only state directory, so the same entries
+    are published read-only next to its own data (MURAGE_DATA_DIR, /data/home). Written by rename, never through a link."""
+    target = path(ctx, "data", "home", "backup-runs.json")
+    directory = os.path.dirname(target)
+    if not os.path.isdir(directory):
+        return
+    if runs is None and not backup_now_runs(ctx):
+        return  # the start-up republish has nothing to publish before the first trigger: a home that never backed up on request gains no file
+    fd, temporary = tempfile.mkstemp(prefix=".tmp-backup-runs-", dir=directory)
+    try:
+        with os.fdopen(fd, "w") as handle:
+            json.dump({"runs": runs if runs is not None else backup_now_runs(ctx)}, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, target)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+def log_backup_trigger(ctx, command, outcome, started, run_id=None, joined=False, verify=None, ran=False):
+    """One entry per trigger, whatever became of it (ran: a backup was started for it). Written before the command is acknowledged."""
+    ctx.setdefault("backupNowLogged", set()).add(command["id"])
+    entry = {"at": started, "finishedAt": ctx["now"](), "runId": run_id or command["id"], "requestId": command["id"], "trigger": "staff",
+             "outcome": outcome, "joined": joined, "ran": ran, "verify": verify}
+    kept = backup_now_runs(ctx)[-(BACKUP_RUN_LINES - 1):] + [entry]
+    write_private(backup_now_log(ctx), {"runs": kept})
+    try:
+        publish_backup_runs(ctx, kept)
+    except OSError:
+        pass  # the owner's copy is republished by the next trigger and at start; the root log above is the record
+
+def newest_complete(ctx, cfg):
+    """(snapshot id, its time in ms) of the newest complete nightly, or None when there is none. Raises when the repository cannot be listed."""
+    found = list_snapshots(ctx, cfg, ["nightly", COMPLETE_TAG])
+    if not found:
+        return None
+    newest = max(found, key=lambda s: restic_time(s["time"]))
+    return newest["id"], int(restic_time(newest["time"]).timestamp() * 1000)
+
+def verify_backup_now(ctx, cfg, before, before_known, started, joined):
+    """The run's own evidence: the backup stamp moved past the request, a complete snapshot that is not the one seen before the run (and,
+    for a run this request started, one made after it began) exists, and the repository passes restic's structural check. A listing
+    that failed before the run proves nothing about what is new, so a run joined without it is never reported verified."""
+    try:
+        with open(path(ctx, "state", "backup-last"), "rb") as handle:
+            stamped = int(handle.read(32).decode().strip()) >= started
+    except (OSError, ValueError):
+        stamped = False
+    try:
+        after = newest_complete(ctx, cfg)
+    except Exception:
+        after = None
+    fresh = after is not None and (not before_known or before is None or after[0] != before[0])
+    if after is not None and not joined:
+        fresh = fresh and after[1] >= started - CLOCK_SKEW_MS
+    elif joined:
+        fresh = fresh and before_known
+    snapshot = bool(stamped and fresh)
+    try:
+        checked = snapshot and restic(ctx, cfg, ["check"])[0] == 0
+    except Exception:
+        checked = False
+    return {"ok": bool(snapshot and checked), "snapshot": snapshot, "checked": bool(checked)}
+
+def verify_word(verify, code=0):
+    if verify is None or code != 0:
+        return "not_run"
+    return "passed" if verify.get("ok") is True else "failed"
+
+def run_backup_now(ctx, command):
+    started = ctx["now"]()
+    for prior in reversed(backup_now_runs(ctx)):
+        if prior.get("ran") is not True:
+            continue  # a refused or interrupted trigger is not a run
+        if isinstance(prior.get("finishedAt"), int) and prior["finishedAt"] >= command["issuedAt"]:
+            # Asked for while that run was still going: it is the answer, nothing is started again.
+            outcome = prior["outcome"] if prior.get("outcome") in ("done", "failed") else "failed"
+            ctx.setdefault("backupVerifyWord", {})[command["id"]] = verify_word(prior.get("verify"))
+            log_backup_trigger(ctx, command, outcome, started, run_id=prior["runId"], joined=True, verify=prior.get("verify"))  # not itself a run
+            return outcome
+        break
+    verify, ran, joined = None, False, False
+    try:
+        cfg = backup_config(ctx)
+        before, before_known = None, True
+        try:
+            before = newest_complete(ctx, cfg)
+        except Exception:
+            before_known = False
+        # Sampled last, right before the start: a nightly that finished while the repository was being listed is no longer there to join,
+        # and the start below then makes this request's own run.
+        joined = ctx["unit_state"](BACKUP_UNIT) == "activating"
+        # A run this request starts is judged against the moment of the probe, not the earlier request stamp: a nightly that began and ended
+        # between the two is not the snapshot or the backup-last stamp this run owes.
+        if not joined:
+            started = ctx["now"]()
+        before_deadline(ctx, command)  # the listing above may have crossed the run deadline: now < expiresAt at the start itself
+        ran = True
+        code = ctx["run"](["/usr/bin/systemctl", "start", BACKUP_UNIT], timeout=4 * 3600)[0]
+        verify = verify_backup_now(ctx, cfg, before, before_known, started, joined) if code == 0 else {"ok": False, "snapshot": False, "checked": False}
+        outcome = "done" if code == 0 and verify["ok"] else "failed"
+        ctx.setdefault("backupVerifyWord", {})[command["id"]] = verify_word(verify, code)
+    except Expired:
+        raise  # a refusal at the start is the Cloud audit's row, not the owner log's (MAIN 22:54Z): handle() acks failed, verify not_run
+    except Exception:
+        outcome = "failed"
+    log_backup_trigger(ctx, command, outcome, started, joined=joined, verify=verify, ran=ran)
+    return outcome
+
+
 RUNNERS = {"restart_service": run_restart, "safe_mode": run_safe_mode, "update_software": run_update, "reset_from_backup": run_reset,
-           "undo_reset": run_undo, "collect_logs": run_logs, "export_archive": run_export}
+           "undo_reset": run_undo, "collect_logs": run_logs, "export_archive": run_export, "backup_now": run_backup_now}
 
 
 # ---- main -----------------------------------------------------------------------------------------------------------------

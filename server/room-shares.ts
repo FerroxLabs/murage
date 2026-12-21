@@ -13,12 +13,14 @@ import type { DatabaseSync } from "node:sqlite";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { WORKSPACE_OWNER } from "./human-principals.ts";
 import { denyLookup } from "./memory/deny-read.ts";
+import { forgottenForEngine } from "./forget-refs.ts";
 import type { LineageRef } from "./memory/lineage-types.ts";
 import { scanTextLinesNewest } from "./message-db.ts";
 import { roomPeople } from "./room-people.ts";
 import { venueAccess } from "./venue-read.ts";
 import { SHARE_CARD_COPY } from "../shared/room-share-copy.ts";
 import type { BotRecord, GroupRecord, Message, MessageOrigin } from "./store.ts";
+import { senderWithheld } from "./transcript-page.ts";
 
 /** The fixed tool result (2.3): no excerpt text, thread title, room name or error detail. */
 export const SHARE_ASKED_LINE = "I asked the owner to share what I found. If they share it, it will appear in this room.";
@@ -121,7 +123,7 @@ const terms = (query: string) => [...new Set(query.toLowerCase().split(/[^\p{L}\
 
 /** 8a.2: ONE source thread per release. Each source is scanned at most SHARE_PAGES pages of SHARE_PAGE_ROWS text lines, newest first;
  * the thread with the most `shown` matches wins; its excerpts fit SHARE_REFS refs, SHARE_PREVIEW_BYTES of preview. */
-export function pickExcerpts(db: DatabaseSync, sources: readonly string[], query: string): Excerpt[] {
+export function pickExcerpts(db: DatabaseSync, sources: readonly string[], query: string, viewer?: string): Excerpt[] {
   const words = terms(query);
   if (!words.length) return [];
   let best: Excerpt[] = [];
@@ -131,7 +133,7 @@ export function pickExcerpts(db: DatabaseSync, sources: readonly string[], query
     scanTextLinesNewest(threadId, message => {
       if (++seen > SHARE_PAGES * SHARE_PAGE_ROWS) return true;
       // q1023-ownermask: an owner-masked reply (the held-back line before option B) is the owner's alone: never quoted into a room
-      if (message.kind !== "text" || typeof message.text !== "string" || !message.text.trim() || message.copyOf || message.sharedFrom || message.ownerMasked) return false;
+      if (message.kind !== "text" || typeof message.text !== "string" || !message.text.trim() || message.copyOf || message.sharedFrom || message.ownerMasked || senderWithheld(message, viewer)) return false;
       const lower = message.text.toLowerCase();
       if (!words.every(word => lower.includes(word))) return false;
       if (!shownForOwner(db, threadId, message)) return false;
@@ -174,19 +176,22 @@ export function roomShareApprovalQueue(db:DatabaseSync):ProducerApprovalQueue {
  queue=new ProducerApprovalQueue('room-share',undefined,accept,accept);shareQueues.set(db,queue);return queue;
 }
 export function pendingRoomShareApprovals(db:DatabaseSync){return roomShareApprovalQueue(db).pendingApprovals();}
-export function installRoomShareApprovalDelivery(db:DatabaseSync,roster:()=>Roster,deps:ShareDeps,run:<T>(operation:()=>T)=>T,now:()=>number=Date.now):ProducerApprovalQueue {
+export function installRoomShareApprovalDelivery(db:DatabaseSync,roster:()=>Roster,deps:ShareDeps,run:<T>(operation:()=>T)=>T,now:()=>number=Date.now,context:{viewer?:string;sender?:string}={}):ProducerApprovalQueue {
  shareDeliveries.set(db,(item,answer)=>{
   const share=roomShare(db,item.ref);if(!share)throw new Error('approval-queue-conflict');
-  const input=answer.updatedInput??{nonce:share.nonce,digest:shareDigest(share),keep:share.excerpts.map(e=>e.messageId),origin:'desktop'};
-  const explicit=answer.updatedInput&&(input.origin==='desktop'||input.origin==='companion');
-  const result=releaseShare(db,roster(),deps,{id:share.id,origin:explicit?(input.origin==='companion'?'companion':'desktop'):'unproven',nonce:input.nonce,digest:input.digest,keep:input.keep,...(explicit?{}:{automatic:true as const})},run,now());
+  const input=answer.updatedInput;
+  const sender=(item.call.input as {sender?:string}).sender;
+  const automatic=input?.origin!=='desktop'&&input?.origin!=='companion';
+  const result=automatic
+    ? releaseAutomaticShare(db,roster(),deps,share,run,now(),sender)
+    : releaseShare(db,roster(),deps,{id:item.ref,origin:input.origin as MessageOrigin,nonce:input.nonce,digest:input.digest,keep:input.keep,viewer:context.viewer,sender:context.sender},run,now());
   if(!result.ok)throw new Error(result.error);
-  roomShareResults.set(share.id,result);if(roomShareResults.size>256)roomShareResults.delete(roomShareResults.keys().next().value!);
+  roomShareResults.set(item.ref,result);if(roomShareResults.size>256)roomShareResults.delete(roomShareResults.keys().next().value!);
  });return roomShareApprovalQueue(db);
 }
 export type AskResult = { ok: true; share: RoomShare | null; toolText: string; autoRun?: boolean } | { ok: false; error: string };
 /** The bot's call (2.2/2.3), or the owner's composer entry (8a.1, `byOwner`): mount re-checked, draft cap, picker, frozen row. */
-export function askOwnerToShare(db: DatabaseSync, roster: Roster, input: { authority?:ServiceAuthority; botId: string; threadId: string; query: unknown; from: unknown }, now = Date.now()): AskResult {
+export function askOwnerToShare(db: DatabaseSync, roster: Roster, input: { authority?:ServiceAuthority; botId: string; threadId: string; query: unknown; from: unknown; viewer?: string; sender?: string }, now = Date.now()): AskResult {
   let autoRun=false;
   const room = shareMounts(db, roster, input.botId, input.threadId);
   if (!room) return { ok: false, error: SHARE_UNAVAILABLE };
@@ -199,16 +204,16 @@ export function askOwnerToShare(db: DatabaseSync, roster: Roster, input: { autho
   if (live >= SHARE_DRAFTS && !serviceThreadNoLimits(input.threadId,input.botId)) return { ok: false, error: "The owner already has several share requests open. Try again after they answer." };
   const bot = roster.bots.find(entry => entry.id === input.botId)!;
   // the bot learns nothing from the search: a row and the same fixed line whether or not anything matched (the owner's card says so)
-  const excerpts = pickExcerpts(db, shareSources(db, roster, bot, room, from), query);
+  const excerpts = pickExcerpts(db, shareSources(db, roster, bot, room, from), query, input.viewer);
   const id = `rshare-${randomUUID()}`;
   const share: RoomShare = { id, botId: bot.id, roomId: room.id, roomThreadId: room.threadId, originThreadId: input.threadId, query, excerpts, excerptsHash: excerptsHashOf(excerpts),
     nonce: randomBytes(18).toString("base64url"), status: "pending", stableId: `rshare-line-${id.slice(7)}`, createdAt: now, expiresAt: now + SHARE_TTL_MS };
   if(shareDatabases.size>=256)shareDatabases.delete(shareDatabases.keys().next().value!);
   shareDatabases.set(id,db);
   const queue=roomShareApprovalQueue(db);
-  const opened=queue.open({authority:input.authority,ref:id,tool:'ask_owner_to_share',input:{share},
-    action:{requestId:id,tool:'ask_owner_to_share',options:['Share',"Don't share"],share},
-    view:{title:shareAskRowText(bot.name),subtitle:query},base:producerBase(true)});
+  const opened=queue.open({authority:input.authority,ref:id,tool:'ask_owner_to_share',input:{share,sender:input.sender},
+    action:{requestId:id,tool:'ask_owner_to_share',options:['Share',"Don't share"]},
+    view:{title:shareAskRowText(bot.name),subtitle:""},base:producerBase(true)});
   if(opened.outcome.kind==='refuse'){db.prepare("UPDATE room_shares SET status='unavailable' WHERE id=?").run(id);return {ok:false,error:opened.outcome.message};}
   if(opened.outcome.kind!=='run')queue.stage(opened,opened.outcome.ref);
   db.prepare("INSERT INTO room_shares(id,bot_id,room_id,room_thread_id,origin_thread_id,query,excerpts,excerpts_hash,nonce,status,stable_id,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
@@ -240,18 +245,29 @@ export type ShareDeps = {
 };
 export type ShareOutcome = { ok: true; status: "shared" | "unavailable"; line?: Message } | { ok: false; status: number; error: string };
 
+function liveExcerpt(db: DatabaseSync, message: ShareDeps["message"], excerpt: Excerpt, viewer?: string): boolean {
+  const line = message(excerpt.threadId, excerpt.messageId);
+  return !!line && typeof line.text === "string" && !line.ownerMasked && !senderWithheld(line, viewer)
+    && sha(line.text) === excerpt.textHash && shownForOwner(db, excerpt.threadId, line);
+}
+
+export function projectRoomShare(db: DatabaseSync, share: RoomShare, viewer: string | undefined, message: ShareDeps["message"]): RoomShare {
+  if (viewer === undefined) return share;
+  return { ...share, query: "", excerpts: share.excerpts.filter(excerpt => liveExcerpt(db, message, excerpt, viewer)) };
+}
+
 /** 3.2 + 8a.3/8a.4: the owner's Share. `origin` must be an owner desktop/companion session (the route proves it). The kept ids must be a
  * subset of the frozen row; every kept excerpt is revalidated synchronously against the live line (still there, same text, `shown`). */
-export function shareRoomExcerpts(db: DatabaseSync, roster: Roster, deps: ShareDeps, input: { id: string; origin: MessageOrigin; nonce: unknown; digest: unknown; keep: unknown },
+export function shareRoomExcerpts(db: DatabaseSync, roster: Roster, deps: ShareDeps, input: { id: string; origin: MessageOrigin; nonce: unknown; digest: unknown; keep: unknown; viewer?: string; sender: string | undefined },
   run: <T>(operation: () => T) => T, _now = Date.now()): ShareOutcome {
   if (input.origin !== "desktop" && input.origin !== "companion") return { ok: false, status: 403, error: "Only you can share this, from Murage on your computer or phone." };
   expireRoomShares(db,_now);
   const share=roomShare(db,input.id);
   if(!share||share.status!=='pending')return {ok:false,status:409,error:'This share request is no longer open.'};
-  const invalid=shareProofError(share,input);if(invalid)return invalid;
+  const invalid=shareProofError(projectRoomShare(db,share,input.viewer,deps.message),input);if(invalid)return invalid;
   const previousDelivery=shareDeliveries.get(db);
   try {
-    const queue=installRoomShareApprovalDelivery(db,()=>roster,deps,run,()=>_now);
+    const queue=installRoomShareApprovalDelivery(db,()=>roster,deps,run,()=>_now,{viewer:input.viewer,sender:input.sender});
     const item=queue.pendingApprovals().find(item=>item.ref===input.id);
     if(!item)return {ok:false,status:409,error:'This share request is no longer open.'};
     const delivery=queue.answerNow(item.approvalId,{behavior:'allow',updatedInput:{nonce:input.nonce,digest:input.digest,keep:input.keep,origin:input.origin}});
@@ -271,28 +287,32 @@ export function shareRequestedExcerpts(db: DatabaseSync, roster: Roster, deps: S
   if(!request)return {ok:false,status:403,error:'Share needs approval.'};
   const queue=installRoomShareApprovalDelivery(db,()=>roster,deps,run);
   const result=queue.executeNow(request,call=>{
-    const frozen=(call.input as {share:RoomShare}).share;
-    return releaseShare(db,roster,deps,{id:frozen.id,origin:'unproven',nonce:frozen.nonce,digest:shareDigest(frozen),keep:frozen.excerpts.map(e=>e.messageId),automatic:true},run,Date.now());
+    const frozen=call.input as {share:RoomShare;sender?:string};
+    return releaseAutomaticShare(db,roster,deps,frozen.share,run,Date.now(),frozen.sender);
   });
   shareExecutions.delete(share.id);
   if(result.kind==='executed')return result.value;
   if(result.kind==='refuse')return {ok:false,status:403,error:result.message};
   queue.presentNow(request,result.ref);return {ok:false,status:409,error:'Share needs approval.'};
 }
-function shareProofError(share:RoomShare,input:{nonce:unknown;digest:unknown;keep:unknown}):ShareOutcome|undefined {
+function releaseAutomaticShare(db: DatabaseSync, roster: Roster, deps: ShareDeps, share: RoomShare, run: <T>(operation: () => T) => T, now: number, sender?: string): ShareOutcome {
+  const preview=projectRoomShare(db,share,sender,deps.message);
+  return releaseShare(db,roster,deps,{id:share.id,origin:'unproven',nonce:share.nonce,digest:shareDigest(preview),keep:preview.excerpts.map(e=>e.messageId),automatic:true,viewer:sender,sender},run,now);
+}
+function shareProofError(share:RoomShare,input:{nonce:unknown;digest:unknown;keep:unknown;automatic?:true}):ShareOutcome|undefined {
   const digest = shareDigest(share);
   if (typeof input.nonce !== "string" || typeof input.digest !== "string" || input.digest.length !== digest.length
     || input.nonce !== share.nonce || !timingSafeEqual(Buffer.from(input.digest), Buffer.from(digest))) return { ok: false, status: 409, error: "This preview changed. Open it again to share." };
-  if (!Array.isArray(input.keep) || !input.keep.length || input.keep.some(id => typeof id !== "string")) return { ok: false, status: 400, error: "Pick at least one excerpt." };
+  if (!Array.isArray(input.keep) || (!input.automatic && !input.keep.length) || input.keep.some(id => typeof id !== "string")) return { ok: false, status: 400, error: "Pick at least one excerpt." };
   const frozen = new Map(share.excerpts.map(e => [e.messageId, e]));
   if ((input.keep as string[]).some(id => !frozen.has(id))) return { ok: false, status: 400, error: "Only the excerpts on the card can be shared." };
   return undefined;
 }
-function releaseShare(db: DatabaseSync, roster: Roster, deps: ShareDeps, input: {id:string;origin:MessageOrigin;nonce:unknown;digest:unknown;keep:unknown;automatic?:true}, run:<T>(operation:()=>T)=>T, now:number): ShareOutcome {
+function releaseShare(db: DatabaseSync, roster: Roster, deps: ShareDeps, input: {id:string;origin:MessageOrigin;nonce:unknown;digest:unknown;keep:unknown;automatic?:true;viewer?:string;sender:string|undefined}, run:<T>(operation:()=>T)=>T, now:number): ShareOutcome {
   expireRoomShares(db, now);
   const share = roomShare(db, input.id);
   if (!share || share.status !== "pending") return { ok: false, status: 409, error: "This share request is no longer open." };
-  const invalid=shareProofError(share,input);if(invalid)return invalid;
+  const invalid=shareProofError(projectRoomShare(db,share,input.viewer,deps.message),input);if(invalid)return invalid;
   const keep = new Set(input.keep as string[]);
   return run(() => {
     // claim pending→sharing (a second answer finds it claimed and leaves)
@@ -305,10 +325,10 @@ function releaseShare(db: DatabaseSync, roster: Roster, deps: ShareDeps, input: 
     const bot = roster.bots.find(entry => entry.id === share.botId);
     // every source is still one this bot may draw from now (membership, memory-off, person-bound, task type, venue rules)
     const eligible = new Set(bot ? shareSources(db, roster, bot, room, "both") : []);
-    const kept = share.excerpts.filter(e => keep.has(e.messageId) && eligible.has(e.threadId)).filter(e => {
-      const line = deps.message(e.threadId, e.messageId);
-      return !!line && typeof line.text === "string" && !line.ownerMasked && sha(line.text) === e.textHash && shownForOwner(db, e.threadId, line);
-    });
+    // FORGET FENCE row 24 (fenceg5): a word Forget keeps the line's text and hash (it records the line by id instead), so an excerpt of a line
+    // it recorded is never released, by the owner or automatically: the room would get a new copy of the forgotten words
+    const kept = share.excerpts.filter(e => keep.has(e.messageId) && eligible.has(e.threadId) && liveExcerpt(db, deps.message, e, input.viewer)
+      && !forgottenForEngine(db, e.threadId).message(e.messageId));
     if (!kept.length) return unavailable();
     const text = kept.map(e => e.text.split("\n").map(row => `> ${row}`).join("\n")).join("\n\n");
     // an exhausted budget withholds, never truncates (8a.5): the owner unticks to fit
@@ -318,7 +338,7 @@ function releaseShare(db: DatabaseSync, roster: Roster, deps: ShareDeps, input: 
     }
     if (new Set(kept.map(e => e.threadId)).size !== 1) return unavailable();
     const source = kept[0]!.threadId;
-    const line: Omit<Message, "id" | "at"> = { role: input.automatic ? "bot" : "user", kind: "text", text, origin: input.origin,
+    const line: Omit<Message, "id" | "at"> = { role: input.automatic ? "bot" : "user", kind: "text", text, origin: input.origin, senderSubject: input.sender,
       copyOf: { threadId: source, messageIds: kept.map(e => e.messageId) }, sharedFrom: { botId: share.botId, shareId: share.id } };
     const refs: LineageRef[] = [{ kind: "prefix", threadId: source, shown: kept.map(e => e.messageId) }];
     const written = deps.append(share.roomThreadId, line, share.stableId, () => {

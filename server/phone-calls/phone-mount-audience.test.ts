@@ -6,15 +6,18 @@ import vm from "node:vm";
 import ts from "typescript";
 import { afterEach, expect, it, vi } from "vitest";
 import {
-  _resetAutomationAncestryForTest, automationAncestry, configureAutomationAncestryFile, phoneAncestry, recordAutomationAncestry, recordRequestAncestry,
+  _resetAutomationAncestryForTest, automationAncestry, configureAutomationAncestryFile, hopAutomationAncestry, phoneAncestry, recordAutomationAncestry, recordRequestAncestry,
   requestAutomationAncestry, threadAutomationAncestry,
 } from "../automation-ancestry.ts";
+import { delegatedTurnUnattended } from "../browser-extension-integration.ts";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
 import { source, wiring } from "../decision-wiring/fixture.ts";
 import { _resetPending, parsePendingItem, queueDelegation } from "../delegations.ts";
 import { PHONE_TOOLS_ENV, phoneToolsFor } from "../drivers/phone-tool-schemas.ts";
 import { configureHandoffDispatch, dispatchHandoff } from "../handoff-dispatch.ts";
+import { netlifyToken } from "../publish/token.ts";
+import { hiddenToolNames } from "../settings/tools-off.ts";
 import { isAutomationThread, setAutomationProbe } from "../message-allow.ts";
 import { turnAudienceIsOwner } from "../owner-audience.ts";
 import * as routinePermissions from "../routine-permissions.ts";
@@ -70,11 +73,16 @@ it("mounts phone tools only on the owner turn, including on every hop a routine 
   const { agentsIntegration } = wiring(["agentsIntegration"], {
     readTurnPolicy: () => undefined, process, agentsProxyPath: "fixture", AGENTS_NODE_FLAG: {}, PORT: 0,
     internalToken: () => "fixture", imageLibraryOwnerAudience: () => true, needsOwnerNowOffered: () => false, PHONE_TOOLS_ENV,
+    // the launch-time hidden-tool list (index.ts:4359): the real imports over this world's store and an installation with no saved settings
+    hiddenToolNames, netlifyToken, store, cfg: {},
   });
   // Run the launcher's audience, scheduling and mount wiring without booting the server.
   const directStart = source.indexOf("async function startTurnAdmitting(");
   const js = ts.transpileModule(`
     ${section("setAutomationProbe((botId, threadId)", "\n")}
+    // the launcher's hand-off source check (index.ts isUnattendedOrRoutine), as written up to its own closing brace, over the real delegatedTurnUnattended
+    ${section("function isUnattendedOrRoutine(", "\n}\n")}
+    }
     globalThis.startRoutineTurn = ${section("startTurn: (botId, threadId, prompt, runOn, triggerSource,", ",\n  startGoal:").slice("startTurn: ".length)};
     globalThis.list = (fixtureBot, opts) => {
       const threadId = opts.threadId, botId = fixtureBot.id, text = "", selectedTask = undefined;
@@ -97,7 +105,7 @@ it("mounts phone tools only on the owner turn, including on every hop a routine 
     };
   `, { compilerOptions: { target: ts.ScriptTarget.ES2023 } }).outputText;
   const context: Record<string, unknown> = vm.createContext({
-    routines, startTurn, setAutomationProbe, isAutomationThread, turnAudienceIsOwner, ownerSurfacesByThread,
+    routines, startTurn, setAutomationProbe, delegatedTurnUnattended, isAutomationThread, turnAudienceIsOwner, ownerSurfacesByThread,
     isUnattended, unattendedMarkAction, markUnattended: (thread: string) => unattended.add(thread),
     clearUnattended: (thread: string) => unattended.delete(thread), phoneMount,
     serviceNoLimits: (...args: Parameters<typeof serviceNoLimits>) => noLimitsOn || serviceNoLimits(...args),
@@ -238,7 +246,8 @@ it("mounts phone tools only on the owner turn, including on every hop a routine 
   const askRequest = { id: "ask-from-routine-chain", rootThreadId: handoffThread!, notOwnerAudience: false, unattended: false, verb: "ask", toBotId: from.id, fromBotId: target.id };
   const stampLine = readFileSync(join(import.meta.dirname, "..", "handoff-boundary.ts"), "utf8").split("\n").find(line => line.includes("recordRequestAncestry(queued.request.id,"))!;
   expect.soft(stampLine).toBeTruthy();
-  vm.runInContext(stampLine, vm.createContext({ queued: { request: askRequest }, fromThreadId: handoffThread, recordRequestAncestry, threadAutomationAncestry }));
+  vm.runInContext(stampLine, vm.createContext({ queued: { request: askRequest }, fromThreadId: handoffThread, recordRequestAncestry, threadAutomationAncestry, hopAutomationAncestry }));
+  expect.soft(requestAutomationAncestry(askRequest.id), "queued ask records the source's ancestry").toBe(true);
   await tick();
   expect.soft(list(target, { threadId: handoffThread!, origin: "desktop" }), "owner turn in the asking thread").toEqual(OWNER_TOOLS);
   const { sharedTurnOptions } = wiring(["sharedTurnOptions"], {

@@ -61,6 +61,7 @@ beforeEach(() => {
   closeMessageDb(); closeDatabase();
   removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true });
   inlineMs = INLINE_REVOCATION.ms;
+  closeGateHold();
   vi.spyOn(console, "warn").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
   _loadPending();
@@ -82,8 +83,10 @@ function world() {
     copyOriginWithheld: copy => copyOriginVerdict(LineageAllowance.tool(), copy),
     capturedMessageWithheld: (thread, id) => capturedMessageVerdict(LineageAllowance.tool(), thread, id),
     messageSourceForgotten: () => false, messageMadeWithMemory: () => false, partitionAllowed: () => true, ownUnsharedWork: () => true,
-    withheldLine: WITHHELD, checkingLine: CHECKING, linesShown: writetimeLinesShown(database), doorShown: doorEgress(database),
+    withheldLine: WITHHELD, checkingLine: CHECKING, linesShown: heldGate(writetimeLinesShown(database)), doorShown: doorEgress(database),
   };
+  const append = store.appendMessage.bind(store);
+  store.appendMessage = ((...args: Parameters<Store["appendMessage"]>) => { const message = append(...args); if (gateHold.open) gateHold.lines.add(message.id); return message; }) as Store["appendMessage"];
   configureResultEgress(deps);
   configureStatusRoster(name => store.bots.some(bot => bot.name === name));
   const finalizing = new Set<string>();
@@ -112,9 +115,11 @@ function world() {
   /** A reply whose turn began before a revoke the owner commits mid-turn (its prompt was built first): the reply is in the revoke's window. */
   const heldReply = (bot: BotRecord, text: string, parents: Parameters<typeof addTurnParents>[1] = []) => {
     const write = begin(bot, parents);
-    openPendingWindow();
+    openGateHold();
     return write(text);
   };
+  /** A reply whose turn runs while `midTurn` happens (the owner acting elsewhere after the worker's prompt was built). */
+  const replyAround = (bot: BotRecord, text: string, midTurn: () => void) => { const write = begin(bot); midTurn(); return write(text); };
   /** The leader's hand-off to `bot` finishing with `message` as its reply (the finalizer, as the turn engine calls it). */
   const finish = (bot: BotRecord, message: Message, taskId: string, extra: Partial<{ requestId: string }> = {}) => {
     delegationWatch.set(bot.threadId, { toBotId: bot.id, toBotName: bot.name, taskId, sourceThreadId: leader.threadId, ...extra });
@@ -159,14 +164,24 @@ function world() {
   /** What the leader bot reads of its own conversation row through the door. */
   const botReads = (message: Message) => botRows(database(), botViewer(leader.id), leader.threadId, [message], { audience: { owner: true, scopeIds: [] }, ownerOwnChat: true }).map(r => r.text).join("\n");
   const verdictOf = (bot: BotRecord, messageId: string) => denyLookup(database(), { threadId: bot.threadId, lines: [{ messageId, author: "generated" }] }, { audience: { owner: true, scopeIds: [] } }, { ownerOwnChat: true }).get(messageId);
-  return { store, leader, a, b, deps, ports, marked, completeRoomAsk, comms, begin, reply, heldReply, finish, row, botReads, verdictOf, wakes, wakeCalls, asked, saved,
+  return { store, leader, a, b, deps, ports, marked, completeRoomAsk, comms, begin, reply, replyAround, heldReply, finish, row, botReads, verdictOf, wakes, wakeCalls, asked, saved,
     failWrites: (on: boolean) => { failWrites = on; }, retirePorts, check };
 }
 
-/** An install-wide pending window is open while the delegation runs: a revoke committed with a root (a line, a memory record, a receipt) marks
+/** The result gate's own "checking" (result-egress.ts linesShown: a check past its budget). SIMPLE (DESIGN-REVOKE-SIMPLE-1026 P2) made no
+ * Forget or delete read "checking", so the held rows below hold the gate itself: every line written while the hold is open reads "checking"
+ * to the gate (a mark still withholds) until closeGateHold(). The revoke side is unrelatedRevoke() and the P2 row. */
+const gateHold = { open: false, lines: new Set<string>() };
+function openGateHold() { gateHold.open = true; }
+function closeGateHold() { gateHold.open = false; gateHold.lines.clear(); }
+function heldGate(gate: ReturnType<typeof writetimeLinesShown>): ReturnType<typeof writetimeLinesShown> {
+  return (threadId, messageIds, ...rest) => { const state = gate(threadId, messageIds, ...rest); return state === "shown" && messageIds.some(id => gateHold.lines.has(id)) ? "checking" : state; };
+}
+
+/** 1.0.25: an install-wide pending window was open while the delegation runs: a revoke committed with a root (a line, a memory record, a receipt) marks
  * every generated line written after it "checking" until the marker has walked it (revoke-commit.ts markPending), and the marker yields to the
  * live turns of the delegation itself. A policy root alone moves only the watermark (revoke-commit.ts, the policy branch) and opens no window. */
-function openPendingWindow() {
+function unrelatedRevoke() {
   INLINE_REVOCATION.ms = 0;
   // the owner regenerated a reply in some other conversation: the revoke opens an install-wide window (every generated line written after it
   // reads "checking") until the marker has walked it, and the marker yields to the live turns of the delegation
@@ -190,7 +205,8 @@ it("a direct hand-off whose reply reads checking is never held: the asker gets t
   const w = world();
   w.asked("task-a");
   const replyA = w.heldReply(w.a, WORDS_A);
-  expect(w.verdictOf(w.a, replyA.id)).toEqual({ state: "checking", reason: "pending" });
+  // the gate holds this reply "checking" (gateHold); the memory lookup itself has nothing against it
+  expect(w.verdictOf(w.a, replyA.id)).toEqual({ state: "shown" });
   expect(w.finish(w.a, replyA, "task-a")).toBe(true);
   const row = w.row("task-a")!;
   expect(row.text).toBe(NOTICE);
@@ -209,7 +225,7 @@ it("a direct hand-off whose reply reads checking is never held: the asker gets t
   const mirrored = (w.comms.reply.mock.calls as unknown[][]).map(call => outboundWords(call[1] as Outbound));
   expect(mirrored.join("\n")).not.toContain("RESEARCHER_A_WORDS");
   // final for the request: the check finishing later changes nothing a bot reads and wakes nobody again
-  expect(drainRevokeMarker(database()).pending).toBe(false);
+  closeGateHold();
   expect((await w.check("task-a")).result).toBe(NOTICE);
   expect(w.botReads(w.row("task-a")!)).toBe(NOTICE);
   expect(w.wakeCalls).toHaveLength(1);
@@ -224,7 +240,7 @@ it("poll while checking: check_delegation reads the final no-answer line, consum
   const polled = await w.check("task-p");
   expect(polled).toMatchObject({ status: "done", result: NOTICE });
   expect(w.wakes.claim(w.leader.threadId)).toBeUndefined();
-  drainRevokeMarker(database());
+  closeGateHold();
   expect((await w.check("task-p")).result).toBe(NOTICE);
   expect(JSON.stringify(await w.check("task-p"))).not.toContain("RESEARCHER_A_WORDS");
 });
@@ -406,7 +422,7 @@ it("a shared hand-off made from a direct chat is never held: the destination row
   expect((w.comms.reply.mock.calls as unknown[][]).map(call => outboundWords(call[1] as Outbound))).toEqual([NOTICE]);
   // the delivery asked again (the owed pass, after the check finished) writes nothing twice, keeps the no-answer (final) and never the words;
   // the wake is asked for at the same row (AskerWakes dedupes it) and, now on disk, the request is marked delivered
-  drainRevokeMarker(database());
+  closeGateHold();
   onDisk = true;
   deliver();
   expect(w.store.messagesFor(w.leader.threadId).filter(m => m.requestId === request.id)).toHaveLength(1);
@@ -421,7 +437,7 @@ it("replay: a repeat in the same event replays the no-answer (or withheld) line,
   const replyA = w.heldReply(w.a, WORDS_A);
   const recorded = noAnswerReceipt("checking");
   expect(recorded).not.toContain(replyA.id);
-  drainRevokeMarker(database());
+  closeGateHold();
   // the originals read shown now; the replay never asks for them
   const answerText = vi.fn(() => status("checking"));
   const decoded = decodeHandoffReceipt(recorded)!;
@@ -518,7 +534,7 @@ it("scan: after every path above in one install, the held words are in no receip
   }).request;
   finishRequestTurn(database(), request.id, { ok: true, now: 2, resultMessageId: w.heldReply(w.b, WORDS_B).id });
   runDeliverSharedResult({ store: boundaryStore(w.store), rows: new RowSink(w.store), comms: w.comms as never }, roomRequest(database(), request.id)!);
-  drainRevokeMarker(database());
+  closeGateHold();
   const all = storesText(w, [...events, ...(w.comms.reply.mock.calls as unknown[][]).map(call => outboundWords(call[1] as Outbound))]);
   expect(all).not.toContain("RESEARCHER_A_WORDS");
   expect(all).not.toContain("RESEARCHER_B_WORDS");
@@ -542,7 +558,7 @@ it("a clean delegation still delivers its words normally: shown at finalize, no 
 
 it("a revoke committed before the worker's prompt is built leaves its reply outside the window: shown at finalize, no hold", () => {
   const w = world();
-  openPendingWindow();
+  unrelatedRevoke();
   const replyA = w.reply(w.a, WORDS_A);
   expect(w.verdictOf(w.a, replyA.id)).toEqual({ state: "shown" });
   expect(w.finish(w.a, replyA, "task-a")).toBe(true);
@@ -552,18 +568,47 @@ it("a revoke committed before the worker's prompt is built leaves its reply outs
   expect(heldReceipts()).toEqual([]);
 });
 
-it("a reply that really used a line the owner forgot is withheld at finalize with its own line, final, never held", () => {
+// S1 (Sean, DESIGN-REVOKE-SIMPLE-1026 NOT PROMISED :30-32; MAIN-RULING :18060 (3)): a reply in ANOTHER chat that READ a line the owner then
+// forgot is not chased; the forgotten line itself stays withheld (P1). Was: the reply withheld at finalize (the 1.0.25 walk).
+it("S1: a reply that read a line the owner then forgot is delivered at finalize (not chased), never held; the forgotten line itself stays withheld", () => {
   const w = world();
   w.asked("task-w");
   const plan = w.store.appendMessage(w.leader.threadId, { role: "user", kind: "text", text: "the owner's private plan" });
   const replyA = w.reply(w.a, WORDS_A, [{ kind: "line", threadId: w.leader.threadId, messageId: plan.id }]);
   commitRevoke(database(), { kind: "line", threadId: w.leader.threadId, messageIds: [plan.id], cause: "forget" });
   drainRevokeMarker(database());
+  expect(w.verdictOf(w.leader, plan.id)?.state).toBe("withheld");
   w.finish(w.a, replyA, "task-w");
-  expect(findDelegationReceipt("task-w")).toMatchObject({ result: WITHHELD });
+  expect(findDelegationReceipt("task-w")?.result ?? "").toContain(WORDS_A);
   expect(findDelegationReceipt("task-w")!.held).toBeUndefined();
-  expect(w.botReads(w.row("task-w")!)).not.toContain(WORDS_A);
+  expect(w.botReads(w.row("task-w")!)).toContain(WORDS_A);
   expect(w.wakeCalls).toEqual([`task-w:${handoffReplyId("task-w")}`]);
+});
+
+// P2 (DESIGN-REVOKE-SIMPLE-1026 P2, W12; MAIN-RULING :18060 (3)): 1.0.25 opened an install-wide pending window at a regenerate in an unrelated
+// chat, and a direct hand-off whose reply landed in it read the no-answer notice (the base is RED at the verdict). Nothing reads "checking" now.
+it("P2: a direct hand-off whose worker's turn spans a regenerate in an unrelated chat delivers the words at finalize, never the notice", async () => {
+  const w = world();
+  w.asked("task-p2");
+  const replyA = w.replyAround(w.a, WORDS_A, unrelatedRevoke);
+  expect(w.verdictOf(w.a, replyA.id)).toEqual({ state: "shown" });
+  expect(w.finish(w.a, replyA, "task-p2")).toBe(true);
+  const row = w.row("task-p2")!;
+  expect(row.text).toContain(WORDS_A);
+  expect(row.text).not.toBe(NOTICE);
+  expect(w.botReads(row)).toContain(WORDS_A);
+  expect(heldReceipts()).toEqual([]);
+  expect(w.wakeCalls).toEqual([`task-p2:${row.id}`]);
+  expect((await w.check("task-p2")).result).toBe(WORDS_A);
+});
+
+// S9 (DESIGN-REVOKE-SIMPLE-1026 P2; result-egress-checking S9 is the receiptResultShown unit row): the asker's own read of the receipt goes
+// through check_delegation / wait_delegation (handoff-boundary.ts checkDelegationRoute), and 1.0.25 answered the no-answer line there.
+it("S9 (SIMPLE P2): check_delegation / wait_delegation hand back the words of a reply written while another chat's revoke commits, never the no-answer line", async () => {
+  const w = world();
+  w.asked("task-s9");
+  w.finish(w.a, w.replyAround(w.a, WORDS_A, unrelatedRevoke), "task-s9");
+  expect((await w.check("task-s9")).result).toBe(WORDS_A);
 });
 
 it("the copy of this lane carries no em dash in the files it wrote, and none of the three words the house rules ban", () => {
@@ -616,7 +661,7 @@ it("1.0.20 witness: a shared reply held by checking posts NO placeholder bubble 
   expect(findDelegationReceipt(request.id)).toBeNull();
   expect(checks.has(`shared:${request.id}`)).toBe(true);
   // checking clears: the re-check delivers the real reply, once
-  expect(drainRevokeMarker(database()).pending).toBe(false);
+  closeGateHold();
   tick();
   const rows = ownerRows(w, request.id);
   expect(rows).toHaveLength(1);

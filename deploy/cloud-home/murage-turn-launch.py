@@ -2960,6 +2960,15 @@ ENGINE_ENV_PIN = {
     # FUIGO_WORKSPACE_REWIND_GIT are in no allowlist, so a request's value is dropped.
     "fuigoAgent": {**{name: "0" for name in FUIGO_COMPAT_GATES}, "FUIGO_DISABLE_MODEL_REFRESH": "1", "FUIGO_SUBAGENTS": "0",
                    "FUIGO_WORKFLOWS": "0", "FUIGO_SCHEDULER_BACKGROUND_LOOPS": "0", "FUIGO_GOAL": "0",
+                   # H96: no turn-summary or title-refresh model call after each turn, billed to the owner
+                   # (fuigo.ts FUIGO_TURN_SUMMARY_OFF). Pinned after the FUIGO_ prefix scrub, so a request's value
+                   # never reaches the engine: on Cloud the pin always wins.
+                   "FUIGO_TURN_SUMMARY": "0",
+                   # Fuigo 1.0.50's own switch for the early-session title refresh (features.title_refresh).
+                   "FUIGO_TITLE_REFRESH": "0",
+                   # H96 ADDITION 2: the tool that messages a running sub-agent is removed (fuigo.ts
+                   # FUIGO_ACTIVE_AGENT_MESSAGES_OFF); the env beats the owner's Fuigo config file.
+                   "FUIGO_ACTIVE_AGENT_MESSAGES": "0",
                    # An env can only tighten the config gate, so a request can never loosen it; the pin makes the
                    # refusal hold even for a user layer that is not a file at all.
                    "FUIGO_MANAGED_CONFIG_FAIL_CLOSED": "1",
@@ -2979,7 +2988,10 @@ ENGINE_ENV_PIN = {
                    # Compaction's wall clock held at Fuigo's own 300 s default (FUIGO-NO-SILENT-HANG r4): Fuigo reads this
                    # env first, then a remote setting, then 300 (fuigo-shell util/config/resolve/compaction.rs), so the pin
                    # only stops a remote setting or a shell from moving it.
-                   "FUIGO_COMPACTION_WALL_CLOCK_SECS": "300"},
+                   "FUIGO_COMPACTION_WALL_CLOCK_SECS": "300",
+                   # No telemetry (desktop FUIGO_TELEMETRY_OFF): Fuigo 1.0.50 turns telemetry and error reporting off only
+                   # for a non-empty DISABLE_TELEMETRY / DISABLE_ERROR_REPORTING, and also reads FUIGO_TELEMETRY_ENABLED.
+                   "FUIGO_TELEMETRY_ENABLED": "false", "DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1"},
 }
 # Pinned on a fuigoAgent turn only when its env carries a non-empty FUIGO_API_KEY (FUIGO-NO-SILENT-HANG r3): a keyed
 # turn whose 401 arrives uncharged fails at once instead of parking (sampler_turn.rs; "0" forces the park off). A turn
@@ -3295,7 +3307,9 @@ RENDER_PARTS = {
     "fuigoAgent": frozenset({"route", "memoryTools", "fuigoTrustedFolders", "fuigoDeclinedFolders"}),
 }
 ROUTE_KEYS = frozenset({"provider", "baseUrl", "model", "apiKey", "protocol", "contextSize", "label", "models", "headers"})
-STANZA_KEYS = frozenset({"proxy", "socket", "server", "url", "env", "ask"})
+STANZA_KEYS = frozenset({"proxy", "socket", "server", "url", "env", "ask", "askTools"})
+# H126: tools of a pre-quieted server that still ask (Codex tools.<name>.approval_mode = "prompt"), e.g. memory_forget with its switch off.
+ASK_TOOLS_MAX = 8
 # Template env_key names: each must be one the request can deliver (design 5.2).
 TEMPLATE_ENV_KEYS = {"codex": ("MURAGE_PROVIDER_API_KEY",), "fuigoAgent": ("MURAGE_PROVIDER_API_KEY",)}
 
@@ -3463,6 +3477,11 @@ def validate_mcp(engine, mcp):
             if not isinstance(stanza["ask"], bool):
                 raise Refusal("Cloud turn MCP server ask is not allowed")
             entry["ask"] = stanza["ask"]
+        if "askTools" in stanza:
+            tools = stanza["askTools"]
+            if not isinstance(tools, list) or not tools or len(tools) > ASK_TOOLS_MAX or not all(shaped(NAME_SHAPE, tool) for tool in tools):
+                raise Refusal("Cloud turn MCP server askTools is not allowed")
+            entry["askTools"] = list(tools)
         env = stanza.get("env", {})
         if not isinstance(env, dict):
             raise Refusal("Cloud turn MCP server env is not an object")
@@ -3722,7 +3741,12 @@ def toml_string(value):
 def json_text(value):
     return json.dumps(value, separators=(",", ":")) + "\n"
 
-FUIGO_PINS = "[plugins]\nauto_discover = false\n[claude_compat]\nimported = true\n"
+# H96 one call per answer: Fuigo titles every new session with its own model call before the answer (flux-fast on a
+# keyed turn, the route model on a routed one; session_summary.rs, tool_choice session_title), and every Cloud turn is a
+# new session in a new home, so every answer paid for two calls. "host" leaves the title to Murage (store.ts
+# titleFromMessage names the chat; nothing reads Fuigo's). No env name exists for it (1.0.49 to 1.0.51), and
+# requirements.toml cannot pin it, so it rides in this read-only file.
+FUIGO_PINS = "[plugins]\nauto_discover = false\n[claude_compat]\nimported = true\n[session]\ntitle_policy = \"host\"\n"
 # fail_closed comes first on purpose: Fuigo finds the flag in the longest parseable prefix of a
 # broken file (declares_fail_closed), so a file that no longer parses makes Fuigo refuse to start
 # ("refusing to start without its policy") instead of warning that none of the pins are in force.
@@ -3903,6 +3927,8 @@ def codex_config_text(render):
             text += "env = { ELECTRON_RUN_AS_NODE = \"1\" }\nenv_vars = [" + ", ".join(toml_string(k) for k in sorted(stanza["env"])) + "]\n"
         text += "tool_timeout_sec = " + str(CODEX_MCP_TOOL_TIMEOUT_SEC) + "\n"
         text += ("startup_timeout_sec = " + str(CODEX_CUSTOM_MCP_STARTUP_TIMEOUT_SEC) + "\n") if stanza["ask"] else "default_tools_approval_mode = \"auto\"\n"
+        if not stanza["ask"]:
+            text += "".join("tools." + tool + ".approval_mode = \"prompt\"\n" for tool in stanza.get("askTools", ()))
     return text
 
 def fuigo_config_text(render):
@@ -3978,6 +4004,9 @@ def check_rendered_tables():
         for pin in ("[plugins]\nauto_discover = false\n", "use_leader = false\n", "[claude_compat]\nimported = true\n"):
             if pin not in template:
                 raise ValueError("Cloud Fuigo template is missing a pin")
+    for route in (None, {"provider": "murage_check", "baseUrl": "https://check.invalid/v1", "model": "m", "protocol": "openai"}):
+        if "\n[session]\ntitle_policy = \"host\"\n" not in fuigo_config_text({"route": route, "memoryTools": False}):
+            raise ValueError("Cloud Fuigo config is missing the host title pin")
     for bad in ("/model", ":model", "../model", ".model", "a/../b", "a//b", "-m"):
         if model_id(bad):
             raise ValueError("Cloud MODEL_ID admits a path shape")

@@ -75,6 +75,16 @@ export async function openBotProfile(page: Page, name?: string): Promise<void> {
   await page.getByRole("button", { name: name === undefined ? /^Open .+'s profile$/ : `Open ${possessive(name)} profile`, exact: name !== undefined }).first().click();
 }
 
+/** Bot settings shows one section at a time: buttons on a wide screen, a
+ *  "Section" select below 640px. */
+export const openSettingsSection = async (page: Page, label: string) => {
+  const dialog = page.getByRole("dialog", { name: "Bot settings" });
+  await expect(dialog.getByRole("navigation", { name: "Bot settings sections" })).toBeVisible();
+  const select = dialog.getByRole("combobox", { name: "Section", exact: true });
+  if (await select.isVisible()) await select.selectOption({ label });
+  else await dialog.getByRole("navigation", { name: "Bot settings sections" }).getByRole("button", { name: label, exact: true }).click();
+};
+
 /** The thread model picker's own trigger. On a wide screen it is the visible
  *  chip; on a phone it is not drawn (the Model entry of the "..." menu opens
  *  the same picker), so this is the hidden trigger that holds the picker's

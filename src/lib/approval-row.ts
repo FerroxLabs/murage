@@ -49,9 +49,12 @@ export function rowKind(item: Pick<InboxItem, "toolKind"> | undefined, card?: Op
 }
 
 /** The row's line for a waiting request: "{bot} wants to {wants}" for an approval (the bot's words, else the plain
- *  kind, "run a command"), the bot's own question for a question card, "" for anything else. */
+ *  kind, "run a command"), the bot's own question for a question card, the writer card's title for an own-write card, "" for anything else. */
 export function rowLine(card: OptionCardData | undefined | null, bot: string | undefined, question: (card: OptionCardData) => string): string {
   if (!card) return "";
+  // q1026-carried-b H58: a bot asking to change its own settings is headed by its writer card's title on every surface (before
+  // the question test, which its options-and-no-tool shape would match).
+  if (card.kind === "own-write" && card.writer) return t("ownWrite.title");
   // Astra r2 High: a question row is answered beside its Yes / No, so its line is the WHOLE question (every line, never
   // cut; the row wraps), not the one-line summary: "Apply this change?\nThis deletes all archived records." must show
   // both sentences. The summary is only the fallback when the card carries no question text.

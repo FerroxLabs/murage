@@ -61,7 +61,8 @@ describe("a store that can hold keys is unchanged", () => {
 describe("the wiring and the words", () => {
   it("index.ts: an unsealed Cloud home is unavailable; a sealed Cloud home persists keys and fixtures acknowledge explicitly", () => {
     const index = readFileSync(fileURLToPath(new URL("../index.ts", import.meta.url)), "utf8");
-    expect(index).toContain('secretsUnavailable: cloudHome ? cloudEmailStore ? undefined : "cloud" : utilityParentPort ? undefined : "store"');
+    // H110: keys the desktop never delivered read as a store it could not read (bot email off, nothing saved).
+    expect(index).toContain('secretsUnavailable: cloudHome ? cloudEmailStore ? undefined : "cloud" : utilityParentPort && !credentialsUndelivered ? undefined : "store"');
     const fixture = readFileSync(new URL("../testing/email-store-preload.mjs", import.meta.url), "utf8");
     expect(fixture).toContain('secretsUnavailable: undefined, persistSecrets: undefined');
     const memory = readFileSync(new URL("../testing/email-store-fixture.ts", import.meta.url), "utf8");

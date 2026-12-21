@@ -303,7 +303,7 @@ describe("Lee_J / Phantom: delegated team replies after permission, roster and s
     promptDump = join(home, "lead-prompt.json");
     mkdirSync(join(home, ".murage"), { recursive: true });
     writeFileSync(join(home, ".murage", "config.json"), JSON.stringify({ instances: {
-      lead: { driver: "grokAgent", environment: { ...GROK_MCP_READY, FAKE_ACP_MODE: "delegate-peer", FAKE_ACP_PROMPT_DUMP: promptDump }, config: { cli: FAKE_CLI, fullAuto: true } },
+      lead: { driver: "grokAgent", environment: { ...GROK_MCP_READY, FAKE_ACP_MODE: "delegate-peer", FAKE_ACP_PROMPT_DUMP: promptDump, FAKE_ACP_RPC_LOG: join(home, "lead-rpc.jsonl") }, config: { cli: FAKE_CLI, fullAuto: true } },
       asker: { driver: "grokAgent", environment: { ...GROK_MCP_READY, FAKE_ACP_MODE: "ask-peer" }, config: { cli: FAKE_CLI, fullAuto: true } },
       helper: { driver: "grokAgent", environment: { ...GROK_MCP_READY, FAKE_ACP_MODE: "happy" }, config: { cli: FAKE_CLI, fullAuto: true } },
       helperGate: { driver: "grokAgent", environment: { ...GROK_MCP_READY, FAKE_ACP_MODE: "echo-gated", FAKE_ACP_GATE_FILE: gateFile }, config: { cli: FAKE_CLI, fullAuto: true } },
@@ -630,6 +630,61 @@ describe("Lee_J / Phantom: delegated team replies after permission, roster and s
     measure({ kind: "f-summary", failures });
     expect(failures).toEqual([]);
   }, 900_000);
+
+  // ROOM-ONLY (1.0.26 q1026-l5revokewalk r53): f's team-room flow alone, so the person case f shares its last assertion with cannot turn it
+  // RED. A room member's kept session is its memory key; after a fresh start the engine handed the same id out again the key is `id#2`
+  // (session-incarnation.ts), and the room resumed the engine by that key: the Grok binding receipt names the raw id, so the next room task
+  // was refused before any prompt ("Grok provider binding changed", core.ts) and no teammate result came back. Real room route, fake Grok CLI.
+  it("g. room only: a fresh task inside a team room before, across and after a settings change gets the teammate's result", async () => {
+    await fresh("g");
+    let flip = false;
+    const settings = async () => { flip = !flip; expect((await api("POST", "/api/memory/action", { action: "configure", mode: "active", excludedThreadIds: flip ? [qAsker.threadId] : [] })).status).toBe(200); };
+    const roomLead = await makeBot("RoomLead", "Golf", "lead"), roomHelper = await makeBot("RoomHelper", "Golf", "helper");
+    const made = await api("POST", "/api/groups", { name: "Golf room", memberIds: [roomLead.id, roomHelper.id], setup: { bulletin: "team room", defaultResponder: { kind: "member", botId: roomLead.id } } });
+    expect(made.status, JSON.stringify(made.body)).toBe(201);
+    const room = made.body.group as { id: string; threadId: string };
+    const roomRows = async () => ((await bots()).groups.find((g: any) => g.id === room.id)?.messages ?? []) as any[];
+    /** One room task: whether the teammate's words came back, and whether the room shows the provider binding refusal. */
+    const roomOnce = async (label: string) => {
+      const seen = await snapshotSeen();
+      expect([200, 202]).toContain((await api("POST", `/api/groups/${room.id}/messages`, { text: `${label}: please pick this up` })).status);
+      const result = await waitUntil(async () => (await roomRows()).find((m: any) => !seen.has(`${room.threadId}:${m.id}`) && m.role === "bot" && m.from?.botId === roomHelper.id) || false, 60_000, label).catch(() => undefined);
+      await idleBots([roomLead.id, roomHelper.id]).catch(() => undefined); // a busy member is judged by the outcome below, not here
+      const newRows = (await roomRows()).filter((m: any) => !seen.has(`${room.threadId}:${m.id}`));
+      const outcome = { label, words: Boolean(result && String(result.text).includes(HELPER_WORDS)), bindingRefused: newRows.some((m: any) => /provider binding changed/.test(String(m.text ?? m.tool?.name ?? ""))) };
+      measure({ kind: "room-only", ...outcome });
+      return outcome;
+    };
+    const outcomes: Array<{ label: string; words: boolean; bindingRefused: boolean }> = [];
+    const rpc = join(home, "lead-rpc.jsonl");
+    let repeated = false;
+    await record("g-room", async () => {
+      await only([roomLead.id, roomHelper.id]);
+      await waitWindowClosed("g-room: before");
+      outcomes.push(await roomOnce("g-room-base"));
+      const pending = roomOnce("g-room-straddle");
+      await sleep(400);
+      const straddleAt = Date.now();
+      await settings();
+      await waitWindowClosed("g-room: window after straddle change", straddleAt);
+      outcomes.push(await pending);
+      const at = Date.now();
+      await settings();
+      const watcher = waitWindowClosed("g-room: window after change", at);
+      outcomes.push(await roomOnce("g-room-0s"));
+      await watcher;
+      const db = new DatabaseSync(join(home, ".murage", "messages.db"), { readOnly: true });
+      try {
+        repeated = Boolean(db.prepare("SELECT 1 FROM memory_session_incarnation WHERE thread_id=? AND driver_instance='lead' AND native_id='fake-acp-session' AND n>=2").get(room.threadId));
+      } finally { db.close(); }
+      writeFileSync(rpc, "");
+      outcomes.push(await roomOnce("g-room-after-window"));
+    });
+    // Dropping the cursor can also produce a reply, but opens a new session instead of loading the retained one.
+    const opened = readFileSync(rpc, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line).method).find(method => method === "session/load" || method === "session/new");
+    expect({ repeated, opened, outcomes }).toEqual({ repeated: true, opened: "session/load",
+      outcomes: ["g-room-base", "g-room-straddle", "g-room-0s", "g-room-after-window"].map(label => ({ label, words: true, bindingRefused: false })) });
+  }, 600_000);
 
   it("e. data from 1.0.2 with a frozen \"[Reply withheld]\" row: after the upgrade start the owner sees the teammate's words beside it", async () => {
     await record("e", async () => {

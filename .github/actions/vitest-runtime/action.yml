@@ -61,6 +61,26 @@ runs:
       # where a pin exists. Packaging stages its own copies.
       shell: bash
       run: node scripts/prepare-backup-test-fixtures.mjs --tool-directory "$RUNNER_TEMP/backup-test-age" >> "$GITHUB_ENV"
+    - name: Cache the Cloud home restic archive
+      if: runner.os == 'Linux' && runner.arch == 'X64'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/restic_0.16.4_linux_amd64.bz2
+        key: restic_0.16.4_linux_amd64.bz2
+    - name: Stage pinned restic for Cloud home backup tests
+      if: runner.os == 'Linux' && runner.arch == 'X64'
+      shell: bash
+      run: |
+        cd "$RUNNER_TEMP"
+        archive=restic_0.16.4_linux_amd64.bz2
+        if [[ ! -f "$archive" ]]; then
+          curl -fsSL --retry 3 "https://github.com/restic/restic/releases/download/v0.16.4/$archive" -o "$archive"
+        fi
+        # The v0.16.4 SHA256SUMS pin applies to cache hits too.
+        echo "3d4d43c169a9e28ea76303b1e8b810f0dcede7478555fdaa8959971ad499e324  $archive" | sha256sum -c -
+        bzip2 -dc "$archive" > restic
+        chmod +x restic
+        echo "RESTIC_REAL_BIN=$RUNNER_TEMP/restic" >> "$GITHUB_ENV"
     - name: Build the server bundle that packaged-layout tests import
       shell: bash
       run: pnpm build:server

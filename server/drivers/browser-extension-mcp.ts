@@ -105,5 +105,5 @@ export async function runBrowserExtensionMcp(options: { config: BrowserExtension
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   try {const file=process.env.MURAGE_BROWSER_MCP_CONFIG;if(!file)throw new Error();const config=parseBrowserExtensionMcpConfig(readPrivateBrowserClientJson(file));void runBrowserExtensionMcp({config}).catch(()=>{NotModelRequest("MCP tool/control traffic to the harness or tool server; this adapter does not submit model inference", process.stderr.write("browser mcp failures=1\n"));process.exitCode=1;});}
-  catch {NotModelRequest("MCP tool/control traffic to the harness or tool server; this adapter does not submit model inference", process.stderr.write("browser mcp configurationFailures=1\n"));process.exitCode=1;}
+  catch {NotModelRequest("MCP tool/control traffic to the harness or tool server; this adapter does not submit model inference", process.stderr.write("Browser MCP configuration is unavailable. If Murage's data folder moved, pair this client again in Murage and replace its configuration in your MCP app.\n"));process.exitCode=1;}
 }

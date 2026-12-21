@@ -31,6 +31,13 @@ export function rowToMessage(row: { seq?: number | bigint | null; json: string }
   return message;
 }
 
+/** H219 named exception (MAIN-RULING :25569 item 2): a stored row's JSON exactly as stored, unchecked. Only for a whole-row compare or rewrite
+ * that must see every byte it could erase or drop (message-db.ts: the Forget rewrite, a patch's dropped-words test); a row read to be shown,
+ * indexed, decided on or returned goes through rowToMessage. Witness: memory/forget-row-bytes.app.test.ts. */
+export function storedRowBytes(json: string): unknown {
+  return JSON.parse(json);
+}
+
 /** The JSON a row stores: the message without its `seq` (the column holds it), passed through checkStoredRow (U4 S3). */
 export function storedJson(message: Message): string {
   const checked = checkStoredRow(message);

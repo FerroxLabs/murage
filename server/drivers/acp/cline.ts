@@ -159,6 +159,7 @@ export const clineSupport: AcpSupport = {
   install: {
     command: { darwin: "npm install -g cline", linux: "npm install -g cline", win32: "npm install -g cline" },
     needsNode: true,
+    nodeMinimum: "20",
     docsUrl: "https://docs.cline.bot/usage/acp",
     signInCommand: "cline auth",
   },

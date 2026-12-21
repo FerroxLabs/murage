@@ -71,7 +71,6 @@ entries:
     engines: [fuigo, claude, codex, grok, cursor, kimi, droid, opencode, qwen, hermes, gemini, cline]
     anchors:
       - settings-card:companion/browser
-      - tool:request_browser_connection
       - file:server/config.ts#export function builtInBrowserEnabled
       - "file:server/drivers/acp/core.ts#browserMcp: !support.ownTools"
     verified: 1.0.10
@@ -115,9 +114,9 @@ entries:
       seeing the search snippet. Murage saves the full page once.
     limits: >
       A long page comes in pieces of up to 16,000 characters. The page is read as untrusted text. OpenClaw and
-      Box Agent read pages with their own tools, so long pages may be cut short; so may some agent engines.
+      Box Agent read pages with their own tools, so long pages may be cut short; so may some agent engines. Pi bots do not get Murage's page reader.
     platforms: [mac, windows, linux]
-    engines: [fuigo, claude, codex, grok, cursor, kimi, droid, antigravity, opencode, qwen, hermes, gemini, cline, muse, pi, openai-compatible, copilot, deepseek]
+    engines: [fuigo, claude, codex, grok, cursor, kimi, droid, antigravity, opencode, qwen, hermes, gemini, cline, muse, openai-compatible, copilot, deepseek]
     anchors:
       - tool:web_read
       - 'file:server/bot-shapes.ts#To read a web page, use'

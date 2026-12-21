@@ -9,8 +9,9 @@ import { pathToFileURL } from "node:url";
 import { compareVersions, GLIBC_FLOOR, maxGlibcVersion } from "./linux-floor.mjs";
 import { LINUX_CUA_RELEASE } from "./cua-linux-release.mjs";
 
-// Linux cua-driver-rs 0.55.0 (LINUX_CUA_RELEASE.version) prebuilt: the owner
-// approved this ceiling on 2026-10-26. Only these exact paths and hashes qualify.
+// Linux cua-driver-rs 0.73.7 (LINUX_CUA_RELEASE.version) prebuilt: the owner
+// approved this ceiling on 2026-10-26 (0.55.0); 0.69.2 re-measured at GLIBC_2.30 on 2026-11-30, 0.73.3 on 2026-12-07, 0.73.7 on 2026-12-09,
+// the same ceiling. Only these exact paths and hashes qualify.
 const CUA_REASON = `pinned Linux cua-driver-rs ${LINUX_CUA_RELEASE.version} prebuilt; ceiling approved by owner on 2026-10-26`;
 export const REVIEWED_CEILINGS = Object.freeze({
   "resources/cua-linux-x64/cua-driver": Object.freeze({ sha256: LINUX_CUA_RELEASE.driverSha256, ceiling: "2.30", reason: CUA_REASON }),

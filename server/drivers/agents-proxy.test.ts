@@ -70,6 +70,8 @@ let lastSkillStageBody: any = null;
 let toolResultCache = new ToolResults();
 let toolResultSaveStatus = 201;
 let savedToolResultBodies: any[] = [];
+/** H119: when set, the stub takes the overflow save and never answers it; it reports when the request arrives and when the proxy drops it. */
+let holdToolResultSave: { arrived: () => void; closed: () => void } | null = null;
 /** What the stub returns from /api/internal/image-models — a JSON-returning
  * tool, so an oversized one can be driven through jsonToolResult. */
 let imageModelsResponse: unknown = { connections: [], models: [] };
@@ -283,12 +285,25 @@ beforeAll(async () => {
       });
       return;
     }
+    if (req.method === "POST" && (req.url === "/api/internal/list-teammate-cards" || req.url === "/api/internal/propose-card-triage")) {
+      // index.ts chiefForTriage: a caller that is not the workspace Chief gets 403 not_chief.
+      req.resume(); req.on("end", () => {
+        res.writeHead(403, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "Only your Chief can sort cards.", code: "not_chief" }));
+      }); return;
+    }
     if (req.method === "GET" && req.url === "/api/internal/image-models") {
       res.writeHead(200, { "content-type": "application/json" });
       return res.end(JSON.stringify(imageModelsResponse));
     }
     if (req.url?.startsWith("/api/internal/tool-result")) {
       const owner = { botId: "bot-asker", threadId: "thread-asker-routine" };
+      if (req.method === "POST" && holdToolResultSave) {
+        const hold = holdToolResultSave;
+        res.once("close", () => hold.closed());
+        hold.arrived();
+        return;
+      }
       if (req.method === "POST") {
         let data = "";
         req.on("data", (c) => (data += c));
@@ -399,6 +414,8 @@ describe("agents-proxy MCP surface", () => {
       "check_delegation",
       "wait_delegation",
       "get_permission_status",
+      "list_teammate_cards",
+      "propose_card_triage",
       "request_bot_access",
       "get_bot",
       "update_bot",
@@ -407,13 +424,15 @@ describe("agents-proxy MCP surface", () => {
       "move_bot",
       "set_team_lead",
       "create_bot",
-      "request_browser_connection",
+      // W3 (DESIGN-JOURNEY-1024 section 6): request_browser_connection is no longer a bot tool (base: listed here; RED at this toEqual).
       "ask_user",
       "show_widget",
       "update_widget",
       "request_credential",
       "add_mcp_server",
       "list_routines",
+      "search_library",
+      "propose_library_add",
       "propose_routine",
       "propose_routine_action",
       "propose_outcome",
@@ -441,6 +460,25 @@ describe("agents-proxy MCP surface", () => {
     expect(byName("show_widget")).toEqual({ name: "show_widget", description: SHOW_WIDGET_TOOL_DESCRIPTION, inputSchema: { type: "object", additionalProperties: false, required: ["widget"], properties: { widget: { type: "object", additionalProperties: true, description: "The widget tree." } } } });
     expect(byName("update_widget")).toEqual({ name: "update_widget", description: UPDATE_WIDGET_TOOL_DESCRIPTION, inputSchema: { type: "object", additionalProperties: false, required: ["widgetId", "widget"], properties: { widgetId: { type: "string", maxLength: 80 }, widget: { type: "object", additionalProperties: true } } } });
     expect(byName("ask_user").description).toBe(ASK_USER_TOOL_DESCRIPTION);
+  });
+
+  it("lists the chief triage tools to a bot that is not the Chief, and its calls come back refused 403", async () => {
+    const list = await rpc("tools/list");
+    const names = list.result.tools.map((t: { name: string }) => t.name);
+    expect(names).toEqual(expect.arrayContaining(["list_teammate_cards", "propose_card_triage"]));
+    for (const [name, args] of [["list_teammate_cards", {}], ["propose_card_triage", { groups: [{ label: "Reads", refs: ["ref-1"] }] }]] as const) {
+      const refused = await callTool(name, args);
+      expect(refused.result.isError).toBe(true);
+      expect(refused.result.content[0].text).toContain("Only your Chief can sort cards.");
+    }
+  });
+
+  // H59 kill list: the Chief is not told a card cap the server no longer has (the 25-card cap was deleted from chief-triage).
+  it("W-H59-TOOL tells the Chief its group limit and no card-count cap for propose_card_triage", async () => {
+    const list = await rpc("tools/list");
+    const propose = list.result.tools.find((tool: { name: string }) => tool.name === "propose_card_triage");
+    expect({ groups: propose.description.includes("Up to 6 groups."), cardCap: /\d+ cards/.test(propose.description), refsMax: propose.inputSchema.properties.groups.items.properties.refs.maxItems })
+      .toEqual({ groups: true, cardCap: false, refsMax: undefined });
   });
 
   it("T98: every live agents tool is in exactly one Rule 51 row, unasked or asking (shared/own-servers.ts)", async () => {
@@ -562,9 +600,9 @@ describe("agents-proxy MCP surface", () => {
   });
 
   it("still delivers the work when the harness cannot park the overflow", async () => {
-    // A well-formed storage refusal exercises the overflow fallback. A 5xx
-    // transport failure instead seals under design line 399 (entry matrix).
-    toolResultSaveStatus = 409;
+    // A 5xx on the overflow save exercises the fallback: the save is best
+    // effort (cause22 R3). A 4xx refusal seals instead (next row, d2fix3).
+    toolResultSaveStatus = 503;
     savedToolResultBodies = [];
     const previous = askResponse;
     askResponse = { botName: "Helper", text: "t".repeat(60_000) };
@@ -576,6 +614,57 @@ describe("agents-proxy MCP surface", () => {
       expect(shown).toContain("The original operation was not retried");
       expect(shown).not.toContain("tool_result_read");
       expect(shown.length).toBeLessThan(60_000);
+    } finally { toolResultSaveStatus = 201; askResponse = previous; }
+  });
+
+  // H119 (ASTRA+FABLE :19807 on e61c4f9c50): both exits of tools/call park the overflow AFTER callCancel.run has returned, so the
+  // save carried only its own 3 s clock and a Stop (notifications/cancelled) left it running. Each row drives one exit through the
+  // spawned proxy; the stub holds the save open and the row times how long after the cancel the proxy drops it.
+  it.each([
+    { exit: "returned value", name: "ask_bot", args: { bot_id: "bot-helper", message: "long please" },
+      arrange: () => { const previous = askResponse; askResponse = { botName: "Helper", text: "t".repeat(60_000) }; return () => { askResponse = previous; }; } },
+    { exit: "thrown error", name: "web_search", args: { query: "fixture research" },
+      arrange: () => {
+        const status = searchStatus, response = searchResponse;
+        searchStatus = 400; searchResponse = { error: "u".repeat(60_000) };
+        return () => { searchStatus = status; searchResponse = response; };
+      } },
+  ])("H119 a Stop during a slow overflow save ends the save at once ($exit)", async ({ name, args, arrange }) => {
+    const restore = arrange();
+    let arrived!: () => void, closed!: (at: number) => void;
+    const saveArrived = new Promise<void>(resolve => { arrived = resolve; });
+    const saveClosed = new Promise<number>(resolve => { closed = resolve; });
+    holdToolResultSave = { arrived: () => arrived(), closed: () => closed(Date.now()) };
+    try {
+      // Bounded waits: a hang must fail here and reach finally, never leave the held save to the next test.
+      const within = <T,>(promise: Promise<T>, what: string) => Promise.race([promise,
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`${what} never happened`)), 8_000).unref?.())]);
+      const id = nextId++;
+      child.stdin!.write(JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }) + "\n");
+      await within(saveArrived, "the overflow save");
+      const cancelledAt = Date.now();
+      child.stdin!.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: id } }) + "\n");
+      const closedAt = await within(saveClosed, "the end of the overflow save");
+      // The save's own clock is 3 s; a save the Stop reaches ends well before it.
+      expect(closedAt - cancelledAt).toBeLessThan(1_500);
+      // ...and it was the Stop that ended it: the save was still open when the cancel went out.
+      expect(closedAt).toBeGreaterThanOrEqual(cancelledAt);
+      // The withdrawn call's late reply is consumed (consuming-turn-ingress.ts:81). A cancelled save is not a lost connection:
+      // the mount stays up and answers the next call.
+      holdToolResultSave = null;
+      expect(boundProxyState(child).sealed).toBe(false);
+      expect((await callTool("list_bots", {})).result.isError).toBe(false);
+    } finally { holdToolResultSave = null; restore(); }
+  }, 15_000);
+
+  // d2fix3 (Astra BLOCK): api() read the body before the status, so a JSON
+  // 409 refusal on the overflow save became the preview with the turn up.
+  it("seals when the harness refuses to park the overflow", async () => {
+    toolResultSaveStatus = 409;
+    const previous = askResponse;
+    askResponse = { botName: "Helper", text: "t".repeat(60_000) };
+    try {
+      await terminalTool("ask_bot", { bot_id: "bot-helper", message: "long please" });
     } finally { toolResultSaveStatus = 201; askResponse = previous; }
   });
 
@@ -809,7 +898,7 @@ describe("agents-proxy MCP surface", () => {
     expect(lastAuth).toBe(`Bearer ${TOKEN}`);
   });
 
-  it("ask_bot forwards sender + depth and returns the reply", async () => {
+  it("ask_bot forwards the sender (no depth: the harness reads it from the token record) and returns the reply", async () => {
     askResponse = { botName: "Helper", text: "hi from helper" };
     const res = await callTool("ask_bot", { bot_id: "bot-helper", message: "ping" });
     expect(res.result.content[0].text).toContain("Helper replied:");
@@ -819,8 +908,9 @@ describe("agents-proxy MCP surface", () => {
       fromThreadId: "thread-asker-routine",
       toBotId: "bot-helper",
       message: "ping",
-      depth: 0,
     });
+    // depth is read from the token record (L2W #5768): the proxy sends none
+    expect(lastAskBody).not.toHaveProperty("depth");
   });
 
   it("renders a busy peer as a clean answer, not an error", async () => {
@@ -891,8 +981,8 @@ describe("agents-proxy MCP surface", () => {
       toBotId: "bot-helper",
       message: "take this",
       reason: "follow-up",
-      depth: 0,
     });
+    expect(lastDelegateBody).not.toHaveProperty("depth");
   });
 
   it("returns queue refusal guidance to the agent as a tool error", async () => {
@@ -1523,5 +1613,38 @@ describe("agents-proxy MCP surface", () => {
     expect(missingTarget.result.isError).toBe(true);
     expect(missingTarget.result.content[0].text).toContain("needs skill_name");
     expect(lastSkillStageBody).toBeNull();
+  });
+});
+
+// Q1024-CONCIERGE (GAPCHECK-1024-RELEASE row 21): murage_help, called through the spawned proxy exactly as an engine calls it, knows 1.0.24 Automatic mode.
+describe("murage_help answers Automatic mode (1.0.24)", () => {
+  it.each([
+    "What does Automatic mean in Murage and is it the default for my new bots?",
+    "How do I make my bot ask me before every action?",
+    "What permission levels can I pick, and what are they called?",
+    "I upgraded from an older version. Will my bots suddenly stop asking permission?",
+  ])("ranks the Automatic record first: %s", async (question) => {
+    const res = await callTool("murage_help", { question });
+    const data = JSON.parse(res.result.content[0].text);
+    expect(data.results[0].title).toBe("Automatic mode and Ask first");
+    expect(data.results[0].text).toContain("Ask first");
+    expect(data.results[0].text).toContain("keeps every bot's level");
+  });
+});
+
+// Q1024-CONCIERGE round 3: murage_help through the spawned proxy for the five other stale answers.
+describe("murage_help answers the 1.0.24 stale questions", () => {
+  it.each([
+    ["Which Fuigo version does Murage bundle?", "Which Fuigo version Murage bundles", "Fuigo 1.0.52"],
+    ["What happens if a bot cannot reach its memory?", "A bot cannot reach its memory", "remembered context left out"],
+    ["Where do I find what's new in this version?", "Find What's new", "About & help"],
+    ["How do I connect a model provider?", "Connect a model provider", "Sign in with Flux Router"],
+    ["How do I set up Murage on my phone?", "Set up Murage on your phone", "QR code"],
+    ["What is the Needs you list in the sidebar?", "The Needs you list", "Approve all"],
+  ])("ranks the record first: %s", async (question, title, fact) => {
+    const res = await callTool("murage_help", { question });
+    const data = JSON.parse(res.result.content[0].text);
+    expect(data.results[0].title).toBe(title);
+    expect(data.results[0].text).toContain(fact);
   });
 });

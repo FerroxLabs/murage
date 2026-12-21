@@ -34,7 +34,7 @@ async function openHome(activate = vi.fn(async () => { throw new CloudHomeError(
   const bridge = { state: () => call("cloud-home:state"), open: (id, reconnecting) => call("cloud-home:open", id, ...(reconnecting ? [true] : [])) };
   const view = mount(createElement(WorkspaceSwitch, { bridge }));
   await settle();
-  const click = () => act(() => (Array.from(document.querySelectorAll("button")).find(button => button.textContent === "Cloud home")).click());
+  const click = () => act(() => (Array.from(document.querySelectorAll("button")).find(button => button.textContent === "Murage Cloud")).click());
   click();
   await settle();
   return { activate, opened, click, view };

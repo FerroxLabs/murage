@@ -59,7 +59,7 @@ it("T-S2-QUAL-DISPATCH keeps an unqualified identity decision on fresh single-us
   writeFileSync(cli, `#!/usr/bin/env node\nimport ${JSON.stringify(new URL("claude-s2-runtime-cli.fixture.mjs", import.meta.url).href)};\n`);
   chmodSync(cli, 0o755);
   writeFileSync(release, "ready");
-  const rejected = vi.spyOn(qualification, "claudeS2QualifiedCli").mockResolvedValue(false);
+  // S04 (design 49d6db4742): no per-build list is read any more; "unqualified" is the warm.s2r flag OFF, its default here.
   vi.stubEnv("FAKE_CLAUDE_S2_LOG", log); vi.stubEnv("FAKE_CLAUDE_S2_RELEASE", release);
   vi.stubEnv("CLAUDE_CONFIG_DIR", root); vi.stubEnv("MURAGE_CLOUD_ROLE", "");
   const instance = await ClaudeDriver.create({ instanceId: randomUUID(), displayName: "Unqualified S1 fixture", enabled: true, environment: {}, config: { cli, permissionMode: "acceptEdits" } });
@@ -71,7 +71,6 @@ it("T-S2-QUAL-DISPATCH keeps an unqualified identity decision on fresh single-us
     expect(await events.until(event => event.type === "turn.completed" && event.turnId === first.turnId)).toMatchObject({ ok: true });
     await instance.adapter.sendTurn(turn("second"));
     await expect.poll(() => users().length, { timeout: 20_000 }).toBe(2);
-    expect(rejected).toHaveBeenCalled();
     expect(users()[1]!.pid).not.toBe(users()[0]!.pid);
   } finally { events.stop(); await instance.dispose(); vi.restoreAllMocks(); vi.unstubAllEnvs(); resetClaudeMcpReadinessForTests(); resetClaudeVersionGate(); await removeTempDir(root); }
 }, 60_000);

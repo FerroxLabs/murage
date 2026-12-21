@@ -89,7 +89,7 @@ describe('a queued service approval card rests on the source that produced it', 
     const generation = mode === 'no-limits' ? parent : 'routine-offer:fixture';
     const f = fixture({ turnId: '', generation });
     const token = { generation: parent, threadId: T, botId: 'bot' };
-    const { withRoutineProposalAuthority } = wiring(['withRoutineProposalAuthority', 'decisionLiveIdentity'], {
+    const { withRoutineProposalAuthority } = wiring(['withRoutineProposalAuthority', 'withAskProposalAuthority', 'decisionLiveIdentity'], {
       bindProducerSourceTurn, serviceNoLimits: () => mode === 'no-limits', issueDecisionAuthority: async () => f.authority,
       internalTurnOwners: new Map([[T, { generation: parent }]]), turnEngineByThread: new Map([[T, { instanceId: 'fixture' }]]),
       internalCapabilities: { isActive: (value: unknown) => value === token, providerTurnOf: (threadId: string, held: string) => threadId === T && held === parent ? 'prov-s' : undefined },

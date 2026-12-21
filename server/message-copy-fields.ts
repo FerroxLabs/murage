@@ -9,3 +9,12 @@ export const copyFieldsChanged = (before: string, after: string): string =>
    AND CASE WHEN json_valid(${before}) AND json_valid(${after})
      THEN json_extract(${before},'$.copyOf') IS NOT json_extract(${after},'$.copyOf') OR json_extract(${before},'$.withheldFromBots') IS NOT json_extract(${after},'$.withheldFromBots')
      ELSE 1 END)`;
+
+/** A stored "checking" is not a verdict. */
+export const botsWithheld = (value: string): string => `COALESCE(${value},0) NOT IN (0,'false','checking')`;
+const flag = (json: string): string => `(CASE WHEN json_valid(${json}) THEN json_extract(${json},'$.withheldFromBots') END)`;
+
+export const copyOrWithheldChanged = (before: string, after: string, includeClear = false): string =>
+  `${before} IS NOT ${after} AND (instr(${before},'copyOf')>0 OR instr(${after},'copyOf')>0 OR
+   ((instr(${before},'withheldFromBots')>0 OR instr(${after},'withheldFromBots')>0)
+    AND ${flag(before)} IS NOT ${flag(after)} AND (${botsWithheld(flag(after))}${includeClear ? ` OR ${botsWithheld(flag(before))}` : ""})))`;

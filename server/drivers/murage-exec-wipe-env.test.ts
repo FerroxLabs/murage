@@ -213,10 +213,18 @@ it('an owner No limits turn starts its guard with an unreadable root instead of 
   f.stop.abort();
 });
 
+it('a guard code that carries digits is refused with the same plain line, never shown raw', async () => {
+  const f = fixture();
+  f.start.mockImplementationOnce(async () => { throw new Error('wipe-guard-v2-probe-failed'); });
+  const failure = await wipeGuardTurnEnvironment(f.input).then(() => undefined, (error: Error) => error);
+  expect(failure?.message).toBe("Murage couldn't start this reply because its delete protection could not be set up.");
+  expect((failure as { code?: string }).code).toBe('wipe-guard-v2-probe-failed');
+});
+
 it('a guard that cannot start refuses the turn with a plain line, never a raw probe code', async () => {
   const f = fixture();
   f.start.mockImplementationOnce(async () => { throw Object.assign(new Error('wipe-path-probe-failed'), { code: 'UNKNOWN' }); });
   const failure = await wipeGuardTurnEnvironment(f.input).then(() => undefined, (error: Error) => error);
-  expect(failure?.message).toBe("Murage couldn't start this reply. Send it again.");
+  expect(failure?.message).toBe("Murage couldn't start this reply because its delete protection could not be set up.");
   expect(failure?.message).not.toMatch(/wipe-/);
 });

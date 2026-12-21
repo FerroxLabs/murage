@@ -15,8 +15,9 @@ import { applyCardRunEffect, cardGenerationCurrent } from "./project-turn-engine
 import { createWorkAdmission } from "./work-admission.ts";
 import { fenceRestoredSql, sqlRowRestoreHeld, heldCardDeliveries } from "./restore-fence.ts";
 import { setProjectRunState } from "./project-settings.ts";
+import { handleProjectRouteWithInterrupt } from "./project-routes.ts";
 import { buildPrompt, noneRef, promptPart } from "./memory/prompt-parts.ts";
-import { createProjectCardExecutor, cardRequestOwnerApproved, cardSteeringMode, cardRequestIsReview, queueRoutineCardRun, steerBusyDesk as steerDesk, projectRestartLine } from "./project-card-executor.ts";
+import { createProjectCardExecutor, cardRequestOwnerApproved, cardSteeringMode, cardRequestIsReview, steerBusyDesk as steerDesk, projectRestartLine } from "./project-card-executor.ts";
 import { fixtureEngineFence } from "./testing/mcp-admission-fixture.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 /** A steer's engine input: the owner's words, resting on nothing stored (steerBusyDesk takes a BuiltPrompt). */
@@ -158,16 +159,21 @@ it("keeps a budget-refused card queued and dispatches once when the gate allows"
   expect(f.start).toHaveBeenCalledTimes(1);
 });
 
-it("a routine card inherits its request and runs in the desk exactly once", () => {
+// MAIN-RULING :31927 (q1026-projreds group 2): boards are retired in 1.0.26; "A routine must still do its work exactly once without a card."
+// Ended with boards: a routine's run as a card in the desk (recordProjectRoutine makes no card, project-routines.ts:16; index.ts startRoomRequestTurn
+// queues a card run only for a request with a work item). Kept: one routine request per run, however often the fire is recorded, and the card
+// executor never starts work for it.
+it("a routine run is one request without a card and the card executor never starts it", () => {
   const f = setup();
-  const routine = recordProjectRoutine(f.db, { groupId: "g", threadId: "routine-room", memberIds: ["lead", "jax"], runId: "run-1", botId: "jax", name: "Daily payments", prompt: "Count payments", now: 10000 });
+  const record = (now: number) => recordProjectRoutine(f.db, { groupId: "g", threadId: "routine-room", memberIds: ["lead", "jax"], runId: "run-1", botId: "jax", name: "Daily payments", prompt: "Count payments", now });
+  const routine = record(10000);
+  expect(record(10001)).toEqual({ requestId: routine.requestId, created: false });
   const request = roomRequest(f.db, routine.requestId)!;
-  const queued = queueRoutineCardRun(f.db, request, 10001, f.hooks);
-  expect(queued.ok).toBe(true);
-  queueRoutineCardRun(f.db, request, 10002, f.hooks);
+  expect(request).toMatchObject({ verb: "routine", toBotId: "jax", state: "queued" }); expect(request.workItemId ?? null).toBeNull();
+  expect(f.db.prepare("SELECT id FROM room_requests WHERE admission_key LIKE 'routine:%' OR parent_id=?").all(request.id)).toEqual([{ id: request.id }]);
   f.executor.pump(); f.executor.pump();
-  expect(f.start).toHaveBeenCalledTimes(1);
-  expect(f.start.mock.calls[0][0]).toMatchObject({ verb: "assign", parentId: request.id, rootId: request.rootId, rootThreadId: "routine-room", unattended: true, targetThreadId: "desk-jax" });
+  expect(f.start).not.toHaveBeenCalled();
+  expect(f.db.prepare("SELECT COUNT(*) AS n FROM project_work_items").get()).toEqual({ n: 0 });
 });
 it("restart between completion and delivery retains exactly one lead wake", () => {
   const f = setup(), a = f.card(); f.executor.pump();
@@ -419,6 +425,26 @@ it("a finished card's undelivered room result survives a restore held, is not po
   // the owner's Resume releases it and the result reaches the room
   const resumed = setProjectRunState(f.db, { groupId: "g", runState: "running", actor: "owner", now: 20000 });
   expect(resumed.ok).toBe(true);
+  expect(heldCardDeliveries(f.db, "g")).toEqual([]);
+  boot.sweepOwedDeliveries();
+  expect(redeliver).toHaveBeenCalledTimes(1);
+  expect(f.db.prepare("SELECT count(*) n FROM project_card_delivery_owed").get()).toMatchObject({ n: 0 });
+});
+
+// SR16 (2): an ended project can never be resumed, so End (the PATCH channelProject:null route) is what lets the held result go.
+it("a finished card's result a restore held is posted when the owner ends the project", async () => {
+  const f = setup(), card = f.card(); f.executor.pump();
+  f.executor.finish(card.requestId, { ok: true, resultMessageId: "result", deliver: vi.fn(() => { throw new Error("room unavailable"); }) });
+  fenceRestoredSql(f.db, "gen-1");
+  const redeliver = vi.fn();
+  const boot = createProjectCardExecutor({ db: () => f.db, admission: f.admission, now: () => 10000, open: () => true,
+    context: () => ({ groupId: "g", isProject: true, closed: false, runState: "paused", mode: "ongoing", leadBotId: "lead", boardOn: true, parallelCards: 1 }),
+    usable: () => true, desk: request => `desk-${request.toBotId}`, writerRoot: () => undefined, start: vi.fn(), hooks: f.hooks, changed: vi.fn(), redeliver });
+  executors.push(boot);
+  boot.sweepOwedDeliveries();
+  expect(redeliver).not.toHaveBeenCalled();
+  const ended = await handleProjectRouteWithInterrupt(f.db, { method: "PATCH", path: "/api/groups/g", query: new URLSearchParams(), body: { channelProject: null }, group: { id: "g" } as never, now: 20000 }, async () => {});
+  expect(ended?.status).toBe(200);
   expect(heldCardDeliveries(f.db, "g")).toEqual([]);
   boot.sweepOwedDeliveries();
   expect(redeliver).toHaveBeenCalledTimes(1);

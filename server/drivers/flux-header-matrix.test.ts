@@ -79,7 +79,7 @@ beforeEach(() => {
   for (const file of [FAKE_CLAUDE, FAKE_CODEX, FAKE_ACP]) chmodSync(file, 0o755);
   scratch = mkdtempSync(join(tmpdir(), "murage-flux-hdr-"));
   process.env.FLUX_API_KEY = FLUX_KEY;
-  setFluxMemorySettings({});
+  setFluxMemorySettings({ external: true }); // the owner saved "Use Flux memory" on (off until saved on, H06)
   fluxMemoryBreaker.reset();
 });
 
@@ -120,7 +120,7 @@ describe("claude: ANTHROPIC_CUSTOM_HEADERS in the spawn env", () => {
 
   it.each(CASES)("$name", async ({ turn, headers, external }) => {
       // the switch as the decision reads it (a config load in the driver re-reads the saved value, so the override layer carries it here)
-      setFluxMemorySettings(external === undefined ? {} : { external });
+      setFluxMemorySettings({ external: external ?? true });
     const seen = await spawnFor(turn);
     expect(parseLines(seen.env.ANTHROPIC_CUSTOM_HEADERS)).toEqual(tagged(turn, headers));
   });
@@ -182,7 +182,7 @@ describe("codex: three provider tables, one chosen per thread", () => {
 
   it.each(CASES)("$name", async ({ turn, headers, external }) => {
       // the switch as the decision reads it (a config load in the driver re-reads the saved value, so the override layer carries it here)
-      setFluxMemorySettings(external === undefined ? {} : { external });
+      setFluxMemorySettings({ external: external ?? true });
     const seen = await spawnFor(turn);
     const provider = headers === OWNER_H ? "flux" : "flux-off";
     expect(providerOf(seen)).toBe(provider);
@@ -198,7 +198,7 @@ describe("codex: three provider tables, one chosen per thread", () => {
   });
 
   it("the inject kill switch starts the owner's thread on the no-recall table", async () => {
-    setFluxMemorySettings({ inject: "off" });
+    setFluxMemorySettings({ inject: "off", external: true });
     expect(providerOf(await spawnFor(CASES[0]!.turn))).toBe("flux-noinject");
   });
 
@@ -225,7 +225,7 @@ describe("ACP engines: the headers land in the spawn env after the route settles
     const create = (environment: Record<string, string>) => FuigoAgentDriver.create({ instanceId: "fuigo-hdr", displayName: "Fuigo", environment, enabled: true, config: { cli: FAKE_ACP, fullAuto: true } });
     it.each(CASES)("$name", async ({ turn, headers, external }) => {
       // the switch as the decision reads it (a config load in the driver re-reads the saved value, so the override layer carries it here)
-      setFluxMemorySettings(external === undefined ? {} : { external });
+      setFluxMemorySettings({ external: external ?? true });
       expect(overlayHeaders((await acpDump(create, turn, "flux-auto")).env.FUIGO_CONFIG)).toEqual(tagged(turn, headers));
     });
     it("keeps the user's own overlay keys and replaces their memory headers", async () => {
@@ -239,7 +239,7 @@ describe("ACP engines: the headers land in the spawn env after the route settles
     const create = (environment: Record<string, string>) => GrokAgentDriver.create({ instanceId: "grok-hdr", displayName: "Grok", environment: { ...environment, GROK_HOME: join(scratch, "grok") }, enabled: true, config: GrokAgentDriver.decodeConfig({ cli: FAKE_ACP, fullAuto: true }) });
     it.each(CASES)("$name", async ({ turn, headers, external }) => {
       // the switch as the decision reads it (a config load in the driver re-reads the saved value, so the override layer carries it here)
-      setFluxMemorySettings(external === undefined ? {} : { external });
+      setFluxMemorySettings({ external: external ?? true });
       mkdirSync(join(scratch, "grok"), { recursive: true });
       expect(overlayHeaders((await acpDump(create, { ...turn, providerRoute: route }, "claude-opus-5-5")).env.GROK_CONFIG)).toEqual(tagged(turn, headers));
     });
@@ -249,7 +249,7 @@ describe("ACP engines: the headers land in the spawn env after the route settles
     const create = (environment: Record<string, string>) => HermesAgentDriver.create({ instanceId: "hermes-hdr", displayName: "Hermes", environment, enabled: true, config: { cli: FAKE_ACP, fullAuto: true } });
     it.each(CASES)("$name", async ({ turn, headers, external }) => {
       // the switch as the decision reads it (a config load in the driver re-reads the saved value, so the override layer carries it here)
-      setFluxMemorySettings(external === undefined ? {} : { external });
+      setFluxMemorySettings({ external: external ?? true });
       const seen = await acpDump(create, turn, "flux-auto", { FAKE_ACP_VERSION: "Hermes Agent v0.21.3 (2026.9.14)" });
       // the home is the one shared Flux home, whatever the audience
       expect(seen.env.HERMES_HOME).toBe(join(scratch, "state", "flux-hermes-home"));
@@ -276,7 +276,7 @@ describe("ACP engines: the headers land in the spawn env after the route settles
     const create = (environment: Record<string, string>) => QwenAgentDriver.create({ instanceId: "qwen-hdr", displayName: "Qwen", environment, enabled: true, config: { cli: FAKE_ACP, fullAuto: true } });
     it.each(CASES)("$name", async ({ turn, headers, external }) => {
       // the switch as the decision reads it (a config load in the driver re-reads the saved value, so the override layer carries it here)
-      setFluxMemorySettings(external === undefined ? {} : { external });
+      setFluxMemorySettings({ external: external ?? true });
       const seen = await acpDump(create, turn, "flux-auto");
       const path = seen.env.QWEN_CODE_SYSTEM_SETTINGS_PATH!;
       expect(path.startsWith(join(DATA_DIR, "native", "flux-memory"))).toBe(true);
@@ -289,13 +289,13 @@ describe("ACP engines: the headers land in the spawn env after the route settles
     const create = (environment: Record<string, string>) => OpenCodeGoDriver.create({ instanceId: "opencode-hdr", displayName: "OpenCode", environment: { ...environment, OPENCODE_API_KEY: "fixture-only-not-real" }, enabled: true, config: { cli: FAKE_ACP, fullAuto: true } });
     it.each(CASES)("$name", async ({ turn, headers, external }) => {
       // the switch as the decision reads it (a config load in the driver re-reads the saved value, so the override layer carries it here)
-      setFluxMemorySettings(external === undefined ? {} : { external });
+      setFluxMemorySettings({ external: external ?? true });
       const seen = await acpDump(create, turn, "flux-auto");
       expect(JSON.parse(seen.env.OPENCODE_CONFIG_CONTENT!).provider.flux.options.headers).toEqual(tagged(turn, headers));
     });
     // The catalog keeps OpenCode's own slug (`flux/flux-auto`) as the id, so that id must reach the same decision.
     it.each(CASES)("native slug flux/flux-auto: $name", async ({ turn, headers, external }) => {
-      setFluxMemorySettings(external === undefined ? {} : { external });
+      setFluxMemorySettings({ external: external ?? true });
       const seen = await acpDump(create, turn, "flux/flux-auto");
       expect(JSON.parse(seen.env.OPENCODE_CONFIG_CONTENT!).provider.flux.options.headers).toEqual(tagged(turn, headers));
     });
@@ -351,7 +351,7 @@ describe("openai-compat and the other HTTP engines: the request headers", () => 
 
   it.each(CASES)("$name", async ({ turn, headers, external }) => {
       // the switch as the decision reads it (a config load in the driver re-reads the saved value, so the override layer carries it here)
-      setFluxMemorySettings(external === undefined ? {} : { external });
+      setFluxMemorySettings({ external: external ?? true });
     expect(memoryOf(await run("https://api.fluxrouter.ai/v1", turn))).toEqual(headers);
   });
 

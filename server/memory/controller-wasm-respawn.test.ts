@@ -143,7 +143,9 @@ it("a turn that starts after the helper left asks the next helper to load and wa
   release();
 });
 
-it("the owner's first key or window focus warms a live WebAssembly helper whose model is not loaded; a native helper is never asked", async () => {
+// q1024-memspeed (MAIN-RULING memint-5 H4): a native helper is asked too. It loads its model lazily inside the owner's first query, which then
+// missed the 1 s tool cutoff (keyword answer, full answer 5-9 s later on the owner's real store); the second half below used to assert no warm.
+it("the owner's first key or window focus warms a live helper whose model is not loaded, WebAssembly or native", async () => {
   controller.start();
   const first = search();
   await settle();
@@ -161,7 +163,7 @@ it("the owner's first key or window focus warms a live WebAssembly helper whose 
   await settle();
   await second;
   controller.warmForIntent();
-  expect(helpers[0].sent.some(m => m.type === "warm")).toBe(false);
+  expect(helpers[0].sent.filter(m => m.type === "warm")).toHaveLength(1);
 });
 
 it("a search that arrives before the model is warm is sent at once (the helper answers from words past the cutoff); it does not wait for the warm-up", async () => {

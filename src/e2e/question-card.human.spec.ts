@@ -277,7 +277,7 @@ test("an expired question still gets its answer to the bot, as a message", async
         { id: "q1", selected: ["Detailed"] },
         { id: "q2", selected: ["Findings"] },
       ],
-      text: "Q: Which format should the report use?\nA: Detailed\nQ: Which sections should it include?\nA: Findings",
+      text: '"Which format should the report use?": Detailed\n"Which sections should it include?": Findings',
     },
   ]);
 });

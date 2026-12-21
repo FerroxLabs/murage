@@ -34,7 +34,13 @@ export function AttentionPanel({ trayControls = true }: { trayControls?: boolean
       {!data ? <p>{t("trayPanel.loading")}</p> : data.items[0]
         ? <AttentionCard key={data.items[0].cardId} item={data.items[0]} refreshing={refreshing || stalled} onAnswered={() => void refresh()}
           draft={drafts[data.items[0].cardId]} onDraft={next => next ? setDraft(data.items[0]!.cardId, next) : clearDraft(data.items[0]!.cardId)} />
-        : <p className="attention-secondary">{t("trayPanel.noRequests")}</p>}
+        : data.needsYou?.count ? <>
+          <p className="attention-secondary">{t("trayPanel.requestWaiting")}</p>
+          <button type="button" disabled={refreshing || busy} onClick={() => {
+            const bridge = window.attentionWindow, token = data.needsYou?.openToken;
+            if (bridge && token) void run(() => bridge.open(token), () => void refresh());
+          }}>{t("badgeSurfaces.openNeedsYou")}</button>
+        </> : <p className="attention-secondary">{t("trayPanel.noRequests")}</p>}
     </section>
     <section aria-labelledby={runningId}>
       <h2 id={runningId}>{t("trayPanel.running")}</h2>

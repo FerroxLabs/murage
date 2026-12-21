@@ -85,7 +85,21 @@
  },
  {
   "file": "server/atomic.ts",
-  "function": "syncParentDirectory",
+  "function": "holdsExactBytes",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/atomic.ts",
+  "function": "renameAndSyncParent",
+  "callee": "openSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/atomic.ts",
+  "function": "syncDirectory",
   "callee": "openSync",
   "root": "data-dir",
   "count": 1
@@ -112,10 +126,17 @@
   "count": 1
  },
  {
-  "file": "server/attachments.ts",
-  "function": "saveFile",
-  "callee": "open",
-  "root": "attachments-writer",
+  "file": "server/auto-approve.ts",
+  "function": "opendir",
+  "callee": "opendir",
+  "root": "workspace",
+  "count": 1
+ },
+ {
+  "file": "server/automation-ancestry.ts",
+  "function": "configureAutomationAncestryFile",
+  "callee": "readFileSync",
+  "root": "data-dir",
   "count": 1
  },
  {
@@ -156,6 +177,20 @@
  {
   "file": "server/backup-coordinator.ts",
   "function": "readSide",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/backup-coordinator.ts",
+  "function": "setAsideState",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/backup-coordinator.ts",
+  "function": "storedReceipts",
   "callee": "readFileSync",
   "root": "data-dir",
   "count": 1
@@ -245,6 +280,132 @@
   "count": 1
  },
  {
+  "file": "server/backup-run-child.ts",
+  "function": "copyToDrive",
+  "callee": "FileHandle.read",
+  "root": "artifact-files",
+  "count": 1
+ },
+ {
+  "file": "server/backup-run-child.ts",
+  "function": "copyToDrive",
+  "callee": "open",
+  "root": "artifact-files",
+  "count": 2
+ },
+ {
+  "file": "server/backup-run-child.ts",
+  "function": "isDatabase",
+  "callee": "openSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/backup-run-child.ts",
+  "function": "isDatabase",
+  "callee": "readSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/backup-run-child.ts",
+  "function": "longCopySeam",
+  "callee": "openSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/backup-run-child.ts",
+  "function": "moveOff",
+  "callee": "open",
+  "root": "artifact-files",
+  "count": 1
+ },
+ {
+  "file": "server/backup-run-child.ts",
+  "function": "proveFile",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/backup-run-child.ts",
+  "function": "proveTar",
+  "callee": "createReadStream",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/backup-run-child.ts",
+  "function": "proveTar",
+  "callee": "openSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/backup-run-child.ts",
+  "function": "publish",
+  "callee": "open",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/backup-run-child.ts",
+  "function": "readBackFromDrive",
+  "callee": "FileHandle.read",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/backup-run-child.ts",
+  "function": "readBackFromDrive",
+  "callee": "open",
+  "root": "data-dir",
+  "count": 2
+ },
+ {
+  "file": "server/backup-run-child.ts",
+  "function": "runBackupPrune",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/backup-run-child.ts",
+  "function": "tarStream",
+  "callee": "openSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/backup-run-child.ts",
+  "function": "tarStream",
+  "callee": "readSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/backup-run.ts",
+  "function": "adoptAtStart",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 2
+ },
+ {
+  "file": "server/backup-run.ts",
+  "function": "clock",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/backup-run.ts",
+  "function": "read",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
   "file": "server/backup-sftp.ts",
   "function": "readHostKeyWithSsh",
   "callee": "readFileSync",
@@ -254,6 +415,48 @@
  {
   "file": "server/backup-skipped-summary.ts",
   "function": "botNames",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/bedrock-env.ts",
+  "function": "readBedrockSettings",
+  "callee": "readFileSync",
+  "root": "engine-home",
+  "count": 1
+ },
+ {
+  "file": "server/bedrock-identity.ts",
+  "function": "identityRequestHandler",
+  "callee": "readFileSync",
+  "root": "engine-home",
+  "count": 1
+ },
+ {
+  "file": "server/bedrock-identity.ts",
+  "function": "listBedrockProfiles",
+  "callee": "readFileSync",
+  "root": "engine-home",
+  "count": 1
+ },
+ {
+  "file": "server/boot-progress.ts",
+  "function": "interruptedBootStep",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/bot-create-rollback.ts",
+  "function": "read",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/bot-create-rollback.ts",
+  "function": "recoverBotCreates",
   "callee": "readFileSync",
   "root": "data-dir",
   "count": 1
@@ -303,6 +506,13 @@
  {
   "file": "server/browser-daemon-identity.ts",
   "function": "processStart",
+  "callee": "readFileSync",
+  "root": "kernel-settings",
+  "count": 1
+ },
+ {
+  "file": "server/browser-daemon-identity.ts",
+  "function": "read",
   "callee": "readFileSync",
   "root": "kernel-settings",
   "count": 1
@@ -413,6 +623,13 @@
   "count": 1
  },
  {
+  "file": "server/browser-extension-integration.ts",
+  "function": "savedBindingFor",
+  "callee": "readFileSync",
+  "root": "browser",
+  "count": 1
+ },
+ {
   "file": "server/browser-extension-listing.ts",
   "function": "readBrowserExtensionBuild",
   "callee": "readFileSync",
@@ -432,6 +649,13 @@
   "callee": "readFileSync",
   "root": "browser",
   "count": 1
+ },
+ {
+  "file": "server/browser-grant.ts",
+  "function": "dropRestoredBrowserGrants",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 2
  },
  {
   "file": "server/browser-lifecycle-cleanup.ts",
@@ -478,6 +702,13 @@
  {
   "file": "server/browser-native-relay.ts",
   "function": "sessionPid",
+  "callee": "readFileSync",
+  "root": "browser",
+  "count": 1
+ },
+ {
+  "file": "server/browser-owned-close.ts",
+  "function": "closeLegacyPanel",
   "callee": "readFileSync",
   "root": "browser",
   "count": 1
@@ -630,15 +861,43 @@
   "count": 1
  },
  {
-  "file": "server/channels/discord/service.ts",
-  "function": "read",
+  "file": "server/channels/boot-id.ts",
+  "function": "bootId",
+  "callee": "readFileSync",
+  "root": "kernel-settings",
+  "count": 1
+ },
+ {
+  "file": "server/channels/delivery-ledger-store.ts",
+  "function": "markDivergence",
   "callee": "readFileSync",
   "root": "channel-state",
   "count": 1
  },
  {
-  "file": "server/channels/durable-delivery.ts",
+  "file": "server/channels/delivery-ledger-store.ts",
+  "function": "openHandle",
+  "callee": "openSync",
+  "root": "channel-state",
+  "count": 1
+ },
+ {
+  "file": "server/channels/delivery-ledger-store.ts",
+  "function": "retire",
+  "callee": "readFileSync",
+  "root": "channel-state",
+  "count": 1
+ },
+ {
+  "file": "server/channels/delivery-ledger-v1.ts",
   "function": "readPage",
+  "callee": "readFileSync",
+  "root": "channel-state",
+  "count": 1
+ },
+ {
+  "file": "server/channels/discord/service.ts",
+  "function": "read",
   "callee": "readFileSync",
   "root": "channel-state",
   "count": 1
@@ -658,44 +917,114 @@
   "count": 1
  },
  {
-  "file": "server/channels/signal/process-host.ts",
-  "function": "prepareFiles",
+  "file": "server/channels/signal/park-fence.ts",
+  "function": "discoverSignalChildren",
+  "callee": "readSync",
+  "root": "kernel-settings",
+  "count": 1
+ },
+ {
+  "file": "server/channels/signal/park-fs.ts",
+  "function": "flushFile",
+  "callee": "openSync",
+  "root": "channel-state",
+  "count": 1
+ },
+ {
+  "file": "server/channels/signal/park-fs.ts",
+  "function": "list",
+  "callee": "readSync",
+  "root": "channel-state",
+  "count": 1
+ },
+ {
+  "file": "server/channels/signal/park-fs.ts",
+  "function": "ParkFs",
+  "callee": "openSync",
+  "root": "channel-state",
+  "count": 1
+ },
+ {
+  "file": "server/channels/signal/park-fs.ts",
+  "function": "readSignalFile",
+  "callee": "openSync",
+  "root": "channel-state",
+  "count": 1
+ },
+ {
+  "file": "server/channels/signal/park-fs.ts",
+  "function": "readSignalFile",
+  "callee": "readSync",
+  "root": "channel-state",
+  "count": 1
+ },
+ {
+  "file": "server/channels/signal/park-fs.ts",
+  "function": "snapshot",
+  "callee": "readSync",
+  "root": "channel-state",
+  "count": 1
+ },
+ {
+  "file": "server/channels/signal/park-fs.ts",
+  "function": "visit",
   "callee": "openSync",
   "root": "channel-state",
   "count": 2
  },
  {
-  "file": "server/channels/signal/process-host.ts",
-  "function": "readJson",
+  "file": "server/channels/signal/park-fs.ts",
+  "function": "visit",
+  "callee": "readSync",
+  "root": "channel-state",
+  "count": 1
+ },
+ {
+  "file": "server/channels/signal/park-fs.ts",
+  "function": "write",
+  "callee": "openSync",
+  "root": "channel-state",
+  "count": 2
+ },
+ {
+  "file": "server/channels/signal/park-proc.ts",
+  "function": "readProcBytes",
+  "callee": "openSync",
+  "root": "kernel-settings",
+  "count": 1
+ },
+ {
+  "file": "server/channels/signal/park-proc.ts",
+  "function": "readProcBytes",
+  "callee": "readSync",
+  "root": "kernel-settings",
+  "count": 1
+ },
+ {
+  "file": "server/channels/signal/park-proc.ts",
+  "function": "sameInitialProcessRoot",
+  "callee": "openSync",
+  "root": "kernel-settings",
+  "count": 2
+ },
+ {
+  "file": "server/channels/signal/private-writer.ts",
+  "function": "openAppend",
+  "callee": "openSync",
+  "root": "channel-state",
+  "count": 2
+ },
+ {
+  "file": "server/channels/signal/private-writer.ts",
+  "function": "take",
   "callee": "openSync",
   "root": "channel-state",
   "count": 1
  },
  {
-  "file": "server/channels/signal/process-host.ts",
-  "function": "readJson",
-  "callee": "readFileSync",
-  "root": "channel-state",
-  "count": 1
- },
- {
-  "file": "server/channels/signal/service.ts",
-  "function": "flush",
+  "file": "server/channels/signal/private-writer.ts",
+  "function": "write",
   "callee": "openSync",
-  "root": "channel-state",
-  "count": 1
- },
- {
-  "file": "server/channels/signal/service.ts",
-  "function": "read",
-  "callee": "openSync",
-  "root": "channel-state",
-  "count": 1
- },
- {
-  "file": "server/channels/signal/service.ts",
-  "function": "read",
-  "callee": "readFileSync",
   "root": "channel-state",
   "count": 1
  },
@@ -710,6 +1039,13 @@
   "file": "server/channels/signal/transport.ts",
   "function": "SignalTransport",
   "callee": "readFileSync",
+  "root": "channel-state",
+  "count": 1
+ },
+ {
+  "file": "server/channels/signal/windows-bootstrap.ts",
+  "function": "bootstrap",
+  "callee": "openSync",
   "root": "channel-state",
   "count": 1
  },
@@ -805,13 +1141,6 @@
   "count": 1
  },
  {
-  "file": "server/channels/whatsapp/core/auth-store.ts",
-  "function": "writeFileAtomic",
-  "callee": "open",
-  "root": "channel-state",
-  "count": 1
- },
- {
   "file": "server/channels/whatsapp/media.ts",
   "function": "containedMediaFile",
   "callee": "openSync",
@@ -847,6 +1176,13 @@
   "count": 1
  },
  {
+  "file": "server/chief-transfer.ts",
+  "function": "readFile",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
   "file": "server/claude-account-config.ts",
   "function": "replaceClaudeAccountInstances",
   "callee": "readFileSync",
@@ -864,6 +1200,13 @@
   "file": "server/claude-code-import.ts",
   "function": "openSync",
   "callee": "openSync",
+  "root": "home-downloads-grok-exports",
+  "count": 1
+ },
+ {
+  "file": "server/claude-code-import.ts",
+  "function": "readdirSync",
+  "callee": "readSync",
   "root": "home-downloads-grok-exports",
   "count": 1
  },
@@ -889,6 +1232,13 @@
   "count": 1
  },
  {
+  "file": "server/cloud-data-ops-lock.ts",
+  "function": "holdCloudDataOpsLock",
+  "callee": "openSync",
+  "root": "cloud-home",
+  "count": 1
+ },
+ {
   "file": "server/cloud-home/b1b-identity.ts",
   "function": "openProtectedRootFile",
   "callee": "openSync",
@@ -899,6 +1249,13 @@
   "file": "server/cloud-home/b1b-identity.ts",
   "function": "readHomePublicMetadata",
   "callee": "readSync",
+  "root": "cloud-home",
+  "count": 1
+ },
+ {
+  "file": "server/cloud-home/backup-runs.ts",
+  "function": "readBackupRuns",
+  "callee": "readFileSync",
   "root": "cloud-home",
   "count": 1
  },
@@ -981,7 +1338,21 @@
  },
  {
   "file": "server/cloud-home/home-volume-spec.ts",
+  "function": "prepareDataOpsLock",
+  "callee": "openSync",
+  "root": "cloud-home",
+  "count": 1
+ },
+ {
+  "file": "server/cloud-home/home-volume-spec.ts",
   "function": "prepareHealthProbeDir",
+  "callee": "openSync",
+  "root": "cloud-home",
+  "count": 1
+ },
+ {
+  "file": "server/cloud-home/home-volume-spec.ts",
+  "function": "prepareHomeEventsDir",
   "callee": "openSync",
   "root": "cloud-home",
   "count": 1
@@ -1050,6 +1421,20 @@
   "count": 2
  },
  {
+  "file": "server/cloud-home/restic-real-bin.ts",
+  "function": "sha256",
+  "callee": "readFileSync",
+  "root": "app-bundle",
+  "count": 1
+ },
+ {
+  "file": "server/cloud-home/secrets.ts",
+  "function": "readBack",
+  "callee": "readFileSync",
+  "root": "cloud-home",
+  "count": 1
+ },
+ {
   "file": "server/cloud-home/secrets.ts",
   "function": "SealedSecretStore",
   "callee": "readFileSync",
@@ -1087,6 +1472,13 @@
  {
   "file": "server/config.ts",
   "function": "loadConfigWithoutOverlay",
+  "callee": "readFileSync",
+  "root": "config",
+  "count": 1
+ },
+ {
+  "file": "server/config.ts",
+  "function": "loadProfileSubject",
   "callee": "readFileSync",
   "root": "config",
   "count": 1
@@ -1169,6 +1561,13 @@
   "count": 2
  },
  {
+  "file": "server/connector-set-aside.ts",
+  "function": "setAsideConnectors",
+  "callee": "readSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
   "file": "server/conversation-deletion.ts",
   "function": "pending",
   "callee": "readFileSync",
@@ -1179,6 +1578,20 @@
   "file": "server/coordination-budget.ts",
   "function": "CoordinationBudget",
   "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/counted-fs-promises.ts",
+  "function": "<module>",
+  "callee": "open",
+  "root": "data-dir",
+  "count": 2
+ },
+ {
+  "file": "server/counted-fs.ts",
+  "function": "<module>",
+  "callee": "openSync",
   "root": "data-dir",
   "count": 1
  },
@@ -1211,6 +1624,13 @@
   "count": 1
  },
  {
+  "file": "server/decision-wiring/fixture.ts",
+  "function": "<module>",
+  "callee": "readFileSync",
+  "root": "test-harness",
+  "count": 1
+ },
+ {
   "file": "server/default-engine.ts",
   "function": "readRememberedEngine",
   "callee": "readFileSync",
@@ -1227,6 +1647,13 @@
  {
   "file": "server/drivers/acp/cline.ts",
   "function": "selectedBlock",
+  "callee": "readFileSync",
+  "root": "engine-home",
+  "count": 1
+ },
+ {
+  "file": "server/drivers/acp/command-code.ts",
+  "function": "commandCodeSignedIn",
   "callee": "readFileSync",
   "root": "engine-home",
   "count": 1
@@ -1249,6 +1676,13 @@
   "file": "server/drivers/acp/copilot.ts",
   "function": "forgetCopilotDiscoverySession",
   "callee": "readFile",
+  "root": "engine-home",
+  "count": 1
+ },
+ {
+  "file": "server/drivers/acp/core.ts",
+  "function": "fuigoEndpointInputs",
+  "callee": "readFileSync",
   "root": "engine-home",
   "count": 1
  },
@@ -1288,10 +1722,52 @@
   "count": 1
  },
  {
+  "file": "server/drivers/acp/fuigo-memory-permission.ts",
+  "function": "readAliases",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/drivers/acp/fuigo-policy.ts",
+  "function": "holdsPolicy",
+  "callee": "readFileSync",
+  "root": "engine-home",
+  "count": 1
+ },
+ {
+  "file": "server/drivers/acp/fuigo.ts",
+  "function": "writeFuigoConfig",
+  "callee": "readFileSync",
+  "root": "engine-home",
+  "count": 1
+ },
+ {
   "file": "server/drivers/acp/gemini.ts",
   "function": "liveOauthCredential",
   "callee": "readFileSync",
   "root": "engine-home",
+  "count": 1
+ },
+ {
+  "file": "server/drivers/acp/grok-win-rollback-1025.on-1025.ts",
+  "function": "<module>",
+  "callee": "readFileSync",
+  "root": "windows-grok-rollback-fixture",
+  "count": 3
+ },
+ {
+  "file": "server/drivers/acp/grok-win-rollback-1025.on-1025.ts",
+  "function": "restore",
+  "callee": "readFileSync",
+  "root": "windows-grok-rollback-fixture",
+  "count": 1
+ },
+ {
+  "file": "server/drivers/acp/grok-win-rollback-1025.on-1025.ts",
+  "function": "turn",
+  "callee": "readFileSync",
+  "root": "windows-grok-rollback-fixture",
   "count": 1
  },
  {
@@ -1320,7 +1796,7 @@
   "function": "applyHermesAskHook",
   "callee": "readFileSync",
   "root": "engine-home",
-  "count": 1
+  "count": 2
  },
  {
   "file": "server/drivers/acp/hermes.ts",
@@ -1353,13 +1829,6 @@
  {
   "file": "server/drivers/acp/hermes.ts",
   "function": "removeHermesLocalHost",
-  "callee": "readFileSync",
-  "root": "engine-home",
-  "count": 1
- },
- {
-  "file": "server/drivers/acp/hermes.ts",
-  "function": "writeHermesTurnOverlay",
   "callee": "readFileSync",
   "root": "engine-home",
   "count": 1
@@ -1418,6 +1887,13 @@
   "function": "scanKimiCredentials",
   "callee": "read",
   "root": "engine-home",
+  "count": 1
+ },
+ {
+  "file": "server/drivers/acp/openclaw.ts",
+  "function": "fluxReach",
+  "callee": "readFileSync",
+  "root": "data-dir",
   "count": 1
  },
  {
@@ -1488,6 +1964,20 @@
   "function": "openCloudRelay",
   "callee": "openSync",
   "root": "cloud-home",
+  "count": 1
+ },
+ {
+  "file": "server/drivers/antigravity-relay.ts",
+  "function": "readTextWithin",
+  "callee": "openSync",
+  "root": "workspace",
+  "count": 1
+ },
+ {
+  "file": "server/drivers/antigravity-relay.ts",
+  "function": "readTextWithin",
+  "callee": "readSync",
+  "root": "workspace",
   "count": 1
  },
  {
@@ -1565,6 +2055,48 @@
   "function": "writePrivateFile",
   "callee": "openSync",
   "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/drivers/claude-s2-platform.qualification.ts",
+  "function": "rows",
+  "callee": "readFileSync",
+  "root": "test-harness",
+  "count": 1
+ },
+ {
+  "file": "server/drivers/claude-s2-qualification.ts",
+  "function": "claudeS2NativeBuild",
+  "callee": "createReadStream",
+  "root": "app-bundle",
+  "count": 1
+ },
+ {
+  "file": "server/drivers/claude-s2-qualification.ts",
+  "function": "claudeS2NativeBuild",
+  "callee": "FileHandle.read",
+  "root": "app-bundle",
+  "count": 1
+ },
+ {
+  "file": "server/drivers/claude-s2-qualification.ts",
+  "function": "claudeS2NativeBuild",
+  "callee": "open",
+  "root": "app-bundle",
+  "count": 1
+ },
+ {
+  "file": "server/drivers/claude-session-images.ts",
+  "function": "shrinkSessionImages",
+  "callee": "readFileSync",
+  "root": "engine-home",
+  "count": 1
+ },
+ {
+  "file": "server/drivers/claude-shell-sites.ts",
+  "function": "checkClaudeShellSites",
+  "callee": "readFileSync",
+  "root": "workspace",
   "count": 1
  },
  {
@@ -1666,6 +2198,13 @@
   "count": 1
  },
  {
+  "file": "server/drivers/compaction-marks.ts",
+  "function": "read",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
   "file": "server/drivers/headless-text-only.ts",
   "function": "ownerCredmanFlag",
   "callee": "readFileSync",
@@ -1687,6 +2226,20 @@
   "count": 1
  },
  {
+  "file": "server/drivers/linux-process-snapshot.ts",
+  "function": "linuxParentsAndArgs",
+  "callee": "readFileSync",
+  "root": "kernel-settings",
+  "count": 1
+ },
+ {
+  "file": "server/drivers/linux-process-snapshot.ts",
+  "function": "stat",
+  "callee": "readFileSync",
+  "root": "kernel-settings",
+  "count": 1
+ },
+ {
   "file": "server/drivers/local-inject.ts",
   "function": "readUnslothKey",
   "callee": "readFileSync",
@@ -1702,9 +2255,30 @@
  },
  {
   "file": "server/drivers/murage-exec.ts",
-  "function": "readWrapperSource",
+  "function": "<module>",
   "callee": "readFileSync",
   "root": "app-bundle",
+  "count": 2
+ },
+ {
+  "file": "server/drivers/murage-exec.ts",
+  "function": "diagnosticText",
+  "callee": "openSync",
+  "root": "app-bundle",
+  "count": 1
+ },
+ {
+  "file": "server/drivers/murage-exec.ts",
+  "function": "diagnosticText",
+  "callee": "readSync",
+  "root": "app-bundle",
+  "count": 1
+ },
+ {
+  "file": "server/drivers/murage-exec.ts",
+  "function": "newestShellSnapshot",
+  "callee": "readSync",
+  "root": "engine-home",
   "count": 1
  },
  {
@@ -1724,6 +2298,34 @@
  {
   "file": "server/drivers/native.ts",
   "function": "capExisting",
+  "callee": "readSync",
+  "root": "engine-home",
+  "count": 1
+ },
+ {
+  "file": "server/drivers/no-limits-state.ts",
+  "function": "linkNoLimitsState",
+  "callee": "readFileSync",
+  "root": "engine-home",
+  "count": 2
+ },
+ {
+  "file": "server/drivers/pi-permission-gate.ts",
+  "function": "piPermissionGate",
+  "callee": "readFileSync",
+  "root": "engine-home",
+  "count": 1
+ },
+ {
+  "file": "server/drivers/pi-permission-gate.ts",
+  "function": "readBounded",
+  "callee": "openSync",
+  "root": "engine-home",
+  "count": 1
+ },
+ {
+  "file": "server/drivers/pi-permission-gate.ts",
+  "function": "readBounded",
   "callee": "readSync",
   "root": "engine-home",
   "count": 1
@@ -1758,15 +2360,15 @@
  },
  {
   "file": "server/drivers/process-tree.ts",
-  "function": "procStartTicks",
+  "function": "linuxExactStarts",
   "callee": "readFile",
-  "root": "engine-home",
+  "root": "kernel-settings",
   "count": 1
  },
  {
-  "file": "server/drivers/scoped-cli-home.ts",
-  "function": "acquireLease",
-  "callee": "readFileSync",
+  "file": "server/drivers/process-tree.ts",
+  "function": "procStartTicks",
+  "callee": "readFile",
   "root": "engine-home",
   "count": 1
  },
@@ -1800,6 +2402,20 @@
  },
  {
   "file": "server/drivers/scoped-cli-home.ts",
+  "function": "leaseLeftOver",
+  "callee": "readFileSync",
+  "root": "engine-home",
+  "count": 1
+ },
+ {
+  "file": "server/drivers/scoped-cli-home.ts",
+  "function": "mergeSharedDirectory",
+  "callee": "readFileSync",
+  "root": "engine-home",
+  "count": 5
+ },
+ {
+  "file": "server/drivers/scoped-cli-home.ts",
   "function": "migrateAsideLogins",
   "callee": "readFileSync",
   "root": "engine-home",
@@ -1808,6 +2424,20 @@
  {
   "file": "server/drivers/scoped-cli-home.ts",
   "function": "readMarkerState",
+  "callee": "readFileSync",
+  "root": "engine-home",
+  "count": 1
+ },
+ {
+  "file": "server/drivers/scoped-cli-home.ts",
+  "function": "releaseLease",
+  "callee": "readFileSync",
+  "root": "engine-home",
+  "count": 1
+ },
+ {
+  "file": "server/drivers/scoped-cli-home.ts",
+  "function": "walk",
   "callee": "readFileSync",
   "root": "engine-home",
   "count": 1
@@ -1834,9 +2464,44 @@
   "count": 1
  },
  {
+  "file": "server/email/restore-job-effects.ts",
+  "function": "stage",
+  "callee": "openSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/email/restore-job-effects.ts",
+  "function": "syncDir",
+  "callee": "openSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/email/restore-job.ts",
+  "function": "blindCarry",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/email/restore-job.ts",
+  "function": "proc",
+  "callee": "readFileSync",
+  "root": "kernel-settings",
+  "count": 1
+ },
+ {
   "file": "server/email/restore-job.ts",
   "function": "read",
   "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/email/restore-job.ts",
+  "function": "rm",
+  "callee": "openSync",
   "root": "data-dir",
   "count": 1
  },
@@ -1845,6 +2510,27 @@
   "function": "load",
   "callee": "readFileSync",
   "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/engine-exclusion.ts",
+  "function": "loadHandedIoMeter",
+  "callee": "openSync",
+  "root": "app-bundle",
+  "count": 1
+ },
+ {
+  "file": "server/engine-exclusion.ts",
+  "function": "privateCopy",
+  "callee": "openSync",
+  "root": "app-bundle",
+  "count": 4
+ },
+ {
+  "file": "server/engine-exclusion.ts",
+  "function": "readFd",
+  "callee": "readSync",
+  "root": "app-bundle",
   "count": 1
  },
  {
@@ -1940,6 +2626,27 @@
  },
  {
   "file": "server/engine-management.ts",
+  "function": "fileSha256",
+  "callee": "readFile",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/engine-management.ts",
+  "function": "headTarget",
+  "callee": "FileHandle.read",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/engine-management.ts",
+  "function": "headTarget",
+  "callee": "open",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/engine-management.ts",
   "function": "useBundled",
   "callee": "readFile",
   "root": "data-dir",
@@ -1954,22 +2661,8 @@
  },
  {
   "file": "server/engine-native-install.ts",
-  "function": "extractTarPackage",
-  "callee": "open",
-  "root": "data-dir",
-  "count": 1
- },
- {
-  "file": "server/engine-native-install.ts",
   "function": "packageEntrypoint",
   "callee": "readFile",
-  "root": "data-dir",
-  "count": 1
- },
- {
-  "file": "server/engine-native-install.ts",
-  "function": "saveVerified",
-  "callee": "open",
   "root": "data-dir",
   "count": 1
  },
@@ -1981,10 +2674,10 @@
   "count": 1
  },
  {
-  "file": "server/engine-native-install.ts",
-  "function": "stageCodexNative",
-  "callee": "open",
-  "root": "data-dir",
+  "file": "server/engine-reply-check.ts",
+  "function": "savedAcl",
+  "callee": "readFileSync",
+  "root": "system-tool-output",
   "count": 1
  },
  {
@@ -2016,6 +2709,13 @@
   "count": 1
  },
  {
+  "file": "server/env-path.ts",
+  "function": "sweepKeptCopies",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
   "file": "server/feedback-relay.ts",
   "function": "feedbackInstallId",
   "callee": "readFileSync",
@@ -2025,6 +2725,13 @@
  {
   "file": "server/flux-composio-dev-token.ts",
   "function": "readDevFluxTokenDocument",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/flux-composio-dev-token.ts",
+  "function": "readDurableDevDocument",
   "callee": "readFileSync",
   "root": "data-dir",
   "count": 1
@@ -2051,6 +2758,20 @@
   "count": 1
  },
  {
+  "file": "server/flux-engine-reach.ts",
+  "function": "configFilesReach",
+  "callee": "readFileSync",
+  "root": "engine-home",
+  "count": 1
+ },
+ {
+  "file": "server/flux-model-access.ts",
+  "function": "fluxModelAccessStore",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
   "file": "server/folder-trust-seed.ts",
   "function": "gitBelow",
   "callee": "opendir",
@@ -2059,44 +2780,16 @@
  },
  {
   "file": "server/folder-trust-seed.ts",
-  "function": "writeFuigoSeed",
+  "function": "writeFuigoSeedDurable",
   "callee": "openSync",
-  "root": "engine-home",
+  "root": "workspace",
   "count": 1
  },
  {
-  "file": "server/flux-engine-reach.ts",
-  "function": "configFilesReach",
-  "callee": "readFileSync",
-  "root": "engine-home",
-  "count": 1
- },
- {
-  "file": "server/folder-trust.ts",
-  "function": "gitCoreConfig",
-  "callee": "readFileSync",
-  "root": "config",
-  "count": 1
- },
- {
-  "file": "server/folder-trust.ts",
-  "function": "linkedWorktreeMainRoot",
-  "callee": "readFileSync",
-  "root": "config",
-  "count": 2
- },
- {
-  "file": "server/folder-trust.ts",
-  "function": "readUpstreamTrustedFolders",
-  "callee": "readFileSync",
-  "root": "config",
-  "count": 1
- },
- {
-  "file": "server/folder-trust.ts",
-  "function": "readUpstreamTrustFile",
-  "callee": "readFileSync",
-  "root": "config",
+  "file": "server/folder-trust-upstream-cache.ts",
+  "function": "upstreamTrustForTurn",
+  "callee": "readFile",
+  "root": "workspace",
   "count": 1
  },
  {
@@ -2185,24 +2878,10 @@
  },
  {
   "file": "server/harness/event-log.ts",
-  "function": "queueSessionCopy",
-  "callee": "open",
-  "root": "data-dir",
-  "count": 1
- },
- {
-  "file": "server/harness/event-log.ts",
   "function": "readTo",
   "callee": "FileHandle.read",
   "root": "data-dir",
   "count": 1
- },
- {
-  "file": "server/harness/event-log.ts",
-  "function": "rewriteStreamed",
-  "callee": "open",
-  "root": "data-dir",
-  "count": 2
  },
  {
   "file": "server/harness/event-log.ts",
@@ -2216,20 +2895,6 @@
   "function": "rewriteStreamed",
   "callee": "readSync",
   "root": "data-dir",
-  "count": 1
- },
- {
-  "file": "server/harness/event-log.ts",
-  "function": "threadSessionLines",
-  "callee": "open",
-  "root": "data-dir",
-  "count": 2
- },
- {
-  "file": "server/health/publisher.ts",
-  "function": "append",
-  "callee": "open",
-  "root": "health",
   "count": 1
  },
  {
@@ -2289,143 +2954,87 @@
   "count": 1
  },
  {
-  "file": "server/highlevel/anchored-read.ts",
-  "function": "readAnchoredFile",
+  "file": "server/home-events.ts",
+  "function": "compact",
   "callee": "openSync",
-  "root": "workspace",
-  "count": 2
+  "root": "data-dir",
+  "count": 1
  },
  {
-  "file": "server/highlevel/anchored-read.ts",
-  "function": "readAnchoredFile",
+  "file": "server/home-events.ts",
+  "function": "firstStuckAt",
+  "callee": "openSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/home-events.ts",
+  "function": "firstStuckAt",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/home-events.ts",
+  "function": "loadHomeEventsOutbox",
+  "callee": "openSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/home-events.ts",
+  "function": "loadHomeEventsOutbox",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/home-events.ts",
+  "function": "noteRestoreStuck",
+  "callee": "openSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/home-events.ts",
+  "function": "openOutbox",
+  "callee": "openSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/home-events.ts",
+  "function": "readAckText",
+  "callee": "openSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/home-events.ts",
+  "function": "readAckText",
   "callee": "readSync",
-  "root": "workspace",
+  "root": "data-dir",
   "count": 1
  },
  {
-  "file": "server/highlevel/approval-idempotency.ts",
-  "function": "#publish",
+  "file": "server/home-events.ts",
+  "function": "readStuckMarker",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/home-events.ts",
+  "function": "relinkOutbox",
   "callee": "openSync",
   "root": "data-dir",
   "count": 1
  },
  {
-  "file": "server/highlevel/approval-idempotency.ts",
-  "function": "#read",
-  "callee": "readFileSync",
-  "root": "data-dir",
-  "count": 1
- },
- {
-  "file": "server/highlevel/approval-journal-storage.ts",
-  "function": "assertJournalStorage",
-  "callee": "readFileSync",
-  "root": "kernel-settings",
-  "count": 1
- },
- {
-  "file": "server/highlevel/approval-journal-storage.ts",
-  "function": "syncJournalDirectory",
+  "file": "server/home-events.ts",
+  "function": "spoolHomeEvent",
   "callee": "openSync",
   "root": "data-dir",
-  "count": 1
- },
- {
-  "file": "server/highlevel/approval-journal-storage.ts",
-  "function": "syncJournalEntry",
-  "callee": "openSync",
-  "root": "data-dir",
-  "count": 1
- },
- {
-  "file": "server/highlevel/journal-file.ts",
-  "function": "#append",
-  "callee": "openSync",
-  "root": "data-dir",
-  "count": 1
- },
- {
-  "file": "server/highlevel/journal-file.ts",
-  "function": "#compactIfLong",
-  "callee": "openSync",
-  "root": "data-dir",
-  "count": 1
- },
- {
-  "file": "server/highlevel/journal-file.ts",
-  "function": "FileActionJournal",
-  "callee": "readFileSync",
-  "root": "data-dir",
-  "count": 1
- },
- {
-  "file": "server/highlevel/opportunity-recovery-plan.ts",
-  "function": "loadOpportunityPlan",
-  "callee": "readFileSync",
-  "root": "data-dir",
-  "count": 1
- },
- {
-  "file": "server/highlevel/opportunity-recovery-plan.ts",
-  "function": "saveOpportunityPlan",
-  "callee": "openSync",
-  "root": "data-dir",
-  "count": 1
- },
- {
-  "file": "server/highlevel/opportunity-recovery-plan.ts",
-  "function": "saveOpportunityPlan",
-  "callee": "readFileSync",
-  "root": "data-dir",
-  "count": 1
- },
- {
-  "file": "server/highlevel/private-token.ts",
-  "function": "stored",
-  "callee": "readFileSync",
-  "root": "data-dir",
-  "count": 1
- },
- {
-  "file": "server/highlevel/rpc-approval-replay.ts",
-  "function": "bindRpc",
-  "callee": "openSync",
-  "root": "data-dir",
-  "count": 2
- },
- {
-  "file": "server/highlevel/rpc-approval-replay.ts",
-  "function": "getRpc",
-  "callee": "readFileSync",
-  "root": "data-dir",
-  "count": 1
- },
- {
-  "file": "server/highlevel/testing/calendar-crash-worker.ts",
-  "function": "<module>",
-  "callee": "readFileSync",
-  "root": "test-harness",
-  "count": 1
- },
- {
-  "file": "server/highlevel/testing/calendar-management-crash-worker.ts",
-  "function": "<module>",
-  "callee": "readFileSync",
-  "root": "test-harness",
-  "count": 1
- },
- {
-  "file": "server/highlevel/testing/contact-crash-worker.ts",
-  "function": "<module>",
-  "callee": "readFileSync",
-  "root": "test-harness",
-  "count": 2
- },
- {
-  "file": "server/highlevel/testing/opportunity-crash-worker.ts",
-  "function": "<module>",
-  "callee": "readFileSync",
-  "root": "test-harness",
   "count": 1
  },
  {
@@ -2469,6 +3078,48 @@
   "callee": "readSync",
   "root": "app-resources",
   "count": 2
+ },
+ {
+  "file": "server/host/custody.ts",
+  "function": "appendCustodyRecord",
+  "callee": "openSync",
+  "root": "cloud-home",
+  "count": 1
+ },
+ {
+  "file": "server/host/custody.ts",
+  "function": "fsyncDir",
+  "callee": "openSync",
+  "root": "cloud-home",
+  "count": 1
+ },
+ {
+  "file": "server/host/custody.ts",
+  "function": "groupStatState",
+  "callee": "readFileSync",
+  "root": "kernel-settings",
+  "count": 1
+ },
+ {
+  "file": "server/host/custody.ts",
+  "function": "kernelBootId",
+  "callee": "readFileSync",
+  "root": "kernel-settings",
+  "count": 1
+ },
+ {
+  "file": "server/host/custody.ts",
+  "function": "readCustodyRecords",
+  "callee": "readFileSync",
+  "root": "cloud-home",
+  "count": 1
+ },
+ {
+  "file": "server/host/custody.ts",
+  "function": "reapCustody",
+  "callee": "openSync",
+  "root": "cloud-home",
+  "count": 1
  },
  {
   "file": "server/house-rules.ts",
@@ -2528,6 +3179,20 @@
  },
  {
   "file": "server/index.ts",
+  "function": "<module>",
+  "callee": "readFileSync",
+  "root": "config",
+  "count": 1
+ },
+ {
+  "file": "server/index.ts",
+  "function": "<module>",
+  "callee": "readSync",
+  "root": "config",
+  "count": 1
+ },
+ {
+  "file": "server/index.ts",
   "function": "addSkill",
   "callee": "readFileSync",
   "root": "skills",
@@ -2543,6 +3208,13 @@
  {
   "file": "server/index.ts",
   "function": "packageImportAtomicCommit",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/index.ts",
+  "function": "readDayWatchState",
   "callee": "readFileSync",
   "root": "data-dir",
   "count": 1
@@ -2737,6 +3409,13 @@
   "count": 1
  },
  {
+  "file": "server/installation-decision-downgrade.ts",
+  "function": "flush",
+  "callee": "openSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
   "file": "server/installation-encrypted-backup.ts",
   "function": "execute",
   "callee": "openSync",
@@ -2751,6 +3430,13 @@
   "count": 1
  },
  {
+  "file": "server/installation-encrypted-backup.ts",
+  "function": "inspectEncryptedInstallationBackup",
+  "callee": "createReadStream",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
   "file": "server/installation-fidelity-snapshot.ts",
   "function": "inventoryFidelity",
   "callee": "createReadStream",
@@ -2787,10 +3473,17 @@
  },
  {
   "file": "server/installation-memory-downgrade.ts",
+  "function": "clearRetainedContext",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/installation-memory-downgrade.ts",
   "function": "preservePhoneCallsForDowngrade",
   "callee": "openSync",
   "root": "data-dir-parent",
-  "count": 2
+  "count": 1
  },
  {
   "file": "server/installation-memory-downgrade.ts",
@@ -2802,13 +3495,6 @@
  {
   "file": "server/installation-memory-downgrade.ts",
   "function": "resetRetainedSessionCursors",
-  "callee": "readFileSync",
-  "root": "data-dir",
-  "count": 1
- },
- {
-  "file": "server/installation-restore-preparation.ts",
-  "function": "read",
   "callee": "readFileSync",
   "root": "data-dir",
   "count": 1
@@ -2853,14 +3539,14 @@
   "function": "copy",
   "callee": "openSync",
   "root": "data-dir",
-  "count": 2
+  "count": 3
  },
  {
   "file": "server/installation-state-snapshot.ts",
   "function": "copy",
   "callee": "readFileSync",
   "root": "data-dir",
-  "count": 1
+  "count": 2
  },
  {
   "file": "server/installation-state-snapshot.ts",
@@ -2893,22 +3579,8 @@
  {
   "file": "server/io-written.ts",
   "function": "header",
-  "callee": "openSync",
-  "root": "data-dir",
-  "count": 1
- },
- {
-  "file": "server/io-written.ts",
-  "function": "header",
   "callee": "readSync",
   "root": "data-dir",
-  "count": 1
- },
- {
-  "file": "server/io-written.ts",
-  "function": "read",
-  "callee": "openSync",
-  "root": "memory",
   "count": 1
  },
  {
@@ -2917,12 +3589,47 @@
   "callee": "readSync",
   "root": "memory",
   "count": 1
+ },
+ {
+  "file": "server/io-written.ts",
+  "function": "readShmHeader",
+  "callee": "readSync",
+  "root": "memory",
+  "count": 1
+ },
+ {
+  "file": "server/io-written.ts",
+  "function": "shmDescriptor",
+  "callee": "openSync",
+  "root": "memory",
+  "count": 2
  },
  {
   "file": "server/job-launcher.ts",
   "function": "readExact",
   "callee": "readSync",
   "root": "engine-home",
+  "count": 1
+ },
+ {
+  "file": "server/library-proposals.ts",
+  "function": "applyOnce",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/library-proposals.ts",
+  "function": "read",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/limit-failovers.ts",
+  "function": "db",
+  "callee": "readFileSync",
+  "root": "data-dir",
   "count": 1
  },
  {
@@ -2954,11 +3661,46 @@
   "count": 1
  },
  {
+  "file": "server/local-computer.ts",
+  "function": "readCuaPendingGrant",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
   "file": "server/local-servers.ts",
   "function": "readJson",
   "callee": "readFileSync",
   "root": "data-dir",
   "count": 1
+ },
+ {
+  "file": "server/mailbox/testing/account-fixture.ts",
+  "function": "identity",
+  "callee": "readFileSync",
+  "root": "test-harness",
+  "count": 2
+ },
+ {
+  "file": "server/mailbox/testing/mail-server.ts",
+  "function": "certificates",
+  "callee": "readFileSync",
+  "root": "test-harness",
+  "count": 3
+ },
+ {
+  "file": "server/mailbox/testing/mail-server.ts",
+  "function": "launch",
+  "callee": "openSync",
+  "root": "test-harness",
+  "count": 1
+ },
+ {
+  "file": "server/mailbox/testing/mail-server.ts",
+  "function": "startMailServer",
+  "callee": "readFileSync",
+  "root": "test-harness",
+  "count": 2
  },
  {
   "file": "server/mcp-access.ts",
@@ -2997,17 +3739,38 @@
  },
  {
   "file": "server/media-assets.ts",
-  "function": "openPinned",
-  "callee": "open",
-  "root": "workspace",
-  "count": 1
- },
- {
-  "file": "server/media-assets.ts",
   "function": "readAt",
   "callee": "FileHandle.read",
   "root": "workspace",
   "count": 1
+ },
+ {
+  "file": "server/memcore/membench/hard-gate.ts",
+  "function": "loadFixture",
+  "callee": "readFileSync",
+  "root": "test-harness",
+  "count": 1
+ },
+ {
+  "file": "server/memcore/re-upgrade.ts",
+  "function": "cleanNotebook",
+  "callee": "readFileSync",
+  "root": "workspace",
+  "count": 1
+ },
+ {
+  "file": "server/memcore/re-upgrade.ts",
+  "function": "readStepBackNotebooks",
+  "callee": "readFileSync",
+  "root": "workspace",
+  "count": 1
+ },
+ {
+  "file": "server/memcore/step-back.ts",
+  "function": "stepBackMemcoreTo1024",
+  "callee": "readFileSync",
+  "root": "workspace",
+  "count": 2
  },
  {
   "file": "server/memory/app-version.ts",
@@ -3049,6 +3812,20 @@
   "function": "purgeLearningLocalBot",
   "callee": "readFileSync",
   "root": "memory",
+  "count": 1
+ },
+ {
+  "file": "server/memory/field-replay/harness.ts",
+  "function": "tool",
+  "callee": "readFileSync",
+  "root": "test-harness",
+  "count": 1
+ },
+ {
+  "file": "server/memory/field-replay/surface.ts",
+  "function": "journal",
+  "callee": "readFileSync",
+  "root": "test-harness",
   "count": 1
  },
  {
@@ -3136,11 +3913,95 @@
   "count": 1
  },
  {
+  "file": "server/memory/ml-pair-corpus.ts",
+  "function": "mlPairCorpus",
+  "callee": "readFileSync",
+  "root": "test-harness",
+  "count": 1
+ },
+ {
+  "file": "server/memory/ml-pair-corpus.ts",
+  "function": "mlPairRuntime",
+  "callee": "readFileSync",
+  "root": "test-harness",
+  "count": 2
+ },
+ {
   "file": "server/memory/model-adoption.ts",
   "function": "readMarker",
   "callee": "readFileSync",
   "root": "memory",
   "count": 1
+ },
+ {
+  "file": "server/memory/open-set-aside.ts",
+  "function": "copyOne",
+  "callee": "openSync",
+  "root": "memory",
+  "count": 2
+ },
+ {
+  "file": "server/memory/open-set-aside.ts",
+  "function": "copyOne",
+  "callee": "readSync",
+  "root": "memory",
+  "count": 1
+ },
+ {
+  "file": "server/memory/open-set-aside.ts",
+  "function": "flushFile",
+  "callee": "openSync",
+  "root": "memory",
+  "count": 1
+ },
+ {
+  "file": "server/memory/open-set-aside.ts",
+  "function": "flushFolder",
+  "callee": "openSync",
+  "root": "memory",
+  "count": 1
+ },
+ {
+  "file": "server/memory/open-set-aside.ts",
+  "function": "putBackAside",
+  "callee": "readFileSync",
+  "root": "memory",
+  "count": 1
+ },
+ {
+  "file": "server/memory/open-set-aside.ts",
+  "function": "readRescueMarker",
+  "callee": "readFileSync",
+  "root": "memory",
+  "count": 1
+ },
+ {
+  "file": "server/memory/open-set-aside.ts",
+  "function": "rescueCopyOnce",
+  "callee": "openSync",
+  "root": "memory",
+  "count": 1
+ },
+ {
+  "file": "server/memory/open-set-aside.ts",
+  "function": "rescueHash",
+  "callee": "openSync",
+  "root": "memory",
+  "count": 1
+ },
+ {
+  "file": "server/memory/open-set-aside.ts",
+  "function": "rescueHash",
+  "callee": "readSync",
+  "root": "memory",
+  "count": 1
+ },
+ {
+  "file": "server/memory/open-set-aside.ts",
+  "function": "writeRescueMarker",
+  "callee": "openSync",
+  "root": "memory",
+  "count": 2
  },
  {
   "file": "server/memory/pip-reaper.ts",
@@ -3172,13 +4033,6 @@
  },
  {
   "file": "server/memory/revoke-budget.ts",
-  "function": "threadWriteBlocks",
-  "callee": "readFileSync",
-  "root": "kernel-settings",
-  "count": 1
- },
- {
-  "file": "server/memory/revoke-budget.ts",
   "function": "walIndexMark",
   "callee": "openSync",
   "root": "memory",
@@ -3206,10 +4060,24 @@
   "count": 1
  },
  {
-  "file": "server/memory/settings.ts",
-  "function": "downloadModel",
-  "callee": "open",
+  "file": "server/memory/selfheal-1021.ts",
+  "function": "readObject",
+  "callee": "readFileSync",
   "root": "memory",
+  "count": 1
+ },
+ {
+  "file": "server/memory/service-approval.ts",
+  "function": "MemoryApprovalQueue",
+  "callee": "readFileSync",
+  "root": "memory",
+  "count": 1
+ },
+ {
+  "file": "server/memory/session-collector-matrix.ts",
+  "function": "snapshot",
+  "callee": "readFileSync",
+  "root": "test-harness",
   "count": 1
  },
  {
@@ -3235,14 +4103,14 @@
  },
  {
   "file": "server/memory/testing/b34-adapter-harness.ts",
-  "function": "resolveTaskPinRevision",
+  "function": "history",
   "callee": "readFileSync",
   "root": "test-harness",
   "count": 1
  },
  {
   "file": "server/memory/testing/b34-adapter-harness.ts",
-  "function": "send",
+  "function": "resolveTaskPinRevision",
   "callee": "readFileSync",
   "root": "test-harness",
   "count": 1
@@ -3276,6 +4144,20 @@
   "count": 1
  },
  {
+  "file": "server/memory/testing/b34-extractor-adapter.ts",
+  "function": "idleScans",
+  "callee": "readFileSync",
+  "root": "test-harness",
+  "count": 1
+ },
+ {
+  "file": "server/memory/testing/b34-extractor-adapter.ts",
+  "function": "sourceRuns",
+  "callee": "readFileSync",
+  "root": "test-harness",
+  "count": 1
+ },
+ {
   "file": "server/memory/testing/b34-scripted-extractor.ts",
   "function": "install",
   "callee": "readFileSync",
@@ -3285,6 +4167,76 @@
  {
   "file": "server/memory/testing/b34-scripted-extractor.ts",
   "function": "readB34ExtractorLedger",
+  "callee": "readFileSync",
+  "root": "test-harness",
+  "count": 1
+ },
+ {
+  "file": "server/memory/testing/commit-site-harness.ts",
+  "function": "<module>",
+  "callee": "readFileSync",
+  "root": "test-harness",
+  "count": 1
+ },
+ {
+  "file": "server/memory/testing/commit-site-scan.ts",
+  "function": "mutateSite",
+  "callee": "readFileSync",
+  "root": "test-harness",
+  "count": 1
+ },
+ {
+  "file": "server/memory/testing/commit-site-scan.ts",
+  "function": "scanBypassForms",
+  "callee": "readFileSync",
+  "root": "test-harness",
+  "count": 1
+ },
+ {
+  "file": "server/memory/testing/commit-site-scan.ts",
+  "function": "scanFile",
+  "callee": "readFileSync",
+  "root": "test-harness",
+  "count": 1
+ },
+ {
+  "file": "server/memory/testing/field-tool-mailbox.ts",
+  "function": "serveToolMailbox",
+  "callee": "readFileSync",
+  "root": "test-harness",
+  "count": 1
+ },
+ {
+  "file": "server/memory/testing/killsuite-plan.ts",
+  "function": "designRows",
+  "callee": "readFileSync",
+  "root": "test-harness",
+  "count": 1
+ },
+ {
+  "file": "server/memory/testing/m300-purge-child.ts",
+  "function": "stop",
+  "callee": "readFileSync",
+  "root": "test-harness",
+  "count": 1
+ },
+ {
+  "file": "server/memory/testing/memv2-kill-child.ts",
+  "function": "<module>",
+  "callee": "readSync",
+  "root": "test-harness",
+  "count": 1
+ },
+ {
+  "file": "server/memory/testing/memv2-psuite-kill.ts",
+  "function": "importNow",
+  "callee": "readFileSync",
+  "root": "test-harness",
+  "count": 1
+ },
+ {
+  "file": "server/memory/testing/replay-session-corpus.ts",
+  "function": "corpusHeader",
   "callee": "readFileSync",
   "root": "test-harness",
   "count": 1
@@ -3325,6 +4277,34 @@
   "count": 1
  },
  {
+  "file": "server/memory/testing/schema-1.0.25.ts",
+  "function": "flushFile",
+  "callee": "openSync",
+  "root": "test-harness",
+  "count": 1
+ },
+ {
+  "file": "server/memory/testing/schema-1.0.25.ts",
+  "function": "flushFolder",
+  "callee": "openSync",
+  "root": "test-harness",
+  "count": 1
+ },
+ {
+  "file": "server/memory/testing/site-drivers/g7.ts",
+  "function": "setup",
+  "callee": "openSync",
+  "root": "test-harness",
+  "count": 1
+ },
+ {
+  "file": "server/memory/testing/wal-crash-child.ts",
+  "function": "spill",
+  "callee": "openSync",
+  "root": "test-harness",
+  "count": 1
+ },
+ {
   "file": "server/memory/upgrade-overall.ts",
   "function": "readOverallFloor",
   "callee": "readFileSync",
@@ -3333,8 +4313,29 @@
  },
  {
   "file": "server/memory/worker-controller.ts",
-  "function": "onWorkerMessage",
+  "function": "modelManifest",
   "callee": "readFileSync",
+  "root": "app-bundle",
+  "count": 1
+ },
+ {
+  "file": "server/memory/worker-controller.ts",
+  "function": "sampleExitDisk",
+  "callee": "readFileSync",
+  "root": "memory",
+  "count": 1
+ },
+ {
+  "file": "server/memory/worker-controller.ts",
+  "function": "startHoldsReader",
+  "callee": "openSync",
+  "root": "memory",
+  "count": 1
+ },
+ {
+  "file": "server/memory/worker-controller.ts",
+  "function": "startHoldsReader",
+  "callee": "readSync",
   "root": "memory",
   "count": 1
  },
@@ -3346,16 +4347,44 @@
   "count": 1
  },
  {
+  "file": "server/meter-copy-cleanup.ts",
+  "function": "readMarker",
+  "callee": "openSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/meter-copy-cleanup.ts",
+  "function": "readMarker",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/meter-copy-cleanup.ts",
+  "function": "writeCopyMarker",
+  "callee": "openSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/model-signin.ts",
+  "function": "ModelSignIns",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
   "file": "server/move-in-found.ts",
   "function": "read",
-  "callee": "openSync",
+  "callee": "FileHandle.read",
   "root": "home-downloads-grok-exports",
   "count": 1
  },
  {
   "file": "server/move-in-found.ts",
   "function": "read",
-  "callee": "readFileSync",
+  "callee": "open",
   "root": "home-downloads-grok-exports",
   "count": 1
  },
@@ -3390,6 +4419,27 @@
  {
   "file": "server/news-signup.ts",
   "function": "read",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/no-limits-database-input.ts",
+  "function": "currentDatabaseInputs",
+  "callee": "openSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/no-limits-database-input.ts",
+  "function": "currentDatabaseInputs",
+  "callee": "readSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/no-limits-review.ts",
+  "function": "recoverNoLimitsMove",
   "callee": "readFileSync",
   "root": "data-dir",
   "count": 1
@@ -3451,6 +4501,13 @@
   "count": 1
  },
  {
+  "file": "server/owed-reboot.ts",
+  "function": "prepareRebootRelease",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
   "file": "server/owner-prefs.ts",
   "function": "readOwnerPrefs",
   "callee": "readFileSync",
@@ -3460,6 +4517,13 @@
  {
   "file": "server/owner-prefs.ts",
   "function": "writeOwnerPrefs",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/owner-time-zone.ts",
+  "function": "savedOwnerTimeZone",
   "callee": "readFileSync",
   "root": "data-dir",
   "count": 1
@@ -3500,16 +4564,23 @@
   "count": 2
  },
  {
-  "file": "server/pending-delegations-schema.ts",
-  "function": "importLegacyDelegations",
+  "file": "server/pay-card.ts",
+  "function": "PayCardStore",
   "callee": "readFileSync",
   "root": "data-dir",
   "count": 1
  },
  {
-  "file": "server/pending-delegations-schema.ts",
-  "function": "syncDirectory",
+  "file": "server/pay-card.ts",
+  "function": "persist",
   "callee": "openSync",
+  "root": "data-dir",
+  "count": 2
+ },
+ {
+  "file": "server/pending-delegations-schema.ts",
+  "function": "importLegacyDelegations",
+  "callee": "readFileSync",
   "root": "data-dir",
   "count": 1
  },
@@ -3535,6 +4606,20 @@
   "count": 1
  },
  {
+  "file": "server/pi-root-inventory.ts",
+  "function": "revokeInventory",
+  "callee": "openSync",
+  "root": "engine-home",
+  "count": 1
+ },
+ {
+  "file": "server/pi-root-inventory.ts",
+  "function": "revokeInventory",
+  "callee": "readSync",
+  "root": "engine-home",
+  "count": 1
+ },
+ {
   "file": "server/pid1-reaper-check.ts",
   "function": "readPid1Comm",
   "callee": "readFileSync",
@@ -3556,10 +4641,45 @@
   "count": 1
  },
  {
+  "file": "server/project-export-folder.ts",
+  "function": "removeInterrupted",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/project-export-folder.ts",
+  "function": "writeNew",
+  "callee": "openSync",
+  "root": "workspace",
+  "count": 1
+ },
+ {
   "file": "server/project-export.ts",
   "function": "exportProjectBrief",
   "callee": "openSync",
   "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/project-forget.ts",
+  "function": "readProjectForgetCutFile",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/project-memory-drop.ts",
+  "function": "readDroppedPath",
+  "callee": "openSync",
+  "root": "workspace",
+  "count": 1
+ },
+ {
+  "file": "server/project-memory-drop.ts",
+  "function": "readDroppedPath",
+  "callee": "readSync",
+  "root": "workspace",
   "count": 1
  },
  {
@@ -3570,8 +4690,50 @@
   "count": 1
  },
  {
+  "file": "server/project-old-files.ts",
+  "function": "appendLaterNotes",
+  "callee": "FileHandle.readFile",
+  "root": "workspace",
+  "count": 1
+ },
+ {
+  "file": "server/project-old-files.ts",
+  "function": "appendLaterNotes",
+  "callee": "open",
+  "root": "workspace",
+  "count": 1
+ },
+ {
+  "file": "server/project-old-files.ts",
+  "function": "place",
+  "callee": "readFile",
+  "root": "workspace",
+  "count": 2
+ },
+ {
+  "file": "server/project-old-files.ts",
+  "function": "publish",
+  "callee": "open",
+  "root": "workspace",
+  "count": 1
+ },
+ {
   "file": "server/project-scout.ts",
   "function": "readText",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/project-sources.ts",
+  "function": "writeProjectFile",
+  "callee": "openSync",
+  "root": "workspace",
+  "count": 1
+ },
+ {
+  "file": "server/project-updates.ts",
+  "function": "readProjectUpdates",
   "callee": "readFileSync",
   "root": "data-dir",
   "count": 1
@@ -3593,6 +4755,13 @@
  {
   "file": "server/provider-connections.ts",
   "function": "readCache",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/provider-routing.ts",
+  "function": "applyProviderRoute",
   "callee": "readFileSync",
   "root": "data-dir",
   "count": 1
@@ -3633,9 +4802,86 @@
   "count": 1
  },
  {
-  "file": "server/routine-runs-journal.ts",
-  "function": "append",
+  "file": "server/read-only-start.ts",
+  "function": "ensureReserve",
   "callee": "openSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/redact-cost-search-lib.ts",
+  "function": "costRecord",
+  "callee": "readFileSync",
+  "root": "test-harness",
+  "count": 1
+ },
+ {
+  "file": "server/redact-cost-search-lib.ts",
+  "function": "costSearch",
+  "callee": "readFileSync",
+  "root": "test-harness",
+  "count": 1
+ },
+ {
+  "file": "server/remote-control.ts",
+  "function": "preservedCopy",
+  "callee": "readFileSync",
+  "root": "data-dir-parent",
+  "count": 1
+ },
+ {
+  "file": "server/remote-control.ts",
+  "function": "RemoteControl",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/restore-owner-state.ts",
+  "function": "readBoxState",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/restore-prep-core.ts",
+  "function": "readRestoreJson",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/routine-runs-journal.ts",
+  "function": "compactFile",
+  "callee": "openSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/routine-runs-journal.ts",
+  "function": "compact",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/routine-runs-journal.ts",
+  "function": "ensureBaseline",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/routine-runs-journal.ts",
+  "function": "establishBaseline",
+  "callee": "openSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/routine-runs-journal.ts",
+  "function": "establishBaseline",
+  "callee": "readFileSync",
   "root": "data-dir",
   "count": 1
  },
@@ -3662,14 +4908,21 @@
  },
  {
   "file": "server/routine-runs-journal.ts",
-  "function": "readRoutineRuns",
+  "function": "proposalReceiptProjection",
   "callee": "readFileSync",
   "root": "data-dir",
   "count": 1
  },
  {
   "file": "server/routine-runs-journal.ts",
-  "function": "readRoutineStates",
+  "function": "readJournal",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/routine-runs-journal.ts",
+  "function": "readRoutineRequestReceipts",
   "callee": "readFileSync",
   "root": "data-dir",
   "count": 1
@@ -3683,7 +4936,7 @@
  },
  {
   "file": "server/routine-runs-journal.ts",
-  "function": "sync",
+  "function": "writeAppends",
   "callee": "openSync",
   "root": "data-dir",
   "count": 1
@@ -3731,10 +4984,31 @@
   "count": 1
  },
  {
+  "file": "server/send-attempt-compat.ts",
+  "function": "clearRetainedContextForAmbiguousAttempts",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/send-attempt-compat.ts",
+  "function": "importSendAttemptCompat",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
   "file": "server/sentinel/delivery.ts",
   "function": "read",
   "callee": "readFileSync",
   "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/sentinel/file-receipts.ts",
+  "function": "identity",
+  "callee": "readFileSync",
+  "root": "sentinel-output",
   "count": 1
  },
  {
@@ -3808,6 +5082,48 @@
   "count": 1
  },
  {
+  "file": "server/sentinel/win-acl.ts",
+  "function": "windowsDirectoryInheritCheck",
+  "callee": "readFileSync",
+  "root": "system-tool-output",
+  "count": 1
+ },
+ {
+  "file": "server/session-proof-world.ts",
+  "function": "launchFixture",
+  "callee": "readFileSync",
+  "root": "test-harness",
+  "count": 1
+ },
+ {
+  "file": "server/session-proof-world.ts",
+  "function": "log",
+  "callee": "readFileSync",
+  "root": "test-harness",
+  "count": 1
+ },
+ {
+  "file": "server/session-proof-world.ts",
+  "function": "proofWorld",
+  "callee": "readFileSync",
+  "root": "test-harness",
+  "count": 1
+ },
+ {
+  "file": "server/session-proof-world.ts",
+  "function": "rpc",
+  "callee": "readFileSync",
+  "root": "test-harness",
+  "count": 1
+ },
+ {
+  "file": "server/settings/journal.ts",
+  "function": "load",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
   "file": "server/settle-copy.ts",
   "function": "scratchIsStale",
   "callee": "readFileSync",
@@ -3843,6 +5159,27 @@
   "count": 1
  },
  {
+  "file": "server/shell-proof.ts",
+  "function": "readClaudeExecProof",
+  "callee": "readFileSync",
+  "root": "engine-home",
+  "count": 1
+ },
+ {
+  "file": "server/shell-proof.ts",
+  "function": "readFlagHead",
+  "callee": "openSync",
+  "root": "engine-home",
+  "count": 1
+ },
+ {
+  "file": "server/shell-proof.ts",
+  "function": "readFlagHead",
+  "callee": "readSync",
+  "root": "engine-home",
+  "count": 1
+ },
+ {
   "file": "server/sidebar-order.ts",
   "function": "read",
   "callee": "readFileSync",
@@ -3854,11 +5191,25 @@
   "function": "getCollectionSkill",
   "callee": "readFileSync",
   "root": "data-dir",
-  "count": 1
+  "count": 2
  },
  {
   "file": "server/skill-collection.ts",
   "function": "readRecords",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/skill-every-bot.ts",
+  "function": "readEveryBotMarks",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/skill-library.ts",
+  "function": "liveUserScopes",
   "callee": "readFileSync",
   "root": "data-dir",
   "count": 1
@@ -3875,6 +5226,20 @@
   "function": "readManifest",
   "callee": "readFileSync",
   "root": "data-dir",
+  "count": 2
+ },
+ {
+  "file": "server/skill-switch-bounds.ts",
+  "function": "readSwitchFile",
+  "callee": "openSync",
+  "root": "skills",
+  "count": 1
+ },
+ {
+  "file": "server/skill-switch-bounds.ts",
+  "function": "readSwitchFile",
+  "callee": "readSync",
+  "root": "skills",
   "count": 1
  },
  {
@@ -3886,9 +5251,37 @@
  },
  {
   "file": "server/skills-api.ts",
-  "function": "shippedVerdict",
+  "function": "shippedEntry",
   "callee": "readFileSync",
-  "root": "data-dir",
+  "root": "skills",
+  "count": 1
+ },
+ {
+  "file": "server/skills-api.ts",
+  "function": "shippedVersion",
+  "callee": "readFileSync",
+  "root": "skills",
+  "count": 1
+ },
+ {
+  "file": "server/skills-bulk.ts",
+  "function": "readBulkOp",
+  "callee": "readFileSync",
+  "root": "skills",
+  "count": 1
+ },
+ {
+  "file": "server/skills-taught.ts",
+  "function": "handleTaughtSkills",
+  "callee": "readFileSync",
+  "root": "skills",
+  "count": 1
+ },
+ {
+  "file": "server/skills-taught.ts",
+  "function": "listTaughtSkills",
+  "callee": "readFileSync",
+  "root": "skills",
   "count": 1
  },
  {
@@ -4004,6 +5397,20 @@
   "count": 1
  },
  {
+  "file": "server/skills.ts",
+  "function": "walk",
+  "callee": "readSync",
+  "root": "skills",
+  "count": 2
+ },
+ {
+  "file": "server/skills.ts",
+  "function": "withdrawRetiredLibrarySkills",
+  "callee": "readSync",
+  "root": "skills",
+  "count": 2
+ },
+ {
   "file": "server/starter-profiles.ts",
   "function": "starterProfileContents",
   "callee": "openSync",
@@ -4033,10 +5440,24 @@
  },
  {
   "file": "server/stop-line-state.ts",
+  "function": "gitDirsOf",
+  "callee": "readFileSync",
+  "root": "workspace",
+  "count": 2
+ },
+ {
+  "file": "server/stop-line-state.ts",
   "function": "githubRepoOf",
   "callee": "readFileSync",
   "root": "data-dir",
-  "count": 3
+  "count": 1
+ },
+ {
+  "file": "server/stop-line-state.ts",
+  "function": "gitPushFactsOf",
+  "callee": "readFileSync",
+  "root": "workspace",
+  "count": 2
  },
  {
   "file": "server/stop-line-state.ts",
@@ -4046,10 +5467,31 @@
   "count": 1
  },
  {
+  "file": "server/stop-line-state.ts",
+  "function": "remoteRefExists",
+  "callee": "readFileSync",
+  "root": "workspace",
+  "count": 1
+ },
+ {
+  "file": "server/stop-line-state.ts",
+  "function": "walk",
+  "callee": "readFileSync",
+  "root": "workspace",
+  "count": 1
+ },
+ {
   "file": "server/storage-attachments.ts",
   "function": "opendir",
   "callee": "opendir",
   "root": "attachments-listing-metadata",
+  "count": 1
+ },
+ {
+  "file": "server/store.ts",
+  "function": "groupsFileLists",
+  "callee": "readFileSync",
+  "root": "data-dir",
   "count": 1
  },
  {
@@ -4082,9 +5524,23 @@
  },
  {
   "file": "server/telegram-channel.ts",
+  "function": "retargetFile",
+  "callee": "readFileSync",
+  "root": "channel-state",
+  "count": 1
+ },
+ {
+  "file": "server/telegram-channel.ts",
   "function": "TelegramChannel",
   "callee": "readFileSync",
   "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/telegram-service.ts",
+  "function": "channelForPairing",
+  "callee": "readFileSync",
+  "root": "channel-state",
   "count": 1
  },
  {
@@ -4099,6 +5555,20 @@
   "function": "readTermsRecords",
   "callee": "readFileSync",
   "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/test-support/restore-path-scan.ts",
+  "function": "walk",
+  "callee": "readFileSync",
+  "root": "test-harness",
+  "count": 1
+ },
+ {
+  "file": "server/test-support/restore-vrel.ts",
+  "function": "realVRel",
+  "callee": "readFileSync",
+  "root": "test-harness",
   "count": 1
  },
  {
@@ -4120,6 +5590,20 @@
   "function": "readRecentLines",
   "callee": "readSync",
   "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/trust-fs.ts",
+  "function": "answerCall",
+  "callee": "readFile",
+  "root": "workspace",
+  "count": 1
+ },
+ {
+  "file": "server/trust-fs.ts",
+  "function": "readFileSync",
+  "callee": "readFileSync",
+  "root": "workspace",
   "count": 1
  },
  {
@@ -4166,6 +5650,13 @@
  },
  {
   "file": "server/wal-maintenance.ts",
+  "function": "indexFdFor",
+  "callee": "openSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/wal-maintenance.ts",
   "function": "readWalHeader",
   "callee": "openSync",
   "root": "data-dir",
@@ -4187,6 +5678,13 @@
  },
  {
   "file": "server/windows-backup-resources.ts",
+  "function": "assertSignedOriginal",
+  "callee": "readSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/windows-backup-resources.ts",
   "function": "hashDescriptor",
   "callee": "readSync",
   "root": "data-dir",
@@ -4197,6 +5695,41 @@
   "function": "observeWindowsBackupFile",
   "callee": "openSync",
   "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/windows-private-directory.ts",
+  "function": "readPending",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/wipe-guard/guard-file.ts",
+  "function": "writeGuardFile",
+  "callee": "openSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/wipe-guard/guard-file.ts",
+  "function": "writeGuardFile",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/wipe/script-bodies.ts",
+  "function": "readScriptBody",
+  "callee": "openSync",
+  "root": "app-bundle",
+  "count": 1
+ },
+ {
+  "file": "server/wipe/script-bodies.ts",
+  "function": "readScriptBody",
+  "callee": "readSync",
+  "root": "app-bundle",
   "count": 1
  },
  {
@@ -4271,7 +5804,7 @@
  },
  {
   "file": "server/workspace.ts",
-  "function": "readNotebookText",
+  "function": "readNotebookAt",
   "callee": "openSync",
   "root": "data-dir",
   "count": 1
