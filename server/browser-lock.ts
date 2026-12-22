@@ -36,6 +36,9 @@ export const BROWSER_REFUSALS = {
   // The engine stopped (often its idle exit) and could not start again in
   // time. Nothing about the page: the next call starts it again.
   browser_not_running: `Murage's browser is not running right now, so this step did not run. Your next browser call starts it again, so try the same step once more. If it still does not start, ask the owner to open your Browser panel and choose Restart browser. ${DO_NOT_ROUTE_AROUND}`,
+  // H02: the engine's launch itself failed (Chrome would not start). Said as that, never as "not running": trying again at once
+  // does not help, and the owner sees the same cause in the Browser panel.
+  browser_not_started: `Murage's browser could not start, so this step did not run. Trying again right away will not help. Tell the owner that Murage's browser could not start and ask them to open your Browser panel. ${DO_NOT_ROUTE_AROUND}`,
   browser_control_changed: "Browser control changed while this action ran, so its result was discarded. Take a fresh snapshot before you continue.",
   browser_not_authorized: "This turn can no longer use the browser.",
   // "Use my Chrome" (server/user-chrome.ts). Remote debugging off or Chrome

@@ -74,6 +74,11 @@ export class SessionModelControls {
     return option;
   }
 
+  /** The live thinking control of the selected model, as the session last reported it. */
+  variantOption(): ReturnType<typeof acpVariantOption> {
+    return this.input.variants ? acpVariantOption(this.input.state()) : undefined;
+  }
+
   /** A loaded currentValue is saved state, not evidence of the native default. */
   async resetVariant(request: Request, sessionId: string, timeoutMs: number): Promise<boolean> {
     if (!this.input.variants) return true;

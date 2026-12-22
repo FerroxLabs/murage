@@ -57,6 +57,25 @@ describe("CloudDoor", () => {
     expect(calls.bounced).toEqual([]);
   });
 
+  // idlecanon2 item 4: canonical (d) D1 changes this expectation; a restored bare /enter tab on day 31 no longer bounces.
+  it("D1 idle (idlecanon2 item 4): /enter with no ticket and a device the home calls idle never bounces; it shows the one button back", async () => {
+    const { env: e, calls } = env({ pathname: "/enter", ensureDevice: async () => ({ deviceId: "d1", publicKey: {} as CryptoKey }), refreshSession: async () => false, refreshRefusedIdle: () => true });
+    expect(await runDoor(e)).toEqual({ kind: "openFromSite", button: true });
+    expect(calls.bounced).toEqual([]);
+  });
+
+  it("D1 idle (cl-idlecanon1): an open page (\"/\") whose device the home calls idle never bounces; it shows the one button back", async () => {
+    const { env: e, calls } = env({ ensureDevice: async () => ({ deviceId: "d1", publicKey: {} as CryptoKey }), refreshSession: async () => false, refreshRefusedIdle: () => true });
+    expect(await runDoor(e)).toEqual({ kind: "openFromSite", button: true });
+    expect(calls.bounced).toEqual([]);
+  });
+
+  it("B3 idle: a ticket the home refuses as idle shows the emailed-code words, and nothing bounces", async () => {
+    const { env: e, calls } = env({ pathname: "/enter", hash: "#t=abc.def", enterWithTicket: async () => "idle" });
+    expect(await runDoor(e)).toEqual({ kind: "message", text: doorCopy.idle });
+    expect(calls.bounced).toEqual([]);
+  });
+
   it("/enter with a ticket clears it from the address bar first and never bounces", async () => {
     const { env: e, calls } = env({ pathname: "/enter", hash: "#t=abc.def" });
     expect(await runDoor(e)).toEqual({ kind: "app" });
@@ -147,5 +166,26 @@ describe("the opening screen", () => {
     const src = readFileSync(fileURLToPath(new URL("./Door.tsx", import.meta.url)), "utf8");
     expect(src).toContain("setTimeout(() => setSlow(true), STILL_OPENING_MS)");
     expect(src).toContain("clearTimeout(timer)");
+  });
+});
+
+describe("CloudDoorView Go press (Sean 2026-12-07: a press with no visible change gets pressed again)", () => {
+  const go = { kind: "openFromSite", button: true } as const;
+  it("while the press is handled the button is off, aria-busy and says Opening...", () => {
+    const html = renderToStaticMarkup(createElement(CloudDoorView, { state: go, onGo: () => undefined, going: true }));
+    expect(html).toMatch(/<button type="button"[^>]* disabled=""[^>]* aria-busy="true">Opening\.\.\.<\/button>/);
+    expect(html).not.toContain(doorCopy.goButton);
+    expect(html).not.toContain('role="alert"');
+  });
+
+  it("idle it is on with its own label; a failed press adds one plain line and the button is on again", () => {
+    const idle = renderToStaticMarkup(createElement(CloudDoorView, { state: go, onGo: () => undefined }));
+    expect(idle).toContain(`>${doorCopy.goButton}</button>`);
+    expect(idle).not.toContain('disabled=""');
+    expect(idle).not.toContain("aria-busy");
+    const failed = renderToStaticMarkup(createElement(CloudDoorView, { state: go, onGo: () => undefined, goFailed: true }));
+    expect(failed).not.toContain('disabled=""');
+    expect(failed.match(/role="alert"/g)?.length).toBe(1);
+    expect(failed).toContain(doorCopy.goFailed);
   });
 });

@@ -7,7 +7,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { CloudSessions } from "../cloud-sessions.ts";
 import { createCloudRequestAuth } from "../cloud-request-auth.ts";
 import { isOwnerBrowser } from "../cloud-request-identity.ts";
@@ -90,11 +90,11 @@ afterEach(async () => {
   for (const d of dbs) d.close(); for (const d of dirs) removeTempDirSync(d);
   servers = []; dbs = []; dirs = [];
 });
-async function home(opts: { unix?: boolean; now?: () => number; bound?: boolean } = {}) {
+async function home(opts: { unix?: boolean; now?: () => number; bound?: boolean; idleCode?: boolean; db?: DatabaseSync } = {}) {
   let t = 1_800_000_000_000, verifies = 0;
   const clock = opts.now ?? (() => t);
-  const db = new DatabaseSync(":memory:"); dbs.push(db);
-  const sessions = new CloudSessions(db, clock, origin);
+  const db = opts.db ?? new DatabaseSync(":memory:"); if (!opts.db) dbs.push(db);
+  const sessions = opts.idleCode === undefined ? new CloudSessions(db, clock, origin) : new CloudSessions(db, clock, origin, { idleCode: opts.idleCode });
   const proxy = opts.unix ? join(mkdtempSync(join(tmpdir(), "dr-")), "p.sock") : undefined;
   if (proxy) dirs.push(join(proxy, ".."));
   const auth = createCloudRequestAuth({ sessions, publicOrigin: origin, trustedProxy: proxy ? `unix:${proxy}` : undefined, bootstrapSecret: () => "x".repeat(32),
@@ -450,6 +450,15 @@ describe("a ticket browser is chat-level", () => {
 });
 
 describe("device management", () => {
+  it("idleflagon2 (Astra 1): the device list says idleCode true only with the home's idle code on; off, the answer has exactly the keys it had", async () => {
+    for (const idleCode of [undefined, false, true]) {
+      const h = await home(idleCode === undefined ? {} : { idleCode });
+      const listed = await management(h, "/api/cloud/devices/list");
+      expect(listed.status).toBe(200);
+      expect(Object.keys(listed.body), String(idleCode)).toEqual(idleCode ? ["devices", "fullScopeEver", "consumedHoldIds", "idleCode"] : ["devices", "fullScopeEver", "consumedHoldIds"]);
+      if (idleCode) expect(listed.body.idleCode).toBe(true);
+    }
+  });
   it("lists and revokes by the control plane's signed call, once per nonce, and only for the named operation", async () => {
     const h = await home(); const dev = mkDevice();
     const r = await h.call("POST", "/api/cloud/enter", enter(h.now(), dev).body);
@@ -699,5 +708,176 @@ describe("the remembered-owner factor", () => {
     const r2 = await h.call("POST", "/api/cloud/enter", enter(h.now(), dev, { proof: "email" }).body); // same key, new device, pre-revoke stepUpAt
     expect(r2.status).toBe(200);
     expect(h.sessions.device(r2.body.deviceId)!.factor).toBe(false);
+  });
+});
+
+describe("idle computer (DOOR-UX P3 item 3, MURAGE_DOOR_IDLE_CODE)", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const seen = (h: { sessions: CloudSessions }, id: string) => (h.sessions.db.prepare("SELECT lastSeenAt FROM cloud_devices WHERE id=?").get(id) as { lastSeenAt: number }).lastSeenAt;
+  const refreshAs = async (h: Awaited<ReturnType<typeof home>>, dev: Dev, id: string) => {
+    const ch = await h.call("POST", "/api/cloud/challenge", { deviceId: id }); const at = h.now() - 1000;
+    return h.call("POST", "/api/cloud/refresh", { deviceId: id, challenge: ch.body.challenge ?? "x", at, signature: signWith(dev.key, `murage:${h.sessions.environmentId}:${id}:refresh:${ch.body.challenge}:${at}`) });
+  };
+  const desktop = async (h: Awaited<ReturnType<typeof home>>) => {
+    const dev = mkDevice("ed25519"); const r = await h.call("POST", "/api/cloud/enter", enter(h.now(), dev, { kind: "desktop" }).body);
+    expect(r.status).toBe(200); return { dev, id: r.body.deviceId as string };
+  };
+  it("W1: a computer idle over 30 days is refused at refresh with reason idle; the key stays and lastSeenAt does not move", async () => {
+    const h = await home({ idleCode: true }); const { dev, id } = await desktop(h);
+    h.tick(30 * DAY); expect((await refreshAs(h, dev, id)).status).toBe(200); // exactly 30 days: still in
+    const last = seen(h, id);
+    h.tick(30 * DAY + 1);
+    const idle = await refreshAs(h, dev, id);
+    expect(idle.status).toBe(403); expect(idle.body.reason).toBe("idle");
+    expect(seen(h, id)).toBe(last); expect(h.sessions.device(id)).toBeDefined(); expect(h.sessions.refusalReason(id)).toBe("idle"); // canonical (c): the store names the idle refusal ("idle", the client word for device_idle)
+    expect((await refreshAs(h, dev, id)).body.reason).toBe("idle"); // a refused refresh never wakes it
+  });
+  it("W2: only a door entry with an emailed proof brings an idle computer back (lastSeenAt now), then refresh works", async () => {
+    const h = await home({ idleCode: true }); const { dev, id } = await desktop(h);
+    h.tick(31 * DAY); const last = seen(h, id);
+    const plain = await h.call("POST", "/api/cloud/enter", enter(h.now(), dev, { kind: "desktop" }).body);
+    expect(plain.status).toBe(403); expect(seen(h, id)).toBe(last);
+    const factor = await h.call("POST", "/api/cloud/enter", enter(h.now(), dev, { kind: "desktop", proof: "factor" }).body);
+    expect(factor.status).toBe(403); expect(seen(h, id)).toBe(last);
+    const emailed = await h.call("POST", "/api/cloud/enter", enter(h.now(), dev, { kind: "desktop", proof: "email" }).body);
+    expect(emailed.status).toBe(200); expect(emailed.body.deviceId).toBe(id); expect(seen(h, id)).toBe(h.now());
+    expect((await refreshAs(h, dev, id)).status).toBe(200);
+  });
+  it("W3: with the switch on, a pre-column computer (lastSeenAt 0) starts its 30 days at the first boot with it on, once", async () => {
+    const h = await home(); const { dev, id } = await desktop(h);
+    h.sessions.db.prepare("UPDATE cloud_devices SET lastSeenAt=0 WHERE id=?").run(id);
+    h.tick(400 * DAY); // canonical (a): 400 days with the switch off, the idle clock has not started (it starts at the first boot with it on)
+    const g = await home({ idleCode: true, db: h.db, now: h.now });
+    expect(g.sessions.deviceIdle(id)).toBe(false); expect(seen(g, id)).toBe(0);
+    h.tick(29 * DAY);
+    const g2 = await home({ idleCode: true, db: h.db, now: h.now }); // a second start does not restart the clock
+    expect(g2.sessions.deviceIdle(id)).toBe(false);
+    h.tick(2 * DAY); expect(g2.sessions.deviceIdle(id)).toBe(true); expect((await refreshAs(g2, dev, id)).body.reason).toBe("idle");
+  });
+  it("W4: off (the default) is unchanged: an idle computer refreshes and a 0 stays 0", async () => {
+    const h = await home(); const { dev, id } = await desktop(h);
+    h.tick(400 * DAY); expect((await refreshAs(h, dev, id)).status).toBe(200);
+    h.sessions.db.prepare("UPDATE cloud_devices SET lastSeenAt=0 WHERE id=?").run(id);
+    const g = await home({ idleCode: false, db: h.db, now: h.now });
+    expect(seen(g, id)).toBe(0);
+    h.tick(400 * DAY); expect((await h.call("POST", "/api/cloud/enter", enter(h.now(), dev, { kind: "desktop" }).body)).status).toBe(200);
+  });
+  const mintSame = (h: Awaited<ReturnType<typeof home>>, dev: Dev, scope: "owner-desktop" | "owner-phone" = "owner-desktop") =>
+    h.sessions.mint({ account: "owner", scope, publicKey: pem(dev.key), assertionKey: pem(dev.assertion) });
+  const redeemCode = (h: Awaited<ReturnType<typeof home>>, dev: Dev, code: string) => {
+    const msg = `murage-pair:${h.sessions.environmentId}:${code}:owner`;
+    return h.sessions.redeem(code, "owner", signWith(dev.key, msg), signWith(dev.assertion, msg));
+  };
+  const redeemSame = (h: Awaited<ReturnType<typeof home>>, dev: Dev, scope: "owner-desktop" | "owner-phone" = "owner-desktop") =>
+    redeemCode(h, dev, mintSame(h, dev, scope));
+  const live = (h: { sessions: CloudSessions }, dev: Dev) => (h.sessions.db.prepare("SELECT id FROM cloud_devices WHERE publicKey=? AND revoked=0").all(pem(dev.key)) as { id: string }[]).map(r => r.id);
+  // idlecanon2 item 2 (MC63): re-pairing no longer revokes the key's existing row, on or off (base behaviour); item 3: the door
+  // picks the row the reconnect names, else the most recently used one, so the new row is still the one found.
+  it("W5: redeeming a code for an idle computer's keys leaves the old row idle and live, and the door finds the new row", async () => {
+    const h = await home({ idleCode: true }); const { dev, id } = await desktop(h);
+    h.tick(31 * DAY);
+    const fresh = redeemSame(h, dev);
+    expect(fresh.deviceId).not.toBe(id); expect(live(h, dev).sort()).toEqual([id, fresh.deviceId].sort()); expect(h.sessions.refusalReason(id)).toBe("idle");
+    const plain = await h.call("POST", "/api/cloud/enter", enter(h.now(), dev, { kind: "desktop" }).body);
+    expect(plain.status).toBe(200); expect(plain.body.deviceId).toBe(fresh.deviceId);
+  });
+  it("W6: off, re-pairing is the base behaviour: the old row's token keeps working, no listener fires, both rows stay live", async () => {
+    const h = await home(); const { dev, id } = await desktop(h); const dropped: (string | undefined)[] = [];
+    const other = redeemSame(h, mkDevice("ed25519")); // a second computer with a different key
+    const phone = redeemSame(h, dev, "owner-phone"); // the same session key in another scope is a separate row
+    expect(h.sessions.device(id)).toBeDefined();
+    const old = h.sessions.issue(id); h.sessions.onInvalidation(d => dropped.push(d));
+    const fresh = redeemSame(h, dev);
+    expect(live(h, dev).sort()).toEqual([id, phone.deviceId, fresh.deviceId].sort()); expect(h.sessions.resolve(old.accessToken)?.id).toBe(id); expect(dropped).toEqual([]);
+    expect(h.sessions.resolve(fresh.accessToken)?.id).toBe(fresh.deviceId);
+    // A second computer with a different key stays live and its token still works; the same key in the phone scope stays too.
+    expect(h.sessions.device(other.deviceId)).toBeDefined(); expect(h.sessions.resolve(other.accessToken)?.id).toBe(other.deviceId);
+    expect(h.sessions.device(phone.deviceId)?.scope).toBe("owner-phone"); expect(h.sessions.resolve(phone.accessToken)?.id).toBe(phone.deviceId);
+  });
+  it("W7: a redeem whose access-token write fails changes nothing: the old row stays live, no listener fires, the code is unspent", async () => {
+    const h = await home(); const { dev, id } = await desktop(h); const dropped: (string | undefined)[] = [];
+    const old = h.sessions.issue(id); h.sessions.onInvalidation(d => dropped.push(d));
+    const code = mintSame(h, dev);
+    h.sessions.db.exec("CREATE TEMP TRIGGER w7_full BEFORE INSERT ON cloud_access BEGIN SELECT RAISE(ABORT,'disk full'); END");
+    expect(() => redeemCode(h, dev, code)).toThrow(/disk full/);
+    expect(live(h, dev)).toEqual([id]); expect(h.sessions.resolve(old.accessToken)?.id).toBe(id); expect(h.sessions.refusalReason(id)).toBeUndefined();
+    expect(dropped).toEqual([]);
+    h.sessions.db.exec("DROP TRIGGER w7_full");
+    const fresh = redeemCode(h, dev, code); // the same code still pairs
+    expect(live(h, dev).sort()).toEqual([id, fresh.deviceId].sort()); expect(h.sessions.resolve(old.accessToken)?.id).toBe(id); expect(dropped).toEqual([]);
+  });
+  const recoveryState = (h: { sessions: CloudSessions }, hold: string) => (h.sessions.db.prepare("SELECT state FROM cloud_recovery WHERE id=?").get(hold) as { state: string }).state;
+  it("W8: a recovery redeem whose access-token write fails leaves every device live, no listener fires, the recovery code unspent", async () => {
+    const h = await home(); const { id } = await desktop(h); const other = redeemSame(h, mkDevice("ed25519")); const dropped: (string | undefined)[] = [];
+    const hold = "recovery-witness-0008"; h.sessions.startRecovery(hold, "owner"); h.tick(72 * 60 * 60 * 1000 + 1);
+    await h.sessions.prepareRecovery(hold, "owner", async () => {});
+    const old = h.sessions.issue(id), otherToken = h.sessions.issue(other.deviceId); h.sessions.onInvalidation(d => dropped.push(d));
+    const fresh = mkDevice("ed25519");
+    const code = h.sessions.mint({ account: "owner", scope: "owner-desktop", publicKey: pem(fresh.key), assertionKey: pem(fresh.assertion), recovery: true, recoveryId: hold });
+    h.sessions.db.exec("CREATE TEMP TRIGGER w8_full BEFORE INSERT ON cloud_access BEGIN SELECT RAISE(ABORT,'disk full'); END");
+    expect(() => redeemCode(h, fresh, code)).toThrow(/disk full/);
+    expect(h.sessions.resolve(old.accessToken)?.id).toBe(id); expect(h.sessions.resolve(otherToken.accessToken)?.id).toBe(other.deviceId);
+    expect(h.sessions.refusalReason(id)).toBeUndefined(); expect(h.sessions.refusalReason(other.deviceId)).toBeUndefined();
+    expect(dropped).toEqual([]); expect(recoveryState(h, hold)).toBe("ready");
+    h.sessions.db.exec("DROP TRIGGER w8_full");
+    const recovered = redeemCode(h, fresh, code); // the same recovery code still pairs, and only then signs everything else out
+    expect(h.sessions.resolve(recovered.accessToken)?.id).toBe(recovered.deviceId); expect(recoveryState(h, hold)).toBe("completed");
+    expect(h.sessions.resolve(old.accessToken)).toBeUndefined(); expect(h.sessions.refusalReason(id)).toBe("revoked"); expect(h.sessions.refusalReason(other.deviceId)).toBe("revoked");
+    expect(dropped).toEqual([undefined]);
+  });
+  it("W9: a code whose delete changes no row is refused and pairs nothing: the old row stays live, no new row", async () => {
+    const h = await home(); const { dev, id } = await desktop(h); const old = h.sessions.issue(id);
+    const code = mintSame(h, dev), rows = () => (h.sessions.db.prepare("SELECT COUNT(*) AS n FROM cloud_devices").get() as { n: number }).n, before = rows();
+    h.sessions.db.exec("CREATE TEMP TRIGGER w9_gone BEFORE DELETE ON cloud_codes BEGIN SELECT RAISE(IGNORE); END"); // another redeem spent it first
+    let result: unknown; try { result = redeemCode(h, dev, code); } catch (error) { result = (error as Error).message; }
+    expect(result).toBe("Pairing refused");
+    expect(rows()).toBe(before); expect(live(h, dev)).toEqual([id]); expect(h.sessions.resolve(old.accessToken)?.id).toBe(id);
+  });
+  // idlecanon2 item 2: re-pairing no longer signs out the key's old row, so the only post-commit listener of a redeem is the
+  // recovery one; this witness now drives a recovery code (same listener path, same logging).
+  it("W10: a listener that throws after a recovery redeem commits is logged; the recovery redeem still answers with the new token and later listeners run", async () => {
+    const h = await home(); await desktop(h); const dropped: (string | undefined)[] = [];
+    const hold = "recovery-witness-w100"; h.sessions.startRecovery(hold, "owner"); h.tick(72 * 60 * 60 * 1000 + 1);
+    await h.sessions.prepareRecovery(hold, "owner", async () => {});
+    const dev = mkDevice("ed25519"), code = h.sessions.mint({ account: "owner", scope: "owner-desktop", publicKey: pem(dev.key), assertionKey: pem(dev.assertion), recovery: true, recoveryId: hold });
+    h.sessions.onInvalidation(() => { throw new Error("listener down"); }); h.sessions.onInvalidation(d => dropped.push(d));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    let result: unknown; try { result = redeemCode(h, dev, code); } catch (error) { result = (error as Error).message; }
+    const lines = logged.mock.calls.map(c => c.join(" ")); logged.mockRestore();
+    const fresh = result as { accessToken?: string; deviceId?: string };
+    expect(typeof fresh.accessToken).toBe("string"); expect(h.sessions.resolve(fresh.accessToken!)?.id).toBe(fresh.deviceId);
+    expect(live(h, dev)).toEqual([fresh.deviceId]); expect(dropped).toEqual([undefined]); expect(recoveryState(h, hold)).toBe("completed");
+    expect(lines.some(l => l.includes("listener down"))).toBe(true);
+  });
+  it("W11: a recovery hold cancelled after the readiness check is refused in the transaction: every device stays live, the hold stays cancelled", async () => {
+    const h = await home(); const { id } = await desktop(h); const dropped: (string | undefined)[] = [];
+    const hold = "recovery-witness-0011"; h.sessions.startRecovery(hold, "owner"); h.tick(72 * 60 * 60 * 1000 + 1);
+    await h.sessions.prepareRecovery(hold, "owner", async () => {});
+    const old = h.sessions.issue(id); h.sessions.onInvalidation(d => dropped.push(d));
+    const fresh = mkDevice("ed25519"), rows = () => (h.sessions.db.prepare("SELECT COUNT(*) AS n FROM cloud_devices").get() as { n: number }).n;
+    const code = h.sessions.mint({ account: "owner", scope: "owner-desktop", publicKey: pem(fresh.key), assertionKey: pem(fresh.assertion), recovery: true, recoveryId: hold });
+    const before = rows();
+    // A cancel on another connection commits 'cancelled' after the redeem's readiness check read 'ready' and before its code delete.
+    const ready = vi.spyOn(h.sessions, "recoveryReady").mockImplementation(() => { h.sessions.db.prepare("UPDATE cloud_recovery SET state='cancelled' WHERE id=?").run(hold); return true; });
+    let result: unknown; try { result = redeemCode(h, fresh, code); } catch (error) { result = (error as Error).message; }
+    ready.mockRestore();
+    expect(result).toBe("Pairing refused"); expect(recoveryState(h, hold)).toBe("cancelled"); expect(rows()).toBe(before);
+    expect(h.sessions.resolve(old.accessToken)?.id).toBe(id); expect(h.sessions.refusalReason(id)).toBeUndefined(); expect(dropped).toEqual([]);
+  });
+  // idlecanon2 item 2: re-pairing no longer signs out the key's old row, so the only post-commit listener of a redeem is the
+  // recovery one; this witness now drives a recovery code (same listener path, same logging).
+  it("W12: a listener that throws a value String() cannot format is logged as 'listener error'; the recovery redeem still answers with the new token", async () => {
+    const h = await home(); await desktop(h); const dropped: (string | undefined)[] = [];
+    const hold = "recovery-witness-w120"; h.sessions.startRecovery(hold, "owner"); h.tick(72 * 60 * 60 * 1000 + 1);
+    await h.sessions.prepareRecovery(hold, "owner", async () => {});
+    const dev = mkDevice("ed25519"), code = h.sessions.mint({ account: "owner", scope: "owner-desktop", publicKey: pem(dev.key), assertionKey: pem(dev.assertion), recovery: true, recoveryId: hold });
+    h.sessions.onInvalidation(() => { throw Object.create(null); }); h.sessions.onInvalidation(d => dropped.push(d));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    let result: unknown; try { result = redeemCode(h, dev, code); } catch (error) { result = (error as Error).message; }
+    const lines = logged.mock.calls.map(c => c.join(" ")); logged.mockRestore();
+    const fresh = result as { accessToken?: string; deviceId?: string };
+    expect(typeof fresh.accessToken).toBe("string"); expect(h.sessions.resolve(fresh.accessToken!)?.id).toBe(fresh.deviceId);
+    expect(live(h, dev)).toEqual([fresh.deviceId]); expect(dropped).toEqual([undefined]); expect(recoveryState(h, hold)).toBe("completed");
+    expect(lines.some(l => l.includes("listener error"))).toBe(true);
   });
 });

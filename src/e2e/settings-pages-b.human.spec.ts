@@ -32,6 +32,14 @@ test.beforeAll(async () => {
     server: { host: "127.0.0.1", strictPort: true, watch: null, hmr: false },
     plugins: [tailwindcss(), {
       name: "settings-pages-b-fixture",
+      enforce: "pre",
+      transform(source, id) {
+        // Supply the Cloud scheme signal to the same Settings window used by Electron.
+        if (id.endsWith("/src/lib/cloud-workspace.ts")) {
+          return source.replace("return location?.protocol === CLOUD_PROTOCOL;",
+            'return location?.protocol === CLOUD_PROTOCOL || new URLSearchParams(globalThis.location?.search).has("cloud");');
+        }
+      },
       resolveId(id) { if (id === "/__settingspagesb.js") return "\0settings-pages-b-fixture"; },
       load(id) {
         if (id !== "\0settings-pages-b-fixture") return;
@@ -42,16 +50,11 @@ test.beforeAll(async () => {
           import { SettingsModal } from '/src/components/SettingsModal.tsx';
           import { LazyOverlay } from '/src/components/LazyOverlay.tsx';
           import { BotSettingsDialog } from '/src/components/BotSettingsDialog.tsx';
-          import ConnectionsPage from '/src/components/settings/pages/ConnectionsPage.tsx';
           import '/src/styles.css';
           function Probe() {
             const { state, dispatch } = useStore();
             window.__settings = { open: (section, anchor) => dispatch({ type: 'toggleAppSettings', open: true, section, anchor }), section: () => state.appSettingsSection, opened: () => ({ botId: state.settingsBotId, intent: state.botSettingsIntent }) };
             if (!state.bots.length) return React.createElement('output', {}, 'loading');
-            // HTTP fixtures cannot use Electron's murage-home: scheme. Exercise its exact page props here.
-            if (new URLSearchParams(location.search).has('cloud')) return React.createElement(React.Fragment, {},
-              React.createElement('output', {}, 'ready'), React.createElement('div', { role: 'dialog', 'aria-label': 'Settings' },
-                React.createElement(ConnectionsPage, { page: 'connections', mode: 'advanced', desktop: true, cloud: true, anchor: null })));
             // The app mounts the bot opener when a bot's page is asked for (App.tsx), and the app window otherwise.
             const settingsBot = state.settingsOpen ? state.bots.find((each) => each.id === state.settingsBotId) : undefined;
             return React.createElement(React.Fragment, {}, React.createElement('output', {}, 'ready'), settingsBot ? React.createElement(BotSettingsDialog, { key: settingsBot.id, bot: settingsBot }) : React.createElement(LazyOverlay, { name: 'settings', kind: 'window', covers: 'always', holdFocus: false, onDismiss: () => dispatch({ type: 'toggleAppSettings', open: false }) }, React.createElement(SettingsModal)));
@@ -369,6 +372,11 @@ if (only.includes("usage")) {
 
 if (only.includes("connections")) {
   const openApps = (page: Page) => page.evaluate(() => (window as unknown as { __settings: { open: (s: string) => void } }).__settings.open("connections"));
+  async function choosePage(page: Page, label: string) {
+    const select = dialog(page).getByRole("combobox", { name: "Settings page", exact: true });
+    if (await select.isVisible()) await select.selectOption({ label });
+    else await dialog(page).getByRole("button", { name: label, exact: true }).click();
+  }
 
   test("Apps keeps catalog, account actions and tool editing inside Settings", async ({ page }) => {
     await mount(page, "simple");
@@ -412,39 +420,301 @@ if (only.includes("connections")) {
     expect(toolTests).toBe(2);
     await tools.getByRole("button", { name: "Add server", exact: true }).click();
     await tools.getByLabel("Paste a link, a command, or a short piece of settings text", { exact: true }).fill("npx -y @fixture/tool");
-    await dialog(page).getByRole("tab", { name: "Messaging apps", exact: true }).click();
+    await choosePage(page, "Messaging apps");
     await expect(tools).toBeHidden();
-    await dialog(page).getByRole("tab", { name: "Apps", exact: true }).click();
+    await choosePage(page, "Connected apps");
     await expect(dialog(page)).toBeVisible();
     await expect(tools.getByLabel("Paste a link, a command, or a short piece of settings text", { exact: true })).toHaveValue("npx -y @fixture/tool");
   });
 
   for (const mode of ["simple", "advanced"] as const) test(`Messaging apps shares the page body in ${mode} and preserves drafts across tabs`, async ({ page }) => {
     await mount(page, mode);
+    const writes: unknown[] = [];
+    let saved = false;
+    let finishSave!: () => void;
+    const holdSave = new Promise<void>(resolve => { finishSave = resolve; });
+    await page.route("**/api/config", async route => {
+      if (route.request().method() !== "PUT") return route.fallback();
+      writes.push(route.request().postDataJSON());
+      if (writes.length === 1) return route.fulfill({ status: 503, json: {} });
+      await holdSave;
+      saved = true;
+      await route.fulfill({ json: { ok: true } });
+    });
+    await page.route("**/api/telegram/status", route => route.fulfill({
+      json: { configured: saved, enabled: false, paired: false, connecting: false, pending: saved ? 1 : 0, uncertain: 0 },
+    }));
     await openApps(page);
-    const apps = dialog(page).getByRole("tab", { name: "Apps", exact: true });
-    await apps.focus();
-    await page.keyboard.press("End");
-    const messaging = dialog(page).getByRole("tab", { name: "Messaging apps", exact: true });
-    await expect(messaging).toBeFocused();
-    await expect(messaging).toHaveAttribute("aria-selected", "true");
+    const body = dialog(page);
+    await expect(body).toBeVisible();
+    const selector = body.getByRole("combobox", { name: "Settings page", exact: true });
+    const phone = await selector.isVisible();
+    const nav = body.getByRole("navigation", { name: "Settings sections" });
+    const computer = nav.getByRole("button", { name: "Computer & browser", exact: true });
+    if (phone) {
+      await selector.press("End");
+      await expect(selector).toHaveValue("about");
+      await page.keyboard.press("Home");
+      await expect(selector).toHaveValue("overview");
+      await openApps(page);
+      await expect(selector).toHaveValue("connections");
+    } else {
+      await computer.focus();
+      await page.keyboard.press("End");
+      await expect(nav.getByRole("button", { name: "About & help", exact: true })).toBeFocused();
+      await page.keyboard.press("Home");
+      await expect(nav.getByRole("button", { name: "Overview", exact: true })).toBeFocused();
+    }
+    const navigate = async (label: string, section: string) => {
+      const arrow = section === "messaging" ? "ArrowDown" : "ArrowUp";
+      if (phone) {
+        await selector.focus();
+        await expect(selector).toBeFocused();
+        await page.keyboard.press(arrow);
+        await expect(selector).toHaveValue("computer");
+        await page.keyboard.press(arrow);
+        await expect(selector).toHaveValue(section);
+      } else {
+        const button = nav.getByRole("button", { name: label, exact: true });
+        await computer.focus();
+        await page.keyboard.press(arrow);
+        await expect(button).toBeFocused();
+        await page.keyboard.press("Enter");
+        await expect(button).toHaveAttribute("aria-current", "page");
+      }
+    };
+    await navigate("Messaging apps", "messaging");
     await expect(dialog(page).locator("[data-plugins-embedded]")).toBeHidden();
     const token = dialog(page).locator('[data-setting-control="telegram-settings-title"]');
     await token.fill("fixture-unsaved-token");
     for (const anchor of ["telegram-settings-title", "slack-settings-title", "discord-settings-title", "whatsapp-settings-title"]) await expect(dialog(page).locator(`#${anchor}`)).toBeVisible();
     await expect(dialog(page).locator("#slack-app-setup-heading")).toHaveCount(mode === "advanced" ? 1 : 0);
-    await messaging.focus();
-    await page.keyboard.press("ArrowLeft");
-    await expect(apps).toBeFocused();
+    await navigate("Connected apps", "connections");
+    await expect(body.locator("[data-plugins-embedded]")).toBeVisible();
     await expect(token).toBeHidden();
+    await expect(token).toHaveCount(0);
     await page.keyboard.press("Tab");
-    await expect(token).not.toBeFocused();
-    await apps.focus();
-    await page.keyboard.press("ArrowRight");
+    await expect(body.locator('[data-setting-control="telegram-settings-title"]:focus')).toHaveCount(0);
+    await navigate("Messaging apps", "messaging");
     await expect(token).toHaveValue("fixture-unsaved-token");
-    await messaging.press("Home");
-    await expect(apps).toBeFocused();
+    await expect(token).toHaveAttribute("type", "password");
+    expect(await page.evaluate(() => [localStorage, sessionStorage].some(storage =>
+      Object.values(storage).some(value => value.includes("fixture-unsaved-token"))))).toBe(false);
+    expect(writes).toEqual([]);
+
+    const save = body.getByRole("button", { name: "Save token", exact: true });
+    await save.click();
+    await expect(body.getByRole("alert")).toContainText("Telegram setup could not be completed.");
+    await navigate("Connected apps", "connections");
+    await navigate("Messaging apps", "messaging");
+    await expect(token).toHaveValue("fixture-unsaved-token");
+    await body.getByRole("button", { name: "Cancel draft", exact: true }).click();
+    await navigate("Connected apps", "connections");
+    await navigate("Messaging apps", "messaging");
+    await expect(token).toHaveValue("");
+    expect(writes).toEqual([{ telegram: { botToken: "fixture-unsaved-token" } }]);
+
+    await token.fill("fixture-saved-token");
+    try {
+      await save.click();
+      await expect.poll(() => writes.length).toBe(2);
+      await navigate("Connected apps", "connections");
+      await navigate("Messaging apps", "messaging");
+      await expect(token).toHaveValue("fixture-saved-token");
+      await expect(token).toBeDisabled();
+      await expect(body.getByRole("region", { name: "Telegram", exact: true }).getByRole("status").filter({ hasText: "Not set up" })).toBeVisible();
+    } finally { finishSave(); }
+    await expect(token).toHaveValue("");
+    await expect(body.getByRole("region", { name: "Telegram", exact: true }).getByRole("status").filter({ hasText: "Waiting for pairing" })).toBeVisible();
+    expect(writes).toEqual([
+      { telegram: { botToken: "fixture-unsaved-token" } },
+      { telegram: { botToken: "fixture-saved-token" } },
+    ]);
+    await navigate("Connected apps", "connections");
     await expect(dialog(page)).toBeVisible();
+  });
+
+  test("Telegram stops polling when Settings leaves Messaging apps", async ({ page }) => {
+    await mount(page, "simple");
+    const time = Date.now();
+    await page.clock.install({ time });
+    await page.clock.pauseAt(time + 60_000);
+    const pollInterval = 2_000;
+    const readCount = await page.evaluateHandle(() => {
+      let reads = 0;
+      const fetch = window.fetch;
+      window.fetch = async (input, init) => {
+        if (input !== "/api/telegram/status") return fetch(input, init);
+        // Count at fetch time so the clock step and assertion share the same browser.
+        reads++;
+        return Response.json({ configured: true, paired: reads % 2 === 1, enabled: true, connecting: false, pending: 0, uncertain: 0 });
+      };
+      return () => reads;
+    });
+    const statusReads = () => readCount.evaluate(read => read());
+
+    await openApps(page);
+    await expect(dialog(page)).toBeVisible();
+    await choosePage(page, "Messaging apps");
+    const telegram = dialog(page).getByRole("region", { name: "Telegram", exact: true });
+    const status = telegram.getByRole("status");
+    await expect(status).toHaveText("Paired");
+    expect(await statusReads()).toBe(1);
+    await page.clock.runFor(pollInterval);
+    await expect(status).toHaveText("Waiting for pairing");
+    expect(await statusReads()).toBe(2);
+
+    await choosePage(page, "Connected apps");
+    await expect(telegram).toHaveCount(0);
+    await page.clock.runFor(pollInterval);
+    expect(await statusReads(), "Telegram status reads after leaving Messaging apps").toBe(2);
+
+    await choosePage(page, "Messaging apps");
+    await expect(status).toHaveText("Paired");
+    expect(await statusReads()).toBe(3);
+    await page.clock.runFor(pollInterval);
+    await expect(status).toHaveText("Waiting for pairing");
+    expect(await statusReads()).toBe(4);
+  });
+
+  test("An unsaved Telegram token stays in page memory only and is gone after the app reloads", async ({ page }) => {
+    await mount(page, "simple");
+    const draft = "fixture-memory-only-token";
+    const sent: string[] = [];
+    page.on("request", request => sent.push(`${request.url()} ${request.postData() ?? ""}`));
+    const logged: string[] = [];
+    page.on("console", message => logged.push(message.text()));
+    await page.route("**/api/telegram/status", route => route.fulfill({
+      json: { configured: false, enabled: false, paired: false, connecting: false, pending: 0, uncertain: 0 },
+    }));
+    await openApps(page);
+    await expect(dialog(page)).toBeVisible();
+    await choosePage(page, "Messaging apps");
+    const token = dialog(page).locator('[data-setting-control="telegram-settings-title"]');
+    await token.fill(draft);
+    await choosePage(page, "Connected apps");
+    await expect(token).toHaveCount(0);
+    await choosePage(page, "Messaging apps");
+    await expect(token).toHaveValue(draft);
+    const kept = await page.evaluate(async value => {
+      const stores = [localStorage, sessionStorage].some(storage => Object.keys(storage).some(key => `${key}${storage.getItem(key)}`.includes(value)));
+      const databases = (await indexedDB.databases()).map(database => database.name ?? "");
+      const caches = "caches" in window ? await window.caches.keys() : [];
+      return { stores, cookie: document.cookie.includes(value), url: location.href.includes(value), databases, caches };
+    }, draft);
+    expect(kept).toEqual({ stores: false, cookie: false, url: false, databases: [], caches: [] });
+    expect(sent.filter(line => line.includes(draft))).toEqual([]);
+    expect(logged.filter(line => line.includes(draft))).toEqual([]);
+
+    await page.reload();
+    await openApps(page);
+    await expect(dialog(page)).toBeVisible();
+    await choosePage(page, "Messaging apps");
+    await expect(token).toBeVisible();
+    await expect(token).toHaveValue("");
+  });
+
+  test("Telegram status refreshes when a save finishes after Settings left and came back", async ({ page }) => {
+    await mount(page, "simple");
+    let saved = false;
+    let finishSave!: () => void;
+    const holdSave = new Promise<void>(resolve => { finishSave = resolve; });
+    let puts = 0;
+    await page.route("**/api/config", async route => {
+      if (route.request().method() !== "PUT") return route.fallback();
+      puts++;
+      await holdSave;
+      saved = true;
+      await route.fulfill({ json: { ok: true } });
+    });
+    await page.route("**/api/telegram/status", route => route.fulfill({
+      json: { configured: saved, enabled: false, paired: false, connecting: false, pending: saved ? 1 : 0, uncertain: 0 },
+    }));
+    await openApps(page);
+    await expect(dialog(page)).toBeVisible();
+    await choosePage(page, "Messaging apps");
+    const telegram = dialog(page).getByRole("region", { name: "Telegram", exact: true });
+    await dialog(page).locator('[data-setting-control="telegram-settings-title"]').fill("fixture-saved-token");
+    await dialog(page).getByRole("button", { name: "Save token", exact: true }).click();
+    await expect.poll(() => puts).toBe(1);
+    await choosePage(page, "Connected apps");
+    await expect(telegram).toHaveCount(0);
+    await choosePage(page, "Messaging apps");
+    await expect(telegram.getByRole("status").filter({ hasText: "Not set up" })).toBeVisible();
+    finishSave();
+    await expect(telegram.getByRole("status").filter({ hasText: "Waiting for pairing" })).toBeVisible();
+  });
+
+  test("A Telegram save that fails after Settings left and came back shows the error and keeps the typed token", async ({ page }) => {
+    await mount(page, "simple");
+    let failSave!: () => void;
+    const holdSave = new Promise<void>(resolve => { failSave = resolve; });
+    let puts = 0;
+    await page.route("**/api/config", async route => {
+      if (route.request().method() !== "PUT") return route.fallback();
+      puts++;
+      await holdSave;
+      await route.fulfill({ status: 400, json: { error: "fixture save failure" } });
+    });
+    await page.route("**/api/telegram/status", route => route.fulfill({
+      json: { configured: false, enabled: false, paired: false, connecting: false, pending: 0, uncertain: 0 },
+    }));
+    await openApps(page);
+    await expect(dialog(page)).toBeVisible();
+    await choosePage(page, "Messaging apps");
+    const telegram = dialog(page).getByRole("region", { name: "Telegram", exact: true });
+    const token = dialog(page).locator('[data-setting-control="telegram-settings-title"]');
+    await token.fill("fixture-failed-token");
+    await dialog(page).getByRole("button", { name: "Save token", exact: true }).click();
+    await expect.poll(() => puts).toBe(1);
+    await choosePage(page, "Connected apps");
+    await expect(telegram).toHaveCount(0);
+    await choosePage(page, "Messaging apps");
+    await expect(telegram.getByRole("button", { name: "Saving…", exact: true })).toBeVisible();
+    failSave();
+    await expect(telegram.getByRole("alert")).toHaveText("Telegram setup could not be completed. Check the token and connection, then refresh or try again.");
+    await expect(token).toHaveValue("fixture-failed-token");
+    await expect(telegram.getByRole("button", { name: "Save token", exact: true })).toBeEnabled();
+  });
+
+  test("A pairing code requested by a save that ends after Settings left and came back is shown", async ({ page }) => {
+    await mount(page, "simple");
+    let saved = false;
+    let finishSave!: () => void;
+    const holdSave = new Promise<void>(resolve => { finishSave = resolve; });
+    let puts = 0;
+    const pairs: number[] = [];
+    await page.route("**/api/config", async route => {
+      if (route.request().method() !== "PUT") return route.fallback();
+      puts++;
+      await holdSave;
+      saved = true;
+      await route.fulfill({ json: { ok: true } });
+    });
+    await page.route("**/api/telegram/pair", route => {
+      const expiresAt = Date.now() + 10 * 60_000;
+      pairs.push(expiresAt);
+      return route.fulfill({ json: { code: "FIXTUREPAIR42", expiresAt, botIdentityId: "fixture-bot" } });
+    });
+    await page.route("**/api/telegram/status", route => route.fulfill({
+      json: { configured: saved, enabled: pairs.length > 0, paired: false, connecting: false, pending: 0, uncertain: 0, pairingExpiresAt: pairs.at(-1) ?? null },
+    }));
+    await openApps(page);
+    await expect(dialog(page)).toBeVisible();
+    await choosePage(page, "Messaging apps");
+    const telegram = dialog(page).getByRole("region", { name: "Telegram", exact: true });
+    await dialog(page).locator('[data-setting-control="telegram-settings-title"]').fill("fixture-saved-token");
+    await dialog(page).getByRole("button", { name: "Save token", exact: true }).click();
+    await expect.poll(() => puts).toBe(1);
+    await choosePage(page, "Connected apps");
+    await expect(telegram).toHaveCount(0);
+    await choosePage(page, "Messaging apps");
+    await expect(telegram.getByRole("status").filter({ hasText: "Not set up" })).toBeVisible();
+    finishSave();
+    // The save's own pairing request happens: the code it returns must be on the page now open.
+    await expect.poll(() => pairs.length).toBe(1);
+    await expect(telegram.getByText("/pair FIXTUREPAIR42", { exact: true })).toBeVisible();
+    await expect(telegram.getByRole("button", { name: "Copy pairing command", exact: true })).toBeVisible();
   });
 
   for (const surface of ["phone", "paired-browser", "cloud"] as const) test(`Apps retains account and email readouts on ${surface}`, async ({ page }) => {
@@ -453,11 +723,11 @@ if (only.includes("connections")) {
     const computerReads: string[] = [];
     page.on("request", (request) => {
       const path = new URL(request.url()).pathname;
-      if (/^\/api\/(connectors|email|mcp)(\/|$)/.test(path) && request.method() !== "GET") mutations.push(path);
+      if (/^\/api\/(connectors|email|mcp|config|telegram)(\/|$)/.test(path) && request.method() !== "GET") mutations.push(path);
       if (/^\/api\/mcp(\/|$)/.test(path)) computerReads.push(path);
     });
     await mount(page, "advanced", surface === "cloud" ? "cloud" : "remote");
-    if (surface !== "cloud") await openApps(page);
+    await openApps(page);
     const body = dialog(page);
     const apps = body.locator("[data-plugins-embedded]");
     await apps.getByRole("tab", { name: /^Connected/ }).click();
@@ -471,8 +741,17 @@ if (only.includes("connections")) {
     await expect(email).toContainText("2 of 10");
     await expect(email.getByRole("switch")).toHaveCount(0);
     for (const anchor of ["connections-heading", "bot-email-heading", "mcp-servers-heading"]) await expect(body.getByTestId(`settings-stub-${anchor}`)).toBeVisible();
-    await body.getByRole("tab", { name: "Messaging apps", exact: true }).click();
-    await expect(body.getByTestId("settings-stub-telegram-settings-title")).toBeVisible();
+    await choosePage(page, "Messaging apps");
+    if (surface === "cloud") {
+      // b4ff58a3d26 (chantokendesk2): the paired Cloud window draws the real Telegram card, which saves to the Cloud home
+      // (channels-cloud-route.dom.test.ts); opening the page still writes nothing.
+      await expect(body.getByTestId("settings-stub-telegram-settings-title")).toHaveCount(0);
+      await expect(body.locator('input[data-setting-control="telegram-settings-title"]')).toHaveCount(1);
+      await expect(body.getByText("Your token will be stored encrypted on your Cloud home and will not be shown again here.").first()).toBeVisible();
+    } else {
+      await expect(body.getByTestId("settings-stub-telegram-settings-title")).toBeVisible();
+      await expect(body.locator('input[type="password"]')).toHaveCount(0);
+    }
     expect(mutations).toEqual([]);
     expect(computerReads).toEqual([]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);

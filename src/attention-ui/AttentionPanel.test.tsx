@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AttentionPanel } from "./AttentionPanel";
 import { setLocale, t } from "@/lib/i18n";
 import type { AttentionItems, AttentionResult, AttentionWindowBridge } from "./bridge";
+import { createRequire } from "node:module";
+import { notifySurfaceDefaults } from "../../shared/notify-surfaces.mjs";
 
 let root: Root, container: HTMLDivElement, change: () => void;
 let bridge: AttentionWindowBridge, data: AttentionItems, rev = 0;
@@ -173,5 +175,51 @@ describe("attention panel", () => {
     expect(container.querySelector("textarea")!.disabled).toBe(false); expect(button(t("trayPanel.sendReply")).disabled).toBe(false);
     await click(t("trayPanel.sendReply"));
     expect(bridge.act).toHaveBeenCalledExactlyOnceWith("fresh-action", "reply", "Please wait for my notes");
+  });
+});
+
+/** N04 (MAIN-RULING :22397): the real main composition serves a registered panel window over the gated IPC handlers; the rendered
+ * panel reads it through a bridge that calls those handlers, as the preload does. 0 cards: the waiting row is not a card (sign-in). */
+// Main's modules load through Node as Electron loads them (the jsdom transform would rewrite their import.meta.url preload paths).
+const { createAttentionSurfaces } = createRequire(import.meta.url)("../../electron/attention-surfaces.mjs");
+function realPanel(needsYou: number) {
+  const url = "file:///app/ui/src/tray-panel/index.html", handlers = new Map<string, (...args: unknown[]) => unknown>();
+  const needsYouOpened: number[] = [], opened: string[] = [];
+  const surfaces = createAttentionSurfaces({
+    electron: { BrowserWindow: class { constructor() { throw new Error("no window expected"); } static getAllWindows() { return []; } },
+      screen: { getAllDisplays: () => [], getPrimaryDisplay: () => ({ id: 1, workArea: { x: 0, y: 0, width: 800, height: 600 } }), on() {}, removeListener() {} } },
+    ipcMain: { handle: (channel: string, fn: (...args: unknown[]) => unknown) => handlers.set(channel, fn) }, platform: "linux",
+    tray: { getBounds: () => ({ x: 0, y: 0, width: 16, height: 16 }) },
+    actions: { mint: () => "t".repeat(32), invalidateSurface: () => {}, act: async () => ({ ok: true }) },
+    prefs: () => notifySurfaceDefaults("new", "linux"), capabilities: () => ({ session: "x11", surfaces: {} }), presence: () => ({}), presenceWatch: () => () => {},
+    transportFor: () => null,
+    readLocal: async (route: string) => route === "/api/desktop/attention" ? { epoch: "E1", open: [] } : { needsYou, items: [], working: [], bots: [] },
+    readPreviews: async () => true, openApp: async () => { opened.push("app"); }, openTarget: () => {}, openNeedsYou: async () => { needsYouOpened.push(1); },
+    sendToBot: async () => ({ ok: true }), pauseAutomations: async () => ({ ok: true }), loadUrlFor: () => url, log: () => {} });
+  surfaces.gate.register(7, "popover");
+  const call = (channel: string, ...args: unknown[]) => handlers.get(channel)!({ sender: { id: 7 }, senderFrame: { url, parent: null } }, ...args) as Promise<AttentionResult>;
+  window.attentionWindow = { items: () => call("attention-window:items") as Promise<AttentionItems>, open: token => call("attention-window:open", token),
+    act: (token, action, text) => call("attention-window:act", token, action, text), sendToChief: text => call("attention-window:send-to-chief", text),
+    pauseAutomations: () => call("attention-window:pause-automations"), sendToPinned: async () => ({ ok: false }), onChange: () => () => {} };
+  return { needsYouOpened, opened };
+}
+
+describe("N04 panel Needs you section follows the badge count", () => {
+  const needsSection = () => container.querySelector("section")!;
+  it("count 1 with no card: says a request is waiting and its button opens the Needs you page by the host's token", async () => {
+    const real = realPanel(1);
+    await mount();
+    expect(needsSection().textContent).toContain(t("trayPanel.requestWaiting"));
+    expect(needsSection().textContent).not.toContain(t("trayPanel.noRequests"));
+    await click(t("badgeSurfaces.openNeedsYou"));
+    expect(real.needsYouOpened).toEqual([1]);
+    expect(real.opened).toEqual([]);
+  });
+  it("count 0: still says nothing needs you and offers no Needs you button", async () => {
+    const real = realPanel(0);
+    await mount();
+    expect(needsSection().textContent).toContain(t("trayPanel.noRequests"));
+    expect(button(t("badgeSurfaces.openNeedsYou"))).toBeUndefined();
+    expect(real.needsYouOpened).toEqual([]);
   });
 });

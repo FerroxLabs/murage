@@ -207,7 +207,7 @@ export const SETUP_CARD_COPY: Record<SetupCardVariant, { title: string; subtitle
   },
   hire: {
     title: "Hire your first teammates",
-    subtitle: "These three cover what most people ask for first, and each one starts on Ask.",
+    subtitle: "These three cover what most people ask for first, and each one starts in Automatic.",
   },
   "move-grok": {
     title: "Move from Grok Bot",

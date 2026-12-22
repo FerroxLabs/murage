@@ -3,7 +3,7 @@ import fs from "node:fs";
 import { join } from "node:path";
 import { syncBuiltinESMExports } from "node:module";
 
-const [mode, stage] = process.argv.slice(2), root = process.env.MURAGE_DATA_DIR!;
+const [mode, stage, count] = process.argv.slice(2), root = process.env.MURAGE_DATA_DIR!;
 const fdPaths = new Map<number, string>();
 let lastRename = "", rosterWrites = 0, rollingBack = false;
 const hit = (point: string) => {
@@ -122,7 +122,7 @@ if (mode === "setup") {
     return statement;
   };
   transaction(() => {
-    for (const name of ["First new", "Second new"]) store.createBot({ name }, { staged: { rev: 1, at: 1, generation: "fixture-generation", byThreadId: "fixture-thread", byBotId: "fixture-bot", reason: "outside",
+    for (const name of (count === "single" ? ["First new"] : ["First new", "Second new"])) store.createBot({ name }, { staged: { rev: 1, at: 1, generation: "fixture-generation", byThreadId: "fixture-thread", byBotId: "fixture-bot", reason: "outside",
       intended: { autoApprove: false, fullAccess: false, noLimits: false, lead: false }, heldWork: [] }, beforeCreate: () => { store.patchGroup(store.groups[0]!.id, { name: "Changed room" }); } });
     if (stage.startsWith("rollback:")) { rollingBack = true; throw new Error("injected rollback"); }
   });

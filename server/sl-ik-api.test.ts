@@ -5,7 +5,8 @@
 // permissions, Switch them too, a limit that offers another engine and
 // fails over once, and Codex back on Default. Each test names the owner's
 // failure it prevents.
-import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { displayedLimitOptionIndex } from "./testing/approval-card.ts";
+import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -18,6 +19,8 @@ const FAKE_CODEX = join(dirname(fileURLToPath(import.meta.url)), "testing", "fak
 // tests do not claim anything about. The fixture switches the time budget off in the server's own module; the node budget and
 // every revocation check stay on. The time budget keeps its own proof (lineage-r3.test.ts). Design: lanes/release104/designs/SL-IK-RESUME.md
 const LINEAGE_ALLOWANCE = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), "memory", "lineage-allowance.ts")).href;
+// FAILOVER-BEFORE (fenceg4): a word Forget through the real forgetOne, asked by the test through forget-request.json
+const FORGET_ONE = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), "memory", "forget-one.ts")).href;
 const remote = { "x-murage-companion": "1", "x-murage-door-token": "d".repeat(64) };
 let fixture: VerificationServer, headers: Record<string, string>, claudeModel: string;
 const callLog = () => join(fixture.info.dataDir, "codex-calls.log");
@@ -32,6 +35,22 @@ const messages = async (threadId: string) => (await api("GET", `/api/threads/${t
 const lines = async (threadId: string) => (await messages(threadId)).filter(m => m.kind === "activity").map(m => m.tool?.name as string);
 const task = async (botId: string, threadId: string) => (await api("GET", `/api/bots/${botId}`)).body.bot.tasks.find((t: any) => t.threadId === threadId);
 const idle = (botId: string) => expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === botId)?.busy, { timeout: 30000 }).toBe(false);
+// H227 (9e86baac67, store.ts displayHostRequestId): a limit offer reaches a client by its display handle only, never its request id, so these
+// cases answer it as the app does (src/components/ThreadFollowControls.tsx: requestHandle + limitOptionIndex), and find it again by that handle
+const limitAnswer = (card: any, label: string, extra: Record<string, unknown> = {}) => ({ requestHandle: card.requestHandle, limitOptionIndex: card.options.indexOf(label), behavior: "answer", ...extra });
+const cardByHandle = async (threadId: string, card: any) => (await messages(threadId)).find(m => m.card?.requestHandle === card.requestHandle)!.card;
+// the card's own request id as the server stored it (a display handle is p.<its message id>): REVIEW-FENCEG7-ASTRA-1216 item 4 keeps the
+// request-id cases (a shell's skip, a stale client's engine label) beside the handle ones, read fixture-side as a raw client could hold it
+const storedRequestId = async (threadId: string, card: any): Promise<string> => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { readOnly: true });
+  try {
+    const row = db.prepare("SELECT json FROM messages WHERE thread_id=? AND id=?").get(threadId, String(card.requestHandle).slice(2)) as { json: string } | undefined;
+    const id = row ? JSON.parse(row.json)?.card?.requestId : undefined;
+    expect(typeof id, "setup: the stored card holds its request id").toBe("string");
+    return id;
+  } finally { db.close(); }
+};
 const proof = async () => { const secret = await api("GET", "/api/desktop-secret", undefined, null); headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": secret.body.secret }; };
 
 beforeAll(async () => {
@@ -47,6 +66,16 @@ beforeAll(async () => {
     const spareHidden=cfg.instances.spare?.hidden===true;
     cfg.instances.spare={...cfg.instances.codex,displayName:'Spare fixture',environment:{...cfg.instances.codex.environment,FAKE_CODEX_CALL_LOG:path.join(process.env.MURAGE_DATA_DIR,'spare-calls.log')},...(spareHidden?{hidden:true}:{})};
     fs.writeFileSync(file,JSON.stringify(cfg));
+    const forgetRequest=path.join(process.env.MURAGE_DATA_DIR,'forget-request.json'),forgetResult=path.join(process.env.MURAGE_DATA_DIR,'forget-result.json');
+    setInterval(async()=>{
+      if(!fs.existsSync(forgetRequest))return;
+      const {words,reach}=JSON.parse(fs.readFileSync(forgetRequest,'utf8'));fs.rmSync(forgetRequest);
+      const {forgetOne}=await import(${JSON.stringify(FORGET_ONE)});
+      // forgetting words needs the memory core: on for this request only, so the other cases keep their fixture as it was
+      process.env.MURAGE_MEMCORE='1';
+      let reply;try{const body=await forgetOne(words,reach);reply={status:200,messages:body.messages};}catch(error){reply={status:error.status??500,message:String(error.message)};}finally{delete process.env.MURAGE_MEMCORE;}
+      fs.writeFileSync(forgetResult,JSON.stringify(reply));
+    },20).unref();
   ` });
   await proof();
   const engines = (await api("GET", "/api/instances")).body.instances;
@@ -63,7 +92,12 @@ async function bot(selection: Record<string, unknown>) {
 
 it("Refresh permissions previews, applies that exact preview, refuses a stale one, and is the desktop's alone", async () => {
   const b = await bot({ instanceId: "verification", model: claudeModel });
+  // SC04 / F33 (index.ts, the owner's new-bot level): an owner's new bot starts at Full access while no chief holds an explicit level,
+  // so its chats would already be at the level this case raises to. The bot is put at Ask first (a lowering needs no review), so the
+  // older chat starts below the bot's defaults as the case needs
+  expect((await api("PATCH", `/api/bots/${b.id}`, { settingsScope: "defaults", autoApprove: false, fullAccess: false, noLimits: false })).status).toBe(200);
   const chat = (await api("POST", `/api/bots/${b.id}/tasks`, { title: "Older chat" })).body.task;
+  expect((await task(b.id, chat.threadId)).fullAccess, "setup: the older chat starts below Full access").not.toBe(true);
   expect((await api("PATCH", `/api/bots/${b.id}`, { settingsScope: "defaults", autoApprove: true, acknowledgeLocalAuto: true })).status).toBe(200);
   const path = `/api/bots/${b.id}/tasks/${chat.threadId}/permissions/refresh`;
   const preview = await api("POST", path, {});
@@ -102,26 +136,32 @@ it("an engine at its limit before it did anything: the plain line, a card naming
   catch (error) { console.log("LIMIT-DEBUG", JSON.stringify((await messages(b.threadId)).map(m => [m.role, m.kind, m.tool?.name, String(m.text ?? "").slice(0, 200), m.error]))); throw error; }
   expect((await lines(b.threadId)).some(line => /is at its limit until about/.test(line))).toBe(true);
   const card = (await messages(b.threadId)).find(m => m.card?.tool === "murage_limit_offer")!.card;
-  const label = card.options.find((option: string) => option.startsWith("Codex fixture"));
-  expect(label).toBe("Codex fixture (your plan)");
+  const index = displayedLimitOptionIndex(card, "codex");
+  const label = card.options[index];
+  expect(label).toBe(`Account ${index + 1} (your plan)`);
   expect(card.options).toContain("Wait");
   await idle(b.id);
   // a companion without owner proof cannot pick an engine for the owner
-  expect((await api("POST", `/api/threads/${b.threadId}/respond`, { requestId: card.requestId, behavior: "answer", message: label }, remote)).status).not.toBe(200);
-  // a bot's shell on loopback cannot dismiss the owner's card either: decline is not a way around the owner-only rule
+  expect(card.requestId, "the offer reaches the client by its handle only").toBeUndefined();
+  expect((await api("POST", `/api/threads/${b.threadId}/respond`, limitAnswer(card, label), remote)).status).not.toBe(200);
+  // a bot's shell on loopback cannot dismiss the owner's card either: decline (or Wait) is not a way around the owner-only rule
+  const requestId = await storedRequestId(b.threadId, card);
   for (const route of [`/api/threads/${b.threadId}/respond`, `/api/bots/${b.id}/respond`]) {
-    expect((await api("POST", route, { threadId: b.threadId, requestId: card.requestId, behavior: "deny" }, null)).status, `deny from a shell on ${route}`).toBe(403);
-    expect((await api("POST", route, { threadId: b.threadId, requestId: card.requestId, behavior: "skip" }, null)).status, `skip from a shell on ${route}`).toBe(403);
+    expect((await api("POST", route, { threadId: b.threadId, requestHandle: card.requestHandle, action: "deny" }, null)).status, `deny from a shell on ${route}`).toBe(403);
+    expect((await api("POST", route, { threadId: b.threadId, ...limitAnswer(card, "Wait") }, null)).status, `Wait from a shell on ${route}`).toBe(403);
+    // the request-id forms, as before H227: deny and skip from a shell are refused too (index.ts limitCard && !mayApprove)
+    expect((await api("POST", route, { threadId: b.threadId, requestId, behavior: "deny" }, null)).status, `deny by request id from a shell on ${route}`).toBe(403);
+    expect((await api("POST", route, { threadId: b.threadId, requestId, behavior: "skip" }, null)).status, `skip from a shell on ${route}`).toBe(403);
   }
-  expect((await messages(b.threadId)).find(m => m.card?.requestId === card.requestId)!.card.dismissed, "the card is still open").not.toBe(true);
+  expect((await cardByHandle(b.threadId, card)).dismissed, "the card is still open").not.toBe(true);
   const turnsBefore = codexCalls("turn/start");
-  const answer = await api("POST", `/api/threads/${b.threadId}/respond`, { requestId: card.requestId, behavior: "answer", message: label, limitNextTime: true });
+  const answer = await api("POST", `/api/threads/${b.threadId}/respond`, limitAnswer(card, label, { limitNextTime: true }));
   expect(answer).toMatchObject({ status: 200, body: { outcome: "switched" } });
-  const again = await api("POST", `/api/threads/${b.threadId}/respond`, { requestId: card.requestId, behavior: "answer", message: label });
+  const again = await api("POST", `/api/threads/${b.threadId}/respond`, limitAnswer(card, label));
   expect(again).toMatchObject({ status: 409, body: { code: "already_settled" } });
   await expect.poll(() => codexPrompts().includes("limit-source-one"), { timeout: 30000 }).toBe(true);
   await idle(b.id);
-  expect((await lines(b.threadId)).some(line => /hit its limit; Codex fixture took over until it resets/.test(line))).toBe(true);
+  expect((await lines(b.threadId)).some(line => /This engine hit its limit; Account 2 took over until it resets/.test(line))).toBe(true);
   expect(codexCalls("turn/start"), "the double answer resent nothing").toBe(turnsBefore + 1);
   expect((await api("GET", `/api/bots/${b.id}`)).body.bot.limitBackup).toMatchObject({ selection: { instanceId: "codex" }, routines: false });
   // with the backup chosen, the next chat fails over by itself, without a card
@@ -204,15 +244,14 @@ it("#2 an engine the card offered, hidden after the card was posted, is refused 
   await expect.poll(async () => (await messages(b.threadId)).some(m => m.card?.tool === "murage_limit_offer"), { timeout: 30000 }).toBe(true);
   await idle(b.id);
   const card = (await messages(b.threadId)).find(m => m.card?.tool === "murage_limit_offer")!.card;
-  const label = card.options.find((option: string) => option.startsWith("Spare fixture"));
-  expect(label, "the spare is on the card while it is visible").toBeTruthy();
+  const label = card.options[displayedLimitOptionIndex(card, "spare")];
   const turnsBefore = spareCalls();
   await hide(true);
   try {
-    const refused = await api("POST", `/api/threads/${b.threadId}/respond`, { requestId: card.requestId, behavior: "answer", message: label, limitNextTime: true });
+    const refused = await api("POST", `/api/threads/${b.threadId}/respond`, limitAnswer(card, label, { limitNextTime: true }));
     expect(refused).toMatchObject({ status: 409, body: { code: "hidden" } });
-    expect(refused.body.error).toContain("Spare fixture is hidden in Settings");
-    expect((await messages(b.threadId)).find(m => m.card?.requestId === card.requestId)!.card.answered).toBeFalsy();
+    expect(refused.body.error).toContain("Codex is hidden in Settings");
+    expect((await cardByHandle(b.threadId, card)).answered).toBeFalsy();
     expect((await api("GET", `/api/bots/${b.id}`)).body.bot.limitBackup).toBeFalsy();
     await idle(b.id);
     expect(spareCalls(), "the hidden engine never started").toBe(turnsBefore);
@@ -247,26 +286,31 @@ it("#3 #9 a saved backup hidden behind the hide check (a stale save, a crash rem
   const rows = JSON.parse(readFileSync(join(fixture.info.dataDir, "limit-failovers.json"), "utf8"));
   expect(rows.find((r: any) => r.rowId === row.rowId).state).toBe("cancelled");
   expect((await task(b.id, resumed.threadId)).modelSelection?.instanceId).not.toBe("spare");
-  expect((await lines(resumed.threadId)).filter(line => /Spare fixture is hidden in Settings, so it did not take over/.test(line))).toHaveLength(1);
+  expect((await lines(resumed.threadId)).filter(line => /Codex is hidden in Settings, so it did not take over/.test(line))).toHaveLength(1);
   // #3 the limit hits with the stale save: no failover, the reason, the plain line, a card without the hidden engine
   expect((await api("POST", `/api/bots/${b.id}/messages`, { threadId: b.threadId, text: "u22-stale-hidden" })).status).toBe(202);
   await expect.poll(async () => (await messages(b.threadId)).some(m => m.card?.tool === "murage_limit_offer"), { timeout: 30000 }).toBe(true);
   const said = await lines(b.threadId);
-  const why = said.findIndex(line => /Spare fixture is hidden in Settings, so it did not take over/.test(line));
+  const why = said.findIndex(line => /Codex is hidden in Settings, so it did not take over/.test(line));
   expect(why).toBeGreaterThan(-1);
   // the plain line can replace the engine's own limit text in place (putLimitLine), so only presence is claimed, the reason once
   expect(said.findIndex(line => /is at its limit until about/.test(line))).toBeGreaterThan(-1);
-  expect(said.filter(line => /Spare fixture is hidden in Settings, so it did not take over/.test(line))).toHaveLength(1);
+  expect(said.filter(line => /Codex is hidden in Settings, so it did not take over/.test(line))).toHaveLength(1);
   const card = (await messages(b.threadId)).find(m => m.card?.tool === "murage_limit_offer")!.card;
-  expect(card.options.some((option: string) => option.startsWith("Spare fixture"))).toBe(false);
+  displayedLimitOptionIndex(card, "codex");
+  expect(card.limitOffer.choices.map((choice: { selection?: { instanceId: string } }) => choice.selection?.instanceId)).not.toContain("spare");
   await idle(b.id);
   expect(spareCalls(), "the hidden backup never started").toBe(turnsBefore);
-  // #2 a stale client answering with the hidden engine: the card does not offer it, so the answer names no card engine and is a Wait
-  // (limitCardAnswer): nothing starts, nothing is saved, the chat stays off the hidden engine (an offered engine hidden later is refused
-  // with its reason by answerLimitCard's gate; limit-backup-gate.test.ts covers that site)
-  const stale = await api("POST", `/api/threads/${b.threadId}/respond`, { requestId: card.requestId, behavior: "answer", message: "Spare fixture (your plan)", limitNextTime: true });
-  expect(stale.status).toBe(200);
-  expect(stale.body.outcome).toBe("wait");
+  // #2 a stale client answering with the hidden engine: the card does not offer it, so a stale client's choice past the card's options
+  // (H227: a choice is the option's position) names no card engine and is refused: nothing starts, nothing is saved, the chat stays off the
+  // hidden engine (an offered engine hidden later is refused with its reason by answerLimitCard's gate; limit-backup-gate.test.ts covers that site)
+  const stale = await api("POST", `/api/threads/${b.threadId}/respond`, { requestHandle: card.requestHandle, limitOptionIndex: card.options.length, behavior: "answer", limitNextTime: true });
+  expect(stale).toMatchObject({ status: 409, body: { error: "This choice is no longer available." } });
+  // and the request-id form a stale client could still hold (the original case, REVIEW-FENCEG7-ASTRA-1216 item 4): the hidden engine's label
+  // names no card engine, so the answer is a Wait (limitCardAnswer): 200 wait, nothing starts, nothing is saved
+  const staleLabel = await api("POST", `/api/threads/${b.threadId}/respond`, { requestId: await storedRequestId(b.threadId, card), behavior: "answer", message: "Spare fixture (your plan)", limitNextTime: true });
+  expect(staleLabel.status, JSON.stringify(staleLabel.body)).toBe(200);
+  expect(staleLabel.body.outcome).toBe("wait");
   await idle(b.id);
   expect(spareCalls(), "the hidden engine never started from the stale answer").toBe(turnsBefore);
   expect((await task(b.id, b.threadId))?.modelSelection?.instanceId).not.toBe("spare");
@@ -297,4 +341,42 @@ it("raising an open backup card to No limits runs a usable engine", async () => 
   await expect.poll(() => codexPrompts().includes("raised-no-limits-backup-source"), { timeout: 30000 }).toBe(true);
   await idle(b.id);
   expect((await messages(b.threadId)).some(message => message.card?.tool === "murage_limit_offer" && !message.card.answered)).toBe(false);
+}, 120000);
+
+// FAILOVER-BEFORE (fenceg4, landed by cl-fenceg7 once the limit cases answer by handle; last in the file: its word Forget turns the
+// memory core switch on for that request only, and a restart of this fixture after it would boot with the switch off over the core's data; Astra High "sign-in and failover recreate an engine-bound copy", the failover half of fenceg2's SIGNIN-BEFORE).
+// Owners: the witness and the acceptance check (index.ts resendFailover, G1 at acceptance) = MC63; the Forget transaction = q1025-memraw-forget.
+// A word Forget commits while the limit card waits; the owner then picks the backup. The failover never accepts the recorded line: no resend
+// row (a row would store the words before any drain check), no backup turn, no words in its prompt. Mutant: failover (the check at acceptance
+// and its guard dropped, the drain checks kept). Made-up words only.
+it("FAILOVER-BEFORE a line a word Forget recorded before the owner picked the backup is never resent: no resend row, no backup turn", async () => {
+  const b = await bot({ instanceId: "limited", model: claudeModel });
+  const words = "quillon marrows", said = `Stack ${words} by the kiln`, sendId = "fixture-failover-before-send";
+  expect((await api("POST", `/api/bots/${b.id}/messages`, { threadId: b.threadId, text: said, sendId })).status).toBe(202);
+  await expect.poll(async () => (await messages(b.threadId)).some(m => m.card?.tool === "murage_limit_offer"), { timeout: 30000 }).toBe(true);
+  const card = (await messages(b.threadId)).find(m => m.card?.tool === "murage_limit_offer")!.card;
+  const label = card.options[displayedLimitOptionIndex(card, "codex")];
+  await idle(b.id);
+  const at = (name: string) => join(fixture.info.dataDir, name);
+  rmSync(at("forget-result.json"), { force: true });
+  writeFileSync(at("forget-request.json"), JSON.stringify({ words: [words], reach: { botId: b.id, threadId: b.threadId } }));
+  await expect.poll(() => existsSync(at("forget-result.json")), { timeout: 60000 }).toBe(true);
+  const forgot = JSON.parse(readFileSync(at("forget-result.json"), "utf8"));
+  expect(forgot.status, JSON.stringify(forgot)).toBe(200);
+  const turnsBefore = codexCalls("turn/start");
+  // cl-fenceg8 (REVIEW-FENCEG7-ASTRA-1216 item 3): the answer says what happened. No "switched", no failover line announced and taken back,
+  // and the chat stays on the engine it was on
+  const picked = await api("POST", `/api/threads/${b.threadId}/respond`, limitAnswer(card, label));
+  await new Promise(resolve => setTimeout(resolve, 3000));
+  const failoverLines = (await lines(b.threadId)).filter(line => /took over until it resets/.test(line ?? "")); // limit-continuation.ts failoverLine
+  expect({ picked: [picked.status, picked.body?.outcome ?? null, picked.body?.error ?? null], failoverLines, selection: (await task(b.id, b.threadId))?.modelSelection?.instanceId ?? "limited" })
+    .toEqual({ picked: [409, null, "This choice is no longer available."], failoverLines: [], selection: "limited" });
+  await idle(b.id);
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(at("messages.db"), { readOnly: true });
+  let rows: Array<{ send_id: string; status: string; text: string | null; prompt: string | null }>;
+  try { rows = db.prepare("SELECT send_id,status,text,prompt FROM owner_sends WHERE thread_id=? ORDER BY seq").all(b.threadId) as typeof rows; } finally { db.close(); }
+  expect({ resendRows: rows.filter(row => row.send_id !== sendId).map(row => [row.status, row.text]), worded: rows.filter(row => row.send_id !== sendId && `${row.text ?? ""}${row.prompt ?? ""}`.includes(words)).length,
+    turns: codexCalls("turn/start") - turnsBefore, prompt: codexPrompts().includes("by the kiln") })
+    .toEqual({ resendRows: [], worded: 0, turns: 0, prompt: false });
 }, 120000);

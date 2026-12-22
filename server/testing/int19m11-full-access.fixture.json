@@ -3,192 +3,128 @@
     "index": 0,
     "id": "C-FAIL-RED",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 1,
     "id": "C-FAIL-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 2,
     "id": "C-OR-RED",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 3,
     "id": "C-OR-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 4,
     "id": "C-AND-RED",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 5,
     "id": "C-AND-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 6,
     "id": "C-WRAP-RED",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 7,
     "id": "C-WRAP-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 8,
     "id": "C-WRAP-OWN-RED",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 9,
     "id": "C-WRAP-OWN-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 10,
     "id": "C-SUB-RED",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 11,
     "id": "C-SUB-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 12,
     "id": "C-OVF-RED",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 13,
     "id": "C-OVF-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 14,
     "id": "C-S1-RED",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 15,
     "id": "C-S1-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -196,23 +132,16 @@
     "id": "CAP-SEG-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 17,
     "id": "CAP-SEG-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -220,23 +149,16 @@
     "id": "CAP-LEN-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 19,
     "id": "CAP-LEN-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -244,11 +166,8 @@
     "id": "CAP-DEPTH-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "unread-call",
+      "rule": "This command changes a setting Murage fixes so engines never ask for input: the line nests deeper than Murage reads, so a pin may not hold"
     }
   },
   {
@@ -256,11 +175,8 @@
     "id": "CAP-DEPTH-RUN",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "unread-call",
+      "rule": "This command changes a setting Murage fixes so engines never ask for input: the line nests deeper than Murage reads, so a pin may not hold"
     }
   },
   {
@@ -270,8 +186,7 @@
       "approve": null,
       "source": "always-ask",
       "rule": "unreadable",
-      "reason": "unreadable",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+      "note": "This is longer than Murage reads ahead of running it, so it asks you first. Murage always asks before a command like this, at every access level.",
       "reader": "held"
     }
   },
@@ -282,8 +197,7 @@
       "approve": null,
       "source": "always-ask",
       "rule": "unreadable",
-      "reason": "unreadable",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+      "note": "This is longer than Murage reads ahead of running it, so it asks you first. Murage always asks before a command like this, at every access level.",
       "reader": "held"
     }
   },
@@ -291,48 +205,32 @@
     "index": 24,
     "id": "E-RAW-PREFIX-RED",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 25,
     "id": "E-RAW-PREFIX-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 26,
     "id": "E-RAW-SUFFIX-RED",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 27,
     "id": "E-RAW-SUFFIX-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -340,23 +238,16 @@
     "id": "E-RAW-BOUND-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 29,
     "id": "E-RAW-BOUND-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -364,23 +255,16 @@
     "id": "E-FIND-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 31,
     "id": "E-FIND-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -388,23 +272,16 @@
     "id": "E-FIND+-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 33,
     "id": "E-FIND+-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -412,47 +289,32 @@
     "id": "E-FIND-PLUS-OPERAND-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 35,
     "id": "E-FIND-PLUS-OPERAND-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 36,
     "id": "E-EXECDIR-RED",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 37,
     "id": "E-EXECDIR-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -460,47 +322,32 @@
     "id": "E-OK-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 39,
     "id": "E-OK-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 40,
     "id": "E-OKDIR-RED",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 41,
     "id": "E-OKDIR-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -508,23 +355,16 @@
     "id": "E-TOCMD-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 43,
     "id": "E-TOCMD-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -532,23 +372,16 @@
     "id": "E-CKPT-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 45,
     "id": "E-CKPT-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -556,23 +389,16 @@
     "id": "E-PROG-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 47,
     "id": "E-PROG-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -580,23 +406,16 @@
     "id": "E-RSH-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 49,
     "id": "E-RSH-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -604,23 +423,16 @@
     "id": "E-TRAP-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 51,
     "id": "E-TRAP-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -628,23 +440,16 @@
     "id": "E-SU-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 53,
     "id": "E-SU-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -652,23 +457,16 @@
     "id": "E-S1-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 55,
     "id": "E-S1-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -676,23 +474,16 @@
     "id": "P-a-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 57,
     "id": "P-a-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -700,23 +491,16 @@
     "id": "P-b-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 59,
     "id": "P-b-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -724,47 +508,32 @@
     "id": "P-b-empty-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 61,
     "id": "P-b-empty-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 62,
     "id": "P-c-RED",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 63,
     "id": "P-c-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -772,23 +541,16 @@
     "id": "P-d-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 65,
     "id": "P-d-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -796,23 +558,16 @@
     "id": "P-e-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 67,
     "id": "P-e-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -820,23 +575,16 @@
     "id": "P-f-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 69,
     "id": "P-f-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -844,23 +592,16 @@
     "id": "P-chgrp-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 71,
     "id": "P-chgrp-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -868,23 +609,16 @@
     "id": "P-g-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 73,
     "id": "P-g-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -892,23 +626,16 @@
     "id": "M-SED-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 75,
     "id": "M-SED-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -916,23 +643,16 @@
     "id": "L5-STDIN-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 77,
     "id": "L5-STDIN-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -940,23 +660,16 @@
     "id": "L5-QUEUE-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 79,
     "id": "L5-QUEUE-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -964,23 +677,16 @@
     "id": "L5-FD0-LAST-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 81,
     "id": "L5-FD0-LAST-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -988,11 +694,8 @@
     "id": "L5-EVAL",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
@@ -1000,11 +703,8 @@
     "id": "L5-C",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
@@ -1012,11 +712,8 @@
     "id": "L5-SCRIPT",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
@@ -1024,11 +721,8 @@
     "id": "L5-FD3",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
@@ -1036,11 +730,8 @@
     "id": "L5-REPLACED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
@@ -1048,11 +739,8 @@
     "id": "L5-ESCAPE",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
@@ -1060,35 +748,24 @@
     "id": "P-REF-READ",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 89,
     "id": "E-FIND-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 90,
     "id": "M-ROOT-ORDINARY",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -1098,8 +775,7 @@
       "approve": null,
       "source": "always-ask",
       "rule": "unreadable",
-      "reason": "unreadable",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+      "note": "This is longer than Murage reads ahead of running it, so it asks you first. Murage always asks before a command like this, at every access level.",
       "reader": "held"
     }
   },
@@ -1107,36 +783,24 @@
     "index": 92,
     "id": "M-ROOT-UNUSED",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 93,
     "id": "M-ROOT-USED",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 94,
     "id": "E-RAW-NO-REENTRY",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -1215,24 +879,16 @@
     "index": 104,
     "id": "H2-PHYSICAL-unknown-prefix",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 105,
     "id": "H2-PHYSICAL-unknown-prefix-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -1263,24 +919,16 @@
     "index": 109,
     "id": "H2-PHYSICAL-PROGRAM-ROOT-hosts",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 110,
     "id": "H2-PHYSICAL-PROGRAM-ROOT-notes",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -1288,23 +936,16 @@
     "id": "A1-a-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 112,
     "id": "A1-a-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -1312,23 +953,16 @@
     "id": "A1-b-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 114,
     "id": "A1-b-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -1336,23 +970,16 @@
     "id": "A1-c-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 116,
     "id": "A1-c-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -1360,23 +987,16 @@
     "id": "A1-d-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 118,
     "id": "A1-d-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -1384,23 +1004,16 @@
     "id": "A1-e-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 120,
     "id": "A1-e-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -1408,23 +1021,16 @@
     "id": "A1-f-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 122,
     "id": "A1-f-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -1432,23 +1038,16 @@
     "id": "A1-g-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 124,
     "id": "A1-g-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -1456,23 +1055,16 @@
     "id": "A1-h-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 126,
     "id": "A1-h-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -1480,23 +1072,16 @@
     "id": "A2-a-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 128,
     "id": "A2-a-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -1504,23 +1089,16 @@
     "id": "A2-b-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 130,
     "id": "A2-b-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -1528,23 +1106,16 @@
     "id": "A2-c-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 132,
     "id": "A2-c-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -1552,23 +1123,16 @@
     "id": "A2-d-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 134,
     "id": "A2-d-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -1576,23 +1140,16 @@
     "id": "A2-e-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 136,
     "id": "A2-e-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -1600,23 +1157,16 @@
     "id": "A2-f-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 138,
     "id": "A2-f-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -1624,23 +1174,16 @@
     "id": "A2-g-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 140,
     "id": "A2-g-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -1648,23 +1191,16 @@
     "id": "A2-h-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 142,
     "id": "A2-h-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -1672,23 +1208,16 @@
     "id": "A2-i-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 144,
     "id": "A2-i-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -1696,23 +1225,16 @@
     "id": "cpio-cwd-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 146,
     "id": "cpio-cwd-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -1720,23 +1242,16 @@
     "id": "A3-a-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 148,
     "id": "A3-a-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -1744,23 +1259,16 @@
     "id": "A3-b-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 150,
     "id": "A3-b-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -1768,23 +1276,16 @@
     "id": "A3-c-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 152,
     "id": "A3-c-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -1792,23 +1293,16 @@
     "id": "A3-d-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 154,
     "id": "A3-d-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -1816,23 +1310,16 @@
     "id": "A3-e-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 156,
     "id": "A3-e-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -1840,23 +1327,16 @@
     "id": "A3-f-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 158,
     "id": "A3-f-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -1864,23 +1344,16 @@
     "id": "A4-a-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 160,
     "id": "A4-a-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -1888,23 +1361,16 @@
     "id": "A4-b-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 162,
     "id": "A4-b-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -1912,23 +1378,16 @@
     "id": "A4-c-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 164,
     "id": "A4-c-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -1936,23 +1395,16 @@
     "id": "process-subst-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 166,
     "id": "process-subst-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -1960,23 +1412,16 @@
     "id": "command-subst-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 168,
     "id": "command-subst-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -1984,11 +1429,8 @@
     "id": "env-S-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "unread-call",
+      "rule": "This command changes a setting Murage fixes so engines never ask for input: env -S changes the environment the command inherits, so Murage's pin may not hold"
     }
   },
   {
@@ -1996,11 +1438,8 @@
     "id": "env-S-RUN",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "unread-call",
+      "rule": "This command changes a setting Murage fixes so engines never ask for input: env -S changes the environment the command inherits, so Murage's pin may not hold"
     }
   },
   {
@@ -2008,23 +1447,16 @@
     "id": "sudo-u-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 172,
     "id": "sudo-u-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -2032,23 +1464,16 @@
     "id": "compressor-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 174,
     "id": "compressor-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -2056,23 +1481,16 @@
     "id": "round3-word-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "value-path",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 176,
     "id": "round3-word-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "value-path",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -2080,23 +1498,16 @@
     "id": "round3-body-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "value-path",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 178,
     "id": "round3-body-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "value-path",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -2104,23 +1515,16 @@
     "id": "round3-list-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "value-path",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 180,
     "id": "round3-list-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "value-path",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -2128,11 +1532,8 @@
     "id": "round2-word-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "value-path",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
@@ -2140,11 +1541,8 @@
     "id": "round2-word-RUN",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "value-path",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "a brace with too many values could name a key file"
     }
   },
   {
@@ -2152,11 +1550,8 @@
     "id": "round2-body-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "value-path",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
@@ -2164,11 +1559,8 @@
     "id": "round2-body-RUN",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "value-path",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "a brace with too many values could name a key file"
     }
   },
   {
@@ -2176,95 +1568,65 @@
     "id": "round4-opaque-RED",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 186,
     "id": "round4-opaque-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
     "index": 187,
     "id": "cwd-relative-RED",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 188,
     "id": "cwd-relative-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 189,
     "id": "cwd-subshell-RED",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 190,
     "id": "cwd-subshell-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 191,
     "id": "cwd-wrapper-RED",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 192,
     "id": "cwd-wrapper-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -2272,95 +1634,64 @@
     "id": "read-0",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
     "index": 194,
     "id": "read-1",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 195,
     "id": "read-2",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 196,
     "id": "read-3",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 197,
     "id": "read-4",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 198,
     "id": "read-5",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 199,
     "id": "read-6",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 200,
     "id": "read-7",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -2368,11 +1699,8 @@
     "id": "read-8",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
@@ -2380,11 +1708,8 @@
     "id": "read-9",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
@@ -2392,11 +1717,8 @@
     "id": "read-10",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
@@ -2404,11 +1726,8 @@
     "id": "read-11",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
@@ -2416,11 +1735,8 @@
     "id": "read-12",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
@@ -2428,23 +1744,16 @@
     "id": "read-13",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "unread-call",
+      "rule": "This command changes a setting Murage fixes so engines never ask for input: where a here-document ends cannot be read with certainty, so Murage's pin may not hold"
     }
   },
   {
     "index": 207,
     "id": "read-14",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -2475,12 +1784,9 @@
     "index": 210,
     "id": "read-17",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
@@ -2499,305 +1805,215 @@
     "index": 212,
     "id": "read-19",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 213,
     "id": "read-20",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 214,
     "id": "S1-Q-0",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 215,
     "id": "S1-Q-1",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 216,
     "id": "S1-Q-2",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 217,
     "id": "S1-Q-3",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 218,
     "id": "S1-Q-4",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 219,
     "id": "S1-Q-5",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 220,
     "id": "S1-Q-6",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 221,
     "id": "S1-Q-7",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 222,
     "id": "S1-Q-8",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 223,
     "id": "S1-Q-9",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 224,
     "id": "S1-Q-10",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 225,
     "id": "S1-Q-11",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 226,
     "id": "S1-Q-12",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 227,
     "id": "S1-Q-13",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 228,
     "id": "S1-Q-14",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 229,
     "id": "S1-Q-15",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 230,
     "id": "S1-Q-16",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 231,
     "id": "AR-0",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
     "index": 232,
     "id": "AR-1",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
     "index": 233,
     "id": "AR-2",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
     "index": 234,
     "id": "AR-3",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
     "index": 235,
     "id": "AR-4",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
     "index": 236,
     "id": "AR-5",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
     "index": 237,
     "id": "AR-6",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
@@ -2805,7 +2021,8 @@
     "id": "AR-7",
     "verdict": {
       "approve": "auto-approved Bash (full access)",
-      "source": "full-access"
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
@@ -2813,7 +2030,8 @@
     "id": "AR-8",
     "verdict": {
       "approve": "auto-approved Bash (full access)",
-      "source": "full-access"
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
@@ -2821,84 +2039,71 @@
     "id": "AR-9",
     "verdict": {
       "approve": "auto-approved Bash (full access)",
-      "source": "full-access"
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
     "index": 241,
     "id": "AR-10",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
     "index": 242,
     "id": "AR-11",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
     "index": 243,
     "id": "AR-12",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
     "index": 244,
     "id": "AR-13",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
     "index": 245,
     "id": "AR-14",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
     "index": 246,
     "id": "AR-15",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
     "index": 247,
     "id": "AR-16",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
@@ -2929,77 +2134,63 @@
     "index": 251,
     "id": "AR-20",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
     "index": 252,
     "id": "AR-21",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
     "index": 253,
     "id": "AR-22",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
     "index": 254,
     "id": "AR-23",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
     "index": 255,
     "id": "AR-24",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
     "index": 256,
     "id": "AR-25",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
     "index": 257,
     "id": "AR-26",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
@@ -3030,11 +2221,9 @@
     "index": 261,
     "id": "AR-30",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
@@ -3049,33 +2238,27 @@
     "index": 263,
     "id": "AR-32",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
     "index": 264,
     "id": "AR-33",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
     "index": 265,
     "id": "AR-34",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
@@ -3090,22 +2273,18 @@
     "index": 267,
     "id": "AR-36",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
     "index": 268,
     "id": "AR-37",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
@@ -3120,11 +2299,9 @@
     "index": 270,
     "id": "AR-39",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
@@ -3147,22 +2324,18 @@
     "index": 273,
     "id": "AR-42",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
     "index": 274,
     "id": "AR-43",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
@@ -3177,33 +2350,27 @@
     "index": 276,
     "id": "AR-45",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
     "index": 277,
     "id": "AR-46",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
     "index": 278,
     "id": "AR-47",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
@@ -3242,11 +2409,9 @@
     "index": 283,
     "id": "AR-52",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
@@ -3261,33 +2426,27 @@
     "index": 285,
     "id": "AR-54",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
     "index": 286,
     "id": "AR-55",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
     "index": 287,
     "id": "AR-56",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
@@ -3326,11 +2485,9 @@
     "index": 292,
     "id": "AR-61",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
@@ -3345,33 +2502,27 @@
     "index": 294,
     "id": "AR-63",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
     "index": 295,
     "id": "AR-64",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
     "index": 296,
     "id": "AR-65",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
@@ -3410,11 +2561,9 @@
     "index": 301,
     "id": "AR-70",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
@@ -3429,33 +2578,27 @@
     "index": 303,
     "id": "AR-72",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
     "index": 304,
     "id": "AR-73",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
     "index": 305,
     "id": "AR-74",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   },
   {
@@ -3494,24 +2637,16 @@
     "index": 310,
     "id": "C-S1",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 311,
     "id": "C-S1-RUN",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
@@ -3528,11 +2663,8 @@
     "id": "E-S1-true",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
@@ -3540,11 +2672,8 @@
     "id": "P-g-true",
     "verdict": {
       "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "source": "sensitive-guard",
+      "rule": "\\.ssh[\\\\/]|id_rsa|id_ed25519|authorized_keys"
     }
   },
   {
@@ -3559,35 +2688,25 @@
     "index": 316,
     "id": "E-S1-false",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 317,
     "id": "P-g-false",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "unreadable",
-      "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
-      "reader": "held"
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access"
     }
   },
   {
     "index": 318,
     "id": "FA-CPIO",
     "verdict": {
-      "approve": null,
-      "source": "always-ask",
-      "rule": "protected-path",
-      "reason": "protected-path",
-      "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level."
+      "approve": "auto-approved Bash (full access)",
+      "source": "full-access",
+      "rule": "held=waived"
     }
   }
 ]

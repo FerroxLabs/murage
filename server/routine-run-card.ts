@@ -6,7 +6,7 @@
 // write that then fails would lose the unread for good (the retry finds the card, sees no change, marks nothing). Unread first: a failure leaves no card
 // and the retry does both.
 import { routineRunCard, type RoutineRun } from "./routines.ts";
-import { routineRunFallbackText } from "./routine-delivery.ts";
+import { routineRunFallbackText, statusOnlyCard } from "./routine-delivery.ts";
 import type { Message } from "./store.ts";
 
 export const ROUTINE_UNREAD_STATUSES: readonly RoutineRun["status"][] = ["waiting", "needs-you", "completed", "failed", "missed"];
@@ -25,11 +25,13 @@ export interface RoutineCardDeps {
   patchTask(botId: string, threadId: string, patch: { unread: true }): unknown;
   /** The "file changed" notice of a watch run, sent once with the first card. */
   notifyChanged(source: RoutineCardSource, summary: string): void;
+  /** The chat may carry the run's report (index.ts routineFullReport), read at every write. False: the status line and the link only. */
+  fullReport(run: RoutineRun, threadId: string): boolean;
 }
 
 /** Upsert the run's one card in its source chat; replaying a transition (restart recovery included) patches the card instead of adding another. */
 export function writeRoutineRunCard(run: RoutineRun, source: RoutineCardSource, deps: RoutineCardDeps): string {
-  const card = routineRunCard(run);
+  const card = deps.fullReport(run, source.threadId) ? routineRunCard(run) : statusOnlyCard(routineRunCard(run));
   const text = routineRunFallbackText(card);
   const existing = deps.newestSince(source.threadId, Math.max(0, run.createdAt - 60_000), (message) => message.kind === "routine.run" && message.routineRun?.runId === run.id);
   const statusChanged = existing?.routineRun?.status !== run.status;

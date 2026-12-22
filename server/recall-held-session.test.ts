@@ -45,7 +45,9 @@ it('T-G2c: first paused turn replaces recall, the next nine paused turns keep th
   // these historical receipts remain valid at the current policy watermark.
   w.write(db=>{db.prepare("UPDATE memory_disclosures SET state='delivered',policy_revision=(SELECT policy_revision FROM memory_meta WHERE id=1),deletion_epoch=(SELECT deletion_epoch FROM memory_meta WHERE id=1) WHERE thread_id=?").run(bot.threadId);db.prepare('DELETE FROM memory_deny_session WHERE thread_id=?').run(bot.threadId);db.exec('DELETE FROM memory_deny_pending;DELETE FROM memory_deny_pending_scope');});
   const at=w.log().length;
-  for(let n=0;n<10;n++)await w.acceptedTurn(bot,`Paused ordinary turn ${n+1}.`);
+  // GAPCHECK row 10 (3a6d085b04, capture-gate.ts memoryCaptures): a paused memory captures nothing, so each paused turn is answered and leaves no
+  // new source (the helper asserts the count is unchanged; the capture side itself: memory/mempause-capture-1024-api.test.ts).
+  for(let n=0;n<10;n++)await w.acceptedTurn(bot,`Paused ordinary turn ${n+1}.`,'excluded');
   const log=w.log().slice(at);expect(log.split('\n').filter(l=>l.includes('memory continuation reset'))).toHaveLength(1);
   // MAIN RULING 1115-RECALL-HELD-REPLACE: the owner's paused setting can move the policy watermark first.
   expect(log).toMatch(/held-session-holds-recall|writetime-watermark/);

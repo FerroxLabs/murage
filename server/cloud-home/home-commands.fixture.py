@@ -49,7 +49,8 @@ class PowerLoss(BaseException):
 
 def check(condition, reason):
     if not condition:
-        print("CHECK FAILED: " + reason, file=sys.stderr)
+        frame = sys._getframe(1)
+        print("CHECK FAILED: " + reason + " @%s:%d" % (os.path.basename(frame.f_code.co_filename), frame.f_lineno), file=sys.stderr)
         sys.exit(1)
 
 class CP:
@@ -428,6 +429,7 @@ def setup(root, data=None):
     with open(os.path.join(paths["config"], "backup.json"), "w") as handle:
         json.dump({"repository": os.path.join(root, "repo"), "passwordFile": os.path.join(root, "backup.pass")}, handle)
     ctx = m.default_context(binding, backup)
+    ctx["complete_nightly"] = lambda _last: True
     cp = CP(binding)
     calls = []
     signer = Signer(root)
@@ -482,9 +484,15 @@ def setup(root, data=None):
         active["probes"] += 1
         up = m.HOME_UNIT in active["running"]
         return up and active["unhealthy_slot"] != active["slot"] and (active["value"] if active["app"] is None else active["app"])
-    ctx.update(request=cp, systemctl=systemctl, sleep=lambda _s: None, now=lambda: NOW, paths=paths, unit_state=unit_state,
+    # arb-restorehome1 (7): the restored Cloud's check runs on a clock; here it moves only by the runner's own sleeps.
+    clock = {"s": 0.0}
+    ctx.update(monotonic=lambda: clock["s"])
+    ctx.update(request=cp, systemctl=systemctl, sleep=lambda s: clock.__setitem__("s", clock["s"] + s), now=lambda: NOW, paths=paths, unit_state=unit_state,
                app_healthy=app_healthy, disk_free=lambda _p: 1 << 50, verify=signer.verify, peer=lambda pid, uid: dict(active["server_peer"]),
                environs=lambda _ctx: [dict(os.environ), {"PATH": "/usr/bin", "ANTHROPIC_API_KEY": SERVER_ENV_SECRET}])
+    # restorehome2 (1): the full read-back of the pre-reset snapshot streams real restic into nothing; a scenario with a fake restic
+    # answers it through that fake (exit code only).
+    ctx["drain"] = lambda argv, **kw: m.run_drained(argv, **kw) if ctx["run"] is m.run_process else ctx["run"](argv, **kw)[0]
     image(ctx, paths, signer)
     m.gate_server(ctx)
     return ctx, cp, calls, active
@@ -556,6 +564,18 @@ class FakeRestic:
             if self.on_restore:
                 self.on_restore(target)
             return 0, b""
+        # arb-restorehome1 (7) the restore size, (4) the pin's machine marker: the pre-reset snapshot is of this live volume.
+        if argv[1] == "ls":
+            return 0, (json.dumps({"struct_type": "snapshot", "id": argv[3]}) + "\n" +
+                       json.dumps({"struct_type": "node", "type": "file", "path": argv[4], "size": 1}) + "\n").encode()
+        if argv[1] == "stats":
+            return 0, json.dumps({"total_size": 1, "total_file_count": 1}).encode()
+        if argv[1] == "dump" and "--archive" not in argv:
+            try:
+                with open(argv[3], "rb") as handle:
+                    return 0, handle.read()
+            except OSError:
+                return 1, b""
         return 0, b""
 
 def plant(data, version="v1"):
@@ -579,12 +599,17 @@ def plant(data, version="v1"):
         "engine-homes/codex/bots/bot_1/signin/1/.codex/auth.json": json.dumps({"tokens": {"refresh_token": CODEX_TOKEN + "-bot"}}),
         "engine-homes/codex/bots/bot_1/state/notes.json": '{"kept":"' + version + '"}',
     }
+    # The volume's machine marker as murage-home-launch writes it (0600, this machine's id); a nightly holds it like any file.
+    files[MARKER] = "home-test\n"
     for rel, body in files.items():
         full = os.path.join(data, rel)
         os.makedirs(os.path.dirname(full), exist_ok=True)
         with open(full, "w") as handle:
             handle.write(body)
+    os.chmod(os.path.join(data, MARKER), 0o600)
     return files
+
+MARKER = ".murage-home-machine"
 
 CREDENTIAL_MARKERS = ("/.claude", "/.codex", "/.grok", "/.kimi-code", "/.gemini", "/.qwen", "/.cursor", "/.factory", "/.droid",
                       "/.antigravity", "/home/secrets", "auth.json", ".credentials.json")
@@ -989,6 +1014,10 @@ def update_cuts(root):
         results.setdefault("cuts", []).append(cut)
 
 
+def add_blocked_commands(cp):
+    return {kind: bn_add(cp) if kind == "backup_now" else cp.add(kind, CONTRACT["commands"][kind])
+            for kind in m.BLOCKED_BY_RECOVERY}
+
 def update_phases(root):
     """T-I1, T-I2a, T-S1, T-I4 (A1): the journal alone decides; every blocked kind is refused in every phase; a layout the phase does not
     allow, or a journal that cannot be read, is Stuck (with the explicit stop) for the updater and 79 for the launcher."""
@@ -1011,7 +1040,7 @@ def update_phases(root):
         write_state(ctx, inflight=inflight_record(phase=phase, restored=(phase == "rollback")))
         set_current(ctx, current)
         calls.clear()
-        ids = {kind: cp.add(kind, CONTRACT["commands"][kind]) for kind in m.BLOCKED_BY_RECOVERY}
+        ids = add_blocked_commands(cp)
         ids["collect_logs"] = cp.add("collect_logs", {"maxLines": 10, "redact": True, "chatContent": False})
         outcomes = dict(m.poll_once(ctx))
         check(all(outcomes[k] == "failed" for k in m.BLOCKED_BY_RECOVERY) and outcomes["collect_logs"] == "done", phase + ": blocked kinds refused, logs run: %r" % outcomes)
@@ -1026,8 +1055,7 @@ def update_phases(root):
         active["running"] = {m.HOME_UNIT}
         calls.clear(); active["launches"].clear()
         check(m.recovery_pending(ctx), "%s: current -> B while installed is A: pending" % phase)
-        for kind in m.BLOCKED_BY_RECOVERY:
-            cp.add(kind, CONTRACT["commands"][kind])
+        add_blocked_commands(cp)
         check(all(o == "failed" for _k, o in m.poll_once(ctx)), "%s: every blocked kind refused" % phase)
         try:
             m.drive_update(ctx)
@@ -1126,8 +1154,7 @@ def update_pending(root):
             calls.clear()
             _, err = stderr_of(lambda: (m.drive_pending_update(ctx), m.recover_interrupted(ctx)))
             check("rollback_unhealthy" in err and STOP in calls and START not in calls, "Stuck repeats on every poll: blocking, stopping, surfacing")
-        for kind in m.BLOCKED_BY_RECOVERY:
-            cp.add(kind, CONTRACT["commands"][kind])
+        add_blocked_commands(cp)
         outcomes = dict(m.poll_once(ctx))
         check(all(o == "failed" for k, o in outcomes.items() if k != "update_software") and outcomes.get("update_software") in ("failed", "pending"), "every blocked kind refused while Stuck: %r" % outcomes)
         check(m.read_update_state(ctx)["inflight"]["phase"] == "rollback", "still Stuck in rollback")
@@ -1375,7 +1402,7 @@ def transition(root):
         sig = os.path.join(ctx["paths"]["update_state"], "manifests", "B.sig")
         thaw(os.path.dirname(sig)); thaw(sig)
         with open(sig, "r+b") as handle:
-            handle.seek(0); handle.write(bytes([handle.read(1)[0] ^ 0xFF]))
+            first = handle.read(1)[0]; handle.seek(0); handle.write(bytes([first ^ 0xFF]))  # read, rewind, then write: byte 0 always changes
         IMMUTABLE.freeze(sig); IMMUTABLE.freeze(os.path.dirname(sig))
     def d(ctx, active):
         thaw(os.path.join(ctx["paths"]["releases"], "A", "dist-server", "index.js"))
@@ -1573,7 +1600,7 @@ def trust(root):
     sig = os.path.join(paths["update_state"], "manifests", "A.sig")
     thaw(os.path.dirname(sig)); thaw(sig)
     with open(sig, "r+b") as handle:
-        handle.write(bytes([handle.read(1)[0] ^ 0xFF]))
+        first = handle.read(1)[0]; handle.seek(0); handle.write(bytes([first ^ 0xFF]))
     active["running"] = set(); calls.clear()
     for _ in range(3):
         try:
@@ -1976,11 +2003,66 @@ def export(root):
         pass
     check(not os.path.exists(os.path.join(data, ".murage-export")), "abandoned export staging removed at start")
 
+def stale_stage(root):
+    """ARB-BKIMG2 F6: a nightly's stage left behind by a crash (10 rows) sits beside the live databases (11 rows). The pre-reset snapshot
+    leaves it out, so an undo puts back the 11 rows the home had, never the stale copies."""
+    ctx, cp, _calls, _ = setup(root)
+    data = ctx["paths"]["data"]
+    env = backup.restic_env({"repository": os.path.join(root, "repo"), "passwordFile": os.path.join(root, "backup.pass")})
+    env["RESTIC_CACHE_DIR"] = os.path.join(root, "cache")
+    found = shutil.which("restic")
+    if found and os.path.dirname(found) not in env["PATH"].split(":"):
+        env["PATH"] = os.path.dirname(found) + ":" + env["PATH"]
+    backup.restic_env = lambda cfg: env
+    subprocess.run(["restic", "init"], env=env, check=True, capture_output=True)
+    plant(data, "v1")
+    import sqlite3
+    names = ("home/connected-app-ledger.db", "home/messages.db")
+    def add_rows(path, count):
+        conn = sqlite3.connect(path, isolation_level=None)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("CREATE TABLE IF NOT EXISTS receipts (id INTEGER PRIMARY KEY, body TEXT)")
+        for _ in range(count):
+            conn.execute("INSERT INTO receipts (body) VALUES ('r')")
+        conn.close()
+    def rows(path):
+        conn = sqlite3.connect(path)
+        try:
+            return conn.execute("SELECT count(*) FROM receipts").fetchone()[0]
+        finally:
+            conn.close()
+    for rel in names:
+        add_rows(os.path.join(data, rel), 10)
+    nightly = backup.main(config_path=os.path.join(ctx["paths"]["config"], "backup.json"), excludes=os.path.join(ctx["paths"]["config"], "backup-excludes.txt"),
+                          last=os.path.join(root, "backup-last"), source=data, lock=lambda: open(os.path.join(root, "lock"), "a"))
+    check(nightly == 0, "nightly backup made")
+    # the stage a crashed nightly left: copies with 10 rows; the live databases then commit row 11
+    stale = os.path.join(data, m.BACKUP_STAGE_DIR)
+    os.makedirs(os.path.join(stale, "home"), mode=0o700)
+    for rel, staged in zip(names, ("home/connected-app-ledger.db", "messages.db")):
+        backup.online_backup(os.path.join(data, rel), os.path.join(stale, staged))
+        add_rows(os.path.join(data, rel), 1)
+    rid = str(uuid.uuid4())
+    tag = "murage-pre-reset-" + rid
+    ctx["paths"]["run"] = root
+    cp.add("reset_from_backup", {"resetId": rid, "from": "last_good_backup", "snapshotFirst": True, "snapshotTag": tag, "keepSnapshotDays": 9})
+    check(m.poll_once(ctx) == [("reset_from_backup", "done")], "reset done")
+    check([rows(os.path.join(data, rel)) for rel in names] == [10, 10], "reset to the nightly")
+    cp.add("undo_reset", {"resetId": rid, "snapshotTag": tag})
+    check(m.poll_once(ctx) == [("undo_reset", "done")], "undo done")
+    results["undoRows"] = [rows(os.path.join(data, rel)) for rel in names]
+    check(results["undoRows"] == [11, 11], "undo restores the 11 rows the home had, not the stale stage")
+
 def reset_roundtrip(root, data=None):
     ctx, cp, calls, _ = setup(root, data)
     data = ctx["paths"]["data"]
     env = backup.restic_env({"repository": os.path.join(root, "repo"), "passwordFile": os.path.join(root, "backup.pass")})
     env["RESTIC_CACHE_DIR"] = os.path.join(root, "cache")
+    # the product's PATH (/usr/bin:/bin) is where the home image puts restic; a test machine may keep it elsewhere on the PATH the
+    # test found it on (home-commands.test.ts has("restic")), so that one directory goes first and the real restic still runs
+    found = shutil.which("restic", path=os.environ.get("PATH", ""))
+    if found and os.path.dirname(found) not in env["PATH"].split(":"):
+        env["PATH"] = os.path.dirname(found) + ":" + env["PATH"]
     def real_restic_env(cfg):
         return env
     backup.restic_env = real_restic_env
@@ -2025,12 +2107,18 @@ def reset_roundtrip(root, data=None):
     # Undo: back to exactly the state before the reset.
     cp.add("undo_reset", {"resetId": rid, "snapshotTag": tag})
     check(m.poll_once(ctx) == [("undo_reset", "done")], "undo done")
-    check(tree(data) == v2, "undo restores the pre-reset state, sign-ins included")
+    # Undo is a host restore too: restore_into_place writes the restore marker (7a63f3408f, the home never reads as a fresh one), naming
+    # the pre-reset snapshot it came from. Everything else is exactly the pre-reset state.
+    undone = tree(data)
+    undo_tree = dict(undone)
+    marker = json.loads(undone.pop(os.path.join(m.HOME_DIR, m.RESTORE_PROVENANCE_FILE), "null"))
+    check(marker == {"restoredFrom": tagged[0]["id"], "resetId": rid, "operation": "undo"}, "undo leaves the restore marker naming the pre-reset snapshot")
+    check(undone == v2, "undo restores the pre-reset state, sign-ins included: differs at %r" % sorted(k for k in set(undone) | set(v2) if undone.get(k) != v2.get(k)))
     # An undo for a reset this home never ran: failed, nothing touched.
     cp.add("undo_reset", {"resetId": str(uuid.uuid4()), "snapshotTag": "murage-pre-reset-" + "0" * 8 + "-0000-0000-0000-" + "0" * 12})
     payload = cp.pending[-1]["payload"]
     payload["snapshotTag"] = "murage-pre-reset-" + payload["resetId"]
-    check(m.poll_once(ctx) == [("undo_reset", "failed")] and tree(data) == v2, "unknown reset refused")
+    check(m.poll_once(ctx) == [("undo_reset", "failed")] and tree(data) == undo_tree, "unknown reset refused")
     # Kept 9 days from completion (the 7-day undo window plus room for a late undo); then forgotten.
     with open(os.path.join(ctx["paths"]["state"], "resets", rid + ".json")) as handle:
         check(json.load(handle)["keepUntil"] == NOW + 9 * 86400000, "kept 9 days from the reset's completion")
@@ -2067,8 +2155,9 @@ def reset_loop(root):
 def contract(root):
     """Every command the control plane sends (shared/self-service-contract.json) is accepted as is; the runner knows exactly those kinds;
     the export key's age identity matches the control plane's encoding and age itself accepts it."""
-    check(set(m.SHAPES) == set(CONTRACT["commands"]) == set(m.RUNNERS), "the runner knows exactly the contract's command kinds")
-    for kind, payload in CONTRACT["commands"].items():
+    commands = {**CONTRACT["commands"], **CONTRACT.get("commandsPending", {})}
+    check(set(m.SHAPES) == set(commands) == set(m.RUNNERS), "the runner knows exactly the contract's command kinds")
+    for kind, payload in commands.items():
         envelope = {"id": str(uuid.uuid4()), "kind": kind, "payload": payload, "issuedAt": NOW, "expiresAt": DEADLINE}
         check(set(envelope) == set(CONTRACT["commandEnvelope"]) and m.command_envelope(envelope) is envelope, "envelope accepted: " + kind)
         try:
@@ -2105,11 +2194,11 @@ def interrupted_swap(ctx, rid, operation, restored_version, fail_at):
         handle.write("only in the backup")
     os.makedirs(os.path.join(restored, "zz-backup-only-dir"))
     real_rename, count = os.rename, [0]
-    def failing(a, b):
+    def failing(a, b, **kwargs):
         count[0] += 1
         if count[0] == fail_at:
             raise PowerLoss()
-        return real_rename(a, b)
+        return real_rename(a, b, **kwargs)
     m.os.rename = failing
     try:
         m.swap_in(ctx, work, restored, rid, operation)
@@ -2149,7 +2238,7 @@ def swap_recovery(root):
               and "current-only.txt" not in after), "cut at rename %d: all old or all new (%s)" % (cut, outcome))
         if outcome == "done":
             break
-    # Interrupted after the staging tree was deleted but before the outcome was journaled: the record says committed, so it is done.
+    # Interrupted after the staging tree was moved aside but before the outcome was journaled: the record says committed, so it is done.
     ctx2, cp2, _calls2, _ = setup(os.path.join(root, "second"))
     data2 = ctx2["paths"]["data"]
     plant(data2, "current")
@@ -2157,19 +2246,21 @@ def swap_recovery(root):
     work2 = m.work_dir(ctx2, rid2, "undo")
     restored2 = os.path.join(work2, "restore", data2.lstrip("/"))
     plant(restored2, "restored")
-    real_rmtree = m.shutil.rmtree
-    def crash_after_rmtree(target, *a, **kw):
-        real_rmtree(target, *a, **kw)
+    retain = m.retain_staging
+    def crash_after_move(target, token=None):
+        retain(target, token)
         if target == work2:
             raise PowerLoss()
-    m.shutil.rmtree = crash_after_rmtree
+    m.retain_staging = crash_after_move
     try:
         m.swap_in(ctx2, work2, restored2, rid2, "undo")
+        check(False, "power cut after retaining the previous tree")
     except PowerLoss:
         pass
     finally:
-        m.shutil.rmtree = real_rmtree
-    check(not os.path.exists(work2) and m.read_swap(ctx2, rid2, "undo")["phase"] in ("committed", "carried"), "staging gone, record kept")
+        m.retain_staging = retain
+    # restorehome2 (4): the previous tree goes only after the health check, and "healthy" is durable before it goes.
+    check(not os.path.exists(work2) and m.read_swap(ctx2, rid2, "undo")["phase"] == "healthy", "staging gone, record kept")
     m.journal_claim(ctx2, cid2, {"kind": "undo_reset", "state": "running", "startedAt": NOW, "acked": False, "deadline": DEADLINE, "resetId": rid2})
     m.recover_interrupted(ctx2)
     check(cp2.of("commands/ack") == [{"generation": 3, "commandId": cid2, "outcome": "done"}], "a completed swap is reported done, not failed")
@@ -2439,7 +2530,7 @@ def carry_pending(root):
         check([a for a in cp.of("commands/ack") if a["commandId"] == upd][0]["outcome"] == "failed", "the blocked command is answered failed")
         cp.pending = []  # the control plane stops listing the reset (it timed out): the runner still finishes it on its own
         broken["on"] = False
-        ctx["sleep"] = lambda _s: (_ for _ in ()).throw(KeyboardInterrupt())
+        ctx["sleep"] = lambda seconds: (_ for _ in ()).throw(KeyboardInterrupt()) if seconds == m.POLL_SECONDS else None
         try:
             m.run(ctx, monotonic=lambda: 0)
         except KeyboardInterrupt:
@@ -2567,7 +2658,7 @@ def inhibit(root):
     active["running"] = set()  # the reboot
     timer(ctx); ctx["systemctl"]("start", m.HOME_UNIT)  # boot-time and timer starts
     check(m.HOME_UNIT not in active["running"], "a boot does not start the home over an unfinished reset")
-    ctx["sleep"] = lambda _s: (_ for _ in ()).throw(KeyboardInterrupt())
+    ctx["sleep"] = lambda seconds: (_ for _ in ()).throw(KeyboardInterrupt()) if seconds == m.POLL_SECONDS else None
     try:
         m.run(ctx, monotonic=lambda: 0)
     except KeyboardInterrupt:
@@ -2669,7 +2760,7 @@ def durability(root):
         active["running"] = set()
         ctx["systemctl"]("start", m.HOME_UNIT); ctx["systemctl"]("start", m.HOME_UNIT)  # boot-time and recovery-timer starts
         check(m.HOME_UNIT not in active["running"] or not m.recovery_pending(ctx), label + ": no start passed an unresolved transition")
-        ctx["sleep"] = lambda _s: (_ for _ in ()).throw(KeyboardInterrupt())
+        ctx["sleep"] = lambda seconds: (_ for _ in ()).throw(KeyboardInterrupt()) if seconds == m.POLL_SECONDS else None
         try:
             m.run(ctx, monotonic=lambda: 0)
         except KeyboardInterrupt:
@@ -2710,6 +2801,8 @@ def durability(root):
             model.cut(keep=lambda op: op["kind"] == "unlink" and op["target"] == inhibit)
     model = Durability(ctx, at_start)
     model.run_until_cut(lambda: m.poll_once(ctx))
+    # restorehome2 (4): the first lift is now the health check's start; "checking" (the home may run, the command is unfinished) is on disk.
+    check(m.read_swap(ctx, rid, "reset")["phase"] == "checking", "the lift for the health check follows a durable checking record")
     check(model.lost == [], "nothing the lift depends on was still unflushed: " + json.dumps([op["target"] for op in model.lost]))
     check(os.path.exists(m.inhibit_path(ctx)) or not m.recovery_pending(ctx), "a lifted inhibition never outlives its terminal record")
     reboot_and_recover(ctx, cp, active, cid, "cut after the lift")
@@ -2761,7 +2854,7 @@ def placeholders(root):
     def outcome_checks(label, rels):
         check(m.HOME_UNIT in active["running"], label + ": the home started again")
         check(not m.recovery_pending(ctx) and not os.path.exists(os.path.join(ctx["paths"]["state"], "recovery-inhibit")), label + ": nothing pending")
-        check(not os.path.exists(os.path.join(data, ".murage-reset")) or os.listdir(os.path.join(data, ".murage-reset")) == [], label + ": staging removed")
+        check(all(name.endswith("Z") for name in os.listdir(os.path.join(data, ".murage-reset"))), label + ": only retained trees remain")
         for ws in workspaces:
             with open(os.path.join(ws, ".claude", "settings.json")) as handle:
                 check(handle.read() == '{"owner":true}', label + ": the owner's .claude content is kept: " + ws)
@@ -2806,7 +2899,7 @@ def placeholders(root):
             check(recorded == sorted(r for r in rels if "/.claude/" not in r), "every frozen placeholder is recorded: %r" % recorded)
             check(m.HOME_UNIT not in active["running"], "the home stays stopped")
             cp.pending = []
-            ctx["sleep"] = lambda _s: (_ for _ in ()).throw(KeyboardInterrupt())
+            ctx["sleep"] = lambda seconds: (_ for _ in ()).throw(KeyboardInterrupt()) if seconds == m.POLL_SECONDS else None
             try:
                 m.run(ctx, monotonic=lambda: 0)
             except KeyboardInterrupt:
@@ -2963,11 +3056,11 @@ def park_marker(root):
     m.mark_restored(staged, "r3", "reset")
     check(marker(staged) is not None, "C3a: the staged copy carries the marker")
     real_rename, count = os.rename, [0]
-    def failing(a, b):
+    def failing(a, b, **kwargs):
         count[0] += 1
         if count[0] == 4:
             raise PowerLoss()
-        return real_rename(a, b)
+        return real_rename(a, b, **kwargs)
     m.os.rename = failing
     try:
         m.swap_in(ctx3, work, restored, "r3", "reset")
@@ -2979,15 +3072,847 @@ def park_marker(root):
     check(m.recover_swap(ctx3, "r3", "reset") == "failed", "C3a: rolled back")
     check(marker(os.path.join(d3, "home", "messages.db")) is None, "C3a: the old data came back without a marker (marker and data swap together)")
 
+def iso_ms(ms):
+    import datetime
+    return datetime.datetime.fromtimestamp(ms / 1000, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+def backup_now_rig(root, **opts):
+    """A backup_now home: systemd's murage-backup.service and restic modeled behind ctx["run"] (start, snapshots, check); everything else is the runner."""
+    ctx, cp, calls, _ = setup(root)
+    rig = {"unit": "inactive", "start_rc": 0, "stamp": True, "new_snapshot": True, "check_rc": 0, "starts": 0, "checks": 0, "n": 1,
+           "list_fails": 0, "partial": False,
+           "snapshots": [{"id": "a" * 64, "time": "2030-01-01T00:00:00Z", "tags": ["nightly", "complete"], "paths": [ctx["paths"]["data"]]}]}
+    rig.update(opts)
+    def run(argv, **_kwargs):
+        if argv[:3] == ["/usr/bin/systemctl", "start", m.BACKUP_UNIT]:
+            rig["starts"] += 1
+            if rig["start_rc"] == 0:
+                if rig["new_snapshot"]:
+                    rig["n"] += 1
+                    rig["snapshots"].append({"id": ("%x" % rig["n"]).rjust(64, "0"), "time": iso_ms(ctx["now"]() + rig["n"] * 1000),
+                                             "tags": ["nightly", "complete"], "paths": [ctx["paths"]["data"]]})
+                if rig["stamp"]:
+                    with open(os.path.join(ctx["paths"]["state"], "backup-last"), "w") as handle:
+                        handle.write(str(ctx["now"]()))
+            return rig["start_rc"], b""
+        if argv[:2] == ["restic", "snapshots"]:
+            if rig.get("finish_nightly_on_list") and rig["unit"] == "activating":
+                rig["unit"] = "inactive"  # the nightly ended while the runner was listing the repository
+            if rig["list_fails"] > 0:
+                rig["list_fails"] -= 1
+                return 1, b""
+            tags = argv[argv.index("--tag") + 1].split(",")
+            listed = json.dumps([x for x in rig["snapshots"] if all(t in x["tags"] for t in tags)]).encode()
+            if rig.get("nightly_lands_after_list") and not rig.get("landed"):
+                rig["landed"], rig["unit"] = True, "inactive"  # the nightly tags its complete snapshot just after this listing and ends
+                rig["snapshots"].append({"id": "9" * 64, "time": iso_ms(ctx["now"]() - 3000), "tags": ["nightly", "complete"], "paths": []})
+            return 0, listed
+        if argv[:2] == ["restic", "check"]:
+            rig["checks"] += 1
+            return rig["check_rc"], b""
+        raise AssertionError(argv)
+    ctx["run"] = run
+    ctx["unit_state"] = lambda unit: rig["unit"]
+    os.makedirs(os.path.join(ctx["paths"]["data"], "home"), exist_ok=True)
+    return ctx, cp, rig
+
+def runs_of(ctx):
+    return m.backup_now_runs(ctx)
+
+def bn_add(cp, extra=None, **opts):
+    """A backup_now command as the Cloud sends it (HOME-CONTRACT s2): payload {runId == the command id, verify: true}; extra fields make it malformed."""
+    cid = str(uuid.uuid4())
+    payload = {"runId": cid, "verify": True}
+    payload.update(extra or {})
+    return cp.add("backup_now", payload, cid=cid, **opts)
+
+def backup_now(root):
+    """E4: one verified run through the nightly's own unit; run id = command id; ack done; one owner-log entry that holds no path or id."""
+    ctx, cp, rig = backup_now_rig(root)
+    cid = bn_add(cp)
+    check(m.poll_once(ctx) == [("backup_now", "done")], "backup_now ran and verified")
+    check(len(rig["snapshots"]) == 2, "the run made one complete snapshot")
+    check(rig["starts"] == 1 and rig["checks"] == 1, "one start of the nightly unit and one repository check: %r" % rig)
+    check(cp.of("commands/ack") == [{"generation": 3, "commandId": cid, "outcome": "done", "verify": "passed"}], "acknowledged done with verify passed")
+    runs = runs_of(ctx)
+    check(len(runs) == 1 and runs[0]["runId"] == cid and runs[0]["outcome"] == "done" and runs[0]["trigger"] == "staff", "owner log entry: %r" % runs)
+    check(runs[0]["verify"] == {"ok": True, "snapshot": True, "checked": True} and runs[0]["joined"] is False, "verify result recorded")
+    published = os.path.join(ctx["paths"]["data"], "home", "backup-runs.json")
+    check(os.path.isfile(published) and oct(os.stat(published).st_mode & 0o777) == "0o644" and json.load(open(published))["runs"] == runs,
+          "the owner's server-readable copy is published (0644) and equals the root log")
+    raw = open(m.backup_now_log(ctx)).read()
+    check(ctx["paths"]["data"] not in raw and not any(x["id"] in raw for x in rig["snapshots"]), "the log holds no path and no snapshot id")
+
+def backup_now_failures(root):
+    """A unit that fails, a run with no new complete snapshot, a stale stamp and a failing repository check are each reported failed with the verify result."""
+    for name, opts, verify, word in (("unit fails", {"start_rc": 1}, {"ok": False, "snapshot": False, "checked": False}, "not_run"),
+                                     ("no new snapshot", {"new_snapshot": False}, {"ok": False, "snapshot": False, "checked": False}, "failed"),
+                                     ("stale stamp", {"stamp": False}, {"ok": False, "snapshot": False, "checked": False}, "failed"),
+                                     ("check fails", {"check_rc": 1}, {"ok": False, "snapshot": True, "checked": False}, "failed")):
+        ctx, cp, rig = backup_now_rig(os.path.join(root, name.replace(" ", "-")), **opts)
+        cid = bn_add(cp)
+        check(m.poll_once(ctx) == [("backup_now", "failed")], name + ": reported failed")
+        check(cp.of("commands/ack") == [{"generation": 3, "commandId": cid, "outcome": "failed", "verify": word}], name + ": acknowledged failed with verify " + word)
+        runs = runs_of(ctx)
+        check(len(runs) == 1 and runs[0]["outcome"] == "failed" and runs[0]["verify"] == verify, "%s: logged with its verify result: %r" % (name, runs))
+
+def backup_now_join(root):
+    """One run at a time: a request while the unit is activating joins it; a request issued before a recorded run finished reuses its id and
+    starts nothing; one issued after it starts a new run."""
+    ctx, cp, rig = backup_now_rig(root, unit="activating")
+    first = bn_add(cp)
+    check(m.poll_once(ctx) == [("backup_now", "done")], "a request during a running backup is satisfied by it")
+    check(rig["starts"] == 1 and runs_of(ctx)[0]["joined"] is True, "it joined the running unit (systemctl start waits for it): %r" % runs_of(ctx))
+    rig["unit"] = "inactive"
+    second = bn_add(cp, None, issuedAt=NOW - 500)
+    check(m.poll_once(ctx) == [("backup_now", "done")], "the second request is answered")
+    check(rig["starts"] == 1, "no second restic run for a request issued before the first finished")
+    runs = runs_of(ctx)
+    check(len(runs) == 2 and runs[1]["runId"] == first and runs[1]["requestId"] == second and runs[1]["joined"] is True, "same run id, joined: %r" % runs)
+    check(runs[1]["ran"] is False and runs[0]["ran"] is True, "a joined request is not itself a run: %r" % runs)
+    third = bn_add(cp, None, issuedAt=NOW + 1)
+    check(m.poll_once(ctx) == [("backup_now", "done")] and rig["starts"] == 2, "a request after the run finished starts a new one")
+    check(runs_of(ctx)[2]["runId"] == third and runs_of(ctx)[2]["joined"] is False, "new run id")
+
+def backup_now_refusals(root):
+    """A malformed or expired trigger runs nothing and is not on the owner log (queued and joined triggers only)."""
+    ctx, cp, rig = backup_now_rig(root)
+    bad = bn_add(cp, {"extra": 1})
+    late = bn_add(cp, None, expiresAt=NOW - 1)
+    outcomes = m.poll_once(ctx)
+    check(outcomes == [("backup_now", "unsupported"), ("backup_now", "failed")], "refusals: %r" % outcomes)
+    check(rig["starts"] == 0, "nothing started")
+    check(runs_of(ctx) == [], "refusals are the Cloud staff audit's job, not the owner log's (MAIN 22:54Z): %r" % runs_of(ctx))
+
+
+def backup_now_wire(root):
+    """HOME-CONTRACT s2/s3, the shape the Cloud really sends: {runId == command id, verify: true} is accepted; any other shape is refused as
+    unsupported with no verify word; a done/failed ack carries passed|failed|not_run, an interrupted one not_run, a joined one the run's word."""
+    ctx, cp, rig = backup_now_rig(os.path.join(root, "shapes"))
+    other = str(uuid.uuid4())
+    refused = [cp.add("backup_now", {"reason": "staff"}), cp.add("backup_now", {"runId": other, "verify": True}),
+               bn_add(cp, {"verify": False}), bn_add(cp, {"runId": "not-a-uuid"})]
+    check(m.poll_once(ctx) == [("backup_now", "unsupported")] * 4 and rig["starts"] == 0, "the old reason shape, a foreign run id, verify false and a bad run id are unsupported: nothing started")
+    check(all(a["outcome"] == "unsupported" and "verify" not in a for a in cp.of("commands/ack")) and len(cp.of("commands/ack")) == 4, "an unsupported ack carries no verify word: %r" % cp.of("commands/ack"))
+    ctx, cp, rig = backup_now_rig(os.path.join(root, "interrupted"))
+    cid = bn_add(cp)
+    m.journal_claim(ctx, cid, {"kind": "backup_now", "state": "running", "startedAt": NOW - 10, "acked": False})
+    m.poll_once(ctx)
+    check(cp.of("commands/ack") == [{"generation": 3, "commandId": cid, "outcome": "failed", "verify": "not_run"}], "an interrupted run acks failed with verify not_run: %r" % cp.of("commands/ack"))
+    ctx, cp, rig = backup_now_rig(os.path.join(root, "joined"), unit="activating")
+    bn_add(cp)
+    m.poll_once(ctx)
+    rig["unit"] = "inactive"
+    second = bn_add(cp, None, issuedAt=NOW - 500)
+    m.poll_once(ctx)
+    check([a["verify"] for a in cp.of("commands/ack")] == ["passed", "passed"], "a request that joins a run reports that run's verify word: %r" % cp.of("commands/ack"))
+    ctx, cp, rig = backup_now_rig(os.path.join(root, "expired"))
+    bn_add(cp, None, expiresAt=NOW - 1)
+    m.poll_once(ctx)
+    check([a["verify"] for a in cp.of("commands/ack")] == ["not_run"], "a run never started reports verify not_run: %r" % cp.of("commands/ack"))
+
+def backup_now_deadline_restart(root):
+    """Astra 1cd54d0647: (1) the run deadline is checked again at the unit start, after the listing and the unit probe; (2) the start-up recovery
+    reports an interrupted run failed with verify not_run and logs it, before any poll."""
+    ctx, cp, rig = backup_now_rig(os.path.join(root, "deadline"))
+    clock = [NOW]
+    ctx["now"] = lambda: clock[0]
+    inner = ctx["unit_state"]
+    ctx["unit_state"] = lambda unit: (clock.__setitem__(0, DEADLINE + 1), inner(unit))[1]  # the listing and probe take the run past its deadline
+    cid = bn_add(cp)
+    check(m.poll_once(ctx) == [("backup_now", "failed")] and rig["starts"] == 0, "a backup is never started after its run deadline: starts=%r" % rig["starts"])
+    check(cp.of("commands/ack") == [{"generation": 3, "commandId": cid, "outcome": "failed", "verify": "not_run"}], "reported failed, verify not_run: %r" % cp.of("commands/ack"))
+    check(runs_of(ctx) == [], "a trigger refused at the unit start is the Cloud audit's row, not an owner-log row (MAIN 22:54Z): %r" % runs_of(ctx))
+    ctx, cp, rig = backup_now_rig(os.path.join(root, "restart"))
+    cid = bn_add(cp)
+    m.journal_claim(ctx, cid, {"kind": "backup_now", "state": "running", "startedAt": NOW - 10, "acked": False})
+    m.recover_interrupted(ctx)
+    check(cp.of("commands/ack") == [{"generation": 3, "commandId": cid, "outcome": "failed", "verify": "not_run"}], "start-up recovery acks failed with verify not_run: %r" % cp.of("commands/ack"))
+    check([(r["requestId"], r["outcome"], r["ran"]) for r in runs_of(ctx)] == [(cid, "failed", False)] and rig["starts"] == 0, "and logs it without running again: %r" % runs_of(ctx))
+
+def backup_now_review(root):
+    """Astra 452d137f33: (1) a refused request never stands in for a run; (2) an interrupted trigger is still on the log; (3) a partial run
+    whose pre-run listing failed is not verified by an old snapshot."""
+    ctx, cp, rig = backup_now_rig(os.path.join(root, "absorb"))
+    bad = bn_add(cp, {"extra": 1}, issuedAt=NOW - 900)
+    good = bn_add(cp, None, issuedAt=NOW - 500)
+    outcomes = m.poll_once(ctx)
+    check(outcomes == [("backup_now", "unsupported"), ("backup_now", "done")], "a valid request queued behind a refused one still runs: %r" % outcomes)
+    check(rig["starts"] == 1, "the valid request started its own backup: %r" % rig["starts"])
+    check([(r["requestId"], r["ran"], r["joined"]) for r in runs_of(ctx)] == [(good, True, False)], "a refusal is neither a run nor a log entry: %r" % runs_of(ctx))
+    ctx, cp, rig = backup_now_rig(os.path.join(root, "interrupted"))
+    cid = bn_add(cp)
+    m.journal_claim(ctx, cid, {"kind": "backup_now", "state": "running", "startedAt": NOW - 10, "acked": False})
+    check(m.poll_once(ctx) == [("backup_now", "failed")] and rig["starts"] == 0, "an interrupted trigger is reported failed and not run again")
+    check([(r["requestId"], r["outcome"], r["ran"]) for r in runs_of(ctx)] == [(cid, "failed", False)], "and is on the owner log: %r" % runs_of(ctx))
+    ctx, cp, rig = backup_now_rig(os.path.join(root, "partial"), list_fails=1, new_snapshot=False)
+    bn_add(cp)
+    check(m.poll_once(ctx) == [("backup_now", "failed")], "a run whose listing failed beforehand is not verified by an old snapshot")
+    check(runs_of(ctx)[0]["verify"]["snapshot"] is False, "verify names the snapshot as not new: %r" % runs_of(ctx))
+    ctx, cp, rig = backup_now_rig(os.path.join(root, "joined-nothing-new"), unit="activating", new_snapshot=False)
+    bn_add(cp)
+    check(m.poll_once(ctx) == [("backup_now", "failed")], "a joined run that made no new complete snapshot is not verified")
+    ctx, cp, rig = backup_now_rig(os.path.join(root, "stale-time"), new_snapshot=False)
+    rig["snapshots"][0]["id"] = "c" * 64
+    bn_add(cp)
+    rig["snapshots"].append({"id": "d" * 64, "time": "2030-01-05T00:00:00Z", "tags": ["nightly", "complete"], "paths": []})
+    ctx["run"] = (lambda inner: lambda argv, **kw: (rig["snapshots"].__setitem__(1, {**rig["snapshots"][1], "id": "e" * 64}) or inner(argv, **kw)) if argv[:3] == ["/usr/bin/systemctl", "start", m.BACKUP_UNIT] else inner(argv, **kw))(ctx["run"])
+    check(m.poll_once(ctx) == [("backup_now", "failed")], "a different but older snapshot is not a new one")
+
+
+def backup_now_race(root):
+    """Astra 54cd6a6b27: (1) a request issued after a run really finished never reuses it because a later join entry carries a newer time;
+    (2) a nightly that ends while the repository is being listed is not joined: the request's own run starts and is reported as such."""
+    ctx, cp, rig = backup_now_rig(os.path.join(root, "reuse"))
+    clock = [NOW]
+    ctx["now"] = lambda: clock[0]
+    first = bn_add(cp)
+    check(m.poll_once(ctx) == [("backup_now", "done")] and rig["starts"] == 1, "the first request runs")
+    clock[0] = NOW + 10_000
+    bn_add(cp, None, issuedAt=NOW - 500)
+    check(m.poll_once(ctx) == [("backup_now", "done")] and rig["starts"] == 1, "a request made during the run reuses it")
+    third = bn_add(cp, None, issuedAt=NOW + 5_000)
+    check(m.poll_once(ctx) == [("backup_now", "done")] and rig["starts"] == 2, "a request made after the run really finished starts its own, whatever was logged since: %r" % rig["starts"])
+    check(runs_of(ctx)[2]["runId"] == third and runs_of(ctx)[2]["ran"] is True, "its own run id: %r" % runs_of(ctx))
+    ctx, cp, rig = backup_now_rig(os.path.join(root, "list-race"), unit="activating", finish_nightly_on_list=True)
+    cid = bn_add(cp)
+    check(m.poll_once(ctx) == [("backup_now", "done")], "the request runs")
+    check(rig["starts"] == 1 and runs_of(ctx)[0]["joined"] is False and runs_of(ctx)[0]["runId"] == cid, "a nightly gone by the start is not reported as joined: %r" % runs_of(ctx))
+    ctx, cp, rig = backup_now_rig(os.path.join(root, "nightly-lands"), unit="activating", nightly_lands_after_list=True, new_snapshot=False)
+    bn_add(cp)
+    check(m.poll_once(ctx) == [("backup_now", "failed")] and rig["starts"] == 1, "a nightly snapshot that landed after the listing is not this run's: a partial run is not verified")
+
+def backup_now_probe_race(root):
+    """Astra 69c94e6378 / OPUS H2: a nightly that starts after the request's stamp and ends before the unit probe is not this request's run. When
+    the request's own run is partial (a start that ends 0 without a new complete snapshot) the nightly's snapshot and stamp must not verify it."""
+    for name, own_snapshot, want in (("partial run", False, ("failed", "failed")), ("own complete run", True, ("done", "passed"))):
+        ctx, cp, rig = backup_now_rig(os.path.join(root, name.replace(" ", "-")), unit="activating", new_snapshot=own_snapshot)
+        clock = [NOW]
+        ctx["now"] = lambda: clock[0]
+        def probe(unit, rig=rig, clock=clock, ctx=ctx):
+            clock[0] = NOW + 5000  # the listing is done; a nightly began and ended since the request's stamp
+            rig["snapshots"].append({"id": "7" * 64, "time": iso_ms(NOW + 4000), "tags": ["nightly", "complete"], "paths": []})
+            with open(os.path.join(ctx["paths"]["state"], "backup-last"), "w") as handle:
+                handle.write(str(NOW + 4000))
+            return "inactive"
+        ctx["unit_state"] = probe
+        cid = bn_add(cp)
+        check(m.poll_once(ctx) == [("backup_now", want[0])] and rig["starts"] == 1, name + ": reported " + want[0])
+        check(cp.of("commands/ack") == [{"generation": 3, "commandId": cid, "outcome": want[0], "verify": want[1] if want[0] == "done" else "failed"}],
+              name + ": acknowledged: %r" % cp.of("commands/ack"))
+
+
+def real_restic(ctx, root):
+    """The pinned restic against a fresh repository in root (the same wiring as reset_roundtrip): returns run(args) -> parsed JSON."""
+    env = backup.restic_env({"repository": os.path.join(root, "repo"), "passwordFile": os.path.join(root, "backup.pass")})
+    env["RESTIC_CACHE_DIR"] = os.path.join(root, "cache")
+    found = shutil.which("restic")
+    if found and os.path.dirname(found) not in env["PATH"].split(":"):
+        env["PATH"] = os.path.dirname(found) + ":" + env["PATH"]
+    backup.restic_env = lambda cfg: env
+    subprocess.run(["restic", "init"], env=env, check=True, capture_output=True)
+    return lambda args: subprocess.run(["restic"] + args, env=env, check=True, capture_output=True).stdout
+
+def chat_db(path, thread, body):
+    """A chat in messages.db (one message row), WAL mode as the server keeps it; closed, so no side file is left."""
+    import sqlite3
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    conn = sqlite3.connect(path, isolation_level=None)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, thread TEXT NOT NULL, body TEXT NOT NULL)")
+    conn.execute("INSERT INTO messages (thread, body) VALUES (?, ?)", (thread, body))
+    conn.close()
+
+def files(data):
+    """tree() without the databases and their side files (binary; their rows are read with chats())."""
+    found = {}
+    for current, dirs, names in os.walk(data):
+        dirs[:] = [d for d in dirs if not (current == data and d in m.WORK_DIRS)]
+        for name in names:
+            if not name.endswith((".db", ".db-wal", ".db-shm", ".db-journal")):
+                with open(os.path.join(current, name)) as handle:
+                    found[os.path.relpath(os.path.join(current, name), data)] = handle.read()
+    return found
+
+def chats(path):
+    import sqlite3
+    conn = sqlite3.connect(path)
+    try:
+        return [r[0] for r in conn.execute("SELECT body FROM messages ORDER BY id")]
+    finally:
+        conn.close()
+
+def reset_own_server(root):
+    """ds-restore1 end to end with real restic, the own-server connection (I2, G1) and website logins (G2) excluded exactly as on a
+    real home (/data/... anchored patterns, here the fixture's data folder): backup, change a file and a chat, reset (the old file and
+    chat are back), undo (the new ones are back). The own-server connection made since the nightly stays through Reset and Undo; the
+    browser cookie jar is gone after Reset and Undo does not bring it back (what the confirm text says before the press)."""
+    ctx, cp, _calls, _ = setup(root)
+    data = ctx["paths"]["data"]
+    excludes = os.path.join(ctx["paths"]["config"], "backup-excludes.txt")
+    with open(excludes, "a") as handle:
+        handle.write("# fixture: the real home's /data patterns at this fixture's data folder\n%s/home/own-server\n%s/browser/**/Cookies\n" % (data, data))
+    restic = real_restic(ctx, root)
+    plant(data, "v1")
+    db = os.path.join(data, "home", "messages.db")
+    chat_db(db, "chat-a", "message A")
+    nightly = backup.main(config_path=os.path.join(ctx["paths"]["config"], "backup.json"), excludes=excludes,
+                          last=os.path.join(root, "backup-last"), source=data, lock=lambda: open(os.path.join(root, "lock"), "a"))
+    check(nightly == 0, "nightly backup made")
+    listing = restic(["ls", "latest"]).decode()
+    check("own-server" not in listing and "/Cookies" not in listing, "the nightly holds no own-server connection and no cookie jar")
+    # After the nightly: file edited, a new file, a new chat, own-server connected, website login refreshed.
+    with open(os.path.join(data, "home/work/report.md"), "w") as handle:
+        handle.write("report v2")
+    with open(os.path.join(data, "home/work/proof-b.md"), "w") as handle:
+        handle.write("proof B")
+    chat_db(db, "chat-b", "message B")
+    own = os.path.join(data, "home", "own-server")
+    os.makedirs(own)
+    for name, body in (("connection.json", '{"host":"own.example.test","port":22}'), ("id_ed25519", "fixture-own-server-key"),
+                       ("known_host", "own.example.test fixture-host-key")):
+        with open(os.path.join(own, name), "w") as handle:
+            handle.write(body)
+    own_before = {n: open(os.path.join(own, n)).read() for n in sorted(os.listdir(own))}
+    before = files(data)
+    rid = str(uuid.uuid4())
+    tag = "murage-pre-reset-" + rid
+    ctx["paths"]["run"] = root
+    cp.add("reset_from_backup", {"resetId": rid, "from": "last_good_backup", "snapshotFirst": True, "snapshotTag": tag, "keepSnapshotDays": 9})
+    check(m.poll_once(ctx) == [("reset_from_backup", "done")], "reset done")
+    after = files(data)
+    check(after["home/work/report.md"] == "report v1" and "home/work/proof-b.md" not in after, "reset: the night's file is back, the new one set aside")
+    check(chats(db) == ["message A"], "reset: the night's chat is back, the new one set aside: %r" % (chats(db),))
+    results["ownServerAfterReset"] = os.path.isdir(own) and {n: open(os.path.join(own, n)).read() for n in sorted(os.listdir(own))} == own_before
+    check(results["ownServerAfterReset"], "I2: the own-server connection is kept byte for byte through Reset")
+    check("browser/bot1/Default/Cookies" not in after, "G2: website logins in the home browser are gone after Reset")
+    cp.add("undo_reset", {"resetId": rid, "snapshotTag": tag})
+    check(m.poll_once(ctx) == [("undo_reset", "done")], "undo done")
+    undone = files(data)
+    undone.pop(os.path.join(m.HOME_DIR, m.RESTORE_PROVENANCE_FILE), None)
+    check(undone["home/work/report.md"] == "report v2" and undone["home/work/proof-b.md"] == "proof B", "undo: the new files are back")
+    check(chats(db) == ["message A", "message B"], "undo: the new chat is back: %r" % (chats(db),))
+    results["ownServerAfterUndo"] = os.path.isdir(own) and {n: open(os.path.join(own, n)).read() for n in sorted(os.listdir(own))} == own_before
+    check(results["ownServerAfterUndo"], "I2: the own-server connection is kept byte for byte through Undo")
+    check("browser/bot1/Default/Cookies" not in undone, "G2: Undo does not bring website logins back")
+    before.pop("browser/bot1/Default/Cookies")
+    check(undone == before, "undo: everything else is exactly the state before the reset")
+
+def reset_old_schema(root):
+    """restorehome1 D3: the nightly is older than this image: its sign-in tables lack the columns the server added since (cloud_devices
+    addedAt/lastSeenAt; CloudSessions adds them at boot). The reset still runs, the current devices and revocations are carried, and the
+    night's chat comes back. Before the fix every such reset (and every Undo across an image update) failed on "Sign-in tables differ"."""
+    import sqlite3
+    ctx, cp, _calls, _ = setup(root)
+    data = ctx["paths"]["data"]
+    plant(data, "current")
+    old = ("CREATE TABLE cloud_devices (id TEXT PRIMARY KEY, account TEXT NOT NULL, scope TEXT NOT NULL, publicKey TEXT NOT NULL, "
+           "assertionKey TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0)")
+    live = os.path.join(data, "home", "messages.db")
+    chat_db(live, "chat-b", "message B")
+    conn = sqlite3.connect(live)
+    conn.execute(old)
+    conn.execute("ALTER TABLE cloud_devices ADD COLUMN addedAt INTEGER NOT NULL DEFAULT 0")
+    conn.execute("ALTER TABLE cloud_devices ADD COLUMN lastSeenAt INTEGER NOT NULL DEFAULT 0")
+    conn.executemany("INSERT INTO cloud_devices VALUES (?,?,?,?,?,?,?,?)", [("D1", "o", "owner-desktop", "k1", "a1", 1, 5, 6),
+                                                                           ("D2", "o", "owner-desktop", "k2", "a2", 0, 7, 8)])
+    conn.commit()
+    conn.close()
+    def night(target):
+        staged = os.path.join(target, data.lstrip("/"), "home", "messages.db")
+        chat_db(staged, "chat-a", "message A")
+        c = sqlite3.connect(staged)
+        c.execute(old)
+        c.execute("INSERT INTO cloud_devices VALUES ('D1','o','owner-desktop','k1','a1',0)")
+        c.commit()
+        c.close()
+    ctx["run"] = FakeRestic(data, on_restore=night)
+    ctx["paths"]["run"] = root
+    rid = str(uuid.uuid4())
+    cp.add("reset_from_backup", {"resetId": rid, "from": "last_good_backup", "snapshotFirst": True, "snapshotTag": "murage-pre-reset-" + rid, "keepSnapshotDays": 9})
+    results["oldSchemaReset"] = m.poll_once(ctx)
+    check(results["oldSchemaReset"] == [("reset_from_backup", "done")], "D3: a reset to a nightly older than this image runs: %r" % (results["oldSchemaReset"],))
+    conn = sqlite3.connect(live)
+    try:
+        check(conn.execute("SELECT id, revoked, addedAt, lastSeenAt FROM cloud_devices ORDER BY id").fetchall() == [("D1", 1, 5, 6), ("D2", 0, 7, 8)],
+              "D3: the current devices and revocations are carried, every column")
+    finally:
+        conn.close()
+    check(chats(live) == ["message A"], "D3: the night's chat is back")
+
+def reset_keep_orphan(root):
+    """restorehome1 D1: restic stored a pre-reset snapshot but the run could not verify it (exit 3: some files left out). The reset fails
+    with nothing changed, and the stored snapshot still has a keep record, so it is forgotten at keepUntil (never kept for ever)."""
+    ctx, cp, _calls, _ = setup(root)
+    data = ctx["paths"]["data"]
+    plant(data, "current")
+    before = tree(data)
+    class Partial(FakeRestic):
+        def __call__(self, argv, **kwargs):
+            if argv[0] == "restic" and argv[1] == "backup":
+                self.calls.append("backup")
+                self.pre_reset.append({"id": "c" * 64, "time": "2030-01-02T00:00:00Z", "paths": [self.data],
+                                       "tags": [argv[i + 1] for i, a in enumerate(argv) if a == "--tag"]})
+                return 3, b""
+            if argv[0] == "restic" and argv[1] == "forget":
+                self.calls.append("forget")
+                self.forgotten = [a for a in argv[2:] if re.fullmatch(r"[0-9a-f]{64}", a)]
+                return 0, b""
+            return FakeRestic.__call__(self, argv, **kwargs)
+    fake = Partial(data)
+    fake.forgotten = None
+    ctx["run"] = fake
+    ctx["paths"]["run"] = root
+    rid = str(uuid.uuid4())
+    tag = "murage-pre-reset-" + rid
+    cp.add("reset_from_backup", {"resetId": rid, "from": "last_good_backup", "snapshotFirst": True, "snapshotTag": tag, "keepSnapshotDays": 9})
+    check(m.poll_once(ctx) == [("reset_from_backup", "failed")] and tree(data) == before, "D1: the reset failed with nothing changed")
+    results["orphanKeepRecord"] = os.path.exists(m.keep_record(ctx, rid))
+    check(results["orphanKeepRecord"], "D1: the snapshot restic stored has a keep record")
+    cp.add("undo_reset", {"resetId": rid, "snapshotTag": tag})
+    check(m.poll_once(ctx) == [("undo_reset", "failed")] and tree(data) == before, "D1: Undo of a failed reset refuses, nothing changed")
+    ctx["now"] = lambda: NOW + 9 * 86400000 + 1
+    m.prune_reset_snapshots(ctx)
+    check(fake.forgotten == ["c" * 64] and not os.path.exists(m.keep_record(ctx, rid)), "D1: forgotten at keepUntil: %r" % (fake.forgotten,))
+
+def prune_damaged(root):
+    """restorehome1 D2: one keep record that cannot be read (a damaged disk) is skipped and kept; every other expired one is still
+    forgotten (before the fix the first bad record ended every prune, and every later snapshot was kept for ever)."""
+    ctx, _cp, _calls, _ = setup(root)
+    plant(ctx["paths"]["data"])
+    forgotten = []
+    def fake(argv, **_kwargs):
+        if argv[1] == "dump":
+            return FakeRestic(ctx["paths"]["data"])(argv)
+        if argv[1] == "snapshots":
+            tag = argv[argv.index("--tag") + 1]
+            return 0, json.dumps([{"id": "d" * 64, "time": "2030-01-02T00:00:00Z", "tags": ["murage-pre-reset", tag]}]).encode()
+        if argv[1] == "forget":
+            forgotten.append([a for a in argv[2:] if re.fullmatch(r"[0-9a-f]{64}", a)])
+        return 0, b""
+    ctx["run"] = fake
+    folder = os.path.join(ctx["paths"]["state"], "resets")
+    os.makedirs(folder)
+    bad, good = "00000000-0000-4000-8000-000000000000", "ffffffff-ffff-4fff-8fff-ffffffffffff"
+    with open(os.path.join(folder, bad + ".json"), "w") as handle:
+        handle.write('{"snapshotTag": "murage-pre-reset-' + bad)  # cut short
+    m.write_private(os.path.join(folder, good + ".json"), {"snapshotTag": "murage-pre-reset-" + good, "snapshotId": "d" * 64, "keepUntil": NOW - 1})
+    m.prune_reset_snapshots(ctx)
+    results["prunedPastDamaged"] = forgotten
+    check(forgotten == [["d" * 64]] and not os.path.exists(os.path.join(folder, good + ".json")), "D2: the expired record after a damaged one is pruned")
+    quarantine = os.path.join(folder, "quarantine")
+    saved, = os.listdir(quarantine)
+    with open(os.path.join(quarantine, saved)) as handle:
+        check(saved.endswith(bad + ".json") and handle.read() == '{"snapshotTag": "murage-pre-reset-' + bad,
+              "D2: the damaged record is kept intact for a person")
+
+def excludes_for(ctx, data):
+    """The real home's /data patterns at this fixture's data folder (as reset_own_server), returned path of the list."""
+    excludes = os.path.join(ctx["paths"]["config"], "backup-excludes.txt")
+    with open(excludes, "a") as handle:
+        handle.write("# fixture: the real home's /data patterns at this fixture's data folder\n%s/home/own-server\n%s/browser/**/Cookies\n" % (data, data))
+    return excludes
+
+def reset_command(ctx, cp, root):
+    rid = str(uuid.uuid4())
+    ctx["paths"]["run"] = root
+    cp.add("reset_from_backup", {"resetId": rid, "from": "last_good_backup", "snapshotFirst": True, "snapshotTag": "murage-pre-reset-" + rid,
+                                 "keepSnapshotDays": 9})
+    return rid
+
+def reset_unreadable_pin(root):
+    """restorehome2 (1), real restic: a file absent last night is back today, and restic stores nothing new for it because its blobs
+    are already in the repository, in an older pack that is damaged. The pre-reset snapshot is present with the right id, tags and path,
+    but cannot be read back. The reset fails with nothing changed; before the fix the reset ran and the live file was deleted while the
+    only other copy of it (Undo's) could not be read."""
+    ctx, cp, _calls, _ = setup(root)
+    data = ctx["paths"]["data"]
+    excludes = excludes_for(ctx, data)
+    restic = real_restic(ctx, root)
+    plant(data, "v1")
+    body = os.urandom(1 << 20).hex()
+    older = os.path.join(root, "older")
+    os.makedirs(older)
+    with open(os.path.join(older, "proof-x.md"), "w") as handle:
+        handle.write(body)
+    packs = lambda: {os.path.join(d, n) for d, _s, names in os.walk(os.path.join(root, "repo", "data")) for n in names}
+    known = packs()
+    restic(["backup", older, "--tag", "older"])
+    damaged = sorted(packs() - known)
+    check(damaged, "the older backup wrote packs")
+    for pack in damaged:
+        os.chmod(pack, 0o600)
+        with open(pack, "r+b") as handle:
+            handle.seek(os.path.getsize(pack) // 2)
+            chunk = handle.read(64)
+            handle.seek(os.path.getsize(pack) // 2)
+            handle.write(bytes(b ^ 0xFF for b in chunk))
+    nightly = backup.main(config_path=os.path.join(ctx["paths"]["config"], "backup.json"), excludes=excludes,
+                          last=os.path.join(root, "backup-last"), source=data, lock=lambda: open(os.path.join(root, "lock"), "a"))
+    check(nightly == 0, "nightly backup made (it does not need the damaged packs)")
+    with open(os.path.join(data, "home/work/proof-x.md"), "w") as handle:
+        handle.write(body)
+    before = files(data)
+    rid = reset_command(ctx, cp, root)
+    import contextlib
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        results["unreadablePin"] = m.poll_once(ctx)
+    sys.stderr.write(err.getvalue())
+    check("could not be read back in full" in err.getvalue() or results["unreadablePin"] != [("reset_from_backup", "failed")],
+          "(1) failed for the read-back, not another refusal: %r" % (err.getvalue(),))
+    pinned = json.loads(restic(["snapshots", "--json", "--tag", "murage-pre-reset-" + rid]))
+    check(len(pinned) == 1, "the pre-reset snapshot is listed with its tags (present, not readable)")
+    check(results["unreadablePin"] == [("reset_from_backup", "failed")], "(1) the reset fails: %r" % (results["unreadablePin"],))
+    results["liveKept"] = files(data) == before
+    check(results["liveKept"], "(1) nothing changed: the file whose only other copy is damaged is still live")
+
+def reset_excludes(root):
+    """restorehome2 (2): the exclusion list lost its own-server line after a good nightly. The nightly refuses such a list; the reset
+    now does too, before anything is stopped or backed up (before the fix the pre-reset snapshot uploaded own-server/id_ed25519)."""
+    ctx, cp, calls, _ = setup(root)
+    data = ctx["paths"]["data"]
+    plant(data, "current")
+    excludes = os.path.join(ctx["paths"]["config"], "backup-excludes.txt")
+    with open(excludes) as handle:
+        kept = [l for l in handle if l.strip() != "/data/home/own-server"]
+    with open(excludes, "w") as handle:
+        handle.writelines(kept)
+    before = tree(data)
+    fake = FakeRestic(data)
+    ctx["run"] = fake
+    reset_command(ctx, cp, root)
+    calls.clear()
+    results["excludesReset"] = m.poll_once(ctx)
+    check(results["excludesReset"] == [("reset_from_backup", "failed")], "(2) refused: %r" % (results["excludesReset"],))
+    results["excludesBackups"] = fake.calls.count("backup")
+    check(results["excludesBackups"] == 0 and STOP not in calls and tree(data) == before, "(2) nothing backed up, stopped or changed")
+
+def carry_power_cut(root):
+    """restorehome2 (3): a power cut between any two steps of the finish. Every rename and every directory flush the runner makes on the
+    data volume is recorded in order; a rename survives a cut only once its source and target folders were flushed after it. At every
+    cut point where the carry is recorded (swap "carried" or later, or the command finished), every carry rename before it must have
+    survived: else the own-server key or a sign-in could be left in the previous tree a later step deletes."""
+    ctx, cp, _calls, _ = setup(root)
+    data = ctx["paths"]["data"]
+    plant(data, "current")
+    own = os.path.join(data, "home", "own-server")
+    os.makedirs(own)
+    with open(os.path.join(own, "id_ed25519"), "w") as handle:
+        handle.write("fixture-own-server-key")
+    ctx["run"] = FakeRestic(data)
+    events = []
+    real_rename, real_fsync_dir, real_write = os.rename, m.fsync_dir, m.write_private
+    def rename(src, dst, *a, **k):
+        real_rename(src, dst, *a, **k)
+        events.append(("rename", os.path.dirname(os.fspath(src)), os.path.dirname(os.fspath(dst)), os.fspath(src)))
+    def fsync_dir(directory):
+        real_fsync_dir(directory)
+        events.append(("sync", os.path.normpath(directory)))
+    def write_private(target, value):
+        real_write(target, value)
+        phase = value.get("phase") if isinstance(value, dict) else None
+        if "/swaps/" in target and phase in ("carried", "healthy") or "/commands/" in target and isinstance(value, dict) and value.get("state") == "finished":
+            events.append(("recorded", phase or "finished"))
+    os.rename, m.fsync_dir, m.write_private = rename, fsync_dir, write_private
+    try:
+        reset_command(ctx, cp, root)
+        outcome = m.poll_once(ctx)
+    finally:
+        os.rename, m.fsync_dir, m.write_private = real_rename, real_fsync_dir, real_write
+    check(outcome == [("reset_from_backup", "done")], "reset done: %r" % (outcome,))
+    lost = []
+    for cut in range(len(events) + 1):
+        seen = events[:cut]
+        if not any(e[0] == "recorded" for e in seen):
+            continue
+        for i, e in enumerate(seen):
+            if e[0] == "rename" and "/previous" in e[1]:
+                flushed = {x[1] for x in seen[i + 1:] if x[0] == "sync"}
+                if not (os.path.normpath(e[1]) in flushed and os.path.normpath(e[2]) in flushed):
+                    lost.append((cut, os.path.relpath(e[3], root)))
+    results["carryLostAtCut"] = sorted({rel for _cut, rel in lost})
+    check(not lost, "(3) a carry rename not on disk when the carry was recorded: %r" % (results["carryLostAtCut"],))
+    check(open(os.path.join(own, "id_ed25519")).read() == "fixture-own-server-key", "own-server carried")
+
+def reset_no_marker(root):
+    """restorehome2 (4a): the complete nightly has messages.db but not the volume's machine marker. The launcher would refuse the swapped
+    volume (unbound and not empty), so the reset is refused before the swap with nothing changed (before: done, a Cloud that cannot start)."""
+    ctx, cp, _calls, active = setup(root)
+    data = ctx["paths"]["data"]
+    plant(data, "current")
+    before = tree(data)
+    ctx["run"] = FakeRestic(data, on_restore=lambda target: os.unlink(os.path.join(target, data.lstrip("/"), MARKER)))
+    reset_command(ctx, cp, root)
+    results["noMarkerReset"] = m.poll_once(ctx)
+    check(results["noMarkerReset"] == [("reset_from_backup", "failed")], "(4a) refused: %r" % (results["noMarkerReset"],))
+    check(tree(data) == before and m.HOME_UNIT in active["running"], "(4a) nothing changed and the home runs again")
+
+def reset_unhealthy(root):
+    """restorehome2 (4b): the restored tree is installed but the Cloud never answers its health check. The runner puts the state before
+    back by itself (sign-ins and own-server included) and reports failed; the home runs again on the old tree. Then the same with a power
+    cut at each step of that way back (the run dies there, nothing after it runs): start-up recovery finishes it, still failed, same tree."""
+    class PowerCut(BaseException):
+        pass
+    for cut in [None] + list(range(1, 60)):
+        sub = os.path.join(root, "c%s" % cut)
+        os.makedirs(sub)
+        ctx, cp, _calls, active = setup(sub)
+        data = ctx["paths"]["data"]
+        plant(data, "current")
+        own = os.path.join(data, "home", "own-server")
+        os.makedirs(own)
+        with open(os.path.join(own, "id_ed25519"), "w") as handle:
+            handle.write("fixture-own-server-key")
+        before = tree(data)
+        ctx["run"] = FakeRestic(data)
+        active["app"] = False
+        steps = {"n": 0}
+        real_rename = os.rename
+        def rename(src, dst, *a, **k):
+            phase = None
+            try:
+                phase = m.read_swap(ctx, rid, "reset")["phase"]
+            except Exception:
+                pass
+            if cut is not None and phase == "reverting":
+                steps["n"] += 1
+                if steps["n"] == cut:
+                    raise PowerCut()
+            return real_rename(src, dst, *a, **k)
+        rid = reset_command(ctx, cp, sub)
+        os.rename = rename
+        outcome = "cut"
+        try:
+            outcome = m.poll_once(ctx)
+        except PowerCut:
+            pass
+        finally:
+            os.rename = real_rename
+        if cut is not None and steps["n"] < cut:
+            break  # every step of the way back was cut once
+        if cut is None:
+            results["unhealthyReset"] = outcome
+            check(outcome == [("reset_from_backup", "failed")], "(4b) not healthy: failed: %r" % (outcome,))
+        else:
+            check(outcome == "cut", "(4b) cut %d: the run died there: %r" % (cut, outcome))
+            active["app"] = None
+            m.recover_interrupted(ctx)
+            journal = [m.journal_read(ctx, n[:-5]) for n in os.listdir(os.path.join(ctx["paths"]["state"], "commands")) if n.endswith(".json")]
+            check([(r["state"], r["outcome"]) for r in journal] == [("finished", "failed")], "(4b) cut %d: recovered as failed: %r" % (cut, journal))
+        check(tree(data) == before, "(4b) cut %s: exactly the state before" % cut)
+        check(m.HOME_UNIT in active["running"] and not os.path.exists(m.inhibit_path(ctx)), "(4b) cut %s: the home runs on it" % cut)
+        results["unhealthyCuts"] = cut or 0
+    else:
+        check(False, "(4b) more steps on the way back than cuts tried")
+
+def prune_dates(root):
+    """restorehome2 (5): keep records whose keepUntil is missing, null, text or true are kept with one log line each, never read as expired;
+    the expired record after them is still pruned (before: missing = expired and forgotten on day one; null ended every sweep)."""
+    ctx, _cp, _calls, _ = setup(root)
+    plant(ctx["paths"]["data"])
+    forgotten = []
+    def fake(argv, **_kwargs):
+        if argv[1] == "dump":
+            return FakeRestic(ctx["paths"]["data"])(argv)
+        if argv[1] == "snapshots":
+            tag = argv[argv.index("--tag") + 1]
+            return 0, json.dumps([{"id": tag[-1] * 64 if tag[-1] in "0123456789abcdef" else "e" * 64, "time": "2030-01-02T00:00:00Z",
+                                   "tags": ["murage-pre-reset", tag]}]).encode()
+        if argv[1] == "forget":
+            forgotten.append([a for a in argv[2:] if re.fullmatch(r"[0-9a-f]{64}", a)])
+        return 0, b""
+    ctx["run"] = fake
+    folder = os.path.join(ctx["paths"]["state"], "resets")
+    os.makedirs(folder)
+    ids = ["00000000-0000-4000-8000-00000000000%d" % i for i in range(5)]
+    originals = {}
+    for rid, extra in zip(ids, ({}, {"keepUntil": None}, {"keepUntil": "soon"}, {"keepUntil": True}, {"keepUntil": NOW - 1})):
+        m.write_private(os.path.join(folder, rid + ".json"), dict({"snapshotTag": "murage-pre-reset-" + rid, "snapshotId": rid[-1] * 64}, **extra))
+        with open(m.keep_record(ctx, rid), "rb") as handle:
+            originals[rid] = handle.read()
+    import contextlib
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        m.prune_reset_snapshots(ctx)
+    lines = [l for l in err.getvalue().splitlines() if l.startswith("Reset housekeeping")]
+    saved = os.listdir(os.path.join(folder, "quarantine"))
+    for name in saved:
+        with open(os.path.join(folder, "quarantine", name), "rb") as handle:
+            check(handle.read() == originals[name[-41:-5]], "(5) damaged keep record intact")
+    results["datesKept"] = [any(name.endswith("-" + rid + ".json") for name in saved) for rid in ids]
+    check(not os.path.exists(os.path.join(folder, ids[-1] + ".json")), "(5) expired record removed")
+    results["datesForgotten"] = forgotten
+    results["datesLogLines"] = len(lines)
+    check(results["datesKept"] == [True, True, True, True, False] and forgotten == [["4" * 64]], "(5) kept %r forgot %r" % (results["datesKept"], forgotten))
+    check(len(lines) == 4, "(5) one log line per kept record: %r" % (lines,))
+
+
+def own_server(data):
+    own = os.path.join(data, "home", "own-server")
+    os.makedirs(own)
+    with open(os.path.join(own, "id_ed25519"), "w") as handle:
+        handle.write("fixture-own-server-key")
+
+def key_copies(root):
+    return [os.path.join(d, n) for d, _, ns in os.walk(root) for n in ns if n == "id_ed25519"]
+
+def arb_look(root):
+    """A failed staging lookup must retry the carry before health can pass."""
+    ctx, cp, _calls, _active = setup(root)
+    data = ctx["paths"]["data"]
+    plant(data, "current")
+    own_server(data)
+    ctx["run"] = FakeRestic(data)
+    rid = reset_command(ctx, cp, root)
+    lstat, failed, probes = os.lstat, [], []
+    def lookup(target, *args, **kwargs):
+        if not failed and target == m.work_dir(ctx, rid, "reset") and (m.read_swap(ctx, rid, "reset") or {}).get("phase") == "committed":
+            failed.append(target)
+            raise OSError(errno.EIO, "staging lookup")
+        return lstat(target, *args, **kwargs)
+    probe = ctx["app_healthy"]
+    ctx["app_healthy"] = lambda: probes.append(True) or probe()
+    os.lstat = lookup
+    try:
+        results["lookAcks"] = m.poll_once(ctx)
+    finally:
+        os.lstat = lstat
+    results["lookKeyCopies"] = len(key_copies(root))
+    key = os.path.join(data, "home", "own-server", "id_ed25519")
+    check(failed and key_copies(root) == [key] and open(key).read() == "fixture-own-server-key", "key carried to the active home")
+    check(results["lookAcks"] == [("reset_from_backup", "done")] and len(probes) >= m.UPDATE_HEALTH_PASSES, "healthy after retry")
+
+def arb_tmp(root):
+    """arb-restorehome1 (2), arev 2: a temporary record a crash left (carried, kept) never holds the home and is removed at start."""
+    ctx, _cp, _calls, _active = setup(root)
+    swaps = os.path.join(ctx["paths"]["state"], "swaps")
+    os.makedirs(swaps)
+    with open(os.path.join(swaps, ".tmp-abc"), "w") as handle:
+        json.dump({"phase": "carried", "kept": True, "aside": [], "incoming": []}, handle)
+    results["tmpHolds"] = m.recovery_pending(ctx)
+    m.recover_interrupted(ctx)
+    results["tmpLeft"] = os.listdir(swaps)
+    check(results["tmpHolds"] is False and results["tmpLeft"] == [], "(2) %r %r" % (results["tmpHolds"], results["tmpLeft"]))
+
+def arb_door(root):
+    """arb-restorehome1 (3), arev 3: customers reach the Cloud only through the tunnel. During the check the door file is on disk and
+    the tunnel is stopped; it starts only after "healthy" (or the state before) is recorded. Healthy, then never answering."""
+    seen = []
+    for healthy in (True, False):
+        sub = os.path.join(root, str(healthy))
+        os.makedirs(sub)
+        ctx, cp, calls, active = setup(sub)
+        data = ctx["paths"]["data"]
+        plant(data, "current")
+        ctx["run"] = FakeRestic(data)
+        active["running"].add(m.TUNNEL_UNIT)
+        rid = reset_command(ctx, cp, sub)
+        probe = ctx["app_healthy"]
+        def app_healthy():
+            seen.append((os.path.exists(os.path.join(ctx["paths"]["state"], "door-closed")), m.TUNNEL_UNIT in active["running"]))
+            return probe() and healthy
+        ctx["app_healthy"] = app_healthy
+        real_systemctl = ctx["systemctl"]
+        def systemctl(*args):
+            if args[:2] == ("start", m.TUNNEL_UNIT):
+                check(os.path.isfile(m.door_path(ctx)) and os.path.isfile(m.door_path(ctx) + ".opening"), "permit before clearing door")
+                seen.append(("open", (m.read_swap(ctx, rid, "reset") or {}).get("phase")))
+            return real_systemctl(*args)
+        ctx["systemctl"] = systemctl
+        acks = m.poll_once(ctx)
+        seen.append(("end", acks[0][1], m.TUNNEL_UNIT in active["running"]))
+    results["door"] = seen
+    during = [s for s in seen if len(s) == 2 and isinstance(s[0], bool)]
+    check(during and all(s == (True, False) for s in during), "(3) closed during the check: %r" % (seen,))
+    check(("open", "healthy") in seen and ("open", "rolled_back") in seen and ("end", "done", True) in seen and ("end", "failed", True) in seen,
+          "(3) opened only after the result is recorded: %r" % (seen,))
+
+class NoMarkerPin(FakeRestic):
+    def __call__(self, argv, **kwargs):
+        if argv[0] == "restic" and argv[1] == "dump" and "--archive" not in argv:
+            return 0, b""  # the pre-reset snapshot holds no machine marker (the exclusion list gained it)
+        return FakeRestic.__call__(self, argv, **kwargs)
+
+def arb_pin(root):
+    """arb-restorehome1 (4), arev 5: the pre-reset snapshot is complete and readable but lacks the machine marker Undo compares. Reset
+    runs Undo's own check on it and fails with nothing changed (before: done, and every Undo then refused)."""
+    ctx, cp, _calls, active = setup(root)
+    data = ctx["paths"]["data"]
+    plant(data, "current")
+    before = tree(data)
+    ctx["run"] = NoMarkerPin(data)
+    reset_command(ctx, cp, root)
+    results["pinAcks"] = m.poll_once(ctx)
+    check(results["pinAcks"] == [("reset_from_backup", "failed")] and tree(data) == before, "(4) %r" % (results["pinAcks"],))
+
+def arb_clock(root):
+    """arb-restorehome1 (7), arev 7: the restored Cloud migrates its database for 5 minutes (progress reported) and then answers: the
+    check, on the clock, waits (before: failed at 60 probes). Without progress it fails after 180 s on the clock."""
+    outcomes = []
+    for moving in (True, False):
+        sub = os.path.join(root, str(moving))
+        os.makedirs(sub)
+        ctx, cp, _calls, active = setup(sub)
+        data = ctx["paths"]["data"]
+        plant(data, "current")
+        ctx["run"] = FakeRestic(data)
+        clock = {"s": 0.0}
+        ctx["sleep"] = lambda s: clock.__setitem__("s", clock["s"] + s)
+        ctx["monotonic"] = lambda: clock["s"]
+        probe = ctx["app_healthy"]
+        def app_healthy():
+            if clock["s"] < 300:
+                if moving:
+                    with open(os.path.join(data, "home", "memory-upgrade-overall.json"), "w") as handle:
+                        json.dump({"v": 1, "schema": 9, "overall": clock["s"] / 1000, "at": 1}, handle)
+                return False
+            return probe()
+        ctx["app_healthy"] = app_healthy
+        reset_command(ctx, cp, sub)
+        outcomes.append((m.poll_once(ctx)[0][1], round(clock["s"])))
+    results["clock"] = outcomes
+    check(outcomes[0][0] == "done" and outcomes[1][0] == "failed" and 180 <= outcomes[1][1] <= 240, "(7) %r" % (outcomes,))
+
+def arb_room(root):
+    """arb-restorehome1 (7, 8), arev 8: room on the data volume is checked before anything stops (restored size + 128 MiB + messages.db); and a
+    check left unfinished holds a restart like the phases before it."""
+    ctx, cp, calls, active = setup(root)
+    data = ctx["paths"]["data"]
+    plant(data, "current")
+    before = tree(data)
+    ctx["run"] = FakeRestic(data)
+    ctx["disk_free"] = lambda _p: 64 << 20
+    reset_command(ctx, cp, root)
+    results["roomAcks"] = m.poll_once(ctx)
+    check(results["roomAcks"] == [("reset_from_backup", "failed")] and STOP not in calls and tree(data) == before, "(7) %r %r" % (results["roomAcks"], calls))
+    rid = str(uuid.uuid4())
+    m.journal_claim(ctx, str(uuid.uuid4()), {"kind": "reset_from_backup", "state": "running", "startedAt": NOW, "acked": False, "deadline": NOW, "resetId": rid})
+    m.write_private(m.swap_record(ctx, rid, "reset"), {"phase": "checking", "aside": [], "incoming": []})
+    del calls[:]
+    cp.add("restart_service", {"reason": "fix_it:watchdog"})
+    results["checkingHolds"] = [c for c in m.poll_once(ctx) if c[0] == "restart_service"]
+    check(["restart", m.HOME_UNIT] not in calls and results["checkingHolds"] == [("restart_service", "failed")], "(8) %r %r" % (results["checkingHolds"], calls))
+    ctx, cp, rig = backup_now_rig(os.path.join(root, "checking"))
+    m.write_private(m.swap_record(ctx, rid, "undo"), {"phase": "checking", "aside": [], "incoming": []})
+    bn_add(cp)
+    check(m.poll_once(ctx) == [("backup_now", "failed")] and rig["starts"] == 0, "checking holds backup_now")
+
 
 SCENARIOS = {"park-marker": park_marker, "update-target": update_target, "placeholders": placeholders, "restart": restart, "safe-mode": safe_mode, "refusals": refusals, "interrupted": interrupted, "update": update,
              "update-cuts": update_cuts, "update-phases": update_phases, "update-pending": update_pending, "gate": gate, "transition": transition,
              "trust": trust, "forged": forged, "launcher": launcher, "logs": logs, "canary-logs": canary_logs,
-             "export": export, "swap-recovery": swap_recovery, "reset": reset_roundtrip, "reset-loop": reset_loop,
+             "export": export, "swap-recovery": swap_recovery, "reset": reset_roundtrip, "stale-stage": stale_stage, "reset-loop": reset_loop,
              "contract": contract, "deadline": deadline, "startup-recovery": startup_recovery, "unacked-retry": unacked_retry,
              "reset-safety": reset_safety, "carry": carry, "auth-state": auth_state, "upload": upload, "carry-pending": carry_pending,
              "carry-blocked": carry_blocked, "export-deadline": export_deadline, "inhibit": inhibit,
-             "durability": durability}
+             "durability": durability, "backup-now": backup_now, "backup-now-failures": backup_now_failures, "backup-now-join": backup_now_join,
+             "backup-now-refusals": backup_now_refusals, "backup-now-review": backup_now_review, "backup-now-race": backup_now_race, "backup-now-wire": backup_now_wire, "backup-now-deadline-restart": backup_now_deadline_restart, "backup-now-probe-race": backup_now_probe_race,
+             "reset-own-server": reset_own_server, "reset-old-schema": reset_old_schema,
+             "reset-keep-orphan": reset_keep_orphan, "prune-damaged": prune_damaged, "reset-unreadable-pin": reset_unreadable_pin,
+             "reset-excludes": reset_excludes, "carry-power-cut": carry_power_cut, "reset-no-marker": reset_no_marker,
+             "reset-unhealthy": reset_unhealthy, "prune-dates": prune_dates,
+             "arb-look": arb_look, "arb-tmp": arb_tmp, "arb-door": arb_door, "arb-pin": arb_pin, "arb-clock": arb_clock, "arb-room": arb_room}
 
 # Keep the longest corruption scenario's real AF_UNIX gate below sun_path's
 # limit even inside Vitest's isolated worker temp directory.

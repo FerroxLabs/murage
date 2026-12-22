@@ -58,7 +58,6 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
   entry("stdout", "stdout", "output", /\bstdout\b/i),
   entry("stderr", "stderr", "error output", /\bstderr\b/i),
   entry("exitCode", "exit code", "it stopped with an error", /\bexit codes?\b/i),
-  entry("sandbox", "sandbox", "a walled-off space", /\bsandbox(?:es|ed)?\b/i),
   entry("daemon", "daemon", "background helper", /\bdaemons?\b/i),
   entry("runtime", "runtime", "the part that runs it", /\bruntimes?\b/i),
   entry("env", "environment variable", "setting", /\benvironment variables?\b|\benv\b/i),

@@ -17,7 +17,7 @@ import type { LineageReader, LineageRef, MemoryRef } from "./lineage-types.ts";
 import { drainRevokeMarker } from "./memory-revocation.ts";
 import { buildPrompt, ownShownLineIds, promptPart, recordTurnObject, sendFence } from "./prompt-parts.ts";
 import { commitRevoke } from "./revoke-commit.ts";
-import { markerSlice, setScopeFlowEdgesRecorded } from "./revoke-marker.ts";
+import { setScopeFlowEdgesRecorded } from "./revoke-marker.ts";
 import { forgetKeptLineageForTest } from "./testing/legacy-lineage/replay-lineage.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 
@@ -36,7 +36,8 @@ beforeEach(() => {
 });
 
 describe("Astra confirm audit", () => {
-  it("1. A -> note N1 -> B -> note N2 -> C: C's reply is held from the flow phase on, not only after the marker drained", () => {
+  /** A -> note N1 -> B -> note N2 -> C, the certificate ready, then the owner forgets A's line through the commit request. */
+  const chainForgotten = () => {
     setScopeFlowEdgesRecorded(true);
     const db = database();
     const n1: MemoryRef = { kind: "note", id: "n1" }, n2: MemoryRef = { kind: "note", id: "n2" };
@@ -47,18 +48,23 @@ describe("Astra confirm audit", () => {
     appendMessage("C", owner("co1"));
     inTurn("C", "turn-c", turn => { deliveredToolText(turn, "n2's words", [{ kind: "memory", ref: n2 }]); appendMessage("C", msg("c1", { parentId: "co1" })); });
     expect(verdict("C", "c1").state).toBe("shown");
-    db.prepare("UPDATE memory_lineage_cert SET ready=1,phase='done' WHERE id=1").run(); // the certificate is ready: the flow phase may close its '*' window
+    db.prepare("UPDATE memory_lineage_cert SET ready=1,phase='done' WHERE id=1").run(); // the certificate is ready
+    expect(verdict("A", "a1").state).toBe("shown");
     commitRevoke(db, { kind: "line", threadId: "A", messageIds: ["a1"], cause: "forget" });
-    // the marker's flow phase runs (and nothing past it): the pending window must already reach C
-    for (let i = 0; i < 1000; i++) {
-      const phase = db.prepare("SELECT phase FROM memory_revoke_jobs ORDER BY revoke_id DESC LIMIT 1").get()?.phase;
-      if (phase !== "flow") break;
-      if (!markerSlice(db, 1)) break;
-    }
-    expect(db.prepare("SELECT phase FROM memory_revoke_jobs ORDER BY revoke_id DESC LIMIT 1").get()?.phase).not.toBe("flow");
-    expect(verdict("C", "c1").state).not.toBe("shown");
+    return db;
+  };
+  it("1. (S1, SEAN-RULED :20686 (D)) A -> note N1 -> B -> note N2 -> C: forgetting A's line withholds it inside the request; C's reply, which read N2, stays shown", () => {
+    const db = chainForgotten();
+    // P1: the forgotten line reads withheld inside the request; S1: a reply that read a note derived through another chat is not chased
+    expect(verdict("A", "a1").state).toBe("withheld");
+    expect(verdict("C", "c1").state).toBe("shown");
+    drainRevokeMarker(db);
+    expect(verdict("C", "c1").state).toBe("shown");
+  });
+  it("1b. (P3) the same forget owes nothing after its request: no pending row and no job left to walk, before any drain", () => {
+    const db = chainForgotten();
+    expect(Number(db.prepare("SELECT count(*) AS n FROM memory_deny_pending").get()!.n) + Number(db.prepare("SELECT count(*) AS n FROM memory_revoke_jobs WHERE state<>'done'").get()!.n)).toBe(0);
     expect(drainRevokeMarker(db).pending).toBe(false);
-    expect(verdict("C", "c1").state).toBe("withheld");
   });
 
   it("2. the send fence names the reply target a prompt quotes, on a resumed session with no transcript replay", () => {

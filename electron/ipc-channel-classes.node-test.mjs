@@ -39,7 +39,8 @@ const inventory = loadIpcInventory({ electronDir, env: { MURAGE_DESKTOP_CLOUD: "
 const inertDefault = loadIpcInventory({ electronDir });
 const flagOn = loadIpcInventory({ electronDir, env: { MURAGE_DESKTOP_CLOUD: "1" } });
 // Flag off: the train's channels. Flag on adds ONLY the cloud-home:* channels (WP4). Coverage is judged on the union, so a channel registered only behind the flag is classified too.
-const registered = new Set([...inventory.handles, ...inventory.ons, ...flagOn.handles, ...flagOn.ons]);
+const csimOn = loadIpcInventory({ electronDir, env: { MURAGE_DESKTOP_CLOUD: "1", MURAGE_DESKTOP_GRANTS: "1" } });
+const registered = new Set([...csimOn.handles, ...inventory.handles, ...inventory.ons, ...flagOn.handles, ...flagOn.ons]);
 const preloadSource = read("preload.cjs");
 // The preload calls channels directly or through its own invokeShown(channel, ...) wrapper; the wrapper's own body is the one non-literal use.
 const preloadBody = preloadSource.replace("function invokeShown(channel, ...args) {\n  return ipcRenderer.invoke(channel, ...args)", "");
@@ -62,12 +63,14 @@ test("every channel the preload can call has an explicit class, and none is buil
 
 test("only the known modules register IPC, so a new registrar cannot slip past the classes", () => {
   // cloud-home-engine-login.mjs (WP5) registers through the gate main.mjs hands it, only with the Cloud flag on; its channels are MAIN_ONLY_CLOUD_CHANNELS.
-  const KNOWN = new Set(["main.mjs", "cua.mjs", "updater.mjs", "android-device.mjs", "installation-recovery-window.mjs", "main-ipc-trust.mjs", "cloud-home-engine-login.mjs", "engine-login-local.mjs", "attention-ipc.mjs"]);
+  const KNOWN = new Set(["main.mjs", "cua.mjs", "updater.mjs", "android-device.mjs", "installation-recovery-window.mjs", "main-ipc-trust.mjs", "cloud-home-engine-login.mjs", "engine-login-local.mjs", "attention-ipc.mjs",
+    // SWEEP-1210 SE04/SE06: main hands it the owned gate; its three channels are LOCAL_ONLY
+    "repair-ipc.mjs"]);
   const offenders = fs.readdirSync(electronDir)
     .filter((file) => /\.(mjs|cjs)$/.test(file) && !/\.(node-test|test|electron-smoke)\.mjs$/.test(file) && file !== "preload.cjs")
     .filter((file) => /\bipcMain\.(handle|on|once)\(/.test(read(file)) && !KNOWN.has(file));
   assert.deepEqual(offenders, [], "register new IPC through the gate and add the module here with its channels classified");
-  for (const file of ["main.mjs", "cua.mjs", "updater.mjs", "android-device.mjs"]) {
+  for (const file of ["main.mjs", "cua.mjs", "updater.mjs", "android-device.mjs", "repair-ipc.mjs"]) {
     for (const m of read(file).matchAll(/\bipcMain\.(?:handle|on|once)\(\s*(["'`])([^"'`]+)\1/g)) {
       if (m[2].includes("${")) assert.ok(LOCAL_ONLY_PREFIXES.some((p) => m[2].startsWith(p)), `template channel ${m[2]} needs a prefix rule`);
       else assert.ok(isClassified(m[2]), `${file}: ${m[2]} has no class`);
@@ -99,6 +102,13 @@ test("WP4: the cloud-home:* channels are exactly the pairing set (local-only, ma
   for (const channel of cloudHome(flagOn.handles)) assert.ok(LOCAL_ONLY_CHANNELS.includes(channel) || CLOUD_ONLY_CHANNELS.includes(channel), `${channel} has no explicit entry`);
 });
 
+test("the spend IPC is registered only with CSIM enabled and is local-window only", () => {
+  const channel = "cloud-home:owned-spend";
+  assert.ok(csimOn.handles.includes(channel));
+  assert.ok(!flagOn.handles.includes(channel));
+  assert.equal(channelClass(channel), CLASS_LOCAL_ONLY);
+});
+
 test("WP4: the Cloud window's own preload reaches only cloud-safe and cloud-only channels, and exposes nothing off its own home", () => {
   const source = read("preload-cloud.cjs");
   const channels = [...source.matchAll(/ipcRenderer\.(?:invoke|sendSync|send|on|removeListener)\("([^"]+)"/g)].map((m) => m[1]);
@@ -118,7 +128,7 @@ test("WP4: the Cloud window's own preload reaches only cloud-safe and cloud-only
   };
   const ok = run(["electron", "--murage-cloud-home=h-abc"], { protocol: "murage-home:", hostname: "h-abc" });
   assert.equal(ok.exposed.key, "muragecloud");
-  assert.deepEqual(Object.keys(ok.exposed.value).sort(), ["approvalNotifications", "attention", "browserPopout", "disconnectThisComputer", "homeId", "openEngineSignIn", "openExternal", "platform", "reachable", "requestSignIn", "setUnreadCount"]);
+  assert.deepEqual(Object.keys(ok.exposed.value).sort(), ["approvalNotifications", "attention", "browserPopout", "disconnectThisComputer", "homeId", "openEngineSignIn", "openExternal", "platform", "reachable", "requestSignIn", "setUnreadCount", "storeBuild"]); // storeBuild: a boolean (q1025-starask store gate), not a channel
   for (const [label, argv, location] of [
     ["no argument", ["electron"], { protocol: "murage-home:", hostname: "h-abc" }],
     ["another home's host", ["electron", "--murage-cloud-home=h-abc"], { protocol: "murage-home:", hostname: "h-other" }],
@@ -321,7 +331,7 @@ test("main.mjs hands the gate the Cloud sender kind only when the flag installed
 test("flag off: the snapshot plus exactly the S1 pop-out local handlers; flag on adds only Cloud handlers", () => {
   const snapshot = JSON.parse(read("ipc-channels.flag-off.snapshot.json"));
   assert.equal(snapshot.base, "cloud-v2/b3 @ 471d88479");
-  assert.deepEqual({ handles: inventory.handles, ons: inventory.ons }, { handles: [...snapshot.handles, "browser-popout:close", "browser-popout:open", "browser-popout:state-now"].sort(), ons: [...snapshot.ons, "desktop:open-chat", "desktop:server-launch"].sort() });
+  assert.deepEqual({ handles: inventory.handles, ons: inventory.ons }, { handles: [...snapshot.handles, "backup-schedule:changes", "companion:removal-status", "browser-popout:close", "browser-popout:open", "browser-popout:state-now", "companion-account:computers", "companion-account:remove-computer", "desktop:open-server-log", "update:get-early", "update:set-early", "desktop:post-question"].sort(), ons: [...snapshot.ons, "desktop:open-chat", "desktop:server-launch"].sort() });
   const added = flagOn.handles.filter((c) => !inventory.handles.includes(c));
   assert.deepEqual(added, ["cloud-home:browser-popout:close", "cloud-home:browser-popout:open", "cloud-home:browser-popout:state-now", "cloud-home:connect-cancel", "cloud-home:connect-paste", "cloud-home:connect-start", "cloud-home:connect-status", "cloud-home:disconnect", "cloud-home:disconnect-this", "cloud-home:engine-login:input", "cloud-home:engine-login:open-link", "cloud-home:engine-login:start", "cloud-home:engine-login:stop", "cloud-home:list-bots", "cloud-home:list-engines", "cloud-home:list-homes", "cloud-home:open", "cloud-home:open-engine-sign-in", "cloud-home:reachable", "cloud-home:request-sign-in", "cloud-home:state"], "flag on adds ONLY the WP4 cloud-home:* channels and the WP5 engine sign-in relay plus A7 pop-outs");
   assert.deepEqual(flagOn.ons, inventory.ons, "flag on adds no listener channel");

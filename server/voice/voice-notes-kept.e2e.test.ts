@@ -129,3 +129,36 @@ it("returns no save acknowledgement or attachment when speech fails", async () =
     expect((await rows(bot.threadId)).some(row => row.artifactIds?.length)).toBe(false);
   } finally { rejectSpeech = false; await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId }); }
 }, 90_000);
+
+// q1026-h122-transcript (Astra r2 d on bb97e10614, fixed r10 index.ts voice route): a voice note recorded in a turn sent from one door
+// context is that turn's content. Its audio (GET .../voice-note) is a 404 to a reader the turn is withheld from (a signed paired device
+// reading an unsigned door's turn), exactly as the transcript withholds the row; the sending context and the desktop owner hear it.
+it("q1026-h122-transcript: a voice note in an unsigned door's turn is a 404 to a signed reader; the unsigned door and the desktop get the audio", async () => {
+  const door = String(process.env.MURAGE_TEST_DOOR_TOKEN);
+  const unsigned = { "x-murage-companion": "1", "x-murage-door-token": door, "x-murage-companion-token": door };
+  const signed = { ...unsigned, "x-murage-paired-profile": door };
+  const instance = (await api("GET", "/api/instances")).body.instances.find((entry: any) => entry.instanceId === "verification");
+  const made = await api("POST", "/api/bots", { name: "Voice sender fixture", modelSelection: { instanceId: "verification", model: instance.models.options[0]?.id || instance.models.default || "fixture-model" } });
+  expect(made.status).toBe(201);
+  const bot = made.body.bot;
+  expect((await api("PATCH", `/api/bots/${bot.id}`, { browser: false, computer: "off", composio: false, voiceProvider: "flux", voice: "marin" })).status).toBe(200);
+  const sent = await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "__fixture_hold_authority__ Voice sender fixture", noSteer: true }, unsigned);
+  expect(sent.status, JSON.stringify(sent.body)).toBeLessThan(300);
+  let dump: any;
+  await expect.poll(() => {
+    try { dump = withTurnSecrets(JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8"))); return dump.mcpConfig?.mcpServers?.agents?.env?.MURAGE_BOT_ID === bot.id; } catch { return false; }
+  }, { timeout: 30_000 }).toBe(true);
+  try {
+    const note = await api("POST", "/api/internal/voice-note", { text: "A note in the unsigned door's turn." }, { authorization: `Bearer ${dump.mcpConfig.mcpServers.agents.env.MURAGE_COMMS_TOKEN}` });
+    expect(note.status, JSON.stringify(note.body)).toBe(201);
+    const attached = (await rows(bot.threadId)).find(row => row.artifactIds?.includes(note.body.artifact.id));
+    expect(attached).toBeTruthy();
+    const hear = async (proof: Record<string, string>) => {
+      const audio = await fetch(`${fixture.info.url}/api/threads/${bot.threadId}/messages/${attached.id}/voice-note`, { headers: proof });
+      return audio.status === 200 ? Buffer.from(await audio.arrayBuffer()).equals(MP3) ? 200 : -1 : audio.status;
+    };
+    const shown = async (proof: Record<string, string>) => ((await api("GET", `/api/threads/${bot.threadId}/messages?limit=100`, undefined, proof)).body.messages as any[]).some(row => row.id === attached.id);
+    expect({ signed: { row: await shown(signed), audio: await hear(signed) }, unsigned: { row: await shown(unsigned), audio: await hear(unsigned) }, desktop: { row: await shown(headers), audio: await hear(headers) } })
+      .toEqual({ signed: { row: false, audio: 404 }, unsigned: { row: true, audio: 200 }, desktop: { row: true, audio: 200 } });
+  } finally { await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId }); }
+}, 90_000);

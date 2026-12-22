@@ -1,12 +1,15 @@
-import { request } from "node:http";
+import { createServer, request } from "node:http";
+import { once } from "node:events";
 import { createHash, createHmac, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { pairDeviceDigest, stepPurpose } from "./cloud-request-auth.ts";
 import { DatabaseSync } from "node:sqlite";
 import type { CloudScope } from "./cloud-sessions.ts";
 import { cloudHomeCopy } from "./cloud-home/copy.ts";
+import { SETUP_STEPS, emptySetupState } from "../shared/setup.ts";
+import { DAY_WATCH_OFFER_ID } from "../shared/day-watch-offer.ts";
 const origin="https://home.example.test",secret="fixture-bootstrap-secret-32-characters"; // secret-scan: fixture
 // The fixture control plane's signing key, so this test can sign the CP's pair-hold proof (one added device per completed 72-hour hold).
 const cpKey=generateKeyPairSync("ec",{namedCurve:"prime256v1"}),cpKeyPem=cpKey.privateKey.export({type:"pkcs8",format:"pem"}).toString();
@@ -57,8 +60,145 @@ async function enterBrowser(codeProof?:"email"):Promise<Device> {
  expect(entered.status).toBe(200);expect(entered.body.accessToken).toBeUndefined();expect(entered.cookie).toContain("Secure; HttpOnly; SameSite=Strict");
  return {key,factor,...entered.body,cookie:entered.cookie?.split(";")[0]} as unknown as Device;
 }
-beforeAll(async()=>{const instrumentationSource="const path=await import('node:path'),url=await import('node:url');const controlFixture=await import(url.pathToFileURL(path.join(process.cwd(),'server/cloud-home/control-state-verification.fixture.mjs')).href);controlFixture.installVerificationControl("+JSON.stringify(origin)+","+JSON.stringify(cpKeyPem)+");";fixture=await launchVerificationServer({},undefined,{cloud:{publicOrigin:origin,bootstrapSecret:secret},instrumentationSource,env:{MURAGE_COMPANION_TOKEN:"c".repeat(64)},readyTimeoutMs:60_000});environmentId=(await api("GET","/.well-known/murage/environment")).body.environmentId;owner=await pair("owner-desktop");phone=await pair("owner-phone",owner);browser=await enterBrowser("email");chatBrowser=await enterBrowser();},90_000);
-afterAll(async()=>{await fixture?.close();});
+let broker: ReturnType<typeof createServer> | undefined;
+beforeAll(async () => {
+  broker = createServer((req, res) => {
+    res.setHeader("content-type", "application/json");
+    if (req.url?.endsWith("/health")) return void res.end(JSON.stringify({ ready: true }));
+    if (req.url?.endsWith("/v1/connectors/connected")) {
+      return void res.end(JSON.stringify({ complete: true, services: {
+        gmail: { connected: true, status: "ACTIVE", accounts: [{ id: "fixture-account", alias: "Fixture", status: "ACTIVE" }] },
+      } }));
+    }
+    res.statusCode = 404;
+    res.end("{}");
+  }).listen(0, "127.0.0.1");
+  await once(broker, "listening");
+  const { port } = broker.address() as { port: number };
+  const state = emptySetupState(Date.now() - 86_400_000);
+  for (const step of SETUP_STEPS) state.steps[step] = { done: false, skipped: true, at: state.startedAt };
+  fixture = await launchVerificationServer({}, undefined, {
+    cloud: { publicOrigin: origin, bootstrapSecret: secret },
+    seedFiles: { "setup.json": JSON.stringify(state) },
+    instrumentationSource: `
+      const path = await import("node:path"), url = await import("node:url");
+      const control = await import(url.pathToFileURL(path.join(process.cwd(), "server/cloud-home/control-state-verification.fixture.mjs")).href);
+      control.installVerificationControl(${JSON.stringify(origin)}, ${JSON.stringify(cpKeyPem)});
+      const composio = await import(${JSON.stringify(new URL("./composio.ts", import.meta.url).href)});
+      const brokerUrl = "http://127.0.0.1:${port}/composio";
+      composio.setFluxBrokerAccess({ url: brokerUrl, token: "c".repeat(64) }, brokerUrl);
+    `,
+    env: { MURAGE_COMPANION_TOKEN: "c".repeat(64) }, readyTimeoutMs: 60_000,
+  });
+  const admission = "murage:connected-apps-admission-";
+  const generation = "fixture";
+  fixture.child.on("message", (message: { type?: string; requestId?: string; url?: string; status?: number }) => {
+    const { type, requestId, url, status } = message;
+    if (type === admission + "request" && url?.startsWith(`http://127.0.0.1:${port}/composio/`)) {
+      fixture.child.send({ type: admission + "permit", requestId, generation });
+    } else if (type === admission + "receipt") {
+      fixture.child.send({ type: admission + "result", requestId, generation, status, outcome: "completed", attempted: true });
+    }
+  });
+  fixture.child.send({ type: admission + "generation", generation });
+  environmentId = (await api("GET", "/.well-known/murage/environment")).body.environmentId;
+  owner = await pair("owner-desktop");
+  phone = await pair("owner-phone", owner);
+  browser = await enterBrowser("email");
+  chatBrowser = await enterBrowser();
+}, 90_000);
+afterAll(async () => {
+  try { await fixture?.close(); }
+  finally { if (broker) await new Promise<void>(resolve => broker!.close(() => resolve())); }
+});
+
+it("H68 a remembered Cloud owner can settle a day-watch offer and a chat-only browser cannot", async () => {
+  const post = "/api/routines/day-watch";
+  expect((await api("POST", "/api/setup/backup", { choice: "off" }, owner)).status).toBe(200);
+  expect((await api("GET", "/api/setup", undefined, owner)).body.complete).toBe(true);
+  await expect.poll(async () => {
+    const connected = await api("GET", "/api/connectors/connected?force=1", undefined, owner);
+    return connected.body.known;
+  }, { timeout: 8_000 }).toBe(true);
+  const chief = async () => (await api("GET", "/api/bots", undefined, browser)).body.bots
+    .find((bot: { chiefOfStaff: boolean }) => bot.chiefOfStaff);
+  const card = async () => (await chief()).messages.find((message: { id: string }) => message.id === DAY_WATCH_OFFER_ID)?.card;
+  expect(await card()).toMatchObject({ options: ["Turn on", "Not now"] });
+  const threadId = (await chief()).threadId;
+  for (const choice of ["turn-on", "not-now"]) {
+    expect((await api("POST", post, { threadId, choice }, chatBrowser)).status).toBe(403);
+  }
+  expect((await api("POST", post, { threadId, choice: "not-now" }, browser)).status).toBe(200);
+  expect(await card()).toMatchObject({ answered: "Not now", options: [] });
+  expect((await api("POST", post, { threadId, choice: "turn-on" }, browser)).status).toBe(409);
+  expect((await api("GET", "/api/routines", undefined, browser)).body.routines).toEqual([]);
+}, 15_000);
+
+it("Cloud profile reaches signed browsers and paired devices only on config and event reads", async () => {
+  const { openSse } = await import("./testing/sse.ts");
+  const streams: Awaited<ReturnType<typeof openSse>>[] = [];
+  const readers = [browser, chatBrowser, phone, owner];
+  const headers = readers.map((device): Record<string, string> => ({
+    origin, ...(device.cookie ? { cookie: device.cookie } : { authorization: `Bearer ${device.accessToken}` }),
+  }));
+  const proof = { "x-murage-paired-profile": "1" };
+  const path = "/api/config";
+  const config = await Promise.all(readers.map(device => api("GET", path, undefined, device)));
+  const subject = config[0]!.body.profile?.subject;
+  const owns = (row: any) => typeof subject === "string" && row.profile?.subject === subject;
+  try {
+    for (const header of headers) streams.push(await openSse(fixture.info.url + "/api/events", header));
+    const hello = await Promise.all(streams.map(stream => stream.until(frame => frame.kind === "hello")));
+    const name = "Home profile fixture", body = { profile: { name, subject: randomUUID() } };
+    const saved = await api("PATCH", path, body, owner, { ...proof, "x-murage-step-up": await step(owner, "PATCH", path, body) });
+    expect(saved.status).toBe(200);
+    const changed = (frame: any) => frame.kind === "config" && frame.profile?.name === name;
+    const live = await Promise.all(streams.map(stream => stream.until(changed)));
+    const replay = await Promise.all(headers.map(async (header, i) => {
+      const stream = await openSse(fixture.info.url + "/api/events?since=" + encodeURIComponent(hello[i].cursor), header);
+      streams.push(stream);
+      return stream.until(changed);
+    }));
+    const operation = "/api/cloud/devices/list";
+    const list = { operation, timestamp: Date.now() / 1000, nonce: randomUUID() };
+    const control = await api("POST", operation, list, undefined, {
+      "x-murage-signature": createHmac("sha256", secret).update(JSON.stringify(list)).digest("hex"),
+    });
+    expect(control.body.devices.some((device: { id: string }) => device.id === browser.deviceId)).toBe(true);
+    const health = await api("GET", "/api/health");
+    expect(health.body.role).toBe("home");
+    const log = readFileSync(fixture.info.logPath, "utf8");
+    const disk = JSON.parse(readFileSync(`${fixture.info.dataDir}/config.json`, "utf8"));
+    const denied = await Promise.all([path, "/api/events"].map(url => api("GET", url, undefined, undefined, proof)));
+    if (process.platform !== "win32") {
+      const { DEMO_HOST_MARKER, DeviceRegistry } = await import("../companion/src/devices.ts");
+      const { DATA_DIR } = await import("../companion/src/state.ts");
+      const marker = `${DATA_DIR}/${DEMO_HOST_MARKER}`;
+      mkdirSync(DATA_DIR, { recursive: true });
+      writeFileSync(marker, "demo", { mode: 0o600, flag: "wx" });
+      try {
+        vi.stubEnv("MURAGE_DEMO_HOST", "1");
+        vi.stubEnv("MURAGE_DEMO_PAIRING_CODE", "483920");
+        const registry = new DeviceRegistry();
+        const demo = registry.redeem("483920", "Demo device");
+        if ("error" in demo) throw new Error(demo.error);
+        expect(registry.authenticate(demo.token)?.demo).toBe(true);
+        for (const url of [path, "/api/events"]) {
+          denied.push(await api("GET", url, undefined, undefined, { ...proof, authorization: `Bearer ${demo.token}` }));
+        }
+      } finally { vi.unstubAllEnvs(); unlinkSync(marker); }
+    }
+    expect({
+      minted: /^[0-9a-f-]{36}$/.test(subject), persisted: owns(disk),
+      config: config.map(r => owns(r.body)), live: live.map(owns), replay: replay.map(owns),
+      write: saved.body.profile?.subject, denied: denied.map(r => r.status),
+      private: typeof subject === "string" && !JSON.stringify([control.body, health.body, log]).includes(subject),
+    }).toEqual({
+      minted: true, persisted: true, config: readers.map(() => true), live: readers.map(() => true),
+      replay: readers.map(() => true), write: undefined, denied: denied.map(() => 403), private: true,
+    });
+  } finally { streams.forEach(stream => stream.close()); }
+}, 30_000);
 
 it.each(["/api/chats", "/api/search?view=chats&q=preview"])("C2 audience at %s admits owner actions and the owner browser, refuses a chat-only browser", async path => {
   for (const extra of [{}, {"x-murage-chats-reader":"c".repeat(64)}] as Record<string,string>[]) {
@@ -212,4 +352,13 @@ describe("cloud sign-in at the actual HTTP dispatcher",()=>{
   expect(await api("PUT","/api/about-me",{text:"x".repeat(70_000)},owner)).toMatchObject({status:400,body:{error:"The request could not be read. Try saving again."}});
  });
  it("does not log tokens or bootstrap secrets",()=>{const log=readFileSync(fixture.info.logPath,"utf8");for(const credential of [secret,owner.accessToken,phone.accessToken,browser.cookie!])expect(log).not.toContain(credential);});
+});
+
+it("C1 rejects mailbox changes from Cloud desktop and browser before decoding the body", async () => {
+  for (const device of [owner, browser]) {
+    for (const action of ["connect", "password", "read", "disconnect"]) {
+      const response = await api("POST", "/api/email/bots/fixture/mailbox/" + action, Buffer.from("{"), device);
+      expect([response.status, response.body.code], action).toEqual([403, "computer_only"]);
+    }
+  }
 });

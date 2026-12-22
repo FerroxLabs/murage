@@ -166,6 +166,7 @@ export interface EventActionHandle {
   charge: () => Promise<void>;
   /** Remember what the action produced, in the tick the work commits: `delegation:<id>`, `answer:<thread>:<message>`, `bot:<id>`, `ended:<stopped|failed|error>`. */
   record: (receipt: string) => void;
+  deferReceipt: (onCommit: (write: () => void) => void, receipt: string) => void;
   /** The charge was spent but the work never started (it was refused before dispatch): give the charge back. */
   unrun: () => void;
 }
@@ -192,6 +193,7 @@ export async function runEventAction<R>(spec: EventActionSpec<R>, step: (handle:
         if (early !== undefined) throw new EarlyResult(early);
       },
       record: () => {},
+      deferReceipt: () => {},
       unrun: () => {},
     }).catch(error => { if (error instanceof EarlyResult) return error.result as R; throw error; });
   }
@@ -225,6 +227,19 @@ export async function runEventAction<R>(spec: EventActionSpec<R>, step: (handle:
   const run = (async (): Promise<R> => {
     let charged = false;
     let recorded = false;
+    const record = (receipt: string): void => {
+      recorded = true;
+      try {
+        if (!routines.recordEventAdmissionReceipt(eventId, actionId, receipt)) throw Object.assign(new Error("That bot could not be added. Try again."), { status: 409 });
+      } catch (error) {
+        // A create still inside its transaction will roll back, so no work needs this charge or an uncertain receipt.
+        if (spec.kind === "create" && inTxScope() && !reuse) {
+          recorded = false; charged = false;
+          routines.releaseEventAdmission(eventId, actionId);
+        }
+        throw error;
+      }
+    };
     try {
       return await step({
         charge: async () => {
@@ -244,18 +259,10 @@ export async function runEventAction<R>(spec: EventActionSpec<R>, step: (handle:
             throw new EarlyResult(early);
           }
         },
-        record: receipt => {
+        record,
+        deferReceipt: (onCommit, receipt) => {
           recorded = true;
-          try {
-            if (!routines.recordEventAdmissionReceipt(eventId, actionId, receipt)) throw Object.assign(new Error("That bot could not be added. Try again."), { status: 409 });
-          } catch (error) {
-            // A create still inside its transaction will roll back, so no work needs this charge or an uncertain receipt.
-            if (spec.kind === "create" && inTxScope() && !reuse) {
-              recorded = false; charged = false;
-              routines.releaseEventAdmission(eventId, actionId);
-            }
-            throw error;
-          }
+          onCommit(() => record(receipt));
         },
         unrun: () => { if (charged && !recorded && !reuse) { routines.releaseEventAdmission(eventId, actionId); charged = false; } },
       });

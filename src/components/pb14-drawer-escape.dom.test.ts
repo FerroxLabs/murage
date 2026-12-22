@@ -9,6 +9,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { cleanup, installDOMHarness, mount, press, settle } from '../testing/dom-harness';
 import { activeTrapCount, focusableWithin } from '../lib/focus-trap';
 import { LazyOverlay } from './LazyOverlay';
+import { openFiles } from '../lib/open-files';
 import { Sidebar } from './Sidebar';
 import { initialState } from '../state/store';
 
@@ -194,4 +195,30 @@ describe('pb14 (c): the open drawer and its inner Escape owners', () => {
       expect(document.activeElement).toBe(last);
     });
   });
+});
+
+it('can dismiss Files during import and reopen with only the new conversation scope', async () => {
+  window.muragebox = {} as NonNullable<Window['muragebox']>;
+  fixture.api.mockResolvedValue({ items: [], total: 0 });
+  mount(h(Sidebar, { open: true, onClose: vi.fn() }));
+  await settle();
+  const opener = searchBox();
+  act(() => { opener.focus(); openFiles({ threadId: 'earlier' }); });
+  const loading = document.querySelector<HTMLElement>('[data-lazy-overlay]');
+  expect(loading).not.toBeNull();
+  press('Escape', loading!);
+  await act(async () => { await vi.dynamicImportSettled(); });
+  expect(document.querySelector('dialog[open]')).toBeNull();
+  expect(fixture.api).not.toHaveBeenCalledWith(expect.stringContaining('/api/artifacts?'), expect.anything());
+  expect(document.activeElement).toBe(opener);
+
+  act(() => openFiles({ botId: 'selected', threadId: 'later' }));
+  await act(async () => { await vi.dynamicImportSettled(); });
+  const dialog = document.querySelector<HTMLDialogElement>('dialog[open][data-box-content="Files"]');
+  expect(dialog).not.toBeNull();
+  expect(fixture.api).toHaveBeenCalledWith(expect.stringContaining('botId=selected&threadId=later'), expect.anything());
+  act(() => { dialog!.dispatchEvent(new Event('cancel', { cancelable: true })); });
+  await settle();
+  expect(document.querySelector('dialog[open]')).toBeNull();
+  expect(document.activeElement).toBe(opener);
 });

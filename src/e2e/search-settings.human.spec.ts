@@ -183,6 +183,9 @@ test("desktop keys use secure credential IPC and preserve provider selection", a
   let httpWrites = 0;
   await page.route("**/api/config", route => { httpWrites++; return route.fulfill({ status: 500, json: {} }); });
   await page.goto(origin + "/__search");
+  // 9e314c2dffa: a service not in use and without a saved key waits behind "Other search services" (Exa is in use here).
+  await expect(page.getByLabel("Tavily API key", { exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Other search services", exact: true }).click();
   await page.getByLabel("Tavily API key", { exact: true }).fill("fixture-desktop-tavily");
   await page.getByRole("button", { name: "Save Tavily key" }).click();
   await expect(page.getByLabel("Tavily API key", { exact: true })).toHaveValue("");

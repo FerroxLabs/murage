@@ -3,7 +3,9 @@
 //
 // Cloud Door v2: connect this computer to your Cloud home from the browser. The app makes its own key, opens murage.ai,
 // and the site hands a one-time link back through murage://. "Use copied link" is the same hand-over by hand: main reads
-// the clipboard itself, so this window never holds the link. Runs in the MAIN (local) window only. Nothing secret is ever
+// the clipboard itself, so this window never holds the link. BUYCONNECT: a computer that is not connected gets Connect my Cloud
+// (bought on the site) and Get Murage Cloud (buy now); both wait for the purchase, up to two hours (G4). G8: Use copied link is off
+// the main path, behind "Having trouble?". Runs in the MAIN (local) window only. Nothing secret is ever
 // held here: no key, no ticket, no token. What happened last (a refusal, a lost answer, a Connect that took too long) stays
 // on the panel whether or not a Connect is still pending.
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
@@ -17,9 +19,15 @@ import { EngineSignIns, type SignInRequest } from "./EngineSignIns";
 export const CONNECT_WINDOW_MS = 10 * 60_000;
 export const CONNECT_POLL_MS = 2_000;
 
-/** Whole seconds left of the 10 minutes (never below 0). */
-export const connectSecondsLeft = (startedAt: number, now: number) => Math.max(0, Math.ceil((startedAt + CONNECT_WINDOW_MS - now) / 1000));
-export const formatCountdown = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+/** Whole seconds left of the window main reports (10 minutes for a plain Connect, never below 0). */
+export const connectSecondsLeft = (startedAt: number, now: number, windowMs = CONNECT_WINDOW_MS) => Math.max(0, Math.ceil((startedAt + windowMs - now) / 1000));
+const pad = (n: number) => String(n).padStart(2, "0");
+export const formatCountdown = (seconds: number) => (seconds >= 3600
+  ? `${Math.floor(seconds / 3600)}:${pad(Math.floor((seconds % 3600) / 60))}:${pad(seconds % 60)}`
+  : `${Math.floor(seconds / 60)}:${pad(seconds % 60)}`);
+export type ConnectVia = "buy" | "cloud";
+/** G4: how long a Connect started from Get Murage Cloud or Connect my Cloud waits (main's SETUP_WINDOW_MS). */
+export const SETUP_WINDOW_MS = 2 * 60 * 60_000;
 
 /**
  * "closed": this build cannot verify a Cloud home yet (main reports connectStatus().open === false); the panel says so.
@@ -33,7 +41,7 @@ export type ConnectPhase = "idle" | "pending" | "attempted" | "paired" | "closed
 
 export interface ConnectResult { code: string; message: string; at: number; retryAfterMs?: number }
 
-/** Every outcome main reports has its own words in en.json; an unknown code falls back to main's own message. */
+/** Every outcome main reports has its own words in en.json; an unknown code (and "home-read-only", the home's own disk words) falls back to main's own message. */
 const RESULT_KEYS: Record<string, LocaleKey> = {
   "expired": "cloudConnect.result.expired",
   "hold-required": "cloudConnect.result.holdRequired",
@@ -53,7 +61,9 @@ export const resultText = (result: ConnectResult) => (RESULT_KEYS[result.code] ?
 /** Seconds until a 429 lets the person try again, or 0. */
 export const retrySecondsLeft = (result: ConnectResult | null, now: number) => (result?.retryAfterMs ? Math.max(0, Math.ceil((result.at + result.retryAfterMs - now) / 1000)) : 0);
 /** A refusal is an alert; "what happened" lines (lost answer, too long, remove on My Cloud) are a polite status. */
-const ALERT_CODES = new Set(["expired", "hold-required", "too-many-devices", "refused", "too-many-tries", "home-busy", "other-connect", "bad-link", "pin-mismatch"]);
+/** The home did not answer (or its answer was lost): one more line, the way to My Cloud. Answered refusals keep their own words. */
+const POINTER_CODES = new Set(["unreachable", "lost"]);
+const ALERT_CODES = new Set(["expired", "hold-required", "too-many-devices", "refused", "too-many-tries", "home-busy", "home-read-only", "other-connect", "bad-link", "pin-mismatch", "clock-off"]);
 
 export interface ConnectHomeViewProps {
   phase: ConnectPhase;
@@ -67,11 +77,14 @@ export interface ConnectHomeViewProps {
   error: string;
   /** A revoked computer: shown above the Connect button. */
   notice: string;
-  onConnect(): void;
+  /** Set while the pending Connect waits for a purchase (Get Murage Cloud or Connect my Cloud). */
+  via?: ConnectVia;
+  /** Plain Connect again keeps how the pending Connect started; the idle panel names one of the two ways in. */
+  onConnect(via?: ConnectVia): void;
   onCancel(): void;
   onPaste(): void;
   onOpen(homeId: string): void;
-  onDisconnect(homeId: string): void;
+  onDisconnect(homeId: string, deviceId: string): void;
   /** B3 WP5: the engine sign-ins under a connected home's row (EngineSignIns). Absent: the row has Open and Disconnect only. */
   signIns?(homeId: string, homeName?: string): ReactNode;
 }
@@ -79,13 +92,15 @@ export interface ConnectHomeViewProps {
 const button = "rounded-md bg-control px-3 py-1.5 text-[13px] font-medium text-ink hover:bg-inset disabled:opacity-50";
 
 export function ConnectHomeView(props: ConnectHomeViewProps) {
-  const { phase, busy, error, notice, lastResult, retrySeconds } = props;
+  const { phase, busy, error, notice, lastResult, retrySeconds, via } = props;
+  const [trouble, setTrouble] = useState(false);
   const waiting = retrySeconds > 0;
   // The ten minutes are up here before main's next status read has said so (main discards the key then): never a live wait at 0:00.
   const expiredNow = phase === "pending" && props.secondsLeft <= 0;
   const result = lastResult && phase !== "paired" && phase !== "closed" ? (
     <div className="flex flex-col gap-1">
       <p role={ALERT_CODES.has(lastResult.code) ? "alert" : "status"} className={ALERT_CODES.has(lastResult.code) ? "text-danger" : "text-ink-secondary"}>{resultText(lastResult)}</p>
+      {POINTER_CODES.has(lastResult.code) ? <p className="text-ink-secondary">{t("cloudConnect.myCloudPointer")}</p> : null}
       {waiting ? <p className="text-ink-secondary" aria-live="off">{t("cloudConnect.retryIn")}: <span className="font-mono">{formatCountdown(retrySeconds)}</span></p> : null}
     </div>
   ) : null;
@@ -99,7 +114,7 @@ export function ConnectHomeView(props: ConnectHomeViewProps) {
               <span className="text-accent-text">{cloudCopy.pairPaired}</span>
               <div className="flex flex-wrap gap-2">
                 <button type="button" className={button} disabled={busy} onClick={() => props.onOpen(home.homeId)}>{cloudCopy.connectOpen}</button>
-                <button type="button" className={button} disabled={busy} onClick={() => props.onDisconnect(home.homeId)}>{cloudCopy.connectDisconnect}</button>
+                <button type="button" className={button} disabled={busy} onClick={() => props.onDisconnect(home.homeId, home.deviceId ?? "")}>{cloudCopy.connectDisconnect}</button>
               </div>
               {props.signIns?.(home.homeId, hostOf(home.origin)) ?? null}
             </li>
@@ -109,10 +124,13 @@ export function ConnectHomeView(props: ConnectHomeViewProps) {
         <p role="status" className="text-ink-secondary">{cloudCopy.cloudNotOpen}</p>
       ) : phase === "idle" ? (
         <>
-          {/* One plain line and one button (Sean 1.0.23): the line says where things stand, the button says what to do. */}
+          {/* One plain line (Sean 1.0.23), then the two ways in (BUYCONNECT G2): a Cloud bought on the site, or buy one now. */}
           <p>{t("cloudConnect.notConnected")}</p>
           {result}
-          <div><button type="button" className={button} disabled={busy || waiting} onClick={props.onConnect}>{t("cloudConnect.connect")}</button></div>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className={button} disabled={busy || waiting} onClick={() => props.onConnect("cloud")}>{cloudCopy.connectMyCloud}</button>
+            <button type="button" className={button} disabled={busy || waiting} onClick={() => props.onConnect("buy")}>{cloudCopy.getMurageCloud}</button>
+          </div>
         </>
       ) : (
         <div className="flex flex-col gap-3">
@@ -120,18 +138,25 @@ export function ConnectHomeView(props: ConnectHomeViewProps) {
             <p role="alert" data-connect-expired="" className="text-danger">{t("cloudConnect.result.expired")}</p>
           ) : phase === "pending" ? (
             <>
-              <p>{cloudCopy.connectPending}</p>
-              <p className="text-ink-secondary">{cloudCopy.connectBrowserNote}</p>
+              <p>{via ? cloudCopy.connectWaitingForCloud : cloudCopy.connectPending}</p>
+              {via ? null : <p className="text-ink-secondary">{cloudCopy.connectBrowserNote}</p>}
               <p className="text-ink-secondary" aria-live="off">{cloudCopy.connectCountdown}: <span className="font-mono">{formatCountdown(props.secondsLeft)}</span></p>
             </>
           ) : null}
           {result}
           <div className="flex flex-wrap gap-2">
-            {phase === "attempted" || expiredNow ? <button type="button" className={button} disabled={busy || waiting} onClick={props.onConnect}>{cloudCopy.connectAgain}</button> : null}
-            {expiredNow ? null : <button type="button" className={button} disabled={busy} onClick={props.onPaste}>{t("cloudConnect.useCopiedLink")}</button>}
+            {phase === "attempted" || expiredNow ? <button type="button" className={button} disabled={busy || waiting} onClick={() => props.onConnect(via)}>{cloudCopy.connectAgain}</button> : null}
             <button type="button" className={button} disabled={busy} onClick={props.onCancel}>{cloudCopy.connectCancel}</button>
           </div>
-          {expiredNow ? null : <p className="text-ink-secondary">{t("cloudConnect.useCopiedLinkNote")}</p>}
+          {/* G8: the hand-over by hand is off the main path; the app finishes by itself when the link arrives. */}
+          {expiredNow ? null : trouble ? (
+            <div data-connect-trouble="" className="flex flex-col gap-2">
+              <div><button type="button" className={button} disabled={busy} onClick={props.onPaste}>{t("cloudConnect.useCopiedLink")}</button></div>
+              <p className="text-ink-secondary">{t("cloudConnect.useCopiedLinkNote")}</p>
+            </div>
+          ) : (
+            <div><button type="button" className="text-[13px] text-ink-secondary underline-offset-2 hover:text-ink hover:underline" onClick={() => setTrouble(true)}>{cloudCopy.havingTrouble}</button></div>
+          )}
         </div>
       )}
       {error ? <p role="alert" className="text-danger">{error}</p> : null}
@@ -144,7 +169,10 @@ const messageOf = (cause: unknown) => (cause instanceof Error && cause.message ?
 /** `onChanged` runs after the computer connects or disconnects so the switch can reread what is paired. */
 export function ConnectHome({ bridge = cloudHomeBridge(), paired, onChanged, onCancelled, signInRequest, onSignInRequestHandled }: { bridge?: CloudHomeBridge; paired: PairedHome[]; onChanged?: () => void; onCancelled?: () => void; signInRequest?: SignInRequest | null; onSignInRequestHandled?: () => void }) {
   const [pendingSince, setPendingSince] = useState<number | null>(null);
+  const [windowMs, setWindowMs] = useState(CONNECT_WINDOW_MS);
+  const [via, setVia] = useState<ConnectVia | undefined>(undefined);
   const [attempted, setAttempted] = useState(false);
+  const [op, setOp] = useState(""); // door2s I9: the attempt this card shows; Cancel names it
   const [lastResult, setLastResult] = useState<ConnectResult | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [busy, setBusy] = useState(false);
@@ -160,7 +188,10 @@ export function ConnectHome({ bridge = cloudHomeBridge(), paired, onChanged, onC
       const status = await bridge.connectStatus();
       setOpen(status.open !== false);
       setPendingSince(status.pending ? status.startedAt : null);
+      setWindowMs(status.pending && typeof status.windowMs === "number" && status.windowMs > 0 ? status.windowMs : CONNECT_WINDOW_MS);
+      setVia(status.pending && (status.via === "buy" || status.via === "cloud") ? status.via : undefined);
       setAttempted(status.pending && status.attempted === true);
+      setOp(status.pending && typeof status.op === "string" ? status.op : "");
       setLastResult(status.lastResult ?? null);
       setNotice(status.disconnected ? cloudCopy.disconnected : "");
       if (status.paired && paired.length === 0) changed.current?.();
@@ -186,20 +217,27 @@ export function ConnectHome({ bridge = cloudHomeBridge(), paired, onChanged, onC
     try { await work(); } catch (cause) { setError(messageOf(cause)); } finally { setBusy(false); }
   };
   if (!bridge) return null;
-  const secondsLeft = pendingSince === null ? 0 : connectSecondsLeft(pendingSince, now);
+  const secondsLeft = pendingSince === null ? 0 : connectSecondsLeft(pendingSince, now, windowMs);
   const phase: ConnectPhase = paired.length > 0 ? "paired" : !open ? "closed" : pendingSince === null ? "idle" : attempted ? "attempted" : "pending";
   return (
     <ConnectHomeView
       phase={phase} secondsLeft={secondsLeft} paired={paired} lastResult={lastResult} retrySeconds={retrySecondsLeft(lastResult, now)}
-      busy={busy} error={error} notice={notice}
-      onConnect={() => void run(async () => { const started = await bridge.connectStart(); setNotice(""); setLastResult(null); setNow(Date.now()); setPendingSince(started.startedAt); })}
-      onCancel={() => void run(async () => { await bridge.connectCancel(); setPendingSince(null); await readStatus(); onCancelled?.(); })}
+      busy={busy} error={error} notice={notice} via={via}
+      onConnect={(how) => void run(async () => {
+        const started = await bridge.connectStart(how);
+        setNotice(""); setLastResult(null); setNow(Date.now()); setPendingSince(started.startedAt);
+        setVia(how); setWindowMs(how ? SETUP_WINDOW_MS : CONNECT_WINDOW_MS);
+        await readStatus(); // main's own window and way in win over this first guess
+      })}
+      onCancel={() => void run(async () => { await bridge.connectCancel(op); setPendingSince(null); await readStatus(); onCancelled?.(); })}
       onPaste={() => void run(async () => {
         let done: { homeId: string };
         try { done = await bridge.connectPaste(); }
         catch (cause) {
-          // The home's answer is already on the panel as lastResult; say it once, not twice.
-          if ((await readStatus())?.lastResult) return;
+          // The home's answer is already on the panel as lastResult; say it once, not twice. Once paired the panel hides
+          // lastResult, so a home that enrolled this computer and then did not answer shows main's words (the pointer) here.
+          const status = await readStatus();
+          if (status?.lastResult && !status.paired) return;
           throw cause;
         }
         setPendingSince(null);
@@ -208,7 +246,7 @@ export function ConnectHome({ bridge = cloudHomeBridge(), paired, onChanged, onC
         await readStatus();
       })}
       onOpen={(homeId) => void run(async () => { await bridge.open(homeId); })}
-      onDisconnect={(homeId) => void run(async () => { await bridge.disconnect(homeId); changed.current?.(); })}
+      onDisconnect={(homeId, deviceId) => void run(async () => { await bridge.disconnect(homeId, deviceId); changed.current?.(); })}
       signIns={(homeId, homeName) => <EngineSignIns bridge={bridge} homeId={homeId} homeName={homeName} busy={busy} onError={setError} request={signInRequest} onRequestHandled={onSignInRequestHandled} />}
     />
   );

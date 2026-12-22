@@ -50,6 +50,8 @@ export interface RouteRequest {
   method: string;
   /** Whether the credential on the request resolved to a paired device. */
   authenticated: boolean;
+  /** The paired device was issued through the demo door. */
+  demo?: boolean;
   /** Browser session may read the chats index (demo sessions never may). Omission fails closed. */
   chatsReader?: boolean;
   /** Which door it came in at. No default: every caller states it. */
@@ -143,9 +145,29 @@ export function needsLaunchProof(method: string, path: string): boolean {
  * vouches for these here. */
 export const OWNER_VOICE_ROUTES = [
   { method: "POST", path: /^\/api\/threads\/[\w-]+\/respond$/ },
+  // a press on a chat widget is the owner answering (server/index.ts mayApprove): the phone sends it with the launch proof
+  { method: "POST", path: /^\/api\/threads\/[\w-]+\/widgets\/[\w-]+\/(?:respond|reopen)$/ },
   { method: "POST", path: /^\/api\/bots\/[\w-]+\/messages$/ },
   { method: "POST", path: /^\/api\/bots\/[\w-]+\/messages\/[\w-]+\/edit$/ },
   { method: "POST", path: /^\/api\/groups\/[\w-]+\/messages$/ },
+] as const;
+
+/** SWEEP-1210 SC01/SC02: owner routes the harness classes "companion" (server/route-policy.ts) that the app reaches from a paired
+ * phone or browser: the share card and its Share / Don't share, the composer's share ask, a card choice, narrowing Can talk to,
+ * and browser Off. Each needs the launch proof, so they sit in OWNER_DECISION_ROUTES as well as on both doors' lists; the harness
+ * route still decides (owner origin, mayApprove, no widening from the phone, Off only). */
+const SUGGESTED_NEXT_ROUTE = { method: "GET", path: /^\/api\/threads\/[\w-]+\/suggested-next$/ } as const;
+const PHONE_OWNER_ROUTES = [
+  SUGGESTED_NEXT_ROUTE,
+  { method: "GET", path: /^\/api\/room-shares\/[\w-]+$/ },
+  { method: "POST", path: /^\/api\/room-shares\/[\w-]+\/(?:share|decline)$/ },
+  { method: "POST", path: /^\/api\/groups\/[\w-]+\/room-shares$/ },
+  { method: "PATCH", path: /^\/api\/bots\/[\w-]+\/cards\/[\w-]+$/ },
+  { method: "PATCH", path: /^\/api\/bots\/[\w-]+\/message-allow$/ },
+  { method: "POST", path: /^\/api\/bots\/[\w-]+\/browser-off$/ },
+  // The Chief's triage card's live state (CHIEF-TRIAGE-1023): the harness answers only an owner door (inbox-access.ts), so it needs the
+  // launch proof too; the door header alone claims no owner authority (FABLE :21219 HIGH-1).
+  { method: "GET", path: /^\/api\/triage\/tp-[0-9a-f]{32}$/ },
 ] as const;
 
 /** Routes the door forwards with its launch proof: owner decisions, project
@@ -194,6 +216,7 @@ export const OWNER_DECISION_ROUTES = [
   { method: "GET", path: /^\/api\/groups\/[\w-]+\/requests$/ },
   { method: "POST", path: /^\/api\/groups\/[\w-]+\/requests\/[\w-]+\/(?:cancel|retry)$/ },
   { method: "POST", path: /^\/api\/groups\/[\w-]+\/project\/control\/(?:stop|pause|resume|redirect)$/ },
+  ...PHONE_OWNER_ROUTES,
 ] as const;
 
 /** The private launch proof to add when forwarding this request, if any. It
@@ -231,6 +254,13 @@ export const hasLaunchCredential = (token: string | undefined): token is string 
 export function approvalDeviceHeaders(method: string, path: string, identity: { id: string; cls: "app" | "browser"; key?: string } | null): Record<string, string> {
   if (method !== "POST" || !identity || !RESPOND_ROUTES.some((route) => route.test(path))) return {};
   return { "x-murage-approval-device": identity.id, "x-murage-approval-class": identity.cls, ...(identity.key ? { "x-murage-approval-key": identity.key } : {}) };
+}
+
+/** Config and event streams can carry the paired installation's local owner identity. Every other request of a paired device carries
+ * the same proof, so the harness records which context sent a transcript turn and shows a reader only its own context's turns
+ * (q1026-h122-transcript, MAIN-RULING :27965). It claims no owner authority (companion-authority.ts pairedProfileAuthorized). */
+export function pairedProfileHeaders(_method: string, _path: string, token: string | undefined): Record<string, string> {
+  return hasLaunchCredential(token) ? { "x-murage-paired-profile": token } : {};
 }
 
 /** The header that tells the harness a request came through this door and not
@@ -310,6 +340,19 @@ export function chatsReaderHeaders(method: string, path: string, token: string |
   const usable = typeof token === "string" && /^[a-f0-9]{64}$/.test(token);
   return usable && (BROWSER_CHATS_READS.some(route => route.method === method && route.path.test(path)) || method === "GET" && path === "/api/events")
     ? { "x-murage-chats-reader": createChatsReaderAuthority(token).mint()! } : {};
+}
+
+/** The browser door's read of a stored picture by name: the <img> the composer
+ * shows for a picture it just uploaded through this door. The upload carries the
+ * launch proof (isImageUpload), and the harness shows an unsent upload only to
+ * the kind of caller that sent it (server/attachment-access.ts), so the read
+ * carries the same proof or the phone's own preview is a 404 until the message
+ * is sent. The device door and scripts never send it, so they stay a different
+ * kind. It changes nothing else: a sent picture is still shown only through a
+ * conversation the caller can see. */
+const ATTACHMENT_IMAGE_READ = /^\/api\/attachments\/[\w-]+\.(?:png|jpe?g|gif|webp)$/i;
+export function attachmentReadProofHeaders(method: string, path: string, token: string | undefined): Record<string, string> {
+  return hasLaunchCredential(token) && method === "GET" && ATTACHMENT_IMAGE_READ.test(path) ? { "x-murage-companion-token": token } : {};
 }
 
 /** Both doors use the harness's URLSearchParams/Number parsing, including first-value semantics. */
@@ -441,6 +484,8 @@ const DEVICE_ALLOWED: ReadonlyArray<{ method: string; path: RegExp }> = [
   { method: "POST", path: /^\/api\/threads\/[\w-]+\/messages\/[\w-]+\/reactions$/ },
   { method: "GET", path: /^\/api\/threads\/[\w-]+\/export$/ },
   { method: "POST", path: /^\/api\/threads\/[\w-]+\/respond$/ },
+  // widget press and reopen: the phone app only (owner-paired device); the harness re-checks the launch proof (mayApprove)
+  { method: "POST", path: /^\/api\/threads\/[\w-]+\/widgets\/[\w-]+\/(?:respond|reopen)$/ },
   // Approve all: the phone app only; the harness re-checks the device class and key (server/owner-app.ts)
   ...DEVICE_APPROVE_ALL_ROUTES,
   // Chat search is admitted separately below, with its query bounds checked.
@@ -483,6 +528,7 @@ const DEVICE_ALLOWED: ReadonlyArray<{ method: string; path: RegExp }> = [
   { method: "GET", path: /^\/api\/connectors\/connected$/ },
   { method: "GET", path: /^\/api\/connectors$/ },
   ...DEVICE_PRIVATE_READS,
+  ...PHONE_OWNER_ROUTES,
   // Authorising an account is also absent, for the same reason the DELETE is:
   // binding a Google or Slack account to this machine is a decision that
   // belongs at the keyboard, not on a credential that lives in a pocket.
@@ -630,6 +676,7 @@ const BROWSER_ALLOWED: ReadonlyArray<{ method: string; path: RegExp }> = [
   // Authenticated owner relay; the harness checks bot visibility and profile ownership.
   { method: "GET", path: /^\/api\/bots\/[\w-]+\/browser(?:\/frame)?$/ },
   { method: "POST", path: /^\/api\/bots\/[\w-]+\/browser$/ },
+  ...PHONE_OWNER_ROUTES,
   // Script access for a headless install (S1b R2): browser door only, with owner proof.
   ...OWNER_BROWSER_ONLY_ROUTES,
   ...BROWSER_STATIC,
@@ -824,7 +871,7 @@ const EXPLAINED: ReadonlyArray<{ path: RegExp; error: string }> = [
  * is what keeps a stolen token from mapping the API. An allowlist rather than
  * a blocklist is the property this whole module exists for, and the one that
  * quietly stopped being true once before. */
-export function denyReason({ path, method, authenticated, surface, search, chatsReader }: RouteRequest): Denial | null {
+export function denyReason({ path, method, authenticated, surface, search, chatsReader, demo }: RouteRequest): Denial | null {
   // The execution routes, refused before anything can allow them. First, so
   // that no present or future entry in BROWSER_ALLOWED can reach them.
   if (surface === "browser" && BROWSER_DENIED.some((r) => r.method === method && r.path.test(path))) {
@@ -848,6 +895,10 @@ export function denyReason({ path, method, authenticated, surface, search, chats
       // 302 into an HTML page and try to parse it as JSON.
       ? { status: 401, error: "sign in", signIn: "/enter" }
       : { status: 401, error: "pair this device from Phone settings in Murage on your computer" };
+  }
+
+  if (demo && method === SUGGESTED_NEXT_ROUTE.method && SUGGESTED_NEXT_ROUTE.path.test(path)) {
+    return { status: 404, error: `no route: ${method} ${path}` };
   }
 
   if (surface === "browser" && BROWSER_CHATS_READS.some(route => route.method === method && route.path.test(path))) {

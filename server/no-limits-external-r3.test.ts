@@ -5,6 +5,7 @@ import {autoVerdict,finalizeNoLimits} from './auto-approve.ts';
 import {routineTurnApproval} from './routine-permissions.ts';
 import {installPermissionInheritance} from './permission-inheritance.ts';
 import {d,fixture,baseCard} from './decision/fixture.ts';
+import {providerApprovalEdge} from './turn-policy.ts';
 let reset=()=>{};afterEach(()=>reset());
 // Authenticated owner triggers use their effective level; guest controls remain separate.
 const nl={autoApprove:true,fullAccess:true,noLimits:true,permissionExplicit:true};
@@ -106,4 +107,20 @@ it.each(['webhook','routine'] as const)('G-NL explicit Full access still holds p
  const context={noLimitsOrigin,fullAccessOrigin:noLimitsOrigin==='routine'?'routine' as const:'other' as const,unattended:true,routineLevel:noLimitsOrigin==='routine',commandText:command};
  expect(autoVerdict(bot,'Bash',command,context).approve).toBeNull();
  if(noLimitsOrigin==='routine')expect(routineTurnApproval({bot,run:{},tool:'Bash',summary:command,context}).verdict.approve).toBeNull();
+});
+
+// MAIN-RULING 2026-12-09T10:42:18Z: only the owner chat (owner-typed) sends a No limits message to a new recipient after an
+// outside read, with one note; the owner's channel DM keeps the refusal. Real decide() -> authority -> engineEdgeOutcome ->
+// providerApprovalEdge; only the stop reader's verdict (a new recipient, outside read) is fixed here.
+it.each([
+ [{k:'owner-typed'} as const,{kind:'run',note:'Sending as you asked: first message to new@example.test.'}],
+ [{k:'owner-channel-dm',channel:'fixture'} as const,{kind:'refuse',message:expect.stringContaining('Nothing was sent.')}],
+])('ownersend %o: a new-recipient send after an outside read',(initiator,expected)=>{
+ const f=fixture('unlimited',initiator);
+ try {
+  d.installProvenanceReader({turnGenerationFor:()=> 'g',provenance:()=>({generation:'g',threadId:'t',botId:'b',principal:'owner',roomOwnerOnly:true,at:1,initiator}),live:()=>({botId:'b',turnId:'turn',providerInstanceId:'p',principal:'owner',owner:true,level:'unlimited',fullAccessChannelMessages:true})});
+  d.installDecisionHost({store:f.store,view:()=>({title:'Action',subtitle:'Fixture'}),
+   engineEdge:(r,ownerChat)=>providerApprovalEdge(r.actor,r.level,[{kind:'message',place:'new@example.test',what:'Message someone it has not written to before: new@example.test'}],true,ownerChat)});
+  expect(d.decide(f.open('ownersend',{command:'mail new@example.test'}),baseCard)).toEqual(expected);
+ } finally {f.dispose();}
 });

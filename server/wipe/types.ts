@@ -11,7 +11,7 @@ export type WordPart =
  | {k:'block';body:Script}
  | { k: 'glob'; s: string };
 export type Word = { parts: WordPart[]; raw: string };
-export type Redirect = { fd?: number; op: '>'|'>>'|'<'|'<<'|'<<-'|'<<<'|'&>'|'&>>'|'>&'|'<&'|'>|'|'<>'; target: Word; heredoc?: string; expanding?: boolean };
+export type Redirect = { fd?: number; fdVar?: string; op: '>'|'>>'|'<'|'<<'|'<<-'|'<<<'|'&>'|'&>>'|'>&'|'<&'|'>|'|'<>'; target: Word; heredoc?: string; expanding?: boolean };
 export type SimpleCommand = { assigns: { name: string; value: Word }[]; words: Word[]; redirects: Redirect[]; stdinHeredoc?: string };
 export type Node = ({k:'block';body:Script} | {k:'func';name:string;body:Script} | { k: 'cmd'; c: SimpleCommand } | { k: 'group'; body: Script; subshell?: boolean } | { k:'subshell'; body:Script } | { k:'residual'; text:string; dialect:Dialect } | { k: 'pipe'; stages: Node[] } | { k: 'list'; items: Node[] }) & {join?:string;span:[number,number];cond?:boolean};
 export type Script = { nodes: Node[]; incompleteTail: boolean; source?:string };
@@ -20,7 +20,7 @@ export type Value = { k: 'known'; s: string;entryOf?:EntryOf;entryAlternatives?:
 /** Options that belong to one shell process. */
 export interface ProcOpts{nounset?:boolean;errexit?:boolean;allexport?:boolean;delayed?:boolean;strict?:boolean}
 export type MaySet=Value & {values:string[];opaque:boolean;candidates?:string[];original?:string;maybeUnset?:boolean};
-export type ShellState = { meter?:{calls:number};fnStack?:string[];proc?:ProcOpts;exported?:Set<string>;exportedFns?:Set<string>;inheritedFns?:Set<string>;family?:'fish'|'csh';noEnv?:boolean; pipeFrom?:Invocation; piped?:boolean; produced?:Map<string,Invocation>; blocks?:Map<string,Script[]>;locals?:{env:Map<string,string|undefined>;vars:Map<string,MaySet>;delayed?:boolean}[];successCwd?:Value;startCwd?:string;oldpwd?:Value;dirStack?:Value[];drive?:string;functions?:Map<string,Script[]>;functionDepth?:number;links?:Map<string,string>;weak?:boolean;defining?:boolean;lexicalProtected?:(path:string)=>boolean;stdin?:Value;vars?:Map<string,MaySet>;arrays?:Map<string,Value[]>;positional?:Value[];positionals?:Value[][];ifs?:string;platform?:NodeJS.Platform; env: Map<string, string | undefined>; cwd: MaySet; home: string; dialect: Dialect; depth: number };
+export type ShellState = { meter?:{calls:number};namedFds?:Set<string>;fnStack?:string[];proc?:ProcOpts;exported?:Set<string>;exportedFns?:Set<string>;inheritedFns?:Set<string>;family?:'fish'|'csh';noEnv?:boolean; pipeFrom?:Invocation; piped?:boolean; produced?:Map<string,Invocation>; blocks?:Map<string,Script[]>;locals?:{env:Map<string,string|undefined>;vars:Map<string,MaySet>;delayed?:boolean}[];successCwd?:Value;startCwd?:string;oldpwd?:Value;dirStack?:Value[];drive?:string;functions?:Map<string,Script[]>;functionDepth?:number;links?:Map<string,string>;weak?:boolean;defining?:boolean;lexicalProtected?:(path:string)=>boolean;stdin?:Value;vars?:Map<string,MaySet>;arrays?:Map<string,Value[]>;positional?:Value[];positionals?:Value[][];ifs?:string;platform?:NodeJS.Platform; env: Map<string, string | undefined>; cwd: MaySet; home: string; dialect: Dialect; depth: number };
 export type Invocation = {
  program: string; argv: Value[]; rawArgv: Word[];
  redirects: { op: Redirect['op']; target: Value }[];
@@ -49,7 +49,8 @@ export type EffectRecord = Readonly<{
  binding:Readonly<{kind:'targets';values:readonly [TargetReference,...TargetReference[]]}> |
  Readonly<{kind:'unknown-target';reason:string}>;
 }>;
-export type WipeScan = Readonly<{hit:AlwaysAskHit|null;records:readonly EffectRecord[]}>;
+/** fault: the reader failed and this is the recovery reading; it never makes a release fingerprint (MAIN-RULING :32736). */
+export type WipeScan = Readonly<{hit:AlwaysAskHit|null;records:readonly EffectRecord[];fault?:true}>;
 export type RootClass = 'fs-root'|'drive-root'|'home'|'homes-parent'|'os-dir'|'murage-data'|'project-root';
 export type Verdict = { k: 'run' } | { k: 'card'; rule: AlwaysAskHit['rule'] | 'wipe-check-fault'; what: string; effect?: WipeEffect; root?: RootClass };
 export interface PathStat {dev:number|bigint|string;ino:number|bigint|string;isSymbolicLink?():boolean}
@@ -59,6 +60,8 @@ export interface WipeContext {
  degraded?:boolean; cwd?: string; cwdOpaque?: boolean; workFolder?: string; project?: string; home?: string; dataDir?: string;
  env?: Readonly<Record<string,string|undefined>>; platform?: NodeJS.Platform;
  shell?: 'pwsh'; lang?: 'sh'|'pwsh'|'py'|'js'; dialect?: Dialect;
+ /** OVERREACH #6: the script files this session wrote and a bounded reader for them. A command that runs one has the body read for the wipe check only. */
+ sessionEdits?: ReadonlySet<string>; sessionFile?: (path:string)=>{text:string}|'unavailable'; scriptDepth?: number;
  /** Test/host ports are injected once; ordinary callers use the singleton. */
  pathPort?: PathPort; mountInventory?:{contains(path:string):boolean;has?(path:string):boolean;add?(path:string):void;drop?(path:string):void};
  registry?: { protectedChildren?(dir:string):string[];contains(path: string): boolean;containsIdentity?(stat:PathStat):boolean };

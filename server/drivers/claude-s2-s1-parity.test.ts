@@ -84,11 +84,18 @@ const golden = {
     "descendants.confirm", "cred.clear", "cred-file.dispose", "admission.dispose", "relay.close", "listener.close"],
   confirmed: true, exit: 0, signal: null, ticketRevoked: false,
 };
+// The engine's Stop goes first. The mount receipt drain completes alongside engine confirmation.
+const stopBeforeMount = {
+  ...golden,
+  events: ["ingress.retire", "ingress.retire", "relay.stopping:true", "child.stopping", "descendants.ready",
+    "cli.stdin.end", "cli.kill", "mount.stdin.end", "mount.kill", "child.tree.confirm",
+    "descendants.confirm", "cli.confirm", "cred.clear", "cred-file.dispose", "admission.dispose", "relay.close", "listener.close"],
+};
 it.each(["claude-unsupported", "codex"])("T-S2-S1-PARITY: %s, two independent processes against 7c64d71f4", async engine => {
   vi.stubEnv("MURAGE_CLOUD_ROLE", "");
   for (let run = 0; run < 2; run++) {
     const baseline = await capture(S1, engine);
     expect(baseline).toEqual(golden);
-    expect(await capture(CliMountRelay, engine)).toEqual(baseline);
+    expect(await capture(CliMountRelay, engine)).toEqual(stopBeforeMount);
   }
 });

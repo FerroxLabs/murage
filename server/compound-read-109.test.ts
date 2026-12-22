@@ -148,9 +148,23 @@ describe("1.0.9 D2 simplified compound reads", () => {
     const allowed: string[] = [];
     for (const [dialects, command] of STILL_ASK) for (const dialect of dialects) for (const [level, bot] of LEVELS) {
       if (level === "No limits") continue; // NOLIM 1.0.19: the owner's No limits turn runs these (only the wipe list asks; none of these rows is one)
+      // MAIN-RULING NOLIMITS-1022 H1 (q1024-nolimits, auto-approve.ts fullAccessUnreadableRuns): Full access asks only for deny rules and the
+      // wipe list, so an unreadable shape runs there; it is never looser than No limits (checked below)
+      if (level === "Full access") continue;
       if (verdict(command, bot, dialect).approve !== null) allowed.push(`${dialect} ${level}: ${command}`);
     }
     expect(allowed).toEqual([]);
+    // Full access: a shape that runs there runs as Full access itself (no other source lifts it, no rule is attached), and 64 of the
+    // rows run (the rest keep their card for an unread environment or path, auto-approve.ts fullAccessUnreadableRuns)
+    const fullAccessRuns: string[] = [], fullAccessOther: string[] = [];
+    for (const [dialects, command] of STILL_ASK) for (const dialect of dialects) {
+      const v = verdict(command, LEVELS[2]![1], dialect);
+      if (v.approve === null) continue;
+      fullAccessRuns.push(`${dialect}: ${command}`);
+      if (v.source !== "full-access" || v.rule !== null) fullAccessOther.push(`${dialect}: ${command} ${JSON.stringify(v)}`);
+    }
+    expect(fullAccessOther).toEqual([]);
+    expect(fullAccessRuns).toHaveLength(64);
     const noLimits = LEVELS[3]![1];
     for (const [dialects, command] of STILL_ASK) for (const dialect of dialects) expectNoLimitsOwnerOutcome(verdict(command, noLimits, dialect), command, null, dialect + " No limits: " + command);
   });

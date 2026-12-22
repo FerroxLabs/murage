@@ -5,6 +5,7 @@
 // phone registers through PUT /api/phones/self with the door's phone envelope, jobs are opened by a real owner turn whose phone tool call
 // reaches /api/internal/device/call, and every claim is read from what the product shows: the engine's dump (the MCP mount and the system
 // prompt), job outcomes, the event log and native trace on disk, and push rows and the phone's detail fetch.
+import { displayedLimitOptionIndex } from "./testing/approval-card.ts";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -120,7 +121,7 @@ const enrolBinding = async () => {
   }
   throw new Error("push tables never appeared");
 };
-const detail = (ref: string) => api("GET", `/api/mobile/push/${ref}`, undefined, { ...companion, "x-murage-push-device": DEVICE, "x-murage-push-binding": BINDING, "x-murage-push-scope": "detail" });
+const detail = (ref: string) => api("GET", `/api/mobile/push/${ref}`, undefined, { ...companion, "x-murage-paired-profile": DOOR, "x-murage-push-device": DEVICE, "x-murage-push-binding": BINDING, "x-murage-push-scope": "detail" });
 const genericDone = async (threadId: string, generic: boolean) => {
   await expect.poll(() => pushRows(threadId).filter((r) => r.category === "done").length, { timeout: 30000 }).toBeGreaterThanOrEqual(1);
   const rows = pushRows(threadId).filter((r) => r.category === "done");
@@ -320,7 +321,7 @@ posixOnly("phone tools flag-on end to end (S23)", () => {
     expect((await send(card1, "limit with no backup")).status).toBe(202);
     const live1 = await cardOf(card1.threadId);
     await idle(card1.id);
-    expect((await api("POST", `/api/threads/${card1.threadId}/respond`, { requestHandle: live1.requestHandle, behavior: "answer", limitOptionIndex: live1.options.findIndex((o: string) => /^Backup x9a/.test(o)) })).status).toBe(200);
+    expect((await api("POST", `/api/threads/${card1.threadId}/respond`, { requestHandle: live1.requestHandle, behavior: "answer", limitOptionIndex: displayedLimitOptionIndex(live1, "bk-x9a") })).status).toBe(200);
     await expect.poll(() => minted(card1.threadId).length, { timeout: 30000 }).toBe(2);
     await idle(card1.id);
     const card2 = await createBot("F4 card restart", "src-x9b");
@@ -330,7 +331,7 @@ posixOnly("phone tools flag-on end to end (S23)", () => {
     await idle(card2.id);
     await fixture.restart();
     await connect();
-    expect((await api("POST", `/api/threads/${card2.threadId}/respond`, { requestHandle: live2.requestHandle, behavior: "answer", limitOptionIndex: live2.options.findIndex((o: string) => /^Backup x9b/.test(o)) })).status).toBe(200);
+    expect((await api("POST", `/api/threads/${card2.threadId}/respond`, { requestHandle: live2.requestHandle, behavior: "answer", limitOptionIndex: displayedLimitOptionIndex(live2, "bk-x9b") })).status).toBe(200);
     await expect.poll(() => turns(card2.threadId).length, { timeout: 30000 }).toBe(2);
     expect(minted(card2.threadId)).toHaveLength(1);
     expect(turns(card2.threadId)[1].system).toContain(PHONE_COPY.withheld);

@@ -75,7 +75,7 @@ describe("approval ask reason logging", () => {
       expect(line).toMatch(new RegExp(` level=ask owner=0 held=${held} suppressed=0( row=[a-z-]+)?( why=[a-z-]+)?$`));
     }
     autoVerdict({ ...noLimits, id: "held-env-glob" }, "shell", `cat ~/.x/*${sentinel}`, context(`cat ~/.x/*${sentinel}`, { fullAccessOrigin: "other" }));
-    expect(String(log.mock.calls.at(-1)?.[0])).toMatch(/ held=key-row suppressed=0 row=env$/);
+    expect(String(log.mock.calls.at(-1)?.[0])).toMatch(/ held=key-row suppressed=0 row=env why=path$/);
     // the card's words are the same as before the classes had names
     const rule = (patch: Partial<AutoContext>) => autoVerdict(noLimits, "shell", "ls", context("ls", { ...patch, fullAccessOrigin: "other" })).rule;
     expect(rule({ localHold: "x" })).toBe("the engine's own check held this as a key file (x)");

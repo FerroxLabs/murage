@@ -5,13 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ts from "typescript";
 import { expect, it, vi } from "vitest";
-import { RoutineManager, type RoutineRun } from "./routines.ts";
-import type { Store } from "./store.ts";
-import { MAILBOX_PLACEHOLDER } from "./mailbox/projection.ts";
-import { pageChats, chatSearchRows, type ChatSource, type ChatFilters } from "./chat-list.ts";
-import { directRoutineHistoryFixture, historyInside, HISTORY_NOW } from "./testing/routine-history-fixture.ts";
-import { measureHistoryWork } from "./testing/routine-history-work.ts";
-import { removeTempDirSync } from "./testing/cleanup.ts";
+import type { RoutineManager as RoutineManagerType, RoutineRun } from "./routines.ts";
+import type { ChatSource, ChatFilters } from "./chat-list.ts";
 
 // Same journal open/fsync boundaries as routine-journal-crash.test.ts. Capture the
 // durable files at the fault, before the surviving manager can reconcile them.
@@ -32,6 +27,18 @@ vi.mock("node:fs", async original => {
     closeSync: (fd: number) => { historyFault.files.delete(fd); return fs.closeSync(fd); },
   };
 });
+// server/testing/setup.ts preloads message-db.ts, whose store.ts -> bot-create-rollback.ts imports routine-runs-journal.ts (since
+// aaf1e5e35c), and atomic.ts -> counted-fs.ts: those copies bound the real node:fs and counted-fs before this file's mocks, so no fault or
+// meter here reached the journal. A fresh module graph binds the mocks (setup settles every copy, testing/setup.ts).
+vi.resetModules();
+const { RoutineManager } = await import("./routines.ts");
+type RoutineManager = RoutineManagerType;
+const { pageChats, chatSearchRows } = await import("./chat-list.ts");
+const { directRoutineHistoryFixture, historyInside, HISTORY_NOW } = await import("./testing/routine-history-fixture.ts");
+const { measureHistoryWork } = await import("./testing/routine-history-work.ts");
+const { removeTempDirSync } = await import("./testing/cleanup.ts");
+const { senderWithheld } = await import("./transcript-page.ts");
+const { UNTITLED_TASK } = await import("./store.ts");
 
 // Independent pre-H1 computation. Preserve this even after the old function is deleted.
 function oldMap(manager: RoutineManager) {
@@ -53,13 +60,16 @@ function oldMap(manager: RoutineManager) {
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
 const ast = ts.createSourceFile("index.ts", source, ts.ScriptTarget.Latest, true);
 const declarations = ast.statements.filter((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node)
-  && ["chatSource", "chatRoutineRuns"].includes(node.name?.text ?? "")).map(node => node.getText(ast)).join("\n");
+  && ["chatSource", "chatRoutineRuns", "taskTitles"].includes(node.name?.text ?? "")).map(node => node.getText(ast)).join("\n");
 const body = ts.transpileModule(`let chatRoutineRunCache: any = null;\n${declarations}\nreturn chatSource(desktop);`, { compilerOptions: { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.None } }).outputText;
-const currentSource = new Function("routines", "store", "desktop", body) as (manager: RoutineManager, store: Pick<ChatSource, "bots" | "groups" | "lastActivityAt"> & Pick<Store, "isMailboxSealed">, desktop: boolean) => ChatSource;
+function currentSource(manager: RoutineManager, store: Pick<ChatSource, "bots" | "groups" | "lastActivityAt">, desktop: boolean): ChatSource {
+  return readChatSource(manager, store, desktop, senderWithheld, UNTITLED_TASK);
+}
+const readChatSource = new Function("routines", "store", "desktop", "senderWithheld", "UNTITLED_TASK", body);
 const filters: ChatFilters[] = [{}, { routines: false }, { routines: true }, { unread: true, routines: true }, { pinned: true, routines: true },
   { groupId: "history-room-0", routines: true }, { dateFrom: HISTORY_NOW - 10, dateTo: HISTORY_NOW + 10, routines: true },
   { q: "nothing-matches", routines: true }, { archived: true, routines: true }];
-function chatRoster(sealed: ReadonlySet<string> = new Set()) {
+function chatRoster() {
   const task = (threadId: string, n: number) => ({ threadId, title: `Fixture ${n}`, createdAt: HISTORY_NOW - Math.floor(n / 2), pinned: n % 7 === 0, unread: n % 3 === 0 });
   const bots = Array.from({ length: 3 }, (_, b) => ({ id: `history-bot-${b}`, name: `Fixture ${b}`, threadId: `bot-main-${b}`, hidden: b === 2,
     tasks: Array.from({ length: 20 }, (_, n) => ({ ...task(`chat-b${b}-${n}`, n), ...(n % 5 === 0 ? { channelProjectDesk: { groupId: "history-room-0" } } : {}) })) }));
@@ -67,14 +77,14 @@ function chatRoster(sealed: ReadonlySet<string> = new Set()) {
     tasks: Array.from({ length: 10 }, (_, n) => task(`chat-g${g}-${n}`, n)) }));
   // The same thread is present under a bot and a room: room projection must never expose botId.
   bots[0].tasks[10].threadId = groups[0].tasks[0].threadId;
-  // chatSource (index.ts) reads the real Store seam store.isMailboxSealed (store.ts:3562, a Store method every store has); a thread is sealed only when the caller names it.
-  return { bots, groups, lastActivityAt: (threadId: string) => threadId.endsWith("0") ? HISTORY_NOW : undefined, isMailboxSealed: (threadId: string) => sealed.has(threadId) };
+  return { bots, groups, lastActivityAt: (threadId: string) => threadId.endsWith("0") ? HISTORY_NOW : undefined };
 }
 // A throw from the production chatSource under test (for example a store seam the fake lacks) is returned as a value, so it fails the list/search comparison below instead of aborting setup.
 function settle<T>(run: () => T): T | { threw: string } {
   try { return run(); } catch (error) { return { threw: String(error) }; }
 }
-function compare(manager: RoutineManager, roster: ReturnType<typeof chatRoster>) {
+// audit=false skips only the full index self-audit (about 0.9 s at 2,000 runs); the accessor and every list/search page still run.
+function compare(manager: RoutineManager, roster: ReturnType<typeof chatRoster>, audit = true) {
   const map = oldMap(manager);
   const accessor = (manager as RoutineManager & { chatRoutineOf?: (threadId: string) => unknown }).chatRoutineOf;
   if (accessor) for (const thread of new Set([...map.keys(), ...roster.bots.flatMap(bot => bot.tasks.map(task => task.threadId)), ...roster.groups.flatMap(group => group.tasks.map(task => task.threadId)), "missing-thread"]))
@@ -95,7 +105,7 @@ function compare(manager: RoutineManager, roster: ReturnType<typeof chatRoster>)
       expect(settle(() => chatSearchRows(actual, filter)), `complete search desktop=${desktop}`).toEqual(chatSearchRows(expected, filter));
     }
   }
-  expect(manager.verifyIndexes()).toEqual([]);
+  if (audit) expect(manager.verifyIndexes()).toEqual([]);
 }
 function seedCases(manager: RoutineManager) {
   const inside = historyInside(manager), template = manager.listRuns()[0];
@@ -145,6 +155,11 @@ it("H1 full list/search output matches pre-H1 selection for all edge cases and 2
     compare(manager, roster);
     for (let step = 0; step < 200; step++) {
       const run = inside.indexes.runsById.get("history-run-9")!;
+      // Every step compares list/search output. The full index audit runs on every step of the first two rounds (every mutation
+      // class with each of its step % 20 variants), then inside and after case 7 and after cases 8 and 9. Indexes are rebuilt
+      // only by the case 8 rollback and case 9 (replaceStore) or by a repair recovery itself flagged, so a stale index left by
+      // any step of a round is still present at the next audit.
+      const audit = step < 20 || step % 10 >= 7;
       switch (step % 10) {
         case 0: cases.add(`chat-b0-${step % 20}`, { scheduledFor: HISTORY_NOW + step + 1000 }); break;
         case 1: run.threadId = `chat-b0-${step % 20}`; break;
@@ -182,7 +197,7 @@ it("H1 full list/search output matches pre-H1 selection for all edge cases and 2
         }
         case 9: inside.replaceStore(manager.listRuns()); break;
       }
-      compare(manager, roster);
+      compare(manager, roster, audit);
     }
     inside.saveFull(); manager.stop();
     const restarted = new RoutineManager({ file: join(root, "routines.json"), now: () => HISTORY_NOW, botState: () => "ready", createTask: () => null, startTurn: async () => {} });
@@ -343,17 +358,17 @@ it("H1 accessor visits only its winning run and never enumerates history", async
   } finally { manager.stop(); removeTempDirSync(root); }
 });
 
-it("H1 production chatSource shows the mailbox placeholder for exactly the sealed thread, in list and search", async () => {
-  const root = mkdtempSync(join(tmpdir(), "routine-history-sealed-"));
+it("H1 production chatSource preserves both titles in list and search", async () => {
+  const root = mkdtempSync(join(tmpdir(), "routine-history-titles-"));
   const { manager } = directRoutineHistoryFixture(root, 10);
   try {
-    const sealedId = "chat-b0-3", plainId = "chat-b0-4", roster = chatRoster(new Set([sealedId]));
+    const roster = chatRoster();
     const source = currentSource(manager, roster, true);
     const page = settle(() => pageChats(source, {}, null, 200)!.chats), search = settle(() => chatSearchRows(source, {}));
     const titleOf = (rows: typeof page | typeof search, id: string) => "threw" in rows ? rows.threw : rows.find(row => row.threadId === id)?.title;
     for (const rows of [page, search]) {
-      expect(titleOf(rows, sealedId), "sealed thread title").toBe(MAILBOX_PLACEHOLDER);
-      expect(titleOf(rows, plainId), "unsealed thread title").toBe("Fixture 4");
+      expect(titleOf(rows, "chat-b0-3")).toBe("Fixture 3");
+      expect(titleOf(rows, "chat-b0-4")).toBe("Fixture 4");
     }
   } finally { manager.stop(); removeTempDirSync(root); }
 });

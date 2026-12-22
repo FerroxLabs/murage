@@ -4,8 +4,11 @@
 // and the internal route behind it. Boots node server/index.ts on a throwaway
 // home (testing/index-harness.ts), with a fake remote MCP server in this process.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 
-import { BASE, MCP_COMMIT_TOKEN as COMMIT_TOKEN, DESKTOP_HEADERS, api, desktopApi, startInternalFixtureTurn, stopFixtureTurn } from "./testing/index-harness.ts";
+import { BASE, MCP_COMMIT_TOKEN as COMMIT_TOKEN, DESKTOP_HEADERS, api, desktopApi, fakeClaudeDump, startInternalFixtureTurn, stopFixtureTurn, waitEnginesGone, waitForLineageSettled } from "./testing/index-harness.ts";
+import { TURN_RELEASE_VERDICT_PATH } from "./proxy-turn-release.ts";
 import { startFakeRemoteMcp, type FakeRemoteMcp } from "./testing/fake-remote-mcp.ts";
 
 let fake: FakeRemoteMcp;
@@ -51,8 +54,18 @@ describe("a turn is handed the proxy, and the proxy's token reaches the relay", 
       // (MURAGE_EXEC_KEEP): the token has moved into the turn's credential file by then, so its name is never on the list.
       const { MURAGE_EXEC_KEEP: keep, ...ownEnv } = mounted.env;
       // On Windows the stanza also carries PATH, with the turn's bash directory first, so a stdio server finds bash (1.0.4).
-      expect(Object.keys(ownEnv).sort()).toEqual(["ELECTRON_RUN_AS_NODE", "MURAGE_HARNESS_URL", "MURAGE_MCP_TOKEN", "MURAGE_MCP_WIPE_METADATA", ...(process.platform === "win32" ? ["PATH"] : [])]);
-      expect(keep?.split(",").sort()).toEqual(["ELECTRON_RUN_AS_NODE", "MURAGE_CRED_FILE", "MURAGE_CRED_SERVER", "MURAGE_HARNESS_URL", "MURAGE_MCP_WIPE_METADATA"]);
+      // MAIN-RULING 2026-12-16T06:45:42Z (:32473): the link server's proxy also carries its turn's release values (eb01447e7d, drivers/mcp-mounts.ts:148)
+      // and its relay ticket. They reach only this Murage proxy: the wrapper strips every MURAGE_* before an owner's command server starts (mcp-wipe-proxy.ts).
+      expect(Object.keys(ownEnv).sort()).toEqual(["ELECTRON_RUN_AS_NODE", "MURAGE_HARNESS_URL", "MURAGE_MCP_TOKEN", "MURAGE_MCP_WIPE_METADATA", "MURAGE_RELAY_SOCKET", "MURAGE_RELAY_TICKET",
+        "MURAGE_RELEASE_INSTANCE", "MURAGE_RELEASE_TOKEN", "MURAGE_RELEASE_URL", ...(process.platform === "win32" ? ["PATH"] : [])]);
+      expect(mounted.env.MURAGE_RELEASE_TOKEN).toMatch(/^[a-f0-9]{48}$/);
+      expect(mounted.env.MURAGE_RELEASE_TOKEN).not.toBe(mounted.env.MURAGE_MCP_TOKEN);
+      // Only under the murage-exec shell mode (claude.ts claudeShellServers); r4.5 B2 writes it as mcp:<spawn nonce>:<names>.
+      if (keep !== undefined) {
+        const kept = keep.replace(/^mcp:[^:]*:/, "").split(",");
+        expect(kept).toEqual(expect.arrayContaining(["ELECTRON_RUN_AS_NODE", "MURAGE_HARNESS_URL", "MURAGE_MCP_WIPE_METADATA"]));
+        expect(kept).not.toContain("MURAGE_MCP_TOKEN");
+      }
       expect(mounted.env.MURAGE_MCP_WIPE_METADATA).toBe("1");
       expect(mounted.env.MURAGE_MCP_TOKEN).toMatch(/^[a-f0-9]{48}$/);
       expect(mounted.env.MURAGE_HARNESS_URL).toBe(BASE);
@@ -103,14 +116,26 @@ describe("a room turn is offered the owner's servers only to the owner's audienc
       const ownerServers = owner.dump.mcpConfig.mcpServers as Record<string, unknown>;
       expect(ownerServers).toHaveProperty("roomsvc");
       expect(ownerServers).toHaveProperty("roomnotes");
+      expect(ownerServers).toHaveProperty("agents");
       await api("POST", `/api/groups/${room.id}/interrupt`, { threadId: room.threadId });
       await new Promise((resolve) => setTimeout(resolve, 500));
-      // a plain local caller's words are not proven to be the owner's
-      const stranger = await startInternalFixtureTurn(bot.id, room.id, "__fixture_hold_authority__", api);
-      const strangerServers = stranger.dump.mcpConfig.mcpServers as Record<string, unknown>;
-      expect(strangerServers).not.toHaveProperty("roomsvc");
-      expect(strangerServers).not.toHaveProperty("roomnotes");
-      expect(strangerServers).toHaveProperty("agents");
+      // MAIN-RULING :32646 withholds agents on an unproven door turn.
+      // Match the actual launch by its prompt because it may have no per-bot capability.
+      const marker = "unproven-room-mount-fixture";
+      const started = await api("POST", `/api/groups/${room.id}/messages`, { text: `__fixture_hold_authority__ ${marker}` });
+      expect(started.status).toBe(202);
+      let strangerServers: string[] | undefined;
+      await expect.poll(() => {
+        try {
+          const dump = JSON.parse(readFileSync(fakeClaudeDump, "utf8"));
+          if (!JSON.stringify(dump.prompt)?.includes(marker)) return false;
+          strangerServers = Object.keys(dump.mcpConfig.mcpServers);
+          return true;
+        } catch { return false; }
+      }, { timeout: 15_000 }).toBe(true);
+      expect(strangerServers).not.toContain("roomsvc");
+      expect(strangerServers).not.toContain("roomnotes");
+      expect(strangerServers).not.toContain("agents");
     } finally {
       await api("POST", `/api/groups/${room.id}/interrupt`, { threadId: room.threadId });
       await desktopApi("DELETE", `/api/groups/${room.id}`);
@@ -146,14 +171,14 @@ describe("POST /api/internal/mcp-remote/<name>", () => {
       // a batch, junk, and a method other than POST
       expect((await relay(token, "relaysvc", [rpc("tools/list", 3)] as unknown as object)).status).toBe(400);
       expect((await relay(token, "relaysvc", { hello: "world" })).status).toBe(400);
-      expect((await fetch(`${BASE}/api/internal/mcp-remote/relaysvc`, { method: "GET", headers: { authorization: `Bearer ${token}` } })).status).toBe(405);
-      // a name that is not a link server
-      expect((await relay(token, "nosuch", rpc("tools/list", 4))).status).toBe(404);
-      expect((await relay(token, "Bad..Name", rpc("tools/list", 4))).status).toBeGreaterThanOrEqual(400);
 
       // no token, a made-up token, and another kind of capability
-      expect((await relay(undefined, "relaysvc", rpc("tools/list", 5))).status).toBe(401);
-      expect((await relay("f".repeat(48), "relaysvc", rpc("tools/list", 5))).status).toBe(401);
+      // MAIN-RULING 2026-12-16T06:45:42Z (:32473): an unknown caller gets the one uniform refusal (409, 5be0eafbea)
+      const anonymous = await relay(undefined, "relaysvc", rpc("tools/list", 5));
+      expect(anonymous.status).toBe(409);
+      const madeUp = await relay("f".repeat(48), "relaysvc", rpc("tools/list", 5));
+      expect(madeUp.status).toBe(409);
+      expect(madeUp.text).toBe(anonymous.text);
       const wrongKind = await relay(turn.env.MURAGE_COMMS_TOKEN, "relaysvc", rpc("tools/list", 5));
       expect(wrongKind.status).toBe(403);
       expect(JSON.parse(wrongKind.text).error).toBe("capability cannot access this service");
@@ -162,6 +187,24 @@ describe("POST /api/internal/mcp-remote/<name>", () => {
       await stopFixtureTurn(bot.id, turn);
       turn = undefined;
       expect((await relay(token, "relaysvc", rpc("tools/list", 6))).status).toBe(401);
+
+      // MAIN-RULING 2026-12-16T06:45:42Z (:32473): a method or a name the route does not register gets the one uniform refusal (409, 5be0eafbea).
+      // That refusal also refuses the turn that sent it (index.ts registeredInternalRoute: onLedgerRefused), so each probe has a turn of its own.
+      const probes: Array<[string, (token: string) => Promise<{ status: number; text: string }>]> = [
+        ["a method other than POST", token => fetch(`${BASE}/api/internal/mcp-remote/relaysvc`, { method: "GET", headers: { authorization: `Bearer ${token}` } })
+          .then(async (res) => ({ status: res.status, text: await res.text() }))],
+        ["a name that is not a link server", token => relay(token, "nosuch", rpc("tools/list", 4))],
+        ["a name that is not a name", token => relay(token, "Bad..Name", rpc("tools/list", 4))],
+      ];
+      for (const [label, probe] of probes) {
+        turn = await startInternalFixtureTurn(bot.id, undefined, "__fixture_hold_authority__");
+        const own = (turn.dump.mcpConfig.mcpServers as Record<string, { env: Record<string, string> }>).relaysvc!.env.MURAGE_MCP_TOKEN!;
+        const refused = await probe(own);
+        expect(refused.status, label).toBe(409);
+        expect(refused.text, label).not.toContain("relaysvc");
+        await stopFixtureTurn(bot.id, turn);
+        turn = undefined;
+      }
     } finally {
       if (turn) await stopFixtureTurn(bot.id, turn);
       await removeLinkServer("relaysvc");
@@ -239,21 +282,88 @@ describe("POST /api/internal/mcp-remote/<name>", () => {
   it("M1: a 1:1 turn started by words nobody proved were the owner's is not handed the owner's servers, nor any capability that could reach the relay", async () => {
     await addLinkServer("strangersvc");
     const bot = (await desktopApi("POST", "/api/bots", { name: "Link stranger fixture" })).body.bot;
-    let turn: Awaited<ReturnType<typeof startInternalFixtureTurn>> | undefined;
+    let pid: number | undefined;
     try {
-      turn = await startInternalFixtureTurn(bot.id, undefined, "__fixture_hold_authority__", api);
-      expect(turn.dump.mcpConfig.mcpServers).not.toHaveProperty("strangersvc");
-      // The relay's own audience rule (relayAudienceRefusal, unit-tested against
-      // the route's source in mcp-relay.test.ts) needs an mcp capability to be
-      // reached at all, and such a turn is never minted one: no mount carries it.
-      expect(JSON.stringify(turn.dump)).not.toContain("MURAGE_MCP_TOKEN");
-      // (its agents token is refused by the capability kind, before any audience rule)
-      const wrongKind = await relay(turn.env.MURAGE_COMMS_TOKEN, "strangersvc", rpc("tools/list", 1));
-      expect(wrongKind.status).toBe(403);
-      expect(JSON.parse(wrongKind.text).error).toBe("capability cannot access this service");
+      // Such a turn is not the owner's audience, so it is handed no agents mount either (index.ts directOwnerAudience gate,
+      // a5058e5e42): startInternalFixtureTurn names a launch by that mount, so this test names its own launch by its bot.
+      expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { modelSelection: { instanceId: "claude", model: "claude-sonnet-5" } })).status).toBe(200);
+      const threadId = (await api("GET", "/api/bots?messages=0")).body.bots.find((entry: { id: string }) => entry.id === bot.id).threadId as string;
+      await waitForLineageSettled(threadId);
+      rmSync(fakeClaudeDump, { force: true });
+      const started = await api("POST", `/api/bots/${bot.id}/messages`, { text: "__fixture_hold_authority__", threadId });
+      expect(started.status).toBe(202);
+      let dump: { pid: number; systemPrompt?: string | null; mcpConfig: { mcpServers: Record<string, { env?: Record<string, string> }> } } | undefined;
+      await expect.poll(() => {
+        try {
+          const read = existsSync(fakeClaudeDump) ? JSON.parse(readFileSync(fakeClaudeDump, "utf8")) : undefined;
+          if (read && (JSON.stringify(read).includes(bot.id) || String(read.systemPrompt ?? "").includes("Link stranger fixture"))) dump = read;
+        } catch { /* the engine is still writing it */ }
+        return Boolean(dump);
+      }, { timeout: 20_000 }).toBe(true);
+      pid = dump!.pid;
+      // the turn runs, and the owner sees it working on the stranger's line: nothing is dropped
+      const shown = (await desktopApi("GET", "/api/bots?messages=0")).body.bots.find((entry: { id: string }) => entry.id === bot.id);
+      expect(shown.busy).toBe(true);
+      const servers = dump!.mcpConfig.mcpServers;
+      expect(servers).not.toHaveProperty("strangersvc");
+      expect(servers).not.toHaveProperty("agents");
+      // The relay's own audience rule (relayAudienceRefusal, unit-tested against the route's source in mcp-relay.test.ts) needs an mcp
+      // capability to be reached at all, and such a turn is never minted one: no mount carries it, nor a release value for it.
+      expect(JSON.stringify(dump)).not.toContain("MURAGE_MCP_TOKEN");
+      expect(JSON.stringify(dump)).not.toContain("MURAGE_COMMS_TOKEN");
+      expect((await relay(undefined, "strangersvc", rpc("tools/list", 1))).status).toBe(409);
     } finally {
-      if (turn) await stopFixtureTurn(bot.id, turn);
+      await api("POST", `/api/bots/${bot.id}/interrupt`, {});
+      if (pid) await waitEnginesGone([pid]);
       await removeLinkServer("strangersvc");
+    }
+  });
+
+  it("MAIN :32473: the link server's release token delivers into its own turn only, and is dead once that turn ends", async () => {
+    await addLinkServer("releasesvc");
+    const one = (await desktopApi("POST", "/api/bots", { name: "Link release fixture one" })).body.bot;
+    const two = (await desktopApi("POST", "/api/bots", { name: "Link release fixture two" })).body.bot;
+    let first: Awaited<ReturnType<typeof startInternalFixtureTurn>> | undefined;
+    let second: Awaited<ReturnType<typeof startInternalFixtureTurn>> | undefined;
+    const releaseOf = (turn: NonNullable<typeof first>) => {
+      const env = (turn.dump.mcpConfig.mcpServers as Record<string, { env: Record<string, string> }>).releasesvc!.env;
+      return { token: env.MURAGE_RELEASE_TOKEN!, instanceId: env.MURAGE_RELEASE_INSTANCE!, url: env.MURAGE_RELEASE_URL! };
+    // (the door reads the instance from the token; the body must name the same one)
+    };
+    // exactly what the proxy child sends (proxy-turn-release.ts verdict): a notification it may hand its engine
+    const frame = JSON.stringify({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
+    const door = (token: string, url: string, body: object) => fetch(new URL(TURN_RELEASE_VERDICT_PATH, url), {
+      method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+    const verdict = (token: string, url: string, instanceId: string, sequence: number) => door(token, url, { instanceId, sequence, descriptor: "proxy:remoteMcp:frame",
+      requestId: null, bytes: Buffer.byteLength(frame), digest: createHash("sha256").update(frame).digest("hex"), frame });
+    const reserve = (token: string, url: string, instanceId: string) => door(token, url, { operation: "upstream", instanceId, bytes: 0 });
+    try {
+      first = await startInternalFixtureTurn(one.id, undefined, "__fixture_hold_authority__");
+      second = await startInternalFixtureTurn(two.id, undefined, "__fixture_hold_authority__");
+      const a = releaseOf(first), b = releaseOf(second);
+      expect(a.token).not.toBe(b.token);
+      expect(a.instanceId).not.toBe(b.instanceId);
+      // turn two's token works on its own mount (the door answers its proxy, a zero-byte reserve)
+      const before = await reserve(b.token, b.url, b.instanceId);
+      expect(before.status).toBe(200);
+      expect(await before.json()).toEqual({ reserved: true });
+      // turn one's token, naming turn two's mount: a frame for turn two's engine, and a charge to turn two's budget, are both refused
+      // (the charge first: a refused frame refuses turn one's own release authority, and the charge would then never reach the instance check)
+      const crossed = await reserve(a.token, a.url, b.instanceId);
+      expect(crossed.status).toBe(409);
+      expect((await verdict(a.token, a.url, b.instanceId, 1)).status).toBe(409);
+      // and they sealed nothing of turn two: its own token still works there
+      const live = await reserve(b.token, b.url, b.instanceId);
+      expect(live.status).toBe(200);
+      // the turn ends: the same token, on its own mount, is refused at once
+      await stopFixtureTurn(two.id, second);
+      second = undefined;
+      const dead = await reserve(b.token, b.url, b.instanceId);
+      expect(dead.status).toBe(409);
+    } finally {
+      if (first) await stopFixtureTurn(one.id, first);
+      if (second) await stopFixtureTurn(two.id, second);
+      await removeLinkServer("releasesvc");
     }
   });
 
@@ -347,7 +457,8 @@ describe("POST /api/internal/mcp-remote/<name>", () => {
       const fourth = (await relay(token, "legacyedit", rpc("initialize", 9, { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "c", version: "1" } }))).headers.get("mcp-session-id")!;
       expect(fourth).toBeTruthy();
       expect((await desktopApi("DELETE", "/api/mcp/servers/legacyedit")).status).toBe(200);
-      expect((await relay(token, "legacyedit", rpc("tools/list", 6), { "mcp-session-id": fourth })).status).toBe(404);
+      // MAIN-RULING 2026-12-16T06:45:42Z (:32473): a removed server is not a registered route: the uniform refusal (409, 5be0eafbea)
+      expect((await relay(token, "legacyedit", rpc("tools/list", 6), { "mcp-session-id": fourth })).status).toBe(409);
       expect((await desktopApi("POST", "/api/mcp/servers", { name: "legacyedit", url: b.mcpUrl, confirmLocal: "this-computer", auth: "header", headers: { "x-api-key": true } })).status).toBe(201);
       expect((await desktopApi("PATCH", "/api/mcp/servers/legacyedit", { enabled: true })).status).toBe(200);
       expect((await commit("PUT", "/api/mcp/servers/legacyedit/secrets", { origin: b.origin, headers: { "x-api-key": "KEY-B2" } })).status).toBe(200);
@@ -377,7 +488,9 @@ describe("POST /api/internal/mcp-remote/<name>", () => {
         const ended = await relay(token, "oauthsvc", rpc("tools/list", 1));
         expect(ended.status).toBe(401);
         expect(JSON.parse(ended.text)).toMatchObject({ code: "sign-in-ended" });
-        expect(oauthFake.requests.filter((request) => request.method === "POST")).toHaveLength(1);
+        // d0e846e46c8: "Readiness already owns this initialized mounted connection." A mount's initialize is separate from the call.
+        const posts = oauthFake.requests.filter(request => request.method === "POST").map(request => JSON.parse(request.body).method);
+        expect(posts).toEqual(["initialize", "tools/list"]);
         // a fresh token pushed from outside makes the next call work
         expect((await commit("PUT", "/api/mcp/servers/oauthsvc/secrets", { origin: oauthFake.origin, oauth: { accessToken: oauthFake.mintAccessToken() } })).status).toBe(200);
         expect((await relay(token, "oauthsvc", rpc("tools/list", 2))).status).toBe(200);
@@ -393,7 +506,11 @@ describe("POST /api/internal/mcp-remote/<name>", () => {
 
 describe("the harness keeps its own surface closed around the relay", () => {
   it("the relay route is not reachable as a desktop or plain caller", async () => {
-    expect((await api("POST", "/api/internal/mcp-remote/anything", rpc("tools/list", 1))).status).toBe(401);
-    expect((await desktopApi("POST", "/api/internal/mcp-remote/anything", rpc("tools/list", 1))).status).toBe(401);
+    // MAIN-RULING 2026-12-16T06:45:42Z (:32473): a caller with no turn token gets the one uniform refusal (409, 5be0eafbea), a plain-text line, never JSON
+    const plain = await fetch(`${BASE}/api/internal/mcp-remote/anything`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(rpc("tools/list", 1)) });
+    expect(plain.status).toBe(409);
+    const desktop = await fetch(`${BASE}/api/internal/mcp-remote/anything`, { method: "POST", headers: { ...DESKTOP_HEADERS, "content-type": "application/json" }, body: JSON.stringify(rpc("tools/list", 1)) });
+    expect(desktop.status).toBe(409);
+    expect(await desktop.text()).toBe(await plain.text());
   });
 });

@@ -1,13 +1,11 @@
-import { PENDING_MAX, stopSearchIndex } from "./message-search-index.ts";
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Short queries use a bounded newest window. Longer queries use the separate
-// trigram reader plus capped pending references (5d5a791f19), with live checks.
+// Every query uses a bounded newest window (1.0.25: there is no search index, search-removal.ts).
 import { mkdirSync } from "node:fs";
 import { beforeEach, expect, it } from "vitest";
 
 import { DATA_DIR } from "./config.ts";
 import { database } from "./database.ts";
-import { closeMessageDb, insertMessage, searchMessagesWithMeta, SHORT_QUERY_WINDOW, TRIGRAM_CANDIDATE_CAP } from "./message-db.ts";
+import { closeMessageDb, insertMessage, searchMessagesWithMeta, SHORT_QUERY_WINDOW } from "./message-db.ts";
 import { rebuildSearchFixture, watchSearch } from "./testing/message-search-fixture.ts";
 import type { Message } from "./store.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
@@ -40,16 +38,12 @@ for (const total of [1_000, 200_000]) {
     if (total > 4_000) expect(result.hits.map((hit) => hit.messageId)).not.toContain("oldest");
   });
 
-  it(`a 3-character search before the index is ready never scans the table with ${total} filler rows`, async () => {
+  it(`a 3-character search is the same bounded window with ${total} filler rows`, async () => {
     fill(total);
-    await stopSearchIndex();
-    const { out: result, statements } = watchSearch(() => searchMessagesWithMeta("marker"));
+    const result = searchMessagesWithMeta("marker");
     expect(result.hits.map((hit) => hit.messageId)).toContain("newest");
-    expect(result.partial).toBe(true);
-    const pending = statements.filter(statement => /FROM search_intents WHERE seq >/.test(statement.sql));
-    expect(pending.map(statement => statement.calls)).toEqual([1]);
-    expect(pending[0]!.rows).toBeLessThanOrEqual(PENDING_MAX + 1);
-    expect(statements.some(statement => /INDEXED BY messages_at|m\.kind = \? AND m\.thread_id/.test(statement.sql))).toBe(false);
+    expect(result.partial).toBe(total + 2 > SHORT_QUERY_WINDOW);
+    if (total > 4_000) expect(result.hits.map((hit) => hit.messageId)).not.toContain("oldest");
   });
 }
 
@@ -59,24 +53,22 @@ async function common(total: number) {
   db.prepare(`WITH RECURSIVE n(v) AS (VALUES(1) UNION ALL SELECT v+1 FROM n WHERE v<?)
     INSERT INTO messages(thread_id,id,at,role,kind,text,json)
     SELECT 't','c-'||v,1000+v,'user','text','about the email number '||v,'{}' FROM n`).run(total);
-  // newer rows that never say it, so the newest-rows shortcut cannot fill a page and the trigram index must name the candidates
+  // newer rows that never say it, so the walk passes a thousand rows before the first hit
   db.prepare(`WITH RECURSIVE n(v) AS (VALUES(1) UNION ALL SELECT v+1 FROM n WHERE v<?)
     INSERT INTO messages(thread_id,id,at,role,kind,text,json)
     SELECT 't','n-'||v,10000000+v,'user','text','unrelated line '||v,'{}' FROM n`).run(1_000);
   await rebuildSearchFixture(db);
 }
 
-for (const total of [TRIGRAM_CANDIDATE_CAP + 500, 40_000]) {
+for (const total of [2_500, 40_000]) {
   it(`a common word in ${total} rows stops at the first full page of hits and is partial`, async () => {
     await common(total);
     const { out: result, statements } = watchSearch(() => searchMessagesWithMeta("email"));
-    const seen = statements.map(statement => statement.sql);
-    // a full page of verified hits ends the search at the first chunk: over the cap the answer is the newest-inserted candidates, so it says partial
-    expect(result.partial).toBe(total > TRIGRAM_CANDIDATE_CAP);
+    // a full page of verified hits ends the walk: more matches exist, so it says partial
+    expect(result.partial).toBe(true);
     expect(result.hits).toHaveLength(40);
     expect(result.hits[0]!.messageId).toBe(`c-${total}`);
-    expect(seen.some((sql) => /FROM messages_fts/.test(sql) && sql.includes("LIMIT ?"))).toBe(true);
-    expect(seen.some((sql) => /count\(\*\)/i.test(sql) && /messages_fts/.test(sql))).toBe(false);
+    expect(statements.some((sql) => /messages_fts|search_intents/.test(sql.sql))).toBe(false);
   });
 }
 
@@ -88,8 +80,8 @@ it("a word under the cap: partial while matches lie beyond the page, complete on
   expect(searchMessagesWithMeta("email", 300).partial).toBe(false);
 });
 
-/** One "email" row in thread A, then 2,500 newer "email" rows in thread B, then newer filler so the newest-rows shortcut cannot answer. */
-async function crowded(inB: number, inA = 1) {
+/** One "email" row in thread A, then 2,500 newer "email" rows in thread B, then newer filler. */
+function crowded(inB: number, inA = 1) {
   const db = database();
   const ins = (thread: string, prefix: string, base: number, n: number, text: string) =>
     db.prepare(`WITH RECURSIVE n(v) AS (VALUES(1) UNION ALL SELECT v+1 FROM n WHERE v<?)
@@ -99,34 +91,14 @@ async function crowded(inB: number, inA = 1) {
   ins("B", "b-", 100_000, inB, "another email number ");
   ins("B", "z-", 10_000_000, 1_000, "unrelated line ");
   ins("A", "y-", 20_000_000, 1_000, "unrelated line ");
-  await rebuildSearchFixture(db);
 }
 
-it("a scoped search discloses partial when its hit is behind 2,500 newer index matches", async () => {
-  await crowded(2_500);
+it("a scoped search walks its own thread: the hit behind 2,500 newer matches elsewhere is found, complete", () => {
+  crowded(2_500);
   const result = searchMessagesWithMeta("email", 40, "A");
-  expect(result.hits.map((hit) => hit.messageId)).toEqual([]);
-  expect(result.partial).toBe(true);
+  expect(result.hits.map((hit) => hit.messageId)).toEqual(["a-1"]);
+  expect(result.partial).toBe(false);
   const short = searchMessagesWithMeta("em", 40, "A");
   expect(short.hits.map(hit => hit.messageId)).toEqual(["a-1"]);
   expect(short.partial).toBe(false);
-});
-
-it("a scoped search with more in-scope candidates than the cap returns the newest page and stops there", async () => {
-  await crowded(10, TRIGRAM_CANDIDATE_CAP + 300);
-  const result = searchMessagesWithMeta("email", 40, "A");
-  expect(result.partial).toBe(true);
-  expect(result.hits).toHaveLength(40);
-  expect(result.hits[0]!.messageId).toBe(`a-${TRIGRAM_CANDIDATE_CAP + 300}`);
-  expect(result.hits.every((hit) => hit.threadId === "A")).toBe(true);
-});
-
-it("the scoped candidate query probes by rowid, with no scan of messages", async () => {
-  await crowded(50);
-  const { statements } = watchSearch(() => searchMessagesWithMeta("email", 40, "A"));
-  const sql = statements.find(statement => statement.sql.includes("AS ok "))!.sql;
-  const plan = database().prepare(`EXPLAIN QUERY PLAN ${sql}`).all(JSON.stringify(["A"]), JSON.stringify([1, 2, 3])).map(row => String(row.detail));
-  expect(plan.some(detail => /SCAN m\b|SCAN messages/.test(detail))).toBe(false);
-  expect(plan.some(detail => /SEARCH m USING INTEGER PRIMARY KEY/.test(detail))).toBe(true);
-  expect(statements.filter(statement => /FROM messages_fts/.test(statement.sql)).map(statement => statement.calls)).toEqual([1]);
 });

@@ -54,7 +54,7 @@ describe("thread Approve all: the client and the server read one thread the same
     expect(body).toEqual({ thread: { threadId: T, requestIds: ["A", "B", "C"] } });
 
     // the server side: the real preview on the same store
-    const out = buildThreadPreview(storeDeps(store), new ApproveAllBatches({ now: () => 1000 }), { key: "desktop", deviceId: null }, body.thread.threadId, body.thread.requestIds);
+    const out = buildThreadPreview(storeDeps(store), new ApproveAllBatches(), { key: "desktop", deviceId: null }, body.thread.threadId, body.thread.requestIds);
     expect(out.status).toBe(200);
     const preview = out.body as any;
     expect(preview.eligible.map((e: any) => e.requestId)).toEqual(["A", "C"]);
@@ -79,7 +79,7 @@ describe("thread Approve all: the client and the server read one thread the same
     card(T, "B", { orphaned: true });
     const shown = pendingApprovals(store.messagesFor(T) as unknown as Message[]);
     const keys = shown.map((p) => chatRequestKey(T, p));
-    const out = buildThreadPreview(storeDeps(store), new ApproveAllBatches({ now: () => 1000 }), { key: "desktop", deviceId: null }, T, shown.map((p) => p.requestId));
+    const out = buildThreadPreview(storeDeps(store), new ApproveAllBatches(), { key: "desktop", deviceId: null }, T, shown.map((p) => p.requestId));
     const bound = boundToThread(out.body as any, T, keys);
     expect(bound).toEqual({ at: "empty", excluded: 1, closed: 0 });
   });

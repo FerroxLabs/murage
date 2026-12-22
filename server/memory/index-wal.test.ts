@@ -39,7 +39,7 @@ async function open(path: string, charge: ChargeTransport = controller()): Promi
 }
 const MB = 1024 * 1024;
 /** Writes about `bytes` of row data (4,000 B rows, about one per page) into table t inside a checked write, then its check. */
-async function fill(o: OpenedIndexWal, kind: "fill" | "open" | "delete", reserve: number, bytes: number): Promise<void> {
+async function fill(o: OpenedIndexWal, kind: "fill" | "open" | "delete" | "group", reserve: number, bytes: number): Promise<void> {
   o.wal.write(kind, reserve, () => {
     o.writable.exec("CREATE TABLE IF NOT EXISTS t(x BLOB)");
     const put = o.writable.prepare("INSERT INTO t VALUES(randomblob(?))");
@@ -125,7 +125,7 @@ it("8a S1: a 3 MB fill at Lb 10 MB behind a reader (partial PASSIVE) rises by it
   } finally { reader.exec("COMMIT"); reader.close(); }
 });
 
-it("8b S2: full PASSIVE with no reader at Lb 10 MB, then a 13 MB fill: the restart's new generation takes base 32 B -> OVERRUN", async () => {
+it.each([13 * MB, MEMW_C_BYTES + MB])("8b S2: after full PASSIVE, a %i-byte fill restarts the log at base 32 B", async size => {
   const path = fresh(), o = await open(path);
   await fill(o, "open", 4 * MB, 100_000);
   const release = pin(path);
@@ -133,11 +133,19 @@ it("8b S2: full PASSIVE with no reader at Lb 10 MB, then a 13 MB fill: the resta
   release();
   await fill(o, "fill", MEMW_W_STEP_BYTES, 4000); // its PASSIVE now copies the whole log: no reader, the next write restarts it
   expect(o.wal.L()).toBeGreaterThan(10 * MB);
-  await expect(fill(o, "fill", MEMW_W_STEP_BYTES, 13 * MB)).rejects.toThrow(WalStop);
-  expect(o.wal.stopped).toBe(true);
-  expect(existsSync(`${path}-walstop`)).toBe(true);
-  expect(String(o.writable.prepare("SELECT value FROM index_meta WHERE key='wal_over_stop'").get()?.value)).toContain("\"kind\":\"fill\"");
-  expect(() => o.wal.write("fill", MEMW_W_STEP_BYTES, () => undefined)).toThrow(WalStop);
+  const before = readWalHeader(path)?.id;
+  if (size > MEMW_C_BYTES) {
+    await expect(fill(o, "fill", MEMW_W_STEP_BYTES, size)).rejects.toThrow("stop_in_place");
+    expect(o.wal.stopped).toBe(true);
+    expect(existsSync(`${path}-walstop`)).toBe(true);
+    expect(o.writable.prepare("SELECT value FROM index_meta WHERE key='wal_over_stop'").get()).toBeUndefined();
+    expect(() => o.wal.write("fill", MEMW_W_STEP_BYTES, () => undefined)).toThrow(WalStop);
+  } else {
+    await expect(fill(o, "fill", MEMW_W_STEP_BYTES, size).then(() => o.wal.stopped, () => true)).resolves.toBe(false);
+    expect((o.wal as IndexWalWriter).counters.over_reserve).toBe(1);
+    expect(o.wal.L() - 32).toBe(frames(path) * Fz(o));
+  }
+  expect(sameGeneration(before ?? null, readWalHeader(path)?.id ?? null)).toBe(false);
 });
 
 it("8d S4: the only checkpoint modes are PASSIVE and the TRUNCATE inside sealAndTruncate", async () => {
@@ -161,7 +169,7 @@ it("8e S5: after sealAndTruncate the next write's rise is exactly its frames x F
   expect(readWalHeader(path)?.valid).toBe(true);
 });
 
-it("L > C is an OVERRUN even within the reserve; admission refuses before it", async () => {
+it("a group can cross C inside its checked reserve and stops at its own ceiling", async () => {
   const path = fresh(), o = await open(path);
   await fill(o, "open", 4 * MB, 100_000);
   const reader = new DatabaseSync(path, { readOnly: true });
@@ -169,9 +177,29 @@ it("L > C is an OVERRUN even within the reserve; admission refuses before it", a
   try {
     await grow(o, 22);
     expect(o.wal.admit("open", 7 * MB)).toBe(false); // L + reserve + S > C
-    await expect(fill(o, "open", 12 * MB, 7 * MB)).rejects.toThrow(WalStop);
-    expect(statSync(`${path}-wal`).size).toBeGreaterThan(MEMW_C_BYTES);
+    expect(o.wal.admit("group", 12 * MB)).toBe(true);
+    await expect(fill(o, "group", 12 * MB, 7 * MB)).resolves.toBeUndefined();
+    expect(o.wal.L()).toBeGreaterThan(MEMW_C_BYTES);
+    expect(o.wal.stopped).toBe(false);
+
+    expect(o.wal.admit("group", MB)).toBe(true);
+    await expect(fill(o, "group", MB, 3 * MB)).rejects.toThrow(WalStop);
+    expect((o.wal as IndexWalWriter).stopInfo()).toMatchObject({ kind: "group", reason: "stop_in_place:log_over_c" });
   } finally { reader.exec("COMMIT"); reader.close(); }
+});
+
+it("an admitted non-group write above its reserve is counted below the hard line", async () => {
+  const o = await open(fresh());
+  expect(o.wal.admit("open", MB)).toBe(true);
+  await expect(fill(o, "open", MB, 3 * MB).then(() => o.wal.stopped, () => true)).resolves.toBe(false);
+  expect((o.wal as IndexWalWriter).counters.over_reserve).toBe(1);
+});
+
+it("an admitted non-group write still stops above the hard line", async () => {
+  const o = await open(fresh());
+  expect(o.wal.admit("open", MB)).toBe(true);
+  await expect(fill(o, "open", MB, MEMW_C_BYTES + MB)).rejects.toThrow("stop_in_place");
+  expect((o.wal as IndexWalWriter).stopInfo()).toMatchObject({ kind: "open", reason: "stop_in_place:log_over_c" });
 });
 
 it("a sealed and closed index reopens writable with its file_id (open (e): -walok of the newest seal)", async () => {

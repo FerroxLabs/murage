@@ -147,6 +147,8 @@ describe("restore park A3: park_rev authority (reducer tokenInfo line 66; ownerR
     await expect(svc().bindings.remove("b1", 7)).rejects.toBeInstanceOf(RemovalRefused);
     expect(svc().store.getPark("b1")?.state).toBe("parked");
     expect(deletes()).toHaveLength(0);
+    // a parked Remove proves the owner's inbox ref before it sends (binding-service.ts:887, 8febb795fe): the explicit owner-proof reply
+    fake.on("GET", /\/inboxes\/ibx_1$/, { status: 200, body: { id: "ibx_1", state: "active" } });
     fake.on("DELETE", /\/inboxes\/ibx_1$/, () => ({ status: 202, body: { id: "ibx_1", state: "closing" } }));
     await svc().bindings.remove("b1", 0);
     expect(svc().store.getPark("b1")?.state).toBe("remove_authorized");

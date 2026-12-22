@@ -103,7 +103,6 @@ let bumps = 0;
 function bumpAuthority(): void { database().prepare("DELETE FROM memory_scopes WHERE id=?").run(ensureScope("conversation", `bump-${bumps++}`)); }
 
 for (let seed = 1; seed <= 200; seed++) it(`replayed captured replies and copies: a kept answer equals an unbounded cold one (seed ${seed})`, () => {
-  reset();
   const random = prng(seed), pick = (n: number) => Math.floor(random() * n);
   begin();
   const docs = Array.from({ length: 3 }, (_, at) => `doc:s${at}`);
