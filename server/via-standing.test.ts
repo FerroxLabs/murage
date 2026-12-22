@@ -48,8 +48,9 @@ describe("wiring in server/index.ts", () => {
     expect(body).toContain("limit failover: not resent, via line ${row.rowId}");
   });
   it("a via turn is never ownerDirect and never an engine command", () => {
-    const direct = source.slice(source.indexOf("ownerDirect: directOwnerAudience"), source.indexOf("ownerDirect: directOwnerAudience") + 400);
+    const direct = source.match(/const ownerDirectTurn = [^\n]+/)?.[0];
     expect(direct).toContain("!opts?.via");
+    expect(source).toContain("ownerDirect: ownerDirectTurn");
     const command = source.slice(source.indexOf("const engineCommand = humanIsOwner"), source.indexOf("const engineCommand = humanIsOwner") + 200);
     expect(command).toContain("!opts?.via");
   });
@@ -170,10 +171,13 @@ posixOnly("Send again on a via chip, through the real server", () => {
     const res = await again(bot, id, "look at these");
     expect(res.status).toBe(202);
     expect(res.body.queued).toBe(true);
-    const [row] = rows(bot.threadId).filter((r) => r.send_id === id);
-    expect(row.status).toBe("queued");
-    expect(row.attachments).toBe(attachments);
-    expect(row.via).toBe("share");
+    // An explicit resend has a replacement identity and leaves the refused chip intact.
+    const sends = rows(bot.threadId);
+    expect(sends.find((r) => r.send_id === id)?.status).toBe("refused");
+    const replacement = sends.find((r) => r.queue_id === res.body.queueId);
+    expect(replacement?.status).toBe("queued");
+    expect(replacement?.attachments).toBe(attachments);
+    expect(replacement?.via).toBe("share");
     for (const f of files) expect(existsSync(f)).toBe(true);
     expect(JSON.stringify(dump()?.prompt ?? "")).not.toContain("look at these");
   }, 90000);

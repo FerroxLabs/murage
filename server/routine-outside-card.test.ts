@@ -40,7 +40,9 @@ const routine = () => routines.create({ botId: owner.botId, name: "Morning pictu
 describe("marked routine cards require the owner's click", () => {
   it("exempts exactly the two routine tools and keeps every other writer's gate", () => {
     markTurnOutside(owner.threadId, "web page");
-    const exempt = ["ask_user", "generate_image", "email_send", "email_reply", "email_trust_offer", "needs_owner_now", "propose_routine", "propose_routine_action"];
+    const exempt = ["ask_user", "generate_image", "email_send", "email_reply", "email_trust_offer", "needs_owner_now", "propose_routine", "propose_routine_action",
+      // daea2a2666 (H129 (8)): a Library add files the owner's Add / Not now card below No limits (library-proposals.ts askAuthority).
+      "propose_library_add"];
     expect([...OWN_HOLD_EXEMPT].sort()).toEqual(exempt.sort());
     for (const tool of OWN_WRITERS) expect(gate(tool), tool).toEqual(exempt.includes(tool) ? null : { refuse: OUTSIDE_WRITE_REFUSAL });
   });

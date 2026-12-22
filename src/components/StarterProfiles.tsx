@@ -4,7 +4,7 @@ import { skillBody } from "@/lib/skills-api";
 import { api, useStore, type Bot, type Group, type ModelSelection } from "@/state/store";
 import { fromAnswer } from "@/state/answer-tag";
 import type { Routine } from "@/lib/routines";
-import { DRAFT_RECORD_PREFIX, restoreComposerDraftIfEmpty } from "@/lib/drafts";
+import { currentDraft, draftKey, restoreComposerDraftIfEmpty } from "@/lib/drafts";
 import { starterFirstTaskDraft } from "@/lib/starter-first-task";
 
 interface Profile {
@@ -21,7 +21,7 @@ interface Imported { profileId: string; bots: Bot[]; groups: Group[]; routines: 
 export function StarterProfiles({ initialProfileId, modelSelection, onFirstTask }: {
   initialProfileId?: string; modelSelection?: ModelSelection; onFirstTask?: () => void;
 } = {}) {
-  const { dispatch } = useStore();
+  const { dispatch, state } = useStore();
   const [profiles, setProfiles] = useState<Profile[] | null>(null);
   const [selected, setSelected] = useState<Profile | null>(null);
   const [routineKeys, setRoutineKeys] = useState<string[]>([]);
@@ -83,30 +83,19 @@ export function StarterProfiles({ initialProfileId, modelSelection, onFirstTask 
   const openFirstTask = async () => {
     const bot = imported?.bots[0];
     if (!bot || !imported) return;
-    const id = "bot:" + bot.id + ":" + bot.threadId;
+    const owner = state.config?.profile?.subject;
+    const at = Date.now();
+    const id = draftKey("bot:" + bot.id + ":" + bot.threadId, owner ?? "");
     try {
-      const storage = window.localStorage;
-      // Draft reads swallow storage errors. Check the raw record (and the 1.0.4 keys it may still be migrated from)
-      // first, so an unreadable or malformed draft is never treated as empty.
-      const record = storage.getItem(DRAFT_RECORD_PREFIX + id);
-      if (record !== null) {
-        const value = JSON.parse(record);
-        if (!value || typeof value !== "object" || Array.isArray(value) || typeof value.text !== "string" || !Array.isArray(value.att)) throw new Error("Unreadable draft");
-      }
-      for (const key of ["murage-drafts", "murage-draft-attachments"]) {
-        const raw = storage.getItem(key);
-        if (raw !== null) {
-          const value = JSON.parse(raw);
-          if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Unreadable drafts");
-          if (Object.hasOwn(value, id) && (key === "murage-drafts" ? typeof value[id] !== "string" : !Array.isArray(value[id]))) throw new Error("Unreadable draft");
-        }
-      }
+      // A refused storage read at the press should report failure to the person who pressed.
+      if (owner && !currentDraft(owner, at)) throw new Error("Draft storage unavailable");
       // The emptiness check and the insert are one locked section (A3): words that landed first are never replaced.
       // True once the record holds the suggestion, or kept the person's own draft.
       const kept = await restoreComposerDraftIfEmpty(id, (current) => {
         const text = starterFirstTaskDraft(imported.profileId, current.text, current.att.length);
         return text === null ? null : { text, attachments: [] };
       });
+      if (owner && !currentDraft(owner, at)) return;
       if (!kept) throw new Error("Draft did not persist");
       dispatch({ type: "select", id: bot.id });
       dispatch({ type: "toggleAppSettings", open: false });

@@ -140,7 +140,15 @@ function build(db: DatabaseSync, rnd: () => number): Store & { flip: () => void 
   return { theme, affected, importSources, flips: toFlip.length + ghosts.length, flip };
 }
 const flipsQueued = (db: DatabaseSync) => Number(db.prepare("SELECT count(*) AS n FROM memory_receipt_flips").get()!.n);
-const ask = (db: DatabaseSync, store: Store): Verdict => { const probe = baseShownProbe(db, store.importSources); return probe && store.affected.map(id => probe(id)); };
+// The vendored probe reads memory_disclosure_refs as v8-v15 kept it: the live receipts' rows only. v16 (ce93b7195d) keeps a revoked
+// receipt's rows and adds MALFORMED_REF rows, so the oracle is asked on the store as v15 holds it: the rows the product's own v16 -> v15
+// down step removes (schema.ts downgradeMemorySchema 16 -> 15, the same DELETE) are removed in a savepoint, rolled back after.
+const V15_REFS = "DELETE FROM memory_disclosure_refs WHERE typeof(ref_id)='blob' OR bundle_id IN (SELECT bundle_id FROM memory_disclosures WHERE state='revoked')";
+const ask = (db: DatabaseSync, store: Store): Verdict => {
+  db.exec("SAVEPOINT v1w_v15");
+  try { db.exec(V15_REFS); const probe = baseShownProbe(db, store.importSources); return probe && store.affected.map(id => probe(id)); }
+  finally { db.exec("ROLLBACK TO v1w_v15"); db.exec("RELEASE v1w_v15"); }
+};
 
 it(`V1-W: over ${STORES} random stores the import withdraws every chunk the base probe calls shown, before the flip, after its drain, and exactly when no flip is queued`, () => {
   const rnd = prng(SEED), db = f.db;
@@ -260,4 +268,23 @@ it("P5-W no job is skipped that could reach something shown", () => {
   expect(withdrawn(() => { evidence(SHOWN, OTHER_SRC); receipt([], [OTHER_SRC]); })).toEqual([SHOWN]);
   expect(withdrawn(() => { evidence(SHOWN, OTHER_SRC); queueFlip([], [OTHER_SRC]); })).toEqual([SHOWN]);
   expect(withdrawn(() => { evidence(SHOWN, OTHER_SRC); edge("source", OTHER_SRC); })).toEqual([SHOWN]);
+  // rule 6 (q1026-t2fixB, MAIN-RULING :34512 (2); mutants m2-output, m2-wild): a receipt revoked AFTER it produced output, its flip drained by
+  // the real marker. 1.0.25 hung it on each item it cited (holdRevokedReceipt, gone since 1aec9664b76), or on the wildcard when its list
+  // names an item with no string id; v16 keeps its refs rows. One that produced nothing was never held.
+  const drainedFlip = (records: readonly unknown[], output: boolean, sources: readonly unknown[] = []) => {
+    const bundle = receipt(records, sources);
+    if (!output) db.prepare("DELETE FROM memory_receipt_lines WHERE bundle_id=?").run(bundle);
+    db.prepare("UPDATE memory_disclosures SET state='revoked' WHERE bundle_id=?").run(bundle);
+    for (let i = 0; i < 50 && Number(db.prepare("SELECT count(*) AS n FROM memory_receipt_flips").get()!.n) > 0; i++) marker.markerSlice(db, 4096);
+    expect(db.prepare("SELECT count(*) AS n FROM memory_receipt_flips").get()!.n).toBe(0);
+  };
+  expect(withdrawn(() => { drainedFlip([SHOWN], true); })).toEqual([SHOWN]);
+  expect(withdrawn(() => { drainedFlip([SHOWN], false); })).toEqual([]);
+  expect(withdrawn(() => { drainedFlip([RECORDS[5]!, 7], true); })).toEqual(BOTH);
+  // rule 6 by source (Opus Medium, r7): the same receipt citing a source of the import answers for every chunk, one citing an evidence
+  // source answers for its record, and one whose source list names an item with no string id hangs on the wildcard
+  expect(withdrawn(() => { drainedFlip([], true, [IMPORT_SRC]); })).toEqual(BOTH);
+  expect(withdrawn(() => { drainedFlip([], false, [IMPORT_SRC]); })).toEqual([]);
+  expect(withdrawn(() => { evidence(SHOWN, OTHER_SRC); drainedFlip([], true, [OTHER_SRC]); })).toEqual([SHOWN]);
+  expect(withdrawn(() => { drainedFlip([], true, [SOURCES[5]!, 7]); })).toEqual(BOTH);
 });

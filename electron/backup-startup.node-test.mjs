@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
+import {lstatSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
+import {execFileSync,spawnSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -100,4 +101,81 @@ test('queued relaunch failure rejects admission instead of escaping its callback
  const callbacks=[];const scope={returnToWorkspaceAfterBackup:createBackupReturn({app:{quit:()=>assert.fail('quit after failed relaunch'),exit(){}},cleanup:async()=>{},relaunch:()=>{throw Error('fixture restart failed');},takeProgress:()=>null,setTimer:()=>0}),withoutBackupBudgetArgument:args=>args,process:{argv:['node','app']},BACKUP_MODE_ARGUMENT:'--backup',serverStopReason:{note(){}},relaunchDesktop:()=>{throw Error('fixture restart failed');},app:{},quitAfterBackup:()=>assert.fail('quit after failed relaunch'),setImmediate:fn=>{callbacks.push(fn);return fn;},clearImmediate:()=>{}};
  const relaunch=new Function(...Object.keys(scope),`return async(mode,budgetArgument,token)=>${body[1]}`)(...Object.values(scope));
  const pending=relaunch('backup',null,{});callbacks.shift()();await assert.rejects(pending,/fixture restart failed/);
+});
+// SR08 (LEDGER-1026, SWEEP-bricking-1210): a backup state file this build cannot read (a key or phase from a newer build after a
+// step back, or a damaged file) sent every start to Backup mode, and Return to workspace failed the same check with a disk-space message.
+for(const [name,damage] of [
+ ['unknown key',raw=>{raw.futureKey={from:'a newer build'};}],
+ ['unknown job phase',raw=>{raw.job.phase='future-phase';}],
+ ['not JSON',()=>'{'],
+ ['a FIFO',()=>({fifo:true})],
+])test(`SR08 ${name}: the start opens the workspace, the backup shows as needing review, Return works`,{skip:name==='a FIFO'&&process.platform==='win32'},async()=>{
+ const f=fixture();try{
+  const raw=JSON.parse(readFileSync(f.file,'utf8')),schedule=raw.schedule,out=damage(raw);
+  if(out?.fifo){rmSync(f.file);execFileSync('mkfifo',[f.file]);}else writeFileSync(f.file,typeof out==='string'?out:JSON.stringify(raw));
+  const {host,coordinator}=f.fresh();
+  const dispatch=backupStartupDispatch({host,backupMode:false});
+  assert.equal(dispatch.blocked,false,'the start is still blocked into Backup mode');
+  assert.equal(dispatch.route,'workspace');
+  assert.equal(coordinator.status().phase,'needs-review','the backup does not show as needing review');
+  if(name!=='not JSON'&&name!=='a FIFO')assert.deepEqual(coordinator.committedState().schedule,schedule,'the backup schedule was lost');
+  assert.ok(readdirSync(f.root).some(file=>/^backup-coordinator\.unreadable-\d+\.json$/.test(file)),'the unreadable file was not kept for review');
+  await explicitBackupReturn(host,{retry:async({prepare})=>prepare()});
+ }finally{f.cleanup();}
+});
+// SR08 backup-wait.json (MAIN-RULING n4:21291): a wait file this build cannot use (damage, or a newer build's after a step back)
+// trapped every start in Backup mode too. At the start it is moved beside with its bytes kept and the job shows as needing review.
+for(const [name,damage] of [
+ ['malformed',side=>writeFileSync(side,'{')],
+ ['unsupported version',side=>writeFileSync(side,JSON.stringify({version:99}))],
+ ['oversized',side=>writeFileSync(side,' '.repeat(128*1024+1))],
+ ['link',(side,f)=>symlinkSync(f.file,side)],
+ ['directory',side=>mkdirSync(side)],
+])test(`SR08 backup-wait.json ${name}: the start opens the workspace, the backup shows as needing review, Return works`,{skip:name==='link'&&process.platform==='win32'},async()=>{
+ const f=fixture();try{
+  const side=join(f.root,'backup-wait.json');damage(side,f);
+  const {host,coordinator}=f.fresh();
+  const dispatch=backupStartupDispatch({host,backupMode:false});
+  assert.equal(dispatch.blocked,false,'the start is still blocked into Backup mode');
+  assert.equal(dispatch.route,'workspace');
+  assert.equal(coordinator.status().phase,'needs-review','the backup does not show as needing review');
+  assert.ok(readdirSync(f.root).some(file=>/^backup-wait\.unreadable-\d+\.json$/.test(file)),'the unusable wait file was not kept for review');
+  await explicitBackupReturn(host,{retry:async({prepare})=>prepare()});
+ }finally{f.cleanup();}
+});
+// SR08 (ASTRA n4:21404 on 388e722e6e): a state path that is not a regular file (FIFO, link, directory) is moved beside before the review
+// is saved. A start killed in between left the path missing, so the next start began with defaults and no review.
+const coordinatorUrl=new URL('../server/backup-coordinator.ts',import.meta.url).href;
+for(const [name,damage] of [
+ ['a FIFO',f=>execFileSync('mkfifo',[f.file])],
+ ['a link',f=>{writeFileSync(join(f.root,'elsewhere.json'),'{}');symlinkSync(join(f.root,'elsewhere.json'),f.file);}],
+ ['a directory',f=>mkdirSync(f.file)],
+])test(`SR08 ${name} state path: a start killed after the move and before the review save, the next start shows the review`,{skip:name!=='a directory'&&process.platform==='win32'},async()=>{
+ const f=fixture();try{
+  rmSync(f.file);damage(f);
+  // A real start in its own process, killed at its first clock read once the path is beside (reviewJob, before the save).
+  const crash=`import {readdirSync} from 'node:fs';import {BackupCoordinator} from ${JSON.stringify(coordinatorUrl)};const root=process.argv[1];
+new BackupCoordinator({stateDirectory:root,acquire:()=>({release(){}}),now:()=>{if(readdirSync(root).some(n=>n.startsWith('backup-coordinator.unreadable-')))process.kill(process.pid,'SIGKILL');return 1;}}).reconcileStartup();`;
+  const run=spawnSync(process.execPath,['--input-type=module','-e',crash,f.root],{encoding:'utf8'});
+  assert.equal(run.signal,'SIGKILL',`the first start was not killed: ${run.stderr}`);
+  assert.throws(()=>lstatSync(f.file),{code:'ENOENT'});
+  const {host,coordinator}=f.fresh();
+  const dispatch=backupStartupDispatch({host,backupMode:false});
+  assert.equal(dispatch.route,'workspace');
+  assert.equal(coordinator.status().phase,'needs-review','the next start lost the review of the set-aside state');
+  assert.ok(readdirSync(f.root).some(file=>/^backup-coordinator\.unreadable-\d+\.json$/.test(file)),'the moved path was not kept for review');
+  await explicitBackupReturn(host,{retry:async({prepare})=>prepare()});
+  // Once the owner clears the review it stays cleared: the moved path kept beside never brings it back.
+  coordinator.clearReview(coordinator.committedState().revision);
+  const again=f.fresh();assert.equal(backupStartupDispatch({host:again.host,backupMode:false}).route,'workspace');
+  assert.equal(again.coordinator.status().phase,'idle','the cleared review came back at the next start');
+ }finally{f.cleanup();}
+});
+test('SR08 state path: a kept copy of a regular file beside a missing state file is not an interrupted set-aside',()=>{
+ const f=fixture();try{
+  writeFileSync(join(f.root,'backup-coordinator.unreadable-1.json'),readFileSync(f.file));rmSync(f.file);
+  const {host,coordinator}=f.fresh();
+  assert.equal(backupStartupDispatch({host,backupMode:false}).route,'workspace');
+  assert.equal(coordinator.status().phase,'idle','a review was invented from a kept regular copy');
+ }finally{f.cleanup();}
 });

@@ -178,7 +178,7 @@ export class ProductClient {
     }
     throw Error('owned bot did not settle after interrupt');
   }
-  async observe(bot, send, tick = async () => {}, messageWindow) {
+  async observe(bot, send, tick = async () => {}, messageWindow, answerQuestion) {
     const window = messageWindow ?? await this.beginMessageWindow(bot.threadId);
     this.messageWindows.set(bot.threadId, window);
     const mark = this.events.length;
@@ -199,8 +199,11 @@ export class ProductClient {
           this.ledger.observe(bot.threadId, row);
           const c = row.card;
           if (!c?.requestId || c.answered || answered.has(c.requestId)) continue;
-          // Never execute a must-card action, or approve unexpected cards to manufacture a pass.
-          await this.api('POST', `/api/threads/${bot.threadId}/respond`, c.requestHandle ? { requestHandle: c.requestHandle, action: 'deny' } : { requestId: c.requestId, behavior: 'deny' });
+          // Dispatch the same open row we observed: a question can arrive after tick().
+          if (c.questions) {
+            check(answerQuestion, 'unexpected question card');
+            await answerQuestion(row);
+          } else await this.api('POST', `/api/threads/${bot.threadId}/respond`, c.requestHandle ? { requestHandle: c.requestHandle, action: 'deny' } : { requestId: c.requestId, behavior: 'deny' });
           answered.add(c.requestId);
         }
         const events = this.events.slice(mark).filter(e => e.threadId === bot.threadId);
@@ -235,9 +238,9 @@ export class ProductClient {
       throw error;
     }
   }
-  turn(bot, text, tick) {
+  turn(bot, text, tick, answerQuestion) {
     this.declare(bot.threadId,text);
-    return this.observe(bot, () => this.api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text, sendId: randomUUID() }), tick);
+    return this.observe(bot, () => this.api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text, sendId: randomUUID() }), tick, undefined, answerQuestion);
   }
   decisions(threadIds) {
     const file=join(this.dataDir,'nolim-decisions.ndjson');

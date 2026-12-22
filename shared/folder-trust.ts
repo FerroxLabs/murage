@@ -205,6 +205,12 @@ export function folderTrustWithheldName(sources: readonly string[]): string {
   return `${FOLDER_TRUST_WITHHELD_PREFIX} ${what || "project files"}`;
 }
 
+// A saved Trust held back at the bot's access level (F15): the folder is trusted, the level is the reason, so the chip says that.
+export const FOLDER_TRUST_LEVEL_HELD_PREFIX = "level-held folder:";
+export function folderTrustLevelHeldName(sources: readonly string[]): string {
+  return `${FOLDER_TRUST_LEVEL_HELD_PREFIX} ${describeFolderTrustSources(sources) || "project files"}`;
+}
+
 // Generation 2's withheld chip after a recorded "no" also carries the stored
 // key that said it, so the chip can name the way back (T2). Sources come first:
 // they are names Murage or the engine chose, the key is any path.
@@ -299,7 +305,7 @@ export const FOLDER_TRUST_PROCESS_NAME = "folder process choice sent:";
 export const folderTrustProcessName = () => FOLDER_TRUST_PROCESS_NAME;
 
 export interface FolderTrustNotice {
-  kind: "withheld" | "late" | "chosen" | "passed" | "storedNo" | "process";
+  kind: "withheld" | "level" | "late" | "chosen" | "passed" | "storedNo" | "process";
   sources: string;
   /** the stored key: a withheld notice's when a recorded "no" said it, a passed notice's always */
   key?: string;
@@ -313,6 +319,10 @@ export function folderTrustNotice(name: string | undefined | null): FolderTrustN
   if (withheld) {
     const key = folderTrustWithheldKey(name);
     return { kind: "withheld", sources: withheld, ...(key ? { key } : {}) };
+  }
+  if (typeof name === "string" && name.startsWith(FOLDER_TRUST_LEVEL_HELD_PREFIX)) {
+    const held = name.slice(FOLDER_TRUST_LEVEL_HELD_PREFIX.length).trim();
+    if (held) return { kind: "level", sources: held };
   }
   const late = folderTrustLate(name);
   if (late) return { kind: "late", sources: late };
@@ -335,6 +345,7 @@ export function folderTrustDisplayName(name: string | undefined | null): string 
   if (notice.kind === "storedNo") return FOLDER_TRUST_STORED_NO_LINE;
   if (notice.kind === "chosen") return `You chose to trust this folder. Fuigo brings in ${notice.sources} when applying your choice. Instructions apply in a new conversation in this folder`;
   if (notice.kind === "late") return `Folder trusted: ${notice.sources} apply in a new conversation in this folder`;
+  if (notice.kind === "level") return `Left out at this access level: ${notice.sources}`;
   const left = `Folder not trusted: ${notice.sources} left out`;
   return notice.key ? `${left}. ${folderTrustForgetLine(notice.key)}` : left;
 }

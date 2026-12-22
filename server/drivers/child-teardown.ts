@@ -155,6 +155,8 @@ export class ChildTeardown {
   }
 
   /** The driver has asked the OS to terminate this child. */
+  get stopWasRequested(): boolean { return this.#stopRequested; }
+
   markStopRequested(): void {
     if (this.#stopRequested) return;
     this.#stopRequested = true;
@@ -304,6 +306,12 @@ export class TurnTeardowns {
       });
     } else this.#rememberClosed(threadId, turnId);
     return teardown;
+  }
+
+  /** A turn that ended before any child was spawned for it (a Stop or the close reached it while starting): nothing of it can be
+   * alive, so its exact-turn wait confirms as a closed child's does. A tracked or already known turn is left as it is. */
+  launchedNothing(threadId: string, turnId: string): void {
+    if (!this.#byTurn.has(turnId) && !this.#confirmed.has(turnId)) this.#rememberClosed(threadId, turnId);
   }
 
   /** True when `turnId`'s child on this thread is tracked or was seen closed

@@ -329,6 +329,20 @@ export interface RoutineRequestStore {
   ): RoutineRequestMessage | null;
 }
 
+export function stampRoutineReceipt(store: RoutineRequestStore, receipt: RoutineRequestReceipt, message: RoutineRequestMessage): void {
+  const card = message.card;
+  if (!card || typeof card.answered !== 'string' || typeof receipt.appliedAt !== 'number'
+    || receipt.undoneAt !== undefined || card.answeredAt === receipt.appliedAt) return;
+  try {
+    if (!store.patchMessage(receipt.threadId, receipt.messageId, { card: { ...card, answeredAt: receipt.appliedAt } }, undefined, message)) {
+      throw new Error('routine-stamp-unavailable');
+    }
+  } catch {
+    // Retain the committed receipt until startup reconciliation can stamp it.
+    console.warn('routine-stamp-failed');
+  }
+}
+
 export interface RoutineRequestServiceOptions {
   holdTarget?: (targetBotId: string, payload: AutomationRequestCardData) => boolean;
   /** Trusted turn state; never read from the proposal body. */
@@ -418,13 +432,17 @@ export class RoutineRequestError extends Error {
   }
 }
 
-function text(value: string, field: string, max: number): string {
+function boundedText(value: string, field: string, max: number): string {
   const trimmed = value.trim();
   if (!trimmed) throw new RoutineRequestError(`${field} is required`);
   if (trimmed.length > max) throw new RoutineRequestError(`${field} must be ${max.toLocaleString("en-US")} characters or fewer`);
+  return trimmed;
+}
+
+function text(value: string, field: string, max: number): string {
   // This payload is hidden under the visible card fields, so the store's
   // shallow card redaction cannot reach it. Scrub before it is persisted.
-  const redacted = redactSecretsInText(trimmed);
+  const redacted = redactSecretsInText(boundedText(value, field, max));
   if (redacted.length > max) {
     throw new RoutineRequestError(
       `${field} must remain ${max.toLocaleString("en-US")} characters or fewer after credentials are removed`,
@@ -1263,22 +1281,8 @@ export class RoutineRequestService {
     // retain its receipt if either the card lookup or display stamp fails.
     try {
       const message = current ?? this.cardRow(threadId, messageId, requestId);
-      if (message?.id === messageId) this.stampReceipt(receipt, message);
+      if (message?.id === messageId) stampRoutineReceipt(this.store, receipt, message);
     } catch {
-      console.warn('routine-stamp-failed');
-    }
-  }
-
-  private stampReceipt(receipt: RoutineRequestReceipt, message: RoutineRequestMessage): void {
-    const card = message.card;
-    if (!card || typeof card.answered !== 'string' || typeof receipt.appliedAt !== 'number'
-      || receipt.undoneAt !== undefined || card.answeredAt === receipt.appliedAt) return;
-    try {
-      if (!this.store.patchMessage(receipt.threadId, receipt.messageId, { card: { ...card, answeredAt: receipt.appliedAt } }, undefined, message)) {
-        throw new Error('routine-stamp-unavailable');
-      }
-    } catch {
-      // Retain the committed receipt until startup reconciliation can stamp it.
       console.warn('routine-stamp-failed');
     }
   }
@@ -1325,7 +1329,7 @@ export class RoutineRequestService {
     for (let i = snapshot.length - 1; i >= 0; i--) {
       const receipt = snapshot[i]!;
       const message = this.cardRow(receipt.threadId, receipt.messageId, receipt.requestId);
-      if (message && this.receiptUndoEligible(receipt)) this.stampReceipt(receipt, message);
+      if (message && this.receiptUndoEligible(receipt)) stampRoutineReceipt(this.store, receipt, message);
       if (this.receiptProtected(receipt, message ?? null)) this.enqueueReceipt(receipt, 'parkQ');
       else if (this.receiptUndoEligible(receipt)) {
         this.enqueueReceipt(receipt, 'undoQ');
@@ -1455,8 +1459,9 @@ export class RoutineRequestService {
   }
 
   async propose(args: ProposeRoutineRequestArgs): Promise<RoutineProposalResult> {
-    const botId = text(args.botId, "botId", 128);
-    const threadId = text(args.threadId, "threadId", 128);
+    // These are host record keys. A generated UUID can match a text redaction rule.
+    const botId = boundedText(args.botId, "botId", 128);
+    const threadId = boundedText(args.threadId, "threadId", 128);
     if ((args.proposal as { kind?: unknown } | null)?.kind === "webhook") return this.proposeWebhook(args, botId, threadId);
     const filingSource = this.readOutside(threadId);
     const generation = typeof args.authority === "object" ? args.authority.identity?.generation ?? "" : "";

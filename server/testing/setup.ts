@@ -91,7 +91,10 @@ globalThis.fetch = ((input: Parameters<typeof fetch>[0], init?: Parameters<typeo
 // The engines' files are changed only under real exclusion (server/engine-exec.ts), which needs the native addon. Tests run in a
 // world where no engine holds a lock or has a file open (a stand-in the worker threads load too); the tests of the real addon
 // point MURAGE_ENGINE_EXCLUSION_PATH at the build (server/engine-exclusion.test.ts).
-process.env.MURAGE_ENGINE_EXCLUSION_PATH = join(dirname(fileURLToPath(import.meta.url)), "engine-exclusion-stub.cjs");
+// A native Windows run (WINRUN) names a prebuilt real addon in MURAGE_TEST_NATIVE_ADDON (absolute path; the scrub above keeps a
+// TEST key): on win32 it replaces the stand-in, so engine launches pass the shutdown-privilege drop (procs.ts) as in the app.
+const nativeAddon = process.platform === "win32" ? process.env.MURAGE_TEST_NATIVE_ADDON?.trim() : undefined;
+process.env.MURAGE_ENGINE_EXCLUSION_PATH = nativeAddon || join(dirname(fileURLToPath(import.meta.url)), "engine-exclusion-stub.cjs");
 
 // S4 power (server/host-power.ts): the suite's fake engines run as they did before the Mac and Linux power block, because a test
 // box has no shipped bwrap and cannot always build a user namespace. This is a value in this worker's memory (not an environment
@@ -208,9 +211,10 @@ afterEach(async () => {
 
 // Windows holds a directory that is a live process's cwd, and a just-killed
 // CLI lets go a beat after the kill call returns — see removeTempDir.
+// One removal of workerRoot (home is inside it): a handle that still holds a file in home would make a separate removal of home and
+// then of workerRoot each wait out the full backoff on the same file, past the 30 s hook (nightly 47090023563, windows 2/3).
 afterAll(async () => {
   await settleTestHandles();
-  await removeTempDir(home);
   for (const [name, value] of Object.entries(originalTmpEnv)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
   await removeTempDir(workerRoot);
 });

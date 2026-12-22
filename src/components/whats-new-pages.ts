@@ -42,6 +42,14 @@ export type WhatsNewPageContent = {
   tilesTitle?: string;
   /** With none, the page has no list card. */
   more: readonly string[];
+  /** The list card's title, when not the house one. */
+  moreTitle?: string;
+  /** A sentence or two at the top of the list card. */
+  moreSummary?: string;
+  /** A few short lines shown on the list card. With these, `more` is the full list, folded under them. */
+  moreShort?: readonly string[];
+  /** What opens the folded full list, when there are short lines. */
+  moreAllLabel?: string;
 };
 export type WhatsNewCardKind = "hero" | "highlights" | "more";
 
@@ -227,6 +235,91 @@ const WHATS_NEW_MORE_1019: string[] = [
   "When a restore includes a bot's email address, you choose Keep or Remove, and you can review the choice in Settings. Deleting a bot names its email address, and you type the bot's name to confirm.",
 ];
 
+/** 1.0.26, the first page since 1.0.19: every change from 1.0.20 to 1.0.26, newest first, each line naming
+ *  its release (release-notes/1.0.20.md to 1.0.26.md). Folded under WHATS_NEW_SHORT_1026 on the list card. */
+const WHATS_NEW_MORE_1026: string[] = [
+  "1.0.26: Open a project on one page and choose New thread to start a new chat right from it.",
+  "1.0.26: Turn on Suggest next steps for tappable next steps under a bot's reply.",
+  "1.0.26: Drop files onto a chat or into a project's Files, Sources or Memory. Drop folders into a project's Sources.",
+  "1.0.26: Turn off Ask before every change to let supported bots edit files in the project's trusted folders without asking each time.",
+  "1.0.26: Some goals were paused by the update. Open the project and press Resume to carry on.",
+  "1.0.26: On a Mac, see when a bot needs you in the notch pill, edge dock or a pinned bot bubble.",
+  "1.0.26: The Browser tab lets you watch each bot browse and choose how it browses. Change browser access in the bot's Access settings.",
+  "1.0.26: In a new chat, a bot can build on what it told you in the last one.",
+  "1.0.26: When a reply can't start, the chat tells you why and offers Retry when you can try again.",
+  "1.0.26: If Murage's server stops, the notice shows where its log is on your computer and offers a button to open it.",
+  "1.0.26: If Murage can't start, the startup screen gives you a next step, such as freeing disk space or retrying startup.",
+  "1.0.26: When you're offline, Murage keeps your Cloud link and offers Try again.",
+  "1.0.26: At the computer limit, remove an old computer from the new one and carry on.",
+  "1.0.26: In a room, a bot can ask another bot it has access to.",
+  "1.0.26: When Claude or another engine needs you to sign in again, Murage asks you to sign in.",
+  "1.0.26: Claude bots can edit files in a project's trusted folders without asking each time when Ask before every change is off.",
+  "1.0.26: On Mac and Linux, an active Claude chat can use the engine that's already running, so the next reply starts sooner.",
+  "1.0.26: When Claude's saved session is gone, the next message starts a fresh one and the chat carries on.",
+  "1.0.26: Turn on phone access to connect to this computer from your phone.",
+  "1.0.26: Searches for yesterday or last week, voice calls and pinned notes use your chosen time zone.",
+  "1.0.26: The routine calendar saves schedules in your chosen time zone and shows them in your computer's time zone.",
+  "1.0.26: When your laptop sleeps during a routine, the time asleep doesn't count against the routine's time limit.",
+  "1.0.26: Project folders on a network share get previews and working links.",
+  "1.0.26: On Windows, Murage starts the Local VM when a bot needs it after a restart.",
+  "1.0.26: On Linux, Sign in in terminal also opens Ptyxis and GNOME Console.",
+  "1.0.26: On Linux, reopen Murage after reconnecting your data drive. Scheduled backups can resume after Murage recognizes the reconnected data drive.",
+  "1.0.26: On Mac and Linux, if Murage closes unexpectedly with a message waiting in a chat, restarting your computer can let that message go through. On Windows, that message still waits after a restart, as in 1.0.25.",
+  "1.0.26: Delete a file from Files and keep its conversation.",
+  "1.0.26: Clear a saved Telegram, Slack or Discord token or your ElevenLabs voice key in Settings.",
+  "1.0.26: Read your past chats even before you set up an engine.",
+  "1.0.26: Send again and Run again appear when you can retry. Murage can disable a retry to avoid duplicate work.",
+  "1.0.26: The remote control notice shows when it needs you, and you can dismiss it.",
+  "1.0.26: With email sending enabled, an eligible email you ask your bot to send directly can go to a new address without waiting for approval. After sending, Activity shows that the address was outside your trusted list. Attachment, length and address checks still apply.",
+  "1.0.26: Settings tips for the data folder, phone tools and voice calls point to the controls you need.",
+  "1.0.26: A Cloud home key works even when your computer's clock is a few minutes off.",
+  "1.0.26: Removes provider keys that an earlier version could leave in its saved copy of your shell environment.",
+  "1.0.25: OpenAI-compatible engines are ready as soon as their Models connection has a key, and model aliases are selectable.",
+  "1.0.25: One tap pauses control from your connected chat apps, and the pause holds across a restart.",
+  "1.0.25: Type /delete in a bot's chat to delete that bot after you confirm its name.",
+  "1.0.25: On Windows, the update window shows a percentage that climbs as the update downloads.",
+  "1.0.24: When memory is on, a bot can bring relevant details from earlier chats into a new one.",
+  "1.0.24: Correct a saved fact in Memory so the bot can use the updated detail.",
+  "1.0.24: On a new install, bots you create start on Automatic if you leave the level at its default. The composer explains Automatic, and updates keep your existing bot levels.",
+  "1.0.24: When a bot you own cannot reach its memory, it still answers you.",
+  "1.0.23: Claude, Codex and Fuigo can reuse a running engine for recently active bots on supported platforms.",
+  "1.0.23: Add a skill or an MCP connection with a guided flow. An MCP connection can be saved disabled and checked before it is turned on.",
+  "1.0.23: Send a voice note to a bot, and run /compact on a Codex bot to trim a long conversation.",
+  "1.0.23: Models you add to a Flux account show by name in the picker.",
+  "1.0.22: People in a shared chat can see a notice when Murage withholds private text or a whole reply.",
+  "1.0.22: In your own chat, a bot can keep using its tools while Murage checks memory.",
+  "1.0.21: Send pictures in any chat, to Claude or Codex, with or without a project.",
+  "1.0.21: Run two Fuigo bots at once on Windows.",
+  "1.0.21: Online MCP servers you add, like Metricool, connect in your chats.",
+  "1.0.21: A message that did not land appears as a card, and Retry sends it again.",
+  "1.0.20: A bot can keep answering when its browser is unavailable. In your Chrome, each bot can work in its own tab.",
+  "1.0.20: In your own chat, a reply can finish through ordinary memory changes. Murage can remove withdrawn details before delivery.",
+  "1.0.20: Reconnect connected apps from one line that lists each app that needs you to sign in again.",
+  "1.0.20: Notices in the corner of the window arrive one at a time, so they never cover your composer.",
+];
+
+/** The 1.0.26 tiles: six changes since 1.0.19 (MAIN-RULING r168 F1, the house layout). Each opens a real place in the app. */
+const WHATS_NEW_TILES_1026: WhatsNewTile[] = [
+  { action: "engines", art: "tile-speed", alt: "One calm ribbon of mint light running smoothly across a dark plane", dot: "bg-[var(--wn-dot-mint)]", title: "The next reply starts sooner", body: "Claude, Codex and Fuigo can reuse a running engine for recently active bots on supported platforms." },
+  { action: "skills", art: "tile-packs", alt: "A fan of blank violet glass panes", dot: "bg-[var(--wn-dot-violet)]", title: "Add skills and tools, step by step", body: "Add a skill or an MCP connection with a guided flow. An MCP connection can be saved disabled and checked before it is turned on." },
+  { action: "rooms", art: "tile-rooms", alt: "Three glowing orange glass pebbles sharing one pool of light", dot: "bg-[var(--wn-accent)]", title: "Bots ask each other", body: "In a room, a bot can ask another bot it has access to." },
+  { action: "needsYou", art: "tile-one-place", alt: "Thin threads of orange light gathering into one small glowing glass dish", dot: "bg-[var(--wn-dot-gold)]", title: "See when a bot needs you", body: "On a Mac, the notch pill, edge dock or a pinned bot bubble shows a bot waiting on you. Answer it in Needs you." },
+  { action: "health", art: "tile-longwork", alt: "One unbroken line of white light crossing a dark plain", dot: "bg-[var(--wn-ink)]", title: "A next step when something stops", body: "When a reply can't start, the chat tells you why and offers Retry when you can try again. If Murage can't start, the startup screen gives you a next step." },
+  { action: "gemini", art: "tile-gemini", alt: "Two mint spheres joined by a looping ribbon of light", dot: "bg-[var(--wn-dot-blue)]", title: "Your models, by name", body: "Models you add to a Flux account show by name in the picker. An OpenAI-compatible engine is ready as soon as its Models connection has a key." },
+];
+
+/** The few lines the 1.0.26 list card shows; the full list is folded under them. */
+const WHATS_NEW_SHORT_1026: string[] = [
+  "Open a project on one page and start a new thread from it",
+  "Drop files onto a chat, and files or folders into a project",
+  "Searches, voice calls and pinned notes use your chosen time zone",
+  "Turn on Suggest next steps in a bot's settings to get next steps under its replies",
+  "Send pictures in any chat, to Claude or Codex",
+  "Send a voice note to a bot",
+  "One tap pauses control from your connected chat apps",
+  "A message that did not land comes back as a card with Retry",
+];
+
 const PAGE_0161: WhatsNewPageContent = {
   hero: { art: "team-hero", alt: "A constellation of orange orbs of light, each joined to every other by fine threads", fit: "object-cover", title: "Your team, in step.", body: "Every bot in a room sees what its teammates said, on every engine. Images get saved looks and reference packs, and long work runs until it is done.", action: "teams", button: "Open Teams" },
   tiles: WHATS_NEW_TILES,
@@ -279,6 +372,17 @@ export const WHATS_NEW_PAGES: Readonly<Record<string, WhatsNewPageContent>> = {
     hero: { art: "tile-packs", alt: "A fan of blank violet glass panes", fit: SQUARE_HERO, title: "A Skills Library for every bot", body: "Murage 1.0.19 is out for Mac, Windows and Linux, with Fuigo 1.0.43, better retry handling in Flux, and a Skills Library of 2,247 skills. Open a skill to read its instructions and see its files, choose which bots use it, and save your own copy. Settings sit in one place with one search, and you choose how Murage reaches you.", action: "skills", button: "Open Skills" },
     tiles: [],
     more: WHATS_NEW_MORE_1019,
+  },
+  // 1.0.20 to 1.0.25 had no page of their own; 1.0.26's page covers them all (MAIN ruling, What's new since 1.0.19).
+  "1.0.26": {
+    hero: { art: "memory-hero", alt: "A slim glowing column of fine glass layers with one small orange orb leaning toward you", fit: "object-cover", title: "Chats that pick up where you left off", body: "In a new chat, a bot can build on what it told you in the last one. When memory is on, it can bring relevant details from earlier chats too, and you can correct a saved fact in Memory.", action: "memory", button: "Open Memory" },
+    tiles: WHATS_NEW_TILES_1026,
+    tilesTitle: "Highlights since 1.0.19",
+    more: WHATS_NEW_MORE_1026,
+    moreTitle: "And a few more",
+    moreSummary: "This is the first page since 1.0.19, so it covers 1.0.20 to 1.0.26. Here are a few more changes. Every change is listed below, and the release notes have the details.",
+    moreShort: WHATS_NEW_SHORT_1026,
+    moreAllLabel: "Every change since 1.0.19",
   },
 };
 

@@ -114,7 +114,7 @@ describe("NL-WIN-1018 D4: Windows pwsh, the owner's own clean No limits turn", (
     "bash build.sh",
     "bash -c './build.sh'", "bash ./b.sh; Remove-Item -Recurse C:\\", "cmd /c build.bat", "powershell -c ./build.sh",
     "bash ./.ssh/run.sh", "/bin/bash ./build.sh", "bash './build.sh'", "bash ./build.sh extra", "bash ./b.sh\nRemove-Item x",
-  ])("holds below No limits, runs at No limits unless it names a wipe: %s", (text) => {
+  ])("Full access runs it unless it names a wipe or a key, No limits runs it unless it names a wipe: %s", (text) => {
     // NOLIM 1.0.19 (Sean 2026-11-10): the owner's No limits turn runs what the reader cannot follow; only the wipe list (and the plainWipe
     // proxy, here the Remove-Item rows) stays a card. Full access still holds every spelling the D4 admission does not take.
     // MAIN RULING 2026-11-13 narrow-wipe (Sean), WIPE-NARROW.md section 1:
@@ -123,10 +123,19 @@ describe("NL-WIN-1018 D4: Windows pwsh, the owner's own clean No limits turn", (
     const noLimits = verdict(NO_LIMITS, text);
     expectNoLimitsOwnerOutcome(noLimits, text, wipeRule, text);
     if (wipeRule) expect(noLimits.rule, text).toBe(wipeRule);
-    const held = verdict(FULL, text);
-    expect(held.approve, `${text} at Full access`).toBeNull();
-    expect(held.source, text).toBe("always-ask");
-    expect(held.rule, text).toBe("unreadable");
+    // MAIN-RULING :33467(c) 2026-12-16 (TIER A; Sean 11-26 Full access + 11-12 "No limits = wipe check only"): at Full access the wipe and
+    // Remove-Item rows still card, the key row (.ssh) stays held by the key guard, and every ordinary row runs (q1026-train7fix CLASSIFY.md)
+    const atFull = verdict(FULL, text);
+    if (text === "bash ./.ssh/run.sh") {
+      expect(atFull.approve, `${text} at Full access`).toBeNull();
+      expect(atFull.source, text).toBe("sensitive-guard");
+    } else if (/Remove-Item/.test(text)) {
+      expect(atFull.approve, `${text} at Full access`).toBeNull();
+      expect(atFull.source, text).toBe("always-ask");
+      expect(atFull.rule, text).toBe("unreadable");
+    } else {
+      expect(atFull, `${text} at Full access`).toMatchObject({ approve: "auto-approved Bash (full access)", source: "full-access" });
+    }
   });
   it("a script on a deny-ruled path keeps the deny card (a link under the folder to a system folder)", () => {
     symlinkSync("/etc", join(dir, "etc-link"));
@@ -145,11 +154,16 @@ describe("NL-WIN-1018 D4: Windows pwsh, the owner's own clean No limits turn", (
   // unattended, automated, channel-owner facts that conflict with an owner origin) keeps the card.
   it.each<[string, object]>([
     ["no proof", { ownerStarted: false, fullAccessOrigin: undefined }],
-    ["origin other", { fullAccessOrigin: "other" }], ["unattended", { unattended: true }], ["automated", { automated: true }],
-    ["channelOwner", { channelOwner: true }],
+    ["origin other", { fullAccessOrigin: "other" }], ["channelOwner", { channelOwner: true }],
   ])("the same bash ./build.sh cards on a %s", (_name, extra) => {
     const found = verdict(NO_LIMITS, text0, extra);
     expect(found.approve).toBeNull();
+  });
+  // q1026-nolimcard (Sean 2026-11-12, MAIN-RULING ADMIT :32903/:33043, auto-approve.ts:2639-2640): at No limits the owner's stored turn marked
+  // unattended or automated is the owner's work and is wipe-only: the same bash ./build.sh runs, a wipe still cards
+  it.each<[string, object]>([["unattended", { unattended: true }], ["automated", { automated: true }]])("the same bash ./build.sh runs on a %s owner turn and a wipe still cards", (_name, extra) => {
+    expect(verdict(NO_LIMITS, text0, extra).approve).toBe("auto-approved Bash (no limits)");
+    expect(verdict(NO_LIMITS, "rm -rf ~", extra).approve).toBeNull();
   });
   // the marks and the cut or missing input are not read at No limits: the owner's work runs
   it.each<[string, object]>([
@@ -191,9 +205,14 @@ describe("NL-WIN-1018 D4: Windows pwsh, the owner's own clean No limits turn", (
       expect(known(text, extra).approve, text).toBeTruthy();
     }
   });
-  it("a missing script, and no cwd, card below No limits and run at the owner's No limits turn (an unreadable text is not a wipe)", () => {
-    expect(verdict(FULL, "bash ./nothere.sh").approve).toBeNull();
-    expect(verdict(FULL, text0, { commandCwd: undefined, workFolder: undefined }).approve).toBeNull();
+  it("a missing script, and no cwd, run at Full access and at the owner's No limits turn (an unreadable text is not a wipe; MAIN-RULING :33467(c))", () => {
+    // n4:6903/:6987 (97684216ef): Auto and Ask still card an unreadable non-wipe text; only Full access and No limits run it
+    for (const bot of [AUTO, ASK]) {
+      expect(verdict(bot, "bash ./nothere.sh").approve, JSON.stringify(bot)).toBeNull();
+      expect(verdict(bot, text0, { commandCwd: undefined, workFolder: undefined }).approve, JSON.stringify(bot)).toBeNull();
+    }
+    expect(verdict(FULL, "bash ./nothere.sh").approve).toBeTruthy();
+    expect(verdict(FULL, text0, { commandCwd: undefined, workFolder: undefined }).approve).toBeTruthy();
     expect(verdict(NO_LIMITS, "bash ./nothere.sh").approve).toBeTruthy();
     expect(verdict(NO_LIMITS, text0, { commandCwd: undefined, workFolder: undefined }).approve).toBeTruthy();
   });

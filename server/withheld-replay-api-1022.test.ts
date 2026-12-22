@@ -16,13 +16,15 @@
 // What it does not: on this fixture the owner's own turn still reads recall=full with the windows open (its lines postdate nothing the
 // window covers), so the turn-level fields are a regression guard here; window -> "left out" note is fence-pending-turn-api.test.ts T3.
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
+import type { VerificationServer } from "../scripts/control-murage.ts";
 import { LEFT_OUT_NOTE } from "./memory/fence-recovery.ts";
+import { PENDING_ALL_THREADS } from "./memory/lineage-types.ts";
 import { REPLY_WITHHELD } from "./owner-display.ts";
+import { launchMemoryVerificationServer, waitForMemoryFixtureWindow } from "./testing/memory-verification-fixture.ts";
 import { POWER_BLOCK_UNWRAP_SOURCE } from "./testing/power-block-test.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
@@ -84,18 +86,24 @@ describe("1.0.22 deep withheld, real path: the field log sequence replayed", () 
   beforeAll(async () => {
     chmodSync(FAKE_CLAUDE, 0o755);
     const claude = (replies: unknown) => ({ driver: "claudeAgent", displayName: "Claude fixture", config: { cli: FAKE_CLAUDE }, environment: { FAKE_CLAUDE_TEXT_ONLY: "1", FAKE_CLAUDE_REPLIES: JSON.stringify(replies) } });
-    const instances = { plain: claude([HARMLESS]), keyonly: claude([[`${HARMLESS} ${KEY_LINE}`]]) };
+    const instances = { plain: claude([HARMLESS, HARMLESS]), keyonly: claude([[`${HARMLESS} ${KEY_LINE}`]]) };
     // The field trigger, in the server process: a memory worker slice (io-budget source "memory-worker") wakes the runner (every commit
-    // does: revoke-commit.ts and the commit bus call wakeIfStarted) and its slice is deferred (ioBudget.deferCurrentSlice: in production
-    // the connection sets it when a background slice is refused a write inside a transaction, io-budget.ts afterWrite; a spent
-    // background minute refuses through refusalRetry without it. This fixture's minute has room, so the fixture names the deferral).
+    // does: revoke-commit.ts and the commit bus call wakeIfStarted). The slice's deferral (ioBudget.deferCurrentSlice) was deleted with
+    // the helper pacing (q1025-nopace), so the wake from inside the worker slice is the whole trigger.
     // In the same step a revoke of a line of ANOTHER chat commits. The wake's microtask and the runner's deadline timer keep the
     // slice's store. Every module is the server's own instance; the stand-in is the slice's state, never the runner or the gate.
-    fixture = await launchVerificationServer(process.env, undefined, { readyTimeoutMs: 60_000, instrumentationSource: `${POWER_BLOCK_UNWRAP_SOURCE}
+    fixture = await launchMemoryVerificationServer(process.env, undefined, {
+      readyTimeoutMs: 60_000,
+      env: { MURAGE_MEMORY_MODEL_DIR: resolve(process.env.MURAGE_MEMORY_MODEL_DIR ?? ".planning/memory-evidence/model") },
+      instrumentationSource: `
+      ${POWER_BLOCK_UNWRAP_SOURCE}
       const fs=await import('node:fs'); const path=await import('node:path');
       const file=path.join(process.env.MURAGE_DATA_DIR,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
       Object.assign(cfg.instances, ${JSON.stringify(instances)});
       fs.writeFileSync(file,JSON.stringify(cfg));
+      const {MemoryWorkerController}=await import(${importUrl("server/memory/worker-controller.ts")});
+      const runtimeStatus=MemoryWorkerController.prototype.status;
+      MemoryWorkerController.prototype.status=function(){return {...runtimeStatus.call(this), modelWarm:this.modelWarm};};
       const gate=path.join(process.env.MURAGE_DATA_DIR,'deep1022-background-revoke');
       const watch=setInterval(async()=>{
         if(!fs.existsSync(gate))return;
@@ -108,11 +116,14 @@ describe("1.0.22 deep withheld, real path: the field log sequence replayed", () 
           // the runner has ended whatever the first turn queued (a runner already ticking keeps the store it was started in)
           await memoryRevocationIdle();
           // one synchronous step: the worker slice's commit wake is queued first (its microtask keeps the slice's store), then the revoke commits
-          ioBudget.withSource('memory-worker',()=>{wakeIfStarted();ioBudget.deferCurrentSlice();});
+          ioBudget.withSource('memory-worker',()=>{wakeIfStarted();});
           const db=database();
           db.exec('BEGIN IMMEDIATE');
-          try{commitRevoke(db,{kind:'line',threadId:'deep1022-another-chat',messageIds:['deep1022-line'],cause:'forget'},{inline:false});db.exec('COMMIT');}
+          let revokeId;
+          try{revokeId=commitRevoke(db,{kind:'line',threadId:'deep1022-another-chat',messageIds:['deep1022-line'],cause:'forget'},{inline:false});db.exec('COMMIT');}
           catch(error){db.exec('ROLLBACK');throw error;}
+          const pending=db.prepare('SELECT 1 FROM memory_deny_pending WHERE revoke_id=? AND thread_id=?').get(revokeId, ${JSON.stringify(PENDING_ALL_THREADS)});
+          fs.writeFileSync(gate+'.pending', String(!!pending));
           fs.writeFileSync(gate+'.done','ok');
         }catch(error){fs.writeFileSync(gate+'.done','failed: '+String(error&&error.stack||error));}
       },100);
@@ -126,12 +137,19 @@ describe("1.0.22 deep withheld, real path: the field log sequence replayed", () 
   it("W-REPLAY a revoke in another chat, woken from a background slice, holds neither a chat with history nor a brand-new chat: the runner walks it, both owner turns get full recall and no left-out note", async () => {
     // the owner's chat as it was before the revoke: one turn, so its engine session and its lines predate the revoke's commit
     const chat = await newChat("Chat with history", "plain");
+    await waitForMemoryFixtureWindow();
+    expect((await api("POST", "/api/memory/action", { action: "configure", mode: "active" })).status).toBe(200);
+    expect(await poll(async () => {
+      const { model, runtime } = (await api("GET", "/api/memory/status")).body;
+      return runtime?.ready && runtime.modelWarm && model?.state === "ready" ? true : null;
+    }, 25_000), "the pinned model is ready in the memory helper").toBe(true);
     const first = await ownerTurn(chat, 1);
     expect(first.ended, diag(first.read)).toBe(true);
-    expect(dispatchLines(first.log)).toEqual(["turn dispatch recall=full"]);
+    expect(dispatchLines(first.log), first.log.split("\n").filter(line => line.includes("turn dispatch recall=") || line.includes("[memory] recall")).join("\n")).toEqual(["turn dispatch recall=full"]);
     const gate = join(fixture.info.dataDir, "deep1022-background-revoke");
     writeFileSync(gate, "go");
     expect(await poll(() => existsSync(`${gate}.done`) ? readFileSync(`${gate}.done`, "utf8") : null, 20_000)).toBe("ok");
+    expect(readFileSync(`${gate}.pending`, "utf8"), "the committed revoke opened the all-chat window").toBe("true");
     // the runner's part: with nothing else wrong it walks the revoke in well under a second; fifteen seconds of its retries on base
     await poll(() => openWindows() === 0 ? true : null, 15_000);
     const windowsBeforeTurn = openWindows();
@@ -157,6 +175,7 @@ describe("1.0.22 deep withheld, real path: the field log sequence replayed", () 
   it("W-SECRET-CONTROL a reply that itself holds a credential is still redacted or held back for the owner, in the read and in the store", async () => {
     const { read, stored, ended } = await freshChatTurn("A reply with a credential", "keyonly", 1);
     expect(ended, diag(read)).toBe(true);
+    // q1026-basemerge (MAIN-RULING :17923 (5): redactbuild MINUS S1): masked or held back in the owner's read and in the store, as 1.0.25
     const all = [...read, ...stored].map(shown).join("\n");
     expect(all).not.toContain(FIXTURE_VALUE);
     const reply = String(engineReplies(read).at(-1)?.text ?? "");

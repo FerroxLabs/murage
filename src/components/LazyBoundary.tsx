@@ -8,12 +8,13 @@
 // phone, a flaky network while opening Settings twice. This keeps it to the
 // panel: "Couldn't open this. Tap to retry.".
 //
-// "Tap to retry" reloads the whole page. A fresh React.lazy is not enough:
+// Panels normally reload on "Tap to retry". A fresh React.lazy is not enough:
 // Chromium caches a failed dynamic import() in the module map, so the same
 // URL rejects again without touching the network (phone verification f5,
 // Chromium 143). Only a new document gets a new module map. The reload is
 // direct, not through chunk-reload.ts, so that module's once-a-minute guard
-// (meant for automatic reloads) never blocks a person who asked.
+// (meant for automatic reloads) never blocks a person who asked. Chat cards
+// preload their bytes without caching a failed import and can retry in place.
 //
 // `retryableLazy` still swaps in a fresh lazy when a load fails, which lets a
 // browser that does not cache the failure open the panel again after Close.
@@ -25,6 +26,7 @@
 // panel with its own words, "Try again" re-renders only the panel, and
 // nothing reloads.
 import { Component, lazy, useRef, type ComponentProps, type ComponentType, type ReactNode } from "react";
+import { readOnline } from "@/lib/first-run";
 import { useLayerContainer } from "./LayerSlot";
 import { LayerSurface } from "./LayerSurface";
 
@@ -103,6 +105,7 @@ export class LazyBoundary extends Component<
     closeLabel?: string;
     /** Test seam; the page reload by default. */
     reload?: () => void;
+    retryInPlace?: boolean;
   },
   { failed: boolean; broken: boolean }
 > {
@@ -121,9 +124,32 @@ export class LazyBoundary extends Component<
     // Swap in a fresh import now, not on the tap: a panel closed and opened
     // again later starts clean too, instead of replaying the old rejection.
     this.props.onRetry();
+    if (typeof window !== "undefined") {
+      window.addEventListener("online", this.refreshRetry);
+      window.addEventListener("offline", this.refreshRetry);
+    }
+  }
+
+  refreshRetry = () => this.forceUpdate();
+
+  componentWillUnmount() {
+    this.stopWatchingRetry();
+  }
+
+  stopWatchingRetry() {
+    if (typeof window !== "undefined") {
+      window.removeEventListener("online", this.refreshRetry);
+      window.removeEventListener("offline", this.refreshRetry);
+    }
   }
 
   retry = () => {
+    if (!readOnline()) return;
+    if (this.props.retryInPlace) {
+      this.stopWatchingRetry();
+      this.setState({ failed: false });
+      return;
+    }
     (this.props.reload ?? (() => window.location.reload()))();
   };
 
@@ -139,8 +165,9 @@ export class LazyBoundary extends Component<
     const button = (
       <button
         type="button"
+        disabled={!readOnline()}
         onClick={this.retry}
-        className="min-h-11 rounded-xl border border-hairline/50 bg-card px-4 text-[13px] text-ink shadow-xl hover:bg-raised"
+        className="min-h-11 rounded-xl border border-hairline/50 bg-card px-4 text-[13px] text-ink shadow-xl hover:bg-raised disabled:opacity-50"
       >
         {retryLabel ?? LAZY_RETRY_TEXT}
       </button>

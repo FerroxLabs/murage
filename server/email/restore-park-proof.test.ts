@@ -15,14 +15,14 @@ import { EmailRuntime } from "./runtime.ts";
 import { prepareRestoredEmail } from "./restore.ts";
 import { emailOwnerRoute, type OwnerRouteAnswer, type OwnerRouteDeps } from "./owner-routes.ts";
 import { createParkPort } from "./park-port.ts";
-import { ownerRouteLine, EMAIL_OWNER_PROOF_THREAD, type EmailOwnerRow } from "../../shared/email-copy.ts";
+import { ownerRouteLine, EMAIL_OWNER_COPY, EMAIL_OWNER_PROOF_THREAD, type EmailOwnerRow } from "../../shared/email-copy.ts";
 import { FakeFlux, fluxError } from "../testing/fake-flux-email.ts";
 import type { BotRecord } from "../store.ts";
 
 const CAPS = { object: "email.capabilities", enabled: true, available: true, account_state: "active", terms_version: "v1", limits: {} };
 const binding = { botId: "b1", inboxId: "ibx_1", address: "juniper@murage.email", username: "juniper", displayName: "Juniper", emailKeyRef: "key_old", fluxAccountId: null, step: null, opId: "op1", opStartedAt: null, policy: "auto", failure: null, updatedAt: 0 };
 let fake: FakeFlux, db: DatabaseSync, runtime: EmailRuntime, clock: number;
-let botExists = true, inboxList: unknown[] = [];
+let botExists = true, inboxList: unknown[] = [], fluxDown = false;
 let checkDir: string, restoreJob: RestoreJobStore;
 const pendingCheck = () => writeFileSync(join(checkDir, "restore-check.json"), JSON.stringify({ version: 1, jobId: "proof-blind-restore" }));
 let proofs: Array<{ threadId: string; requestId: string; card: { tool: string; title: string; subtitle: string } }>;
@@ -73,14 +73,14 @@ const settle = async () => { for (let i = 0; i < 20; i += 1) await new Promise(r
 const dumpParks = () => JSON.stringify(db.prepare("SELECT * FROM email_parks ORDER BY bot_id").all());
 
 beforeEach(() => {
-  clock = 1_800_000_000_000; fake = new FakeFlux(); db = new DatabaseSync(":memory:"); botExists = true; inboxList = [];
+  clock = 1_800_000_000_000; fake = new FakeFlux(); db = new DatabaseSync(":memory:"); botExists = true; inboxList = []; fluxDown = false;
   checkDir = mkdtempSync(join(tmpdir(), "murage-restore-proof-"));
   restoreJob = new RestoreJobStore({ dir: checkDir, isLocalArchive: () => false, captureCarry: () => ({}) }); proofs = []; proofAnswer = null;
   fake.always("GET", /^\/v1\/email\/capabilities$/, { status: 200, body: CAPS });
   fake.always("GET", /^\/v1\/email\/settings$/, { status: 200, body: { limits: {} } });
   fake.always("GET", /^\/v1\/email\/inboxes$/, () => ({ status: 200, body: { data: inboxList } }));
   let inboxState = "closing";
-  fake.always("GET", /\/inboxes\/ibx_1$/, () => ({ status: 200, body: { id: "ibx_1", state: inboxState } }));
+  fake.always("GET", /\/inboxes\/ibx_1$/, () => (fluxDown ? "reset" : { status: 200, body: { id: "ibx_1", state: inboxState } }));
   fake.always("POST", /\/inboxes\/ibx_1\/restore$/, () => { inboxState = "active"; return { status: 200, body: { id: "ibx_1", state: inboxState } }; });
 });
 afterEach(() => { runtime?.stop(); db.close(); removeTempDirSync(checkDir); });
@@ -252,6 +252,51 @@ describe("PROOF 6: try_again_now on a bot row", () => {
   });
 });
 
+describe("PROOF 6b: a parked Remove while Flux cannot be reached (q1026-faults4, restore-park-a3)", () => {
+  it("6b the owner's Remove is taken but nothing is claimed removed: the row reads Removing; once Flux answers, the tick's DELETE goes through once and a later tick sends none", async () => {
+    fluxDown = true; // Flux cannot be reached since the restored home started
+    await restored("removing");
+    fake.always("DELETE", /\/inboxes\/ibx_1$/, () => (fluxDown ? "reset" : { status: 202, body: { id: "ibx_1", state: "closing" } }));
+    const { act, body } = action(await rowsOf(), r => r.botId === "b1" && r.section === "bot", "remove");
+    expect(act.path).toBe("/api/email/bots/b1/remove");
+    const answer = await call("POST", act.path, body);
+    expect(answer?.status).toBe(200);
+    expect(inboxDeletes()).toHaveLength(1); // tried at once; Flux did not answer
+    expect(parkOf()?.state).toBe("remove_authorized");
+    expect(svc().store.getBinding("b1")?.state).toBe("removing");
+    const rows = (answer!.body as { rows: EmailOwnerRow[] }).rows.filter(r => r.botId === "b1");
+    expect(rows.map(r => [r.section, r.line])).toContainEqual(["removing", EMAIL_OWNER_COPY.removingLine("juniper@murage.email")]);
+    fluxDown = false;
+    await svc().bindings.resumeRemovals(); // the runtime tick step (runtime.ts tick: resumeRemovals)
+    expect(inboxDeletes()).toHaveLength(2);
+    expect(svc().store.getBinding("b1")?.state).toBe("remove_requested");
+    await svc().bindings.resumeRemovals();
+    expect(inboxDeletes()).toHaveLength(2);
+  });
+});
+
+describe("PROOF 6c: a parked Remove ends the bot's open sends at once (q1026-faults4, restore-park-a3)", () => {
+  it("6c the restored send the owner had released is withdrawn (inbox_removed) by the Remove; when Flux answers again the send tick makes 0 send calls", async () => {
+    fluxDown = true; // as 6b: the Remove's DELETE cannot reach Flux, so the address is still live when Flux comes back
+    await restored("removing");
+    const sendId = "send-restored-1";
+    const payload = { subject: "s", text: "words", to: ["a@x.test"], cc: [], replyTo: null };
+    const store = svc().store;
+    store.insertSend({ sendId, botId: "b1", generation: 1, threadId: "t-b1", inboxId: "ibx_1", kind: "send", replyMessageId: null, payloadHash: "h-restored",
+      summary: { to: ["a@x.test"], cc: [], subject: "s", textLength: 5, attachments: [], replySource: null }, idemSuffix: 1, state: "prepared", code: null, why: null,
+      stopRequested: false, ownerSent: true, replaces: null, receipt: { sendId, payloadHash: "h-restored", revision: 1, at: clock, device: "desktop", used: false }, revision: 1, attempts: [], heldIds: [], approvalId: null, messageId: null,
+      reconcileStep: 0, dueAt: null, createdAt: clock, updatedAt: clock, dispatchedAt: null, settledAt: null, deliveryNote: null } as never);
+    store.putPayload(sendId, [{ part: 0, name: null, contentType: "application/json", size: 0, sha256: "0".repeat(64), data: new TextEncoder().encode(JSON.stringify(payload)) }] as never);
+    fake.always("DELETE", /\/inboxes\/ibx_1$/, () => (fluxDown ? "reset" : { status: 202, body: { id: "ibx_1", state: "closing" } }));
+    fake.always("POST", /\/inboxes\/ibx_1\/messages$/, { status: 200, body: { id: "msg_1", message_id: "msg_1", status: "sent" } });
+    const { act, body } = action(await rowsOf(), r => r.botId === "b1" && r.section === "bot", "remove");
+    expect((await call("POST", act.path, body))?.status).toBe(200);
+    fluxDown = false;
+    await svc().send.tick(); // the runtime tick runs the send tick first, then the removal resumer
+    expect({ sends: fake.calls("POST", /\/inboxes\/ibx_1\/messages$/).length, state: store.getSend(sendId)?.state, code: store.getSend(sendId)?.code }).toEqual({ sends: 0, state: "withdrawn", code: "inbox_removed" });
+  });
+});
+
 describe("PROOF 7: DELETE /api/bots/:id with and without emailConfirm (store hook layer; the route's own lines are diffed by run-proof.sh)", () => {
   const removeScript = () => { fake.on("DELETE", /\/inboxes\/ibx_1$/, fluxError(404, "inbox_not_found")); fake.on("DELETE", /bot-keys\/key_old$/, { status: 204 }); };
   it("7a with the confirmation the owner saw: exactly 1 inbox DELETE, 1 revoke, park gone", async () => {
@@ -282,5 +327,30 @@ describe("PROOF 7: DELETE /api/bots/:id with and without emailConfirm (store hoo
     for (const bad of ["garbage", view]) { runtime.deletionHooks().commit("b1", bad); await settle(); }
     expect(dumpParks()).toBe(before);
     expect(inboxDeletes()).toHaveLength(0);
+  });
+  it("7d (q1026-faults4, FABLE :36491 NOTE) the confirmed Delete of a bot with a parked address withdraws its open sends (bot_deleted) at once; when Flux answers again the send tick makes 0 send calls", async () => {
+    fluxDown = true; // as 6c: the Delete's inbox DELETE cannot reach Flux, so the address is still live when Flux comes back
+    await restored("removing");
+    const sendId = "send-restored-7d";
+    const payload = { subject: "s", text: "words", to: ["a@x.test"], cc: [], replyTo: null };
+    const store = svc().store;
+    store.insertSend({ sendId, botId: "b1", generation: 1, threadId: "t-b1", inboxId: "ibx_1", kind: "send", replyMessageId: null, payloadHash: "h-restored",
+      summary: { to: ["a@x.test"], cc: [], subject: "s", textLength: 5, attachments: [], replySource: null }, idemSuffix: 1, state: "prepared", code: null, why: null,
+      stopRequested: false, ownerSent: true, replaces: null, receipt: { sendId, payloadHash: "h-restored", revision: 1, at: clock, device: "desktop", used: false }, revision: 1, attempts: [], heldIds: [], approvalId: null, messageId: null,
+      reconcileStep: 0, dueAt: null, createdAt: clock, updatedAt: clock, dispatchedAt: null, settledAt: null, deliveryNote: null } as never);
+    store.putPayload(sendId, [{ part: 0, name: null, contentType: "application/json", size: 0, sha256: "0".repeat(64), data: new TextEncoder().encode(JSON.stringify(payload)) }] as never);
+    fake.always("DELETE", /\/inboxes\/ibx_1$/, () => (fluxDown ? "reset" : { status: 202, body: { id: "ibx_1", state: "closing" } }));
+    fake.always("DELETE", /bot-keys\/key_old$/, { status: 204 });
+    fake.always("POST", /\/inboxes\/ibx_1\/messages$/, { status: 200, body: { id: "msg_1", message_id: "msg_1", status: "sent" } });
+    const preview = runtime.deletionPreviewEmail("b1")!;
+    expect(preview.address).toBe("juniper@murage.email");
+    // store.deleteBot (store.ts:5223) as DELETE /api/bots/:id runs it: the proof transaction records the intent, the bot leaves, then commit with the owner's confirmation
+    runtime.deletionHooks().record("b1");
+    botExists = false;
+    runtime.deletionHooks().commit("b1", preview.confirm!);
+    expect(parkOf()?.state).toBe("remove_authorized");
+    fluxDown = false;
+    await svc().send.tick(); // the runtime tick runs the send tick first, then the removal resumer
+    expect({ sends: fake.calls("POST", /\/inboxes\/ibx_1\/messages$/).length, state: store.getSend(sendId)?.state, code: store.getSend(sendId)?.code }).toEqual({ sends: 0, state: "withdrawn", code: "bot_deleted" });
   });
 });

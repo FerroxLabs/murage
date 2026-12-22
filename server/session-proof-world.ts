@@ -2,10 +2,11 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { DatabaseSync } from 'node:sqlite';
-import { expect, onTestFailed } from 'vitest';
+import type { DatabaseSync } from "node:sqlite";
+import { openSqlite } from "./sqlite-open.ts";
+import * as vitest from 'vitest';
 import type { VerificationServer } from '../scripts/control-murage.ts';
-import { launchMemoryVerificationServer as launchVerificationServer, waitForMemoryFixtureWindow } from './testing/memory-verification-fixture.ts';
+import { launchMemoryVerificationServer as launchVerificationServer } from './testing/memory-verification-fixture.ts';
 import { POWER_BLOCK_UNWRAP_SOURCE } from './testing/power-block-test.ts';
 async function launchFixture(...args:Parameters<typeof launchVerificationServer>) {
  try{return await launchVerificationServer(...args);}
@@ -13,7 +14,8 @@ async function launchFixture(...args:Parameters<typeof launchVerificationServer>
 }
 
 
-export async function proofWorld(engine: 'claude' | 'acp' | 'fuigo', forceRecovery: 'none' | 'readiness' | 'checking' = 'none', extraSource = '') {
+export async function proofWorld(engine: 'claude' | 'acp' | 'fuigo', forceRecovery: 'none' | 'readiness' | 'checking' = 'none', extraSource = '',
+  { expect, onTestFailed }: Pick<vitest.TestContext, 'expect' | 'onTestFailed'> = vitest) {
   const url = (file: string) => JSON.stringify(pathToFileURL(join(process.cwd(), file)).href);
   const fixture: VerificationServer = await launchFixture(process.env, undefined, { dumpLog: true, instrumentationSource: `${POWER_BLOCK_UNWRAP_SOURCE}
 ${extraSource}
@@ -54,14 +56,13 @@ ${extraSource}
   };
   await login();
   const api = async (method: string, path: string, body?: unknown): Promise<any> => {
-    if (method === 'POST' && (path.includes('/messages') || path.startsWith('/fixture/seed-long?'))) await waitForMemoryFixtureWindow();
     const response = await fetch(fixture.info.url + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
     const result = await response.json();
     expect(response.ok, `${method} ${path}: ${JSON.stringify(result)}`).toBe(true);
     return result;
   };
-  const read = <T>(fn: (db: DatabaseSync) => T): T => { const db = new DatabaseSync(join(fixture.info.dataDir, 'messages.db'), { readOnly: true }); try { return fn(db); } finally { db.close(); } };
-  const write = (fn: (db: DatabaseSync) => void) => { const db = new DatabaseSync(join(fixture.info.dataDir, 'messages.db')); try { db.exec('PRAGMA busy_timeout=10000'); fn(db); } finally { db.close(); } };
+  const read = <T>(fn: (db: DatabaseSync) => T): T => { const db = openSqlite(join(fixture.info.dataDir, 'messages.db'), { readOnly: true }); try { return fn(db); } finally { db.close(); } };
+  const write = (fn: (db: DatabaseSync) => void) => { const db = openSqlite(join(fixture.info.dataDir, 'messages.db')); try { db.exec('PRAGMA busy_timeout=10000'); fn(db); } finally { db.close(); } };
   const log = () => readFileSync(fixture.info.logPath, 'utf8');
   const session = (thread: string) => read(db => String(db.prepare("SELECT native_session FROM memory_disclosures WHERE thread_id=? AND state='delivered' AND native_session IS NOT NULL ORDER BY rowid DESC LIMIT 1").get(thread)?.native_session ?? ''));
   const bot = async () => {
@@ -78,9 +79,6 @@ ${extraSource}
   };
   // MAIN RULING 1114-RECALL-S1-TYPED-AVAILABILITY: drive warm-keep's original owner send/capture sequence; recall readiness can remain held.
   const acceptedTurn = async (bot: { id: string; threadId: string }, text: string, capture: 'expected' | 'excluded' = 'expected') => {
-    // As in the real memory fixtures, begin outside the five-second admission closing guard.
-    const remaining = 60_000 - Date.now() % 60_000;
-    if (remaining <= 10_000) await new Promise(resolve => setTimeout(resolve, remaining + 1));
     const replies = async () => (await api('GET', `/api/threads/${bot.threadId}/messages?limit=100`)).messages.filter((m: any) => m.role === 'bot' && m.kind === 'text' && m.text).length;
     const before = await replies(), logStart = log().length;
     const captured = read(db => Number(db.prepare('SELECT count(*) AS n FROM memory_sources WHERE thread_id=?').get(bot.threadId)!.n));

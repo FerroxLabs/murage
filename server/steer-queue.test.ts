@@ -29,6 +29,7 @@ import {
   START_REQUEUE,
   type SteerStore,
 } from "./steer-queue.ts";
+import { runQueuedStart } from "./ask-turn-device.ts";
 import { sendStore, type SendRow } from "./send-store.ts";
 import type { BotRecord, Message } from "./store.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
@@ -353,6 +354,44 @@ describe("via rows drain alone", () => {
         expect(store.messages.filter((m) => m.role === "user").map((m) => m.text)).toEqual(["s1", "o2"]);
         expect(vi.getTimerCount()).toBe(0);
       } finally { vi.useRealTimers(); _resetQueuedStarts(); }
+    });
+
+    // MAIN-RULING q1025-int :14242 (DESIGN-Q13RESTART-1025 'queued start that fails'): the server's own start attempt (ask-turn-device.ts
+    // runQueuedStart, as index.ts passes it) fails for a reason of its own and RESOLVES "failed". Its row is settled failed with its line, as
+    // a rejected start is: never left started (on base it stayed started with its attempt open, and was later learned as stranded).
+    it("a start that resolves failed settles its row failed with its line, leaves no started row, and the line behind it drains", async () => {
+      const { store } = setupBot();
+      const prompts: string[] = [];
+      const run = (_b: string, _t: string, prompt: string) => {
+        prompts.push(prompt);
+        return prompt === "o1" ? runQueuedStart({ start: async () => { throw new Error("engine unavailable"); }, occupied: () => false, onFail: () => {} }) : undefined;
+      };
+      const o1 = accept("o1"); const o2 = accept("o2", { isolated: true });
+      drainSteeredMessages(store, run);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(sendStore.bySeq(o1.seq)?.status, "the failed start's row").toBe("failed");
+      expect(sendStore.bySeq(o1.seq)?.messageId).toBe(store.messages.find((m) => m.text === "o1")?.id);
+      expect(prompts).toEqual(["o1", "o2"]);
+      expect(sendStore.bySeq(o2.seq)?.status).toBe("started");
+    });
+
+    // ...but a row the close put back to waiting while that start was in flight (index.ts keepQueuedOwnerStarts -> requeueStarted) is the
+    // message the next start runs: the close's own refusal (app_closing) resolves "failed" and must not fail it (self-review High, r105).
+    it("a start that resolves failed after the close put its row back to waiting leaves the row queued with its line", async () => {
+      const { store } = setupBot();
+      let refuse!: () => void;
+      const run = () => runQueuedStart({ start: () => new Promise<void>((_resolve, reject) => { refuse = () => reject(Object.assign(new Error("closing"), { code: "app_closing" })); }), occupied: () => false, onFail: () => {} });
+      const o1 = accept("o1");
+      // as index.ts passes it: a closing server drains nothing (appClosing in the drain's busy check)
+      let closing = false;
+      drainSteeredMessages(store, run, () => closing);
+      const line = store.messages.find((m) => m.text === "o1")!;
+      expect(sendStore.bySeq(o1.seq)?.status).toBe("started");
+      closing = true;
+      sendStore.requeueStarted(o1.seq, line.id, "o1");
+      refuse();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(sendStore.bySeq(o1.seq)?.status, "the row the close kept").toBe("queued");
     });
 
     it("a start that settles in time still holds until then and drains right after, with no timer left behind", async () => {

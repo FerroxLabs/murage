@@ -1,6 +1,7 @@
 import { BrowserDisclosure } from './BrowserDisclosure';
 import { t } from '@/lib/i18n';
 import { BrowserPreflight } from './BrowserPreflight';
+import { ChromeStoreButton } from './ChromeStoreButton';
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { useEffect, useState } from "react";
 import { api, type Bot, type Message } from "@/state/store";
@@ -41,11 +42,11 @@ export function BrowserSetupCardView({ bot, subtitle, setup, profiles, profile, 
       {!setup.browserChoice&&<label className="flex flex-col gap-2">{t("browser.BrowserSetupCard.5")}<select className={control} value={browser} disabled={pending || !!unavailable} onChange={event=>onBrowser(event.target.value as Browser)}><option value="chrome">{t("browser.BrowserSetupCard.6")}</option><option value="edge">{t("browser.BrowserSetupCard.7")}</option><option value="brave">{t("browser.BrowserSetupCard.8")}</option></select></label>}
       <div className="flex flex-wrap gap-2"><button className={control} disabled={pending || !!unavailable} onClick={()=>onAct("accept")}>{setup.browserChoice?t('browser.useChrome'):t('browser.setUp')}</button><button className={control} disabled={pending} onClick={()=>onAct("decline")}>{t("browser.BrowserSetupCard.9")}</button></div>
     </>}
-    {setup.decision==='accepted'&&setup.selectedMode==='chrome-direct'&&!setup.resumed&&<><p>{t("browser.BrowserSetupCard.10")}</p><button className={control} disabled={pending} onClick={()=>onAct('continue')}>{t("browser.BrowserSetupCard.11")}</button></>}
+    {setup.decision==='accepted'&&setup.selectedMode==='chrome-direct'&&!setup.resumed&&<><button className={control} disabled={pending} onClick={()=>onAct('continue')}>{t("browser.BrowserSetupCard.11")}</button></>}
     {setup.decision==="accepted"&&setup.selectedMode!=='chrome-direct'&&!setup.resumed&&<>
       {anyConnected ? null : storeUrl ? <>
         <p>{t("browser.BrowserSetupCard.12")}</p>
-        <a className={`${control} text-center`} href={storeUrl} target="_blank" rel="noopener noreferrer">{t("browser.BrowserSetupCard.13")}</a>
+        <ChromeStoreButton botId={bot.id} browser={browser} storeUrl={storeUrl} className={`${control} text-center`} label={t("browser.BrowserSetupCard.13")} />
       </> : unavailable ? <p>{unavailable}</p> : extensionBuild === "development" ? <p>{t("browser.BrowserSetupCard.14")}</p> : <p>{t("browser.BrowserSetupCard.15")}</p>}
       <p className="text-ink-secondary">{t("browser.BrowserSetupCard.16")}</p>
       {remembered ? <p role="status">{rememberedConnected?t('browser.profileReady',{browser:rememberedName,name:bot.name}):t('browser.profileWaiting',{browser:rememberedName,name:bot.name})}</p>

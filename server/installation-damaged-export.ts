@@ -16,7 +16,7 @@ import { claimCopyScratch, removeCopy, SettleCopySpaceError, settleFtsCopy, swee
 // A damaged installation cannot take a consistent SQLite snapshot, so the
 // database and its sidecars are copied raw beside every name a backup would
 // restore (data-dir-inventory.ts, the one list of top-level names).
-const RECORDS = new Set([...DATA_DIR_RECORDS, "messages.db", "messages.db-wal", "messages.db-shm", "connected-app-ledger.db", "connected-app-ledger.db-wal", "connected-app-ledger.db-shm", "phone-calls.db", "phone-calls.db-wal", "phone-calls.db-shm", "phone-calls.db-journal"]);
+const RECORDS = new Set([...DATA_DIR_RECORDS, "messages.db", "messages.db-wal", "messages.db-shm", "connected-app-ledger.db", "connected-app-ledger.db-wal", "connected-app-ledger.db-shm", "phone-calls.db", "phone-calls.db-wal", "phone-calls.db-shm", "phone-calls.db-journal", "memcore.db", "memcore.db-wal", "memcore.db-shm", "memcore.db-journal", "memory-set-aside.db", "memory-set-aside.db-wal", "memory-set-aside.db-shm", "memory-set-aside.db-journal"]);
 const preserved = (name: string) => {
   if (RECORDS.has(name)) return true;
   const kind = classifyDataDirEntry(name)?.backup;

@@ -31,14 +31,16 @@ export function fillExtras(database: DatabaseSync, threadId: string): FillSink {
     row(row, key) {
       // rows come in rowid order, so the first row seen of a turn in a slice is its lowest
       if (typeof row.turn === "string" && row.turn !== "" && !turns.has(row.turn)) turns.set(row.turn, Number(row.mrow));
-      for (const cls of lineClassesOfFillRow(row)) lines.push(key, cls, Number(row.mrow));
+      let parsed: ReturnType<typeof rowToMessage> | undefined;
       if (row.body !== null) {
-        let parsed: { role?: unknown; text?: unknown; attachments?: unknown };
-        try { parsed = rowToMessage({ json: row.body }) as typeof parsed; } catch { return; }
+        try { parsed = rowToMessage({ json: row.body }); } catch { /* the text column still supplies the line */ }
+      }
+      for (const cls of lineClassesOfFillRow(row, parsed)) lines.push(key, cls, Number(row.mrow));
+      if (parsed) {
         for (const path of imagePathsOf(parsed)) image.run(threadId, path, row.id);
         // the families that live on text rows (a steer, a setup line, a routine run's prompt, a digest line) are filed here;
         // the older option cards were filed by the global pass
-        if (mayBeKeyed(parsed as never)) for (const { family, key: familyKey } of keyedCardsOf(parsed as never)) keyed.run(threadId, family, familyKey, row.id);
+        if (mayBeKeyed(parsed)) for (const { family, key: familyKey } of keyedCardsOf(parsed)) keyed.run(threadId, family, familyKey, row.id);
       }
     },
     flush() {

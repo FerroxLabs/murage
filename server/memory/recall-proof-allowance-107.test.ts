@@ -17,6 +17,7 @@ import { fixtureMemoryAccess as memoryAccess } from "../testing/recall-access-fi
 
 import { fixtureCatchUpRecentMemory as catchUpRecentMemory } from "../testing/recall-access-fixture.ts";
 import { recallHydrationLimitMs, searchMemory } from "./search.ts";
+import { RECALL_WAIT_MS } from "./recall-budget.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 
 beforeEach(() => { vi.spyOn(console, "warn").mockImplementation(() => {}); closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); });
@@ -59,8 +60,11 @@ it("F7 the bundle never shows a hit its own re-proof refused: with the proof all
   expect(held.recallPartial).toBe(true);
 });
 
-it("the search allowance's time is the search's own hydration limit: a turn's 1,000 ms, a tool's 3,500 ms", () => {
-  expect(recallHydrationLimitMs("turn")).toBe(1000);
-  expect(recallHydrationLimitMs("tool")).toBe(3500);
+// memremove-b R4 (MAIN-RULING simplify): one deadline for every search. FABLE d9e9c11bde H3: that one hydration limit ends 400 ms before
+// the turn stops waiting for its recall (RECALL_WAIT_MS 3,000), so it is 2,600 ms for a turn and a tool alike (was 1,000 / 3,500 ms).
+it("the search allowance's time is the search's own hydration limit: 2,600 ms for a turn and a tool alike, inside the turn's recall wait", () => {
+  expect(recallHydrationLimitMs("turn")).toBe(2600);
+  expect(recallHydrationLimitMs("tool")).toBe(2600);
+  expect(recallHydrationLimitMs("turn")).toBeLessThan(RECALL_WAIT_MS);
   expect(LineageAllowance.search(1000).scope).toBe("tool");
 });

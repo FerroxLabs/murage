@@ -4,7 +4,7 @@ import { readFileSync, readdirSync } from "node:fs";
 
 /** Host PIDs from the supervisor's /proc or bwrap's private status fd, never engine output. */
 export interface HostProcessIdentity { pid: number; start: string }
-interface HostProcess extends HostProcessIdentity { ppid: number; state: string }
+interface HostProcess extends HostProcessIdentity { ppid: number; pgid: number; sid: number; state: string }
 export const bwrapProcessDeps = {
   read: (path: string): string => readFileSync(path, "utf8"),
   tasks: (path: string): string[] => readdirSync(path),
@@ -17,8 +17,8 @@ function hostProcess(pid: number): HostProcess | null | undefined {
     const stat = bwrapProcessDeps.read(`/proc/${pid}/stat`);
     const end = stat.lastIndexOf(")");
     const fields = stat.slice(end + 2).trim().split(/\s+/);
-    if (end < 0 || !/^\d+$/.test(fields[19] ?? "") || !/^\d+$/.test(fields[1] ?? "")) return undefined;
-    return { pid, start: fields[19], ppid: Number(fields[1]), state: fields[0] };
+    if (end < 0 || !/^\d+$/.test(fields[19] ?? "") || !/^\d+$/.test(fields[1] ?? "") || !/^\d+$/.test(fields[2] ?? "") || !/^\d+$/.test(fields[3] ?? "")) return undefined;
+    return { pid, start: fields[19], ppid: Number(fields[1]), pgid: Number(fields[2]), sid: Number(fields[3]), state: fields[0] };
   } catch (error) {
     return ["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? "") ? null : undefined;
   }
@@ -94,4 +94,54 @@ export function resolveBwrapProcesses(wrapper: HostProcessIdentity): { init?: Ho
   const init = onlyChild(wrapper);
   if (!init) return {};
   return { init, engine: onlyChild(init) };
+}
+
+function hostProcesses(): HostProcess[] | null {
+  const found: HostProcess[] = [];
+  try {
+    for (const name of bwrapProcessDeps.tasks("/proc")) {
+      if (!/^\d+$/.test(name)) continue;
+      const process = hostProcess(Number(name));
+      if (process) found.push(process);
+    }
+  } catch { return null; }
+  return found;
+}
+
+/** GH08. A live engine owns its descendants, including servers in new sessions. Its original
+ * session also covers workers reparented before Stop. Neither requires a live group leader. */
+export function trackCliGroups(root: number, reaped: boolean, session: boolean, groups: Map<number, HostProcessIdentity[]>): boolean {
+  const all = hostProcesses();
+  if (!all) return session;
+  if (reaped && all.some(p => p.pid === root)) session = false;
+  const descendants = new Set<number>();
+  if (!reaped) {
+    const children = new Map<number, number[]>();
+    for (const p of all) children.set(p.ppid, [...children.get(p.ppid) ?? [], p.pid]);
+    descendants.add(root);
+    for (const pid of descendants) for (const child of children.get(pid) ?? []) descendants.add(child);
+  }
+  const found = new Map<number, HostProcessIdentity[]>();
+  for (const p of all) {
+    if (p.pgid <= 1 || p.pid === root || ["Z", "X"].includes(p.state)) continue;
+    if (!(session && p.sid === root) && !descendants.has(p.pid)) continue;
+    const members = found.get(p.pgid) ?? [];
+    members.push({ pid: p.pid, start: p.start });
+    found.set(p.pgid, members);
+  }
+  for (const [pgid, members] of found) groups.set(pgid, members);
+  return session && all.some(p => p.sid === root);
+}
+
+/** The live members of a group, read while its number is known to be ours (the engine's group at its reap). */
+export function groupMembers(pgid: number): HostProcessIdentity[] {
+  return (hostProcesses() ?? []).filter(p => p.pgid === pgid && !["Z", "X"].includes(p.state)).map(p => ({ pid: p.pid, start: p.start }));
+}
+
+/** A retry can come long after the last probe. A number alone cannot authorize delivery. */
+export function hostGroupOwned(pgid: number, members: HostProcessIdentity[]): boolean {
+  return members.some(member => {
+    const current = hostProcess(member.pid);
+    return current?.start === member.start && current.pgid === pgid && !["Z", "X"].includes(current.state);
+  });
 }

@@ -37,7 +37,7 @@ export type LogClass =
   | { state: "DM"; frames: number; why: "open_rise_over" | "open_rise_under" | "over_c_row" }
   | { state: "UK"; frames: number; why: "wal_unreadable" | "header" | "over_c_norow" };
 /** D-R4 1.2, run after quick_check and the geometry passed (D1/D2 are the open rule's own catch). F = mxFrame - nBackfill from the -shm when
- * readable, else the conservative floor((Lw - 32) / 4120). D3 (a proven rise past the newest row's reserve, or past C) needs a row, a
+ * readable, else the conservative floor((Lw - 32) / 4120). D3 (a proven log past the hard line: C, or the newest row's base + reserve) needs a row, a
  * readable -shm and a valid header: the Lw-based count includes a stale tail and would "prove" a breach that is not there. No row is never
  * damage (a file an older build or an unenforced run wrote): it is HU or HO by size. */
 export function classifyIndexLog(f: LogFacts): LogClass {
@@ -47,10 +47,11 @@ export function classifyIndexLog(f: LogFacts): LogClass {
   if (lw === null) return { state: "UK", frames, why: "wal_unreadable" };
   const log = f.shm ? f.shm.mxFrame : frames;
   if (f.row !== null && f.shm !== null && f.header?.valid) {
-    const E = 32 + log * INDEX_FRAME_BYTES, base = f.sameGeneration(f.row.idb, f.header.id) ? f.row.Lb : 32;
-    if (E - base > f.row.reserve || E > f.cBytes) return { state: "DM", frames, why: frames > bgFrames(f.page) ? "open_rise_over" : "open_rise_under" };
+    // A rise over the row's reserve is an estimate passed, not damage (MAIN 2026-12-16, every kind): only the hard line is.
+    const E = 32 + log * INDEX_FRAME_BYTES;
+    if (E > Math.max(f.cBytes, f.row.Lb + f.row.reserve)) return { state: "DM", frames, why: frames > bgFrames(f.page) ? "open_rise_over" : "open_rise_under" };
   }
-  if (f.row !== null && lw > f.cBytes) return { state: "DM", frames, why: "over_c_row" };
+  if (f.row !== null && lw > Math.max(f.cBytes, f.row.Lb + f.row.reserve)) return { state: "DM", frames, why: "over_c_row" };
   if (log > 0 && (!f.header || !f.header.valid)) return { state: "UK", frames, why: "header" };
   if (f.row === null && lw > f.cBytes) return { state: "UK", frames, why: "over_c_norow" };
   return { state: frames > bgFrames(f.page) ? "HO" : "HU", frames };

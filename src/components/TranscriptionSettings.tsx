@@ -48,7 +48,7 @@ export function VoiceNotesStatus({ route }: { route?: string | null }) {
   // /api/config -> tts.describeVoice -> describeVoiceRoutes uses the same
   // connection selection as POST /api/voice/transcribe. This is configuration,
   // not a health probe; tts.ready describes speech OUT, not transcription.
-  const service = route === "flux" ? "Flux" : route === "groq" ? "Groq" : route === "openai" ? "OpenAI" : null;
+  const service = route === "flux" ? "Flux" : route === "groq" ? "Groq" : route === "openai" ? "OpenAI" : route === "elevenlabs" ? "ElevenLabs" : null;
   return <section className="mb-4 space-y-1.5 border-b border-hairline/40 pb-4">
     <h3 className="text-[13px] font-medium text-ink">{t("settings.l4.voiceNotes.title")}</h3>
     <p role="status" className="text-[12px] leading-relaxed text-ink-secondary">

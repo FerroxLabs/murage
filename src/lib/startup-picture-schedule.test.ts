@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // FIRSTRUN-1019 slice B: when the picture is rewritten (B5 and B7), on fake timers.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PICTURE_DEBOUNCE_MS, PICTURE_MIN_INTERVAL_MS, createPictureScheduler, pictureHeld, pictureSignature } from "./startup-picture-schedule";
+import { pictureHeld } from "./first-run-welcome";
+import { PICTURE_DEBOUNCE_MS, PICTURE_MIN_INTERVAL_MS, createPictureScheduler, pictureSignature } from "./startup-picture-schedule";
 
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(1_000_000); });
 afterEach(() => { vi.useRealTimers(); });

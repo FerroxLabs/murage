@@ -105,7 +105,7 @@ describe("the composer's send", () => {
     // a setup card that did not hear it is said quietly; it never fails the send
     // (PHONE-INTAKE-NOTICE: replyAlongside posts { alongside: true } and never
     // throws; only a refused POST on a door that allows it sets the notice)
-    expect(send).toContain("void replyAlongside(bot.id, question, requestText, api, surface).then((outcome) => {");
+    expect(send).toContain("void replyAlongside(bot.id, question, requestText, (path, init) => api(path, init, undefined, undefined, active), surface).then((outcome) => {");
     expect(send).toContain('if (outcome === "recorded") setIntakeNotice(null);');
     expect(send).toContain('else if (outcome === "refused") setIntakeNotice(INTAKE_NOT_RECORDED);');
   });

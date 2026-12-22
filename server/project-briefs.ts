@@ -3,6 +3,7 @@
 // The versioned project brief (SPEC-P 3.5). Every change is a new version
 // (copy-on-write); the current brief is the highest version; versions are
 // never deleted except by group deletion and the 200-version cap.
+import { projectForgetCut } from "./project-forget.ts";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 
@@ -10,7 +11,9 @@ import {
   currentProjectBrief,
   insertProjectActivity,
   insertProjectBriefVersion,
+  LEGACY_PROJECT_TEXT_WITHHELD,
   projectBriefVersion,
+  projectBriefForRead,
   projectSettingsFor,
   type ProjectBrief,
   type ProjectBriefEntry,
@@ -68,13 +71,16 @@ export function patchProjectBrief(
 ): BriefOutcome {
   const context = briefContext(db, input.groupId);
   if (!("current" in context)) return context;
-  const { current } = context;
+  const cut = projectForgetCut(db);
+  const current = context.current.updatedAt > cut ? projectBriefForRead(context.current) : { ...context.current, summary: "", doneMeans: "", rules: "", whereWorkIs: [], decisions: [] };
   if (input.expectedVersion !== current.version) {
     return { ok: false, error: "changed", reason: "The brief changed since you read it.", brief: current };
   }
   if (input.restoreVersion !== undefined) {
-    const source = projectBriefVersion(db, input.groupId, input.restoreVersion);
-    if (!source) return invalid("No such brief version.");
+    const saved = projectBriefVersion(db, input.groupId, input.restoreVersion);
+    if (!saved) return invalid("No such brief version.");
+    if (saved.updatedAt <= cut) return { ok: false, error: "not_allowed", reason: LEGACY_PROJECT_TEXT_WITHHELD };
+    const source = projectBriefForRead(saved);
     const brief = insertProjectBriefVersion(db, {
       groupId: input.groupId, summary: source.summary, doneMeans: source.doneMeans, rules: source.rules,
       whereWorkIs: source.whereWorkIs, decisions: source.decisions,
@@ -124,6 +130,7 @@ export function leadProjectBriefUpdate(
   const context = briefContext(db, input.groupId);
   if (!("current" in context)) return context;
   const { current } = context;
+  if (current.updatedAt <= projectForgetCut(db)) return { ok: false, error: "not_allowed", reason: LEGACY_PROJECT_TEXT_WITHHELD };
   if (!Array.isArray(input.sourceMessageIds) || input.sourceMessageIds.length < 1 || input.sourceMessageIds.length > 20) {
     return invalid("A bot-written brief entry carries its source messages.");
   }

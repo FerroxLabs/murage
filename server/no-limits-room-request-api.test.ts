@@ -37,8 +37,8 @@ registerHooks({load(url,context,next){
   const timer=setInterval(()=>{
    if(!existsSync(gate))return;
    clearInterval(timer);
-   store.appendMessage(group.threadId,{role:'user',kind:'text',text:'__fixture_permission_tool__ F4 another person',origin:'unproven'});
-   queueRoomMemberTurn(group,group.threadId,store.bot(memberIds[0]),{admit:false,reason:'bot_thread_ceiling',retry:'queue',line:'fixture admission wait'},0);
+   const source=store.appendMessage(group.threadId,{role:'user',kind:'text',text:'__fixture_permission_tool__ F4 another person',origin:'unproven'});
+   queueRoomMemberTurn(group,group.threadId,store.bot(memberIds[0]),{admit:false,reason:'bot_thread_ceiling',retry:'queue',line:'fixture admission wait'},0,undefined,false,source.senderSubject,source.id);
    roomDispatcher.tick();
   },10);timer.unref();
  }
@@ -47,7 +47,7 @@ registerHooks({load(url,context,next){
  if(!source.includes(queueAnchor))throw Error('room admission fixture anchor missing');
  source=source.replace(queueAnchor,queueAnchor+\`
     if(group.name==='F4 owner'){
-      queueRoomMemberTurn(group,threadId,bot,{admit:false,reason:'bot_thread_ceiling',retry:'queue',line:'fixture admission wait'},hop);
+      queueMember({admit:false,reason:'bot_thread_ceiling',retry:'queue',line:'fixture admission wait'});
       leaveRound();
       setTimeout(()=>roomDispatcher.tick(),0);
       return true;
