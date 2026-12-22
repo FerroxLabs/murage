@@ -12,7 +12,7 @@
 //   panel    createTrayPanel, built the first time it is asked for (the tray icon does not exist until the lifecycle creates it).
 //   float    createFloatWindows + createFloatSurface (the router's bubble rung, handed to createAttentionMain as showSurface/closeSurface).
 //
-//   pill     follows the current local Needs you count on Mac.
+//   pill     follows the current local Needs you count on Mac; the router's pill rungs reach it through routerSurfaces.
 // The shared host and items reader own refresh ordering and draft continuity for every window.
 import { createAttentionIpc } from "./attention-ipc.mjs";
 import { createAttentionWindowHost } from "./attention-window-host.mjs";
@@ -24,9 +24,20 @@ import { createPillWindow } from "./pill-window.mjs";
 /** The window-kind to outside-surface map (shared/outside-limits.mjs): the tray panel kinds are all "flyout". */
 export const surfaceForKind = kind => (kind === "bubble" || kind === "dock" || kind === "pill" ? kind : "flyout");
 
+/** The router's surface hooks as main passes them to createAttentionMain: the surfaces are built after the router, so each hook reads
+ * the current composition (null before it exists: no pill, no surface). */
+export function attentionRouterDeps(surfaces) {
+  return {
+    pillAvailable: (home, kind) => surfaces()?.routerSurfaces.pillAvailable(home, kind) === true,
+    showSurface: async (rung, entry) => { const current = surfaces(); return current ? current.routerSurfaces.show(rung, entry) : null; },
+    closeSurface: () => surfaces()?.routerSurfaces.close(),
+    onCounts: () => { surfaces()?.routerSurfaces.counts(); },
+  };
+}
+
 export function createAttentionSurfaces({ electron, ipcMain, platform, tray, actions, prefs, capabilities, presence, presenceWatch,
   transportFor, readLocal, readPreviews, openApp, openTarget, openNeedsYou, sendToBot, pauseAutomations, loadUrlFor,
-  getSafeAreaTop, presenceRefresh, log = () => {} }) {
+  getSafeAreaTop, presenceRefresh, floatPlacementsFile = null, log = () => {} }) {
   const gate = createAttentionIpc({ urlFor: loadUrlFor });
   const registered = new Set();
   let host = null, panel = null, disposed = false, stopWatch = null, roster = [], syncGeneration = 0;
@@ -45,13 +56,14 @@ export function createAttentionSurfaces({ electron, ipcMain, platform, tray, act
     const needs = new Set([...(attention?.open ?? []), ...(trayRead?.items ?? []).filter(row => row?.reconnectIncidentId)].map(row => row?.botId).filter(Boolean));
     const working = new Set((trayRead?.working ?? []).map(row => row?.botId).filter(Boolean));
     return (Array.isArray(trayRead?.bots) ? trayRead.bots : []).filter(bot => bot && typeof bot.id === "string").map(bot =>
-      ({ botId: bot.id, name: typeof bot.name === "string" ? bot.name : "", state: needs.has(bot.id) ? "needs-you" : working.has(bot.id) ? "working" : "idle" }));
+      ({ botId: bot.id, name: typeof bot.name === "string" ? bot.name : "", state: needs.has(bot.id) ? "needs-you" : working.has(bot.id) ? "working" : "idle",
+        ...(bot.chief === true ? { chief: true } : {}) }));
   };
 
   const floatWindows = createFloatWindows({
     BrowserWindow: electron.BrowserWindow, screen: electron.screen, attentionIpc: gate, loadUrlFor, platform, capabilities, prefs,
     presence: () => { const q = presence() ?? {}; return { fullscreen: q.fullscreen === true, sharing: q.sharing === true, locked: q.locked === true }; },
-    botStates: () => roster,
+    botStates: () => roster, placementsFile: floatPlacementsFile,
   });
 
   const pillWindow = platform === "darwin" ? createPillWindow({
@@ -72,7 +84,14 @@ export function createAttentionSurfaces({ electron, ipcMain, platform, tray, act
       if (target.kind === "needs-you") { await openNeedsYou(); return; }
       await openApp();
       if (target.kind === "app") return;
-      if (target.kind === "bot") { if (typeof target.botId === "string") openTarget({ kind: "compose", botId: target.botId }); return; }
+      const voice = target.voice === "dictate" || target.voice === "call" ? { voice: target.voice } : {};
+      if (target.kind === "bot") { if (typeof target.botId === "string") openTarget({ kind: "compose", botId: target.botId, ...voice }); return; }
+      if (target.kind === "chief") {
+        const trayRead = await readLocal("/api/desktop/tray");
+        const chief = (Array.isArray(trayRead?.bots) ? trayRead.bots : []).find(bot => bot?.chief === true && typeof bot.id === "string");
+        if (chief) openTarget({ kind: "compose", botId: chief.id, ...voice });
+        return;
+      }
       if (target.kind === "connector") { openTarget({ kind: "connector", threadId: target.threadId, reconnectIncidentId: target.reconnectIncidentId }); return; }
       if (target.kind === "approval") openTarget({ kind: "approval", threadId: target.threadId, messageId: target.messageId, ...(target.botId ? { botId: target.botId } : {}) });
     },
@@ -84,6 +103,23 @@ export function createAttentionSurfaces({ electron, ipcMain, platform, tray, act
 
   const floatSurface = createFloatSurface({ floatWindows, host });
 
+  /** What main hands the router (N01): the pill rungs are on when this Mac has the pill, the owner chose it, the pill can show now
+   * (not full screen, sharing, locked or unknown presence) and the event is the local home's (the pill reads only the local Needs you
+   * count). Otherwise the card falls to the banner. A card on the pill is the Needs you summary (a count push re-syncs it at once); a
+   * finished job is a pill receipt; the bubble rung is the float surface. */
+  const routerSurfaces = {
+    pillAvailable: (home, kind) => home === "local" && pillWanted() === true && pillWindow?.canShow?.(kind) === true,
+    show: async (rung, entry) => {
+      if (rung === "bubble") { const id = await floatSurface.show(entry); return id ? [id] : null; }
+      if (rung !== "receipt-pill" || !pillWanted()) return null;
+      const id = `receipt:${entry.key}`;
+      const result = await pillWindow.receipt({ itemId: id, previews: false });
+      return result?.shown ? [id] : null;
+    },
+    close: () => floatSurface.close(),
+    counts: () => { if (pillWanted()) void sync(); else changed(); },
+  };
+
   /** Windows ask for fresh content through their gated items(); this only tells them to. */
   function changed() {
     if (disposed) return;
@@ -94,7 +130,8 @@ export function createAttentionSurfaces({ electron, ipcMain, platform, tray, act
     }
   }
 
-  /** Follow the current roster, Needs you count, and presence. New reads fence slower snapshots. */
+  /** Follow the current roster, Needs you count, and presence. New reads fence slower snapshots. With nothing waiting the pill
+   * is the Chief's home (N12). */
   async function sync() {
     if (disposed) return;
     const ticket = ++syncGeneration;
@@ -106,13 +143,15 @@ export function createAttentionSurfaces({ electron, ipcMain, platform, tray, act
     let trayRead, attention, previews;
     try {
       [trayRead, attention, previews] = await Promise.all([
-        readLocal("/api/desktop/tray"), readLocal("/api/desktop/attention"),
+        readLocal(floatTrayRoute()), readLocal("/api/desktop/attention"),
         wantsPill && readPreviews().catch(() => false),
       ]);
     } catch { /* An unavailable snapshot clears the surfaces. */ }
     if (!current()) return;
     const count = wantsPill && Number.isSafeInteger(trayRead?.needsYou) ? trayRead.needsYou : 0;
-    if (count > 0) {
+    // N12: with nothing waiting, the pill is the chief of staff's home (only when the owner has one).
+    const chief = wantsPill ? (Array.isArray(trayRead?.bots) ? trayRead.bots : []).find(bot => bot?.chief === true && typeof bot.id === "string") : null;
+    if (count > 0 || chief) {
       try { await presenceRefresh?.(); } catch { /* the pill checks committed presence before showing */ }
       if (!current()) return;
     }
@@ -120,7 +159,8 @@ export function createAttentionSurfaces({ electron, ipcMain, platform, tray, act
       const snapshot = itemsFromAttention({ attention, tray: trayRead, home: "local", previews });
       // The count snapshot has no delivery claim on the registered approval.
       const items = snapshot.items.slice(0, 100).map(item => ({ ...item, outsideOk: {} }));
-      await pillWindow.syncNeedsYou({ count, items, previews: snapshot.previews }, { isCurrent: current });
+      await pillWindow.syncNeedsYou({ count, items, previews: snapshot.previews,
+        home: chief ? { name: typeof chief.name === "string" ? chief.name : "" } : null }, { isCurrent: current });
     }
     if (!current()) return;
     if (wantsFloats) {
@@ -129,10 +169,17 @@ export function createAttentionSurfaces({ electron, ipcMain, platform, tray, act
     }
     if (!current()) return;
     // A waiting item or float hidden by sharing/fullscreen must see that end.
-    if (floatWanted() || floatWindows.status().windows.length > 0 || (pillWanted() && count > 0)) {
+    if (floatWanted() || floatWindows.status().windows.length > 0 || (pillWanted() && (count > 0 || Boolean(chief)))) {
       if (!stopWatch) stopWatch = presenceWatch?.() ?? null;
     } else releaseWatch();
     changed();
+  }
+  /** The tray read lists only the first bots; the floats also need the pinned bot and the dock picks, wherever they sort. */
+  function floatTrayRoute() {
+    let state = null;
+    try { state = prefs(); } catch { /* no preference: the plain read */ }
+    const ids = [...new Set([state?.pinnedBotId, ...(Array.isArray(state?.dockBots) ? state.dockBots : [])].filter(id => typeof id === "string" && id))];
+    return ids.length ? `/api/desktop/tray?include=${ids.map(encodeURIComponent).join(",")}` : "/api/desktop/tray";
   }
   function floatWanted() {
     try { const state = prefs(); return state?.surfaces?.bubble === true || state?.surfaces?.dock === true; } catch { return false; }
@@ -175,5 +222,5 @@ export function createAttentionSurfaces({ electron, ipcMain, platform, tray, act
     for (const id of [...registered]) host.invalidateWindow(id);
   }
 
-  return { gate, host, floatWindows, floatSurface, trayPanel, sync, changed, botFrame, invalidateAll, dispose, readItems };
+  return { gate, host, floatWindows, floatSurface, routerSurfaces, trayPanel, sync, changed, botFrame, invalidateAll, dispose, readItems };
 }

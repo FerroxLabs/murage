@@ -12,6 +12,7 @@ for (const [args, expected] of [
    ['run', '--network', 'none', '--cpus', '6', '-v', '/src:/work:ro',
     '--mount', 'type=bind,source=/shared-fixture/leak-guard.sh,target=/opt/murage-test-shared/leak-guard.sh,readonly',
     '--mount', 'type=bind,source=/shared-fixture/public-leak-patterns.txt,target=/opt/murage-test-shared/public-leak-patterns.txt,readonly',
+    '--mount', 'type=bind,source=/shared-fixture/repository-custody-rules.txt,target=/opt/murage-test-shared/repository-custody-rules.txt,readonly',
     '--env', 'PUBLIC_LEAK_GUARD_SHARED_DIR=/opt/murage-test-shared',
     '--env', 'FIELD_REPLAY_SHA=1234567890123456789012345678901234567890',
     'prepared:test', 'bash', '-c', 'echo node:24-bookworm']],

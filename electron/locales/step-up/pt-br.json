@@ -1,5 +1,5 @@
 {
-  "@source": "f5be60d75f8dfdae69794bd6aeba3a92fb69cfc5",
+  "@source": "b2502cb0a3b2a6f69bb64a6f1dfa4e6f51e86e63",
   "label.cloudPairing": "Adicionar um novo dispositivo à sua casa na Cloud",
   "label.cloudDevicesAccount": "Alterar os dispositivos ou a conta da sua casa na Cloud",
   "label.modelSigninStart": "Iniciar um login de modelo na sua casa na Cloud",
@@ -44,6 +44,8 @@
   "label.projectWorkRoots": "Escolher as pastas em que um projeto pode trabalhar",
   "label.projectWorkProfile": "Alterar o perfil de trabalho de um projeto",
   "label.projectSettings": "Alterar as configurações de um projeto",
+  "label.projectDuplicate": "Duplicar um projeto como modelo",
+  "label.projectExport": "Exportar as conversas e a memória de um projeto para uma pasta",
   "label.roomShareAnswer": "Compartilhar ou manter privado o que um bot encontrou em suas outras conversas",
   "label.roomShareAsk": "Pedir a um bot que procure em suas outras conversas para esta sala",
   "label.groupChange": "Alterar uma equipe ou um grupo",
@@ -131,5 +133,17 @@
   "prepare.voiceFinishingDetail": "Tente de novo em cerca de {minutes} min. Suas conversas e memórias continuam como estavam.",
   "prepare.quit": "Sair",
   "label.claudeCodeImport": "Importar habilidades e servidores de ferramentas do Claude Code",
-  "label.restoreBackup": "Restaurar a partir de um backup existente"
+  "label.restoreBackup": "Restaurar a partir de um backup existente",
+  "label.projectLimit": "Manter ou remover o limite deste projeto",
+  "label.projectUpdateApproval": "Escolher se os bots podem alterar arquivos na pasta do projeto sem perguntar",
+  "label.projectMoveThread": "Mover uma conversa para outro projeto",
+  "label.retryApprovalDelivery": "Reenviar sua resposta de aprovação salva",
+  "label.backupRun": "Iniciar um backup agora",
+  "label.backupBeforeUpdate": "Fazer backup antes de atualizar o Murage",
+  "label.backupStop": "Parar o backup em andamento",
+  "label.automaticNotice": "Confirmar sua escolha sobre o modo Automático",
+  "label.connectorRecovery": "Tentar recuperar o acesso aos seus apps conectados",
+  "label.continueChat": "Continuar esta conversa em um novo chat",
+  "label.chiefTransfer": "Transferir a função de Chief e seus canais conectados",
+  "label.dismissContinuation": "Dispensar uma etapa pausada que não pode continuar"
 }

@@ -48,6 +48,7 @@ QCAP=$(printf %q "$CAP")
 
 ssh "$HOST" "df -h / | tail -1; mkdir -p $QLANE/apps-mobile/$QCAP $QLANE/gradle-home $QLANE/dot-android"
 rsync -a --delete --exclude build/ --exclude .gradle/ --exclude local.properties "$HERE/android/" "$HOST:$LANE/apps-mobile/android/"
+rsync -a "$HERE/scripts/check-android-native-libs.sh" "$HOST:$LANE/apps-mobile/scripts/"
 # google-services.json is Sean's (never committed): copied after the --delete sync above.
 GS="$HOME/.config/murage-mobile/google-services.json"
 if [[ -f "$GS" ]]; then rsync -a "$GS" "$HOST:$LANE/apps-mobile/android/app/google-services.json"; else echo "no google-services.json: building with push off"; fi
@@ -81,9 +82,11 @@ if [[ $cmd == build ]]; then
 elif [[ $cmd == release ]]; then
   scp "$HOST:$LANE/apps-mobile/android/app/build/outputs/apk/release/app-release.apk" "$HERE/build/app-release.apk"
   ls -la "$HERE/build/app-release.apk"
+  "$HERE/scripts/check-android-native-libs.sh" "$HERE/build/app-release.apk"
 elif [[ $cmd == bundle ]]; then
   scp "$HOST:$LANE/apps-mobile/android/app/build/outputs/bundle/release/app-release.aab" "$HERE/build/app-release.aab"
   ls -la "$HERE/build/app-release.aab"
+  "$HERE/scripts/check-android-native-libs.sh" "$HERE/build/app-release.aab"
 else
   rsync -a --delete "$HOST:$LANE/apps-mobile/android/app/build/test-results/testDebugUnitTest/" "$HERE/build/junit/"
   grep -h -o 'tests="[0-9]*" skipped="[0-9]*" failures="[0-9]*" errors="[0-9]*"' "$HERE/build/junit/"*.xml

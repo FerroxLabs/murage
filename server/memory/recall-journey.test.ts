@@ -4,13 +4,15 @@
 // and a room, is found by an explicit old-episode lookup, and an owner
 // correction or forget changes what the next lookup and dispatch receive.
 // Synthetic fixture text only; fake engine, keyword index, no network.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { withTurnSecrets } from "../testing/fixture-dump.ts";
 import { turnSecret } from "../turn-credential.ts";
 import { launchVerificationServer, type VerificationServer } from "../../scripts/control-murage.ts";
+import { holdBulkRevoke, openFixtureBulk } from "./testing/hold-bulk-revoke.ts";
 
 const ORIGINAL = "My weekly report colour is B30_CHARCOAL_CANARY.";
 const CORRECTED = "My weekly report colour is B30_TEAL_CANARY.";
@@ -19,6 +21,29 @@ const posixOnly = describe.skipIf(process.platform === "win32");
 let fixture: VerificationServer, headers: Record<string, string>, model: string;
 let recaller: { id: string; threadId: string }, other: { id: string; threadId: string }, task: string, corrected: { id: string; version: number };
 let sequence = 0;
+const gates = mkdtempSync(join(tmpdir(), "recall-reader-"));
+const walkGate = join(gates, "hold-walk");
+const replyGate = join(gates, "bot-reply");
+const REPLY = "The garden shed has a violet roof. B30_VIOLET_CANARY.";
+const readerFixture = holdBulkRevoke(walkGate) + `\n{
+  const { registerHooks } = await import("node:module");
+  const { existsSync } = await import("node:fs");
+  registerHooks({ load(url, context, next) {
+    const loaded = next(url, context);
+    if (!url.endsWith("/server/memory/consolidate.ts")) return loaded;
+    const anchor = "export function refreshMemoryCheckpoint(completedJobId:string,options:{maxPayloadBytes?:number}={}){";
+    const source = String(loaded.source);
+    if (source.split(anchor).length !== 2) throw Error("M22 checkpoint fixture anchor changed");
+    // Let the dispatch race the next capture, so it reads the product-written checkpoint that preceded the bulk.
+    const add = " if (process.getBuiltinModule('node:fs').existsSync(" + ${JSON.stringify(JSON.stringify(walkGate))} + ")) return { status: 'deferred', reason: 'evidence-checking' };";
+    return { ...loaded, source: source.replace(anchor, anchor + add) };
+  } });
+  const timer = setInterval(() => {
+    if (existsSync(${JSON.stringify(replyGate)})) process.env.FAKE_CLAUDE_REPLIES = ${JSON.stringify(JSON.stringify([REPLY]))};
+    else delete process.env.FAKE_CLAUDE_REPLIES;
+  }, 20);
+  timer.unref();
+}`;
 
 const api = async (method: string, path: string, body?: unknown) => {
   const response = await fetch(`${fixture.info.url}${path}`, { method, headers: { "content-type": "application/json", ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
@@ -76,12 +101,12 @@ async function withHeldTurn(threadId: string, text: string, work: (search: (body
 
 posixOnly("B30 fresh, deep and corrected recall through actual dispatch", () => {
   beforeAll(async () => {
-    fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: "process.env.FAKE_CLAUDE_DUMP_EACH_TURN='1';" });
+    fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: "process.env.FAKE_CLAUDE_DUMP_EACH_TURN='1';\n" + readerFixture });
     headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": (await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string }).secret };
     model = (await api("GET", "/api/instances")).instances.find((engine: any) => engine.instanceId === "verification").models.options[0].id;
     expect((await api("GET", "/api/memory/status")).mode).toBe("active");
   }, 30000);
-  afterAll(async () => { await fixture?.close(); });
+  afterAll(async () => { try { await fixture?.close(); } finally { rmSync(gates, { recursive: true, force: true }); } });
 
   it("recalls an earlier task's owner statement in a new task, but not for another bot, in a room they share either", async () => {
     const create = async (name: string) => {
@@ -151,5 +176,57 @@ posixOnly("B30 fresh, deep and corrected recall through actual dispatch", () => 
       if (after.status < 400) expect(after.body.hits.some((item: any) => String(item.text).includes("B30_TEAL_CANARY"))).toBe(false);
     });
     expect(await turn(recaller.id, task, QUESTION)).not.toContain("B30_TEAL_CANARY");
+  }, 90000);
+
+  it("M22 keeps the owner's direct reply evidence in lookup and checkpoint while an unrelated bulk Forget is pending", async () => {
+    const create = async (name: string) => {
+      const { bot } = await api("POST", "/api/bots", { name, modelSelection: { instanceId: "verification", model } });
+      await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false });
+      return bot as { id: string; threadId: string };
+    };
+    recaller = await create("Garden fixture");
+    const separate = await create("Separately recorded fixture");
+    await turn(separate.id, separate.threadId, "The hallway cabinet is made of cedar. B30_CEDAR_CANARY.");
+    const sources = (canary: string) => query<{ id: string }>("SELECT id FROM memory_records WHERE kind='source' AND state='active' AND text LIKE ?", `%${canary}%`);
+    await expect.poll(() => sources("B30_CEDAR_CANARY").length, { timeout: 15000 }).toBeGreaterThan(0);
+    const [forgotten] = sources("B30_CEDAR_CANARY");
+
+    const garden = (await api("POST", `/api/bots/${recaller.id}/tasks`, { title: "Garden fixture task" })).task.threadId;
+    const lookup = (await api("POST", `/api/bots/${recaller.id}/tasks`, { title: "Garden lookup fixture" })).task.threadId;
+    writeFileSync(replyGate, "");
+    try {
+      await new Promise(resolve => setTimeout(resolve, 200));
+      await turn(recaller.id, garden, "Tell me about the garden shed roof.");
+    } finally { rmSync(replyGate, { force: true }); }
+    const checkpoint = () => query<{ id: string; version: number }>(`SELECT r.id,r.version FROM memory_checkpoint_heads h JOIN memory_records r
+      ON r.id=h.record_id AND r.version=h.record_version WHERE h.state='active' AND h.thread_id=? AND r.text LIKE ?`, garden, "%B30_VIOLET_CANARY%");
+    await expect.poll(() => checkpoint().length, { timeout: 15000 }).toBe(1);
+    await expect.poll(() => sources("B30_VIOLET_CANARY").length, { timeout: 15000 }).toBeGreaterThan(0);
+    const searchReply = async () => {
+      const replyIds = new Set(sources("B30_VIOLET_CANARY").map(({ id }) => id));
+      let found = false;
+      await withHeldTurn(lookup, "Look up the roof of the garden shed.", async search => {
+        const response = await search({ query: "garden shed roof" });
+        expect(response.status).toBe(200);
+        found = (response.body.hits ?? []).some((hit: { id: string; text: string }) => replyIds.has(hit.id) && hit.text.includes("B30_VIOLET_CANARY"));
+      });
+      return found;
+    };
+    expect(await searchReply(), "the settled lookup finds the reply's source record").toBe(true);
+    const [before] = checkpoint();
+    expect(before, "the active checkpoint holds the reply before the bulk opens").toBeDefined();
+    const pending = () => query(`SELECT 1 FROM memory_deny_pending WHERE revoke_id IN (${openFixtureBulk})`).length;
+    writeFileSync(walkGate, "");
+    try {
+      await api("POST", "/api/memory/action", { action: "forget", kind: "record", id: forgotten!.id });
+      expect(pending(), "the unrelated Forget is still walking").toBeGreaterThan(0);
+      const prompt = await turn(recaller.id, garden, "What do you remember about the garden shed roof?");
+      const found = await searchReply();
+      expect(pending(), "the same Forget walked across both reads").toBeGreaterThan(0);
+      expect(checkpoint(), "the dispatch read the same active checkpoint while capture waited").toEqual([before]);
+      const frame = prompt.split("<remembered-context>")[1]?.split("</remembered-context>")[0] ?? "";
+      expect.soft(rememberedLines(frame, "B30_VIOLET_CANARY").some(line => line.includes("; checkpoint)")), "M22 R-ckpt keeps the checkpoint line based on the reply").toBe(true);
+      expect.soft(found, "M22 R-reply keeps the record based on the reply").toBe(true);
+    } finally { rmSync(walkGate, { force: true }); }
   }, 90000);
 });

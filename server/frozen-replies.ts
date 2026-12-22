@@ -28,6 +28,7 @@ import { findDelegationReceipt } from "./delegations.ts";
 import { HANDOFF_REPLY_PREFIX, handoffReplyId } from "./handoff-reply.ts";
 import type { RetiredHold } from "./held-replies.ts";
 import { readThreadAfter } from "./message-db.ts";
+import { refsLookup } from "./memory/deny-read.ts";
 import { botName, status } from "./murage-status.ts";
 import { delegationTurnKey } from "./pending-delegations-schema.ts";
 import { WorkerText, type EgressOrigin, type ReleasedText } from "./released-text.ts";
@@ -156,6 +157,11 @@ function recoverRow(ports: FrozenReplyPorts, threadId: string, id: string): Outc
     return retire(ports, threadId, restored, handoffId);
   }
   if (findDelegationReceipt(handoffId)?.notOwnerAudience === true || !ports.ownerThread(threadId)) return "left";
+  // P1 (DESIGN-REVOKE-SIMPLE-1026 :19-22): the frozen row is a line of this chat; a forget whose range covers it withholds it, so no words are
+  // written for it, whatever its worker's originals read (the owner's direct chat reads as content, audience null; fail closed on anything but shown)
+  const own = refsLookup(ports.db(), [{ kind: "line", threadId, messageId: id }], { audience: null }).state;
+  if (own === "checking") return "checking"; // a lookup that could not finish: judged again on the next run, never restored meanwhile
+  if (own !== "shown") return "left";
   const workerId = message.from!.botId;
   const proven = provenOriginals(store, workerId, handoffId, threadId);
   if (!proven) return "left";

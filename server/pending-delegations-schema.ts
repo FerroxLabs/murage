@@ -353,3 +353,38 @@ export function runOwnerHandoffMigration(db: DatabaseSync): boolean {
   if (wasHeld) for (const listener of admissionListeners) { try { listener(); } catch (error) { console.error("delegations: admission listener failed", error); } }
   return true;
 }
+
+/** FORGET FENCE W2 (ARB-FENCE6 ONE-BUILD; owner MC63 cl-fencebuild7): the word Forget's `delegations` place, run inside the Forget's messages.db
+ * transaction (memory/forget-words-places.ts carry). A hand-off keeps the words its sender wrote in `pending_delegations.item` (JSON: `message`, `reason`
+ * and `doneWhen`, the teammate's brief): a row of a source chat in reach whose item holds the words gets them scrubbed and the Forget hold `forgetHeld`
+ * in the same item, so the dispatch (handoff-dispatch.ts launch) closes it with no words and no resend, after any wait it was parked in. Scoped by
+ * `source_thread_id` only: a stored destination grants no ownership (W3). An item that is not JSON is left to the dispatch's own unreadable rule. */
+export function forgetInDelegations(db: DatabaseSync, line: (text: string) => string, threadIds: readonly string[] | null): { held: string[] } {
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='pending_delegations'").get()) return { held: [] };
+  const rows = db.prepare(`SELECT id, item FROM pending_delegations WHERE item IS NOT NULL${threadIds ? " AND source_thread_id IN (SELECT value FROM json_each(?))" : ""}`)
+    .all(...(threadIds ? [JSON.stringify(threadIds)] : [])) as Array<{ id: string; item: string }>;
+  const held: string[] = [];
+  for (const row of rows) {
+    let item: Record<string, unknown>;
+    try { const parsed: unknown = JSON.parse(row.item); if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue; item = parsed as Record<string, unknown>; } catch { continue; }
+    let changed = false;
+    for (const key of ["message", "reason", "doneWhen"] as const) {
+      const value = item[key];
+      if (typeof value !== "string") continue;
+      const next = line(value);
+      if (next !== value) { item[key] = next; changed = true; }
+    }
+    if (!changed) continue;
+    item.forgetHeld = true;
+    db.prepare("UPDATE pending_delegations SET item=? WHERE id=?").run(JSON.stringify(item), row.id);
+    held.push(row.id);
+  }
+  return { held };
+}
+
+/** Whether the hand-off `id` is under a Forget hold (forgetInDelegations), read from its row now (one point read). */
+export function delegationForgetHeld(db: DatabaseSync, id: string): boolean {
+  const row = db.prepare("SELECT item FROM pending_delegations WHERE id=?").get(id) as { item: string | null } | undefined;
+  if (!row?.item) return false;
+  try { return (JSON.parse(row.item) as { forgetHeld?: unknown }).forgetHeld === true; } catch { return false; }
+}

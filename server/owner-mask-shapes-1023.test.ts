@@ -14,6 +14,9 @@ const redactCredentialShapesInText: (text: string) => string =
   (redact as { redactCredentialShapesInText?: (text: string) => string }).redactCredentialShapesInText ?? (text => text);
 const ownerMaskedReplyText: (displayed: string | undefined, raw: unknown, ownerOnly: () => boolean) => string | undefined =
   (ownerDisplay as { ownerMaskedReplyText?: typeof ownerMaskedReplyText }).ownerMaskedReplyText ?? (() => undefined);
+// q1026-ownerverb r20: the stored strict copy of an owner reply (what every reader that is not the owner takes)
+const ownerStoredReplyText: (displayed: string | undefined, raw: unknown, ownerOnly: () => boolean) => string | undefined =
+  (ownerDisplay as { ownerStoredReplyText?: typeof ownerStoredReplyText }).ownerStoredReplyText ?? (() => undefined);
 
 // generated fixture values, assembled at run time
 const SK = ["sk", "proj", "FIXTURE0wnerMask7731abQZx0Lm4Nb7Vc2Xd9"].join("-");
@@ -61,7 +64,27 @@ describe("q1023-ownermask shapes: only credential shapes are masked in place; ev
     const raw = `Your key is ${SK}.`;
     expect(ownerMaskedReplyText("«redacted»", raw, () => false)).toBeUndefined();
     expect(ownerMaskedReplyText("A clean projection.", raw, () => true)).toBeUndefined();
-    expect(ownerMaskedReplyText("«redacted»", raw, () => true)).toBe(`Your key is ${mark(SK)}.`);
-    expect(ownerMaskedReplyText(undefined, raw, () => true)).toBe(`Your key is ${mark(SK)}.`);
+    // RE-PINNED q1026-ownerverb r20 (MAIN-RULING 2026-12-16T10:31:07Z (a) and 2026-12-17T15:39:49Z, owner chat verbatim): the owner's
+    // own view is the reply as written (was: the shape mask); the stored copy every other reader takes keeps the shape mask
+    expect(ownerMaskedReplyText("«redacted»", raw, () => true)).toBe(raw);
+    expect(ownerMaskedReplyText(undefined, raw, () => true)).toBe(raw);
+    expect(ownerStoredReplyText("«redacted»", raw, () => true)).toBe(`Your key is ${mark(SK)}.`);
+    expect(ownerStoredReplyText(undefined, raw, () => true)).toBe(`Your key is ${mark(SK)}.`);
+  });
+
+  it("R1 bounds a graded value in compact JSON and preserves neighboring fields", () => {
+    const raw = '{"max_tokens":4096,"model":"fixture","token":"abcdefghijklmnop","id":42}';
+    // RE-PINNED q1026-ownerverb r20 (owner chat verbatim): the owner's view is as written; the stored copy keeps the bound
+    expect(ownerMaskedReplyText(undefined, raw, () => true)).toBe(raw);
+    expect(ownerStoredReplyText(undefined, raw, () => true)).toBe(raw.replace("abcdefghijklmnop", "«redacted 16 chars»"));
+  });
+
+  it.each(["pin: 4721", "pwd: plum", "passphrase: to be or not", "passphrase: sun is up", "password: cat remains valid."])("R1 masks the value in a clean matching projection %s", raw => {
+    // MAIN-RULING ownermask 2026-11-27 (H2, fail closed): an undelimited value is its whole phrase up to the punctuation after it
+    const value = raw.split(": ")[1]!.replace(/\.$/, "");
+    // RE-PINNED q1026-ownerverb r20 (owner chat verbatim): the owner's view is the clean projection as written (no view of its own);
+    // the stored copy keeps the value masked
+    expect(ownerMaskedReplyText(raw, raw, () => true)).toBeUndefined();
+    expect(ownerStoredReplyText(raw, raw, () => true)).toBe(raw.replace(value, mark(value)));
   });
 });

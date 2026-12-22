@@ -25,20 +25,20 @@ beforeAll(async () => {
     const dir=process.env.MURAGE_DATA_DIR;
     const {BUILT_IN_DRIVERS}=await import(${JSON.stringify(url("server/drivers/builtIn.ts"))});
     const {makeLateTerminalDriver}=await import(${JSON.stringify(url("server/testing/fake-late-terminal-driver.ts"))});
-    const driver=makeLateTerminalDriver();
+    const driver=makeLateTerminalDriver({fencedDefaults:true});
     driver.driverKind='fuigoAgent'; driver.metadata={displayName:'Fuigo'};
     const create=driver.create.bind(driver);
     driver.create=async input=>{
       const instance=await create(input); instance.driverKind='fuigoAgent';
       const onEvent=instance.adapter.onEvent.bind(instance.adapter);
-      instance.adapter.onEvent=listener=>onEvent(event=>{
+      instance.adapter.onEvent=listener=>onEvent((event,source)=>{
         event={...event,provider:'fuigoAgent'};
         const mode=readFileSync(join(dir,'refusal-mode'),'utf8');
-        if(mode==='success')return listener({...event, provider:"fuigoAgent"});
-        if(event.type==='turn.started'||event.type==='session.started')return listener({...event, provider:"fuigoAgent"});
+        if(mode==='success')return listener({...event, provider:"fuigoAgent"},source);
+        if(event.type==='turn.started'||event.type==='session.started')return listener({...event, provider:"fuigoAgent"},source);
         if(event.type!=='turn.completed')return;
-        listener({...event,eventId:event.eventId+'-refusal',type:'runtime.error',message:'API error (status 429): capacity unavailable',httpStatus:429,providerError:{kind:'rate-limit',httpStatus:429},...(mode==='cap'?{gatewayCode:'free_cap_reached'}:{})});
-        listener({...event,ok:false,stopReason:'failed'});
+        listener({...event,eventId:event.eventId+'-refusal',type:'runtime.error',message:'API error (status 429): capacity unavailable',httpStatus:429,providerError:{kind:'rate-limit',httpStatus:429},...(mode==='cap'?{gatewayCode:'free_cap_reached'}:{})},source);
+        listener({...event,ok:false,stopReason:'failed'},source);
       });
       return instance;
     };

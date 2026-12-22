@@ -13,7 +13,7 @@ describe("turn dispatch cancellation boundary", () => {
   it("retries only before adapter invocation or after a trusted refusal", () => {
     const boundary = new TurnSubmissionBoundary();
     expect(boundary.canRetry).toBe(true);
-    boundary.started();
+    boundary.started(true);
     expect(boundary.canRetry).toBe(false);
     const error = new Error("MEMORY_CONTEXT_REVOKED");
     expect(() => boundary.beforeSubmit(() => { throw error; })).toThrow(error);
@@ -210,7 +210,7 @@ describe("sealUnwritten", () => {
   it("seals an invoked, fenced boundary with no released write: retryable, and every later write refuses before it validates", () => {
     const boundary = new TurnSubmissionBoundary();
     const notWritten = vi.fn(); boundary.onNotWritten(notWritten);
-    boundary.started();
+    boundary.started(true);
     const error = revoked();
     expect(boundary.sealUnwritten(error, true)).toBe(true);
     expect(boundary.canRetry).toBe(true);
@@ -255,7 +255,7 @@ it("pre-spawn validation does not release a prompt or spend an unwritten rebuild
   const passed = vi.fn(), check = vi.fn();
   boundary.onPassed(passed);
   boundary.alsoCheck(check);
-  boundary.started();
+  boundary.started(true);
   boundary.prepare(() => boundary.beforeSubmit(() => {}));
   expect(check).toHaveBeenCalledTimes(1);
   expect(passed).not.toHaveBeenCalled();
@@ -325,7 +325,7 @@ it("c11-written-attribution retains explicit unwritten withdrawal", async () => 
   boundary.beforeSubmit(() => {}); boundary.notWritten();
   expect(unstamp).toHaveBeenCalledWith("thread", "owner", "provider-turn");
   expect(boundary.canRetry).toBe(false);
-  const sealed = new TurnSubmissionBoundary(); sealed.started();
+  const sealed = new TurnSubmissionBoundary(); sealed.started(true);
   const listener = vi.fn(); sealed.onNotWritten(listener);
   expect(sealed.sealUnwritten(new Error("sealed"), true)).toBe(true);
   expect(() => sealed.beforeSubmit(() => {})).toThrow("sealed");
@@ -350,7 +350,7 @@ it("setup validation releases no prompt; a refusal after readiness can rebuild, 
   const boundary = new TurnSubmissionBoundary();
   const passed = vi.fn();
   boundary.onPassed(passed);
-  boundary.started();
+  boundary.started(true);
   boundary.beforePrepare(() => {});
   expect(passed).not.toHaveBeenCalled();
   expect(boundary.hasReleasedSubmission).toBe(false);
@@ -414,7 +414,7 @@ describe("T6a replay proof and seal", () => {
 
   it("is idempotent with sealUnwritten and preserves its refusal", () => {
     const boundary = new TurnSubmissionBoundary();
-    boundary.started();
+    boundary.started(true);
     const refusal = new Error("acceptance refused");
     expect(boundary.sealUnwritten(refusal, true)).toBe(true);
     expect(boundary.sealForReplay(new Error("replay"), { requireNoRelease: true })).toBe("sealed");
@@ -426,7 +426,7 @@ describe("T6a replay proof and seal", () => {
 
   it.each([undefined, null, new Error("original")])("preserves a recorded refusal even when its value is %s", refusal => {
     const boundary = new TurnSubmissionBoundary();
-    boundary.started();
+    boundary.started(true);
     try { boundary.beforeSubmit(() => { throw refusal; }); } catch { /* trusted refusal */ }
     expect(boundary.sealForReplay(new Error("replacement"), { requireNoRelease: true })).toBe("sealed");
     let caught: unknown = Symbol("not thrown");
@@ -451,7 +451,7 @@ describe("replay seals with current submission evidence", () => {
 
   it("allows a refused preparation to seal, and checks the seal before later setup or writes", () => {
     const boundary = new TurnSubmissionBoundary();
-    boundary.started();
+    boundary.started(true);
     boundary.prepare(() => boundary.beforeSubmit(() => {}));
     expect(boundary.releasedWrites).toBe(0);
     const refusal = new Error("readiness refused");
@@ -472,7 +472,7 @@ describe("submission attempts (1.0.19 D1-D4)", () => {
     const b = new TurnSubmissionBoundary();
     const withdraws = vi.fn();
     b.onNotWritten(withdraws);
-    b.started();
+    b.started(true);
     return { b, withdraws };
   }
   it("D1 must-reject: a written first attempt then an unwritten retry never rebuilds or withdraws", () => {

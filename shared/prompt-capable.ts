@@ -906,7 +906,9 @@ function execTouch(args: readonly Word[]): string | null {
 
 // ---- judging ------------------------------------------------------------------------------------------------------------------
 
-function judgeText(text: string, facts: Facts, strict: boolean, depth: number, env: InheritedEnv = KEPT_ENV): PromptHit | null {
+/** `lenientSubs`: the text is a quoted body read again as text (data the shell never runs), so a substitution the reader
+ *  finds in it is read as leniently as the body itself. */
+function judgeText(text: string, facts: Facts, strict: boolean, depth: number, env: InheritedEnv = KEPT_ENV, lenientSubs = false): PromptHit | null {
   if (pinMode(facts)) strict = false;
   if (depth > MAX_DEPTH) return strict ? unreadable() : null;
   const parts = split(text);
@@ -918,16 +920,18 @@ function judgeText(text: string, facts: Facts, strict: boolean, depth: number, e
     if (found) return found;
     state = shellStateAfter(command.words, state, depth);
   }
-  // a command substitution is code wherever it stands
+  // a command substitution is code wherever it stands, except in a quoted body read again as text (`node -e
+  // 'console.log(`v${process.version}`)'`, S10 RUN-O6): the shell runs none there (a double-quoted one was read strictly
+  // above, as this line's own). A here-document's and a shell body's (`sh -c`) stay strict.
   for (const sub of parts.substitutions) {
-    const found = judgeText(sub, facts, !pinMode(facts), depth + 1, state);
+    const found = judgeText(sub, facts, !lenientSubs && !pinMode(facts), depth + 1, state, lenientSubs);
     if (found) return found;
   }
   // a quoted body is read again as text; what it cannot say does not hold. For a pin, every quoted body and here-document is
   // read again (no data excusal)
   const bodies = pinMode(facts) ? parts.commands.flatMap((command) => [...docTexts(command.heredocs), ...command.bodies]) : parts.quoted;
   for (const body of bodies) {
-    const found = judgeText(body, facts, false, depth + 1, state);
+    const found = judgeText(body, facts, false, depth + 1, state, !pinMode(facts));
     if (found) return found;
   }
   return null;

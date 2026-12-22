@@ -13,15 +13,14 @@ import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs"
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
-import { BgDeferred } from "../bg-admission.ts";
 import { forgetExclusionAddon } from "../engine-exclusion.ts";
-import { BACKGROUND_BUCKET_BYTES_PER_MINUTE, BG_MINUTE_BYTES, IoBudget } from "../io-budget.ts";
+import { BG_MINUTE_BYTES, IoBudget } from "../io-budget.ts";
 import { ownerFirst } from "../owner-first.ts";
 import { ioGrantSnapshot, resetIoMeterForTest, withBgGrant } from "../io-meter.ts";
 import { acceptHelperTicket, configureHelperAdmission, type AdmissionPurpose } from "./helper-admission.ts";
 import { bgFrames, copyCeiling, indexDebtCap, indexDebtPage, indexDebtTestHooks, INDEX_BG_TICKET_BYTES, INDEX_FRAME_BYTES, INDEX_LOG_MAX_FRAMES } from "./index-debt-ceiling.ts";
 import { IndexDamagedError } from "./index-quarantine.ts";
-import { MEMW_C_BYTES, MEMW_TICK_TRUNCATE_BYTES, openIndexWal, quarantineCounts, walTestHooks, type IndexWalWriter } from "./index-wal.ts";
+import { MEMW_C_BYTES, MEMW_TICK_TRUNCATE_BYTES, openIndexWal, quarantineCounts, walTestHooks, type ChargeTransport, type IndexWalWriter } from "./index-wal.ts";
 import { DatabaseSync } from "node:sqlite";
 
 const MiB = 1024 * 1024;
@@ -75,11 +74,11 @@ const rows = (db: { prepare(sql: string): { get(): Record<string, unknown> | und
 /** Index files set aside (the main file of each quarantined set; its logs move with it). */
 const asideCount = (file: string) => readdirSync(dirname(file)).filter(name => /\.corrupt-\d+$/.test(name)).length;
 /** The open rule (steps 0-2) under the helper's boot ticket, as the helper opens its index at start. */
-function open(file: string, budget: IoBudget) {
+function open(file: string, budget: IoBudget, charge: ChargeTransport = async () => true) {
   walTestHooks.exit = (code: number) => { throw new Error(`exit ${code}`); };
   const boot = budget.admit("BG", MiB);
   expect(boot, "the boot ticket").not.toBeNull();
-  const o = withBgGrant(boot!, () => openIndexWal(file, { charge: async () => true }));
+  const o = withBgGrant(boot!, () => openIndexWal(file, { charge }));
   budget.settle(boot!, ioGrantSnapshot().usedBytes);
   const wal = o.wal as IndexWalWriter;
   opened.push({ wal });
@@ -156,46 +155,43 @@ it("W5 the grant is refused while the owner is active, at the main log's half ga
   expect(budget.admitIndexDebt(K(twenty)), "settled at 0: nothing was charged, the next is granted").not.toBeNull();
 });
 
-it("W5: an undamaged index log over a background ticket after an unclean stop is copied, not set aside and rebuilt", async () => {
+// MAIN :25558, 918340aea0 and b15fd9d34f removed pacing for the copy; a matching charge acknowledgement still gates PASSIVE.
+it("W5: an undamaged large index log after an unclean stop is charged and copied in place", async () => {
   const file = uncleanIndex(20);
   expect(statSync(file + "-wal").size, "the unclean stop left the log").toBeGreaterThan(20 * MiB);
   const { budget, asks } = ledger(() => Date.now());
   const { o, wal } = open(file, budget);
-  // base: helperEnforced && indexDebtBytes > 12 MiB set the whole set aside (rebuilt = true, a fresh empty file)
   expect(o.rebuilt, "not set aside").toBe(false);
   expect(asideCount(file), "no quarantined copy").toBe(0);
-  expect(wal.indexDebtBytes() / 4096, "the log's un-copied frames: more than one background ticket copies").toBeGreaterThan(bgFrames(indexDebtPage()));
-  let verdict = await wal.openCheck();
-  for (let i = 0; i < 3 && verdict.state === "unresolved"; i++) verdict = await wal.openCheck(); // a first ask may be answered on the next try
-  console.log(`[W5] asks ${JSON.stringify(asks)}; verdict ${JSON.stringify(verdict)}; bucket wait ${budget.backgroundBucketWait()} ms`);
-  expect(verdict.state, "the open check passed after its one copy").toBe("writable");
+  const debt = wal.indexDebtBytes();
+  expect(debt / wal.pageSize, "uncopied frames exceed the old ticket").toBeGreaterThan(bgFrames(indexDebtPage()));
+  expect(await wal.openCheck()).toEqual({ state: "writable" });
+  expect(wal.sent).toEqual([expect.objectContaining({ attempt: 1, bytes: debt })]);
   const mark = wal.walMark();
   expect(mark && mark.mxFrame > 0 && mark.nBackfill === mark.mxFrame, "every frame of the log was copied").toBe(true);
-  expect(budget.indexDebtGrants, "one index-debt grant").toBe(1);
-  expect(asks.filter(a => a.purpose === "index-debt" && a.granted).length).toBe(1);
-  // the copy was charged to the background bucket as debt: about 20 MiB at 8 MiB a minute
-  expect(budget.backgroundBucketWait(), "the bucket is behind by the copy").toBeGreaterThanOrEqual(Math.floor(20 * MiB / BACKGROUND_BUCKET_BYTES_PER_MINUTE * 60_000 * 0.9));
+  expect(asks, "the checked copy no longer asks for a pacing grant").toEqual([]);
   expect(rows(o.writable), "the index kept every row").toBe(20);
 });
 
-it("W5: the grant is refused while the background bucket is behind; the file is neither copied nor set aside, and is copied once it is not", async () => {
+it("W5: a refused checkpoint charge leaves the index untouched until an acknowledged retry", async () => {
   const file = uncleanIndex(16);
-  let ahead = 0;
-  const { budget, asks } = ledger(() => Date.now() + ahead);
-  budget.chargeBackgroundBucket(8 * MiB); // the bucket is a minute behind
-  const { o, wal } = open(file, budget);
+  const { budget, asks } = ledger(() => Date.now());
+  budget.chargeBackgroundBucket(8 * MiB); // old pacing debt must not prevent the acknowledged retry
+  let acknowledged = false;
+  const { o, wal } = open(file, budget, async () => acknowledged);
   expect(o.rebuilt).toBe(false);
-  let verdict = await wal.openCheck();
-  for (let i = 0; i < 3 && verdict.state === "unresolved"; i++) verdict = await wal.openCheck();
-  expect(verdict.state, "refused: the check stays owed").toBe("unresolved");
-  expect(asks.some(a => a.purpose === "index-debt" && !a.granted), "asked for the index-debt grant and was refused").toBe(true);
-  expect(budget.indexDebtGrants).toBe(0);
+  const before = wal.walMark();
+  const debt = wal.indexDebtBytes();
+  expect(debt).toBeGreaterThan(16 * MiB);
+  expect(await wal.openCheck(), "a refused charge leaves the check owed").toEqual({ state: "unresolved", reason: "open_check_owed" });
+  expect(wal.walMark(), "the refused attempt never copied the index").toEqual(before);
   expect(asideCount(file)).toBe(0);
-  ahead = 61_000; // the bucket has caught up
-  await new Promise(r => setTimeout(r, 5)); // the refusal's retry time (1 ms) has passed
-  for (let i = 0; i < 3 && verdict.state === "unresolved"; i++) verdict = await wal.openCheck();
-  expect(verdict.state).toBe("writable");
-  expect(budget.indexDebtGrants).toBe(1);
+  acknowledged = true;
+  expect(await wal.openCheck()).toEqual({ state: "writable" });
+  expect(wal.sent).toEqual([1, 2].map(attempt => expect.objectContaining({ attempt, bytes: debt })));
+  expect(wal.indexDebtBytes()).toBe(0);
+  expect(asks).toEqual([]);
+  expect(rows(o.writable)).toBe(16);
 });
 
 // Rewritten for ASTRA be394275a5 H2 (D-R4 1.2-1.3, R4/R5): r3 set this file aside before the open check, although it has no wal_check row
@@ -217,23 +213,20 @@ it("W5 (ASTRA be394275a5 H2): a healthy no-row log over the file's bound C is st
   expect(rows(o.writable), "the rows are still there to serve").toBe(Math.ceil(MEMW_C_BYTES / MiB) + 2);
 });
 
-it("W5 HO at 16 and 64 KiB pages (ASTRA be394275a5 H1): the 20 MiB log's copy costs more than 64 MiB of meter bytes and is still granted once and copied", async () => {
+it("W5 HO at 16 and 64 KiB pages: the 20 MiB log is charged in index bytes and copied once", async () => {
   for (const page of [16384, 65536]) {
     indexDebtTestHooks.page = page;
     const file = uncleanIndex(20);
     const { budget, asks } = ledger(() => Date.now());
     const { o, wal } = open(file, budget);
     expect(o.rebuilt, `not set aside (${page})`).toBe(false);
-    let verdict = await wal.openCheck();
-    for (let i = 0; i < 3 && verdict.state === "unresolved"; i++) verdict = await wal.openCheck();
-    const ask = asks.find(a => a.purpose === "index-debt");
-    console.log(`[W5-PAGE] ${page}: ask ${JSON.stringify(ask)} cap ${indexDebtCap(page)} verdict ${verdict.state}`);
-    expect(ask?.ceiling ?? 0, `the ask is over the old fixed 64 MiB cap (${page})`).toBeGreaterThan(64 * MiB);
-    expect(ask?.granted, `granted (${page})`).toBe(true);
-    expect(verdict.state, `writable after the one copy (${page})`).toBe("writable");
-    expect(budget.indexDebtCharged % 4096, "charged in SQLite pages").toBe(0);
+    const debt = wal.indexDebtBytes();
+    expect(copyCeiling(debt / wal.pageSize, page), `above the old 64 MiB permit cap (${page})`).toBeGreaterThan(64 * MiB);
+    expect(await wal.openCheck(), `writable after the one copy (${page})`).toEqual({ state: "writable" });
+    expect(wal.sent).toEqual([expect.objectContaining({ attempt: 1, bytes: debt })]);
+    expect(wal.indexDebtBytes()).toBe(0);
+    expect(asks).toEqual([]);
     expect(rows(o.writable)).toBe(20);
-    delete indexDebtTestHooks.page;
   }
 });
 
@@ -298,50 +291,41 @@ it("W5: a damaged index is still set aside and rebuilt", () => {
   expect(existsSync(file)).toBe(true);
 });
 
-// W5-LIVE (D-R4 1.6, R14). Proof obligation: on 16 KiB OS pages, can a live log (writes while a reader pins the index so no copy lands)
-// owe more frames than one background ticket copies? Before r4 the live bound was 8 MiB of SQLite bytes (2,048 frames), whose copy costs
-// 32 MiB of meter bytes on 16 KiB pages, more than any ticket (12 MiB): the log reached HO live and its writes stopped for good. Now the
-// bound is min(2,048, F_B(p)) frames, and once the reader lets go one background ticket copies it and writes resume.
-it("W5-LIVE: at 64 KiB pages the live bound is F_B(p) frames, a pinned live log stays under it, and after the pin one background ticket copies it and writes resume", async () => {
+// MAIN :25369: a group carries its own reservation. A non-group maintenance write still obeys the live bound.
+it("W5-LIVE: a pinned 64 KiB host log bounds non-group writes, then copies and resumes", async () => {
   indexDebtTestHooks.page = 65536;
   const dir = join(root, `case-${++serial}`), file = join(dir, "memory-index.db");
   execFileSync(process.execPath, ["-e", `require("node:fs").mkdirSync(${JSON.stringify(dir)},{recursive:true})`]);
-  let clock = 1_000;
-  const { budget, asks } = ledger(() => Date.now(), () => clock);
+  const { budget, asks } = ledger(() => Date.now());
   const { o, wal } = open(file, budget);
-  let verdict = await wal.openCheck();
-  for (let i = 0; i < 3 && verdict.state === "unresolved"; i++) verdict = await wal.openCheck();
-  expect(verdict.state).toBe("writable");
-  // the writer's own live bound at this page: F_B(64K) = 190 frames (base: 8 MiB = 2,048 frames, whose copy no background ticket covers)
-  expect(wal.liveBound(), "the live bound is what one background ticket copies at 64 KiB").toBe(bgFrames(65536) * 4096);
-  indexDebtTestHooks.page = 4096;
-  expect(wal.liveBound(), "unchanged at 4 KiB pages (2,048 < F_B(4K) = 3,070)").toBe(MEMW_TICK_TRUNCATE_BYTES);
-  indexDebtTestHooks.page = 65536;
-  const reserve = 24 * INDEX_FRAME_BYTES, body = () => { o.writable.exec("CREATE TABLE IF NOT EXISTS live_rows(v BLOB)"); o.writable.exec("INSERT INTO live_rows VALUES (randomblob(65536))"); };
-  wal.write("group", reserve, body); await wal.check();
+  expect(await wal.openCheck()).toEqual({ state: "writable" });
+  const reserve = 24 * INDEX_FRAME_BYTES;
+  const body = () => {
+    o.writable.exec("CREATE TABLE IF NOT EXISTS live_rows(v BLOB)");
+    o.writable.exec("INSERT INTO live_rows VALUES (randomblob(65536))");
+  };
+  wal.write("group", reserve, body);
+  await wal.check();
   const pin = new DatabaseSync(file, { readOnly: true });
-  pin.exec("BEGIN"); pin.prepare("SELECT count(*) FROM live_rows").get(); // the reader's snapshot: no copy passes it
+  pin.exec("BEGIN"); pin.prepare("SELECT count(*) FROM live_rows").get();
   let writes = 0, maxFrames = 0;
   try {
-    for (; writes < 600; writes++) {
-      // a refused grant (the ledger's minute is spent: BgDeferred) waits for the next minute; only the live bound (admit false) stops the writes
-      let admitted: boolean | null = null;
-      for (let minute = 0; admitted === null && minute < 20; minute++) {
-        try { admitted = wal.admit("group", reserve); } catch (error) { if (!(error instanceof BgDeferred)) throw error; clock += 61_000; await new Promise(r => setTimeout(r, 3)); }
-      }
-      if (admitted !== true) break;
-      try { wal.write("group", reserve, body); } catch (error) { if (!(error instanceof BgDeferred)) throw error; clock += 61_000; await new Promise(r => setTimeout(r, 3)); wal.write("group", reserve, body); }
+    for (; writes < 600 && wal.admit("merge", reserve); writes++) {
+      wal.write("merge", reserve, body);
       await wal.check();
-      maxFrames = Math.max(maxFrames, wal.indexDebtBytes() / 4096);
+      maxFrames = Math.max(maxFrames, wal.indexDebtBytes() / wal.pageSize);
     }
+    expect(writes, "the test actually wrote against the pinned log").toBeGreaterThan(0);
+    expect(writes, "the pinned writes stopped at the live bound").toBeLessThan(600);
+    expect(maxFrames, "pinned maintenance stays inside the live bound").toBeLessThanOrEqual(bgFrames(65536));
+    expect(wal.admit("merge", reserve)).toBe(false);
+    expect(wal.stopped).toBe(false);
   } finally { pin.exec("COMMIT"); pin.close(); }
-  console.log(`[W5-LIVE] 64K: ${writes} pinned writes, live debt peaked at ${maxFrames} frames (F_B ${bgFrames(65536)}, old bound 2048)`);
-  expect(writes, "the pinned writes stopped at the live bound").toBeLessThan(600);
-  // base (8 MiB = 2,048 frames): the pinned writes run on until the ledger's minute is spent, far past F_B(64K) = 190
-  expect(maxFrames, "the live debt never passed what one background ticket copies").toBeLessThanOrEqual(bgFrames(65536));
-  clock += 61_000; // the next ledger minute
-  const sealed = await wal.sealAndTruncate();
-  expect(sealed.truncated, "after the pin, one background ticket copied the log").toBe(true);
+  expect(wal.liveBound()).toBe(bgFrames(65536) * wal.pageSize);
+  indexDebtTestHooks.page = 4096;
+  expect(wal.liveBound()).toBe(MEMW_TICK_TRUNCATE_BYTES);
+  indexDebtTestHooks.page = 65536;
+  expect(await wal.sealAndTruncate(), "after the pin, the checked seal copied and truncated the log").toEqual({ truncated: true });
   expect(asks.filter(a => a.purpose === "index-debt"), "no index-debt grant for a live log").toEqual([]);
-  expect(wal.admit("group", reserve), "writes resume").toBe(true);
+  expect(wal.admit("merge", reserve), "maintenance writes resume").toBe(true);
 });

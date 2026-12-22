@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -25,10 +25,14 @@ const GOAL_RUN_WAIT = (maxMs: number) => ({
   maxMs,
 });
 
+// q1026-ownerverb F1 C-FENCE: one valid question fence and one widget fence in an ordinary reply (fixture words only)
+const FENCE_QUESTION = { questions: [{ question: "Which fixture channel should I use?", options: [{ label: "Alpha" }, { label: "Beta" }] }] };
+const FENCE_REPLY = `Before I go on:\n\n\`\`\`murage-question\n${JSON.stringify(FENCE_QUESTION)}\n\`\`\`\n`;
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(SERVER_DIR, "..");
 const FAKE_CLAUDE = join(SERVER_DIR, "testing", "fake-claude-cli.ts");
 const DESKTOP_SECRET = "0123456789abcdef".repeat(4);
+const FLUX_FIXTURE_KEY = "sk-flux-ownerverb-fixture-000000";
 
 let child: ChildProcess;
 let home = "";
@@ -86,6 +90,8 @@ beforeAll(async () => {
   writeFileSync(join(staticDir, "index.html"), "<!doctype html><title>Goal run test</title>");
   writeFileSync(join(staticDir, "assets", "smoke.css"), "body{}");
   writeFileSync(join(data, "config.json"), JSON.stringify({
+    // q1026-ownerverb F1 S13: explicit Flux Memory capture is on for owner turns; the observer below records every capture body
+    flux: { apiKey: FLUX_FIXTURE_KEY, memory: { spaces: true, external: true } },
     instances: {
       complete: {
         driver: "claudeAgent",
@@ -105,6 +111,104 @@ beforeAll(async () => {
             'Coordinator reply.\n<murage-goal>{"status":"completed","detail":"Finished the goal."}</murage-goal>',
           ]),
         },
+        config: { cli: FAKE_CLAUDE },
+      },
+      // q1026-ownerverb r9: the same masked goal turn, whose reply repeats the credential its tool saw
+      maskedGoalRepeat: {
+        driver: "claudeAgent",
+        displayName: "Withheld reply repeat fixture",
+        environment: {
+          FAKE_CLAUDE_REPLIES: JSON.stringify([
+            'Coordinator reply. The value is Fx7Qp2Lm9Rt4Vb8N3Kd.\n<murage-goal>{"status":"completed","detail":"Finished the goal."}</murage-goal>',
+          ]),
+        },
+        config: { cli: FAKE_CLAUDE },
+      },
+      coordinatorFold: {
+        driver: "claudeAgent",
+        displayName: "Coordinator recovery fixture",
+        environment: {
+          FAKE_CLAUDE_REPLIES: JSON.stringify([
+            'Coordinator reply. The value is Fx7Qp2Lm9Rt4Vb8N3Kd.\n<murage-goal>{"status":"completed","detail":"Finished the goal."}</murage-goal>',
+          ]),
+        },
+        config: { cli: FAKE_CLAUDE },
+      },
+      // q1026-ownerverb F1 W-LATE (design R3 :51, section 6 "late event"): the same RF reply, delivered after a session.exited that
+      // released the turn (the observer below sends the exit first), then the tool that prints the value
+      lateReply: {
+        driver: "claudeAgent",
+        displayName: "Late reply fixture",
+        environment: {
+          FAKE_CLAUDE_REPLIES: JSON.stringify(['The value is Fx7Qp2Lm9Rt4Vb8N3Kd.']),
+        },
+        config: { cli: FAKE_CLAUDE },
+      },
+      // q1026-ownerverb F1 W-SPLIT (design r3 R4c): a 24-char value the turn's tool prints BEFORE its reply (VF), the reply cut into
+      // parts each under LABEL_FLOOR, the parts written next to each other across items (12+12, 8+8+8); and the short-word control
+      splitTwo: {
+        driver: "claudeAgent", displayName: "Split two fixture",
+        environment: { FAKE_CLAUDE_TOOL_FIRST: "1", FAKE_CLAUDE_REPLIES: JSON.stringify([["Here it comes: Qz4Wm8Rk2Tp6", "Yh3Nc9Lb5Vd7 is the rest."]]) },
+        config: { cli: FAKE_CLAUDE },
+      },
+      splitThree: {
+        driver: "claudeAgent", displayName: "Split three fixture",
+        environment: { FAKE_CLAUDE_TOOL_FIRST: "1", FAKE_CLAUDE_REPLIES: JSON.stringify([["Here it comes: Qz4Wm8Rk", "2Tp6Yh3N", "c9Lb5Vd7 is the rest."]]) },
+        config: { cli: FAKE_CLAUDE },
+      },
+      splitShort: {
+        driver: "claudeAgent", displayName: "Split short fixture",
+        environment: { FAKE_CLAUDE_TOOL_FIRST: "1", FAKE_CLAUDE_REPLIES: JSON.stringify([["Here it comes: Zq", "7T", "m is the rest."]]) },
+        config: { cli: FAKE_CLAUDE },
+      },
+      // ASTRA 449ced3395 High (R4c): the value percent-encoded, one escape cut by the reply boundary (`%3` | `6`), so neither reply
+      // decodes to it alone; and a shared turn whose two replies, decoded together, hold a 6-character window (a shared-reader rule)
+      splitEnc: {
+        driver: "claudeAgent", displayName: "Split encoded fixture",
+        environment: { FAKE_CLAUDE_TOOL_FIRST: "1", FAKE_CLAUDE_REPLIES: JSON.stringify([["Here it comes: %51%7A%34%57%6D%38%52%6B%32%54%70%3", "6%59%68%33%4E%63%39%4C%62%35%56%64%37 is the rest."]]) },
+        config: { cli: FAKE_CLAUDE },
+      },
+      splitShared: {
+        driver: "claudeAgent", displayName: "Split shared fixture",
+        environment: { FAKE_CLAUDE_TOOL_FIRST: "1", FAKE_CLAUDE_REPLIES: JSON.stringify([["Ref %51%7A%3", "4%57%6D%38 done."]]) },
+        config: { cli: FAKE_CLAUDE },
+      },
+      splitWord: {
+        driver: "claudeAgent", displayName: "Split word fixture",
+        environment: { FAKE_CLAUDE_TOOL_FIRST: "1", FAKE_CLAUDE_REPLIES: JSON.stringify([["Nothing to add first.", "Staged as a Qz4Wm8 build."]]) },
+        config: { cli: FAKE_CLAUDE },
+      },
+      // q1026-ownerverb F1 R5 W-THINK (Opus r25 Medium): the turn's thinking repeats the value its tool prints only later (RF), its reply does not
+      thinkRepeat: {
+        driver: "claudeAgent", displayName: "Thinking repeat fixture",
+        environment: { FAKE_CLAUDE_SCRIPT: JSON.stringify([[["think", "Recalling it: Fx7Qp2Lm9Rt4Vb8N3Kd is the one.\n\n"], ["wait", "", 300], ["text", "Done, I looked it up for you."], ["tool", "ok"]]]) },
+        config: { cli: FAKE_CLAUDE },
+      },
+      // q1026-ownerverb F1 C-FENCE (design r3 R4a): an ordinary reply with one valid question fence and one widget fence
+      fenceReply: {
+        driver: "claudeAgent", displayName: "Fence reply fixture",
+        environment: { FAKE_CLAUDE_REPLIES: JSON.stringify([FENCE_REPLY]) },
+        config: { cli: FAKE_CLAUDE },
+      },
+      // q1026-ownerverb F1 S12 (design :90): a routine run's reply repeats the value its turn's tool prints only after it (RF order)
+      routineRepeat: {
+        driver: "claudeAgent",
+        displayName: "Routine reply repeat fixture",
+        environment: { FAKE_CLAUDE_REPLIES: JSON.stringify(["Routine reply. The value is Fx7Qp2Lm9Rt4Vb8N3Kd."]) },
+        config: { cli: FAKE_CLAUDE },
+      },
+      // q1026-ownerverb F1 S13 (design :91): an owner turn captured to Flux Memory whose reply repeats the value its tool prints only after it
+      fluxRepeat: {
+        driver: "claudeAgent",
+        displayName: "Flux capture repeat fixture",
+        environment: { FAKE_CLAUDE_REPLIES: JSON.stringify(["Flux reply. The value is Fx7Qp2Lm9Rt4Vb8N3Kd."]) },
+        config: { cli: FAKE_CLAUDE },
+      },
+      // q1026-ownerverb F1 C-ORDINARY: a direct turn that withholds nothing
+      plainReply: {
+        driver: "claudeAgent",
+        displayName: "Plain reply fixture",
+        environment: { FAKE_CLAUDE_REPLIES: JSON.stringify(["Plain fixture reply, nothing withheld here."]) },
         config: { cli: FAKE_CLAUDE },
       },
       loop: {
@@ -233,14 +337,57 @@ beforeAll(async () => {
   writeFileSync(observer, `
     import { appendFileSync } from 'node:fs';
     import { ClaudeDriver } from ${JSON.stringify(pathToFileURL(join(SERVER_DIR, "drivers/claude.ts")).href)};
-    const create = ClaudeDriver.create;
+    import { Store } from ${JSON.stringify(pathToFileURL(join(SERVER_DIR, "store.ts")).href)};
+    // Fail the first coordinator write before it commits, then let the real fold write the reply.
+    let coordinatorWriteFault;
+    const appendMessage = Store.prototype.appendMessage;
+    Store.prototype.appendMessage = function(threadId, row, ...rest) {
+      if (threadId === coordinatorWriteFault && row.role === 'bot' && row.kind === 'text') {
+        coordinatorWriteFault = undefined;
+        appendFileSync(${JSON.stringify(join(home, "coordinator-write-fault.txt"))}, 'coordinator write failed before commit');
+        throw new Error('fixture coordinator write failure');
+      }
+      return appendMessage.call(this, threadId, row, ...rest);
+    };
+    // q1026-ownerverb F1 S13: the Flux Memory API answers here; each capture body is recorded (no request leaves the process)
+    const fetchOriginal = globalThis.fetch;
+    globalThis.fetch = async (input, init) => {
+      const url = new URL(typeof input === 'string' || input instanceof URL ? String(input) : input.url);
+      if (url.hostname !== 'api.fluxrouter.ai' && url.hostname !== 'fluxrouter.ai') return fetchOriginal(input, init);
+      if (url.pathname.startsWith('/v1/memory/') && init?.method === 'POST') {
+        appendFileSync(${JSON.stringify(join(home, "flux-captures.jsonl"))}, JSON.stringify({ path: url.pathname, body: String(init.body) }) + '\\n');
+        return new Response(JSON.stringify({ source_id: 'fixture-source' }), { status: 202, headers: { 'content-type': 'application/json' } });
+      }
+      return Response.json({ error: 'fixture endpoint unavailable' }, { status: 404 });
+    };
+    const create = ClaudeDriver.create, FIXTURE_VALUE = 'Fx7Qp2Lm9Rt4Vb8N3Kd', SHORT_VALUE = 'Zq7Tm', SPLIT_FIXTURE = 'Qz4Wm8Rk2Tp6Yh3Nc9Lb5Vd7';
     ClaudeDriver.create = async function(input) {
       const instance = await create.call(this, input);
-      if (input.instanceId === 'maskedGoal') {
+      if (input.instanceId === 'coordinatorFold') {
+        const adapter = instance.adapter, onEvent = adapter.onEvent.bind(adapter);
+        adapter.onEvent = listener => onEvent((event, source) => {
+          if (event.type !== 'turn.completed') return listener(event, source);
+          coordinatorWriteFault = event.threadId;
+          try {
+            // Only the terminal event labels the fixture value. Earlier recorder snapshots lack it.
+            listener({ ...event, denials: ['password: ' + FIXTURE_VALUE] }, source);
+          } finally {
+            coordinatorWriteFault = undefined;
+          }
+        });
+      }
+      if (input.instanceId === 'lateReply') {
+        const adapter = instance.adapter, onEvent = adapter.onEvent.bind(adapter);
+        adapter.onEvent = listener => onEvent((event, source) => {
+          if (event.type === 'item.completed' && event.itemType === 'assistant_text') listener({ eventId: event.eventId + '-exit', provider: event.provider, providerInstanceId: event.providerInstanceId, threadId: event.threadId, turnId: event.turnId, createdAt: event.createdAt, type: 'session.exited', reason: 'fixture' }, source);
+          listener(event.type === 'item.started' && event.itemType === 'tool' && event.origin === 'engine' ? { ...event, summary: ['password:', FIXTURE_VALUE].join(' ') } : event, source);
+        });
+      }
+      if (input.instanceId === 'maskedGoal' || input.instanceId === 'maskedGoalRepeat' || input.instanceId === 'routineRepeat' || input.instanceId === 'fluxRepeat' || input.instanceId === 'thinkRepeat' || input.instanceId.startsWith('split')) {
         const adapter = instance.adapter, onEvent = adapter.onEvent.bind(adapter);
         adapter.onEvent = listener => onEvent((event, source) => listener(
           event.type === 'item.started' && event.itemType === 'tool' && event.origin === 'engine'
-            ? { ...event, summary: 'password: fixture-only-value' } : event, source));
+            ? { ...event, summary: ['password:', input.instanceId === 'maskedGoalRepeat' || input.instanceId === 'routineRepeat' || input.instanceId === 'fluxRepeat' || input.instanceId === 'thinkRepeat' ? FIXTURE_VALUE : input.instanceId === 'splitShort' ? SHORT_VALUE : input.instanceId.startsWith('split') ? SPLIT_FIXTURE : 'fixture-only-value'].join(' ') } : event, source));
       }
       if (input.instanceId !== 'routineGoal') return instance;
       const adapter = instance.adapter, send = adapter.sendTurn.bind(adapter);
@@ -301,8 +448,238 @@ afterAll(async () => {
   if (home) await removeTempDir(home);
 });
 
+// q1026-ownerverb F1 (_small/DESIGN-OWNERVERB-F1-1026.md section 7): a real direct turn on the booted server. The fake engine writes its
+// reply BEFORE the tool whose summary prints the value (RF order, F-a), so the value is recorded only after the reply item ended.
+const F1_VALUE = "Fx7Qp2Lm9Rt4Vb8N3Kd";
+const F1_HELD = "Murage held back this message because it may repeat something that must stay hidden.";
+async function f1DirectTurn(instanceId: string, name: string, owner: boolean) {
+  const bot = (await api("POST", "/api/bots", { name, modelSelection: { instanceId, model: "claude-sonnet-5" }, requireAvailableModel: true })).body.bot;
+  // owner = the owner sends from his own desktop (his own chat); otherwise the turn is not proven his and every reader is strict
+  expect((await (owner ? desktopApi : api)("POST", `/api/bots/${bot.id}/messages`, { text: "Say the value" })).status).toBe(202);
+  let reply: { text: string; ownerMasked?: true } | undefined;
+  // the strict row leaves the held-back line only when its turn ends (or never, when it stays held)
+  for (let i = 0; i < 60 && !(reply && reply.text !== F1_HELD); i++) {
+    await new Promise(r => setTimeout(r, 250));
+    const db = new DatabaseSync(join(home, ".murage", "messages.db"), { readOnly: true });
+    try {
+      reply = db.prepare("SELECT json FROM messages WHERE thread_id = ? AND role = 'bot' ORDER BY rowid").all(bot.threadId)
+        .map(row => JSON.parse(String(row.json))).filter((row: { kind: string; murageLine?: true }) => row.kind === "text" && !row.murageLine).at(-1);
+    } finally { db.close(); }
+  }
+  const ownerRead = (await desktopApi("GET", `/api/threads/${bot.threadId}/messages?limit=50`)).body.messages
+    .filter((row: { role: string; kind: string; actorKind?: string }) => row.role === "bot" && row.kind === "text" && row.actorKind !== "murage")
+    .map((row: { text: string }) => row.text);
+  return { bot, reply, ownerRead };
+}
+
+describe("F1 a reply is released to strict readers at the turn's end", () => {
+  it("W-ROW-RF the stored strict text of a reply in the owner's own chat, written before its turn's tool printed the value, never carries that value", async () => {
+    const { reply } = await f1DirectTurn("maskedGoalRepeat", "F1 row probe", true);
+    expect(reply, "the reply row exists").toBeDefined();
+    expect(reply!.text.includes(F1_VALUE), reply!.text).toBe(false);
+  }, 40_000);
+
+  it("W-ROW-SHARED-RF the same reply on a turn not proven the owner's keeps no copy of the value in its stored text", async () => {
+    const { reply } = await f1DirectTurn("maskedGoalRepeat", "F1 shared probe", false);
+    expect(reply, "the reply row exists").toBeDefined();
+    expect(reply!.text.includes(F1_VALUE), reply!.text).toBe(false);
+  }, 40_000);
+
+  it("C-OWNER-RF the owner's own read of the same reply is the reply as written, value included", async () => {
+    const { ownerRead } = await f1DirectTurn("maskedGoalRepeat", "F1 owner probe", true);
+    expect(ownerRead.some((text: string) => text.includes(`The value is ${F1_VALUE}.`)), JSON.stringify(ownerRead)).toBe(true);
+  }, 40_000);
+
+  // W-SPLIT (design r3 R4c, ASTRA 1e928f00cc High 1): each part passes its own row check, the join is the value; no part may leave
+  const SPLIT_VALUE = "Qz4Wm8Rk2Tp6Yh3Nc9Lb5Vd7";
+  const strictRows = (threadId: string) => {
+    const db = new DatabaseSync(join(home, ".murage", "messages.db"), { readOnly: true });
+    try {
+      return db.prepare("SELECT json FROM messages WHERE thread_id = ? AND role = 'bot' ORDER BY rowid").all(threadId)
+        .map(row => JSON.parse(String(row.json))).filter((row: { kind: string; murageLine?: true }) => row.kind === "text" && !row.murageLine)
+        .map((row: { text: string }) => row.text);
+    } finally { db.close(); }
+  };
+  // splitShort (ASTRA 623f98ba19 High 1): a labelled credential is recorded at any length; a short one split over three replies
+  for (const [instance, parts, value] of [["splitTwo", ["Qz4Wm8Rk2Tp6", "Yh3Nc9Lb5Vd7"], SPLIT_VALUE], ["splitThree", ["Qz4Wm8Rk", "2Tp6Yh3N", "c9Lb5Vd7"], SPLIT_VALUE],
+    ["splitShort", ["Zq", "7T", "m is the rest"], "Zq7Tm"]] as const) {
+    it(`W-SPLIT ${instance} a value split over the replies of one turn reaches no strict reader in any part, and the owner reads every part as written`, async () => {
+      const { bot } = await f1DirectTurn(instance, `F1 ${instance} probe`, true);
+      const rows = strictRows(bot.threadId);
+      expect(rows.length, JSON.stringify(rows)).toBe(parts.length);
+      expect({ parts: parts.filter(part => rows.some(text => text.includes(part))), whole: rows.join("").replace(/\W/g, "").includes(value) }, JSON.stringify(rows)).toEqual({ parts: [], whole: false });
+      const ownerRead = (await desktopApi("GET", `/api/threads/${bot.threadId}/messages?limit=50`)).body.messages
+        .filter((row: { role: string; kind: string; actorKind?: string }) => row.role === "bot" && row.kind === "text" && row.actorKind !== "murage").map((row: { text: string }) => row.text);
+      expect(parts.filter(part => !ownerRead.some((text: string) => text.includes(part))), JSON.stringify(ownerRead)).toEqual([]);
+    }, 40_000);
+  }
+
+  // ASTRA 449ced3395 High: a strict reader decodes the escapes of what it reads; read tolerantly, as a reader would
+  const readerDecoded = (text: string) => { try { return decodeURIComponent(text); } catch { return text.replace(/%([0-9A-Fa-f]{2})/g, (_m, hex: string) => String.fromCharCode(parseInt(hex, 16))); } };
+  it("W-SPLIT-ENC a value percent-encoded with one escape cut by the reply boundary reaches no strict reader in any part, and the owner reads both replies as written", async () => {
+    const { bot } = await f1DirectTurn("splitEnc", "F1 splitEnc probe", true);
+    const rows = strictRows(bot.threadId);
+    expect(rows.length, JSON.stringify(rows)).toBe(2);
+    expect(["Qz4Wm8Rk", "Yh3Nc9Lb"].filter(part => rows.some(text => readerDecoded(text).includes(part)) || readerDecoded(rows.join("")).includes(part)), JSON.stringify(rows)).toEqual([]);
+    const ownerRead = (await desktopApi("GET", `/api/threads/${bot.threadId}/messages?limit=50`)).body.messages
+      .filter((row: { role: string; kind: string; actorKind?: string }) => row.role === "bot" && row.kind === "text" && row.actorKind !== "murage").map((row: { text: string }) => row.text);
+    expect(["%51%7A%34%57%6D%38%52%6B%32%54%70%3", "6%59%68%33%4E%63%39%4C%62%35%56%64%37"].filter(part => !ownerRead.some((text: string) => text.includes(part))), JSON.stringify(ownerRead)).toEqual([]);
+  }, 40_000);
+
+  // control: the per-reply check already holds this shape on 449ced3395 too; the boundary rule itself is witnessed by owner-split-join-1026 W-JOIN-SHARED
+  it("C-SPLIT-SHARED on a turn not proven the owner's, two replies whose escapes decode together to a 6-character window of the value are held", async () => {
+    const { bot } = await f1DirectTurn("splitShared", "F1 splitShared probe", false);
+    const rows = strictRows(bot.threadId);
+    expect(rows.length, JSON.stringify(rows)).toBe(2);
+    expect(readerDecoded(rows.filter(text => text !== F1_HELD).join("")).replace(/\W/g, "").includes("Qz4Wm8"), JSON.stringify(rows)).toBe(false);
+  }, 40_000);
+
+  it("W-SPLIT control an isolated six-character word of the value is shown to strict readers as written", async () => {
+    const { bot } = await f1DirectTurn("splitWord", "F1 split word probe", true);
+    const rows = strictRows(bot.threadId);
+    expect(rows.some(text => text.includes("Staged as a Qz4Wm8 build.")), JSON.stringify(rows)).toBe(true);
+  }, 40_000);
+
+  // F1 R5 (W-LIVE, W-REPLAY): a live frame of an open turn reaches a stream that is not the owner's own (a grant, a resumed reader) with
+  // no reply or thinking words; those get the words only from the released row's patch. The owner's own desktop stream is unchanged.
+  const DESKTOP_STREAM = { "x-murage-surface": "desktop", "x-murage-surface-secret": DESKTOP_SECRET };
+  const ofThread = (frames: any[], threadId: string) => frames.filter(frame => JSON.stringify(frame).includes(threadId));
+  // the strict reader that sees every conversation (a control CLI on the installation key): not the owner's surface, no sender context
+  const keyStream = () => ({ authorization: `Bearer ${readFileSync(join(home, ".murage", "mcp-access.token"), "utf8").trim()}` });
+  for (const [instance, order, owner, parts] of [["maskedGoalRepeat", "RF", true, [F1_VALUE]], ["maskedGoalRepeat", "RF", false, [F1_VALUE]],
+    ["splitTwo", "VF", true, ["Qz4Wm8Rk2Tp6", "Yh3Nc9Lb5Vd7"]]] as const) {
+    it(`W-LIVE-${order}${owner ? "" : "-SHARED"} ${instance}: no live or replayed frame on a stream that is not the owner's carries the value; the owner's own stream still does`, async () => {
+      const cursor = await openSse(`${base}/api/events`, keyStream());
+      const since = (await cursor.until(frame => frame.kind === "hello")).cursor as string;
+      cursor.close();
+      const strict = await openSse(`${base}/api/events`, keyStream());
+      const own = await openSse(`${base}/api/events`, DESKTOP_STREAM);
+      let replay: Awaited<ReturnType<typeof openSse>> | undefined;
+      try {
+        const { bot } = await f1DirectTurn(instance, `F1 live ${instance} ${order} ${owner}`, owner);
+        // END: the released row's patch has reached the strict stream (a silent stream cannot pass this)
+        await strict.until(frame => frame.kind === "message.patch" && frame.threadId === bot.threadId, 10_000);
+        await own.until(frame => frame.kind === "message.patch" && frame.threadId === bot.threadId, 10_000);
+        // W-REPLAY: a stream that resumes after the turn from a cursor taken before it replays the buffer
+        replay = await openSse(`${base}/api/events?since=${encodeURIComponent(since)}`, keyStream());
+        const hello = await replay.until(frame => frame.kind === "hello");
+        await replay.until(frame => frame.kind === "message.patch" && frame.threadId === bot.threadId, 10_000);
+        const carried = (frames: any[]) => parts.filter(part => JSON.stringify(ofThread(frames, bot.threadId)).includes(part));
+        expect({ resumed: hello.resumed, live: carried(strict.frames), replayed: carried(replay.frames) }).toEqual({ resumed: true, live: [], replayed: [] });
+        if (owner) expect(carried(own.frames), "C-OWNER-LIVE the owner's own stream reads the reply as written").toEqual(parts);
+      } finally {
+        strict.close(); own.close(); replay?.close();
+      }
+    }, 40_000);
+  }
+
+  // W-THINK (Opus r25 Medium, design R5): the thinking frame of an open turn, streamed before its tool printed the value, reaches no
+  // stream that is not the owner's, live or replayed; the reply does not repeat the value, so only the thinking frame could carry it
+  for (const owner of [false, true]) {
+    it(`W-THINK${owner ? "" : "-SHARED"} thinkRepeat: no live or replayed thinking frame on a stream that is not the owner's carries the value`, async () => {
+      const cursor = await openSse(`${base}/api/events`, keyStream());
+      const since = (await cursor.until(frame => frame.kind === "hello")).cursor as string;
+      cursor.close();
+      const strict = await openSse(`${base}/api/events`, keyStream());
+      const own = await openSse(`${base}/api/events`, DESKTOP_STREAM);
+      let replay: Awaited<ReturnType<typeof openSse>> | undefined;
+      try {
+        const { bot } = await f1DirectTurn("thinkRepeat", `F1 think ${owner}`, owner);
+        await strict.until(frame => frame.kind === "message.patch" && frame.threadId === bot.threadId, 10_000);
+        await own.until(frame => frame.kind === "message.patch" && frame.threadId === bot.threadId, 10_000);
+        replay = await openSse(`${base}/api/events?since=${encodeURIComponent(since)}`, keyStream());
+        const hello = await replay.until(frame => frame.kind === "hello");
+        await replay.until(frame => frame.kind === "message.patch" && frame.threadId === bot.threadId, 10_000);
+        const thinking = (frames: any[]) => ofThread(frames, bot.threadId).filter(frame => frame.event?.streamKind === "reasoning_text").length;
+        const carried = (frames: any[]) => JSON.stringify(ofThread(frames, bot.threadId)).includes(F1_VALUE);
+        // the thinking frames reached the strict streams (a dropped frame cannot pass), with no words
+        expect({ resumed: hello.resumed, live: thinking(strict.frames) > 0, replayed: thinking(replay.frames) > 0 }).toEqual({ resumed: true, live: true, replayed: true });
+        expect({ live: carried(strict.frames), replayed: carried(replay.frames) }, "W-THINK no strict stream carries the value").toEqual({ live: false, replayed: false });
+        // C-OWNER-THINK: the owner's own stream reads the thinking as written; the reply row holds no value, so only the live frame can pass this
+        if (owner) expect(JSON.stringify(ofThread(own.frames, bot.threadId).filter(frame => frame.event?.streamKind === "reasoning_text")), "C-OWNER-THINK").toContain(F1_VALUE);
+      } finally {
+        strict.close(); own.close(); replay?.close();
+      }
+    }, 40_000);
+  }
+
+  it("C-FENCE an ordinary reply's question fence opens its card at the turn's end in the owner's own chat", async () => {
+    const { bot } = await f1DirectTurn("fenceReply", "F1 fence probe", true);
+    const cards = async () => (await desktopApi("GET", `/api/threads/${bot.threadId}/messages?limit=50`)).body.messages
+      .filter((row: { kind: string; card?: { questions?: unknown[] } }) => row.kind === "options" && row.card?.questions?.length);
+    await expect.poll(async () => (await cards()).length, { timeout: 10_000 }).toBe(1);
+    expect((await cards())[0].card.questions[0].question).toBe("Which fixture channel should I use?");
+  }, 40_000);
+
+  it("W-LATE-RF a reply that arrives after its turn's session.exited released the turn stays held for strict readers; the owner reads it as written", async () => {
+    const { reply, ownerRead } = await f1DirectTurn("lateReply", "F1 late probe", true);
+    expect(ownerRead.some((text: string) => text.includes(`The value is ${F1_VALUE}.`)), JSON.stringify(ownerRead)).toBe(true);
+    expect(reply, "the reply row exists").toBeDefined();
+    expect(reply!.text.includes(F1_VALUE), reply!.text).toBe(false);
+  }, 40_000);
+
+  it("W-ROUTINE-RF a routine run's output (its card, push and channel reply) never carries a value its turn's tool printed after the reply", async () => {
+    const bot = (await api("POST", "/api/bots", { name: "F1 routine probe", modelSelection: { instanceId: "routineRepeat", model: "claude-sonnet-5" }, requireAvailableModel: true })).body.bot;
+    const routine = await desktopApi("POST", "/api/routines", { name: "F1 routine probe", prompt: "Say the value", botId: bot.id, schedule: { type: "daily", time: "09:00", weekdays: [1] } });
+    expect(routine.status).toBe(201);
+    // the run's live card on a strict stream (the installation key), while the turn is still open
+    const strict = await openSse(`${base}/api/events`, keyStream());
+    try {
+      const started = await desktopApi("POST", `/api/routines/${routine.body.routine.id}/run`);
+      expect(started.status).toBe(201);
+      let run: { status?: string; output?: string } | undefined;
+      await expect.poll(async () => {
+        run = ((await api("GET", "/api/routines")).body.runs as { id: string; status?: string; output?: string }[]).find(row => row.id === started.body.run.id);
+        return run?.status;
+      }, { timeout: 20_000 }).toBe("completed");
+      // the run took the turn's reply (a dropped output cannot pass), released against the turn's FINAL list
+      expect(run!.output, JSON.stringify(run)).toContain("Routine reply.");
+      expect(run!.output!.includes(F1_VALUE), run!.output).toBe(false);
+      await strict.until(frame => frame.kind === "routine.run" && frame.run?.id === started.body.run.id && frame.run?.status === "completed", 10_000);
+      const cards = strict.frames.filter(frame => frame.kind === "routine.run" && frame.run?.id === started.body.run.id);
+      expect(JSON.stringify(cards).includes(F1_VALUE), "W-ROUTINE-LIVE no run frame carries the value while the turn is open").toBe(false);
+    } finally {
+      strict.close();
+    }
+  }, 40_000);
+
+  it("W-FLUX-RF an owner turn captured to Flux Memory sends its reply as released at the turn's end, never a value its tool printed after the reply", async () => {
+    const { bot, ownerRead } = await f1DirectTurn("fluxRepeat", "F1 flux probe", true);
+    // the owner's own chat still reads the reply as written (the capture is a separate copy)
+    expect(ownerRead.some((text: string) => text.includes(`The value is ${F1_VALUE}.`)), JSON.stringify(ownerRead)).toBe(true);
+    const file = join(home, "flux-captures.jsonl");
+    const sent = () => (existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line) as { path: string; body: string }) : [])
+      .map(row => ({ ...row, event: JSON.parse(row.body) as { text: string } })).filter(row => row.event.text.startsWith("User: Say the value") && row.event.text.includes("Flux reply."));
+    // the turn was captured with its reply (a dropped capture cannot pass)
+    await expect.poll(() => sent().length, { timeout: 15_000 }).toBeGreaterThan(0);
+    expect(sent().length, bot.threadId).toBe(1);
+    expect(sent()[0]!.event.text.includes(F1_VALUE), sent()[0]!.event.text).toBe(false);
+  }, 40_000);
+
+  it("C-ORDINARY a turn that withholds nothing ends with its reply stored byte for byte, as a plain row", async () => {
+    const { reply } = await f1DirectTurn("plainReply", "F1 plain probe", true);
+    expect({ text: reply?.text, ownerMasked: reply?.ownerMasked }).toEqual({ text: "Plain fixture reply, nothing withheld here.", ownerMasked: undefined });
+  }, 40_000);
+
+  // design r5 :130 C-ORDINARY, routine row (S12): a routine run whose turn withholds nothing takes its reply as written. A control (no base
+  // RED by design), RED under NOOP (nothing released, so the run gets no reply) and DROP (the run gets the held line)
+  it("C-ORDINARY routine a routine run whose turn withholds nothing ends with its reply as the run's output, as written", async () => {
+    const bot = (await api("POST", "/api/bots", { name: "F1 plain routine probe", modelSelection: { instanceId: "plainReply", model: "claude-sonnet-5" }, requireAvailableModel: true })).body.bot;
+    const routine = await desktopApi("POST", "/api/routines", { name: "F1 plain routine probe", prompt: "Say the note", botId: bot.id, schedule: { type: "daily", time: "09:00", weekdays: [1] } });
+    expect(routine.status).toBe(201);
+    const started = await desktopApi("POST", `/api/routines/${routine.body.routine.id}/run`);
+    expect(started.status).toBe(201);
+    let run: { status?: string; output?: string } | undefined;
+    await expect.poll(async () => {
+      run = ((await api("GET", "/api/routines")).body.runs as { id: string; status?: string; output?: string }[]).find(row => row.id === started.body.run.id);
+      return run?.status;
+    }, { timeout: 20_000 }).toBe("completed");
+    expect(run!.output, JSON.stringify(run)).toContain("Plain fixture reply, nothing withheld here.");
+  }, 40_000);
+});
+
 describe("goal-driven channel runs", () => {
-  it("shows a withholding notice for the masked coordinator reply and tool", async () => {
+  it("shows the owner the coordinator reply as written and a withholding notice for the masked tool; the stored reply stays held back", async () => {
     const lead = (await api("POST", "/api/bots", {
       name: "Room lead",
       modelSelection: { instanceId: "maskedGoal", model: "claude-sonnet-5" },
@@ -340,20 +717,66 @@ describe("goal-driven channel runs", () => {
       const tools = rows.flatMap((row: { tool?: { name: string; summary?: string } }) => row.tool ? [row.tool] : []);
       const liveReply = stream.frames.find(frame => frame.kind === "runtime"
         && frame.event.threadId === room.threadId && frame.event.eventId.endsWith("-goal-text"));
+      // the stored text every reader that is not the owner takes (member engines, shares) stays the held-back line
       expect.soft(replies.map((row: { text: string }) => row.text)).toEqual([
         "Murage held back this message because it may repeat something that must stay hidden.",
       ]);
-      expect.soft(liveReply?.event.text).toBe(
-        "Murage held back this message because it may repeat something that must stay hidden.",
-      );
       expect.soft(tools).toContainEqual(expect.objectContaining({ name: "Tool details withheld" }));
       expect.soft(tools.every((tool: { summary?: string }) => tool.summary === undefined)).toBe(true);
       expect(JSON.stringify(tools)).not.toContain("Bash");
-      expect(JSON.stringify({ rows, frames: stream.frames })).not.toMatch(/fixture-only-value|Coordinator reply\./);
+      // the credential the tool row carried never reaches a row or a frame, the owner's included
+      expect(JSON.stringify({ rows, frames: stream.frames })).not.toMatch(/fixture-only-value/);
+      // MAIN-RULING 2026-12-16T10:31:07Z (d) (Sean 12-09/12-16: the owner sees every word): in a room of only the owner's own bots the owner
+      // sees the coordinator's reply, live and on his own read, never the held-back sentence
+      const ownerRead = (await desktopApi("GET", `/api/threads/${room.threadId}/messages?limit=50`)).body.messages
+        .filter((row: { role: string; kind: string; actorKind?: string }) => row.role === "bot" && row.kind === "text" && row.actorKind !== "murage")
+        .map((row: { text: string }) => row.text);
+      expect({ live: liveReply?.event.text, read: ownerRead }).toEqual({ live: "Coordinator reply.", read: ["Coordinator reply."] });
     } finally {
       stream.close();
     }
   }, 40_000);
+
+  // q1026-ownerverb r9 (Astra H3 on b690e09e16, MAIN-RULING :32540 D1: "a Project export the owner asks for must not silently leave out a
+  // reply ... No reply is dropped whole"): the coordinator reply of a project goal whose turn masked a credential is not left out of the
+  // export file. r15 (MAIN-RULING 2026-12-17T15:39:49Z H3, Astra acct7 High on 51265502ec): the owner's export carries the reply's own
+  // words, with the credential its tool printed masked in place, never the held-back line; the stored text other readers take stays held back
+  it.each([
+    ["W-PEXPORT-COORD", "maskedGoalRepeat"],
+    ["COORD-FOLD", "coordinatorFold"],
+  ])("%s Export project carries a masked goal turn's coordinator reply with the credential masked in place", async (_case, instanceId) => {
+    const lead = (await api("POST", "/api/bots", {
+      name: "Project lead", modelSelection: { instanceId, model: "claude-sonnet-5" }, requireAvailableModel: true,
+    })).body.bot;
+    const folder = mkdtempSync(join(tmpdir(), "pexport-coord-"));
+    try {
+      const created = await desktopApi("POST", "/api/projects", { clientId: `pexport-${instanceId}`, name: "Fixture coord export", purpose: "Keep the note", mode: "bots", members: [lead.id], folder });
+      expect(created.status, JSON.stringify(created.body)).toBe(200);
+      const project = created.body.group as { id: string; threadId: string };
+      const sent = await desktopApi("POST", `/api/groups/${project.id}/messages`, { text: "Complete the goal", mode: "goal", sendId: "goal-send-pexport" });
+      expect(sent.status, JSON.stringify(sent.body)).toBe(202);
+      const goal = await pollWhileProgressing(async () => ((await desktopApi("GET", "/api/bots?messages=30")).body.groups
+        .find((candidate: { id: string }) => candidate.id === project.id)?.messages ?? [])
+        .find((row: { kind: string }) => row.kind === "goal.run")?.goalRun, GOAL_RUN_WAIT(30_000));
+      expect(goal).toMatchObject({ status: "completed" });
+      if (instanceId === "coordinatorFold") {
+        expect(existsSync(join(home, "coordinator-write-fault.txt"))).toBe(true);
+      }
+      const revision = (await desktopApi("GET", `/api/groups/${project.id}/project`)).body.settings.revision as number;
+      const out = await desktopApi("POST", `/api/groups/${project.id}/project/export`, { workRootIndex: 0, expectedRevision: revision });
+      expect(out.status, JSON.stringify(out.body)).toBe(200);
+      const dir = readdirSync(folder).find(entry => entry.startsWith("Export Fixture coord export"));
+      const files = dir ? readdirSync(join(folder, dir)).map(file => readFileSync(join(folder, dir, file), "utf8")) : [];
+      const main = files.find(text => text.includes("Complete the goal")) ?? "";
+      expect({ reply: main.includes("Coordinator reply. The value is «redacted"), heldBack: main.includes("Murage held back this message"), credential: files.some(text => /fixture-only-value|Fx7Qp2Lm9Rt4Vb8N3Kd/.test(text)) }, main.slice(0, 600))
+        .toEqual({ reply: true, heldBack: false, credential: false });
+      // the stored text member engines and shares read is unchanged: still the held-back line
+      const db = new DatabaseSync(join(home, ".murage", "messages.db"), { readOnly: true });
+      const stored = (() => { try { return db.prepare("SELECT json FROM messages WHERE thread_id = ? AND role = 'bot'").all(project.threadId).map(row => JSON.parse(String(row.json)).text); } finally { db.close(); } })();
+      expect(stored).toContain("Murage held back this message because it may repeat something that must stay hidden.");
+      expect(JSON.stringify(stored)).not.toMatch(/Fx7Qp2Lm9Rt4Vb8N3Kd|Coordinator reply/);
+    } finally { await removeTempDir(folder); }
+  }, 60_000);
 
   it("returns to the lead until the goal is completed and appends a clean receipt", async () => {
     const lead = (await api("POST", "/api/bots", {
@@ -384,8 +807,9 @@ describe("goal-driven channel runs", () => {
     // The wait grows while the team keeps taking turns (a loaded runner was at
     // turn 3 of 13 when a fixed 10 s wait ran out) and ends at 15 s without one.
     await pollWhileProgressing(async () => {
-      const state = (await api("GET", "/api/bots?messages=30")).body;
+      const state = (await desktopApi("GET", "/api/bots?messages=30")).body;
       const current = state.groups.find((candidate: { id: string }) => candidate.id === room.id);
+      expect(current?.messages).toContainEqual(expect.objectContaining({ sendId: "goal_send_1234567890" }));
       return current?.messages.find((message: { kind: string }) => message.kind === "goal.run")?.goalRun;
     }, GOAL_RUN_WAIT(40_000)).then((goalRun) => expect(goalRun).toMatchObject({
       status: "completed",
@@ -395,7 +819,7 @@ describe("goal-driven channel runs", () => {
     })).catch(async (error: unknown) => {
       // Keep the exact turn budget. If a claimed turn retried before producing
       // a scripted reply, retain the isolated fixture evidence before cleanup.
-      const snapshot = (await api("GET", "/api/bots?messages=60")).body;
+      const snapshot = (await desktopApi("GET", "/api/bots?messages=60")).body;
       const current = snapshot.groups.find((candidate: { id: string }) => candidate.id === room.id);
       let replyCounter: string | null = null;
       try { replyCounter = readFileSync(join(home, "complete-replies.txt"), "utf8").slice(0, 32); } catch {}
@@ -413,7 +837,7 @@ describe("goal-driven channel runs", () => {
       throw error;
     });
 
-    const state = (await api("GET", "/api/bots?messages=30")).body;
+    const state = (await desktopApi("GET", "/api/bots?messages=30")).body;
     const current = state.groups.find((candidate: { id: string }) => candidate.id === room.id);
     expect(current.messages.find((message: { kind: string }) => message.kind === "goal.run")?.text)
       .toBe("Goal completed: Draft produced and independently verified.");
@@ -421,6 +845,13 @@ describe("goal-driven channel runs", () => {
     expect(current.messages.filter((message: { kind: string; role?: string }) => message.kind === "text" && message.role === "bot")
       .map((message: { from?: { name?: string } }) => message.from?.name)).toEqual(["Lead", "Scout", "Lead"]);
     expect(JSON.stringify(current.messages)).not.toContain("<murage-goal>");
+    // design r5 :130 C-ORDINARY, delegated row: the turn the coordinator handed to Scout withholds nothing, so Scout's reply is stored
+    // byte for byte as a plain row (the text other members' engines read). A control (no base RED by design), RED under NOOP and DROP
+    const db = new DatabaseSync(join(home, ".murage", "messages.db"), { readOnly: true });
+    const stored = (() => { try { return db.prepare("SELECT json FROM messages WHERE thread_id = ? AND role = 'bot'").all(room.threadId).map(row => JSON.parse(String(row.json))); } finally { db.close(); } })();
+    expect(stored.filter((m: { kind: string; from?: { botId?: string } }) => m.kind === "text" && m.from?.botId === scout.id)
+      .map((m: { text: string; ownerMasked?: true }) => ({ text: m.text, ownerMasked: m.ownerMasked })))
+      .toEqual([{ text: "The draft is accurate and the cited evidence checks out.", ownerMasked: undefined }]);
   });
 
   it("waits for a busy coordinator without spending a goal turn, then completes on the same card", async () => {
@@ -1002,8 +1433,10 @@ describe("goal-driven channel runs", () => {
         const currentLead = state.bots.find((bot: { id: string }) => bot.id === lead.id);
         return {
           busy: currentLead?.busy,
+          // q1026-ownerverb F1 (design P2/V1): this turn is not proven the owner's (sent off his desktop), so its reply row is the
+          // held-back line for every reader until the turn ends; the row existing is what shows the direct reply started
           directReplyStarted: currentLead?.messages.some((message: { text?: string }) =>
-            message.text?.includes("This is unrelated direct work and should be stopped.")
+            message.text?.includes("This is unrelated direct work and should be stopped.") || message.text === F1_HELD
           ),
         };
         // starting the fixture's process is what this waits on, as the other waits for a new turn here do
@@ -1295,7 +1728,7 @@ describe("goal-driven channel runs", () => {
     expect(retryWhileQueued.body).toMatchObject({ queued: true, queueId: queued.body.queueId });
 
     await expect.poll(async () => {
-      const state = (await api("GET", "/api/bots?messages=30")).body;
+      const state = (await desktopApi("GET", "/api/bots?messages=30")).body;
       const current = state.groups.find((candidate: { id: string }) => candidate.id === room.id);
       const userLines = current?.messages.filter((message: { role?: string }) => message.role === "user") ?? [];
       return {
@@ -1304,7 +1737,7 @@ describe("goal-driven channel runs", () => {
       };
     }, { timeout: 10_000 }).toEqual({ working: false, sends: [firstSendId, secondSendId] });
 
-    const state = (await api("GET", "/api/bots?messages=30")).body;
+    const state = (await desktopApi("GET", "/api/bots?messages=30")).body;
     const current = state.groups.find((candidate: { id: string }) => candidate.id === room.id);
     const firstUserAt = current.messages.findIndex((message: { sendId?: string }) => message.sendId === firstSendId);
     const secondUserAt = current.messages.findIndex((message: { sendId?: string }) => message.sendId === secondSendId);
@@ -1319,6 +1752,9 @@ describe("goal-driven channel runs", () => {
     expect(secondUserAt).toBeGreaterThan(firstReplyAt);
     expect(secondReplyAt).toBeGreaterThan(secondUserAt);
     expect(current.messages[secondUserAt]).toMatchObject({ queueId: queued.body.queueId });
+    const unsigned = (await api("GET", "/api/bots?messages=30")).body.groups.find((group: { id: string }) => group.id === room.id);
+    expect(unsigned.messages).not.toContainEqual(expect.objectContaining({ sendId: firstSendId }));
+    expect(unsigned.messages).not.toContainEqual(expect.objectContaining({ sendId: secondSendId }));
 
     const retryAfterDrain = await desktopApi("POST", `/api/groups/${room.id}/messages`, queuedBody);
     expect(retryAfterDrain.body.message).toMatchObject({

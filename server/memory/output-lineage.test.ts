@@ -1,4 +1,3 @@
-import {prepareRecallContextSync,stopRecallViewMaintenance} from './recall-view.ts';
 import { useOutsideStoreFixture } from "../testing/outside-store-fixture.ts";
 // Output lineage in every memory mode (memory schema v6, round 3 item 3).
 // A reply made with no receipt (memory off) rests on the replies its context
@@ -38,7 +37,7 @@ function noFsync() { database().exec("PRAGMA synchronous=OFF"); }
 beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); setMemoryMode("active"); reconcileMemoryRoster(roster); noFsync(); });
 function access(): MemoryAccess {
   // MAIN RULING 1115-RECALL-S1S2H-ITEMS F: construct the real admitted view before issuing fixture access.
-  prepareRecallContextSync('dax',thread,roster);stopRecallViewMaintenance();
+  
   const registry = new InternalCapabilities(); registry.begin("dax", thread, "g");
   return memoryAccess(registry, registry.resolve(`Bearer ${registry.mint({ botId: "dax", threadId: thread, generation: "g", depth: 0, kind: "memory", skillAuthoring: false })}`)!, () => roster);
 }

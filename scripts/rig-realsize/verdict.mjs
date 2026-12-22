@@ -33,7 +33,7 @@ export const GATE = {
 export const SHAPE = {
   admissionLockTimeout: /AdmissionLockTimeout/,
   importRevoke: /memory receipts revoked scope=records cause=import/,
-  recallWithheld: /turn dispatch recall=withheld/,
+  recallWithheld: /turn dispatch recall=(withheld|rebuilt-no-memory)\b/,
   ioBudget: /\[io-budget\] writing/,
   settleDeadline: /pending fence settle outcome=deadline/,
 };

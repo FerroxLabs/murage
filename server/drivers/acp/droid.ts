@@ -246,7 +246,6 @@ const MODELS = {
     { id: "claude-opus-4-5-20251101", label: "Claude Opus 4.5" },
     { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5" },
     { id: "claude-sonnet-4-6", label: "Claude Sonnet 4.6" },
-    { id: "claude-sonnet-4-5-20250929", label: "Claude Sonnet 4.5" },
     { id: "claude-haiku-5-5", label: "Claude Haiku 5.5" },
     { id: "gpt-6-astra", label: "GPT-6 Astra" },
     { id: "gpt-6.1-sol", label: "GPT-6.1 Sol" },
@@ -336,13 +335,16 @@ function droidVersionAtLeast(version: string | undefined, min: readonly number[]
   return v[0]! !== min[0]! ? v[0]! > min[0]! : v[1]! !== min[1]! ? v[1]! > min[1]! : v[2]! >= min[2]!;
 }
 
-function droidScopeSpec(realFactory: string, botId?: string): ScopedCliHomeSpec {
+function droidScopeSpec(realFactory: string, botId: string | undefined, byKey: boolean): ScopedCliHomeSpec {
+  const loginByKey = process.platform === "win32" && byKey;
   return {
     kind: "droid",
     realHome: realFactory,
     subdir: ".factory",
     botId,
     share: AUTH_FILES.concat("auth.v2.key"),
+    loginsByPath: loginByKey,
+    rebuildInputs: loginByKey ? { loginByKey: "1" } : {},
     cache: ["logs"],
     // settings.json and settings.local.json (droid layers the local file over it) are copies without the keys
     // that run or mount the owner's own things; model, BYOK and display settings stay.
@@ -362,7 +364,7 @@ function droidScopeSpec(realFactory: string, botId?: string): ScopedCliHomeSpec 
     },
   };
 }
-registerScopeReconstructor("droid", ({ realHome, botId }) => droidScopeSpec(realHome, botId));
+registerScopeReconstructor("droid", ({ realHome, botId, inputs }) => droidScopeSpec(realHome, botId, inputs.loginByKey === "1"));
 
 /** Point FACTORY_HOME_OVERRIDE at the scoped home on a proven droid. Throws when the scope cannot be built. */
 export function scopeDroidHome(env: Record<string, string | undefined>, cliVersion: string | undefined, botId?: string): void {
@@ -370,9 +372,15 @@ export function scopeDroidHome(env: Record<string, string | undefined>, cliVersi
   // Fails closed on a version that is unknown (the probe was retried) or older than the first proven one.
   if (!droidVersionAtLeast(cliVersion, DROID_SCOPED_HOME_MIN)) throw engineUpdateRequired("Droid", cliVersion?.trim() || undefined, DROID_SCOPED_HOME_MIN);
   const realHome = factoryHome(env);
-  if (realHome.startsWith(scopedCliHomeRoot("droid"))) { const current = currentScopeHome("droid", realHome); if (current) env.FACTORY_HOME_OVERRIDE = current; return; }
+  const byKey = Boolean(env.FACTORY_API_KEY?.trim()) && env.FACTORY_API_KEY !== "murage-local";
+  if (realHome.startsWith(scopedCliHomeRoot("droid"))) {
+    // Check the live key without clearing how this scope was built if the owner takes the key away.
+    const current = currentScopeHome("droid", realHome, undefined, process.platform !== "win32" || byKey);
+    if (current) env.FACTORY_HOME_OVERRIDE = current;
+    return;
+  }
   const realFactory = join(realHome, ".factory");
-  env.FACTORY_HOME_OVERRIDE = scopedCliHome(droidScopeSpec(realFactory, botId));
+  env.FACTORY_HOME_OVERRIDE = scopedCliHome(droidScopeSpec(realFactory, botId, byKey));
 }
 
 /**

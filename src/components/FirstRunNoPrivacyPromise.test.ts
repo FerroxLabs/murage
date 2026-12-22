@@ -150,9 +150,23 @@ describe("first run makes no promise that typed text stays on this computer", ()
     // person types: the WhatsApp risk note says where the linked session
     // lives. Named here so nothing else can hide behind it.
     const notFirstRun = new Set(["whatsapp.risk.local"]);
+    // The composer's older-drafts notice, also outside first run: Sean's
+    // sentence "Older drafts stay on this device" stays as written (MAIN-RULING
+    // 2026-12-16 :32552 item 7, on PROMISES TOP10 :32535). Only that exact
+    // opening sentence, in the packs that translate it so, is let through; the
+    // rest of the notice, and the same words under any other key, still count.
+    const olderDrafts: Readonly<Record<string, string>> = {
+      "en.json": "Older drafts stay on this device. ",
+      "de.json": "Ältere Entwürfe bleiben auf diesem Gerät. ",
+      "fr.json": "Les anciens brouillons restent sur cet appareil. ",
+    };
+    const seanSentence = (path: string, value: string): string => {
+      const opening = olderDrafts[path.slice(0, path.indexOf("::"))];
+      return path.endsWith("::composer.olderDrafts") && opening && value.startsWith(opening) ? value.slice(opening.length) : value;
+    };
     const hits: string[] = [];
     const walk = (value: unknown, path: string): void => {
-      if (typeof value === "string") { if (found(value).length && !notFirstRun.has(path.slice(path.indexOf("::") + 2))) hits.push(`${path}: ${value}`); }
+      if (typeof value === "string") { if (found(seanSentence(path, value)).length && !notFirstRun.has(path.slice(path.indexOf("::") + 2))) hits.push(`${path}: ${value}`); }
       else if (value && typeof value === "object") for (const [key, inner] of Object.entries(value)) walk(inner, `${path}.${key}`);
     };
     for (const file of files) {

@@ -3,6 +3,8 @@
 import { readFileSync, appendFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 const source = process.argv[2];
+const args = process.argv.slice(3);
+const pick = args.includes('-m') ? args[args.indexOf('-m') + 1] : undefined;
 if (process.argv.includes('--version')) { console.log('fuigo 1.0.41 (capture replay)'); process.exit(0); }
 if (process.argv.includes('models')) { console.log('Default model: flux-auto\nAvailable models:\n  * flux-auto (default)'); process.exit(0); }
 const records = readFileSync(source, 'utf8').trim().split('\n').map(JSON.parse);
@@ -16,7 +18,8 @@ createInterface({ input: process.stdin }).on('line', line => {
   const ok = result => send({ jsonrpc: '2.0', id: m.id, result });
   if (m.method === 'initialize') ok(JSON.parse(initial.line).result);
   else if (m.method === 'session/new' || m.method === 'session/load') {
-    ok({ sessionId: prompt.params.sessionId, _meta: { 'fuigo/permissionPolicy': { sha256: m.params?._meta?.['fuigo/permissionPolicySha256'] } } });
+    const models = pick ? { currentModelId: pick, availableModels: [{ modelId: pick }] } : undefined;
+    ok({ sessionId: prompt.params.sessionId, models, _meta: { 'fuigo/permissionPolicy': { sha256: m.params?._meta?.['fuigo/permissionPolicySha256'] } } });
     send({ jsonrpc: '2.0', method: '_fuigo/mcp_initialized', params: { sessionId: prompt.params.sessionId, mcpToolCount: 0, elapsedMs: 1 } });
   }
   else if (m.method === 'session/prompt') {
@@ -30,5 +33,6 @@ createInterface({ input: process.stdin }).on('line', line => {
       }
       process.stdout.write(r.line + '\n');
     }
-  } else if (m.id !== undefined) ok({});
+  } else if (m.method === 'session/set_model') ok({ _meta: { model: m.params?.modelId === 'murage_selected' ? 'flux-auto' : m.params?.modelId } }); // the 1.0.51 answer (H99 SAFE SEQUENCE (4)); not a captured frame
+  else if (m.id !== undefined) ok({});
 });

@@ -5,13 +5,13 @@
 // the lifecycle columns. Rows first, JSON second: these functions only touch
 // messages.db inside the caller's transaction; the caller (a route, lane N,
 // the reconciler) writes groups.json and the desk archive stamps after.
-import { projectIsClosing } from "./project-records.ts";
+import { LIVE_IN_1026, projectIsClosing } from "./project-records.ts";
 import { releaseHeldClosesForResume } from "./project-restore-hold.ts";
 import { releaseHeldCardDeliveries, releaseHeldSharedResults } from "./restore-fence.ts";
 import type { DatabaseSync } from "node:sqlite";
 
 import { createDefaultPeriodBudget, DEFAULT_PROJECT_PARALLEL_CARDS, DEFAULT_PROJECT_PARTS, type ProjectFeatureFlags } from "./project-defaults.ts";
-import { insertProjectBriefVersion, insertProjectActivity, projectSettingsFor, currentProjectBrief, type ProjectParts, type ProjectSettings } from "./project-records.ts";
+import { insertProjectBriefVersion, insertProjectActivity, projectSettingsFor, currentReadableProjectBrief, type ProjectParts, type ProjectSettings } from "./project-records.ts";
 import { cancelProjectCard, type ProjectActor } from "./project-cards.ts";
 import { pauseProjectGoal, stopProjectGoal } from "./project-goals.ts";
 import { activeProjectGoal } from "./project-records.ts";
@@ -130,7 +130,8 @@ export function channelToProjectRows(
     db.prepare(`INSERT INTO project_settings
       (group_id, mode, lead_bot_id, parts, parallel_cards, work_roots, work_profile, migrated_from, owner_viewed_at, run_state, run_state_reason, closed_at, ended_at, revision, updated_at)
       VALUES (?,?,?,?,?,?,?,NULL,NULL,'running',NULL,NULL,NULL,0,?)`).run(
-      input.groupId, "conversation", input.leadBotId, JSON.stringify(DEFAULT_PROJECT_PARTS), DEFAULT_PROJECT_PARALLEL_CARDS, "[]", "ask", input.now,
+      // D2 (MAIN-RULING :19475): a new project's bots change files in its folders without asking; 'ask' is the Advanced "Ask before every change"
+      input.groupId, "conversation", input.leadBotId, JSON.stringify(DEFAULT_PROJECT_PARTS), DEFAULT_PROJECT_PARALLEL_CARDS, "[]", "auto-in-roots", input.now,
     );
   }
   // Re-making a project continues the brief versions from the bulletin.
@@ -138,7 +139,8 @@ export function channelToProjectRows(
     groupId: input.groupId, summary: "", doneMeans: "", rules: input.bulletin.slice(0, 12000),
     whereWorkIs: [], decisions: [], updatedBy: "owner", change: "owner_edit", now: input.now,
   });
-  insertProjectActivity(db, { groupId: input.groupId, kind: "settings", actor: "owner", at: input.now, detail: { project: true, briefVersion: version.version } });
+  // app: the project was made by 1.0.26 or later (MAIN-RULING r8 19:45Z), so the 1.0.26 update never takes it for a 1.0.25 project
+  insertProjectActivity(db, { groupId: input.groupId, kind: "settings", actor: "owner", at: input.now, detail: { project: true, briefVersion: version.version, app: LIVE_IN_1026 } });
   return { ok: true, settings: projectSettingsFor(db, input.groupId)! };
 }
 
@@ -164,8 +166,10 @@ export function endProjectRows(
   writeSettings(db, input.groupId, {
     work_roots: "[]", work_profile: "ask", run_state: "running", run_state_reason: null, ended_at: input.now,
   }, input.now);
+  // SR16: an ended project can never be resumed, so End is the owner's action that lets go of the finished-card results a restore kept
+  releaseHeldCardDeliveries(db, input.groupId);
   insertProjectActivity(db, { groupId: input.groupId, kind: "settings", actor: "owner", at: input.now, detail: { project: false } });
-  return { ok: true, bulletin: currentProjectBrief(db, input.groupId)?.rules ?? "" };
+  return { ok: true, bulletin: currentReadableProjectBrief(db, input.groupId)?.rules ?? "" };
 }
 
 /** Lane N's row writers for Close and Reopen (5.7). Close is the sequence

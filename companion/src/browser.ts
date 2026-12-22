@@ -37,7 +37,7 @@ import { AskForwards, handlePhoneAsk, handlePhoneBearer, handlePhoneBootstrap, i
 import { tmpdir } from "node:os";
 import { join as joinPath } from "node:path";
 import { createHarnessCall, createHarnessStream, handlePushBearer, handlePushSession, isPushSessionRoute, pushBearerExempt, pushBearerScope, readLimited } from "./push-door.ts";
-import { approvalDeviceHeaders, hasLaunchCredential, BROWSER_STATIC, MERMAID_FRAME_FILE, denyReason, isCloudDesktopJoin, isImageUpload, isInboxRoute, isPresenceRoute, doorForwardHeaders, isRoutineWrite, callSourceHeaders, isCallSourceRoute, isStreamTicket, browserProofHeaders, chatsReaderHeaders, isScriptAccessRoute, needsLaunchProof } from "./routes.ts";
+import { approvalDeviceHeaders, attachmentReadProofHeaders, hasLaunchCredential, pairedProfileHeaders, BROWSER_STATIC, MERMAID_FRAME_FILE, denyReason, isCloudDesktopJoin, isImageUpload, isInboxRoute, isPresenceRoute, doorForwardHeaders, isRoutineWrite, callSourceHeaders, isCallSourceRoute, isStreamTicket, browserProofHeaders, chatsReaderHeaders, isScriptAccessRoute, needsLaunchProof } from "./routes.ts";
 import { CALL_CHANNEL_UPGRADE, STREAM_UPGRADE_PATH, forwardStreamUpgrade, redactedRequest, rejectUpgrade } from "./stream-upgrade.ts";
 import { createSseScrubber, isJson, scrub } from "./wire.ts";
 import { compressBuffer, compressStream, isCompressible, MIN_COMPRESS_BYTES, negotiateEncoding, type Encoding } from "./encoding.ts";
@@ -110,14 +110,14 @@ export interface BrowserDeviceStore {
    * store without them simply cannot mint (the routes then refuse). */
   deviceByApprovalKeyId?(keyId: string): { ok: true; deviceId: string; point: string } | { ok: false; reason: string };
   issuePhoneJobsToken?(deviceId: string): string | null;
-  authenticatePush(token: string | undefined, scope: "detail" | "respond"): { deviceId: string; bindingId: string } | null;
+  authenticatePush(token: string | undefined, scope: "detail" | "respond"): { deviceId: string; bindingId: string; demo?: true } | null;
   /** Phone jobs (plan S4): resolve a murage_pj_ bearer to its device. Optional: without it every job route is 403. */
   authenticatePhoneJobs?(token: string | undefined): { deviceId: string } | null;
   /** Phone jobs (plan S5): drop the device's token after the harness has revoked its jobs. */
   clearPhoneJobsToken?(deviceId: string, onlyToken?: string): boolean;
   /** Share and ask (plan S26): the ask bearer's mint, check and undo. Optional: without them scope "ask" is refused. */
   issuePhoneAskToken?(deviceId: string): { token: string; generation: number } | null;
-  authenticatePhoneAsk?(token: string | undefined): { deviceId: string; generation: number } | null;
+  authenticatePhoneAsk?(token: string | undefined): { deviceId: string; generation: number; demo?: true } | null;
   clearPhoneAskToken?(deviceId: string, onlyToken?: string): boolean;
   /** True when `redeem` returned this result as a replay of an earlier
    * request (`DeviceRegistry.wasReplay`). Left out, nothing is a replay. */
@@ -244,6 +244,8 @@ const BASE_HEADERS = {
   // kept a brotli body must never hand it to a client that asked for plain.
   vary: "Accept-Encoding",
 } as const;
+
+const DOOR_CAUSE_HEADER = "x-murage-door-cause";
 
 const sendJson = (res: ServerResponse, status: number, body: unknown): void => {
   if (res.headersSent) {
@@ -2047,6 +2049,7 @@ export function createBrowserHandler(options: BrowserDoorOptions) {
       path,
       method,
       authenticated: Boolean(device),
+      demo: device?.demo,
       chatsReader: Boolean(device) && device?.demo !== true,
       search: new URL(req.url ?? "/", "http://door.invalid").search,
       // This handler is the browser door and only ever that.
@@ -2126,6 +2129,19 @@ export function createBrowserHandler(options: BrowserDoorOptions) {
       }
       const release = () => permit?.release();
       const staticType = method === "GET" ? staticContentType(path) : null;
+      const sendUpstreamFailure = (code: "upstream_down" | "upstream_timeout" | "upstream_reset"): void => {
+        if (res.headersSent || res.writableEnded || res.destroyed) {
+          res.destroy();
+          return;
+        }
+        const error = code === "upstream_down"
+          ? "Murage is not running on this computer"
+          : code === "upstream_reset" && !SAFE_METHODS.has(method)
+            ? "The connection dropped before Murage answered. Check whether it went through before you try again."
+            : "Murage did not respond";
+        res.setHeader(DOOR_CAUSE_HEADER, code);
+        sendJson(res, code === "upstream_timeout" ? 504 : 502, { error, code });
+      };
       const upstream = httpRequest(
         {
           hostname: "127.0.0.1",
@@ -2139,7 +2155,10 @@ export function createBrowserHandler(options: BrowserDoorOptions) {
             // Inbox, a call's routes and an image upload, already refused
             // above without one.
             ...browserProofHeaders(method, path, options.companionToken),
+            ...(resolved && device?.demo !== true ? pairedProfileHeaders(method, path, options.companionToken) : {}),
             ...(device?.demo !== true ? chatsReaderHeaders(method, path, options.companionToken) : {}),
+            // A demo pairing never reads as the uploader of the owner's unsent pictures.
+            ...(device?.demo !== true ? attachmentReadProofHeaders(method, path, options.companionToken) : {}),
             // Not owner proof: tells the harness this came through the door (audit C5).
             ...doorForwardHeaders(options.companionToken),
             ...callSourceHeaders(method, path, req.headers["x-murage-call-id"]),
@@ -2154,6 +2173,7 @@ export function createBrowserHandler(options: BrowserDoorOptions) {
         (harness) => {
           stopClocks();
           harness.once("close", release);
+          delete harness.headers[DOOR_CAUSE_HEADER];
           const contentType = String(harness.headers["content-type"] ?? "");
 
           if (staticType) return relayStatic(harness, res, staticType, path, encoding);
@@ -2193,11 +2213,12 @@ export function createBrowserHandler(options: BrowserDoorOptions) {
             }
             chunks.push(chunk);
           });
-          harness.on("error", () => res.destroy());
+          harness.on("error", () => sendUpstreamFailure("upstream_reset"));
           harness.on("end", () => {
             // Revoke/sign-out/expiry fence the answer, including a response already in flight.
             // Renewal preserves the record and therefore preserves this permission.
-            if (chatsRead && resolved && options.devices.sessionDeadline(resolved.sessionId) === null) {
+            if ((chatsRead || (method === "GET" && path === "/api/config")) && resolved
+              && options.devices.sessionDeadline(resolved.sessionId) === null) {
               return sendJson(res, 401, { error: "sign in", signIn: "/enter" });
             }
             const raw = Buffer.concat(chunks).toString("utf8");
@@ -2280,9 +2301,14 @@ export function createBrowserHandler(options: BrowserDoorOptions) {
         headersDeadline.unref?.();
       });
 
-      upstream.on("error", () => {
+      let connected = false;
+      upstream.on("socket", (socket) => {
+        if (!socket.connecting) connected = true;
+        else socket.once("connect", () => { connected = true; });
+      });
+      upstream.on("error", (error: NodeJS.ErrnoException) => {
         stopClocks();
-        if (res.headersSent || res.writableEnded) {
+        if (res.headersSent || res.writableEnded || res.destroyed) {
           res.destroy();
           return;
         }
@@ -2290,11 +2316,9 @@ export function createBrowserHandler(options: BrowserDoorOptions) {
           res.setHeader("connection", "close");
           return sendJson(res, 408, { error: "the upload stopped arriving" });
         }
-        sendJson(
-          res,
-          timedOut ? 504 : 502,
-          timedOut ? { error: "Murage did not respond" } : { error: "Murage is not running on this computer" },
-        );
+        if (timedOut === "harness") return sendUpstreamFailure("upstream_timeout");
+        const refused = !connected && (error.code === "ECONNREFUSED" || error.code === "ENOENT");
+        sendUpstreamFailure(refused ? "upstream_down" : "upstream_reset");
       });
 
       if (body) upstream.end(body);
@@ -2992,6 +3016,7 @@ export function createBrowserStreamUpgrade(options: BrowserDoorOptions) {
       companionToken: options.companionToken,
       principal: `companion:${resolved.device.id}:${resolved.sessionId}`,
       callChannel,
+      pairedProfile: resolved.device.demo !== true,
       slots: callChannel ? callSlots : slots,
       maxOpen: replace ? 2 : 1,
       onOpen: (disconnect) => options.connected?.(resolved.device.id, disconnect, resolved.sessionId) ?? (() => {}),

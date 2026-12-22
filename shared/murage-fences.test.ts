@@ -87,13 +87,16 @@ describe("fromQuestionFence (the same normaliser as ask_user)", () => {
 });
 
 describe("only the assistant-text fold materialises a fence", () => {
-  it("one call site, right after the fold's own pushMessage of the reply (coordinator text, status lines and history bypass it)", () => {
+  it("only newly stored or released assistant replies materialise fences", () => {
     const source = readFileSync(join(ROOT, "server", "index.ts"), "utf8");
     const calls = [...source.matchAll(/materialiseQuestionFences\(/g)];
-    // the definition and one call
-    expect(calls).toHaveLength(2);
+    // The definition, the terminal release of an admitted reply, and the immediate path without an admission.
+    expect(calls).toHaveLength(3);
+    const release = /^function releasePendingReplies\([\s\S]*?^\}/m.exec(source)?.[0] ?? "";
+    expect(release).toMatch(/if \(!patched\) \{[\s\S]*?continue;[\s\S]*?if \(pending\.cutOf\) continue;[\s\S]*?if \(pending\.asker\) materialiseQuestionFences\(pending\.threadId, pending\.asker, patched, pending\.turnId\)/);
     // MAIN RULING 1115-SOURCE-PINS (A1): `shown` was renamed `itemText`; call site, order and the asker guard are unchanged
-    expect(source).toContain(`const said = pushMessage({ role: "bot", kind: "text", text: itemText, turnId: event.turnId }, before, reply);
+    // q1024-maskfix added the owner-mask fields to the same pushMessage; call site, order and the asker guard are unchanged.
+    expect(source).toContain(`const said = pushMessage({ role: "bot", kind: "text", text: itemText, turnId: event.turnId, ...(ownerMasked !== undefined || storedMasked !== undefined ? { ownerMasked: true as const, ownerRaw: text, ownerShown: ownerMasked ?? text } : {}) }, before, reply);
         // QW Q2: the reply's closed \`\`\`murage-question fences become question cards, here and nowhere else
         const asker = bot?.id ?? (group ? speaker?.botId : undefined);
         if (asker && said) materialiseQuestionFences(event.threadId, asker, said, event.turnId);`);

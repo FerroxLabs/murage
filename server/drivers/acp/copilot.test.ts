@@ -50,8 +50,7 @@ describe("GitHub Copilot as a built-in engine", () => {
     expect(copilotSupport.defaultCli).toBe("copilot");
     expect(COPILOT_SPAWN_ARGS).toEqual(["--acp", "--stdio"]);
     expect(copilotSupport.spawnArgs({ cli: "copilot" } as never, { threadId: "t", text: "hi" } as never)).toEqual(["--acp", "--stdio"]);
-    // No install command: the setup card can only link GitHub's own instructions.
-    expect(copilotSupport.install?.command).toBeUndefined();
+    expect(copilotSupport.install?.command?.win32).toBe("winget install GitHub.Copilot");
     expect(copilotSupport.install?.native).toBeUndefined();
     expect(copilotSupport.install?.docsUrl).toBe(COPILOT_INSTALL_URL);
     expect(new URL(COPILOT_INSTALL_URL).hostname).toBe("docs.github.com");

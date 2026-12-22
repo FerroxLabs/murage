@@ -11,7 +11,9 @@ import { stopCloseConfirmed as stopCloseConfirmedReal } from "./contracts.ts";
 import { humanWaitOpen, noteHumanWait } from "./harness/human-wait.ts";
 import { IndependentThreadRuns } from "./independent-thread-runs.ts";
 import { InternalCapabilities } from "./internal-capabilities.ts";
+import { endDirectTurnTracking } from "./message-db.ts";
 import { TurnWatchdog } from "./turn-watchdog.ts";
+import { WebResults } from "./web-results.ts";
 
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
 const ast = ts.createSourceFile("index.ts", source, ts.ScriptTarget.Latest, true);
@@ -57,6 +59,8 @@ function world(opts: { resumeThrows?: number; failFirstStep?: boolean } = {}) {
   const noop = () => {};
   const ports: Record<string, unknown> = {
     approvalAttention: attention, internalTurnOwners, internalCapabilities,
+    scrubKeptNotebook: noop, // These releases have no kept notebook passes.
+    directRunInputs: new Map<string, readonly string[]>(), endDirectTurnTracking,
     recallWaits: new Map(), refusedLeases: new Set(), botOutsideWrites: { release: noop }, botTurnOrigins: new Map(), taskAllowanceSuggestions: new Map(),
     releaseDecisionProvenance: async () => {}, cancelRequests: async () => {}, decisionProvenance: new Map(),
     callSpeech: { invalidate: noop, invalidateAll: () => { if (opts.failFirstStep) throw new Error("speech shutdown failed"); } },
@@ -68,6 +72,7 @@ function world(opts: { resumeThrows?: number; failFirstStep?: boolean } = {}) {
     abandonProjectUsageTurn: noop, turnRequestByGeneration: new Map(), hostComputerThreads: new Map(),
     projectTurnLeases: { abandon: (generation: string) => { counts.abandoned.push(generation); } }, turnOutputRoots: new Map(),
     discardDirectTurnCancellationProofsForGeneration: noop, successfulDecisionGenerations: new Set(), browserExecutions: { forget: noop },
+    ownerDirectRuns: new Map(), ownerOwnStartRuns: new Map(), webResults: new WebResults(() => undefined),
     ownerStartedRuns: new Map(), highlevelProvenRuns: new Set(), highlevelDesktopRuns: new Set(), highlevelOwnerStartedAt: new Map(), sharedThreadFreed: noop, sharedBotFreed: noop,
     console: { error: noop, debug: noop, warn: noop, info: noop },
   };
@@ -309,7 +314,8 @@ describe("terminal callers on the setup, Stop, timeout and shutdown routes (E)",
       workAdmission: { liveTurns: () => [] }, botForDirectThread: () => ({ modelSelection: { instanceId: "engine" } }),
       registry: { get: () => ({ adapter: { interruptTurn: (threadId: string) => { interrupts.push(threadId); return held; } } }) },
       releaseBrowserCapabilityForThread: async () => {}, screenPollers: new Map(), watchdog: w.dog,
-      projectTurnLeases: { abandon: () => {}, markStopRequested: () => {}, releaseClosed: () => {} },
+      // interruptDirectThread marks the Stop asked on the lease before the engine call (releaseStopAskedLeaseOnClose); the result is unused there.
+      projectTurnLeases: { abandon: () => {}, markStopRequested: () => {}, markStopAsked: () => true, releaseClosed: () => {} },
     }) as (botId: string, threadId: string) => Promise<void>;
     return { w, run, card, confirm, interrupts, stopping: interrupt("bot-a", w.T) };
   };

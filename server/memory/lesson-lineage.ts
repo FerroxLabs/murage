@@ -15,6 +15,8 @@ import type { DatabaseSync } from "node:sqlite";
 import { recordLearningEvent } from "./learning-ledger.ts";
 import type { StyleSpec } from "./lesson-spec.ts";
 
+/** A lesson row that still holds words: what a Forget erases (text, spec, where_, evidence). */
+export const HOLDS_WORDS = "(text!='' OR spec IS NOT NULL OR where_ IS NOT NULL OR evidence IS NOT NULL)";
 const LATEST = "version=(SELECT MAX(version) FROM memory_lessons m WHERE m.id=memory_lessons.id)";
 type Row = Record<string, any>;
 
@@ -59,12 +61,14 @@ export function cascadeLineageRestore(db: DatabaseSync, parentId: string, undone
   return restored;
 }
 
-/** Forget on the source: every copy leaves the recipients at their next turn and its words are erased. */
-export function cascadeLineageForget(db: DatabaseSync, parentId: string, now: number): number {
+/** Forget on the source: every copy leaves the recipients at their next turn and its words are erased, in any state and at any version
+ * (MAIN-RULING :23564 (1): an undone or retired copy keeps no words either). At most `limit` copies a call (the revocation runner's
+ * learning step, one page per step); a call that returns `limit` may have left more. Selected by the words still held, not by state. */
+export function cascadeLineageForget(db: DatabaseSync, parentId: string, now: number, limit = Number.MAX_SAFE_INTEGER): number {
   let removed = 0;
-  for (const child of children(db, parentId)) {
-    if (child.state !== "active" && child.state !== "suggested") continue;
-    db.prepare("UPDATE memory_lessons SET state='stale',kind='note',spec=NULL,where_=NULL,text='',evidence=NULL,decided_at=? WHERE id=? AND version=?").run(now, child.id, child.version);
+  for (const child of db.prepare(`SELECT id,version,learning_event_id FROM memory_lessons WHERE parent_id=? AND ${HOLDS_WORDS} LIMIT ?`).all(parentId, limit) as Row[]) {
+    // the purge's two end states (MAIN-RULING :23564 (2)): active -> unsupported, anything else -> stale; Keep and restore refuse both
+    db.prepare("UPDATE memory_lessons SET state=CASE WHEN state='active' THEN 'unsupported' ELSE 'stale' END,kind='note',spec=NULL,where_=NULL,text='',evidence=NULL,decided_at=? WHERE id=? AND version=?").run(now, child.id, child.version);
     if (child.learning_event_id) db.prepare("UPDATE memory_learning_events SET undone_at=? WHERE id=? AND undone_at IS NULL").run(now, child.learning_event_id);
     removed++;
   }

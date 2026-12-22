@@ -17,6 +17,7 @@ export function folderTrustLabel(name: string | undefined | null): string | unde
   if (notice.kind === "storedNo") return t("folderTrust.storedNoLabel");
   if (notice.kind === "chosen") return t("folderTrust.chosenLabel", { sources: notice.sources });
   if (notice.kind === "late") return t("folderTrust.lateLabel", { sources: notice.sources });
+  if (notice.kind === "level") return t("folderTrust.levelLabel", { sources: notice.sources });
   const withheld = t("folderTrust.withheldLabel", { sources: notice.sources });
   return notice.key ? `${withheld} ${t("folderTrust.forgetToAsk", { key: notice.key })}` : withheld;
 }

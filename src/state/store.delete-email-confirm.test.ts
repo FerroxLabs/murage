@@ -40,9 +40,11 @@ describe("deleteBot and the email confirm token", () => {
     expect("body" in call.init).toBe(false);
   });
 
-  it("an empty token counts as no token, and an archived delete keeps its query", async () => {
+  // 1.0.19 delete confirm review fix 2 (0317f5a758): the token is carried by presence, so an empty one is sent and the
+  // server reads it as no token (DELETE /api/bots/:id); store.deleteemail.test.ts pins the same body on every try
+  it("an empty token is still sent as the token, and an archived delete keeps its query", async () => {
     const call = await deleteRequest({ type: "deleteBot", source: "local", attempt: "a3", botId: "bramble", archived: true, emailConfirm: "" });
     expect(call.url).toBe("/api/bots/bramble?ifArchived=1");
-    expect("body" in call.init).toBe(false);
+    expect(call.init.body).toBe(JSON.stringify({ emailConfirm: "" }));
   });
 });

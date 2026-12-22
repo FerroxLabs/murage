@@ -30,10 +30,9 @@ export function lineClassesOf(message: Message): number[] {
 }
 
 /** The classes of a row from the columns the fill reads and, for the rows that can be more than a line, its JSON. */
-export function lineClassesOfFillRow(row: { role: string; kind: string; text: string | null; body: string | null }): number[] {
+export function lineClassesOfFillRow(row: { role: string; kind: string; text: string | null; body: string | null }, parsed: Message | undefined): number[] {
   if (row.body !== null) {
-    let parsed: Message;
-    try { parsed = JSON.parse(row.body) as Message; } catch { return row.kind === "text" && row.text ? [LINE_TEXT] : []; }
+    if (!parsed) return row.kind === "text" && row.text ? [LINE_TEXT] : [];
     // the text column is the one every other reader of a line trusts (it is written with the row)
     return lineClassesOf({ ...parsed, kind: row.kind as Message["kind"], text: row.text ?? undefined });
   }

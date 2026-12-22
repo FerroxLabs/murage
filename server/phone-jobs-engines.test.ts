@@ -15,7 +15,8 @@ describe("S13b: phoneJobs mounting is classified for every engine kind", () => {
   it("treats an unknown kind as not mounting", () => {
     expect(driverMountsPhoneJobs("someNewAgent")).toBe(false);
     expect(driverMountsPhoneJobs("fuigoAgent")).toBe(true);
-    expect(driverMountsPhoneJobs("piAgent")).toBe(true);
+    // q1024-toolgaps M3: pi is consumingMcp:false (MAIN RULING 2026-11-17T07:33Z R4), so it never gets the agents mount phoneJobs rides
+    expect(driverMountsPhoneJobs("piAgent")).toBe(false);
     expect(driverMountsPhoneJobs("openclawAgent")).toBe(false);
   });
 

@@ -100,14 +100,18 @@ export function channelReplyLocale(): string {
   return code === "pt" || code === "pt-br" ? "pt-BR" : code;
 }
 
-/** One channel line in the owner's language, placeholders `{name}` filled in. */
-export function channelReply(key: ChannelReplyKey, params?: Record<string, string | number>): string {
+/** Copy in the owner's app language, with placeholders such as `{name}` filled in. */
+export function ownerLocaleText(key: keyof typeof en, params?: Record<string, string | number>): string {
   const code = channelReplyLanguage();
   const pack = code === "en" ? undefined : channelReplyPacks[code];
   const template = pack?.[key] || english[key] || key;
   if (!params) return template;
   return template.replace(/\{(\w+)\}/g, (match, name: string) =>
     Object.hasOwn(params, name) ? String(params[name]) : match);
+}
+
+export function channelReply(key: ChannelReplyKey, params?: Record<string, string | number>): string {
+  return ownerLocaleText(key, params);
 }
 
 /** The line a channel reply ends with when a task finished without any output: one translated sentence per

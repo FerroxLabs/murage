@@ -23,11 +23,11 @@ import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:p
 const CHILD_LEASE_ENV = "MURAGE_INTERNAL_DATA_DIR_LEASE";
 const NO_CAPABILITY = Symbol("no private lease capability");
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const UUID_TEXT = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
 const MAX_RECORD_BYTES = 4096;
 const MAX_CLAIM_ATTEMPTS = 32;
 const MAX_REAPER_GENERATIONS = 128;
 const OWNER_KEYS = ["version", "pid", "host", "token", "createdAt"];
-const BOOT_KEYS = ["boot", "uptime"];
 
 const validBoot = (value) => typeof value === "string" && /^[0-9A-Za-z:_.-]{1,128}$/.test(value);
 const validUptime = (value) => Number.isSafeInteger(value) && value >= 0;
@@ -480,7 +480,9 @@ const isPid = (value) => Number.isInteger(value) && value > 0 && value <= 0x7fff
 function isOwner(value, reaperTarget) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const keys = reaperTarget === undefined ? OWNER_KEYS : [...OWNER_KEYS, "targetToken"];
-  return Object.keys(value).every((key) => keys.includes(key) || BOOT_KEYS.includes(key))
+  // SR12: a version 1 record whose known keys validate is an owner record whatever extra keys a newer build added (a rollback still
+  // starts); the holder is still proven alive or gone below. A recovery claim's targetToken on an owner path still refuses.
+  return (reaperTarget !== undefined || !Object.hasOwn(value, "targetToken"))
     && keys.every((key) => Object.hasOwn(value, key))
     && value.version === 1 && isPid(value.pid)
     && typeof value.host === "string" && value.host.length > 0 && value.host.length <= 255 && !/[\r\n\0]/.test(value.host)
@@ -622,10 +624,10 @@ function removeOwnedRecord(path, expected) {
 
 const newOwner = () => ({ version: 1, pid: process.pid, host: localHost(), token: randomUUID(), createdAt: Date.now(), boot: bootSession(), uptime: uptimeMs() });
 
-// Recovery claims are immutable. A dead reaper's random token chooses its
-// successor's path, so contenders never remove a newer election record.
-// Old reaper records are intentionally retained: pruning requires a separate
-// offline protocol. Both traversal depth and each record's size are bounded.
+// Recovery claims are immutable while their target is the record. A dead
+// reaper's random token chooses its successor's path, so contenders never
+// remove a newer election record. Both traversal depth and each record's size
+// are bounded. Once the target is gone, pruneDeadReapers deletes its claims.
 function claimReaper(leasePath, target) {
   let path = `${leasePath}.reap-${target.token}`;
   for (let generation = 0; generation < MAX_REAPER_GENERATIONS; generation++) {
@@ -649,6 +651,41 @@ function retireDeadOwner(path, expected) {
   if (ownerIsAlive(current, path)) throw fail("LEASE_BUSY");
   removeOwnedRecord(path, expected);
   removeIdentity(path, expected);
+}
+
+// Runs once claim() has published its own record at path: every target a claim
+// under path names is then gone for good (a token is never published twice),
+// so its election is over. A claim whose reaper is dead on this computer goes,
+// then every machine note whose claim is gone (its own, or a crash's). A
+// claim whose reaper may be alive, another computer's claim, or one that cannot
+// be read stays (H94: every recovery left its claim behind for ever). A
+// reaper killed mid-publication leaves the claim's or note's .candidate- file;
+// it carries the same record, so the same rules delete or keep it, and a
+// half-written one cannot be read and stays.
+const REAP_LEFTOVER = new RegExp(`^\\.reap-(${UUID_TEXT})(?:-[0-9a-f]{32})*(?:\\.machine-(${UUID_TEXT}))?(?:\\.candidate-[1-9][0-9]*-${UUID_TEXT})?$`);
+function pruneDeadReapers(path) {
+  const dir = dirname(path), base = basename(path);
+  let names;
+  try { names = readdirSync(dir); } catch { return; }
+  const notes = [];
+  for (const name of names) {
+    const match = name.startsWith(`${base}.reap-`) && REAP_LEFTOVER.exec(name.slice(base.length));
+    if (!match) continue;
+    const claimPath = join(dir, name);
+    if (match[2]) { notes.push({ notePath: claimPath, token: match[2] }); continue; }
+    try {
+      const read = readRecord(claimPath, match[1]);
+      if (!read || !sameMachineAt(read.owner, claimPath) || ownerIsAlive(read.owner)) continue;
+      if (!sameFile(read.stat, lstatSync(claimPath))) continue;
+      unlinkSync(claimPath);
+    } catch { /* kept: the next start tries again */ }
+  }
+  for (const { notePath, token } of notes) {
+    try {
+      if (existsSync(notePath.slice(0, notePath.lastIndexOf(".machine-")))) continue;
+      if (readRecord(notePath, undefined, (value) => isMachineNote(value) && value.token === token)) unlinkSync(notePath);
+    } catch { /* inert, token-scoped leftover */ }
+  }
 }
 
 function assertNoLiveChild(paths, exitedChildren = []) {
@@ -719,7 +756,8 @@ export function inspectDataDirLease(dataDir) {
   }
 }
 
-function claim(path, guard = () => {}) {
+/** `retired` collects every dead owner this claim set aside (H98 SMALL: their boot decides, earlierBoot below). */
+function claim(path, guard = () => {}, retired = []) {
   const owner = newOwner();
   for (let attempt = 0; attempt < MAX_CLAIM_ATTEMPTS; attempt++) {
     guard();
@@ -728,6 +766,7 @@ function claim(path, guard = () => {}) {
       recordOwnMachine(path, owner);
       try { guard(); }
       catch (error) { heldTokens.delete(owner.token); removeOwnedRecord(path, owner); removeMachineNote(path, owner); throw error; }
+      pruneDeadReapers(path);
       return owner;
     }
     let current;
@@ -736,6 +775,7 @@ function claim(path, guard = () => {}) {
     if (!current) continue;
     if (!sameMachineAt(current, path)) throw fail("LEASE_FOREIGN_HOST");
     if (ownerIsAlive(current, path)) throw fail("LEASE_BUSY");
+    retired.push(current);
     try { retireDeadOwner(path, current); }
     catch (error) { if (!error?.raced) throw error; }
   }
@@ -754,12 +794,14 @@ function assertNotClosing(paths, owner) {
 export function acquireDataDirLease(dataDir, options) {
   if (options !== undefined) throw fail("MIGRATION_REQUIRED");
   const paths = prepareAnchor(dataDir);
-  const owner = claim(paths.leasePath, () => assertNoLiveChild(paths));
+  const retired = [];
+  const owner = claim(paths.leasePath, () => assertNoLiveChild(paths), retired);
   let released = false;
   recordOwnIdentity(paths.leasePath, owner, () => released);
   return Object.freeze({
     ownerPid: owner.pid,
     delegated: false,
+    earlierOwnerBoot: earlierBoot(retired),
     /** `options.exitedChildren`: [{ pid, code }] for server children this
      * process spawned and saw exit; a code-0 exit clears that child's record. */
     release(options) {
@@ -824,7 +866,8 @@ export function acquireDataDirLeaseForProcess(dataDir, environment = process.env
     assertNotClosing(paths, owner);
   };
   validateParent();
-  const owner = claim(paths.childLeasePath);
+  const retired = [];
+  const owner = claim(paths.childLeasePath, undefined, retired);
   try { validateParent(); }
   catch (error) { heldTokens.delete(owner.token); removeOwnedRecord(paths.childLeasePath, owner); throw error; }
   let released = false;
@@ -832,6 +875,7 @@ export function acquireDataDirLeaseForProcess(dataDir, environment = process.env
   return Object.freeze({
     ownerPid: owner.pid,
     delegated: true,
+    earlierOwnerBoot: earlierBoot(retired),
     release() {
       if (released) return false;
       removeOwnedRecord(paths.childLeasePath, owner);
@@ -841,6 +885,17 @@ export function acquireDataDirLeaseForProcess(dataDir, environment = process.env
       return true;
     },
   });
+}
+
+/** H98 SMALL (server/owed-reboot.ts): the boot named by the earlier owner's records this claim retired, the child record when this
+ * process runs under a parent's lease (the parent's own record is this run's), else the primary. Taken from the records the claim
+ * itself set aside, never from a read before it: an owner that started and crashed in between is the one that counts. Only a crash
+ * leaves one (a clean exit removes it). null = none; undefined = one naming no boot; the current boot when any names it. */
+function earlierBoot(retired) {
+  if (retired.length === 0) return null;
+  if (retired.some((owner) => !validBoot(owner.boot))) return undefined;
+  const current = bootSession();
+  return retired.some((owner) => owner.boot === current) ? current : retired[retired.length - 1].boot;
 }
 
 /** External-child probes deliberately exclude the current-process held-token shortcut. */
@@ -887,7 +942,6 @@ export function pathsOnLocalVolume(targets, platform = process.platform) {
   });
 }
 
-const UUID_TEXT = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
 const RECORD_SUFFIX = new RegExp(`^(?:|\\.child|\\.closing-${UUID_TEXT}|\\.reap-${UUID_TEXT}(?:-[0-9a-f]{32})*)$`);
 const SIDE_SUFFIX = new RegExp(`^(?:\\.child|\\.reap-${UUID_TEXT}(?:-[0-9a-f]{32})*)?\\.(?:identity|alive|machine)-${UUID_TEXT}$`);
 function setAsidePlan(paths) {

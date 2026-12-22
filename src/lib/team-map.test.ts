@@ -62,7 +62,7 @@ describe("buildTeamMapOrg", () => {
   const ember = { id: "ember", name: "Ember", chiefOfStaff: true, chiefScope: "workspace" as const };
   const rex = { id: "rex", name: "Rex", section: "Sales", chiefOfStaff: true };
   const dash = { id: "dash", name: "Dash", section: "Sales" };
-  const bruce = { id: "bruce", name: "Bruce", section: "Smart Trader", individual: true };
+  const bruce = { id: "bruce", name: "Bruce", section: "Market Fixture", individual: true };
 
   it("lifts the Chief out of the teams and gives individuals their own branch", () => {
     const org = buildTeamMapOrg([ember, rex, dash, bruce]);
@@ -78,10 +78,10 @@ describe("buildTeamMapOrg", () => {
   });
 
   it("still shows the group when somebody else is filed beside an individual", () => {
-    const quant = { id: "quant", name: "Quant", section: "Smart Trader" };
+    const quant = { id: "quant", name: "Quant", section: "Market Fixture" };
     const org = buildTeamMapOrg([ember, bruce, quant]);
     expect(org.individuals).toEqual([bruce]);
-    expect(org.teams).toEqual([{ key: "Smart Trader", name: "Smart Trader", chiefs: [], members: [quant] }]);
+    expect(org.teams).toEqual([{ key: "Market Fixture", name: "Market Fixture", chiefs: [], members: [quant] }]);
   });
 
   it("hides archived bots from every branch", () => {

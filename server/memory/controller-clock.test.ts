@@ -12,6 +12,7 @@ import { resetParkReconcile, resetParkSweep } from "./park.ts";
 import { setMemoryMode } from "./repository.ts";
 import { MemoryWorkerController } from "./worker-controller.ts";
 import type { MemoryWork } from "./worker-protocol.ts";
+import { stopWithFakeTimers } from "./testing/stop-controller.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 
 const state = vi.hoisted(() => ({ claimCost: 0, cost: 0, mono: 0, claims: 0 }));
@@ -42,7 +43,7 @@ beforeEach(() => {
   } };
   internals.ready = true;
 });
-afterEach(async () => { await controller.stop().catch(() => {}); vi.useRealTimers(); vi.restoreAllMocks(); });
+afterEach(async () => { await stopWithFakeTimers(controller); vi.restoreAllMocks(); });
 
 const finish = (work: MemoryWork) => internals.onWorkerMessage(internals.child, { type: "result", result: { id: work.id, leaseGeneration: work.leaseGeneration, status: "complete", nextCursor: work.totalBytes,
   chunks: [{ text: work.text, startByte: 0, endByte: Buffer.byteLength(work.text) }] } });

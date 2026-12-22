@@ -5,8 +5,10 @@ import { realpathSync } from 'node:fs';
 import { autoVerdict } from './auto-approve.ts';
 import { readExecutableOwnerNl } from './no-limits-code.ts';
 import * as authority from './no-limits-authority.ts';
-import { PyReader } from './no-limits-python.ts';
 import { wipeFingerprint } from './decision/wipe-fingerprint.ts';
+import { approvedEvidenceCovers, inspectReleaseWipes } from './decision/release-guard.ts';
+import * as wipe from './wipe-breaker.ts';
+import type { WipeScan } from './wipe/types.ts';
 import { d, fixture, baseRun } from './decision/fixture.ts';
 import { DATA_DIR } from './config.ts';
 
@@ -56,8 +58,15 @@ it('review Medium: release fingerprints ignore optional protected-path diagnosti
   expect(diagnostic).toHaveBeenCalledOnce();
 });
 
-it('review Medium control: an incomplete semantic walk cannot mint a release fingerprint', () => {
-  vi.spyOn(PyReader.prototype, 'run').mockImplementation(() => { throw Error('injected semantic reader failure'); });
-  expect(() => wipeFingerprint({ kind: 'code', lang: 'py', text: "import subprocess; subprocess.run(['rm', '-rf', '/usr'])",
-    cwd: DATA_DIR, cwdInvalid: false }, 'delete-system-folder')).toThrow();
+it('review Medium control: an incomplete semantic walk cannot reuse another release approval', () => {
+  const operation = { kind: 'code' as const, lang: 'py' as const, text: "import subprocess; subprocess.run(['rm', '-rf', '/usr'])",
+    cwd: DATA_DIR, cwdInvalid: false };
+  const complete = inspectReleaseWipes(operation);
+  expect(complete).toEqual([expect.objectContaining({ hit: expect.objectContaining({ rule: 'delete-system-folder' }), completeness: 'complete' })]);
+  // fcce2131bf: the authoritative scan's incomplete result is bound only to the same exact-operation card.
+  const scanner: { wipeBreaker(text: string, context: wipe.WipeContext, withRecords: true): WipeScan } = wipe;
+  vi.spyOn(scanner, 'wipeBreaker').mockReturnValue({ hit: { rule: 'delete-system-folder', what: 'Fixture incomplete scan' }, records: [] });
+  const incomplete = inspectReleaseWipes(operation);
+  expect(incomplete).toEqual([expect.objectContaining({ completeness: 'unknown-target', resolvedTargets: [] })]);
+  expect(approvedEvidenceCovers({ decisions: [], wipes: incomplete }, { decisions: [], wipes: complete })).toBe(false);
 });

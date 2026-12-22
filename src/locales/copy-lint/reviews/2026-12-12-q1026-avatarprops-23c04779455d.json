@@ -1,0 +1,380 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "q1026avatarprops-copyrev",
+    "account": "Independent copy review of the avatar prop picker in eight languages"
+  },
+  "author": "q1026copypass-r5",
+  "date": "2026-12-12",
+  "base": "461880f97bd44804e09dcd76ee329cef8f93de60",
+  "scope": "H63s avatar prop picker",
+  "strings": {
+    "en:settings.appearance.prop.title": {
+      "text": "PROP",
+      "en": "PROP",
+      "verdict": "pass"
+    },
+    "en:settings.appearance.prop.none": {
+      "text": "None",
+      "en": "None",
+      "verdict": "pass"
+    },
+    "en:settings.appearance.prop.clear": {
+      "text": "No prop",
+      "en": "No prop",
+      "verdict": "pass"
+    },
+    "en:settings.appearance.prop.glasses": {
+      "text": "Wear the Glasses",
+      "en": "Wear the Glasses",
+      "verdict": "pass"
+    },
+    "en:settings.appearance.prop.headset": {
+      "text": "Wear the Headset",
+      "en": "Wear the Headset",
+      "verdict": "pass"
+    },
+    "en:settings.appearance.prop.cap": {
+      "text": "Wear the Cap",
+      "en": "Wear the Cap",
+      "verdict": "pass"
+    },
+    "en:settings.appearance.prop.bowtie": {
+      "text": "Wear the Bow tie",
+      "en": "Wear the Bow tie",
+      "verdict": "pass"
+    },
+    "en:settings.appearance.prop.pencil": {
+      "text": "Wear the Pencil",
+      "en": "Wear the Pencil",
+      "verdict": "pass"
+    },
+    "en:settings.appearance.prop.crown": {
+      "text": "Wear the Crown",
+      "en": "Wear the Crown",
+      "verdict": "pass"
+    },
+    "de:settings.appearance.prop.title": {
+      "text": "ACCESSOIRE",
+      "en": "PROP",
+      "verdict": "pass"
+    },
+    "de:settings.appearance.prop.none": {
+      "text": "Keins",
+      "en": "None",
+      "verdict": "pass"
+    },
+    "de:settings.appearance.prop.clear": {
+      "text": "Kein Accessoire",
+      "en": "No prop",
+      "verdict": "pass"
+    },
+    "de:settings.appearance.prop.glasses": {
+      "text": "Brille aufsetzen",
+      "en": "Wear the Glasses",
+      "verdict": "pass"
+    },
+    "de:settings.appearance.prop.headset": {
+      "text": "Headset aufsetzen",
+      "en": "Wear the Headset",
+      "verdict": "pass"
+    },
+    "de:settings.appearance.prop.cap": {
+      "text": "Kappe aufsetzen",
+      "en": "Wear the Cap",
+      "verdict": "pass"
+    },
+    "de:settings.appearance.prop.bowtie": {
+      "text": "Fliege anlegen",
+      "en": "Wear the Bow tie",
+      "verdict": "pass"
+    },
+    "de:settings.appearance.prop.pencil": {
+      "text": "Bleistift tragen",
+      "en": "Wear the Pencil",
+      "verdict": "pass"
+    },
+    "de:settings.appearance.prop.crown": {
+      "text": "Krone aufsetzen",
+      "en": "Wear the Crown",
+      "verdict": "pass"
+    },
+    "es:settings.appearance.prop.title": {
+      "text": "ACCESORIO",
+      "en": "PROP",
+      "verdict": "pass"
+    },
+    "es:settings.appearance.prop.none": {
+      "text": "Ninguno",
+      "en": "None",
+      "verdict": "pass"
+    },
+    "es:settings.appearance.prop.clear": {
+      "text": "Sin accesorio",
+      "en": "No prop",
+      "verdict": "pass"
+    },
+    "es:settings.appearance.prop.glasses": {
+      "text": "Poner las gafas",
+      "en": "Wear the Glasses",
+      "verdict": "pass"
+    },
+    "es:settings.appearance.prop.headset": {
+      "text": "Poner los auriculares",
+      "en": "Wear the Headset",
+      "verdict": "pass"
+    },
+    "es:settings.appearance.prop.cap": {
+      "text": "Poner la gorra",
+      "en": "Wear the Cap",
+      "verdict": "pass"
+    },
+    "es:settings.appearance.prop.bowtie": {
+      "text": "Poner la pajarita",
+      "en": "Wear the Bow tie",
+      "verdict": "pass"
+    },
+    "es:settings.appearance.prop.pencil": {
+      "text": "Poner el lápiz",
+      "en": "Wear the Pencil",
+      "verdict": "pass"
+    },
+    "es:settings.appearance.prop.crown": {
+      "text": "Poner la corona",
+      "en": "Wear the Crown",
+      "verdict": "pass"
+    },
+    "fr:settings.appearance.prop.title": {
+      "text": "ACCESSOIRE",
+      "en": "PROP",
+      "verdict": "pass"
+    },
+    "fr:settings.appearance.prop.none": {
+      "text": "Aucun",
+      "en": "None",
+      "verdict": "pass"
+    },
+    "fr:settings.appearance.prop.clear": {
+      "text": "Sans accessoire",
+      "en": "No prop",
+      "verdict": "pass"
+    },
+    "fr:settings.appearance.prop.glasses": {
+      "text": "Mettre les lunettes",
+      "en": "Wear the Glasses",
+      "verdict": "pass"
+    },
+    "fr:settings.appearance.prop.headset": {
+      "text": "Mettre le casque",
+      "en": "Wear the Headset",
+      "verdict": "pass"
+    },
+    "fr:settings.appearance.prop.cap": {
+      "text": "Mettre la casquette",
+      "en": "Wear the Cap",
+      "verdict": "pass"
+    },
+    "fr:settings.appearance.prop.bowtie": {
+      "text": "Mettre le nœud papillon",
+      "en": "Wear the Bow tie",
+      "verdict": "pass"
+    },
+    "fr:settings.appearance.prop.pencil": {
+      "text": "Mettre le crayon",
+      "en": "Wear the Pencil",
+      "verdict": "pass"
+    },
+    "fr:settings.appearance.prop.crown": {
+      "text": "Mettre la couronne",
+      "en": "Wear the Crown",
+      "verdict": "pass"
+    },
+    "hi:settings.appearance.prop.title": {
+      "text": "एक्सेसरी",
+      "en": "PROP",
+      "verdict": "pass"
+    },
+    "hi:settings.appearance.prop.none": {
+      "text": "कोई नहीं",
+      "en": "None",
+      "verdict": "pass"
+    },
+    "hi:settings.appearance.prop.clear": {
+      "text": "कोई एक्सेसरी नहीं",
+      "en": "No prop",
+      "verdict": "pass"
+    },
+    "hi:settings.appearance.prop.glasses": {
+      "text": "चश्मा पहनाएँ",
+      "en": "Wear the Glasses",
+      "verdict": "pass"
+    },
+    "hi:settings.appearance.prop.headset": {
+      "text": "हेडसेट पहनाएँ",
+      "en": "Wear the Headset",
+      "verdict": "pass"
+    },
+    "hi:settings.appearance.prop.cap": {
+      "text": "टोपी पहनाएँ",
+      "en": "Wear the Cap",
+      "verdict": "pass"
+    },
+    "hi:settings.appearance.prop.bowtie": {
+      "text": "बो टाई पहनाएँ",
+      "en": "Wear the Bow tie",
+      "verdict": "pass"
+    },
+    "hi:settings.appearance.prop.pencil": {
+      "text": "पेंसिल लगाएँ",
+      "en": "Wear the Pencil",
+      "verdict": "pass"
+    },
+    "hi:settings.appearance.prop.crown": {
+      "text": "मुकुट पहनाएँ",
+      "en": "Wear the Crown",
+      "verdict": "pass"
+    },
+    "ja:settings.appearance.prop.title": {
+      "text": "アクセサリー",
+      "en": "PROP",
+      "verdict": "pass"
+    },
+    "ja:settings.appearance.prop.none": {
+      "text": "なし",
+      "en": "None",
+      "verdict": "pass"
+    },
+    "ja:settings.appearance.prop.clear": {
+      "text": "アクセサリーなし",
+      "en": "No prop",
+      "verdict": "pass"
+    },
+    "ja:settings.appearance.prop.glasses": {
+      "text": "メガネをかける",
+      "en": "Wear the Glasses",
+      "verdict": "pass"
+    },
+    "ja:settings.appearance.prop.headset": {
+      "text": "ヘッドセットを着ける",
+      "en": "Wear the Headset",
+      "verdict": "pass"
+    },
+    "ja:settings.appearance.prop.cap": {
+      "text": "キャップをかぶる",
+      "en": "Wear the Cap",
+      "verdict": "pass"
+    },
+    "ja:settings.appearance.prop.bowtie": {
+      "text": "蝶ネクタイを着ける",
+      "en": "Wear the Bow tie",
+      "verdict": "pass"
+    },
+    "ja:settings.appearance.prop.pencil": {
+      "text": "鉛筆を付ける",
+      "en": "Wear the Pencil",
+      "verdict": "pass"
+    },
+    "ja:settings.appearance.prop.crown": {
+      "text": "王冠をかぶる",
+      "en": "Wear the Crown",
+      "verdict": "pass"
+    },
+    "pt-br:settings.appearance.prop.title": {
+      "text": "ACESSÓRIO",
+      "en": "PROP",
+      "verdict": "pass"
+    },
+    "pt-br:settings.appearance.prop.none": {
+      "text": "Nenhum",
+      "en": "None",
+      "verdict": "pass"
+    },
+    "pt-br:settings.appearance.prop.clear": {
+      "text": "Sem acessório",
+      "en": "No prop",
+      "verdict": "pass"
+    },
+    "pt-br:settings.appearance.prop.glasses": {
+      "text": "Colocar os óculos",
+      "en": "Wear the Glasses",
+      "verdict": "pass"
+    },
+    "pt-br:settings.appearance.prop.headset": {
+      "text": "Colocar o fone com microfone",
+      "en": "Wear the Headset",
+      "verdict": "pass"
+    },
+    "pt-br:settings.appearance.prop.cap": {
+      "text": "Colocar o boné",
+      "en": "Wear the Cap",
+      "verdict": "pass"
+    },
+    "pt-br:settings.appearance.prop.bowtie": {
+      "text": "Colocar a gravata-borboleta",
+      "en": "Wear the Bow tie",
+      "verdict": "pass"
+    },
+    "pt-br:settings.appearance.prop.pencil": {
+      "text": "Colocar o lápis",
+      "en": "Wear the Pencil",
+      "verdict": "pass"
+    },
+    "pt-br:settings.appearance.prop.crown": {
+      "text": "Colocar a coroa",
+      "en": "Wear the Crown",
+      "verdict": "pass"
+    },
+    "zh:settings.appearance.prop.title": {
+      "text": "配饰",
+      "en": "PROP",
+      "verdict": "pass"
+    },
+    "zh:settings.appearance.prop.none": {
+      "text": "无",
+      "en": "None",
+      "verdict": "pass"
+    },
+    "zh:settings.appearance.prop.clear": {
+      "text": "不佩戴配饰",
+      "en": "No prop",
+      "verdict": "pass"
+    },
+    "zh:settings.appearance.prop.glasses": {
+      "text": "戴上眼镜",
+      "en": "Wear the Glasses",
+      "verdict": "pass"
+    },
+    "zh:settings.appearance.prop.headset": {
+      "text": "戴上耳麦",
+      "en": "Wear the Headset",
+      "verdict": "pass"
+    },
+    "zh:settings.appearance.prop.cap": {
+      "text": "戴上帽子",
+      "en": "Wear the Cap",
+      "verdict": "pass"
+    },
+    "zh:settings.appearance.prop.bowtie": {
+      "text": "戴上领结",
+      "en": "Wear the Bow tie",
+      "verdict": "pass"
+    },
+    "zh:settings.appearance.prop.pencil": {
+      "text": "别上铅笔",
+      "en": "Wear the Pencil",
+      "verdict": "pass"
+    },
+    "zh:settings.appearance.prop.crown": {
+      "text": "戴上王冠",
+      "en": "Wear the Crown",
+      "verdict": "pass"
+    }
+  },
+  "files": {
+    "reviewers.json": {
+      "text": "{\n  \"version\": 1,\n  \"reviewers\": [\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol\",\n      \"account\": \"gpt-6.1-sol read-only, codex acct2 and acct6\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"claude-copyrev\",\n      \"account\": \"claude sonnet 5.5, copy-review seat for MurageMain\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"muragemain-copyrev\",\n      \"account\": \"claude opus 5.5, MurageMain copy review\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol-sc-issues-r3\",\n      \"account\": \"sc-issues-r3 independent review of inherited sc-issues copy\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol-copyrev-m5-followup\",\n      \"account\": \"Independent Sol review session for the copyrev-m5 replacement titles\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"g9-ux-fable\",\n      \"account\": \"Fable copy seat g9-ux-fable, read-only G9 Settings copy review\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"ctxstop-lease-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.20 A-2 refusal line\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"polish-1021-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.21 Settings polish strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"held1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 held rows 21 (Fuigo Trust) and 29 (Sentinel Health)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"held1022b2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 N5 command send notices\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1022n2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 integrator merge of the reviewers list (wave233)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"settingstruth-1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 row 22 settings-truth strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"settingstruth1022r2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 row 22 settings-truth r2 merge of the reviewers list\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"mcpconnect-1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 MCP Connect strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"botpages-copyrev\",\n      \"account\": \"claude subagent, independent read-only copy review of the bot pages Archive or delete strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"recallperf-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 recallperf Memory page capacity line\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"rel1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 integrator merge of the reviewers list and the phone removal outcome strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cr1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 CHROME-RESUME-FROM-APP strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1023n2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 integrator merge of dev/1022 into dev/1023 (union of the reviewers list)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"grantux1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 T6 grant fold lines\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1023n5-copyrev\",\n      \"account\": \"claude sonnet 5.5, integrator seat int-1023-n5: mechanical union of the dev/1023 and dev/1022 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cifix1024-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.24 cifix strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"memforget2-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1025-memforget2 paused Settings line (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"starask-1025-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1025-starask star ask strings in 8 languages (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025-remotedm-copyrev\",\n      \"account\": \"claude opus 5.5, independent copy review subagent for q1025-remotedm r4 (did not write the strings)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"delsimple1025-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 delsimple Health deletion strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"delsimple1025-union\",\n      \"account\": \"claude opus 5.5, builder seat q1024-delsimple-r8: mechanical union of the q1025-int and delsimple reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025gh17-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-gh17 route strings (did not write them, except that the shipped fr noApiKey text is its own correction, which it then re-reviewed)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"smallux1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-smallux OwnWriteCard effect sentence (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025-lateseal-copyrev\",\n      \"account\": \"claude opus 5.5 subagents, independent read-only copy review of the 1.0.25 q1025-lateseal sendNotice.savedForRestart strings in 8 languages (not their author; the shipped ja text is the first reviewer's correction, checked by a second independent reviewer)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025cloudcopy-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-cloudcopy Cloud home disk line in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025relprep-union\",\n      \"account\": \"builder seat q1025-relprep-r81: mechanical union of the v6b (q1025-lateseal) and q1025-cloudcopy reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025starmodal-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-starmodal Settings star note in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026basemerge-union\",\n      \"account\": \"builder seat q1026-basemerge: mechanical union of the dev/1026 (q1026-smallux) and v1.0.25 F5 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"unstick1-1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-fix-unstick1 SR22 Settings > Memory forget card in 8 languages (did not write them, except that the 10 shipped de, hi, ja and zh corrections are its own, which it then re-reviewed)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"unstick1-1026-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second independent read-only copy review of the 10 de, hi, ja and zh SR22 forget card corrections the unstick1-1026-copyrev seat wrote (wrote none of them)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026fe5-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-fix-errors5 strings in 8 languages (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int3-r5-union\",\n      \"account\": \"builder seat q1026-int3 r5: mechanical union of the group F (q1026-fix-errors5) and dev/1026-next b466b06094 (q1026-fix-unstick1) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026errors4-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 q1026-fix-errors4 SE22 update-not-applied recovery sentence in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026errors6-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 q1026-fix-errors6 channel reply place names in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int2-union\",\n      \"account\": \"builder seat q1026-int2: mechanical union of the int2/wave-7e (q1026-fix-errors4) and dev/1026-next 1f4156077e (q1026-fix-unstick1) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int-r81-union\",\n      \"account\": \"builder seat q1026-int r81: mechanical union of the group D (q1026-fix-errors6) and dev/1026-next 1f4156077e (q1026-fix-unstick1) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int3-r6-union\",\n      \"account\": \"builder seat q1026-int3 r6: mechanical union of the group F (q1026-int3 r5) and dev/1026-next 8e6fe9a6a1 (q1026-int2 wave-7f) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"muragesite-copyrev\",\n      \"account\": \"claude opus 5.5, MurageSite copy owner\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int-union\",\n      \"account\": \"claude opus 5.5, integrator seat q1026-int r57: mechanical port of the q1026-copyfix muragesite-copyrev entry onto the 1.0.26 train reviewers list, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"copygreen1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 inherited pending strings and the q1026-copyfix fr informal fix (ledger H81; not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026lostfolds-union\",\n      \"account\": \"builder seat q1026-lostfolds: mechanical union of the dev/1026-next 8e6fe9a6a1 and q1026-copyreword 11586718a1 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int2-groupj-union\",\n      \"account\": \"builder seat q1026-int2 r19: mechanical union of the dev/1026-next bde6c169a6 (q1026-int3 group F) and q1026-lostfolds a66da45eae reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"testcleanup1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-testcleanup Hidden bots card label in 8 languages (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026foldn-groupn-union\",\n      \"account\": \"builder seat q1026-foldn r2: mechanical union of the dev/1026-next cbee17e8a5 (q1026-int2 group J) and q1026-testcleanup 2701052688 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026fixerrors3-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 SE13 moved data folder card text in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026fixerrors3-union\",\n      \"account\": \"builder seat q1026-fix-errors3 r10: mechanical union of the dev/1026-next cd8d87f540 and fix/q1026-fix-errors3 59b0faeec1 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026foldp-union\",\n      \"account\": \"builder seat q1026-foldp r2: mechanical union of the dev/1026-next bb4ad25731 group P candidate and q1026-fix-errors3 454e1cd959 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026train2-union\",\n      \"account\": \"builder seat q1026-foldp r3 (train 2): mechanical union of the fix/1026-train1 b619e2cbd5 and group P 71f2186785 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026train2r4-union\",\n      \"account\": \"builder seat q1026-foldp r4 (train 2): mechanical union of the fix/1026-train1 d1c0bba09f, group P (without projmemreview), modellabel2 024b611e50 and fix-errors3 873c50ff9a reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026copypass-copyrev\",\n      \"account\": \"claude opus 5.5 subagents, independent copy review (they made no repo writes) of the q1026-copypass H106 debt: the English and 7 translations of 75 main keys (the translations drafted by this lane), the 5 fr informal and 1 hi fixes, and the strings shipped on dev/1026-next d2a57ac68f with no review entry (not their author; the shipped es and pt-br cloudConnect.notConnected texts are corrections the first reviewer proposed, applied by the lane and passed by a second independent reviewer)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026copypass-r5-copyrev\",\n      \"account\": \"Independent copy review, q1026-copypass round 5\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026copypass-r6-copyrev\",\n      \"account\": \"Independent copy review, q1026-copypass round 6\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026avatarprops-copyrev\",\n      \"account\": \"Independent copy review of the avatar prop picker in eight languages\"\n    }\n  ]\n}\n",
+      "verdict": "pass"
+    }
+  }
+}

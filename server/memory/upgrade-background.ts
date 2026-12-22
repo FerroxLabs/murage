@@ -7,21 +7,24 @@
 // writers never work the lineage tables together), each in slices of a few tens of milliseconds with the event loop handed back between them and the
 // writer gate (awaitWriterGate) honoured before each. Every job keeps its place in the file, so a stopped server carries on where it was.
 // A job's feature stays held (replay withheld, the card index read the long way, pending browser notes left as they were) until the job is done.
+import { isBgDeferred } from "../bg-admission.ts";
 import { threadSummaryPending, stepThreadSummaryBackfill } from "../thread-summary.ts";
 import type { DatabaseSync } from "node:sqlite";
-import { readIntegrityPass, integrityHoldOf, integrityRunning, INTEGRITY_TOTAL, type IntegrityPassRow } from "./integrity-state.ts";
+import { readIntegrityPass, integrityHoldOf, integrityRunning, setAsideRequested, INTEGRITY_TOTAL, type IntegrityPassRow } from "./integrity-state.ts";
 import { memoryHeldCode } from "./memory-gate.ts";
 import { stepIntegrityPass, holdMessage, OUTPUT_END, REFERENCES_END, SHAPES_END } from "./integrity-pass.ts";
 import { lineageRepairPending, repairOutputRootBackfillSteps } from "./schema.ts";
 import { compactRootSetsStep, lineageStorageStatus, settleReclaim } from "./root-set-compaction.ts";
 import { notifyThreadCardsReady, priorityThreadsPending, stepPriorityThreads } from "../transcript-backfill.ts";
 import { walkerPending, walkMessagesChunk } from "../message-walker.ts";
-import { messageSearchFillPending, stepMessageSearchBackfill } from "../message-search-index.ts";
 import { lineageBackfillSlice, lineageCertProgress, upgradeMarkerJobs, upgradeMarkerWork } from "./lineage-backfill.ts";
 import type { ExactCounts } from "./upgrade-counts.ts";
 import { UpgradeProgressTracker, UNKNOWN_OUTSIDE, idleUpgradeState, upgradeCounts, type LaunchWindow, type UpgradeOutside, type UpgradeProgress } from "./upgrade-progress.ts";
 import { memoryCaptures, memoryRecalls } from "./capture-gate.ts";
-import { memoryChecking } from "./integrity-flags.ts";
+import { connectionHoldCode, memoryChecking } from "./integrity-flags.ts";
+import { MEMORY_OPEN_HOLD } from "./open-set-aside.ts";
+import { setAsideFinishedAt } from "./set-aside.ts";
+import { DONE_SHOWN_MS } from "../../shared/upgrade-machine.mjs";
 import { stepScrubPass } from "./scrub-pass.ts";
 import { scrubPassPending } from "./scrub-state.ts";
 
@@ -94,8 +97,9 @@ export interface BackgroundHooks {
 
 /** The most rows of messages one slice of the walker covers; the slice's time (sliceMs) stops it sooner on a slow disk or a heavy row. */
 const WALK_ROWS = 2_000;
-// (DATABASE_BUSY: a slice's own background budget ran out, database.ts beginBackground: the same "try later")
-const lockedError = (error: unknown) => { const e = error as { errcode?: unknown; message?: unknown; code?: unknown } | null; if (e?.code === "DATABASE_BUSY") return true; return typeof e?.errcode === "number" ? (e.errcode & 0xff) === 5 : /database is locked|SQLITE_BUSY/i.test(String(e?.message ?? "")); };
+// (DATABASE_BUSY: a slice's own background budget ran out, database.ts beginBackground; BgDeferred: the start's background gate,
+// wal-maintenance.ts C3: the same "try later")
+const lockedError = (error: unknown) => { const e = error as { errcode?: unknown; message?: unknown; code?: unknown } | null; if (e?.code === "DATABASE_BUSY" || isBgDeferred(error)) return true; return typeof e?.errcode === "number" ? (e.errcode & 0xff) === 5 : /database is locked|SQLITE_BUSY/i.test(String(e?.message ?? "")); };
 
 /** The jobs this file still has to run, in the order they run. */
 export function backgroundJobsPending(db: DatabaseSync): BackgroundJob[] {
@@ -112,7 +116,8 @@ export function backgroundJobsPending(db: DatabaseSync): BackgroundJob[] {
   // (a certificate that is ready while the marker still walks the revokes its seed opened keeps the job, so the strip says so)
   try { const cert = lineageCertProgress(db); if (cert.phase !== "absent" && (!cert.ready || upgradeMarkerJobs(db) > 0)) jobs.push("writetime"); } catch { /* absent */ }
   // (the v6 -> v7 root-set conversion, "storage", is off from v10: no root set is written again, STORAGE-AUDIT 2)
-  try { if (messageSearchFillPending(db) || threadSummaryPending(db)) jobs.push("search-index"); } catch { /* absent */ }
+  // (the phase id stays "search-index" for the strip: it is the chat list's summary fill, and no message search index is built any more)
+  try { if (threadSummaryPending(db)) jobs.push("search-index"); } catch { /* absent */ }
   return jobs;
 }
 
@@ -170,7 +175,16 @@ export function backgroundStatus(db: DatabaseSync, replayHeld = false): Backgrou
   const pending = Boolean(state?.jobs.length);
   const progress = state?.tracker ? state.tracker.snapshot(pending) : null;
   const upgrade = progress?.upgrade ?? idleUpgradeState(upgradeOutside(db, replayHeld));
-  return { pending, phase: progress?.phase ?? "", done: progress?.done ?? 0, total: progress?.total ?? 0, hold, holdMessage: hold ? holdMessage(hold) : null, repaired: row?.repaired ?? 0, progress, overall: progress?.overall ?? (pending ? 0 : 1), upgrade,
+  let setAside: UpgradeState["setAside"];
+  if (upgrade.held === true && connectionHoldCode(db) !== MEMORY_OPEN_HOLD) {
+    if (setAsideRequested(row)) setAside = "checking";
+    // Not offered while the press is refused (409, settings.ts set-aside-damaged; MAIN-RULING 2026-12-15T23:54:44Z): an offer shows the Memory
+    // strip's Set aside button, which would do nothing. Comes back with the press (server/testing/sr07-set-aside.ts).
+  } else if (upgrade.held === false && upgrade.capture === "on" && row?.result === "passed") {
+    const finishedAt = setAsideFinishedAt(db);
+    if (finishedAt !== undefined && finishedAt === row.finishedAt && Date.now() - finishedAt < DONE_SHOWN_MS) setAside = "recovered";
+  }
+  return { pending, phase: progress?.phase ?? "", done: progress?.done ?? 0, total: progress?.total ?? 0, hold, holdMessage: hold ? holdMessage(hold) : null, repaired: row?.repaired ?? 0, progress, overall: progress?.overall ?? (pending ? 0 : 1), upgrade: setAside ? { ...upgrade, setAside } : upgrade,
     complete: !pending && !integrityRunning(row) && hold === null && (row === null || row.result === "passed") };
 }
 
@@ -268,8 +282,8 @@ function runners(db: DatabaseSync, hooks: BackgroundHooks): Map<BackgroundJob, J
     return { more: step.more, done: step.done, total: step.total, counted: step.rowsWalked };
   } });
   out.set("search-index", { id: "search-index", slice() {
-    const step = threadSummaryPending(db) ? stepThreadSummaryBackfill(db) : stepMessageSearchBackfill(db);
-    return { more: step.more || messageSearchFillPending(db) || threadSummaryPending(db), done: step.done, total: step.total };
+    const step = stepThreadSummaryBackfill(db);
+    return { more: step.more || threadSummaryPending(db), done: step.done, total: step.total };
   } });
   return out;
 }
