@@ -3,15 +3,16 @@ import { Worker } from "node:worker_threads";
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { spawn } from "node:child_process";
 import { monitorEventLoopDelay } from "node:perf_hooks";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
-import path, { join } from "node:path";
+import path, { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { atomicWriteCount } from "./atomic.ts";
 import { engineHistoryTestHooks, runEngineHistoryOffThread } from "./engine-history-offthread.ts";
 import { executeEnginePlans, type ExecResult } from "./engine-exec.ts";
 import { realEngineFs } from "./engine-fs.ts";
+import { privateScopeHome, scopeIdOf } from "./engine-closed.ts";
 import { keepOut } from "./testing/keep-out.ts";
 import { isCleared, JSONL_FORMAT, rowSkeleton, type Step } from "./engine-plan-core.ts";
 
@@ -48,7 +49,7 @@ const touch = (file: string, text = "x") => {
 const MARKER_TEXT = "private-words-8841";
 
 /** The steps a plan lists for Fuigo's session search index, run by the executor (the way a deletion runs them): the rows of these
- * sessions and folders deleted, the index merged, the log checkpointed and the free pages vacuumed. */
+ * sessions and folders deleted, the index merged, the file vacuumed (always when rows were deleted) and the log checkpointed. */
 function scrubSearch(index: string, sessionIds: string[], folders: string[]): { changed: boolean; ran: ExecResult | null } {
   const ids = [...new Set(sessionIds)], cwds = [...new Set(folders)];
   if (!ids.length && !cwds.length) return { changed: false, ran: null };
@@ -64,8 +65,8 @@ function scrubSearch(index: string, sessionIds: string[], folders: string[]): { 
   const steps: Step[] = [
     { k: "sqlDelete", cls: "content", group: index, db: index, pragmas, stmts: [{ table: "session_docs", where, params: [...ids, ...cwds] }] },
     ...(tables.has("session_docs_fts") ? [{ k: "ftsOptimize", cls: "hygiene", group: index, db: index } as Step] : []),
+    { k: "vacuumIfFree", cls: before > 0 ? "content" : "hygiene", group: index, db: index, ...(before > 0 ? { always: true } : {}) },
     { k: "checkpoint", cls: "content", group: index, db: index },
-    { k: "vacuumIfFree", cls: "hygiene", group: index, db: index },
   ];
   const ran = executeEnginePlans({ x: { engine: "fuigo", home: path.dirname(index), steps } });
   return { changed: before > 0, ran };
@@ -176,6 +177,55 @@ describe("path confinement", () => {
     expect(removeConfined(root, join(root, "link"))).toBe("removed");
     expect(existsSync(join(root, "link"))).toBe(false);
     expect(existsSync(join(outside, "keep", "file.txt"))).toBe(true);
+  });
+
+  it("CONFINE-ROOT-SYMLINK: refuses a root that is itself a link, and a root replaced by a file", () => {
+    const outside = fresh("outside");
+    touch(join(outside, "a", "keep.txt"));
+    const holder = fresh("holder");
+    const linkRoot = join(holder, "root-link");
+    symlinkSync(outside, linkRoot);
+    expect(removeConfined(linkRoot, join(linkRoot, "a"))).toBe("refused");
+    expect(existsSync(join(outside, "a", "keep.txt"))).toBe(true);
+    const fileRoot = join(holder, "root-file");
+    touch(fileRoot, "x");
+    expect(removeConfined(fileRoot, join(fileRoot, "a"))).toBe("refused");
+    // a link in an ancestor of the root (a symlinked home) is not the owned tree's own identity: the root is still a real folder
+    const real = fresh("real-root");
+    touch(join(real, "a", "b.txt"));
+    const viaParent = join(holder, "parent-link");
+    symlinkSync(path.dirname(real), viaParent);
+    expect(removeConfined(join(viaParent, path.basename(real)), join(viaParent, path.basename(real), "a"))).toBe("removed");
+  });
+
+  it("CONFINE-ROOT-SYMLINK: a conversation delete whose events root was swapped for a link removes nothing outside and stays pending", async () => {
+    const data = fresh("data");
+    const outside = fresh("outside");
+    touch(join(outside, `${THREAD}.ndjson`), "victim");
+    const db = messagesDb(data);
+    rmSync(join(data, "events"), { recursive: true, force: true });
+    symlinkSync(outside, join(data, "events"));
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db });
+    const { report } = await runConversationDeletion(deletions, { threadIds: [THREAD], engineKinds: [], engineHomes: [] }, () => true, async () => {});
+    expect(existsSync(join(outside, `${THREAD}.ndjson`))).toBe(true);
+    expect(report.failed.some((p) => p.includes(`${THREAD}.ndjson`))).toBe(true);
+  });
+
+  it("CONFINE-ROOT-SYMLINK: an attachments root swapped for a link is never unlinked through the injected attachment deleter", async () => {
+    const data = fresh("data");
+    const outside = fresh("outside");
+    const image = "0b7c1f2e-1111-4222-8333-444455556666.png";
+    touch(join(outside, image), "victim");
+    const db = messagesDb(data);
+    db.prepare("INSERT INTO messages(thread_id,id,at,role,kind,text,json) VALUES(?,?,?,?,?,?,?)").run(THREAD, "m1", 1, "bot", "text", "hi", JSON.stringify({ attachments: [{ kind: "image", path: join(data, "attachments", image) }] }));
+    rmSync(join(data, "attachments"), { recursive: true, force: true });
+    symlinkSync(outside, join(data, "attachments"));
+    // the production callback (attachments.deleteAttachment) checks the lexical parent only, then unlinks through the root
+    const deleteAttachment = (path: string) => unlinkSync(path);
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db, deleteAttachment });
+    const { report } = await runConversationDeletion(deletions, { threadIds: [THREAD], engineKinds: [], engineHomes: [] }, () => true, async () => {});
+    expect(existsSync(join(outside, image))).toBe(true);
+    expect(report.failed.some((p) => p.includes(image))).toBe(true);
   });
 });
 
@@ -344,6 +394,78 @@ describe("ConversationDeletions", () => {
     const { report } = await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: [{ engine: "claude", home: claudeHome }] }, () => true);
     expect(existsSync(dir)).toBe(true);
     expect(report.leftovers.some((item) => item.what === "Claude Code's history of this conversation")).toBe(true);
+  });
+
+  it("removes a shrunk session's full backup with the session when the folder name is shared with another folder", async () => {
+    const data = fresh("data");
+    const claudeHome = fresh("claude");
+    const db = messagesDb(data);
+    const desk = join(data, "workspaces", BOT, "threads", THREAD);
+    touch(join(desk, "a.md"));
+    const dir = join(claudeHome, "projects", desk.replace(/[^a-zA-Z0-9]/g, "-"));
+    const sid = "0f3a2b1c-0000-4000-8000-00000000aaaa";
+    touch(join(dir, `${sid}.jsonl`), `${JSON.stringify({ cwd: desk, message: { content: "shrunk" } })}\n`);
+    touch(join(dir, `${sid}.jsonl.pre-shrink`), `${JSON.stringify({ cwd: desk, message: { content: MARKER_TEXT } })}\n`);
+    touch(join(dir, "other.jsonl"), `${JSON.stringify({ cwd: `${desk}-other` })}\n`);
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db });
+    const { report } = await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: [{ engine: "claude", home: claudeHome }] }, () => true);
+    expect(report.failed).toEqual([]);
+    expect(existsSync(join(dir, `${sid}.jsonl`))).toBe(false);
+    expect(existsSync(join(dir, `${sid}.jsonl.pre-shrink`))).toBe(false);
+    expect(existsSync(join(dir, "other.jsonl"))).toBe(true);
+  });
+
+  it("removes a shrunk session's full backup that outlived its session file, and keeps another folder's backup", async () => {
+    const data = fresh("data");
+    const claudeHome = fresh("claude");
+    const db = messagesDb(data);
+    const desk = join(data, "workspaces", BOT, "threads", THREAD);
+    touch(join(desk, "a.md"));
+    const dir = join(claudeHome, "projects", desk.replace(/[^a-zA-Z0-9]/g, "-"));
+    const sid = "0f3a2b1c-0000-4000-8000-00000000bbbb";
+    touch(join(dir, `${sid}.jsonl.pre-shrink`), `${JSON.stringify({ cwd: desk, message: { content: MARKER_TEXT } })}\n`);
+    touch(join(dir, "other.jsonl"), `${JSON.stringify({ cwd: `${desk}-other` })}\n`);
+    touch(join(dir, "other.jsonl.pre-shrink"), `${JSON.stringify({ cwd: `${desk}-other`, message: { content: "kept" } })}\n`);
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db });
+    const { report } = await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: [{ engine: "claude", home: claudeHome }] }, () => true);
+    expect(report.failed).toEqual([]);
+    expect(existsSync(join(dir, `${sid}.jsonl.pre-shrink`))).toBe(false);
+    expect(existsSync(join(dir, "other.jsonl.pre-shrink"))).toBe(true);
+  });
+
+  it("removes the temporary copy a killed shrink left beside a shared folder's sessions", async () => {
+    const data = fresh("data");
+    const claudeHome = fresh("claude");
+    const db = messagesDb(data);
+    const desk = join(data, "workspaces", BOT, "threads", THREAD);
+    touch(join(desk, "a.md"));
+    const dir = join(claudeHome, "projects", desk.replace(/[^a-zA-Z0-9]/g, "-"));
+    const sid = "0f3a2b1c-0000-4000-8000-00000000cccc";
+    touch(join(dir, `${sid}.jsonl.shrinking`), `${JSON.stringify({ cwd: desk, message: { content: MARKER_TEXT } })}\n`);
+    touch(join(dir, "other.jsonl"), `${JSON.stringify({ cwd: `${desk}-other` })}\n`);
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db });
+    const { report } = await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: [{ engine: "claude", home: claudeHome }] }, () => true);
+    expect(report.failed).toEqual([]);
+    expect(existsSync(join(dir, `${sid}.jsonl.shrinking`))).toBe(false);
+    expect(existsSync(join(dir, "other.jsonl"))).toBe(true);
+  });
+
+  it("keeps a plan file that only another folder's shrink backup still names", async () => {
+    const data = fresh("data");
+    const claudeHome = fresh("claude");
+    const db = messagesDb(data);
+    const desk = join(data, "workspaces", BOT, "threads", THREAD);
+    touch(join(desk, "a.md"));
+    const dir = join(claudeHome, "projects", desk.replace(/[^a-zA-Z0-9]/g, "-"));
+    touch(join(dir, "mine.jsonl"), `${JSON.stringify({ cwd: desk, slug: "quiet-river" })}\n`);
+    touch(join(dir, "other.jsonl"), `${JSON.stringify({ cwd: `${desk}-other` })}\n`);
+    touch(join(dir, "other.jsonl.pre-shrink"), `${JSON.stringify({ cwd: `${desk}-other`, slug: "quiet-river" })}\n`);
+    touch(join(claudeHome, "plans", "quiet-river.md"), "kept");
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db });
+    const { report } = await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: [{ engine: "claude", home: claudeHome }] }, () => true);
+    expect(report.failed).toEqual([]);
+    expect(existsSync(join(dir, "mine.jsonl"))).toBe(false);
+    expect(existsSync(join(claudeHome, "plans", "quiet-river.md"))).toBe(true);
   });
 
   it("names Fuigo's memory folder the way Fuigo does, outside a git repository", () => {
@@ -713,7 +835,7 @@ describe("engine cleanup survives an interruption and is never reported done whi
     state.prepare("INSERT INTO threads VALUES(?,?)").run(tid, "private-codex-title");
     state.prepare("INSERT INTO logs VALUES(?,?)").run(tid, "private-codex-log");
     state.close();
-    const deletions = new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [] });
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db });
     chmodSync(join(codexHome, "history.jsonl"), 0o444); // history.jsonl cannot be opened for writing, after the rollouts are removed
     try {
       const { report } = await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: [{ engine: "codex", home: codexHome, sqliteHome }] }, () => true);
@@ -723,7 +845,7 @@ describe("engine cleanup survives an interruption and is never reported done whi
     const [saved] = deletions.pending();
     expect(saved).toBeDefined();
     expect(Object.values(saved!.engineDiscovery ?? {}).some((home) => home.threadIds?.includes(tid))).toBe(true);
-    expect(await new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [] }).reconcile(() => false, noRows)).toBe(1);
+    expect(await new ConversationDeletions({ dataDir: data, database: () => db }).reconcile(() => false, noRows)).toBe(1);
     expect(readFileSync(join(codexHome, "history.jsonl"), "utf8")).not.toContain("private-codex-words");
     expect(readFileSync(join(codexHome, "history.jsonl"), "utf8")).toContain("keep");
     const after = new DatabaseSync(join(sqliteHome, "state_1.sqlite"));
@@ -744,14 +866,14 @@ describe("engine cleanup survives an interruption and is never reported done whi
     const index = join(fuigoHome, "sessions", "session_search.sqlite");
     const seeded = fuigoSearchIndex(index, [{ id: "s-private-1", cwd: desk, title: "t", content: "private-fuigo-index" }, { id: "s-other", cwd: "/w/x", title: "k", content: "keep" }]);
     seeded.exec("PRAGMA wal_checkpoint(TRUNCATE)"); seeded.close();
-    const deletions = new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [] });
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db });
     chmodSync(log, 0o444); // the in-place scrub of the shared log cannot open it for writing
     try {
       const { report } = await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: [{ engine: "fuigo", home: fuigoHome }] }, () => true);
       expect(report.failed).toEqual([log]);
     } finally { chmodSync(log, 0o644); }
     expect(existsSync(join(fuigoHome, "sessions", fuigoSessionKey(desk)))).toBe(false);
-    expect(await new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [] }).reconcile(() => false, noRows)).toBe(1);
+    expect(await new ConversationDeletions({ dataDir: data, database: () => db }).reconcile(() => false, noRows)).toBe(1);
     expect(readFileSync(log, "utf8")).not.toContain("private-fuigo-words");
     expect(readFileSync(log, "utf8")).toContain("keep");
     expect(fileHas(index, "private-fuigo-index")).toBe(false);
@@ -769,7 +891,7 @@ describe("engine cleanup survives an interruption and is never reported done whi
     state.prepare("INSERT INTO messages VALUES(?,?)").run(child, "private-hermes-child-words");
     state.close();
     touch(join(hermesHome, "sessions", `${parent}.json`)); touch(join(hermesHome, "sessions", `${child}.jsonl`), "private-hermes-child-words");
-    const deletions = new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [] });
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db });
     const letIn = keepOut(join(hermesHome, "sessions"), 0o555); // transcripts cannot be removed after the rows are deleted (Windows: held open)
     try {
       const { report } = await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: [{ engine: "hermes", home: hermesHome }], sessionIds: { hermesAgent: [parent] } }, () => true);
@@ -778,12 +900,528 @@ describe("engine cleanup survives an interruption and is never reported done whi
     const rows = new DatabaseSync(join(hermesHome, "state.db"));
     expect(rows.prepare("SELECT count(*) AS n FROM sessions").get()?.n).toBe(0); // the child can no longer be found in the database
     rows.close();
-    expect(await new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [] }).reconcile(() => false, noRows)).toBe(1);
+    expect(await new ConversationDeletions({ dataDir: data, database: () => db }).reconcile(() => false, noRows)).toBe(1);
     expect(existsSync(join(hermesHome, "sessions", `${parent}.json`))).toBe(false);
     expect(existsSync(join(hermesHome, "sessions", `${child}.jsonl`))).toBe(false);
   });
 
-  it("finding 2 (Fuigo): an engine reader that pins the log keeps the deletion unfinished; the record stays and a bounded retry finishes it", async () => {
+  // q1026-ftskeys S-HERMES (MAIN-RULER r173, TIER A): Hermes 0.14's real schema is not available offline, so this is the shape the
+  // ruling names, with the assumption in the lane's SITES.md: FTS5 tables with external content kept by delete triggers, FTS5
+  // secure-delete off (its default). A delete of the rows only adds delete markers; the words stay in the index segments.
+  it("S-HERMES: a chat delete leaves none of the conversation's words in the full-text tables of Hermes's state.db", async () => {
+    const data = fresh("data"), hermesHome = fresh("hermes"), db = messagesDb(data);
+    touch(join(data, "workspaces", BOT, "threads", THREAD, "a.md"));
+    const sid = "hermes-fts-session-01", other = "hermes-fts-session-02";
+    // first letters all differ, so no index page stores a word only as a suffix of its neighbour
+    const said = ["qbaltrinvex", "wcorsepulm", "ekravidonu", "rmistolfane", "tglenvoruq", "yspardikumo", "uflonterax", "ihexmabrion", "ojuvetrasp", "pnodrilfex"];
+    const titled = ["avelquorin", "sdrumptalix"], kept = "xkeptlornival", keptTitle = "zkepttitlemo";
+    const state = new DatabaseSync(join(hermesHome, "state.db"));
+    state.exec(`PRAGMA journal_mode=WAL;
+      CREATE TABLE sessions(id TEXT PRIMARY KEY, parent_session_id TEXT, title TEXT);
+      CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, role TEXT, content TEXT);
+      CREATE VIRTUAL TABLE messages_fts USING fts5(content, content=messages, content_rowid=id);
+      CREATE TRIGGER messages_fts_insert AFTER INSERT ON messages BEGIN INSERT INTO messages_fts(rowid, content) VALUES (new.id, new.content); END;
+      CREATE TRIGGER messages_fts_delete AFTER DELETE ON messages BEGIN INSERT INTO messages_fts(messages_fts, rowid, content) VALUES ('delete', old.id, old.content); END;
+      CREATE VIRTUAL TABLE sessions_title_fts USING fts5(title, content=sessions, content_rowid=rowid);
+      CREATE TRIGGER sessions_title_insert AFTER INSERT ON sessions BEGIN INSERT INTO sessions_title_fts(rowid, title) VALUES (new.rowid, new.title); END;
+      CREATE TRIGGER sessions_title_delete AFTER DELETE ON sessions BEGIN INSERT INTO sessions_title_fts(sessions_title_fts, rowid, title) VALUES ('delete', old.rowid, old.title); END;`);
+    state.prepare("INSERT INTO sessions VALUES(?,?,?)").run(sid, null, titled.join(" "));
+    state.prepare("INSERT INTO sessions VALUES(?,?,?)").run(other, null, keptTitle);
+    for (const word of said) state.prepare("INSERT INTO messages(session_id, role, content) VALUES(?,?,?)").run(sid, "user", `the owner said ${word}`);
+    state.prepare("INSERT INTO messages(session_id, role, content) VALUES(?,?,?)").run(other, "user", `the owner said ${kept}`);
+    state.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    state.close();
+    const file = join(hermesHome, "state.db");
+    const inFile = (words: string[]) => words.filter((word) => fileHas(file, word));
+    expect(inFile([...said, ...titled]).length).toBeGreaterThan(6); // control: the index holds the words before the delete
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db });
+    const { report } = await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: [{ engine: "hermes", home: hermesHome }], sessionIds: { hermesAgent: [sid] } }, () => true);
+    expect(report.failed).toEqual([]);
+    const after = new DatabaseSync(file);
+    expect(after.prepare("SELECT session_id FROM messages").all().map((row) => row.session_id)).toEqual([other]);
+    // the other conversation is still found by Hermes's own search
+    expect(after.prepare("SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?").all(kept).length).toBe(1);
+    expect(after.prepare("SELECT rowid FROM sessions_title_fts WHERE sessions_title_fts MATCH ?").all(keptTitle).length).toBe(1);
+    after.close();
+    expect(inFile([...said, ...titled])).toEqual([]);
+  });
+
+  it("S-HERMES: text Hermes itself already removed from the conversation (its free pages) is gone from state.db after the chat delete", async () => {
+    const data = fresh("data"), hermesHome = fresh("hermes"), db = messagesDb(data);
+    touch(join(data, "workspaces", BOT, "threads", THREAD, "a.md"));
+    const sid = "hermes-fts-session-03", other = "hermes-fts-session-04", gone = "gqwundorivant", kept = "xkeptlornival";
+    const file = join(hermesHome, "state.db");
+    const state = new DatabaseSync(file);
+    state.exec(`PRAGMA journal_mode=WAL;
+      CREATE TABLE sessions(id TEXT PRIMARY KEY, parent_session_id TEXT);
+      CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, role TEXT, content TEXT, tool_output TEXT);
+      CREATE VIRTUAL TABLE messages_fts USING fts5(content, content=messages, content_rowid=id);
+      CREATE TRIGGER messages_fts_insert AFTER INSERT ON messages BEGIN INSERT INTO messages_fts(rowid, content) VALUES (new.id, new.content); END;
+      CREATE TRIGGER messages_fts_delete AFTER DELETE ON messages BEGIN INSERT INTO messages_fts(messages_fts, rowid, content) VALUES ('delete', old.id, old.content); END;`);
+    state.prepare("INSERT INTO sessions VALUES(?,?)").run(sid, null);
+    state.prepare("INSERT INTO sessions VALUES(?,?)").run(other, null);
+    // a message of the conversation with a long tool output (overflow pages), which Hermes itself then removes (an undo or a
+    // compaction) without SQLite secure_delete: its pages go to the free list with the text still in them
+    const long = state.prepare("INSERT INTO messages(session_id, role, content, tool_output) VALUES(?,?,?,?)").run(sid, "tool", "a tool ran", Array.from({ length: 2000 }, (_, i) => `${gone}${i}`).join(" ")).lastInsertRowid;
+    state.prepare("INSERT INTO messages(session_id, role, content) VALUES(?,?,?)").run(sid, "user", "a short line");
+    state.prepare("INSERT INTO messages(session_id, role, content) VALUES(?,?,?)").run(other, "user", `the owner said ${kept}`);
+    state.prepare("DELETE FROM messages WHERE id = ?").run(long);
+    state.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    expect(Number(state.prepare("PRAGMA freelist_count").get()?.freelist_count)).toBeGreaterThan(0);
+    state.close();
+    expect(fileHas(file, gone)).toBe(true); // control: the removed text is still in the file
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db });
+    const { report } = await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: [{ engine: "hermes", home: hermesHome }], sessionIds: { hermesAgent: [sid] } }, () => true);
+    expect(report.failed).toEqual([]);
+    const after = new DatabaseSync(file);
+    expect(after.prepare("SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?").all(kept).length).toBe(1);
+    after.close();
+    expect(fileHas(file, gone)).toBe(false);
+  });
+
+  // q1026-ftskeys H289d (MAIN-RULING :43986 on r173 :43901): the VACUUM is part of the Hermes cleanup a chat delete owes, and the
+  // obligation clears only after it. Same fixture shape as above (SITES.md ASSUMPTION), FTS5 secure-delete off.
+  const hermesFts = (file: string) => {
+    const state = new DatabaseSync(file);
+    state.exec(`PRAGMA journal_mode=WAL; PRAGMA secure_delete=OFF;
+      CREATE TABLE sessions(id TEXT PRIMARY KEY, parent_session_id TEXT);
+      CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, role TEXT, content TEXT, tool_output TEXT);
+      CREATE VIRTUAL TABLE messages_fts USING fts5(content, content=messages, content_rowid=id);
+      CREATE TRIGGER messages_fts_insert AFTER INSERT ON messages BEGIN INSERT INTO messages_fts(rowid, content) VALUES (new.id, new.content); END;
+      CREATE TRIGGER messages_fts_delete AFTER DELETE ON messages BEGIN INSERT INTO messages_fts(messages_fts, rowid, content) VALUES ('delete', old.id, old.content); END;`);
+    return state;
+  };
+  const said = ["qbaltrinvex", "wcorsepulm", "ekravidonu", "rmistolfane", "tglenvoruq", "yspardikumo", "uflonterax", "ihexmabrion", "ojuvetrasp", "pnodrilfex"];
+  const freePages = (file: string) => { const db = new DatabaseSync(file); try { return Number(db.prepare("PRAGMA freelist_count").get()?.freelist_count); } finally { db.close(); } };
+
+  it("S-HERMES H289d: after Hermes merged its own index, a chat delete leaves none of the conversation's words in state.db, though its own merge frees no page", async () => {
+    const data = fresh("data"), hermesHome = fresh("hermes"), db = messagesDb(data);
+    touch(join(data, "workspaces", BOT, "threads", THREAD, "a.md"));
+    const sid = "hermes-fts-session-05", other = "hermes-fts-session-06";
+    const file = join(hermesHome, "state.db");
+    const state = hermesFts(file);
+    state.prepare("INSERT INTO sessions VALUES(?,?)").run(sid, null);
+    state.prepare("INSERT INTO sessions VALUES(?,?)").run(other, null);
+    // the two conversations written turn by turn, as Hermes writes them (q1026-ftsrace W-HERMES2 shape)
+    said.forEach((word, k) => {
+      state.prepare("INSERT INTO messages(session_id, role, content) VALUES(?,?,?)").run(sid, "user", `line ${word}`);
+      state.prepare("INSERT INTO messages(session_id, role, content) VALUES(?,?,?)").run(other, "user", `keptftsword${k} stays`);
+    });
+    // Hermes merges its own index (secure-delete off): the old segments' text stays in the pages the next merge reuses
+    state.exec("INSERT INTO messages_fts(messages_fts) VALUES('optimize')");
+    state.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    state.close();
+    expect(freePages(file)).toBe(0); // control: no page is free, so a VACUUM gated on free pages has nothing to start it
+    expect(said.filter((word) => fileHas(file, word)).length).toBeGreaterThan(6); // control: the words are in the file
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db });
+    const { report } = await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: [{ engine: "hermes", home: hermesHome }], sessionIds: { hermesAgent: [sid] } }, () => true);
+    expect(report.failed).toEqual([]);
+    const after = new DatabaseSync(file);
+    expect([sid, other].map((id) => after.prepare("SELECT count(*) AS n FROM messages WHERE session_id = ?").get(id)?.n)).toEqual([0, said.length]);
+    expect(after.prepare("SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?").all("keptftsword3").length).toBe(1);
+    after.close();
+    expect(said.filter((word) => fileHas(file, word))).toEqual([]);
+  });
+
+  it("S-HERMES H289d: a VACUUM that failed keeps the chat delete owed, a retry that yields to a waiting turn does not count it done, and the next retry removes the words", async () => {
+    const data = fresh("data"), hermesHome = fresh("hermes"), db = messagesDb(data);
+    touch(join(data, "workspaces", BOT, "threads", THREAD, "a.md"));
+    const sid = "hermes-fts-session-07", other = "hermes-fts-session-08", gone = "gqwundorivant", kept = "xkeptlornival";
+    const file = join(hermesHome, "state.db");
+    const state = hermesFts(file);
+    // a table of Hermes's own that no step of the delete reads, only the VACUUM copies it
+    state.exec("CREATE TABLE kv(v TEXT); INSERT INTO kv VALUES('hermes setting');");
+    state.prepare("INSERT INTO sessions VALUES(?,?)").run(sid, null);
+    state.prepare("INSERT INTO sessions VALUES(?,?)").run(other, null);
+    // text of the conversation Hermes itself removed (free pages with the text in them), as in the test above
+    const long = state.prepare("INSERT INTO messages(session_id, role, content, tool_output) VALUES(?,?,?,?)").run(sid, "tool", "a tool ran", Array.from({ length: 2000 }, (_, i) => `${gone}${i}`).join(" ")).lastInsertRowid;
+    for (const word of said) state.prepare("INSERT INTO messages(session_id, role, content) VALUES(?,?,?)").run(sid, "user", `the owner said ${word}`);
+    state.prepare("INSERT INTO messages(session_id, role, content) VALUES(?,?,?)").run(other, "user", `the owner said ${kept}`);
+    state.prepare("DELETE FROM messages WHERE id = ?").run(long);
+    state.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    const pageSize = Number(state.prepare("PRAGMA page_size").get()?.page_size);
+    const kvPage = Number(state.prepare("SELECT rootpage FROM sqlite_master WHERE name = 'kv'").get()?.rootpage);
+    state.close();
+    expect(freePages(file)).toBeGreaterThan(0); // control: a VACUUM is due on every build
+    // the fault: kv's page is unreadable, so the VACUUM fails while the merge and the checkpoint succeed
+    const fd = openSync(file, "r+"), at = (kvPage - 1) * pageSize, good = Buffer.alloc(1);
+    readSync(fd, good, 0, 1, at); writeSync(fd, Buffer.from([0x00]), 0, 1, at); closeSync(fd);
+    const repair = () => { const w = openSync(file, "r+"); writeSync(w, good, 0, 1, at); closeSync(w); };
+    const input = { threadIds: [THREAD], engineHomes: [{ engine: "hermes" as const, home: hermesHome }], sessionIds: { hermesAgent: [sid] } };
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db });
+    const { report } = await runConversationDeletion(deletions, input, () => true);
+    expect(report.failed).toEqual([file]);
+    expect(deletions.pending()).toHaveLength(1);
+    expect(fileHas(file, gone)).toBe(true); // control: the VACUUM did not run, the removed text is still there
+    deletions.dispose();
+    repair();
+    // the retry: a turn waiting on the engine asks it to yield once the plan is made (safe point 2), before any step runs
+    let asks = 0;
+    const yielding = new ConversationDeletions({ dataDir: data, database: () => db, holdHomes: async () => ({ release: () => {}, skipped: [], yieldAsked: () => ++asks >= 2, yielded: Promise.resolve() }) });
+    await yielding.reconcile(() => false, noRows);
+    expect(asks).toBeGreaterThanOrEqual(2); // control: the yield was asked after the plan
+    expect(fileHas(file, gone)).toBe(true); // control: nothing ran in the yielded retry
+    expect(yielding.pending()).toHaveLength(1);
+    yielding.dispose();
+    const next = new ConversationDeletions({ dataDir: data, database: () => db });
+    await next.reconcile(() => false, noRows);
+    expect(next.pending()).toEqual([]);
+    expect([gone, ...said].filter((word) => fileHas(file, word))).toEqual([]);
+    const after = new DatabaseSync(file);
+    expect(after.prepare("SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?").all(kept).length).toBe(1);
+    after.close();
+    next.dispose();
+  });
+
+  // The same order on Fuigo's session index (MAIN-RULING :44105): the VACUUM that removes the conversation's earlier text runs
+  // before the checkpoint that settles the delete, and runs even when no page is free.
+  const fuigoChat = (fuigoHome: string, desk: string, sid: string) => {
+    touch(join(fuigoHome, "sessions", fuigoSessionKey(desk), sid, "chat_history.jsonl"), "{}");
+    return join(fuigoHome, "sessions", "session_search.sqlite");
+  };
+  it.each(["fuigo", "grok"] as const)("S-FUIGO (%s): after Fuigo merged its own index, a chat delete leaves none of the conversation's words in its search index, though the merge frees no page", async (engine) => {
+    const data = fresh("data"), fuigoHome = fresh("fuigo"), db = messagesDb(data);
+    const desk = join(data, "workspaces", BOT, "threads", THREAD);
+    touch(join(desk, "a.md"));
+    const index = fuigoChat(fuigoHome, desk, "fuigo-sess-01");
+    const search = fuigoSearchIndex(index, [
+      { id: "fuigo-sess-01", cwd: realpathSync.native(desk), title: "zzqqgone", content: "start" },
+      { id: "fuigo-sess-02", cwd: `${desk}-other`, title: "zzqqkept", content: "start" },
+    ]);
+    // the two conversations written turn by turn: Fuigo rewrites each session's row as it grows
+    const grow = search.prepare("UPDATE session_docs SET content = content || ' ' || ? WHERE session_id = ?");
+    said.forEach((word, k) => { grow.run(`line ${word}`, "fuigo-sess-01"); grow.run(`keptftsword${k} stays`, "fuigo-sess-02"); });
+    // Fuigo merges its own index (secure-delete off): the old segments' text stays in the pages the next merge reuses
+    search.exec("INSERT INTO session_docs_fts(session_docs_fts) VALUES('optimize')");
+    search.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    search.close();
+    expect(freePages(index)).toBe(0); // control: no page is free, so a VACUUM gated on free pages has nothing to start it
+    expect(said.filter((word) => fileHas(index, word)).length).toBeGreaterThan(6); // control: the words are in the file
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db });
+    const { report } = await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: [{ engine, home: fuigoHome }] }, () => true);
+    expect(report.failed).toEqual([]);
+    expect(deletions.pending()).toEqual([]);
+    const after = new DatabaseSync(index);
+    expect(after.prepare("SELECT session_id FROM session_docs").all().map((row) => row.session_id)).toEqual(["fuigo-sess-02"]);
+    expect(after.prepare("SELECT rowid FROM session_docs_fts WHERE session_docs_fts MATCH ?").all("keptftsword3").length).toBe(1);
+    after.close();
+    expect(said.filter((word) => fileHas(index, word))).toEqual([]);
+  });
+
+  it.each(["fuigo", "grok"] as const)("S-FUIGO (%s): a VACUUM of the search index that failed keeps the chat delete owed, a retry that yields to a waiting turn does not count it done, and the next start removes the words", async (engine) => {
+    const data = fresh("data"), fuigoHome = fresh("fuigo"), db = messagesDb(data);
+    const desk = join(data, "workspaces", BOT, "threads", THREAD);
+    touch(join(desk, "a.md"));
+    const gone = "gqwundofuigo", kept = "xkeptlornfuigo";
+    const index = fuigoChat(fuigoHome, desk, "fuigo-sess-03");
+    const search = fuigoSearchIndex(index, [
+      { id: "fuigo-sess-03", cwd: realpathSync.native(desk), title: "zzqqgone", content: "start" },
+      { id: "fuigo-sess-04", cwd: `${desk}-other`, title: "zzqqkept", content: `the owner said ${kept}` },
+    ]);
+    // Fuigo's own table, which no step of the delete reads; only the VACUUM copies it
+    search.exec("INSERT INTO meta VALUES('schema', 'fuigo setting')");
+    // an earlier draft of the conversation Fuigo itself rewrote (free pages with the text in them), then its later turns
+    search.prepare("UPDATE session_docs SET content = ? WHERE session_id = 'fuigo-sess-03'").run(Array.from({ length: 2000 }, (_, i) => `${gone}${i}`).join(" "));
+    search.prepare("UPDATE session_docs SET content = ? WHERE session_id = 'fuigo-sess-03'").run(said.map((word) => `the owner said ${word}`).join(" "));
+    search.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    const pageSize = Number(search.prepare("PRAGMA page_size").get()?.page_size);
+    const metaPage = Number(search.prepare("SELECT rootpage FROM sqlite_master WHERE name = 'meta'").get()?.rootpage);
+    search.close();
+    expect(freePages(index)).toBeGreaterThan(0); // control: a VACUUM is due on every build
+    // the fault: meta's page is unreadable, so the VACUUM fails while the delete, the merge and the checkpoint succeed
+    const fd = openSync(index, "r+"), at = (metaPage - 1) * pageSize, good = Buffer.alloc(1);
+    readSync(fd, good, 0, 1, at); writeSync(fd, Buffer.from([0x00]), 0, 1, at); closeSync(fd);
+    const repair = () => { const w = openSync(index, "r+"); writeSync(w, good, 0, 1, at); closeSync(w); };
+    const input = { threadIds: [THREAD], engineHomes: [{ engine, home: fuigoHome }] };
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db });
+    const { report } = await runConversationDeletion(deletions, input, () => true);
+    expect(report.failed).toEqual([index]);
+    expect(deletions.pending()).toHaveLength(1);
+    expect(fileHas(index, gone)).toBe(true); // control: the VACUUM did not run, the rewritten text is still there
+    deletions.dispose();
+    repair();
+    // the retry: a turn waiting on the engine asks it to yield once the plan is made (safe point 2), before any step runs
+    let asks = 0;
+    const yielding = new ConversationDeletions({ dataDir: data, database: () => db, holdHomes: async () => ({ release: () => {}, skipped: [], yieldAsked: () => ++asks >= 2, yielded: Promise.resolve() }) });
+    await yielding.reconcile(() => false, noRows);
+    expect(asks).toBeGreaterThanOrEqual(2); // control: the yield was asked after the plan
+    expect(fileHas(index, gone)).toBe(true); // control: nothing ran in the yielded retry
+    expect(yielding.pending()).toHaveLength(1);
+    yielding.dispose();
+    const next = new ConversationDeletions({ dataDir: data, database: () => db });
+    await next.reconcile(() => false, noRows);
+    expect(next.pending()).toEqual([]);
+    expect([gone, ...said].filter((word) => fileHas(index, word))).toEqual([]);
+    const after = new DatabaseSync(index);
+    expect(after.prepare("SELECT session_id FROM session_docs").all().map((row) => row.session_id)).toEqual(["fuigo-sess-04"]);
+    expect(after.prepare("SELECT rowid FROM session_docs_fts WHERE session_docs_fts MATCH ?").all(kept).length).toBe(1);
+    after.close();
+    next.dispose();
+  });
+
+  // H289e (MAIN-RULER r176): a chat an earlier build counted deleted (its rows gone, nothing pending, no page free) left its words in
+  // pages the index reuses. The first start of this build runs the merge, VACUUM and checkpoint once over every engine index file.
+  const PASS_MARK = "engine-index-pass-1026";
+  const residueSaid = ["vbrolqentix", "kzumarfoldy", "qespintrovu", "hgaldurmexo", "ytroskavenil", "pwilmordaxe"];
+  /** Fills the free pages the way the owner's other chat would, so no VACUUM gated on free pages has anything to start it. */
+  const fillFree = (db: DatabaseSync, write: (k: number) => void) => {
+    for (let k = 0; k < 4000 && Number(db.prepare("PRAGMA freelist_count").get()?.freelist_count) > 0; k++) write(k);
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  };
+  /** Fuigo/Grok's index as an earlier build left it after deleting the chat `gone`: rows gone, the words still in the file. */
+  const fuigoResidue = (home: string, desk: string) => {
+    const index = join(home, "sessions", "session_search.sqlite");
+    const search = fuigoSearchIndex(index, [
+      { id: "old-gone-01", cwd: `${desk}-deleted`, title: "zzqqgone", content: "start" },
+      { id: "old-kept-02", cwd: `${desk}-other`, title: "zzqqkept", content: "start xkeptresidue" },
+    ]);
+    // the two chats written turn by turn: Fuigo rewrites each session's row as it grows, so earlier copies sit in pages still in use
+    const grow = search.prepare("UPDATE session_docs SET content = content || ' ' || ? WHERE session_id = ?");
+    residueSaid.forEach((word, k) => { grow.run(`line ${word}`, "old-gone-01"); grow.run(`keptline${k} stays`, "old-kept-02"); });
+    search.exec("INSERT INTO session_docs_fts(session_docs_fts) VALUES('optimize')");
+    // the earlier build's delete: the rows, a merge, a checkpoint; no VACUUM ran, or the owner's chat refilled what one would have freed
+    search.prepare("DELETE FROM session_docs WHERE session_id = ?").run("old-gone-01");
+    search.exec("INSERT INTO session_docs_fts(session_docs_fts) VALUES('optimize')");
+    const add = search.prepare("INSERT INTO session_docs(session_id, cwd, updated_at, title, content, content_hash) VALUES (?,?,?,?,?,?)");
+    fillFree(search, (k) => add.run(`old-kept-fill-${k}`, `${desk}-other`, 1, "kept", `kept filler ${k}`, "h"));
+    search.close();
+    return index;
+  };
+  /** Hermes's state.db as an earlier build left it after deleting the session `gone`. */
+  const hermesResidue = (home: string) => {
+    const file = join(home, "state.db");
+    const state = hermesFts(file);
+    state.exec("INSERT INTO sessions VALUES('old-hermes-gone-01', NULL); INSERT INTO sessions VALUES('old-hermes-kept-02', NULL);");
+    const msg = state.prepare("INSERT INTO messages(session_id, role, content) VALUES(?,?,?)");
+    msg.run("old-hermes-kept-02", "user", "the owner said xkeptresidue");
+    // the two chats written turn by turn, as Hermes writes them
+    residueSaid.forEach((word, k) => { msg.run("old-hermes-gone-01", "user", `line ${word}`); msg.run("old-hermes-kept-02", "user", `keptline${k} stays`); });
+    state.exec("INSERT INTO messages_fts(messages_fts) VALUES('optimize')");
+    state.exec("DELETE FROM messages WHERE session_id = 'old-hermes-gone-01'; DELETE FROM sessions WHERE id = 'old-hermes-gone-01';");
+    state.exec("INSERT INTO messages_fts(messages_fts) VALUES('optimize')");
+    fillFree(state, (k) => msg.run("old-hermes-kept-02", "user", `kept filler ${k}`));
+    state.close();
+    return file;
+  };
+  const residueRows = [
+    { engine: "fuigo" as const, make: (home: string, desk: string) => fuigoResidue(home, desk), kept: (file: string) => { const db = new DatabaseSync(file); try { return [db.prepare("SELECT count(*) AS n FROM session_docs WHERE session_id = 'old-kept-02'").get()?.n, db.prepare("SELECT rowid FROM session_docs_fts WHERE session_docs_fts MATCH ?").all("xkeptresidue").length]; } finally { db.close(); } } },
+    { engine: "grok" as const, make: (home: string, desk: string) => fuigoResidue(home, desk), kept: (file: string) => { const db = new DatabaseSync(file); try { return [db.prepare("SELECT count(*) AS n FROM session_docs WHERE session_id = 'old-kept-02'").get()?.n, db.prepare("SELECT rowid FROM session_docs_fts WHERE session_docs_fts MATCH ?").all("xkeptresidue").length]; } finally { db.close(); } } },
+    { engine: "grok-scope" as const, make: (home: string, desk: string) => fuigoResidue(home, desk), kept: (file: string) => { const db = new DatabaseSync(file); try { return [db.prepare("SELECT count(*) AS n FROM session_docs WHERE session_id = 'old-kept-02'").get()?.n, db.prepare("SELECT rowid FROM session_docs_fts WHERE session_docs_fts MATCH ?").all("xkeptresidue").length]; } finally { db.close(); } } },
+    { engine: "hermes" as const, make: (home: string) => hermesResidue(home), kept: (file: string) => { const db = new DatabaseSync(file); try { return [db.prepare("SELECT count(*) AS n FROM messages WHERE content = 'the owner said xkeptresidue'").get()?.n, db.prepare("SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?").all("xkeptresidue").length]; } finally { db.close(); } } },
+  ];
+  const residueStart = (engine: (typeof residueRows)[number]["engine"]) => {
+    const data = fresh("data"), db = messagesDb(data);
+    let home = fresh(engine);
+    let homes = () => [{ engine: engine as "fuigo" | "grok" | "hermes", home }];
+    if (engine === "grok-scope") {
+      // a bot's Grok turns run in Murage's private scope of that bot (drivers/acp/grok-scope.ts); the configured Grok home has no index
+      const owner = fresh("grok-owner");
+      home = join(data, "native", "grok-scope", scopeIdOf(owner, BOT));
+      mkdirSync(home, { recursive: true });
+      writeFileSync(join(home, ".murage-scope.json"), JSON.stringify({ realHome: owner, botId: BOT }));
+      homes = () => [{ engine: "grok", home: owner }];
+    }
+    const row = residueRows.find((item) => item.engine === engine)!;
+    const file = row.make(home, join(data, "workspaces", BOT, "threads", "old-thread"));
+    return { data, home, db, file, row, homes };
+  };
+
+  it.each(residueRows.map((row) => row.engine))("W-OLD1/W-OLD2 (%s): the first start of this build removes from the engine's index the words of a chat an earlier build counted deleted", async (engine) => {
+    const { data, db, file, row, homes } = residueStart(engine);
+    expect(freePages(file)).toBe(0); // control: no page is free, so a VACUUM gated on free pages has nothing to start it
+    expect(residueSaid.filter((word) => fileHas(file, word)).length).toBeGreaterThan(2); // control: the words are in the file
+    expect(row.kept(file)).toEqual([1, 1]); // control: the kept chat's row and its MATCH
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db, engineHomes: homes });
+    expect(deletions.pending()).toEqual([]); // control: nothing is pending, the earlier build counted the delete done
+    await deletions.reconcile(() => false, noRows);
+    expect(residueSaid.filter((word) => fileHas(file, word))).toEqual([]);
+    expect(deletions.pending()).toEqual([]);
+    expect(row.kept(file)).toEqual([1, 1]);
+    expect(existsSync(join(data, PASS_MARK)) ? readFileSync(join(data, PASS_MARK), "utf8") : null).toBe(""); // the mark holds no words
+    deletions.dispose();
+  });
+
+  it.each(residueRows.map((row) => row.engine))("W-OLD3 (%s): a second start of this build rewrites no engine index", async (engine) => {
+    const { data, db, file, row, homes } = residueStart(engine);
+    const first = new ConversationDeletions({ dataDir: data, database: () => db, engineHomes: homes });
+    await first.reconcile(() => false, noRows);
+    first.dispose();
+    expect(residueSaid.filter((word) => fileHas(file, word))).toEqual([]); // control: the first start ran its pass
+    const bytes = readFileSync(file), mtime = statSync(file).mtimeMs;
+    const second = new ConversationDeletions({ dataDir: data, database: () => db, engineHomes: homes });
+    await second.reconcile(() => false, noRows);
+    expect(second.pending()).toEqual([]);
+    expect(statSync(file).mtimeMs).toBe(mtime);
+    expect(readFileSync(file).equals(bytes)).toBe(true);
+    expect(row.kept(file)).toEqual([1, 1]);
+    second.dispose();
+  });
+
+  it.each(residueRows.map((row) => row.engine))("W-OLD4 (%s): a VACUUM that fails keeps the index pass owed, and the next start cleans the file", async (engine) => {
+    const { data, db, file, row, homes } = residueStart(engine);
+    // a table of the engine's own that no step reads, only the VACUUM copies it: its page made unreadable, the VACUUM fails
+    const own = new DatabaseSync(file);
+    own.exec("CREATE TABLE IF NOT EXISTS owntab(v TEXT); INSERT INTO owntab VALUES('engine setting'); PRAGMA wal_checkpoint(TRUNCATE);");
+    const pageSize = Number(own.prepare("PRAGMA page_size").get()?.page_size);
+    const page = Number(own.prepare("SELECT rootpage FROM sqlite_master WHERE name = 'owntab'").get()?.rootpage);
+    own.close();
+    const fd = openSync(file, "r+"), at = (page - 1) * pageSize, good = Buffer.alloc(1);
+    readSync(fd, good, 0, 1, at); writeSync(fd, Buffer.from([0x00]), 0, 1, at); closeSync(fd);
+    expect(residueSaid.filter((word) => fileHas(file, word)).length).toBeGreaterThan(2); // control: the words are in the file
+    const first = new ConversationDeletions({ dataDir: data, database: () => db, engineHomes: homes });
+    await first.reconcile(() => false, noRows);
+    const owed = first.pending().filter((entry) => entry.indexPass);
+    expect(owed).toHaveLength(1);
+    expect(owed[0]!.owed).toBeUndefined(); // never told to the owner
+    expect(residueSaid.filter((word) => fileHas(file, word)).length).toBeGreaterThan(2); // control: the VACUUM did not run
+    first.dispose();
+    const w = openSync(file, "r+"); writeSync(w, good, 0, 1, at); closeSync(w);
+    const next = new ConversationDeletions({ dataDir: data, database: () => db, engineHomes: homes });
+    await next.reconcile(() => false, noRows);
+    expect(next.pending()).toEqual([]);
+    expect(residueSaid.filter((word) => fileHas(file, word))).toEqual([]);
+    expect(row.kept(file)).toEqual([1, 1]);
+    next.dispose();
+  });
+
+  // MAIN-RULING r176 addendum 2 (07:44Z): the pass must not hold the server's event loop for a whole-file rewrite. Its steps run in the
+  // engine-history worker thread (engine-history-offthread.ts), so the main thread keeps serving while the VACUUM of a large index runs.
+  it("W-OLD5: during the start pass over a large index, the server's thread keeps running (a turn can start) while the VACUUM rewrites the file", async () => {
+    const { data, db, file, homes } = residueStart("fuigo");
+    const big = new DatabaseSync(file);
+    // a large table of the engine's own (its cache), so the file is large without touching the pages that hold the old words
+    big.exec("CREATE TABLE engine_cache(v TEXT)");
+    const add = big.prepare("INSERT INTO engine_cache VALUES (?)");
+    const filler = "kept text ".repeat(2000);
+    big.exec("BEGIN"); for (let k = 0; k < 3000; k++) add.run(`${filler}${k}`); big.exec("COMMIT");
+    big.exec("PRAGMA wal_checkpoint(TRUNCATE)"); big.close();
+    expect(statSync(file).size).toBeGreaterThan(50_000_000); // control: a large index
+    expect(residueSaid.filter((word) => fileHas(file, word)).length).toBeGreaterThan(2); // control: the words are in the file
+    const ticks: number[] = [];
+    const timer = setInterval(() => ticks.push(Date.now()), 20);
+    const histogram = monitorEventLoopDelay({ resolution: 5 });
+    histogram.enable();
+    const started = Date.now();
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db, engineHomes: homes });
+    await deletions.reconcile(() => false, noRows);
+    const took = Date.now() - started;
+    histogram.disable(); clearInterval(timer);
+    expect(residueSaid.filter((word) => fileHas(file, word))).toEqual([]); // the pass ran
+    const gaps = ticks.slice(1).map((at, i) => at - ticks[i]!);
+    console.log(`W-OLD5 index=${statSync(file).size}B pass=${took}ms loopDelayMax=${(histogram.max / 1e6).toFixed(1)}ms maxTickGap=${Math.max(...gaps)}ms ticks=${ticks.length}`);
+    expect(ticks.length).toBeGreaterThan(took / 100); // the server's thread ran timers all through the pass
+    expect(histogram.max / 1e6).toBeLessThan(500);
+    deletions.dispose();
+  }, 120_000);
+
+  // Astra BLOCK on e3809f779f (turn stalls): an attempt holds its homes until its execute job ends, so each index file is its own record
+  it("W-OLD6: the start queues one record per engine index file, so a waiting turn waits for one file's rewrite at most", () => {
+    const fuigo = residueStart("fuigo"), hermesHome = fresh("hermes");
+    hermesResidue(hermesHome);
+    const deletions = new ConversationDeletions({ dataDir: fuigo.data, database: () => fuigo.db, engineHomes: () => [{ engine: "fuigo", home: fuigo.home }, { engine: "hermes", home: hermesHome }] });
+    deletions.triage(() => false, noRows);
+    const queued = deletions.pending().filter((entry) => entry.indexPass);
+    expect(queued.map((entry) => entry.engineHomes.map((home) => home.engine))).toEqual([["fuigo"], ["hermes"]]);
+    deletions.dispose();
+  });
+
+  // MAIN-RULING r158 (2) on :44215 (laptop MAIN, after away hb r659 and MAIN-RULER r177 :44231 had kept option B): a Grok scope with login
+  // generations is queued as its own owed record, retried at each start, never counted done and never shown. r177's reading stands for how
+  // it is retried: such a home is never planned (held), so the start takes no hold on it and rewrites not one byte (the :39056(2)
+  // boundary); a start that finds the scope private again runs the pass. The private scope beside it is cleaned, and an owner's chat
+  // delete still tells the copy that stays there (H282).
+  it("W-GEN1: a scope with login generations stays owed by the start pass with no hold and no rewrite, and is cleaned once it is private; the owner is still told its copy stays", async () => {
+    const GEN_BOT = "0b6f1d2e-3c4a-4b5d-8e6f-7a8b9c0d1e2f", GEN_THREAD = "5e4d3c2b-1a09-4f8e-9d7c-6b5a49382716";
+    const data = fresh("data"), db = messagesDb(data), owner = fresh("grok-owner");
+    const scope = (bot: string, marker: Record<string, unknown>) => {
+      const home = join(data, "native", "grok-scope", scopeIdOf(owner, bot));
+      mkdirSync(home, { recursive: true });
+      writeFileSync(join(home, ".murage-scope.json"), JSON.stringify({ realHome: owner, botId: bot, ...marker }));
+      return { home, file: fuigoResidue(home, join(data, "workspaces", bot, "threads", "old-thread")) };
+    };
+    const own = scope(BOT, {}), gen = scope(GEN_BOT, { generation: 1 });
+    const keptRow = residueRows.find((row) => row.engine === "grok-scope")!.kept;
+    expect([privateScopeHome("grok", own.home, join(data, "native")), privateScopeHome("grok", gen.home, join(data, "native"))]).toEqual([true, false]); // control: one private, one with login generations
+    for (const file of [own.file, gen.file]) expect(residueSaid.filter((word) => fileHas(file, word)).length).toBeGreaterThan(2); // control
+    const genBytes = readFileSync(gen.file), genMtime = statSync(gen.file).mtimeMs;
+    const heldHomes: string[] = [];
+    const start = () => new ConversationDeletions({ dataDir: data, database: () => db, engineHomes: () => [{ engine: "grok", home: owner }],
+      holdHomes: async (homes) => { heldHomes.push(...homes.map((home) => home.home)); return { release: () => {}, skipped: [] }; } });
+    const genPass = (deletions: ConversationDeletions) => deletions.pending().filter((entry) => entry.indexPass && entry.engineHomes.some((home) => home.home === gen.home));
+    let deletions = start();
+    await deletions.reconcile(() => false, noRows);
+    expect(residueSaid.filter((word) => fileHas(own.file, word))).toEqual([]); // the ordinary private scope is cleaned
+    expect(keptRow(own.file)).toEqual([1, 1]);
+    expect(heldHomes).toContain(own.home); // control: the private scope's pass was held
+    expect(genPass(deletions)).toHaveLength(1); // the generation scope is owed by its own record, not counted done
+    expect(heldHomes).not.toContain(gen.home); // ...and no hold was taken on it
+    expect(readFileSync(gen.file).equals(genBytes)).toBe(true); // not one byte of the generation scope rewritten
+    expect(statSync(gen.file).mtimeMs).toBe(genMtime);
+    expect(deletions.notices()).toEqual([]); // never shown
+    expect(readFileSync(join(data, PASS_MARK), "utf8")).toBe(""); // the mark: the pass was queued
+    // H282 control: the owner deletes a chat of that bot; the copy in the generation scope is told, and still nothing in it is touched
+    mkdirSync(join(data, "workspaces", GEN_BOT, "threads", GEN_THREAD), { recursive: true });
+    const report = await deletions.finish(deletions.begin({ threadIds: [GEN_THREAD] }));
+    expect(report.leftovers).toContainEqual({ what: "Grok's own copy of this conversation", where: "Murage's private Grok folder for this bot" });
+    expect(readFileSync(gen.file).equals(genBytes)).toBe(true);
+    expect(deletions.pending().filter((entry) => !entry.indexPass && entry.engineHomes.some((home) => home.home === gen.home))).toEqual([]);
+    deletions.dispose();
+    // the next start: still owed, still no hold, still untouched
+    deletions = start();
+    await deletions.reconcile(() => false, noRows);
+    expect(genPass(deletions)).toHaveLength(1);
+    expect(heldHomes).not.toContain(gen.home);
+    expect(readFileSync(gen.file).equals(genBytes)).toBe(true);
+    deletions.dispose();
+    // the scope loses its login generations: the start after that holds it, cleans it and the record goes
+    writeFileSync(join(gen.home, ".murage-scope.json"), JSON.stringify({ realHome: owner, botId: GEN_BOT }));
+    expect(privateScopeHome("grok", gen.home, join(data, "native"))).toBe(true); // control
+    deletions = start();
+    await deletions.reconcile(() => false, noRows);
+    expect(residueSaid.filter((word) => fileHas(gen.file, word))).toEqual([]); // retried at a start, and erased
+    expect(heldHomes).toContain(gen.home);
+    expect(genPass(deletions)).toEqual([]);
+    deletions.dispose();
+  });
+
+  // Fable NOTE on 38c1d90677: the start pass tested a non-private scope by its path only, so a record for a scope folder that was later
+  // removed was kept owed at every start, never tried and never dropped (and listed on Health). A removed folder took its index with it;
+  // the record goes. A folder whose marker is no longer valid still holds its index: it stays owed, never tried (fail closed); so does one
+  // the scope housekeeping parked whole under .quarantine (drivers/scoped-cli-home.ts quarantine, Opus self-review High on 6d706d7ea7).
+  it("W-GEN2: an index pass owed on a scope folder that was removed is dropped at the next start; one with a broken marker or parked in quarantine stays owed", async () => {
+    const GONE_BOT = "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f", BROKEN_BOT = "2d3e4f5a-6b7c-4d8e-9f0a-1b2c3d4e5f6a", PARKED_BOT = "3e4f5a6b-7c8d-4e9f-8a1b-2c3d4e5f6a7b";
+    const data = fresh("data"), db = messagesDb(data), owner = fresh("grok-owner");
+    const scope = (bot: string) => {
+      const home = join(data, "native", "grok-scope", scopeIdOf(owner, bot));
+      mkdirSync(home, { recursive: true });
+      writeFileSync(join(home, ".murage-scope.json"), JSON.stringify({ realHome: owner, botId: bot, generation: 1 }));
+      fuigoResidue(home, join(data, "workspaces", bot, "threads", "old-thread"));
+      return home;
+    };
+    const gone = scope(GONE_BOT), broken = scope(BROKEN_BOT), parked = scope(PARKED_BOT);
+    const heldHomes: string[] = [];
+    const start = () => new ConversationDeletions({ dataDir: data, database: () => db, engineHomes: () => [{ engine: "grok", home: owner }],
+      holdHomes: async (homes) => { heldHomes.push(...homes.map((home) => home.home)); return { release: () => {}, skipped: [] }; } });
+    const passFor = (deletions: ConversationDeletions, home: string) => deletions.pending().filter((entry) => entry.indexPass && entry.engineHomes.some((each) => each.home === home));
+    let deletions = start();
+    await deletions.reconcile(() => false, noRows);
+    expect([gone, broken, parked].map((home) => passFor(deletions, home).length)).toEqual([1, 1, 1]); // control: all owed (W-GEN1)
+    deletions.dispose();
+    rmSync(gone, { recursive: true, force: true });
+    writeFileSync(join(broken, ".murage-scope.json"), "{");
+    mkdirSync(join(dirname(parked), ".quarantine"));
+    renameSync(parked, join(dirname(parked), ".quarantine", `${basename(parked)}-${Date.now()}`)); // as quarantine() parks a scope it cannot place
+    deletions = start();
+    await deletions.reconcile(() => false, noRows);
+    expect(passFor(deletions, gone)).toEqual([]); // the removed folder's record is dropped
+    expect(passFor(deletions, broken)).toHaveLength(1); // control: a folder still there stays owed
+    expect(passFor(deletions, parked)).toHaveLength(1); // a folder parked in quarantine still holds its index: it stays owed
+    expect(heldHomes).toEqual([]); // and neither was held or tried
+    expect(deletions.notices()).toEqual([]);
+    deletions.dispose();
+  });
+
+  it("finding 2 (Fuigo): an engine reader that pins the log keeps the deletion unfinished; the record stays and the next start finishes it", async () => {
     const data = fresh("data"), fuigoHome = fresh("fuigo"), db = messagesDb(data);
     const desk = join(data, "workspaces", BOT, "threads", THREAD);
     touch(join(desk, "a.md"));
@@ -792,16 +1430,20 @@ describe("engine cleanup survives an interruption and is never reported done whi
     seeded.exec("PRAGMA wal_checkpoint(TRUNCATE)"); seeded.close();
     const reader = new DatabaseSync(index); // the engine's own connection, mid-read
     reader.exec("BEGIN"); reader.prepare("SELECT count(*) FROM session_docs").get();
-    const deletions = new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [150, 150, 150, 150, 150, 150] });
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db });
     try {
       const { report } = await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: [{ engine: "fuigo", home: fuigoHome }] }, () => true);
       expect(report.failed).toEqual([index]); // not a successful deletion
       expect(deletions.pending()).toHaveLength(1);
       expect(fileHas(index, MARKER_TEXT)).toBe(true); // it really is still readable in the log
     } finally { reader.exec("COMMIT"); reader.close(); }
-    await vi.waitFor(() => expect(deletions.pending()).toEqual([]), { timeout: 10_000 });
-    expect(fileHas(index, MARKER_TEXT)).toBe(false);
     deletions.dispose();
+    // delsimple: nothing retries it while this process runs; the next start's pass does
+    const next = new ConversationDeletions({ dataDir: data, database: () => db });
+    await next.reconcile(() => false, () => {});
+    expect(next.pending()).toEqual([]);
+    expect(fileHas(index, MARKER_TEXT)).toBe(false);
+    next.dispose();
   });
 
   it("finding 2 (ACP engine database): a log that cannot be checkpointed is reported failed, saved as owed, and replayed to completion", async () => {
@@ -816,7 +1458,7 @@ describe("engine cleanup survives an interruption and is never reported done whi
     engineDb.exec("PRAGMA wal_checkpoint(TRUNCATE)"); engineDb.close();
     const reader = new DatabaseSync(file);
     reader.exec("BEGIN"); reader.prepare("SELECT count(*) FROM session").get();
-    const deletions = new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [] });
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db });
     try {
       const { report } = await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: [{ engine: "opencode", home }] }, () => true);
       expect(report.failed).toEqual([file]);
@@ -825,7 +1467,7 @@ describe("engine cleanup survives an interruption and is never reported done whi
     const [saved] = deletions.pending();
     expect(Object.values(saved!.engineDiscovery ?? {}).some((entry) => entry.dirtyDbs?.includes(file))).toBe(true);
     // the rows are already gone, so only the saved list says this database is still owed a checkpoint
-    expect(await new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [] }).reconcile(() => false, noRows)).toBe(1);
+    expect(await new ConversationDeletions({ dataDir: data, database: () => db }).reconcile(() => false, noRows)).toBe(1);
     expect(fileHas(file, MARKER_TEXT)).toBe(false);
     expect(new ConversationDeletions({ dataDir: data, database: () => db }).pending()).toEqual([]);
   });

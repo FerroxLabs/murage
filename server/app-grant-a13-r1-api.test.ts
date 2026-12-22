@@ -73,6 +73,7 @@ describe.skipIf(process.platform === "win32")("Astra a13 r1: grant decisions on 
     home = mkdtempSync(join(tmpdir(), "murage-a13-r1-"));
     mkdirSync(join(home, ".murage"), { recursive: true });
     writeFileSync(join(home, ".murage", "config.json"), JSON.stringify({
+      newBots: { permissionLevel: "ask" },
       instances: {
         asker: {
           driver: "grokAgent",
@@ -124,9 +125,7 @@ describe.skipIf(process.platform === "win32")("Astra a13 r1: grant decisions on 
       const current = await cardById(bot.threadId, card.card.requestId);
       return current?.card?.answered ? current : null;
     }, 10_000);
-    // The current decision API persists the terminal display label (implementation.ts patchTerminal).
-    expect(answered?.card?.answered).toBe("Allowed");
-    expect(answered?.card?.dismissed).toBe(true);
+    expect(answered?.card).toMatchObject({ answered: "allow", dismissed: false });
     // a retry is refused and changes nothing
     expect((await request("POST", `/api/bots/${bot.id}/always-allow`, { allowKey: key, threadId: bot.threadId, requestId: card.card.requestId, answer: true })).status).toBe(409);
 

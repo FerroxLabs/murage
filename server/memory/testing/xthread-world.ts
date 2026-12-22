@@ -11,7 +11,7 @@ import { appendMessage, closeMessageDb } from "../../message-db.ts";
 import type { Message } from "../../store.ts";
 import { InternalCapabilities } from "../../internal-capabilities.ts";
 import { linkHumanBinding, observeVerifiedHuman, resolveHumanBinding, bindHumanThread, type HumanPrincipal } from "../../human-principals.ts";
-import { prepareRecallContextSync, maintainRecallViewSlice, recallAuthorityEpoch } from "../recall-view.ts";
+import { recallAuthorityEpoch } from "../recall-view.ts";
 import { ensureScope, memoryAccess, reconcileMemoryRoster, type MemoryAccess, type MemoryRoster } from "../policy.ts";
 import { bindMemoryScope, ownerMemoryTicket } from "../authority.ts";
 import { setMemoryCaptureRoster } from "../capture-scope.ts";
@@ -45,7 +45,7 @@ const readers = new Map<string,{bot:string;thread:string;notOwner:boolean;epoch:
 function settleReaders() {
   const epoch=recallAuthorityEpoch(database());
   for(const reader of readers.values())if(reader.epoch!==epoch) {
-    prepareRecallContextSync(reader.bot,reader.thread,roster,reader.notOwner);reader.epoch=recallAuthorityEpoch(database());
+    reader.epoch=recallAuthorityEpoch(database());
   }
 }
 /** Appends `message` after the thread's newest line. */
@@ -73,9 +73,7 @@ export function access(botId: string, thread: string, options: { notOwnerAudienc
   settleReaders();
   const registry = new InternalCapabilities(); registry.begin(botId, thread, "g", options.human);
   const token = registry.mint({ botId, threadId: thread, generation: "g", depth: 0, kind: "memory", skillAuthoring: false, ...(options.notOwnerAudience ? { notOwnerAudience: true as const } : {}), ...(options.human ? { humanPrincipal: options.human } : {}) });
-  prepareRecallContextSync(botId, thread, roster, options.notOwnerAudience === true);
   const access = memoryAccess(registry, registry.resolve(`Bearer ${token}`)!, () => roster);
-  while (!maintainRecallViewSlice(access.view)) { /* Fixture preparation before the reader is measured. */ }
   readers.set(JSON.stringify([botId,thread,options.notOwnerAudience===true]),{bot:botId,thread,notOwner:options.notOwnerAudience===true,epoch:recallAuthorityEpoch(database())});
   return access;
 }

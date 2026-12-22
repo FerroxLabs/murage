@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { DATA_DIR } from "../config.ts";
 import { database } from "../database.ts";
 import { setBundledModelVerifiedHook } from "./model-location.ts";
-import type { SemanticIndexStatus } from "../../shared/memory-learning-contract.ts";
+import type { LastRecallHealth, SemanticIndexStatus } from "../../shared/memory-learning-contract.ts";
 
 export const ADOPTION_MARKER = "memory-model-adopted.json";
 export const ADOPTION_BATCH = 500;
@@ -74,10 +74,13 @@ export const SEMANTIC_PENDING_CAP = 50_000;
  *  on the memory status (semantic.capacityHitAt); never silent. */
 let semanticCapacityHitAt: number | undefined;
 export function noteSemanticCapacityHit(at = Date.now()): void { semanticCapacityHitAt = at; }
+let lastRecall: LastRecallHealth | undefined;
+/** q1024-memhonest (GAPCHECK 13): the newest turn recall's health, carried into /api/memory/status so the page never says ready while recall is empty. */
+export function noteTurnRecallHealth(health: LastRecallHealth): void { lastRecall = health; }
 export function resetSemanticCapacityForTest(): void { semanticCapacityHitAt = undefined; }
 export function semanticIndexStatus(input: { nativeSupported: boolean; model: "missing" | "unverified" | "downloading" | "ready" | "failed"; revision: string }, dataDir = DATA_DIR): SemanticIndexStatus {
   const status = semanticIndexState(input, dataDir);
-  return semanticCapacityHitAt === undefined ? status : { ...status, capacityHitAt: semanticCapacityHitAt };
+  return { ...status, ...semanticCapacityHitAt === undefined ? {} : { capacityHitAt: semanticCapacityHitAt }, ...lastRecall ? { lastRecall } : {} };
 }
 function semanticIndexState(input: { nativeSupported: boolean; model: "missing" | "unverified" | "downloading" | "ready" | "failed"; revision: string }, dataDir: string): SemanticIndexStatus {
   if (!input.nativeSupported || input.model === "missing" || input.model === "failed" || input.model === "downloading") return { state: "keyword-only", done: 0, total: 0 };

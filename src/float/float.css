@@ -9,3 +9,7 @@ html[data-float-kind], html[data-float-kind] body, html[data-float-kind] #root {
 .float-expanded { padding: 16px; border-radius: 16px; }
 .float-expanded .float-strip { flex-direction: row; flex-wrap: wrap; margin-bottom: 12px; }
 .float-panel [role="menu"] { margin-block: 12px; }
+/* N14: the panel itself is the drag handle (the OS moves the window, main snaps it to an edge); every control still clicks. */
+.float-panel { -webkit-app-region: drag; cursor: grab; }
+.float-panel button, .float-panel input, .float-panel textarea, .float-panel label, .float-panel a, .float-panel [role="menu"] { -webkit-app-region: no-drag; cursor: default; }
+.float-voice { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }

@@ -7,6 +7,9 @@ Requires=murage-egress.service
 # Never starts without a token: murage-tunnel-token writes it (tmpfs, 0400) once the
 # control plane reports the endpoint ready. No token, no public endpoint.
 ConditionPathExists=/run/murage-tunnel/token
+# arb-restorehome1 (3): closed while a restored Cloud is checked (murage-commands close_door); opened only after the check.
+ConditionPathExists=|!/var/lib/murage-home/door-closed
+ConditionPathExists=|/var/lib/murage-home/door-closed.opening
 
 [Service]
 Type=simple

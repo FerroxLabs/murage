@@ -22,6 +22,9 @@ import { recordEvents } from "../testing/events.ts";
 import type { SendTurnInput } from "../contracts.ts";
 import { requireRealClaudeS2Runner } from "./claude-s2-real-runner.fixture.ts";
 import * as qualification from "./claude-s2-qualification.ts";
+import { setWarmS2rSource } from "./warm-s2r-flag.ts";
+// S04: mounted reuse is the warm.s2r flag (MAIN flips it); these suites exercise the reuse path, so it is ON here.
+setWarmS2rSource(() => ({ warmS2r: true }));
 
 const wire = vi.hoisted(() => ({ held: undefined as undefined | (() => void), cliPids: [] as number[] }));
 // Delay delivery BELOW the production primitive: the driver has answered N

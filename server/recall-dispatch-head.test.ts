@@ -4,14 +4,15 @@
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { expect, it } from 'vitest';
-import { assertRecallDispatch } from './memory/recall-readiness.ts';
+import { assertRecallDispatch, recallLogLabel } from './memory/recall-readiness.ts';
 
 // Execute the shipped guard, stripping and confirmed-write wrapper at its engine seam.
 const source=readFileSync(new URL('./index.ts',import.meta.url),'utf8');
-const signature='async function sendProjectUsageTurn(instance: ProviderInstance, built: BuiltSendTurnInput, fence: EngineFence) {';
+const signature='async function sendProjectUsageTurn(instance: ProviderInstance, built: BuiltSendTurnInput, fence: EngineFence,\n  stopRoom?: (note?: string) => Promise<ProviderStopResult>) {';
 const from=source.indexOf(signature)+signature.length;
 const head=source.slice(from,source.indexOf('  homeExecutionGate?.requireOpen();',from));
-const dispatch=new Function('built','assertRecallDispatch','console','provider',ts.transpileModule(head+';return provider(built);',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText);
+const dispatchHead=new Function('built','assertRecallDispatch','console','provider','recallLogLabel',ts.transpileModule(head+';return provider(built);',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText);
+const dispatch=(built:any,guard:any,log:any,provider:any)=>dispatchHead(built,guard,log,provider,recallLogLabel);
 for(const shape of ['ordinary','prewarm','resumed','project-card'] as const)it(`S1-T11/GUARD-6: ${shape} sends its prepared fields and counts only a confirmed ordinary turn`,()=>{
  const logs:string[]=[],requests:any[]=[];
  const input={threadId:'fixture-thread',system:'Fixture persona',integrations:{},transcript:[],prewarm:shape==='prewarm',recall:'off',

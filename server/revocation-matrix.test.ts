@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // LINEAGE-DESIGN-S6 test 31, the revocation matrix: every writer of a classified (Murage-voice) row writes into a project's room while a
-// member's turn runs there; the owner then revokes that turn's input (a line of another conversation), and the revoke's walk finishes. Each
+// member's turn runs there; the owner then revokes that turn's input (a line of another conversation); 1.0.26 has no walk. Each
 // bot-facing reader (replay: botMessages + botRowOf, as index.ts replayLines builds its lines; the room window: botWindow; project reads:
 // readProjectPage with a bot reader) gives the reading bot each classified row absent or as its fixed-copy projection, never a stored word,
 // and the human viewer (the door's human viewer, the owner's page) the row as stored. The real writers, the real message database, the real
-// lineage write, revoke commit and walk. A control engine reply of the same turn proves the revoke reached the turn; the owner's message
+// lineage write and revoke commit. The engine reply of the same turn stays shown (S1 NOT PROMISED, DESIGN-REVOKE-SIMPLE-1026 :30-32); the owner's message
 // in the room proves the door still shows what it should.
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -14,7 +14,6 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { botMessages, botRowOf, botRows, botViewer, botWindow, fixedCopy, type Viewer } from "./bot-read.ts";
 import { BrowserExtensionApprovals } from "./browser-extension-approvals.ts";
-import { BrowserExtensionSetup } from "./browser-extension-setup.ts";
 import { RowSink, writeActivityRow, writeBotRow } from "./bot-egress.ts";
 import { mirrorExchange, mirrorMurageLine, type CommsBus } from "./comms-visibility.ts";
 import { DATA_DIR } from "./config.ts";
@@ -42,6 +41,7 @@ import { Store, type BotRecord, type Message } from "./store.ts";
 import { ensureTaskWorkspace } from "./workspace.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 import { serviceQueueFixture } from "./testing/service-queue-fixture.ts";
+import { seedBrowserSetupCard } from "./testing/browser-setup-card-seed.ts";
 import { serviceQueue, producerBase } from "./narrow-denials.ts";
 let serviceFixture: ReturnType<typeof serviceQueueFixture>;
 
@@ -128,9 +128,8 @@ async function writeEveryClassifiedRow(): Promise<void> {
     await new Promise<void>(resolve => setImmediate(resolve));
     cancelPeerApprovalsFor("finch");
   });
-  await as("browser setup card", () => {
-    const setup = new BrowserExtensionSetup({ store: { ...store, keyedCards: () => [], keyedCardsEverywhere: () => [], newestMatching: () => ({ id: "u1" }), bots: () => [], groups: () => [] } as never, owner: () => finch, startHelper: async () => undefined, status: () => ({ profiles: [], bindings: [] }), optIn: () => {}, continueTask: async () => {}, turnOf, authorityFor: (thread: string, bot: string) => serviceFixture.authorityFor(thread, bot) });
-    setup.request("finch", L, `I need your signed-in browser to read ${CANARY}'s vet page`);
+  await as("browser setup card (on disk from 1.0.20; bots no longer open one)", () => {
+    seedBrowserSetupCard(serviceFixture.authorityFor(L, "finch"), { requestKey: randomUUID(), botId: "finch", threadId: L, ownerMessageId: "u1" }, `I need your signed-in browser to read ${CANARY}'s vet page`, turnOf(L));
   });
   await as("legacy hand-off line (mirrorExchange, no source row)", () => {
     land("quiet-source", { role: "user", kind: "text", text: "quiet" } as Omit<Message, "id" | "at">, "q1");
@@ -187,12 +186,21 @@ describe("test 31: the revocation matrix", () => {
     expect(projectPage(DAX).map(line => line.id)).toContain("r1");
   });
 
-  it("revoking the producing turn's input withholds the turn's own reply from the bot (the control), and not the owner's message", () => {
-    commitRevoke(database(), { kind: "line", threadId: P, messageIds: ["p1"], cause: "hide" });
+  // DESIGN-REVOKE-SIMPLE-1026 S1 (:273, Sean board :13699; MAIN-RULING :18060 (3)): hiding p1 hides p1 itself and the rest of chat P up to
+  // the hide (P1); r1, a reply in ANOTHER chat (room L) whose prompt carried p1, is NOT PROMISED (:30-32) and stays as it was. 1.0.25 withheld
+  // it through the walk; 1.0.26 has no walk (D-1/D-2).
+  it("hiding the producing turn's input withholds that line in its own chat at once; the turn's reply in the room is NOT PROMISED (S1) and stays shown, with the owner's message", () => {
+    const R = commitRevoke(database(), { kind: "line", threadId: P, messageIds: ["p1"], cause: "hide" });
     expect(drainRevokeMarker(database()).pending).toBe(false);
+    // P1: the hide's root range over chat P from p1 on (what withholds the rest of that chat), written by the commit, its job ended
+    expect(database().prepare("SELECT count(*) AS n FROM memory_deny_range WHERE thread_id=? AND revoke_id=?").get(P, R)?.n, "P1: the hidden line's chat range").toBe(1);
+    expect(database().prepare("SELECT state FROM memory_revoke_jobs WHERE revoke_id=?").get(R)?.state ?? "done", "the hide ends at its commit").toBe("done");
+    // P1: the hidden line's own mark (ASTRA :18079: the rewrite had dropped the target). p1 is an owner line, which the door judges by the
+    // own flag the hide route sets (deny-read.ts lookupPage), not by this mark; the mark is what every generated line and copy reads
+    expect(database().prepare("SELECT count(*) AS n FROM memory_deny_point WHERE thread_id=? AND revoke_id=?").get(P, R)?.n, "P1: the hidden line's own mark").toBe(1);
     const state = (id: string) => denyLookup(database(), { threadId: L, lines: [{ messageId: id, author: "generated" }] }, CONTENT).get(id)?.state;
-    expect(state("r1")).toBe("withheld");
-    expect(replay(READER, roomRows()).map(row => row.id)).not.toContain("r1");
+    expect(state("r1"), "NOT PROMISED (S1 :273): a reply in another chat derived from the hidden line is not chased").toBe("shown");
+    expect(replay(READER, roomRows()).map(row => row.id), "NOT PROMISED (S1): the room reply is still read").toContain("r1");
     expect(replay(READER, roomRows()).map(row => row.id), "the owner's message is still read").toContain("u1");
   });
 
@@ -200,11 +208,10 @@ describe("test 31: the revocation matrix", () => {
     const rows = roomRows();
     const read: Array<{ id: string; text: string }> = reader === "replay" ? replay(READER, rows) : reader === "room window" ? windowOf(READER, rows) as Array<{ id: string; text: string }> : projectPage(DAX);
     expect(read.map(row => row.id), "the owner's message is still read").toContain("u1");
-    // the revoked turn's reply is not read: absent from every bot reader, the project page included (fix/103-lineage-read: the door judges
-    // every page row and no stand-in passes unjudged, so a line the lineage withholds is left out)
-    const reply = read.find(row => row.id === "r1");
-    expect(reply, "the revoked turn's reply is not read").toBeUndefined();
-    expect(JSON.stringify(read), "no stored word of a classified row or of the revoked turn reaches the bot").not.toContain(CANARY);
+    // NOT PROMISED (S1 :273, MAIN-RULING :18060 (3)): the reply in this room that read the hidden line of chat P is not chased, so every
+    // bot reader reads it as stored; the classified rows stay their fixed copies whatever the hide did
+    expect(read.find(row => row.id === "r1")?.text, "NOT PROMISED (S1): the room reply derived from the hidden line is read as stored").toBe(`The vet says ${CANARY} is fine.`);
+    expect(JSON.stringify(read.filter(row => row.id !== "r1")), "no stored word of a classified row reaches the bot").not.toContain(CANARY);
     for (const row of classified()) {
       const line = read.find(entry => entry.id === row.id);
       // a project page stands a line the lineage withholds in as Murage's withheld line (a fixed copy too); every other reader, the projection

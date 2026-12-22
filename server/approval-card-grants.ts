@@ -48,6 +48,9 @@ export interface CardGrantInput {
   automated?: boolean;
   /** APPROVE-ALL: who started the turn (fullAccessTurnOrigin), recorded on the class */
   origin?: CardClass["origin"];
+  /** the owner's chat words that named this place for this turn (the stop-line-allowance route stores them per generation);
+   *  they only pre-choose "Allow for this task" on the card, nothing is granted until the owner confirms there */
+  taskAllowSuggestion?: { key: string; ownerWords: string };
 }
 
 export interface CardGrants {
@@ -58,6 +61,8 @@ export interface CardGrants {
   routineId?: string;
   grantRequest?: ApprovalGrantRequest;
   allowKeys?: string[];
+  /** the owner's words that pre-choose "Allow for this task" on this card (PendingApproval.tsx "You said: ...") */
+  taskAllowSuggested?: { ownerWords: string };
   /** 1.2: written once when the request opens; absent on a question */
   cardClass?: CardClass;
 }
@@ -145,7 +150,9 @@ export function approvalCardGrants(input: CardGrantInput): CardGrants {
   const cardClass = cardClassFor(input, { ...kept, ...(offer ? { routineOffer: offer } : {}) });
   const { routineOffer: _offer, ...cardKeys } = kept;
   const request = grantRequest && !offer && grantRequest.routine ? withoutRoutineOffer(grantRequest) : grantRequest;
-  return { ...cardKeys, ...(request ? { grantRequest: request } : {}), cardClass };
+  // the suggestion shows only when the card really offers the task row for the very place the owner named
+  const suggested = input.taskAllowSuggestion && cardKeys.taskAllowKey === input.taskAllowSuggestion.key ? { taskAllowSuggested: { ownerWords: input.taskAllowSuggestion.ownerWords } } : {};
+  return { ...cardKeys, ...suggested, ...(request ? { grantRequest: request } : {}), cardClass };
 }
 
 function withoutRoutineOffer(request: ApprovalGrantRequest): ApprovalGrantRequest | undefined {

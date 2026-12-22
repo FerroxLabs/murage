@@ -117,11 +117,13 @@ describe("workflow action pins", () => {
 it('Windows jobs bootstrap Node, a writable pnpm store and pinned PowerShell before their first command', () => {
   for (const file of ['ci.yml', 'package-win.yml']) {
     const workflow = parse(readFileSync(join(root, '.github/workflows', file), 'utf8'));
-    for (const job of Object.values(workflow.jobs)) {
+    for (const [jobId, job] of Object.entries(workflow.jobs)) {
       const steps = job.steps ?? [];
       if (!steps.some(step => step.uses?.startsWith('pnpm/action-setup@'))) continue;
       const bootstrap = steps.findIndex(step => step.uses === './.github/actions/windows-ci-tools');
-      expect(bootstrap).toBeGreaterThanOrEqual(0);
+      // The standalone H100 downgrade job (MAIN :23771) runs only on Ubuntu.
+      if (bootstrap < 0 && /^ubuntu-[\w.-]+$/.test(job['runs-on'])) continue;
+      expect(bootstrap, `${file}: ${jobId} needs the Windows bootstrap`).toBeGreaterThanOrEqual(0);
       expect(bootstrap).toBeLessThan(steps.findIndex(step => step.run));
       expect(steps[bootstrap].if).toBe("runner.os == 'Windows'");
     }

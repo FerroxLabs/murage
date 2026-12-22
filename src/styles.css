@@ -340,6 +340,71 @@ body {
   -webkit-text-size-adjust: 100%;
 }
 
+.browser-popout [data-route-line] {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.browser-popout:has(> .browser-popout-panel) {
+  overflow: clip;
+}
+.browser-popout-panel {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  height: 100%;
+  container-type: inline-size;
+  overflow-wrap: anywhere;
+}
+.browser-popout-scroll {
+  overflow: hidden auto;
+  /* Put the stable scrollbar in the window padding to keep the canvas centered. */
+  margin-inline-end: calc(-1 * var(--browser-popout-padding));
+  scrollbar-gutter: stable;
+}
+.browser-popout-scroll > .browser-panel {
+  width: min(100%, 100cqw);
+  max-height: 100%;
+  overflow: visible;
+}
+.browser-popout-scroll > .browser-panel > * {
+  flex-shrink: 0;
+}
+.browser-popout-scroll .browser-live-frame {
+  box-sizing: content-box;
+  width: calc(100% - 2px);
+  max-width: calc(55dvh * var(--browser-preview-ratio) - 2px);
+  aspect-ratio: var(--browser-preview-ratio);
+  container-type: size;
+  align-self: center;
+  flex: 0 1 auto;
+  min-height: 6rem;
+}
+.browser-popout-scroll .browser-live-frame > canvas {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: min(100%, calc(100cqh * var(--browser-preview-ratio)));
+  height: min(100%, calc(100cqw / var(--browser-preview-ratio)));
+}
+/* New notices extend the scroll area without moving the canvas under a pointer. */
+.browser-popout-notices {
+  flex: 0 0 0;
+  min-height: 0;
+  margin-block-start: -0.75rem;
+}
+.browser-popout-notices > * {
+  margin-block-start: 0.75rem;
+}
+.browser-popout-footer {
+  padding: 0.25rem;
+}
+.browser-popout-footer button {
+  margin-inline-start: auto;
+}
+
 /* iOS zooms the page whenever a focused field's computed font-size is under
    16px, and it never zooms back out — the composer ends up half off-screen for
    the rest of the session. There are ~60 arbitrary `text-[13px]`-style class

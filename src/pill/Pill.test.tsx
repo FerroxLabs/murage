@@ -10,7 +10,8 @@ import { Pill } from "./Pill";
 
 let root: Root, container: HTMLDivElement, change: () => void;
 let bridge: AttentionWindowBridge, data: AttentionItems, rev = 0;
-const button = (label: string) => [...container.querySelectorAll("button")].find(node => node.textContent === label)!;
+// Accessible name: the text, or aria-label for an icon button (the home pill's Dictate and Call).
+const button = (label: string) => [...container.querySelectorAll("button")].find(node => (node.getAttribute("aria-label") ?? node.textContent) === label)!;
 const click = async (label: string) => { await act(async () => { button(label).click(); }); };
 const mount = async () => { await act(async () => { root.render(<Pill />); }); };
 const push = async () => { await act(async () => { change(); }); };
@@ -397,4 +398,48 @@ describe("pill", () => {
     expect(vi.mocked(bridge.items).mock.calls.length).toBe(reads + 1);
     await expand(); expect(container.querySelector("textarea")).toBeNull();
   });
+});
+
+// N12 (ledger 1026; ASTRA e1f4090e80 High: no witness clicked the new buttons): the home pill's own Dictate and Call buttons
+// hand main their one-use capability on the gated Open channel, and nothing else.
+it("N12: the home pill shows the Chief with Dictate and Call; each button opens its own capability once", async () => {
+  data = { ...data, items: [], chief: { name: "Sable" }, pill: { state: "home", count: 0, toggleToken: "toggle" }, home: { dictateToken: "home-dictate", callToken: "home-call" } };
+  await mount();
+  expect(container.textContent).toContain("Sable");
+  expect(button(t("pill.dictate"))?.disabled).toBe(false);
+  await click(t("pill.dictate"));
+  expect(bridge.open).toHaveBeenCalledExactlyOnceWith("home-dictate");
+  expect(button(t("pill.call"))?.disabled).toBe(false);
+  await click(t("pill.call"));
+  expect(vi.mocked(bridge.open).mock.calls.map(call => call[0])).toEqual(["home-dictate", "home-call"]);
+});
+
+// r170 F8 (Sean pre-test: the idle pill read as bare text, "Ember / Dictate to your Chief / Call your Chief", clipped in its
+// 280x72 window): the home pill is the mock-up's capsule (_small NOTIFY-PROTOTYPE-1209): the chief's avatar and name, then
+// a mic and a phone icon button. Their names stay "Dictate to your Chief" / "Call your Chief" for screen readers and as
+// tooltips; the long labels are never painted as text.
+it("r170: the home pill is the chief's avatar and name with mic and phone icon buttons, not bare text", async () => {
+  data = { ...data, items: [], chief: { name: "Ember" }, pill: { state: "home", count: 0, toggleToken: "toggle" }, home: { dictateToken: "home-dictate", callToken: "home-call" } };
+  await mount();
+  const home = container.querySelector(".pill-home")!;
+  expect(home.querySelector(".pill-avatar")?.textContent).toBe("E");
+  expect(home.querySelector(".pill-avatar")?.getAttribute("aria-hidden")).toBe("true");
+  expect(home.querySelector(".pill-chief")?.textContent).toBe("Ember");
+  const voice = [...home.querySelectorAll("button")];
+  expect(voice.map(node => [node.getAttribute("aria-label"), node.getAttribute("title"), node.textContent])).toEqual([
+    [t("pill.dictate"), t("pill.dictate"), ""], [t("pill.call"), t("pill.call"), ""]]);
+  expect(voice.map(node => node.querySelector("svg")?.getAttribute("aria-hidden"))).toEqual(["true", "true"]);
+  expect(container.textContent).toBe("EEmber");
+});
+
+// r170 (OPUS review Medium): a refused Dictate or Call shows its message inside the capsule, in the name's place, with the
+// mic and phone still there; under the capsule it fell outside the 72 px window and could not be scrolled to.
+it("r170: a refused home Dictate shows the refusal inside the capsule, in place of the name", async () => {
+  data = { ...data, items: [], chief: { name: "Ember" }, pill: { state: "home", count: 0, toggleToken: "toggle" }, home: { dictateToken: "home-dictate", callToken: "home-call" } };
+  vi.mocked(bridge.open).mockResolvedValueOnce({ ok: false, reason: "locked" });
+  await mount(); await click(t("pill.dictate"));
+  const alerts = [...container.querySelectorAll('[role="alert"]')];
+  expect(alerts.map(node => [node.closest(".pill-home") !== null, node.textContent])).toEqual([[true, t("trayPanel.refusedLocked")]]);
+  expect(container.querySelector(".pill-avatar")).toBeNull();
+  expect([...container.querySelectorAll(".pill-home button")].map(node => node.getAttribute("aria-label"))).toEqual([t("pill.dictate"), t("pill.call")]);
 });

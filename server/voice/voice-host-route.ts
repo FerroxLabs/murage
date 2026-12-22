@@ -1,3 +1,4 @@
+import { senderWithheld } from "../transcript-page.ts";
 import { inertBot } from "../store.ts";
 // The HTTP door onto the voice host: `POST /api/bots/:id/voice-host`.
 //
@@ -62,7 +63,7 @@ export interface VoiceHostRouteBot {
   threadId: string;
   busy?: boolean;
   hidden?: boolean;
-  tasks?: Array<{ threadId: string; title: string; createdAt: number }>;
+  tasks?: Array<{ threadId: string; title: string; createdAt: number; titleSenderSubject?: string }>;
 }
 
 /** A channel, as a room call's snapshot reads it. */
@@ -72,10 +73,11 @@ export interface VoiceHostRouteGroup {
   threadId: string;
   memberIds: string[];
   busyBotId?: string | null;
-  tasks?: Array<{ threadId: string; title: string; createdAt: number }>;
+  tasks?: Array<{ threadId: string; title: string; createdAt: number; titleSenderSubject?: string }>;
 }
 
 export interface VoiceHostRouteDeps {
+  viewer?: string;
   bot(id: string): VoiceHostRouteBot | null;
   presentation(req: IncomingMessage, threadId: string, botId: string, replyId?: string): ReturnType<CallSpeechCoordinator["openPresentation"]>;
   /** A channel the caller may hold a room call in; null when it does not
@@ -333,8 +335,12 @@ export async function handleVoiceHostRoute(
     presentation = deps.presentation(req, threadId, bot.id, brief ? body.replyId as string : undefined);
   } catch { return sendJson(409, { error: "call presentation unavailable" }); }
   try {
-  const projectedBot = (value: VoiceHostRouteBot): VoiceHostRouteBot => ({ ...value, name: project(value.name), description: value.description === undefined ? undefined : project(value.description), persona: value.persona === undefined ? undefined : project(value.persona), tasks: value.tasks?.map(task => ({ ...task, title: project(task.title) })) });
-  const projectedPath = (id: string, since?: number): Message[] => deps.activePath(id, since).map(message => ({
+  const projectedTask = (task: NonNullable<VoiceHostRouteBot["tasks"]>[number]) => ({
+    ...task, title: senderWithheld({ senderSubject: task.titleSenderSubject }, deps.viewer) ? CONTEXT_UNAVAILABLE : project(task.title),
+  });
+  const visiblePath = (id: string, since?: number) => deps.activePath(id, since).filter(row => !senderWithheld(row, deps.viewer));
+  const projectedBot = (value: VoiceHostRouteBot): VoiceHostRouteBot => ({ ...value, name: project(value.name), description: value.description === undefined ? undefined : project(value.description), persona: value.persona === undefined ? undefined : project(value.persona), tasks: value.tasks?.map(projectedTask) });
+  const projectedPath = (id: string, since?: number): Message[] => visiblePath(id, since).map(message => ({
     ...message,
     ...(message.text === undefined ? {} : { text: message.role === "user" ? project(message.text) : presentation.resolve(message.id) ?? CONTEXT_UNAVAILABLE }),
     ...(message.from ? { from: { ...message.from, name: project(message.from.name) } } : {}),
@@ -349,7 +355,7 @@ export async function handleVoiceHostRoute(
   const approval = body.approval === undefined ? undefined : CONTEXT_UNAVAILABLE;
   const now = (deps.now ?? Date.now)();
   const state = group
-    ? voiceHostRoomState(projectedBot(bot), { ...group, name: project(group.name), tasks: group.tasks?.map(task => ({ ...task, title: project(task.title) })) }, threadId, protectedDeps, now, { approval, handedDown, heard: [] })
+    ? voiceHostRoomState(projectedBot(bot), { ...group, name: project(group.name), tasks: group.tasks?.map(projectedTask) }, threadId, protectedDeps, now, { approval, handedDown, heard: [] })
     : voiceHostState(projectedBot(bot), threadId, protectedDeps, now, approval, handedDown);
   const controller = new AbortController();
   // `close` fires on the response when the client goes away mid-stream
@@ -364,7 +370,7 @@ export async function handleVoiceHostRoute(
   // In a room the thread holds every member's rows: a hand-down's outcome is
   // read from the owner's lines and this member's own rows only.
   // a hand-down's own line is no older than the hand-down (less the ten seconds its text match allows)
-  const fullThread = deps.activePath(threadId, handDowns.length ? Math.min(...handDowns.map((h) => h.at)) - 10_000 : undefined);
+  const fullThread = visiblePath(threadId, handDowns.length ? Math.min(...handDowns.map((h) => h.at)) - 10_000 : undefined);
   const thread = group ? fullThread.filter((m) => m.role === "user" || m.from?.botId === bot.id) : fullThread;
   const busy = group ? group.busyBotId === bot.id && group.threadId === threadId : Boolean(bot.busy) && bot.threadId === threadId;
   const results: Record<string, string> = {};

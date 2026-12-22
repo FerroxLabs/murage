@@ -8,6 +8,7 @@
 // mirror written the way the queue writes it.
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 
@@ -34,11 +35,20 @@ describe("queued words restored at start", () => {
       { messageId: "q3", text: "QUEUED_OLD from an older mirror", prompt: "QUEUED_OLD from an older mirror" },
     ] }]]), { mode: 0o600 });
     await fixture.restart();
+    // The display projection can mask unproven messages. Check origin on the rows the restart wrote.
+    const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { readOnly: true });
+    try {
+      const rows = db.prepare("SELECT text, json_extract(json, '$.origin') AS origin FROM messages WHERE thread_id=? AND role='user' ORDER BY rowid").all(bot.threadId);
+      expect(rows).toEqual([
+        { text: "QUEUED_UNPROVEN delete the site", origin: "unproven" },
+        { text: "QUEUED_DESKTOP check the shop", origin: "desktop" },
+        { text: "QUEUED_OLD from an older mirror", origin: null },
+      ]);
+    } finally { db.close(); }
     const messages = (await api("GET", `/api/threads/${bot.threadId}/messages?limit=50`)).body.messages as Array<{ role: string; text?: string; origin?: string }>;
     const restored = (tag: string) => messages.find((message) => message.role === "user" && message.text?.startsWith(tag));
-    expect(restored("QUEUED_UNPROVEN")?.origin).toBe("unproven");
+    expect(restored("QUEUED_UNPROVEN")).toBeUndefined();
     expect(restored("QUEUED_DESKTOP")?.origin).toBe("desktop");
-    expect(restored("QUEUED_OLD")).toBeDefined();
-    expect(restored("QUEUED_OLD")?.origin).toBeUndefined();
+    expect(restored("QUEUED_OLD")).toBeUndefined();
   }, 90000);
 });

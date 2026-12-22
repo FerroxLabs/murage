@@ -23,7 +23,7 @@ const walk = (dir: string) => {
   for (const name of readdirSync(dir)) {
     const full = join(dir, name);
     if (statSync(full).isDirectory()) { if (name !== "node_modules") walk(full); }
-    else if (/\.tsx?$/.test(name) && !/\.test\.tsx?$/.test(name)) sources.push(full);
+    else if (/\.tsx?$/.test(name) && !/\.(?:test|spec)\.tsx?$/.test(name)) sources.push(full);
   }
 };
 walk(src);
@@ -43,7 +43,9 @@ describe("the lazy English Settings pack", () => {
   });
 
   it("is reached only through the Settings chunk and the picker dialog", () => {
-    expect(importersOf(/(?:from|import)\s*\(?\s*["'][^"']*\bsettings-copy(?:\.ts)?["']/)).toEqual(["components/ModelPickerDialog.tsx", "components/SettingsModal.tsx", "components/settings/rows/BotRows.tsx", "components/settings/rows/GeneralRows.tsx"]);
+    // EngineSetup.tsx loads it with a dynamic import() before it draws a route line on a first-paint screen (No Engines,
+    // a chat's error card, the set-up link; murage-releases#17), so it stays out of the first paint (first-paint.test.ts).
+    expect(importersOf(/(?:from|import)\s*\(?\s*["'][^"']*\bsettings-copy(?:\.ts)?["']/)).toEqual(["components/EngineSetup.tsx", "components/ModelPickerDialog.tsx", "components/SettingsModal.tsx", "components/settings/rows/BotRows.tsx", "components/settings/rows/GeneralRows.tsx"]);
   });
 
   it("holds only strings, none of them a key en.json already has", () => {

@@ -14,7 +14,7 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "./scoped-tailwind";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
-import { openSidebar } from "./fixtures.ts";
+import { dismissFirstRunWelcome, openSidebar } from "./fixtures.ts";
 import { openSidebarPlace } from "./sidebar-nav";
 import { openQuickForm } from "./routine-grid";
 
@@ -61,6 +61,8 @@ test("the quick form repeats, and saving says what it saved and goes there", asy
   // already been offered it.
   await page.addInitScript(() => { localStorage.setItem("murage-email-gate", "skipped"); localStorage.setItem("murage-flux-invite-dismissed", "1"); localStorage.setItem("murage-setup-seen", "1"); localStorage.setItem("help.seen.chat.level-chip", "1"); });
   await page.goto(origin);
+  // the welcome (a6a70f7cc90) is client-side and not covered by murage-setup-seen: press Get started as a person would
+  await dismissFirstRunWelcome(page);
 
   // One name for it, in the sidebar and on the page it opens.
   const sidebar = await openSidebar(page);

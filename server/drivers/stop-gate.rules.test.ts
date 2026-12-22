@@ -32,11 +32,11 @@ const SCANNED = [
 ];
 
 // MAIN RULING INT-CONFLICT-DEFAULT 628bc2fabe / e572fd9653: explicitly inventory the reviewed wipe-guard await in each turn setup.
-// These are test locators only. Production rules, exemptions and every wrapper mutation remain unchanged.
+// These are test locators only (q1026-stopgate, MAIN-RULING :37009: claude guard now await #5, muse #4; locators re-keyed, no fixture dropped). Production rules, exemptions and every wrapper mutation remain unchanged.
 const guardInsertions: Record<string, { at: number; operand: string }> = {
   "codex>create>sendTurnBody>launchBody": { at: 8, operand: "wipeGuardTurnEnvironment({ turn, turnId, env: handed.env, signal: entry.signal, isLive: () => !entry.done && !stopReques...[780]" },
-  "claude>create>dispatchTurn": { at: 7, operand: "wipeGuardTurnEnvironment({ turn, turnId, env: handed.env, signal: e.signal, posixShell: !!execShell, isLive: () => !e.do...[582]" },
-  "muse-code>create>ensureSession": { at: 3, operand: "wipeGuardTurnEnvironment({ turn, turnId: active.turnId, env: childEnv(), signal: e.signal, isLive: () => state.active ==...[977]" },
+  "claude>create>dispatchTurn": { at: 5, operand: "wipeGuardTurnEnvironment({ turn, turnId, env: handed.env, signal: e.signal, posixShell: !!execShell, isLive: () => !e.do...[582]" },
+  "muse-code>create>ensureSession": { at: 4, operand: "wipeGuardTurnEnvironment({ turn, turnId: active.turnId, env: childEnv(), signal: e.signal, isLive: () => state.active ==...[977]" },
   "antigravity>create>startTurn": { at: 6, operand: "wipeGuardTurnEnvironment({ turn, turnId, env: childEnv, signal: entry.signal, isLive: () => !entry.done && !settled && !...[749]" },
 };
 const ENGINES: EngineRules[] = CONFIG_ENGINES.map(engine => ({ ...engine, fixtures: [
@@ -44,8 +44,8 @@ const ENGINES: EngineRules[] = CONFIG_ENGINES.map(engine => ({ ...engine, fixtur
     const inserted = guardInsertions[fixture.key];
     if (!inserted || fixture.ordinal < inserted.at) return fixture;
     // MAIN RULING INT-CONFLICT-DEFAULT 628bc2fabe / e572fd9653: Muse carries the same guard environment into its existing host setup.
-    const operand = fixture.key === "muse-code>create>ensureSession" && fixture.ordinal === 5
-      ? "startHost(args, cwd, key, mcpServers !== null, (launch) => { launch.owner = active.turnId; launch.state = state; launch....[369]"
+    const operand = fixture.key === "muse-code>create>ensureSession" && fixture.ordinal === 6
+      ? "startHost(args, cwd, key, mcpServers !== null, (launch) => { launch.owner = active.turnId; launch.state = state; launch....[403]"
       : fixture.operand;
     return { ...fixture, ordinal: fixture.ordinal + 1, operand };
   }),
@@ -490,5 +490,18 @@ describe("production scan", () => {
   it("R3", () => {
     const found = scan(["R3"]);
     expect(found.length, found).toBe(0);
+  });
+  // L3 (ASTRA n4:13427): deleting the Claude MCP backoff changed the text of the gateMcpServers await, so its exempt row must change
+  // with it. The scans above count only once every checker self-test passes, so this row is also checked on its own.
+  it("claude gateMcpServers: the MCP readiness await is exempt by a row that matches the code", () => {
+    const claude = enforced.find((e) => e.id === "claude")!;
+    const found = formatDiagnostics(diagsOf(claude.file, claude).filter((d) => d.key.startsWith("claude>create>gateMcpServers")));
+    expect(found, found).toBe("");
+  });
+  // S-l2 (n4:22395): the quarantine settle now ends the turn with W3, so its detached-promise row follows the new text; checked on its own for the same reason.
+  it("claude quarantineSession: the unconfirmed-teardown settle is exempt by a row that matches the code", () => {
+    const claude = enforced.find((e) => e.id === "claude")!;
+    const found = formatDiagnostics(diagsOf(claude.file, claude).filter((d) => d.key.startsWith("claude>create>dispatchTurn>quarantineSession")));
+    expect(found, found).toBe("");
   });
 });

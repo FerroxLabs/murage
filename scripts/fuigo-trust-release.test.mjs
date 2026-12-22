@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { removeTempDirSync } from '../server/testing/cleanup.ts';
 import { trustReleaseGate } from './fuigo-trust-release.mjs';
-import { trustReleaseFixture } from './fuigo-trust-evidence-v3.fixture.mjs';
+import { sealFixture, trustReleaseFixture } from './fuigo-trust-evidence-v3.fixture.mjs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { fixtureRuns, toFiles, WANT } from './fuigo-bump-fixture.mjs';
 import { buildTrustReceipt, checkRealTurns, mergeCheck } from './fuigo-bump.mjs';
@@ -68,6 +68,7 @@ describe('complete schema 3 release controls', () => {
   it('rechecks complete captures rather than accepting three passing OS summaries', () => {
     const f = trustReleaseFixture();
     f.files[0].folder.set(f.files[0].row.files.transcripts[0], Buffer.from('altered capture'));
+    sealFixture(f.files[0].row, f.files[0].folder, f.expected); // resealed, so the recheck of the captures is what refuses
     expect(() => mergeCheck(f.receipt, f.files, f.expected)).toThrow(/sha256|tap record|JSON/);
   });
   it('reads real files and binds the expected manifest to the gate SHA', () => {
@@ -106,6 +107,7 @@ describe('architecture packet coverage', () => {
     const updated = records.filter(record => record.msg.id !== 99).map((record, index) => JSON.stringify({ ...record, seq: index + 1 })).join('\n') + '\n';
     const bytes = Buffer.from(updated); file.folder.set(name, bytes);
     file.row.sha256[name] = createHash('sha256').update(bytes).digest('hex');
+    sealFixture(file.row, file.folder, f.expected); // resealed, so the step g2 clause is what refuses
     expect(() => mergeCheck(f.receipt, f.files, f.expected)).toThrow(/step g2.*permission request/);
   });
 });

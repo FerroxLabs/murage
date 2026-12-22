@@ -53,6 +53,8 @@ const FAILURE_WORDS: Record<FailureCode, string> = {
   provider_error: "its provider had an error",
   other: "it did not say why",
 };
+/** The one phrase for a hand-off or start whose conversation the owner deleted (a delegation receipt, a start that lost its task). */
+export const CONVERSATION_DELETED = "the conversation was deleted";
 /** Why a turn could not start, always a named reason: a start is Murage's own step, so it never reads "it did not say why". */
 const START_WORDS: Record<StartFailureCode, string> = {
   rate_limit: FAILURE_WORDS.rate_limit,
@@ -65,6 +67,7 @@ const START_WORDS: Record<StartFailureCode, string> = {
   team_deleted: "its team was removed",
   binding_mismatch: "the request no longer fits its conversation",
   shared_paused: "sharing is paused",
+  conversation_deleted: CONVERSATION_DELETED,
   setup: "Murage could not set up its turn. Its conversation has the details",
 };
 /** A kept start code: one of today's, or a code an earlier build kept ("other" reads as a setup failure). */
@@ -127,6 +130,7 @@ const TABLE = {
   source_not_sender: () => "source conversation does not belong to sender",
   source_gone: () => "source conversation no longer exists",
   source_deleted: () => "this conversation was deleted",
+  fresh_needs_owner: () => "a new chat for this task needs the owner's own request: hand it off without destination \"new\"",
   no_longer_on_roster: () => "that bot is no longer on your roster",
   handoff_limit: (p: { max: number }) => `at most ${p.max} peer handoffs are allowed per turn`,
   task_other_conversation: () => "that task belongs to a different conversation",
@@ -200,7 +204,7 @@ const TABLE = {
   receipt_draft_only: () => "this bot drafts replies for you to send, so it hands work only to teammates that draft too",
   receipt_expired: () => "the approval card expired without an answer",
   receipt_not_approved: () => "the approval was cancelled before a decision",
-  receipt_deleted: () => "the conversation was deleted",
+  receipt_deleted: () => CONVERSATION_DELETED,
   receipt_restart: () => "interrupted by a restart",
   receipt_dismissed: () => "dismissed by you",
   receipt_unreadable: () => "the queued handoff could not be read",

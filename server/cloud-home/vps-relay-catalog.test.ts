@@ -110,6 +110,11 @@ it.each(["remote", "vpsRelay"] as const)("renderer compatibility: Claude rendere
     const publicationFile = join(fixture.info.dataDir, "publication.json");
     await expect.poll(() => existsSync(publicationFile), { timeout: 10000 }).toBe(true);
     const publication = JSON.parse(readFileSync(publicationFile, "utf8"));
+    // A real proxy is started by the engine, so it never publishes before its turn is dispatched. The token is minted while the turn is
+    // still preparing (publication.json above), and since memremove-b R4 (5764f5b241, one recall deadline) the first turn of a fresh server
+    // gives its cold memory helper up to 1 s before it goes out: a publication sent in that window met a turn with no response binding
+    // yet and got the uniform 409 (index.ts internal route door). The engine held in initialize is the turn dispatched.
+    await expect.poll(() => existsSync(join(fixture.info.dataDir, "hold-engine.waiting")), { timeout: 10000 }).toBe(true);
     await new Promise<void>(resolve => upstream.listen(0, "127.0.0.1", resolve));
     const origin = `http://127.0.0.1:${(upstream.address() as { port: number }).port}`;
     if (kind === "vpsRelay") {
@@ -152,13 +157,9 @@ it.each(["remote", "vpsRelay"] as const)("renderer compatibility: Claude rendere
     send({ jsonrpc: "2.0", id: 0, method: "initialize" });
     await expect.poll(() => frames.length, { timeout: 10000, message: stderr }).toBe(1);
     send({ jsonrpc: "2.0", id: 1, method: "tools/list" });
-    await expect.poll(() => {
-      if (frames.some(frame => frame.error)) {
-        const statuses = [...stderr.matchAll(/publication refused \(status (\d+)\)/g)].map(match => Number(match[1]));
-        throw new Error(`Catalog fixture received an error response; publication statuses=${JSON.stringify(statuses)}`);
-      }
-      return existsSync(held);
-    }).toBe(true);
+    await expect.poll(() => frames.some(frame => frame.error) || existsSync(held)).toBe(true);
+    // the live credential's publication is accepted: no refusal status from the route, no error frame from the proxy
+    expect({ refused: [...stderr.matchAll(/publication refused \(status (\d+)\)/g)].map(match => Number(match[1])), error: frames.some(frame => frame.error) }).toEqual({ refused: [], error: false });
     await expect.poll(() => readMcpCatalog(publication.marker)?.complete).toBe(false);
     expect(frames).toHaveLength(1);
     writeFileSync(release, "release");

@@ -24,8 +24,8 @@ describe("Flux status on a desktop with no unlocked keyring", () => {
     // every Flux status route answers through the wrapper
     const routes = source.split("\n").filter(line => /\/api\/flux-connection/.test(line) && /json\(res, 200,/.test(line));
     expect(routes.length).toBeGreaterThan(0);
-    for (const line of routes) expect(line).toMatch(/fluxConnectionStatusWithRestart\(/);
-    expect(source).toMatch(/const fluxConnectionStatusWithRestart = [^\n]*\.\.\.fluxSaveBlockedAtBoot \}\);/);
+    for (const line of routes) expect(line).toMatch(/fluxConnectionStatus\(/);
+    expect(source).toMatch(/const fluxConnectionStatus = [^\n]*\.\.\.fluxSaveBlockedAtBoot \}\);/);
   });
   it("the workspace credential strip drops the offered shell key (helper check; engine builders call this strip)", () => {
     const engine: Record<string, string | undefined> = { PATH: "/bin", MURAGE_FLUX_AMBIENT_KEY: "sk-flux-FAKE_SHELL", MURAGE_SECRET_SAVE_REFUSED: "keyring" };

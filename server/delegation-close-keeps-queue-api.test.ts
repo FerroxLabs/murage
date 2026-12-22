@@ -8,7 +8,7 @@
 // on disk for the next start's boot drain; an asked Stop (ok:true "cancelled") still discards, even when its completion lands after the close began.
 //
 // Real server, real restart (SIGTERM), the isolated fake Claude CLI. Direct handoffs and a team room's (request-backed) handoffs.
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -81,7 +81,16 @@ const cleanRestart = async (hooks: { before?: () => Promise<void>; duringClose?:
 const ranOnTarget = (threadId: string, tag: string) => expect.poll(async () => (await messages(threadId)).some(message => text(message).includes(tag)), { timeout: 60_000 });
 
 beforeAll(async () => {
-  fixture = await launchVerificationServer({});
+  fixture = await launchVerificationServer({}, undefined, { instrumentationSource: `
+    const { existsSync } = await import("node:fs");
+    const { fileURLToPath } = await import("node:url");
+    process.env.FAKE_CLAUDE_PERM_ANY_LINE = "1";
+    process.env.FAKE_CLAUDE_PERM_INPUT = JSON.stringify({ command: "touch ./close-fixture-approval" });
+    if (existsSync(fileURLToPath(new URL("simulate-downtime", import.meta.url)))) {
+      const now = Date.now;
+      Date.now = () => now() + 3 * 60 * 60_000;
+    }
+  ` });
   await signIn();
   model = (await api("GET", "/api/instances")).body.instances.find((engine: any) => engine.instanceId === "verification").models.options[0].id;
 }, 90_000);
@@ -136,8 +145,77 @@ posixOnly("a handoff queued by a turn the server's close ends", () => {
     expect((await messages(helper.threadId)).filter(message => text(message).includes("ROOM_ENDED_TAG")), detail()).toEqual([]);
     expect(receipt(taskId)?.status, detail()).toBe("cancelled");
     // the room is told exactly once, on the new server too (a restart settles nothing a second time)
-    const told = (await messages(room.threadId)).filter(message => text(message) === "Hand-off to @CloseRoomHelper cancelled because the request that asked ended");
-    expect(told, JSON.stringify((await messages(room.threadId)).map(text))).toHaveLength(1);
+    const roomLines = (await messages(room.threadId)).map(text);
+    expect(roomLines.filter(line => line === "Hand-off to @CloseRoomHelper cancelled because the request that asked ended")).toHaveLength(1);
+    expect(roomLines.some(line => line.includes("was interrupted by a restart"))).toBe(false);
+  }, 180_000);
+
+  const makeProject = async (label: string, goal = false) => {
+    const lead = await createBot(`Close ${label} lead`);
+    await onlyThese(lead.id);
+    const made = await api("POST", "/api/projects", { clientId: `close-project-${label}`, purpose: `Close ${label}`, mode: goal ? "goal" : "chat", members: [lead.id], leadBotId: lead.id,
+      ...(goal ? { goal: { title: "Test checklist" }, startGoal: true } : {}) });
+    expect(made.status, JSON.stringify(made.body)).toBe(200);
+    // MAIN-RULING :31927: boards (and the old goal start) are retired on purpose in 1.0.26 (project-cards.ts BOARDS_REPLACED), so a
+    // startGoal create keeps the room and refuses only the goal start, with exactly this reason; a chat room has none.
+    if (goal) expect(made.body.startReason).toBe("Boards were replaced by threads in this version");
+    else expect(made.body.startReason).toBeUndefined();
+    return { lead, room: made.body.group as { id: string; threadId: string } };
+  };
+
+  it.each([
+    { verb: "wake", state: "running" },
+    { verb: "routine", state: "running" },
+    { verb: "wake", state: "waiting_owner" },
+  ])("a room $verb ($state) interrupted by a clean close gets the close line once", async ({ verb, state }) => {
+    const { lead, room } = await makeProject(`${verb}-${state}`, verb === "routine");
+    const tag = `CLOSE_HELD_${verb}_${state}`;
+    const prompt = `${state === "waiting_owner" ? "__fixture_permission_tool__" : "__fixture_hold_authority__"} ${tag}`;
+    rmSync(fixture.fixtureDumpPath, { force: true });
+    if (state === "waiting_owner") expect((await api("PATCH", `/api/bots/${lead.id}`, { autoApprove: false, autoReview: "off" })).status).toBe(200);
+    if (verb === "wake") {
+      expect((await api("POST", `/api/groups/${room.id}/project/control/redirect`, { clientId: "close-wake-redirect", text: prompt })).status).toBe(200);
+    } else {
+      // The promise that ended with boards: the goal start's own wake turn. None runs, so the routine is the room's only work (:31927).
+      expect(rows("SELECT state FROM room_requests WHERE group_id=? AND verb='wake'", room.id)).toEqual([]);
+      const created = await api("POST", "/api/routines", { name: "Checklist review", prompt, target: "room-goal", groupId: room.id, botId: lead.id,
+        runOn: "ember", schedule: { type: "once", at: Date.now() + 60 * 60_000 }, durationMinutes: 30 });
+      expect(created.status).toBe(201);
+      expect((await api("POST", `/api/routines/${created.body.routine.id}/run`)).status).toBe(201);
+    }
+    await promptReachedEngine(tag);
+    const requests = () => rows("SELECT id, state, work_item_id FROM room_requests WHERE group_id=? AND verb=?", room.id, verb);
+    await expect.poll(requests, { timeout: 20_000 }).toMatchObject([{ state, work_item_id: null }]);
+    const [request] = requests();
+    await cleanRestart();
+    const lines = (await messages(room.threadId)).filter(message => message.requestId === request.id).map(text);
+    expect(lines.filter(line => line === "Murage closed while this was running" || line.includes("was interrupted by a restart")))
+      .toEqual(["Murage closed while this was running"]);
+  }, 180_000);
+
+  it("a clean close does not add project work hours while the app is down", async () => {
+    const { room } = await makeProject("work-hours");
+    await holdTurn(`/api/groups/${room.id}/messages`, {}, "CLOSE_WORK_HOURS");
+    const request = rows("SELECT id, state FROM room_requests WHERE group_id=? AND verb='room_turn'", room.id)[0];
+    expect(request).toMatchObject({ state: "running" });
+    const usage = () => rows("SELECT work_ms FROM usage_ledger WHERE request_id=? AND settle_key NOT LIKE 'charge:%'", request.id);
+    const clock = join(fixture.info.dataDir, "simulate-downtime");
+    try {
+      const fault = (sql: string) => {
+        const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { timeout: 5_000 });
+        try { db.exec(sql); } finally { db.close(); }
+      };
+      // The workflow row survives shutdown; exercise the boot estimate when
+      // the live usage settlement did not reach disk.
+      fault("CREATE TRIGGER fixture_missing_usage BEFORE INSERT ON usage_ledger BEGIN SELECT RAISE(IGNORE); END");
+      await cleanRestart({ afterExit: async () => {
+        expect(usage()).toEqual([]);
+        fault("DROP TRIGGER fixture_missing_usage");
+        writeFileSync(clock, "");
+      } });
+      expect(usage()).toEqual([{ work_ms: expect.any(Number) }]);
+      expect(usage()[0].work_ms).toBeLessThan(60_000);
+    } finally { rmSync(clock, { force: true }); }
   }, 180_000);
 
   it("a Stop racing the close still discards the handoff: it never runs on the new server", async () => {

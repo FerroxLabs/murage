@@ -4,6 +4,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { promptRows } from "./external-context-delivery.ts";
 import { botMessages, botViewer } from "./bot-read.ts";
+import { withheldRoomLine } from "./room-context.ts";
 import type { Message } from "./store.ts";
 
 /** Just the read side of a message map: quote targets are looked up one id at a time. */
@@ -21,13 +22,16 @@ export function promptQuoteTargets(
   threadId: string,
   hasTools: boolean,
   pending: readonly string[] = [],
+  notOwnerAudience = false,
 ): MessageLookup {
   const memo = new Map<string, Message | undefined>();
   return {
     get(id: string) {
       if (memo.has(id)) return memo.get(id);
       const stored = store.messageById(threadId, id);
-      const visible = stored ? promptRows(botMessages(db, botViewer(botId), threadId, [stored]), hasTools, pending)[0] : undefined;
+      const shown = stored ? promptRows(botMessages(db, botViewer(botId), threadId, [stored]), hasTools, pending)[0] : undefined;
+      // q1026-ownerholdfix (ASTRA r5, as index.ts replyForPrompt): a replayed quote of an owner-masked reply reads its withheld line for a not-owner audience
+      const visible = notOwnerAudience && shown?.ownerMasked === true ? { ...shown, text: withheldRoomLine(shown) } : shown;
       memo.set(id, visible);
       return visible;
     },

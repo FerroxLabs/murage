@@ -12,7 +12,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DATA_DIR } from "../config.ts";
-import { closeDatabase, database } from "../database.ts";
+import { closeDatabase, database, transaction } from "../database.ts";
+import { closeMessageDb } from "../message-db.ts";
 import { InternalCapabilities } from "../internal-capabilities.ts";
 import { assertGenericMemoryTarget, ownerMemoryTicket, pinMemory } from "./authority.ts";
 import { reconcileMemoryRoster } from "./policy.ts";
@@ -36,6 +37,9 @@ import { MEMORY_FRAME_TOKENS } from "./bundle.ts";
 import { LineageAllowance } from "./lineage-allowance.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { storeAnchorMessage } from "./testing/anchor-message.ts";
+import { drainRevokeMarker, INLINE_REVOCATION } from "./memory-revocation.ts";
+import { markerWorkPending } from "./revoke-marker.ts";
+import { activateBulkRevoke, commitRevoke, openBulkRevoke } from "./revoke-commit.ts";
 
 const roster = {
   bots: [
@@ -51,6 +55,19 @@ const opened: Array<{ close(): void }> = [];
 
 beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); reconcileMemoryRoster(roster); setMemoryMode("active"); });
 afterEach(() => { for (const handle of opened.splice(0)) try { handle.close(); } catch { /* already closed */ } });
+
+/** An identity write commits a revoke (identity.ts revokeRecordDisclosures) whose "checking" window covers every scope until its marker
+ * closes it. The writer closes it inline only within INLINE_REVOCATION.ms of wall clock, so on a loaded box it stays open for the runner,
+ * and a reader that is not the owner's own turn (these builds pass no ownerTurn) reads every row of the bot's scope "checking" and leaves
+ * it out, down to an empty frame (lineage-types.ts LineageReader.settled: fail closed). A test that expects the written rows waits here
+ * for the window to close, the readiness the runner gives a real turn. */
+function settled() { expect(drainRevokeMarker(database()).pending).toBe(false); }
+/** Every describe that builds a frame after a write runs with no inline close, so its window is open on every box, not only a loaded one. */
+function noInlineRevokeClose() {
+  const inlineMs = INLINE_REVOCATION.ms;
+  beforeEach(() => { INLINE_REVOCATION.ms = 0; });
+  afterEach(() => { INLINE_REVOCATION.ms = inlineMs; });
+}
 
 function pip(kind: "commitment" | "self-trait" | "relation", key: string, text: string, patch: Partial<IdentityWrite> = {}, botId = "moss"): IdentityWrite {
   return { action: "identity-write", botId, kind, key, expectedVersion: 0, text, basis: "owner-fact", audience: "owner-private", ...patch };
@@ -102,6 +119,17 @@ function deliver(botId: string, threadId: string) {
   });
 }
 
+/** A U2 seed still filling (lineage-backfill.ts commit, this build's own drain or an older build's left 'seeding'): its content bulk opened
+ * by openBulkRevoke "upgrade-seed" and a pre-upgrade forget of a line with no lineage row added by commitRevoke({ into }), which windows
+ * every scope from the first line (revoke-commit.ts commitRevokeIn, "unplaced"): the state a file from before 1.0.2 is in until the seed drains. */
+function seedingU2Window(): number {
+  return transaction(tx => {
+    const R = openBulkRevoke(tx, "upgrade-seed", false);
+    commitRevoke(tx, { kind: "line", threadId: "older-chat", messageIds: ["older-line"], cause: "forget" }, { inline: false, into: R });
+    return R;
+  });
+}
+
 describe("PIP kind list", () => {
   it("names every PIP kind once, with the brief and the owner kinds inside it", () => {
     expect([...PIP_ALL_KINDS]).toEqual(["continuity-brief", "commitment", "self-trait", "relation", "pip-proposal", "pip-counter", "concern", "episode"]);
@@ -130,7 +158,7 @@ describe("PIP kind list", () => {
       if (n) counts[file] = n;
     }
     // Readers that hand rows to a model or the owner exclude PIP_ALL_KINDS_SQL or isPipKind in their own file.
-    for (const file of ["memory/eligibility.ts", "memory/recent.ts", "memory/readable.ts", "memory/projection.ts", "memory/owner-list.ts", "memory/bundle.ts", "memory/retention.ts", "memory/authority.ts", "memory/consolidate.ts", "memory/settings.ts", "skills.ts"])
+    for (const file of ["memory/eligibility.ts", "memory/recent.ts", "memory/readable.ts", "memory/projection.ts", "memory/owner-list.ts", "memory/bundle.ts", "memory/retention.ts", "memory/authority.ts", "memory/consolidate.ts", "memory/settings.ts", "skills.ts", "memory/oneindex.ts", "memory/recent-brief.ts"])
       expect(readFileSync(new URL(file, root), "utf8"), file).toMatch(/PIP_ALL_KINDS_SQL|isPipKind|pip-kinds\.ts/);
     // memory_get (routes.ts) and memory_search (search.ts) read every record through readableMemoryRecord as the bot's own
     // tool (agent: true), which refuses PIP kinds in readable.ts (msearch review round 2).
@@ -139,7 +167,7 @@ describe("PIP kind list", () => {
     for (const file of files) expect(readFileSync(new URL(file, root), "utf8"), file).not.toMatch(/\bPIP_KINDS(?:_SQL)?\b/);
     // MAIN RULING 1115-RECALL-R7 (GrokBuild)
     expect(counts).toEqual({
-      "memory/recall-view.ts": 3,
+      // recall-view.ts -3 (to 0): 1.0.25 del-recallview bd84cb51eb deleted the per-view copy; its reads moved to oneindex.ts below (I15-AUDIT q1026-gg3 r6)
       // q1022-recallperf item 3: +1, VIEW_UNTERMED_PAGE_SQL's point lookup of a newer checkpoint version (I-15: it names its kinds and excludes PIP kinds).
       "memory/recall-view-index.ts": 3,
       "memory/checkpoint-schema.ts": 2,
@@ -150,7 +178,8 @@ describe("PIP kind list", () => {
       // B1 replaces the old tool-excerpt probe with the keyed residual join and adds page labels; its count stays 12.
       // +2 1.0.4 learn about me (rememberMemory): in the owner's preferences scope, a point lookup of the ledger-derived record id
       // (existence only), and the duplicate check, which names kind='fact' (the only kind it writes) and returns an id and version, no text
-      "memory/authority.ts": 17, "memory/automatic-learning.ts": 2, "memory/bring-in.ts": 2,
+      // authority.ts +2: every read audited, 17 ADMIN-POINT, 1 EXCLUDES-PIP, 1 NAMES-KINDS (I15-AUDIT q1026-gg3 r6)
+      "memory/authority.ts": 19, "memory/automatic-learning.ts": 2, "memory/bring-in.ts": 2,
       // -2: bundle hydration, memory_get and every search path read through readableMemoryRecord (readable.ts: one point
       // lookup per read mode, PIP kinds refused for the bot's own tools)
       // revoke-bounded r3: capture.ts's bot deletion no longer lists the bot's records (its durable job's scope phase reads them in
@@ -158,12 +187,18 @@ describe("PIP kind list", () => {
       // +2 1.0.4 pin budget (ownerPinUse and measuredPinRecord): the Pin-time measure lists the active owner pins of one scope behind
       // PIP_ALL_KINDS_SQL, then reads each of those rows by id and version to render its size; only two numbers (used, allowed) leave it,
       // never a row or text, and the refusal carries those numbers alone
-      "memory/bundle.ts": 8, "memory/readable.ts": 6, "memory/checkpoints.ts": 3,
+      // bundle.ts +1: every read audited, 4 ADMIN-POINT, 3 EXCLUDES-PIP, 2 NAMES-KINDS (I15-AUDIT q1026-gg3 r6)
+      // checkpoints.ts +1: every read audited, 3 ADMIN-POINT, 1 NAMES-KINDS (I15-AUDIT q1026-gg3 r6)
+      // readable.ts +1: every read audited, 4 ADMIN-POINT, 3 EXCLUDES-PIP (I15-AUDIT q1026-gg3 r6)
+      "memory/bundle.ts": 9, "memory/readable.ts": 7, "memory/checkpoints.ts": 4,
       // +1 evolution-forgetting.ts: the per-binding forgotten test is its own function (a record's state by id and version, no text)
       // forget.ts +1 (1.0.6 Learn about me R5 C1, feat/106-lam-forget-r5 6b7255c8d, Grok design AGREE + code APPROVE, Astra APPROVE):
       // forgetting a record blanks the text of its newest versions in the commit; the subquery selects rowids by record id (a point
       // lookup, an administrative write); no row, kind or text is read out or handed to a model or the owner
-      "memory/consolidate.ts": 4, "memory/eligibility.ts": 3, "memory/evolution-forgetting.ts": 2, "memory/forget.ts": 3, "memory/identity.ts": 8, "memory/import.ts": 1, "memory/index-reader.ts": 1,
+      // consolidate.ts +1: every read audited, 3 ADMIN-POINT, 1 EXCLUDES-PIP, 1 NAMES-KINDS (I15-AUDIT q1026-gg3 r6)
+      // forget.ts +6: every read audited, 9 ADMIN-POINT (I15-AUDIT q1026-gg3 r6)
+      // import.ts +6: every read audited, 6 ADMIN-POINT, 1 NAMES-KINDS (I15-AUDIT q1026-gg3 r6)
+      "memory/consolidate.ts": 5, "memory/eligibility.ts": 3, "memory/evolution-forgetting.ts": 2, "memory/forget.ts": 9, "memory/identity.ts": 8, "memory/import.ts": 7, "memory/index-reader.ts": 1,
       // +3 MEM-QUEUED-LEARNING-FENCE (r1 H1): the send gate re-checks each held `current` row by id and version (state, latest
       // version, and the text only to compare its digest under the write lock); point lookups; nothing read goes to a model or the owner
       "memory/learning-send.ts": 3,
@@ -177,24 +212,31 @@ describe("PIP kind list", () => {
       // owner-list +2 and owner-tail-index +3 (msearch2): owner search reads the never-indexed kinds through the owner-tail table in bounded slices;
       // the backfill reads record keys, kinds and times only, never text
       // +1: pendingProjectionRefsIn names the reader's own pending records (ids only) behind the PENDING predicate, which excludes PIP kinds (msearch review round 4)
-      "memory/projection.ts": 4,
+      // projection.ts +1: every read audited, 1 ADMIN-POINT, 4 EXCLUDES-PIP (I15-AUDIT q1026-gg3 r6)
+      // M300 countPendingProjection: administrative receipt count with the existing PIP exclusion.
+      "memory/projection.ts": 6,
       // +1 1.0.4 paste-capture (scrub-pass.ts): the one-time scrub of numbers in earlier memory reads text in rowid windows to mask
       // it in place; nothing it reads is handed to a model or the owner, so it needs no PIP-kind filter
       "memory/scrub-pass.ts": 1,
       // +2: keywordMemoryHits, the keyword fallback for memory_search, excludes PIP_ALL_KINDS_SQL and CURRENT_MEMORY in its own statement (fix/1.0.2-memory-search)
       // +1: the keyword fallback reads a row's text by rowid only after its size passed the byte cap (msearch review round 2)
-      "memory/recent.ts": 6,
+      // recent.ts +2: every read audited, 2 ADMIN-POINT, 5 EXCLUDES-PIP, 1 NAMES-KINDS (I15-AUDIT q1026-gg3 r6)
+      "memory/recent.ts": 8,
       // +3: derivationAncestryCurrent reads parent states only, never text (revoke fix round 2)
       // revoke-bounded r3: +1 restore.ts (the installation-wide pass seeds a deleted bot's records by scope, ids and versions only)
-      "memory/replay-lineage.ts": 12, "memory/restore.ts": 8, // revoke-bounded r2: the forget's record seeds moved to memory-revocation.ts, RECORD_TOMBSTONE_AFFECTED to revocation.ts; +1: the status scan counts records by state and adds up text lengths, never returning text
-      "memory/retention.ts": 10, "memory/reveal-capture.ts": 2, "memory/routes.ts": 11,
+      // replay-lineage.ts +1: every read audited, 13 ADMIN-POINT (I15-AUDIT q1026-gg3 r6)
+      // restore.ts +13: every read audited, 21 ADMIN-POINT (I15-AUDIT q1026-gg3 r6)
+      "memory/replay-lineage.ts": 13, "memory/restore.ts": 21, // revoke-bounded r2: the forget's record seeds moved to memory-revocation.ts, RECORD_TOMBSTONE_AFFECTED to revocation.ts; +1: the status scan counts records by state and adds up text lengths, never returning text
+      // routes.ts +3: every read audited, 13 ADMIN-POINT, 1 EXCLUDES-PIP (I15-AUDIT q1026-gg3 r6)
+      "memory/retention.ts": 10, "memory/reveal-capture.ts": 2, "memory/routes.ts": 14,
       // +1 write-time v10: the memory_flow_derivation trigger reads the parent's and the child's scope ids (no text)
       // settings +1 (1.0.16 memory screen B1, MEMORY-UI-BUILD-SPEC r3 1.6): inspect's `earlier`, the replaced wordings of the one record
       // the owner opened (by id, versions below it, at most 64 read and 20 returned), masked; a forgotten record returns none and a
       // version forgotten on its own is left out
       // settings +1 (1.0.16 memory screen B2, MEMORY-UI-BUILD-SPEC r3 2.2): forget-pip reads the row's scope and kind by id (no text) and
       // goes on only for a PIP kind, through deletePipRecord's version fence
-      "memory/schema.ts": 8, "memory/settings.ts": 6,
+      // settings.ts +1: every read audited, 7 ADMIN-POINT (I15-AUDIT q1026-gg3 r6)
+      "memory/schema.ts": 8, "memory/settings.ts": 7,
       // the background integrity pass checks that a learning event's record exists (a key lookup, no text), and the upgrade counts use max(rowid) (fast upgrade)
       "memory/integrity-pass.ts": 1, "memory/upgrade-counts.ts": 1, "memory/worker-controller.ts": 3, "skills.ts": 6, "human-principals.ts": 1,
       // B3: the lived family, episodes and reflection read only PIP kinds, named in their own statements.
@@ -210,15 +252,20 @@ describe("PIP kind list", () => {
       // revoke-bounded r2: the durable forget job reads record states and versions by id (point lookups and one id's versions by
       // cursor) to end them and to test a receipt's citation; it returns no text to a model or the owner
       // r3: +2, the scope phase reads a deleted bot's record ids and versions in key windows and the expand step one id's versions
-      "memory/memory-revocation.ts": 6, "memory/revocation.ts": 1,
+      // memory-revocation.ts +5: every read audited, 8 ADMIN-POINT, 3 NAMES-KINDS (I15-AUDIT q1026-gg3 r6)
+      // revocation.ts +1: every read audited, 2 ADMIN-POINT (I15-AUDIT q1026-gg3 r6)
+      "memory/memory-revocation.ts": 11, "memory/revocation.ts": 2,
       // notebook fix: memory-revocation.ts supersede phase reads one record's state, pin and assertion by id and version (point lookup, no text)
       // write-time S3: the revoke commit reads a record's scope by id; the marker reads one record's kind (a room's notes keep what
       // they quoted), and a denied scope's record ids and versions in key windows (ids, never text)
       // revoke-commit +1 (1.0.6 reader-privacy forget seed, rc1 merge-fix 7ccc84c40, Grok forget-seed-cap-r3b APPROVE): a forget
       // seeds the record's supporting sources unless the record is a checkpoint, an existence check by id and kind (no row, no text)
-      "memory/revoke-commit.ts": 4, "memory/revoke-marker.ts": 3,
+      // revoke-commit.ts -1: every read audited, 2 ADMIN-POINT, 1 NAMES-KINDS; DESIGN-REVOKE-SIMPLE-1026 removed the single-root walk's record seed (I15-AUDIT q1026-gg3 r6)
+      // revoke-marker.ts +2: every read audited, 4 ADMIN-POINT, 1 NAMES-KINDS (I15-AUDIT q1026-gg3 r6)
+      "memory/revoke-commit.ts": 3, "memory/revoke-marker.ts": 5,
       // write-time S4: the read predicate's point lookups (a record's scope, created lsn, deny mark and tombstone; never text)
-      "memory/deny-read.ts": 6,
+      // deny-read.ts +5: every read audited, 11 ADMIN-POINT (I15-AUDIT q1026-gg3 r6)
+      "memory/deny-read.ts": 11,
       // write-time S5 and integration: the backfill folds a receipt's record scopes and walks evidence and derivations for scope -> scope
       // flow edges; a receipt's scopes for the footprint (disclosures.ts receiptLineageRef); U2 reads a cited record's state, kind and scope to
       // seed the receipts the RC held bad on content (+2); Astra audit P1 2: +5, the same receipts' cited records are asked for their derivation
@@ -238,7 +285,36 @@ describe("PIP kind list", () => {
       // PIP_ALL_KINDS_SQL themselves and return scope ids, kinds and owner keys, never record text.
       // +1 1.0.4 gap A: reviewSources (owner ticket, one record id and version) now keeps its evidence only while that record is still a
       // candidate: one point lookup of its state by id and version, no text and no listing, which only narrows what the owner is shown.
-      "memory/review.ts": 11, "memory/review-eligibility.ts": 1,
+      // review.ts +3: every read audited, 6 ADMIN-POINT, 8 EXCLUDES-PIP (I15-AUDIT q1026-gg3 r6)
+      "memory/review.ts": 14, "memory/review-eligibility.ts": 1,
+      // capture.ts new: every read audited, 1 ADMIN-POINT (I15-AUDIT q1026-gg3 r6)
+      "memory/capture.ts": 1,
+      // forget-siblings.ts new: every read audited, 2 ADMIN-POINT (I15-AUDIT q1026-gg3 r6)
+      "memory/forget-siblings.ts": 2,
+      // Old-store phrase Forget reads text only to erase matching records in scope.
+      "memory/forget-words-places.ts": 1,
+      // forget-words.ts new: every read audited, 3 ADMIN-POINT, 1 NOT-REACHABLE: :54 returns text to forgetWordsNow, which has no production caller (revoke-cover.test.ts pins none); wiring it back is a privacy finding (I15-AUDIT q1026-gg3 r6)
+      "memory/forget-words.ts": 4,
+      // oneindex.ts new: every read audited, 3 ADMIN-POINT, 5 EXCLUDES-PIP, 1 NAMES-KINDS; recall page walks return ids; every consumer re-reads and drops PIP kinds (recent.ts isPipKind, readable.ts agent:true); frame kinds named (I15-AUDIT q1026-gg3 r6)
+      "memory/oneindex.ts": 9,
+      // policy.ts new: every read audited, 2 ADMIN-POINT (I15-AUDIT q1026-gg3 r6)
+      "memory/policy.ts": 2,
+      // recall-producers.ts new: every read audited, 2 ADMIN-POINT (I15-AUDIT q1026-gg3 r6)
+      "memory/recall-producers.ts": 2,
+      // recent-brief.ts new: every read audited, 1 EXCLUDES-PIP; owner refs drop PIP kinds; episodes only in the owner's own direct chat with Continuity on (I15-AUDIT q1026-gg3 r6)
+      "memory/recent-brief.ts": 1,
+      // record-write.ts new: every read audited, 1 ADMIN-POINT (I15-AUDIT q1026-gg3 r6)
+      "memory/record-write.ts": 1,
+      // retention-v2.ts new: every read audited, 1 ADMIN-POINT (I15-AUDIT q1026-gg3 r6)
+      "memory/retention-v2.ts": 1,
+      // selfheal-1021.ts new: every read audited, 9 ADMIN-POINT (I15-AUDIT q1026-gg3 r6)
+      "memory/selfheal-1021.ts": 9,
+      // send-fence.ts new: every read audited, 2 ADMIN-POINT (I15-AUDIT q1026-gg3 r6)
+      "memory/send-fence.ts": 2,
+      // session-proof.ts new: every read audited, 2 ADMIN-POINT (I15-AUDIT q1026-gg3 r6)
+      "memory/session-proof.ts": 2,
+      // set-aside.ts new: every read audited, 14 ADMIN-POINT (I15-AUDIT q1026-gg3 r6)
+      "memory/set-aside.ts": 14,
     });
     const review = readFileSync(new URL("memory/review.ts", root), "utf8");
     const scopes = review.slice(review.indexOf("function waitingScopes("), review.indexOf("function collect("));
@@ -310,8 +386,10 @@ describe("PIP kind list", () => {
 });
 
 describe("the brief is a PIP kind", () => {
+  noInlineRevokeClose();
   it("renders exactly as before", async () => {
     writeBotIdentity(ticket, brief(), roster);
+    settled();
     const off = await buildMemoryBundle("", access(), emptyBridge, {allowance: LineageAllowance.tool()});
     expect(off.text).toMatch(/- m1 \(owner-authored fictional continuity; not world truth; continuity-brief\) "Moss keeps the harbour log and answers briefly\."/);
     expect(off.continuity).toBeUndefined();
@@ -335,9 +413,11 @@ describe("the brief is a PIP kind", () => {
   it("revokes only the disclosures that carried the old brief", async () => {
     writeBotIdentity(ticket, brief(), roster);
     writeBotIdentity(ticket, brief("Neutral keeps the dock log.", "neutral"), roster);
+    settled();
     const mine = await deliver("moss", "private"), other = await deliver("neutral", "neutral-thread");
     expect(mine.state()).toBe("delivered");
     writeBotIdentity(ticket, brief("Moss keeps the log and answers plainly.", "moss", 1), roster);
+    settled();
     expect(mine.state()).toBe("revoked");
     expect(other.state()).toBe("delivered");
     // the next turn rebuilds with the new text
@@ -446,6 +526,7 @@ describe("continuity settings", () => {
 });
 
 describe("PIP bundle order, prefix and cache", () => {
+  noInlineRevokeClose();
   const cacheRow = () => database().prepare("SELECT intent FROM memory_scope_bindings WHERE id='pip-render:moss'").get() as { intent: string } | undefined;
   function seed(withBrief = true) {
     const ids: Record<string, string> = {};
@@ -460,6 +541,7 @@ describe("PIP bundle order, prefix and cache", () => {
     ids.t1 = writeBotIdentity(ticket, pip("self-trait", "plain", "Prefers plain words."), roster).id;
     ids.o1 = observed("o1", "Answer the weekly summary first.", 9000);
     stamp(ids.relation, 500); stamp(ids.c1, 1000); stamp(ids.c2, 2000); stamp(ids.t1, 3000);
+    settled();
     return ids;
   }
 
@@ -510,6 +592,7 @@ describe("PIP bundle order, prefix and cache", () => {
     expect(rebuilt.text).toBe(first.text);
     writeBotIdentity(ticket, pip("commitment", "third", "Call back on Friday."), roster);
     expect(cacheRow()).toBeUndefined();
+    settled();
     await buildMemoryBundle("", access(), emptyBridge, { allowance: LineageAllowance.tool(), continuity: true });
     expect(cacheRow()).toBeDefined();
     deleteBotIdentity(ticket, { action: "identity-delete", botId: "moss", kind: "commitment", key: "first", expectedVersion: 1 }, roster);
@@ -531,6 +614,7 @@ describe("PIP bundle order, prefix and cache", () => {
     writeBotIdentity(ticket, brief(), roster);
     for (let n = 0; n < 24; n++) { const row = writeBotIdentity(ticket, pip("commitment", `a-${n}`, `Attested ${String(n).padStart(2, "0")} ${"x".repeat(90)}`), roster); stamp(row.id, 10000 + n); }
     const obs = [0, 1, 2].map(n => observed(`r${n}`, `Observed ${n} ${"y".repeat(90)}`, 20000 + n));
+    settled();
     const bundle = await buildMemoryBundle("", access(), emptyBridge, { allowance: LineageAllowance.tool(), continuity: true });
     const mounted = bundle.identity.filter(r => obs.includes(r.id));
     expect(mounted.length).toBeGreaterThanOrEqual(1);
@@ -550,6 +634,7 @@ describe("PIP bundle order, prefix and cache", () => {
   it("cuts a brief that does not fit at a sentence boundary and keeps the receipt valid", async () => {
     const sentences = Array.from({ length: 12 }, (_, n) => `Sentence number ${n} says something plain about the harbour.`).join(" ");
     const row = writeBotIdentity(ticket, brief(sentences.slice(0, 760)), roster);
+    settled();
     const tiny = await buildMemoryBundle("", access(), emptyBridge, { allowance: LineageAllowance.tool(), continuity: true, availableContextTokens: 1200 });
     const brief0 = tiny.identity.find(r => r.id === row.id);
     if (brief0) {
@@ -570,6 +655,7 @@ describe("PIP bundle order, prefix and cache", () => {
 
   it("is byte-identical to today for a bot with Continuity off, whatever PIP rows exist", async () => {
     writeBotIdentity(ticket, brief(), roster);
+    settled();
     const baseline = await buildMemoryBundle("", access(), emptyBridge, {allowance: LineageAllowance.tool()});
     seed(false);
     database().prepare("UPDATE memory_records SET state='archived' WHERE kind='reveal-state'").run();
@@ -594,6 +680,42 @@ describe("PIP bundle order, prefix and cache", () => {
     const room = await buildMemoryBundle("", access("moss", "room-thread"), emptyBridge, { allowance: LineageAllowance.tool(), continuity: true });
     expect(room.identity).toEqual([]);
     expect(room.continuity).toBeUndefined();
+  });
+
+  // MAIN-RULING :35287 (1): since DESIGN-REVOKE-SIMPLE-1026 an identity write, a rewrite over disclosed rows included, commits its revoke
+  // 'done' with no window (revoke-commit.ts commitRevokeIn), so the window is opened on the path that still holds memory rows from a content
+  // reader: a U2 seed still 'seeding' (this build's own drain or an older build's) (lineage-backfill.ts openBulkRevoke "upgrade-seed", not audience-only), which the open
+  // keeps (UPGRADE 6) until the seed drains and activates it (lineage-backfill.ts activateBulkRevoke).
+  it("keeps the owner's own turn its PIP frame while a revoke window is still open, and holds it from any other reader", async () => {
+    writeBotIdentity(ticket, brief(), roster);
+    writeBotIdentity(ticket, pip("commitment", "first", "Send the weekly summary."), roster);
+    settled();
+    const R = seedingU2Window();
+    closeMessageDb(); closeDatabase(); database();
+    expect(String(database().prepare("SELECT state FROM memory_revoke_jobs WHERE revoke_id=?").get(R)!.state)).toBe("seeding");
+    // the real turn: Continuity is on only for the owner's own direct turn, which reads the last settled view (index.ts ownerMayKeepPending)
+    const owner = await buildMemoryBundle("", access(), emptyBridge, { allowance: LineageAllowance.tool(), continuity: true, ownerTurn: true });
+    expect(owner.text).toContain("harbour log");
+    expect(owner.text).toContain("weekly summary");
+    // any other reader fails closed until the window closes, then reads the same rows
+    const other = await buildMemoryBundle("", access(), emptyBridge, { allowance: LineageAllowance.tool(), continuity: true });
+    expect(other.text).not.toContain("weekly summary");
+    expect(other.text).not.toContain("harbour log");
+    expect(Number(database().prepare("SELECT count(*) AS n FROM memory_deny_pending_scope WHERE revoke_id=?").get(R)!.n)).toBe(1);
+    transaction(tx => activateBulkRevoke(tx, R));
+    const after = await buildMemoryBundle("", access(), emptyBridge, { allowance: LineageAllowance.tool(), continuity: true });
+    expect(after.text).toContain("harbour log");
+    expect(after.text).toContain("weekly summary");
+  });
+
+  it("opens no window after a plain identity write: another reader reads the new PIP rows at once", async () => {
+    writeBotIdentity(ticket, brief(), roster);
+    writeBotIdentity(ticket, pip("commitment", "first", "Send the weekly summary."), roster);
+    expect(markerWorkPending(database())).toBe(false);
+    expect(Number(database().prepare("SELECT (SELECT count(*) FROM memory_deny_pending_scope)+(SELECT count(*) FROM memory_deny_pending) AS n").get()!.n)).toBe(0);
+    const other = await buildMemoryBundle("", access(), emptyBridge, { allowance: LineageAllowance.tool(), continuity: true });
+    expect(other.text).toContain("harbour log");
+    expect(other.text).toContain("weekly summary");
   });
 });
 

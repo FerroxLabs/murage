@@ -1,6 +1,6 @@
 import { removeTempDirSync } from "../server/testing/cleanup.ts";
 import { gitFixture } from '../server/testing/git-fixture.mjs';
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -33,11 +33,52 @@ it('all tracked files have one publication owner, gated at entry, and reviewed d
   const report = checkSites();
   expect(report.files).toBeGreaterThan(15000);
   // MAIN 2026-11-11 11:15Z classifies the three vendor sites as assembly.
-  expect(report.hits.map(hit => hit.owner).sort()).toEqual(['browserVendorDraftAssembly', 'browserVendorDraftAssembly', 'browserVendorDraftAssembly', 'generateReleaseNotes', 'probeReleaseToken', 'probeReleaseToken', 'publishDraft', 'setReleaseBody', 'setReleaseBody', 'uploadDraft', 'uploadDraft']);
+  // pinLatest x2 and promoteRingRelease are the ring writers (rings option A, a678d13273c); see the job reconciliation below.
+  expect(report.hits.map(hit => hit.owner).sort()).toEqual(['browserVendorDraftAssembly', 'browserVendorDraftAssembly', 'browserVendorDraftAssembly', 'generateReleaseNotes', 'pinLatest', 'pinLatest', 'probeReleaseToken', 'probeReleaseToken', 'promoteRingRelease', 'publishDraft', 'setReleaseBody', 'setReleaseBody', 'uploadDraft', 'uploadDraft']);
   const assembly = report.hits.filter(hit => hit.classification === 'assembly');
   expect(assembly).toHaveLength(3);
   expect(assembly.every(hit => hit.file === BROWSER_ASSEMBLY_WORKFLOW && hit.reason === DRAFT_ASSEMBLY_REASON)).toBe(true);
   console.log('RELEASE_AUDIT', JSON.stringify(report));
+}, process.platform === 'win32' ? Math.max(60_000, 150_000) : 60_000);
+
+// PUBLISH LOCK (SEAN-YES 12-15, MAIN-RULING :31443): every owner in the inventory above, reconciled against the jobs
+// that reach it. Owner of this table: q1026-publock; owner of the approval environment itself: MAIN.
+// guard commands = the release-guard.mjs dispatch branches that call the owner; jobs = every workflow job running one.
+const OWNER_JOBS = {
+  publishDraft: {commands: ['publish-prepared', 'publish'], jobs: ['release.yml:publish']},
+  uploadDraft: {commands: ['upload-prepared', 'upload'], jobs: ['release.yml:assemble']},
+  generateReleaseNotes: {commands: ['notes-file', 'notes'], jobs: ['release.yml:assemble']},
+  probeReleaseToken: {commands: ['probe-prepared', 'probe'], jobs: ['release.yml:assemble']},
+  setReleaseBody: {commands: ['body'], jobs: []},
+  // Ring writers: pin-latest and the promote-all flip only through ring-op (ring-publish-internal fixes op=publish-internal).
+  pinLatest: {commands: ['ring-op'], jobs: ['release.yml:assemble']},
+  promoteRingRelease: {commands: ['ring-op'], jobs: ['release.yml:assemble']},
+  browserVendorDraftAssembly: {commands: [], jobs: []},
+};
+it('the publication owner inventory reconciles with the split jobs: publishDraft runs only behind the publish environment', () => {
+  const report = checkSites();
+  expect([...new Set(report.hits.map(hit => hit.owner))].sort()).toEqual(Object.keys(OWNER_JOBS).sort());
+  const guard = read('scripts/release-guard.mjs');
+  const running = new Map();
+  for (const name of readdirSync(new URL('.github/workflows/', root)).filter(name => /\.ya?ml$/.test(name))) {
+    for (const [id, job] of Object.entries(parse(read(`.github/workflows/${name}`))?.jobs ?? {})) {
+      for (const step of job.steps ?? []) {
+        for (const match of String(step.run ?? '').matchAll(/node scripts\/release-guard\.mjs ([a-z-]+)/g)) {
+          if (!running.has(match[1])) running.set(match[1], new Set());
+          running.get(match[1]).add(`${name}:${id}`);
+        }
+      }
+    }
+  }
+  const jobs = parse(read('.github/workflows/release.yml')).jobs;
+  for (const [owner, row] of Object.entries(OWNER_JOBS)) {
+    for (const command of row.commands) expect(guard, `${owner} ${command}`).toContain(`command === "${command}"`);
+    const reached = [...new Set(row.commands.flatMap(command => [...(running.get(command) ?? [])]))].sort();
+    expect(reached, owner).toEqual(row.jobs);
+  }
+  // The publication itself: every job that can reach publishDraft waits for the approval environment.
+  const publishers = [...new Set(OWNER_JOBS.publishDraft.commands.flatMap(command => [...(running.get(command) ?? [])]))];
+  expect(publishers.map(key => [key, jobs[key.split(':')[1]]?.environment]), 'publishDraft jobs').toEqual([['release.yml:publish', 'publish']]);
 }, process.platform === 'win32' ? Math.max(60_000, 150_000) : 60_000);
 
 it('vendor upload without its isDraft refusal loses assembly classification', () => {
@@ -244,7 +285,7 @@ it('structural mutant: removing the upload entry check goes RED', () => {
 function pendingPinFixture() {
   const dir = mkdtempSync(join(tmpdir(), 'signal-release-refusal-')); temporary.push(dir);
   mkdirSync(join(dir, 'scripts')); mkdirSync(join(dir, 'ci'));
-  for (const file of ['release-guard.mjs', 'signal-release-prerequisites.mjs', 'signal-gate-report.mjs']) {
+  for (const file of ['release-guard.mjs', 'release-ci-gate.mjs', 'signal-release-prerequisites.mjs', 'signal-gate-report.mjs']) {
     copyFileSync(new URL(`scripts/${file}`, root), join(dir, 'scripts', file));
   }
   mkdirSync(join(dir, 'server/testing'), { recursive: true });
@@ -300,10 +341,13 @@ it('both workflows require the shared CLI; the release guard bootstraps dependen
       const assemble = jobs.assemble.steps;
       const install = assemble.findIndex(step => step.run === 'node scripts/release-guard.mjs bootstrap');
       expect(install).toBeGreaterThan(-1);
-      for (const command of ['upload-prepared', 'publish-prepared']) {
-        const at = assemble.findIndex(step => step.run?.includes(`node scripts/release-guard.mjs ${command}`));
-        expect(at).toBeGreaterThan(install);
-      }
+      const upload = assemble.findIndex(step => step.run?.includes('node scripts/release-guard.mjs upload-prepared'));
+      expect(upload).toBeGreaterThan(install);
+      // publish-prepared moved to the approval-gated `publish` job, which bootstraps the same pinned guard first.
+      expect(jobs.publish.needs).toContain('assemble');
+      const publish = jobs.publish.steps;
+      expect(publish.findIndex(step => step.run?.includes('node scripts/release-guard.mjs publish-prepared')))
+        .toBeGreaterThan(publish.findIndex(step => step.run === 'node scripts/release-guard.mjs bootstrap'));
     }
   }
   expect(read('scripts/signal-release-check.mjs')).toMatch(/assertSignalReleaseReady\(\)/);

@@ -179,6 +179,16 @@ export function deriveSetupBackup(sources: SetupBackupSources = defaultSetupBack
   return reading;
 }
 
+/** The same reading as deriveSetupBackup, WITHOUT its repairs: it writes nothing (H68 asks whether the first run is
+ *  finished from outside it, and must leave the first run's records as they are). */
+export function peekSetupBackup(sources: SetupBackupSources = defaultSetupBackupSources()): SetupBackupReading | null {
+  const own = readSetupBackupRecord(sources.dataDir);
+  const facts = hostFacts(sources.controlDirectory);
+  const kept = own.kind === "record" ? own.record : null;
+  const owed = own.kind === "unreadable" || Boolean(kept?.owed) || (own.kind === "missing" && checklistOwed(sources));
+  return facts?.receiptCurrent ? "verified" : kept?.ending === "off" || facts?.off ? "off" : owed ? "pending" : null;
+}
+
 /** POST /api/setup/backup: asks for the derivation to run now. */
 export function setupBackupRequest(body: unknown, sources: SetupBackupSources = defaultSetupBackupSources()): { status: number; body: Record<string, unknown> } {
   const input = setupBackupRequestSchema.safeParse(body ?? {});

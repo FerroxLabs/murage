@@ -68,7 +68,7 @@ it("a lookup by another turn's capability is not noted on this dispatch", async 
   expect(database().prepare("SELECT count(*) n FROM memory_disclosures").get()?.n).toBe(1);
 });
 
-it("Astra r1 #6: a reply built from the working context rests on the replies it quotes", async () => {
+it("Astra r1 #6: a reply built from the working context is shown after the quoted reply is forgotten, and the quoted reply is withheld (S1)", async () => {
   appendMessage("older", { id: "r-old", role: "bot", kind: "text", text: "Shipped the Acme order.", at: 1 } as Message);
   const turn = access();
   const receipt = new MemoryDispatchReceipt(await buildMemoryBundle("", turn, empty, {allowance: LineageAllowance.tool()}), turn, "engine");
@@ -85,7 +85,10 @@ it("Astra r1 #6: a reply built from the working context rests on the replies it 
   } finally { closeTurnLineage(turnLineage); }
   expect(capturedMessageWithheld(LineageAllowance.tool(1_000_000_000), "chat", "reply-2")).toBe(false);
   forgetMemory(ownerMemoryTicket(), { kind: "source", id: "message:older:r-old" });
-  expect(capturedMessageWithheld(LineageAllowance.tool(1_000_000_000), "chat", "reply-2")).toBe(true);
+  // P1: the forgotten line is withheld in its own chat
+  expect(capturedMessageWithheld(LineageAllowance.tool(1_000_000_000), "older", "r-old")).toBe(true);
+  // S1 (DESIGN-REVOKE-SIMPLE-1026 NOT PROMISED :30-32, MAIN-RULING :19852): reply-2 quotes r-old only through a cross-chat carry: shown
+  expect(capturedMessageWithheld(LineageAllowance.tool(1_000_000_000), "chat", "reply-2")).toBe(false);
 });
 
 it("sources noted before acceptance (a room turn's working context) are delivered with the frame", async () => {

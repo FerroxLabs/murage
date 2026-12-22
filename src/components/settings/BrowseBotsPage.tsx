@@ -7,6 +7,7 @@ import { useState } from "react";
 import { BotAvatar, type BotAvatarProps } from "../Avatar";
 import { sw } from "@/lib/settings-words";
 import { BOT_ROLE_TITLE, botRole } from "@/lib/bot-role";
+import { useStoreIfAny } from "@/state/store";
 import { browsableBots } from "@/lib/settings-shell-bots";
 
 type Row = BotAvatarProps["bot"] & { id: string; name: string; hidden?: boolean; section?: string; chiefOfStaff?: boolean; chiefScope?: "workspace"; individual?: boolean };
@@ -20,6 +21,8 @@ export function filterBotRows<T extends { name: string }>(bots: readonly T[], qu
 export function BrowseBotsPage({ bots, openId, onOpen }: { bots: readonly Row[]; openId?: string | null; onOpen: (id: string) => void }) {
   const [query, setQuery] = useState("");
   const all = browsableBots(bots, openId);
+  // H105: no "No bots yet" until the roster has answered once; outside a store the list is what was passed
+  const rosterLoaded = useStoreIfAny()?.state.hydrated ?? true;
   const rows = filterBotRows(all, query);
   return (
     <div data-settings-browse-bots className="flex flex-col gap-3">
@@ -30,7 +33,7 @@ export function BrowseBotsPage({ bots, openId, onOpen }: { bots: readonly Row[];
         aria-label={sw("settings.browse.filter")}
         className="min-h-9 w-full rounded-lg bg-control/70 px-3 text-[13px] text-ink placeholder:text-ink-secondary focus:outline-none focus-visible:ring-2 focus-visible:ring-focus max-md:min-h-11"
       />
-      {all.length === 0 ? <p className="text-[13px] text-ink-secondary">{sw("settings.browse.noBots")}</p> : rows.length === 0 ? <p role="status" className="text-[13px] text-ink-secondary">{sw("settings.browse.none")}</p> : (
+      {all.length === 0 ? (rosterLoaded && <p className="text-[13px] text-ink-secondary">{sw("settings.browse.noBots")}</p>) : rows.length === 0 ? <p role="status" className="text-[13px] text-ink-secondary">{sw("settings.browse.none")}</p> : (
         <ul className="flex flex-col gap-1.5">
           {rows.map((bot) => (
             <li key={bot.id} data-settings-browse-row={bot.id} className="flex items-center gap-3 rounded-xl bg-card px-3 py-2">

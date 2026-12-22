@@ -2,7 +2,7 @@
 import { createElement as h } from 'react';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { cleanup, installDOMHarness, mount, settle } from '../testing/dom-harness';
-import { MessagesList } from './ChatView';
+import { ErrorBanner, MessagesList } from './ChatView';
 import { Transcript } from './GroupView';
 import { CallEngineLimits } from './EngineLimitRow';
 import { BotSettingsPane } from './BotSettingsPane';
@@ -56,5 +56,35 @@ it('T2-call retains limitation notes across call transcript reloads', () => {
     const app = mount(h(CallEngineLimits, { messages: JSON.parse(JSON.stringify(rows)), room }));
     expect(document.querySelector('[data-testid="engine-limit-note"]')?.textContent).toBe(room ? 'Nova: ' + copy : copy);
     expect(document.body.textContent).not.toContain('ordinary fixture step'); app.unmount();
+  }
+});
+
+
+it.each([false, true])('SR11c shows the localized stuck-chat sentence through the transcript (room=%s)', async room => {
+  const { setLocale } = await import('../lib/i18n');
+  await setLocale('de');
+  try {
+    const messages = [{ ...rows[1], tool: { name: 'error: The engine did not confirm it stopped, so this chat stays busy until it does. You can continue in a new chat. If anything else has to wait for this chat, restart Murage.', ok: false } }];
+    const common: any = { messages, transcript: messages, onReply: vi.fn(), scrollRef: { current: null }, followRef: { current: false }, follow: false };
+    mount(room ? h(Transcript, { ...common, group: { id: 'room', threadId: 'thread' }, members: [bot] }) : h(MessagesList, { ...common, bot, editingId: null, editDrafts: {}, canRetryLast: false }));
+    await settle();
+    const alert = document.querySelector(room ? '[data-testid="murage-row"]' : 'section[role="alert"]');
+    expect(alert?.querySelector('p')?.textContent).toBe('Die Engine hat ihren Stopp noch nicht bestätigt. Dieser Chat bleibt bis dahin belegt. Du kannst in einem neuen Chat weitermachen. Wenn etwas anderes auf diesen Chat warten muss, starte Murage neu.');
+  } finally {
+    await setLocale('en');
+  }
+});
+
+it.each([
+  ['The engine did not confirm it stopped, so this chat stays busy until it does. You can continue in a new chat. If anything else has to wait for this chat, restart Murage.', 'Die Engine hat ihren Stopp noch nicht bestätigt. Dieser Chat bleibt bis dahin belegt. Du kannst in einem neuen Chat weitermachen. Wenn etwas anderes auf diesen Chat warten muss, starte Murage neu.'],
+  ['An engine that used this project folder has not finished closing, so the files were not restored. Restart Murage, then restore them.', 'Eine Engine, die diesen Projektordner verwendet hat, wird noch geschlossen. Die Dateien wurden nicht wiederhergestellt. Starte Murage neu und stell die Dateien dann wieder her.'],
+])('SR11c localizes the Stop and restore errors shown outside the transcript', async (message, sentence) => {
+  const { setLocale } = await import('../lib/i18n');
+  await setLocale('de');
+  try {
+    mount(h(ErrorBanner, { message, onDismiss: vi.fn() }));
+    expect(document.querySelector('[role="alert"] span')?.textContent).toBe(sentence);
+  } finally {
+    await setLocale('en');
   }
 });

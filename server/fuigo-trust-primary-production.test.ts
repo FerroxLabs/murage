@@ -6,30 +6,38 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ensureDirs, NATIVE_DIR } from './config.ts';
+import { EVENTS_DIR, NATIVE_DIR } from './config.ts';
 import type { FolderTrustTurnInput, ProviderInstance, SendTurnInput } from './contracts.ts';
 import * as delivery from './drivers/acp/approval-delivery.ts';
 import { FuigoAgentDriver } from './drivers/acp/fuigo.ts';
 import { FolderTrustStore } from './folder-trust.ts';
 import * as seeds from './folder-trust-seed.ts';
-import { writeFuigoSeed } from './folder-trust-seed.ts';
+import { writeFuigoSeedDurable } from './folder-trust-seed.ts';
 import * as activity from './folder-trust-activity.ts';
 import * as procs from './procs.ts';
 import * as wipeGuard from './drivers/murage-exec-wipe.ts';
 import { resetIsolationCache } from './drivers/isolation-cache.ts';
+import { nodeLinkIo } from './drivers/shared-login-link.ts';
 import { recordEvents, type EventRecorder } from './testing/events.ts';
 import { removeTempDir } from './testing/cleanup.ts';
-import { trustOriginNow } from './decision/trust-origin.ts';
+import { folderTrustOwner, trustOriginNow } from './decision/trust-origin.ts';
 
 useOutsideStoreFixture();
 let lastRun: { timeline: string[]; activity: Array<{ kind: unknown; observation: unknown; reason: unknown }> } = { timeline: [], activity: [] };
+// C02 store-moved (MAIN-RULING :20903): how many times the driver called the turn's folderTrustRebuild
+let rebuildCalls = 0;
 type AuthorityCut = 'before-seed' | 'after-seed' | 'before-spawn' | 'during-hold' | 'before-prompt';
+// C02 (MAIN-RULING :20808): a change at these cuts lands between setup and start, so the turn retries once and completes
+const PRE_SPAWN_CUTS: readonly AuthorityCut[] = ['before-seed', 'after-seed'];
 const cli = join(dirname(fileURLToPath(import.meta.url)), 'testing/fake-acp-cli.ts');
 let root: string, cwd: string, home: string, log: string, dump: string;
 let instance: ProviderInstance | undefined, recorder: EventRecorder;
 let authority: ReturnType<typeof decisionFixture> | undefined;
 beforeEach(() => {
-  ensureDirs(); resetIsolationCache(); chmodSync(cli, 0o755);
+  // The data folders, never ensureDirs() per test: on Windows it keeps the data folder's identity for the life of the process
+  // (windows-private-directory.ts:181-183) while decision/fixture.ts makes a new one per test, so rows stopped in setup with
+  // 'Private directory changed' (Windows run on e67c91ea0e, WINRUN q1026-winfuigolink.done LEG B; same fix as q1026-delegfail 3eb4517924).
+  for (const dir of [EVENTS_DIR, NATIVE_DIR]) mkdirSync(dir, { recursive: true }); resetIsolationCache(); if (process.platform !== 'win32') chmodSync(cli, 0o755);
   root = realpathSync(mkdtempSync(join(tmpdir(), 'trust-primary-')));
   cwd = join(root, 'workspace'); home = join(root, 'home'); log = join(root, 'wire.jsonl'); dump = join(root, 'dump.json');
   mkdirSync(cwd); mkdirSync(join(home, '.fuigo'), { recursive: true });
@@ -38,7 +46,7 @@ beforeEach(() => {
 });
 afterEach(async () => { authority?.dispose(); authority = undefined; vi.restoreAllMocks(); delete process.env.MURAGE_ACP_POOL; recorder?.stop(); await instance?.dispose(); instance = undefined; await removeTempDir(root); });
 
-async function run(options: { model?: string; cause?: string; version?: string; scoped?: boolean; ownGrant?: boolean; routed?: boolean; transport?: 'delay' | 'error' | 'stop' | 'authority-change'; drop?: AuthorityCut; command?: string; slowStart?: boolean; localModel?: boolean; askedScope?: string; sourced?: boolean } = {}) {
+async function run(options: { model?: string; cause?: string; version?: string; scoped?: boolean; ownGrant?: boolean; routed?: boolean; transport?: 'delay' | 'error' | 'stop' | 'authority-change'; drop?: AuthorityCut; dropEvery?: boolean; savedStore?: 'still' | 'moves'; rebuild?: 'trust' | 'reject' | 'none'; command?: string; slowStart?: boolean; localModel?: boolean; askedScope?: string; sourced?: boolean; login?: 'no-symlink' | 'symlink'; ownerAuthPath?: string; refresh?: string } = {}) {
   authority = decisionFixture();
   const timeline: string[] = [];
   let revision = 'fixture-revision';
@@ -46,8 +54,13 @@ async function run(options: { model?: string; cause?: string; version?: string; 
   const originalWrite = delivery.writeAcpResponse;
   // W-T07: the owner's authority changes at exactly one cut; every later read sees the replacement revision
   const activityRows: Array<{ kind: unknown; observation: unknown; reason: unknown }> = [];
-  const drop = (at: AuthorityCut) => { if (options.drop === at) { timeline.push(`drop:${at}`); revision = 'replacement-revision'; } };
+  // dropEvery: the authority moves again at every pass through the cut (a folder that keeps changing)
+  let drops = 0;
+  // savedStore: the gate carries the server's saved-folder snapshot; 'moves' saves a new choice at the cut (the store revision moves with it)
+  let storeRevision = 'store-revision-1';
+  const drop = (at: AuthorityCut) => { if (options.drop === at) { timeline.push(`drop:${at}`); revision = options.dropEvery ? `replacement-revision-${++drops}` : 'replacement-revision'; if (options.savedStore === 'moves') storeRevision = 'store-revision-2'; } };
   lastRun = { timeline, activity: activityRows };
+  rebuildCalls = 0;
   const record = activity.recordActivity;
   vi.spyOn(activity, 'recordActivity').mockImplementation((...args) => {
     const recorded = record(...args);
@@ -99,12 +112,19 @@ async function run(options: { model?: string; cause?: string; version?: string; 
   const storeFile = join(root, 'saved-folders.json');
   const saved = new FolderTrustStore(storeFile);
   saved.remember(cwd, cause === 'decline' ? 'reject' : 'trust', cause === 'decline' ? 'card' : 'picker');
+  // Q3 re-base (DECISIONS.md R1): the descendant's saved no lives in the real store, where the production gate's snapshot reads it
+  if (cause === 'descendant-decline') saved.remember(join(cwd, 'declined-child'), 'reject', 'card', { key: join(cwd, 'declined-child') });
   const savedBefore = readFileSync(storeFile, 'utf8');
-  expect(writeFuigoSeed(join(home, '.fuigo'), ownGrant ? `[folders.${JSON.stringify(cwd)}]\ntrusted = true\nconsent = 2\n` : '')).toBe(true);
+  // A published seed is enough for the fixture: on Windows the suite's engine-exclusion stub has no write-through move, so the seed
+  // reads "uncertain" there, never "synced" (WINRUN r7 :23079 LEG B, setup defect).
+  expect(writeFuigoSeedDurable(join(home, '.fuigo'), ownGrant ? `[folders.${JSON.stringify(cwd)}]\ntrusted = true\nconsent = 2\n` : ''), 'the owner Fuigo seed is written (fixture setup)').not.toBe('failed');
+  // C01: 'no-symlink' = a Windows account with Developer Mode off: no symlink of any kind can be made
+  if (options.login === 'no-symlink') vi.spyOn(nodeLinkIo, 'symlinkSync').mockImplementation(() => { throw Object.assign(new Error('fixture: symlink privilege not held'), { code: 'EPERM' }); });
   const before = existsSync(join(home, '.fuigo/trusted_folders.toml')) ? readFileSync(join(home, '.fuigo/trusted_folders.toml'), 'utf8') : null;
   instance = await FuigoAgentDriver.create({ instanceId: 'trust-fixture', displayName: 'Fuigo', enabled: true,
     environment: { HOME: home, FUIGO_HOME: join(home, '.fuigo'), FAKE_ACP_MODE: 'folder-trust', FAKE_ACP_TRUST_V: scoped ? '2' : '', FAKE_ACP_VERSION: `fuigo ${version}`,
       FAKE_ACP_RPC_LOG: join(root, 'rpc.jsonl'), FAKE_ACP_MCP_READY: '1', ...(options.askedScope ? { FAKE_ACP_TRUST_SCOPE: options.askedScope } : {}), ...(options.slowStart ? { FAKE_ACP_INIT_DELAY_MS: '2500', FAKE_ACP_TRUST_DELAY_MS: '300' } : {}), FAKE_ACP_TRUST_LOG: log, FAKE_ACP_DUMP: dump,
+      ...(options.login ? { FAKE_ACP_FUIGO_LOGIN: '1' } : {}), ...(options.refresh ? { FAKE_ACP_FUIGO_LOGIN_REFRESH: options.refresh } : {}), ...(options.ownerAuthPath ? { FUIGO_AUTH_PATH: options.ownerAuthPath } : {}),
       ...(cause === 'unpicked-request' ? { FAKE_ACP_TRUST_WORKSPACE: join(root, 'another-folder') } : {}),
       ...(options.command ? { FAKE_ACP_TRUST_THEN_COMMAND: options.command } : {}) },
     config: { cli, fullAuto: false } });
@@ -127,12 +147,29 @@ async function run(options: { model?: string; cause?: string; version?: string; 
     ...(cause === 'unpicked' ? { noCardPickKeys: [] } : {}),
     ...(ownGrant ? { upstreamTrusted: true } : {}),
     ...(cause === 'saved-trust' ? { decision: 'trust', fromRecord: true, trustKeys: [cwd] } : {}),
+    ...(options.savedStore ? {
+      snapshot: { revision: 'store-revision-1', declines: () => [], hasDescendantDecline: () => false, rejectFor: () => null, seedComplete: true, rejectCount: 0, seed: { trustKeys: [], rejects: [] } },
+      sourceNow: () => ({ picked: true, readable: true, declined: false, seedComplete: true, revision: `source-${storeRevision}`, storeRevision }),
+    } : {}),
     ...(options.sourced ? { sourceNow: () => ({ picked: true, readable: true, declined: false, seedComplete: true, revision: 'fixture-source-revision' }) } : {}),
   } as FolderTrustTurnInput;
+  // Q3 re-base (DECISIONS.md R1): production gates always carry the saved-store snapshot and a live source answer
+  // (index.ts folderTrustForTurn: snapshot = folderTrust.snapshot(), sourceNow = the store and engine trust file as they are now).
+  // A gate without them is refused outright ("a gate that cannot say is a no"), so the fixture gives every gate the real store's.
+  gate.snapshot ??= saved.snapshot();
+  gate.sourceNow ??= () => ({ picked: gate.noCardPickKeys?.includes(cwd) === true, readable: gate.upstreamReadable === true, declined: gate.upstreamDeclined === true,
+    seedComplete: gate.seedComplete === true, revision: `fixture-source-${saved.snapshot().revision}`, storeRevision: saved.snapshot().revision });
   const snapshot = JSON.stringify(gate);
+  // rebuild: the server's builder answers from the store as it is now, the owner's choice saved at the cut included ('none' = no gate)
+  const folderTrustRebuild = async () => {
+    rebuildCalls++;
+    if (options.rebuild === 'none') return undefined;
+    const choice = options.rebuild === 'reject' ? { decision: 'reject', rejects: [{ key: cwd, folder: cwd }], trustKeys: [] } : { decision: 'trust', trustKeys: [cwd] };
+    return { folderTrust: { ...gate, ...choice, fromRecord: true, snapshot: { ...gate.snapshot!, revision: storeRevision } } as FolderTrustTurnInput };
+  };
   const input = { warmIdentity: { botId: 'b', audience: 'owner' }, threadId: 'trust-fixture-thread', text: 'go', cwd, stopLine: true, noLimits: ['actor-filtered-level', 'unavailable-provenance'].includes(cause) ? undefined : true,
-    folderTrust: gate, ...(options.model ? { model: options.model } : {}), ...(options.localModel ? { model: 'omlx::fixture-model' } : {}),
-    folderTrustAuthorityNow: () => ['missing-proof', 'unavailable-provenance'].includes(cause) ? null : ({ generation: 'fixture-generation', level: 'unlimited', owner: !['actor-filtered-level'].includes(cause) && (o => o.kind !== 'ineligible' && o.noLimits)(trustOriginNow({ threadId: 'trust-fixture-thread', generation: 'fixture-generation', botId: 'b' })), revision }),
+    folderTrust: gate, ...(options.rebuild ? { folderTrustRebuild } : {}), ...(options.model ? { model: options.model } : {}), ...(options.localModel ? { model: 'omlx::fixture-model' } : {}),
+    folderTrustAuthorityNow: () => ['missing-proof', 'unavailable-provenance'].includes(cause) ? null : ({ generation: 'fixture-generation', level: 'unlimited', owner: !['actor-filtered-level'].includes(cause) && folderTrustOwner(trustOriginNow({ threadId: 'trust-fixture-thread', generation: 'fixture-generation', botId: 'b' })), revision }),
     ...(routed ? { model: 'fixture-model', providerRoute: { connectionId: 'fixture-route', preset: 'openai', protocol: 'openai', baseUrl: 'http://127.0.0.1:49999/v1', apiKey: 'fixture-provider-key', model: 'fixture-model', revision: 'fixture-revision' } } : {}),
   } as SendTurnInput;
   const { turnId } = await instance.adapter.sendTurn(input);
@@ -142,7 +179,7 @@ async function run(options: { model?: string; cause?: string; version?: string; 
     expect(timeline, 'a failed configuration reply cannot release the first prompt').not.toContain('prompt');
     expect(recorder.events.filter(e => e.type === 'turn.completed' && e.turnId === turnId)).toHaveLength(1);
   }
-  expect(await recorder.until(e => e.type === 'turn.completed' && e.turnId === turnId)).toMatchObject({ ok: !['error', 'authority-change'].includes(options.transport ?? '') && !options.drop });
+  expect(await recorder.until(e => e.type === 'turn.completed' && e.turnId === turnId)).toMatchObject({ ok: !['error', 'authority-change'].includes(options.transport ?? '') && !(options.drop && !PRE_SPAWN_CUTS.includes(options.drop)) });
   stopAnswering?.();
   const wire = JSON.parse(readFileSync(dump, 'utf8'));
   const events = existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
@@ -214,11 +251,17 @@ describe('F02/F03 real ACP spawn, seed, wire and prompt', () => {
 // These witnesses use the production ACP driver, a real saved store and a real seed write.
 // W-T07: an automatic launch has no seed file (its private home is the seed), so cuts 1 and 2 bracket that home's build.
 it.each(['before-seed', 'after-seed', 'before-spawn', 'during-hold', 'before-prompt'] as const)('authority-drop-retires-grant (W-T07 cut %s)', async cut => {
-  if (cut === 'before-seed' || cut === 'after-seed') {
-    // the launch fence refuses the turn before any engine exists
-    await expect(run({ drop: cut })).rejects.toThrow('Folder settings changed. Send your message again.');
-    expect(lastRun.timeline, 'no spawn, no reply, no session/prompt after authority drop').toEqual([`drop:${cut}`]);
-    expect(lastRun.activity, 'nothing is recorded as sent').toEqual([]);
+  if (PRE_SPAWN_CUTS.includes(cut)) {
+    // C02 (MAIN-RULING :20808, replaces the bounce this row asserted before): the launch fence still refuses the first attempt
+    // before any engine exists, and the turn then sets up once more under the replacement authority by itself, never asking
+    // the owner to send again.
+    const result = await run({ drop: cut }).catch((error: Error) => ({ bounced: error.message }));
+    expect(result, 'a folder change between setup and start never bounces to the owner').not.toHaveProperty('bounced');
+    const { timeline } = result as Awaited<ReturnType<typeof run>>;
+    expect(timeline.filter(step => step === `drop:${cut}`), 'the first attempt was cut, then the turn set up once more').toHaveLength(2);
+    expect(timeline.filter(step => step === 'spawn'), 'one engine').toHaveLength(1);
+    expect(timeline.indexOf('spawn'), 'the engine starts only after the last cut').toBeGreaterThan(timeline.lastIndexOf(`drop:${cut}`));
+    expect(timeline.filter(step => step === 'prompt'), 'the message is sent exactly once').toHaveLength(1);
     return;
   }
   const result = await run({ drop: cut });
@@ -229,6 +272,46 @@ it.each(['before-seed', 'after-seed', 'before-spawn', 'during-hold', 'before-pro
   if (cut === 'before-spawn' || cut === 'during-hold') expect(result.timeline, 'no physical trust reply after authority drop').not.toContain('reply-written');
   // decided after the drop, the reply is refused at its own write fence: the engine hears no grant and nothing is recorded as sent
   if (cut === 'before-spawn') { expect(result.replies).toEqual([]); expect(result.activity).toEqual([]); }
+});
+it('C02 retry is once (MAIN-RULING :20808): a folder that changes again during the retry is reported, never retried in a loop', async () => {
+  await expect(run({ drop: 'before-seed', dropEvery: true })).rejects.toThrow('Folder settings changed. Send your message again.');
+  expect(lastRun.timeline, 'two attempts, each cut before any engine: no spawn, no reply, no prompt').toEqual(['drop:before-seed', 'drop:before-seed']);
+  expect(lastRun.activity, 'nothing is recorded as sent').toEqual([]);
+});
+it.each(['still', 'moves'] as const)('C02 retry reads no stale saved choice (MAIN-RULING :20808): saved-folder store %s between setup and start', async savedStore => {
+  if (savedStore === 'moves') {
+    // no folderTrustRebuild on the turn: a choice saved between setup and start is not in the gate the server built, so it is reported as before
+    await expect(run({ drop: 'before-seed', savedStore })).rejects.toThrow('Folder settings changed. Send your message again.');
+    expect(lastRun.timeline, 'no retry on a stale saved snapshot: one attempt, no engine').toEqual(['drop:before-seed']);
+    return;
+  }
+  const result = await run({ drop: 'before-seed', savedStore }).catch((error: Error) => ({ bounced: error.message }));
+  expect(result, 'only the authority moved: the saved snapshot is current, so the turn retries').not.toHaveProperty('bounced');
+  expect((result as Awaited<ReturnType<typeof run>>).timeline.filter(step => step === 'spawn')).toHaveLength(1);
+});
+// C02 store-moved (MAIN-RULING :20903): the owner saves a folder choice between setup and start. The one retry runs on the gate
+// the server's builder rebuilds from the store as it is now (folderTrustRebuild), never on the gate frozen before the save.
+it.each(['trust', 'reject'] as const)('C02 store moved, owner saved %s in the window: the turn runs once on the rebuilt gate, never bounces', async rebuild => {
+  const result = await run({ drop: 'before-seed', savedStore: 'moves', rebuild }).catch((error: Error) => ({ bounced: error.message }));
+  expect(result, 'a choice saved between setup and start never bounces to the owner').not.toHaveProperty('bounced');
+  const done = result as Awaited<ReturnType<typeof run>>;
+  expect(rebuildCalls, 'the server builder is asked once, for the one retry').toBe(1);
+  expect(done.timeline.filter(step => step === 'spawn'), 'one engine').toHaveLength(1);
+  expect(done.timeline.filter(step => step === 'prompt'), 'the message is sent exactly once').toHaveLength(1);
+  if (rebuild === 'reject') {
+    // Don't trust saved in the window: the retry never starts trusted (the declined outcome)
+    expect(done.replies, 'the saved Don\'t trust wins on the retry').toEqual([{ outcome: 'reject' }]);
+    expect(done.wire.argv).not.toContain('--trust');
+    expect(done.text).not.toContain('AUTHORIZED_CONFIGURATION_MARKER');
+  } else {
+    expect(done.replies).toEqual([{ outcome: 'trust', scope: 'configAndCommands', duration: 'process' }]);
+    expect(done.text).toContain('AUTHORIZED_CONFIGURATION_MARKER');
+  }
+});
+it('C02 store moved, the builder has no gate: reported as before, no retry', async () => {
+  await expect(run({ drop: 'before-seed', savedStore: 'moves', rebuild: 'none' })).rejects.toThrow('Folder settings changed. Send your message again.');
+  expect(rebuildCalls).toBe(1);
+  expect(lastRun.timeline, 'one attempt, no engine').toEqual(['drop:before-seed']);
 });
 it('authority-unavailable-reason (W-T07, M-T30): a failed authority lookup is withheld with that reason, never as a saved no', async () => {
   const result = await run({ cause: 'missing-proof' });
@@ -283,7 +366,7 @@ it('picked-owner-process-trust-before-first-prompt (W-T06 control, real provenan
   vi.spyOn(wipeGuard, 'wipeGuardTurnEnvironment').mockImplementation(o => guardEnvironment({ ...o,
     start: async () => ({ file: join(root, 'fixture-wipe-guard'), end: async () => {} }) }));
   const isolated = seeds.isolatedFuigoConfigurationHome({ sourceHome: join(home, '.fuigo') });
-  vi.spyOn(seeds, 'isolatedFuigoConfigurationHome').mockReturnValue({ home: isolated.home, release() {} });
+  vi.spyOn(seeds, 'isolatedFuigoConfigurationHome').mockReturnValue({ home: isolated.home, release() {}, login: isolated.login });
   try {
     const result = await run({ model: 'fake-acp-model' });
     const next = await instance!.adapter.sendTurn({ ...result.input, resumeCursor: 'fake-acp-session' });
@@ -311,4 +394,52 @@ it.each(['decline', 'actor-filtered-level'])('rejected-route-never-reuses-grante
   expect(result.wire.env.FUIGO_HOME).not.toBe(join(home, '.fuigo'));
   expect(result.replies).toEqual([{ outcome: 'reject' }]);
   expect(result.text).not.toContain('AUTHORIZED_CONFIGURATION_MARKER');
+});
+
+// C01 (ledger C01, MAIN-RULING :20903 (A), :22591): a Fuigo bot's automatic turn on a normal Windows account. The private
+// home holds no link to the owner's login; the engine reads the owner's own auth.json through FUIGO_AUTH_PATH. The fake
+// engine reads its login as Fuigo 1.0.50 does (FAKE_ACP_FUIGO_LOGIN): no readable login = session/new refused.
+describe('C01 Fuigo login without the symlink privilege (real driver sendTurn)', () => {
+  // The customer's failure is the turn refusing to start (no symlink privilege): it is asserted, never left as a throw.
+  const started = async (options: Parameters<typeof run>[0]) => {
+    const outcome = await run(options).then(result => ({ result, refused: undefined }), (error: Error) => ({ result: undefined, refused: `${error.name}: ${error.message} @ ${error.stack?.match(/[\w./\\-]+\.test\.ts:\d+/)?.[0] ?? 'no test frame'}` }));
+    expect(outcome.refused, 'the Fuigo turn starts on an account that may not make symlinks').toBeUndefined();
+    return outcome.result!;
+  };
+  it.each(['no-symlink', 'symlink'] as const)('W-C01 %s: the turn answers on the owner login, nothing of it is in the private home', async (login) => {
+    const owner = realpathSync(join(home, '.fuigo/auth.json'));
+    const result = await started({ login });
+    expect(result.wire.login, 'the engine read the owner login by path, and its home holds no auth entry').toEqual({ from: 'path', file: owner, readable: true, homeEntries: [], fileLinks: [] });
+    expect(result.wire.env.FUIGO_HOME).not.toBe(join(home, '.fuigo'));
+    expect(result.text).toContain('AUTHORIZED_CONFIGURATION_MARKER');
+    expect(readFileSync(owner, 'utf8'), "the owner's auth.json is unchanged").toBe('{}');
+  });
+  it('W-C01 not-no-limits: a turn below No limits (no scoped home) also reads the owner login by path', async () => {
+    const owner = realpathSync(join(home, '.fuigo/auth.json'));
+    const result = await started({ login: 'no-symlink', cause: 'actor-filtered-level' });
+    expect(result.wire.login, 'the private launch home names the owner login itself').toEqual({ from: 'path', file: owner, readable: true, homeEntries: [], fileLinks: [] });
+  });
+  it('W-C01 owner-named: an owner who already names a login file keeps it', async () => {
+    const named = join(root, 'owner-named-auth.json');
+    writeFileSync(named, '{}');
+    const result = await started({ login: 'no-symlink', ownerAuthPath: named });
+    expect(result.wire.login.file, 'the owner FUIGO_AUTH_PATH is not replaced').toBe(named);
+    expect(result.wire.login.homeEntries).toEqual([]);
+  });
+  // MAIN-RULING C01 FIX (1): no owner FILE is linked into a No limits turn home either (SITES.md S2: every shared state name).
+  it.each(['sessions', 'skills', 'hooks', 'agents', 'logs'])('W-C01 owner-file %s: an owner file at a shared state name is never linked into the turn home', async (name) => {
+    for (const file of ['active_sessions.json', 'active_sessions.json.lock', 'AGENTS.md']) writeFileSync(join(home, '.fuigo', file), `owner-${file}`);
+    writeFileSync(join(home, '.fuigo', name), `owner-${name}`);
+    const result = await started({ login: 'no-symlink' });
+    expect(result.wire.login.fileLinks, 'the engine home holds no link to an owner file').toEqual([]);
+    expect(readFileSync(join(home, '.fuigo', name), 'utf8')).toBe(`owner-${name}`);
+  });
+  // MAIN-RULING C01 FIX: a token refresh during a bot turn lands in the owner's one file, never in a copy in the turn home.
+  it('W-C01 refresh: a login refreshed during the turn is the owner auth.json itself', async () => {
+    const owner = realpathSync(join(home, '.fuigo/auth.json'));
+    const refreshed = JSON.stringify({ token: 'fixture-refreshed-token' });
+    const result = await started({ login: 'symlink', refresh: refreshed });
+    expect(readFileSync(owner, 'utf8'), "the refreshed login is in the owner's auth.json").toBe(refreshed);
+    expect(result.wire.login.homeEntries, 'no login copy was left in the turn home').toEqual([]);
+  });
 });

@@ -50,11 +50,12 @@ for(const cut of ['capture-committed','during-checkpoint-commit','checkpoint-com
   ioBudget.withSource('memory-worker',()=>state.tick());
   if(cut==='checkpoint-committed'){
    expect(db.prepare('SELECT * FROM memory_checkpoint_publications').all()).toEqual(before);expect(debt()).toBeUndefined();expect(completed).not.toHaveBeenCalled();
-  }else if(change==='live'){
+  }else if(change==='live'||change==='idle'){
+   // MAIN :19310 removed idle pacing; an owed checkpoint can publish while the owner is away.
    expect(db.prepare('SELECT * FROM memory_checkpoint_publications').all()).toHaveLength(1);expect(debt()).toBeUndefined();expect(completed).toHaveBeenCalledExactlyOnceWith(jobId);
   }else{
    expect(db.prepare('SELECT * FROM memory_checkpoint_publications').all()).toHaveLength(0);expect(completed).not.toHaveBeenCalled();
-   if(['idle','off','paused'].includes(change))expect(debt()).toMatchObject({subject_id:'checkpoint-pending'});
+   if(['off','paused'].includes(change))expect(debt()).toMatchObject({subject_id:'checkpoint-pending'});
   }
  });
 }

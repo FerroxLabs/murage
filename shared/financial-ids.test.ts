@@ -688,3 +688,27 @@ describe("maskFinancialIdentifiers: v3, one pass from the original text", () => 
     expect(FINANCIAL_RULE_VERSION).toBe(4);
   });
 });
+
+describe("M301 UUID token boundaries", () => {
+  const uuid = "fedcba98-0001-4abc-8def-411111111111";
+
+  it("finds no financial hint in the UUID alone", () => {
+    expect(hasFinancialIdentifier(uuid)).toBe(false);
+  });
+
+  it("preserves a complete UUID next to a masked card", () => {
+    expect(maskFinancialIdentifiers(`${uuid} 4111111111111111`)).toBe(`${uuid} ****************`);
+  });
+
+  it("finds no financial mask offsets inside a complete UUID", () => {
+    const cardLookingUuid = "55724469-4522-4535-9d92-8afc6ed8a584";
+    expect(Object.values(financialIds.financialRuleOffsets(cardLookingUuid)).flat()).toEqual([]);
+  });
+
+  it.each([
+    { suffix: " ", open: -1 },
+    { suffix: " 4111 1111 ", open: uuid.length + 1 },
+  ])("holds real grouped digits and leaves the complete UUID out ($open)", ({ suffix, open }) => {
+    expect(financialIds.openFinancialGroupStart(uuid + suffix)).toBe(open);
+  });
+});

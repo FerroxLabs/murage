@@ -154,5 +154,14 @@
             </intent-filter>
         </service>
         <receiver android:name=".PushActionReceiver" android:exported="false" />
+
+        <!-- Hands the camera one temporary picture file; capture_paths.xml exposes only cache/capture/. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.capture"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/capture_paths" />
+        </provider>
     </application>
 </manifest>

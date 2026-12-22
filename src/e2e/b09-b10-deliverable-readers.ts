@@ -16,10 +16,11 @@
 // only with clean stderr and the expected output present. A non-macOS host or a
 // missing tool throws DELIVERABLE_READER_UNAVAILABLE: a skip is never a pass.
 // What this does not establish is listed in READER_GATES_NOT_ESTABLISHED.
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { accessSync, constants, existsSync, mkdtempSync, readFileSync, statSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { promisify } from "node:util";
 
 import { evaluateJsFunction, extractCodeBlock, inspectDocx, inspectXlsx, parseCsv, type JsEvaluation, type XlsxCell } from "./b09-b10-family-fixture.ts";
 import type { QualifiedGeneratedCodeSandbox } from "./b10-generated-code-sandbox.ts";
@@ -62,11 +63,21 @@ export interface ReaderRunOptions { deadlineMs: number; maxOutputBytes: number; 
 export interface ReaderRun { tool: string; args: readonly string[]; pid?: number; exitCode: number | null; signal: NodeJS.Signals | null; timedOut: boolean; overflow: boolean; groupGone: boolean; elapsedMs: number; stdout: string; stderr: string }
 export type ReaderReceipt = Omit<ReaderRun, "stdout">;
 
+/** True when every process left in the group has exited and only waits for its new parent to reap it; a zombie runs nothing. */
+async function onlyZombiesLeft(pgid: number): Promise<boolean> {
+  try {
+    const { stdout } = await promisify(execFile)("/bin/ps", ["-A", "-o", "pgid=,stat="], { encoding: "utf8", timeout: 2_000 });
+    return stdout.split("\n").every((line) => { const [group, stat = ""] = line.trim().split(/\s+/); return Number(group) !== pgid || stat.startsWith("Z"); });
+  } catch { return false; }
+}
+
 async function confirmGroupGone(pid: number | undefined): Promise<boolean> {
   if (pid === undefined) return true;
   for (let attempt = 0; attempt < 50; attempt += 1) {
     try { process.kill(-pid, 0); }
     catch (error) { return (error as NodeJS.ErrnoException).code === "ESRCH"; }
+    // kill(-pgid, 0) also succeeds while an orphaned member is an unreaped zombie (launchd or init reaps it later).
+    if (await onlyZombiesLeft(pid)) return true;
     try { process.kill(-pid, "SIGKILL"); } catch { /* exited between the probe and the kill */ }
     await delay(20);
   }

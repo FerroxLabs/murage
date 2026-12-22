@@ -171,7 +171,10 @@ export class WhatsAppService {
   private transport?: WhatsAppTransport;
   private chats = new Map<string, ChatEntry>();
   private ledgers = new Map<string, DurableDelivery>();
+  /** SR19: chats whose receipts could not be read on load; every one of their ledgers stays closed until the next load. */
+  private unreadable = new Set<string>();
   private generation = 0;
+  private moving = false;
   private live = false;
   private authorised = false;
   private timer?: ReturnType<typeof setTimeout>;
@@ -237,7 +240,7 @@ export class WhatsAppService {
     writeFileAtomic(file, bytes, { mode: 0o600 });
   }
   private loadChats(connectionId: string): void {
-    this.chats.clear();
+    this.chats.clear(); this.unreadable.clear();
     const file = this.chatsFile(connectionId);
     this.checked(file, CHATS_FILE_MAX);
     try {
@@ -273,10 +276,17 @@ export class WhatsAppService {
       }
       const identity = (first.kind === "self" ? this.ownerRecipients()[0] : undefined) ?? [...forms].find(jid => jidKind(jid) === "pn") ?? canonicalJid(first.jid);
       const key = chatKeyOf(identity);
-      DurableDelivery.consolidate(ledger(key, identity), [...members].map(([k, entry]) => ledger(k, entry.jid)), id => {
-        for (const alias of forms) if (id.startsWith(`${alias}:`)) return `${identity}:${id.slice(alias.length + 1)}`;
-        return id;
-      }, this.now());
+      try {
+        DurableDelivery.consolidate(ledger(key, identity), [...members].map(([k, entry]) => ledger(k, entry.jid)), id => {
+          for (const alias of forms) if (id.startsWith(`${alias}:`)) return `${identity}:${id.slice(alias.length + 1)}`;
+          return id;
+        }, this.now());
+      } catch {
+        // SR19: a chat whose ledger cannot be read is left exactly as it is (consolidate writes only after every read) and held
+        // whole: no alias of it opens a ledger, so nothing runs without that file's receipts. Every other chat still runs.
+        for (const [member, entry] of members) { keys.set(member, member); merged.set(member, entry); this.unreadable.add(member); }
+        continue;
+      }
       for (const alias of forms) keys.set(chatKeyOf(alias), key);
       for (const member of members.keys()) keys.set(member, key);
       merged.set(key, { ...first, jid: identity, aliases: [...forms] });
@@ -530,10 +540,15 @@ export class WhatsAppService {
   }
 
   private openLedgers(binding: WhatsAppBinding): void {
-    for (const [chatKey, entry] of this.chats) if (!this.ledgers.has(chatKey) && entry.state !== "dismissed") this.makeLedger(binding, chatKey, entry);
+    for (const [chatKey, entry] of this.chats) if (!this.ledgers.has(chatKey) && entry.state !== "dismissed") {
+      // One chat ledger that cannot be opened stops only that chat (its file is kept; its next message fails at makeLedger
+      // and is not acknowledged). It never blocks Resume or Relink for every other chat (SR19).
+      try { this.makeLedger(binding, chatKey, entry); } catch { /* left closed */ }
+    }
   }
 
   private makeLedger(binding: WhatsAppBinding, chatKey: string, entry: ChatEntry): DurableDelivery {
+    if (this.unreadable.has(chatKey)) throw new Error("WhatsApp chat receipts need recovery; original data preserved.");
     const context = this.contextFor(binding, chatKey, entry);
     const current = () => {
       const latest = this.chats.get(chatKey);
@@ -633,6 +648,12 @@ export class WhatsAppService {
     }
     if (message.occurredAt < started - ADMISSION_WINDOW_MS) { await ack(); return; }
     const occurredAt = Math.min(message.occurredAt, started + 60_000);
+    // SR19: a message from any form (PN or LID) of a chat held unreadable is refused before pairing or accepting, and not acknowledged.
+    if ([...this.unreadable].some(key => { const chat = this.chats.get(key);
+      return !!chat && [chat.jid, ...(chat.aliases ?? []), ...(chat.pn ? [chat.pn] : []),
+        ...(chat.kind === "dm" && jidKind(chat.userId) === "pn" ? [chat.userId] : [])].some(jid => forms.has(canonicalJid(jid))); })) {
+      this.error = "ledger-write-failed"; return;
+    }
 
     if (result.decision === "pair") {
       await this.handlePairing(binding, message.chatJid, result, occurredAt, ack);
@@ -873,14 +894,26 @@ export class WhatsAppService {
   private async stopLive(): Promise<void> {
     this.live = false; this.authorised = false; this.generation++;
     clearTimeout(this.timer); clearTimeout(this.retryTimer);
+    this.state = "idle"; this.qr = null; this.pairingCode = null;
     await Promise.all([...this.ledgers.values()].map(ledger => ledger.stop()));
     this.ledgers.clear(); this.connectedAt = undefined; this.runningMode = null;
-    this.state = "idle"; this.qr = null; this.pairingCode = null;
     await this.releaseTransport();
   }
 
   async stop(): Promise<void> { await this.stopLive(); }
-  async pause(): Promise<void> { await this.disable(false); }
+  /** CHIEF-TRANSFER D4: the synchronous prefix of stopLive(), no await and no file write; while `moving`, pause() is a no-op (see SlackService.quiesce). */
+  quiesce(): void { this.moving = true; this.live = false; this.authorised = false; this.generation++; clearTimeout(this.timer); clearTimeout(this.retryTimer); }
+  endMove(): void { this.moving = false; }
+  /** CHIEF-TRANSFER: the saved pairing now names `to`: chiefBotId and binding.chiefBotId together (the connection refine), unpaused. */
+  retarget(to: string): void {
+    const c = this.read();
+    if (!c?.enabled) throw new Error("WhatsApp connection is not enabled");
+    this.save({ ...c, chiefBotId: to, binding: c.binding ? { ...c.binding, chiefBotId: to } : null, paused: false });
+  }
+  savedTarget(): string | null { try { return this.read()?.chiefBotId ?? null; } catch { return null; } }
+  savedConnectionId(): string | null { try { const c = this.read(); return c?.binding ? c.connectionId : null; } catch { return null; } }
+  savedPaused(): boolean { try { const c = this.read(); return !c?.enabled || c.paused; } catch { return true; } }
+  async pause(): Promise<void> { if (this.moving) return; await this.disable(false); }
   async revoke(): Promise<void> { await this.disable(true); }
 
   /** Logs out of WhatsApp (10 s at most), stops the bridge, deletes its data and the receipt ledgers, and forgets the binding. */
@@ -896,7 +929,7 @@ export class WhatsAppService {
         if (c) this.save({ ...c, connectionId: randomUUID(), enabled: false, paused: true, binding: null, pairing: [] });
       } catch { failed = true; }
     }
-    this.chats.clear();
+    this.chats.clear(); this.unreadable.clear();
     if (failed) { this.state = "blocked"; this.error = "revoke-recovery-required"; throw new Error("WhatsApp unlink needs recovery; check Settings."); }
     this.state = "idle"; this.error = null;
   }
@@ -904,10 +937,11 @@ export class WhatsAppService {
   private async disable(revoke: boolean): Promise<void> {
     let failed = false;
     for (const ledger of this.ledgers.values()) { try { ledger.revoke(); } catch { failed = true; } }
-    try { await this.stopLive(); } catch { failed = true; }
+    const stopped = this.stopLive().catch(() => { failed = true; });
     this.state = revoke ? "idle" : "blocked"; this.error = revoke ? null : "chief-changed";
     try { this.connection ??= this.read(); } catch { failed = true; }
-    try { if (this.connection) this.save({ ...this.connection, ...(revoke ? { enabled: false, pairing: [] } : {}), paused: true }); } catch { failed = true; }
+    try { if (this.connection && (revoke || !this.connection.paused)) this.save({ ...this.connection, ...(revoke ? { enabled: false, pairing: [] } : {}), paused: true }); } catch { failed = true; }
+    await stopped;
     try { if (this.connection?.binding) await this.options.revokeRuns(this.connection.binding.connectionId); } catch { failed = true; }
     if (failed) { this.state = "blocked"; this.error = "revoke-recovery-required"; throw new Error("WhatsApp shutdown or saved revocation needs recovery."); }
   }

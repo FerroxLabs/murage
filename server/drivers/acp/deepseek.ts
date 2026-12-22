@@ -71,7 +71,7 @@ export const deepseekSupport: AcpSupport = {
   driverKind: "deepseekAgent", displayName: "DeepSeek Harness", nativeSource: "deepseek.acp",
   defaultCli: "dsh", models: DEEPSEEK_MODELS,
   loginNote: "DeepSeek Harness needs a DeepSeek API key. Configure it in dsh or set DEEPSEEK_API_KEY, then check again.",
-  install: { command: { darwin: "npm install -g @deepseek-ai/dsh", linux: "npm install -g @deepseek-ai/dsh", win32: "npm install -g @deepseek-ai/dsh" }, docsUrl: "https://github.com/deepseek-ai/deepseek-harness", needsNode: true },
+  install: { command: { darwin: "npm install -g @deepseek-ai/dsh", linux: "npm install -g @deepseek-ai/dsh", win32: "npm install -g @deepseek-ai/dsh" }, docsUrl: "https://github.com/deepseek-ai/deepseek-harness", needsNode: true, nodeMinimum: "24.9" },
   spawnArgs: () => ["--profile", "acp"], credentialEnv: ["DEEPSEEK_API_KEY"],
   pickAuthMethod: () => null, authFailure: "continue", isAuthenticated: env => hasDeepSeekKey(env),
   selectModel: { configId: "model" }, modelVariants: true, resumeMethod: "resume",

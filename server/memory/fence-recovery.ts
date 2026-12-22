@@ -5,6 +5,8 @@ import { buildPrompt, noneRef, promptPart } from "./prompt-parts.ts";
 import type { DatabaseSync } from "node:sqlite";
 import type { EgressOrigin, SourceRange } from "../released-text.ts";
 import { rangeHolds } from "../turn-source-holds.ts";
+import { database } from "../database.ts";
+import { forgottenForEngine } from "../forget-refs.ts";
 import type { BuiltPrompt, LineageRef, PromptPart, TurnLineage } from "./lineage-types.ts";
 
 export type FenceTier = 0 | 1 | 2;
@@ -53,6 +55,10 @@ export function recoveryFramePart(db: DatabaseSync, shown: { value: string; orig
 export function handoffFramePart(threadId: string, line: { readonly id: string; readonly text?: string | null } | null | undefined): PromptPart | null {
   const text = line?.text;
   if (!line || typeof text !== "string" || !text.trim()) return null;
+  // a line a word Forget recorded keeps its words in the chat (forget-refs.ts), so the text compare at the write cannot see the Forget: the
+  // record is read here, at every render, and the delegated turn is refused like a gone line (fence row 24c)
+  const forgotten = forgottenForEngine(database(), threadId);
+  if (forgotten.chat || forgotten.message(line.id)) return null;
   return promptPart(text, [{ kind: "line", threadId, messageId: line.id }]);
 }
 /** The same rule for every turn that has a task but no fresh human words (a hand-off, a routine run, a card continuation).
@@ -68,6 +74,10 @@ export const LAST_RESORT_REPLAY_LINES = 40;
  * it. The fresh human words stay their own owner-turn part, exactly as in messageOnlyPrompt. The caller judged each line shown first. */
 export function recentReplayPrompt(turn: TurnLineage | undefined, input: { rawHumanText: string; frame: string; now: string; history: string; lines: readonly { readonly threadId: string; readonly messageId: string }[] }): BuiltPrompt {
   if (!input.lines.length || !input.history.trim()) throw new Error("MEMORY_CONTEXT_REVOKED");
+  // a line a word Forget recorded is never carried by a rebuild (forget-refs.ts): the caller's door already left it out; a Forget that
+  // committed since refuses the rebuild, as any revoked line does
+  const db = database();
+  if (input.lines.some(line => forgottenForEngine(db, line.threadId).message(line.messageId))) throw new Error("MEMORY_CONTEXT_REVOKED");
   return buildPrompt(turn, [
     promptPart(input.frame, [noneRef("static")]),
     promptPart(input.history, input.lines.map((line): LineageRef => ({ kind: "line", threadId: line.threadId, messageId: line.messageId }))),

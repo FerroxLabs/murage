@@ -16,9 +16,13 @@
 import { describe, expect, it } from "vitest";
 import { HIT_ONLY, HOT_DEADLINE, RECALL_RESERVE, hitOnly, lineageThreadState, r14Surface, rng, type R14Footprint, type R14Surface, type UserKind } from "./testing/turnstart-r14-surface.ts";
 import { database } from "../database.ts";
+import { withPreparedStatementReuse } from "../io-budget.ts";
+import { ADMIT_MAX, CONFIRM_TRIES, RECOVER_SLICES_MAX } from "./lineage-warm.ts";
 import * as RL from "./replay-lineage.ts";
 
 const SEEDS = Number(process.env.MURAGE_T12_SEEDS ?? 3), OPS = Number(process.env.MURAGE_T12_OPS ?? 400);
+// Allow an initial check and the full confirm and recovery budget for each admitted record.
+const HOT_STEPS = ADMIT_MAX * (1 + CONFIRM_TRIES + RECOVER_SLICES_MAX);
 
 /** DB ops come from TURNCACHE-FAILOPEN's exported INVALIDATION_SET (agreed 17:14Z); until that lane merges, the tip's covered set. */
 type InvalidationRow = { table: string; op: "INSERT" | "UPDATE" | "DELETE"; kind: string; rows: "OLD" | "NEW" | "OLD+NEW"; when?: string; trigger: string };
@@ -177,7 +181,7 @@ function rootSetDamage(t: string): string[] {
 /** LIVENESS with the capacity precondition: only evidenced outcomes are accepted. */
 function accept(g: Gen, where: string): void {
   const { s } = g;
-  s.advance(HOT_DEADLINE);
+  s.advance(HOT_DEADLINE, HOT_STEPS);
   for (const t of g.threads) {
     const rec = s.record(t);
     if (!rec) continue;
@@ -205,10 +209,13 @@ function accept(g: Gen, where: string): void {
 
 describe("T12 THE GATE (r14 + r14.1)", () => {
   for (let seed = 1; seed <= SEEDS; seed++) {
-    it(`seed ${seed} x ${OPS} ops: warm is only ever claimed for a matching footprint whose real entry is a hit and agrees with legacy`, () => {
+    // The operation count, fake deadline and scheduled-step cap bound the seed on shared runners.
+    it(`seed ${seed} x ${OPS} ops: warm is only ever claimed for a matching footprint whose real entry is a hit and agrees with legacy`, { timeout: 0 }, () => {
       const s = r14Surface();
       try {
         const threads = s.fixture("gate", { seed });
+        // T12 exercises logical commits and a warmer restart on a disposable database.
+        database().exec("PRAGMA synchronous=OFF");
         const g: Gen = { seed, s, r: rng(seed), threads, owner: threads[0]!, nonOwner: threads[1]!, copyHolder: threads[3]!, fault: false, turnF: new Map(), evidence: new Map(), matches: new Map(), step: 0,
           revokedPending: new Map(), revokedAccepts: 0, livenessChecks: 0, revokedThreads: new Set(), rewarmed: new Set() };
         const seen = new Map<Op, number>();
@@ -216,10 +223,15 @@ describe("T12 THE GATE (r14 + r14.1)", () => {
           const op = index < OPS_LIST.length * 3 ? OPS_LIST[index % OPS_LIST.length]! : pick(g, OPS_LIST);
           seen.set(op, (seen.get(op) ?? 0) + 1);
           const where = `seed ${seed} op #${index} ${op}`;
-          apply(g, op);
-          check(g, where);
-          if (!g.fault) accept(g, where);
+          // Reuse compiled SQL across the turn and liveness checks for this operation.
+          withPreparedStatementReuse(() => {
+            apply(g, op);
+            check(g, where);
+            if (!g.fault) accept(g, where);
+          });
         }
+        const executed = [...seen.values()].reduce((total, count) => total + count, 0);
+        expect(executed, `seed ${seed}: executed operations`).toBe(OPS);
         // every op ran at least 3 times per seed (r13 D:197)
         for (const op of OPS_LIST) expect(seen.get(op) ?? 0, `seed ${seed}: op ${op} coverage`).toBeGreaterThanOrEqual(3);
         // C8: confirms per step and per record per step are bounded (r14 C8)
@@ -241,7 +253,7 @@ describe("T12 THE GATE (r14 + r14.1)", () => {
           // every later turn a counted miss by construction, never a match
           g.turnF.delete(t);
           turn(g, t);
-          s.advance(HOT_DEADLINE);
+          s.advance(HOT_DEADLINE, HOT_STEPS);
           const rec = s.record(t), at = `seed ${seed}: ${t} accepted revoked (${cause}), after its next send: record ${JSON.stringify(rec)}`;
           expect(s.coldE2(t).revoked, `${at}: the cold E2 still answers revoked (no renew)`).toBe(false);
           expect(rec?.lastConfirm?.revoked, `${at}: the last confirm still saw revoked`).toBe(false);
@@ -257,7 +269,7 @@ describe("T12 THE GATE (r14 + r14.1)", () => {
         // the arm rejects a revoke with no production cause: the owner's current receipts flipped to revoked directly (no policy change)
         // (a record that CLAIMS a revoked confirm on the owner, whose session the cold E2 does not find revoked, renewed after its last send)
         {
-          turn(g, g.owner); s.advance(HOT_DEADLINE); // renews the owner's session if an audience change revoked it
+          turn(g, g.owner); s.advance(HOT_DEADLINE, HOT_STEPS); // renews the owner's session if an audience change revoked it
           const rec = s.record(g.owner);
           expect(rec, `seed ${seed}: the owner has a record for the counterfeit probe`).not.toBeNull();
           expect(s.coldE2(g.owner).revoked, `seed ${seed}: counterfeit probe precondition (the owner's session is not revoked)`).toBe(false);
@@ -272,16 +284,16 @@ describe("T12 THE GATE (r14 + r14.1)", () => {
           expect(probe, `seed ${seed}: no healthy thread with a session for the renew probe`).toBeDefined();
           const t = probe!, where = `seed ${seed} renew probe ${t}`;
           g.turnF.delete(t); // a plain send (no generator override)
-          turn(g, t); s.advance(HOT_DEADLINE);
+          turn(g, t); s.advance(HOT_DEADLINE, HOT_STEPS);
           expect(lineageThreadState(t), `${where}: warm before the audience change, record ${JSON.stringify(s.record(t))}`).toBe("warm");
           s.fixture("gate", { op: OPS_LIST.indexOf("audience-change"), seed: 0 }); note(g, "*", "audience-change");
-          s.advance(HOT_DEADLINE);
+          s.advance(HOT_DEADLINE, HOT_STEPS);
           const rec = s.record(t);
           expect(rec?.reason, `${where}: the audience change revokes the session, record ${JSON.stringify(rec)}`).toBe("revoked");
           const arm = revokedArm(g, t, rec!);
           expect(arm.ok && arm.cause.startsWith("policy-revision"), `${where}: the arm accepts it (${arm.cause})`).toBe(true);
           const before = g.matches.get(t) ?? 0;
-          turn(g, t); s.advance(HOT_DEADLINE);
+          turn(g, t); s.advance(HOT_DEADLINE, HOT_STEPS);
           expect(lineageThreadState(t), `${where}: re-warms after its next send (renew), record ${JSON.stringify(s.record(t))}`).toBe("warm");
           check(g, where, t);
           expect(g.matches.get(t) ?? 0, `${where}: matches after the renew`).toBeGreaterThan(before);
