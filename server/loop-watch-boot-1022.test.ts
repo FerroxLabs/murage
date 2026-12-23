@@ -8,6 +8,7 @@
 // has no stall-watch timer and the loop-delay histogram off; a turn arms the fine tick (woken from the turn start, not by polling), and once
 // the turn settles the watch parks again. Observed from inside the server's main thread: the instrumentation (loaded before index.ts) logs
 // every interval observe.ts starts or clears and every enable/disable of the histogram, as `[watch-probe]` lines in the server log.
+import { PROPOSAL_1025_INSTRUMENTATION } from "./testing/project-legacy-1025.ts";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -87,7 +88,7 @@ describe("W-WATCH-BOOT on a booted server", () => {
   let session: Awaited<ReturnType<typeof launchVerificationServer>>, ctx: Ctx;
   const probe = () => readFileSync(session.info.logPath, "utf8").split("\n").filter(line => line.startsWith("[watch-probe] ")).map(line => line.slice(14).trim());
   beforeAll(async () => {
-    session = await launchVerificationServer(process.env, undefined, { instrumentationSource: PROBE });
+    session = await launchVerificationServer(process.env, undefined, { instrumentationSource: PROPOSAL_1025_INSTRUMENTATION + PROBE });
     const env = { MURAGE_URL: session.info.url };
     const call = async (args: string[]) => await runControlMurage([...args, "--url", session.info.url], { env }) as any;
     const proof = await (await fetch(`${session.info.url}/api/desktop-secret`)).json() as { secret: string };

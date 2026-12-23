@@ -1,3 +1,4 @@
+import { clearKeptSendsForSignOut } from "./drafts";
 import { callNative, nativeHas } from "./native-shell";
 import { PAIR_AGAIN_PATH } from "./session-check";
 
@@ -11,16 +12,40 @@ import { PAIR_AGAIN_PATH } from "./session-check";
  * the state the person asked for. */
 export type RemoteSignOutResult = { ok: true } | { ok: false; error: string };
 
-export async function signOutThisDevice(fetchImpl: typeof fetch = fetch): Promise<RemoteSignOutResult> {
+const signOutRetry = "Couldn't sign out. Try again.";
+let revokingDevice = false;
+let cleanupAccount: { account: string; legacyAccount?: string } | undefined;
+
+/** A session check must let the manual sign-out finish its local cleanup first. */
+export function manualSignOutPending(): boolean {
+  return revokingDevice || cleanupAccount !== undefined;
+}
+
+async function finishLocalSignOut(): Promise<RemoteSignOutResult> {
+  if (cleanupAccount && !(await clearKeptSendsForSignOut(cleanupAccount.account, cleanupAccount.legacyAccount).catch(() => false))) {
+    return { ok: false, error: signOutRetry };
+  }
+  cleanupAccount = undefined;
+  return { ok: true };
+}
+
+export async function signOutThisDevice(fetchImpl: typeof fetch = fetch, account?: string, legacyAccount?: string): Promise<RemoteSignOutResult> {
+  if (cleanupAccount) return finishLocalSignOut();
   let res: Response;
+  revokingDevice = account !== undefined;
   try {
     res = await fetchImpl("/session/device", { method: "DELETE", credentials: "same-origin" });
   } catch {
     return { ok: false, error: "Couldn't reach your computer. Check the connection and try again." };
+  } finally {
+    revokingDevice = false;
   }
-  if (res.ok || res.status === 401) return { ok: true };
+  if (res.ok || res.status === 401) {
+    cleanupAccount = account !== undefined ? { account, legacyAccount } : undefined;
+    return finishLocalSignOut();
+  }
   const body = (await res.json().catch(() => ({}))) as { error?: unknown };
-  return { ok: false, error: typeof body.error === "string" ? body.error : "Couldn't sign out. Try again." };
+  return { ok: false, error: typeof body.error === "string" ? body.error : signOutRetry };
 }
 
 /** Where a signed-out device goes: the app's own re-pair screen when this

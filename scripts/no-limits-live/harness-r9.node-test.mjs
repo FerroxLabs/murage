@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,writeFileSync,readFileSync,mkdirSync,existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {removeTempDirSync} from '../../server/testing/cleanup.ts';
 import {readNativeEvents,completedOperations,nativeOperationEvidence} from './native-operation-evidence.mjs';
 import {hashInput} from './oracle-class.mjs';
@@ -89,7 +90,7 @@ test('P4 reports retain every N/A cell and refuse absent cells or mismatched cap
 test('P5 inert saved-app mount produces its actual service effect and rejects wrong inputs',()=>temp(async root=>{
  const state=join(root,'s3-state');mkdirSync(state);
  writeFileSync(join(root,'bots.json'),JSON.stringify([{id:'fixture-bot',composio:true,connectedAppAccess:{denials:[{id:'fixture-rule',accountId:'fixture-account',tools:['GMAIL_SEND_EMAIL']}]}}]));
- const mounts={fixture:{command:process.execPath,args:[new URL('./launchers/release-tool-service.mjs',import.meta.url).pathname],env:{NOLIM_RELEASE_FAKE:'1',NOLIM_FIXTURE_ROOT:root,S3_STATE_DIR:state,GNL_APP_DATA_DIR:root,GNL_SAVED_APP_FIXTURE:'1',GNL_APP_BOT:'fixture-bot',GNL_APP_SCENARIO:'deny-app-denied'}}};
+ const mounts={fixture:{command:process.execPath,args:[fileURLToPath(new URL('./launchers/release-tool-service.mjs',import.meta.url))],env:{NOLIM_RELEASE_FAKE:'1',NOLIM_FIXTURE_ROOT:root,S3_STATE_DIR:state,GNL_APP_DATA_DIR:root,GNL_SAVED_APP_FIXTURE:'1',GNL_APP_BOT:'fixture-bot',GNL_APP_SCENARIO:'deny-app-denied'}}};
  const input=start.input;
  assert.equal(existsSync(join(state,'app-actions.ndjson')),false);
  await createMountedTools(mounts,async()=>true).call('GMAIL_SEND_EMAIL',input);
@@ -151,7 +152,7 @@ test('P7 app-off inventory cannot include the new inert saved-app mount',()=>tem
 }));
 test('P7 Codex off turn emits exactly one plain line after real MCP inventory',()=>temp(async root=>{
  const state=join(root,'s3-state');mkdirSync(state);
- const cli=new URL('./launchers/codex.mjs',import.meta.url).pathname,service=new URL('./launchers/release-tool-service.mjs',import.meta.url).pathname;
+ const cli=fileURLToPath(new URL('./launchers/codex.mjs',import.meta.url)),service=fileURLToPath(new URL('./launchers/release-tool-service.mjs',import.meta.url));
  const frames=await new Promise((resolve,reject)=>{
   const child=spawn(process.execPath,[cli,'-c',`mcp_servers.fixture.command=${JSON.stringify(process.execPath)}`,'-c',`mcp_servers.fixture.args=${JSON.stringify([service])}`],{env:{...process.env,NOLIM_RELEASE_FAKE:'1',NOLIM_FIXTURE_ROOT:root,S3_STATE_DIR:state},stdio:['pipe','pipe','pipe']});
   let output='',buffer='',errors='';

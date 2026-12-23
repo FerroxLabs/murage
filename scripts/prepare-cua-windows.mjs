@@ -2,7 +2,7 @@
 // Stage the Windows computer-use driver (DESIGN 1022-cua-windows D1, D2, R1, R2, R6c).
 // Owner: the Windows builder lane (build-1022-cua-windows).
 //
-// The published 0.55.0 x86_64 zip is accepted only when its sha256 is the pinned one (the line in the release's
+// The published 0.73.7 x86_64 zip is accepted only when its sha256 is the pinned one (the line in the release's
 // checksums.txt). Exactly two members are staged, each hash-checked against its pin: cua-driver.exe and
 // cua-cursor-theme.exe. cua-driver-uia.exe, the dll, the .node and the header are never staged. The cursor helper
 // must not import a network library (import table and delay-load table). Usage:
@@ -10,12 +10,13 @@
 //   node scripts/prepare-cua-windows.mjs [--out ...]            (downloads the pinned release asset)
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { inflateRawSync } from "node:zlib";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-export const PROVENANCE_PATH = path.join(ROOT, "scripts", "cua-driver-0.55.0-windows-provenance.json");
+export const PROVENANCE_PATH = path.join(ROOT, "scripts", "cua-driver-0.73.7-windows-provenance.json");
 export const STAGED_NAMES = Object.freeze(["cua-driver.exe", "cua-cursor-theme.exe"]);
 export const NETWORK_DLLS = Object.freeze(["ws2_32.dll", "winhttp.dll", "wininet.dll", "urlmon.dll", "dnsapi.dll", "iphlpapi.dll"]);
 
@@ -98,8 +99,32 @@ export function peImportedDlls(pe) {
   return names;
 }
 
+/** The out folder, resolved. Refuses a drive root, and the working folder ("" and "." resolve to it), the repo root, the home folder or any parent of them. */
+export function checkedOutDir(outDir) {
+  const out = path.resolve(outDir);
+  const real = fs.existsSync(out) ? fs.realpathSync(out) : out;
+  for (const candidate of new Set([out, real])) {
+    if (path.parse(candidate).root === candidate) throw new Error(`refusing --out ${out}: it is a drive root`);
+    for (const keep of [process.cwd(), ROOT, os.homedir()]) {
+      const inside = path.relative(candidate, path.resolve(keep));
+      if (inside === "" || (inside !== ".." && !inside.startsWith(`..${path.sep}`) && !path.isAbsolute(inside))) throw new Error(`refusing --out ${out}: it is or holds ${keep}`);
+    }
+  }
+  return out;
+}
+
+/** Empty an earlier staging: only the staged file names are removed, and a folder holding anything else is refused. */
+function clearStaged(out) {
+  let entries;
+  try { entries = fs.readdirSync(out, { withFileTypes: true }); } catch (error) { if (error?.code === "ENOENT") return; throw error; }
+  const foreign = entries.filter((entry) => !(entry.isFile() && STAGED_NAMES.includes(entry.name)));
+  if (foreign.length) throw new Error(`refusing to clear ${out}: it holds ${foreign.map((entry) => entry.name).slice(0, 3).join(", ")}, which this script did not stage`);
+  for (const entry of entries) fs.rmSync(path.join(out, entry.name));
+}
+
 /** Check and stage. Returns the staged names; throws (and stages nothing) on any mismatch. */
-export function stageWindowsDriver({ zipBytes, outDir, provenance = JSON.parse(fs.readFileSync(PROVENANCE_PATH, "utf8")) }) {
+export function stageWindowsDriver({ zipBytes, outDir: requestedOut, provenance = JSON.parse(fs.readFileSync(PROVENANCE_PATH, "utf8")) }) {
+  const outDir = checkedOutDir(requestedOut);
   const pins = provenance.staged.x64;
   if (sha256(zipBytes) !== provenance.zips.x64.sha256) throw new Error("cua-driver Windows zip sha256 is not the pinned release asset");
   const entries = readZip(zipBytes);
@@ -114,7 +139,7 @@ export function stageWindowsDriver({ zipBytes, outDir, provenance = JSON.parse(f
   const imports = peImportedDlls(staged.get("cua-cursor-theme.exe"));
   const network = imports.filter((dll) => NETWORK_DLLS.includes(dll));
   if (network.length) throw new Error(`cua-cursor-theme.exe imports a network library: ${network.join(", ")}`);
-  fs.rmSync(outDir, { recursive: true, force: true });
+  clearStaged(outDir);
   fs.mkdirSync(outDir, { recursive: true });
   for (const [name, bytes] of staged) fs.writeFileSync(path.join(outDir, name), bytes);
   return [...staged.keys()];
@@ -123,7 +148,7 @@ export function stageWindowsDriver({ zipBytes, outDir, provenance = JSON.parse(f
 async function main(argv) {
   const offlineAt = argv.indexOf("--offline");
   const outAt = argv.indexOf("--out");
-  const outDir = path.resolve(outAt >= 0 ? argv[outAt + 1] : path.join(ROOT, "dist-native", "cua-win32-x64"));
+  const outDir = outAt >= 0 ? argv[outAt + 1] : path.join(ROOT, "dist-native", "cua-win32-x64");
   const provenance = JSON.parse(fs.readFileSync(PROVENANCE_PATH, "utf8"));
   let zipBytes;
   if (offlineAt >= 0) zipBytes = fs.readFileSync(argv[offlineAt + 1]);
@@ -134,7 +159,7 @@ async function main(argv) {
     zipBytes = Buffer.from(await response.arrayBuffer());
   }
   const staged = stageWindowsDriver({ zipBytes, outDir, provenance });
-  console.log(`staged ${staged.join(", ")} into ${outDir}`);
+  console.log(`staged ${staged.join(", ")} into ${path.resolve(outDir)}`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

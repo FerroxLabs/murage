@@ -52,7 +52,7 @@ function Get-QualificationUtcNow { return $global:Now }
 $bootstrap=@'
 param([string]$Registrar,[string]$Scenario,[string]$Log)
 $ErrorActionPreference='Stop'
-$global:S=Get-Content -LiteralPath $Scenario -Raw | ConvertFrom-Json
+$global:S=Get-Content -LiteralPath $Scenario -Raw | ConvertFrom-Json -DateKind String
 $global:Writes=@{}; $global:Sched=@{}; $global:Orphans=@(); $global:Bound=$false; $global:LiveAtClose=$null; $global:AssertCount=0; $global:Reads=[Collections.Generic.List[string]]::new()
 # Fake registrar clock: Start-Sleep advances it, so settle waits, the start bound and the J5 hold cap run without real time.
 $global:Now=[DateTime]::UtcNow; $global:StopsIgnored=0
@@ -118,7 +118,8 @@ $account='Fixture Person'; $sid=('S-1-5','21','1001','2002','3003','1001' -join 
 $verifiedProfile=[IO.Path]::GetFullPath($profileRaw)
 $admittedJourney=[IO.Path]::GetFullPath($verifiedProfile+'\AppData\Local\Temp\murage-b20-real-main-20260914-025600')
 $hex='0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
-$manifest=[ordered]@{root=($admittedJourney+'\real-main-qualification');executable=($admittedJourney+'\candidate-d70fe5a145d0\app\Murage.exe');exeSha256=$hex;asarSha256=$hex;sid=$sid;sessionId=1;fixtureFiles=[ordered]@{'run.ps1'=$hex;'OwnedJob.cs'=$hex;'dialogs.ps1'=$hex;'seed.ts'=$hex;'verify.mjs'=$hex}}
+$journeyDeadline=[DateTime]::UtcNow.AddMinutes(15).ToString('o')
+$manifest=[ordered]@{root=(Join-Path $admittedJourney 'real-main-qualification');executable=($admittedJourney+'\candidate-d70fe5a145d0\app\Murage.exe');exeSha256=$hex;asarSha256=$hex;sid=$sid;sessionId=1;deadlineUtc=$journeyDeadline;fixtureFiles=[ordered]@{'run.ps1'=$hex;'OwnedJob.cs'=$hex;'dialogs.ps1'=$hex;'seed.ts'=$hex;'verify.mjs'=$hex}}
 
 function Invoke-Scenario([string]$Registrar,[hashtable]$Overrides) {
   $s=[ordered]@{account=$account;sid=$sid;callerSid=$sid;interactive=$account;registeredProfile=$profileRaw;verifiedProfile=$verifiedProfile;manifest=$manifest;failAt=$null;bind=$true;runningPolls=1;taskResult=0;priorTasks=@();reserveFails=$false;neverRuns=$false;lateStartOnDisable=$false;stuckStops=0;startThrowsAfter=$false;args=@{}}
@@ -134,7 +135,7 @@ function Invoke-Scenario([string]$Registrar,[hashtable]$Overrides) {
 function Mutations($r){ return @($r.calls | Where-Object { $_ -like 'MUT *' }) }
 
 $journey=Join-Path $rmq 'register-journey.ps1'
-$journeyArgs=[ordered]@{Account=$account;DesktopSid=$sid;ProfileRoot=$profileRaw;Parent=$admittedJourney;ManifestSha256=$hex;DeadlineUtc=[DateTime]::UtcNow.AddMinutes(15).ToString('o')}
+$journeyArgs=[ordered]@{Account=$account;DesktopSid=$sid;ProfileRoot=$profileRaw;Parent=$admittedJourney;ManifestSha256=$hex;DeadlineUtc=$journeyDeadline}
 function With([hashtable]$Change){ $h=[ordered]@{}; foreach($k in $journeyArgs.Keys){$h[$k]=$journeyArgs[$k]}; foreach($k in $Change.Keys){$h[$k]=$Change[$k]}; return $h }
 $priorName='Murage-B20-RealMain-20260914-025600'
 
@@ -217,6 +218,30 @@ Write-Output 'W-RP14 recovery table done'
 function Expect-Refusal([string]$Name,$r,[string]$Message) {
   if($r.threw -ne $Message -or (Mutations $r).Count -ne 0){ Fail $Name ("expected refusal '{0}' with 0 mutations, got threw={1} mutations={2}" -f $Message,$r.threw,((Mutations $r) -join ',')) }
 }
+$manifestCases=@(
+  @{name='string session';field='sessionId';value='1';reason='Manifest desktop binding mismatch'},
+  @{name='Boolean session';field='sessionId';value=$true;reason='Manifest desktop binding mismatch'},
+  @{name='array SID';field='sid';value=@($sid);reason='Manifest desktop binding mismatch'},
+  @{name='other root';field='root';value=(Join-Path $admittedJourney 'other');reason='Manifest journey root mismatch'},
+  @{name='past deadline';field='deadlineUtc';value=[DateTime]::UtcNow.AddMinutes(-1).ToString('o');reason='Manifest journey deadline mismatch or outside admitted window'},
+  @{name='numeric deadline';field='deadlineUtc';value=0;reason='Manifest journey deadline must be a UTC string'},
+  @{name='offset deadline';field='deadlineUtc';value=$journeyDeadline.Replace('Z','+00:00');reason='Cannot convert manifest deadline to UTC DateTime'}
+)
+foreach($case in $manifestCases) {
+  $changed=[ordered]@{}; foreach($key in $manifest.Keys){ $changed[$key]=$manifest[$key] }
+  $changed[$case.field]=$case.value
+  Expect-Refusal ('Manifest '+$case.name) (Invoke-Scenario $journey @{args=$journeyArgs;manifest=$changed}) $case.reason
+}
+# H166 (REOPEN :40601): the same stale or mismatched manifests on the correction path, with the prior task registered, are refused
+# before any change: 0 mutations, no unregister of the prior task, and the prior task still registered.
+foreach($case in $manifestCases) {
+  $changed=[ordered]@{}; foreach($key in $manifest.Keys){ $changed[$key]=$manifest[$key] }
+  $changed[$case.field]=$case.value
+  $r=Invoke-Scenario $journey @{args=$correctionArgs;priorTasks=@($priorName);manifest=$changed}
+  Expect-Refusal ('W-RP14 correction manifest '+$case.name) $r $case.reason
+  if(@($r.calls) -contains "MUT sched-unregister $priorName" -or @($r.sched) -notcontains $priorName){ Fail ('W-RP14 correction manifest '+$case.name) ('prior task touched: sched={0}' -f (@($r.sched) -join ',')) }
+}
+Write-Output ('W-RP14 correction manifest refusals: {0} cases, each refused with 0 mutations and the prior task kept' -f $manifestCases.Count)
 Expect-Refusal 'W-RP10 P1 caller' (Invoke-Scenario $journey @{args=$journeyArgs;callerSid=($sid+'9')}) 'Caller token is not the qualification account'
 Expect-Refusal 'W-RP10 P2 case' (Invoke-Scenario $journey @{args=(With @{ProfileRoot=$profileRaw.ToLowerInvariant().Replace('c:\','C:\')})}) 'Qualification profile root does not match ProfileList'
 Expect-Refusal 'W-RP10 P2 separator' (Invoke-Scenario $journey @{args=(With @{ProfileRoot=($profileRaw+'\')})}) 'Qualification profile root does not match ProfileList'

@@ -3,8 +3,10 @@
 //
 // CROSS-CHAT-READ-1019 3.1 + 8a.1: a bot's share request in a room. The room row carries only the query; the excerpts are fetched for the
 // owner's session (GET /api/room-shares/:id) and shown exactly as they would be shared. The owner unticks, then Share or Don't share;
-// Share sends the draft's nonce and digest back, so a changed preview is refused. The composer entry asks the same picker for a member.
-import { useEffect, useState } from "react";
+// Share sends the draft's nonce and digest back, so a changed preview is refused. The composer's "Use private excerpts..." link is gone
+// in 1.0.26 (DESIGN-PROJECTS-1026 r4 8.1); a member asks the same picker from the paperclip menu's "Add from a private chat"
+// (UI-SIDEBAR-PILLS-1222 4.4, ComposerAttachMenu.tsx).
+import { useEffect, useRef, useState } from "react";
 
 import { api, type Bot, type Group } from "@/state/store";
 import { t } from "@/lib/i18n";
@@ -14,14 +16,17 @@ const button = "min-h-9 rounded-lg border border-hairline/50 bg-control px-3 tex
 type CardView = { id: string; botName: string; query: string; status: string; copy: string; nonce: string; digest: string;
   excerpts: { messageId: string; source: string; text: string }[] };
 
-/** The card's row. A 404 means the row is gone (a downgrade and a reinstall drop the table, the card message stays): `gone` lets the card
- *  show the neutral closed line. Any other failure keeps the old behaviour: no card, the bare ask text. */
+/** The card's row. The server's own 404 means the row is gone (a downgrade and a reinstall drop the table, the card message stays): `gone`
+ *  lets the card show the neutral closed line. Any other failure keeps the old behaviour: no card, the bare ask text. A 404 from a
+ *  door that does not forward the route ("no route: ...") says nothing about the request, so it never reads as closed (SWEEP-1210 SC01). */
+export const SHARE_GONE_ERROR = "no such share request";
 export async function loadRoomShare(shareId: string): Promise<{ share: CardView | null; gone: boolean }> {
   try {
     const body = await api(`/api/room-shares/${encodeURIComponent(shareId)}`) as { share: CardView };
     return { share: body.share, gone: false };
   } catch (cause) {
-    return { share: null, gone: (cause as { status?: unknown } | null)?.status === 404 };
+    const failure = cause as { status?: unknown; body?: { error?: unknown } } | null;
+    return { share: null, gone: failure?.status === 404 && failure.body?.error === SHARE_GONE_ERROR };
   }
 }
 /** The line under the ask text once the card is answered or closed; a card whose row is gone reads as closed. */
@@ -89,32 +94,33 @@ export function RoomShareCard({ shareId, text }: { shareId: string; text: string
   );
 }
 
-export function RoomShareAsk({ group, members }: { group: Group; members: Bot[] }) {
-  const [open, setOpen] = useState(false);
+/** The member's own ask: which bot's private chats to look in and what for. Drawn above the composer only while open. */
+export function RoomShareAsk({ group, members, onClose }: { group: Group; members: Bot[]; onClose: () => void }) {
   const [botId, setBotId] = useState(members[0]?.id ?? "");
   const [query, setQuery] = useState("");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
+  const queryRef = useRef<HTMLInputElement>(null);
+  useEffect(() => { queryRef.current?.focus(); }, []);
   if (!members.length) return null;
   const ask = async () => {
     setBusy(true); setNote("");
     try {
       const result = await api(`/api/groups/${encodeURIComponent(group.id)}/room-shares`, { method: "POST", body: JSON.stringify({ botId, query }) }) as { shareId: string | null; text: string };
-      if (result.shareId) { setOpen(false); setQuery(""); } else setNote(result.text);
+      if (result.shareId) onClose(); else setNote(result.text);
     } catch (cause) {
       setNote(cause instanceof Error ? cause.message : t("roomShare.failed"));
     } finally { setBusy(false); }
   };
-  if (!open) return <div className="px-4 pb-1"><button type="button" className="text-[12px] text-ink-secondary underline" onClick={() => setOpen(true)}>{t("roomShare.composerEntry")}</button></div>;
   return (
     <div className="flex flex-wrap items-center gap-2 border-t border-hairline bg-app px-4 py-2 text-[13px]">
       <select aria-label={t("roomShare.fromChatsOf")} value={botId} onChange={(event) => setBotId(event.target.value)} className="rounded border border-hairline bg-control px-2 py-1">
         {members.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}
       </select>
-      <input aria-label={t("roomShare.lookFor")} maxLength={200} value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("roomShare.lookFor")}
+      <input ref={queryRef} aria-label={t("roomShare.lookFor")} maxLength={200} value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("roomShare.lookFor")}
         className="min-w-[180px] flex-1 rounded border border-hairline bg-control px-2 py-1" />
       <button type="button" className={button} disabled={busy || !query.trim() || !botId} onClick={() => void ask()}>{t("roomShare.find")}</button>
-      <button type="button" className={button} disabled={busy} onClick={() => setOpen(false)}>{t("roomShare.cancel")}</button>
+      <button type="button" className={button} disabled={busy} onClick={onClose}>{t("roomShare.cancel")}</button>
       {note && <p role="status" className="w-full text-[12px] text-ink-secondary">{note}</p>}
     </div>
   );

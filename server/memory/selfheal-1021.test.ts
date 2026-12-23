@@ -24,11 +24,12 @@ import { bindMemoryDisclosureSession, deliverMemoryDisclosure, prepareMemoryDisc
 import { buildMemoryBundle } from "./bundle.ts";
 import { commitRevoke } from "./revoke-commit.ts";
 import { drainRevokeMarkerBounded, INLINE_REVOCATION, revokeRecordsBounded, runRevocationJobsNow } from "./memory-revocation.ts";
-import { enqueueReceipts } from "./revoke-marker.ts";
+import { bumpDenyGeneration, enqueueNode, enqueueReceipts, markPending, PENDING_ALL_SCOPES, seedFlow, softVersion } from "./revoke-marker.ts";
 import { LineageAllowance } from "./lineage-allowance.ts";
 import { proofModule, receipts as proofReceipts, setupProofFixture } from "./session-proof-fixture.ts";
 import { MEMORY_REPAIRS_FILE } from "./keepall-unwedge.ts";
 import { logReceiptRewrite, SELFHEAL_1021, SELFHEAL_SIDE_FILE, selfHealed1021, startSelfHeal1021, type SelfHealDeps } from "./selfheal-1021.ts";
+import { FIRST_LSN, PENDING_ALL_THREADS, scopeFlowNode } from "./lineage-types.ts";
 import type { BuiltPrompt, LineageReader, LineageRef } from "./lineage-types.ts";
 
 // The rename every memory-repairs write ends with, passed through to node:fs; a test arms `rename` to stop a start right there.
@@ -121,7 +122,22 @@ function oldRevoke(id: string, version: number, cause: "revise" | "archive" | "r
   const db = database(), inline = INLINE_REVOCATION.ms;
   INLINE_REVOCATION.ms = 0;
   db.exec("BEGIN IMMEDIATE");
-  try { const r = commitRevoke(db, { kind: "memory", ref: { kind: "record", id, version }, cause }); db.exec("COMMIT"); return r; }
+  try {
+    const r = commitRevoke(db, { kind: "memory", ref: { kind: "record", id, version }, cause });
+    // 1.0.26 ends a single root 'done' at its commit (DESIGN-REVOKE-SIMPLE-1026); the job an older build left is what this pass heals, so the
+    // fixture writes it as 1.0.25 commitRevoke did for a record root (6d307b368d revoke-commit.ts:225, :290-292, :360-365): 'flow'/'active',
+    // the root's own frontier node (the cited version for a removing cause such as retire, its soft version otherwise), its scope's flow
+    // seed, its window over every thread and every scope from its root, and the certified flag
+    const root = Number((db.prepare("SELECT root_lsn FROM memory_revoke_jobs WHERE revoke_id=?").get(r) as { root_lsn: number }).root_lsn);
+    db.prepare("UPDATE memory_revoke_jobs SET phase='flow',state='active',root=json_set(root,'$.seeded',1) WHERE revoke_id=?").run(r);
+    enqueueNode(db, r, { kind: "record", id, version: cause === "retire" ? version : softVersion(version) });
+    markPending(db, r, PENDING_ALL_THREADS, root);
+    db.prepare("INSERT OR IGNORE INTO memory_deny_pending_scope(scope_id,since_lsn,revoke_id) VALUES(?,?,?)").run(PENDING_ALL_SCOPES, root, r);
+    const scope = (db.prepare("SELECT scope_id FROM memory_records WHERE id=? LIMIT 1").get(id) as { scope_id?: unknown } | undefined)?.scope_id;
+    if (typeof scope === "string") seedFlow(db, r, scopeFlowNode(scope), FIRST_LSN);
+    bumpDenyGeneration(db);
+    db.exec("COMMIT"); return r;
+  }
   catch (error) { db.exec("ROLLBACK"); throw error; }
   finally { INLINE_REVOCATION.ms = inline; }
 }
@@ -136,9 +152,10 @@ it("RED ctxrev-selfheal W1: a 1.0.20 data dir whose held receipt cites unchanged
   reimport([...lines, line(600), line(601)].join("\n"));
   // the stuck state as 1.0.20 left it: the receipt still delivered, citing v1 of chunks that are now v3 with the same words
   expect(receiptState("held")).toBe("delivered");
-  // still refused before the heal. On 1.0.20 the fence withheld it (deny-memory: a superseded version). On the 1.0.21 combine, ctxrev-h1's
-  // re-import carry (deny-read.ts reimportCarry) reads the unchanged chunks at v3, and the re-imports' queued revokes hold it at pending
-  expect(release(held)).toEqual({ state: "checking", reason: "pending" });
+  // On 1.0.20 the fence withheld it (deny-memory: a superseded version). ctxrev-h1's re-import carry (deny-read.ts reimportCarry) reads the
+  // unchanged chunks at v3; 1.0.26 (DESIGN-REVOKE-SIMPLE-1026 P2, MAIN-RULING :18060 (3)): the re-imports' revokes end at their commit and
+  // hold no pending window, so nothing reads checking and the verdict is the one the commit leaves
+  expect(release(held)).toEqual({ state: "shown" });
 
   expect(await startSelfHeal1021(database(), DATA_DIR, quiet)).toBe("healed");
   expect(cites("held")).toEqual(cited.slice(0, 2).map(c => ({ id: c.id, version: 3 })));

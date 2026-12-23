@@ -31,8 +31,8 @@ class ExtractTests(unittest.TestCase):
         self.assertEqual(report["missingRequestEnvelopes"], 1)
         self.assertFalse(report["chunkContextAvailable"])
     def test_main_grep_file_and_non_asked_census(self):
-        (self.src/'approvals-diag.txt').write_text(LINE+'[2026-11-09T13:00:01Z] approvals: resolved request=CANARY_PRIVATE_SECRET\n')
-        (self.src/'RECEIVED-AT.txt').write_text('CANARY_PRIVATE_SECRET')
+        (self.src/'approvals-diag.txt').write_text(LINE+'[2026-11-09T13:00:01Z] approvals: resolved request=CANARY_PRIVATE_SECRET\n', newline='\n')
+        (self.src/'RECEIVED-AT.txt').write_text('CANARY_PRIVATE_SECRET', newline='\n')
         result=mod.extract(self.src,self.root/'review',self.policy)
         self.assertEqual(result['accepted'],1)
         coverage=mod.strict((self.root/'review/coverage.json').read_bytes())
@@ -41,7 +41,7 @@ class ExtractTests(unittest.TestCase):
         self.assertEqual(coverage['sourceAvailability'],['log-current'])
         for blob in mod.bundle_bytes(self.root/'review').values(): self.assertNotIn(b'CANARY',blob)
     def test_main_grep_cannot_mix_sources(self):
-        (self.src/'approvals-diag.txt').write_text(LINE)
+        (self.src/'approvals-diag.txt').write_text(LINE, newline='\n')
         with self.assertRaises(mod.PrivacyError): self.extract()
     def test_annex_count_only_includes_accepted_rows(self):
         result=self.extract(LINE.replace('13:00:00.000','02:01:00.000').replace('2026-11-09','2026-11-10').replace('outside-turn','CANARY_PRIVATE_SECRET'))
@@ -84,7 +84,7 @@ class ExtractTests(unittest.TestCase):
         for text in [LINE.replace('outside-turn', secret), LINE + secret + '\n', LINE.replace('outside-turn', 'CANARY\\u005fPRIVATE_SECRET'), LINE + 'CANARY_PRIVATE_\nSECRET\n']:
             with self.subTest(text=text):
                 out = self.root / f"review-{len(list(self.root.iterdir()))}"
-                (self.src / 'server.log').write_text(text)
+                (self.src / 'server.log').write_text(text, newline='\n')
                 mod.extract(self.src, out, self.policy)
                 for path in out.iterdir():
                     if path.is_file(): self.assertNotIn('CANARY', path.read_text())
@@ -94,18 +94,18 @@ class ExtractTests(unittest.TestCase):
             (self.src / 'server.log').write_bytes(data.encode() if isinstance(data,str) else data)
             self.assertEqual(mod.extract(self.src, out, self.policy)["status"], 'INCOMPLETE')
     def test_symlink_and_existing_output_refused(self):
-        target = self.root / 'fake'; target.write_text(LINE)
+        target = self.root / 'fake'; target.write_text(LINE, newline='\n')
         (self.src / 'server.log').symlink_to(target)
         with self.assertRaises(mod.PrivacyError): mod.extract(self.src, self.root/'review', self.policy)
         (self.src/'server.log').unlink()
         self.extract()
         with self.assertRaises(mod.PrivacyError): mod.extract(self.src, self.root/'review', self.policy)
     def test_rotation_and_prefix_change(self):
-        def mutate(path): path.write_text('rotated\n')
+        def mutate(path): path.write_text('rotated\n', newline='\n')
         self.assertEqual(self.extract(after_read=mutate)["status"], 'INCOMPLETE')
     def test_append_does_not_expand_captured_prefix(self):
         def append(path):
-            with path.open('a') as f: f.write(LINE)
+            with path.open('a', newline='\n') as f: f.write(LINE)
         self.assertEqual(self.extract(after_read=append)["accepted"], 1)
     def test_cutoff_cannot_shift(self):
         self.policy['window']['untilExclusive'] = '2026-11-10T03:00:00Z'
@@ -127,8 +127,22 @@ class ExtractTests(unittest.TestCase):
         self.assertEqual(len(manifest['files']), 5)
     def test_modes_are_private(self):
         self.extract()
-        self.assertEqual((self.root/'review').stat().st_mode & 0o777, 0o700)
-        self.assertTrue(all(p.stat().st_mode & 0o777 == 0o600 for p in (self.root/'review').iterdir() if p.is_file()))
+        self.assertTrue(mod.owner_only(self.root/'review', 0o700))
+        self.assertTrue(all(mod.owner_only(p, 0o600) for p in (self.root/'review').iterdir() if p.is_file()))
+
+    def test_a_shared_path_is_never_called_private(self):
+        shared = self.root/'shared'; shared.mkdir()
+        if os.name == 'nt':
+            import subprocess
+            self.assertTrue(mod.owner_only(shared, 0o700))  # inherits the private temporary folder
+            subprocess.run(['icacls', str(shared), '/grant', '*S-1-1-0:(R)'], check=True, capture_output=True)
+        else: shared.chmod(0o755)
+        self.assertFalse(mod.owner_only(shared, 0o700))
+    def test_windows_acl_text_accepts_only_the_owner_and_the_system(self):
+        for sddl in ['O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)', 'O:S-1-5-21-1-2-3-1001D:AI(A;ID;FA;;;SY)(A;ID;FA;;;S-1-5-21-1-2-3-1001)']:
+            self.assertTrue(mod.sddl_owner_only(sddl), sddl)
+        for sddl in ['O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FR;;;BU)', 'O:BAD:(A;;FR;;;WD)', 'O:BAD:(A;;FA;;;S-1-5-21-1-2-3-1002)', 'O:BAD:NO_ACCESS_CONTROL', 'O:BAD:P', 'O:BA', '', 'O:BAD:(XA;;FA;;;BA;(x))', 'O:BAD:(D;;FA;;;BA)']:
+            self.assertFalse(mod.sddl_owner_only(sddl), sddl)
 
     def reviewed_bundle(self):
         self.extract()
@@ -166,14 +180,14 @@ class ExtractTests(unittest.TestCase):
         review,data,approval=self.reviewed_bundle();out=self.root/'sealed';mod.seal(review,approval,out)
         original=mod.RAW_DIAG;mod.RAW_DIAG=self.src
         try:
-            receipt=self.root/'deletion.json';receipt.write_text('existing')
+            receipt=self.root/'deletion.json';receipt.write_text('existing', newline='\n')
             with self.assertRaises(FileExistsError):mod.erase_raw(self.src,out,receipt,approval['digest'])
             self.assertTrue((self.src/'server.log').exists())
         finally:mod.RAW_DIAG=original
     def test_main_raw_files_both_hashed_and_deleted(self):
         review,data,approval=self.reviewed_bundle();out=self.root/'sealed';mod.seal(review,approval,out)
         (self.src/'server.log').rename(self.src/'approvals-diag.txt')
-        (self.src/'RECEIVED-AT.txt').write_text('fake-received-at')
+        (self.src/'RECEIVED-AT.txt').write_text('fake-received-at', newline='\n')
         original=mod.RAW_DIAG;mod.RAW_DIAG=self.src
         try:
             receipt=self.root/'deletion.json';mod.erase_raw(self.src,out,receipt,approval['digest'])
@@ -184,7 +198,7 @@ class ExtractTests(unittest.TestCase):
         finally:mod.RAW_DIAG=original
     def test_unknown_raw_file_prevents_any_deletion(self):
         review,data,approval=self.reviewed_bundle();out=self.root/'sealed';mod.seal(review,approval,out)
-        (self.src/'unexpected').write_text('fake')
+        (self.src/'unexpected').write_text('fake', newline='\n')
         original=mod.RAW_DIAG;mod.RAW_DIAG=self.src
         try:
             with self.assertRaises(mod.PrivacyError):mod.erase_raw(self.src,out,self.root/'deletion.json',approval['digest'])
@@ -234,7 +248,7 @@ class StoreSelectTests(unittest.TestCase):
         self.assertEqual(result['requestEnvelopes'],0); self.assertFalse(result['releaseEligible'])
         data=mod.bundle_bytes(self.root/'store-out'); self.assertFalse(mod.strict(data['manifest.json'])['fidelity'])
         self.assertEqual(data['requests.jsonl'].strip(),b'')
-        self.assertEqual((self.root/'store-out-local-only/store-rows.jsonl').stat().st_mode & 0o777,0o600)
+        self.assertTrue(mod.owner_only(self.root/'store-out-local-only/store-rows.jsonl',0o600))
     def test_redaction_cannot_change_unknown_context_into_authority(self):
         self.extract(); rows=self.selected(); source,review_path=self.review_store(rows)
         review=mod.strict(review_path.read_bytes()); record=review['records'][0]

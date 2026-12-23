@@ -422,6 +422,12 @@ def bind_home_volume(data_dir, machine_id, uid, gid, proxy_uid, proxy_gid):
         os.close(fd)
     os.chown(data_dir, 0, gid)
     os.chmod(data_dir, 0o1771)
+    # IMG1024BK3 B1: the reset staging folder is made root 0700 before the home user ever runs, so that user can never make it first
+    # (murage-commands refuses a reset staged anywhere else). One that is already there is left as it is for that check.
+    try:
+        os.mkdir(os.path.join(data_dir, ".murage-reset"), 0o700)
+    except FileExistsError:
+        pass
     for name, owner, group, mode in (("home", uid, gid, 0o700), ("home/secrets", uid, gid, 0o700), ("server-home", uid, gid, 0o700),
                                      ("proxy", uid, proxy_gid, 0o2750), ("caddy", proxy_uid, proxy_gid, 0o700), ("browser", 0, 0, 0o711)):
         path = os.path.join(data_dir, name)
@@ -723,11 +729,13 @@ def main():
     safe_mode = os.environ.get("MURAGE_SAFE_MODE") == "1"
     identity = read_identity()
     home_env = read_home_env()
+    # PINPRE2 (Astra 3): the gate (and so the reset/undo start inhibition) is decided before the volume is bound. A boot in the middle
+    # of a reset swap must never make /data/home or any other volume folder, or the swap rollback finds it and stays pending.
+    slot, dirfd, _state = start_gate()
     bind_home_volume(DATA, home_env["MURAGE_CLOUD_MACHINE_ID"], identity["uid"], identity["gid"], identity["proxyUid"], identity["proxyGid"])
     prepare_engine_homes(identity)
     prepare_broker_dir(identity)
     prepare_data_ops_lock(identity)
-    slot, dirfd, _state = start_gate()
     env = supervisor_env(home_env, slot, identity, safe_mode)
     drop_privileges(identity)
     exec_supervisor(dirfd, env)

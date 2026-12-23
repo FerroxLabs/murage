@@ -29,3 +29,17 @@ it('R7 Pi keeps the next tool on the live approval path after a level switch', a
   expect(recorder.events.some(e => e.type === 'request.resolved' && e.requestId === next.requestId && e.behavior === 'allow')).toBe(true);
  } finally { installNativeReleaseReader(() => false); recorder.stop(); await instance.dispose(); await removeTempDir(scratch); }
 });
+
+// design r4 5.4, MAIN-RULING :19822 (11): a project turn at "Ask before every change" on a full-auto Pi instance with no Murage level set
+// loads the permission gate, so the file write is a permission ask to Murage's broker instead of running unasked
+it('Ask before every change: a full-auto Pi turn asks the broker before a file write', async () => {
+ ensureDirs(); const scratch = mkdtempSync(join(tmpdir(), 'pi-ask-every-'));
+ const cli = fileURLToPath(new URL('../testing/fake-pi-cli.ts', import.meta.url)); chmodSync(cli, 0o755);
+ const instance = await PiDriver.create({ instanceId: 'ask-every', displayName: 'AskEvery', enabled: true, environment: { FAKE_PI_MODE: 'gate', FAKE_PI_GATE_CALL: JSON.stringify({ tool: 'write', input: { path: join(scratch, 'plan.md'), content: 'x' } }) }, config: { cli, fullAuto: true } });
+ const recorder = recordEvents(instance.adapter);
+ try {
+  await instance.adapter.sendTurn({ threadId: 'pi-ask-every', cwd: fixtureBotFolder(), text: 'fixture', askEveryChange: true, permissionNow: () => ({}) });
+  await Promise.race([recorder.until(e => e.type === 'request.opened' || e.type === 'turn.completed'), new Promise(done => setTimeout(done, 10_000))]);
+  expect(recorder.events.filter(e => e.type === 'request.opened').map(e => ({ requestType: (e as { requestType?: string }).requestType, tool: (e as { tool?: string }).tool }))).toEqual([{ requestType: 'permission', tool: 'Write' }]);
+ } finally { recorder.stop(); await instance.dispose(); await removeTempDir(scratch); }
+});

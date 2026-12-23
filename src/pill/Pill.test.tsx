@@ -10,7 +10,8 @@ import { Pill } from "./Pill";
 
 let root: Root, container: HTMLDivElement, change: () => void;
 let bridge: AttentionWindowBridge, data: AttentionItems, rev = 0;
-const button = (label: string) => [...container.querySelectorAll("button")].find(node => node.textContent === label)!;
+// Accessible name: the text, or aria-label for an icon button (the home pill's Dictate and Call).
+const button = (label: string) => [...container.querySelectorAll("button")].find(node => (node.getAttribute("aria-label") ?? node.textContent) === label)!;
 const click = async (label: string) => { await act(async () => { button(label).click(); }); };
 const mount = async () => { await act(async () => { root.render(<Pill />); }); };
 const push = async () => { await act(async () => { change(); }); };
@@ -90,9 +91,11 @@ afterEach(async () => {
 describe("pill", () => {
   it("starts collapsed with bot and count, expands via its capability and reuses the full attention card", async () => {
     await mount(); expect(container.querySelector("main")!.dataset.state).toBe("collapsed");
-    expect(container.textContent).toContain(t("pill.capsule", { bot: "Chief", count: 1 }));
+    // v2 item 6: "Chief needs you" with the count chip (was "Chief · 1").
+    expect(container.querySelector(".pill-label")?.textContent).toBe("Chief needs you");
+    expect(container.querySelector(".pill-count")?.textContent).toBe("1");
     expect(container.querySelector("article")).toBeNull();
-    await click(t("pill.capsule", { bot: "Chief", count: 1 }));
+    await act(async () => { container.querySelector<HTMLButtonElement>(".pill-capsule")!.click(); });
     expect(bridge.open).toHaveBeenCalledWith("toggle");
     expect(container.querySelector("main")!.dataset.state).toBe("expanded");
     expect(container.querySelector("pre")!.textContent).toBe("cat notes.txt\ncat details.txt");
@@ -185,7 +188,9 @@ describe("pill", () => {
   });
   it("uses translated generic copy for hidden previews and receipts", async () => {
     data.items[0] = { cardId: "private-card", display: null, level: "", openToken: "open" }; await mount();
-    expect(container.textContent).toContain(t("pill.capsule", { bot: t("pill.waiting"), count: 1 }));
+    // v2: previews off shows no name and no face; the count still shows.
+    expect(container.querySelector(".pill-label")?.textContent).toBe(t("trayPanel.needsYou"));
+    expect(container.querySelector(".pill-count")?.textContent).toBe("1"); expect(container.querySelector(".pill-face")).toBeNull();
     data = { ...data, items: [], receipts: [{ text: "" }], pill: { ...data.pill!, state: "finished" } }; await push();
     expect(container.textContent).toContain(t("pill.finished")); expect(container.textContent).not.toContain("Chief");
   });
@@ -397,4 +402,131 @@ describe("pill", () => {
     expect(vi.mocked(bridge.items).mock.calls.length).toBe(reads + 1);
     await expand(); expect(container.querySelector("textarea")).toBeNull();
   });
+});
+
+// N12 (ledger 1026; ASTRA e1f4090e80 High: no witness clicked the new buttons): the home pill's own Dictate and Call buttons
+// hand main their one-use capability on the gated Open channel, and nothing else.
+it("N12: the home pill shows the Chief with Dictate and Call; each button opens its own capability once", async () => {
+  data = { ...data, items: [], chief: { name: "Sable" }, pill: { state: "home", count: 0, toggleToken: "toggle" }, home: { dictateToken: "home-dictate", callToken: "home-call" } };
+  await mount();
+  expect(container.textContent).toContain("Sable");
+  expect(button(t("pill.dictate"))?.disabled).toBe(false);
+  await click(t("pill.dictate"));
+  expect(bridge.open).toHaveBeenCalledExactlyOnceWith("home-dictate");
+  expect(button(t("pill.call"))?.disabled).toBe(false);
+  await click(t("pill.call"));
+  expect(vi.mocked(bridge.open).mock.calls.map(call => call[0])).toEqual(["home-dictate", "home-call"]);
+});
+
+// r170 F8 (Sean pre-test: the idle pill read as bare text, "Ember / Dictate to your Chief / Call your Chief", clipped in its
+// 280x72 window): the home pill is the mock-up's capsule (_small NOTIFY-PROTOTYPE-1209): the chief's avatar and name, then
+// a mic and a phone icon button. Their names stay "Dictate to your Chief" / "Call your Chief" for screen readers and as
+// tooltips; the long labels are never painted as text.
+it("r170: the home pill is the chief's avatar and name with mic and phone icon buttons, not bare text", async () => {
+  data = { ...data, items: [], chief: { name: "Ember" }, pill: { state: "home", count: 0, toggleToken: "toggle" }, home: { dictateToken: "home-dictate", callToken: "home-call" } };
+  await mount();
+  const home = container.querySelector(".pill-home")!;
+  expect(home.querySelector(".pill-avatar")?.textContent).toBe("E");
+  expect(home.querySelector(".pill-avatar")?.getAttribute("aria-hidden")).toBe("true");
+  expect(home.querySelector(".pill-chief")?.textContent).toBe("Ember");
+  const voice = [...home.querySelectorAll("button")];
+  expect(voice.map(node => [node.getAttribute("aria-label"), node.getAttribute("title"), node.textContent])).toEqual([
+    [t("pill.dictate"), t("pill.dictate"), ""], [t("pill.call"), t("pill.call"), ""]]);
+  expect(voice.map(node => node.querySelector("svg")?.getAttribute("aria-hidden"))).toEqual(["true", "true"]);
+  expect(container.textContent).toBe("EEmber");
+});
+
+// r170 (OPUS review Medium): a refused Dictate or Call shows its message inside the capsule, in the name's place, with the
+// mic and phone still there; under the capsule it fell outside the 72 px window and could not be scrolled to.
+it("r170: a refused home Dictate shows the refusal inside the capsule, in place of the name", async () => {
+  data = { ...data, items: [], chief: { name: "Ember" }, pill: { state: "home", count: 0, toggleToken: "toggle" }, home: { dictateToken: "home-dictate", callToken: "home-call" } };
+  vi.mocked(bridge.open).mockResolvedValueOnce({ ok: false, reason: "locked" });
+  await mount(); await click(t("pill.dictate"));
+  const alerts = [...container.querySelectorAll('[role="alert"]')];
+  expect(alerts.map(node => [node.closest(".pill-home") !== null, node.textContent])).toEqual([[true, t("trayPanel.refusedLocked")]]);
+  expect(container.querySelector(".pill-avatar")).toBeNull();
+  expect([...container.querySelectorAll(".pill-home button")].map(node => node.getAttribute("aria-label"))).toEqual([t("pill.dictate"), t("pill.call")]);
+});
+
+// Notify me v2 item 6 (MAIN r197): the black pill's states. One bot: "Aria needs you" + count chip; several: faces (up to 3),
+// "Aria, Max and 1 more" and the total; 99+ past 99; the finished line names the bot for its 6 s; black in both skins.
+describe("v2 pill states", () => {
+  const card = (cardId: string, botName: string) => ({ cardId, display: { botName, title: `${botName} task`, willRun: "echo" }, level: "quick", openToken: `open-${cardId}` });
+  const capsule = () => ({ label: container.querySelector(".pill-label")?.textContent, count: container.querySelector(".pill-count")?.textContent ?? null,
+    faces: [...container.querySelectorAll(".pill-capsule .pill-face")].map(node => node.textContent) });
+  it("names one bot, several bots and the total, and caps the chip at 99+", async () => {
+    data = { ...data, items: [card("a", "Aria")], pill: { ...data.pill!, count: 1 } }; await mount();
+    expect(capsule()).toEqual({ label: "Aria needs you", count: "1", faces: ["A"] });
+    data = { ...data, items: [card("a", "Aria"), card("b", "Aria")], pill: { ...data.pill!, count: 2 } }; await push();
+    expect(capsule()).toEqual({ label: "Aria needs you", count: "2", faces: ["A"] });
+    data = { ...data, items: [card("a", "Aria"), card("b", "Max")], pill: { ...data.pill!, count: 2 } }; await push();
+    expect(capsule()).toEqual({ label: "Aria and Max", count: "2", faces: ["A", "M"] });
+    data = { ...data, items: [card("a", "Aria"), card("b", "Max"), card("c", "Aria"), card("d", "Scout"), card("e", "Nova")], pill: { ...data.pill!, count: 120 } }; await push();
+    expect(capsule()).toEqual({ label: "Aria, Max and 2 more", count: "99+", faces: ["A", "M", "S"] });
+  });
+  it("shows Collapse instead of the chip when open", async () => {
+    data = { ...data, items: [card("a", "Aria")], pill: { ...data.pill!, state: "expanded", count: 1 } }; await mount();
+    expect(container.querySelector(".pill-count")).toBeNull(); expect(container.querySelector(".pill-capsule")!.textContent).toContain(t("pill.collapse"));
+  });
+  it("names who finished, and keeps the generic line without a name", async () => {
+    data = { ...data, items: [], receipts: [{ text: "", botName: "Max" }], pill: { ...data.pill!, state: "finished", count: 0 } }; await mount();
+    const status = container.querySelector('[role="status"]')!;
+    expect(status.textContent).toBe("MMax finished"); expect(status.querySelector(".pill-face")!.textContent).toBe("M");
+    expect(status.querySelector("svg")).not.toBeNull();
+    data = { ...data, receipts: [{ text: "", botName: "" }] }; await push();
+    expect(container.querySelector('[role="status"]')!.textContent).toBe(t("pill.finished")); expect(container.querySelector(".pill-face")).toBeNull();
+  });
+  // DESIGN "Click: opens to 380 wide, fits content": open, the page reports its content height (jsdom has no layout, so the body's
+  // box is stubbed); collapsed it never asks main to resize, and each open reports again.
+  it("open, reports its content height so main fits the window; collapsed, never", async () => {
+    const fitHeight = vi.fn(async () => ({ ok: true }) as AttentionResult); bridge.fitHeight = fitHeight;
+    const box = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return { height: this.classList.contains("pill-body") ? 212.4 : 0 } as DOMRect;
+    });
+    try {
+      data = { ...data, items: [card("a", "Aria")], pill: { ...data.pill!, count: 1 } }; await mount();
+      expect(fitHeight).not.toHaveBeenCalled();
+      const toggle = async () => { await act(async () => { container.querySelector<HTMLButtonElement>(".pill-capsule")!.click(); }); };
+      await toggle();
+      expect(container.querySelector("main")!.dataset.state).toBe("expanded");
+      expect(fitHeight).toHaveBeenCalledExactlyOnceWith(213);
+      await toggle(); expect(container.querySelector("main")!.dataset.state).toBe("collapsed"); expect(fitHeight).toHaveBeenCalledTimes(1);
+      await toggle(); expect(fitHeight).toHaveBeenCalledTimes(2);
+    } finally { box.mockRestore(); }
+  });
+  it("is drawn on the dark skin in both OS skins", async () => {
+    document.documentElement.dataset.skin = "light"; await mount();
+    expect(container.querySelector("main")!.dataset.skin).toBe("dark");
+    delete document.documentElement.dataset.skin;
+  });
+});
+
+// Notify me v2 item 6 (DESIGN "States: ... / problem /"): with nothing waiting, a bot's problem is the pill: the "!" glyph, the bot and
+// its problem in the floats' words; previews off drops the name. Clicking it opens Murage with the app Open capability.
+it("v2: the problem pill names the bot and its problem, and opens Murage", async () => {
+  data = { ...data, items: [], pill: { state: "problem", count: 0, toggleToken: "toggle" }, trouble: { kind: "no-signal", name: "Bo" } };
+  await mount();
+  const line = container.querySelector<HTMLButtonElement>(".pill-problem")!;
+  expect(line, "the problem state draws its own line").not.toBeNull();
+  expect(line.querySelector(".pill-glyph")?.textContent).toBe("!");
+  expect(line.textContent).toContain(`Bo: ${t("ux.l2a.today.bot.noSignal")}`);
+  expect(container.querySelector(".pill-capsule")).toBeNull();
+  await act(async () => { line.click(); });
+  expect(bridge.open).toHaveBeenCalledExactlyOnceWith("app");
+  data = { ...data, trouble: { kind: "stopped", name: "" } }; await push();
+  expect(container.querySelector(".pill-problem")!.textContent).toBe(`!${t("notificationSettings.attentionLabel")}`);
+  expect(container.textContent).not.toContain("Bo");
+});
+
+it("pointer guard catches an immediate click on Allow in the expanded pill", async () => {
+  const now = vi.spyOn(performance, "now").mockReturnValue(0);
+  try {
+    await mount();
+    await act(async () => { container.querySelector<HTMLButtonElement>(".pill-capsule")!.click(); });
+    const allow = [...container.querySelectorAll("button")].find(node => node.textContent === t("trayPanel.allow"))!;
+    await act(async () => { allow.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 })); });
+    expect(bridge.act).not.toHaveBeenCalled();
+    await click(t("trayPanel.allow"));
+    expect(bridge.act).toHaveBeenCalledExactlyOnceWith("action", "allow", undefined);
+  } finally { now.mockRestore(); }
 });

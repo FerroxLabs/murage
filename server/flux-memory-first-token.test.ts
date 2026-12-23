@@ -18,7 +18,7 @@ function rig() {
 
 describe("first-token feed for the Flux Memory breaker", () => {
   it("records the first assistant token of a Flux turn once, with the recall state", () => {
-    setFluxMemorySettings({});
+    setFluxMemorySettings({ external: true }); // the owner saved "Use Flux memory" on (off until saved on, H06)
     const { probe, samples, advance } = rig();
     probe.begin({ threadId: "t1", model: "flux-auto", warmIdentity: owner });
     advance(250);

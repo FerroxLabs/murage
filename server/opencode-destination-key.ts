@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { accessSync, constants, lstatSync, readFileSync, readlinkSync, realpathSync, statSync, type Stats } from "node:fs";
 import { dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { userInfo } from "node:os";
-import { DatabaseSync, type StatementSync } from "./sqlite-open.ts";
+import { type DatabaseSync, type StatementSync, openSqlite } from "./sqlite-open.ts";
 
 export type DestinationEnv = Record<string, string | undefined>;
 // All values come from the hand. Credentials in AUTH_CONTENT never enter the key.
@@ -47,7 +47,7 @@ export function destinationAccountRemote(env: DestinationEnv): boolean {
   try { statSync(path); } catch (error) { return !missing(error); }
   let db: DatabaseSync | undefined;
   try {
-    db = new DatabaseSync(path, { readOnly: true });
+    db = openSqlite(path, { readOnly: true });
     const table = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='account_state'").get();
     if (!table) {
       const legacy = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='control_account'").get();
@@ -88,7 +88,7 @@ export class OpenCodeDestinationKey {
       if (saved?.ident !== ident) { this.closeAccount(path); saved = undefined; }
       if (!saved) {
         while (this.accounts.size >= 4) this.closeAccount(this.accounts.keys().next().value!);
-        saved = { ident, conn: new DatabaseSync(path, { readOnly: true }), statements: new Map() };
+        saved = { ident, conn: openSqlite(path, { readOnly: true }), statements: new Map() };
       }
       this.accounts.delete(path);
       this.accounts.set(path, saved);

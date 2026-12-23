@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { t } from "@/lib/i18n";
+import { storeSafeText } from "@/lib/native-shell";
 import { readEmailStatus, useEmailStatus, type EmailStatusState } from "@/lib/bot-email";
 import { useStore } from "@/state/store";
 import { EMAIL_OWNER_COPY, EMAIL_STATUS_COPY } from "../../../../shared/email-copy";
@@ -32,10 +33,11 @@ export function BotEmailReadoutView({ status, fluxReady, chief, busy = false, on
 }) {
   const gate = emailGate(status, fluxReady);
   const view = status.kind === "on" ? status.view : null;
+  const reasonLine = storeSafeText(view?.reasonLine, null);
   const line = status.kind === "checking" ? status.note ?? EMAIL_STATUS_COPY.checking
     : gate === "checking" ? SETTINGS_STUB_COPY.checking(SETTINGS_STUB_COPY.botEmail)
       : gate === "could-not-check" ? SETTINGS_STUB_COPY.couldNotCheck(SETTINGS_STUB_COPY.botEmail)
-        : "line" in status ? status.line
+        : "line" in status ? storeSafeText(status.line, "")
           : gate === "not-yet" ? SETTINGS_STUB_COPY.notYet : SETTINGS_STUB_COPY.needsAccount(chief);
   return <>
     <Card title={EMAIL_OWNER_COPY.sectionTitle}>
@@ -43,7 +45,7 @@ export function BotEmailReadoutView({ status, fluxReady, chief, busy = false, on
         <p>{view ? (view.accountState === "active" || view.accountState === "on" ? EMAIL_OWNER_COPY.accountOnLine : EMAIL_OWNER_COPY.accountOffLine) : line}</p>
         {view?.staleNote && <p>{view.staleNote}</p>}
         {view?.ownerKeyLine && <p>{view.ownerKeyLine}</p>}
-        {view?.reasonLine && <p>{view.reasonLine}</p>}
+        {reasonLine && <p>{reasonLine}</p>}
         {view?.accountSends && <p>{EMAIL_OWNER_COPY.accountSentToday(view.accountSends.today, view.accountSends.perDay)}</p>}
         {view?.removing.map((item) => <p key={item.botId}>{EMAIL_OWNER_COPY.removingLine(item.address ?? item.botId)}</p>)}
         {view?.otherSetups?.length ? <div><p>{EMAIL_OWNER_COPY.otherSetupsTitle}</p>

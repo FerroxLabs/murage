@@ -307,15 +307,15 @@ describe("toMessageText and answersAsMessage", () => {
     ).toBe("Which format should the report use?: Summary\nWhich sections should it include?: Intro, Outro");
   });
 
-  it("writes a late answer as a Q/A message a bot can read", () => {
+  it("writes a late answer in the owner's line layout a bot can read", () => {
     expect(
       answersAsMessage(questions, [
         { id: "q1", selected: ["Detailed"] },
         { id: "q2", selected: ["Findings"], other: "plus an appendix" },
       ]),
     ).toBe(
-      "Q: Which format should the report use?\nA: Detailed\n" +
-        "Q: Which sections should it include?\nA: Findings; plus an appendix",
+      '"Which format should the report use?": Detailed\n' +
+        '"Which sections should it include?": Findings; plus an appendix',
     );
   });
 });

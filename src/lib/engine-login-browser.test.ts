@@ -45,6 +45,16 @@ describe("browser engine sign-in bridge", () => {
     FakeSocket.last.onclose!({ code: 1001, reason: "idle-timeout" });
     expect(closed).toEqual(["idle-timeout"]);
   });
+  it("uses a neutral ending when the home closes without a result", async () => {
+    const b = bridge(), closed: string[] = [];
+    b.onClosed(p => closed.push(p.reason));
+    const started = b.start({ homeId: "h", engine: "codex", action: "login", bot: "atlas" });
+    await Promise.resolve(); await Promise.resolve();
+    FakeSocket.last.readyState = 1; FakeSocket.last.onopen!();
+    expect(await started).toMatchObject({ ok: true });
+    FakeSocket.last.onclose!({ code: 1000, reason: "" });
+    expect(closed).toEqual(["ended"]);
+  });
   it("builds a wss URL for https and carries bot and provider", () => {
     expect(engineLoginSocketUrl("https://h.example", { engine: "opencodeGo", action: "enroll-key", provider: "zen" }, "T")).toBe("wss://h.example/api/engine-login/opencodeGo?action=enroll-key&provider=zen&loginTicket=T");
   });
@@ -53,8 +63,8 @@ describe("browser engine sign-in bridge", () => {
 describe("the sign-in offer in a browser", () => {
   it("shows for the engines a browser can sign in, and never for one it cannot", () => {
     const browserOnly = { homePage: true, bridge: false };
-    for (const engine of ["claudeAgent", "codex", "antigravityAgent", "grokAgent", "kimiAgent"]) expect(signInOfferHere(engine, browserOnly)).toBe(true);
-    for (const engine of ["opencodeGo"]) expect(signInOfferHere(engine, browserOnly)).toBe(false);
+    for (const engine of ["claudeAgent", "codex", "grokAgent", "kimiAgent"]) expect(signInOfferHere(engine, browserOnly)).toBe(true);
+    for (const engine of ["opencodeGo", "antigravityAgent"]) expect(signInOfferHere(engine, browserOnly)).toBe(false);
     expect(BROWSER_SIGNIN_ENGINES).not.toContain("opencodeGo");
   });
 });

@@ -6,8 +6,8 @@ const allow:Record<string,string>={
  'acp/core.ts#2':'Folder trust question; no local tool process.',
  'acp/core.ts#4':'Computer MCP mount executes on the host service; not in the ACP process cwd.',
  'acp/core.ts#5':'Held MCP server approval question (askHeldApproval); the approval is the engine\'s own toggle, no local tool process.',
- 'claude.ts#1':'Sign-in question; no local tool process.',
- 'claude.ts#2':'MCP elicitation question; no local tool process.',
+ // 243f8364e7 (trustquiet F13) removed the Claude sign-in card: #1 is the MCP elicitation, #2 the tool ask (it carries executionCwd)
+ 'claude.ts#1':'MCP elicitation question; no local tool process.',
  'muse-code.ts#2':'Structured question; no local tool process.',
 };
 const rows=requestCwdInventory();

@@ -38,7 +38,16 @@ function world(rooms = 40, threadsPerRoom = 5) {
   const groups = Array.from({ length: rooms }, (_, r) => ({ id: `room${r}`, threadId: `room${r}-main`, section: "Ops", memberIds: bots.map(b => b.id),
     tasks: Array.from({ length: threadsPerRoom - 1 }, (_, t) => ({ threadId: `room${r}-t${t}` })) }));
   const roster: MemoryRoster = { bots, groups };
-  const store = { bots, groups, bot: (id: string) => bots.find(b => b.id === id), groupTaskByThread: () => undefined, taskByThread: () => undefined } as any;
+  const bot = (id: string) => bots.find(b => b.id === id);
+  const store = {
+    bots, groups, bot, groupTaskByThread: () => undefined,
+    groupByThread: (threadId: string) => groups.find(group => group.threadId === threadId || group.tasks.some(task => task.threadId === threadId)),
+    taskByThread: (id: string, threadId: string) => bot(id)?.tasks.find(task => task.threadId === threadId),
+    threadIdsForBot: (id: string) => {
+      const record = bot(id);
+      return record ? [...new Set([record.threadId, ...record.tasks.map(task => task.threadId)])] : [];
+    },
+  } as any;
   return { roster, store };
 }
 

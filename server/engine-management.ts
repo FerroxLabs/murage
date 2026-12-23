@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rm } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { comparable } from "./data-roots.ts";
-import { claudeNativeTarget, clearDownloads, codexNativeTarget, installClaudeNative, stageCodexNative, versionFrom, type NativeInstallProgress, type NativeRun } from "./engine-native-install.ts";
+import { claudeNativeTarget, clearDownloads, codexNativeTarget, engineInstallFailure, installClaudeNative, stageCodexNative, versionFrom, type NativeInstallProgress, type NativeRun } from "./engine-native-install.ts";
 import { FUIGO_TARGETS, QUALIFIED_FUIGO_VERSION, fuigoVersionNewer, latestFuigoVersion, managedFuigoReceipt, nativeFuigoTarget, offeredFuigoVersion, probeNativeFuigo, qualifiedFuigoVersion, stageNativeFuigo, supportedFuigoVersion, verifyManagedFuigo, type FuigoProbe } from "./fuigo-native-update.ts";
 import { execCli } from "./procs.ts";
 
@@ -274,7 +274,7 @@ export class EngineManager {
             ...(status.source === "managed" && instance.cli ? { previousManagedCli: instance.cli } : {}) });
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code === "FUIGO_INCOMPATIBLE") throw error;
-          throw new Error("Native Fuigo download or compatibility verification failed. The selected engine is unchanged. No Node.js/npm setup is needed.");
+          throw new Error(engineInstallFailure("Fuigo", error, "Native Fuigo download or compatibility verification failed. The selected engine is unchanged. No Node.js/npm setup is needed.", "The selected engine is unchanged."), { cause: error });
         }
         await this.activateFuigo(id, cli, expectedCli);
         this.running = false;
@@ -311,7 +311,7 @@ export class EngineManager {
         // Never forward vendor output or environment paths.
         throw new Error(activationAttempted
           ? "Engine activation did not complete. Check the selected engine in Settings before retrying."
-          : "Engine installation could not be verified or activated. Your previous engine is unchanged. Finish running tasks, check your connection, then retry.", { cause: error });
+          : engineInstallFailure("Codex", error, "Engine installation could not be verified or activated. Your previous engine is unchanged. Finish running tasks, check your connection, then retry.", "Your previous engine is unchanged."), { cause: error });
       }
       // A package is about 500 MB: the one it replaced leaves once the new one is live.
       const shared = this.deps.otherClis?.(id).some(cli => managedCodexFolder(this.deps.root, cli) === replaced) ?? true;
@@ -330,7 +330,7 @@ export class EngineManager {
     this.installing = { id, progress: { phase: "download", received: 0, total: 0 } };
     try { await installClaudeNative(this.nativeOptions(id)); }
     // Never forward vendor output or environment paths.
-    catch (error) { throw new Error("Claude Code could not be installed. Check your connection and try again.", { cause: error }); }
+    catch (error) { throw new Error(engineInstallFailure("Claude Code", error, "Claude Code could not be installed. Check your connection and try again."), { cause: error }); }
   }
 
   private async activateFuigo(id: string, cli: string, expectedCli: string | null, hold = false): Promise<void> {

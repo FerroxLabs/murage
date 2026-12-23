@@ -7,11 +7,10 @@
 // turn's presence token would then never be ended by its own watch: startTurn ends the thread's earlier token at the new admission.
 // Without that the owner reads present for as long as the token lasts (hours), so nothing warm is ever retired for being away.
 // Real server, real HTTP send route (POST /api/bots/:id/messages), the fixture engine server/testing/fake-late-terminal-driver.ts held
-// before each submit (as server/direct-rebuild-hold-api.test.ts), a real section revoke that makes the fence refuse the send, and the
+// before each submit (as server/direct-rebuild-hold-api.test.ts), withdrawal of recall while submission is held, and the
 // desktop's own presence report without a state (POST /api/presence: the re-check an unlock or resume runs) as the observable.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
@@ -85,21 +84,6 @@ describe.skipIf(process.platform === "win32")("warm presence: a rebuilt owner tu
       fs.writeFileSync(file,JSON.stringify(cfg));
     ` });
     await login();
-    // what 1.0.2 left for receipt flips (as direct-rebuild-hold-api.test.ts): audience-only revoke jobs no walk can finish, so the
-    // section revoke below is still being checked when the held send is submitted and the fence refuses it
-    const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"));
-    db.exec("PRAGMA busy_timeout=10000");
-    const root = JSON.stringify({ kind: "receipt", bundleId: "legacy-receipt", cause: "receipt-revoked" });
-    const job = db.prepare("INSERT OR IGNORE INTO memory_revoke_jobs(revoke_id,kind,root,root_lsn,started_lsn,phase,cursor,state) VALUES(?,'receipt',?,1,1,'mark','','active')");
-    const audience = db.prepare("INSERT OR IGNORE INTO memory_revoke_audience(revoke_id) VALUES(?)");
-    const pending = db.prepare("INSERT OR IGNORE INTO memory_deny_pending(thread_id,since_lsn,revoke_id) VALUES('*',1,?)");
-    const frontier = db.prepare("INSERT OR IGNORE INTO memory_revoke_frontier(revoke_id,seq,node) VALUES(?,1,'{unreadable')");
-    db.exec("BEGIN");
-    for (let n = 0; n < 122; n++) { const id = 710001 + n; job.run(id, root); audience.run(id); pending.run(id); frontier.run(id); }
-    db.exec("COMMIT");
-    db.close();
-    await fixture.restart();
-    await login();
   }, 180_000);
   afterAll(async () => { await fixture?.close(); });
 
@@ -115,9 +99,10 @@ describe.skipIf(process.platform === "win32")("warm presence: a rebuilt owner tu
     }
     await expect.poll(async () => await taskBusy(bot.id, threadId), { timeout: 15_000 }).toBe(false);
     const sentBefore = dispatches(threadId);
-    // the owner turn the fence refuses at its send (a section revoke lands while it is held), then its rebuild(s) until the reply
+    expect((await api("GET", "/api/memory/status")).mode).toBe("active");
+    // Withdraw recall for the already prepared prompt through the real settings route.
     await api("POST", `/api/bots/${bot.id}/messages`, { threadId, text: "the question refused at its send" });
-    await pass(threadId, () => api("PATCH", `/api/bots/${bot.id}`, { section: "Revoke before the presence rebuild submission" }));
+    await pass(threadId, () => api("POST", "/api/memory/action", { action: "configure", mode: "off" }));
     for (let attempt = 0; attempt < 4 && await replies(threadId) < 2; attempt++) {
       await expect.poll(async () => await replies(threadId) >= 2 || waiting(), { timeout: 60_000 }).toBe(true);
       if (await replies(threadId) < 2) await pass(threadId);

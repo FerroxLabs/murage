@@ -12,6 +12,7 @@ import { chiefFor } from "@/lib/help-ask-chief";
 import { notifySurfacesBridge, type NotifyCapabilities, type NotifySurfaces } from "@/lib/notify-surfaces";
 import { chooserRows, surfacesOnCount } from "@/lib/notify-chooser";
 import { resolveNotificationPreferences } from "../../shared/notification-preferences";
+import { MAX_DOCK_BOTS } from "../../shared/notify-surfaces.mjs";
 
 const focus = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus";
 type FlagKey = "notifyActions" | "quietSummary" | "hideFullscreen" | "respectFocus";
@@ -71,6 +72,7 @@ export function NotifyMeSettings() {
             <span id={id}>{t(row.label)}
               <span className="mt-0.5 block text-[11px] leading-relaxed text-ink-secondary">
                 {hidden ? t("notifyMe.finishedOff") : t(row.note)}
+                {row.id === "bubble" && <span className="block">{t("notifyMe.bubbleYields")}</span>}
                 {row.reason ? <span className="block">{t("notifyChooser.notHere")} {t(row.reason)}</span> : null}
                 {row.needsSettings && surfaces.shortcut ? <span className="block">{t("notifyMe.shortcutSet", { key: surfaces.shortcut })}</span> : null}
               </span>
@@ -89,6 +91,20 @@ export function NotifyMeSettings() {
                 <button type="button" disabled={busy || !pinChoice} onClick={() => void change(() => bridge.set("pinnedBotId", pinChoice))}
                   className={"min-h-11 rounded-lg border border-hairline/50 bg-control px-3 text-[13px] disabled:opacity-50 " + focus}>{t("float.pin")}</button>
               </div>}
+            {row.id === "dock" && row.available && surfaces.surfaces.dock &&
+              <fieldset className="mt-2" disabled={busy}>
+                <legend className="text-[12px] text-ink">{t("notifyMe.dockBots")}</legend>
+                <span className="block text-[11px] text-ink-secondary">{t("notifyMe.dockBotsNote", { max: MAX_DOCK_BOTS })}</span>
+                {bots.map(bot => {
+                  // Only picks still listed count: a removed or hidden bot's pick never blocks a new one.
+                  const picked = (surfaces.dockBots ?? []).filter(id => bots.some(row => row.id === id)), checked = picked.includes(bot.id);
+                  return <label key={bot.id} className="mt-1 flex min-h-11 items-center gap-2 text-[13px]">
+                    <input type="checkbox" checked={checked} disabled={!checked && picked.length >= MAX_DOCK_BOTS} className={focus}
+                      onChange={() => void change(() => bridge.set("dockBots", checked ? picked.filter(id => id !== bot.id) : [...picked, bot.id]))} />
+                    {bot.name}
+                  </label>;
+                })}
+              </fieldset>}
           </div>
           <Switch aria-labelledby={id} checked={surfaces.surfaces[row.id] === true} disabled={busy || !row.available || hidden || (row.needsSettings && !surfaces.shortcut)}
             onClick={() => void change(() => bridge.set(`surfaces.${row.id}`, surfaces.surfaces[row.id] !== true))} className={focus} />
@@ -104,6 +120,12 @@ export function NotifyMeSettings() {
           <Switch aria-labelledby={id} checked={surfaces[flag.key] === true} disabled={busy} onClick={() => void change(() => bridge.set(flag.key, surfaces[flag.key] !== true))} className={focus} />
         </div>;
       })}
+      {caps.surfaces.pill?.available === true &&
+        <div className="flex min-h-11 items-start justify-between gap-3 py-1.5 text-[13px] text-ink">
+          <span id="notify-me-flag-chiefHome">{t("notifyMe.chiefHome")}<span className="mt-0.5 block text-[11px] leading-relaxed text-ink-secondary">{t("notifyMe.chiefHome.help")}</span></span>
+          <Switch aria-labelledby="notify-me-flag-chiefHome" checked={surfaces.chiefHome === true} disabled={busy || surfaces.surfaces.pill !== true}
+            onClick={() => void change(() => bridge.set("chiefHome", surfaces.chiefHome !== true))} className={focus} />
+        </div>}
       <label className="mt-2 block text-[12px] text-ink">{t("notifyMe.receiptMin")}
         <select value={surfaces.receiptMinMinutes} disabled={busy} onChange={event => void change(() => bridge.set("receiptMinMinutes", Number(event.target.value)))}
           className={"mt-1 block min-h-11 w-full rounded-lg border border-hairline/50 bg-control px-2 text-[13px] " + focus}>

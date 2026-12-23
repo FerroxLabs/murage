@@ -75,6 +75,7 @@ function fakeChats(input: { chats: string[]; active: string; owner?: string[] })
     markUnread: () => { calls.unread++; },
     runFiles: (query) => { calls.runFiles.push({ from: query.from, to: query.to, limit: query.limit }); return files.slice(0, query.limit); },
     recordDelivery: (runId, threadId) => { calls.recorded.push(threadId); manager.current?.recordRunDelivery(runId, threadId); },
+    fullReport: () => true,
   };
   return {
     threads, bot, calls, deps, manager,

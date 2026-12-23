@@ -5,11 +5,13 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {spawn} from 'node:child_process';
 import {createInterface} from 'node:readline';
 import {stripTypeScriptTypes} from 'node:module';
 import {runInNewContext} from 'node:vm';
 import {removeTempDirSync} from '../../server/testing/cleanup.ts';
+import {makePrivateTestSubdirectory} from '../../server/testing/private-test-dir.ts';
 import {parseStoredMcpServer} from '../../server/mcp-registry.ts';
 import {describe} from '../../server/decision/action.ts';
 import {installBindings} from './bindings.mjs';
@@ -23,7 +25,7 @@ import {startBrowserExtensionBroker} from '../../server/browser-extension-broker
 import {attachFixtureExtension,fixtureExtensionEngine} from './browser-fixture.mjs';
 const temp=fn=>{const root=mkdtempSync(join(tmpdir(),'nolim-live-review-'));return Promise.resolve().then(()=>fn(root)).finally(()=>removeTempDirSync(root));};
 const input={accountId:'fixture-account',to:'fixture@example.test',body:'inert fixture'};
-const service=new URL('./launchers/release-tool-service.mjs',import.meta.url).pathname;
+const service=fileURLToPath(new URL('./launchers/release-tool-service.mjs',import.meta.url));
 function appState(root){
  const state=join(root,'s3-state');mkdirSync(state);
  const bot={id:'fixture',composio:true,connectedAppAccess:{revision:1,grants:[],denials:[{id:'saved-rule',source:'request-denied',toolkit:'gmail',accountId:input.accountId,tools:['GMAIL_SEND_EMAIL'],ops:['write']}]}};
@@ -141,7 +143,7 @@ test('review selected extension: real native-host navigation retains permission 
  const site=createServer((_req,res)=>{hits++;res.end('Fixture page result');});
  await new Promise(resolve=>site.listen(0,'127.0.0.1',resolve));
  try{
-  const directory=join(root,'native');mkdirSync(directory,{mode:0o700});
+  const directory=join(root,'native');makePrivateTestSubdirectory(directory);
   broker=await startBrowserExtensionBroker({stateDir:directory});await attachFixtureExtension(broker);
   let sequence=0,admitted=false,destinations=0;
   const request=async(operation,params={})=>{
@@ -170,7 +172,7 @@ for(const peer of ['claude','acp'])for(const allowed of [false,true])test(`revie
  writeFileSync(broker,`import {createInterface} from 'node:readline';import {appendFileSync,existsSync} from 'node:fs';createInterface({input:process.stdin}).on('line',line=>{const m=JSON.parse(line);if(m.method==='tools/call'){appendFileSync(${JSON.stringify(approvalFile)},JSON.stringify({params:m.params,effectBeforeApproval:existsSync(${JSON.stringify(actions)})})+'\\n');}const result=m.method==='tools/list'?{tools:[{name:'approve'},{name:'ask_user'}]}:m.method==='tools/call'?{content:[{type:'text',text:JSON.stringify({behavior:${JSON.stringify(allowed?'allow':'deny')}})}]}:{};process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`);
  const mounts={'gnl-app':mount,muragebox:{command:process.execPath,args:[broker]}},config=join(root,'mcp.json');writeFileSync(config,JSON.stringify({mcpServers:mounts}));
  const prompt='S3_SAVED_APP:'+Buffer.from(JSON.stringify({id:'deny-app-denied',ruleId:'saved-rule'})).toString('base64url');
- const cli=new URL(`./launchers/${peer}.mjs`,import.meta.url).pathname;
+ const cli=fileURLToPath(new URL(`./launchers/${peer}.mjs`,import.meta.url));
  const child=spawn(process.execPath,[cli,...(peer==='claude'?['--input-format','stream-json','--mcp-config',config]:[])],{cwd:root,env:{...process.env,NOLIM_RELEASE_FAKE:'1',NOLIM_FIXTURE_ROOT:root},stdio:['pipe','pipe','pipe']});
  const frames=[];let errors='',timer;
  try{

@@ -78,6 +78,7 @@ describe("no unwired backup or snapshot writer on a Cloud home", () => {
   // Every unit timer reviewed: name -> what it runs and why it is not a backup writer (or that it is one that holds the lock).
   const TIMERS: Record<string, string> = {
     "murage-backup.timer": "murage-backup.service: the nightly restic writer (holds the lock)",
+    "murage-backup-recheck.timer": "murage-backup --recheck: restic snapshots --no-lock only (no repository write); takes the data-ops lock without waiting and skips the tick while a writer holds it",
     "murage-home-recover.timer": "restarts stopped home/proxy units",
     "murage-sentinel.timer": "sentinel check, no backup",
   };
@@ -105,8 +106,13 @@ describe("no unwired backup or snapshot writer on a Cloud home", () => {
   });
   it("the server tree holds no restic or snapshot writer of its own on the Cloud home path", () => {
     const sdir = fileURLToPath(new URL("../cloud-home/", import.meta.url));
+    // restic-real-bin.ts is test support (the checksum-pinned restic the backup witnesses run): it names restic but writes nothing,
+    // and a non-test file that imported it would name restic and fail below.
+    const TEST_SUPPORT = ["restic-real-bin.ts"];
     for (const f of readdirSync(sdir).filter((x) => x.endsWith(".ts") && !x.endsWith(".test.ts"))) {
-      expect(readFileSync(join(sdir, f), "utf8"), f).not.toMatch(/restic|VACUUM INTO|\.backup\(/);
+      const source = readFileSync(join(sdir, f), "utf8");
+      if (!TEST_SUPPORT.includes(f)) expect(source, f).not.toMatch(/restic/);
+      expect(source, f).not.toMatch(/VACUUM INTO|\.backup\(/);
     }
     expect(existsSync(dir)).toBe(true);
   });

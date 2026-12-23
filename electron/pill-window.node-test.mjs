@@ -56,7 +56,7 @@ function fixture(options = {}) {
     replyTyping: options.replyTyping ?? false });
   const actions = createAttentionActions({ lock: { locked: () => currentPresence?.locked !== false } });
   const host = createAttentionWindowHost({ actions, readItems: () => pill.readItems(), surfaceFor: () => "pill",
-    replyTyping: options.replyTyping ?? false, pillFocus: pill.pillFocus, pillExpand: pill.pillExpand,
+    replyTyping: options.replyTyping ?? false, pillFocus: pill.pillFocus, pillExpand: pill.pillExpand, pillFit: pill.pillFit,
     transportFor: row => ({ current: () => "identity", readCard: async () => ({ ...row, open: true }), post: async body => { posts.push(body); return { ok: true }; } }),
     openTarget: target => opened.push(target) });
   if (!options.isolated) pill.onChange(id => { invalidated.push(id); host.invalidateWindow(id); });
@@ -133,11 +133,11 @@ test("show, Allow and Deny never focus; panel privacy, workspace, IPC and naviga
   }
   assert.equal(f.posts.length, 2); assert.equal(w.inactiveCalls, 1); f.pill.destroy();
 });
-test("notch geometry uses auxiliary areas and clamps to each display's work area", async () => {
-  const f = fixture(); assert.deepEqual(f.pill.geometryFor(f.internal), { x: 620, y: 32, width: 280, height: 72 });
-  assert.deepEqual(f.pill.geometryFor({ ...f.internal, id: 3 }), { x: 660, y: 24, width: 280, height: 72 });
-  assert.deepEqual(f.pill.geometryFor({ ...f.internal, workArea: f.internal.bounds }), { x: 620, y: 32, width: 280, height: 72 });
-  assert.deepEqual(f.pill.geometryFor(f.external), { x: -740, y: -276, width: 280, height: 72 });
+test("notch geometry uses auxiliary areas and clamps to each display's work area (v2: 36 px capsule, 6 px under a notchless menu bar)", async () => {
+  const f = fixture(); assert.deepEqual(f.pill.geometryFor(f.internal), { x: 620, y: 32, width: 280, height: 36 });
+  assert.deepEqual(f.pill.geometryFor({ ...f.internal, id: 3 }), { x: 660, y: 30, width: 280, height: 36 });
+  assert.deepEqual(f.pill.geometryFor({ ...f.internal, workArea: f.internal.bounds }), { x: 620, y: 32, width: 280, height: 36 });
+  assert.deepEqual(f.pill.geometryFor(f.external), { x: -740, y: -270, width: 280, height: 36 });
   await f.pill.show(item("a")); f.pointTo(f.external); await f.pill.show(item("b"));
   assert.deepEqual(f.windows[0].bounds, f.pill.geometryFor(f.internal)); assert.equal(f.windows.length, 1);
   f.pill.pillExpand(1, true); assert.equal(f.windows[0].bounds.width, 380); assert.equal(f.windows[0].bounds.height, 560); f.pill.destroy();
@@ -201,7 +201,7 @@ test("router seam maps captured entry, returns ids or null, closes only its own 
 test("the last approval settling folds an expanded stack to a compact receipt", async () => {
   const f = fixture(); await f.pill.show(item("a")); await f.pill.receipt({ itemId: "done" });
   f.pill.pillExpand(1, true); assert.equal(f.windows[0].bounds.height, 560);
-  f.pill.settle("a"); assert.equal(f.pill.readItems().pill.state, "finished"); assert.equal(f.windows[0].bounds.height, 72);
+  f.pill.settle("a"); assert.equal(f.pill.readItems().pill.state, "finished"); assert.equal(f.windows[0].bounds.height, 36);
   f.tick(6000); assert.equal(f.pill.count(), 0); f.pill.destroy();
 });
 test("pending mapping is refused after router settlement, preview changes or surface disposal", async () => {
@@ -289,10 +289,56 @@ test("a visible external pointer does not move the pill away from the built-in s
   f.screen.getPrimaryDisplay = () => f.external;
   f.pointTo(f.external);
   await f.pill.show(item("waiting"));
-  assert.deepEqual(f.windows[0].bounds, { x: 620, y: 32, width: 280, height: 72 });
+  assert.deepEqual(f.windows[0].bounds, { x: 620, y: 32, width: 280, height: 36 });
   f.screen.getAllDisplays = () => [f.external];
   f.screen.emit("display-removed");
   f.tick(0);
-  assert.deepEqual(f.windows[0].bounds, { x: -740, y: -276, width: 280, height: 72 });
+  assert.deepEqual(f.windows[0].bounds, { x: -740, y: -270, width: 280, height: 36 });
+  f.pill.destroy();
+});
+
+// Notify me v2 items 6+7 (MAIN r197): the collapsed pill is the 36 px capsule; with no notch (or on an external screen) it floats
+// 6 px under the menu bar. Until the real-Mac canary, a notched screen keeps it right under the notch (the join is 1.0.27).
+test("v2 pill geometry: 36 px capsule under the notch, floating 6 px under a notchless menu bar, 380 wide when open", async () => {
+  const f = fixture();
+  const notchless = { ...f.internal, id: 3, auxiliaryTopLeftArea: undefined, auxiliaryTopRightArea: undefined };
+  assert.deepEqual(f.pill.geometryFor(notchless), { x: 660, y: 30, width: 280, height: 36 });
+  assert.deepEqual(f.pill.geometryFor(f.internal), { x: 620, y: 32, width: 280, height: 36 });
+  assert.deepEqual(f.pill.geometryFor(f.external), { x: -740, y: -270, width: 280, height: 36 });
+  await f.pill.show(item("a")); assert.equal(f.windows[0].config.height, 36); assert.deepEqual(f.windows[0].bounds, { x: 620, y: 32, width: 280, height: 36 });
+  f.pill.pillExpand(1, true); assert.deepEqual([f.windows[0].bounds.width, f.windows[0].bounds.y], [380, 32]);
+  f.pill.destroy();
+});
+// v2 item 6 (DESIGN "Click: opens to 380 wide, fits content"): the expanded page reports its content height over the gated
+// fit-height channel; the window fits it (36..560, then the page scrolls). A collapsed pill or another window never resizes it.
+test("v2 expanded pill fits its content height through the gated channel; collapse forgets it", async () => {
+  const f = fixture(), handlers = new Map();
+  f.ipc.install({ handle: (channel, fn) => handlers.set(channel, fn) }, f.host);
+  await f.pill.show(item("a")); const w = f.windows[0];
+  const event = { sender: { id: w.webContents.id }, senderFrame: { url: "file:///fixture/pill.html", parent: null } };
+  const fitTo = height => handlers.get("attention-window:fit-height")?.(event, height) ?? { ok: false, reason: "no channel" };
+  f.pill.pillExpand(1, true); assert.equal(w.bounds.height, 560);
+  assert.deepEqual(await fitTo(212.4), { ok: true });
+  assert.deepEqual(w.bounds, { x: 570, y: 32, width: 380, height: 213 }, "same centre as the capsule");
+  await fitTo(9000); assert.equal(w.bounds.height, 560);
+  await fitTo(10); assert.equal(w.bounds.height, 36);
+  assert.deepEqual(await fitTo(Number.NaN), { ok: false, reason: "refused" });
+  assert.equal(f.pill.pillFit(99, 200), false); assert.equal(w.bounds.height, 36);
+  // Collapse forgets the fitted height: the capsule is 36 again, a late report from the page is refused, and the next open
+  // starts at 560 until the page reports.
+  await fitTo(300); f.pill.pillExpand(1, false); assert.equal(w.bounds.height, 36);
+  assert.deepEqual(await fitTo(300), { ok: false, reason: "window" }); assert.equal(w.bounds.height, 36);
+  f.pill.pillExpand(1, true); assert.equal(w.bounds.height, 560);
+  f.pill.destroy();
+});
+// v2 item 6: the finished line names the bot ("Max finished") only when previews are on; previews off sends no name.
+test("v2 named receipt reaches the pill page only with previews on", async () => {
+  const f = fixture();
+  await f.pill.receipt({ itemId: "done", previews: true, name: "Max" });
+  assert.equal(f.pill.readItems().pill.state, "finished");
+  assert.deepEqual((await f.host.items(f.info)).receipts, [{ text: "", botName: "Max" }]);
+  f.pill.settle("done");
+  await f.pill.receipt({ itemId: "private", previews: false, name: "Max" });
+  assert.deepEqual((await f.host.items(f.info)).receipts, [{ text: "" }]);
   f.pill.destroy();
 });

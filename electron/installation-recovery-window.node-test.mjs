@@ -170,3 +170,19 @@ test("lease refusals on the recovery page read as another copy open or a set-asi
   for (const code of ["LEASE_BUSY", "LEASE_CHILD_BUSY"]) assert.equal(sentence(code), updateRecoveryWords("en")["lease-busy"]);
   assert.equal(sentence("LEASE_TAKEOVER_REFUSED"), updateRecoveryWords("en").LEASE_TAKEOVER_REFUSED);
 });
+
+// MC63 n1c (rv-restoreforget1-n1b-opus note 2): an Undo that undid only a restore made inside the selected copy succeeded; the page says so
+// plainly and tells the person how to go back to the original, instead of the usual hand-back line.
+test("an Undo of a restore inside the selected copy reads as done, with the way back to the original", () => {
+  const elements = new Map();
+  const context = { document: { documentElement: { dataset: {} }, querySelectorAll: () => [], getElementById: id => { if (!elements.has(id)) elements.set(id, { dataset: {} }); return elements.get(id); } }, murageRecoveryMessages: { sentence: () => "", skippedLines: () => [] } };
+  vm.createContext(context);
+  const renderer = readFileSync(new URL("./recovery/renderer.js", import.meta.url), "utf8");
+  vm.runInContext(renderer.slice(0, renderer.indexOf("async function action(")), context);
+  context.state = { result: { ok: true, operation: "rollback", status: "rolled-back", selectionKept: true, retainedCandidate: "/fixture/kept" } };
+  vm.runInContext("render(state)", context);
+  assert.equal(elements.get("status").textContent, "The last restore into this copy is undone, and the copy is back as it was. Murage still opens this restored copy; to go back to your original data, choose Undo a restore again. The undone restore is kept at: /fixture/kept");
+  context.state = { result: { ok: true, operation: "rollback", status: "rolled-back", retainedCandidate: "/fixture/kept" } };
+  vm.runInContext("render(state)", context);
+  assert.equal(elements.get("status").textContent, "Your previous data is back. The restored copy is kept at: /fixture/kept");
+});

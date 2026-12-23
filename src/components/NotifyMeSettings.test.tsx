@@ -63,3 +63,52 @@ it("asks for a pin inline, suggests the Chief, and saves only an explicit choice
   expect(bridge.set).toHaveBeenCalledExactlyOnceWith("pinnedBotId", "helper");
   expect(row.textContent).not.toContain("Pick a bot to pin");
 });
+
+it("N11: with the edge dock on, the owner picks the dock's bots; picking saves the list, and the cap is enforced", async () => {
+  prefs.surfaces.dock = true;
+  const bridge = notifySurfacesBridge()!;
+  vi.mocked(bridge.set).mockImplementation(async (key, value) => (prefs = { ...prefs, [key]: value }));
+  await act(async () => root.render(<NotifyMeSettings />));
+  const row = host.querySelector("#notify-me-dock")!.closest("li")!;
+  expect(row.textContent).toContain("Bots in the edge dock");
+  const boxes = () => [...row.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+  expect(boxes().map(box => box.parentElement!.textContent)).toEqual(["Helper", "Chief"]);
+  await act(async () => boxes()[1].click());
+  expect(bridge.set).toHaveBeenLastCalledWith("dockBots", ["chief"]);
+  expect(boxes()[1].checked).toBe(true);
+  // Six picks are the cap: the unpicked bot is disabled. Picks of bots no longer listed never count toward it.
+  prefs = { ...prefs, dockBots: ["chief", "a", "b", "c", "d", "e"] };
+  await act(async () => root.unmount()); root = createRoot(host);
+  await act(async () => root.render(<NotifyMeSettings />));
+  const row2 = () => [...host.querySelector("#notify-me-dock")!.closest("li")!.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+  expect(row2().map(box => box.disabled)).toEqual([false, false]);
+  await act(async () => row2()[0].click());
+  expect(bridge.set).toHaveBeenLastCalledWith("dockBots", ["chief", "helper"]);
+});
+
+// MAIN r196 (Sean: "Hide when idle"): "Chief at the notch" is its own switch under More choices, saved as chiefHome; only
+// where the pill exists, and only usable while the pill is on.
+it("offers Chief at the notch under More choices, off for a new install, and saves the flip", async () => {
+  vi.mocked(notifySurfacesBridge()!.set).mockImplementation(async (key, value) => (prefs = { ...prefs, [key as "chiefHome"]: value as boolean }));
+  await act(async () => root.render(<NotifyMeSettings />));
+  const label = host.querySelector("#notify-me-flag-chiefHome");
+  expect(label, "Chief at the notch is offered").not.toBeNull();
+  expect(label!.closest("details")?.querySelector("summary")?.textContent).toBe("More choices");
+  expect(label!.textContent).toContain("Chief at the notch");
+  const toggle = host.querySelector<HTMLButtonElement>('[aria-labelledby="notify-me-flag-chiefHome"]')!;
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  await act(async () => toggle.click());
+  expect(notifySurfacesBridge()!.set).toHaveBeenCalledWith("chiefHome", true);
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+});
+
+it("hides Chief at the notch where there is no pill and disables it while the pill is off", async () => {
+  prefs.surfaces.pill = false;
+  await act(async () => root.render(<NotifyMeSettings />));
+  expect(host.querySelector<HTMLButtonElement>('[aria-labelledby="notify-me-flag-chiefHome"]')?.disabled, "offered but off while the pill is off").toBe(true);
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  caps.surfaces.pill = { available: false, reason: "mac-only" };
+  await act(async () => root.render(<NotifyMeSettings />));
+  expect(host.querySelector("#notify-me-flag-chiefHome")).toBeNull();
+});

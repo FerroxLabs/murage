@@ -98,6 +98,16 @@ describe("MARKS r11: the strict read of an unproven wrapper path", () => {
   });
 });
 
+/** OVERREACH #6: what the owner's own Full access turn does with a row the always-ask reader names: exactly what No limits does with it. */
+function expectFullOwnerLikeNoLimits(command: string, verdict: ReturnType<typeof autoVerdict>): void {
+  const noLimits = autoVerdict(NO_LIMITS, "Bash", command, ctx(command));
+  // the key guard cards at Full access whatever No limits does with the same text
+  if (verdict.source === "sensitive-guard") { expect(verdict.approve).toBeNull(); return; }
+  expect(verdict.approve === null, `${command}: Full access card = No limits card`).toBe(noLimits.approve === null);
+  if (verdict.approve === null) expect(["always-ask", "sensitive-guard"]).toContain(verdict.source);
+  else expect(verdict.source).toBe("full-access");
+}
+
 describe("FULL-DENY-1018 mutant rows", () => {
   it("M-FD-gate Full access: >> ~/.kube/./config asks", () => {
     const command = ">> ~/.kube/./config";
@@ -105,7 +115,9 @@ describe("FULL-DENY-1018 mutant rows", () => {
   });
   it.each(MUTANT_ROWS)("%s Full access: %s", (_label, command, asksFull) => {
     const verdict = autoVerdict(FULL, "Bash", command, ctx(command));
-    if (asksFull) { expect(verdict.approve).toBeNull(); expect(["always-ask", "sensitive-guard"]).toContain(verdict.source); }
+    // OVERREACH #6 (MAIN 2026-11-26): the owner's own Full access turn takes No limits' outcome for the always-ask rules: a protected
+    // path runs, a wipe (a disk-erase device write) and the key guard still ask.
+    if (asksFull) expectFullOwnerLikeNoLimits(command, verdict);
     else expect(verdict.approve).not.toBeNull();
   });
   it.each(MUTANT_ROWS)("%s No limits: %s", (_label, command) => {
@@ -114,10 +126,8 @@ describe("FULL-DENY-1018 mutant rows", () => {
 });
 
 describe("FULL-DENY-1018: protected paths and the wipe check", () => {
-  it.each([...DENIED, ...GATE_SPELLINGS])("Full access: %s asks", (command) => {
-    const verdict = autoVerdict(FULL, "Bash", command, ctx(command));
-    expect(verdict.approve).toBeNull();
-    expect(["always-ask", "sensitive-guard"]).toContain(verdict.source);
+  it.each([...DENIED, ...GATE_SPELLINGS])("Full access: %s follows the owner's No limits outcome (protected paths run; wipes and the key guard ask)", (command) => {
+    expectFullOwnerLikeNoLimits(command, autoVerdict(FULL, "Bash", command, ctx(command)));
   });
   it.each(DENIED)("No limits: %s follows the wipe check", (command) => {
     expectNoLimitsWrite(command, DEVICE_ALIASES.includes(command));

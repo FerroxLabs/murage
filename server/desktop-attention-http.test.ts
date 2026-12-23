@@ -136,6 +136,68 @@ describe("outside answers (NOTIFY-EVERYWHERE-1019 S1)", { timeout: 150_000 }, ()
     expect(typeof read.body.epoch).toBe("string");
   });
 
+  it("float roster counts a bot's requests across threads and past the menu limit", async () => {
+    const target = await askedBot("Float target");
+    const sibling = await desktopApi("POST", `/api/bots/${target.bot.id}/tasks`, { title: "Another conversation" });
+    expect(sibling.status).toBe(201);
+    const threadId = sibling.body.task.threadId;
+    expect((await desktopApi("PATCH", `/api/bots/${target.bot.id}/tasks/${threadId}`, { autoApprove: false })).status).toBe(200);
+    expect((await desktopApi("POST", `/api/bots/${target.bot.id}/messages`, { threadId, text: "say hi" })).status).toBe(202);
+    const other = await poll(() => liveCard(threadId), 60_000);
+    expect(other).not.toBeNull();
+    const newer = [];
+    for (let i = 0; i < 5; i++) newer.push(await askedBot(`Float newer ${i}`));
+    const read = async () => (await desktopApi("GET", `/api/desktop/tray?float=1&include=${target.bot.id}`)).body;
+    const find = (tray: any, id: string) => tray.bots.find((bot: { id: string }) => bot.id === id);
+    try {
+      const tray = await read();
+      expect(tray.items.some((item: any) => item.botId === target.bot.id)).toBe(false);
+      expect(find(tray, target.bot.id).needsYouCount).toBe(2);
+      expect(find(tray, newer[0]!.bot.id).needsYouCount).toBe(1);
+      expect((await desktopApi("POST", `/api/threads/${threadId}/respond`, { requestId: other.card.requestId, behavior: "deny" })).status).toBe(200);
+      expect(find(await read(), target.bot.id).needsYouCount).toBe(1);
+    } finally {
+      for (const ask of [...newer, target]) await desktopApi("POST", `/api/threads/${ask.bot.threadId}/respond`, { requestId: ask.requestId, behavior: "deny" });
+      await desktopApi("POST", `/api/threads/${threadId}/respond`, { requestId: other.card.requestId, behavior: "deny" });
+    }
+  });
+
+  it("float roster publishes bot artwork only while previews are enabled", async () => {
+    const created = await desktopApi("POST", "/api/bots", { name: "Float artwork", modelSelection: { instanceId: "echoer", model: "fake-model" } });
+    expect(created.status).toBe(201);
+    const { id } = created.body.bot;
+    expect((await desktopApi("PATCH", `/api/bots/${id}`, { color: "blue", mascotBody: "star", mascotProp: "glasses" })).status).toBe(200);
+    const row = async () => (await desktopApi("GET", `/api/desktop/tray?float=1&include=${id}`)).body.bots.find((bot: { id: string }) => bot.id === id);
+    expect((await row()).avatar).toMatchObject({ color: "blue", mascotBody: "star", mascotProp: "glasses" });
+    expect((await desktopApi("PUT", "/api/config", { notifications: { previewContent: false } })).status).toBe(200);
+    try {
+      const hidden = await row();
+      expect(hidden.name).toBe("Murage");
+      expect(hidden.avatar).toBeUndefined();
+      expect(hidden.needsYouCount).toBe(0);
+    } finally {
+      await desktopApi("PUT", "/api/config", { notifications: { previewContent: true } });
+    }
+  });
+
+  it("N03/N11: the tray read lists a bot the floats name in ?include= even past the menu's 15 bots", async () => {
+    // 16 bots that sort after every other name: the last one is past the menu's first 15 (server/tray-summary.ts BOT_LIMIT).
+    const ids: string[] = [];
+    for (let i = 1; i <= 16; i++) {
+      const created = await desktopApi("POST", "/api/bots", { name: `zz-dock-${String(i).padStart(2, "0")}`, modelSelection: { instanceId: "echoer", model: "fake-model" } });
+      expect(created.status).toBe(201);
+      ids.push(created.body.bot.id as string);
+    }
+    const last = ids[ids.length - 1];
+    const plain = await desktopApi("GET", "/api/desktop/tray");
+    expect(plain.status).toBe(200);
+    expect(plain.body.bots.map((bot: { id: string }) => bot.id)).not.toContain(last);
+    const asked = await desktopApi("GET", `/api/desktop/tray?include=${encodeURIComponent(last)}`);
+    expect(asked.status).toBe(200);
+    expect(asked.body.bots.map((bot: { id: string }) => bot.id)).toContain(last);
+    expect(asked.body.bots.slice(0, 15)).toEqual(plain.body.bots);
+  });
+
   it("an open card is read with its full display, a digest and a per-surface outsideOk map", async () => {
     const asked = await askedBot("Outside read");
     const record = await attentionCard(asked.bot.threadId, asked.messageId);

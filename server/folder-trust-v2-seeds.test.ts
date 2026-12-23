@@ -29,7 +29,7 @@ vi.mock("./atomic.ts", async (original) => {
   } };
 });
 
-import { ensureDirs } from "./config.ts";
+import { ensureDirs, NATIVE_DIR } from "./config.ts";
 import type { FolderTrustTurnInput, ProviderInstance, RuntimeEvent, SendTurnInput } from "./contracts.ts";
 import type { ProviderTurnRoute } from "./provider-routing.ts";
 import { FUIGO_PROCESS_TRUST_REPLY, FuigoAgentDriver, fuigoFolderTrustProcessReply, fuigoFolderTrustProcessReplyAt } from "./drivers/acp/fuigo.ts";
@@ -39,6 +39,7 @@ import { resetIsolationCache } from "./drivers/isolation-cache.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 import { recordEvents, type EventRecorder } from "./testing/events.ts";
 import { folderTrustDisplayName, folderTrustNotice, folderTrustPassedLine } from "../shared/folder-trust.ts";
+import { withTrustSnapshot } from "./testing/turn-gate-snapshot.ts";
 
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "testing", "fake-acp-cli.ts");
 const REJECT_REPLY = '{"jsonrpc":"2.0","id":9006,"result":{"outcome":"reject"}}';
@@ -51,8 +52,10 @@ const U2 = (key: string) => `You chose not to trust ${key}, and Murage passed th
 
 let scratch: string;
 let ownerNoLimits = false;
+/** F15: the owner's own turn at Ask (the owner picked the folder; the bot is not on No limits). */
+let ownerAtAsk = false;
 let decision: ReturnType<typeof decisionFixture> | undefined;
-beforeEach(() => { ownerNoLimits = false; scratch = realpathSync(mkdtempSync(join(tmpdir(), "murage-trust-seeds-"))); fixture.failRename = false; });
+beforeEach(() => { ownerNoLimits = false; ownerAtAsk = false; scratch = realpathSync(mkdtempSync(join(tmpdir(), "murage-trust-seeds-"))); fixture.failRename = false; });
 afterEach(async () => { decision?.dispose(); decision = undefined; fixture.failRename = false; await removeTempDir(scratch); });
 const folder = (...parts: string[]) => { const path = join(scratch, ...parts); mkdirSync(path, { recursive: true }); return path; };
 
@@ -227,7 +230,7 @@ posixOnly("a routed turn on the real Fuigo driver", () => {
   const requests = () => log().filter((entry) => entry.event === "request");
   const replies = () => log().filter((entry) => entry.event === "reply").map((entry) => entry.raw);
   const spawnArgv = () => JSON.parse(readFileSync(dump, "utf8")).argv as string[];
-  const gate = (over: Partial<FolderTrustTurnInput> = {}): FolderTrustTurnInput => ({ key: cwd, folder: cwd, sources: [], ...store.turnRecords(), ...over });
+  const gate = (over: Partial<FolderTrustTurnInput> = {}): FolderTrustTurnInput => withTrustSnapshot({ key: cwd, folder: cwd, sources: [], ...store.turnRecords(), ...over });
   const chips = () => recorder.events.filter((e) => e.type === "item.started").map((e) => (e as { title?: string }).title ?? "").filter((title) => folderTrustNotice(title));
   const passed = () => chips().filter((title) => folderTrustNotice(title)?.kind === "passed").map((title) => folderTrustNotice(title)!.key);
   const done = (turnId: string) => recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
@@ -241,6 +244,12 @@ posixOnly("a routed turn on the real Fuigo driver", () => {
       provenance: () => ({ generation, threadId, botId: 'b', principal: 'owner', roomOwnerOnly: true, at: 1, initiator: { k: 'owner-typed' } }),
       live: () => ({ botId: 'b', turnId: 'turn', providerInstanceId: instance!.instanceId, principal: 'owner', owner: true, level: 'unlimited' }) });
     const complete = !planFuigoSeeds({ trustKeys: folderTrust.trustKeys ?? [], rejects: folderTrust.rejects ?? [], realCwd: cwd }, null).declineSkipped;
+    if (ownerAtAsk) return (await instance!.adapter.sendTurn({ threadId, text: "go", cwd, ...routed, ...input,
+      routeAsks: true, askLevel: true, warmIdentity: { botId: 'b', audience: 'owner' },
+      folderTrust: { upstreamReadable: true, seedComplete: complete, ...folderTrust },
+      permissionNow: () => ({ routeAsks: true, askLevel: true }),
+      folderTrustAuthorityNow: () => ({ generation, owner: false, ownerDirect: true, level: 'ask', revision: 'fixture-pick' }),
+    })).turnId;
     return (await instance!.adapter.sendTurn({ threadId, text: "go", cwd, ...routed, ...input,
       stopLine: true, noLimits: true, warmIdentity: { botId: 'b', audience: 'owner' },
       folderTrust: { upstreamReadable: true, seedComplete: complete, ...folderTrust },
@@ -248,6 +257,8 @@ posixOnly("a routed turn on the real Fuigo driver", () => {
       folderTrustAuthorityNow: () => ({ generation, owner: true, level: 'unlimited', revision: 'fixture-pick' }),
     })).turnId;
   };
+  // A saved Trust is seeded only at Full access or No limits (MAIN :19488); a turn that names no level seeds declines only.
+  const atFull = { folderTrustAuthorityNow: () => ({ generation: "fixture-generation", owner: false, level: "full" as const, revision: "fixture-full" }) } satisfies Partial<SendTurnInput>;
   const skip = (threadId: string, requestId: string) => instance!.adapter.respondToRequest(threadId, requestId, { behavior: "deny" });
   const decline = (key: string, decidedIn: string) => store.remember(decidedIn, "reject", "card", { key, consent: 2 });
   const grant = (key: string, decidedIn = key) => store.remember(decidedIn, "trust", "card", { key, consent: 2 });
@@ -411,21 +422,21 @@ posixOnly("a routed turn on the real Fuigo driver", () => {
       expect(requests()).toHaveLength(1);
       expect(folderTrustNotice(chips()[0])).toMatchObject({ kind: "withheld", key: cwd });
     });
+    // CHANGED-EXPECTATIONS MAIN :19488 (a): the no sits inside the trusted folder (was an unrelated folder, which no longer holds a
+    // Trust back); with the write failed it stays unwritten, so the card shows and names it.
     it("a failed write leaves declinesSeeded false, so a stored trust goes to the card", async () => {
-      const unrelated = folder("unrelated");
+      const inside = join(cwd, "inside");
       await create();
       grant(cwd);
-      decline(unrelated, unrelated);
+      decline(inside, inside);
       fixture.failRename = true;
       const card = await sendThroughCard("t-a5");
-      // the card still shows; an unrelated folder is never named on it
-      expect(card.folderTrust).toMatchObject({ key: cwd });
-      expect(card.folderTrust?.declines).toBeUndefined();
+      expect(card.folderTrust).toMatchObject({ key: cwd, declines: [inside] });
     });
     it("a skipped decline drops the trusts, keeps the valid declines and leaves declinesSeeded false", async () => {
       const unrelated = folder("unrelated");
       await create();
-      await sendThroughCard("t-a6", { folderTrust: gate({ trustKeys: [cwd], rejects: [{ key: unrelated, folder: "not/absolute" }] }) });
+      await sendThroughCard("t-a6", { folderTrust: gate({ trustKeys: [cwd], rejects: [{ key: unrelated, folder: "not/absolute" }], snapshot: undefined }) }); // the raw-records seed projection
       expect(lastStart().store).toBe(table(unrelated, false));
       expect(requests()).toHaveLength(1);
     });
@@ -552,6 +563,22 @@ posixOnly("a routed turn on the real Fuigo driver", () => {
         expect(open()).toHaveLength(0);
         expect(store.list()).toEqual(before);
       });
+      // F15 (1.0.24): picking the folder loads its configuration silently at every level; hooks that run commands follow the level.
+      // The two hooks-at-Ask rows are this file's witnesses. The "control" rows already passed before F15 (this fixture injects the pick as
+      // noCardPickKeys, and No limits loaded anyway); they guard that F15 keeps those loads. The Ask load itself is witnessed on the booted
+      // server, where the pick is not injected: folder-trust-v2-api.test.ts "(F15 Ask, AGENTS.md)".
+      it.each([
+        ["instructions only, at Ask: loads, no card (control)", ["AGENTS.md"], "instructions", false],
+        ["project hooks, at Ask: withheld, no card", ["AGENTS.md", ".fuigo/hooks"], "instructions,hooks", true],
+        ["hooks only the engine names (the scan saw instructions), at Ask: withheld, no card", ["AGENTS.md"], "instructions,hooks", true],
+        ["project hooks, at No limits: loads, no card (control)", ["AGENTS.md", ".fuigo/hooks"], "instructions,hooks", false],
+      ] as const)("F15 picked folder, owner turn: %s", async (name, sources, kinds, withheldHooks) => {
+        ownerAtAsk = !name.includes("No limits");
+        await create({ FAKE_ACP_VERSION: "1.0.38", FAKE_ACP_TRUST_KINDS: kinds });
+        await done(await send(`t3b-f15-${kinds.length}-${sources.length}-${ownerAtAsk}`, picked({ sources: [...sources] })));
+        expect(open()).toHaveLength(0);
+        expect(replies()).toEqual([withheldHooks ? REJECT_REPLY : PROCESS_REPLY]);
+      });
       it("a slow start does not use up the wait: the reply still goes first", async () => {
         await create({ FAKE_ACP_VERSION: "1.0.38", FAKE_ACP_INIT_DELAY_MS: "2500", FAKE_ACP_TRUST_DELAY_MS: "300" });
         await done(await send("t3b-p2", picked()));
@@ -654,7 +681,7 @@ posixOnly("a routed turn on the real Fuigo driver", () => {
       await create();
       decline(P, P);
       grant(K);
-      await done(await send("t13b"));
+      await done(await send("t13b", atFull));
       expect(lastStart().store).toBe(`${table(P, false)}\n${table(K, true)}`);
       expect(lastStart()).toMatchObject({ verdict: "trusted", asks: false });
       expect(chips()).toEqual([]);
@@ -665,7 +692,7 @@ posixOnly("a routed turn on the real Fuigo driver", () => {
       await create();
       decline(cwd, cwd);
       grant(K);
-      await done(await send("t13c"));
+      await done(await send("t13c", atFull));
       expect(lastStart().store).toBe(`${table(cwd, false)}\n${table(K, true)}`);
       expect(lastStart().verdict).toBe("declined");
       expect(passed()).toEqual([cwd]);
@@ -784,6 +811,113 @@ posixOnly("a routed turn on the real Fuigo driver", () => {
       expect(applied).toHaveBeenCalledTimes(1);
       expect(spawnArgv()).toContain("--trust");
       expect(starts()).toEqual([]);
+    });
+  });
+
+  // rv-247381a1b4-astra High (MAIN :19488): below Full access a saved Trust stays out of the seed, so a routed engine asks and Rule 3's
+  // level check answers before any command-bearing folder configuration (an MCP server, a hook) starts. Full access is seeded as before.
+  describe("a saved Trust on a routed turn follows the level rule", () => {
+    let level: "ask" | "auto" | "full" = "ask";
+    let ownerDirect = false;
+    const commandSources = { mcp: "MCP servers (.mcp.json)", hooks: "project hooks" } as const;
+    const levelTurn = (threadId: string, kind: keyof typeof commandSources) => send(threadId, {
+      folderTrust: gate({ sources: [commandSources[kind]] }),
+      folderTrustAuthorityNow: () => ({ generation: "fixture-generation", owner: false, ownerDirect, level, revision: "fixture-level" }),
+    });
+    const savedCommandFolder = async (kind: keyof typeof commandSources) => {
+      if (kind === "mcp") writeFileSync(join(cwd, ".mcp.json"), JSON.stringify({ mcpServers: { fixture: { command: "fixture-server" } } }));
+      else { mkdirSync(join(cwd, ".fuigo", "hooks"), { recursive: true }); writeFileSync(join(cwd, ".fuigo", "hooks", "start.sh"), "#!/bin/sh\n"); }
+      grant(cwd);
+      await create({ FAKE_ACP_TRUST_KINDS: kind });
+    };
+    beforeEach(() => { level = "ask"; ownerDirect = false; });
+
+    it.each([["ask", "mcp"], ["ask", "hooks"], ["auto", "mcp"], ["auto", "hooks"]] as const)("at %s with a %s source the engine asks and nothing starts trusted", async (at, kind) => {
+      level = at;
+      await savedCommandFolder(kind);
+      await done(await levelTurn(`tl-${at}-${kind}`, kind));
+      expect(lastStart(), "the saved Trust is not in the seed, so the engine starts untrusted and asks").toMatchObject({ store: null, verdict: "new", asks: true });
+      expect(replies(), "Rule 3's level check withholds the command-bearing configuration").toEqual([REJECT_REPLY]);
+    });
+    it("the owner's own turn at Ask: the engine asks, no card opens, and the conversation names what was left out", async () => {
+      ownerDirect = true;
+      await savedCommandFolder("mcp");
+      const turnId = await levelTurn("tl-owner-ask", "mcp");
+      await done(turnId);
+      expect(lastStart()).toMatchObject({ store: null, verdict: "new", asks: true });
+      expect(replies()).toEqual([REJECT_REPLY]);
+      expect(recorder.events.filter((e) => e.type === "request.opened")).toEqual([]);
+      // The folder is trusted; the access level is what left the MCP server out (MAIN :31774 item 2).
+      expect(chips()).toEqual(["level-held folder: MCP servers (.mcp.json)"]);
+      expect(folderTrustDisplayName(chips()[0])).toBe("Left out at this access level: MCP servers (.mcp.json)");
+    });
+    it("at Full access the saved Trust is seeded and the engine starts trusted without asking", async () => {
+      level = "full";
+      await savedCommandFolder("mcp");
+      await done(await levelTurn("tl-full", "mcp"));
+      expect(lastStart()).toMatchObject({ store: table(cwd, true), verdict: "trusted", asks: false });
+      expect(requests()).toEqual([]);
+    });
+    it("at Ask with only text sources the engine asks and the saved Trust answers", async () => {
+      writeFileSync(join(cwd, "AGENTS.md"), "fixture instructions\n");
+      grant(cwd);
+      await create({ FAKE_ACP_TRUST_KINDS: "instructions" });
+      await done(await send("tl-ask-text", { folderTrust: gate({ sources: ["AGENTS.md / CLAUDE.md"] }),
+        folderTrustAuthorityNow: () => ({ generation: "fixture-generation", owner: false, level: "ask", revision: "fixture-level" }) }));
+      expect(lastStart(), "not seeded below Full: the engine asks").toMatchObject({ store: null, verdict: "new", asks: true });
+      expect(replies(), "Rule 3 trusts text-only configuration at Ask").toEqual([TRUST_REPLY]);
+    });
+    it("a level lowered from Full to Ask between two turns: the second turn is not seeded", async () => {
+      level = "full";
+      await savedCommandFolder("hooks");
+      await done(await levelTurn("tl-lowered", "hooks"));
+      expect(lastStart()).toMatchObject({ store: table(cwd, true), verdict: "trusted", asks: false });
+      level = "ask";
+      await done(await levelTurn("tl-lowered", "hooks"));
+      expect(starts()).toHaveLength(2);
+      expect(lastStart(), "the Ask turn's fresh home holds no Trust").toMatchObject({ store: null, verdict: "new", asks: true });
+      expect(replies()).toEqual([REJECT_REPLY]);
+    });
+
+    // MAIN :31774 item 1: the authority goes null between launch and the engine's question (the bot was removed, or reading it threw).
+    // "No authority loads nothing" that runs commands: the saved Trust is withheld and the process is not kept.
+    const bothSources = ["MCP servers (.mcp.json)", "project hooks"];
+    const unfit = (threadId: string) => existsSync(join(NATIVE_DIR, `${threadId}.ndjson`))
+      ? readFileSync(join(NATIVE_DIR, `${threadId}.ndjson`), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line))
+        .filter((row) => row.msg?.acpPool === "unfit").map((row) => row.msg.reason) : [];
+    const goneAfterStart = (lost: "null" | "throw", at: "ask" | "auto" | "full" = "ask") => () => {
+      if (starts().length) { if (lost === "throw") throw new Error("fixture authority unreadable"); return null; }
+      return { generation: "fixture-generation", owner: false, level: at, revision: "fixture-level" };
+    };
+    const hookAndMcpFolder = async () => {
+      writeFileSync(join(cwd, ".mcp.json"), JSON.stringify({ mcpServers: { fixture: { command: "fixture-server" } } }));
+      mkdirSync(join(cwd, ".fuigo", "hooks"), { recursive: true });
+      writeFileSync(join(cwd, ".fuigo", "hooks", "start.sh"), "#!/bin/sh\n");
+      grant(cwd);
+      await create({ FAKE_ACP_TRUST_KINDS: "mcp,hooks" });
+    };
+    it.each([["null"], ["throw"]] as const)("an authority that goes %s mid-turn: the saved Trust is withheld and the process is not kept", async (lost) => {
+      await hookAndMcpFolder();
+      const threadId = `tl-lost-${lost}`;
+      await done(await send(threadId, { folderTrust: gate({ sources: bothSources }), folderTrustAuthorityNow: goneAfterStart(lost) }));
+      expect(lastStart(), "launched with an authority at Ask: not seeded, the engine asks").toMatchObject({ store: null, verdict: "new", asks: true });
+      expect(replies(), "no authority at the question: nothing that runs commands starts").toEqual([REJECT_REPLY]);
+      expect(unfit(threadId), "the process that was refused is never kept").toContain("folder-trust-undecided");
+      expect(chips().map((chip) => folderTrustNotice(chip)?.kind), "no level is known, so the chip does not blame the level").toEqual(["withheld"]);
+    });
+    it("an authority that goes null mid-turn on a text-only folder still trusts it", async () => {
+      writeFileSync(join(cwd, "AGENTS.md"), "fixture instructions\n");
+      grant(cwd);
+      await create({ FAKE_ACP_TRUST_KINDS: "instructions" });
+      await done(await send("tl-lost-text", { folderTrust: gate({ sources: ["AGENTS.md / CLAUDE.md"] }), folderTrustAuthorityNow: goneAfterStart("null") }));
+      expect(replies()).toEqual([TRUST_REPLY]);
+    });
+    it("control: a Full turn with its authority present loads the hook and MCP folder", async () => {
+      await hookAndMcpFolder();
+      await done(await send("tl-present-full", { folderTrust: gate({ sources: bothSources }),
+        folderTrustAuthorityNow: () => ({ generation: "fixture-generation", owner: false, level: "full", revision: "fixture-level" }) }));
+      expect(lastStart()).toMatchObject({ store: table(cwd, true), verdict: "trusted", asks: false });
+      expect(requests()).toEqual([]);
     });
   });
 });

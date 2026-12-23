@@ -41,7 +41,11 @@ export interface TrayItem {
   digest?: string;
 }
 export interface TrayWorking { botId: string; botName: string; threadId: string; doing: string; startedAt?: number }
-export interface TrayBot { id: string; name: string; chief: boolean }
+type TrayAvatar = Pick<BotRecord, "color" | "mascotBody" | "mascotProp" | "avatarUrl" | "avatarCrop" | "avatarZoom" | "avatarFocusX" | "avatarFocusY">;
+export interface TrayBot {
+  id: string; name: string; chief: boolean;
+  needsYouCount?: number; problem?: "sign-in" | "no-signal" | "stopped" | null; avatar?: TrayAvatar;
+}
 export interface TraySummary {
   /** The sidebar badge's "Needs you" number: the Inbox's decisions (approvals,
    * questions, connections and the rest) plus the engines nobody is signed in
@@ -96,6 +100,10 @@ export interface TraySummaryDeps {
   /** Items to list (default TRAY_ITEM_LIMIT; the attention read asks for up to 50). */
   itemLimit?: number;
   connectorItems?: TrayItem[];
+  /** Bots the desktop's floating surfaces show (the pinned bot and the edge dock picks): listed even past BOT_LIMIT. */
+  includeBots?: readonly string[];
+  /** Present only for the floating roster. Counts are read before menu pagination. */
+  floatDecisions?: ReadonlyMap<string, number>;
 }
 
 export const PREVIEWS_OFF_SUMMARY = "Your attention is needed.";
@@ -148,12 +156,24 @@ export function traySummary(deps: TraySummaryDeps): TraySummary {
   const chief = visible.find(bot => bot.id === deps.chiefId);
   const others = visible.filter(bot => bot !== chief).sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
   const ordered = [...(chief ? [chief] : []), ...others];
+  const reconnects = new Map<string, number>();
+  for (const item of deps.connectorItems ?? []) {
+    if (item.botId) reconnects.set(item.botId, (reconnects.get(item.botId) ?? 0) + 1);
+  }
   return {
     // Snoozed is not answered (UX L2B): the menu bar adds snoozed owed items back, as the sidebar badge does.
     needsYou: (deps.connectorItems?.length ?? 0) + deps.page.decisions + Math.max(0, deps.page.snoozedOwed ?? 0) + Math.max(0, deps.signedOutEngines ?? 0),
     items: [...(deps.connectorItems ?? []), ...items].slice(0, deps.itemLimit ?? TRAY_ITEM_LIMIT),
     working,
-    bots: ordered.slice(0, BOT_LIMIT).map(bot => ({ id: bot.id, name: previews ? bot.name : PREVIEWS_OFF_NAME, chief: bot === chief })),
+    bots: [...ordered.slice(0, BOT_LIMIT), ...ordered.slice(BOT_LIMIT).filter(bot => deps.includeBots?.includes(bot.id))].map(bot => {
+      const { id, name, activity, color, mascotBody, mascotProp, avatarUrl, avatarCrop, avatarZoom, avatarFocusX, avatarFocusY } = bot;
+      const row = { id, name: previews ? name : PREVIEWS_OFF_NAME, chief: bot === chief };
+      if (!deps.floatDecisions) return row;
+      const reconnectCount = reconnects.get(id) ?? 0;
+      return { ...row, needsYouCount: (deps.floatDecisions.get(id) ?? 0) + reconnectCount,
+        problem: reconnectCount > 0 ? "sign-in" : activity === "no-signal" ? "no-signal" : activity === "dead" ? "stopped" : null,
+        ...(previews ? { avatar: { color, mascotBody, mascotProp, avatarUrl, avatarCrop, avatarZoom, avatarFocusX, avatarFocusY } } : {}) };
+    }),
     moreBots: ordered.length > BOT_LIMIT,
   };
 }

@@ -8,7 +8,7 @@ function BrowserPopoutView({ botId }: { botId: string }) {
   const { state } = useStore();
   const bot = state.bots.find(item => item.id === botId);
   useEffect(() => { if (bot) document.title = `${bot.name} · Browser`; }, [bot?.name]);
-  return <main className="h-dvh overflow-y-auto bg-app p-3 text-ink sm:p-5">
+  return <main className="browser-popout h-dvh overflow-y-auto bg-app p-(--browser-popout-padding) text-ink [--browser-popout-padding:--spacing(3)] sm:[--browser-popout-padding:--spacing(5)]">
     {bot ? <UnifiedBrowserPanel bot={bot} size="expanded" popout /> : <p role="status">{state.connected ? t('browser.popoutMissing') : t('settings.timeZone.loading')}</p>}
   </main>;
 }

@@ -108,6 +108,17 @@ describe("what the gate passes", () => {
 });
 
 describe("what the gate refuses", () => {
+  it.each(["absent", "skipped", "failure"])("refuses a newer green run with H100 downgrade evidence %s despite an older pass", conclusion => {
+    const h100 = "H100 downgrade gate v1.0.25 (Ubuntu)";
+    const jobs = fullJobs().filter(item => item.name !== h100);
+    if (conclusion !== "absent") jobs.push(job(h100, conclusion));
+    const old = run(1, { created_at: "2026-11-01T08:00:00Z" });
+    const verdict = decide([old, run(2)], { 1: fullJobs(), 2: jobs });
+    expect(verdict.state, conclusion).toBe("fail");
+    expect(verdict.run?.id).toBe(2);
+    expect(verdict.waivable).toBeUndefined();
+    expect(verdict.reason).toContain(h100);
+  });
   it("a scoped green run: the workflow concluded success and the required job was skipped", () => {
     const verdict = decide([run(1)], { 1: scopedJobs() });
     expect(verdict.state).toBe("fail");
@@ -205,6 +216,17 @@ describe("the gate's job list is ci.yml's", () => {
     expect(new Set(neededJobs).size).toBe(neededJobs.length);
     expect(gate.REQUIRED_JOB).toBe(ci.jobs.required.name);
     expect(gate.VITEST_SHARDS).toEqual(Object.fromEntries(oses.map(os => [os, shardsOf(os).length])));
+  });
+  // H05: the jobs API lists each window size of the first-run walk under its own name; neither may be missing or red.
+  it("refuses a full run whose first-run layout walk is missing or red at either window size", () => {
+    const logical = ci.jobs["first-run-layout"].name;
+    const sizes = ci.jobs["first-run-layout"].strategy.matrix.viewport.map(size => logical.replace("${{ matrix.viewport }}", size));
+    const listed = () => fullJobs().filter(item => item.name !== logical).concat(sizes.map(name => job(name)));
+    expect(gate.judgeRun(listed()).proof).toBe("full");
+    for (const name of sizes) {
+      expect(gate.judgeRun(listed().filter(item => item.name !== name)).proof, `${name} missing`).toBe("incomplete");
+      expect(gate.judgeRun(listed().map(item => (item.name === name ? job(name, "failure") : item))).proof, `${name} red`).toBe("incomplete");
+    }
   });
   it("ci.yml still skips the required job on every scoped dispatch, so a scoped run cannot look complete", () => {
     for (const input of ["windows_only", "vitest_file", "human_files"]) {

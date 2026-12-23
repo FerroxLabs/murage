@@ -28,6 +28,10 @@ vi.mock("./bwrap-process.ts", () => ({
   hostProcessGone: vi.fn(() => state.initGone),
   hostProcessExited: vi.fn(() => state.initGone),
   hostProcessIsChild: vi.fn(() => state.engineMatches),
+  // GH08: the mocked processes start no child in a group of its own, and no session is read.
+  trackCliGroups: vi.fn(() => false),
+  hostGroupOwned: vi.fn(() => false),
+  groupMembers: vi.fn(() => []),
 }));
 import { awaitCliTreeStopped, CLI_FORCE_WAIT_MS, CLI_TERM_GRACE_MS, cliTreeConfirmedStopped, cliTreeStoppedSignal, engineProcessPid, forceCliTreeStopped, hostPowerRefused, killCliTree, spawnCli } from "./procs.ts";
 import { BWRAP_STATUS_FD } from "./host-power.ts";

@@ -74,4 +74,5 @@ const support: AcpSupport = {
   },
 };
 
+export const devinSupport = support;
 export const DevinAgentDriver = createAcpDriver(support);

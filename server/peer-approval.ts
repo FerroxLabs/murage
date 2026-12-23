@@ -138,6 +138,9 @@ export function requestPeerApproval(
   bus: ApprovalBus, from: BotRecord, target: BotRecord, message: string, action: PeerAction,
   sourceThreadId=from.threadId, boundRequestId?:string, routineAuthority?:RoutinePeerSource,
 ):Promise<PeerApprovalOutcome> {
+  // H258: a card needs the sending turn's authority (narrow-denials.ts open). With that turn gone (a retry after it ended, a restart) no card
+  // can be shown, and no allow is invented: the contact is not approved, so its caller settles it with the not-approved receipt and line.
+  if(!bus.authorityFor?.(sourceThreadId,from.id))return Promise.resolve('cancelled');
   const key=peerAllowKey(action,target.id);
   const baseAsk=!(!bus.unattended?.(sourceThreadId)&&routineAuthority?.triggerSource!=='schedule'&&allowKeyAllowed(from,key))
     && !lateAllows.delete(`${sourceThreadId}\u0000${key}`);

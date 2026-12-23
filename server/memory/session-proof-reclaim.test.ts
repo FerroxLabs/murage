@@ -10,10 +10,9 @@ import {beforeEach,afterEach,expect,it} from 'vitest';
 import {DATA_DIR} from '../config.ts';
 import {closeDatabase,database} from '../database.ts';
 import {removeTempDirSync} from '../testing/cleanup.ts';
-import {stopRecallViewMaintenance} from './recall-view.ts';
 import {validateMemorySchema,migrateMemorySchema} from './schema.ts';
 beforeEach(()=>{closeDatabase();removeTempDirSync(DATA_DIR);mkdirSync(DATA_DIR,{recursive:true});});
-afterEach(()=>{stopRecallViewMaintenance();closeDatabase();});
+afterEach(()=>{closeDatabase();});
 const has=(db:ReturnType<typeof database>,name:string)=>!!db.prepare("SELECT 1 FROM sqlite_schema WHERE name=?").get(name);
 // as root-set-reclaim.ts does it: every batch marks root_sets_dropped in its own transaction, then the table goes
 const handBack=(db:ReturnType<typeof database>)=>{db.exec("UPDATE memory_lineage_lsn_meta SET value=1 WHERE key='root_sets_dropped';DROP INDEX IF EXISTS memory_session_roots_set;DROP TABLE memory_session_roots");};

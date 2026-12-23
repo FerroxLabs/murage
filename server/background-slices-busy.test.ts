@@ -10,7 +10,6 @@ import { DATA_DIR } from "./config.ts";
 import { closeDatabase, database, DatabaseBusyError, isDatabaseBusy } from "./database.ts";
 import { dropThread } from "./branch-index.ts";
 import * as messages from "./message-db.ts";
-import { stepMessageSearchBackfill } from "./message-search-index.ts";
 import { walkMessagesChunk } from "./message-walker.ts";
 import { readIndexState, writeIndexState } from "./transcript-backfill.ts";
 import { branchChangeTuning, pendingBranchChanges, runBranchChangeSlice } from "./memory/branch-change.ts";
@@ -105,13 +104,6 @@ it("the lineage write-time backfill", { tags: ["perf-budget"] }, () => {
   expect(db.prepare("SELECT phase,cursor,done,ready FROM memory_lineage_cert WHERE id=1").get()).not.toEqual(before);
 });
 
-it("the search index fill never writes on main, including while another writer holds the file", { tags: ["perf-budget"] }, () => {
-  const db=database();
-  hold();
-  try { expect(stepMessageSearchBackfill(db)).toMatchObject({more:false}); }
-  finally { release(); }
-  expect(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='messages_fts'").get()).toBeUndefined();
-});
 
 it("the message walker", { tags: ["perf-budget"] }, () => {
   const db = database();

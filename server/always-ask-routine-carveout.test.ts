@@ -102,8 +102,9 @@ describe("routine carve-out: the verdict", () => {
     expect(autoVerdict(NO_LIMITS, "Bash", VALUE_WRITE, { commandText: VALUE_WRITE, commandCwd: CWD, automated: true, unattended: true })).toMatchObject({ approve: null, source: "always-ask" });
     // MAIN RULING 1114-NOLIMITS-OLD-ORACLES: the stored owner routine is authenticated even unattended; this redirect is not a wipe.
     const unattendedRoutine = routine(VALUE_WRITE, { unattended: true });
-    // MAIN RULING 1116-ROUTINES Q2: an unset choice stays Ask; the positive peer records the owner's choice.
-    expect(autoVerdict(NO_LIMITS, "Bash", VALUE_WRITE, unattendedRoutine)).toMatchObject({ approve: null, source: "always-ask" });
+    // c28 (Sean 11-12, MAIN-RULING SWARM-2): the owner's own routine keeps the bot's level with no marker. 1116-ROUTINES Q2
+    // (an imported package routine's unset choice resolves to an Ask ceiling) stays at routine-authority.test.ts.
+    expect(autoVerdict(NO_LIMITS, "Bash", VALUE_WRITE, unattendedRoutine)).toEqual({ approve: "auto-approved Bash (no limits)", source: "no-limits" });
     const selectedNoLimits = { ...NO_LIMITS, permissionExplicit: true };
     expect(autoVerdict(selectedNoLimits, "Bash", VALUE_WRITE, unattendedRoutine)).toEqual({ approve: "auto-approved Bash (no limits)", source: "no-limits" });
     expect(autoVerdict(AUTO, "Bash", VALUE_WRITE, unattendedRoutine)).toMatchObject({ approve: null, source: "always-ask" });

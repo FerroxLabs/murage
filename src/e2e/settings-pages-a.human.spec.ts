@@ -160,10 +160,22 @@ async function mount(page: Page, mode?: "simple" | "advanced", surface: FixtureS
     if (path === "/api/starter-profiles") return json({ profiles: [] });
     if (path === "/api/images/settings") return json({ enabled: false, connections: [], selected: null, catalog: null, dailyProbe: false });
     if (path === "/api/images/library") return json({ blocks: [], packs: [] });
-    if (path === "/api/skills") {
-      const query = new URL(request.url()).searchParams.get("q")?.toLowerCase() ?? "";
+    if (path === "/api/skills" || path === "/api/skills/query") {
+      const params = new URL(request.url()).searchParams;
+      const query = params.get("q")?.toLowerCase() ?? "";
       const rows = SKILLS.filter(skill => `${skill.name} ${skill.description}`.toLowerCase().includes(query));
-      return json({ yours: rows.filter(skill => skill.kind === "collection"), library: rows.filter(skill => skill.kind === "library"), categories: [], libraryReady: true, pagination: { offset: 0, limit: 60, total: rows.filter(skill => skill.kind === "library").length } });
+      if (path === "/api/skills/query") {
+        // Settings v10 A9 (board :847) reads the query route and checks its request id.
+        const shown = params.get("show") === "onBots" ? rows.filter(skill => skill.usedBy.some(bot => bot.enabled)) : rows;
+        const library = shown.filter(skill => skill.kind === "library");
+        return json({
+          rid: params.get("rid"), yours: shown.filter(skill => skill.kind === "collection"),
+          rows: library.map(skill => ({ ...skill, category: "Planning", isNew: false })),
+          total: library.length, facets: [], next: null,
+        });
+      }
+      const library = rows.filter(skill => skill.kind === "library");
+      return json({ yours: rows.filter(skill => skill.kind === "collection"), library, categories: [], libraryReady: true, pagination: { offset: 0, limit: 60, total: library.length } });
     }
     if (path === "/api/mobile/push/preferences") return json({ previewContent: false });
     if (path === "/api/mcp-grants") return json({ grants: [] });
@@ -178,6 +190,8 @@ async function mount(page: Page, mode?: "simple" | "advanced", surface: FixtureS
     if (path === "/api/memory/flux-memory") return json({ keyPresent: false });
     if (path === "/api/memory/action") {
       const action = body();
+      // The Saved notes card uses the Memory core response (board :12403).
+      if (action.action === "notes-list") return json({ notes: [], waiting: [] });
       if (action.action === "learning-history") return json({ events: [{ id: "learned-coffee", kind: "activated", record_id: "memory-coffee", record_version: 1, created_at: 1794225600000,
         kept_at: 1794225600000, undone_at: null, scopeLabel: "All bots", source: { threadId: "thread-nova", botId: "nova", botName: "Nova" }, record: fx.records[0] }], nextCursor: null });
       if (action.action === "learning-bot") {
@@ -360,7 +374,7 @@ test("every old address for a moved card still opens its card", async ({ page })
 });
 
 const PAGES_5_TO_7 = [
-  ["memory", "Memory", ["memory-heading", "memory-how-heading", "memory-bots-heading", "memory-learned-heading", "memory-import-heading", "memory-mode-heading", "memory-connection-heading", "memory-audience-heading", "memory-procedures-heading", "memory-reindex-heading", "memory-health-heading"]],
+  ["memory", "Memory", ["memory-heading", "memory-notes-heading", "memory-how-heading", "memory-bots-heading", "memory-learned-heading", "memory-import-heading", "memory-mode-heading", "memory-connection-heading", "memory-audience-heading", "memory-procedures-heading", "memory-reindex-heading", "memory-health-heading"]],
   ["models", "Models & engines", ["engines-heading", "local-models-heading", "models-heading", "paste-any-keys", "claude-accounts-heading", "existing-keys-heading", "model-catalogs-heading", "new-bot-effort-heading", "engine-command-lines-heading"]],
   ["webSearch", "Search, images and dictation", ["search-settings-heading", "search-keys-heading", "image-settings-heading", "image-daily-check-heading", "voice-settings-heading"]],
 ] as const;
@@ -407,11 +421,13 @@ for (const { w, h } of widths) {
   });
 }
 
-test("Memory lists the upkeep section after the seven cards, ending on health", async ({ page }) => {
+test("Memory lists Saved notes before upkeep, which ends on health", async ({ page }) => {
   await mount(page, "advanced");
   await open(page, "memory");
+  await expect(dialog(page).getByTestId("memory-notes")).toContainText("No saved notes yet.");
   await expect(dialog(page).getByRole("heading", { name: "Memory upkeep" })).toBeVisible();
   const order = await dialog(page).locator("[data-settings-page-body] > div[id]").evaluateAll((nodes) => nodes.map((node) => node.id));
+  expect(order.indexOf("memory-notes-heading")).toBe(order.indexOf("memory-heading") + 1);
   expect(order.indexOf("memory-connection-heading")).toBeGreaterThan(order.indexOf("memory-mode-heading"));
   expect(order.indexOf("memory-health-heading")).toBe(order.length - 1);
 });
@@ -586,9 +602,8 @@ async function memoryOverview(page: Page) {
 }
 
 async function restrictedNavigation(page: Page) {
-  // Connected apps is admitted on phone/Cloud by the merged shell contract; Calls and a read-only Models & engines by
-  // LOCKED 2.4 (G9 gap check H3).
-  const expected = ["general", "calls", "models", "connections", "usage", "about"];
+  // H17 (board :19832) orders the v10 rail. Remote Calls and read-only Models remain available.
+  const expected = ["overview", "models", "usage", "connections", "messaging", "calls", "general", "about"];
   await expect(nav(page).locator("[data-settings-section]")).toHaveCount(expected.length);
   expect(await nav(page).locator("[data-settings-section]").evaluateAll(nodes => nodes.map(node => node.getAttribute("data-settings-section")))).toEqual(expected);
   expect(await nav(page).locator('[data-settings-page-select] option:not([value^="bot:"])').evaluateAll(options => options.map(option => (option as HTMLOptionElement).value))).toEqual(expected);
@@ -608,9 +623,9 @@ async function expectReadOnlyPhonePages(page: Page) {
 
 async function expectRedirect(page: Page, entry: typeof PAGES[number]) {
   await open(page, entry.id, entry.first);
-  await expect.poll(() => page.evaluate(() => (window as unknown as EvidenceWindow).__settings.section())).toBe("general");
-  await expect(dialog(page).getByRole("navigation", { name: "Where you are" }).locator("[aria-current='page']")).toHaveText("General");
-  await expect(dialog(page).locator("#advanced-mode-heading")).toHaveCount(1);
+  await expect.poll(() => page.evaluate(() => (window as unknown as EvidenceWindow).__settings.section())).toBe("overview");
+  await expect(dialog(page).getByRole("navigation", { name: "Where you are" }).locator("[aria-current='page']")).toHaveText("Overview");
+  await expect(dialog(page).locator("#advanced-mode-heading")).toHaveCount(0);
   await expect(dialog(page).locator(`#${entry.first}`)).toHaveCount(0);
   await expect(dialog(page).locator(`#${entry.last}`)).toHaveCount(0);
   await restrictedNavigation(page);
@@ -667,7 +682,7 @@ test.describe("paired phone routing and General", () => {
   });
 });
 
-test("Cloud browser: desktop deep links redirect to General without exposing keys", async ({ page }) => {
+test("Cloud browser: desktop deep links redirect to Overview without exposing keys", async ({ page }) => {
   await mount(page, "advanced", "cloud-browser");
   // HTTP Cloud browser, identified by the home's real HTML marker; not the murage-home: Electron window.
   await expect(page.locator('meta[name="murage-home-id"]')).toHaveAttribute("content", "fixture-home");
@@ -690,8 +705,8 @@ async function populateCalls(page: Page) {
   await expect(card.getByRole("radio").first()).toBeChecked();
   await expect(card.getByRole("radio").last()).toBeDisabled();
   await expect(card.getByTestId("phone-ready")).toHaveText("Ready: +12025550123");
-  await expect(card.getByRole("checkbox", { name: "AI line", exact: true })).toBeChecked();
-  await expect(card.getByRole("checkbox", { name: "Recording notice", exact: true })).toBeChecked();
+  await expect(card.getByRole("checkbox", { name: "AI line (recommended)", exact: true })).toBeChecked();
+  await expect(card.getByRole("checkbox", { name: "Recording notice (recommended)", exact: true })).toBeChecked();
   await expect(card.getByLabel("Recording notice:", { exact: false })).toHaveValue("May I record this call?");
   await expect(card.getByTestId("phone-result-card")).toContainText("Fixture test call: confirm the booking");
 }
