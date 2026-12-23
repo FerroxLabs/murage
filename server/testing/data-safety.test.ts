@@ -199,8 +199,9 @@ const ALLOWLIST: Record<string, string> = {
   "src/e2e/needs-inline-approve.human.spec.ts": "'rm -rf ~/Documents/old-drafts' is the subtitle of a fixture approval card the spec draws in the browser; nothing executes it",
 };
 
-// Match reviewed hits by source text so a new delete in one of these files still fails.
-const REVIEWED: Record<string, [fingerprint: string, reason: string]> = JSON.parse(
+// Match reviewed hits by source text so a new delete in one of these files still fails. A delete inside the data folder
+// also lists the source lines that build its path, so a changed path fails even when the delete line stays the same.
+const REVIEWED: Record<string, [fingerprint: string, reason: string, pathLines?: string[]]> = JSON.parse(
   readFileSync(join(ROOT, "server/testing/data-safety-reviewed.json"), "utf8"),
 );
 
@@ -215,6 +216,13 @@ const JS_DELETE_MULTILINE = /\b(?:rmSync|rm|rmdirSync|rmdir)\s*\((?:[^;()]|\([^;
 
 type DeleteHit = { line: number; code: string };
 const fingerprint = (hits: DeleteHit[]) => createHash("sha256").update(JSON.stringify(hits.map(hit => hit.code))).digest("hex");
+
+const isReviewed = (file: string, hits: DeleteHit[]) => {
+  const entry = REVIEWED[file];
+  if (!entry?.[1] || entry[0] !== fingerprint(hits)) return false;
+  const lines = readFileSync(join(ROOT, file), "utf8").split("\n").map(line => line.trim());
+  return (entry[2] ?? []).every(line => lines.includes(line));
+};
 
 const findDeletes = (file: string): DeleteHit[] => {
   const hits: DeleteHit[] = [];
@@ -256,7 +264,7 @@ describe("data safety: recursive deletes", () => {
       const hits = findDeletes(file);
       if (!hits.length) continue;
       if (ALLOWLIST[file]) continue;
-      if (REVIEWED[file]?.[0] === fingerprint(hits)) continue;
+      if (isReviewed(file, hits)) continue;
       unrouted.push(...hits.map(({ line, code }) => `${file}:${line}: ${code.slice(0, 140)}`));
     }
     expect(unrouted, "route these through safeWipeSync/safeWipe (server/testing/safe-wipe.mjs) or scripts/safe-wipe.sh, or allowlist them with a reason").toEqual([]);
@@ -265,8 +273,8 @@ describe("data safety: recursive deletes", () => {
   it("keeps the allowlist honest: every entry still contains a recursive delete", () => {
     const stale = Object.keys(ALLOWLIST).filter(file => !files.includes(file) || findDeletes(file).length === 0);
     expect(stale).toEqual([]);
-    const changed = Object.entries(REVIEWED).filter(([file, [hash, reason]]) => !reason || !files.includes(file) || fingerprint(findDeletes(file)) !== hash);
-    expect(changed.map(([file]) => file)).toEqual([]);
+    const changed = Object.keys(REVIEWED).filter(file => !files.includes(file) || !isReviewed(file, findDeletes(file)));
+    expect(changed).toEqual([]);
   });
 
   it("human specs and configs read MURAGE_E2E_DATA_DIR only through lane-data-dir.ts, with no fallback", () => {

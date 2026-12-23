@@ -102,8 +102,10 @@ it("coalesced_ranges_retained", async () => {
     if (audience) fx.db.prepare("INSERT INTO memory_revoke_audience(revoke_id) VALUES(?)").run(revoke);
     writeRange(fx.db, revoke, "T", audience ? 100 : 1, audience ? 200 : 50, "legacy");
   }
+  // DESIGN-S2REST-1026 FWD (MAIN-RULING :20714 (d)): only the audience class merges; content rows stay as written
   expect(fx.db.prepare("SELECT revoke_id,reason FROM memory_deny_range ORDER BY revoke_id").all()).toEqual([
-    { revoke_id: AUDIENCE_COALESCED, reason: "coalesced-audience" }, { revoke_id: -1, reason: "coalesced" },
+    { revoke_id: AUDIENCE_COALESCED, reason: "coalesced-audience" },
+    ...Array.from({ length: DENY_RANGE_COALESCE / 2 }, (_, k) => ({ revoke_id: 100 + 2 * k, reason: "legacy" })),
   ]);
   const before = snapshot(fx, ["memory_deny_range"]);
   expect((await repair(fx, dir)).outcome).toBe("repaired");
@@ -116,7 +118,7 @@ it("coalesced_ranges_retained", async () => {
   expect(line(fx, "T", "audience-range", MEMBER)).toEqual({ state: "withheld", reason: "deny-range" });
 });
 
-it("shared_descendants_stay_withheld", async () => {
+it("shared_descendants_shown_parent_withheld (S1)", async () => {
   const { fx, dir } = setup();
   const parent: MemoryRef = { kind: "record", id: "shared-parent", version: 1, scopeId: "s-room" };
   fx.record(parent.id, 1, "s-room").denyMemory("record", parent.id, 1, 41);
@@ -140,19 +142,22 @@ it("shared_descendants_stay_withheld", async () => {
   expect((await repair(fx, dir)).outcome).toBe("repaired");
   expect(snapshot(fx)).toEqual(before);
   for (const reader of readers) {
-    for (const ref of [parent, ...descendants]) {
-      expect(memory(fx, ref, reader)).toEqual({ state: "withheld", reason: "deny-memory" });
-      const payload = toolText("GH18_REVOKED_SHARED_BYTES", [{ kind: "memory", ref }]);
-      expect(refsLookup(fx.db, payload.lineageOf, reader).state).toBe("withheld");
-      const prompt = buildPrompt(undefined, [promptPart(payload.text, payload.lineageOf)]);
-      expect(prompt.text).toBe("GH18_REVOKED_SHARED_BYTES");
-      expect(fenceVerdict(fx.db, prompt, reader).state).toBe("withheld");
-    }
+    // P1: the forgotten parent is withheld for every reader, its payload and the send fence too
+    const payload = toolText("GH18_REVOKED_SHARED_BYTES", [{ kind: "memory", ref: parent }]);
+    expect(memory(fx, parent, reader)).toEqual({ state: "withheld", reason: "deny-memory" });
+    expect(refsLookup(fx.db, payload.lineageOf, reader).state).toBe("withheld");
+    const prompt = buildPrompt(undefined, [promptPart(payload.text, payload.lineageOf)]);
+    expect(prompt.text).toBe("GH18_REVOKED_SHARED_BYTES");
+    expect(fenceVerdict(fx.db, prompt, reader).state).toBe("withheld");
+    // S1 (DESIGN-REVOKE-SIMPLE-1026 NOT PROMISED :30-32, MAIN-RULING :19852): descendants derived from the parent with no shared evidence
+    // (memory_derivations, inherit children, D-5) stay shown
+    for (const ref of descendants) expect(memory(fx, ref, reader)).toEqual({ state: "shown" });
+    // S1 (same rows): a line in another chat that only carried the parent in (an inherit child) stays shown, and so does its replay
     for (const threadId of ["T", "other-bot"]) {
-      expect(line(fx, threadId, "carried", reader)?.state).toBe("withheld");
+      expect(line(fx, threadId, "carried", reader)?.state).toBe("shown");
       const replay = buildPrompt(undefined, [promptPart("GH18_REVOKED_REPLAY_BYTES", [{ kind: "line", threadId, messageId: "carried", replay: true }])]);
       expect(replay.text).toBe("GH18_REVOKED_REPLAY_BYTES");
-      expect(fenceVerdict(fx.db, replay, reader).state).toBe("withheld");
+      expect(fenceVerdict(fx.db, replay, reader).state).toBe("shown");
     }
   }
 });
@@ -164,23 +169,27 @@ it("pending_delete_not_cleared", async () => {
   const revoke = commitRevoke(fx.db, { kind: "thread", threadId: "deleted", cause: "delete-conversation" }, { inline: false });
   holdRevoke(fx.db, revoke, "pending-delete");
   fx.db.prepare("INSERT INTO memory_scope_bindings(id,scope_id,subject_type,subject_id,revision,state,intent) VALUES('memory-revocation:pending-delete','s-room','system','memory-revocation',0,'granted','{}')").run();
-  // Put the real marker at its bookkeeping hold; no mock drain reports success.
-  drainRevokeMarkerBounded(fx.db, { rows: 4096, ms: 250 });
-  expect(fx.db.prepare("SELECT state,phase FROM memory_revoke_jobs WHERE revoke_id=?").get(revoke)).toEqual({ state: "active", phase: "hold" });
+  // DESIGN-REVOKE-SIMPLE-1026 P2 / D-3 (MAIN-RULING :18060 (3)): the delete's commit ends its job 'done' inside the request and writes no
+  // pending row, so there is no marker hold to put it at and no walk owed while its bookkeeping job holds it
+  expect(fx.db.prepare("SELECT state,phase FROM memory_revoke_jobs WHERE revoke_id=?").get(revoke)).toEqual({ state: "done", phase: "done" });
+  expect(fx.db.prepare("SELECT (SELECT count(*) FROM memory_deny_pending WHERE revoke_id=?)+(SELECT count(*) FROM memory_deny_pending_scope WHERE revoke_id=?) AS n").get(revoke, revoke)).toEqual({ n: 0 });
+  expect(markerWorkPending(fx.db)).toBe(false);
   const names = [...tables, "memory_deny_pending", "memory_deny_pending_scope", "memory_scope_bindings"];
   const before = snapshot(fx, names);
   before.memory_deny_session = before.memory_deny_session.filter(row => row.revoke_id !== 900);
+  // with nothing owed the repair runs to its end (keepall-unwedge.ts: no open job, no marker work, so the cursors are judged)...
   const { outcome, judge } = await repair(fx, dir);
-  expect(outcome).toBe("cursors-deferred");
-  expect(judge).not.toHaveBeenCalled();
-  expect(keepAllUnwedged(fx.db, dir)).toBe(false);
+  expect(outcome).toBe("repaired");
+  expect(judge).toHaveBeenCalledTimes(1);
+  expect(keepAllUnwedged(fx.db, dir)).toBe(true);
+  // ...and still does not touch the delete's rows (only the eligible audience-only 900 mark goes)
   expect(snapshot(fx, names)).toEqual(before);
-  expect(markerWorkPending(fx.db)).toBe(true);
   for (const reader of readers) {
     expect(line(fx, "deleted", "old", reader)?.state).toBe("withheld");
-    expect(line(fx, "held", "dependent", reader)).toEqual({ state: "checking", reason: "pending" });
-    expect(session(fx, "held", "native", reader)).toEqual({ state: "checking", reason: "pending" });
-    expect(memory(fx, { kind: "record", id: "held-note", version: 1, scopeId: "s-room" }, reader)).toEqual({ state: "checking", reason: "pending" });
+    // P2: nothing in another chat reads "checking" because of the delete (it rests on the deleted chat by no stored key)
+    expect(line(fx, "held", "dependent", reader)).toEqual({ state: "shown" });
+    expect(session(fx, "held", "native", reader)).toEqual({ state: "shown" });
+    expect(memory(fx, { kind: "record", id: "held-note", version: 1, scopeId: "s-room" }, reader)).toEqual({ state: "shown" });
   }
 });
 

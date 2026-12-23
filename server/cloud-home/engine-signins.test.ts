@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { setCloudIdentity } from "../cloud-request-identity.ts";
 import { classifyProviderError } from "../../shared/provider-error.ts";
 import { SignInRequiredError, assertBotEngineSignedIn, botEngineReadings, mayMoveOffEngine, repickAutoPicked, pickDefaultEngineForBot, setupMayMoveChief, signInRequiredCopy, useEngineAfterSignIn, botSignInLines, createEngineSignInsApi, signInQueue, type BotEngineRef, type BotSignInSource } from "./engine-signins.ts";
@@ -146,16 +146,28 @@ describe("a bot's default engine on a Cloud home comes only from its own sign-in
 describe("after a bot's own sign-in ends (the queue)", () => {
   it("a bot on Fuigo that is now signed in to the engine moves onto it", async () => {
     const moved: string[] = [];
-    expect(await useEngineAfterSignIn("codex", { id: "atlas", driverKind: "fuigoAgent" }, kind => { moved.push(kind); return true; }, source)).toBe("codex");
+    expect(await useEngineAfterSignIn("codex", { id: "atlas", driverKind: "fuigoAgent", completed: true }, kind => { moved.push(kind); return true; }, source)).toBe("codex");
     expect(moved).toEqual(["codex"]);
   });
   it("is not moved without its own sign-in, never moved off an engine the owner chose, and Claude never moves a bot", async () => {
     const moved: string[] = [];
     const move = (kind: string) => { moved.push(kind); return true; };
-    expect(await useEngineAfterSignIn("codex", { id: "nova", driverKind: "fuigoAgent" }, move, source)).toBeNull();
-    expect(await useEngineAfterSignIn("codex", { id: "atlas", driverKind: "grokAgent" }, move, source)).toBeNull();
-    expect(await useEngineAfterSignIn("claudeAgent", { id: "ada", driverKind: "fuigoAgent" }, move, source)).toBeNull();
+    expect(await useEngineAfterSignIn("codex", { id: "nova", driverKind: "fuigoAgent", completed: true }, move, source)).toBeNull();
+    expect(await useEngineAfterSignIn("codex", { id: "atlas", driverKind: "grokAgent", completed: true }, move, source)).toBeNull();
+    expect(await useEngineAfterSignIn("claudeAgent", { id: "ada", driverKind: "fuigoAgent", completed: true }, move, source)).toBeNull();
     expect(moved).toEqual([]);
+  });
+  it("appfix11 R3: only the bot's own completed login moves it off Fuigo", async () => {
+    const move = vi.fn(() => true);
+    const bot = { id: "atlas", driverKind: "fuigoAgent", completed: false };
+    const homeWide: Pick<BotSignInSource, "signIn"> = { signIn: async () => ({ signedIn: true, source: "home" }) };
+    const ownStore: Pick<BotSignInSource, "signIn"> = { signIn: async () => ({ signedIn: true, source: "bot" }) };
+    const cancelledWithHome = await useEngineAfterSignIn("codex", bot, move, homeWide);
+    const completedWithHome = await useEngineAfterSignIn("codex", { ...bot, completed: true }, move, homeWide);
+    const cancelledWithOwn = await useEngineAfterSignIn("codex", bot, move, ownStore);
+    expect([cancelledWithHome, completedWithHome, cancelledWithOwn, move.mock.calls]).toEqual([null, null, null, []]);
+    expect(await useEngineAfterSignIn("codex", { ...bot, completed: true }, move, ownStore)).toBe("codex");
+    expect(move.mock.calls).toEqual([["codex"]]);
   });
   it("the backstop: a store that went missing after the engine was chosen refuses the turn with the plain prompt", async () => {
     await expect(assertBotEngineSignedIn("codex", { id: "nova", name: "Nova" }, source)).rejects.toThrow("Sign Nova in to Codex first");

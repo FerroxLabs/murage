@@ -1,7 +1,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Producer owner: store-patchbot (revisioned roster). Consumer owner: recall-scope (cooperative exact membership).
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from "node:sqlite";
 import { isGroupPrincipal, isWorkspaceOwner, WORKSPACE_OWNER } from '../human-principals.ts';
 import { type MemoryRoster } from './policy.ts';
 import { scopeRow } from './scope-id.ts';
@@ -72,11 +72,17 @@ export function* recallMembershipSteps(db: DatabaseSync,binding: RecallViewBindi
   let bot:MemoryRoster['bots'][number]|undefined,group:MemoryRoster['groups'][number]|undefined;
   let owns=false,deskId:string|undefined,deskSeen=false;
   const foreign=new Set<string>(),ownThreads=new Set<string>(),roomThreads=new Map<MemoryRoster['groups'][number],Set<string>>(),roomMembers=new Map<MemoryRoster['groups'][number],boolean>();
+  const foreignThread=(thread:string)=>{
+    if(!roster.threadHolder)return foreign.has(thread);
+    const holder=roster.threadHolder(thread);
+    return holder!==null&&(holder.kind!=='bot'||holder.id!==botId);
+  };
   for(const candidate of roster.bots) {
     budget.add(candidate.id,candidate.threadId);
     const selected=candidate.id===botId && !bot;
     if(selected){bot=candidate;ownThreads.add(candidate.threadId);owns=candidate.threadId===threadId;}
     if(candidate.id!==botId)foreign.add(candidate.threadId);yield;
+    if(roster.threadHolder && candidate.id!==botId)continue;
     for(const task of candidate.tasks??[]) {
       budget.add(task.threadId);
       if(selected){ownThreads.add(task.threadId);if(task.threadId===threadId)owns=true;}
@@ -95,7 +101,7 @@ export function* recallMembershipSteps(db: DatabaseSync,binding: RecallViewBindi
     roomMembers.set(room,member);
   }
   const empty:ConstructedMembership={scopes:[],lineage:[],personScopes:new Set(),room:false};
-  if(!bot || group&&!roomMembers.get(group) || !group&&(!owns||foreign.has(threadId)))return empty;
+  if(!bot || group&&!roomMembers.get(group) || !group&&(!owns||foreignThread(threadId)))return empty;
   let desk:MemoryRoster['groups'][number]|undefined;
   if(!group&&deskId)for(const room of roster.groups){if(!desk&&room.id===deskId&&!room.dm&&room.channelProject&&roomMembers.get(room))desk=room;yield;}
   const result:ConstructedMembership={scopes:[],lineage:[],personScopes:new Set(),room:!!group||!!desk};
@@ -128,7 +134,7 @@ export function* recallMembershipSteps(db: DatabaseSync,binding: RecallViewBindi
   }
   const excluded=(thread:string)=>threadExcluded(db,thread);
   const sameAudience=(thread:string)=>(persons.has(thread)?persons.get(thread):WORKSPACE_OWNER)===principal.personId;
-  function* own():Generator<void> {for(const thread of ownThreads){if(!foreign.has(thread)&&!excluded(thread)&&sameAudience(thread))yield* add('conversation',thread);yield;}}
+  function* own():Generator<void> {for(const thread of ownThreads){if(!foreignThread(thread)&&!excluded(thread)&&sameAudience(thread))yield* add('conversation',thread);yield;}}
   function* reach(room:MemoryRoster['groups'][number],same=false):Generator<void> {
     yield* add('room',room.id);
     for(const thread of roomThreads.get(room)??[]) {
@@ -164,11 +170,11 @@ export function* recallMembershipSteps(db: DatabaseSync,binding: RecallViewBindi
   const partition=yield* recallPartitionSteps(db,botId,threadId,owner,principal.personId,budget,ensure);
   for(const scope of partition.base){filtered.add(scope);yield;}
   for(const scope of scopes){if(partition.allows(scope))filtered.add(scope);yield;}
-  if(owner && !group && owns && !foreign.has(threadId)) {
+  if(owner && !group && owns && !foreignThread(threadId)) {
     result.threadRecall=false;
     for(const thread of ownThreads){
       const scope=scopeRow(db,'conversation',thread);
-      if(scope&&!foreign.has(thread)&&!excluded(thread)&&sameAudience(thread)&&partition.allows(String(scope.id)))result.threadRecall=true;
+      if(scope&&!foreignThread(thread)&&!excluded(thread)&&sameAudience(thread)&&partition.allows(String(scope.id)))result.threadRecall=true;
       yield;
     }
   }

@@ -2274,6 +2274,10 @@ describe("1.0.16 R3: one gate at every delegate entry; one place delivers held o
     // every system-result entry: registerForActivityResult lambdas, onActivityResult, onRequestPermissionsResult
     const gatedLaunchers: Record<string, string> = {
       filePicker: "pending.deliverFiles(bridge.allowsNativeAction()",
+      cameraShot: "boolean open = bridge.allowsNativeAction()",
+      cameraPermissionAsk: "if (!bridge.allowsNativeAction())",
+      photoPicker: "pending.deliverFiles(bridge.allowsNativeAction()",
+      photosPicker: "pending.deliverFiles(bridge.allowsNativeAction()",
       permissionAsk: "bridge.allowsNativeAction()",
       pushPermissionAsk: "pending.runPushes(bridge.allowsNativeAction())",
     };

@@ -45,6 +45,7 @@ export const WORKSPACE_NATIVE_OPEN_EXTENSIONS = Object.freeze([
 export const WORKSPACE_NATIVE_BROWSER_EXTENSIONS = Object.freeze([".html", ".htm", ".svg"]);
 
 const ID = /^[A-Za-z0-9_-]{1,200}$/;
+/** @typedef {import("../shared/workspace-files.ts").WorkspaceNativeScope} NativeFileScope */
 const PATH_MAX_LENGTH = 2048;
 const SEGMENT_MAX_LENGTH = 255;
 const BACKSLASH = 0x5c, COLON = 0x3a, DEL = 0x7f, FIRST_PRINTABLE = 0x20;
@@ -102,7 +103,7 @@ const MOVED = "That file moved or changed. Refresh the workspace and try again."
  * cannot redirect the action.
  *
  * @param {unknown} record
- * @param {{ relativePath: string, scope: { botId: string, threadId: string } }} request
+ * @param {{ relativePath: string, scope: NativeFileScope }} request
  * @returns {string} absolute path
  */
 export function verifiedWorkspaceNativePath(record, { relativePath, scope }) {
@@ -112,7 +113,7 @@ export function verifiedWorkspaceNativePath(record, { relativePath, scope }) {
     throw refusal("WORKSPACE_NATIVE_UNVERIFIED", MOVED);
   }
   // The answer must be about the file that was asked for, in this scope.
-  if (record.relativePath !== relativePath || record.scope?.botId !== scope.botId || record.scope?.threadId !== scope.threadId) {
+  if (record.relativePath !== relativePath || Object.entries(scope).some(([key, id]) => record.scope?.[key] !== id)) {
     throw refusal("WORKSPACE_NATIVE_UNVERIFIED", MOVED);
   }
   let canonicalRoot;
@@ -154,6 +155,27 @@ function assertOwnedSender(event, { window, origin }) {
   }
 }
 
+/** @param {{ scope: NativeFileScope, relativePath: string }} input */
+export async function fetchWorkspaceNativeFile(origin, proof, { scope, relativePath }) {
+  if (!proof) throw new Error("Workspace files are unavailable here.");
+  const query = new URLSearchParams({ path: relativePath });
+  let route = "/api/workspace-files/native";
+  if ("projectId" in scope) {
+    route = `/api/groups/${encodeURIComponent(scope.projectId)}/project/files`;
+    query.set("view", "native");
+  } else {
+    query.set("botId", scope.botId);
+    query.set("threadId", scope.threadId);
+  }
+  const response = await fetch(`${origin}${route}?${query}`, {
+    headers: { "x-murage-surface": "desktop", "x-murage-surface-secret": proof },
+    signal: AbortSignal.timeout(10000), redirect: "error",
+  });
+  const body = await response.json().catch(() => null);
+  if (!response.ok) throw new Error(typeof body?.error === "string" && body.error ? body.error : "This file is unavailable. Refresh the workspace.");
+  return body;
+}
+
 /**
  * `desktop:workspace-file-action`.
  *
@@ -166,24 +188,32 @@ function assertOwnedSender(event, { window, origin }) {
  * decision, not a failure.
  *
  * @param {{ window: () => unknown, origin: () => string | null | undefined,
- *   authorize: (input: {scope: {botId: string, threadId: string}, relativePath: string}) => Promise<unknown>,
+ *   authorize: (input: {scope: NativeFileScope, relativePath: string}) => Promise<unknown>,
  *   confirmBrowserOpen: (input: {event: unknown, relativePath: string}) => Promise<boolean>,
  *   openPath: (path: string) => Promise<string>, revealPath: (path: string) => void }} deps
  */
 export function createWorkspaceFileActionHandler({ window, origin, authorize, confirmBrowserOpen, openPath, revealPath }) {
   return async (event, scope, relativePath, action) => {
     assertOwnedSender(event, { window, origin });
-    if (!scope || typeof scope !== "object" || Array.isArray(scope) || Object.keys(scope).length !== 2
-      || typeof scope.botId !== "string" || !ID.test(scope.botId) || typeof scope.threadId !== "string" || !ID.test(scope.threadId)
-      || !isWorkspaceRelativeFilePath(relativePath) || (action !== "open" && action !== "reveal")) {
+    let target;
+    if (scope && typeof scope === "object" && !Array.isArray(scope)) {
+      const keys = Object.keys(scope);
+      if (keys.length === 1 && keys[0] === "projectId" && typeof scope.projectId === "string" && ID.test(scope.projectId)) {
+        target = { projectId: scope.projectId };
+      } else if (keys.length === 2 && keys.includes("botId") && keys.includes("threadId") && typeof scope.botId === "string" && ID.test(scope.botId)
+        && typeof scope.threadId === "string" && ID.test(scope.threadId)) {
+        target = { botId: scope.botId, threadId: scope.threadId };
+      }
+    }
+    if (!target || !isWorkspaceRelativeFilePath(relativePath) || (action !== "open" && action !== "reveal")) {
       throw refusal("WORKSPACE_NATIVE_REQUEST", "This file cannot be opened from here.");
     }
     if (action === "open" && !isNativeOpenableWorkspaceFile(relativePath)) {
       throw refusal("WORKSPACE_NATIVE_TYPE", "Murage does not open this kind of file directly. Reveal it and open it yourself.");
     }
-    const record = await authorize({ scope: { botId: scope.botId, threadId: scope.threadId }, relativePath });
+    const record = await authorize({ scope: target, relativePath });
     if (action === "open" && opensInBrowser(relativePath) && !(await confirmBrowserOpen({ event, relativePath }))) return;
-    const file = verifiedWorkspaceNativePath(record, { relativePath, scope });
+    const file = verifiedWorkspaceNativePath(record, { relativePath, scope: target });
     if (action === "reveal") { revealPath(file); return; }
     const error = await openPath(file);
     if (error) throw refusal("WORKSPACE_NATIVE_OS", "The operating system could not open this file. Reveal it and open it yourself.");

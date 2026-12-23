@@ -2,10 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import {
   botAvatarProfile,
-  botAvatarCropSchema,
   botAvatarUrlFromStoredPath,
-  botAvatarUrlSchema,
 } from "../shared/bot-avatar.ts";
+import { botAvatarCropSchema, botAvatarUrlSchema } from "../shared/bot-avatar-schema.ts";
 
 describe("bot avatar profile schema", () => {
   it("accepts the four supported display shapes", () => {

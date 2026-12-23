@@ -54,10 +54,10 @@ function linuxDescriptor(userData: string, { session = "x11" }: { session?: "x11
     enabled: true,
     status: "ready",
     ownerPid: process.pid,
-    generation: "01234567-89ab-cdef-0123-456789abcdef",
+    generation: "0123456789ab",
     driver: {
       path: binary,
-      version: "0.55.0",
+      version: "0.73.7",
       source: "environment",
       manifestSchema: "1",
       fileIdentity,
@@ -113,7 +113,7 @@ afterEach(() => {
 
 describe("local computer descriptor", () => {
   it("exports the driver and contract pins the Linux decoder enforces (CONTRACT-REQ C1)", () => {
-    expect([CUA_DRIVER_VERSION, CUA_CONTRACT_VERSION]).toEqual(["0.55.0", "0.9.0"]);
+    expect([CUA_DRIVER_VERSION, CUA_CONTRACT_VERSION]).toEqual(["0.73.7", "0.9.0"]);
     const descriptor = linuxDescriptor(privateUserData("linux-pins"));
     expect(decodeLinuxDescriptor(descriptor)).not.toBeNull();
     expect(decodeLinuxDescriptor({ ...descriptor, driver: { ...descriptor.driver, version: "0.54.0" } })).toBeNull();
@@ -139,6 +139,14 @@ describe("local computer descriptor", () => {
       generation: descriptor.generation,
       scope: "local-computer",
     });
+  });
+
+  it("SR18 W12: a Linux descriptor keeps its generation only in the 12-hex form main posts; the 1.0.25 UUID shape mounts nothing", () => {
+    const userData = privateUserData("linux-generation-user-data");
+    const descriptor = linuxDescriptor(userData);
+    expect(decodeLinuxDescriptor(descriptor)).toMatchObject({ generation: "0123456789ab" });
+    expect(decodeLinuxDescriptor({ ...descriptor, generation: "01234567-89ab-cdef-0123-456789abcdef" })).toBeNull();
+    expect(decodeLinuxDescriptor({ ...descriptor, generation: "0123456789AB" })).toBeNull();
   });
 
   it("accepts the exact GNOME Wayland descriptor without weakening the X11 contract", () => {
@@ -303,13 +311,15 @@ describe("local computer descriptor", () => {
 describe("legacy descriptor runtime custody", () => {
   // The off-keys electron/cua.mjs (CUA_ENV) writes into every Mac descriptor; the darwin decoder requires both (CONTRACT-REQ C2).
   const offEnv = { CUA_DRIVER_RS_TELEMETRY_ENABLED: "0", CUA_DRIVER_RS_UPDATE_CHECK: "false" };
-  const legacy = { mode: "embedded", status: "ready", socketPath: "/tmp/cua.sock", mcpCommand: "/usr/local/bin/cua-driver", mcpArgs: ["mcp"], mcpEnv: offEnv };
+  // SR18 Mac (DESIGN CUARETIRE-1026 (a)): main writes a 12-hex generation into every ready Mac descriptor; one without it mounts nothing.
+  const legacy = { mode: "embedded", status: "ready", generation: "0123456789ab", socketPath: "/tmp/cua.sock", mcpCommand: "/usr/local/bin/cua-driver", mcpArgs: ["mcp"], mcpEnv: offEnv };
   const expected = {
     command: "/usr/local/bin/cua-driver",
     args: ["mcp"],
     env: offEnv,
     platform: "darwin",
     scope: "local-computer",
+    generation: "0123456789ab",
   };
 
   it.skipIf(process.platform === "win32")("accepts a descriptor only this user could have written", () => {
@@ -460,7 +470,7 @@ describe("legacy descriptor runtime custody", () => {
 // the first descriptor that exists decides, and only a complete, ready one
 // becomes a connection.
 describe.skipIf(process.platform === "win32")("legacy descriptor fails closed", () => {
-  const ready = { mode: "embedded", status: "ready", socketPath: "/tmp/cua.sock", mcpCommand: "/usr/local/bin/cua-driver", mcpArgs: ["mcp", "--embedded"], mcpEnv: { CUA_DRIVER_RS_TELEMETRY_ENABLED: "0", CUA_DRIVER_RS_UPDATE_CHECK: "false" } };
+  const ready = { mode: "embedded", status: "ready", generation: "0123456789ab", socketPath: "/tmp/cua.sock", mcpCommand: "/usr/local/bin/cua-driver", mcpArgs: ["mcp", "--embedded"], mcpEnv: { CUA_DRIVER_RS_TELEMETRY_ENABLED: "0", CUA_DRIVER_RS_UPDATE_CHECK: "false" } };
   const write = (directory: string, value: unknown) => {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     chmodSync(directory, 0o700);
@@ -537,7 +547,7 @@ describe("win32 descriptor", () => {
     schemaVersion: 1,
     status: "ready",
     generation: "0123456789ab",
-    driver: { path: driverPath, version: "0.55.0", source: "bundled", sha256: "a".repeat(64), fileIdentity: { dev: "1", ino: "2", size: "3", mtimeNs: "4", ctimeNs: "5" } },
+    driver: { path: driverPath, version: "0.73.7", source: "bundled", sha256: "a".repeat(64), fileIdentity: { dev: "1", ino: "2", size: "3", mtimeNs: "4", ctimeNs: "5" } },
     daemon: { pipe, pid: 4242, contractVersion: "0.9.0", toolsListSchemaVersion: "1", capabilityVersion: "1", mcpProtocolVersion: "2025-06-18" },
     mcp: { command: driverPath, args: ["mcp", "--embedded", "--socket", pipe], env: { ...WINDOWS_DRIVER_ENV } as Record<string, string> },
   });

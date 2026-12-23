@@ -14,6 +14,7 @@ import { DATA_DIR } from "./config.ts";
 import { database } from "./database.ts";
 import * as mdb from "./message-db.ts";
 import { initializeMessageTables } from "./message-tables.ts";
+import { downgradeMessageIdIndexTo102 } from "./message-id-index.ts";
 import { OPTIONAL_INDEXES, optionalIndexText } from "./memory/optional-index.ts";
 import { Store, type Message, type StoreChange } from "./store.ts";
 import type { ModelSelection } from "./contracts.ts";
@@ -23,7 +24,8 @@ import { transcriptPage, wirePage, wireThread } from "./transcript-page.ts";
 import { inspectInstallationDatabase } from "./installation-database-snapshot.ts";
 
 import { removeTempDirSync } from "./testing/cleanup.ts";
-import { downgradeMessageIdIndexTo102 } from "./message-id-index.ts";
+import { downgradeInstallationMemorySchema } from "./installation-memory-downgrade.ts";
+import { migrateMemorySchema } from "./memory/schema.ts";
 const selection = (): ModelSelection => ({ instanceId: "claude", model: "claude-sonnet-5" });
 const msg = (id: string, text = id, extra: Partial<Message> = {}): Message => ({ id, role: "user", kind: "text", text, at: Date.now(), ...extra });
 const stores: Store[] = [];
@@ -351,17 +353,19 @@ describe("the step back to 1.0.2 (Prepare to reinstall)", () => {
     expect((db.prepare("PRAGMA table_xinfo(messages)").all() as Array<{ name: string }>).map((c) => c.name)).toEqual(KNOWN_102.columns);
     for (const row of db.prepare("SELECT name FROM sqlite_schema WHERE tbl_name='messages' AND type IN ('index','trigger') AND sql IS NOT NULL").all() as Array<{ name: string }>) expect(KNOWN_102.indexes.has(row.name), row.name).toBe(true);
   };
-  it("drops the index, the column and the walk's place in one step, keeps every row and its json, and a rerun is a no-op", () => {
+  it("drops the index, the column and the walk's place in one step, keeps every row and its json, and a rerun is a no-op", async () => {
     const dir = mkdtempSync(join(tmpdir(), "murage-seq-down-"));
     try {
-      const db = new DatabaseSync(join(dir, "messages.db"));
+      const file = join(dir, "messages.db");
+      let db = new DatabaseSync(file);
       initializeMessageTables(db);
+      migrateMemorySchema(db);
       const put = db.prepare("INSERT INTO messages(thread_id,id,at,role,kind,text,json,seq) VALUES (?,?,1,'user','text','x',?,?)");
       for (let i = 1; i <= 5; i++) put.run("t", `m${i}`, JSON.stringify({ id: `m${i}`, at: 1, role: "user", kind: "text", text: "x" }), i);
       const before = db.prepare("SELECT rowid, thread_id, id, json FROM messages ORDER BY rowid").all();
-      expect(downgradeTranscriptSeqTo102(db)).toEqual({ dropped: true });
-      // the downgrade's next step takes the other 1.0.3 index on the table (installation-memory-downgrade.ts, message-id-index.ts)
-      expect(downgradeMessageIdIndexTo102(db)).toEqual({ dropped: true });
+      db.close();
+      expect(await downgradeInstallationMemorySchema(dir, 10)).toMatchObject({ status: "downgraded", to: 10 });
+      db = new DatabaseSync(file);
       shapeOk(db);
       expect(db.prepare("SELECT rowid, thread_id, id, json FROM messages ORDER BY rowid").all()).toEqual(before);
       expect(db.prepare("SELECT 1 FROM transcript_index_state WHERE name='seq'").get()).toBeUndefined();
@@ -374,6 +378,14 @@ describe("the step back to 1.0.2 (Prepare to reinstall)", () => {
       expect(db.prepare("SELECT 1 FROM sqlite_schema WHERE name=?").get(SEQ_INDEX)).toBeUndefined();
       db.close();
     } finally { removeTempDirSync(dir); }
+  });
+  it("reports exactly what the sequence and message-id helpers dropped", () => {
+    const db = new DatabaseSync(":memory:");
+    try {
+      initializeMessageTables(db);
+      expect(downgradeTranscriptSeqTo102(db)).toEqual({ dropped: true });
+      expect(downgradeMessageIdIndexTo102(db)).toEqual({ dropped: true });
+    } finally { db.close(); }
   });
   it("is called by the downgrade before the application step", () => {
     const source = readFileSync(new URL("./installation-memory-downgrade.ts", import.meta.url), "utf8");
@@ -389,8 +401,11 @@ describe("static: one decoder, one exit", () => {
       const source = read(name);
       expect(source).not.toMatch(/JSON\.parse\(\s*[\w.]*\.json\b/);
       expect(source).not.toMatch(/const rowToMessage/);
-      // the only other JSON.parse is the legacy file read
-      expect((source.match(/JSON\.parse\(/g) ?? []).length).toBe(name === "message-db.ts" ? 1 : 0);
+      // Search parses only the extracted tool object. The legacy import parses a file.
+      expect(source.match(/JSON\.parse\([^\n]*/g) ?? []).toEqual(name === "message-db.ts" ? [
+        'JSON.parse(readFileSync(legacyFile, "utf8"));',
+        'JSON.parse(row.tool) as Record<string, unknown>;',
+      ] : []);
     }
   });
   it("wireThread is the only exit for thread rows: no slimMessage or newestSeq outside transcript-page.ts, every row answer gated", () => {
@@ -399,14 +414,18 @@ describe("static: one decoder, one exit", () => {
     expect(index).not.toMatch(/newestSeq/);
     expect(read("transcript-page.ts")).not.toMatch(/export function slimMessage/);
     // the frames, gated before broadcast (so the replay buffer holds the gated frame)
-    expect(index).toMatch(/broadcast\(\{ kind: "message", threadId: change\.threadId, \.\.\.wireThread\(store, change\.threadId, \{ message: change\.message \}/);
-    expect(index).toMatch(/broadcast\(\{ kind: "message\.patch", threadId: change\.threadId, \.\.\.wireThread\(store, change\.threadId, \{ message: change\.message \}/);
+    expect(index).toContain('case "message":\n      broadcastRow("message", change.threadId, change.message);');
+    expect(index).toContain('case "message.patch": {\n      broadcastRow("message.patch", change.threadId, change.message);');
+    const rowBroadcast = /^function broadcastRow\([\s\S]*?^\}/m.exec(index)?.[0] ?? "";
+    expect(rowBroadcast).toContain("broadcast({ kind, threadId, ...wireThread(store, threadId, { message }, { slim: false, ...(split ? { viewer } : {}) }) }");
+    expect(index).not.toMatch(/broadcast\(\{\s*kind:\s*"message(?:\.patch)?"/);
     // no answer serializes a row or a transcript outside the gate
     for (const line of index.split("\n")) {
       if (/json\(res, 20\d, \{[^}]*\bmessages?: (store\.|patched|landed|accepted|page\b|branch\.|window\b|message\b)/.test(line)) throw new Error(`a row answer outside wireThread: ${line.trim().slice(0, 160)}`);
       if (/^\s*messages: store\.messagesFor\(/.test(line)) throw new Error(`a transcript outside wireThread: ${line.trim().slice(0, 160)}`);
       if (/\.map\(slim/.test(line)) throw new Error(`a row mapper outside wireThread: ${line.trim().slice(0, 160)}`);
     }
-    expect(index).toMatch(/return json\(res, 202, wireReceipt\(receipt\)\)/);
+    // (both owner send routes answer through the close drain, 1.0.25 q1025-cut5: the receipt still leaves through wireReceipt)
+    expect(index.match(/return json\(res, 202, await closeDrained\(async \(\) => wireReceipt\(await ownerSendPastSpeechRecovery\(/g)?.length).toBe(2);
   });
 });

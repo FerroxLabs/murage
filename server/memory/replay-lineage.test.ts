@@ -22,7 +22,7 @@ beforeEach(() => {
 });
 afterEach(() => closeDatabase());
 
-it("keeps a continuation alive with its parent's excluded candidate while refusing new exclusions and excluded own input", () => {
+it("filters excluded history from a retained extension and rejects excluded own input or a later exclusion", () => {
   const retained = captureSendReplayProof("chat", ["history", "delivered"]);
   expect(retained.excludedIds.has("history")).toBe(true);
   confirmFreshReplaySession("chat", "engine", "native", retained);
@@ -33,13 +33,18 @@ it("keeps a continuation alive with its parent's excluded candidate while refusi
     return () => turn.accepted("next-turn");
   };
 
-  expect(continuation(["history", "newly-excluded", "next"], ["next"])).toThrow("SEND_REPLAY_CHANGED");
   expect(continuation(["history", "next"], ["history"])).toThrow("SEND_REPLAY_CHANGED");
   expect(continuation(["history", "next"], ["next"])).not.toThrow();
+  // 31b5706ba2: history excluded from this dispatch stays outside its retained extension.
+  expect(continuation(["history", "newly-excluded", "next"], ["next"])).not.toThrow();
 
   expect(sendReplaySessionCurrent("chat", "engine", "native")).toBe(true);
   const extended = currentSendReplaySessionProof("chat", "engine", "native")!;
   expect(extended.messageIds).toEqual(["history", "delivered", "next"]);
   expect([...extended.excludedIds]).toEqual(["history"]);
   expect(() => assertSendReplayProof(extended)).not.toThrow();
+
+  const acceptLate = continuation(["next", "late"], ["late"]);
+  database().exec("UPDATE send_replay_epochs SET revision=2 WHERE thread_id='chat'; INSERT INTO send_replay_exclusions VALUES('chat','late',NULL,'uncertain',2);");
+  expect(acceptLate).toThrow("SEND_REPLAY_CHANGED");
 });

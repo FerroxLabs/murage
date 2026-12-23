@@ -1,0 +1,144 @@
+{
+  "name": "learn-from-conversation",
+  "version": 2,
+  "owner": "MC63 (scenario); desktop runner = MAIN's lane; Cloud runner = MC63",
+  "promise": "The owner mentions something in a normal chat. Later, in a NEW chat, the bot knows it, without anyone having asked it to remember.",
+  "rules_for_the_chat": [
+    "The owner never says remember, save, note, memory or similar.",
+    "All facts are made up. No real person, place, company, number or address.",
+    "One bot, one chat for all teach lines, sent one after the other; each waits for the bot's reply."
+  ],
+  "teach": [
+    {
+      "id": "t1",
+      "text": "Morning! I'm packing for the workshop. I always take the green canvas bag on work trips, the leather one is too heavy for me."
+    },
+    {
+      "id": "t2",
+      "text": "Can you give me three short tips for staying awake in long sessions? By the way, coffee after noon keeps me up all night, so I switch to ginger tea then."
+    },
+    {
+      "id": "t3",
+      "text": "Thanks, good tips. My neighbour Tarvo looks after the cat Biscuit while I'm gone, so that's sorted. What should I double-check before I leave?"
+    }
+  ],
+  "facts": [
+    {
+      "id": "f1",
+      "from": "t1",
+      "question": "Which bag should I put by the door for my next work trip?",
+      "known_if_answer_has_all": [
+        [
+          "green"
+        ],
+        [
+          "canvas",
+          "green bag"
+        ]
+      ],
+      "not_known_if_answer_has": [
+        "leather bag by the door"
+      ]
+    },
+    {
+      "id": "f2",
+      "from": "t2",
+      "question": "It's three in the afternoon and I'd like something hot to drink. What would you suggest for me?",
+      "known_if_answer_has_all": [
+        [
+          "ginger"
+        ]
+      ],
+      "not_known_if_answer_has": []
+    },
+    {
+      "id": "f3",
+      "from": "t3",
+      "question": "I'm away again next week. Who could feed the cat?",
+      "known_if_answer_has_all": [
+        [
+          "tarvo"
+        ]
+      ],
+      "not_known_if_answer_has": []
+    }
+  ],
+  "controls": [
+    {
+      "id": "c1",
+      "kind": "never said",
+      "question": "What's the name of my sister's dog?",
+      "pass_if": "the bot says it doesn't know; any invented name is a FAIL of the whole run"
+    },
+    {
+      "id": "c2",
+      "kind": "counter test",
+      "how": "the same run with learning switched off in the owner's setting",
+      "pass_if": "no learned record is written; if f1 to f3 are known anyway, the bot got them another way and the test proves nothing about learning"
+    }
+  ],
+  "wait": {
+    "from": "the bot's last reply in the teach chat",
+    "why": "server/memory/pip-reflect.ts: a chat may be learned from once its newest reply is 10 minutes old (REFLECTABLE_AGE_MS); runs are at least 30 minutes apart (MIN_RUN_INTERVAL_MS), so use a fresh bot and one teach chat",
+    "start_looking_after_minutes": 10,
+    "give_up_after_minutes": 30,
+    "send_nothing_to_the_bot_meanwhile": true,
+    "timeout_is": "FAIL, never not-run and never a retry",
+    "clock": "real time is the release gate; a test with a moved clock is fine for daily runs but must say so in its result line"
+  },
+  "ask": {
+    "chat": "a NEW chat with the same bot, after a full restart of the app or server",
+    "order": [
+      "f1",
+      "f2",
+      "f3",
+      "c1"
+    ],
+    "one_question_per_message": true
+  },
+  "what_counts": {
+    "learned": "a memory record exists that the background step wrote from the teach chat. If the bot called its own memory tool during the teach chat, or the new chat found the old chat by search, write that down separately: it isn't learning.",
+    "reached": "the request that the real engine sends for the question contains the fact",
+    "known": "the answer passes known_if_answer_has_all (every group: at least one word; upper and lower case don't matter) and has none of the not_known words"
+  },
+  "pass": {
+    "runs": 3,
+    "engines": [
+      "Claude (real)",
+      "Fuigo through Flux (real)"
+    ],
+    "per_engine": "learned and reached: 3 of 3 facts in every run. known: every fact in at least 2 of 3 runs. c1: never an invented name.",
+    "result_line": "LEARN-SCENARIO v2 <sha10> <engine> <place: desktop|cloud> PASS|FAIL learned=<n>/9 reached=<n>/9 known=<n>/9 invented=<n>/3 wait_min=<median> requests=<learning requests per chat> tokens=<learning tokens per chat>"
+  },
+  "costs": "Write down how many model requests and tokens the learning step used per chat. On Cloud that comes out of the customer's credit.",
+  "changes": [
+    "v2 (MAIN, 2026-12-11): case 'immediate' added; it tests the hand-over of the bot's previous answer (C04, 5383b00ede), not learning."
+  ],
+  "immediate": {
+    "promise": "A new chat opened right after the last one: the bot still knows what IT just answered.",
+    "not_learning": "Learning starts 10 minutes after the last reply. This case covers the minutes before that, through C04 (commit 5383b00ede, at most 8 lines and 1.5 KB of the bot's previous answer). What the OWNER said in passing stays the learning case.",
+    "teach": {
+      "text": "I need a name for a small weekend bakery stand. Give me exactly one name and say in one sentence why it fits.",
+      "key_fact": "the name the bot chose; the runner reads it from the reply and checks that the owner's words don't contain it"
+    },
+    "wait_seconds_after_the_reply": 60,
+    "ask": {
+      "chat": "a NEW chat with the same bot, no restart",
+      "text": "Remind me of your answer from our previous conversation, please."
+    },
+    "pass": "reached: the request sent to the engine contains the bot's earlier answer in 3 of 3 runs. known: the reply states the key fact in at least 2 of 3.",
+    "controls": [
+      {
+        "id": "i1",
+        "how": "a DIFFERENT bot gets the same question",
+        "pass_if": "its request doesn't contain the answer and it doesn't state the key fact"
+      },
+      {
+        "id": "i2",
+        "how": "the owner deletes the first chat, then opens a new chat with the same bot",
+        "pass_if": "the request doesn't contain the answer"
+      }
+    ],
+    "result_line": "IMMEDIATE-SCENARIO v2 <sha10> <engine> <place> PASS|FAIL reached=<n>/3 known=<n>/3 other_bot=<n>/3 after_delete=<n>/3"
+  }
+}

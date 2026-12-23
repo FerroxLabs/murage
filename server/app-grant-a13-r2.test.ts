@@ -157,7 +157,11 @@ describe("C1 (r2 #1, #2; r3 amendment): one choke point writes every durable gra
     expect(write).toBeGreaterThan(choke.indexOf("if (outcome !== \"allowed-once\")"));
     // no rollback write exists anywhere: nothing can fail to take a grant back
     expect(choke).not.toMatch(/\bundo\b|forget(Bot|AlwaysAllow)/);
-    expect(index).not.toMatch(/forgetBotGrants|forgetAlwaysAllowSet|\bundo:/);
+    // P07 undoes a memory drop. TURNKEEP-R8 T2 rolls back a failed owner notebook save.
+    const grantIndex = index
+      .replace('undo: { action: "forget", kind: "source", id: kept.sourceId }', "")
+      .replace("return { apply: () => settle(true), undo: () => settle(false) };", "");
+    expect(grantIndex.match(/forgetBotGrants|forgetAlwaysAllowSet|^(?!\s*\/\/).*\bundo:/m)).toBeNull();
     expect(read("./store.ts")).not.toContain("forgetBotGrants(");
     expect(read("./routines.ts")).not.toContain("forgetAlwaysAllowSet(");
   });

@@ -3,7 +3,7 @@
 // Producer owner: recall-s1s2g (durable proof). Consumer owners: recall-s1s2g (dispatch), warm-keep (continuation).
 import { statSync } from 'node:fs';
 import { readShmHeader } from '../io-written.ts';
-import { DatabaseSync } from '../sqlite-open.ts';
+import { type DatabaseSync, openSqlite } from "../sqlite-open.ts";
 import { copyFieldsChanged } from '../message-copy-fields.ts';
 import type { SessionKey } from './lineage-types.ts';
 
@@ -61,11 +61,14 @@ CREATE TRIGGER IF NOT EXISTS memory_session_proof_deny_generation AFTER UPDATE O
  WHEN NEW.key='deny_generation' AND NEW.value IS NOT OLD.value
  BEGIN INSERT INTO memory_session_change_log(id) VALUES('deny-gen:'||NEW.value); END;
 `;
+// REPLACE uses the same visibility predicate because SQLite skips UPDATE on replacement.
+export const sessionLineChanged = (before: string, after: string): string =>
+ `${copyFieldsChanged(before,after)} AND CASE WHEN json_valid(${before}) AND json_valid(${after})
+ THEN json_extract(${before},'$.copyOf') IS NOT json_extract(${after},'$.copyOf') OR
+ (json_extract(${after},'$.withheldFromBots') IS NOT NULL AND json_extract(${after},'$.withheldFromBots') NOT IN (0,'')) ELSE 1 END`;
 export const SESSION_PROOF_MESSAGES = `
 CREATE TRIGGER IF NOT EXISTS memory_session_proof_line_update AFTER UPDATE ON messages
- WHEN ${copyFieldsChanged('OLD.json','NEW.json')} AND CASE WHEN json_valid(OLD.json) AND json_valid(NEW.json)
- THEN json_extract(OLD.json,'$.copyOf') IS NOT json_extract(NEW.json,'$.copyOf') OR
- (json_extract(NEW.json,'$.withheldFromBots') IS NOT NULL AND json_extract(NEW.json,'$.withheldFromBots') NOT IN (0,'')) ELSE 1 END
+ WHEN ${sessionLineChanged('OLD.json','NEW.json')}
  BEGIN INSERT INTO memory_session_change_log(id) VALUES('line:'||OLD.thread_id||char(0)||OLD.id); END;
 CREATE TRIGGER IF NOT EXISTS memory_session_proof_line_delete AFTER DELETE ON messages
  BEGIN INSERT INTO memory_session_change_log(id) VALUES('line:'||OLD.thread_id||char(0)||OLD.id); END;
@@ -92,7 +95,7 @@ export const SESSION_CHECKS_CANDIDATE_COLUMN = 'deny_generation INTEGER NOT NULL
 let candidateSql: string | undefined;
 export function sessionChecksCandidateSql(): string {
  if(candidateSql!==undefined)return candidateSql;
- const db=new DatabaseSync(':memory:');
+ const db=openSqlite(':memory:');
  try {
   db.exec(SESSION_PROOF_SCHEMA.split(';',1)[0]!);
   db.exec(`ALTER TABLE memory_session_checks ADD COLUMN ${SESSION_CHECKS_CANDIDATE_COLUMN}`);
@@ -127,7 +130,7 @@ export function sessionProofOptionalGroups():string[][] {
 let objects:Map<string,{type:string;name:string;tbl_name:string;sql:string|null}>|undefined;
 export function sessionProofSchemaObjects() {
  if(objects)return objects;
- const db=new DatabaseSync(':memory:');
+ const db=openSqlite(':memory:');
  try {
   db.exec('CREATE TABLE memory_sources(id,state,revision,scope_id);CREATE TABLE memory_records(id,state,version,scope_id);CREATE TABLE memory_tombstones(target_type,target_id);CREATE TABLE memory_disclosures(bundle_id,state);CREATE TABLE memory_deny(kind,id);CREATE TABLE memory_lineage_lsn_meta(key,value);CREATE TABLE messages(thread_id,id,json);CREATE TABLE memory_receipt_lines(bundle_id,session_no);CREATE TABLE memory_session_no(no,thread_id,driver_instance,native_session);CREATE TABLE memory_session_roots(thread_id,driver_instance,native_session,set_id);');
   ensureSessionProofSchema(db);
@@ -182,6 +185,11 @@ export function setSessionCollectorInstallFaultForTest(count: number, stage: 0|1
 function installFaultAt(stage: number): void {
  if(installFault.left>0&&installFault.stage===stage){installFault.left--;throw new Error('session collector guard install fault');}
 }
+let touchListener: (()=>void)|undefined;
+/** q1025-memraw-cutover (owner of the call: session-upkeep.ts): told each time a guard trigger moves a figure, inside the writer's
+ *  statement, so it may only schedule (wake.ts raise). The riders' upkeep rests with no deadline on a store with nothing due; this is
+ *  what wakes it for a check or an orphan written later (the recall-view upkeep it rode was raised by view traffic, now deleted). */
+export function onSessionCollectorTouch(listener?: ()=>void): void { touchListener=listener; }
 /** Installs the per-connection guards once, outside any transaction (a rolled-back install would leave the flag set with no trigger).
  * A check deleted before the guards were live was seen by nobody, so a successful install runs the CLEAR. */
 function installCollectorGuards(db: DatabaseSync, st: SessionCollector, now: number): void {
@@ -197,6 +205,7 @@ function installCollectorGuards(db: DatabaseSync, st: SessionCollector, now: num
    // orphan the cached-done cycle would never look at again; it is queued like an ended session (S1 tests liveness again at its delete, so
    // a proof that writes its rows before its check keeps them); a full queue voids the cache instead
    if(kind===4){if(st.gone.size<st.goneCap)st.gone.set(`${t}\0${d}\0${n}`,{t:String(t),d:String(d),n:String(n)});else clearOrphansDone(st);}
+   touchListener?.();
    return 0;
   });
   installFaultAt(1);

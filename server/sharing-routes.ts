@@ -15,7 +15,8 @@ import { teamChangeOpen, teamIdFor, teamLabel } from "./team-identities.ts";
 import { changeSharing } from "./shared-work.ts";
 import { sharingTeams, sharingTeamsRead } from "./shared-wire.ts";
 import { sharedLoadPrompt } from "./shared-bots-roster.ts";
-import { readMemoryFile, writeMemoryFile } from "./workspace.ts";
+import { readMemoryFile, readMemoryFileStored, writeMemoryFile } from "./workspace.ts";
+import { assertForgetNotStuck } from "./memory/forget-one.ts";
 import { currentSkillScan, installSkill, learnedSkillsForSharing, setSkillEnabled, setSkillEveryTeam, skillsForBotCopy } from "./skills.ts";
 import { BOT_PROFILE_LIMITS } from "../shared/bot-profile.ts";
 
@@ -31,6 +32,9 @@ export interface SharingRouteDeps {
   generationFor?: (threadId: string) => string | undefined;
   interrupt?: (threadId: string, generation?: string) => void;
   now?: () => number;
+  /** An owner save of the general notes, before the file is written (`before` = the bytes it replaces, index.ts ownerGeneralNotesSave);
+   *  DESIGN-TURNKEEP-R8 T2: throws memory_busy when the save may not land now (nothing saved). */
+  generalNotesSaving?: (botId: string, before: string | null, text: string) => { apply(): void; undo(): void };
 }
 
 const flagOn = () => loadConfig().features?.botsSharedAcrossTeams !== false;
@@ -123,13 +127,19 @@ function generalNotes(bot: BotRecord) {
   return { text: notes.text, revision: revisionOf(notes.text), lastWrittenAt: notes.lastWrittenAt };
 }
 
-function putGeneralNotes(bot: BotRecord, body: unknown): SharingReply {
+function putGeneralNotes(deps: SharingRouteDeps, bot: BotRecord, body: unknown): SharingReply {
   const input = body && typeof body === "object" && !Array.isArray(body) ? body as Record<string, unknown> : {};
   if (typeof input.text !== "string" || typeof input.expectedRevision !== "string") return fail(400, "text and expectedRevision are required");
   if (input.text.length > GENERAL_NOTES_MAX_CHARS) return fail(400, `Notes for every team can hold up to ${GENERAL_NOTES_MAX_CHARS} characters.`);
   const current = generalNotes(bot);
   if (current.revision !== input.expectedRevision) return { status: 409, body: { error: "changed", ...current } };
-  writeMemoryFile(bot.id, input.text, { kind: "general" });
+  // a forget that could not finish holds the notebook (MAIN-RULING n4:21198), as the editor save
+  try { assertForgetNotStuck(bot.id); } catch (error) { return { status: 409, body: { error: (error as Error).message, code: "memory_busy" } }; }
+  const before = readMemoryFileStored(bot.id, { kind: "general" });
+  let owner: ReturnType<NonNullable<SharingRouteDeps["generalNotesSaving"]>> | undefined;
+  try { owner = deps.generalNotesSaving?.(bot.id, before, input.text); } catch (error) { return { status: 409, body: { error: (error as Error).message, code: "memory_busy" } }; }
+  try { writeMemoryFile(bot.id, input.text, { kind: "general" }); } catch (error) { owner?.undo(); throw error; }
+  owner?.apply();
   return { status: 200, body: generalNotes(bot) };
 }
 
@@ -147,7 +157,7 @@ function copyForTeam(store: Store, bot: BotRecord, body: unknown): SharingReply 
   if (!team.selectable) return fail(400, `${team.name} has only Individual Assistants.`);
   const copy = store.createBot({
     name: `${bot.name} for ${team.name}`.slice(0, BOT_PROFILE_LIMITS.name), title: bot.title, description: bot.description, color: bot.color,
-    ...(bot.mascotExpression ? { mascotExpression: bot.mascotExpression } : {}), ...(bot.mascotBody ? { mascotBody: bot.mascotBody } : {}),
+    ...(bot.mascotExpression ? { mascotExpression: bot.mascotExpression } : {}), ...(bot.mascotBody ? { mascotBody: bot.mascotBody } : {}), ...(bot.mascotProp ? { mascotProp: bot.mascotProp } : {}),
     modelSelection: structuredClone(bot.modelSelection), section: team.name,
   }, { seedMessages: false });
   store.patchBot(copy.id, {
@@ -234,7 +244,7 @@ export async function sharingRoute(input: {
   if (m && input.method === "POST") { const bot = owned(m[1]); return isBot(bot) ? copyForTeam(store, bot, await input.readBody()) : bot; }
   m = /^\/api\/bots\/([\w-]+)\/general-notes$/.exec(input.path);
   if (m && input.method === "GET") { const bot = owned(m[1]); return isBot(bot) ? { status: 200, body: generalNotes(bot) } : bot; }
-  if (m && input.method === "PUT") { const bot = owned(m[1]); return isBot(bot) ? putGeneralNotes(bot, await input.readBody()) : bot; }
+  if (m && input.method === "PUT") { const bot = owned(m[1]); return isBot(bot) ? putGeneralNotes(input.deps, bot, await input.readBody()) : bot; }
   return null;
 }
 

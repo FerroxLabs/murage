@@ -10,7 +10,7 @@ import { t } from "../lib/i18n";
 import type { Action } from "../state/store";
 
 /** Sends the owner's choice and resolves when the server accepted it; rejects when it did not. */
-export function heldAction(dispatch: (action: Action) => void, type: "resendDelegation" | "dismissDelegation", delegationId: string, threadId?: string): Promise<void> {
+export function heldAction(dispatch: (action: Action) => void, type: "resendDelegation" | "dismissDelegation" | "stopDelegation", delegationId: string, threadId?: string): Promise<void> {
   return new Promise<void>((resolve, reject) => dispatch({ type, delegationId, ...(threadId ? { threadId } : {}), settled: { resolve, reject } }));
 }
 

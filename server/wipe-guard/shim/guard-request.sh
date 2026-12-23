@@ -369,7 +369,13 @@ wg_walk() {
 }
 
 # Convert Git Bash drive spellings in wg_path, including mixed separators.
+# PC05n: a backslash is a separator only in a Windows path. /x/... is the drive
+# spelling only when the guard file is spelled for Windows (wg_win_roots, set by
+# wg_main); on Linux and Mac it is a folder whose names may hold a backslash.
 wg_drive_path() {
+    case $wg_path in /[a-zA-Z]/*)
+        [ "${wg_win_roots-0}" = 1 ] || return 0 ;;
+    esac
     case $wg_path in
         [a-zA-Z]:*|/[a-zA-Z]/*)
             wg_tail=$wg_path; wg_path=
@@ -410,6 +416,108 @@ wg_root_member() {
     return 1
 }
 
+# PC05: one folder can have two spellings that cd -P keeps apart: a Linux bind
+# mount, or a Git Bash mount such as /tmp for %TEMP% beside its /d/... drive
+# form. A path whose spelling misses every root is that root when it is the
+# same folder (-ef). Below a mount the second name keeps the last name, so
+# only roots with the same last name are tried; a mount point itself may name
+# a root by any name, so it is tried against every root. Sets wg_alias to the
+# root as the guard file has it. The app reads a mount point as a whole volume.
+wg_mount_point() {
+    if [ "${wg_mounts_read-}" != 1 ]; then
+        wg_mounts_read=1; wg_mounts=$wg_nl
+        # /proc/self/mounts: Linux, Git Bash and Cygwin; field 2, with \040 for a space and \134 for a backslash.
+        if [ -r /proc/self/mounts ]; then
+            while IFS=' ' read -r wg_m_dev wg_m_dir wg_m_rest; do
+                while :; do case $wg_m_dir in
+                    *'\040'*) wg_m_dir=${wg_m_dir%%'\040'*}' '${wg_m_dir#*'\040'} ;;
+                    *'\011'*) wg_m_dir=${wg_m_dir%%'\011'*}$wg_tab${wg_m_dir#*'\011'} ;;
+                    *'\134'*) wg_m_dir=${wg_m_dir%%'\134'*}'\'${wg_m_dir#*'\134'} ;;
+                    *) break ;;
+                esac; done
+                wg_mounts=$wg_mounts$wg_m_dir$wg_nl
+            done < /proc/self/mounts
+        fi
+    fi
+    case $wg_mounts in *"$wg_nl$1$wg_nl"*) return 0 ;; esac
+    return 1
+}
+
+# The reverse: a root that is itself a mount point is reached through its
+# source folder under any name (Astra :38546). Those roots are found once per
+# command from the mount table and each is tried by identity.
+wg_mount_roots() {
+    if [ "${wg_mount_roots_read-}" != 1 ]; then
+        wg_mount_roots_read=1; wg_mount_roots=
+        wg_mount_point / || :
+        case $- in *f*) wg_noglob=1 ;; *) wg_noglob=0; set -f ;; esac
+        wg_ifs_set=${IFS+1}; wg_ifs=${IFS-}
+        IFS=$wg_nl
+        for wg_item in $wg_mounts; do
+            if [ "$wg_fast_roots" = 1 ]; then
+                wg_root_member "$wg_item" || continue
+            else
+                wg_alias_i=1
+                while [ "$wg_alias_i" -le "$wg_roots" ]; do
+                    eval 'wg_alias_root_value=${wg_root_'"$wg_alias_i"'}'
+                    [ "$wg_alias_root_value" != "$wg_item" ] || break
+                    wg_alias_i=$((wg_alias_i + 1))
+                done
+                [ "$wg_alias_i" -le "$wg_roots" ] || continue
+            fi
+            wg_mount_roots=$wg_mount_roots$wg_item$wg_nl
+        done
+        if [ "$wg_ifs_set" = 1 ]; then IFS=$wg_ifs; else unset IFS; fi
+        [ "$wg_noglob" = 1 ] || set +f
+    fi
+    [ -n "$wg_mount_roots" ]
+}
+
+wg_alias_root() {
+    wg_alias_leaf=${1##*/}; wg_alias=
+    [ -n "$wg_alias_leaf" ] && [ -d "$1" ] || return 1
+    if wg_alias_named "$1"; then return 0; fi
+    wg_mount_roots || return 1
+    case $- in *f*) wg_noglob=1 ;; *) wg_noglob=0; set -f ;; esac
+    wg_ifs_set=${IFS+1}; wg_ifs=${IFS-}
+    IFS=$wg_nl
+    for wg_item in $wg_mount_roots; do
+        if [ "$1" -ef "$wg_item" ]; then wg_alias=$wg_item; break; fi
+    done
+    if [ "$wg_ifs_set" = 1 ]; then IFS=$wg_ifs; else unset IFS; fi
+    [ "$wg_noglob" = 1 ] || set +f
+    [ -n "$wg_alias" ]
+}
+
+wg_alias_named() {
+    wg_alias_any=0; if wg_mount_point "$1"; then wg_alias_any=1; fi
+    if [ "$wg_fast_roots" = 1 ]; then
+        if [ "$wg_alias_any" = 0 ]; then
+            case $wg_root_text in *'/'"$wg_alias_leaf"'"'*) ;; *) return 1 ;; esac
+        fi
+        case $- in *f*) wg_noglob=1 ;; *) wg_noglob=0; set -f ;; esac
+        wg_ifs_set=${IFS+1}; wg_ifs=${IFS-}
+        IFS='"'
+        for wg_item in $wg_root_items; do
+            case $wg_item in ,|'') continue ;; esac
+            if [ "$wg_alias_any" = 0 ]; then case $wg_item in */"$wg_alias_leaf") ;; *) continue ;; esac; fi
+            if [ "$1" -ef "$wg_item" ]; then wg_alias=$wg_item; break; fi
+        done
+        if [ "$wg_ifs_set" = 1 ]; then IFS=$wg_ifs; else unset IFS; fi
+        [ "$wg_noglob" = 1 ] || set +f
+    else
+        wg_alias_i=1
+        while [ "$wg_alias_i" -le "$wg_roots" ]; do
+            eval 'wg_alias_root_value=${wg_root_'"$wg_alias_i"'}'
+            if [ "$wg_alias_any" = 1 ] || [ "${wg_alias_root_value##*/}" = "$wg_alias_leaf" ]; then
+                if [ "$1" -ef "$wg_alias_root_value" ]; then wg_alias=$wg_alias_root_value; break; fi
+            fi
+            wg_alias_i=$((wg_alias_i + 1))
+        done
+    fi
+    [ -n "$wg_alias" ]
+}
+
 wg_candidate() {
     wg_i=1
     while [ "$wg_i" -le "$wg_roots" ]; do
@@ -429,16 +537,24 @@ wg_select_child() {
     wg_selection=$1
     wg_parent=${wg_selection%/*}; [ -n "$wg_parent" ] || wg_parent=/
     if [ "$wg_fast_roots" = 1 ]; then
-        wg_root_member "$wg_parent" || return 0
+        if ! wg_root_member "$wg_parent"; then
+            wg_alias_root "$wg_parent" || return 0
+            wg_parent=$wg_alias
+        fi
         wg_candidate
     else
-        wg_i=1
-        while [ "$wg_i" -le "$wg_roots" ]; do
-            eval 'wg_root=${wg_root_'"$wg_i"'}'
-            [ "$wg_root" != "$wg_parent" ] || break
-            wg_i=$((wg_i + 1))
+        wg_alias_try=1
+        while :; do
+            wg_i=1
+            while [ "$wg_i" -le "$wg_roots" ]; do
+                eval 'wg_root=${wg_root_'"$wg_i"'}'
+                [ "$wg_root" != "$wg_parent" ] || break
+                wg_i=$((wg_i + 1))
+            done
+            [ "$wg_i" -gt "$wg_roots" ] || break
+            [ "$wg_alias_try" = 1 ] && wg_alias_root "$wg_parent" || return 0
+            wg_parent=$wg_alias; wg_alias_try=0
         done
-        [ "$wg_i" -le "$wg_roots" ] || return 0
     fi
     [ -e "$wg_selection" ] || [ -L "$wg_selection" ] || return 0
     wg_key=; wg_key_tail=${wg_selection##*/}
@@ -469,16 +585,18 @@ wg_target() {
     case $wg_tool in dd|shred|wipefs|mkfs|mkfs.*)
         if wg_device; then wg_match=$wg_path; fi ;;
     esac
+    wg_hit=0
     if [ "$wg_fast_roots" = 1 ]; then
-        if wg_root_member "$wg_path"; then wg_match=$wg_path; fi
+        if wg_root_member "$wg_path"; then wg_match=$wg_path; wg_hit=1; fi
     else
         wg_i=1
         while [ "$wg_i" -le "$wg_roots" ]; do
             eval 'wg_root=${wg_root_'"$wg_i"'}'
-            [ "$wg_path" != "$wg_root" ] || wg_match=$wg_path
+            [ "$wg_path" != "$wg_root" ] || { wg_match=$wg_path; wg_hit=1; }
             wg_i=$((wg_i + 1))
         done
     fi
+    if [ "$wg_hit" = 0 ] && wg_alias_root "$wg_path"; then wg_match=$wg_path; fi
     case $wg_tool in rm|rmdir|mv)
         wg_select_child "$wg_path"
         [ "$wg_entry" = "$wg_path" ] || wg_select_child "$wg_entry" ;;
@@ -487,16 +605,18 @@ wg_target() {
         wg_ancestor=$wg_path
         while [ "$wg_ancestor" != / ]; do
             wg_ancestor=${wg_ancestor%/*}; [ -n "$wg_ancestor" ] || wg_ancestor=/
+            wg_hit=0
             if [ "$wg_fast_roots" = 1 ]; then
-                if wg_root_member "$wg_ancestor"; then wg_match=$wg_ancestor; fi
+                if wg_root_member "$wg_ancestor"; then wg_match=$wg_ancestor; wg_hit=1; fi
             else
                 wg_i=1
                 while [ "$wg_i" -le "$wg_roots" ]; do
                     eval 'wg_root=${wg_root_'"$wg_i"'}'
-                    [ "$wg_ancestor" != "$wg_root" ] || wg_match=$wg_root
+                    [ "$wg_ancestor" != "$wg_root" ] || { wg_match=$wg_root; wg_hit=1; }
                     wg_i=$((wg_i + 1))
                 done
             fi
+            if [ "$wg_hit" = 0 ] && wg_alias_root "$wg_ancestor"; then wg_match=$wg_ancestor; fi
         done
     fi
 }

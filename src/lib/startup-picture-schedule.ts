@@ -26,12 +26,6 @@ export function pictureSignature(
   ]);
 }
 
-/** True while the picture must not be written: the setup view has not answered yet, or the welcome is up (first run is live and the
- * hello step is untouched, the same gate as FirstRunWelcome, FIRSTRUN-1019 section 1.8). */
-export function pictureHeld(view: { firstRun: boolean; next: string | null } | null): boolean {
-  return view === null || (view.firstRun === true && view.next === "hello");
-}
-
 export interface PictureSchedulerOptions {
   /** Compose and save the picture for this signature; true when it was written. A throw counts as false. */
   run: (signature: string, isCurrent: () => boolean) => Promise<boolean>;

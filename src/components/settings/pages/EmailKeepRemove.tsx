@@ -9,6 +9,7 @@
 // Tokens never outlive a view: after EVERY decision response the actionable view is invalidated, and decisions stay disabled
 // until a fresh home view has been adopted. Reads and decisions carry a generation, and an obsolete completion is ignored.
 import { useCallback, useEffect, useRef, useState } from "react";
+import { storeSafeText } from "@/lib/native-shell";
 import { ACTION_UNAVAILABLE_LINE, VIEW_LOAD_FAILED_LINE, VIEW_UNSUPPORTED_LINE, keptSummary, refusalLine, type DecisionAction } from "@/lib/email-keep-remove";
 import {
   UnsupportedViewError, actionOf, canAct, defaultEmailKeepRemoveClient, hasRejectedPath, homeLines,
@@ -147,7 +148,7 @@ export function EmailKeepRemoveSection({ client = defaultEmailKeepRemoveClient }
                       {inventory && <button type="button" aria-label={`${ROW_WORDS.confirmInventory} ${name}`} disabled={off || !canAct(row, "confirm_inventory")} className={buttonClass} onClick={() => void decide(row, "confirm_inventory")}>{ROW_WORDS.confirmInventory}</button>}
                     </span>
                   </div>
-                  {row.line !== null && <p data-testid="email-row-line" className="mt-1">{row.line}</p>}
+                  {row.line !== null && <p data-testid="email-row-line" className="mt-1">{storeSafeText(row.line, "")}</p>}
                   {hasRejectedPath(row) && <p data-testid="email-row-action-error" className="mt-1">{ACTION_UNAVAILABLE_LINE}</p>}
                   {refusal?.rowId === row.id && <p role="status" data-testid="email-row-note" className="mt-1">{refusal.line}</p>}
                 </li>

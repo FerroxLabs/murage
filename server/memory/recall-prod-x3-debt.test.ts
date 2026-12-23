@@ -2,7 +2,6 @@
 // Durable publication owner: recall-fix-j; retry/scheduling consumer owner: recall-prod-x3.
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { closeDatabase, database, holdSearchIndexUntil, transaction } from '../database.ts';
-import { stopSearchIndex } from '../message-search-index.ts';
 import { ioBudget } from '../io-budget.ts';
 import { ownerFirst } from '../owner-first.ts';
 import { checkpointCeiling } from '../io-meter.ts';
@@ -10,7 +9,7 @@ import { walIndexReader } from '../io-written.ts';
 import * as walMaintenance from '../wal-maintenance.ts';
 import { captureSource } from './capture.ts';
 import { captureWork } from './chunks.ts';
-import { claimMemoryJob } from './jobs.ts';
+import { claimMemoryJob, publishMemoryWork } from './jobs.ts';
 import { MemoryWorkerController } from './worker-controller.ts';
 import { freshDataDir, THREAD } from './testing/recall-fixture.ts';
 import { storeAnchorMessage } from './testing/anchor-message.ts';
@@ -43,16 +42,21 @@ beforeEach(()=>{
   vi.useFakeTimers({toFake:['setTimeout','clearTimeout','setInterval','clearInterval']});
 });
 afterEach(async()=>{state.child=null;state.work=null;await controller.stop();vi.useRealTimers();vi.restoreAllMocks();});
-function publish(n:number,threadFor:(i:number)=>string=()=>THREAD){
+function publish(n:number,threadFor:(i:number)=>string=()=>THREAD,throughController=false){
   const ids:string[]=[];
   transaction(()=>{for(let i=0;i<n;i++){
     const id=`source-${i}`,message=`message-${i}`,text='Fixture evidence is recorded.',thread=threadFor(i);
     if(thread!==THREAD)new WritetimeFixture(database()).ready(thread,true);
     storeAnchorMessage(database(),thread,message,text);
     captureSource(database(),{id,threadId:thread,messageId:message,kind:'text',speaker:'owner',outcome:'recorded',text});
-    const work=claimMemoryJob(state.owner)!;expect(work).toBeTruthy();state.work=work;
-    state.onWorkerMessage(state.child,{type:'result',result:captureWork(work)});
-    expect(pending).toHaveLength(1);pending.shift()!.step();ids.push(work.id);
+    const work=claimMemoryJob(state.owner)!;expect(work).toBeTruthy();
+    const result=captureWork(work);
+    if(throughController){
+      state.work=work;
+      state.onWorkerMessage(state.child,{type:'result',result});
+      expect(pending).toHaveLength(1);pending.shift()!.step();
+    }else publishMemoryWork(work,state.owner,result);
+    ids.push(work.id);
   }});
   return ids;
 }
@@ -62,15 +66,18 @@ const owed=()=>Number(database().prepare("SELECT count(*) n FROM memory_scope_bi
 it.each([1,16,256])('%i capture completions under persistent checking retain one continuation and refresh at most two jobs per tick',n=>{
   fault.checking=true;state.started=true;
   const wake=vi.spyOn(controller,'wake');
-  publish(n);expect(wake).toHaveBeenCalledTimes(n);
-  expect(owed()).toBe(n);expect(pending).toHaveLength(0);
-  expect(fault.calls).toHaveLength(0);
-  expect(vi.getTimerCount()).toBeLessThanOrEqual(1);
+  const [first]=publish(n,()=>THREAD,true);expect(wake).toHaveBeenCalledTimes(n);
+  // dbb1c1ef56, memv2 E3: one thread's captures share their first durable debt marker.
+  expect(owed()).toBe(1);expect(pending).toHaveLength(0);
+  expect(fault.calls).toEqual(Array(n).fill(first));
+  const continuation=Reflect.get(controller,'captureOwedTimer');
+  expect(continuation).toBeTruthy();
+  expect(Reflect.get(controller,'captureOwedCheckpoints').size).toBe(Math.min(n,16));
   for(let i=0;i<3;i++){
     const before=fault.calls.length;tick();
     expect(fault.calls.length-before).toBeLessThanOrEqual(2);
-    expect(vi.getTimerCount()).toBeLessThanOrEqual(1);
-    expect(owed()).toBe(n);
+    expect(Reflect.get(controller,'captureOwedTimer')).toBe(continuation);
+    expect(owed()).toBe(1);
   }
 });
 it.each([1,16,256])('restart with %i owed captures drains only through bounded durable driver pages',async n=>{
@@ -80,7 +87,7 @@ it.each([1,16,256])('restart with %i owed captures drains only through bounded d
   const ids=publish(n);expect(pending).toHaveLength(0);expect(fault.calls).toHaveLength(0);
   state.child=null;closeDatabase();
   vi.useRealTimers();
-  expect(await Promise.all([walMaintenance.stopWalMaintenance(),stopSearchIndex()])).toEqual([true,true]);
+  expect(await walMaintenance.stopWalMaintenance()).toBe(true);
   setupController();
   const completed=vi.spyOn(controller,'completedSource').mockImplementation(()=>{});
   // This fixture supplies the admitted copy itself. An unrelated SQLite reader can make PASSIVE copy only a prefix.
@@ -102,9 +109,10 @@ it.each([1,16,256])('restart with %i owed captures drains only through bounded d
       expect(copied).toBeTruthy();expect(copied.checkpointed).toBe(copied.log);
       ioBudget.backfilled({salt:mark.salt,frame:Number(copied.checkpointed),complete:true});
     }
-    expect(owed()).toBe(0);expect(new Set(fault.calls)).toEqual(new Set(ids));
+    expect(owed()).toBe(0);
+    expect(fault.calls[0]).toBe(ids[0]);
     expect(fault.calls.length).toBeLessThanOrEqual(n+2);
-    expect(completed).toHaveBeenCalledTimes(n);
+    expect(completed.mock.calls.map(([id])=>id).sort()).toEqual([...ids].sort());
     expect(db.prepare("SELECT count(*) n FROM memory_scope_bindings WHERE subject_id='checkpoint-disposition'").get()!.n).toBe(0);
     expect(db.prepare("SELECT count(*) n FROM memory_checkpoint_heads h JOIN memory_records r ON r.id=h.record_id AND r.version=h.record_version WHERE r.state='active' AND r.kind='checkpoint'").get()!.n).toBe(1);
     expect(db.prepare('SELECT count(*) n FROM memory_checkpoint_publications').get()!.n).toBe(n);
@@ -112,20 +120,32 @@ it.each([1,16,256])('restart with %i owed captures drains only through bounded d
     expect(pending).toHaveLength(0);
   }finally{closeDatabase();read.close();}
 },120_000);
-it.each([1,16,256])('WAL deferral with %i owed captures requests one admitted checkpoint and waits for admission',async n=>{
-  publish(n);fault.deferred=true;
+// The minute-ledger checkpoint request retired with b15fd9d34f. A refused refresh now keeps the durable marker for the next recovery page.
+it.each([1,16,256])('a refused recovery grant keeps %i capture debts for the next bounded page',n=>{
+  // q1026-batchfix e8cb876c34 design (worker-controller.ts bgRetryAt doc: "the checkpoint debt walk on checkpointRetryAt"): the walk waits for its
+  // own refusal's time, then the next page retries the kept debts.
+  let clock=performance.now();
+  vi.spyOn(performance,'now').mockImplementation(()=>clock);
+  publish(n,i=>i===n-1?'debt-other':THREAD);fault.deferred=true;
   state.started=true;
-  vi.spyOn(ioBudget,'nextAdmissionMs').mockReturnValue(2000);
-  let finish!:(ok:boolean)=>void;
-  const checkpoint=vi.spyOn(controller,'requestCheckpoint').mockReturnValue(new Promise<boolean>(resolve=>{finish=resolve;}));
-  tick();tick();
-  expect(checkpoint).toHaveBeenCalledTimes(1);
+  const markers=n===1?1:2;
+  tick();
   expect(fault.calls).toHaveLength(1);
-  expect(vi.getTimerCount()).toBe(1);
-  await vi.advanceTimersByTimeAsync(250);
-  expect(fault.calls).toHaveLength(1);expect(checkpoint).toHaveBeenCalledTimes(1);
-  expect(owed()).toBe(n);
-  finish(false);await Promise.resolve();
+  expect(owed()).toBe(markers);
+  expect(database().prepare('SELECT count(*) n FROM memory_checkpoint_publications').get()!.n).toBe(0);
+  expect(pending).toHaveLength(0);
+  fault.deferred=false;
+  // Before the refusal's time the walk is not tried again (not on the pages that drain it below either), and the debts stay.
+  for(let page=0;page<2;page++){tick();expect(fault.calls).toHaveLength(1);}
+  expect(owed()).toBe(markers);
+  clock+=60_000;
+  // With the only marker already visited, the next page reaches the end and rewinds before retrying it.
+  for(let page=0;page<2&&owed()===markers;page++){
+    const before=fault.calls.length;
+    tick();
+    expect(fault.calls.length-before).toBeLessThanOrEqual(2);
+  }
+  expect(owed()).toBeLessThan(markers);
 });
 it('held completions coalesce by job and drain only one two-job page on each tick',()=>{
   const completed=vi.spyOn(controller,'completedSource').mockImplementation(()=>{});
@@ -137,13 +157,13 @@ it('held completions coalesce by job and drain only one two-job page on each tic
 });
 
 it.each([1,16,256])('a starting prompt bypasses %i older debts only through one bounded driver page',n=>{
-  const ids=publish(n),latest=ids.at(-1)!;
+  const ids=publish(n,i=>i===n-1?THREAD:'older-debt'),latest=ids.at(-1)!;
   const release=ownerFirst.beginStart(THREAD);
   try{
     state.started=true;tick();
     expect(fault.calls).toEqual([latest]);
     expect(database().prepare('SELECT job_id FROM memory_checkpoint_publications').all()).toEqual([{job_id:latest}]);
-    expect(owed()).toBe(n-1);
+    expect(owed()).toBe(n===1?0:1);
     expect(state.heldCompletions.has(latest)).toBe(true);
     expect(pending).toHaveLength(0);
     expect(vi.getTimerCount()).toBeLessThanOrEqual(1);

@@ -10,7 +10,7 @@ import { database } from "../database.ts";
 import { assertCardAuthorized } from "../decision/records.ts";
 import { rowToMessage } from "../transcript-seq.ts";
 import { serviceQueueFixture } from '../testing/service-queue-fixture.ts';
-import { branchChain, migrateMailboxMessageBatch, openRequestCardsStatus, readMessage, readThreadAround } from '../message-db.ts';
+import { branchChain, openRequestCardsStatus, readMessage, readThreadAround } from '../message-db.ts';
 import { sanitizeBotDisplayMessage } from '../transcript-page.ts';
 import { Store, type Message } from '../store.ts';
 import { DatabaseSync } from "node:sqlite";
@@ -41,7 +41,6 @@ let notices: Array<{ kind: string; body: string }>;
 let threads: Set<string>;
 
 beforeEach(() => {
-  database().prepare("DELETE FROM mailbox_sealed_threads WHERE thread_id='t1'").run();
   clock = 1_800_000_000_000;
   fake = new FakeFlux();
   store = new EmailStore(new DatabaseSync(":memory:"));
@@ -52,7 +51,6 @@ beforeEach(() => {
   shown = new Map(); outcomes = []; activity = []; notices = []; threads = new Set(["t1"]);
   let n = 0, m = 0;
   const host: EmailCardHost = {
-    mailboxSealed: threadId => transcript.isMailboxSealed(threadId),
     botName: () => "Juniper",
     threadExists: threadId => threads.has(threadId),
     card: (threadId, requestId) => {
@@ -75,7 +73,7 @@ beforeEach(() => {
     }
   });
   const producer = serviceQueueFixture(transcript,{cancelAtEnd:true});
-  send = new EmailSendService({ authorityFor:producer.authorityFor, store, client, installId: "inst", botName:botId=>host.botName(botId), now: () => clock, newId: () => `send-${++n}`, onChange: row => ref.cards?.sync(row), onOutcome: event => ref.cards?.outcome(event) });
+  send = new EmailSendService({ botLevel: () => "auto" /* H34: a bot at Automatic */, authorityFor:producer.authorityFor, store, client, installId: "inst", botName:botId=>host.botName(botId), now: () => clock, newId: () => `send-${++n}`, onChange: row => ref.cards?.sync(row), onOutcome: event => ref.cards?.outcome(event) });
   producer.queue(send.approvalQueue());
   cards = ref.cards = new EmailCards({ store, send, host, now: () => clock });
   store.insertBinding({ botId: "b1", inboxId: INBOX, address: "juniper@murage.email", username: "juniper", displayName: "Juniper", emailKeyRef: "key_b1", fluxAccountId: null, state: "active", step: null, opId: null, opStartedAt: null, policy: "auto", failure: null, updatedAt: clock });
@@ -151,23 +149,7 @@ describe("the card (4.1, 9.3)", () => {
     expect(fake.calls("POST", /\/messages$/)).toHaveLength(0);
   });
 
-  it("keeps a sealed send waiting for proof of the owner's computer", async () => {
-    database().prepare("INSERT INTO mailbox_sealed_threads(thread_id,generation,state) VALUES ('t1',1,'complete')").run();
-    await submit();
-    const current = row("send-1");
-    expect(send.pendingApprovals()).toEqual([expect.objectContaining({ ref: "send-1" })]);
-    fake.on("POST", /\/messages$/, sentOk());
-    const remote = await cards.resolve("email-send-1", "send", { revision: current.revision, device: "desktop" });
-    expect(remote).toMatchObject({ status: 403, body: { code: "mailbox_desktop_only" } });
-    expect(row("send-1").state).toBe(current.state);
-    expect(fake.calls("POST", /\/messages$/)).toHaveLength(0);
-    const local = await cards.resolve("email-send-1", "send", { revision: current.revision, device: "desktop", ownerComputer: true });
-    expect(local.status).toBe(200);
-    expect(fake.calls("POST", /\/messages$/)).toHaveLength(1);
-  });
-
-  it("S8f the real decision guard rejects a changed recipient on a canonical sealed card", async () => {
-    database().prepare("INSERT INTO mailbox_sealed_threads(thread_id,generation,state) VALUES ('t1',1,'complete')").run();
+  it("S8f the real decision guard rejects a changed recipient on a canonical card", async () => {
     await submit();
     const approval = send.pendingApprovals().find(item => item.ref === "send-1");
     expect(approval).toBeDefined();
@@ -176,15 +158,14 @@ describe("the card (4.1, 9.3)", () => {
     ).get(approval!.approvalId);
     const canonical = rowToMessage({ json: String(stored?.json) });
     expect(canonical.card?.emailSend?.draft.to).toEqual(["new@x.test"]);
-    expect(readMessage("t1", canonical.id)).toMatchObject({ sealed: true, text: "Email conversation" });
-    expect(readMessage("t1", canonical.id)?.card).toBeUndefined();
+    expect(readMessage("t1", canonical.id)?.card).toEqual(canonical.card);
     expect(() => assertCardAuthorized(database(), "t1", canonical)).not.toThrow();
     const changed = structuredClone(canonical);
     changed.card!.emailSend!.draft.to = ["other@mail.example.test"];
     expect(() => assertCardAuthorized(database(), "t1", changed)).toThrow("card-without-approval");
   });
 
-  it.each(["pending", "complete"])("projects signed cards in generic indexed reads while seal is %s", async state => {
+  it("keeps signed cards intact across indexed and cached reads", async () => {
     await submit({ subject: "fixture signed subject" });
     const canonical = transcript.cardForRequest("t1", "send-1")!;
     expect(canonical.card?.emailSend?.draft.subject).toBe("fixture signed subject");
@@ -202,25 +183,10 @@ describe("the card (4.1, 9.3)", () => {
       () => [...cold.openCardsForRequests("t1", ["send-1"]).found.values()],
     ];
     for (const read of readers) expect(readCard(read())?.card).toEqual(before);
-    const complete = () => {
-      expect(migrateMailboxMessageBatch("t1").done).toBe(true);
-      database().prepare("UPDATE mailbox_sealed_threads SET state='complete' WHERE thread_id='t1'").run();
-    };
-    transcript.beginMailboxSeal("t1");
-    if (state === "complete") complete();
-    try {
-      for (const read of readers) {
-        const visible = readCard(read());
-        expect.soft(visible).toMatchObject({ id: canonical.id, sealed: true, text: "Email conversation" });
-        expect.soft(visible?.card).toBeUndefined();
-      }
-      expect(readCard(cold.messagesFor("t1"))?.sealed).toBe(true);
-      const decisionCard = cold.cardForRequest("t1", "send-1");
-      expect(decisionCard?.card).toEqual(before);
-      expect(() => assertCardAuthorized(database(), "t1", decisionCard!)).not.toThrow();
-    } finally {
-      if (state === "pending") complete();
-    }
+    expect(readCard(cold.messagesFor("t1"))?.card).toEqual(before);
+    const decisionCard = cold.cardForRequest("t1", "send-1");
+    expect(decisionCard?.card).toEqual(before);
+    expect(() => assertCardAuthorized(database(), "t1", decisionCard!)).not.toThrow();
   });
 
   it("F5: a second click (desktop then phone) returns the final state and sends nothing more", async () => {
@@ -282,15 +248,17 @@ describe("the card (4.1, 9.3)", () => {
     expect(outcomes.map(item => item.outcome)).toEqual(["sent"]);
   });
 
-  it("dismissed card or deleted thread = Don't send", async () => {
+  // H82 E3 (MAIN-RULING :20624): a deleted thread is not a click. A dismissed card stays the owner's Don't send; a send whose thread is gone
+  // ends withdrawn(source_changed), never declined.
+  it("dismissed card = Don't send; deleted thread = withdrawn(source_changed), never declined", async () => {
     await submit();
     await submit({ to: ["other@x.test"], text: "two" });
-    const [first] = [...shown.entries()];
-    shown.set(first[0], { ...first[1], dismissed: true });
-    threads.delete("t1");
+    for (const [id, entry] of [...shown.entries()]) if ((entry.card as { emailSend?: { sendId?: string } }).emailSend?.sendId === "send-1") shown.set(id, { ...entry, dismissed: true });
     await cards.sweep();
     expect(row("send-1").state).toBe("declined");
-    expect(row("send-2").state).toBe("declined");
+    threads.delete("t1");
+    await cards.sweep();
+    expect(row("send-2")).toMatchObject({ state: "withdrawn", code: "source_changed" });
   });
 
   it("F8: the sibling wait line links the other card", async () => {

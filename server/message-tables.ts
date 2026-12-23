@@ -56,9 +56,9 @@ export class TurnIndexNotReadyError extends Error {
 
 
 
-/** Shared with the worker and the offline legacy-schema reference builder. */
+/** The in-file index older installations and archives carry (never created by this build): the archive reference schema and the offline
+ * downgrade read it (MAIN-RULING n4:12699 H3). */
 export const MESSAGE_SEARCH_DDL = "CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(t, tokenize='trigram', content='', contentless_delete=1, detail=none)";
-
 
 /** The transcript tables every installation's messages.db carries. Owned here,
  * without DATA_DIR or any other import-time state, so the offline archive
@@ -80,11 +80,6 @@ export function initializeMessageTables(db: DatabaseSync, indexHooks: EnsureInde
   // included, so a migrated and a fresh messages table keep one definition text. Metadata only: no row is read or rewritten.
   ensureSeqColumn(db);
   initializeTurnIndexTables(db);
-  // Reference-only queue. No message text, JSON, or rowid lists can enter it.
-  db.exec(`CREATE TABLE IF NOT EXISTS search_intents(
-    seq INTEGER PRIMARY KEY AUTOINCREMENT, nonce INTEGER NOT NULL, rowid INTEGER, thread_key TEXT,
-    CHECK ((rowid IS NULL) <> (thread_key IS NULL)),
-    CHECK (thread_key IS NULL OR length(CAST(thread_key AS BLOB)) <= 72))`);
   // message_image: which rows of a thread name an image attachment, by path, so a
   // send that names an image finds the rows that bound it without reading the
   // thread (TurnImages.promote). Written with the row; filled for older rows by
@@ -242,4 +237,24 @@ export function initializeTurnIndexTables(db: DatabaseSync): void {
     undoWrite(db, "turn_index_schema");
     throw error;
   }
+}
+
+// Preserve the empty tables for older installations, snapshots and downgrades.
+export function initializeMailboxCustody(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS mailbox_sealed_threads (
+      thread_id TEXT PRIMARY KEY,
+      generation INTEGER NOT NULL UNIQUE,
+      state TEXT NOT NULL CHECK (state IN ('pending', 'complete', 'deleted')),
+      cursor INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS mailbox_sealed_rows (
+      thread_id TEXT NOT NULL,
+      message_id TEXT NOT NULL,
+      json TEXT NOT NULL,
+      PRIMARY KEY (thread_id, message_id)
+    );
+    CREATE TABLE IF NOT EXISTS mailbox_sealed_media (thread_id TEXT NOT NULL, name TEXT NOT NULL, sha256 TEXT NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY (thread_id, name));
+    CREATE TABLE IF NOT EXISTS mailbox_sealed_media_cursor (thread_id TEXT PRIMARY KEY, cursor INTEGER NOT NULL);
+  `);
 }

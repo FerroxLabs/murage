@@ -97,6 +97,13 @@ export function openQuestions(messages: Message[]): Message[] {
   return messages.filter((m) => m.kind === "options" && isQuestionCard(m.card) && !m.card!.answered && !m.card!.dismissed);
 }
 
+/** The open questions a call asks aloud. A bot's request to change its own
+ *  settings is answered only on its writer card (fields, Allow / Don't allow
+ *  with its revision), never by voice, like isPendingApprovalMessage. */
+export function callQuestions(messages: Message[]): Message[] {
+  return openQuestions(messages).filter((m) => m.card?.kind !== "own-write");
+}
+
 /** Routine cards can carry every instruction the user asked for (up to
  * 20,000 characters). Calls should announce the concise, visible title and
  * let the user review those details on screen instead of reading them all. */
@@ -284,6 +291,7 @@ export function approvalAction(pending: Pending): string {
  * the chat row's Answer button names it. Routine, skill, computer-use and
  * limit cards keep their own titles. */
 export function approvalTitle(pending: Pending, who?: string): string {
+  if (pending.message.card?.libraryAdd && pending.message.card.title) return pending.message.card.title;
   if (pending.message.card?.routineRequest?.outsideRead && pending.message.card.title) return pending.message.card.title;
   if (isSpecialApproval(pending)) return approvalLabel(pending);
   const card = pending.message.card;

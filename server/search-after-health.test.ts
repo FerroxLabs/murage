@@ -1,67 +1,67 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import { launchVerificationServer, runControlMurage } from "../scripts/control-murage.ts";
+import { MESSAGE_SEARCH_DDL } from "./message-tables.ts";
 
-// Observe successful serving-thread statements, without altering admission,
-// worker scheduling, or the reset protocol. The launcher owns all data.
+// Observe successful commits on the serving connection without changing when they run.
 const instrumentationSource = `
 import { DatabaseSync } from "node:sqlite";
 process.env.MURAGE_TURN_TRACE = "1";
-const pendingReset = new WeakSet();
-const prepare = DatabaseSync.prototype.prepare;
-DatabaseSync.prototype.prepare = function(sql) {
-  const statement = prepare.call(this, sql);
-  const reset = /INSERT INTO search_intents.*VALUES\\(\\?,0\\)/.test(sql);
-  const prune = /^DELETE FROM search_intents WHERE seq < \\?/.test(sql);
-  if (reset || prune) {
-    const db = this, run = statement.run;
-    statement.run = function(...args) {
-      const result = run.apply(this, args);
-      if (reset) pendingReset.add(db);
-      console.log("[search-startup-test] " + (reset ? "reset-intent" : "idle-prune"));
-      return result;
-    };
-  }
-  return statement;
-};
+const cleanup = new WeakMap();
 const exec = DatabaseSync.prototype.exec;
 DatabaseSync.prototype.exec = function(sql) {
   const result = exec.call(this, sql);
-  if (sql === "COMMIT" && pendingReset.delete(this)) console.log("[search-startup-test] reset-commit");
+  if (sql === "DROP TABLE IF EXISTS search_intents") cleanup.set(this, "state");
+  if (sql === "DROP TABLE messages_fts") cleanup.set(this, "index");
+  if (sql === "COMMIT" && cleanup.has(this)) {
+    console.log("[search-startup-test] " + cleanup.get(this) + "-commit");
+    cleanup.delete(this);
+  }
   return result;
 };
 `;
 
-it.skipIf(process.platform === "win32")("search reset intent commits after first health and idle pruning follows it", async () => {
+it.skipIf(process.platform === "win32")("invalidates old search before listen and erases its inherited index after first health", async () => {
   const fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource });
   try {
-    const deadline = Date.now() + 20_000;
-    let log = "";
-    do {
-      log = readFileSync(fixture.info.logPath, "utf8");
-      if (log.includes("[search-startup-test] idle-prune")) break;
-      await new Promise(resolve => setTimeout(resolve, 20));
-    } while (Date.now() < deadline);
-    const health = log.indexOf("phase=startup.health.answered ");
-    const reset = log.indexOf("[search-startup-test] reset-intent");
-    const commit = log.indexOf("[search-startup-test] reset-commit");
-    const prune = log.indexOf("[search-startup-test] idle-prune");
-    expect(health, log).toBeGreaterThan(-1);
-    expect(reset, log).toBeGreaterThan(health);
-    expect(commit, log).toBeGreaterThan(reset);
-    expect(prune, log).toBeGreaterThan(commit);
-    expect(log).toMatch(/\[startup\] writes before first health=0\b/);
+    await fixture.stop();
+    const file = join(fixture.info.dataDir, "messages.db");
+    const search = join(fixture.info.dataDir, "search.db");
+    const old = new DatabaseSync(file);
+    try {
+      old.exec(MESSAGE_SEARCH_DDL);
+      old.exec("INSERT INTO messages_fts(t) VALUES ('earlier fixture words')");
+      old.exec("CREATE TABLE search_intents(seq INTEGER PRIMARY KEY, nonce INTEGER, rowid INTEGER, thread_key TEXT)");
+      old.exec("INSERT INTO search_intents VALUES (1, 7, 1, NULL)");
+      old.exec("INSERT INTO transcript_index_state(name,done,cursor,skipped) VALUES ('search_owner','old-fixture',0,0)");
+    } finally { old.close(); }
+    writeFileSync(search, "earlier index");
 
-    let doctor: unknown;
-    do {
-      doctor = await runControlMurage(["doctor", "--url", fixture.info.url], {
-        env: { ...process.env, MURAGE_DATA_DIR: fixture.info.dataDir },
-      });
-      if ((doctor as { ok: boolean }).ok) break;
-      await new Promise(resolve => setTimeout(resolve, 50));
-    } while (Date.now() < deadline);
+    await fixture.restart();
+    const log = () => readFileSync(fixture.info.logPath, "utf8");
+    // MAIN :12699 H2: "the migration drops search_owner + search_intents (and search.db) in ONE transaction before the server listens".
+    // The inherited in-file posting erase still waits for health.
+    const opening = log();
+    const invalidated = opening.indexOf("[search-startup-test] state-commit");
+    const listen = opening.indexOf("phase=startup.listen ");
+    const health = opening.indexOf("phase=startup.health.answered ");
+    expect(invalidated, opening).toBeGreaterThan(-1);
+    expect(listen, opening).toBeGreaterThan(invalidated);
+    expect(health, opening).toBeGreaterThan(listen);
+    expect(existsSync(search)).toBe(false);
+    await expect.poll(() => log().indexOf("[search-startup-test] index-commit"), { timeout: 20_000 }).toBeGreaterThan(health);
+    const db = new DatabaseSync(file, { readOnly: true });
+    try {
+      expect(db.prepare("SELECT name FROM sqlite_schema WHERE name IN ('search_intents','messages_fts')").all()).toEqual([]);
+      expect(db.prepare("SELECT name FROM transcript_index_state WHERE name='search_owner'").all()).toEqual([]);
+    } finally { db.close(); }
+    expect(log()).toMatch(/\[startup\] writes before first health=0\b/);
+    const doctor = await runControlMurage(["doctor", "--url", fixture.info.url], {
+      env: { ...process.env, MURAGE_DATA_DIR: fixture.info.dataDir },
+    });
     expect(doctor).toMatchObject({ ok: true, availableEngines: ["verification"] });
-    console.log(JSON.stringify({ fixture: fixture.info, doctor, observed: log.split("\n").filter(line => /phase=startup\.(listen|health\.answered) |\[search-startup-test\]|writes before first health=/.test(line)) }));
   } finally { await fixture.close(); }
 }, 120_000);

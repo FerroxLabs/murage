@@ -365,7 +365,7 @@ it("button opt-in refuses insufficient budgets and leaves the default sequence u
 
 it("fixture folder trust: actual channel host gate is answered only for the canonical generated task folder", async () => {
   const { mkdirSync, writeFileSync, realpathSync, symlinkSync } = await import("node:fs");
-  const { createHarness, promoteFixtureChief, linkChannelOwner, waitFor } = await import("./channel-live-harness.ts");
+  const { createHarness, promoteFixtureChief, waitFor } = await import("./channel-live-harness.ts");
   const { slackSpec, handleFixtureReplySetup, fixtureFolderTrustProblems, LiveStop } = await import("./channel-live-providers.ts");
   const spec = slackSpec(), traces = [];
   const evidenceDir = mkdtempSync(join(tmpdir(), "murage-folder-setup-test-"));
@@ -387,7 +387,16 @@ it("fixture folder trust: actual channel host gate is answered only for the cano
     const pairing = await harness.request("POST", "/api/slack/pair", { targetBotId: chief.id });
     event("EvPAIR", `pair ${pairing.body.code}`);
     await waitFor("paired", async () => (await harness.request("GET", "/api/slack/status")).body.paired, Boolean);
-    await linkChannelOwner(harness, "slack", spec.owner);
+    // An owner's DM gets a silent rejection for legacy ACP trust. Another person's DM raises the card.
+    const humans = await harness.request("POST", "/api/memory/action", { action: "humans" });
+    expect(humans.status).toBe(200);
+    expect(humans.body.bindings).toMatchObject([{ active: true, origin: { platform: "slack", userId: spec.owner } }]);
+    const [binding] = humans.body.bindings;
+    const linked = await harness.request("POST", "/api/memory/action", {
+      action: "human-link", bindingId: binding.id, expectedRevision: binding.revision, as: "person",
+    });
+    expect(linked).toMatchObject({ status: 200, body: { bindingId: binding.id, personId: expect.any(String) } });
+    expect(linked.body.personId).not.toBe("workspace-owner");
     const before = new Set((await runs()).map(run => run.id));
     event("EvTRUST", "Qualification request one: reply once.");
     const run = await waitFor("channel thread", async () => (await runs()).find(run => !before.has(run.id)), run => Boolean(run?.threadId));

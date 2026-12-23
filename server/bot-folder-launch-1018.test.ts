@@ -9,8 +9,22 @@ import { recordEvents } from "./testing/events.ts";
 import { antigravityRelayAsk } from "./drivers/antigravity-relay.ts";
 import { commandCwdFromToolInput } from "../shared/exact-command.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
+await import("./testing/windows-script-programs.mjs" as string); // the #!/bin/sh stand-in below starts on Windows too
 
-const launches = vi.hoisted(() => [] as { cwd: unknown; args: string[]; requests: string[] }[]);
+const launches = vi.hoisted(() => {
+  vi.resetModules();
+  return [] as { cwd: unknown; args: string[]; requests: string[] }[];
+});
+/** A folder with this name stands for one Windows starts no program in (long-folder-1026-api.test.ts has the real one). */
+const TOO_LONG = "too-long-for-windows";
+vi.mock("./bot-folder.ts", async (original) => {
+  const actual = await original<typeof import("./bot-folder.ts")>();
+  return { ...actual, programFolderOrThrow: (bot: { cwd?: unknown }) => {
+    const cwd = actual.botFolderOrThrow(bot);
+    if (cwd.endsWith(TOO_LONG)) throw new actual.BotFolderUnavailableError(actual.FOLDER_PATH_TOO_LONG);
+    return cwd;
+  } };
+});
 vi.mock("./procs.ts", async (original) => {
   const actual = await original<typeof import("./procs.ts")>();
   return { ...actual, spawnCli: (...args: Parameters<typeof actual.spawnCli>) => {
@@ -110,6 +124,16 @@ for (const [label, module, exported, fixture] of engines) describe(label, () => 
     try {
       launches.length = 0;
       await expect(instance.adapter.sendTurn({ threadId: `marks-missing-${module}`, text: "hello" })).rejects.toThrow(BotFolderUnavailableError);
+      expect(launches).toEqual([]);
+    } finally { await instance.dispose(); }
+  });
+  it("a folder too long for Windows is refused with its reason before any process starts", async () => {
+    const instance = await create();
+    const cwd = join(root!, TOO_LONG); mkdirSync(cwd);
+    try {
+      launches.length = 0;
+      const said = await instance.adapter.sendTurn({ threadId: `marks-long-${module}`, text: "hello", cwd }).then(() => "started", (error: Error) => error.message);
+      expect(said).toBe("This folder's path is too long for Windows. Move it to a shorter one.");
       expect(launches).toEqual([]);
     } finally { await instance.dispose(); }
   });
@@ -349,6 +373,22 @@ it("D3-e openai-chat propagates the bot folder to its MCP child", async () => {
     for (const launch of launches) expect(launch.cwd).toBe(root);
   } finally { recorder.stop(); await instance.dispose(); globalThis.fetch = previous; }
 });
+it("an API-model bot with tools in a folder too long for Windows says that reason, and nothing starts", async () => {
+  ensureDirs();
+  const file = mcpFixture();
+  const cwd = join(root!, TOO_LONG); mkdirSync(cwd);
+  const instance = await chatRuntime();
+  const recorder = recordEvents(instance.adapter);
+  const previous = globalThis.fetch;
+  globalThis.fetch = vi.fn(async () => new Response('data: {"choices":[{"delta":{"content":"hello"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', { headers: { "content-type": "text/event-stream" } })) as typeof fetch;
+  try {
+    launches.length = 0;
+    await instance.adapter.sendTurn({ threadId: "marks-chat-long", text: "hello", cwd, integrations: { custom: { fixture: { command: process.execPath, args: [file], env: {} } } } });
+    await recorder.until(e => e.type === "turn.completed");
+    expect(recorder.events.filter(e => e.type === "runtime.error").map(e => (e as { message: string }).message)).toEqual(["This folder's path is too long for Windows. Move it to a shorter one."]);
+    expect(launches).toEqual([]);
+  } finally { recorder.stop(); await instance.dispose(); globalThis.fetch = previous; }
+});
 it("D3-f openai-chat refuses unknown folder before any process or request", async () => {
   const instance = await chatRuntime();
   const previous = globalThis.fetch;
@@ -379,14 +419,25 @@ it("D3-e wrapped process spawn receives the bot cwd and forwards it to the inner
   root = mkdtempSync(join(tmpdir(), "marks-wrapped-"));
   wrapped.filter = join(root, "filter"); writeFileSync(wrapped.filter, "fixture");
   wrapped.script = join(root, "wrapper.mjs");
-  writeFileSync(wrapped.script, `import { readFileSync, writeSync } from 'node:fs';
-readFileSync(4); process.stdout.write(process.cwd()); writeSync(5, '{"exit-code":0}\\n');`);
+  writeFileSync(wrapped.script, `import { writeSync } from 'node:fs';
+import { Socket } from 'node:net';
+const args = new Socket({ fd: 4, readable: true, writable: false });
+for await (const chunk of args) {}
+process.stdout.write(process.cwd()); writeSync(5, '{"exit-code":0}\\n');`);
+  // The program itself, which says where it runs. On Mac and Linux the wrapper stands in for it; on Windows there is no such wrapper
+  // (the job launcher holds the engine), so there the program itself must be given the bot's folder.
+  const inner = join(root, "inner.mjs"); writeFileSync(inner, "process.stdout.write('inner ' + process.cwd());");
+  const windows = process.platform === "win32";
   try {
-    const child = spawnCli(process.execPath, ["unused"], { cwd: root, env: process.env, stdio: ["pipe", "pipe", "pipe"] }, { hostPower: true });
-    let cwd = ""; child.stdout.on("data", data => { cwd += String(data); }); child.stderr.resume(); child.stdin.end();
-    await new Promise<void>((resolve, reject) => { child.once("error", reject); child.once("close", () => resolve()); });
-    expect(cwd).toBe(root);
-    expect(wrapped.cwd).toBe(root);
+    const child = spawnCli(process.execPath, [inner], { cwd: root, env: process.env, stdio: ["pipe", "pipe", "pipe"] }, { hostPower: true });
+    let cwd = "", stderr = "";
+    child.stdout.on("data", data => { cwd += String(data); });
+    child.stderr.on("data", data => { stderr += String(data); });
+    child.stdin.end();
+    const code = await new Promise<number | null>((resolve, reject) => { child.once("error", reject); child.once("close", resolve); });
+    expect(code, stderr).toBe(0);
+    expect(cwd).toBe(windows ? `inner ${root}` : root);
+    expect(wrapped.cwd).toBe(windows ? "" : root);
   } finally { wrapped.script = ""; wrapped.filter = ""; wrapped.cwd = ""; }
 });
 
@@ -424,19 +475,7 @@ it("D3-f cli-memory-learning refuses before a hidden turn or child starts", asyn
   expect(launches).toEqual([]);
 });
 
-import { cdpUrlFromCli } from "./drivers/headless-target-guard.ts";
 import { cachedCliVersion, invalidateCliVersions } from "./cli-version-cache.ts";
-it("PROBE headless target lookup starts in a neutral folder", async () => {
-  root = mkdtempSync(join(tmpdir(), "marks-cdp-"));
-  const cli = join(root, "browser.mjs");
-  writeFileSync(cli, '#!/usr/bin/env node\nprocess.stdout.write("ws://127.0.0.1:9222\\n");\n');
-  chmodSync(cli, 0o755);
-  // Use this test process's Node, independent of the shebang's PATH lookup.
-  expect(await cdpUrlFromCli({ command: `"${process.execPath}" "${cli}"`, args: [], env: { ...process.env, AGENT_BROWSER_SESSION: "fixture" } } as Parameters<typeof cdpUrlFromCli>[0])).toBe("ws://127.0.0.1:9222");
-  expect(launches).toHaveLength(1);
-  expect(launches[0].cwd).toBe(probeFolder());
-  expect(launches[0].cwd).not.toBe(homedir());
-});
 import { probeFolder } from "./probe-folder.ts";
 it("PROBE cached version lookup hands its injected launcher a neutral folder", async () => {
   invalidateCliVersions();

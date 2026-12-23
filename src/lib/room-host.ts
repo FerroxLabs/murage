@@ -193,8 +193,8 @@ export function handDownLive(handDown: CallHandDown, messages: Message[]): boole
 
 /** Interrupt the member's running turn, and relabel only the hand-downs that
  *  are starting or running. Finished ones keep their state. */
-export function interruptHandDowns(memory: RoomHostMemory, memberId: string, ctx: { groupId: string }, messages: Message[], dispatch: Dispatch): void {
-  dispatch({ type: "interruptGroup", groupId: ctx.groupId });
+export function interruptHandDowns(memory: RoomHostMemory, memberId: string, ctx: { groupId: string; threadId: string }, messages: Message[], dispatch: Dispatch): void {
+  dispatch({ type: "interruptGroup", groupId: ctx.groupId, threadId: ctx.threadId });
   for (const handDown of memory.handDowns(memberId)) {
     if (handDown.state === "accepted" && handDownLive(handDown, messages)) memory.updateHandDown(memberId, handDown.id, { state: "cancelled" });
   }

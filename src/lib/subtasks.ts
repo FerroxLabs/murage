@@ -5,13 +5,14 @@
 // task (lanes/bgturn SUBTASK-EVENTS.md). Nothing here knows which engine
 // started a helper.
 import type { Subtask } from "../../server/contracts";
+import { patchSubtask } from "../../shared/turn-helpers";
 import { formatElapsed } from "@/lib/working-time";
 import { t } from "@/lib/i18n";
 
 export type { Subtask };
 
 export interface HelperState {
-  /** the running turn's helpers per thread (whole list, latest event wins) */
+  /** the running turn's helpers per thread */
   live: Record<string, Subtask[]>;
   /** helpers of settled turns per thread, oldest first, newest 12 kept */
   runs: Record<string, Subtask[][]>;
@@ -19,7 +20,7 @@ export interface HelperState {
 export const EMPTY_HELPERS: HelperState = { live: {}, runs: {} };
 const KEEP_RUNS = 12;
 
-const STATUSES = new Set(["started", "running", "done", "failed"]);
+const STATUSES = new Set(["started", "running", "done", "failed", "stopped"]);
 
 /** Only well formed rows get on screen; a bad frame never breaks the chat. */
 export function normalizeSubtasks(value: unknown): Subtask[] | null {
@@ -48,14 +49,15 @@ export function isWorking(row: Subtask): boolean {
  * returns the same object so the caller can skip the re-render. */
 export function helpersAfterEvent(
   state: HelperState,
-  event: { type?: unknown; threadId?: unknown; subtasks?: unknown },
+  event: { type?: unknown; threadId?: unknown; subtasks?: unknown; subtaskChange?: unknown },
 ): HelperState {
   if (typeof event.threadId !== "string") return state;
   const threadId = event.threadId;
   if (event.type === "turn.subtask") {
     const rows = normalizeSubtasks(event.subtasks);
-    if (!rows) return state;
-    return { ...state, live: { ...state.live, [threadId]: rows } };
+    if (!rows || (event.subtaskChange === true && rows.length !== 1)) return state;
+    const next = event.subtaskChange === true ? patchSubtask(state.live[threadId], rows[0]) : rows;
+    return { ...state, live: { ...state.live, [threadId]: next } };
   }
   if (event.type !== "turn.started" && event.type !== "turn.completed" && event.type !== "session.exited") return state;
   const live = state.live[threadId];
@@ -69,19 +71,9 @@ export function helpersAfterEvent(
   return { live: rest, runs: { ...state.runs, [threadId]: past } };
 }
 
-/** How far along a list is: terminal rows weigh most, then tool calls. */
-function progress(rows: Subtask[]): number {
-  return rows.reduce((sum, row) => sum + (isWorking(row) ? 0 : 1000) + row.toolCount, 0);
-}
-
-/** After a reconnect the task snapshot and the last live event can differ.
- * The one further along wins; with no live events, the snapshot is the view. */
+/** A known live list is authoritative, even when it is empty. */
 export function pickSubtasks(live: Subtask[] | undefined, snapshot: unknown): Subtask[] {
-  const fromSnapshot = normalizeSubtasks(snapshot) ?? [];
-  if (!live || live.length === 0) return fromSnapshot;
-  if (fromSnapshot.length === 0) return live;
-  if (fromSnapshot.length !== live.length) return fromSnapshot.length > live.length ? fromSnapshot : live;
-  return progress(fromSnapshot) > progress(live) ? fromSnapshot : live;
+  return live ?? normalizeSubtasks(snapshot) ?? [];
 }
 
 export function workingCount(rows: Subtask[]): number {
@@ -96,6 +88,7 @@ export function helperLine(rows: Subtask[]): string {
 }
 
 export function statusLabel(row: Subtask): string {
+  if (row.status === "stopped") return t("helpers.status.stopped");
   return t(isWorking(row) ? "helpers.status.working" : row.status === "failed" ? "helpers.status.failed" : "helpers.status.done");
 }
 

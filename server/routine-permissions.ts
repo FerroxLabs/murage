@@ -12,7 +12,7 @@ import { inheritedPermissions } from "./permission-inheritance.ts";
 // No limits retains only the wipe check; lower levels keep their guards.
 
 import { autoVerdict, type AutoApprover, type AutoContext, type AutoVerdict, type FullAccessOrigin } from "./auto-approve.ts";
-import type { SendTurnInput } from "./contracts.ts";
+import { providerPermissionForLevel } from "./turn-policy.ts";
 import { isStopLineKey } from "./stop-line.ts";
 import { redactSecretsInText } from "./redact.ts";
 import { REDIRECT_TOOL, type CarvedTarget } from "./always-ask.ts";
@@ -104,9 +104,8 @@ export function peerTurnAuthority(peer: AutoApprover, parentRun: RoutinePeerSour
 
 /** Every turn reaches the broker, without changing other instance modes. An Ask turn also says so (askLevel), so an
  *  engine that cannot ask before every change runs it read-only (server/drivers/ask-stop.ts). */
-export function turnPermissionEnforcement(bot: AutoApprover): Pick<SendTurnInput, "routeAsks" | "stopLine" | "askLevel" | "noLimits"> {
-  const mode = botPermissionMode(bot);
-  return mode === "ask" ? { routeAsks: true, askLevel: true } : mode === "auto" ? { routeAsks: true } : mode === "unlimited" ? { stopLine: true, noLimits: true } : { stopLine: true };
+export function turnPermissionEnforcement(bot: AutoApprover) {
+  return providerPermissionForLevel(botPermissionMode(bot));
 }
 
 /** AMEND-13 Rule 76b: a routine's remembered keys reach only the bot the

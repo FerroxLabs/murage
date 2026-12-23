@@ -5,7 +5,7 @@
 // Phone.dc.html, copy verbatim). A full-width status line above the rail and
 // the main column while this device has no internet. It says what still works
 // and what waits, so nothing here needs a button: it clears by itself.
-import { WifiOff } from "lucide-react";
+import { WifiOff, Wifi } from "lucide-react";
 import { t } from "@/lib/i18n";
 import type { Connectivity } from "@/lib/connectivity";
 
@@ -13,7 +13,21 @@ import type { Connectivity } from "@/lib/connectivity";
 // known desktop gets the "Bots on this computer" line; anything else gets the phone line,
 // which makes no claim about this device.
 export function OfflineBand({ connectivity, desktop }: { connectivity: Connectivity; desktop: boolean | undefined }) {
-  if (connectivity !== "offline") return null;
+  if (connectivity === "online") return null;
+  if (connectivity === "slow") {
+    // Calm, no button: it clears by itself once nothing is slow. Always the locale line, never a raw error.
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        data-slow-band
+        className="flex items-center justify-center gap-2 border-b border-hairline/40 bg-raised px-4 py-2 text-center text-[13px] font-medium text-ink"
+      >
+        <Wifi size={16} className="shrink-0" aria-hidden="true" />
+        <span>{desktop === true ? t("ux.l2a.slow.desktop") : t("ux.l2a.slow.phone")}</span>
+      </div>
+    );
+  }
   return (
     <div
       role="status"

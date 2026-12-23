@@ -1,0 +1,580 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "q1026copypass-r6-copyrev",
+    "account": "Independent copy review, q1026-copypass round 6"
+  },
+  "author": "q1026copypass-r6",
+  "date": "2026-12-11",
+  "base": "6f360d975f",
+  "scope": "Approved desktop step-up confirmation labels, MAIN ruling :25845",
+  "strings": {
+    "stepup/en:label.projectLimit": {
+      "text": "Keep or remove this project’s limit",
+      "en": "Keep or remove this project’s limit",
+      "verdict": "pass"
+    },
+    "stepup/en:label.projectUpdateApproval": {
+      "text": "Choose whether bots can change files in the project folder without asking",
+      "en": "Choose whether bots can change files in the project folder without asking",
+      "verdict": "pass"
+    },
+    "stepup/en:label.projectMoveThread": {
+      "text": "Move a conversation to another project",
+      "en": "Move a conversation to another project",
+      "verdict": "pass"
+    },
+    "stepup/en:label.retryApprovalDelivery": {
+      "text": "Send your saved approval answer again",
+      "en": "Send your saved approval answer again",
+      "verdict": "pass"
+    },
+    "stepup/en:label.backupRun": {
+      "text": "Start a backup now",
+      "en": "Start a backup now",
+      "verdict": "pass"
+    },
+    "stepup/en:label.backupBeforeUpdate": {
+      "text": "Back up before updating Murage",
+      "en": "Back up before updating Murage",
+      "verdict": "pass"
+    },
+    "stepup/en:label.backupStop": {
+      "text": "Stop the running backup",
+      "en": "Stop the running backup",
+      "verdict": "pass"
+    },
+    "stepup/en:label.automaticNotice": {
+      "text": "Confirm your choice about Automatic mode",
+      "en": "Confirm your choice about Automatic mode",
+      "verdict": "pass"
+    },
+    "stepup/en:label.sealedRead": {
+      "text": "Open a sealed conversation on this computer",
+      "en": "Open a sealed conversation on this computer",
+      "verdict": "pass"
+    },
+    "stepup/en:label.sealedMedia": {
+      "text": "Open a file from a sealed conversation on this computer",
+      "en": "Open a file from a sealed conversation on this computer",
+      "verdict": "pass"
+    },
+    "stepup/en:label.connectorRecovery": {
+      "text": "Try to restore access to your connected apps",
+      "en": "Try to restore access to your connected apps",
+      "verdict": "pass"
+    },
+    "stepup/en:label.continueChat": {
+      "text": "Continue this conversation in a new chat",
+      "en": "Continue this conversation in a new chat",
+      "verdict": "pass"
+    },
+    "stepup/en:label.chiefTransfer": {
+      "text": "Hand over the Chief role and its connected channels",
+      "en": "Hand over the Chief role and its connected channels",
+      "verdict": "pass"
+    },
+    "stepup/en:label.dismissContinuation": {
+      "text": "Dismiss a paused step that can’t continue",
+      "en": "Dismiss a paused step that can’t continue",
+      "verdict": "pass"
+    },
+    "stepup/de:label.projectLimit": {
+      "text": "Limit dieses Projekts behalten oder entfernen",
+      "en": "Keep or remove this project’s limit",
+      "verdict": "pass"
+    },
+    "stepup/de:label.projectUpdateApproval": {
+      "text": "Festlegen, ob Bots Dateien im Projektordner ohne Rückfrage ändern dürfen",
+      "en": "Choose whether bots can change files in the project folder without asking",
+      "verdict": "pass"
+    },
+    "stepup/de:label.projectMoveThread": {
+      "text": "Einen Chat in ein anderes Projekt verschieben",
+      "en": "Move a conversation to another project",
+      "verdict": "pass"
+    },
+    "stepup/de:label.retryApprovalDelivery": {
+      "text": "Deine gespeicherte Freigabeantwort erneut senden",
+      "en": "Send your saved approval answer again",
+      "verdict": "pass"
+    },
+    "stepup/de:label.backupRun": {
+      "text": "Jetzt ein Backup starten",
+      "en": "Start a backup now",
+      "verdict": "pass"
+    },
+    "stepup/de:label.backupBeforeUpdate": {
+      "text": "Vor der Aktualisierung von Murage ein Backup erstellen",
+      "en": "Back up before updating Murage",
+      "verdict": "pass"
+    },
+    "stepup/de:label.backupStop": {
+      "text": "Laufendes Backup stoppen",
+      "en": "Stop the running backup",
+      "verdict": "pass"
+    },
+    "stepup/de:label.automaticNotice": {
+      "text": "Deine Wahl zum Modus „Automatisch“ bestätigen",
+      "en": "Confirm your choice about Automatic mode",
+      "verdict": "pass"
+    },
+    "stepup/de:label.sealedRead": {
+      "text": "Einen versiegelten Chat auf diesem Computer öffnen",
+      "en": "Open a sealed conversation on this computer",
+      "verdict": "pass"
+    },
+    "stepup/de:label.sealedMedia": {
+      "text": "Eine Datei aus einem versiegelten Chat auf diesem Computer öffnen",
+      "en": "Open a file from a sealed conversation on this computer",
+      "verdict": "pass"
+    },
+    "stepup/de:label.connectorRecovery": {
+      "text": "Versuchen, den Zugriff auf deine verbundenen Apps wiederherzustellen",
+      "en": "Try to restore access to your connected apps",
+      "verdict": "pass"
+    },
+    "stepup/de:label.continueChat": {
+      "text": "Dieses Gespräch in einem neuen Chat fortsetzen",
+      "en": "Continue this conversation in a new chat",
+      "verdict": "pass"
+    },
+    "stepup/de:label.chiefTransfer": {
+      "text": "Die Chief-Rolle und ihre verbundenen Kanäle übergeben",
+      "en": "Hand over the Chief role and its connected channels",
+      "verdict": "pass"
+    },
+    "stepup/de:label.dismissContinuation": {
+      "text": "Einen angehaltenen Schritt verwerfen, der nicht fortgesetzt werden kann",
+      "en": "Dismiss a paused step that can’t continue",
+      "verdict": "pass"
+    },
+    "stepup/es:label.projectLimit": {
+      "text": "Mantener o quitar el límite de este proyecto",
+      "en": "Keep or remove this project’s limit",
+      "verdict": "pass"
+    },
+    "stepup/es:label.projectUpdateApproval": {
+      "text": "Elegir si los bots pueden cambiar archivos en la carpeta del proyecto sin preguntar",
+      "en": "Choose whether bots can change files in the project folder without asking",
+      "verdict": "pass"
+    },
+    "stepup/es:label.projectMoveThread": {
+      "text": "Mover una conversación a otro proyecto",
+      "en": "Move a conversation to another project",
+      "verdict": "pass"
+    },
+    "stepup/es:label.retryApprovalDelivery": {
+      "text": "Volver a enviar tu respuesta de aprobación guardada",
+      "en": "Send your saved approval answer again",
+      "verdict": "pass"
+    },
+    "stepup/es:label.backupRun": {
+      "text": "Iniciar una copia de seguridad ahora",
+      "en": "Start a backup now",
+      "verdict": "pass"
+    },
+    "stepup/es:label.backupBeforeUpdate": {
+      "text": "Hacer una copia de seguridad antes de actualizar Murage",
+      "en": "Back up before updating Murage",
+      "verdict": "pass"
+    },
+    "stepup/es:label.backupStop": {
+      "text": "Detener la copia de seguridad en curso",
+      "en": "Stop the running backup",
+      "verdict": "pass"
+    },
+    "stepup/es:label.automaticNotice": {
+      "text": "Confirmar tu elección sobre el modo Automático",
+      "en": "Confirm your choice about Automatic mode",
+      "verdict": "pass"
+    },
+    "stepup/es:label.sealedRead": {
+      "text": "Abrir una conversación sellada en este equipo",
+      "en": "Open a sealed conversation on this computer",
+      "verdict": "pass"
+    },
+    "stepup/es:label.sealedMedia": {
+      "text": "Abrir un archivo de una conversación sellada en este equipo",
+      "en": "Open a file from a sealed conversation on this computer",
+      "verdict": "pass"
+    },
+    "stepup/es:label.connectorRecovery": {
+      "text": "Intentar recuperar el acceso a tus apps conectadas",
+      "en": "Try to restore access to your connected apps",
+      "verdict": "pass"
+    },
+    "stepup/es:label.continueChat": {
+      "text": "Continuar esta conversación en un chat nuevo",
+      "en": "Continue this conversation in a new chat",
+      "verdict": "pass"
+    },
+    "stepup/es:label.chiefTransfer": {
+      "text": "Transferir la función de Chief y sus canales conectados",
+      "en": "Hand over the Chief role and its connected channels",
+      "verdict": "pass"
+    },
+    "stepup/es:label.dismissContinuation": {
+      "text": "Descartar un paso en pausa que no puede continuar",
+      "en": "Dismiss a paused step that can’t continue",
+      "verdict": "pass"
+    },
+    "stepup/fr:label.projectLimit": {
+      "text": "Garder ou retirer la limite de ce projet",
+      "en": "Keep or remove this project’s limit",
+      "verdict": "pass"
+    },
+    "stepup/fr:label.projectUpdateApproval": {
+      "text": "Choisir si les bots peuvent modifier les fichiers du dossier du projet sans demander",
+      "en": "Choose whether bots can change files in the project folder without asking",
+      "verdict": "pass"
+    },
+    "stepup/fr:label.projectMoveThread": {
+      "text": "Déplacer une discussion vers un autre projet",
+      "en": "Move a conversation to another project",
+      "verdict": "pass"
+    },
+    "stepup/fr:label.retryApprovalDelivery": {
+      "text": "Renvoyer ta réponse d’approbation enregistrée",
+      "en": "Send your saved approval answer again",
+      "verdict": "pass"
+    },
+    "stepup/fr:label.backupRun": {
+      "text": "Lancer une sauvegarde maintenant",
+      "en": "Start a backup now",
+      "verdict": "pass"
+    },
+    "stepup/fr:label.backupBeforeUpdate": {
+      "text": "Faire une sauvegarde avant de mettre Murage à jour",
+      "en": "Back up before updating Murage",
+      "verdict": "pass"
+    },
+    "stepup/fr:label.backupStop": {
+      "text": "Arrêter la sauvegarde en cours",
+      "en": "Stop the running backup",
+      "verdict": "pass"
+    },
+    "stepup/fr:label.automaticNotice": {
+      "text": "Confirmer ton choix concernant le mode Automatique",
+      "en": "Confirm your choice about Automatic mode",
+      "verdict": "pass"
+    },
+    "stepup/fr:label.sealedRead": {
+      "text": "Ouvrir une discussion scellée sur cet ordinateur",
+      "en": "Open a sealed conversation on this computer",
+      "verdict": "pass"
+    },
+    "stepup/fr:label.sealedMedia": {
+      "text": "Ouvrir un fichier issu d’une discussion scellée sur cet ordinateur",
+      "en": "Open a file from a sealed conversation on this computer",
+      "verdict": "pass"
+    },
+    "stepup/fr:label.connectorRecovery": {
+      "text": "Essayer de rétablir l’accès à tes applis connectées",
+      "en": "Try to restore access to your connected apps",
+      "verdict": "pass"
+    },
+    "stepup/fr:label.continueChat": {
+      "text": "Continuer cette discussion dans une nouvelle conversation",
+      "en": "Continue this conversation in a new chat",
+      "verdict": "pass"
+    },
+    "stepup/fr:label.chiefTransfer": {
+      "text": "Transférer le rôle de Chief et ses canaux connectés",
+      "en": "Hand over the Chief role and its connected channels",
+      "verdict": "pass"
+    },
+    "stepup/fr:label.dismissContinuation": {
+      "text": "Écarter une étape en pause qui ne peut pas reprendre",
+      "en": "Dismiss a paused step that can’t continue",
+      "verdict": "pass"
+    },
+    "stepup/hi:label.projectLimit": {
+      "text": "इस प्रोजेक्ट की सीमा रखें या हटाएँ",
+      "en": "Keep or remove this project’s limit",
+      "verdict": "pass"
+    },
+    "stepup/hi:label.projectUpdateApproval": {
+      "text": "चुनें कि बॉट प्रोजेक्ट फ़ोल्डर की फ़ाइलें बिना पूछे बदल सकते हैं या नहीं",
+      "en": "Choose whether bots can change files in the project folder without asking",
+      "verdict": "pass"
+    },
+    "stepup/hi:label.projectMoveThread": {
+      "text": "चैट को दूसरे प्रोजेक्ट में ले जाएँ",
+      "en": "Move a conversation to another project",
+      "verdict": "pass"
+    },
+    "stepup/hi:label.retryApprovalDelivery": {
+      "text": "अपना सेव किया गया मंज़ूरी का जवाब फिर भेजें",
+      "en": "Send your saved approval answer again",
+      "verdict": "pass"
+    },
+    "stepup/hi:label.backupRun": {
+      "text": "अभी बैकअप शुरू करें",
+      "en": "Start a backup now",
+      "verdict": "pass"
+    },
+    "stepup/hi:label.backupBeforeUpdate": {
+      "text": "Murage अपडेट करने से पहले बैकअप लें",
+      "en": "Back up before updating Murage",
+      "verdict": "pass"
+    },
+    "stepup/hi:label.backupStop": {
+      "text": "चल रहा बैकअप रोकें",
+      "en": "Stop the running backup",
+      "verdict": "pass"
+    },
+    "stepup/hi:label.automaticNotice": {
+      "text": "स्वचालित मोड के बारे में अपनी पसंद की पुष्टि करें",
+      "en": "Confirm your choice about Automatic mode",
+      "verdict": "pass"
+    },
+    "stepup/hi:label.sealedRead": {
+      "text": "इस कंप्यूटर पर सील की गई चैट खोलें",
+      "en": "Open a sealed conversation on this computer",
+      "verdict": "pass"
+    },
+    "stepup/hi:label.sealedMedia": {
+      "text": "इस कंप्यूटर पर सील की गई चैट की फ़ाइल खोलें",
+      "en": "Open a file from a sealed conversation on this computer",
+      "verdict": "pass"
+    },
+    "stepup/hi:label.connectorRecovery": {
+      "text": "कनेक्ट किए गए ऐप का एक्सेस बहाल करने की कोशिश करें",
+      "en": "Try to restore access to your connected apps",
+      "verdict": "pass"
+    },
+    "stepup/hi:label.continueChat": {
+      "text": "इस बातचीत को नई चैट में जारी रखें",
+      "en": "Continue this conversation in a new chat",
+      "verdict": "pass"
+    },
+    "stepup/hi:label.chiefTransfer": {
+      "text": "Chief की भूमिका और उसके जुड़े चैनल सौंपें",
+      "en": "Hand over the Chief role and its connected channels",
+      "verdict": "pass"
+    },
+    "stepup/hi:label.dismissContinuation": {
+      "text": "रोके गए चरण को हटाएँ जो आगे नहीं बढ़ सकता",
+      "en": "Dismiss a paused step that can’t continue",
+      "verdict": "pass"
+    },
+    "stepup/ja:label.projectLimit": {
+      "text": "このプロジェクトの上限を維持または解除",
+      "en": "Keep or remove this project’s limit",
+      "verdict": "pass"
+    },
+    "stepup/ja:label.projectUpdateApproval": {
+      "text": "ボットが確認なしでプロジェクトフォルダー内のファイルを変更できるかを選ぶ",
+      "en": "Choose whether bots can change files in the project folder without asking",
+      "verdict": "pass"
+    },
+    "stepup/ja:label.projectMoveThread": {
+      "text": "会話を別のプロジェクトに移動",
+      "en": "Move a conversation to another project",
+      "verdict": "pass"
+    },
+    "stepup/ja:label.retryApprovalDelivery": {
+      "text": "保存済みの承認への回答を再送信",
+      "en": "Send your saved approval answer again",
+      "verdict": "pass"
+    },
+    "stepup/ja:label.backupRun": {
+      "text": "今すぐバックアップを開始",
+      "en": "Start a backup now",
+      "verdict": "pass"
+    },
+    "stepup/ja:label.backupBeforeUpdate": {
+      "text": "Murageを更新する前にバックアップ",
+      "en": "Back up before updating Murage",
+      "verdict": "pass"
+    },
+    "stepup/ja:label.backupStop": {
+      "text": "実行中のバックアップを停止",
+      "en": "Stop the running backup",
+      "verdict": "pass"
+    },
+    "stepup/ja:label.automaticNotice": {
+      "text": "自動モードについての選択を確認",
+      "en": "Confirm your choice about Automatic mode",
+      "verdict": "pass"
+    },
+    "stepup/ja:label.sealedRead": {
+      "text": "このコンピューターで封印された会話を開く",
+      "en": "Open a sealed conversation on this computer",
+      "verdict": "pass"
+    },
+    "stepup/ja:label.sealedMedia": {
+      "text": "このコンピューターで封印された会話のファイルを開く",
+      "en": "Open a file from a sealed conversation on this computer",
+      "verdict": "pass"
+    },
+    "stepup/ja:label.connectorRecovery": {
+      "text": "連携アプリへのアクセスの復旧を試す",
+      "en": "Try to restore access to your connected apps",
+      "verdict": "pass"
+    },
+    "stepup/ja:label.continueChat": {
+      "text": "この会話を新しいチャットで続ける",
+      "en": "Continue this conversation in a new chat",
+      "verdict": "pass"
+    },
+    "stepup/ja:label.chiefTransfer": {
+      "text": "Chiefの役割と連携チャネルを引き継ぐ",
+      "en": "Hand over the Chief role and its connected channels",
+      "verdict": "pass"
+    },
+    "stepup/ja:label.dismissContinuation": {
+      "text": "再開できない保留中のステップを閉じる",
+      "en": "Dismiss a paused step that can’t continue",
+      "verdict": "pass"
+    },
+    "stepup/pt-br:label.projectLimit": {
+      "text": "Manter ou remover o limite deste projeto",
+      "en": "Keep or remove this project’s limit",
+      "verdict": "pass"
+    },
+    "stepup/pt-br:label.projectUpdateApproval": {
+      "text": "Escolher se os bots podem alterar arquivos na pasta do projeto sem perguntar",
+      "en": "Choose whether bots can change files in the project folder without asking",
+      "verdict": "pass"
+    },
+    "stepup/pt-br:label.projectMoveThread": {
+      "text": "Mover uma conversa para outro projeto",
+      "en": "Move a conversation to another project",
+      "verdict": "pass"
+    },
+    "stepup/pt-br:label.retryApprovalDelivery": {
+      "text": "Reenviar sua resposta de aprovação salva",
+      "en": "Send your saved approval answer again",
+      "verdict": "pass"
+    },
+    "stepup/pt-br:label.backupRun": {
+      "text": "Iniciar um backup agora",
+      "en": "Start a backup now",
+      "verdict": "pass"
+    },
+    "stepup/pt-br:label.backupBeforeUpdate": {
+      "text": "Fazer backup antes de atualizar o Murage",
+      "en": "Back up before updating Murage",
+      "verdict": "pass"
+    },
+    "stepup/pt-br:label.backupStop": {
+      "text": "Parar o backup em andamento",
+      "en": "Stop the running backup",
+      "verdict": "pass"
+    },
+    "stepup/pt-br:label.automaticNotice": {
+      "text": "Confirmar sua escolha sobre o modo Automático",
+      "en": "Confirm your choice about Automatic mode",
+      "verdict": "pass"
+    },
+    "stepup/pt-br:label.sealedRead": {
+      "text": "Abrir uma conversa selada neste computador",
+      "en": "Open a sealed conversation on this computer",
+      "verdict": "pass"
+    },
+    "stepup/pt-br:label.sealedMedia": {
+      "text": "Abrir um arquivo de uma conversa selada neste computador",
+      "en": "Open a file from a sealed conversation on this computer",
+      "verdict": "pass"
+    },
+    "stepup/pt-br:label.connectorRecovery": {
+      "text": "Tentar recuperar o acesso aos seus apps conectados",
+      "en": "Try to restore access to your connected apps",
+      "verdict": "pass"
+    },
+    "stepup/pt-br:label.continueChat": {
+      "text": "Continuar esta conversa em um novo chat",
+      "en": "Continue this conversation in a new chat",
+      "verdict": "pass"
+    },
+    "stepup/pt-br:label.chiefTransfer": {
+      "text": "Transferir a função de Chief e seus canais conectados",
+      "en": "Hand over the Chief role and its connected channels",
+      "verdict": "pass"
+    },
+    "stepup/pt-br:label.dismissContinuation": {
+      "text": "Dispensar uma etapa pausada que não pode continuar",
+      "en": "Dismiss a paused step that can’t continue",
+      "verdict": "pass"
+    },
+    "stepup/zh:label.projectLimit": {
+      "text": "保留或移除此项目的上限",
+      "en": "Keep or remove this project’s limit",
+      "verdict": "pass"
+    },
+    "stepup/zh:label.projectUpdateApproval": {
+      "text": "选择机器人能否修改项目文件夹中的文件而无需询问",
+      "en": "Choose whether bots can change files in the project folder without asking",
+      "verdict": "pass"
+    },
+    "stepup/zh:label.projectMoveThread": {
+      "text": "将对话移至其他项目",
+      "en": "Move a conversation to another project",
+      "verdict": "pass"
+    },
+    "stepup/zh:label.retryApprovalDelivery": {
+      "text": "重新发送已保存的审批答复",
+      "en": "Send your saved approval answer again",
+      "verdict": "pass"
+    },
+    "stepup/zh:label.backupRun": {
+      "text": "立即开始备份",
+      "en": "Start a backup now",
+      "verdict": "pass"
+    },
+    "stepup/zh:label.backupBeforeUpdate": {
+      "text": "在更新 Murage 前备份",
+      "en": "Back up before updating Murage",
+      "verdict": "pass"
+    },
+    "stepup/zh:label.backupStop": {
+      "text": "停止正在运行的备份",
+      "en": "Stop the running backup",
+      "verdict": "pass"
+    },
+    "stepup/zh:label.automaticNotice": {
+      "text": "确认你对自动模式的选择",
+      "en": "Confirm your choice about Automatic mode",
+      "verdict": "pass"
+    },
+    "stepup/zh:label.sealedRead": {
+      "text": "在这台电脑上打开已封存的对话",
+      "en": "Open a sealed conversation on this computer",
+      "verdict": "pass"
+    },
+    "stepup/zh:label.sealedMedia": {
+      "text": "在这台电脑上打开已封存对话中的文件",
+      "en": "Open a file from a sealed conversation on this computer",
+      "verdict": "pass"
+    },
+    "stepup/zh:label.connectorRecovery": {
+      "text": "尝试恢复对已连接应用的访问",
+      "en": "Try to restore access to your connected apps",
+      "verdict": "pass"
+    },
+    "stepup/zh:label.continueChat": {
+      "text": "在新聊天中继续此对话",
+      "en": "Continue this conversation in a new chat",
+      "verdict": "pass"
+    },
+    "stepup/zh:label.chiefTransfer": {
+      "text": "移交 Chief 角色及其已连接频道",
+      "en": "Hand over the Chief role and its connected channels",
+      "verdict": "pass"
+    },
+    "stepup/zh:label.dismissContinuation": {
+      "text": "关闭无法继续的暂停步骤",
+      "en": "Dismiss a paused step that can’t continue",
+      "verdict": "pass"
+    }
+  },
+  "files": {
+    "reviewers.json": {
+      "text": "{\n  \"version\": 1,\n  \"reviewers\": [\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol\",\n      \"account\": \"gpt-6.1-sol read-only, codex acct2 and acct6\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"claude-copyrev\",\n      \"account\": \"claude sonnet 5.5, copy-review seat for MurageMain\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"muragemain-copyrev\",\n      \"account\": \"claude opus 5.5, MurageMain copy review\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol-sc-issues-r3\",\n      \"account\": \"sc-issues-r3 independent review of inherited sc-issues copy\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol-copyrev-m5-followup\",\n      \"account\": \"Independent Sol review session for the copyrev-m5 replacement titles\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"g9-ux-fable\",\n      \"account\": \"Fable copy seat g9-ux-fable, read-only G9 Settings copy review\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"ctxstop-lease-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.20 A-2 refusal line\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"polish-1021-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.21 Settings polish strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"held1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 held rows 21 (Fuigo Trust) and 29 (Sentinel Health)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"held1022b2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 N5 command send notices\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1022n2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 integrator merge of the reviewers list (wave233)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"settingstruth-1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 row 22 settings-truth strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"settingstruth1022r2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 row 22 settings-truth r2 merge of the reviewers list\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"mcpconnect-1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 MCP Connect strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"botpages-copyrev\",\n      \"account\": \"claude subagent, independent read-only copy review of the bot pages Archive or delete strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"recallperf-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 recallperf Memory page capacity line\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"rel1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 integrator merge of the reviewers list and the phone removal outcome strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cr1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 CHROME-RESUME-FROM-APP strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1023n2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 integrator merge of dev/1022 into dev/1023 (union of the reviewers list)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"grantux1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 T6 grant fold lines\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1023n5-copyrev\",\n      \"account\": \"claude sonnet 5.5, integrator seat int-1023-n5: mechanical union of the dev/1023 and dev/1022 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cifix1024-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.24 cifix strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"memforget2-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1025-memforget2 paused Settings line (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"starask-1025-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1025-starask star ask strings in 8 languages (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025-remotedm-copyrev\",\n      \"account\": \"claude opus 5.5, independent copy review subagent for q1025-remotedm r4 (did not write the strings)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"delsimple1025-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 delsimple Health deletion strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"delsimple1025-union\",\n      \"account\": \"claude opus 5.5, builder seat q1024-delsimple-r8: mechanical union of the q1025-int and delsimple reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025gh17-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-gh17 route strings (did not write them, except that the shipped fr noApiKey text is its own correction, which it then re-reviewed)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"smallux1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-smallux OwnWriteCard effect sentence (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025-lateseal-copyrev\",\n      \"account\": \"claude opus 5.5 subagents, independent read-only copy review of the 1.0.25 q1025-lateseal sendNotice.savedForRestart strings in 8 languages (not their author; the shipped ja text is the first reviewer's correction, checked by a second independent reviewer)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025cloudcopy-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-cloudcopy Cloud home disk line in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025relprep-union\",\n      \"account\": \"builder seat q1025-relprep-r81: mechanical union of the v6b (q1025-lateseal) and q1025-cloudcopy reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025starmodal-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-starmodal Settings star note in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026basemerge-union\",\n      \"account\": \"builder seat q1026-basemerge: mechanical union of the dev/1026 (q1026-smallux) and v1.0.25 F5 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"unstick1-1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-fix-unstick1 SR22 Settings > Memory forget card in 8 languages (did not write them, except that the 10 shipped de, hi, ja and zh corrections are its own, which it then re-reviewed)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"unstick1-1026-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second independent read-only copy review of the 10 de, hi, ja and zh SR22 forget card corrections the unstick1-1026-copyrev seat wrote (wrote none of them)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026fe5-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-fix-errors5 strings in 8 languages (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int3-r5-union\",\n      \"account\": \"builder seat q1026-int3 r5: mechanical union of the group F (q1026-fix-errors5) and dev/1026-next b466b06094 (q1026-fix-unstick1) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026errors4-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 q1026-fix-errors4 SE22 update-not-applied recovery sentence in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026errors6-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 q1026-fix-errors6 channel reply place names in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int2-union\",\n      \"account\": \"builder seat q1026-int2: mechanical union of the int2/wave-7e (q1026-fix-errors4) and dev/1026-next 1f4156077e (q1026-fix-unstick1) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int-r81-union\",\n      \"account\": \"builder seat q1026-int r81: mechanical union of the group D (q1026-fix-errors6) and dev/1026-next 1f4156077e (q1026-fix-unstick1) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int3-r6-union\",\n      \"account\": \"builder seat q1026-int3 r6: mechanical union of the group F (q1026-int3 r5) and dev/1026-next 8e6fe9a6a1 (q1026-int2 wave-7f) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"muragesite-copyrev\",\n      \"account\": \"claude opus 5.5, MurageSite copy owner\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int-union\",\n      \"account\": \"claude opus 5.5, integrator seat q1026-int r57: mechanical port of the q1026-copyfix muragesite-copyrev entry onto the 1.0.26 train reviewers list, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"copygreen1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 inherited pending strings and the q1026-copyfix fr informal fix (ledger H81; not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026lostfolds-union\",\n      \"account\": \"builder seat q1026-lostfolds: mechanical union of the dev/1026-next 8e6fe9a6a1 and q1026-copyreword 11586718a1 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int2-groupj-union\",\n      \"account\": \"builder seat q1026-int2 r19: mechanical union of the dev/1026-next bde6c169a6 (q1026-int3 group F) and q1026-lostfolds a66da45eae reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"testcleanup1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-testcleanup Hidden bots card label in 8 languages (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026foldn-groupn-union\",\n      \"account\": \"builder seat q1026-foldn r2: mechanical union of the dev/1026-next cbee17e8a5 (q1026-int2 group J) and q1026-testcleanup 2701052688 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026fixerrors3-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 SE13 moved data folder card text in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026fixerrors3-union\",\n      \"account\": \"builder seat q1026-fix-errors3 r10: mechanical union of the dev/1026-next cd8d87f540 and fix/q1026-fix-errors3 59b0faeec1 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026foldp-union\",\n      \"account\": \"builder seat q1026-foldp r2: mechanical union of the dev/1026-next bb4ad25731 group P candidate and q1026-fix-errors3 454e1cd959 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026train2-union\",\n      \"account\": \"builder seat q1026-foldp r3 (train 2): mechanical union of the fix/1026-train1 b619e2cbd5 and group P 71f2186785 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026train2r4-union\",\n      \"account\": \"builder seat q1026-foldp r4 (train 2): mechanical union of the fix/1026-train1 d1c0bba09f, group P (without projmemreview), modellabel2 024b611e50 and fix-errors3 873c50ff9a reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026copypass-copyrev\",\n      \"account\": \"claude opus 5.5 subagents, independent copy review (they made no repo writes) of the q1026-copypass H106 debt: the English and 7 translations of 75 main keys (the translations drafted by this lane), the 5 fr informal and 1 hi fixes, and the strings shipped on dev/1026-next d2a57ac68f with no review entry (not their author; the shipped es and pt-br cloudConnect.notConnected texts are corrections the first reviewer proposed, applied by the lane and passed by a second independent reviewer)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026copypass-r5-copyrev\",\n      \"account\": \"Independent copy review, q1026-copypass round 5\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026copypass-r6-copyrev\",\n      \"account\": \"Independent copy review, q1026-copypass round 6\"\n    }\n  ]\n}\n",
+      "verdict": "pass"
+    }
+  }
+}

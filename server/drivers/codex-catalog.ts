@@ -21,15 +21,24 @@ import { currentScopeHome, scopedCliHomeRoot, withScopeRetry } from "./scoped-cl
 import { mergeLocalInject } from "./local-inject.ts";
 
 export const STATIC_CODEX_MODELS: ModelCatalog = {
-  default: "gpt-6.1-sol",
+  default: "gpt-6.2-sol",
   options: [
+    // gpt-6.3-astra, gpt-6.2-sol, gpt-6.2-astra: listed (visibility "list", in this
+    // priority order) by the Codex 0.177.3 bundled catalog (`codex debug models
+    // --bundled`); 6.3 Astra and 6.2 Sol are on developers.openai.com/api/docs/models
+    // (2026-12-23). 6.2 Sol and 6.2 Astra first ship in 0.169.1 (the support floor);
+    // 6.2 Sol is the default at the same price as 6.1 Sol. 6.3 Astra first ships in
+    // 0.177.3, so an older engine's fallback leaves it out (readCodexModelCatalog).
+    { id: "gpt-6.3-astra", label: "GPT-6.3 Astra" },
+    { id: "gpt-6.2-sol", label: "GPT-6.2 Sol" },
+    { id: "gpt-6.2-astra", label: "GPT-6.2 Astra" },
     // gpt-6-astra: OpenAI's id, from developers.openai.com/api/docs/models and
     // the Sep 3 2026 changelog entry. Listed first because it is the newest;
     // NOT the default because it is rolling out through the Trusted Access
     // Program and most keys cannot run it yet -- a default that 404s is worse
     // than one that is merely a version behind.
     { id: "gpt-6-astra", label: "GPT-6 Astra" },
-    // Verified in the Codex 0.162.1 (the support floor) and public 0.167.0 catalogs.
+    // Verified in the Codex 0.162.1 and public 0.167.0 catalogs.
     // Desktop installs Codex separately; a live CLI catalog remains authoritative.
     { id: "gpt-6.1-sol", label: "GPT-6.1 Sol" },
     // https://developers.openai.com/codex/models/ publishes this exact CLI id.
@@ -47,6 +56,9 @@ export const STATIC_CODEX_MODELS: ModelCatalog = {
     { id: "gpt-5.3-codex-spark", label: "GPT-5.3 Codex Spark" },
   ],
 };
+
+/** First listed by the Codex 0.177.3 catalog; above the 0.169.1 floor, so a fallback checks for it. */
+const CODEX_ASTRA_6_3 = "gpt-6.3-astra";
 
 /** Built-in ChatGPT / OpenAI provider id. Official picker rows force this
  *  so a user's local `model_provider = "omlx"` does not swallow GPT-5.6. */
@@ -410,7 +422,7 @@ async function probeProviderModels(
 }
 
 export class CodexCatalogUpdateRequired extends Error {
-  constructor() { super("Update Codex to 0.162.1 or newer: model support could not be established from the installed engine."); }
+  constructor() { super("Update Codex to 0.169.1 or newer: model support could not be established from the installed engine."); }
 }
 
 /** Local slugs Codex already knows, plus the authoritative visible CLI rows. */
@@ -427,7 +439,8 @@ export async function readCodexModelCatalog(
     const version = await new Promise<string | undefined>(resolve => {
       execCli(cli, ["--version"], { timeout: 8000, env }, (error, stdout) => resolve(error ? undefined : stdout));
     });
-    if (!versionAtLeast(version, [0, 162, 1])) throw new CodexCatalogUpdateRequired();
+    if (!versionAtLeast(version, [0, 169, 1])) throw new CodexCatalogUpdateRequired();
+    if (!versionAtLeast(version, [0, 177, 3])) official = { ...STATIC_CODEX_MODELS, options: STATIC_CODEX_MODELS.options.filter(option => option.id !== CODEX_ASTRA_6_3) };
   }
   official ??= officialFallback ?? STATIC_CODEX_MODELS;
   const home = codexHome(env);

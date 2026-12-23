@@ -12,7 +12,8 @@
 // a goal card's run and review carry the goal, the review quotes the files
 // the run saved, the lead's Start wake carries the goal's description, and
 // finishing setup on a project writes its instructions into the brief.
-import { chmodSync, existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { CARD_1025_INSTRUMENTATION } from "./testing/project-legacy-1025.ts";
+import { chmodSync, mkdtempSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -50,7 +51,7 @@ beforeAll(async () => {
   reviewDump = join(fixtureRoot, "review-prompt.json");
   vi.stubEnv("TMPDIR", fixtureRoot);
   chmodSync(FAKE_ACP, 0o755);
-  fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `${POWER_BLOCK_UNWRAP_SOURCE}
+  fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `${CARD_1025_INSTRUMENTATION}${POWER_BLOCK_UNWRAP_SOURCE}
     const fs=await import('node:fs');const path=await import('node:path');
     const file=path.join(process.env.MURAGE_DATA_DIR,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
     const acp=${JSON.stringify(FAKE_ACP)};
@@ -131,18 +132,26 @@ describe.skipIf(process.platform === "win32")("a goal card's run knows its goal 
     expect(receivedReview).toContain("# Weekly report");
   }, 90000);
 
-  it("the lead's Start wake carries the goal's description", async () => {
+  // MAIN-RULING :31925 (design r4 8.2): goal create and Start are retired goal writes: 409 with the one line, the old goal (from its own
+  // 1.0.25 row) keeps its state and revision, and the lead gets no Start wake. Ended with goals: "the lead's Start wake carries the goal's
+  // description". The description still reaches an old goal's card run and its review (the case above, :126 and :130).
+  it("an old goal's Start is the retired-goal refusal: the goal stays as it was and the lead gets no Start wake", async () => {
     const lead = await makeBot("Lead", "leaddump"), member = await makeBot("Cole", "verification");
     const group = (await api("POST", "/api/groups", { name: `Start ${made}`, memberIds: [lead.id, member.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: lead.id } } })).body.group;
     expect((await api("PATCH", `/api/groups/${group.id}`, { channelProject: { goal: "Ship the plan" } })).status).toBe(200);
-    const created = await api("POST", `/api/groups/${group.id}/project/goals`, { title: "Tallyroo launch plan", description: GOAL_DESCRIPTION, criteria: ["LAUNCH-PLAN.md exists", "Three segments"], planFirst: false });
-    expect(created.status, JSON.stringify(created.body)).toBeLessThan(300);
-    const started = await api("PATCH", `/api/groups/${group.id}/project/goals/${created.body.goal.id}`, { expectedRevision: created.body.goal.revision, action: "start" });
-    expect(started.status, JSON.stringify(started.body)).toBe(200);
-    await expect.poll(() => existsSync(leadDump) && readFileSync(leadDump, "utf8").includes("started the goal"), { timeout: 60000, interval: 250 }).toBe(true);
-    const prompt = readFileSync(leadDump, "utf8");
-    expect(prompt).toContain("an app that lets small teams split and track shared expenses");
-    expect(prompt).toContain("<goal-description>");
+    const refused = { status: 409, body: { error: "not_allowed", reason: "Boards were replaced by threads in this version" } };
+    expect(await api("POST", `/api/groups/${group.id}/project/goals`, { title: "Tallyroo launch plan", description: GOAL_DESCRIPTION, criteria: ["LAUNCH-PLAN.md exists", "Three segments"], planFirst: false })).toEqual(refused);
+    const goalId = `goal-${group.id}`;
+    withDb(db => {
+      db.prepare("INSERT INTO project_goals(id,group_id,title,description,criteria,state,created_at) VALUES(?,?,'Tallyroo launch plan',?,?,'draft',1)").run(goalId, group.id, GOAL_DESCRIPTION, JSON.stringify([{ id: "k1", text: "LAUNCH-PLAN.md exists", setBy: "owner", met: false }]));
+      db.prepare("UPDATE project_settings SET lead_bot_id=? WHERE group_id=?").run(lead.id, group.id);
+    });
+    const goals = () => withDb(db => db.prepare("SELECT id,state,revision FROM project_goals WHERE group_id=?").all(group.id));
+    const before = goals();
+    expect(before).toEqual([{ id: goalId, state: "draft", revision: expect.any(Number) }]);
+    expect(await api("PATCH", `/api/groups/${group.id}/project/goals/${goalId}`, { expectedRevision: (before[0] as { revision: number }).revision, action: "start" })).toEqual(refused);
+    expect(goals()).toEqual(before);
+    expect(withDb(db => db.prepare("SELECT id FROM room_requests WHERE group_id=? AND admission_key LIKE 'wake:goal-start:%'").all(group.id))).toEqual([]);
   }, 90000);
 });
 

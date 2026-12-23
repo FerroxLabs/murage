@@ -27,6 +27,8 @@ import type { DatabaseSync } from "node:sqlite";
 import { statfsSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import { Worker } from "node:worker_threads";
+import { sealedForShutdown, trackFileWorker } from "../shutdown-seal.ts";
+import { WORKER_OPEN_SQLITE } from "../sqlite-open.ts";
 
 /** The v6 member index, then the tables, in drop order (a table's own indexes and triggers go with it). */
 export const ROOT_SET_MEMBER_INDEX = "memory_root_set_members_root";
@@ -259,12 +261,12 @@ export function lastReclaimStats(): ReclaimStats { return { ...lastStats }; }
 
 const WORKER_PRE = `
 const { workerData, parentPort } = require("node:worker_threads");
-const { DatabaseSync } = require("node:sqlite");
+${WORKER_OPEN_SQLITE}
 `;
 const WORKER_BODY = `
 let db;
 try {
-  db = new DatabaseSync(workerData.file);
+  db = openSqlite(workerData.file);
   db.exec("PRAGMA busy_timeout=5000"); // the guard's one schema read waits for a writer; the batches below do not (their own retry)
   ${writeSetGuardCall("root-set-reclaim")}
   db.exec("PRAGMA busy_timeout=0");
@@ -297,10 +299,10 @@ try {
 `;
 const VACUUM_WORKER_SOURCE = `
 const { workerData, parentPort } = require("node:worker_threads");
-const { DatabaseSync } = require("node:sqlite");
+${WORKER_OPEN_SQLITE}
 let db;
 try {
-  db = new DatabaseSync(workerData.file);
+  db = openSqlite(workerData.file);
   db.exec("PRAGMA busy_timeout=60000");
   ${writeSetGuardCall("root-set-vacuum")}
   db.exec("PRAGMA secure_delete=FAST");
@@ -339,9 +341,11 @@ function runWorker(source: string, workerData: Record<string, unknown>, poll?: (
   return new Promise(resolve => {
     let settled = false, timer: ReturnType<typeof setInterval> | undefined;
     const finish = (value: { ok: boolean; stats?: ReclaimStats; ms?: number; message?: string }) => { if (settled) return; settled = true; if (timer) clearInterval(timer); resolve(value); };
+    if (sealedForShutdown()) { finish({ ok: false, message: "the server is shutting down" }); return; } // the worker opens the file by name: not after the shutdown close
     try {
       const worker = new Worker(windowsHidePrelude + source, { eval: true, workerData });
       adoptWorker(worker, "root-set-reclaim");
+      trackFileWorker(worker);
       worker.on("message", (message: { ok: boolean; stats?: ReclaimStats; ms?: number; message?: string }) => finish(message));
       worker.on("error", (error: Error) => finish({ ok: false, message: error.message }));
       worker.on("exit", () => finish({ ok: false, message: "the worker ended early" }));

@@ -663,7 +663,8 @@ export function ensureForgetTable(db: Db): void {
 
 /** Threads with a forgotten message still in their log: no reader serves their lines. */
 const forgetPending = new Set<string>();
-export function eventLogForgetPending(threadId: string): boolean { return forgetPending.has(threadId); }
+let forgetInventoryUnread = false;
+export function eventLogForgetPending(threadId: string): boolean { return forgetInventoryUnread || forgetPending.has(threadId); }
 
 let forgetJob: ForgetJobOptions | undefined;
 let forgetRun: Promise<void> | undefined;
@@ -697,17 +698,24 @@ export function recordEventLogForget(db: Db, messageIds: readonly string[]): str
 /** At start: reads the forgets a stop or crash left unfinished (their threads
  * are gated at once), removes rewrite files a dead process left, and runs the
  * job. Later forgets run as they are recorded. */
-export function startEventLogForgets(options: ForgetJobOptions): void {
-  forgetJob = options;
+export function startEventLogForgets(options: ForgetJobOptions, writesReady?: Promise<void>): void {
   try {
     const db = options.database();
-    ensureForgetTable(db);
-    for (const row of db.prepare(`SELECT DISTINCT thread_id FROM ${FORGETS}`).all() as Array<{ thread_id?: unknown }>) if (typeof row.thread_id === "string") forgetPending.add(row.thread_id);
+    if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(FORGETS)) {
+      for (const row of db.prepare(`SELECT DISTINCT thread_id FROM ${FORGETS}`).all() as Array<{ thread_id?: unknown }>) if (typeof row.thread_id === "string") forgetPending.add(row.thread_id);
+    }
+    forgetInventoryUnread = false;
   } catch (error) {
+    forgetInventoryUnread = true;
     console.warn(`[events] unfinished forgets could not be read; retrying: ${errorText(error)}`);
   }
-  removeDeadRewrites(options.dir);
-  scheduleForgets();
+  const start = () => {
+    forgetJob = options;
+    removeDeadRewrites(options.dir);
+    scheduleForgets();
+  };
+  if (writesReady) void writesReady.then(start);
+  else start();
 }
 
 /** A rewrite file whose process is gone (a crash mid-rewrite) holds only kept lines; it is removed. */
@@ -755,9 +763,10 @@ export async function runEventLogForgets(options: ForgetJobOptions): Promise<{ t
     const list = byThread.get(row.thread_id) ?? [];
     list.push(row.message_id); byThread.set(row.thread_id, list);
   }
+  for (const threadId of byThread.keys()) forgetPending.add(threadId);
+  forgetInventoryUnread = false;
   let threads = 0, failed = 0;
   for (const [threadId, messageIds] of byThread) {
-    forgetPending.add(threadId);
     try {
       if (ID.test(threadId)) {
         const items = forgottenTextsFor(db, messageIds).filter(item => item.threadId === threadId);
@@ -1024,6 +1033,7 @@ export function resetEventLogJobsForTests(): void {
   if (forgetRetry) clearTimeout(forgetRetry);
   forgetRetry = undefined; forgetAgain = false;
   forgetPending.clear();
+  forgetInventoryUnread = false;
   coveredFiles.clear();
   pendingSessionLines.clear();
   progressCache.clear();

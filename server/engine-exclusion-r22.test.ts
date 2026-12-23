@@ -23,7 +23,7 @@ import { planEngineHistory, removeEngineHistoryFiles as removeRaw, runEngineHist
 import { homeKey, Known, Planner, type HomePlanData } from "./engine-plan-core.ts";
 import { redoDirectory } from "./engine-redo.ts";
 import { builtAddonPath, useFakeExclusion, useRealExclusion, type FakeExclusion } from "./testing/engine-exclusion-fake.ts";
-import { legacyRejoin, buildFixture, canaryHits, type Fixture } from "./testing/engine-history-fixtures.ts";
+import { legacyRejoin, buildFixture, canaryHits, type Fixture, claudeProjectName } from "./testing/engine-history-fixtures.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
 const removeEngineHistoryFiles = legacyRejoin(removeRaw);
@@ -198,7 +198,7 @@ describe("Windows: what decides a removal is read before any file is held, and n
     fake.restore();
     fake = useFakeExclusion("win32");
     const fx = buildFixture("claude", scratch);
-    const project = join(fx.homes[0]!.home, "projects", fx.folders[0]!.replace(/[^a-zA-Z0-9]/g, "-"));
+    const project = join(fx.homes[0]!.home, "projects", claudeProjectName(fx.folders[0]!));
     writeFileSync(join(project, "sess-claude-2.jsonl"), dump({ type: "user", cwd: fx.folders[0], sessionId: "sess-claude-2", message: C("claude") }));
     return { fx, project, plans: planEngineHistory(job(fx)).plans! };
   }
@@ -271,9 +271,9 @@ describe("an abandoned Claude Code lock is replaced only while Claude is seen cl
 
 describe("the owner is told what is open, by its own name", () => {
   it("the Claude app open: '<Engine> or the Claude app is open. Close them ...' (DESIGN-r20 section 7); the engine itself: its own name", () => {
-    expect(ownerNoticeText("Claude Code", "engine-open", "Claude")).toBe("Claude Code or the Claude app is open. Murage finishes removing this conversation from Claude Code by itself once they are closed. Nothing is needed from you.");
-    expect(ownerNoticeText("Cursor Agent", "engine-open", "Cursor")).toBe("Cursor Agent or the Cursor app is open. Murage finishes removing this conversation from Cursor Agent by itself once they are closed. Nothing is needed from you.");
-    expect(ownerNoticeText("Claude Code", "engine-open")).toBe("Claude Code is open. Murage finishes removing this conversation from it by itself once Claude Code is closed. Nothing is needed from you.");
+    expect(ownerNoticeText("Claude Code", "engine-open", "Claude")).toBe("Claude Code or the Claude app is open, so Murage could not finish removing this conversation yet. A folder in use is cleared at the next start, or press Try again now once it is closed.");
+    expect(ownerNoticeText("Cursor Agent", "engine-open", "Cursor")).toBe("Cursor Agent or the Cursor app is open, so Murage could not finish removing this conversation yet. A folder in use is cleared at the next start, or press Try again now once it is closed.");
+    expect(ownerNoticeText("Claude Code", "engine-open")).toBe("Claude Code is open, so Murage could not finish removing this conversation yet. A folder in use is cleared at the next start, or press Try again now once it is closed.");
     for (const app of ["Claude", undefined]) expect(ownerNoticeText("Claude Code", "engine-open", app)).not.toMatch(/—|–|\bsafe\b|\bunsafe\b/);
   });
 });

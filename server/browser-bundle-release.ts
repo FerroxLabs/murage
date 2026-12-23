@@ -9,15 +9,15 @@ import {
   resolveAgentBrowserReleaseAsset,
 } from "./browser-engine-release.ts";
 
-export const CHROME_VERSION = "158.0.8127.36";
+export const CHROME_VERSION = "158.0.8127.107";
 export const SUPPORTED_BROWSER_TARGETS = ["darwin-arm64", "darwin-x64", "linux-x64", "win32-x64"] as const;
 export type BrowserBundleTarget = typeof SUPPORTED_BROWSER_TARGETS[number];
 
 const CHROME_ASSETS = {
-  "darwin-arm64": { platform: "mac-arm64", bytes: 105057133, sha256: "c24d40a3786322ff3a5e3ac6eed162226cbaf07ebe468715407827226b0f8897", executableSha256: "aadfb5b2866e701a4c7ca79077250c8bc8276f8e28a64bce5f91d1bf899511b7" },
-  "darwin-x64": { platform: "mac-x64", bytes: 112306247, sha256: "e0c5d07d8f5bcc5bdd5ef370e7daf3770856b585fcc9eecf441c7e3bb2e3d1cf", executableSha256: "6111c68b267b637384ce8accfc566e3b5e61473b4798dc6247c8ab573ba77e62" },
-  "linux-x64": { platform: "linux64", bytes: 132087165, sha256: "2d3a23017323c54fd457a678e4351f895c4076d8050e39d5aa6247f93448b73a", executableSha256: "ed65d54a43663fa60ed8a277329fe73f307c31dd5b5db8dcfe91fda4274cf963" },
-  "win32-x64": { platform: "win64", bytes: 127876264, sha256: "9655950dfeddf565561cd64cfe8ee716ccd6482fa3798503b632219efc65a71e", executableSha256: "c8522395b1e3c0cb9c86308b4a963abf6a2bb49d28acddb76ca26fe8b68a3be5" },
+  "darwin-arm64": { platform: "mac-arm64", bytes: 105065585, sha256: "9ab7c86e4bee7ad5d0d6ae4eb7f23ebf82392cb404ed1e92664095bd152265e7", executableSha256: "6eb299c93fa56dadeb201176422b8acd3c48e26e68a42e123cec2ba8bf320285" },
+  "darwin-x64": { platform: "mac-x64", bytes: 111826542, sha256: "342b6f94805bc36cfd19118e34991d8416956d79189cf027c6c1fd74d75b91b7", executableSha256: "2e9bd467bc59c3444fe5256cb729ffbedd5fe3eccd85e42642808a62b17b365c" },
+  "linux-x64": { platform: "linux64", bytes: 132004236, sha256: "a471489f6d63a8bf235009d2a74f4465e9adff3c79eb8620602775a284b999af", executableSha256: "b47c4d3973e01c41a2cd72b36e44c9140c364fa44739e6cc59faea3c3e769614" },
+  "win32-x64": { platform: "win64", bytes: 129064493, sha256: "8d16d67cab7cd6a45a90af8cb56446c02afad7e5d6f2e3741f026054607b7de8", executableSha256: "aee9722746aeb07693b43bde860e393ef4f1507bc39508676ab24cbdc8b88f9c" },
 } as const;
 
 export function browserBundleSpec(target: string) {
