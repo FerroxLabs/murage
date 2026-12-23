@@ -19,7 +19,7 @@ const withNote = (note: AppState["deletionNote"]): AppState => ({ ...initialStat
 describe("the owed-deletion notice follows the server's list", () => {
   it("a list with a notice keeps it as the owed note (shown in Settings > Engines, with no retry action: 1.0.7)", () => {
     const next = reducer(initialState, { type: "deletionOwed", notices: owed });
-    expect(next.deletionNote).toEqual({ title: "Deleted. Murage finishes the rest by itself:", items: [sentence], retry: false, owed: true, ids: ["a:codex"], covers: [], lines: [{ text: sentence, tryAgain: true, covers: [] }] });
+    expect(next.deletionNote).toEqual({ title: "Deleted. Murage finishes the rest at the next start:", items: [sentence], retry: false, owed: true, ids: ["a:codex"], covers: [], lines: [{ text: sentence, tryAgain: true, covers: [] }] });
   });
 
   it("an empty list clears an owed notice (a retry that worked, or one settled while the window was away)", () => {
@@ -110,7 +110,7 @@ describe("a finished line is cleared by ownership, not by whether it offers a re
 describe("1.0.7: the owed list never replaces a note a Delete just showed", () => {
   it("the Delete note stays on screen; the owed list reaches Settings by itself", () => {
     const deleteNote = { title: "Deleted. Murage will finish removing these when it can:", items: ["Files this conversation made, in the folder you chose."] };
-    const notice = { id: "owed:claude", text: "Claude Code is open. Murage finishes removing this conversation from it by itself once Claude Code is closed. Nothing is needed from you.", tryAgain: true, byItself: true, label: "Claude Code", covers: ["d1:claude"] };
+    const notice = { id: "owed:claude", text: "Claude Code is open. A folder in use is cleared at the next start, or press Try again now once it is closed. Nothing is needed from you.", tryAgain: true, byItself: true, label: "Claude Code", covers: ["d1:claude"] };
     const next = reducer(withNote(deleteNote), { type: "deletionOwed", notices: [notice], rev: 5 });
     expect(next.deletionNote).toBe(deleteNote);
     expect(next.owedNote?.owed).toBe(true);

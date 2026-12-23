@@ -9,6 +9,7 @@
 // and free its slot, before and after the upgrade (Astra I17).
 import { request as httpRequest, type IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
+import { pairedProfileHeaders } from "./routes.ts";
 
 export const STREAM_UPGRADE_PATH = "/api/voice/stream";
 export const CALL_CHANNEL_UPGRADE = /^\/api\/calls\/sessions\/[\w-]{1,64}\/live$/;
@@ -68,6 +69,7 @@ export function forwardStreamUpgrade(
   head: Buffer,
   opts: {
     callChannel?: boolean;
+    pairedProfile?: boolean;
     harnessPort: number;
     companionToken: string;
     principal: string;
@@ -93,6 +95,7 @@ export function forwardStreamUpgrade(
     "x-murage-companion": "1",
     "x-murage-companion-token": opts.companionToken,
     "x-murage-stream-principal": opts.principal,
+    ...(opts.callChannel && opts.pairedProfile ? pairedProfileHeaders("GET", url.pathname, opts.companionToken) : {}),
   };
   for (const name of HOP_HEADERS) {
     const value = req.headers[name];

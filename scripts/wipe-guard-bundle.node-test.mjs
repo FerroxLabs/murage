@@ -48,7 +48,8 @@ test('source command shims are executable regular copies of the unchanged guard'
 // link-copy mutation is exercised on POSIX; Windows exercises a real disabled checkout.
 for (const checkout of process.platform === 'win32' ? ['normal', 'symlinks-disabled'] : ['normal', 'symlinks-disabled', 'legacy-links']) {
   test(`relocatable complete server bundle (${checkout})`, { timeout: 300_000 }, async () => {
-    const scratch = mkdtempSync(join(tmpdir(), 'guard-package-'));
+    // macOS's temp folder is a link (/var -> /private/var); an imported module knows only its real path.
+    const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'guard-package-')));
     try {
       const build = join(scratch, 'build');
       mkdirSync(build);

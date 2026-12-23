@@ -115,7 +115,7 @@ it.each(['write_file','move_file'])('H3 native root %s can use its explicit Run 
 });
 
 it('H3 native move release preserves the recursive-only operating-system ruling',()=>{
- const operation=extractInspectedOperation({tool:'move_file',input:{source:'/etc',destination:'/tmp/fixture-away'}});
+ const operation=extractInspectedOperation({tool:'move_file',input:{source:'/etc',destination:'/tmp/fixture-away'}},{cwd:process.cwd()});
  expect(operation.kind).not.toBe('incomplete');
  if(operation.kind==='incomplete')throw Error('expected exact native move');
  // MAIN RULING 1 (REDESIGN-WIPE-NARROW §12 D1): native moves of OS roots card at release too.

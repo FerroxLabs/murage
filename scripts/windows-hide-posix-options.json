@@ -461,7 +461,7 @@
       "callee": "execFile",
       "ordinal": 1,
       "index": 2,
-      "options": "{ timeout: 5_000, killSignal: \"SIGKILL\", maxBuffer: 4 * 1024 * 1024, env: PS_ENV }"
+      "options": "{ timeout: 5_000, killSignal: \"SIGKILL\", maxBuffer: 4 * 1024 * 1024, env: PS_LOOKUP_ENV }"
     },
     {
       "file": "server/drivers/process-tree.ts",
@@ -475,19 +475,26 @@
       "callee": "execFile",
       "ordinal": 3,
       "index": 2,
-      "options": "{ timeout: 5_000, maxBuffer: 4 * 1024 * 1024, env: PS_LOOKUP_ENV }"
+      "options": "{ timeout: 5_000, killSignal: \"SIGKILL\", maxBuffer: 4 * 1024 * 1024, env: PS_ENV }"
     },
     {
       "file": "server/drivers/process-tree.ts",
       "callee": "execFile",
       "ordinal": 4,
       "index": 2,
-      "options": "{ timeout: 5_000, killSignal: \"SIGKILL\", maxBuffer: 4 * 1024 * 1024, env: PS_ENV }"
+      "options": "{ timeout: 5_000, maxBuffer: 4 * 1024 * 1024, env: PS_LOOKUP_ENV }"
     },
     {
       "file": "server/drivers/process-tree.ts",
       "callee": "execFile",
       "ordinal": 5,
+      "index": 2,
+      "options": "{ timeout: 5_000, killSignal: \"SIGKILL\", maxBuffer: 4 * 1024 * 1024, env: PS_ENV }"
+    },
+    {
+      "file": "server/drivers/process-tree.ts",
+      "callee": "execFile",
+      "ordinal": 6,
       "index": 2,
       "options": "{ timeout: 2_000, killSignal: \"SIGKILL\", env: PS_LOOKUP_ENV }"
     },
@@ -587,7 +594,7 @@
       "callee": "fork",
       "ordinal": 0,
       "index": 2,
-      "options": "withHideInherit({execArgv:[\"--experimental-strip-types\"],stdio:[\"ignore\",\"ignore\",\"pipe\",\"ipc\"],\n      env:{ELECTRON_RUN_AS_NODE:\"1\",\n        MURAGE_IO_GENERATION:generation,\n        MURAGE_BG_BOOT:JSON.stringify({...boot,id:bootId}),\n        ...(process.env.NODE_ENV===\"test\"?{NODE_ENV:\"test\",MURAGE_ENGINE_EXCLUSION_PATH:process.env.MURAGE_ENGINE_EXCLUSION_PATH}:{}),\n        ...(process.env.MURAGE_RESOURCES_PATH?{MURAGE_RESOURCES_PATH:process.env.MURAGE_RESOURCES_PATH}:{}),\n        ...(process.env.OMB_RESOURCES_PATH?{OMB_RESOURCES_PATH:process.env.OMB_RESOURCES_PATH}:{}),\n        ...(process.env.MURAGE_PACKAGED?{MURAGE_PACKAGED:process.env.MURAGE_PACKAGED}:{}),\n        // The helper loads the server's config, which reads the home directory as it loads: it gets the server's own data\n        // directory and home, or an account with no home entry cannot start a helper at all (RED2C).\n        MURAGE_DATA_DIR:DATA_DIR,...(process.env.HOME?{HOME:process.env.HOME}:{}),...(process.env.USERPROFILE?{USERPROFILE:process.env.USERPROFILE}:{}),...(process.env.MURAGE_MEMORY_BACKEND===\"wasm\"?{MURAGE_MEMORY_BACKEND:\"wasm\"}:{}),...(process.env.SystemRoot?{SystemRoot:process.env.SystemRoot}:{}),...(process.env.TMPDIR?{TMPDIR:process.env.TMPDIR}:{})}})"
+      "options": "withHideInherit({execArgv:[\"--experimental-strip-types\"],stdio:[\"ignore\",\"pipe\",\"pipe\",\"ipc\"],\n      env:{ELECTRON_RUN_AS_NODE:\"1\",\n        MURAGE_IO_GENERATION:generation,\n        ...(process.env.NODE_ENV===\"test\"?{NODE_ENV:\"test\",MURAGE_ENGINE_EXCLUSION_PATH:process.env.MURAGE_ENGINE_EXCLUSION_PATH}:{}),\n        ...(process.env.MURAGE_RESOURCES_PATH?{MURAGE_RESOURCES_PATH:process.env.MURAGE_RESOURCES_PATH}:{}),\n        ...(process.env.OMB_RESOURCES_PATH?{OMB_RESOURCES_PATH:process.env.OMB_RESOURCES_PATH}:{}),\n        ...(process.env.MURAGE_PACKAGED?{MURAGE_PACKAGED:process.env.MURAGE_PACKAGED}:{}),\n        // The helper loads the server's config, which reads the home directory as it loads: it gets the server's own data\n        // directory and home, or an account with no home entry cannot start a helper at all (RED2C).\n        MURAGE_DATA_DIR:DATA_DIR,...(process.env.HOME?{HOME:process.env.HOME}:{}),...(process.env.USERPROFILE?{USERPROFILE:process.env.USERPROFILE}:{}),...(process.env.MURAGE_MEMORY_BACKEND===\"wasm\"?{MURAGE_MEMORY_BACKEND:\"wasm\"}:{}),...(process.env.SystemRoot?{SystemRoot:process.env.SystemRoot}:{}),...(process.env.TMPDIR?{TMPDIR:process.env.TMPDIR}:{})}})"
     },
     {
       "file": "server/procs.ts",

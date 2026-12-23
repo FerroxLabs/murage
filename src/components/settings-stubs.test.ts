@@ -212,9 +212,12 @@ describe("Settings > Connected apps > Bot email card", () => {
     expect(html).not.toContain("<button");
   });
 
-  it("not on for the account yet: no button, the line ends the hunt", () => {
+  // SU11(c) (SEAN-RULED FIX-ALL-99, ledger SU11): the not-yet line used to end with no button; it now has exactly one, Check again.
+  it("not on for the account yet: one Check again button and nothing else", () => {
     setFlux(true);
-    expect(render(BotEmailAccountCard, { status: { kind: "off" } })).not.toContain("<button");
+    const html = render(BotEmailAccountCard, { status: { kind: "off" } });
+    expect(html.match(/<button/g)).toHaveLength(1);
+    expect(html).toMatch(/<button[^>]*>Check again<\/button>/);
   });
 
   it("on: the real card with its switch, no stub", () => {

@@ -246,7 +246,7 @@ import { ConversationDeletions, runConversationDeletion } from "../../conversati
 import type { ProviderInstance } from "../../contracts.ts";
 import { recordEvents, type EventRecorder } from "../../testing/events.ts";
 import { HERMES_FLUX_UPDATE_COPY, HermesAgentDriver, applyHermesFluxHome, applyHermesFluxMemory, fluxHermesHome, hermesFluxHeaderGate, parseHermesVersion, resetHermesUnknownVersionLog } from "./hermes.ts";
-import { FLUX_HEADER_REFUSAL } from "../../flux-memory-headers.ts";
+import { FLUX_HEADER_REFUSAL, setFluxMemorySettings } from "../../flux-memory-headers.ts";
 import { resetVersionProbeBackoff } from "../isolation-cache.ts";
 
 const FAKE_ACP = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "testing", "fake-acp-cli.ts");
@@ -502,12 +502,15 @@ describe("hermes Flux routing — the scoped HERMES_HOME", () => {
 
   it("refuses an owner's all-on Flux turn on a Hermes known to predate the overlay, and runs it on a current one", async () => {
     const ownerTurn = { warmIdentity: { botId: "b1", audience: "owner", decidedOwner: true } };
-    await expect(spawnFor("flux-auto", { FAKE_ACP_VERSION: "Hermes Agent v0.16.0 (2026.6.5)" }, ownerTurn)).rejects.toThrow(HERMES_FLUX_UPDATE_COPY);
-    await instance?.dispose();
-    instance = undefined;
-    resetVersionProbeBackoff();
-    const ran = await spawnFor("flux-auto", {}, ownerTurn);
-    expect(overlayOf(ran.env).model.default).toBe("flux-auto");
+    setFluxMemorySettings({ external: true }); // all-on needs the owner's saved "Use Flux memory" (off until saved on, H06); a config load in the driver re-reads the saved value, so the override layer carries it
+    try {
+      await expect(spawnFor("flux-auto", { FAKE_ACP_VERSION: "Hermes Agent v0.16.0 (2026.6.5)" }, ownerTurn)).rejects.toThrow(HERMES_FLUX_UPDATE_COPY);
+      await instance?.dispose();
+      instance = undefined;
+      resetVersionProbeBackoff();
+      const ran = await spawnFor("flux-auto", {}, ownerTurn);
+      expect(overlayOf(ran.env).model.default).toBe("flux-auto");
+    } finally { setFluxMemorySettings({}); }
   });
 
   it("keeps ONE home for every audience; each child reads only its own turn's headers from its own overlay", () => {

@@ -54,7 +54,6 @@ const DECIDES = /flux-memory-(headers|wire)/;
 /** Generic busy-loop markers also mention Flux in transports that cannot send
  * a Flux model turn. Keep these reasons shared by both header checks. */
 const BUSYLOOP_NON_FLUX_TURNS: Record<string, string> = {
-  "drivers/headless-target-guard.ts": "browser CDP socket; the marker registers decoded browser messages",
   "drivers/local-inject.ts": "local-only catalog probes guarded by checkLocalServerUrl; no remote model turn",
   "drivers/pi.ts": "passes fetchImpl to local-inject catalog discovery; model turns delegate to the headless driver",
   "drivers/stop-gate.rules.config.ts": "source-expression fingerprints for tests; makes no request",

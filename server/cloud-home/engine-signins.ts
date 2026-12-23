@@ -259,12 +259,14 @@ export function setupMayMoveChief(chief: { engineAutoPicked?: boolean }, convers
   return conversationLive();
 }
 
-/** After a bot's own sign-in ended: a bot still on Fuigo that is now signed in to `engine` moves onto it (the offer was "Sign <bot>
- * in to <engine> and use it"). A bot on any other engine stays where the owner put it. Returns the engine moved to, or null. */
-export async function useEngineAfterSignIn(engine: string, bot: { id: string; driverKind: string }, move: (driverKind: string) => boolean, source: Pick<BotSignInSource, "signIn"> = { signIn: botEngineSignIn }): Promise<string | null> {
-  if (bot.driverKind !== FUIGO || !SIGNIN_ENGINE_LABELS[engine] || engine === "claudeAgent") return null;
+/** After a bot's own sign-in ended: a bot still on Fuigo moves onto `engine` (the offer was "Sign <bot> in to <engine> and use it")
+ * only when THAT bot's own login completed (`completed`: the relay's commit gate said yes and the launcher exited 0, engine-login.ts)
+ * and the bot's fresh read is its own sign-in. A cancelled or failed login, or a home-wide credential, never moves it (appfix11 R3).
+ * A bot on any other engine stays where the owner put it. Returns the engine moved to, or null. */
+export async function useEngineAfterSignIn(engine: string, bot: { id: string; driverKind: string; completed: boolean }, move: (driverKind: string) => boolean, source: Pick<BotSignInSource, "signIn"> = { signIn: botEngineSignIn }): Promise<string | null> {
+  if (bot.completed !== true || bot.driverKind !== FUIGO || !SIGNIN_ENGINE_LABELS[engine] || engine === "claudeAgent") return null;
   const answer = await source.signIn(engine, bot.id);
-  return answer?.signedIn === true && move(engine) ? engine : null;
+  return answer?.signedIn === true && answer.source === "bot" && move(engine) ? engine : null;
 }
 
 /** The write half of "Sign <bot> in to <engine> and use it". `started` is what the bot was on when the sign-in ended (before the

@@ -26,7 +26,9 @@ it('legacy finalizer observations and origin metadata cannot change BASE', () =>
 it('legacy origin metadata validates stored owner, routine and channel facts', () => {
  const bot = {autoApprove:true,fullAccess:true,noLimits:true};
  expect(noLimitsInitiator(bot,{fullAccessOrigin:'owner'})).toBe('owner');
- expect(noLimitsInitiator(bot,{fullAccessOrigin:'owner',unattended:true})).toBe('unproven');
+ // q1026-nolimcard (Sean 2026-11-12, _small/SEAN-NOLIMITS-RULES.md:3-7): unattended work on a bot at No limits is wipe-only
+ expect(noLimitsInitiator(bot,{fullAccessOrigin:'owner',unattended:true})).toBe('owner');
+ expect(noLimitsInitiator({autoApprove:true,fullAccess:true},{fullAccessOrigin:'owner',unattended:true})).toBe('unproven');
  expect(noLimitsInitiator(bot,{fullAccessOrigin:'routine',routineLevel:true,automated:true})).toBe('routine');
  expect(noLimitsInitiator(bot,{fullAccessOrigin:'routine'})).toBe('unproven');
  expect(noLimitsInitiator(bot,{fullAccessOrigin:'owner-channel',channelOwner:true})).toBe('owner-channel');

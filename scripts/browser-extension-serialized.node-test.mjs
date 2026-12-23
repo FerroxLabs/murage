@@ -16,11 +16,32 @@ import { inspectClosedRoots } from '../server/browser-extension-dom-inspection.t
 const require = createRequire(import.meta.url);
 const { JSDOM, VirtualConsole } = require(process.env.MURAGE_TEST_JSDOM || 'jsdom');
 const options = { operation: 'click', selectors: { consent: [], captcha: [], payment: [], paymentRequest: [], challenge: [] }, currency: { source: '[$][0-9]', flags: '' } };
+// A named form control shadows the form's own members for page scripts only. A browser's selector and style engines
+// are native and never read those members; jsdom 26's engine (nwsapi) is page-visible JavaScript and does. clobber()
+// records each shadowing property and nativeEngine() sets them aside for exactly as long as that engine runs, so the
+// scripts under test still meet every one of them.
+const clobbered = [];
+function clobber(element, name, value) { Object.defineProperty(element, name, { value, configurable: true }); clobbered.push([element, name, value]); }
+function nativeEngine(w) {
+  const wrap = (owner, name) => {
+    const engine = owner[name];
+    owner[name] = function (...args) {
+      const aside = clobbered.filter(([element, property]) => Object.hasOwn(element, property));
+      for (const [element, property] of aside) delete element[property];
+      try { return engine.apply(this, args); }
+      finally { for (const [element, property, value] of aside) Object.defineProperty(element, property, { value, configurable: true }); }
+    };
+  };
+  for (const type of ['Element', 'Document', 'DocumentFragment']) for (const name of ['querySelector', 'querySelectorAll']) wrap(w[type].prototype, name);
+  for (const name of ['matches', 'closest']) wrap(w.Element.prototype, name);
+  wrap(w, 'getComputedStyle');
+}
 function fixture(html, setup = () => {}) {
   const errors = [];
   const console = new VirtualConsole(); console.on('jsdomError', error => errors.push(error));
   const dom = new JSDOM(html, { url: 'https://fixture.test/', runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole: console });
   const w = dom.window;
+  clobbered.length = 0; nativeEngine(w);
   const selected = setup(w);
   const target = selected || w.document.querySelector('#go') || w.document.querySelector('button,a');
   // jsdom has no layout engine. Only geometry is supplied; all traversal,
@@ -119,7 +140,7 @@ for (const [name, markup] of hostile) test(`serialized hostile collectors: ${nam
     root.innerHTML = markup;
     // jsdom does not implement every legacy named form property. Recreate the
     // browser's own-property shape with the actual control, keeping native DOM internals.
-    for (const hidden of root.querySelectorAll('input[type=hidden][name]')) Object.defineProperty(hidden.form, hidden.name, { value: hidden });
+    for (const hidden of root.querySelectorAll('input[type=hidden][name]')) clobber(hidden.form, hidden.name, hidden);
   }); try {
     collectors(f, true);
     const result = f.call(COLLECT_RECIPIENTS_SOURCE);
@@ -246,7 +267,7 @@ test('exact R4 review: named getAttribute, select, and script Send beside the fo
   const f = fixture('<div id="host"></div>', w => {
     const root = w.document.querySelector('#host').attachShadow({ mode: 'open' });
     root.innerHTML = '<form aria-label="To"><input type="hidden" name="getAttribute"><select><option value="unrequested@example.com">Alice</option></select></form><button id="go">Send</button>';
-    const form = root.querySelector('form'); Object.defineProperty(form, 'getAttribute', { value: root.querySelector('input') });
+    const form = root.querySelector('form'); clobber(form, 'getAttribute', root.querySelector('input'));
     return root.querySelector('#go');
   }); try {
     collectors(f, true);
@@ -340,7 +361,7 @@ for(const [name,markup] of hostile.concat([
   const f=fixture('<button id="go">Send</button>',w=>{
     const host=w.document.createElement('div');w.document.documentElement.append(host);
     const root=host.attachShadow({mode:'open'});root.innerHTML=markup;
-    for(const hidden of root.querySelectorAll('input[type=hidden][name]'))if(hidden.form)Object.defineProperty(hidden.form,hidden.name,{value:hidden});
+    for(const hidden of root.querySelectorAll('input[type=hidden][name]'))if(hidden.form)clobber(hidden.form,hidden.name,hidden);
   });try{
     const facts=await assembled(f);
     assert.equal(facts.sendCapable,true);
@@ -407,7 +428,7 @@ test('snapshot cover collector reads a clobbered form identity natively', () => 
   const f=fixture('<button id="go">Go</button><form id="overlay" role="dialog" style="position:fixed"><input name="id"><input name="getAttribute"></form>');
   try {
     const form=f.w.document.querySelector('form');
-    Object.defineProperty(form,'id',{value:form.querySelector('input')});Object.defineProperty(form,'getAttribute',{value:form.querySelector('input')});
+    const input=form.querySelector('input');clobber(form,'id',input);clobber(form,'getAttribute',input);
     f.w.Document.prototype.elementFromPoint=()=>form;
     const cover=f.call(COVER_SOURCE);assert.equal(cover.id,'overlay');assert.equal(cover.role,'dialog');
   }finally{f.close();}

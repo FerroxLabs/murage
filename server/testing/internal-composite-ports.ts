@@ -15,7 +15,7 @@ import type { ProjectTurnLeases } from "../project-turn-leases.ts";
 import { MAX_CONCURRENT_BOT_THREADS } from "../independent-thread-runs.ts";
 import { providerCloseDeadlineMs } from "../drivers/child-teardown.ts";
 import { ownUnsharedWorkCheck } from "../handoff-binding.ts";
-import { writetimeLinesShown } from "../result-egress.ts";
+import { forgetRecordRead, writetimeLinesShown } from "../result-egress.ts";
 import { doorEgress } from "../bot-read.ts";
 import { messageSourceForgotten, messageMadeWithMemory } from "../memory/replay-lineage.ts";
 import { threadHumanPrincipal } from "../human-principals.ts";
@@ -78,6 +78,7 @@ export function compositeFixturePorts(context: InternalPortContext): StatePort[]
       markUnread: production("routineDeliveryDeps.markUnread"),
       runFiles: production("routineDeliveryDeps.runFiles"),
       recordDelivery: production("routineDeliveryDeps.recordDelivery"),
+      fullReport: production("routineDeliveryDeps.fullReport"),
     } satisfies RoutineDeliveryDeps)),
     port("routineCardHooks", () => ({ opened: production("routineCardOpened"), closed: production("routineCardClosed") } satisfies RoutineCardHooks)),
     port("handoffAdmission", () => ({
@@ -179,6 +180,7 @@ export function compositeFixturePorts(context: InternalPortContext): StatePort[]
       withheldLine: `[${ROOM_REPLY_WITHHELD}]`,
       linesShown: writetimeLinesShown(context.database, production("ownerOwnConversation")),
       doorShown: doorEgress(context.database, production("ownerOwnConversation")),
+      recordedByForget: forgetRecordRead(context.database),
     } satisfies StoredAnswerDeps)),
     port("personCopyReaders", () => ({ linesShown: writetimeLinesShown(context.database), doorShown: doorEgress(context.database) })),
     port("boundaryStoreView", () => boundaryStore(context.store)),

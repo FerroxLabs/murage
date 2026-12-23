@@ -14,7 +14,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   routineRequestFingerprint,
@@ -318,16 +318,26 @@ describe("SL-J section 4: crash recovery", () => {
     expect(after.restart().routines.listRoutines()).toHaveLength(1);
   });
 
-  it("crash after apply, before settle: the next Confirm settles from the receipt and Undo reads `before` from it", async () => {
+  it("repairs a failed post-commit card stamp on restart without applying the pause twice", async () => {
     const w = world();
     const created = w.webhooks.create({ name: "Inbound", prompt: "Handle it", botId: BOT, eventTypes: ["push"] });
     const proposed = await proposeWebhookAction(w, "pause", created.webhook.id);
+    const apply = vi.spyOn(w.webhooks, "update");
     w.store.failNextPatch = true;
-    expect(confirm(w, proposed.requestId)).toMatchObject({ state: "invalid" });
+    // MAIN-RULING :35483 keeps a committed action successful when only its stamp fails.
+    expect(confirm(w, proposed.requestId)).toEqual({ claimed: true, state: "applied", action: "pause", resultId: created.webhook.id });
+    expect(apply).toHaveBeenCalledOnce();
     expect(w.webhooks.get(created.webhook.id)!.enabled).toBe(false);
+    expect(card(w, proposed.requestId).card!.answeredAt).toBeUndefined();
+    const receipt = receiptsOnDisk(w).find(row => row.requestId === proposed.requestId);
+    expect(receipt).toMatchObject({ resultId: created.webhook.id, appliedAt: w.clock.now });
+
     const after = w.restart();
-    expect(confirm(after, proposed.requestId)).toMatchObject({ state: "applied", action: "pause" });
-    expect(card(after, proposed.requestId).card!.answered).toBe("allow");
+    const replay = vi.spyOn(after.webhooks, "update");
+    after.service.sweepReceipts();
+    expect(card(after, proposed.requestId).card).toMatchObject({ answered: "allow", answeredAt: receipt!.appliedAt });
+    expect(confirm(after, proposed.requestId)).toEqual({ claimed: true, state: "already_settled", behavior: "allow" });
+    expect(replay).not.toHaveBeenCalled();
     expect(undo(after, proposed.requestId)).toMatchObject({ state: "undone" });
     expect(after.webhooks.get(created.webhook.id)).toMatchObject({ enabled: true, eventTypes: ["push"] });
   });

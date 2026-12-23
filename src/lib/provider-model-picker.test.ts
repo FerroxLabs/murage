@@ -42,6 +42,7 @@ import {
   type PickerModel,
 } from "./provider-model-picker";
 import type { PublicProviderConnection } from "../../shared/provider-connections";
+import { FLUX_PINNED_MODELS } from "../../shared/flux-models";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { preloadModelMetadata } from "./model-metadata";
@@ -63,8 +64,9 @@ it("offers the full authoritative Flux chat list on every already-supported conn
   for(const driverKind of ["claudeAgent","codex","qwenAgent","hermesAgent","fuigoAgent","grok","openai-compat"]){
     const instance:PickerEngine={instanceId:driverKind,driverKind,displayName:driverKind,snapshot:{state:"available",authenticated:false},models:{default:"native",options:[]}};
     const rows=pickerModels(instance,[connection]);
-    expect(rows.map(row=>row.selection)).toEqual(connection.catalog.models.filter(model=>model.chatEligible).map(model=>({instanceId:driverKind,connectionId:connection.id,model:model.id})));
-    expect(rows).toHaveLength(6);
+    // H145: every listed chat model, plus every tier and pin Murage ships (the one listed id outside that list adds one row).
+    const ordered=["flux-auto","flux-reasoning","flux-standard","flux-fast",...FLUX_PINNED_MODELS,"future-vendor-choice"];
+    expect(rows.map(row=>row.selection)).toEqual(ordered.map(model=>({instanceId:driverKind,connectionId:connection.id,model})));
   }
 });
 

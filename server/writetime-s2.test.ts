@@ -13,7 +13,21 @@ import type { StatementSync } from "node:sqlite";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
-vi.mock("./memory/lineage-write.ts", async importOriginal => ({ ...(await importOriginal<object>()), ...(await import("./memory/testing/fake-lineage.ts")).fakeWrite }));
+vi.mock("./memory/lineage-write.ts", async importOriginal => {
+  const real = await importOriginal<typeof import("./memory/lineage-write.ts")>();
+  const { fakeLineage, fakeWrite } = await import("./memory/testing/fake-lineage.ts");
+  return {
+    ...real, ...fakeWrite,
+    proposeTurnParents: (...args: Parameters<typeof real.proposeTurnParents>) => {
+      const [turn] = args;
+      return fakeLineage.turns.get(turn.threadId)?.turnId === turn.turnId
+        ? fakeWrite.proposeTurnParents(turn, args[1])
+        : real.proposeTurnParents(...args);
+    },
+    commitTurnParents: (proposal: Parameters<typeof real.commitTurnParents>[0]) =>
+      (proposal.entries.length ? real.commitTurnParents : fakeWrite.commitTurnParents)(proposal),
+  };
+});
 vi.mock("./memory/deny-read.ts", async importOriginal => ({ ...(await importOriginal<object>()), ...(await import("./memory/testing/fake-lineage.ts")).fakeRead }));
 
 import { DATA_DIR } from "./config.ts";
@@ -33,11 +47,15 @@ async function load() {
     import("./memory/bring-in.ts"), import("./memory/capture.ts"), import("./memory/capture-scope.ts"), import("./memory/deny-read.ts"), import("./memory/policy.ts"),
     import("./memory/prompt-parts.ts"), import("./memory/repository.ts"), import("./project-memory-tools.ts"), import("./project-tool-routing.ts"),
     import("./project-settings.ts"), import("./room-transcript.ts"), import("./working-context.ts"), import("./drivers/engine-input.ts"), import("./skills.ts"), import("./memory/procedure-review.ts"), import("./execution-audience.ts"), import("./testing/recall-access-fixture.ts")]);
-  return Object.assign({}, fake, ...mods) as typeof fake & typeof import("./database.ts") & typeof import("./internal-capabilities.ts") & typeof import("./message-db.ts")
+  const lineage = await import("./memory/lineage-write.ts");
+  const consumingFixture = await import("./testing/consuming-fixture.ts");
+  const response = await import("./consuming-turn-response.ts");
+  return Object.assign({}, fake, ...mods, lineage, consumingFixture, response) as typeof fake & typeof import("./database.ts") & typeof import("./internal-capabilities.ts") & typeof import("./message-db.ts")
     & typeof import("./memory/authority.ts") & typeof import("./memory/bring-in.ts") & typeof import("./memory/capture.ts") & typeof import("./memory/capture-scope.ts")
     & typeof import("./memory/deny-read.ts") & typeof import("./memory/policy.ts") & typeof import("./memory/prompt-parts.ts") & typeof import("./memory/repository.ts")
     & typeof import("./project-memory-tools.ts") & typeof import("./project-tool-routing.ts") & typeof import("./project-settings.ts") & typeof import("./room-transcript.ts")
-    & typeof import("./working-context.ts") & typeof import("./drivers/engine-input.ts") & typeof import("./skills.ts") & typeof import("./memory/procedure-review.ts") & typeof import("./execution-audience.ts") & typeof import("./testing/recall-access-fixture.ts");
+    & typeof import("./working-context.ts") & typeof import("./drivers/engine-input.ts") & typeof import("./skills.ts") & typeof import("./memory/procedure-review.ts") & typeof import("./execution-audience.ts") & typeof import("./testing/recall-access-fixture.ts")
+    & typeof import("./memory/lineage-write.ts") & typeof import("./testing/consuming-fixture.ts") & typeof import("./consuming-turn-response.ts");
 }
 let M: Awaited<ReturnType<typeof load>>;
 beforeAll(async () => { M = await load(); }, 120_000);
@@ -77,19 +95,34 @@ const reading = () => M.setExecutionStore({ bot: (id: string) => roster.bots.fin
 const call = (consuming: string) => (reading(), { db: M.database(), groupId: "launch", botId: "dax", role: "member" as const, request: { targetThreadId: consuming, rootThreadId: consuming } as never, memberIds: ["dax", "finch"], ownerAudience: true, now: NOW });
 const lineIds = (refs: readonly LineageRef[]) => refs.filter(ref => ref.kind === "line").map(ref => (ref as { messageId: string }).messageId);
 
+function deliverReadMessages(turn: import("./memory/lineage-types.ts").TurnLineage, limit?: number) {
+  const context = call(turn.threadId);
+  const { binding } = M.bindFixtureTurn(context.db, turn, context.botId, undefined, { audience: null }, true);
+  const result = M.projectToolHandlers.get("read-messages")!({ ...context, consumingTurn: turn }, limit === undefined ? {} : { limit });
+  const sink = M.fixtureHttp(binding, "POST /api/internal/project/read-messages");
+  if (result.toolText) M.stageProvenance(sink.writer, { refs: result.toolText.lineageOf, consumingTurn: result.toolText.consumingTurn });
+  M.stageResultProvenance(sink.writer, result.body);
+  sink.writer.writeHead(result.status, { "content-type": "application/json" });
+  sink.writer.end(JSON.stringify(result.body));
+  const delivered = sink.output.find(part => part.body !== undefined);
+  return { status: delivered?.status, body: delivered?.body, parents: M.openTurnsParents(turn.threadId) };
+}
+
 describe("hole 1: project read_messages records the lines it shows on the running turn", () => {
   it("a page of another thread adds a point carry for each line whose words it shows, and none for a withheld line", () => {
     M.registerProjectMemoryTools({ roster: () => roster, note: () => {} });
     const shown = say("launch-chat", "The price is 12.");
     const hidden = say("launch-chat", "WITHHELD_CANARY", { withheldFromBots: "forgotten" } as Partial<Message>);
     const owner = say("launch-chat", "Ship it Friday.", { role: "user", from: undefined });
-    const turn = M.fakeLineage.open("dax-desk");
-    const result = M.projectToolHandlers.get("read-messages")!(call("dax-desk"), {});
-    expect(result.status).toBe(200);
-    expect(JSON.stringify(result.body)).not.toContain("WITHHELD_CANARY");
-    expect(lineIds(turn.parents).sort()).toEqual([shown.id, owner.id].sort());     // owner lines too: any role joins the turn
-    expect(lineIds(turn.parents)).not.toContain(hidden.id);
-    expect(turn.parents.every(ref => ref.kind !== "line" || ref.threadId === "launch-chat")).toBe(true);
+    const turn = M.openTurnLineage(M.database(), { threadId: "dax-desk", turnId: "read-page" });
+    try {
+      const result = deliverReadMessages(turn);
+      expect(result.status).toBe(200);
+      expect(result.body).not.toContain("WITHHELD_CANARY");
+      expect(lineIds(result.parents).sort()).toEqual([shown.id, owner.id].sort());     // owner lines too: any role joins the turn
+      expect(lineIds(result.parents)).not.toContain(hidden.id);
+      expect(result.parents.every(ref => ref.kind !== "line" || ref.threadId === "launch-chat")).toBe(true);
+    } finally { M.closeTurnLineage(turn); }
   });
 
   it("outside any turn (the owner's UI) nothing is recorded", () => {
@@ -240,11 +273,19 @@ describe("cost: read_messages is flat in history", () => {
     const db = M.database();
     const insert = db.prepare("INSERT INTO messages (thread_id, id, at, role, kind, text, json) VALUES (?, ?, ?, ?, ?, ?, ?)");
     db.exec("BEGIN");
-    for (let index = 0; index < count; index++) {
+    for (let index = 0; index < count - 20; index++) {
       const id = `h${count}-${index}`;
       insert.run("launch-chat", id, NOW + index, "bot", "text", `line ${index}`, JSON.stringify({ id, role: "bot", kind: "text", text: `line ${index}`, at: NOW + index, from: { botId: "dax", name: "Dax" } }));
     }
     db.exec("COMMIT");
+    // The page the tool actually releases has the lineage written by a live producer.
+    for (let index = count - 20; index < count; index++) {
+      M.appendMessage("launch-chat", {
+        id: `h${count}-${index}`, role: "bot", kind: "text", text: `line ${index}`, at: NOW + index,
+        from: { botId: "dax", name: "Dax", color: "blue" },
+        parentId: index === count - 20 ? undefined : `h${count}-${index - 1}`,
+      }, undefined, undefined, [M.noneRef("static")]);
+    }
   }
   function measured(run: () => void): { statements: number; rows: number } {
     const db = M.database(), real = db.prepare.bind(db);
@@ -263,9 +304,11 @@ describe("cost: read_messages is flat in history", () => {
   function turnOver(size: number) {
     fill(size);
     M.registerProjectMemoryTools({ roster: () => roster, note: () => {} });
-    const turn = M.fakeLineage.open("dax-desk");
-    const cost = measured(() => { expect(M.projectToolHandlers.get("read-messages")!(call("dax-desk"), { limit: 20 }).status).toBe(200); });
-    return { ...cost, refs: turn.parents.length };
+    const turn = M.openTurnLineage(M.database(), { threadId: "dax-desk", turnId: "read-page-cost" });
+    try {
+      const cost = measured(() => { expect(deliverReadMessages(turn, 20).status).toBe(200); });
+      return { ...cost, refs: M.openTurnsParents(turn.threadId).length };
+    } finally { M.closeTurnLineage(turn); }
   }
 
   it("the same statements, rows and recorded refs at 1,000 and 100,000 lines", () => {

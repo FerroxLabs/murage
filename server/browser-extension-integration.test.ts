@@ -59,11 +59,14 @@ describe("which browser profile a bot uses", () => {
     await expect(f.value.bind(bot(), "thread")).rejects.toThrow("Choose the browser profile");
     await expect(f.value.bind(bot({ browserExtensionProfileId: "profile_a" }), "thread")).resolves.toMatchObject({ profileId: "profile_a" });
   });
-  it("the only connected Google Chrome profile is used for this turn but not pinned without the owner choosing", async () => {
+  // Flipped (ASTRA q1026-browser-ui 41a74205ab H1, LEDGER B06 "Install, then Authorize connection"): the turn used to take the lone Chrome
+  // profile without the owner authorizing it; now it waits for Authorize like any unchosen profile.
+  it("UI-S1 the only connected Google Chrome profile is never used for a turn before the owner authorizes it", async () => {
     const f = await fixture(["profile_a"], "chrome");
     const record = bot();
-    await expect(f.value.bind(record, "thread")).resolves.toMatchObject({ profileId: "profile_a" });
+    await expect(f.value.bind(record, "thread")).rejects.toMatchObject({ code: "browser_extension_setup_required" });
     expect(record.browserExtensionProfileId).toBeUndefined();
+    await expect(f.value.bind(bot({ browserExtensionProfileId: "profile_a" }), "thread")).resolves.toMatchObject({ profileId: "profile_a" });
     // A second profile later: the owner chooses, nothing was pinned implicitly.
     f.setProfiles(["profile_a", "profile_b"]);
     await expect(f.value.bind(bot(), "thread")).rejects.toThrow("Choose the browser profile");
@@ -85,7 +88,7 @@ describe("browser tools only when the owner's browser is ready for this bot", ()
     const error = await f.value.bind(bot({ browserExtensionProfileId: "profile_a" }), "thread").catch(e => e);
     expect(error).toMatchObject({ code: "host_offline" });
     expect(error.message).toMatch(PLAIN); expect(error.message).toMatch(/not connected/);
-    expect(extensionBrowserUnavailablePrompt(error.message, true)).not.toContain("host_offline");
+    expect(extensionBrowserUnavailablePrompt(error.message)).not.toContain("host_offline");
   });
   it("owner paused, then browsed in the shared tab: the paused sentence, and Stop still works", async () => {
     const f = await fixture(["profile_a"]);
@@ -121,15 +124,15 @@ describe("browser tools only when the owner's browser is ready for this bot", ()
     const error = await f.value.bind(bot({ browserExtensionProfileId: "profile_a" }), "thread").catch(e => e);
     expect(error.message).toMatch(/may not have finished/); expect(error.message).not.toMatch(/^YOUR TURN/);
   });
-  it("the hint is plain text for every engine, and offers the request tool only where it exists", () => {
-    const withTool = extensionBrowserUnavailablePrompt("Browser control is paused.", true);
-    expect(withTool).toContain("Murage for Chrome");
-    expect(withTool).toContain("request_browser_connection");
-    expect(withTool).toContain("Browser control is paused.");
-    const without = extensionBrowserUnavailablePrompt("The browser is not connected.", false);
-    expect(without).not.toContain("request_browser_connection");
-    expect(without).toMatch(/ask the owner/i);
-    for (const text of [withTool, without]) { expect(text).not.toMatch(/—|\bsafe|\bunsafe|safety/i); expect(text.length).toBeLessThan(700); }
+  // W3 (DESIGN-JOURNEY-1024 section 6): FLIPPED. The hint used to offer request_browser_connection + "end your turn" when the
+  // agents server was mounted, else "send the task again"; both were a setup ask inside a job. It now offers neither.
+  it("the hint is plain text for every engine and never asks for setup inside the job", () => {
+    const text = extensionBrowserUnavailablePrompt("Browser control is paused.");
+    expect(text).toContain("Murage for Chrome");
+    expect(text).toContain("Browser control is paused.");
+    expect(text).not.toContain("request_browser_connection");
+    expect(text).not.toMatch(/end your turn|send the task again/i);
+    expect(text).not.toMatch(/—|\bsafe|\bunsafe|safety/i); expect(text.length).toBeLessThan(700);
   });
 });
 
@@ -292,8 +295,10 @@ describe("EXT-RESTART 14, 15, 28, 28b: restart reports before the service exists
 it('an unpinned chosen Edge route never takes the sole Chrome profile',async()=>{
  const f=await fixture(['p'],'chrome');await expect(f.value.bind(bot({browserExtensionBrowser:'edge'}),'thread')).rejects.toMatchObject({code:'browser_extension_setup_required'});
 });
-it('an unpinned chosen Edge route uses its sole explicitly identified Edge profile',async()=>{
- const f=await fixture(['p'],'edge');await expect(f.value.bind(bot({browserExtensionBrowser:'edge'}),'thread')).resolves.toMatchObject({profileId:'p'});
+// Flipped with UI-S1 (ASTRA q1026-browser-ui 41a74205ab H1): an unpinned route waits for the owner to authorize a profile, Edge included.
+it('UI-S2 an unpinned chosen Edge route never takes its sole Edge profile before the owner authorizes it',async()=>{
+ const f=await fixture(['p'],'edge');await expect(f.value.bind(bot({browserExtensionBrowser:'edge'}),'thread')).rejects.toMatchObject({code:'browser_extension_setup_required'});
+ await expect(f.value.bind(bot({browserExtensionBrowser:'edge',browserExtensionProfileId:'p'}),'thread')).resolves.toMatchObject({profileId:'p'});
 });
 
 async function consentFixture() {

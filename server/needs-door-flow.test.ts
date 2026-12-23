@@ -14,7 +14,7 @@ import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
@@ -59,8 +59,12 @@ async function makeBot(name: string, instanceId: string) {
 /** Send, wait for the one owed row, open it the way the door does, answer it from the card, and see it leave. */
 async function answerFromDoor(bot: Bot, text: string, answer: (card: any) => Record<string, unknown>) {
   expect((await request("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text })).status).toBe(202);
-  await expect.poll(async () => (await owedRows(bot.threadId)).length, { timeout: 25_000 }).toBe(1).catch((error) => { throw new Error(`${error}\nstderr: ${stderr.slice(-1500)}`); });
-  const [row] = await owedRows(bot.threadId);
+  const rows = await vi.waitUntil(async () => {
+    const pending = await owedRows(bot.threadId);
+    if (pending.length || !(await request("GET", `/api/bots/${bot.id}`)).body.bot.busy) return pending;
+  }, { timeout: 25_000 });
+  expect(rows, stderr.slice(-1500)).toHaveLength(1);
+  const [row] = rows;
   // The door's read of an opened row: the one message the row links to.
   const around = await request("GET", `/api/threads/${row.link.threadId}/messages?around=${row.link.messageId}&limit=1`);
   const card = (around.body.messages as any[]).find((message) => message.id === row.link.messageId)?.card;
@@ -98,6 +102,7 @@ describe.skipIf(process.platform === "win32")("the Needs you door answers from a
     writeFileSync(join(home, ".fuigo", "auth.json"), "{}");
     writeFileSync(join(home, ".murage", "config.json"), JSON.stringify({
       engineDiscovery: "explicit",
+      newBots: { permissionLevel: "ask" },
       instances: {
         fuigoApprove: { driver: "fuigoAgent", environment: { FAKE_ACP_MODE: "permission", FAKE_ACP_MCP_READY: "1", FAKE_ACP_PERMISSION_COMMAND: "printf 'door' >> notes/log.md" }, config: { cli: FAKE_ACP, fullAuto: false } },
         fuigoAsk: { driver: "fuigoAgent", environment: { FAKE_ACP_MODE: "fuigo-question", FAKE_ACP_MCP_READY: "1" }, config: { cli: FAKE_ACP, fullAuto: false } },

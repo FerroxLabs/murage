@@ -10,6 +10,8 @@ import { DATA_DIR } from "../../../config.ts";
 import { downgradeMemoryIndexFile, ensureAgeTables } from "../../age-index.ts";
 import { runBranchChangeSlice } from "../../branch-change.ts";
 import { dropEmptyCheckpointSchema, ensureCheckpointSchema } from "../../checkpoint-schema.ts";
+import { forgetPhraseStopped, setForgetStops } from "../../forget-one.ts";
+import { putOwed } from "../../forgotten-phrases.ts";
 import { IndexWalWriter, openIndexWal, runOpenRuleForDowngrade, WalStop } from "../../index-wal.ts";
 import { runIntegrityPassToEnd } from "../../integrity-pass.ts";
 import { beginIntegrityPass } from "../../integrity-state.ts";
@@ -20,6 +22,7 @@ import { LineageAllowance } from "../../lineage-allowance.ts";
 import { lineageBackfillSlice, lineageDowngradeSlice } from "../../lineage-backfill.ts";
 import { markOutcome } from "../../outcomes.ts";
 import { parkStuckJobsStep, resetParkSweep } from "../../park.ts";
+import { reconcileMemoryRoster } from "../../policy.ts";
 import { reconcileOutstandingChanges, recordAppliedChange, setProcedureLandingHost, type ProcedureLandingHost } from "../../procedure-landing.ts";
 import { durableIdentityStamp, identityRecomputeStats, recomputeIdentityOffThread, storeIdentityAllow } from "../../provenance-stamp.ts";
 import { ensureRecallViewSchema, RECALL_PENDING_OBJECTS } from "../../recall-view-schema.ts";
@@ -34,6 +37,7 @@ import { receipts, setupProofFixture } from "../../session-proof-fixture.ts";
 import { proveRetainedSession } from "../../session-proof.ts";
 import { createCountsBlock, readCountsBlock, startExactCounts } from "../../upgrade-counts.ts";
 import type { SiteDriver } from "../commit-site-harness.ts";
+import { FIXTURE_BOT, fixtureRoster, importNotebookText } from "../memv2-retention-fixture.ts";
 import { closeSealed, grantCharge, openTestIndex, testExitThrows } from "../open-index.ts";
 
 type Db = DatabaseSync;
@@ -58,6 +62,24 @@ const legacyFile = (dir: string) => {
 const change = { kind: "skill", artifactId: "skill-site", label: "Site skill", ownerId: "bot-site", threadId: "t-site", scopeId: "w-site-scope", bundleId: "b-site",
   baseRevision: "r1", beforeRevision: "r1", afterRevision: "r2", beforeSha256: "a".repeat(64), afterSha256: "b".repeat(64), receiptId: "rc-site", via: "suggestion" } as const;
 let proof: ReturnType<typeof setupProofFixture>;
+
+function setupNotebook(db: Db) {
+  reconcileMemoryRoster(fixtureRoster);
+  db.exec("UPDATE memory_meta SET mode='active'");
+  importNotebookText(["# Fernhill", "Keep this line"]);
+  setForgetStops({
+    bots: () => [FIXTURE_BOT], liveChats: () => [], ended: () => {},
+    stopBot: async () => ({ stopped: 0, unconfirmed: 0 }), released: async () => {},
+  });
+}
+
+// The phrase forget's log row (forget-one.ts reserveLog/releaseLog) is a transaction of its own, and its release commits after the awaited
+// disk scrub, a later turn, so it would run the wake a second time from database.ts. A log already owed (an earlier forget that ran short of
+// disk, a state the product keeps) leaves this entry neither reserving nor releasing it: the only marking commit left is the restore.ts site.
+function setupNotebookLogOwed(db: Db) {
+  setupNotebook(db);
+  if (!putOwed(db, "", "", 0)) throw new Error("setup: the forget log was not owed");
+}
 
 export const DRIVERS: Record<string, SiteDriver> = {
   "memory/age-index.ts ensureAgeTables#1": {
@@ -164,7 +186,7 @@ export const DRIVERS: Record<string, SiteDriver> = {
     commit: db => storeIdentityAllow(db, durableIdentityStamp(db)!, new Set(["src-site"])),
   },
   "memory/recall-view-schema.ts restoreDroppedPending#1": {
-    conn: "main",
+    conn: "main", sharedEnd: "write-tx.ts endWrite#2", rollbackSite: "write-tx.ts abortOuter#1",
     setup: dropPending,
     commit: db => ensureRecallViewSchema(db),
   },
@@ -186,6 +208,15 @@ export const DRIVERS: Record<string, SiteDriver> = {
     commit: db => captureSendReplayProof("t-site", [], new Map(), db),
     noMark: "a read-only snapshot transaction (BEGIN, reads, COMMIT): it writes no table",
   },
+  "memory/restore.ts forgetCopyLinesHolding#1": {
+    conn: "main", setup: setupNotebookLogOwed,
+    commit: () => forgetPhraseStopped(() => ({}), "owner", "Fernhill"),
+  },
+  "memory/restore.ts applyLineKeys#2": {
+    conn: "main", setup: setupNotebookLogOwed,
+    // The bot path skips the owner key transaction, so refused writes reach the line pass itself.
+    commit: () => forgetPhraseStopped(() => ({}), { botId: FIXTURE_BOT, threadId: "thread-a" }, "Fernhill"),
+  },
   "memory/restore.ts mergeDestinationMemoryDeletions#1": {
     conn: "own", why: "the merge opens its own DatabaseSync on <candidate>/messages.db (the restore candidate) and commits there",
     run: () => {
@@ -198,7 +229,10 @@ export const DRIVERS: Record<string, SiteDriver> = {
       try { return out.history === "destination-ledger-preserved" && merged.prepare("SELECT 1 AS x FROM memory_deny WHERE kind='thread' AND id='gone-thread'").get(); } finally { merged.close(); }
     },
   },
-  "memory/scope-insert.ts insertScope#1": { conn: "main", commit: db => insertScope(db, "w-site-scope", "workspace", "owner-scope") },
+  "memory/scope-insert.ts insertScope#1": {
+    conn: "main", sharedEnd: "write-tx.ts endWrite#2", rollbackSite: "write-tx.ts abortOuter#1",
+    commit: db => insertScope(db, "w-site-scope", "workspace", "owner-scope"),
+  },
   "memory/scrub-pass.ts walkSlice#1": { conn: "main", setup: db => db.exec(`UPDATE ${SCRUB_PASS_TABLE} SET phase='versions',cursor=0,finished_at=NULL WHERE id=1`), commit: db => stepScrubPass(db) },
   "memory/scrub-pass.ts finish#1": { conn: "main", setup: db => db.exec(`UPDATE ${SCRUB_PASS_TABLE} SET phase='settle',cursor=0,changed=0,finished_at=NULL WHERE id=1`), commit: db => stepScrubPass(db) },
   "memory/scrub-pass.ts stepScrubPass#1": { conn: "main", setup: db => db.exec(`DELETE FROM ${SCRUB_PASS_TABLE}`), commit: db => stepScrubPass(db) },

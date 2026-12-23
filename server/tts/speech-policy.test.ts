@@ -24,7 +24,8 @@ describe.each(adapters)("H-A1-2 actual %s adapter caller cancellation", (_name, 
     })); vi.stubGlobal("fetch", call);
     const control = new AbortController(), tracked: Promise<void>[] = [];
     const pending = synthesize({ signal: control.signal, attempts: 1, track: promise => tracked.push(promise) });
-    expect(call).toHaveBeenCalledOnce(); control.abort();
+    // the transport awaits the spend gate before its fetch (H221), so the fetch starts a tick later; it is still pending before headers
+    await vi.waitFor(() => expect(call).toHaveBeenCalledOnce()); control.abort();
     await expect(pending).rejects.toThrow(); await Promise.all(tracked);
     expect(signal?.aborted).toBe(true); expect(call).toHaveBeenCalledOnce();
   });
@@ -70,10 +71,10 @@ it.each([500, 502, 503, 429, 404, 403, 400, 402])("P-fallback Flux single-attemp
   await expect(flux("Safe words.", "marin", endpoint, true, call, 0, { attempts: 1 })).rejects.toThrow();
   expect(call).toHaveBeenCalledOnce();
 });
-it("P-fallback Flux single-attempt policy does not retry a network error and keeps call defaults", async () => {
+it.each([undefined, 1] as const)("P-fallback Flux does not replay a network failure with attempts=%s", async (attempts) => {
   const call = vi.fn(async () => { throw Error("fixture network failure"); });
-  await expect(flux("Safe words.", "marin", endpoint, true, call, 0, { attempts: 1 })).rejects.toThrow(); expect(call).toHaveBeenCalledOnce();
-  call.mockClear(); await expect(flux("Safe words.", "marin", endpoint, true, call, 0)).rejects.toThrow(); expect(call).toHaveBeenCalledTimes(2);
+  await expect(flux("Safe words.", "marin", endpoint, true, call, 0, { attempts })).rejects.toThrow("Couldn't reach Flux");
+  expect(call).toHaveBeenCalledOnce();
 });
 it("unread refusal bodies are cancelled and local ownership is released", async () => {
   const cancel = vi.fn(); const tracked: Promise<void>[] = [];
@@ -92,7 +93,7 @@ it("call synthesis carries its source cancellation to the actual provider and ca
   })); vi.stubGlobal("fetch", call);
   const control = new AbortController();
   const pending = speakStreamed({ tts: { provider: "flux" } } as any, "Safe words.", "eve", "flux", { signal: control.signal });
-  expect(call).toHaveBeenCalledOnce(); control.abort();
+  await vi.waitFor(() => expect(call).toHaveBeenCalledOnce()); control.abort(); // a tick later: the spend gate is awaited first (H221)
   await expect(pending).rejects.toThrow(); expect(signal?.aborted).toBe(true); expect(call).toHaveBeenCalledOnce();
   useVoiceRoutes({ speech: () => [], describe: () => ({ host: null, lookup: null, speech: null, transcribe: null }) });
 });

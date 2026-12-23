@@ -8,13 +8,24 @@ import { START_REQUEUE } from "./steer-queue.ts";
 
 const MAX_TURNS = 1_000;
 
-export class AskTurnDevices {
-  private readonly byGeneration = new Map<string, { threadId: string; deviceId: string }>();
+/** q1026-phoneprovenance (ASTRA :44634): the one send a send row's mark was made for: its thread and its queue id (a UUID minted once per
+ *  send, never reused). A seq is not one: SQLite hands the seq of a deleted newest row to the next send, in any thread (send-store.ts sendHoldKey). */
+export type SendOwner = { threadId: string; send: string };
 
-  /** Record the phone whose ask started this turn (its generation). */
-  set(generation: string, threadId: string, deviceId: string): void {
-    if (this.byGeneration.size >= MAX_TURNS) this.byGeneration.delete(this.byGeneration.keys().next().value!);
-    this.byGeneration.set(generation, { threadId, deviceId });
+export class AskTurnDevices {
+  private readonly byGeneration = new Map<string, { threadId: string; deviceId?: string; app: boolean; unknown?: true; send?: string }>();
+
+  /** Record the phone whose ask started this turn (its generation). `app`: the door named it the phone app, not a browser (q1026-askphone).
+   *  `send`: a send row's mark names the send it was made for (SendOwner). */
+  set(generation: string, threadId: string, deviceId: string, app = false, send?: string): void {
+    if (this.byGeneration.size >= MAX_TURNS) this.forgetOldest();
+    this.byGeneration.set(generation, { threadId, deviceId, app, ...(send === undefined ? {} : { send }) });
+  }
+
+  /** The entry under `key`; given an owner, only when it was made for that send: a mark left by an earlier send under a reused seq is none. */
+  private entry(key: string, owner?: SendOwner) {
+    const found = this.byGeneration.get(key);
+    return found && (owner === undefined || (found.threadId === owner.threadId && found.send === owner.send)) ? found : undefined;
   }
 
   /** Taken by that turn's own end (done, failed or stopped); a second take finds nothing. */
@@ -23,6 +34,37 @@ export class AskTurnDevices {
     this.byGeneration.delete(generation);
     return found?.deviceId;
   }
+
+  /** Read without taking: a phone send's row (by seq) keeps its device for a start that is refused and drained again. */
+  peek(key: string, owner?: SendOwner): string | undefined { return this.entry(key, owner)?.deviceId; }
+
+  /** True when the door named the device the phone app (q1026-askphone): it is a phone even with its phone tools switched off. */
+  isApp(key: string, owner?: SendOwner): boolean { return this.entry(key, owner)?.app === true; }
+
+  /** q1026-askphone: this turn's asker cannot be known (its lines name more than one device, or one was sent before this start of the
+   *  server and its device was not kept): it runs no phone tool at all. The device its done push goes to, if any, is kept. */
+  unknownAsker(generation: string, threadId: string, send?: string): void {
+    // a send row's mark left by another send under the same seq is replaced, never marked (q1026-phoneprovenance)
+    const found = this.entry(generation, send === undefined ? undefined : { threadId, send });
+    if (found) found.unknown = true;
+    else {
+      if (!this.byGeneration.has(generation) && this.byGeneration.size >= MAX_TURNS) this.forgetOldest();
+      this.byGeneration.set(generation, { threadId, app: false, unknown: true, ...(send === undefined ? {} : { send }) });
+    }
+  }
+
+  isUnknown(key: string, owner?: SendOwner): boolean { return this.entry(key, owner)?.unknown === true; }
+
+  /** q1026-askphone (Astra r18 pass 2 High): the highest send row seq whose mark was forgotten to keep the bound. A row at or before it
+   *  may have lost its device or unknown mark while this run went on, as a row from before the start of the server has. */
+  private forgottenThrough = -1;
+  private forgetOldest(): void {
+    const key = this.byGeneration.keys().next().value!;
+    this.byGeneration.delete(key);
+    const seq = Number(key);
+    if (Number.isSafeInteger(seq) && seq > this.forgottenThrough) this.forgottenThrough = seq;
+  }
+  mayHaveForgotten(key: string): boolean { const seq = Number(key); return Number.isSafeInteger(seq) && seq <= this.forgottenThrough; }
 
   /** A turn that never started is forgotten. */
   drop(generation: string): void { this.byGeneration.delete(generation); }

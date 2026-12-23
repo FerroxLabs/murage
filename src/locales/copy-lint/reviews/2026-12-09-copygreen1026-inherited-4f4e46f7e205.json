@@ -1,0 +1,1015 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "copygreen1026-copyrev",
+    "account": "claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 inherited pending strings and the q1026-copyfix fr informal fix (ledger H81; not their author)"
+  },
+  "author": "1.0.26 train string lanes (T12 approve review, rings, memhonest and suitefix-a, q1025-forgetblank, workspace strip, tts)",
+  "date": "2026-12-09",
+  "base": "4603e1e693",
+  "scope": "ledger H81: the 200 inherited pending strings on dev/1026-int-r57 (25 keys x 8 languages) with no review entry",
+  "strings": {
+    "en:tts.unsupportedLanguage": {
+      "text": "Speech does not support that language.",
+      "en": "Speech does not support that language.",
+      "verdict": "fail",
+      "note": "'Speech' is not a feature name used anywhere else in the pack, and 'that language' points at nothing in a standalone error. This is the read-aloud (TTS) refusal from /api/tts/speak. Suggest 'Read aloud is not available in this language.' (the translations already read it as read-aloud)."
+    },
+    "en:updates.early.title": {
+      "text": "Get updates early",
+      "en": "Get updates early",
+      "verdict": "pass"
+    },
+    "en:updates.early.note": {
+      "text": "Get new versions a day before everyone else. Murage doesn't track who turns this on.",
+      "en": "Get new versions a day before everyone else. Murage doesn't track who turns this on.",
+      "verdict": "pass"
+    },
+    "en:updates.early.saveError": {
+      "text": "Couldn't save this setting. Try again.",
+      "en": "Couldn't save this setting. Try again.",
+      "verdict": "pass"
+    },
+    "en:memoryReview.forgetNote": {
+      "text": "Forget removes this saved memory, and your bots stop recalling it at once. It does not change your chats or anything a bot wrote in its own notebook. To remove those, delete the chat or ask the bot to remove the line from its notebook.",
+      "en": "Forget removes this saved memory, and your bots stop recalling it at once. It does not change your chats or anything a bot wrote in its own notebook. To remove those, delete the chat or ask the bot to remove the line from its notebook.",
+      "verdict": "pass"
+    },
+    "en:memoryLearning.semantic.recallEmpty": {
+      "text": "The last recall could not read memory, so the bot got nothing from it.",
+      "en": "The last recall could not read memory, so the bot got nothing from it.",
+      "verdict": "pass"
+    },
+    "en:memoryLearning.semantic.recallKeyword": {
+      "text": "Smart search did not answer the last recall, so it used keywords only.",
+      "en": "Smart search did not answer the last recall, so it used keywords only.",
+      "verdict": "pass"
+    },
+    "en:memorySettings.backlogWaiting": {
+      "text": "{count} waiting to be processed.",
+      "en": "{count} waiting to be processed.",
+      "verdict": "fail",
+      "note": "No noun: the sentence is appended to the memory status line, so it does not say what is waiting. Suggest '{count} items waiting to be processed.' and refresh the translations."
+    },
+    "en:cloudConnect.notConnected": {
+      "text": "Your Cloud home is not connected yet.",
+      "en": "Your Cloud home is not connected yet.",
+      "verdict": "pass"
+    },
+    "en:cloudConnect.connect": {
+      "text": "Connect",
+      "en": "Connect",
+      "verdict": "pass"
+    },
+    "en:learnAboutMe.forgotten": {
+      "text": "Forgotten.",
+      "en": "Forgotten.",
+      "verdict": "pass"
+    },
+    "en:approveAll.review.title.one": {
+      "text": "Review {n} approval",
+      "en": "Review {n} approval",
+      "verdict": "pass"
+    },
+    "en:approveAll.review.title.other": {
+      "text": "Review {n} approvals",
+      "en": "Review {n} approvals",
+      "verdict": "pass"
+    },
+    "en:approveAll.review.gone": {
+      "text": "Not on this list now",
+      "en": "Not on this list now",
+      "verdict": "pass"
+    },
+    "en:approveAll.review.new": {
+      "text": "New",
+      "en": "New",
+      "verdict": "pass"
+    },
+    "en:approveAll.review.expired": {
+      "text": "This list is out of date. Nothing was approved.",
+      "en": "This list is out of date. Nothing was approved.",
+      "verdict": "pass"
+    },
+    "en:approveAll.review.refresh": {
+      "text": "Refresh list",
+      "en": "Refresh list",
+      "verdict": "pass"
+    },
+    "en:approveAll.review.refreshing": {
+      "text": "Refreshing the list…",
+      "en": "Refreshing the list…",
+      "verdict": "pass"
+    },
+    "en:approveAll.review.unconfirmed": {
+      "text": "Murage could not confirm the result. Approved cards leave the list.",
+      "en": "Murage could not confirm the result. Approved cards leave the list.",
+      "verdict": "pass"
+    },
+    "en:approveAll.review.result.approved": {
+      "text": "Approved",
+      "en": "Approved",
+      "verdict": "pass"
+    },
+    "en:approveAll.review.result.stopped": {
+      "text": "Stopped waiting",
+      "en": "Stopped waiting",
+      "verdict": "pass"
+    },
+    "en:approveAll.review.result.changed": {
+      "text": "Changed since you reviewed it. Still waiting.",
+      "en": "Changed since you reviewed it. Still waiting.",
+      "verdict": "pass"
+    },
+    "en:approveAll.review.result.still": {
+      "text": "Still waiting: {why}",
+      "en": "Still waiting: {why}",
+      "verdict": "pass"
+    },
+    "en:approveAll.review.result.batchChanged": {
+      "text": "Not approved: Approve all stopped at a card that changed",
+      "en": "Not approved: Approve all stopped at a card that changed",
+      "verdict": "pass"
+    },
+    "en:approveAll.review.result.waiting": {
+      "text": "Still waiting",
+      "en": "Still waiting",
+      "verdict": "pass"
+    },
+    "de:tts.unsupportedLanguage": {
+      "text": "Diese Sprache wird für Sprachausgabe nicht unterstützt.",
+      "en": "Speech does not support that language.",
+      "verdict": "pass"
+    },
+    "de:updates.early.title": {
+      "text": "Updates früher erhalten",
+      "en": "Get updates early",
+      "verdict": "pass"
+    },
+    "de:updates.early.note": {
+      "text": "Neue Versionen einen Tag vor allen anderen erhalten. Murage verfolgt nicht, wer das einschaltet.",
+      "en": "Get new versions a day before everyone else. Murage doesn't track who turns this on.",
+      "verdict": "pass"
+    },
+    "de:updates.early.saveError": {
+      "text": "Diese Einstellung konnte nicht gespeichert werden. Versuche es noch einmal.",
+      "en": "Couldn't save this setting. Try again.",
+      "verdict": "pass"
+    },
+    "de:memoryReview.forgetNote": {
+      "text": "Vergessen entfernt diese gespeicherte Erinnerung, und deine Bots rufen sie sofort nicht mehr ab. Deine Chats und alles, was ein Bot in sein eigenes Notizbuch geschrieben hat, bleiben unverändert. Um das zu entfernen, lösche den Chat oder bitte den Bot, die Zeile aus seinem Notizbuch zu entfernen.",
+      "en": "Forget removes this saved memory, and your bots stop recalling it at once. It does not change your chats or anything a bot wrote in its own notebook. To remove those, delete the chat or ask the bot to remove the line from its notebook.",
+      "verdict": "pass"
+    },
+    "de:memoryLearning.semantic.recallEmpty": {
+      "text": "Der letzte Abruf konnte das Gedächtnis nicht lesen, daher hat der Bot nichts daraus erhalten.",
+      "en": "The last recall could not read memory, so the bot got nothing from it.",
+      "verdict": "pass"
+    },
+    "de:memoryLearning.semantic.recallKeyword": {
+      "text": "Die intelligente Suche hat beim letzten Abruf nicht geantwortet, daher wurden nur Stichwörter verwendet.",
+      "en": "Smart search did not answer the last recall, so it used keywords only.",
+      "verdict": "pass"
+    },
+    "de:memorySettings.backlogWaiting": {
+      "text": "{count} warten auf die Verarbeitung.",
+      "en": "{count} waiting to be processed.",
+      "verdict": "fail",
+      "note": "Verb agreement breaks at count 1 ('1 warten auf die Verarbeitung') and the key has no plural forms. Suggest a count-neutral form, e.g. 'Warten auf Verarbeitung: {count}.', or a noun with .one/.other forms."
+    },
+    "de:cloudConnect.notConnected": {
+      "text": "Dein Cloud-Home ist noch nicht verbunden.",
+      "en": "Your Cloud home is not connected yet.",
+      "verdict": "pass"
+    },
+    "de:cloudConnect.connect": {
+      "text": "Verbinden",
+      "en": "Connect",
+      "verdict": "pass"
+    },
+    "de:learnAboutMe.forgotten": {
+      "text": "Vergessen.",
+      "en": "Forgotten.",
+      "verdict": "pass"
+    },
+    "de:approveAll.review.title.one": {
+      "text": "{n} Anfrage prüfen",
+      "en": "Review {n} approval",
+      "verdict": "pass"
+    },
+    "de:approveAll.review.title.other": {
+      "text": "{n} Anfragen prüfen",
+      "en": "Review {n} approvals",
+      "verdict": "pass"
+    },
+    "de:approveAll.review.gone": {
+      "text": "Nicht mehr auf dieser Liste",
+      "en": "Not on this list now",
+      "verdict": "pass"
+    },
+    "de:approveAll.review.new": {
+      "text": "Neu",
+      "en": "New",
+      "verdict": "pass"
+    },
+    "de:approveAll.review.expired": {
+      "text": "Diese Liste ist veraltet. Nichts wurde erlaubt.",
+      "en": "This list is out of date. Nothing was approved.",
+      "verdict": "pass"
+    },
+    "de:approveAll.review.refresh": {
+      "text": "Liste neu laden",
+      "en": "Refresh list",
+      "verdict": "pass"
+    },
+    "de:approveAll.review.refreshing": {
+      "text": "Liste wird neu geladen…",
+      "en": "Refreshing the list…",
+      "verdict": "pass"
+    },
+    "de:approveAll.review.unconfirmed": {
+      "text": "Murage konnte das Ergebnis nicht bestätigen. Erlaubte Karten verschwinden aus der Liste.",
+      "en": "Murage could not confirm the result. Approved cards leave the list.",
+      "verdict": "pass"
+    },
+    "de:approveAll.review.result.approved": {
+      "text": "Erlaubt",
+      "en": "Approved",
+      "verdict": "pass"
+    },
+    "de:approveAll.review.result.stopped": {
+      "text": "Wartet nicht mehr",
+      "en": "Stopped waiting",
+      "verdict": "pass"
+    },
+    "de:approveAll.review.result.changed": {
+      "text": "Seit deiner Prüfung geändert. Wartet noch.",
+      "en": "Changed since you reviewed it. Still waiting.",
+      "verdict": "pass"
+    },
+    "de:approveAll.review.result.still": {
+      "text": "Wartet noch: {why}",
+      "en": "Still waiting: {why}",
+      "verdict": "pass"
+    },
+    "de:approveAll.review.result.batchChanged": {
+      "text": "Nicht erlaubt: Alle erlauben hat bei einer geänderten Karte angehalten",
+      "en": "Not approved: Approve all stopped at a card that changed",
+      "verdict": "pass"
+    },
+    "de:approveAll.review.result.waiting": {
+      "text": "Wartet noch",
+      "en": "Still waiting",
+      "verdict": "pass"
+    },
+    "es:tts.unsupportedLanguage": {
+      "text": "La lectura en voz alta no admite ese idioma.",
+      "en": "Speech does not support that language.",
+      "verdict": "pass"
+    },
+    "es:updates.early.title": {
+      "text": "Recibir actualizaciones antes",
+      "en": "Get updates early",
+      "verdict": "pass"
+    },
+    "es:updates.early.note": {
+      "text": "Recibe las versiones nuevas un día antes que los demás. Murage no registra quién activa esto.",
+      "en": "Get new versions a day before everyone else. Murage doesn't track who turns this on.",
+      "verdict": "pass"
+    },
+    "es:updates.early.saveError": {
+      "text": "No se pudo guardar este ajuste. Inténtalo de nuevo.",
+      "en": "Couldn't save this setting. Try again.",
+      "verdict": "pass"
+    },
+    "es:memoryReview.forgetNote": {
+      "text": "Olvidar elimina esta memoria guardada y tus bots dejan de recordarla al instante. No cambia tus chats ni nada que un bot haya escrito en su propio cuaderno. Para eliminarlo, borra el chat o pide al bot que quite la línea de su cuaderno.",
+      "en": "Forget removes this saved memory, and your bots stop recalling it at once. It does not change your chats or anything a bot wrote in its own notebook. To remove those, delete the chat or ask the bot to remove the line from its notebook.",
+      "verdict": "pass"
+    },
+    "es:memoryLearning.semantic.recallEmpty": {
+      "text": "La última recuperación no pudo leer la memoria, así que el bot no recibió nada de ella.",
+      "en": "The last recall could not read memory, so the bot got nothing from it.",
+      "verdict": "pass"
+    },
+    "es:memoryLearning.semantic.recallKeyword": {
+      "text": "La búsqueda inteligente no respondió en la última recuperación, así que solo se usaron palabras clave.",
+      "en": "Smart search did not answer the last recall, so it used keywords only.",
+      "verdict": "pass"
+    },
+    "es:memorySettings.backlogWaiting": {
+      "text": "{count} en espera de procesarse.",
+      "en": "{count} waiting to be processed.",
+      "verdict": "pass"
+    },
+    "es:cloudConnect.notConnected": {
+      "text": "Tu hogar en la nube aún no está conectado.",
+      "en": "Your Cloud home is not connected yet.",
+      "verdict": "fail",
+      "note": "Terminology: the other es Cloud home strings say 'hogar en Cloud' (Cloud is the product name), so 'hogar en la nube' breaks the pattern. Suggest 'Tu hogar en Cloud aún no está conectado.'"
+    },
+    "es:cloudConnect.connect": {
+      "text": "Conectar",
+      "en": "Connect",
+      "verdict": "pass"
+    },
+    "es:learnAboutMe.forgotten": {
+      "text": "Olvidada.",
+      "en": "Forgotten.",
+      "verdict": "pass"
+    },
+    "es:approveAll.review.title.one": {
+      "text": "Revisar {n} solicitud",
+      "en": "Review {n} approval",
+      "verdict": "pass"
+    },
+    "es:approveAll.review.title.other": {
+      "text": "Revisar {n} solicitudes",
+      "en": "Review {n} approvals",
+      "verdict": "pass"
+    },
+    "es:approveAll.review.gone": {
+      "text": "Ya no está en esta lista",
+      "en": "Not on this list now",
+      "verdict": "pass"
+    },
+    "es:approveAll.review.new": {
+      "text": "Nueva",
+      "en": "New",
+      "verdict": "pass"
+    },
+    "es:approveAll.review.expired": {
+      "text": "Esta lista está desactualizada. No se aprobó nada.",
+      "en": "This list is out of date. Nothing was approved.",
+      "verdict": "pass"
+    },
+    "es:approveAll.review.refresh": {
+      "text": "Actualizar lista",
+      "en": "Refresh list",
+      "verdict": "pass"
+    },
+    "es:approveAll.review.refreshing": {
+      "text": "Actualizando la lista…",
+      "en": "Refreshing the list…",
+      "verdict": "pass"
+    },
+    "es:approveAll.review.unconfirmed": {
+      "text": "Murage no pudo confirmar el resultado. Las tarjetas aprobadas salen de la lista.",
+      "en": "Murage could not confirm the result. Approved cards leave the list.",
+      "verdict": "pass"
+    },
+    "es:approveAll.review.result.approved": {
+      "text": "Aprobada",
+      "en": "Approved",
+      "verdict": "pass"
+    },
+    "es:approveAll.review.result.stopped": {
+      "text": "Ya no espera",
+      "en": "Stopped waiting",
+      "verdict": "pass"
+    },
+    "es:approveAll.review.result.changed": {
+      "text": "Cambió desde que la revisaste. Sigue esperando.",
+      "en": "Changed since you reviewed it. Still waiting.",
+      "verdict": "pass"
+    },
+    "es:approveAll.review.result.still": {
+      "text": "Sigue esperando: {why}",
+      "en": "Still waiting: {why}",
+      "verdict": "pass"
+    },
+    "es:approveAll.review.result.batchChanged": {
+      "text": "No aprobada: Aprobar todo se detuvo en una tarjeta que cambió",
+      "en": "Not approved: Approve all stopped at a card that changed",
+      "verdict": "pass"
+    },
+    "es:approveAll.review.result.waiting": {
+      "text": "Sigue esperando",
+      "en": "Still waiting",
+      "verdict": "pass"
+    },
+    "fr:tts.unsupportedLanguage": {
+      "text": "Cette langue n’est pas prise en charge pour la voix.",
+      "en": "Speech does not support that language.",
+      "verdict": "pass"
+    },
+    "fr:updates.early.title": {
+      "text": "Recevoir les mises à jour en avance",
+      "en": "Get updates early",
+      "verdict": "pass"
+    },
+    "fr:updates.early.note": {
+      "text": "Reçois les nouvelles versions un jour avant tout le monde. Murage ne suit pas qui active cette option.",
+      "en": "Get new versions a day before everyone else. Murage doesn't track who turns this on.",
+      "verdict": "pass"
+    },
+    "fr:updates.early.saveError": {
+      "text": "Impossible d'enregistrer ce réglage. Réessaie.",
+      "en": "Couldn't save this setting. Try again.",
+      "verdict": "pass"
+    },
+    "fr:memoryReview.forgetNote": {
+      "text": "Oublier supprime ce souvenir enregistré, et tes bots cessent aussitôt de s’en servir. Cela ne modifie ni tes discussions ni ce qu’un bot a écrit dans son propre carnet. Pour les retirer, supprime la discussion ou demande au bot de retirer la ligne de son carnet.",
+      "en": "Forget removes this saved memory, and your bots stop recalling it at once. It does not change your chats or anything a bot wrote in its own notebook. To remove those, delete the chat or ask the bot to remove the line from its notebook.",
+      "verdict": "pass"
+    },
+    "fr:memoryLearning.semantic.recallEmpty": {
+      "text": "Le dernier rappel n’a pas pu lire la mémoire, le bot n’en a donc rien reçu.",
+      "en": "The last recall could not read memory, so the bot got nothing from it.",
+      "verdict": "pass"
+    },
+    "fr:memoryLearning.semantic.recallKeyword": {
+      "text": "La recherche intelligente n’a pas répondu au dernier rappel, qui a donc utilisé uniquement des mots-clés.",
+      "en": "Smart search did not answer the last recall, so it used keywords only.",
+      "verdict": "pass"
+    },
+    "fr:memorySettings.backlogWaiting": {
+      "text": "{count} en attente de traitement.",
+      "en": "{count} waiting to be processed.",
+      "verdict": "pass"
+    },
+    "fr:cloudConnect.notConnected": {
+      "text": "Ton foyer Cloud n'est pas encore connecté.",
+      "en": "Your Cloud home is not connected yet.",
+      "verdict": "pass"
+    },
+    "fr:cloudConnect.connect": {
+      "text": "Connecter",
+      "en": "Connect",
+      "verdict": "pass"
+    },
+    "fr:learnAboutMe.forgotten": {
+      "text": "Oublié.",
+      "en": "Forgotten.",
+      "verdict": "pass"
+    },
+    "fr:approveAll.review.title.one": {
+      "text": "Vérifier {n} demande",
+      "en": "Review {n} approval",
+      "verdict": "pass"
+    },
+    "fr:approveAll.review.title.other": {
+      "text": "Vérifier {n} demandes",
+      "en": "Review {n} approvals",
+      "verdict": "pass"
+    },
+    "fr:approveAll.review.gone": {
+      "text": "N'est plus dans cette liste",
+      "en": "Not on this list now",
+      "verdict": "pass"
+    },
+    "fr:approveAll.review.new": {
+      "text": "Nouvelle",
+      "en": "New",
+      "verdict": "pass"
+    },
+    "fr:approveAll.review.expired": {
+      "text": "Cette liste est périmée. Rien n'a été approuvé.",
+      "en": "This list is out of date. Nothing was approved.",
+      "verdict": "pass"
+    },
+    "fr:approveAll.review.refresh": {
+      "text": "Actualiser la liste",
+      "en": "Refresh list",
+      "verdict": "pass"
+    },
+    "fr:approveAll.review.refreshing": {
+      "text": "Actualisation de la liste…",
+      "en": "Refreshing the list…",
+      "verdict": "pass"
+    },
+    "fr:approveAll.review.unconfirmed": {
+      "text": "Murage n'a pas pu confirmer le résultat. Les cartes approuvées quittent la liste.",
+      "en": "Murage could not confirm the result. Approved cards leave the list.",
+      "verdict": "pass"
+    },
+    "fr:approveAll.review.result.approved": {
+      "text": "Approuvée",
+      "en": "Approved",
+      "verdict": "pass"
+    },
+    "fr:approveAll.review.result.stopped": {
+      "text": "N'attend plus",
+      "en": "Stopped waiting",
+      "verdict": "pass"
+    },
+    "fr:approveAll.review.result.changed": {
+      "text": "A changé depuis ta vérification. Attend toujours.",
+      "en": "Changed since you reviewed it. Still waiting.",
+      "verdict": "pass"
+    },
+    "fr:approveAll.review.result.still": {
+      "text": "Attend toujours : {why}",
+      "en": "Still waiting: {why}",
+      "verdict": "pass"
+    },
+    "fr:approveAll.review.result.batchChanged": {
+      "text": "Non approuvée : Tout approuver s'est arrêté à une carte qui a changé",
+      "en": "Not approved: Approve all stopped at a card that changed",
+      "verdict": "pass"
+    },
+    "fr:approveAll.review.result.waiting": {
+      "text": "Attend toujours",
+      "en": "Still waiting",
+      "verdict": "pass"
+    },
+    "hi:tts.unsupportedLanguage": {
+      "text": "इस भाषा में बोलने की सुविधा उपलब्ध नहीं है।",
+      "en": "Speech does not support that language.",
+      "verdict": "pass"
+    },
+    "hi:updates.early.title": {
+      "text": "अपडेट जल्दी पाएँ",
+      "en": "Get updates early",
+      "verdict": "pass"
+    },
+    "hi:updates.early.note": {
+      "text": "नए संस्करण बाकी सबसे एक दिन पहले पाएँ। Murage यह ट्रैक नहीं करता कि इसे किसने चालू किया।",
+      "en": "Get new versions a day before everyone else. Murage doesn't track who turns this on.",
+      "verdict": "pass"
+    },
+    "hi:updates.early.saveError": {
+      "text": "यह सेटिंग सहेजी नहीं जा सकी। फिर से कोशिश करें।",
+      "en": "Couldn't save this setting. Try again.",
+      "verdict": "pass"
+    },
+    "hi:memoryReview.forgetNote": {
+      "text": "भुलाने से यह सहेजी गई याद हट जाती है, और आपके बॉट तुरंत इसे याद करना बंद कर देते हैं। इससे आपकी चैट या किसी बॉट की अपनी नोटबुक में लिखी बातें नहीं बदलतीं। उन्हें हटाने के लिए चैट मिटाएँ या बॉट से उसकी नोटबुक से वह पंक्ति हटाने को कहें।",
+      "en": "Forget removes this saved memory, and your bots stop recalling it at once. It does not change your chats or anything a bot wrote in its own notebook. To remove those, delete the chat or ask the bot to remove the line from its notebook.",
+      "verdict": "pass"
+    },
+    "hi:memoryLearning.semantic.recallEmpty": {
+      "text": "पिछली बार याद खोजते समय मेमोरी पढ़ी नहीं जा सकी, इसलिए बॉट को उससे कुछ नहीं मिला।",
+      "en": "The last recall could not read memory, so the bot got nothing from it.",
+      "verdict": "pass"
+    },
+    "hi:memoryLearning.semantic.recallKeyword": {
+      "text": "पिछली बार याद खोजते समय स्मार्ट खोज ने जवाब नहीं दिया, इसलिए केवल कीवर्ड का उपयोग हुआ।",
+      "en": "Smart search did not answer the last recall, so it used keywords only.",
+      "verdict": "pass"
+    },
+    "hi:memorySettings.backlogWaiting": {
+      "text": "{count} प्रोसेस होने की प्रतीक्षा में।",
+      "en": "{count} waiting to be processed.",
+      "verdict": "pass"
+    },
+    "hi:cloudConnect.notConnected": {
+      "text": "आपका Cloud होम अभी कनेक्ट नहीं है।",
+      "en": "Your Cloud home is not connected yet.",
+      "verdict": "pass"
+    },
+    "hi:learnAboutMe.forgotten": {
+      "text": "भुला दिया गया।",
+      "en": "Forgotten.",
+      "verdict": "pass"
+    },
+    "hi:approveAll.review.title.one": {
+      "text": "{n} अनुरोध की समीक्षा करें",
+      "en": "Review {n} approval",
+      "verdict": "pass"
+    },
+    "hi:approveAll.review.title.other": {
+      "text": "{n} अनुरोधों की समीक्षा करें",
+      "en": "Review {n} approvals",
+      "verdict": "pass"
+    },
+    "hi:approveAll.review.gone": {
+      "text": "अब इस सूची में नहीं है",
+      "en": "Not on this list now",
+      "verdict": "pass"
+    },
+    "hi:approveAll.review.new": {
+      "text": "नया",
+      "en": "New",
+      "verdict": "pass"
+    },
+    "hi:approveAll.review.expired": {
+      "text": "यह सूची पुरानी हो चुकी है। कुछ भी मंज़ूर नहीं हुआ।",
+      "en": "This list is out of date. Nothing was approved.",
+      "verdict": "pass"
+    },
+    "hi:approveAll.review.refresh": {
+      "text": "सूची ताज़ा करें",
+      "en": "Refresh list",
+      "verdict": "pass"
+    },
+    "hi:approveAll.review.refreshing": {
+      "text": "सूची ताज़ा हो रही है…",
+      "en": "Refreshing the list…",
+      "verdict": "pass"
+    },
+    "hi:approveAll.review.unconfirmed": {
+      "text": "Murage नतीजे की पुष्टि नहीं कर सका। मंज़ूर किए गए कार्ड सूची से हट जाते हैं।",
+      "en": "Murage could not confirm the result. Approved cards leave the list.",
+      "verdict": "pass"
+    },
+    "hi:approveAll.review.result.approved": {
+      "text": "मंज़ूर",
+      "en": "Approved",
+      "verdict": "pass"
+    },
+    "hi:approveAll.review.result.stopped": {
+      "text": "अब इंतज़ार नहीं कर रहा",
+      "en": "Stopped waiting",
+      "verdict": "pass"
+    },
+    "hi:approveAll.review.result.changed": {
+      "text": "आपकी समीक्षा के बाद बदल गया। अब भी इंतज़ार में है।",
+      "en": "Changed since you reviewed it. Still waiting.",
+      "verdict": "pass"
+    },
+    "hi:approveAll.review.result.still": {
+      "text": "अब भी इंतज़ार में: {why}",
+      "en": "Still waiting: {why}",
+      "verdict": "pass"
+    },
+    "hi:approveAll.review.result.batchChanged": {
+      "text": "मंज़ूर नहीं हुआ: सभी को मंज़ूरी एक बदले हुए कार्ड पर रुक गई",
+      "en": "Not approved: Approve all stopped at a card that changed",
+      "verdict": "pass"
+    },
+    "hi:approveAll.review.result.waiting": {
+      "text": "अब भी इंतज़ार में",
+      "en": "Still waiting",
+      "verdict": "pass"
+    },
+    "ja:tts.unsupportedLanguage": {
+      "text": "この言語の読み上げには対応していません。",
+      "en": "Speech does not support that language.",
+      "verdict": "pass"
+    },
+    "ja:updates.early.title": {
+      "text": "アップデートを早めに受け取る",
+      "en": "Get updates early",
+      "verdict": "pass"
+    },
+    "ja:updates.early.note": {
+      "text": "新しいバージョンを他の人より1日早く受け取ります。Murage は誰がこれをオンにしたかを記録しません。",
+      "en": "Get new versions a day before everyone else. Murage doesn't track who turns this on.",
+      "verdict": "pass"
+    },
+    "ja:updates.early.saveError": {
+      "text": "この設定を保存できませんでした。もう一度お試しください。",
+      "en": "Couldn't save this setting. Try again.",
+      "verdict": "pass"
+    },
+    "ja:memoryReview.forgetNote": {
+      "text": "消去すると、この保存されたメモリが削除され、ボットはすぐにそれを思い出さなくなります。チャットや、ボットが自分のノートブックに書いた内容は変わりません。それらを消すには、チャットを削除するか、ボットにノートブックからその行を消すよう頼んでください。",
+      "en": "Forget removes this saved memory, and your bots stop recalling it at once. It does not change your chats or anything a bot wrote in its own notebook. To remove those, delete the chat or ask the bot to remove the line from its notebook.",
+      "verdict": "pass"
+    },
+    "ja:memoryLearning.semantic.recallEmpty": {
+      "text": "前回の記憶の呼び出しではメモリを読み取れなかったため、ボットには何も渡されませんでした。",
+      "en": "The last recall could not read memory, so the bot got nothing from it.",
+      "verdict": "pass"
+    },
+    "ja:memoryLearning.semantic.recallKeyword": {
+      "text": "前回の記憶の呼び出しではスマート検索が応答しなかったため、キーワードのみを使いました。",
+      "en": "Smart search did not answer the last recall, so it used keywords only.",
+      "verdict": "pass"
+    },
+    "ja:memorySettings.backlogWaiting": {
+      "text": "{count} 件が処理待ちです。",
+      "en": "{count} waiting to be processed.",
+      "verdict": "pass"
+    },
+    "ja:cloudConnect.notConnected": {
+      "text": "Cloud ホームはまだ接続されていません。",
+      "en": "Your Cloud home is not connected yet.",
+      "verdict": "pass"
+    },
+    "ja:cloudConnect.connect": {
+      "text": "接続",
+      "en": "Connect",
+      "verdict": "pass"
+    },
+    "ja:learnAboutMe.forgotten": {
+      "text": "削除しました。",
+      "en": "Forgotten.",
+      "verdict": "pass"
+    },
+    "ja:approveAll.review.title.one": {
+      "text": "{n}件のリクエストを確認",
+      "en": "Review {n} approval",
+      "verdict": "pass"
+    },
+    "ja:approveAll.review.title.other": {
+      "text": "{n}件のリクエストを確認",
+      "en": "Review {n} approvals",
+      "verdict": "pass"
+    },
+    "ja:approveAll.review.gone": {
+      "text": "このリストにはもうありません",
+      "en": "Not on this list now",
+      "verdict": "pass"
+    },
+    "ja:approveAll.review.new": {
+      "text": "新着",
+      "en": "New",
+      "verdict": "pass"
+    },
+    "ja:approveAll.review.expired": {
+      "text": "このリストは古くなっています。何も承認されていません。",
+      "en": "This list is out of date. Nothing was approved.",
+      "verdict": "pass"
+    },
+    "ja:approveAll.review.refresh": {
+      "text": "リストを更新",
+      "en": "Refresh list",
+      "verdict": "pass"
+    },
+    "ja:approveAll.review.refreshing": {
+      "text": "リストを更新しています…",
+      "en": "Refreshing the list…",
+      "verdict": "pass"
+    },
+    "ja:approveAll.review.unconfirmed": {
+      "text": "Murageは結果を確認できませんでした。承認されたカードはリストから消えます。",
+      "en": "Murage could not confirm the result. Approved cards leave the list.",
+      "verdict": "pass"
+    },
+    "ja:approveAll.review.result.approved": {
+      "text": "承認しました",
+      "en": "Approved",
+      "verdict": "pass"
+    },
+    "ja:approveAll.review.result.stopped": {
+      "text": "もう待っていません",
+      "en": "Stopped waiting",
+      "verdict": "pass"
+    },
+    "ja:approveAll.review.result.changed": {
+      "text": "確認した後に変わりました。まだ待っています。",
+      "en": "Changed since you reviewed it. Still waiting.",
+      "verdict": "pass"
+    },
+    "ja:approveAll.review.result.still": {
+      "text": "まだ待っています：{why}",
+      "en": "Still waiting: {why}",
+      "verdict": "pass"
+    },
+    "ja:approveAll.review.result.batchChanged": {
+      "text": "承認されていません：変わったカードですべて承認が止まりました",
+      "en": "Not approved: Approve all stopped at a card that changed",
+      "verdict": "pass"
+    },
+    "ja:approveAll.review.result.waiting": {
+      "text": "まだ待っています",
+      "en": "Still waiting",
+      "verdict": "pass"
+    },
+    "pt-br:tts.unsupportedLanguage": {
+      "text": "A leitura em voz alta não oferece esse idioma.",
+      "en": "Speech does not support that language.",
+      "verdict": "pass"
+    },
+    "pt-br:updates.early.title": {
+      "text": "Receber atualizações antes",
+      "en": "Get updates early",
+      "verdict": "pass"
+    },
+    "pt-br:updates.early.note": {
+      "text": "Receba versões novas um dia antes de todo mundo. O Murage não registra quem ativa isso.",
+      "en": "Get new versions a day before everyone else. Murage doesn't track who turns this on.",
+      "verdict": "pass"
+    },
+    "pt-br:updates.early.saveError": {
+      "text": "Não foi possível salvar esta configuração. Tente de novo.",
+      "en": "Couldn't save this setting. Try again.",
+      "verdict": "pass"
+    },
+    "pt-br:memoryReview.forgetNote": {
+      "text": "Esquecer remove esta memória salva, e seus bots param de lembrá-la na hora. Isso não muda suas conversas nem o que um bot escreveu no próprio caderno. Para remover isso, exclua a conversa ou peça ao bot para tirar a linha do caderno dele.",
+      "en": "Forget removes this saved memory, and your bots stop recalling it at once. It does not change your chats or anything a bot wrote in its own notebook. To remove those, delete the chat or ask the bot to remove the line from its notebook.",
+      "verdict": "pass"
+    },
+    "pt-br:memoryLearning.semantic.recallEmpty": {
+      "text": "A última recuperação não conseguiu ler a memória, então o bot não recebeu nada dela.",
+      "en": "The last recall could not read memory, so the bot got nothing from it.",
+      "verdict": "pass"
+    },
+    "pt-br:memoryLearning.semantic.recallKeyword": {
+      "text": "A busca inteligente não respondeu na última recuperação, então foram usadas apenas palavras-chave.",
+      "en": "Smart search did not answer the last recall, so it used keywords only.",
+      "verdict": "pass"
+    },
+    "pt-br:memorySettings.backlogWaiting": {
+      "text": "{count} aguardando processamento.",
+      "en": "{count} waiting to be processed.",
+      "verdict": "pass"
+    },
+    "pt-br:cloudConnect.notConnected": {
+      "text": "Sua casa na nuvem ainda não está conectada.",
+      "en": "Your Cloud home is not connected yet.",
+      "verdict": "fail",
+      "note": "Terminology: the other pt-br Cloud home strings say 'casa na Cloud' (Cloud is the product name), so 'casa na nuvem' breaks the pattern. Suggest 'Sua casa na Cloud ainda não está conectada.'"
+    },
+    "pt-br:cloudConnect.connect": {
+      "text": "Conectar",
+      "en": "Connect",
+      "verdict": "pass"
+    },
+    "pt-br:learnAboutMe.forgotten": {
+      "text": "Esquecida.",
+      "en": "Forgotten.",
+      "verdict": "pass"
+    },
+    "pt-br:approveAll.review.title.one": {
+      "text": "Revisar {n} pedido",
+      "en": "Review {n} approval",
+      "verdict": "pass"
+    },
+    "pt-br:approveAll.review.title.other": {
+      "text": "Revisar {n} pedidos",
+      "en": "Review {n} approvals",
+      "verdict": "pass"
+    },
+    "pt-br:approveAll.review.gone": {
+      "text": "Não está mais nesta lista",
+      "en": "Not on this list now",
+      "verdict": "pass"
+    },
+    "pt-br:approveAll.review.new": {
+      "text": "Novo",
+      "en": "New",
+      "verdict": "pass"
+    },
+    "pt-br:approveAll.review.expired": {
+      "text": "Esta lista está desatualizada. Nada foi aprovado.",
+      "en": "This list is out of date. Nothing was approved.",
+      "verdict": "pass"
+    },
+    "pt-br:approveAll.review.refresh": {
+      "text": "Atualizar lista",
+      "en": "Refresh list",
+      "verdict": "pass"
+    },
+    "pt-br:approveAll.review.refreshing": {
+      "text": "Atualizando a lista…",
+      "en": "Refreshing the list…",
+      "verdict": "pass"
+    },
+    "pt-br:approveAll.review.unconfirmed": {
+      "text": "O Murage não conseguiu confirmar o resultado. Os cartões aprovados saem da lista.",
+      "en": "Murage could not confirm the result. Approved cards leave the list.",
+      "verdict": "pass"
+    },
+    "pt-br:approveAll.review.result.approved": {
+      "text": "Aprovado",
+      "en": "Approved",
+      "verdict": "pass"
+    },
+    "pt-br:approveAll.review.result.stopped": {
+      "text": "Não está mais esperando",
+      "en": "Stopped waiting",
+      "verdict": "pass"
+    },
+    "pt-br:approveAll.review.result.changed": {
+      "text": "Mudou depois que você revisou. Ainda está esperando.",
+      "en": "Changed since you reviewed it. Still waiting.",
+      "verdict": "pass"
+    },
+    "pt-br:approveAll.review.result.still": {
+      "text": "Ainda esperando: {why}",
+      "en": "Still waiting: {why}",
+      "verdict": "pass"
+    },
+    "pt-br:approveAll.review.result.batchChanged": {
+      "text": "Não aprovado: Aprovar tudo parou em um cartão que mudou",
+      "en": "Not approved: Approve all stopped at a card that changed",
+      "verdict": "pass"
+    },
+    "pt-br:approveAll.review.result.waiting": {
+      "text": "Ainda esperando",
+      "en": "Still waiting",
+      "verdict": "pass"
+    },
+    "zh:tts.unsupportedLanguage": {
+      "text": "语音朗读不支持这种语言。",
+      "en": "Speech does not support that language.",
+      "verdict": "pass"
+    },
+    "zh:updates.early.title": {
+      "text": "提前获取更新",
+      "en": "Get updates early",
+      "verdict": "pass"
+    },
+    "zh:updates.early.note": {
+      "text": "比其他人提前一天获取新版本。Murage 不会追踪谁开启了此选项。",
+      "en": "Get new versions a day before everyone else. Murage doesn't track who turns this on.",
+      "verdict": "pass"
+    },
+    "zh:updates.early.saveError": {
+      "text": "无法保存此设置。请重试。",
+      "en": "Couldn't save this setting. Try again.",
+      "verdict": "pass"
+    },
+    "zh:memoryReview.forgetNote": {
+      "text": "忘记会移除这条已保存的记忆，你的机器人会立即停止回忆它。它不会更改你的聊天，也不会更改机器人在自己笔记本中写下的内容。要移除这些内容，请删除该聊天，或让机器人从笔记本中删除那一行。",
+      "en": "Forget removes this saved memory, and your bots stop recalling it at once. It does not change your chats or anything a bot wrote in its own notebook. To remove those, delete the chat or ask the bot to remove the line from its notebook.",
+      "verdict": "pass"
+    },
+    "zh:memoryLearning.semantic.recallEmpty": {
+      "text": "上次检索无法读取记忆，因此机器人没有从中得到任何内容。",
+      "en": "The last recall could not read memory, so the bot got nothing from it.",
+      "verdict": "pass"
+    },
+    "zh:memoryLearning.semantic.recallKeyword": {
+      "text": "上次检索时智能搜索没有响应，因此只使用了关键词。",
+      "en": "Smart search did not answer the last recall, so it used keywords only.",
+      "verdict": "pass"
+    },
+    "zh:memorySettings.backlogWaiting": {
+      "text": "{count} 个等待处理。",
+      "en": "{count} waiting to be processed.",
+      "verdict": "pass"
+    },
+    "zh:cloudConnect.notConnected": {
+      "text": "你的云端空间尚未连接。",
+      "en": "Your Cloud home is not connected yet.",
+      "verdict": "pass"
+    },
+    "zh:cloudConnect.connect": {
+      "text": "连接",
+      "en": "Connect",
+      "verdict": "pass"
+    },
+    "zh:learnAboutMe.forgotten": {
+      "text": "已遗忘。",
+      "en": "Forgotten.",
+      "verdict": "pass"
+    },
+    "zh:approveAll.review.title.one": {
+      "text": "查看 {n} 个请求",
+      "en": "Review {n} approval",
+      "verdict": "pass"
+    },
+    "zh:approveAll.review.title.other": {
+      "text": "查看 {n} 个请求",
+      "en": "Review {n} approvals",
+      "verdict": "pass"
+    },
+    "zh:approveAll.review.gone": {
+      "text": "已不在此列表中",
+      "en": "Not on this list now",
+      "verdict": "pass"
+    },
+    "zh:approveAll.review.new": {
+      "text": "新",
+      "en": "New",
+      "verdict": "pass"
+    },
+    "zh:approveAll.review.expired": {
+      "text": "此列表已过期。没有批准任何内容。",
+      "en": "This list is out of date. Nothing was approved.",
+      "verdict": "pass"
+    },
+    "zh:approveAll.review.refresh": {
+      "text": "刷新列表",
+      "en": "Refresh list",
+      "verdict": "pass"
+    },
+    "zh:approveAll.review.refreshing": {
+      "text": "正在刷新列表…",
+      "en": "Refreshing the list…",
+      "verdict": "pass"
+    },
+    "zh:approveAll.review.unconfirmed": {
+      "text": "Murage 无法确认结果。已批准的卡片会从列表中移除。",
+      "en": "Murage could not confirm the result. Approved cards leave the list.",
+      "verdict": "pass"
+    },
+    "zh:approveAll.review.result.approved": {
+      "text": "已批准",
+      "en": "Approved",
+      "verdict": "pass"
+    },
+    "zh:approveAll.review.result.stopped": {
+      "text": "已不再等待",
+      "en": "Stopped waiting",
+      "verdict": "pass"
+    },
+    "zh:approveAll.review.result.changed": {
+      "text": "你查看之后有变化。仍在等待。",
+      "en": "Changed since you reviewed it. Still waiting.",
+      "verdict": "pass"
+    },
+    "zh:approveAll.review.result.still": {
+      "text": "仍在等待：{why}",
+      "en": "Still waiting: {why}",
+      "verdict": "pass"
+    },
+    "zh:approveAll.review.result.batchChanged": {
+      "text": "未批准：全部批准在一张已变化的卡片处停止",
+      "en": "Not approved: Approve all stopped at a card that changed",
+      "verdict": "pass"
+    },
+    "zh:approveAll.review.result.waiting": {
+      "text": "仍在等待",
+      "en": "Still waiting",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

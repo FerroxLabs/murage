@@ -19,7 +19,7 @@ on:
         required: false
         type: string
       full:
-        description: "Full run (RC candidates): also macOS shards, human specs and extended shards. Without it a dispatch (ci/try) runs the gate tiers on Ubuntu and Windows plus broker:test and test:electron."
+        description: "Full run (RC candidates): also the macOS Mac-specific shards, human specs and extended shards (the full Mac Vitest gate is mac-full.yml). Without it a dispatch (ci/try) runs the gate tiers on Ubuntu and Windows plus broker:test and test:electron."
         type: boolean
         default: false
       human_files:
@@ -39,6 +39,23 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  custody:
+    name: repository custody
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+      - name: Reject private strings in staged files
+        shell: bash
+        env:
+          MURAGE_PRIVATE_STRINGS: ${{ github.event_name != 'pull_request' && secrets.MURAGE_PRIVATE_STRINGS || '' }}
+        run: node scripts/check-repository-custody.mjs
+
   # Owners: wg-ci owns invocation/artifacts; wg-proof owns fixture safety;
   # wg-int owns the real callback recipe; wg-winproof owns Windows text cases.
   # Every invocation includes all three hosts, including scoped confirmations.
@@ -71,10 +88,17 @@ jobs:
         run: |
           # Native temp block metadata needs mknod; all disk backends are inert.
           sudo -E "$(command -v node)" ci/wipe-proof.mjs posix "$RUNNER_TEMP/wipe-proof"
+      - name: Protected folder reached by a second mount spelling still asks (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        # PC05: a bind mount is the Linux form of a Git Bash mount such as /tmp for %TEMP%; private namespace, temp fixtures.
+        run: sudo -E unshare -m --propagation private "$(command -v node)" server/wipe-proof/posix/alias-proof.mjs
       - name: Assert fixture root guard and run real macOS shell proof
         if: runner.os == 'macOS'
         shell: bash
         run: node ci/wipe-proof.mjs posix "$RUNNER_TEMP/wipe-proof"
+      - uses: ./.github/actions/windows-engine-exclusion
+        if: runner.os == 'Windows'
       - name: Assert fixture root guard and run real Git Bash proof
         if: runner.os == 'Windows'
         shell: bash
@@ -146,28 +170,7 @@ jobs:
         shell: bash
         env:
           VITEST_FILE: ${{ inputs.vitest_file }}
-        run: |
-          node --input-type=module <<'EOF'
-          import assert from 'node:assert/strict';
-          import { lstatSync, realpathSync } from 'node:fs';
-          import { isAbsolute, relative, sep } from 'node:path';
-          const selection = process.env.VITEST_FILE ?? '';
-          if (selection) {
-            assert.equal(process.env.GITHUB_EVENT_NAME, 'workflow_dispatch', 'scoped tests require manual dispatch');
-            const paths = selection.split('\n');
-            assert.ok(paths.length <= 16, 'at most sixteen scoped paths are allowed');
-            for (const file of paths) {
-              const testFile = /^(server|electron|src|shared|companion|scripts)\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_.-]+\.test\.(ts|mjs)$/.test(file);
-              const testDirectory = /^(server|electron|src|shared|companion|scripts)(?:\/[A-Za-z0-9_-]+)+$/.test(file);
-              assert.ok(testFile || testDirectory, 'vitest_file must contain repository-relative test files or directories');
-              const stat = lstatSync(file);
-              assert.ok((testFile && stat.isFile()) || (testDirectory && stat.isDirectory()), 'scoped path must be an existing test file or directory');
-              const inside = relative(realpathSync('.'), realpathSync(file));
-              assert.ok(inside && !isAbsolute(inside) && inside !== '..' && !inside.startsWith(`..${sep}`), 'vitest_file escapes the checkout');
-            }
-            console.log(`Scoped CI confirmation: ${paths.join(', ')}; unaffected Vitest results are reused, not rerun.`);
-          }
-          EOF
+        run: node scripts/ci-validate-scoped-input.mjs
       - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3 # v6.0.10
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -398,9 +401,9 @@ jobs:
 
   vitest:
     if: ${{ !inputs.human_files }}
-    name: ${{ inputs.vitest_file && 'Scoped Vitest confirmation' || format('Vitest shard {0}/{1}', matrix.vitest_shard, matrix.os == 'windows-latest' && 12 || 10) }} (${{ matrix.os }})
-    # Preserve the previous validator-before-tests ordering for scoped dispatch.
-    needs: quality
+    name: ${{ inputs.vitest_file && 'Scoped Vitest confirmation' || format('Vitest shard {0}/{1}', matrix.vitest_shard, matrix.os == 'windows-latest' && 12 || matrix.os == 'macos-latest' && 2 || 10) }} (${{ matrix.os }})
+    # No needs: quality. The shards run beside it, so a red quality step can never hide them (rehearsal 51165613511
+    # ran 0/32); the required job still needs both. The scoped input is validated here as well, before anything reads it.
     strategy:
       fail-fast: false
       matrix:
@@ -413,9 +416,27 @@ jobs:
         # 205 on macOS and ubuntu). Tests over 60 s and wall-clock budget
         # tests are tagged out of these shards and run in nightly.yml. Windows
         # takes twelve: at ten, 1.0.3's slowest Windows shards ran close to the
-        # 60-minute cap (CI 39372090335). macOS and ubuntu stay at ten.
+        # 60-minute cap (CI 39372090335). ubuntu stays at ten. macOS runs only the Mac-specific gate files here
+        # (ci/mac-tests.txt, MAIN-RULING r202: the full Mac gate measured about 29 h serial, 55 shards): two shards,
+        # each about 30 min by the measured plan. mac-full.yml runs the full Mac Vitest gate, once, on the release candidate.
         vitest_shard: ${{ fromJSON(inputs.vitest_file && '[1]' || '[1,2,3,4,5,6,7,8,9,10,11,12]') }}
         exclude:
+          - os: macos-latest
+            vitest_shard: 3
+          - os: macos-latest
+            vitest_shard: 4
+          - os: macos-latest
+            vitest_shard: 5
+          - os: macos-latest
+            vitest_shard: 6
+          - os: macos-latest
+            vitest_shard: 7
+          - os: macos-latest
+            vitest_shard: 8
+          - os: macos-latest
+            vitest_shard: 9
+          - os: macos-latest
+            vitest_shard: 10
           - os: macos-latest
             vitest_shard: 11
           - os: macos-latest
@@ -434,22 +455,61 @@ jobs:
     # 18 shards cut off before Vitest printed its failure summary). A cap
     # that cancels a shard hides every failure in it, so it sits well above
     # the slowest measured shard. With ten shards and the nightly/perf-budget
-    # tags out, the expected slowest shard is about 30 min on Windows, 22 on
-    # macOS and 20 on ubuntu (setup included); each cap is about twice that.
+    # tags out, the expected slowest shard is about 30 min on Windows and 20
+    # on ubuntu (setup included); each cap is about twice that. macOS keeps 45
+    # for its Mac-specific shards (scripts/ci-mac-split.test.mjs holds them to it).
     timeout-minutes: ${{ matrix.os == 'windows-latest' && 60 || matrix.os == 'macos-latest' && 45 || 90 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/windows-ci-tools
         if: runner.os == 'Windows'
+      - name: Validate scoped CI confirmation input
+        shell: bash
+        env:
+          VITEST_FILE: ${{ inputs.vitest_file }}
+        run: node scripts/ci-validate-scoped-input.mjs
       - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3 # v6.0.10
+      - name: Stage the shipped 1.0.25 test tree
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          r25=ffc62f8bb92da768cc1da8b4727a16497d9ccfa8
+          git fetch --no-tags --no-write-fetch-head --depth=1 origin "$r25"
+          mkdir -p .r25
+          git archive "$r25" | tar -x -C .r25
+          echo '/.r25/' >> .git/info/exclude
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 24
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            .r25/pnpm-lock.yaml
+      - shell: bash
+        run: |
+          pnpm install --frozen-lockfile
+          if [ -f .r25/pnpm-lock.yaml ]; then
+            pnpm --dir .r25 install --frozen-lockfile
+          fi
       # The model, Electron, backup fixtures, server bundle and native helpers
       # every Vitest run needs; nightly.yml runs the same steps.
       - uses: ./.github/actions/vitest-runtime
+      - name: Put pinned restic 0.16.4 on PATH (Linux)
+        # The restic cases in server/cloud-home/backup-excludes.test.ts run restic from PATH and skip without it.
+        # MURAGE_TEST_REQUIRE_RESTIC=1 makes them fail instead. The pin is the v0.16.4 SHA256SUMS line for this
+        # asset; that file's signature (SHA256SUMS.asc) verifies against the restic release key
+        # CF8F 18F2 8445 7597 3F79  D4E1 91A6 868B D3F7 A907.
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          dir="$RUNNER_TEMP/restic-bin"; archive="$RUNNER_TEMP/restic-path_0.16.4_linux_amd64.bz2"
+          mkdir -p "$dir"
+          curl -fsSL --retry 3 "https://github.com/restic/restic/releases/download/v0.16.4/restic_0.16.4_linux_amd64.bz2" -o "$archive"
+          echo "3d4d43c169a9e28ea76303b1e8b810f0dcede7478555fdaa8959971ad499e324  $archive" | sha256sum -c -
+          bunzip2 -c "$archive" > "$dir/restic"
+          chmod +x "$dir/restic"
+          echo "$dir" >> "$GITHUB_PATH"
+          { echo "MURAGE_TEST_REQUIRE_RESTIC=1"; echo "MURAGE_TEST_RESTIC_VERSION=0.16.4"; } >> "$GITHUB_ENV"
       - name: Install zsh for the smoothness keeper test
         # scripts/smoothness/keeper.test.mjs runs the hz launcher under /usr/bin/zsh on Linux.
         if: matrix.os == 'ubuntu-24.04'
@@ -522,16 +582,16 @@ jobs:
         env:
           MURAGE_SKIP_REAL_ELECTRON_BROWSER_FIXTURE: ${{ matrix.os == 'windows-latest' && '1' || '0' }}
           RUNNER_OS_NAME: ${{ matrix.os }}
-          SHARD: ${{ matrix.vitest_shard }}/${{ matrix.os == 'windows-latest' && 12 || 10 }}
+          SHARD: ${{ matrix.vitest_shard }}/${{ matrix.os == 'windows-latest' && 12 || matrix.os == 'macos-latest' && 2 || 10 }}
         run: |
           case "$RUNNER_OS_NAME" in ubuntu-*) os=linux ;; macos-*) os=mac ;; windows-*) os=windows ;; *) exit 1 ;; esac
           # The real Windows backup round trip runs as a standard user in its own step below, never in an elevated shard.
-          node scripts/ci-test-tiers.mjs list --tier gate --os "$os" --shard "$SHARD" \
+          node scripts/ci-test-tiers.mjs list --tier gate --os "$os" --scope per-change --shard "$SHARD" \
             --skip server/installation-windows-backup-roundtrip.test.ts --skip server/cloud-home/placeholder-launcher-root.test.ts > "$RUNNER_TEMP/vitest-args.txt"
           args=(); while IFS= read -r arg; do args+=("${arg%$'\r'}"); done < "$RUNNER_TEMP/vitest-args.txt"
           test "${#args[@]}" -gt 0 || { echo "::error::no GATE files selected for $os shard $SHARD"; exit 1; }
           echo "GATE files for $os, shard $SHARD: ${#args[@]} arguments"
-          node node_modules/vitest/vitest.mjs run --tags-filter='!nightly && !perf-budget' "${args[@]}"
+          node node_modules/vitest/vitest.mjs run --tags-filter='!nightly && !perf-budget' --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$RUNNER_TEMP/vitest-gate.json" "${args[@]}"
       - name: Run the root-only placeholder-launcher test as root
         # server/cloud-home/placeholder-launcher-root.test.ts is left out of the shard run above and runs here as root: the launcher
         # makes .agents a 0555 directory and then creates the mask targets inside it, which only root (the Cloud home launcher's
@@ -541,7 +601,7 @@ jobs:
         # that check is weakened. Nothing skips either file. One shard carries this step; sudo -E keeps the environment and PATH is passed through.
         if: ${{ !cancelled() && inputs.vitest_file == '' && matrix.os == 'ubuntu-24.04' && matrix.vitest_shard == 1 }}
         shell: bash
-        run: sudo -E env "PATH=$PATH" "$(command -v node)" node_modules/vitest/vitest.mjs run server/cloud-home/placeholder-launcher-root.test.ts
+        run: sudo -E env "PATH=$PATH" "$(command -v node)" node_modules/vitest/vitest.mjs run --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$RUNNER_TEMP/vitest-gate-root.json" server/cloud-home/placeholder-launcher-root.test.ts
       - name: Run the GATE files that have their own Vitest config
         # A file a root vitest.*.config.ts names (the WAL suites: their test-only source transform, forked workers and
         # untransformed production worker) runs only through that config, never in a plain shard above. The WAL witnesses
@@ -557,14 +617,24 @@ jobs:
           mkdir -p "$WAL_PROD_HEAD_DIR/server"
           for f in server/wal-maintenance.ts server/io-budget.ts server/admission-shared.ts; do git show "HEAD:$f" > "$WAL_PROD_HEAD_DIR/$f"; done
           for config in vitest.wal.config.ts vitest.walguard.config.ts vitest.walprod.config.ts vitest.walrecovery.config.ts; do
-            node scripts/ci-test-tiers.mjs list --tier gate --os "$os" --config $config > "$RUNNER_TEMP/vitest-config-args.txt"
+            node scripts/ci-test-tiers.mjs list --tier gate --os "$os" --scope per-change --config $config > "$RUNNER_TEMP/vitest-config-args.txt"
             args=(); while IFS= read -r arg; do args+=("${arg%$'\r'}"); done < "$RUNNER_TEMP/vitest-config-args.txt"
             if [ "${#args[@]}" -eq 0 ]; then echo "no GATE files for $os in $config"; continue; fi
             echo "GATE files for $os through $config: ${#args[@]} arguments"
             # Only a config built on vite.config.ts has the nightly and perf-budget tags; Vitest refuses a tag filter for a config without tags.
             filter=(); if grep -q 'from "./vite.config.ts"' "$config"; then filter=(--tags-filter='!nightly && !perf-budget'); fi
-            node node_modules/vitest/vitest.mjs run --config $config "${filter[@]}" "${args[@]}"
+            node node_modules/vitest/vitest.mjs run --config $config "${filter[@]}" --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$RUNNER_TEMP/vitest-gate-$config.json" "${args[@]}"
           done
+      - name: Run the Mac-specific Node tests that no other macOS step runs
+        # test:electron (quality) runs the other Node tests of ci/mac-tests.txt; scripts/ci-mac-split.test.mjs holds the two together.
+        # The restic test needs the pinned macOS archive and skips its darwin check without it.
+        if: ${{ !cancelled() && inputs.vitest_file == '' && matrix.os == 'macos-latest' && matrix.vitest_shard == 1 }}
+        run: |
+          pin=$(node --input-type=module -e "import { RESTIC_PINS } from './shared/backup-restic-pin.mjs'; const pin = RESTIC_PINS['darwin-arm64']; console.log(pin.url, pin.archiveSha256);")
+          export MURAGE_RESTIC_TEST_ARCHIVE="$RUNNER_TEMP/restic-darwin-arm64.bz2"
+          curl -fsSL --retry 3 "${pin% *}" -o "$MURAGE_RESTIC_TEST_ARCHIVE"
+          echo "${pin#* }  $MURAGE_RESTIC_TEST_ARCHIVE" | shasum -a 256 -c -
+          node scripts/ci-test-tiers.mjs run-node scripts/mac-update-floor.node-test.mjs scripts/wipe-guard-bundle.node-test.mjs scripts/prepare-backup-restic.node-test.mjs
       - name: Scoped Vitest confirmation
         if: inputs.vitest_file != ''
         shell: bash
@@ -621,6 +691,7 @@ jobs:
             [ordered]@{
               NODE = (Get-Command node.exe).Source; WORKSPACE = $env:GITHUB_WORKSPACE; TEMP = $env:TEMP; TMP = $env:TMP; CI = 'true'
               MURAGE_TEST_WIN_BACKUP_TOOLS = $env:MURAGE_TEST_WIN_BACKUP_TOOLS; MURAGE_TEST_REQUIRE_WIN_BACKUP_RT = '1'; MURAGE_TEST_RT_MUTANT = [string]$env:MURAGE_TEST_RT_MUTANT
+              REPORT = Join-Path $out 'vitest-gate-standard-user.json'
             } | ConvertTo-Json | Set-Content -Encoding UTF8 -LiteralPath $settings
             $credential = New-Object System.Management.Automation.PSCredential ($user, $secret)
             $stdout = Join-Path $out 'vitest.out'
@@ -646,6 +717,21 @@ jobs:
           if ($null -eq $code) { throw 'the standard-user run gave no exit code' }
           exit $code
 
+      - name: List GATE files whose tests all skipped
+        # A gate file whose every test reported skipped passed this OS's shard with nothing tested. The tier check reads
+        # platform guards from source; this reads the shard's own report. Warnings only until MAIN makes it an error after
+        # one full run per OS (ledger SC11b: add --error, drop continue-on-error); ci/skip-by-design.txt names the files
+        # that skip on purpose. It reads every gate run's report: the shard, and on shard 1 the root-only, own-config and
+        # standard-user Windows runs.
+        if: ${{ !cancelled() && inputs.vitest_file == '' }}
+        continue-on-error: true
+        shell: bash
+        env:
+          RUNNER_OS_NAME: ${{ matrix.os }}
+        run: |
+          case "$RUNNER_OS_NAME" in ubuntu-*) os=linux ;; macos-*) os=mac ;; windows-*) os=windows ;; *) exit 1 ;; esac
+          reports=(); for report in "$RUNNER_TEMP"/vitest-gate*.json "$RUNNER_TEMP"/winrt/vitest-gate*.json; do if [ -e "$report" ]; then reports+=(--report "$report"); fi; done
+          node scripts/ci-test-tiers.mjs skipped --os "$os" "${reports[@]}"
   host-power-arm64:
     if: ${{ !inputs.windows_only && !inputs.human_files }}
     name: S4 power block (Linux arm64)
@@ -717,8 +803,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       # the harness server prepares the Linux cage at start (1.0.8): build it first, as the Vitest jobs do
       - uses: ./.github/actions/linux-cage
-      - name: Install the Playwright browser
-        run: pnpm exec playwright install --with-deps chromium
+      - name: Install the Playwright browsers
+        run: pnpm exec playwright install --with-deps chromium webkit
       - name: production UI build
         run: pnpm exec vite build
       - name: First-paint payload budget
@@ -757,9 +843,58 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  first-run-layout:
+    # Every run, light ci/try dispatches too (Sean 12-05 firstrun-layout-gate, ledger H05): the human job above runs only
+    # on full runs and only at 1440x900, so the first run as a person meets it was never in the gate. Steps 1-5 on a data
+    # folder nothing has used, at the reported Mac window (1288x810) and the default one, screenshots of every step kept.
+    if: ${{ !inputs.windows_only && !inputs.human_files && !inputs.vitest_file }}
+    name: first-run layout ${{ matrix.viewport }} (Ubuntu)
+    strategy:
+      fail-fast: false
+      matrix:
+        viewport: [1288x810, 1440x900]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/windows-ci-tools
+        if: runner.os == 'Windows'
+      - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3 # v6.0.10
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # the harness server prepares the Linux cage at start (1.0.8): build it first, as the human job does
+      - uses: ./.github/actions/linux-cage
+      - name: Install the Playwright browser
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Walk the first run on a fresh data folder
+        env:
+          MURAGE_E2E_DATA_DIR: ${{ runner.temp }}/first-run-layout-scratch
+          FRL_VIEWPORT: ${{ matrix.viewport }}
+          SHOTS: ${{ runner.temp }}/first-run-layout-shots
+        run: |
+          # fresh: nothing on this runner has used the folder; the spec also checks no setup step is done yet
+          test ! -e "$MURAGE_E2E_DATA_DIR"
+          mkdir -p "$SHOTS"
+          pnpm exec playwright test --config playwright.first-run.config.ts src/e2e/first-run-layout.human.spec.ts
+      - name: Upload the first-run screenshots
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() }}
+        with:
+          name: murage-first-run-layout-${{ matrix.viewport }}
+          path: |
+            ${{ runner.temp }}/first-run-layout-shots
+            ${{ runner.temp }}/first-run-layout-scratch/first-run-results
+          if-no-files-found: ignore
+          retention-days: 14
+
   opencode-pinned:
     if: ${{ !inputs.windows_only && !inputs.human_files && !inputs.vitest_file }}
-    name: OpenCode 1.19.5 engine gate (Ubuntu)
+    name: OpenCode 1.19.6 engine gate (Ubuntu)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -779,12 +914,36 @@ jobs:
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/opencode-pinned/linux"
-          node scripts/fetch-build-input.mjs D080 "$RUNNER_TEMP/opencode-pinned/opencode-ai-1.19.5.tgz"
-          node scripts/fetch-build-input.mjs D081 "$RUNNER_TEMP/opencode-pinned/opencode-linux-x64-1.19.5.tgz"
-          tar -xzf "$RUNNER_TEMP/opencode-pinned/opencode-linux-x64-1.19.5.tgz" -C "$RUNNER_TEMP/opencode-pinned/linux"
+          node scripts/fetch-build-input.mjs D080 "$RUNNER_TEMP/opencode-pinned/opencode-ai-1.19.6.tgz"
+          node scripts/fetch-build-input.mjs D081 "$RUNNER_TEMP/opencode-pinned/opencode-linux-x64-1.19.6.tgz"
+          tar -xzf "$RUNNER_TEMP/opencode-pinned/opencode-linux-x64-1.19.6.tgz" -C "$RUNNER_TEMP/opencode-pinned/linux"
           echo "MURAGE_OPENCODE_PINNED_BIN=$RUNNER_TEMP/opencode-pinned/linux/package/bin/opencode" >> "$GITHUB_ENV"
       - name: Require real pinned ACP and local Zen captures
         run: node scripts/ci-opencode-pinned.mjs
+
+  downgrade-1025:
+    # H100 DOWNGRADE GATE (MAIN-RULING :23771, BLOCKING on the RC; owner q1026-downgrade): a folder this train wrote opens on the real
+    # v1.0.25 (public commit ffc62f8bb9 on ci/try-685e4130ed30, outside the RC history) and back. The controls and the as-shipped rows
+    # block; the memory-core switch row (MURAGE_MEMCORE=1, off as shipped) runs in the extended job until the memory wave folds.
+    if: ${{ !inputs.windows_only && !inputs.human_files && !inputs.vitest_file }}
+    name: H100 downgrade gate v1.0.25 (Ubuntu)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3 # v6.0.10
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/vitest-runtime
+      - name: Run the H100 downgrade gate (controls + as shipped)
+        shell: bash
+        run: node node_modules/vitest/vitest.mjs run server/downgrade-1025-gate.test.ts -t 'H100 control|as shipped'
 
   extended:
     # EXTENDED tests (ci/extended-tests.txt): Linux only, visible, never blocking. Job-level continue-on-error keeps
@@ -803,14 +962,30 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # server/downgrade-1025-gate.test.ts (H100) extracts the real v1.0.25 tree (ffc62f8bb9) from history; it fails, never skips, without it
+          fetch-depth: 0
       - uses: ./.github/actions/windows-ci-tools
         if: runner.os == 'Windows'
       - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3 # v6.0.10
+      # The shipped public v1.0.25 is outside the rehearsal branch history, even on a full checkout.
+      - name: Stage the shipped 1.0.25 test tree
+        shell: bash
+        run: |
+          r25=ffc62f8bb92da768cc1da8b4727a16497d9ccfa8
+          git fetch --no-tags --no-write-fetch-head --depth=1 origin "$r25"
+          mkdir -p .r25
+          git archive "$r25" | tar -x -C .r25
+          echo '/.r25/' >> .git/info/exclude
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 24
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            .r25/pnpm-lock.yaml
+      - run: |
+          pnpm install --frozen-lockfile
+          pnpm --dir .r25 install --frozen-lockfile
       - uses: ./.github/actions/vitest-runtime
       - name: Run extended shard
         shell: bash
@@ -834,26 +1009,30 @@ jobs:
   required:
     if: ${{ always() && !inputs.windows_only && !inputs.vitest_file && !inputs.human_files }}
     name: required CI completion
-    needs: [quality, signal-windows-qualification, vitest, host-power-arm64, human, control-plane, mobile, package-linux, opencode-pinned, push-relay, wipe-proof]
+    needs: [custody, quality, signal-windows-qualification, vitest, host-power-arm64, human, first-run-layout, control-plane, mobile, package-linux, opencode-pinned, downgrade-1025, push-relay, wipe-proof]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Require every ordinary CI job to succeed
         shell: bash
         env:
+          CUSTODY: ${{ needs.custody.result }}
           QUALITY: ${{ needs.quality.result }}
           SIGNAL_WINDOWS: ${{ needs.signal-windows-qualification.result }}
           WIPE_PROOF: ${{ needs.wipe-proof.result }}
           VITEST: ${{ needs.vitest.result }}
           HOST_POWER_ARM64: ${{ needs.host-power-arm64.result }}
           HUMAN: ${{ needs.human.result }}
+          FIRST_RUN_LAYOUT: ${{ needs.first-run-layout.result }}
           FULL_RUN: ${{ (github.event_name != 'workflow_dispatch' || inputs.full || endsWith(github.ref_name, '-full')) }}
           CONTROL_PLANE: ${{ needs.control-plane.result }}
           PUSH_RELAY: ${{ needs.push-relay.result }}
           MOBILE: ${{ needs.mobile.result }}
           PACKAGE_LINUX: ${{ needs.package-linux.result }}
           OPENCODE_PINNED: ${{ needs.opencode-pinned.result }}
+          DOWNGRADE_1025: ${{ needs.downgrade-1025.result }}
         run: |
+          test "$CUSTODY" = success
           test "$QUALITY" = success
           test "$SIGNAL_WINDOWS" = success
           test "$WIPE_PROOF" = success
@@ -861,11 +1040,14 @@ jobs:
           test "$HOST_POWER_ARM64" = success
           # human is skipped only on a light ci/try dispatch; release-ci-gate.mjs still demands every human job green (FULL_RUN_JOBS)
           test "$HUMAN" = success || { test "$FULL_RUN" != true && test "$HUMAN" = skipped; }
+          # the first run, both window sizes, on every run: never skipped here (H05)
+          test "$FIRST_RUN_LAYOUT" = success
           test "$CONTROL_PLANE" = success
           test "$PUSH_RELAY" = success
           test "$MOBILE" = success
           test "$PACKAGE_LINUX" = success
           test "$OPENCODE_PINNED" = success
+          test "$DOWNGRADE_1025" = success
 
   human-confirmation:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.human_files != '' }}
@@ -908,8 +1090,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       # the harness server prepares the Linux cage at start (1.0.8): build it first, as the Vitest jobs do
       - uses: ./.github/actions/linux-cage
-      - name: Install the Playwright browser
-        run: pnpm exec playwright install --with-deps chromium
+      - name: Install the Playwright browsers
+        run: pnpm exec playwright install --with-deps chromium webkit
       - name: production UI build
         run: pnpm exec vite build
       - name: Confirm selected human specs
@@ -1077,7 +1259,7 @@ jobs:
       - name: Stage the pinned CUA runtime
         run: pnpm build:cua:linux
       - name: Prove overlay-free X11 input routing
-        # cua-driver 0.55.0 sends foreground input only after a window manager
+        # cua-driver (0.55.0 and later) sends foreground input only after a window manager
         # has made the target window active (_NET_ACTIVE_WINDOW).
         run: dbus-run-session -- xvfb-run -a sh -c 'xfwm4 --compositor=off & sleep 2; exec pnpm smoke:cua-x11-input'
       # after-pack refuses a package without the GEPA runtime and its manifest

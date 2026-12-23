@@ -137,8 +137,26 @@ describe("blank terminal launcher", () => {
     expect(fake.calls.every((call) => call.args.length === 0)).toBe(true);
   });
 
+  // SP13: Ptyxis, GNOME Console or the freedesktop launcher as the only terminal opens a window.
+  it.each(["ptyxis", "kgx", "xdg-terminal-exec"])("SP13 Open terminal opens %s when it is the only terminal", async (only) => {
+    const calls = [];
+    const run = (executable, args, options, callback) => {
+      calls.push(executable);
+      const child = new EventEmitter();
+      child.unref = () => {};
+      queueMicrotask(() => {
+        if (executable === only) { child.emit("spawn"); callback?.(null); }
+        else { child.emit("error", new Error("missing terminal")); callback?.(new Error("launch failed")); }
+      });
+      return child;
+    };
+    await expect(openBlankTerminal("linux", run)).resolves.toBe(true);
+    expect(calls.at(-1)).toBe(only);
+  });
+
   it("returns false when no Linux terminal launches", async () => {
-    const fake = launcher(["throw", "throw", "throw", "throw"]);
+    // one failure per terminal in the list (SP13 made it seven)
+    const fake = launcher(["throw", "throw", "throw", "throw", "throw", "throw", "throw"]);
     await expect(openBlankTerminal("linux", fake.run)).resolves.toBe(false);
   });
 

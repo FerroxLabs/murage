@@ -12,7 +12,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { checkpointLedger } from "./admission-shared.ts";
 import { loadExclusionAddon } from "./engine-exclusion.ts";
-import { BG_MINUTE_BYTES, IoBudget } from "./io-budget.ts";
+import { IoBudget } from "./io-budget.ts";
 import { resetDarwinWrittenForTest } from "./os-disk-written.ts";
 
 const PLATFORMS = ["darwin", "win32", "linux"] as const;
@@ -71,10 +71,8 @@ describe("G-OS: admission sees no OS counter (lane D, B1/I8)", () => {
     // the foreign writer is real for the OS counters: the budget's own darwin and linux readings saw more than 12 GB (win32 has no OS term)
     expect(r.darwin.osSeen, "darwin diskWritten reached the admission reading").toBeGreaterThan(3 * FOREIGN_PER_MINUTE);
     expect(r.linux.osSeen, "linux fsWrite reached the admission reading").toBeGreaterThan(3 * FOREIGN_PER_MINUTE);
-    // win32 has no OS term: its decisions are the reference. They admit (12 MiB a minute, 512 KiB settled each, refused in the last 5 s).
-    expect(r.win32.perMinute.every(n => n >= 20), `win32 admits in every minute (${r.win32.perMinute})`).toBe(true);
-    expect(r.win32.perMinute.every(n => n * 1024 * 1024 <= BG_MINUTE_BYTES * 2)).toBe(true);
-    // base f6ae52c670: darwin and linux admit 0 (observed = 4 GB of foreign OS bytes > BG_MINUTE_BYTES and > 49 MiB every minute)
+    // 918340aea0 removed the BG minute cap. Even the last five seconds must admit every request.
+    expect(r.win32.perMinute).toEqual([60, 60, 60]);
     expect(r.darwin.perMinute, "darwin admits per minute as win32 does").toEqual(r.win32.perMinute);
     expect(r.linux.perMinute, "linux admits per minute as win32 does").toEqual(r.win32.perMinute);
     expect(r.darwin.admitted).toEqual(r.win32.admitted);

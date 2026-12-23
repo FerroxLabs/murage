@@ -17,6 +17,7 @@ import { writetimeReplayWithheld } from "./disclosures.ts";
 import { assertSendFence, writetimeSessionVerdict } from "./dispatch.ts";
 import { lessonEvidenceForgotten } from "./lessons.ts";
 import { LineageAllowance } from "./lineage-allowance.ts";
+import { closeTurnLineage, openTurnLineage } from "./lineage-write.ts";
 import { reconcileMemoryRoster } from "./policy.ts";
 import { fixtureMemoryAccess as memoryAccess } from "../testing/recall-access-fixture.ts";
 
@@ -56,10 +57,16 @@ it("the session predicate resets a retained session on deny_session, on a pendin
 
 it("the send fence refuses a prompt whose quoted line was denied after it was built (MEMORY_CONTEXT_REVOKED), and passes an unchanged one", () => {
   const f = app().reply("T", "q", 5).meta("deny_generation", 2);
-  const built = buildPrompt({ threadId: "T", turnId: "t", turnLsn: 6, parents: [], denyGeneration: 2 }, [promptPart("quote", [{ kind: "line", threadId: "T", messageId: "q" }])]);
-  expect(() => assertSendFence(built, { audience: null })).not.toThrow();
-  f.denyLine("T", 5).meta("deny_generation", 3);
-  expect(() => assertSendFence(built, { audience: null })).toThrow("MEMORY_CONTEXT_REVOKED");
+  // The turn is opened as the send path opens it (index.ts openTurnLineage, before buildPrompt): buildPrompt adds the parts as the
+  // turn's parents and refuses a turn that was never opened (lineage-write.ts checkedOpenTurns), so a hand-built turn never got here.
+  const turn = openTurnLineage(database(), { threadId: "T", turnId: "t" });
+  try {
+    const built = buildPrompt(turn, [promptPart("quote", [{ kind: "line", threadId: "T", messageId: "q" }])]);
+    expect(built.denyGeneration).toBe(2);
+    expect(() => assertSendFence(built, { audience: null })).not.toThrow();
+    f.denyLine("T", 5).meta("deny_generation", 3);
+    expect(() => assertSendFence(built, { audience: null })).toThrow("MEMORY_CONTEXT_REVOKED");
+  } finally { closeTurnLineage(turn); }
 });
 
 it("(k) a hand-off result whose line is marked is withheld by the result gate; an unmarked one is released", () => {
@@ -93,11 +100,15 @@ it("readable and consolidation refuse a marked record or source; a pending scope
   expect(writetimeRecordRefusal(db, { kind: "record", id: "r1", version: 1, scopeId: "s-room" }, handle("s1"))).toBeUndefined();
   f.denyMemory("record", "r1", 1).denyMemory("source", "s2", 0);
   expect(writetimeRecordRefusal(db, { kind: "record", id: "r1", version: 1, scopeId: "s-room" }, handle("s1"))).toBe("MEMORY_RECORD_UNAVAILABLE");
-  expect(writetimeRecordRefusal(db, { kind: "record", id: "r2", version: 1, scopeId: "s-room" }, handle("s2"))).toBe("MEMORY_EVIDENCE_UNAVAILABLE");
+  // r2 has no mark of its own, but from schema 14 (deny-rule.ts: a record version is withheld through its evidence) its own verdict is
+  // withheld by the rule, and the record is judged before its sources: the record refusal. Up to 1.0.22 the revoke walk wrote r2's mark
+  // next to s2's (readable.ts checkpointLineRefusal), so a real store refused it as the record then too. Withheld either way.
+  expect(writetimeRecordRefusal(db, { kind: "record", id: "r2", version: 1, scopeId: "s-room" }, handle("s2"))).toBe("MEMORY_RECORD_UNAVAILABLE");
   expect(writetimeSourceState({ id: "s2", revision: 1, scope_id: "s-room" })).toBe("withheld");
   expect(writetimeSourceState({ id: "s1", revision: 1, scope_id: "s-room" })).toBe("shown");
   f.pendingScope("s-room", 1);
-  expect(() => writetimeRecordRefusal(db, { kind: "record", id: "r9", version: 1, scopeId: "s-room" }, [])).not.toThrow(); // gone: a refusal
+  // gone: a refusal, not the limit error (MAIN-RULING 2026-12-16T02:19Z: the exact code, so undefined, a shown record, fails here)
+  expect(writetimeRecordRefusal(db, { kind: "record", id: "r9", version: 1, scopeId: "s-room" }, [])).toBe("MEMORY_RECORD_UNAVAILABLE");
   f.record("r3", 1, "s-room", ["s1"]);
   expect(() => writetimeRecordRefusal(db, { kind: "record", id: "r3", version: 1, scopeId: "s-room" }, handle("s1"))).toThrow("MEMORY_REPLAY_LIMIT");
   expect(writetimeSourceState({ id: "s1", revision: 1, scope_id: "s-room" })).toBe("checking");
@@ -125,7 +136,7 @@ it("recall has its own budget: a turn whose transcript spent its allowance still
   expect(partial.recallPartial).toBe(true);
 });
 
-it("recall leaves out a hit the marker denied, and holds a hit in a pending scope as partial", async () => {
+it("recall leaves out a hit the marker denied, and leaves out a hit in a pending scope without calling the recall partial", async () => {
   const a = access();
   appendMessage("old", { id: "preference", at: 123, role: "user", kind: "text", text: "My report colour is charcoal." });
   catchUpRecentMemory(a);
@@ -134,7 +145,9 @@ it("recall leaves out a hit the marker denied, and holds a hit in a pending scop
   f.pendingScope(String(row.scope_id), 1);
   const held = await buildMemoryBundle("report colour", a, empty, { allowance: LineageAllowance.turn() });
   expect(held.text).not.toContain("charcoal");
-  expect(held.recallPartial).toBe(true);
+  // MAIN-RULING 2026-11-28T17:46:44Z (2): a record whose check cannot finish now is left out, fail closed for that record only, and never
+  // marks the turn's recall partial (was toBe(true)). Same ruling, own witness: memrecall-bm25-primary-1024.test.ts W9b (a revoke walk still pending).
+  expect(held.recallPartial).toBeUndefined();
   database().exec("DELETE FROM memory_deny_pending_scope");
   f.denyMemory("record", String(row.id), 0);
   const denied = await buildMemoryBundle("report colour", a, empty, { allowance: LineageAllowance.turn() });

@@ -225,10 +225,10 @@ test('missing, throwing or indeterminate busy hook defers update reload', async 
   }
 });
 
-test('manifest excludes incognito profiles and is version 1.0.1', () => {
+test('manifest excludes incognito profiles and is version 1.0.2', () => {
   const manifest = JSON.parse(readFileSync(new URL('../extensions/murage-browser/manifest.json', import.meta.url), 'utf8'));
   assert.equal(manifest.incognito, 'not_allowed');
-  assert.equal(manifest.version, '1.0.1');
+  assert.equal(manifest.version, '1.0.2');
 });
 
 test('E5: historical 1.0.0 parser rejects avatar and the real worker disconnects',async()=>{

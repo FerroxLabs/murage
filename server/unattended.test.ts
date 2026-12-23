@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { OWNER_FIRST_MAX_DEFER_MS } from "./owner-first.ts";
-import { freePortBlock } from "./testing/ports.ts";
+import { bootOnOwnPorts } from "./testing/own-ports.ts";
 import { openSse } from "./testing/sse.ts";
 
 
@@ -55,9 +55,10 @@ const makeBot = async (instanceId: string) => {
 async function waitForCard(threadId: string, ms = 30_000) {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
-    const { body } = await api("GET", `/api/threads/${threadId}/messages`);
+    const { body } = await desktopApi("GET", `/api/threads/${threadId}/messages`);
     const card = (body.messages ?? []).find(
-      (m: { kind: string; card?: { requestId?: string } }) => m.kind === "options" && m.card?.requestId,
+      // The public card keeps an action handle and leaves its native ID in storage.
+      (m: { kind: string; card?: { requestHandle?: string } }) => m.kind === "options" && m.card?.requestHandle,
     );
     if (card) return card;
     await new Promise((r) => setTimeout(r, 250));
@@ -100,8 +101,6 @@ posixOnly("unattended turns keep asking", () => {
   // memory work, which must not race a later scenario's permission poll.
   beforeEach(async () => {
     stderr = ""; stdout = "";
-    const port = await freePortBlock([0, 1]);
-    base = `http://127.0.0.1:${port}`;
     chmodSync(FAKE_CLI, 0o755);
     home = mkdtempSync(join(tmpdir(), "murage-unattended-"));
     mkdirSync(join(home, ".murage"), { recursive: true });
@@ -140,34 +139,28 @@ posixOnly("unattended turns keep asking", () => {
         },
       }),
     );
-    child = spawn(process.execPath, ["--import", join(SERVER_DIR, "testing", "idle-load-preload.mjs"), "--import", "data:text/javascript,globalThis[Symbol.for('murage.hostPower.testUnwrapped')]=true;", join(SERVER_DIR, "index.ts")], {
-      windowsHide: true,
-      cwd: join(SERVER_DIR, ".."),
-      // S4 power: this disposable child runs only fake engines, using the existing test-process seam.
-      env: {
-        NODE_ENV: "test",
-        ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
-        ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
-        HOME: home,
-        USERPROFILE: home,
-        MURAGE_PORT: String(port),
-        MURAGE_WEBHOOK_PORT: String(port + 1),
-        MURAGE_ALLOW_DEV_DESKTOP_SECRET: "1",
-      },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    child.stderr!.on("data", (c) => (stderr += c));
-    child.stdout!.on("data", (c) => (stdout += c)); // the owner-first deferral lines go here
-    const deadline = Date.now() + 20_000;
-    for (;;) {
-      try {
-        if ((await fetch(`${base}/api/health`)).ok) break;
-      } catch {
-        /* not up yet */
-      }
-      if (Date.now() > deadline) throw new Error(`server never came up. stderr:\n${stderr}`);
-      await new Promise((r) => setTimeout(r, 150));
-    }
+    const port = (await bootOnOwnPorts((port) => {
+      child = spawn(process.execPath, ["--import", join(SERVER_DIR, "testing", "idle-load-preload.mjs"), "--import", "data:text/javascript,globalThis[Symbol.for('murage.hostPower.testUnwrapped')]=true;", join(SERVER_DIR, "index.ts")], {
+        windowsHide: true,
+        cwd: join(SERVER_DIR, ".."),
+        // S4 power: this disposable child runs only fake engines, using the existing test-process seam.
+        env: {
+          NODE_ENV: "test",
+          ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
+          ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
+          HOME: home,
+          USERPROFILE: home,
+          MURAGE_PORT: String(port),
+          MURAGE_WEBHOOK_PORT: String(port + 1),
+          MURAGE_ALLOW_DEV_DESKTOP_SECRET: "1",
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      child.stderr!.on("data", (c) => (stderr += c));
+      child.stdout!.on("data", (c) => (stdout += c)); // the owner-first deferral lines go here
+      return child;
+    }, { waitMs: 20_000 }).catch((error) => { throw new Error(`${error.message}. stderr:\n${stderr}`); })).port;
+    base = `http://127.0.0.1:${port}`;
     const proof = await api("GET", "/api/desktop-secret");
     expect(proof.status).toBe(200);
     expect(proof.body.secret).toMatch(/^[a-f0-9]{64}$/);
@@ -198,7 +191,7 @@ posixOnly("unattended turns keep asking", () => {
         expect(threadId, `the webhook never started a task. ${deferralLog()}`).toBeTruthy();
         const card = await waitForCard(threadId!);
         expect(card?.card?.answered).toBeUndefined();
-        expect(card?.card?.requestId).toBeTruthy();
+        expect(card?.card?.requestHandle ?? "").toMatch(/^p\./);
         threads.push({ botId, threadId: threadId! });
         return threadId;
       };
@@ -284,10 +277,10 @@ posixOnly("unattended turns keep asking", () => {
       const threadId = await waitForRunThread(runId);
       expect(threadId, `the webhook never started a task. ${deferralLog()}`).toBeTruthy();
 
-      // the request must reach a person: a card with a live requestId
+      // the request must reach a person: a card with a live requestHandle
       const card = await waitForCard(threadId!);
       expect(card, "a webhook turn auto-approved instead of asking").not.toBeNull();
-      expect(card.card.requestId).toBeTruthy();
+      expect(card.card.requestHandle).toMatch(/^p\./);
       // and it must not already be answered
       expect(card.card.answered).toBeUndefined();
       // A fake without MCP status can happen to finish its timeout just
@@ -340,17 +333,18 @@ posixOnly("unattended turns keep asking", () => {
 
       // the teammate's turn runs on ITS own thread, unattended by inheritance
       const deadline = Date.now() + RUN_START_WAIT_MS + 30_000;
-      let card: { card?: { requestId?: string; answered?: string } } | null = null;
+      let card: { card?: { requestHandle?: string; answered?: string } } | null = null;
       while (Date.now() < deadline && !card) {
-        const { body } = await api("GET", "/api/bots");
+        const { body } = await desktopApi("GET", "/api/bots");
         const peer = body.bots.find((b: { id: string }) => b.id === teammate.id);
         card =
           peer?.messages?.find(
-            (m: { kind: string; card?: { requestId?: string } }) => m.kind === "options" && m.card?.requestId,
+            (m: { kind: string; card?: { requestHandle?: string } }) => m.kind === "options" && m.card?.requestHandle,
           ) ?? null;
         if (!card) await new Promise((r) => setTimeout(r, 300));
       }
       expect(card, `the delegated turn auto-approved — the gate did not cross the hop. ${deferralLog()}`).not.toBeNull();
+      expect(card!.card!.requestHandle).toMatch(/^p\./);
       expect(card!.card!.answered).toBeUndefined();
     },
     RUN_START_WAIT_MS + 30_000 + 60_000,

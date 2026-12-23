@@ -114,9 +114,10 @@ test("the routine editor stores a selected ceiling and lists its remembered appr
 
   const level = editor.getByLabel("Approvals for this routine");
   await expect(level).toHaveValue((await routine())!.permissionMode!);
-  await expect(level.locator("option")).toHaveText(["Ask", "Auto", "Full access", "No limits"]);
+  // F7 (9484083df2f, RoutineApprovals.test.ts): the editor offers "Follow bot" (inherit) before the four levels
+  await expect(level.locator("option")).toHaveText(["Follow bot", "Ask", "Auto", "Full access", "No limits"]);
   expect(await level.locator("option").evaluateAll((options) => options.map((option) => (option as HTMLOptionElement).value)))
-    .toEqual(["ask", "auto", "full", "unlimited"]);
+    .toEqual(["inherit", "ask", "auto", "full", "unlimited"]);
   const grants = editor.getByRole("region", { name: "Always allowed for this routine" });
   await expect(grants.getByText(COMMAND, { exact: true })).toBeVisible();
   await expect(grants.getByText("/tmp/rwa")).toBeVisible();

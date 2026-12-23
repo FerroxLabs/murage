@@ -1,7 +1,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Fresh isolated desktop. All Flux requests are intercepted inside the fixture.
-import { test, expect } from "./page-error-guard";
+import { test, expect, type Locator } from "./page-error-guard";
 import { createServer, type ViteDevServer } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "./scoped-tailwind";
@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { launchVerificationServer, type VerificationServer } from "../../scripts/control-murage.ts";
-import { openSidebar } from "./fixtures.ts";
+import { dismissFirstRunWelcome, openSidebar } from "./fixtures.ts";
 let fixture: VerificationServer, vite: ViteDevServer, origin: string;
 let headers: Record<string, string>;
 async function api(path: string, body?: unknown) {
@@ -29,27 +29,48 @@ test.beforeAll(async () => {
   } catch (error) { await vite?.close(); await fixture.close(); throw error; }
 });
 test.afterAll(async () => { try { await vite?.close(); } finally { await fixture?.close(); } });
+async function openSettingsPage(dialog: Locator, pageName: "General" | "Memory") {
+  await expect(dialog).toBeVisible();
+  const selector = dialog.getByRole("combobox", { name: "Settings page", exact: true });
+  if (await selector.isVisible()) {
+    await selector.selectOption({ label: pageName });
+    await expect(selector).toHaveValue(pageName.toLowerCase());
+  } else {
+    const button = dialog.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: pageName, exact: true });
+    await expect(button).toBeVisible();
+    await button.click();
+  }
+}
+
 test("a fresh desktop shows learning immediately and saves per-bot choices", async ({ page }, info) => {
   await page.addInitScript(() => { localStorage.setItem("murage-email-gate", "skipped"); localStorage.setItem("murage-flux-invite-dismissed", "1"); localStorage.setItem("help.seen.chat.level-chip", "1"); });
-  await page.goto(origin);
+  await page.goto(origin); await dismissFirstRunWelcome(page);
   const sidebar = await openSidebar(page); await sidebar.getByRole("button", { name: "App settings", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
+  await openSettingsPage(dialog, "General");
+  await expect(dialog.getByRole("switch", { name: "Advanced mode", exact: true })).toBeChecked();
   await dialog.getByRole("textbox", { name: "Search settings" }).fill("learning");
-  await expect(dialog.getByRole("navigation").getByRole("button", { name: "Memory", exact: true })).toBeVisible();
-  await dialog.getByRole("navigation").getByRole("button", { name: "Memory", exact: true }).click();
-  // 1.0.3 Memory page: the status line sits under the "Memory on" switch, with no disclosure to open.
-  const memory = dialog.getByRole("region", { name: "Memory", exact: true });
+  await openSettingsPage(dialog, "Memory");
   const learning = dialog.getByRole("region", { name: "How it learns", exact: true });
-  await expect(memory.getByRole("status").first()).toContainText("Learning is on. Uses Flux Fast.");
-  // The connection choice lives under Advanced.
-  const advanced = dialog.getByRole("button", { name: /^Advanced · / });
-  await advanced.click(); await expect(advanced).toHaveAttribute("aria-expanded", "true");
-  await expect(dialog.getByRole("combobox", { name: "Connection", exact: true })).toHaveValue("");
+  await expect(learning.getByRole("status").and(learning.getByText("Learning is on. Uses Flux Fast.", { exact: true }))).toBeVisible();
+  const connection = dialog.getByRole("region", { name: "Learning connection", exact: true });
+  const connectionSelect = connection.getByRole("combobox", { name: "Connection", exact: true });
+  await expect(connectionSelect).toBeVisible();
+  const expandedConnection = connectionSelect.and(connection.locator("select:open"));
+  await expect(expandedConnection).toHaveCount(0);
+  await connectionSelect.press("Alt+ArrowDown");
+  await expect(expandedConnection).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(expandedConnection).toHaveCount(0);
+  await expect(connectionSelect).toHaveValue("");
   const status = await api("/api/memory/status"); expect(status.configuration.extractorInstanceId).toBeNull(); expect(status.learning.connection).toMatchObject({ source: "default", instanceId: "@murage/flux-fast" });
   const bots = dialog.getByRole("region", { name: "Your bots", exact: true }); const toggle = bots.getByRole("switch").first();
+  const announcements = bots.locator('[data-action-status][aria-live="polite"]');
   await expect(toggle).toBeChecked(); await toggle.click(); await expect(toggle).not.toBeChecked();
+  await expect(announcements.filter({ hasText: / is paused\./ })).toBeVisible();
   await expect.poll(async () => (await api("/api/memory/status")).learning.settings.botsPaused.length).toBe(1);
   await expect(toggle).toBeEnabled(); await toggle.click(); await expect(toggle).toBeChecked();
+  await expect(announcements.filter({ hasText: / is learning again\./ })).toBeVisible();
   for (const width of [390, 820, 1440]) {
     await page.setViewportSize({ width, height: 1000 });
     const chats = learning.getByRole("switch", { name: "Learn from chats", exact: true });
@@ -87,14 +108,25 @@ for(const mutation of ["forget","correct"] as const)test(`workspace ${mutation} 
   return route.continue();
  });
  try{
-  await page.goto(origin);const sidebar=await openSidebar(page);await sidebar.getByRole("button",{name:"App settings",exact:true}).click();
-  const dialog=page.getByRole("dialog",{name:"Settings",exact:true});await dialog.getByRole("navigation").getByRole("button",{name:"Memory",exact:true}).click();
+  await page.goto(origin); await dismissFirstRunWelcome(page);const sidebar=await openSidebar(page);await sidebar.getByRole("button",{name:"App settings",exact:true}).click();
+  const dialog=page.getByRole("dialog",{name:"Settings",exact:true});await openSettingsPage(dialog,"Memory");
   const history=dialog.getByRole("region",{name:"What it learned",exact:true});await expect(history.getByText(record.text,{exact:true})).toBeVisible();
+  const memory = dialog.getByRole("region", { name: "Memory", exact: true });
+  await expect(memory.getByRole("status").filter({ hasText: /saved memor/ })).toContainText(/Capture and recall are on\.|Memory is on\./);
   // The dev renderer runs under React StrictMode, which mounts the section's
   // effects twice, so the first page can be asked for twice; count from here.
   const firstPage=historyCalls;expect(firstPage).toBeGreaterThanOrEqual(1);
   await history.getByRole("button",{name:"See all",exact:true}).click();await expect.poll(()=>historyCalls).toBe(firstPage+1);
-  await dialog.getByRole("button",{name:"Inspect memory",exact:true}).click();
+  const browser = dialog.getByRole("button", { name: "Open memory", exact: true });
+  await expect(browser).toHaveAttribute("aria-expanded", "false");
+  await browser.click();
+  await expect(browser).toHaveAttribute("aria-expanded", "true");
+  const controlled = dialog.locator(`[id="${await browser.getAttribute("aria-controls")}"]`);
+  await expect(controlled).toBeVisible();
+  await browser.click();
+  await expect(controlled).toBeHidden();
+  await browser.click();
+  await dialog.locator(`[data-memory-id="${record.id}"]`).getByRole("button",{name:"Inspect memory",exact:true}).click();
   const detail=dialog.getByRole("region",{name:"Memory details",exact:true});
   if(mutation==="forget"){await detail.getByRole("checkbox",{name:"Confirm forgetting this memory"}).check();await detail.getByRole("button",{name:"Forget memory",exact:true}).click();}
   else{await detail.getByRole("textbox",{name:"Correction text",exact:true}).fill("CORRECTED_HISTORY_CANARY");await detail.getByRole("button",{name:"Save correction",exact:true}).click();}

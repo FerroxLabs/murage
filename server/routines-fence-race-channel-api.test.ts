@@ -37,6 +37,26 @@ async function launch(flags: Record<string, string>) {
     const runs=await import(${JSON.stringify(url("independent-thread-runs.ts"))});
     const dir=${JSON.stringify(data)};
     const proto=runs.IndependentThreadRuns.prototype, rebuilding=proto.rebuilding;
+    if (${flags.HOLD_REBUILD === "1"}) {
+      // Unrelated revoke jobs no longer delay redispatch. Stop must land while the original run still owns the rebuild.
+      globalThis.waitForChannelStop = async (threadId, stillHeld) => {
+        fs.writeFileSync(path.join(dir,'rebuild-held'),threadId);
+        while (!fs.existsSync(path.join(dir,'release-rebuild'))) await new Promise(resolve=>setTimeout(resolve,10));
+        fs.writeFileSync(path.join(dir,'rebuild-released'),String(stillHeld()));
+      };
+      globalThis.channelRebuildStarted = () => fs.writeFileSync(path.join(dir,'rebuild-started'),'1');
+      const { registerHooks } = await import('node:module');
+      registerHooks({ load(url,context,next) {
+        if (!url.endsWith('/server/index.ts')) return next(url,context);
+        const source = fs.readFileSync(new URL(url),'utf8');
+        const settle = 'if (!settled && ownerBound !== undefined && directRuns.rebuilding(held))';
+        const start = 'const admitted = await start(held.generation,';
+        if ([settle,start].some(anchor => source.split(anchor).length !== 2)) throw new Error('Rebuild anchors moved');
+        return { format:'module-typescript', shortCircuit:true, source:source
+          .replace(settle,'await globalThis.waitForChannelStop(held.threadId, () => directRuns.rebuilding(held)); '+settle)
+          .replace(start,'globalThis.channelRebuildStarted(); '+start) };
+      } });
+    }
     if(rebuilding)proto.rebuilding=function(owner){
       const held=rebuilding.call(this,owner), flag=path.join(dir,'refuse-rebuild-start'), atAdmission=String(new Error().stack).includes('startTurnAdmitting');
       if(atAdmission)fs.appendFileSync(path.join(dir,'rebuild-admissions'),owner.threadId+'\\n');
@@ -47,7 +67,7 @@ async function launch(flags: Record<string, string>) {
     const setAct=storeMod.Store.prototype.setTaskActivity;
     // FAULT_ACTIVITY: while <dir>/fault-activity exists, the next idle bookkeeping write of a released turn throws once
     storeMod.Store.prototype.setTaskActivity=function(...a){const f=path.join(dir,'fault-activity');if(a[2]==='idle'&&fs.existsSync(f)){fs.rmSync(f,{force:true});fs.writeFileSync(f+'.fired','1');throw new Error('injected setTaskActivity fault');}return setAct.apply(this,a);};
-    const driver=makeLateTerminalDriver(), create=driver.create.bind(driver);
+    const driver=makeLateTerminalDriver({ fencedDefaults: true }), create=driver.create.bind(driver);
     driver.create=async input=>{
       const instance=await create(input), env=input.environment;
       if(env.REDELIVER_REFUSED==='1'){const on=instance.adapter.onEvent.bind(instance.adapter);instance.adapter.onEvent=listener=>on((event,source)=>{listener(event,source);if(event.type==='turn.completed'&&event.stopReason==='submission_refused'){fs.appendFileSync(path.join(dir,'redelivered'),event.turnId+'\\n');listener(event,source);}});}
@@ -77,7 +97,7 @@ async function launch(flags: Record<string, string>) {
     return { status: res.status, body: (await res.json().catch(() => ({}))) as any };
   };
   await start();
-  // 122 legacy audience jobs no walk can finish keep every settle waiting its full REDISPATCH_SETTLE_MS: the window a test acts in
+  // Keep the 122 unrelated legacy jobs pending throughout the channel run.
   const db = new DatabaseSync(join(data, "messages.db"));
   db.exec("PRAGMA busy_timeout=10000");
   const root = JSON.stringify({ kind: "receipt", bundleId: "legacy-receipt", cause: "receipt-revoked" });
@@ -137,6 +157,11 @@ async function launch(flags: Record<string, string>) {
     const before = count("at a late submission on thread");
     await pass(bot.id, "Revoke before the channel write");
     expect(await poll(() => count("at a late submission on thread") > before, 30_000)).toBe(true);
+    if (flags.HOLD_REBUILD === "1") {
+      expect(await poll(() => existsSync(file("rebuild-held")), 30_000)).toBe(true);
+      expect(readFileSync(file("rebuild-held"), "utf8")).toBe(run.threadId);
+      expect(dumpSends(run.threadId)).toBe(1);
+    }
     return { bot, runId: run.id as string, threadId: run.threadId as string };
   };
   const rebuilds = (threadId: string) => count(`at a late submission on thread ${threadId}; re-preparing`);
@@ -155,7 +180,12 @@ async function launch(flags: Record<string, string>) {
     return poll(async () => { const s = await runStatus(botId, runId); return s && !["queued", "running", "waiting"].includes(s) ? s : null; }, 60_000);
   };
   const waitingNow = () => { const id = waiting(); return id !== "" && !seen.has(id) ? id : null; };
-  const ctx = { waitingNow, api, stop, file, lines, sent, count, poll, refuse, rebuilds, allRebuilds, rebuildAttempt, dumpSends, runStatus, finish, pass, channelRuns, base, stderr: () => stderr, arrives };
+  const releaseRebuild = async () => {
+    writeFileSync(file("release-rebuild"), "");
+    expect(await poll(() => existsSync(file("rebuild-released")), 5_000)).toBe(true);
+    expect(readFileSync(file("rebuild-released"), "utf8")).toBe("false");
+  };
+  const ctx = { releaseRebuild, waitingNow, api, stop, file, lines, sent, count, poll, refuse, rebuilds, allRebuilds, rebuildAttempt, dumpSends, runStatus, finish, pass, channelRuns, base, stderr: () => stderr, arrives };
   return ctx;
 }
 const replies = (c: Ctx) => c.sent().filter((m) => m.text.includes("Hello from late"));
@@ -199,13 +229,15 @@ describe.skipIf(process.platform === "win32")("FENCE-RACE-1018 r2: a channel run
   }, 240_000);
 
   it("E2: a Stop (routine-run cancel) while the refused turn waits to be rebuilt settles the run cancelled, starts no rebuild and never hangs", async () => {
-    live = await launch({}); const c = live;
+    live = await launch({ HOLD_REBUILD: "1" }); const c = live;
     const { bot, runId, threadId } = await c.refuse("question to stop");
     const sends = c.dumpSends(threadId);
     expect(["running", "queued"], "the run ended at the refusal instead of following its rebuild").toContain(await c.runStatus(bot.id, runId));
     expect((await c.api("POST", `/api/routine-runs/${runId}/cancel`)).status).toBeLessThan(300);
+    await c.releaseRebuild();
     expect(await c.poll(async () => { const s = await c.runStatus(bot.id, runId); return s && !["queued", "running", "waiting"].includes(s) ? s : null; }, 20_000)).toBe("cancelled");
     await sleep(7_000);
+    expect(existsSync(c.file("rebuild-started"))).toBe(false);
     expect(c.dumpSends(threadId)).toBe(sends);
     expect(c.sent().filter((m) => m.text.includes(FAILED_TEXT))).toHaveLength(0);
   }, 240_000);
@@ -231,14 +263,16 @@ describe.skipIf(process.platform === "win32")("FENCE-RACE-1018 r2: a channel run
   }, 240_000);
 
   it("E2 + setTaskActivity fault: a Stop during the rebuild wait while the bookkeeping save throws still settles the run (ticket none), no hang, no failed notice", async () => {
-    live = await launch({}); const c = live;
+    live = await launch({ HOLD_REBUILD: "1" }); const c = live;
     const { bot, runId } = await c.refuse("question to stop under a fault");
     writeFileSync(c.file("fault-activity"), "1");
     await c.api("POST", `/api/routine-runs/${runId}/cancel`);
+    await c.releaseRebuild();
     const status = await c.poll(async () => { const s = await c.runStatus(bot.id, runId); return s && !["queued", "running", "waiting"].includes(s) ? s : null; }, 30_000);
     expect(status, "the run hung live after a Stop under a save fault").not.toBeNull();
     expect(existsSync(c.file("fault-activity.fired"))).toBe(true);
     await sleep(3_000);
+    expect(existsSync(c.file("rebuild-started"))).toBe(false);
     expect(c.sent().filter((m) => m.text.includes(FAILED_TEXT))).toHaveLength(0);
   }, 240_000);
 

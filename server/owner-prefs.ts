@@ -14,6 +14,10 @@ export interface OwnerPrefs {
   todayView: TodayView;
   /** The jobs ticked in the first run that are still to be set up, in order (FIRSTRUN-1019 1.12). Only known ids, no duplicates. */
   firstRunJobs: { pending: FirstRunJobId[] };
+  /** H67 "Meet Concierge" offer (server/concierge-offer.ts). Absent: not offered yet. Only moves forward. */
+  conciergeOffer?: "open" | "added" | "declined";
+  /** Bots the offer's add began to create and has not finished (server/concierge-offer.ts journal). */
+  conciergeOfferBots?: string[];
 }
 export type TodayView = "calm" | "detailed";
 
@@ -41,6 +45,8 @@ export function readOwnerPrefs(dataDir: string): OwnerPrefs {
       approveAllCautionDismissed: disk.approveAllCautionDismissed === true,
       todayView: disk.todayView === "detailed" ? "detailed" : "calm",
       firstRunJobs: { pending: readPendingJobs(disk.firstRunJobs) },
+      ...(disk.conciergeOffer === "open" || disk.conciergeOffer === "added" || disk.conciergeOffer === "declined" ? { conciergeOffer: disk.conciergeOffer } : {}),
+      ...(Array.isArray(disk.conciergeOfferBots) ? { conciergeOfferBots: disk.conciergeOfferBots.filter((id): id is string => typeof id === "string") } : {}),
     };
   } catch {
     return { ...DEFAULTS };
@@ -58,6 +64,8 @@ export function writeOwnerPrefs(dataDir: string, patch: Partial<OwnerPrefs>): Ow
   if (typeof patch.approveAllCautionDismissed === "boolean") disk.approveAllCautionDismissed = patch.approveAllCautionDismissed;
   if (patch.todayView === "calm" || patch.todayView === "detailed") disk.todayView = patch.todayView;
   if (patch.firstRunJobs) disk.firstRunJobs = { pending: readPendingJobs(patch.firstRunJobs) };
+  if (patch.conciergeOffer === "open" || patch.conciergeOffer === "added" || patch.conciergeOffer === "declined") disk.conciergeOffer = patch.conciergeOffer;
+  if (Array.isArray(patch.conciergeOfferBots)) disk.conciergeOfferBots = patch.conciergeOfferBots.filter(id => typeof id === "string");
   writeFileAtomic(path, `${JSON.stringify(disk, null, 2)}\n`, { mode: 0o600 });
   return readOwnerPrefs(dataDir);
 }

@@ -1,6 +1,8 @@
 import type { Bot, BotAnnouncement } from "./store";
+import { fileDisplayOf, type BotFileDisplay } from "../../shared/file-display";
 
 /** Every field written through the desktop's broad bot PATCH boundary. */
+
 export type BotUpdatePatch = Partial<
   Pick<
     Bot,
@@ -44,6 +46,7 @@ export type BotUpdatePatch = Partial<
   >
 > & {
   computer?: Bot["computer"] | null;
+  fileDisplay?: BotFileDisplay;
   /** Rides the PATCH body only, as `chiefScope`: which tier a Chief
    * occupies. Named apart from the bot field it becomes because its values
    * are not the field's — "section" and null both mean "drop the workspace
@@ -64,7 +67,7 @@ export type BotUpdatePatch = Partial<
   settingsScope?: "defaults";
 };
 
-export type BotStateOverlay = Omit<BotUpdatePatch, "computer" | "acknowledgeLocalAuto" | "acknowledgeFullAccess" | "acknowledgeNoLimits" | "chiefTier" | "settingsScope"> & { computer?: Bot["computer"] };
+export type BotStateOverlay = Omit<BotUpdatePatch, "fileDisplay" | "computer" | "acknowledgeLocalAuto" | "acknowledgeFullAccess" | "acknowledgeNoLimits" | "chiefTier" | "settingsScope"> & { computer?: Bot["computer"]; fileDisplay?: Bot["fileDisplay"] };
 
 interface BotPatchQueueEntry {
   botId: string;
@@ -120,8 +123,9 @@ const hasFields = (patch: BotUpdatePatch): boolean => Object.keys(patch).length 
  * covers both overlay paths. */
 const stateOverlay = (patch: BotUpdatePatch): BotStateOverlay => {
   const { acknowledgeLocalAuto: _ack, acknowledgeFullAccess: _fullAck, acknowledgeNoLimits: _noLimitsAck, chiefTier: _tier, settingsScope:_scope, ...fields } = patch;
-  const { computer, ...rest } = fields;
-  return { ...rest, ...(Object.hasOwn(fields, "computer") ? { computer: computer ?? undefined } : {}) };
+  const { computer, fileDisplay, ...rest } = fields;
+  return { ...rest, ...(Object.hasOwn(fields, "computer") ? { computer: computer ?? undefined } : {}),
+    ...(fileDisplay === undefined ? {} : { fileDisplay: fileDisplayOf(fileDisplay) }) };
 };
 
 /** The record fields a refused patch wrote: the fields the re-read settles (store.tsx reduceBotPatched `settled`). A refused

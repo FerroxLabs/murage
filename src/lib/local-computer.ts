@@ -1,7 +1,10 @@
 import type { Bot, InstanceInfo } from "@/state/store";
+import { possessive } from "./possessive";
 
 /** Windows without a usable driver for a platform reason; this says what it has instead. */
 export const WINDOWS_COMPUTER_TEXT = "On Windows, bots work on a cloud computer or a local VM. Pick one in Computer settings.";
+
+export const MAC_LOCAL_CONTROL_VERSION_TEXT = "Local desktop control needs macOS 13 Ventura or later.";
 
 /** What Local control says about asking (MAIN-RULING 2026-11-27T10:00:17Z): local actions follow the bot's level like
  *  every other tool, so "every local action asks" is only true at Ask. */
@@ -52,6 +55,7 @@ export function localComputerSelectable({
   providerSupportsLocal: boolean;
 }): boolean {
   if (!providerSupportsLocal) return false;
+  if (capabilities.localComputer.reasonCode === "macos-version-unsupported") return false;
   if (capabilities.localComputer.available) return true;
   return capabilities.host.platform === "darwin";
 }
@@ -71,6 +75,7 @@ export function localComputerDisabledReason({
     if (!capabilities.localComputer.enabled) return "Switch Local control on in Settings > Computer first.";
     return windowsLocalControlReason(capabilities.localComputer.reasonCode);
   }
+  if (capabilities.localComputer.reasonCode === "macos-version-unsupported") return MAC_LOCAL_CONTROL_VERSION_TEXT;
   if (!providerSupportsLocal) {
     return "The selected provider cannot request approvals for local computer actions.";
   }
@@ -97,9 +102,9 @@ export function linuxAutoDescription(): string {
   return "Auto uses a cloud box when one is configured; otherwise computer use stays off.";
 }
 
-/** The Runs on card's sentence about Auto. Auto reaches THIS computer only where the harness mounts it (macOS,
- *  autoSelectsLocalComputer below); on Windows and Linux Auto never does (DESIGN 1022-cua-windows P1), so the card must
- *  not say or imply it: Auto is a cloud box or a ready VPS, else computer use stays off. */
+/** The Runs on card's sentence about Auto. Auto reaches THIS computer only where the harness mounts it (macOS, Linux and
+ *  Windows, autoMountsThisComputer below) and Local control is selectable; elsewhere the card must not say or imply it:
+ *  Auto is a cloud box or a ready VPS, else computer use stays off. */
 export function autoRunsOnSentence({
   platform,
   localSelectable,
@@ -109,7 +114,7 @@ export function autoRunsOnSentence({
   localSelectable: boolean;
   vps: boolean;
 }): string {
-  if (platform !== "darwin" || !localSelectable) {
+  if (!autoMountsThisComputer({ platform, computer: undefined }) || !localSelectable) {
     return vps
       ? "Auto reuses a ready VPS when one is configured; otherwise computer use stays off."
       : linuxAutoDescription();
@@ -117,6 +122,13 @@ export function autoRunsOnSentence({
   return vps
     ? "Auto reuses a ready VPS when one exists, otherwise this computer, and asks you once before it first uses this computer."
     : "Auto uses a cloud box when one exists, otherwise this computer, and asks you once before it first uses this computer.";
+}
+
+/** What the preview heading calls the screen it shows. A bot's cloud box or
+ *  Local VM is the bot's own screen; "this computer" is the owner's own
+ *  screen, which the bot only borrows, so it must never read as the bot's. */
+export function computerScreenOwnerLabel({ onThisComputer, botName }: { onThisComputer: boolean; botName: string }): string {
+  return onThisComputer ? "Your screen" : `${possessive(botName)} screen`;
 }
 
 export function autoSelectsLocalComputer({
@@ -130,8 +142,8 @@ export function autoSelectsLocalComputer({
   capabilitiesReady: boolean;
   localSelectable: boolean;
 }): boolean {
-  // Auto is shown as this computer only where Auto really mounts it (macOS); never on Linux or Windows.
-  return platform === "darwin" && computer !== "cloud" && capabilitiesReady && localSelectable;
+  // Auto is shown as this computer only where Auto really mounts it (macOS, Linux, Windows: MAIN-RULING n4:13486 B).
+  return autoMountsThisComputer({ platform, computer: undefined }) && computer !== "cloud" && capabilitiesReady && localSelectable;
 }
 
 /** What the harness says about itself on `GET /api/config` (`harness` in
@@ -189,9 +201,8 @@ function harnessPlatform(harness: HarnessAnnouncement | null | undefined): Deskt
  *
  *  Mirrors the server's own rule for the thread route
  *  (`shouldMountLocalComputer` in server/local-routing.ts, used by
- *  `PATCH /api/bots/:id/tasks/:threadId`): an explicit "local" mounts the
- *  computer on macOS and Linux, and a bot that never chose a computer mounts
- *  it on macOS — the established macOS Auto behaviour. "vm" and "browser"
+ *  `PATCH /api/bots/:id/tasks/:threadId`): an explicit "local" and a bot
+ *  that never chose a computer both mount it on macOS, Linux and Windows. "vm" and "browser"
  *  are not local; "cloud" and "off" never are. Without this the composer's
  *  mode chip asked the server for Auto with no acknowledgement on every
  *  fresh Mac bot, was refused, and the person saw a red banner instead of
@@ -224,8 +235,7 @@ export function autoMountsThisComputer({
   platform: DesktopCapabilities["host"]["platform"];
   computer: Bot["computer"];
 }): boolean {
-  if (computer === "local") return platform === "darwin" || platform === "linux" || platform === "win32";
-  return computer === undefined && platform === "darwin";
+  return (computer === "local" || computer === undefined) && (platform === "darwin" || platform === "linux" || platform === "win32");
 }
 
 /** Whether moving the "Runs on" destination TAKES THIS SCREEN AWAY from a

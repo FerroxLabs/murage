@@ -1,17 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Browser to computer handover (1.0.22) at the real turn admission. Drives the real server over HTTP with the isolated
-// fake Claude CLI, a fake "this computer" descriptor (so local control really mounts through readCuaConnection) and a
-// fake agent-browser whose `--version` check this suite makes hang or pass. The engine's dumped system prompt is the
-// witness: the mint's refusal reason must reach the handover layer (server/index.ts, the `handoverUnavailable` store
-// after the browser mint) and the layer must be appended to the browser prompt (the `handoverLayerForTurn` term).
-// server/computer-handover.test.ts covers the text itself; this file covers only that index.ts wires it into a turn.
+// The selected browser keeps web steps even when automation stops or the browser cannot mount.
+// This drives the real turn admission over HTTP with the isolated fake Claude CLI, a fake "this computer"
+// descriptor (so local control really mounts through readCuaConnection) and a fake agent-browser whose
+// version check can hang or pass. The engine dump shows the browser instructions the server dispatched.
+// The recorded task line and browser notes show what the owner saw for an unmounted browser.
+// MAIN-RULING :33019 replaces the earlier browser-to-screen instructions.
 import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { AGENT_BROWSER_VERSION } from "./browser-engine-release.ts";
 import { BROWSER_UNAVAILABLE_PREFIX } from "../shared/browser-unavailable.ts";
-import { handoverStatusLine } from "./computer-handover.ts";
 import { shouldMountLocalComputer } from "./local-routing.ts";
 import { confirmedBrowserFields } from "./testing/browser-choice.ts";
 import { fakeHostDescriptorSource } from "./testing/fake-host-descriptor.ts";
@@ -112,6 +111,11 @@ const createBot = async (name: string, patch: Record<string, unknown>) => {
   expect(patched.status, JSON.stringify(patched.body)).toBe(200);
   return bot;
 };
+/** The request's one server-written route line (GET /api/bots task record, MAIN-RULING n4:15701/:15728). */
+const routeLineOf = async (bot: any) =>
+  (await api("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === bot.id).tasks.find((t: any) => t.threadId === bot.threadId)?.routeLine;
+/** Existing retry action for a failed built-in browser check. */
+const retryLine = () => expect.objectContaining({ state: "no-web", rung: 0, code: "builtin_restart", button: "try-again" });
 /** Send one message and return what the engine was given once the turn settled. */
 const runTurn = async (bot: any, text: string) => {
   rmSync(fixture.fixtureDumpPath, { force: true });
@@ -137,15 +141,98 @@ afterAll(async () => {
   await fixture?.close();
 });
 
-it.runIf(LOCAL_MOUNTS)("a built-in browser whose check fails, on this computer: the turn is told to hand over with the unavailable line", async () => {
+it.runIf(LOCAL_MOUNTS)("a failed built-in browser on this computer shows a browser retry, with no screen handover", async () => {
   setEngine("hang");
   const bot = await createBot("Handover built-in fixture", { computer: "local" });
   const turn = await runTurn(bot, "book the table on the site");
   // Real mounts: this computer is on, the browser is not.
   expect(turn.servers.computer, "this computer did not mount").toBeDefined();
   expect(turn.servers.browser).toBeUndefined();
-  expect(turn.system).toContain(handoverStatusLine("unavailable"));
-  expect(turn.system).toContain("BROWSER TO COMPUTER: the browser route cannot serve this turn");
+  // The retry stays on the selected browser.
+  expect(await routeLineOf(bot), "W-R1 a failed browser should show the browser retry").toEqual(retryLine());
+  expect(turn.system).not.toContain("Switching to the computer:");
+  expect(await unavailableNotes(bot.threadId)).toEqual([expect.stringContaining("browser-cause:builtin_restart")]);
+}, 60_000);
+
+// Auto still mounts this computer for native steps. A failed browser check offers a retry for web steps.
+// The browser failure does not consume the one-time consent for this computer.
+it.runIf(LOCAL_MOUNTS)("a failed built-in browser on Auto keeps the screen for native steps and offers a browser retry", async () => {
+  setEngine("hang");
+  const bot = await createBot("Handover Auto fixture", { computer: null });
+  expect((await api("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === bot.id).computer).toBeUndefined();
+  const turn = await runTurn(bot, "book the table on Auto");
+  expect(turn.servers.computer, "Auto did not mount this computer").toBeDefined();
+  expect(turn.servers.browser).toBeUndefined();
+  expect(await routeLineOf(bot), "W-R2 a failed browser on Auto should show the browser retry").toEqual(retryLine());
+  expect(turn.system).not.toContain("Switching to the computer:");
+}, 60_000);
+
+it.runIf(LOCAL_MOUNTS)("the same failed check on Auto after the owner said no to this computer: no rung 3", async () => {
+  setEngine("hang");
+  const bot = await createBot("Handover Auto declined fixture", { computer: null, hostComputerConsent: "declined" });
+  const turn = await runTurn(bot, "book the table on declined Auto");
+  expect(turn.servers.computer).toBeUndefined();
+  expect(turn.system).not.toContain("BROWSER TO COMPUTER");
+  expect((await routeLineOf(bot))?.state, "a declined bot got a rung-3 line").not.toBe("screen");
+}, 60_000);
+
+// MAIN-RULING :32647: a disconnected extension keeps its own tools.
+// The first browser call offers its Connect card. Admission stays quiet.
+// The computer remains available for a non-web step when the owner permits it.
+// The waiting extension never moves web steps to the computer.
+it.runIf(LOCAL_MOUNTS)("the owner's browser never set up, on Auto: its tools stay, no own browser and no move to this computer", async () => {
+  setEngine("ok");
+  const bot = await createBot("Handover Auto extension fixture", { computer: null });
+  expect((await api("PATCH", `/api/bots/${bot.id}`, { useMyChrome: true, browserTransport: "extension" })).status).toBe(200);
+  const turn = await runTurn(bot, "check my order in my browser on Auto");
+  expect(turn.servers.computer, "Auto did not mount this computer").toBeDefined();
+  expect(turn.servers.browser?.env?.MURAGE_BROWSER_TRANSPORT, "the owner's browser tools did not mount").toBe("extension");
+  expect(turn.system, "not connected moved the web task to the screen").not.toMatch(/extension_setup_required|the extension is not connected/);
+  expect(turn.system).not.toContain("Switching to the computer:");
+  expect(await unavailableNotes(bot.threadId), "a card before any browser call").toEqual([]);
+}, 60_000);
+
+it.runIf(LOCAL_MOUNTS)("a blocked web page on Auto stays in the mounted browser", async () => {
+  setEngine("ok");
+  const bot = await createBot("Handover Auto mounted fixture", { computer: null });
+  const turn = await runTurn(bot, "read the menu page on Auto");
+  expect(turn.servers.computer, "Auto did not mount this computer").toBeDefined();
+  expect(turn.servers.browser, "the browser did not mount").toBeDefined();
+  expect(turn.system, "a blocked web page must stay in the mounted browser").toMatch(/tab_gone twice.*a captcha page, a bot check or a 403.*stop and ask the owner to do that step in the browser.*Take control/);
+  expect(turn.system).not.toContain("Switching to the computer:");
+  expect(await routeLineOf(bot), "a mounted browser got a rung-3 admission line").toBeUndefined();
+}, 60_000);
+
+// An owner's stored no under No limits stays a no, as without No limits (row above; MAIN-RULING n4:13841 M2).
+it.runIf(LOCAL_MOUNTS)("the same failed check on Auto under No limits after the owner said no: no mount and no rung 3", async () => {
+  setEngine("hang");
+  const bot = await createBot("Handover Auto no limits declined fixture", { computer: null });
+  expect((await api("PATCH", `/api/bots/${bot.id}/tasks/${bot.threadId}`, { noLimits: true, acknowledgeNoLimits: true, acknowledgeLocalAuto: true })).status).toBe(200);
+  expect((await api("PATCH", `/api/bots/${bot.id}`, { hostComputerConsent: "declined" })).status).toBe(200);
+  const turn = await runTurn(bot, "book the table on No limits declined Auto");
+  expect(turn.servers.computer).toBeUndefined();
+  expect(turn.system).not.toContain("BROWSER TO COMPUTER");
+}, 60_000);
+
+// Auto still mounts this computer for native steps. A failed browser check offers a retry for web steps.
+// The browser failure does not consume the one-time consent for this computer.
+it.runIf(LOCAL_MOUNTS)("a failed built-in browser on Auto allows computer tools only for non-web steps", async () => {
+  setEngine("hang");
+  const bot = await createBot("Handover Auto native-step fixture", { computer: null });
+  expect((await api("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === bot.id).computer).toBeUndefined();
+  const turn = await runTurn(bot, "read the web listing and check the native file dialog");
+  expect(turn.servers.computer, "Auto did not mount this computer").toBeDefined();
+  expect(turn.servers.browser).toBeUndefined();
+  expect(turn.system).toContain("Use computer tools only for steps outside the browser, such as a native app or file dialog.");
+  expect(turn.system).not.toContain("Switching to the computer:");
+}, 60_000);
+
+it.runIf(LOCAL_MOUNTS)("the same failed check on Auto after the owner said no to this computer: no rung 3", async () => {
+  setEngine("hang");
+  const bot = await createBot("Handover Auto declined fixture", { computer: null, hostComputerConsent: "declined" });
+  const turn = await runTurn(bot, "book the table on declined Auto");
+  expect(turn.servers.computer).toBeUndefined();
+  expect(turn.system).not.toContain("BROWSER TO COMPUTER");
 }, 60_000);
 
 it.runIf(LOCAL_MOUNTS)("the same failed check with the computer off adds no handover instruction", async () => {
@@ -157,25 +244,42 @@ it.runIf(LOCAL_MOUNTS)("the same failed check with the computer off adds no hand
   // The same coded refusal as the first test really happened on this turn; only the computer differs.
   expect(await unavailableNotes(bot.threadId)).toEqual([expect.stringContaining("browser-cause:builtin_restart")]);
   expect(turn.system).not.toContain("BROWSER TO COMPUTER");
+  expect((await routeLineOf(bot))?.state, "no computer, yet a rung-3 line").not.toBe("screen");
 }, 60_000);
 
-it.runIf(LOCAL_MOUNTS)("the owner's browser never set up, on this computer: the extension hint and the setup handover line", async () => {
+// W-A4 (design note :177): the owner's browser Off caps rung 3 at every level, so an Auto bot with this computer mounted is neither
+// told to move to the screen nor shown the rung-3 line.
+it.runIf(LOCAL_MOUNTS)("the same failed check on Auto with the owner's browser Off: this computer mounts, no rung 3 and no rung-3 line", async () => {
+  setEngine("hang");
+  const bot = await createBot("Handover Auto grant off fixture", { computer: null });
+  expect((await api("PATCH", `/api/bots/${bot.id}`, { chrome: "off" })).status).toBe(200);
+  const turn = await runTurn(bot, "book the table on Auto with Off");
+  expect(turn.servers.computer, "Auto did not mount this computer").toBeDefined();
+  expect(turn.servers.browser).toBeUndefined();
+  expect(turn.system, "W-A4 Off did not cap the rung-3 handover").not.toContain("BROWSER TO COMPUTER");
+  expect((await routeLineOf(bot))?.state, "W-A4 Off did not cap the rung-3 line").not.toBe("screen");
+}, 60_000);
+
+it.runIf(LOCAL_MOUNTS)("the owner's browser never set up, on this computer: its tools stay, no own browser and no move to this computer", async () => {
   setEngine("ok");
   const bot = await createBot("Handover extension fixture", { computer: "local" });
   expect((await api("PATCH", `/api/bots/${bot.id}`, { useMyChrome: true, browserTransport: "extension" })).status).toBe(200);
   const turn = await runTurn(bot, "check my order in my browser");
   expect(turn.servers.computer, "this computer did not mount").toBeDefined();
-  expect(turn.servers.browser).toBeUndefined();
-  // The extension branch of the mint: its own hint, then the handover for its code (no extension ever connected here).
-  expect(turn.system).toContain("browser-cause:browser_extension_setup_required");
-  expect(turn.system).toContain(handoverStatusLine("setup_required"));
+  // MAIN-RULING :32647: no step-down to the bot's own browser, never a setup card in the prompt, never "end your turn", never the screen.
+  expect(turn.servers.browser?.env?.MURAGE_BROWSER_TRANSPORT, "the turn stepped down from the owner's browser").toBe("extension");
+  expect(turn.system).not.toContain("This turn's browser: builtin");
+  expect(turn.system, "not connected moved the web task to the screen").not.toMatch(/extension_setup_required|the extension is not connected/);
+  expect(turn.system).not.toContain("Switching to the computer:");
+  expect(await unavailableNotes(bot.threadId), "a card before any browser call").toEqual([]);
 }, 60_000);
 
-it.runIf(LOCAL_MOUNTS)("a mounted browser on this computer carries the mid-turn handover rule", async () => {
+it.runIf(LOCAL_MOUNTS)("a blocked web page on this computer asks for browser takeover", async () => {
   setEngine("ok");
   const bot = await createBot("Handover mounted fixture", { computer: "local" });
   const turn = await runTurn(bot, "read the menu page");
   expect(turn.servers.computer, "this computer did not mount").toBeDefined();
   expect(turn.servers.browser, "the browser did not mount").toBeDefined();
-  expect(turn.system).toContain("BROWSER TO COMPUTER: if a browser tool reports browser_extension_setup_required");
+  expect(turn.system).toMatch(/tab_gone twice.*a captcha page, a bot check or a 403.*stop and ask the owner to do that step in the browser.*Take control/);
+  expect(turn.system).not.toContain("Switching to the computer:");
 }, 60_000);

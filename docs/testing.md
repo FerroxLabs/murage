@@ -3,13 +3,33 @@
 Every root Vitest file must appear in exactly one of `ci/gate-tests.txt` or
 `ci/extended-tests.txt`. Run `node scripts/ci-test-tiers.mjs check` after adding,
 renaming or removing a test. Each gate row names its applicable operating
-systems and the user failure it prevents.
+systems and the user failure it prevents. A row may name only systems where the
+file's body runs: `check` refuses a row whose file skips a listed system with a
+top-level `describe.skipIf(process.platform ...)` guard, written inline or through
+an alias such as `const posixOnly = describe.skipIf(...)`. Make the test run there,
+or list only the systems it runs on so the gap stays visible.
+
+The public source snapshot leaves a few internal directories out whole.
+`ci/private-only.txt` names them, each with the reason. A listed file under one
+of them runs wherever the directory is present. When nothing of the directory
+is in the tree, `check` prints the file as left out and `list` skips it. Every
+other listed file that is missing still fails `check`.
 
 Security, authority, privacy, data preservation, backup, restore and downgrade
 checks belong in GATE. Signal park and Cloud email checks are gate tests.
 CI runs gate shards on the listed operating systems and failures block the
 build. EXTENDED holds supplementary coverage and runs on Linux; its failures
 remain findings even though that CI job is nonblocking.
+
+On macOS, per-change CI runs only the Mac-specific gate files, listed in
+`ci/mac-tests.txt` with the Mac-specific Node tests: files under `electron/`, files with a `darwin`, `macos` or
+`mac` part in their path, and tests that compare `process.platform` with
+`"darwin"`. `check` refuses a Mac gate file or Node test that matches the rule and is not
+listed, and a listed file that does not match. Ubuntu and Windows run their full
+gate. The full Mac Vitest gate runs in `.github/workflows/mac-full.yml`, started by hand
+once on the final release candidate: 55 shards from `ci/mac-full-plan.tsv`, plus
+one job for the files with their own Vitest config. It counts only when all 56
+jobs ran and are green. Node test files run in ci.yml's own steps, not in `mac-full`.
 
 A test using `node:test` must have an explicit blocking Node runner, an entry
 in the gate inventory, and an exclusion from Vitest if its filename matches

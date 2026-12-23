@@ -20,6 +20,14 @@ import {guardEngineRelease} from './provider-release.ts';
 import {fixture,d,baseRun} from './fixture.ts';
 import {effectTree,executingPermissionFixture} from '../testing/wipe-execution.test-helper.ts';
 
+// The local CLI proves itself. The test door stamp would instead make it an unsigned viewer (H122, MAIN :27985).
+async function localRequest(path:string,options:RequestInit={},url?:string){
+ const {request}=await import('../../scripts/mcp-server.ts');
+ const headers=new Headers(options.headers);
+ headers.set('x-test-bare-loopback','1');
+ return request(path,{...options,headers},url);
+}
+
 const roots:string[]=[];
 afterEach(async()=>{for(const root of roots.splice(0)){registeredWipeProjects.drop(root);await removeTempDir(root);}});
 function scratch(){
@@ -38,11 +46,11 @@ const repros=[
  ['interpreter','subprocess.run(["python3","-c","import shutil; shutil.rmtree(\'link/\')"])'],
  ['disk','subprocess.run(["sh","-c","mkfs.ext4 link"])'],
 ] as const;
-it.each(repros)('review repro %s binds v4 complete child provenance and same-path replacement',(_name,text)=>{
+it.each(repros)('review repro %s binds v5 complete child provenance and same-path replacement',(_name,text)=>{
  const cwd=scratch(),op=operation('python',text,cwd),initial={decisions:[],wipes:inspectReleaseWipes(op)};
  expect(initial.wipes).toHaveLength(1);
  expect(initial.wipes[0]).toMatchObject({completeness:'complete'});
- expect(JSON.parse(initial.wipes[0].fingerprint!).version).toBe(4);
+ expect(JSON.parse(initial.wipes[0].fingerprint!).version).toBe(5); // v5: DESIGN-CARRIED-A-1026 r4 (H52 part 1)
  expect(initial.wipes[0].resolvedTargets).toContain(realpathSync(join(cwd,'A')));
  expect(approvedEvidenceCovers(initial,initial)).toBe(true);
  renameSync(join(cwd,'A'),join(cwd,'old'));mkdirSync(join(cwd,'A'));
@@ -162,7 +170,7 @@ it('isolated documented fixture refreshes a nested disk card and delivers the ex
  const commands:unknown[]=[];
  const control=async(command:string,...args:string[])=>{
   const argv=[command,...args,'--url',server.info.url];commands.push(argv);
-  const result=await runControlMurage(argv,{env:{MURAGE_DATA_DIR:server.info.dataDir}});
+  const result=await runControlMurage(argv,{env:{MURAGE_DATA_DIR:server.info.dataDir},request:localRequest});
   writeFileSync(join(evidence,command+'-'+commands.length+'.json'),JSON.stringify(result));return result as any;
  };
  let headers:Record<string,string>={},stream:Awaited<ReturnType<typeof openSse>>|undefined;
@@ -185,8 +193,9 @@ it('isolated documented fixture refreshes a nested disk card and delivers the ex
   expect(cards[0].card.options).toEqual(['Run',"Don't"]);
   expect(cards[0].card.subtitle).toContain('mkfs.ext4 link');
   unlinkSync(join(cwd,'link'));symlinkSync(join(cwd,'B'),join(cwd,'link'),process.platform==='win32'?'junction':'dir');
-  // MAIN RULING 1115-WFP-EXACT-APPROVAL: changed destination holds; the existing public route reports undelivered approval as HTTP 503.
-  await api('POST',`/api/threads/${bot.threadId}/respond`,{requestHandle:cards[0].card.requestHandle,action:'allow'},503);
+  // MAIN RULING 1115-WFP-EXACT-APPROVAL: changed destination holds. MAIN :25010/:25867 (H206): that renewal is not a failed
+  // delivery, so the answer gets the superseded card's reply (200 unavailable), never the 503 of an undelivered answer.
+  expect(await api('POST',`/api/threads/${bot.threadId}/respond`,{requestHandle:cards[0].card.requestHandle,action:'allow'},200)).toEqual({ok:true,outcome:'unavailable'});
   expect(await control('wait','--bot',bot.id,'--timeout','10')).toMatchObject({status:'needs-user'});
   const refreshed=await api('GET',`/api/threads/${bot.threadId}/messages?limit=40`);
   const pending=refreshed.messages.filter((message:any)=>message.card?.requestHandle&&!message.card.answered);expect(pending).toHaveLength(1);
@@ -317,7 +326,7 @@ it('BLOCK 1 isolated documented fixture holds a retargeted move destination and 
  const commands:unknown[]=[];
  const control=async(command:string,...args:string[])=>{
   const argv=[command,...args,'--url',server.info.url];commands.push(argv);
-  const result=await runControlMurage(argv,{env:{MURAGE_DATA_DIR:server.info.dataDir}});
+  const result=await runControlMurage(argv,{env:{MURAGE_DATA_DIR:server.info.dataDir},request:localRequest});
   writeFileSync(join(evidence,command+'-'+commands.length+'.json'),JSON.stringify(result));return result as any;
  };
  let headers:Record<string,string>={},stream:Awaited<ReturnType<typeof openSse>>|undefined;
@@ -343,8 +352,9 @@ it('BLOCK 1 isolated documented fixture holds a retargeted move destination and 
   expect(cards[0].card.options).toEqual(['Run',"Don't"]);
   expect(cards[0].card.subtitle).toContain('shutil.move');
   unlinkSync(join(cwd,'link'));symlinkSync(join(cwd,'C'),join(cwd,'link'),process.platform==='win32'?'junction':'dir');
-  // MAIN RULING 1115-WFP-EXACT-APPROVAL: changed destination holds; the existing public route reports undelivered approval as HTTP 503.
-  await api('POST',`/api/threads/${bot.threadId}/respond`,{requestHandle:cards[0].card.requestHandle,action:'allow'},503);
+  // MAIN RULING 1115-WFP-EXACT-APPROVAL: changed destination holds. MAIN :25010/:25867 (H206): that renewal is not a failed
+  // delivery, so the answer gets the superseded card's reply (200 unavailable), never the 503 of an undelivered answer.
+  expect(await api('POST',`/api/threads/${bot.threadId}/respond`,{requestHandle:cards[0].card.requestHandle,action:'allow'},200)).toEqual({ok:true,outcome:'unavailable'});
   expect(await control('wait','--bot',bot.id,'--timeout','10')).toMatchObject({status:'needs-user'});
   const refreshed=await api('GET',`/api/threads/${bot.threadId}/messages?limit=40`);
   const pending=refreshed.messages.filter((message:any)=>message.card?.requestHandle&&!message.card.answered);expect(pending).toHaveLength(1);
@@ -427,3 +437,170 @@ it.each(['exact','retarget','cancel'] as const)('consuming IPC move proves files
   const exited=once(child,'exit');child.kill();await exited;f.dispose();
  }
 });
+
+/** H206 (MAIN :25010/:25867/:25971): a booted server holding one open nested-disk wipe card, driven only through its public routes. */
+async function bootedDiskCard(label:string){
+ const {launchVerificationServer,runControlMurage}=await import('../../scripts/control-murage.ts');
+ const cwd=scratch(),input={command:`python3 -c ${JSON.stringify('import subprocess; '+repros[1][1])}`,cwd};
+ mkdirSync(join(cwd,'bin'));
+ writeFileSync(join(cwd,'bin','mkfs.ext4'),'#!/bin/sh\nprintf "formatted fixture" > "$1/disk-effect.txt"\n',{mode:0o755});
+ // Load the same delivery-loss preload as the ordinary card control inside the isolated server.
+ const lost=join(cwd,'delivery-lost');
+ const preload=new URL('../testing/attention-stats-preload.mjs',import.meta.url).href;
+ const probe=`process.env.MURAGE_TEST_DELIVERY_LOST=${JSON.stringify(lost)};await import(${JSON.stringify(preload)});`;
+ const server=await launchVerificationServer(process.env,undefined,{instrumentationSource:executingPermissionFixture(input)+'\n'+probe});
+ let headers:Record<string,string>={};
+ const control=async(command:string,...args:string[])=>await runControlMurage([command,...args,'--url',server.info.url],{env:{MURAGE_DATA_DIR:server.info.dataDir}}) as any;
+ const call=async(method:string,path:string,body?:unknown)=>{const response=await fetch(server.info.url+path,{method,headers:{...headers,'content-type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});return {status:response.status,body:await response.json() as any};};
+ const api=async(method:string,path:string,body?:unknown)=>{const reply=await call(method,path,body);expect(reply.status>=200&&reply.status<300,`${method} ${path} ${reply.status}`).toBe(true);return reply.body;};
+ headers={'x-murage-surface':'desktop','x-murage-surface-secret':(await api('GET','/api/desktop-secret')).secret};
+ const created=await control('new-bot','--name',label),bot={...created.bot,threadId:created.bot.activeTaskId};
+ await api('PATCH',`/api/bots/${bot.id}`,{computer:'off',browser:false,composio:false,autoReview:'off'});
+ const {raiseLevel}=await import('../testing/raise-level.ts');
+ expect(await raiseLevel(async(method,path,body)=>({status:200,body:await api(method,path,body)}),bot.id,{noLimits:true,acknowledgeNoLimits:true})).toMatchObject({status:200});
+ await api('POST',`/api/bots/${bot.id}/messages`,{text:'__fixture_permission_tool__ inert nested disk',threadId:bot.threadId});
+ expect(await control('wait','--bot',bot.id,'--timeout','10')).toMatchObject({status:'needs-user'});
+ const pending=async()=>(await api('GET',`/api/threads/${bot.threadId}/messages?limit=40`)).messages.filter((message:any)=>message.card?.requestHandle&&!message.card.answered);
+ const native=async()=>(await api('GET',`/api/threads/${bot.threadId}/messages?limit=40`)).messages.filter((message:any)=>message.text==='permission: allowed').length;
+ const retarget=(to:string)=>{unlinkSync(join(cwd,'link'));symlinkSync(to,join(cwd,'link'),process.platform==='win32'?'junction':'dir');};
+ const failureRows=async()=>(await api('GET',`/api/threads/${bot.threadId}/messages?limit=40`)).messages.filter((message:any)=>String(message.tool?.name??'').startsWith("Couldn't deliver that answer")).length;
+ return {server,cwd,bot,call,api,control,pending,native,retarget,failureRows,lost};
+}
+
+it('H206 a second renewal whose destination no longer resolves does not keep showing the earlier New target',async()=>{
+ const t=await bootedDiskCard('Second renewal fixture');
+ try{
+  const first=await t.pending();expect(first).toHaveLength(1);
+  t.retarget(join(t.cwd,'B'));
+  expect(await t.call('POST',`/api/threads/${t.bot.threadId}/respond`,{requestHandle:first[0].card.requestHandle,action:'allow'})).toMatchObject({status:200,body:{outcome:'unavailable'}});
+  const renewed=await t.pending();expect(renewed).toHaveLength(1);
+  expect(renewed[0].card.held).toContain(`New target: ${realpathSync(join(t.cwd,'B'))}`);
+  // The destination stops resolving (a dangling link): the second renewal has no bound destination to name.
+  t.retarget(join(t.cwd,'gone'));
+  expect(await t.call('POST',`/api/threads/${t.bot.threadId}/respond`,{requestHandle:renewed[0].card.requestHandle,action:'allow'})).toEqual({status:200,body:{ok:true,outcome:'unavailable'}});
+  const again=await t.pending();expect(again).toHaveLength(1);
+  expect(again[0].card.requestHandle).not.toBe(renewed[0].card.requestHandle);
+  expect(String(again[0].card.held)).not.toContain('New target:');
+  // Exactly the current evidence (the same wipe span as the first renewal), not an emptied text.
+  const span=String(renewed[0].card.held).split('\n').filter(line=>!line.startsWith('New target:')).join('\n');
+  expect(span.length).toBeGreaterThan(0);expect(again[0].card.held).toBe(span);
+  expect(await t.failureRows()).toBe(0);
+  expect(await t.native()).toBe(0);
+ }finally{await t.server.close();}
+},180000);
+
+it('H206 a renewed card that sank past the newest-rows lookup still answers 200 unavailable, not a failed delivery',async()=>{
+ const t=await bootedDiskCard('Deep renewal fixture');
+ try{
+  const first=await t.pending();expect(first).toHaveLength(1);
+  // Each call note writes two rows to the thread: 2600 notes sink the open card below the 5000-row closed-card lookup.
+  for(let at=0;at<2600;at+=20){
+   // A busy reply that asks to be retried is retried after the wait it names, as the phone does.
+   const note=async(n:number)=>{for(let attempt=0;;attempt++){const reply=await t.call('POST',`/api/bots/${t.bot.id}/call-note`,{threadId:t.bot.threadId,durationMs:60_000,log:[{said:`call line ${n}`,outcome:'answered'}]});if(reply.status!==503||reply.body?.retryable!==true||attempt>=20)return reply;await new Promise(resolve=>setTimeout(resolve,1000*(reply.body.retryAfterSeconds??1)));}};
+   const sent=await Promise.all(Array.from({length:20},(_,k)=>note(at+k)));
+   for(const reply of sent)expect(reply,'call-note').toEqual({status:200,body:{ok:true,written:true}});
+  }
+  t.retarget(join(t.cwd,'B'));
+  expect(await t.call('POST',`/api/threads/${t.bot.threadId}/respond`,{requestHandle:first[0].card.requestHandle,action:'allow'})).toEqual({status:200,body:{ok:true,outcome:'unavailable'}});
+  const renewed=await t.pending();expect(renewed).toHaveLength(1);
+  expect(renewed[0].card.requestHandle).not.toBe(first[0].card.requestHandle);
+  const replay=await t.call('POST',`/api/threads/${t.bot.threadId}/respond`,{requestHandle:first[0].card.requestHandle,action:'allow'});
+  expect(replay).toEqual({status:409,body:{error:'request_unavailable'}});
+  expect((await t.pending()).map((m:any)=>m.id)).toEqual([renewed[0].id]);
+  expect(existsSync(join(t.cwd,'effect-log'))).toBe(false);
+  expect(await t.failureRows()).toBe(0);
+  expect(await t.native()).toBe(0);
+ }finally{await t.server.close();}
+},300000);
+
+it('H206 a renewal is not reported as a failed delivery: no "Couldn\'t deliver" line, the new card stays open',async()=>{
+ const t=await bootedDiskCard('Renewal note fixture');
+ try{
+  const first=await t.pending();expect(first).toHaveLength(1);
+  t.retarget(join(t.cwd,'B'));
+  expect(await t.call('POST',`/api/threads/${t.bot.threadId}/respond`,{requestHandle:first[0].card.requestHandle,action:'allow'})).toEqual({status:200,body:{ok:true,outcome:'unavailable'}});
+  const renewed=await t.pending();expect(renewed).toHaveLength(1);
+  expect(renewed[0].card.requestHandle).not.toBe(first[0].card.requestHandle);
+  expect(await t.failureRows()).toBe(0);
+  expect(await t.native()).toBe(0);
+  expect(await t.control('wait','--bot',t.bot.id,'--timeout','10')).toMatchObject({status:'needs-user'});
+ }finally{await t.server.close();}
+},180000);
+
+it('H206 a sealed (mailbox) thread: the renewal answers 200 unavailable from the answered card itself',async()=>{
+ const t=await bootedDiskCard('Sealed renewal fixture');
+ try{
+  const first=await t.pending();expect(first).toHaveLength(1);
+  // Seal the thread as the mailbox custody does: from here the thread's rows read projected (setup only; the answer goes through the route).
+  const {DatabaseSync}=await import('node:sqlite');
+  const db=new DatabaseSync(join(t.server.info.dataDir,'messages.db'));
+  try{db.exec('PRAGMA busy_timeout=10000');db.prepare("INSERT INTO mailbox_sealed_threads(thread_id,generation,state) VALUES (?,1,'complete')").run(t.bot.threadId);}finally{db.close();}
+  t.retarget(join(t.cwd,'B'));
+  expect(await t.call('POST',`/api/threads/${t.bot.threadId}/respond`,{requestHandle:first[0].card.requestHandle,action:'allow'})).toEqual({status:200,body:{ok:true,outcome:'unavailable'}});
+  expect(await t.native()).toBe(0);
+  expect(await t.control('wait','--bot',t.bot.id,'--timeout','10')).toMatchObject({status:'needs-user'});
+  // The sealed thread's rows read projected through the API: read the stored cards (observation only).
+  const reader=new DatabaseSync(join(t.server.info.dataDir,'messages.db'),{readOnly:true});
+  try{
+   const open=reader.prepare("SELECT id FROM messages WHERE thread_id=? AND json_extract(json,'$.card.approvalId') IS NOT NULL AND json_extract(json,'$.card.answered') IS NULL").all(t.bot.threadId) as {id:string}[];
+   expect(open).toHaveLength(1);expect(open[0].id).not.toBe(first[0].id);
+   const failed=reader.prepare("SELECT count(*) AS n FROM messages WHERE thread_id=? AND json_extract(json,'$.tool.name') LIKE 'Couldn''t deliver that answer%'").get(t.bot.threadId) as {n:number};
+   expect(failed.n).toBe(0);
+  }finally{reader.close();}
+ }finally{await t.server.close();}
+},180000);
+
+it('H206 a first renewal whose destination does not resolve shows the current evidence and no target line',async()=>{
+ const t=await bootedDiskCard('Unresolved renewal fixture');
+ try{
+  const first=await t.pending();expect(first).toHaveLength(1);
+  t.retarget(join(t.cwd,'gone'));
+  expect(await t.call('POST',`/api/threads/${t.bot.threadId}/respond`,{requestHandle:first[0].card.requestHandle,action:'allow'})).toEqual({status:200,body:{ok:true,outcome:'unavailable'}});
+  const renewed=await t.pending();expect(renewed).toHaveLength(1);
+  expect(renewed[0].card.requestHandle).not.toBe(first[0].card.requestHandle);
+  expect(String(renewed[0].card.held)).not.toContain('New target:');
+  // Exactly the current evidence: the wipe span the first card held for the same command (MAIN :26365 (4)).
+  expect(first[0].card.held,'missing original evidence').toEqual(expect.stringMatching(/\S/));expect(renewed[0].card.held).toBe(first[0].card.held);
+  expect(await t.failureRows()).toBe(0);
+  expect(await t.native()).toBe(0);
+ }finally{await t.server.close();}
+},180000);
+
+it.each(['original','renewed'])('H206 control: lost delivery on the %s wipe card still answers 503 with its code and the card line',async(kind)=>{
+ const t=await bootedDiskCard('Lost delivery fixture');
+ try{
+  const first=await t.pending();expect(first).toHaveLength(1);
+  let current=first[0];
+  if(kind==='renewed'){
+   t.retarget(join(t.cwd,'B'));
+   expect(await t.call('POST',`/api/threads/${t.bot.threadId}/respond`,{requestHandle:current.card.requestHandle,action:'allow'})).toEqual({status:200,body:{ok:true,outcome:'unavailable'}});
+   const renewed=await t.pending();expect(renewed).toHaveLength(1);
+   current=renewed[0];expect(current.card.requestHandle).not.toBe(first[0].card.requestHandle);
+  }
+  // The target stays put during this answer. Only delivery fails.
+  writeFileSync(t.lost,'lost');
+  const answered=await t.call('POST',`/api/threads/${t.bot.threadId}/respond`,{requestHandle:current.card.requestHandle,action:'allow'});
+  expect(answered.status,kind+' '+JSON.stringify(answered.body)).toBe(503);
+  expect(answered.body).toMatchObject({ok:false,code:'delivery_failed_terminal',error:'The tool permission could not be delivered. Nothing was confirmed.'});
+  await expect.poll(async()=>(await t.api('GET',`/api/threads/${t.bot.threadId}/messages?limit=40`)).messages.find((message:any)=>message.id===current.id)?.card?.answered,{timeout:10_000})
+   .toBe('The tool permission could not be delivered. Nothing was confirmed.');
+  expect(await t.pending()).toHaveLength(0);
+  expect(await t.native()).toBe(0);
+  expect(existsSync(join(t.cwd,'link','disk-effect.txt')),'the lost answer still ran the wipe').toBe(false);
+ }finally{await t.server.close();}
+},180000);
+
+it.each(process.platform==='win32'?['one, two']:['one, two','one\ntwo'])('H206 the renewed card quotes a destination containing a separator %j',async name=>{
+ const t=await bootedDiskCard('Destination fixture');
+ try{
+  const first=await t.pending();expect(first).toHaveLength(1);
+  const target=join(t.cwd,name);mkdirSync(target);t.retarget(target);
+  const reply=await t.call('POST',`/api/threads/${t.bot.threadId}/respond`,{requestHandle:first[0].card.requestHandle,action:'allow'});
+  const renewed=await t.pending();expect(renewed).toHaveLength(1);
+  expect(renewed[0].card.held).toBe(`${first[0].card.held}\nNew target: ${JSON.stringify(realpathSync(target))}`);
+  expect(reply).toEqual({status:200,body:{ok:true,outcome:'unavailable'}});
+  expect(renewed[0].card.requestHandle).not.toBe(first[0].card.requestHandle);
+  expect(await t.native()).toBe(0);
+  expect(existsSync(join(t.cwd,'effect-log'))).toBe(false);
+ }finally{await t.server.close();}
+},180000);

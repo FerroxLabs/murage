@@ -699,6 +699,12 @@ export function createSpendGate(options: SpendGateOptions) {
       entitlements.set(token, { turnKey, accountId: account.accountId, capGen });
       return als.run(token, fn);
     },
+    /** Run fn under the permission its admitted turn already holds (H221: a tool the turn calls through an internal route, such as
+     *  a voice note). No permission of its own: a turn that was never admitted, or one that ended, leaves fn a start. */
+    runInTurn<T>(turnKey: string, fn: () => T): T {
+      const token = byTurn.get(turnKey);
+      return token ? als.run(token, fn) : fn();
+    },
     entitled: entitledFor,
 
     /**
@@ -768,6 +774,7 @@ export function createSpendGate(options: SpendGateOptions) {
     dispatchStart: async <T,>(_key: string | null | undefined, _turnKey: string, dispatch: () => T): Promise<Awaited<T>> => await dispatch(),
     enterTurn: (): void => {},
     runEntitled: <T,>(_turnKey: string, fn: () => T): T => fn(),
+    runInTurn: <T,>(_turnKey: string, fn: () => T): T => fn(),
     entitled: (): boolean => false,
     authorizeFluxDispatch: async (): Promise<void> => {},
     onSettled: (): void => {},

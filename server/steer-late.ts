@@ -29,15 +29,17 @@ export interface LateSteerDeps {
   delivered(seq: number, messageId?: string): void;
   /** A later message already went to the engine ahead of this one. */
   passedByLater(threadId: string, seq: number): boolean;
-  requeue(seq: number, messageId: string): void;
+  requeue(seq: number, messageId?: string): void;
   /** `messageId` is the transcript line that holds the words. */
-  fail(seq: number, threadId: string, messageId: string): void;
+  fail(seq: number, threadId: string, messageId?: string): void;
   /** The line no longer holds up the messages sent after it. */
   release(seq: number): void;
   drain(): void;
+  lockBusy?(error: unknown): boolean;
 }
 
 export function reconcileLateSteer(deps: LateSteerDeps, input: LateSteerInput, late: SteerDelivery): void {
+  let owed = false;
   try {
     if (late === "uncertain") return;
     try {
@@ -46,16 +48,19 @@ export function reconcileLateSteer(deps: LateSteerDeps, input: LateSteerInput, l
         if (input.seq !== undefined) deps.delivered(input.seq, input.messageId);
         return;
       }
-      if (!input.messageId || input.seq === undefined) return;
-      deps.patchMessage(input.threadId, input.messageId, { steered: false, steerUnconfirmed: false, steerId: undefined });
+      if (input.seq === undefined) return;
+      if (input.messageId) deps.patchMessage(input.threadId, input.messageId, { steered: false, steerUnconfirmed: false, steerId: undefined });
       if (!deps.botExists(input.botId) || deps.passedByLater(input.threadId, input.seq)) {
         deps.fail(input.seq, input.threadId, input.messageId);
         return;
       }
       deps.requeue(input.seq, input.messageId);
+    } catch (error) {
+      owed = deps.lockBusy?.(error) === true;
+      throw error;
     } finally {
-      if (input.seq !== undefined) deps.release(input.seq);
+      if (input.seq !== undefined && !owed) deps.release(input.seq);
     }
     deps.drain();
-  } catch { /* reconciliation never throws into the engine */ }
+  } catch (error) { if (deps.lockBusy?.(error)) throw error; }
 }
