@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Isolated, fake-only HTTP proof. No command text is executed.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { noLimitsEvidence } from './testing/no-limits-evidence.ts';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, it } from 'vitest';
@@ -48,6 +48,7 @@ beforeAll(async () => {
   fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
     const fs = await import('node:fs'); const path = await import('node:path');
     const {registerHooks} = await import('node:module');
+    globalThis.writerFloorMissingPolicy = () => fs.existsSync(path.join(process.env.MURAGE_DATA_DIR,'writer-floor-missing-policy'));
     registerHooks({load(url, context, next) {
       if (url.endsWith('/decision/implementation.ts')) {
         const anchor = 'export function readTurnPolicy(identity:T.TurnIdentity):T.TurnPolicy|undefined{';
@@ -55,7 +56,7 @@ beforeAll(async () => {
         if (!source.includes(anchor)) throw Error('turn-policy fixture anchor changed');
         // Simulate the stored policy being unavailable after a restart. Keep
         // the real capability, admission provenance, routes and decision gate.
-        return {format:'module-typescript',shortCircuit:true,source:source.replace(anchor,anchor + "return undefined;")};
+        return {format:'module-typescript',shortCircuit:true,source:source.replace(anchor,anchor + "if(globalThis.writerFloorMissingPolicy())return undefined;")};
       }
       if (url.endsWith('/email/external-marks.ts')) return {format:'module-typescript',shortCircuit:true,source:fs.readFileSync(new URL(url),'utf8').replace('COVERED_DRIVERS.has(driverKind)','(driverKind === "fakeLateTerminal" || COVERED_DRIVERS.has(driverKind))')};
       if (!url.endsWith('/fake-late-terminal-driver.ts')) return next(url,context);
@@ -83,7 +84,7 @@ afterAll(async () => {
   } finally { await fixture?.close(); }
 });
 
-it('S2 marked owner memory_save returns 200 without a turn policy, card or refusal', async () => {
+it.each([false, true])('S2 outside-marked owner memory_save with missing live policy=%s', async missing => {
   const doctor = await runControlMurage(['doctor', '--url', fixture.info.url], { env: { MURAGE_DATA_DIR: fixture.info.dataDir } });
   writeFileSync(new URL('doctor.json', evidence), JSON.stringify(doctor, null, 2));
   expect(doctor).toMatchObject({ ok: true });
@@ -91,16 +92,21 @@ it('S2 marked owner memory_save returns 200 without a turn policy, card or refus
   expect(created.status).toBe(201);
   const bot = created.body.bot;
   expect((await raiseLevel(api, bot.id, { noLimits: true, acknowledgeNoLimits: true, autoReview: 'off', computer: 'off', browser: false, composio: false })).status).toBe(200);
-  expect((await api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: 'The fixture uses blue folders.' })).status).toBe(202);
   const resultPath = join(fixture.info.dataDir, 'writer-floor-result.json');
+  rmSync(resultPath, { force: true });
+  if (missing) writeFileSync(join(fixture.info.dataDir, 'writer-floor-missing-policy'), '1');
+  expect((await api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: 'The fixture uses blue folders.' })).status).toBe(202);
   await expect.poll(() => existsSync(resultPath), { timeout: 30000 }).toBe(true);
   const result = JSON.parse(readFileSync(resultPath, 'utf8'));
   writeFileSync(new URL('result.json', evidence), JSON.stringify(result, null, 2));
   const messages = await api('GET', `/api/threads/${bot.threadId}/messages?limit=100`);
   const decisions = await api('GET', '/api/decisions?limit=100');
   writeFileSync(new URL('state.json', evidence), JSON.stringify({ messages, decisions }, null, 2));
-  expect(result).toMatchObject({ status: 200, outside: expect.stringContaining('web page') });
-  expect(result.result).toMatchObject({ state: 'active', pendingReview: false });
+  expect(result.outside).toContain('web page');
+  // MAIN-RULING :32901 (Sean 11-26 trust owner, 12-09 owner turns never blocked; :32481 called the 403 a product fault): on the owner's own
+  // marked No limits turn an unreadable live policy does not refuse the owner's own tool (q1026-ownwrite outside-own.ts gate), so the write
+  // lands with no card whether the stored turn policy is there or not
+  expect(result).toMatchObject({ status: 200, result: { state: 'active', pendingReview: false } });
   expect(messages.body.messages.filter((message: any) => message.card?.requestId)).toHaveLength(0);
   expect(decisions.body.decisions.filter((decision: any) => decision.threadId === bot.threadId && decision.decision === 'card-shown')).toHaveLength(0);
 }, 60000);

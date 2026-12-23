@@ -74,6 +74,46 @@ import type { ProviderDriver, ProviderInstance, RuntimeEvent, SourceContext } fr
 import { RuntimeAudienceCollector } from './audience-collector.ts';
 import { decorateMemoryInstance } from './memory-adapter.ts';
 
+it('projects full helper snapshots and single changes with stable host ids for one turn', () => {
+  const collector = new RuntimeAudienceCollector();
+  const host = { attachment: collector.attach('engine'), instanceId: 'engine', threadId: 'thread' };
+  const source = collector.source(collector.admitNewTurn(host));
+  const send = (fields: object, context = source) => {
+    const { audience } = collector.intake({ type: 'turn.subtask', ...fields } as RuntimeEvent, context);
+    const event = audience[0].event;
+    if (event.type !== 'turn.subtask') throw Error(event.type);
+    expect(JSON.stringify(event)).not.toContain('native-');
+    return event;
+  };
+  const a = { id: 'native-a', label: 'First', status: 'started', startedAt: 1, toolCount: 0 };
+  const b = { ...a, id: 'native-b', label: 'Second' };
+  const snapshot = send({ subtask: b, subtasks: [a, b] });
+  expect(snapshot.subtasks.map(row => row.label)).toEqual(['First', 'Second']);
+  const [first, second] = snapshot.subtasks;
+  expect(first.id).not.toBe(second.id);
+  const change = send({ subtask: { ...b, status: 'stopped', endedAt: 3 } });
+  expect(change).toMatchObject({ subtaskChange: true, subtasks: [{ ...second, status: 'stopped', endedAt: 3 }] });
+  const smaller = send({ subtasks: [b] });
+  expect(smaller).not.toHaveProperty('subtaskChange');
+  expect(smaller.subtasks).toEqual([second]);
+  expect(send({ subtasks: [] }).subtasks).toEqual([]);
+  expect(send({ subtasks: [b] }, collector.source(collector.admitNewTurn(host))).subtasks[0].id).not.toBe(second.id);
+});
+
+it('projects an explicitly empty helper snapshot even when a changed worker is present', () => {
+  const collector = new RuntimeAudienceCollector();
+  const host = { attachment: collector.attach('engine'), instanceId: 'engine', threadId: 'thread' };
+  const source = collector.source(collector.admitNewTurn(host));
+  const subtask = { id: 'a', label: 'First', status: 'running' as const, startedAt: 1, toolCount: 0 };
+  const event: RuntimeEvent = {
+    type: 'turn.subtask', eventId: 'empty-snapshot', provider: 'engine', threadId: host.threadId,
+    createdAt: new Date(0).toISOString(), subtask, subtasks: [],
+  };
+  const result = collector.intake(event, source).audience[0].event;
+  expect(result).toMatchObject({ type: 'turn.subtask', subtasks: [] });
+  expect(result).not.toHaveProperty('subtaskChange');
+});
+
 const driverCases = [
   ['claude', '../drivers/claude.ts', 'ClaudeDriver', 'fake-claude-cli.ts', { permissionMode: 'bypassPermissions' }],
   ['codex', '../drivers/codex.ts', 'CodexDriver', 'fake-codex-app-server.ts', { fullAuto: true }],

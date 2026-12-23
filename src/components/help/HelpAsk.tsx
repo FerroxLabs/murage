@@ -11,7 +11,8 @@ import type { TurnStateEnvelope, TurnStateCapabilities, SendActionTarget, Scoped
 // new Ask drops it within the same signed-in scope. Closing ends every request and timer of that opening; reopening follows it.
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { api, useStore, useStreaming, type AppState, type Bot, type Message } from "@/state/store";
-import { persistedHelpAction, isDefinitiveFailure } from "@/state/send-delivery";
+import { persistedHelpAction, isDefinitiveFailure, outboxHoldsSend } from "@/state/send-delivery";
+import { draftAllowed } from "@/lib/drafts";
 import { useTurnLive, type TurnLive } from "@/state/turn-status";
 import { newSendId } from "@/lib/send-id";
 import { botRole } from "@/lib/bot-role";
@@ -41,6 +42,8 @@ export const askText = (question: string, screenTitle: string): string =>
 /** One Ask, as the panel holds it. Everything else is read from the store. */
 export interface AskRecord {
   gen: number;
+  /** When it was first asked: a sign-out after this deletes it, and nothing late may write it back. */
+  at?: number;
   sendId: string;
   botId: string;
   threadId: string;
@@ -410,9 +413,12 @@ export default function HelpAsk({ screenTitle, onOpenChat }: HelpAskProps) {
     }
   }, [ids]);
   const chief = chiefOf(state.bots);
-  const account = state.config?.profile?.email;
+  // The signed-in subject owns the box and the kept question. A paired device's email is always empty, so the email
+  // alone never says whose they are; with neither, nothing is read or kept (H133).
+  const account = helpAccount(state.config?.profile);
   const [draft, setDraft] = useState({ text: readHelpDraft(account), owner: dispatch, account, botId: chief?.id, threadId: chief?.threadId });
-  const question = draft.owner === dispatch && draft.account === account && draft.botId === chief?.id && draft.threadId === chief?.threadId ? draft.text : "";
+  const question = draft.owner === dispatch && draft.account === account && draft.botId === chief?.id && draft.threadId === chief?.threadId ? draft.text
+    : draft.account !== account ? readHelpDraft(account) : "";
   const setQuestion = (text: string) => { writeHelpDraft(account, text); setDraft({ text, owner: dispatch, account, botId: chief?.id, threadId: chief?.threadId }); };
   const [, setRecord] = useState<AskRecord | null>(null);
   const signedOut = state.signedOut || sessionSignedOut();
@@ -421,7 +427,7 @@ export default function HelpAsk({ screenTitle, onOpenChat }: HelpAskProps) {
   useEffect(() => askOnSignedOut(onSignedOut, () => { writeHelpDraft(account, ""); countSignOut((n) => n + 1); }), [account]);
   // Signing out ends the question too: coming back shows an empty box, not the words left behind.
   useEffect(() => { if (signedOut) { writeHelpDraft(account, ""); setDraft((kept) => (kept.text ? { ...kept, text: "" } : kept)); } }, [signedOut, account]);
-  lifetime.authorize({ owner: dispatch, account: state.config?.profile?.email, botId: chief?.id, threadId: chief?.threadId, signedOut });
+  lifetime.authorize({ owner: dispatch, account, botId: chief?.id, threadId: chief?.threadId, signedOut });
   const saved = lifetime.record;
   const record = saved ? reconcileDelivery(saved, state.bots.find((b) => b.id === saved.botId), state.pendingQueued[saved.threadId]) : null;
   const loads = useRef<{ key: string; tries: number }>({ key: "", tries: 0 });
@@ -543,6 +549,17 @@ export default function HelpAsk({ screenTitle, onOpenChat }: HelpAskProps) {
     });
   };
   const finish = () => { lifetime.next(); keep(null); setQuestion(""); };
+  /** H211 (b2) H1: Check again on an Ask this device no longer sends (a Forget held it, D2) and the server has no such send (the empty
+   *  turn-state, server/ask-turn-state.ts empty()): the Ask ends and its question goes back in the box, unsent. Ask is then a fresh press. */
+  const checkHeld = (held: AskRecord) => {
+    const { gen: g, botId, threadId, sendId, question } = held;
+    if (outboxHoldsSend(sendId)) return;
+    void askState(botId, threadId, sendId, undefined, closing.current.signal).then((word) => {
+      if (lifetime.generation !== g || word.contract !== 1 || word.state !== "unknown" || word.attemptId !== null || outboxHoldsSend(sendId)) return;
+      finish();
+      setQuestion(question);
+    }, () => {});
+  };
 
   if (signedOut) return null;
 
@@ -550,7 +567,7 @@ export default function HelpAsk({ screenTitle, onOpenChat }: HelpAskProps) {
     return (
       <section data-help-ask className="border-b border-hairline/40 px-5 py-4">
         <p className="text-[14px] leading-5 text-ink">{hx("ux.l4b.noChief")}</p>
-        <button className={primary} onClick={() => dispatch({ type: "newBot" })}>{hx("ux.l4b.addChief")}</button>
+        <button className={primary} onClick={() => dispatch({ type: "newBot", role: "chief" })}>{hx("ux.l4b.addChief")}</button>
       </section>
     );
   }
@@ -571,7 +588,7 @@ export default function HelpAsk({ screenTitle, onOpenChat }: HelpAskProps) {
       <div hidden={confirm} aria-hidden={confirm ? true : undefined}>
       {record && view ? (
         <AskBody name={name} view={view} record={record} onStop={stop} onRemove={remove}
-          canRemove={canRemove} canStop={canStop} canResend={canResend} onCheck={() => { lifetime.resetFollow(); patch(record.gen, { lost: undefined }); retryFollow(n => n + 1); }} onRetry={() => resend()}
+          canRemove={canRemove} canStop={canStop} canResend={canResend} onCheck={() => { checkHeld(record); lifetime.resetFollow(); patch(record.gen, { lost: undefined }); retryFollow(n => n + 1); }} onRetry={() => resend()}
           onOpenChat={() => { const messageId = record.receipt?.messageId ?? bot?.messages.find(m => m.sendId === record.sendId)?.id; if (messageId) onOpenChat(record.botId, record.threadId, messageId); else onOpenChat(record.botId, record.threadId); }} onDone={finish} />
       ) : (
         <form className="flex flex-col gap-2.5" onSubmit={(event) => { event.preventDefault(); if (valid) send(chief.id, chief.threadId, words, askText(words, screenTitle)); }}>
@@ -626,22 +643,28 @@ export function createAskLifetime() {
   const openings = new Set<() => void>();
   let show: ((r: AskRecord | null) => void) | undefined;
   const keep = (r: AskRecord | null) => {
+    // A late receipt or Send again answer after this account signed out (Settings, Help closed) writes nothing back.
+    if (r && scope?.account && !draftAllowed(scope.account, r.at ?? 0)) r = null;
     record = r;
-    if (scope) try { if (r) localStorage.setItem(`murage.help.record:${scope.account ?? ""}`, JSON.stringify(r)); else localStorage.removeItem(`murage.help.record:${scope.account ?? ""}`); } catch { /* outbox remains authoritative */ }
+    if (scope?.account) try { if (r) localStorage.setItem(`murage.help.record:${scope.account}`, JSON.stringify(r)); else localStorage.removeItem(`murage.help.record:${scope.account}`); } catch { /* outbox remains authoritative */ }
     show?.(r);
   };
-  const clear = () => { gen++; for (const close of openings) close(); keep(null); following = { gen: -1, until: 0 }; };
+  /** Ends the shown question; only a sign-out (or forgetting) also deletes it from this device. */
+  const drop = () => { gen++; for (const close of openings) close(); record = null; show?.(null); following = { gen: -1, until: 0 }; };
+  const clear = () => { drop(); keep(null); };
   return {
     get record() { return record; },
     get generation() { return gen; },
     clear,
     authorize(next: AskScope) {
-      if ((next.signedOut && !scope?.signedOut) || (scope && (scope.owner !== next.owner || scope.account !== next.account || scope.botId !== next.botId || scope.threadId !== next.threadId))) clear();
-      const first = !scope;
+      const changed = !scope || scope.owner !== next.owner || scope.account !== next.account || scope.botId !== next.botId || scope.threadId !== next.threadId;
+      // Another account's question leaves the screen but stays its own: it comes back when that account does.
+      if (next.signedOut && !scope?.signedOut) clear();
+      else if (scope && changed) drop();
       scope = next;
-      if (first && !next.signedOut) try {
-        const saved = JSON.parse(localStorage.getItem(`murage.help.record:${next.account ?? ""}`) ?? "null");
-        if (saved && saved.botId === next.botId && typeof saved.sendId === "string" && typeof saved.threadId === "string" && typeof saved.text === "string" && typeof saved.question === "string") {
+      if (changed && !record && next.account && !next.signedOut) try {
+        const saved = JSON.parse(localStorage.getItem(`murage.help.record:${next.account}`) ?? "null");
+        if (saved && saved.botId === next.botId && saved.threadId === next.threadId && draftAllowed(next.account, typeof saved.at === "number" ? saved.at : 0) && typeof saved.sendId === "string" && typeof saved.text === "string" && typeof saved.question === "string") {
           record = { ...reopened(saved)!, gen: ++gen }; show?.(record);
         }
       } catch { /* no recoverable panel record */ }
@@ -650,7 +673,7 @@ export function createAskLifetime() {
     keep,
     submit(input: Omit<AskRecord, "gen">, deliver: (r: AskRecord) => void) {
       if (scope?.signedOut) return undefined;
-      const next = { ...input, gen: ++gen };
+      const next = { ...input, at: input.at ?? Date.now(), gen: ++gen };
       keep(next); deliver(next);
       return next;
     },
@@ -703,5 +726,6 @@ export function receiptChange(receipt: { queued?: boolean; queueId?: string; can
     ...(receipt.cancelled || receipt.failure === "removed" ? { cancel: "removed" } : {}),
   };
 }
-function readHelpDraft(account?: string): string { try { return localStorage.getItem(`murage.help.draft:${account ?? ""}`) ?? ""; } catch { return ""; } }
-function writeHelpDraft(account: string | undefined, text: string) { try { localStorage.setItem(`murage.help.draft:${account ?? ""}`, text); } catch { /* draft remains in the mounted input */ } }
+function helpAccount(profile?: { subject?: string; email?: string }): string | undefined { return profile?.subject || profile?.email || undefined; }
+function readHelpDraft(account?: string): string { try { return account ? localStorage.getItem(`murage.help.draft:${account}`) ?? "" : ""; } catch { return ""; } }
+function writeHelpDraft(account: string | undefined, text: string) { try { if (account) localStorage.setItem(`murage.help.draft:${account}`, text); } catch { /* draft remains in the mounted input */ } }

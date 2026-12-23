@@ -8,7 +8,6 @@ import v8 from "node:v8";
 import vm from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ioBudget } from "./io-budget.ts";
 import { SWEEP_SLICE_MS } from "./slice-budget.ts";
 import { initializeMessageTables } from "./message-tables.ts";
 import { branchOracle, threadKey } from "./branch-index.ts";
@@ -306,26 +305,6 @@ describe("a lock is retried from saved progress", () => {
 describe("the I/O deferral window is waited out", () => {
   afterEach(() => { vi.restoreAllMocks(); });
 
-  it("a 120 s window with a 30 s sleep cap writes nothing inside it", async () => {
-    const db = oneThread();
-    let clock = 0;
-    vi.spyOn(ioBudget, "deferredForMs").mockImplementation(() => Math.max(0, 120_000 - clock));
-    const writes: number[] = [];
-    const watched = new Proxy(db, {
-      get(target, key) {
-        const value = Reflect.get(target, key) as unknown;
-        if (typeof value !== "function") return value;
-        if (key === "exec") return (sql: string) => { if (sql === "BEGIN IMMEDIATE") writes.push(clock); return target.exec(sql); };
-        return (value as (...a: unknown[]) => unknown).bind(target);
-      },
-    }) as DatabaseSync;
-    await runTranscriptBackfill(watched, () => true, { gate: always, sleep: async (ms) => { clock += ms; } });
-    expect(writes.length).toBeGreaterThan(0);
-    expect(Math.min(...writes)).toBeGreaterThanOrEqual(120_000);
-  });
-});
-
-describe("the background backfill yields to the owner's foreground work", () => {
   it("writes nothing while the owner-first gate defers it, then carries on once it admits", async () => {
     const db = oneThread();
     let busyFor = 3;

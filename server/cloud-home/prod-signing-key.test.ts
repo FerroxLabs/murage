@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,7 +7,7 @@ import { join } from "node:path";
 import { createPrivateKey } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
-const script = new URL("../../cloudflare/control-plane/scripts/gen-prod-signing-key.mjs", import.meta.url).pathname;
+const script = fileURLToPath(new URL("../../cloudflare/control-plane/scripts/gen-prod-signing-key.mjs", import.meta.url));
 
 /** A stand-in for wrangler: lists a canned secret set and records the stdin of `secret put` to a file in its own temp dir. */
 function stub(existing: string[]) {

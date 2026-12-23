@@ -620,3 +620,18 @@ describe("build r17 (Fable's two Highs): data excusal narrowed, not more parsing
     ]) expect(pinOverrideIn(ok, pins) === null, ok).toBe(!PIN_MENTION.test(ok));
   });
 });
+
+describe("1.0.26 q1026-autoask (pre-test F4): the shell's test word is not a program only known when it runs", () => {
+  it("a read-only look written with [ or [[ is not held; a real wait or glob on the same line still is", () => {
+    for (const read of [
+      "[ -f dummy.txt ] && cat dummy.txt",
+      'ls -la; for f in dummy.txt dummy2.txt; do [ -f "$f" ] && wc -c "$f"; done',
+      "if [ -d . ]; then ls -la; fi",
+      "[[ -f dummy2.txt ]] && head -n 5 dummy2.txt",
+    ]) expect(rule(read), read).toBeNull();
+    expect(rule("[ -f dummy.txt ] && sudo cat dummy.txt")).toBe("sudo");
+    expect(rule("[[ -f x ]] && gpg -d x")).toBe("gpg");
+    expect(rule("X=ls; [ -f dummy.txt ] && $X")).toBe("unreadable");
+    expect(rule("[a] x")).toBe("unreadable");
+  });
+});

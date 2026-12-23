@@ -89,7 +89,7 @@ describe.skipIf(process.platform === "win32")("NATIVECRASH LLR: a released submi
   afterAll(async () => { await fixture?.close(); });
 
   it.each(["unwritten", "released"])("LLR room member %s", async mode => {
-    const bot = await newBot(`LLR room ${mode}`);
+    const bot = await newBot(`LLR room ${mode}`, "fenced");
     const room = await newRoom(`LLR room ${mode}`, bot.id);
     writeFileSync(at("refuse-arm"), mode);
     await roomTurn(room, bot.id);

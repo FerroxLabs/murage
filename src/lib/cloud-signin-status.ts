@@ -1,6 +1,7 @@
 // F4 C2: the per-bot sign-in lines of a Cloud home and the "sign the other bots in" queue, as the Connect panel shows them.
 // Names and booleans only: the home tells us whether a bot's engine is signed in, never a token. Claude has one sign-in
 // per home and an optional one of the bot's own; Codex, Grok, Kimi and OpenCode are per bot, and nothing is copied.
+import { isCloudHome } from "./cloud-workspace";
 import type { EngineLoginEngine } from "@/lib/engine-login-terminal";
 import { FUIGO_READY_COPY } from "../../shared/fuigo-pending";
 
@@ -12,7 +13,8 @@ export interface HomeBot { id: string; name: string; instanceId?: string; signIn
 
 const SIGN_IN_ENGINES: readonly string[] = ["codex", "claudeAgent", "antigravityAgent", "grokAgent", "kimiAgent", "opencodeGo"];
 /** The engines this panel can open a sign-in for. */
-export const canSignInHere = (engine: string): engine is EngineLoginEngine => SIGN_IN_ENGINES.includes(engine);
+export const canSignInHere = (engine: string): engine is EngineLoginEngine =>
+  SIGN_IN_ENGINES.includes(engine) && !(LAUNCH_HIDDEN_ENGINES.includes(engine) && isCloudHome());
 
 /** "Codex: signed in", "Codex: needs sign-in"; Claude also says whose account the bot runs on. Null when the home did not say. */
 export function signInLine(bot: HomeBot): string | null {
@@ -28,11 +30,14 @@ const FUIGO = "fuigoAgent";
 const PER_BOT_ENGINES: readonly string[] = ["codex", "antigravityAgent", "grokAgent", "kimiAgent", "opencodeGo"];
 export const skipKey = (botId: string, engine: string) => `${botId}:${engine}`;
 
+/** H249: hidden on every Cloud surface for launch: no sign-in row and no offer (port of MC63 fc41356ea2/6369a89f34). */
+export const LAUNCH_HIDDEN_ENGINES: readonly string[] = ["antigravityAgent"];
+
 /** The other bots that should be offered "Sign <bot> in to <engine> and use it" after `doneBotId` signed `engine` in: bots already on
  * that engine without a sign-in, and bots on Fuigo with none for it (signing in moves them onto it). None for Claude (the home's
  * sign-in covers every bot) or for a bot the owner already skipped. A bot on another engine the owner chose is never listed. */
 export function botsToSignIn(bots: readonly HomeBot[], engine: string, doneBotId: string, skipped: ReadonlySet<string> = new Set()): HomeBot[] {
-  if (engine === "claudeAgent" || !canSignInHere(engine)) return [];
+  if (engine === "claudeAgent" || LAUNCH_HIDDEN_ENGINES.includes(engine) || !canSignInHere(engine)) return [];
   return bots.filter((bot) => bot.id !== doneBotId && !skipped.has(skipKey(bot.id, engine)) && bot.signIn !== undefined && !(bot.signIn.dismissed ?? []).includes(engine)
     && ((bot.signIn.engine === engine && !bot.signIn.signedIn) || (bot.signIn.engine === FUIGO && !(bot.signIn.signedInEngines ?? []).includes(engine))));
 }
@@ -123,13 +128,14 @@ export function ownSignedInOf(bots: readonly HomeBot[] | undefined, botId: strin
 /** Engines whose sign-in runs from a BROWSER owner session on a home: the vendor's own CLI on the home, through the ticketed relay
  * (server/cloud-home/engine-login-target.ts). Claude opens a link and takes one pasted code; Codex (ChatGPT), Grok and Kimi show a
  * link and a device code to enter on the vendor's page, so they take no typing at all. OpenCode's sign-in is a menu a filter cannot
- * drive (it saves a key instead), so it is not here. Antigravity takes one pasted code, like Claude.
+ * drive (it saves a key instead), so it is not here. Launch-hidden engines have no browser offer.
  * Add an engine here only when its button has a route to send the customer to. */
-export const BROWSER_SIGNIN_ENGINES: readonly string[] = ["claudeAgent", "codex", "antigravityAgent", "grokAgent", "kimiAgent"];
+export const BROWSER_SIGNIN_ENGINES: readonly string[] = ["claudeAgent", "codex", "grokAgent", "kimiAgent"];
 
 /** Whether the "Sign <bot> in to <engine>" offer may show here. With the desktop bridge (the Cloud window) or off a Cloud home page,
  * as before. In a browser on a home there is no computer to hand the sign-in to, so an engine with no browser route shows no offer
  * at all, and never a line that sends the customer to a computer they do not have. */
 export function signInOfferHere(engine: string, env: { homePage: boolean; bridge: boolean }): boolean {
+  if ((env.homePage || env.bridge) && LAUNCH_HIDDEN_ENGINES.includes(engine)) return false;
   return env.bridge || !env.homePage || BROWSER_SIGNIN_ENGINES.includes(engine);
 }

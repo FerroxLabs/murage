@@ -20,7 +20,7 @@ import { openSidebar } from "./fixtures.ts";
 interface VerificationServer { info: { url: string; dataDir: string }; close(): Promise<void> }
 type LaunchVerificationServer = (environment: NodeJS.ProcessEnv, signal?: AbortSignal, options?: { instrumentationSource?: string }) => Promise<VerificationServer>;
 
-let fixture: VerificationServer, vite: ViteDevServer, origin: string;
+let fixture: VerificationServer, vite: ViteDevServer, origin: string, surfaceProof: string;
 const botId = "approval-long-bot";
 const SHOTS = process.env.AC_OUT ?? "";
 /** About 2,000 characters of image prompt, the owner's case. */
@@ -37,17 +37,38 @@ test.beforeAll(async () => {
     const db=new DatabaseSync(join(process.env.MURAGE_DATA_DIR,'messages.db'));
     db.exec('CREATE TABLE messages(thread_id TEXT NOT NULL,id TEXT NOT NULL,at INTEGER NOT NULL,role TEXT NOT NULL,kind TEXT NOT NULL,text TEXT,json TEXT NOT NULL,PRIMARY KEY(thread_id,id));CREATE TABLE thread_state(thread_id TEXT PRIMARY KEY,active_leaf_id TEXT)');
     const rows=[
-      {id:'u1',role:'user',kind:'text',at:at-3000,text:'Draw the lighthouse keeper.'},
+      {id:'u1',role:'user',kind:'text',origin:'desktop',at:at-3000,text:'Draw the lighthouse keeper.'},
       {id:'b1',role:'bot',kind:'text',at:at-2000,text:'I will make that image now.'},
-      {id:'card1',role:'bot',kind:'options',at:at-1000,card:${JSON.stringify(card)}},
     ];
     let parent=null;
     for(const row of rows){const message={...row,parentId:parent};parent=row.id;db.prepare('INSERT INTO messages VALUES(?,?,?,?,?,?,?)').run('approval-long-chat',message.id,message.at,message.role,message.kind,message.text??null,JSON.stringify(message));}
     db.prepare('INSERT INTO thread_state VALUES(?,?)').run('approval-long-chat',parent);db.close();
     const level={autoApprove:false,fullAccess:false,noLimits:false};
     writeFileSync(join(process.env.MURAGE_DATA_DIR,'bots.json'),JSON.stringify([{id:'${botId}',threadId:'approval-long-chat',name:'Dax',title:'Artist',description:'Fixture only',color:'green',notifications:false,unread:false,createdAt:at,modelSelection:{instanceId:'verification',model:'sonnet'},resumeCursors:{},...level,alwaysAllow:[],tasks:[{threadId:'approval-long-chat',title:'Chat',createdAt:at,resumeCursors:{},...level,alwaysAllow:[]}],composio:false,browser:false,computer:'off'}]));
+    // Insert the card after startup retires orphaned approvals, using the server's writer.
+    const {transaction}=await import(${JSON.stringify(new URL("../../server/database.ts", import.meta.url).href)});
+    const {channel}=await import('node:diagnostics_channel');
+    const requests=channel('http.server.request.start');
+    function seedApproval({request}) {
+      if(request.url!=='/api/health')return;
+      requests.unsubscribe(seedApproval);
+      const ref=${JSON.stringify(card.requestId)}, at=Date.now();
+      const message={id:'card1',parentId:'b1',role:'bot',kind:'options',at,
+        card:{...${JSON.stringify(card)},approvalId:ref,requestRef:ref,actionHash:ref}};
+      transaction(db => {
+        db.prepare("INSERT INTO approval_records(id,source_kind,thread_id,request_key,request_id,bot_id,actor_kind,actor_via,level,why,evidence,registration_hash,deny_rev,input_hash,action_hash,chat_message_id,state,created_at) VALUES(?,'engine','approval-long-chat',?,?,?,'owner','typed','ask','base','[]',?,'[]',?,?,?,'open',?)")
+          .run(ref,ref,ref,'${botId}',ref,ref,ref,message.id,at);
+        db.prepare("INSERT INTO messages(thread_id,id,at,role,kind,json) VALUES('approval-long-chat',?,?,?,?,?)")
+          .run(message.id,at,message.role,message.kind,JSON.stringify(message));
+        db.prepare("UPDATE thread_state SET active_leaf_id=? WHERE thread_id='approval-long-chat'").run(message.id);
+      });
+    }
+    requests.subscribe(seedApproval);
   ` });
   try {
+    const response = await fetch(fixture.info.url + "/api/desktop-secret");
+    expect(response.ok).toBe(true);
+    surfaceProof = ((await response.json()) as { secret: string }).secret;
     const root = fileURLToPath(new URL("../../", import.meta.url));
     vite = await createServer({ configFile: false, root, envFile: false, cacheDir: join(fixture.info.dataDir, "approval-long-vite-cache"), resolve: { alias: { "@": join(root, "src") } }, plugins: [react(), tailwindcss()],
       server: { host: "127.0.0.1", watch: null, hmr: false, proxy: { "/api": { target: fixture.info.url } } } });
@@ -62,6 +83,9 @@ test.afterAll(async () => { try { await vite?.close(); } finally { await fixture
 
 async function open(page: Page, width: number, height: number) {
   await page.setViewportSize({ width, height });
+  await page.route(`${origin}/api/**`, (route) => route.continue({
+    headers: { ...route.request().headers(), "x-murage-surface": "desktop", "x-murage-surface-secret": surfaceProof },
+  }));
   await page.route("**/api/whats-new?*", (route) => route.fulfill({ json: { show: false } }));
   await page.addInitScript(() => { localStorage.setItem("murage-email-gate", "skipped"); localStorage.setItem("murage-flux-invite-dismissed", "1"); localStorage.setItem("murage-setup-seen", "1"); localStorage.setItem("help.seen.chat.level-chip", "1"); });
   await page.goto(origin);

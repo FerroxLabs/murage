@@ -31,6 +31,9 @@ function dropHandoffsOfDeletedThread(db: DatabaseSync, threadId: string): void {
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='delegation_packs'").get()) {
     db.prepare("DELETE FROM delegation_packs WHERE source_thread_id=? OR destination_thread_id=?").run(threadId, threadId);
   }
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='handoff_status'").get()) {
+    db.prepare("DELETE FROM handoff_status WHERE source_thread_id=?").run(threadId);
+  }
   if (db.prepare("SELECT 1 AS x FROM sqlite_master WHERE type='table' AND name='pending_delegations'").get()) {
     // The request of a hand-off that shared work or a room would run is executable on its own: it is cancelled in this same commit (whatever live state it is
     // in), so the row's going cannot leave work behind that dispatch would still start.

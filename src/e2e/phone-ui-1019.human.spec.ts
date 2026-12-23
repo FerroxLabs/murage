@@ -171,7 +171,8 @@ const fieldShape = (page: Page) => page.evaluate(() => {
   const textCentre = r.top + parseFloat(cs.paddingTop) + line / 2;
   const shown = el.clientHeight;
   const keep = el.style.height; el.style.height = "auto"; const natural = el.scrollHeight; el.style.height = keep;
-  const cap = line * 6 + parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
+  const cssMax = parseFloat(cs.maxHeight);
+  const cap = Math.min(line * 6 + parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom), Number.isFinite(cssMax) ? cssMax : Infinity);
   return { off: Math.abs(textCentre - (pill.top + pill.height / 2)), height: r.height, shown, natural, cap, stale: natural < cap - 1 ? Math.abs(natural - shown) : 0, clipped: el.scrollHeight - el.clientHeight };
 });
 
@@ -320,14 +321,34 @@ for (const [width, height] of [[412, 915], [393, 852]] as const) {
       await open(page);
       await openChat(page, QUIET);
       const field = page.getByPlaceholder(/^Message /).first();
-      await field.fill("word ".repeat(26));
+      const shortDraft = "word ".repeat(15);
+      await field.fill(shortDraft);
+      for (const viewport of [{ width: height, height: width }, { width, height }]) {
+        await page.setViewportSize(viewport);
+        await expect.poll(async () => (await fieldShape(page)).stale).toBeLessThanOrEqual(1);
+        expect((await fieldShape(page)).clipped).toBeLessThanOrEqual(1);
+        await expect(field).toHaveValue(shortDraft);
+      }
+      const draft = "word ".repeat(180);
+      await field.fill(draft);
       expect((await fieldShape(page)).stale).toBeLessThanOrEqual(1);
-      await page.setViewportSize({ width: height, height: width });
-      await expect.poll(async () => (await fieldShape(page)).stale).toBeLessThanOrEqual(1);
-      expect((await fieldShape(page)).clipped).toBeLessThanOrEqual(1);
-      await page.setViewportSize({ width, height });
-      await expect.poll(async () => (await fieldShape(page)).stale).toBeLessThanOrEqual(1);
-      expect((await fieldShape(page)).clipped).toBeLessThanOrEqual(1);
+      // The Phone UI re-measure contract (8247e0b522c) fits the unchanged draft up to the field cap.
+      for (const viewport of [{ width: height, height: width }, { width, height }]) {
+        await page.setViewportSize(viewport);
+        await expect.poll(async () => {
+          const { shown, natural, cap } = await fieldShape(page);
+          return Math.abs(shown - Math.min(natural, cap));
+        }).toBeLessThanOrEqual(1);
+        await expect(field).toHaveValue(draft);
+        expect((await fieldShape(page)).clipped).toBeGreaterThan(1);
+        expect(await field.evaluate(el => {
+          const previous = el.scrollTop;
+          el.scrollTop = el.scrollHeight;
+          const reachesEnd = el.scrollHeight - el.clientHeight - el.scrollTop <= 1;
+          el.scrollTop = previous;
+          return /^(auto|scroll)$/.test(getComputedStyle(el).overflowY) && reachesEnd;
+        })).toBe(true);
+      }
     });
 
     test("right-to-left: nothing past the edge and the approval panel still meets the cards", async ({ page }, info) => {

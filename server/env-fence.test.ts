@@ -15,6 +15,8 @@ import { isExecEnv } from "../shared/mount-identity.ts";
 import { captureOwnerEnv, envGeneration, invalidateEnvCapture, ownerEnvState, resetPathCacheForTests } from "./env-path.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
+// The test setup reaches procs.ts before this file installs its process spy.
+vi.hoisted(() => vi.resetModules());
 vi.mock("node:child_process", async (original) => (await import("./testing/exec-check-spy.ts")).withExecCheckSpy(await original()));
 
 let dir: string;

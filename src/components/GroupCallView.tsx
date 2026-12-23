@@ -6,6 +6,7 @@ import { isSkillSwitchAction } from "../../shared/skill-request";
 // explicitly queued so a fast second member never cuts off the first.
 import { CallEngineLimits } from "./EngineLimitRow";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { keepWordsAtCallSource } from "@/lib/drafts";
 import { createPortal } from "react-dom";
 import { Loader2, PhoneOff, X } from "lucide-react";
 
@@ -23,6 +24,7 @@ import { blockStamp, groupTurnTiming, RoomReplyVoice, type ReplyVoice } from "@/
 import { cueMemberFor, routeSpokenGroupMessage } from "@/lib/group-call";
 import { HOST_OFF_FOR_CALL, hostTurn, isBudgetFailure, plainFailure, warmHost, type CallHandDown } from "@/lib/voice-host";
 import { cancelWaitingHandDowns, expireFloorLine, FLOOR_MAX_MS, handDownMessage, interruptHandDowns, OwnerFloor, RoomHostMemory, roomHostMember, spokenToMember, type RoomRecord } from "@/lib/room-host";
+import { roomThreadWorking } from "@/lib/room-thread-work";
 import { ACK_KEYS, AckGate, cueMayPlay, phaseAfterCue, roomOtherSpeech, type AckKey } from "@/lib/call-ack";
 import { languageCode, t } from "@/lib/i18n";
 import { CueCache } from "@/lib/tts/cue-cache";
@@ -40,7 +42,7 @@ import { ReadAlong } from "./ReadAlong";
 import { botVoice } from "@/lib/audio-level";
 import { auraPhaseFor } from "@/lib/call-aura";
 import { useKeyboardHints } from "@/lib/use-keyboard-hints";
-import { isRoutineApproval, isSkillApproval, openQuestions, pendingApprovals, spokenApprovalPrompt, spokenQueueList, QUEUE_OFFER, QUEUE_ONE_AT_A_TIME, QUEUE_WHICH, type Pending } from "@/lib/pending-approval";
+import { isRoutineApproval, isSkillApproval, callQuestions, pendingApprovals, spokenApprovalPrompt, spokenQueueList, QUEUE_OFFER, QUEUE_ONE_AT_A_TIME, QUEUE_WHICH, type Pending } from "@/lib/pending-approval";
 import { followingRequest, nextSelection, queueCommand, reachesPastOneRequest, requestsWaiting, selectRequest, type QueueSelection } from "@/lib/approval-queue";
 import { holdForPlainWords, usePlainApprovalSettled } from "@/lib/plain-approval";
 
@@ -53,7 +55,7 @@ const NO = /^(no|nope|don'?t|do not|stop|deny|denied|cancel|never|skip it)\b/i;
 type Phase = "listening" | "sending" | "working" | "speaking";
 
 function questionIn(messages: Message[]): Message | undefined {
-  return openQuestions(messages)[0];
+  return callQuestions(messages)[0];
 }
 
 export function GroupCall({
@@ -83,7 +85,8 @@ export function GroupCall({
   const threadDrifted = group.threadId !== threadRef.current;
   const effectiveCollapsed = collapsed || threadDrifted;
   const speech = useSpeech();
-  const initialPhase: Phase = group.working || group.busyBotId ? "working" : "listening";
+  const working = roomThreadWorking(group);
+  const initialPhase: Phase = working ? "working" : "listening";
   const [phase, setPhase] = useState<Phase>(initialPhase);
   const [heard, setHeard] = useState("");
   const [note, setNote] = useState<string | null>(null);
@@ -124,7 +127,7 @@ export function GroupCall({
   const approvalWordsSettled = usePlainApprovalSettled();
   const question = questionIn(olderOpenCards(group, messages));
   const membersRef = useRef(members);
-  const busyRef = useRef(Boolean(group.working || group.busyBotId));
+  const busyRef = useRef(working);
   const busyBotRef = useRef<string | null>(group.busyBotId ?? null);
   busyBotRef.current = group.busyBotId ?? null;
   /** The acknowledgement gate of the owner's newest line, and whether the
@@ -148,7 +151,7 @@ export function GroupCall({
   const floor = useRef(new OwnerFloor(FLOOR_MAX_MS, (line) => expireOwnerLine.current(line)));
   const defaultResponderRef = useRef(group.defaultResponder);
   membersRef.current = members;
-  if (group.threadId === threadRef.current) busyRef.current = Boolean(group.working || group.busyBotId);
+  if (group.threadId === threadRef.current) busyRef.current = working;
   defaultResponderRef.current = group.defaultResponder;
 
   const spokenIds = useRef<Set<string>>(new Set());
@@ -208,7 +211,7 @@ export function GroupCall({
   const stopForBudget = useCallback(() => {
     if (budgetStopped.current || !alive.current || currentCall() !== group.id) return;
     budgetStopped.current = true;
-    dispatch({ type: "interruptGroup", groupId: group.id });
+    dispatch({ type: "interruptGroup", groupId: group.id, threadId: threadRef.current });
     hostDisabled.current = true;
     ackGate.current?.cancel();
     hostAbort.current?.abort();
@@ -381,7 +384,7 @@ export function GroupCall({
     speaker.stop();
     setSpeakingMemberId(null);
     allowBargeIn.current = true;
-    if (wasBusy) dispatch({ type: "interruptGroup", groupId: group.id });
+    if (wasBusy) dispatch({ type: "interruptGroup", groupId: group.id, threadId: threadRef.current });
     listen();
   }, [dispatch, group.id, listen]);
 
@@ -468,7 +471,11 @@ export function GroupCall({
       const gate = new AckGate({ fire: (key) => cueRoom(key, cueMemberFor(text, membersRef.current, busyBotRef.current), turnId), last: lastAck.current, keys: ACK_KEYS });
       ackGate.current = gate;
       gate.start(sentAt);
-      dispatch({ type: "sendGroup", groupId: group.id, text, threadId: threadRef.current });
+      dispatch({
+        type: "sendGroup", groupId: group.id, text, threadId: threadRef.current,
+        keep: { draftId: `group:${group.id}:${threadRef.current ?? ""}`, text },
+        onError: (_error, undelivered) => { if (undelivered) keepWordsAtCallSource(undelivered); },
+      });
       scheduleListen(false, 600);
     },
     [cueRoom, dispatch, group.id, hush, move, scheduleListen],
@@ -554,11 +561,13 @@ export function GroupCall({
               sendId: handed.sendId,
               threadId: threadRef.current,
               responderId: member.id,
+              keep: { draftId: `group:${group.id}:${threadRef.current ?? ""}`, text: message.text, responderId: member.id },
               onReceipt: (receipt) => {
                 // keep the receipt on the record: the harness reconciles it
                 memory.updateHandDown(member.id, handed.id, { state: "accepted", queued: receipt.queued, ...(receipt.requestId ? { requestId: receipt.requestId } : {}) });
               },
-              onError: (error: unknown) => {
+              onError: (error, undelivered) => {
+                if (undelivered) keepWordsAtCallSource(undelivered);
                 const details = error instanceof Error ? error.message : String(error);
                 if (isBudgetFailure((error as { providerError?: unknown })?.providerError)) { stopForBudget(); return true; }
                 const reason = plainFailure(details);
@@ -572,7 +581,7 @@ export function GroupCall({
             // still waiting in the room's queue (another member may be busy)
             const act = dispatch as (action: Record<string, unknown>) => void;
             cancelWaitingHandDowns(memory, member.id, { groupId: group.id, threadId: threadRef.current ?? group.threadId }, act);
-            if (busyBotRef.current === member.id) interruptHandDowns(memory, member.id, { groupId: group.id }, messagesRef.current, act);
+            if (busyBotRef.current === member.id) interruptHandDowns(memory, member.id, { groupId: group.id, threadId: threadRef.current }, messagesRef.current, act);
           } else if (event.type === "error") {
             turn.failed = true;
             if (HOST_OFF_FOR_CALL.has(event.reason)) hostDisabled.current = true;
@@ -817,7 +826,7 @@ export function GroupCall({
       }
       if (phaseRef.current === "listening") listen();
     });
-    if ((group.working || group.busyBotId) && !approval && !question) move("working");
+    if (working && !approval && !question) move("working");
     else listen();
     return () => {
       offTranscript();
@@ -873,7 +882,7 @@ export function GroupCall({
       askedQuestion.current = null;
     }
 
-    if (resumeAfterRoutine && !approval && !question && !group.working && !group.busyBotId) {
+    if (resumeAfterRoutine && !approval && !question && !working) {
       scheduleListen(true);
       return;
     }
@@ -951,14 +960,14 @@ export function GroupCall({
         enqueueSpeech(chip.tool.spoken, member);
       }
     }
-  }, [approval, approvalWordsSettled, enqueueSpeech, group.busyBotId, group.threadId, group.working, members, messages, question, scheduleListen]);
+  }, [approval, approvalWordsSettled, enqueueSpeech, group.busyBotId, group.threadId, working, members, messages, question, scheduleListen]);
 
   useEffect(() => {
     // From the call's frozen thread, not the room's live one: another task
     // going busy or idle must not park the call, hush its microphone or start
     // it listening (call-turns.ts groupBusyStep, callbar-rereview3.md A3).
     const { busy, step } = groupBusyStep({
-      live: { threadId: group.threadId, working: group.working, busyBotId: group.busyBotId },
+      live: { threadId: group.threadId, working, busyBotId: group.busyBotId },
       frozenThreadId: threadRef.current,
       lastBusy: busyRef.current,
       phase: phaseRef.current,
@@ -980,7 +989,7 @@ export function GroupCall({
     } else if (step === "listen") {
       scheduleListen();
     }
-  }, [group.busyBotId, group.threadId, group.working, hush, move, scheduleListen]);
+  }, [group.busyBotId, group.threadId, working, hush, move, scheduleListen]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {

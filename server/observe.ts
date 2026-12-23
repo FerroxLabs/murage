@@ -71,9 +71,12 @@ function addStallStep(name: string, ms: number): void {
   else if (stallSteps.size < 256) stallSteps.set(name, { ms, calls: 1 });
 }
 /** `name:<total>ms` (with `xN` when it ran N > 1 times) for the step that held the loop longest in all,
- *  and the next two as `others=`. */
-export function stallHolderText(steps: ReadonlyMap<string, { ms: number; calls: number }>): string {
+ *  and the next two as `others=`. With `blockedMs`, time no named step accounts for is a holder too (`unnamed:<ms>`): 1.0.22 N3 logged
+ *  `blocked=415653ms holder=memory.pip.threads:8msx8`, a step that held 8 ms of 415 s named as the cause. */
+export function stallHolderText(steps: ReadonlyMap<string, { ms: number; calls: number }>, blockedMs = 0): string {
   const ranked = [...steps].filter(([, step]) => step.ms >= 1).sort((a, b) => b[1].ms - a[1].ms);
+  const unnamed = blockedMs - ranked.reduce((sum, [, step]) => sum + step.ms, 0);
+  if (unnamed >= 1 && (!ranked.length || unnamed > ranked[0]![1].ms)) ranked.unshift(["unnamed", { ms: unnamed, calls: 1 }]);
   if (!ranked.length) return "holder=unknown";
   const one = ([name, step]: [string, { ms: number; calls: number }]) => `${name}:${Math.round(step.ms)}ms${step.calls > 1 ? `x${step.calls}` : ""}`;
   return `holder=${one(ranked[0]!)}${ranked.length > 1 ? ` others=${ranked.slice(1, 3).map(one).join(",")}` : ""}`;
@@ -143,6 +146,9 @@ export const STALL_THRESHOLD_MS = stallThresholdFromEnv(process.env.MURAGE_STALL
 /** The tick must be finer than the threshold, or a 250 ms block cannot be measured. */
 export function stallTickFor(thresholdMs: number): number { return Math.max(25, Math.min(250, Math.floor(thresholdMs / 5))); }
 let stallTimer: ReturnType<typeof setInterval> | undefined;
+/** Process CPU time (user + system) in ms. A stall line's `cpu=` is its share of the block: near the block, the thread computed; near
+ * zero, it waited (a Mac sleep, a privacy prompt, a stuck volume), which no named step can account for (1.0.22 N3). */
+function cpuNowMs(): number { const { user, system } = process.cpuUsage(); return (user + system) / 1000; }
 /** Garbage-collector pauses, so a stall line can say how much of a block was the collector (`gc=<ms>`) and how much was work outside any
  * named step. A buffered observer: the entries are rare and cheap; the last few are kept with their start time. */
 const gcPauses: Array<{ at: number; ms: number }> = [];
@@ -179,7 +185,7 @@ export function gcPauseMs(from: number, to: number): number {
 export function startLoopStallWatch(thresholdMs = STALL_THRESHOLD_MS, tickMs = 250, now: () => number = () => performance.now(), parkWhenIdle = false): void {
   if (stallTimer || wakeParked) return;
   startGcWatch();
-  let last = now();
+  let last = now(), lastCpu = cpuNowMs();
   stallSteps = new Map();
   // Parking (startLoopLagMonitor): the tick and the histogram run only while busy; the tick that first reads idle parks the watch, and
   // wakeLoopWatch() re-arms it. Without parking (the tests' direct watch) the tick runs until stopped, as before.
@@ -187,7 +193,7 @@ export function startLoopStallWatch(thresholdMs = STALL_THRESHOLD_MS, tickMs = 2
     // a reset before enabling: the first sample after an idle stretch would otherwise span the whole stretch (a false lag line)
     loopMonitor?.reset(); loopMonitor?.enable();
     // the parked stretch is not a block (nor its steps): measure from the re-arm
-    last = now(); stallSteps = new Map();
+    last = now(); lastCpu = cpuNowMs(); stallSteps = new Map();
     stallPeriod = tickMs;
     stallTimer = setInterval(tick, tickMs);
     stallTimer.unref();
@@ -200,15 +206,15 @@ export function startLoopStallWatch(thresholdMs = STALL_THRESHOLD_MS, tickMs = 2
   const tick = () => {
     const at = now();
     const blocked = at - last - tickMs;
-    const from = last;
-    last = at;
+    const from = last, cpuFrom = lastCpu;
+    last = at; lastCpu = cpuNowMs();
     const steps = stallSteps;
     stallSteps = new Map();
     if (lagReport && at - lagReport.at >= lagReport.everyMs) { lagReport.at = at; reportLoopLag(lagReport.thresholdMs); }
     if (parkWhenIdle && !busyNow()) park();
     if (blocked <= thresholdMs) return;
     const running = runningLongOps(), active = activeTask;
-    const line = `[loop] stall blocked=${Math.round(blocked)}ms ${stallHolderText(steps)}${running.length ? ` running=${running.slice(0, 4).join(",")}` : ""}${active ? ` active=${active}` : ""}`;
+    const line = `[loop] stall blocked=${Math.round(blocked)}ms ${stallHolderText(steps, blocked)}${running.length ? ` running=${running.slice(0, 4).join(",")}` : ""}${active ? ` active=${active}` : ""} cpu=${Math.round(lastCpu - cpuFrom)}ms`;
     // the collector's entries for a pause inside the block are delivered after this timer: the line waits one turn for them
     const window = { from: performance.now() - (at - from) - tickMs, to: performance.now() };
     setImmediate(() => { const gc = gcPauseMs(window.from, window.to); observeLine(gc >= 1 ? `${line} gc=${Math.round(gc)}ms` : line); });

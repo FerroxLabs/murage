@@ -311,14 +311,19 @@ it("D4: an always-allowed tool, a room or a bound channel keeps a skill change w
 });
 
 // ── R2-01 (upgfast review r2): a held memory, or one still being gone over, refuses Apply, Undo and the automatic review BEFORE anything is published ──
-import { setIntegrityFlags } from "./memory/integrity-flags.ts";
+import { integrityFlags, setIntegrityFlags } from "./memory/integrity-flags.ts";
+import { INTEGRITY_PASS_TABLE, beginIntegrityPass } from "./memory/integrity-state.ts";
+import "./bot-learning-modules.ts";
+import { handleBotLearningApi } from "./bot-learning-api.ts";
+import { memoryOwnerRoute } from "./memory/settings.ts";
+import { ownerMemoryTicket } from "./memory/authority.ts";
 const holdMemory = (code: string | null) => setIntegrityFlags(database(), { hold: code });
 const pendingPass = (events: number) => setIntegrityFlags(database(), { pending: true, eventsFloor: events, lessonsFloor: 0, feedbackFloor: 0 });
 const clearPass = () => setIntegrityFlags(database(), { hold: null, pending: false, eventsFloor: null, lessonsFloor: null, feedbackFloor: null });
 const ledger = () => Number(database().prepare("SELECT count(*) AS n FROM memory_learning_events").get()!.n);
 const publishers = (f: ReturnType<typeof fixture>) => [vi.spyOn(f.manager, "promoteInstructions"), vi.spyOn(f.manager, "update"), vi.spyOn(f.manager, "rollbackInstructions")];
 
-it("R2-01: a held Apply calls no publisher and changes no row; a pass still pending refuses it too; once clear, the same Apply lands", async () => {
+it("R2-01: a held Apply calls no publisher and changes no row; once clear, the same Apply lands", async () => {
   const f = fixture(); const original = "Send the weekly summary email to every customer.";
   pinRoutine(f, original, "auto"); settle(f); await review(f);
   const [s] = listProcedureSuggestions(database(), f.bot.id);
@@ -327,8 +332,6 @@ it("R2-01: a held Apply calls no publisher and changes no row; a pass still pend
   const rowsBefore = ledger();
   holdMemory("INVALID_MEMORY_REFERENCE");
   expect(apply).toThrow(/set memory aside/);
-  pendingPass(1_000_000); holdMemory(null);
-  expect(apply).toThrow(/still going over earlier memory/);
   for (const spy of spies) expect(spy).not.toHaveBeenCalled();
   expect(promptOf(f)).toBe(original);
   expect(ledger()).toBe(rowsBefore);
@@ -355,7 +358,7 @@ it("R2-01: an Apply whose publisher throws after the rows were written leaves th
   expect(outboxPointers()).toBe(0);
 });
 
-it("R2-01: a held Undo restores nothing and writes nothing; a change made before a pending pass waits for it, one made after does not", async () => {
+it("R2-01: a held Undo restores nothing and writes nothing; once clear, the same Undo restores the exact prompt", async () => {
   const f = fixture(); const original = "Summarize my notes each morning for me.";
   pinRoutine(f, original); reply(f); settle(f); await review(f);
   const [chip] = procedureChipItemsForThread(database(), { botId: f.bot.id, threadId: f.threadId });
@@ -363,17 +366,57 @@ it("R2-01: a held Undo restores nothing and writes nothing; a change made before
   const rowsBefore = ledger();
   holdMemory("INVALID_MEMORY_REFERENCE");
   expect(() => undo(chip.eventId)).toThrow(/set memory aside/);
-  holdMemory(null);
-  const newest = Number(database().prepare("SELECT max(rowid) AS r FROM memory_learning_events").get()!.r);
-  pendingPass(newest); // the change is at or below the floor: made before the pass began
-  expect(() => undo(chip.eventId)).toThrow(/still going over earlier memory/);
   for (const spy of spies) expect(spy).not.toHaveBeenCalled();
   expect(promptOf(f)).toBe("Verify the output before reporting success.");
   expect(ledger()).toBe(rowsBefore);
   expect(database().prepare("SELECT undone_at FROM memory_learning_events WHERE id=?").get(chip.eventId)!.undone_at).toBeNull();
-  pendingPass(0); // made after the pass began: it rests only on this session's own rows
+  holdMemory(null);
   expect(undo(chip.eventId)).toMatchObject({ ok: true, undone: true });
   expect(promptOf(f)).toBe(original);
+});
+
+// ── c14: the owner's Apply and Undo in Settings are not refused while the upgrade pass goes over earlier memory (fd-deleteaudit-1025 row 22) ───────────
+// The pass is begun the way the migration begins it (its floors above every row written so far) and the file is opened again the way a launch opens
+// it, so the pending flag comes from the file. Both answers enter through the routes Settings calls (index.ts handleBotLearningApi, memoryOwnerRoute).
+const reopenWithPassBegun = () => { beginIntegrityPass(database()); closeDatabase(); return integrityFlags(database()).pending; };
+const settingsApply = (f: ReturnType<typeof fixture>, s: { id: string; version: number; proposedHash?: string }) => handleBotLearningApi({
+  method: "POST", path: `/api/bots/${f.bot.id}/learning/suggestions/${s.id}/apply`, url: new URL(`http://localhost/api/bots/${f.bot.id}/learning/suggestions/${s.id}/apply`),
+  headers: { "idempotency-key": `c14-apply-${s.id}` }, readBody: async () => ({ expectedRevision: s.version, proposedHash: s.proposedHash }), bot: id => f.store.bot(id), saveLearning: () => {},
+});
+const settingsUndo = (f: ReturnType<typeof fixture>, eventId: string) => memoryOwnerRoute("/api/memory/action", { action: "learning-undo", eventId }, ownerMemoryTicket(), { bots: f.store.bots, groups: f.store.groups } as never);
+
+it("c14: while the pass is still going, the owner's Apply in Settings answers 200 and publishes exactly the words shown", async () => {
+  const f = fixture(); const original = "Send the weekly summary email to every customer.";
+  pinRoutine(f, original, "auto"); settle(f); await review(f);
+  const [s] = listProcedureSuggestions(database(), f.bot.id);
+  expect(reopenWithPassBegun()).toBe(true);
+  const answer = await settingsApply(f, s);
+  expect(answer?.status).toBe(200);
+  expect(promptOf(f)).toBe("Verify the output before reporting success.");
+  expect(appliedStates()).toEqual(["applied"]);
+  expect(listProcedureSuggestions(database(), f.bot.id)).toHaveLength(0);
+});
+
+it("c14: while the pass is still going, the owner's Undo in Settings of a change made before it began restores the exact prompt", async () => {
+  const f = fixture(); const original = "Summarize my notes each morning for me.";
+  pinRoutine(f, original); reply(f); settle(f); await review(f);
+  const [chip] = procedureChipItemsForThread(database(), { botId: f.bot.id, threadId: f.threadId });
+  expect(reopenWithPassBegun()).toBe(true);
+  const floor = Number(database().prepare(`SELECT events_floor AS n FROM ${INTEGRITY_PASS_TABLE} WHERE id=1`).get()?.n);
+  expect(Number(database().prepare("SELECT rowid AS r FROM memory_learning_events WHERE id=?").get(chip.eventId)!.r)).toBeLessThanOrEqual(floor);
+  await expect(settingsUndo(f, chip.eventId)).resolves.toMatchObject({ ok: true, undone: true });
+  expect(promptOf(f)).toBe(original);
+});
+
+it("c14: the automatic review still waits for the pass: nothing the owner did not see is published from earlier memory", async () => {
+  const f = fixture(); const original = "Summarize my notes each morning for me.";
+  pinRoutine(f, original); reply(f); settle(f);
+  expect(reopenWithPassBegun()).toBe(true);
+  await review(f);
+  expect(promptOf(f)).toBe(original);
+  expect(events("guide-applied")).toHaveLength(0);
+  const waiting = database().prepare("SELECT intent FROM memory_scope_bindings WHERE id LIKE 'procedure-review:%'").all().map(row => JSON.parse(String(row.intent)));
+  expect(waiting.some(intent => intent.status === "deferred" && intent.reason === "memory-held")).toBe(true);
 });
 
 it("R2-01: the automatic review re-checks the gate in its final transaction: nothing is published, no attempt is spent, and it is tried again", async () => {

@@ -8,7 +8,7 @@
   "fetchedAt": "2026-11-14",
   "etag": "W/\"021f44edf970945e9c4af45c732e0532\""
  },
- "digest": "b6473645a67c08590d301d8285eed7a899e015affa27d7f4cdb31a595006a30f",
+ "digest": "576240dc090dcbb5327acffbf7a93c5b64dc55f2149578d5fa290358fc9d5c06",
  "providers": {
   "302ai": {
    "name": "302.AI",
@@ -9365,6 +9365,15 @@
      "tools": true,
      "reasoning": true
     },
+    "claude-opus-5-6": {
+     "name": "Claude Opus 5.6",
+     "inputPerMillion": 4,
+     "outputPerMillion": 20,
+     "contextWindow": 1000000,
+     "vision": true,
+     "tools": true,
+     "reasoning": true
+    },
     "claude-sonnet-4-5": {
      "name": "Claude Sonnet 4.5 (latest)",
      "inputPerMillion": 3,
@@ -9403,6 +9412,15 @@
     },
     "claude-sonnet-5-5": {
      "name": "Claude Sonnet 5.5",
+     "inputPerMillion": 2,
+     "outputPerMillion": 10,
+     "contextWindow": 1000000,
+     "vision": true,
+     "tools": true,
+     "reasoning": true
+    },
+    "claude-sonnet-5-6": {
+     "name": "Claude Sonnet 5.6",
      "inputPerMillion": 2,
      "outputPerMillion": 10,
      "contextWindow": 1000000,
@@ -45407,6 +45425,24 @@
      "vision": true,
      "tools": true,
      "reasoning": true
+    },
+    "MiniMax-M4": {
+     "name": "MiniMax-M4",
+     "inputPerMillion": 0.8,
+     "outputPerMillion": 3.1,
+     "contextWindow": 1000000,
+     "vision": true,
+     "tools": true,
+     "reasoning": true
+    },
+    "MiniMax-M4-Highspeed": {
+     "name": "MiniMax-M4-Highspeed",
+     "inputPerMillion": 1.6,
+     "outputPerMillion": 6.2,
+     "contextWindow": 1000000,
+     "vision": true,
+     "tools": true,
+     "reasoning": true
     }
    }
   },
@@ -58027,6 +58063,33 @@
      "name": "GPT-6.1 Terra",
      "inputPerMillion": 1,
      "outputPerMillion": 5,
+     "contextWindow": 1050000,
+     "vision": true,
+     "tools": true,
+     "reasoning": true
+    },
+    "gpt-6.2-astra": {
+     "name": "GPT-6.2 Astra",
+     "inputPerMillion": 8,
+     "outputPerMillion": 40,
+     "contextWindow": 1050000,
+     "vision": true,
+     "tools": true,
+     "reasoning": true
+    },
+    "gpt-6.2-sol": {
+     "name": "GPT-6.2 Sol",
+     "inputPerMillion": 2,
+     "outputPerMillion": 10,
+     "contextWindow": 1050000,
+     "vision": true,
+     "tools": true,
+     "reasoning": true
+    },
+    "gpt-6.3-astra": {
+     "name": "GPT-6.3 Astra",
+     "inputPerMillion": 8,
+     "outputPerMillion": 40,
      "contextWindow": 1050000,
      "vision": true,
      "tools": true,

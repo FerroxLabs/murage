@@ -181,7 +181,11 @@ it("refuses malformed notification preferences rather than silently defaulting d
   expect(readFileSync(file, "utf8")).toBe(bytes);
 });
 
-it.each(["vm-home", "vm-homes"])("refuses backup with %s instead of silently omitting persistent data or restoring browser credentials", async component => {
+// CHANGED EXPECTATION (1.0.24 q1024-s-data, DEEPDIVE-data row 4): this refused the backup (VM_WORKSPACE_BACKUP_UNSUPPORTED), and since
+// nothing ever removes the folder, every backup after the first use of the container computer refused. The VM workspace is now left
+// out and listed, like any excluded name: the backup completes, no byte of the workspace (its browser credentials included) is stored or
+// restored, and the live folder is untouched.
+it.each(["vm-home", "vm-homes"])("a backup with %s completes and leaves the VM workspace out, listed, without storing or restoring any of it", async component => {
   const f = fixture();
   const workspace = component === "vm-home" ? join(f.data, component) : join(f.data, component, "0123456789abcdef");
   const profiles = join(workspace, ".browser-profiles", "chromium");
@@ -191,12 +195,18 @@ it.each(["vm-home", "vm-homes"])("refuses backup with %s instead of silently omi
   writeFileSync(cookies, "fake-browser-credential-canary");
   const config = readFileSync(join(f.data, "config.json"));
   const archive = join(f.parent, "backup.zip");
-  await expect(writeInstallationArchive(f.data, archive)).rejects.toMatchObject({ code: "VM_WORKSPACE_BACKUP_UNSUPPORTED" });
-  expect(existsSync(archive)).toBe(false);
+  const code = await writeInstallationArchive(f.data, archive).then(() => "written", (error: { code?: string }) => error?.code ?? String(error));
+  expect(code).toBe("written");
+  // the backup's own scratch is gone once it is written (checked before the restore preparation stages anything here)
+  expect(readdirSync(f.parent).filter(name => name.startsWith(".murage-"))).toEqual([]);
+  const restored = await prepareInstallationRestore(archive, f.parent);
+  expect(restored.manifest.omitted).toContainEqual({ path: component, reason: "VM workspace: not quiesced, holds browser credentials; never in a backup" });
+  expect(restored.manifest.files.some(file => file.path === component || file.path.startsWith(`${component}/`))).toBe(false);
+  expect(existsSync(join(restored.stateDirectory, component))).toBe(false);
+  expect(JSON.stringify(restored.manifest)).not.toContain("fake-browser-credential-canary");
   expect(readFileSync(document, "utf8")).toBe("persistent user work");
   expect(readFileSync(cookies, "utf8")).toBe("fake-browser-credential-canary");
   expect(readFileSync(join(f.data, "config.json"))).toEqual(config);
-  expect(readdirSync(f.parent).filter(name => name.startsWith(".murage-"))).toEqual([]);
   const lease = acquireDataDirLease(f.data);
   lease.release();
 });

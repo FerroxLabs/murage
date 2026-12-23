@@ -85,7 +85,8 @@ describe("3.1, 3.2 and 3.4: the level menu", () => {
     const html = renderToStaticMarkup(createElement(LevelExamples, { current: "auto" }));
     expect(html.match(/data-level-row=/g)?.length).toBe(OWNER_ROWS.length);
     expect(html).toContain("What each level does when nothing has been approved yet");
-    expect(html).toContain("Routines keep their own level and never run above this one.");
+    // the line under the table is ux.l1.level.underTable (the reviewed No limits copy, bf8bee4994); markup escapes the apostrophe
+    expect(html).toContain("At No limits, protected files can change and only a likely wipe or catastrophe asks first. Trigger links from other apps and routines use the bot&#x27;s level. Other people&#x27;s chats stay at Ask. Saved permission rules do not block actions. Features you switched off entirely, including channel messages, stay off until you turn them on.");
     // the table never words a level as "Never"
     expect(html).not.toContain("Never");
     const pay = html.slice(html.indexOf('data-level-row="pay"'));

@@ -1,15 +1,23 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { join, relative, sep } from "node:path";
-import { pathToFileURL } from "node:url";
+import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const generated = new Set(['.git', '.v101-ref', '.v102-ref', '.vrel-ref', 'node_modules', '.test-tmp',
+const generated = new Set(['.git', '.v101-ref', '.v102-ref', '.vrel-ref', '.v120-ref', '.v125-ref', 'node_modules', '.test-tmp',
   'dist', 'dist-native', 'build', '.cache', 'coverage', 'test-results', 'playwright-report']);
+
+// Every Git child of this check gets only PATH (and the Windows system folder it needs to start), so no
+// GIT_* variable, global or system config, attributes file or private rule value from the caller reaches
+// Git: none can point it at another index or repository or mark files binary, which would blind the scan.
+function gitEnv() {
+  const kept = Object.entries(process.env).filter(([key]) => /^(?:PATH|SYSTEMROOT)$/i.test(key));
+  return { ...Object.fromEntries(kept), GIT_CONFIG_NOSYSTEM: '1', GIT_ATTR_NOSYSTEM: '1' };
+}
 
 export function candidatePaths(checkout) {
   const indexed = existsSync(join(checkout, '.git')) && spawnSync('git', ['ls-files', '-z'], {
-    cwd: checkout, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024,
+    cwd: checkout, env: gitEnv(), encoding: 'utf8', maxBuffer: 8 * 1024 * 1024,
   });
   if (indexed && indexed.status === 0) return indexed.stdout.split('\0').filter(Boolean);
   const manifest = join(checkout, 'server/testing/.git-ls-files.fixture');
@@ -48,30 +56,34 @@ export function privateOperationalPath(path) {
 }
 export function custodyViolations(paths) { return paths.filter(privateOperationalPath); }
 
-// This repository is public. A tracked file must not carry a maintainer's
-// machine paths or private folder names: a home directory, a personal
-// operations folder, a private evidence folder, a local volume or a host
-// name. Each pattern is assembled from pieces so this file and its test do
-// not match themselves, and matching ignores case (a lower-cased volume path
-// is still the same volume).
-const PRIVATE_CONTENT = [
-  ["sean", "donahoe"],
-  ["\\.", "sable/"],
-  ["murage-", "qualification-private"],
-  ["/Volumes/", "Mando"],
-  ["sean\\.", "imsc"],
-  ["tail0a", "48a4"],
-].map(parts => parts.join(""));
-export const privateContentPattern = new RegExp(PRIVATE_CONTENT.join("|"), "i");
+// Load only at scan time. Importers of the path helpers need no private input.
+export function privateContentRules(env = process.env) {
+  try {
+    const source = env.MURAGE_PRIVATE_STRINGS_FILE
+      ? readFileSync(env.MURAGE_PRIVATE_STRINGS_FILE, "utf8")
+      : env.MURAGE_PRIVATE_STRINGS;
+    const rules = source.replace(/\r?\n$/, "").split(/\r?\n/);
+    // Six publication rules followed by the six original custody expressions. The sets can overlap.
+    const keys = rules.map(rule => rule.toLowerCase());
+    if (rules.length === 12 && new Set(keys.slice(0, 6)).size === 6 && new Set(keys.slice(6)).size === 6
+        && new Set(keys).size > 6
+        && rules.every(rule => rule.trim() && !rule.includes("\0"))) {
+      return { rules, pattern: new RegExp(rules.join("|"), "i") };
+    }
+  } catch {
+    // File and regexp errors can include the private input.
+  }
+  throw new Error("Missing or invalid private custody rules");
+}
 
-/** `path:line` for every text line in the index that matches, via git grep over
- * the staged blobs (the same index view the path rule reads). */
-export function indexedPrivateContent(options = {}) {
-  const result = spawnSync("git", ["grep", "--cached", "-I", "-n", "-i", "-E", PRIVATE_CONTENT.join("|")], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, ...options });
-  if (result.status === 1) return [];
-  if (result.status !== 0) throw new Error(`git grep failed: ${result.stderr}`);
-  // Report the location only; the matching text is what must not be repeated.
-  return result.stdout.split("\n").filter(Boolean).map(line => line.split(":").slice(0, 2).join(":"));
+/** Scan the staged blobs. Keep the rules off the command line and report only locations. */
+export function indexedPrivateContent({ rules } = privateContentRules()) {
+  const result = spawnSync("git", ["grep", "--cached", "-I", "-n", "-z", "-i", "-G", "-f", "-", "--"], {
+    env: gitEnv(), encoding: "utf8", maxBuffer: 64 * 1024 * 1024, input: rules.join("\n") + "\n",
+  });
+  if (result.status === 1 && !result.error) return [];
+  if (result.status !== 0 || result.error) throw new Error("git grep failed during custody scan");
+  return Array.from(result.stdout.matchAll(/([^\0]+)\0(\d+)\0[^\n]*\n/g), ([, path, line]) => `${path}:${line}`);
 }
 
 const WINDOWS_ACCOUNT_SID = /S-1-5-21-[0-9]/i;
@@ -110,7 +122,7 @@ function addWindowsIdentityFindings(findings, path, line, text) {
 
 function indexedPrivateWindowsIdentity() {
   const candidates = [WINDOWS_ACCOUNT_SID.source, WINDOWS_PROFILE_PREFIX].join("|");
-  const result = spawnSync("git", ["grep", "--cached", "-I", "-n", "-z", "-i", "-E", candidates], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  const result = spawnSync("git", ["grep", "--cached", "-I", "-n", "-z", "-i", "-E", candidates], { env: gitEnv(), encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   if (result.status === 1) return [];
   if (result.status !== 0) throw new Error("git grep failed during Windows identity scan");
   const findings = [];
@@ -121,13 +133,13 @@ function indexedPrivateWindowsIdentity() {
 }
 
 async function addedPrivateWindowsIdentity(base) {
-  const mergeBase = execFileSync("git", ["merge-base", "--", base, "HEAD"], { encoding: "utf8" }).trim();
+  const mergeBase = execFileSync("git", ["merge-base", "--", base, "HEAD"], { env: gitEnv(), encoding: "utf8" }).trim();
   // Use a distinct indicator so an added line beginning with "++ " cannot be a file header.
   const diff = spawn("git", [
     "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--find-renames", "--submodule=short",
     "--src-prefix=a/", "--dst-prefix=b/", "--unified=0", "--inter-hunk-context=0",
     "--output-indicator-new=>", mergeBase, "HEAD", "--",
-  ], { stdio: ["ignore", "pipe", "ignore"] });
+  ], { env: gitEnv(), stdio: ["ignore", "pipe", "ignore"] });
   const status = once(diff, "close").then(([code]) => code, () => null);
   const findings = [];
   let path;
@@ -146,15 +158,16 @@ async function addedPrivateWindowsIdentity(base) {
   return findings;
 }
 
-/** The same two rules over a directory tree instead of the index: every
- * private path, and `path:line` for every matching text line (a file with a
+/** Check a directory tree for private paths, copies of the rules, and
+ * `path:line` for every matching text line (a file with a
  * NUL byte in its first 8000 bytes counts as binary, as git grep -I does).
- * deploy/cloud-home/build-image.sh runs this on the unpacked `git archive`
- * that becomes /opt/murage in every customer home. Symlinks are listed by
+ * Image qualification runs this on the unpacked `git archive`
+ * before sending it to the builder. Symlinks are listed by
  * path and never followed. */
-export function treeCustody(root) {
+export function treeCustody(root, { rules, pattern } = privateContentRules()) {
   const paths = [];
   const content = [];
+  const ruleSource = rules.join("\n");
   const walk = dir => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const full = join(dir, entry.name);
@@ -164,8 +177,13 @@ export function treeCustody(root) {
       if (!entry.isFile()) continue;
       const bytes = readFileSync(full);
       if (bytes.subarray(0, 8000).includes(0)) continue;
-      bytes.toString("utf8").split("\n").forEach((line, index) => {
-        if (privateContentPattern.test(line)) content.push(`${rel}:${index + 1}`);
+      const text = bytes.toString("utf8");
+      if (text.replaceAll("\r\n", "\n").replace(/\n$/, "") === ruleSource) {
+        content.push(`${rel}:1`);
+        continue;
+      }
+      text.split("\n").forEach((line, index) => {
+        if (pattern.test(line)) content.push(`${rel}:${index + 1}`);
       });
     }
   };
@@ -173,7 +191,14 @@ export function treeCustody(root) {
   return { violations: custodyViolations(paths), content };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// build-image.sh starts this through the /opt/murage release link while node loads the module by its real path,
+// so both sides are compared as real paths (as server/sentinel/cli.ts invokedAsMain does).
+function invokedAsMain(argv1) {
+  if (!argv1) return false;
+  try { return realpathSync(resolve(argv1)) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+}
+
+if (invokedAsMain(process.argv[1])) {
   const treeAt = process.argv.indexOf("--tree");
   const addedSinceAt = process.argv.indexOf("--added-since");
   const windowsPrivate = process.argv.includes("--windows-private");
@@ -183,23 +208,26 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     process.stderr.write("usage: check-repository-custody.mjs [--tree <directory> | --windows-private [--added-since <ref>]]\n");
     process.exit(2);
   }
+  const input = windowsPrivate ? undefined : privateContentRules();
+  const safe = location => input?.pattern.test(location) ? "[private location]" : location;
   let violations;
   let content;
-  if (tree) ({ violations, content } = treeCustody(tree));
+  if (tree) ({ violations, content } = treeCustody(tree, input));
   else {
-    const paths = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split("\0").filter(Boolean);
+    const paths = execFileSync("git", ["ls-files", "-z"], { env: gitEnv(), encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split("\0").filter(Boolean);
     violations = custodyViolations(paths);
-    content = indexedPrivateContent();
-    if (windowsPrivate) content = content.concat(base ? await addedPrivateWindowsIdentity(base) : indexedPrivateWindowsIdentity());
+    content = windowsPrivate
+      ? (base ? await addedPrivateWindowsIdentity(base) : indexedPrivateWindowsIdentity())
+      : indexedPrivateContent(input);
   }
   const where = tree ? `under ${tree}` : "tracked";
   if (violations.length) {
-    process.stderr.write(`Private operational files ${where} (${violations.length}):\n${violations.join("\n")}\n`);
+    process.stderr.write(`Private operational files ${safe(where)} (${violations.length}):\n${violations.map(safe).join("\n")}\n`);
     process.exitCode = 1;
   }
   if (content.length) {
-    process.stderr.write(`Private machine paths or names in files ${where} (${content.length}); use a neutral example, a flag or an environment variable:\n${content.join("\n")}\n`);
+    process.stderr.write(`Private machine paths or names in files ${safe(where)} (${content.length}); use a neutral example, a flag or an environment variable:\n${content.map(safe).join("\n")}\n`);
     process.exitCode = 1;
   }
-  if (!violations.length && !content.length) process.stdout.write(`Repository custody: no prohibited operational files or private paths ${where}.\n`);
+  if (!violations.length && !content.length) process.stdout.write(`Repository custody: no prohibited operational files or private paths ${safe(where)}.\n`);
 }

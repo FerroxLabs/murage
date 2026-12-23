@@ -30,6 +30,7 @@ let answers: Array<Record<string, unknown>> = [];
 let failing = new Map<string, string>();
 /** APPROVALS-SIMPLE-1018: Approve all's caution pref, the ids each apply answered, and preview rows to leave out. */
 let cautionDismissed = true;
+let approveAllApp: "desktop" | "phone" = "desktop";
 let applied: string[][] = [];
 let previewDrop = new Set<string>();
 /** A preview the test holds open until it calls release (Astra r2 High: a loading preview over a Refresh). */
@@ -101,7 +102,7 @@ test.beforeAll(async () => {
           return json(200, { ok: true });
         }
         // Approve all: this surface shows it (the button keeps its own 2-or-more rule)
-        if (url.pathname === "/api/inbox/approve-all/surface") return json(200, { show: true, app: "desktop", cautionDismissed });
+        if (url.pathname === "/api/inbox/approve-all/surface") return json(200, { show: true, app: approveAllApp, cautionDismissed });
         if (url.pathname === "/api/inbox/approve-all/caution") { cautionPosts += 1; if (cautionHold) await cautionHold.wait; return json(200, { cautionDismissed: true }); }
         // The preview lists the ok cards (less any a test drops, as if the list moved); apply answers the ids it is given.
         if (url.pathname === "/api/inbox/approve-all/preview") {
@@ -142,7 +143,7 @@ test.beforeAll(async () => {
 });
 test.afterAll(async () => { await vite?.close(); db?.close(); if (root) safeWipeSync(root); });
 test.beforeEach(() => {
-  answers = []; failing = new Map(); cautionDismissed = true; applied = []; previewDrop = new Set(); previewHold?.release(); previewHold = null; cautionHold?.release(); cautionHold = null; cautionPosts = 0;
+  answers = []; failing = new Map(); cautionDismissed = true; approveAllApp = "desktop"; applied = []; previewDrop = new Set(); previewHold?.release(); previewHold = null; cautionHold?.release(); cautionHold = null; cautionPosts = 0;
   db.exec("DELETE FROM messages WHERE thread_id='sable-task'; DELETE FROM inbox_item_state WHERE json_extract(source_key,'$[0]')='sable-task';");
   const t0 = Date.now() - 60 * 60_000;
   // APPROVALS-SIMPLE-1018: each approval carries the bot's own `wants` (Claude's Bash description) and the class the
@@ -280,16 +281,21 @@ test("Sean's rows: what each bot wants in words, the kind in grey, no command, a
   }
 });
 
-test("Approve all names its count, shows only at 2 or more, and approves exactly the rows on screen with no sheet", async ({ page }) => {
+test("Approve all names its count, shows only at 2 or more, and reviews exactly the rows on screen", async ({ page }) => {
   seanRows();
   card("push", Date.now() - 20 * 60_000, { requestId: "req-push", title: "Approval needed", subtitle: "git push origin main", wants: "Push main to GitHub", options: ["Allow", "Deny"], tool: "Bash", lowRisk: true, cardClass: ORDINARY });
   card("keys", Date.now() - 10 * 60_000, { requestId: "req-keys", title: "Approval needed", subtitle: "cat ~/.ssh/id_ed25519", wants: "Read the deploy key", options: ["Allow", "Deny"], tool: "Bash", lowRisk: true, cardClass: { ...ORDINARY, reason: "sensitive-guard" } });
   await page.goto(origin + "/__needs");
   await expect(row(page, "push main to GitHub")).toHaveCount(1);
   // Petra, Moss and push qualify; the key read stays one at a time and says why
-  await expect(approveAll(page)).toHaveText("Approve all 3");
+  await expect(approveAll(page)).toHaveText("Approve 3 · 1 need a look");
   await expect(row(page, "read the deploy key")).toContainText("one at a time: reads keys or passwords");
   await approveAll(page).click();
+  // T12's desktop review (board :2496) requires a second, explicit press before applying.
+  const review = page.getByRole("group", { name: "Review 3 approvals" });
+  await expect(review).toBeVisible();
+  expect(applied).toEqual([]);
+  await review.getByRole("button", { name: "Approve 3", exact: true }).click();
   await expect(page.locator("[data-approve-all-line]")).toContainText("Approved 3.");
   // Exactly the three ready rows, in screen order is not the contract: the set is.
   expect(applied.map(ids => [...ids].sort())).toEqual([["req-moss", "req-petra", "req-push"]]);
@@ -301,6 +307,7 @@ test("Approve all names its count, shows only at 2 or more, and approves exactly
 });
 
 test("Sean's repro: the caution is open, the list goes to 0, Refresh closes it and the button goes", async ({ page }) => {
+  approveAllApp = "phone";
   cautionDismissed = false;
   seanRows();
   await page.goto(origin + "/__needs");
@@ -311,6 +318,7 @@ test("Sean's repro: the caution is open, the list goes to 0, Refresh closes it a
   db.exec("DELETE FROM messages WHERE thread_id='sable-task'");
   await page.getByRole("button", { name: "Refresh" }).click();
   await expect(row(page, "Trustpilot")).toHaveCount(0);
+  await expect(page.getByRole("group", { name: "Before you approve them all" })).toHaveCount(0);
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(approveAll(page)).toHaveCount(0);
   expect(applied).toEqual([]);
@@ -348,6 +356,7 @@ test("Astra r2 High: a preview still loading when Refresh is pressed never appli
 });
 
 test("Opus r2 High: a row that arrives while Don't show this again is saving is never approved, and it says the list changed", async ({ page }) => {
+  approveAllApp = "phone";
   cautionDismissed = false;
   seanRows();
   await page.goto(origin + "/__needs");
@@ -375,18 +384,24 @@ test("Opus r2 High: a row that arrives while Don't show this again is saving is 
 });
 
 test("a double Got it saves once and approves once, exactly the rows on screen at the press", async ({ page }) => {
+  approveAllApp = "phone";
   cautionDismissed = false;
   seanRows();
   await page.goto(origin + "/__needs");
   await expect(approveAll(page)).toHaveText("Approve all 2");
   await approveAll(page).click();
   const caution = page.getByRole("group", { name: "Before you approve them all" });
+  await expect(caution).toBeVisible();
   await caution.getByRole("checkbox", { name: "Don't show this again" }).check();
   const hold = holdCaution();
   // two clicks in one task, before React can re-render
   await caution.getByRole("button", { name: "Got it" }).evaluate((button: HTMLButtonElement) => { button.click(); button.click(); });
   await page.waitForTimeout(300);
   hold.release();
+  const sheet = page.getByRole("group", { name: "Approve 2 requests?" });
+  await expect(sheet).toBeVisible();
+  expect(applied).toEqual([]);
+  await sheet.getByRole("button", { name: "Approve 2", exact: true }).click();
   await expect(page.locator("[data-approve-all-line]")).toContainText("Approved 2.");
   expect(cautionPosts).toBe(1);
   expect(applied.map(ids => [...ids].sort())).toEqual([["req-moss", "req-petra"]]);

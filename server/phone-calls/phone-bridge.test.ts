@@ -79,7 +79,7 @@ describe("tool bridge on every engine (item 3)", () => {
     expect(service.askPreview({ to: "+15550123456", goal: "Book" })).toBeNull();
     await service.saveSettings({ ...defaultSettings("pn-1", "Sam"), language: "de" });
     expect(service.askPreview({ to: "+15550123456", goal: "Book a table", details: "4 people", limits: "no deposit", when: "2026-11-06T18:00:00Z", language: "en" }))
-      .toEqual({ to: "+15550123456", goal: "Book a table", details: "4 people", limits: "no deposit", when: "2026-11-06T18:00:00Z", language: "de", settings_revision: 1 });
+      .toEqual({ to: "+15550123456", goal: "Book a table", details: "4 people", limits: "no deposit", when: "2026-11-06T18:00:00Z", language: "de", settings_revision: 1, max_seconds: 300 });
   });
 });
 
@@ -89,6 +89,8 @@ describe("saving calls and settings (item 4)", () => {
     const db = new DatabaseSync(":memory:");
     const open = () => {
       const store = new SqliteCallStore(db);
+      // As the app's start pass does: assistant cleanup waits for the key-table migration (D5 P8b gate).
+      while (!store.migrateBatch());
       const adapter = fakeAdapter();
       return { store, adapter, service: new PhoneCallService(adapter, new RevisionStore(store.loadRevisions(), (s) => store.saveRevisions(s)), () => "en", () => {}, store) };
     };

@@ -254,6 +254,21 @@ export class ProjectTurnLeases {
     return true;
   }
 
+  /** Read the same folder blockers when the route has already refused a busy bot. */
+  restoreBlockedByUnconfirmedClose(cwd: string): boolean {
+    try {
+      const holders = this.restoreBlockerOwners(cwd);
+      return holders.length > 0 && holders.every(owner => owner?.closeUnconfirmed === true);
+    } catch (error) {
+      if (!(error instanceof ProjectFolderLeaseError)) warn(`restore conflict listing failed: ${describeThrow(error)}`);
+      return false;
+    }
+  }
+
+  private restoreBlockerOwners(cwd: string): (TurnLease | undefined)[] {
+    return this.folders.conflicts(cwd, "restore").map(lease => lease.mode === "writer" ? this.ownerOf(lease.ownerId) : undefined);
+  }
+
   /** Restore admission that tolerates the Stop → Restore window: acquire the
    * restore lease now, or, when every holder of the folder is a turn whose
    * stop was already requested (`markStopRequested`), wait up to `timeoutMs`
@@ -277,12 +292,11 @@ export class ProjectTurnLeases {
         if (!(error instanceof ProjectFolderLeaseError)) return unexpected("restore admission", error);
         if (error.code !== "conflict") return { ok: false, reason: "conflict", code: error.code };
       }
-      let blockers: ProjectFolderLease[];
-      try { blockers = this.folders.conflicts(cwd, "restore"); }
+      let holders: (TurnLease | undefined)[];
+      try { holders = this.restoreBlockerOwners(cwd); }
       catch (error) { return error instanceof ProjectFolderLeaseError ? { ok: false, reason: "conflict", code: error.code } : unexpected("conflict listing", error); }
       // Released between the refusal and this check: acquire on the next pass.
-      if (blockers.length === 0) continue;
-      const holders = blockers.map(lease => lease.mode === "writer" ? this.ownerOf(lease.ownerId) : undefined);
+      if (holders.length === 0) continue;
       if (holders.every(owner => owner?.closeUnconfirmed === true)) return { ok: false, reason: "conflict", code: "conflict", closeUnconfirmed: true };
       if (!holders.every(owner => owner?.stopRequested === true)) {
         return { ok: false, reason: "conflict", code: "conflict" };

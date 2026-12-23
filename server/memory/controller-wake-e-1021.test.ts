@@ -170,26 +170,22 @@ it("W-E6-LOSTACK-RECEIPT an index batch whose receipts fail to write (MEMORY_IND
   await vi.waitFor(() => expect(asked(), "the helper's answer was lost with its receipts").toBe(1), { timeout: 2_000, interval: 10 });
 });
 
-it("W-E-W5-TRANSPORT an index-debt ask goes to the index-debt door (taken over from memv2-D): a grant is echoed as index-debt, a refusal is retried at that door's own time", async () => {
+it("W-E-W5-TRANSPORT the controller acknowledges the index checkpoint charge in the same IPC turn", async () => {
   const helpers: Helper[] = [];
   vi.mocked(fork).mockImplementation(() => { const helper = new Helper(); helpers.push(helper); setTimeout(() => helper.emit("message", { type: "ready" }), 0); return helper as unknown as ReturnType<typeof fork>; });
   appendMessage(T, { id: "ask", at: 1, role: "user", kind: "text", text: "Remember the fixture preference." });
   controller = new MemoryWorkerController({ startHoldMs: 0 });
   controller.start();
   await vi.waitFor(() => expect(helpers[0]?.works).toBe(1), { timeout: 4_000, interval: 25 });
-  // the door itself is memv2-D's (io-budget admitIndexDebt, index-debt-1021 / index-debt-controller-1021): here only what the controller carries
-  const MiB = 1024 * 1024;
-  const door = vi.spyOn(ioBudget, "admitIndexDebt").mockReturnValueOnce(null).mockReturnValueOnce({ kind: "BG", bytes: 20 * MiB } as unknown as ReturnType<typeof ioBudget.admitIndexDebt>);
-  vi.spyOn(ioBudget, "indexDebtRetryMs").mockReturnValue(1_234);
-  vi.spyOn(ioBudget, "nextAdmissionMs").mockReturnValue(50_000);
-  const grants = () => helpers[0]!.send.mock.calls.map(([message]) => message as { type?: string; ticket?: { purpose?: string; bytes?: number } | null; retryInMs?: number }).filter(message => message.type === "bg-grant");
-  helpers[0]!.emit("message", { type: "bg-grant-request", ceiling: 20 * MiB, purpose: "index-debt" });
-  expect(door, "the index-debt door, not the minute's background ticket").toHaveBeenCalledWith(20 * MiB);
-  expect(grants().at(-1)?.ticket, "refused").toBeNull();
-  expect(grants().at(-1)?.retryInMs, "retried at the index-debt door's time, not the minute's").toBe(1_234);
-  helpers[0]!.emit("message", { type: "bg-grant-request", ceiling: 20 * MiB, purpose: "index-debt" });
-  expect(grants().at(-1)?.ticket?.purpose, "the grant names its purpose").toBe("index-debt");
-  expect(grants().at(-1)?.ticket?.bytes).toBe(20 * MiB);
+  // b15fd9d34f removed the paced grant. index-wal.ts now attempts the copy after this charge is acknowledged.
+  const door = vi.spyOn(ioBudget, "admitIndexDebt");
+  const helper = helpers[0]!;
+  const charge = { type: "charge", fileId: "index-log", helperRunId: "helper-run", opening: true, purpose: "index-debt" };
+  helper.emit("message", { ...charge, attempt: 1, bytes: -1 });
+  expect(helper.send).toHaveBeenLastCalledWith({ type: "charge-ack", fileId: "index-log", helperRunId: "helper-run", attempt: 1, granted: false });
+  helper.emit("message", { ...charge, attempt: 2, bytes: 20 * 1024 * 1024 });
+  expect(helper.send).toHaveBeenLastCalledWith({ type: "charge-ack", fileId: "index-log", helperRunId: "helper-run", attempt: 2, granted: true });
+  expect(door).not.toHaveBeenCalled();
 });
 
 it("W-B5-LATE-EXIT a helper let go at stop whose exit comes after the next helper started leaves that helper registered as a WAL reader", async () => {
@@ -218,7 +214,7 @@ it("W-B5-LATE-EXIT a helper let go at stop whose exit comes after the next helpe
   expect(stuck.send.mock.calls.some(([message]) => message.type === "wal-release")).toBe(false);
 }, 40_000);
 
-it("W-B5-STOP-GRACE a stop whose helper was never told io-stop and still holds its start grant ends at the stop grace and kill wait, not at the write liveness bound", async () => {
+it("W-B5-STOP-GRACE an untold helper reporting a write stops at the grace and kill wait", async () => {
   const helpers: Helper[] = [];
   vi.mocked(fork).mockImplementation(() => { const helper = new Helper(); helpers.push(helper); setTimeout(() => helper.emit("message", { type: "ready" }), 0); return helper as unknown as ReturnType<typeof fork>; });
   appendMessage(T, { id: "ask", at: 1, role: "user", kind: "text", text: "Remember the fixture preference." });
@@ -226,8 +222,9 @@ it("W-B5-STOP-GRACE a stop whose helper was never told io-stop and still holds i
   controller.start();
   await vi.waitFor(() => expect(helpers[0]?.works).toBe(1), { timeout: 4_000, interval: 25 });
   const stuck = helpers[0]!;
-  // the start grant is still open (this helper never settles it): the state in which the close's write liveness bound would apply
-  expect((controller as unknown as { helperGrants: Map<string, unknown> }).helperGrants.size, "the helper's start grant is open at stop").toBeGreaterThan(0);
+  // The write beat shares the liveness rule the retired background start grant used.
+  stuck.emit("message", { type: "io-closing", write: true, seq: 1 });
+  expect((controller as unknown as { beatWrite: boolean }).beatWrite, "the helper is still writing at stop").toBe(true);
   stuck.kill = () => true; stuck.disconnect = () => {};
   const begun = Date.now();
   let ended: number | undefined;

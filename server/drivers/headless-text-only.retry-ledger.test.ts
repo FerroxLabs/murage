@@ -26,6 +26,8 @@ const schema={type:"object",required:["ok"],properties:{ok:{type:"boolean"}}};
 const system="SYS",text="USER";
 const init=JSON.stringify({type:"system",subtype:"init",tools:[],mcp_servers:[]})+"\n";
 const result=(usage:unknown,answer="not JSON")=>JSON.stringify({type:"result",subtype:"success",is_error:false,result:answer,...(usage===undefined?{}:{usage})})+"\n";
+const planRefusal = JSON.stringify({ type: "result", subtype: "error_during_execution", is_error: true,
+  errors: ['API Error: 402 {"detail":{"error":"premium_locked","requested_model":"flux-standard"}}'] }) + "\n";
 let other:DatabaseSync,roots:string[],stdout:string[],controller:AbortController;
 let held: { input: number; output: number };
 const monthId=()=>learningSpendLedgerId(learningSpendMonth());
@@ -278,9 +280,37 @@ function assertUnknownFluxSettlement() {
   const day = JSON.parse(String(other.prepare("SELECT intent FROM memory_scope_bindings WHERE subject_id='continuity-budget'").get()!.intent));
   expect(day).toMatchObject(held);
 }
-async function httpUsageTurn(flux: boolean, mode: "messages-cancelled" | "responses-zero" | "finished-missing") {
+it.each(["HTTP", "CLI"])("H145 H4: two %s plan refusals leave the monthly allowance available for Fast", async transport => {
+  stub([init + planRefusal]);
+  const refuse = () => transport === "HTTP" ? httpUsageTurn(true, "plan-refusal") : turn();
+  for (let i = 0; i < 2; i++) expect((await refuse()).fluxDecision?.reason).toBe("planLocked");
+  expect(row()).toMatchObject({ input: 0, output: 0 });
+  expect(row().estimatedRuns ?? 0).toBe(0);
+  expect(unseenExcessCalls(row())).toEqual({ inFlight: 0, settled: 0 });
+  expect((await httpUsageTurn(true, "metered-fast")).verdict.state).toBe("validated");
+  expect(row()).toMatchObject({ input: 11, output: 7 });
+});
+
+// REDESIGN 4 I2: usage is read from every terminal frame kind; settled usage above zero is never refunded.
+const premium = 'API Error: 402 {"detail":{"error":"premium_locked","requested_model":"flux-standard"}}';
+const billed = { input_tokens: 11, output_tokens: 7 };
+it.each([
+  ["HTTP 402 with usage", null],
+  ["CLI result 402 with usage", JSON.stringify({ type: "result", subtype: "error_during_execution", is_error: true, errors: [premium], usage: billed }) + "\n"],
+  ["CLI type=error 402 with usage and no result", JSON.stringify({ type: "error", message: premium, error: { code: 402, message: premium }, usage: billed }) + "\n"],
+  ["CLI is_api_error_message with usage", JSON.stringify({ type: "assistant", is_api_error_message: true, message: { role: "assistant", content: [{ type: "text", text: premium }], usage: billed } }) + "\n"],
+])("H145 I2: %s settles 11/7 and is not refunded", async (_name, frame) => {
+  if (frame) stub([init + frame]);
+  const out = frame ? await turn() : await httpUsageTurn(true, "plan-refusal-usage");
+  expect(out.fluxDecision?.reason).toBe("planLocked");
+  expect(out.unbilledPlanRefusal).toBeUndefined();
+  expect(row()).toMatchObject({ input: 11, output: 7 });
+  expect(unseenExcessCalls(row())).toEqual({ inFlight: 0, settled: 0 });
+});
+
+async function httpUsageTurn(flux: boolean, mode: "messages-cancelled" | "responses-zero" | "finished-missing" | "plan-refusal" | "plan-refusal-usage" | "metered-fast") {
   return withRetryReservation(() => httpTextOnlyTurn({
-    system: fixedPrompt(system), text, model: "m", signal: controller.signal,
+    system: fixedPrompt(system), text, model: mode === "plan-refusal" || mode === "plan-refusal-usage" ? "flux-standard" : mode === "metered-fast" ? "flux-fast" : "m", signal: controller.signal,
     outputSchema: schema, maxOutputBytes: 12000, maxOutputTokens: 3000,
     context: { botId: "fixture", runId: "r", family: "lived", attempt: 1 },
     transport: { gate: learningGate("continuity", sampleLearningFence()) },
@@ -289,6 +319,9 @@ async function httpUsageTurn(flux: boolean, mode: "messages-cancelled" | "respon
     apiKey: "fixture", buildBody: (model, messages) => ({ model, messages }),
     fetchImpl: async () => {
       held = { input: row().input, output: row().output };
+      if (mode === "plan-refusal") return Response.json({ detail: { error: "premium_locked", requested_model: "flux-standard" } }, { status: 402 });
+      if (mode === "plan-refusal-usage") return Response.json({ detail: { error: "premium_locked", requested_model: "flux-standard" }, usage: { prompt_tokens: 11, completion_tokens: 7 } }, { status: 402 });
+      if (mode === "metered-fast") return Response.json({ choices: [{ finish_reason: "stop", message: { content: '{"ok":true}' } }], usage: { prompt_tokens: 11, completion_tokens: 7 } });
       let sent = false;
       return new Response(new ReadableStream<Uint8Array>({ pull(c) {
         if (sent) {

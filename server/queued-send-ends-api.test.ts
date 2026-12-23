@@ -36,7 +36,7 @@ const ENDS: Array<{ id: string; mode: string; end: "gate" | "interrupt"; steer?:
 ];
 
 for (const steer of [false, true]) describe(`a line sent behind a running turn on an engine that ${steer ? "steers it in" : "queues it"} is sent when the turn ends, however it ends`, () => {
-  const PORT = 18800 + Math.floor(Math.random() * 10_000) + (steer ? 20_000 : 0);
+  const PORT = 18800 + Math.floor(Math.random() * 6_000) + (steer ? 7_000 : 0); // both under 32768, the kernel ephemeral range (H88)
   const BASE = `http://127.0.0.1:${PORT}`;
   const rows = ENDS.filter((row) => Boolean(row.steer) === steer);
   let child: ChildProcess;

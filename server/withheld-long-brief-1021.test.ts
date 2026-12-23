@@ -13,7 +13,7 @@
 import { describe, expect, it } from "vitest";
 import type { ProviderInstance, RuntimeEvent, SourceContext } from "./contracts.ts";
 import { EventBus } from "./harness/bus.ts";
-import { ownerReplyText, REPLY_WITHHELD } from "./owner-display.ts";
+import { ownerMaskedReplyText, ownerStoredReplyText, REPLY_WITHHELD, sharedReplyText } from "./owner-display.ts";
 import { CONTEXT_LIMIT } from "./redact-stream-release.ts";
 
 const MARK = "«redacted»";
@@ -36,7 +36,7 @@ function harness() {
     off?.();
     const execution = seen ?? event;
     const displayed = bus.audienceFor(execution).map(e => e.event).find(e => e.type === "item.completed") as { text?: string } | undefined;
-    return { displayed: displayed?.text, masked: bus.audienceMaskedFor(execution), secret: bus.audienceSecretMaskedFor(execution) };
+    return { displayed: displayed?.text, masked: bus.audienceMaskedFor(execution), secret: bus.audienceSecretMaskedFor(execution), view: () => bus.audienceMaskedValuesFor(execution) };
   };
   /** One assistant item streamed the way the Claude adapter sends it: deltas, then the completed snapshot. */
   const stream = (itemId: string, text: string, source: SourceContext, completed = text) => {
@@ -56,7 +56,11 @@ function longBrief(lastLine: string) {
 
 type Sent = ReturnType<ReturnType<typeof harness>["send"]>;
 /** What index.ts stores as the row (item.completed assistant_text). */
-const rowText = (r: Sent, raw: string, ownerOnly = true) => ownerReplyText(r.displayed, raw, ownerOnly, r.secret);
+// q1025-owner-display: the index.ts item.completed expression (ownerReplyText and its latch are deleted; the owner's chat masks in place)
+const rowText = (r: Sent, raw: string, ownerOnly = true) => ownerMaskedReplyText(r.displayed, raw, () => ownerOnly, r.view) ?? sharedReplyText(r.displayed);
+// q1026-ownerverb r21: index.ts item.completed assistant_text stores replyText = ownerStoredReplyText(...) ?? sharedReplyText(...), the strict text
+// every reader that is not the owner takes (search, quotes, grants, export, engines)
+const storedText = (r: Sent, raw: string) => ownerStoredReplyText(r.displayed, raw, () => true, r.view) ?? sharedReplyText(r.displayed);
 
 describe("1.0.21 withheld: a long clean brief never withholds the owner's next message", () => {
   it("RED on 1.0.20: the message after a long brief whose last line has no newline is shown, and the brief keeps its last line", () => {
@@ -79,18 +83,24 @@ describe("1.0.21 withheld: a long clean brief never withholds the owner's next m
 
   // End to end: the completed snapshot's own scan (consume, mode snapshot) latches on these words before complete() runs, so this pins
   // the turn's outcome, not the new pending-line check alone (that check re-scans the same line with the same context).
-  it("guard: a secret in the long brief's unfinished last line still latches the turn and never reaches the owner raw", () => {
+  it("guard: a secret in the long brief's unfinished last line still latches the turn and never reaches a reader that is not the owner", () => {
     const { bus, stream } = harness();
     const source = bus.admitNewTurn("claude-fixture", THREAD);
     const brief = longBrief(`The deploy key is ${FIXTURE_SECRET}`);
     const first = stream("brief", brief, source);
     expect(first.masked).toBe(true);
     expect(first.secret).toBe(true);
-    expect(rowText(first, brief)).not.toContain("FIXTURESECRET");
+    // RE-PINNED q1026-ownerverb r21 (MAIN-RULING 2026-12-17T15:39:49Z, owner chat verbatim; 2026-12-16T10:31:07Z (a)): the owner's own row is the
+    // brief as written (was: never raw to the owner); the stored strict row and the shared row keep the secret out
+    expect(rowText(first, brief)).toBe(brief);
+    expect(storedText(first, brief)).not.toContain("FIXTURESECRET");
+    expect(rowText(first, brief, false)).not.toContain("FIXTURESECRET");
     const next = stream("next", NEXT, source);
     expect(next.secret).toBe(true);
     const stored = rowText(next, NEXT);
-    expect(stored).not.toBe(NEXT);
+    // FLIPPED by q1025-owner-display (SIMPLIFY row 15, DEEPDIVE-display row 4; Sean owner-chat-no-holds, MAIN PREPARED OPTION B): the owner's chat never holds a reply back; was REPLY_WITHHELD (the deleted ownerReplyText latch): the clean next line is shown; a shared audience does not get it raw
+    expect(stored).toBe(NEXT);
+    expect(rowText(next, NEXT, false)).not.toBe(NEXT);
     expect(stored.replaceAll(MARK, "").trim()).not.toBe("");
   });
 

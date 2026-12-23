@@ -111,10 +111,12 @@ describe("real model surfaces use the shared order", () => {
     const bare = "claude-fable-5-1", pinned = `flux-pinned-${bare}`;
     const connection: PublicProviderConnection = { id: "flux-fixture", preset: "flux", label: "Flux Router", baseUrl: "", protocol: "openai", enabled: true, configured: true, revision: "fixture", state: "catalog-ready",
       catalog: { connectionId: "flux-fixture", stale: false, assurance: "catalog-only", models: [bare, pinned].map(id => ({ id, label: id, connectionId: "flux-fixture", preset: "flux", enabled: true, chatEligible: true, capabilities: { chat: true }, outputModalities: ["text"] })) } };
-    const rows = pickerModels({ ...engine, models: { default: pinned, options: [{ id: pinned, label: pinned }] } }, [connection]);
+    // H145: the Flux connection also offers every shipped tier and pin; this case is about the Fable rows.
+    const rows = pickerModels({ ...engine, models: { default: pinned, options: [{ id: pinned, label: pinned }] } }, [connection]).filter(row => row.selection.model === bare || row.selection.model === pinned);
     // Native pinned id, provider bare id and provider pinned id all resolve to
     // the same upstream metadata name. Connection-qualified keys hid this cause.
     expect(rows.map(row => row.label)).toEqual(["Claude Fable 5.1", "Claude Fable 5.1", "Claude Fable 5.1"]);
+    expect(rows.map(row => [row.selection.connectionId, row.selection.model])).toEqual([[undefined, pinned], ["flux-fixture", pinned], ["flux-fixture", bare]]);
     const selectedKey = pickerKey({ instanceId: "claude", connectionId: "flux-fixture", model: pinned });
     const ordered = orderedPickerModels(rows, "", [], [], selectedKey);
     const expected = orderModels(rows.map(row => ({ id: row.selection.model, label: row.label, pricing: row.pricing, selected: row.key === selectedKey })));

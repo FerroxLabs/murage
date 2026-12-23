@@ -92,7 +92,7 @@ for (const group of [false, true]) for (const source of ["engine", "speech"]) it
   await flush();
   expect(currentCall()).toBeNull();
   expect(callBudgetEnded()).toBe(target.id);
-  expect(h.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: group ? "interruptGroup" : "interrupt" }));
+  expect(h.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: group ? "interruptGroup" : "interrupt", threadId: "t" }));
   expect(h.close).toHaveBeenCalled();
   if (!group) expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("/fixture-session/end"))).toHaveLength(1);
   expect(h.start).toHaveBeenCalledTimes(startsBeforeBudget);
@@ -214,4 +214,36 @@ it.each(["fetch", "playback"])("native budget closing survives unmount and stops
   } finally {
     real.stop(); stop.mockReset(); output.mockReset(); play.mockRestore(); teardown.mockRestore();
   }
+});
+
+it("ends a direct call with a connection error on unknown stream admission", async () => {
+  h.streamBudget = false;
+  const bot: any = { id: "fixture-bot", name: "Bot", threadId: "t", messages: [], tasks: [], busy: false };
+  startCall(bot.id);
+  render = () => CallView({ bot, collapsed: true });
+  await flush();
+  const starts = h.start.mock.calls.length;
+  h.micEnd({ code: 1, reason: "call_admission_unknown" });
+  expect(currentCall()).toBeNull();
+  expect(callBudgetEnded()).toBeNull();
+  expect(h.close).toHaveBeenCalled();
+  expect(h.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "interrupt" }));
+  expect(h.dispatch).toHaveBeenCalledWith({ type: "error", message: "Flux is temporarily unavailable" });
+  await flush();
+  expect(h.start).toHaveBeenCalledTimes(starts);
+  expect(h.speak).not.toHaveBeenCalled();
+});
+
+for (const own of [false, true]) it(`a group call ${own ? "waits while its own thread works" : "listens while only another thread of the room works"}`, async () => {
+  const bot: any = { id: "b", name: "Bot", threadId: "b1", messages: [], tasks: [], busy: true };
+  const room: any = { id: "g", name: "Room", threadId: "t", messages: [], members: ["b"], working: true, busyBotId: null,
+    workingThreads: { [own ? "t" : "elsewhere"]: { botId: null, startedAt: null } } };
+  h.state.bots = [bot]; h.state.groups = [room];
+  startCall(room.id);
+  render = () => GroupCallView({ group: room, members: [bot], collapsed: true });
+  const starts = h.start.mock.calls.length;
+  await flush();
+  await vi.advanceTimersByTimeAsync(2000);
+  await flush();
+  expect(h.start.mock.calls.length > starts).toBe(!own);
 });

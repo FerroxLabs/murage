@@ -140,7 +140,8 @@ test('qualification package includes every transitive entry import', () => {
     assert.equal(generated.status, 0, generated.stderr);
     const config = JSON.parse(readFileSync(configPath, 'utf8'));
     const excluded = new Set(globSync(sourcePatterns(config).filter(p => p.startsWith('!')).map(p => p.slice(1)), { cwd: ROOT }));
-    const packaged = new Set(globSync(sourcePatterns(config).filter(p => !p.startsWith('!')), { cwd: ROOT }).filter(file => !excluded.has(file)));
+    // globSync answers with the host's separator; packagedImportGraph names files with '/'
+    const packaged = new Set(globSync(sourcePatterns(config).filter(p => !p.startsWith('!')), { cwd: ROOT }).filter(file => !excluded.has(file)).map(file => file.replaceAll('\\', '/')));
     const graph = packagedImportGraph([join(ROOT, config.extraMetadata.main)]);
     assert.deepEqual(graph.missing, [], 'entry imports must resolve in the source tree');
     assert.ok(graph.files.includes('server/testing/safe-wipe.mjs'));

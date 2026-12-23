@@ -9,7 +9,7 @@ import { closeDatabase, database } from "./database.ts";
 import { appendMessage, closeMessageDb } from "./message-db.ts";
 import type { Message } from "./store.ts";
 import { getPromptBlock, listPromptBlocksForBot, savePromptBlock } from "./image-library.ts";
-import { imageLibraryRef, shownPromptBlocks } from "./image-library-shown.ts";
+import { imageLibraryRef, recordPromptBlockSave, shownPromptBlocks } from "./image-library-shown.ts";
 import { closeTurnLineage, openTurnLineage } from "./memory/lineage-write.ts";
 import { drainRevokeMarker } from "./memory/memory-revocation.ts";
 import { recordTurnObject } from "./memory/prompt-parts.ts";
@@ -26,9 +26,10 @@ it("a block saved in a turn is withheld from the list and the get once its sourc
   const turn = openTurnLineage(db, { threadId: "T", turnId: "t1" });
   try {
     appendMessage("T", msg("a1", { parentId: "o1" }));
-    savePromptBlock(db, { scope: "bot", botId: "lib", name: "secret-look", text: "CANARY_BLOCK_TEXT", createdBy: "bot:b" });
+    const saved = savePromptBlock(db, { scope: "bot", botId: "lib", name: "secret-look", text: "CANARY_BLOCK_TEXT", createdBy: "bot:b" });
     savePromptBlock(db, { scope: "workspace", botId: "", name: "house-style", text: "WORKSPACE_TEXT", createdBy: "owner" });
-    recordTurnObject(db, "T", imageLibraryRef("lib", "prompt-block", "secret-look"));
+    // as the save route does (index.ts): the turn's key for the new version (M21); the booted row is m21-block-forget.api.test.ts
+    recordPromptBlockSave(db, saved.id, recordTurnObject(db, "T", imageLibraryRef("lib", "prompt-block", "secret-look")));
   } finally { closeTurnLineage(turn); }
   const names = () => shownPromptBlocks(db, "lib", listPromptBlocksForBot(db, "lib")).map(block => block.name).sort();
   expect(names()).toEqual(["house-style", "secret-look"]);

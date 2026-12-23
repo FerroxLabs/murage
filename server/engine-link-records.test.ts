@@ -42,9 +42,10 @@ describe("the records carry the page's table", () => {
     for (const link of ["murage://plan/chatgpt", "murage://plan/supergrok", SET_UP_CLAUDE]) expect(entry(ROUTER).answer).toContain(link);
   });
 
-  it("Grok is said to be Unofficial, and nothing switches a bot", () => {
+  it("Grok is said to be unpublished by xAI, and nothing switches a bot", () => {
     for (const id of [PLAN, ROUTER]) {
-      expect(entry(id).answer, id).toMatch(/Unofficial/);
+      // 61eb13530d (in 1.0.25 685e4130ed; capability-db.test.ts "1.0.21 removed" the Unofficial badge): 1.0.25 ships these words
+      expect(entry(id).answer, id).toMatch(/xAI has not published (this sign-in|it) for other apps yet/);
       expect(entry(id).answer, id).toMatch(/[Nn]othing switches a\s+bot/);
       expect(entry(id).answer, id).toMatch(/Claude Code moves to Fuigo first/);
     }
