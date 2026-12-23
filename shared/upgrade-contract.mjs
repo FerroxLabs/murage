@@ -58,6 +58,9 @@ function contractKit() {
     if (!STORAGE.includes(s.storage)) return "storage";
     // whether earlier memory is being checked in the background outside the upgrade's own jobs (a large set's proof): true, false or "unknown"
     if (!TRI.includes(s.checking)) return "checking";
+    if (s.setAside !== undefined &&
+        !(s.held === true && (s.setAside === "available" || s.setAside === "checking") ||
+          s.held === false && s.capture === "on" && s.setAside === "recovered")) return "setAside";
     const counts = s.counts;
     if (!isObject(counts) || typeof counts.exact !== "boolean") return "counts";
     if (counts.exact) {
@@ -92,6 +95,7 @@ function contractKit() {
     else if (s.step.unit !== "none") { step.done = s.step.done; step.total = Math.max(s.step.total, s.step.done); }
     const out = {};
     for (const key of KEYS) out[key] = s[key];
+    if (s.setAside !== undefined) out.setAside = s.setAside;
     out.step = step;
     out.counts = s.counts.exact ? { exact: true, messages: s.counts.messages, conversations: s.counts.conversations, memoryRecords: s.counts.memoryRecords, firstMessageAt: s.counts.firstMessageAt } : { exact: false };
     out.eta = s.eta.stable ? { stable: true, ms: s.eta.ms } : { stable: false };

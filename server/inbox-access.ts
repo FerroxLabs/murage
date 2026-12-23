@@ -20,16 +20,16 @@
 // proof gets what it always got here: nothing.
 import type { IncomingHttpHeaders } from "node:http";
 
+import { senderWithheld } from "./transcript-page.ts";
 import { companionAuthorized } from "./companion-authority.ts";
 import type { InboxAccess, InboxThread } from "./inbox.ts";
 import { requestSurface, visibleToCompanion, type VisibilityStore } from "./sse-visibility.ts";
 
-interface TitledThread { threadId: string; title?: string }
+interface TitledThread { threadId: string; title?: string; titleSenderSubject?: string }
 
 /** The slice of `Store` the roster needs. Structural, like `VisibilityStore`,
  *  so the tests can state the world without a data directory. */
 export interface InboxRosterStore extends VisibilityStore {
-  isMailboxSealed(threadId: string): boolean;
   bot(id: string): { hidden?: boolean; staged?: unknown } | null;
   readonly bots: ReadonlyArray<{ id: string; name: string; threadId: string; tasks?: readonly TitledThread[] }>;
   readonly groups: ReadonlyArray<{ name: string; threadId: string; tasks?: readonly TitledThread[] }>;
@@ -55,21 +55,24 @@ export function companionInboxRoute(method: string, path: string): boolean {
   return (method === "GET" && path === "/api/inbox") || (method === "POST" && path === "/api/inbox/state");
 }
 
-/** Generic Inbox labels, filtered by the current seal before using stored titles. */
-export function inboxThreads(store: InboxRosterStore): InboxThread[] {
-  const label = (name: string, tasks: readonly TitledThread[] | undefined, threadId: string) =>
-    [name, tasks?.find(task => task.threadId === threadId)?.title].filter(Boolean).join(" · ");
+/** Generic Inbox labels; a title withheld from this viewer is left out. */
+export function inboxThreads(store: InboxRosterStore, viewer?: string): InboxThread[] {
+  const label = (name: string, tasks: readonly TitledThread[] | undefined, threadId: string) => {
+    const task = tasks?.find(task => task.threadId === threadId);
+    return [name, senderWithheld({ senderSubject: task?.titleSenderSubject }, viewer) ? undefined : task?.title].filter(Boolean).join(" · ");
+  };
   const threadIds = (record: { threadId: string; tasks?: readonly TitledThread[] }) =>
-    [...new Set([record.threadId, ...(record.tasks ?? []).map(task => task.threadId)])].filter(threadId => !store.isMailboxSealed(threadId));
+    [...new Set([record.threadId, ...(record.tasks ?? []).map(task => task.threadId)])];
   return [
     ...store.bots.flatMap(bot => threadIds(bot).map(threadId => ({ threadId, label: label(bot.name, bot.tasks, threadId), botId: bot.id }))),
     ...store.groups.flatMap(group => threadIds(group).map(threadId => ({ threadId, label: label(group.name, group.tasks, threadId) }))),
   ];
 }
 
-export function inboxAccessFor(store: InboxRosterStore, door: InboxDoor): InboxAccess {
+export function inboxAccessFor(store: InboxRosterStore, door: InboxDoor, viewer?: string): InboxAccess {
   if (door === "unproven") return { owner: false, threads: [] };
-  const threads = inboxThreads(store);
-  if (door === "desktop") return { owner: true, threads };
-  return { owner: true, threads: threads.filter(thread => visibleToCompanion(store, { scope: "thread", threadId: thread.threadId })) };
+  const threads = inboxThreads(store, viewer);
+  const reader = viewer === undefined ? {} : { viewer };
+  if (door === "desktop") return { owner: true, threads, ...reader };
+  return { owner: true, threads: threads.filter(thread => visibleToCompanion(store, { scope: "thread", threadId: thread.threadId })), ...reader };
 }

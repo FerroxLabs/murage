@@ -34,14 +34,16 @@
     "connections.phone-calls": "calls.outbound"
   },
   "simpleCards": [
+    "botDefaults.file-display",
     "general.mode", "general.about-you", "general.appearance", "general.notifications", "general.startup", "calls.off-today",
-    "botDefaults.house-rules", "skills.library", "memory.overview", "memory.learned",
+    "botDefaults.house-rules", "skills.library", "memory.overview", "memory.notes", "memory.learned",
     "models.flux", "models.accounts", "models.engines", "connections.apps", "connections.mcp",
     "channels.telegram", "channels.slack", "channels.discord", "channels.whatsapp",
     "computer.browser", "companion.pairing", "usage.by-bot", "usage.spend-limit", "usage.by-routine", "about.version", "about.whats-new", "backups.backups"
   ],
   "simpleBotSections": ["overview", "model", "permissions", "access", "identity", "voice"],
   "bot": {
+    "overview.file-display": { "kind": "choice", "key": "fileDisplay" },
     "overview.setup": { "kind": "button", "key": "none (opens the intake form)" },
     "overview.role": { "kind": "choice", "key": "chiefOfStaff + chiefScope + individual + section (chiefTier on write)" },
     "identity.avatar": { "kind": "picker", "key": "color, mascotExpression, mascotBody, avatarUrl, avatarCrop, avatarZoom, avatarFocusX, avatarFocusY" },
@@ -49,6 +51,7 @@
     "identity.title": { "kind": "text", "key": "title" },
     "identity.instructions": { "kind": "textarea", "key": "description" },
     "identity.personality": { "kind": "textarea", "key": "persona" },
+    "identity.archive": { "kind": "button", "key": "none (owner action: archive, or delete behind its own confirmation)" },
     "shapes.shapes": { "kind": "list", "key": "house-rules flag (app-wide), aboutMe, teamBrief, skills enabled" },
     "skills.skills": { "kind": "list", "key": "PATCH /api/bots/:id/skills/:name {enabled}" },
     "learning.learning": { "kind": "composite", "key": "learning handlers (setEnabled, setAskFirst, lessons)" },
@@ -78,6 +81,7 @@
     "permissions.review": { "kind": "choice", "key": "autoReview" },
     "voice.voice": { "kind": "composite", "key": "speakReplies, voice, voiceProvider (+ tts key)" },
     "voice.notifications": { "kind": "switch", "key": "notifications" },
+    "voice.suggest-next-steps": { "kind": "switch", "key": "suggestNextSteps" },
     "voice.calls": { "kind": "switch", "key": "GET/PUT /api/bots/:id/calls/rules {enabled, neededNow}", "default": false },
     "history.history": { "kind": "list", "key": "allHeldTasks(bot)" },
     "usage.usage": { "kind": "readout", "key": "read-only usage" }

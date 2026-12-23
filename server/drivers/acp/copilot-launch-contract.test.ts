@@ -1,4 +1,5 @@
 // control: retain the isolated turn and mount admission used by server dispatch.
+import { fileURLToPath } from "node:url";
 import { bindFixtureAdapter } from "../../testing/mcp-admission-fixture.ts";
 import { fixtureBotFolder } from "../../testing/bot-folder-fixture.ts";
 import { mkdtempSync, readFileSync } from 'node:fs';
@@ -19,7 +20,7 @@ it('omits client MCP servers on new and load in unpooled Copilot launches', asyn
   try {
     for (const revision of ['first', 'refreshed']) {
       const { turnId } = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: 'same-thread', resumeCursor: revision === 'first' ? undefined : 'fixture-session', text: 'synthetic', model: 'auto',
-        integrations: { agents: { command: 'node', args: [new URL("../../testing/fake-idle-mcp.mjs", import.meta.url).pathname, 'unused-fixture-proxy'], env: { FIXTURE_REVISION: revision, FIXTURE_REVISION_RECEIPT: mountReceipt } } } });
+        integrations: { agents: { command: 'node', args: [fileURLToPath(new URL("../../testing/fake-idle-mcp.mjs", import.meta.url)), 'unused-fixture-proxy'], env: { FIXTURE_REVISION: revision, FIXTURE_REVISION_RECEIPT: mountReceipt } } } });
       const ended = await events.until(e => e.type === 'turn.completed' && e.turnId === turnId);
       const errors = events.events.filter(e => e.type === 'runtime.error' && e.turnId === turnId);
       expect(ended, JSON.stringify(errors)).toMatchObject({ ok: true });

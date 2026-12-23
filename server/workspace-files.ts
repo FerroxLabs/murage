@@ -20,7 +20,9 @@
 // Discovery is not authorship: entries carry no producer, run or author.
 import { createHash, randomUUID } from "node:crypto";
 import { writeSync } from "./counted-fs.ts";
-import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, linkSync, lstatSync, openSync, opendirSync, readFileSync, readSync, realpathSync, renameSync, unlinkSync, type Stats } from "node:fs";
+import { renameWithRetry } from "./atomic.ts";
+import { publishNoReplace } from "./publish-file.ts";
+import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, openSync, opendirSync, readFileSync, readSync, realpathSync, renameSync, unlinkSync, type Stats } from "node:fs";
 import { homedir } from "node:os";
 import { basename, extname, join, sep } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -222,7 +224,7 @@ function readChildren(path: string): { children: Child[]; truncated: boolean } {
   return { children, truncated };
 }
 
-function describeEntry(root: string, relativePath: string, child: Child): WorkspaceEntry {
+function describeEntry(root: string, relativePath: string, child: Child, includeRevision = true): WorkspaceEntry {
   const base = { name: child.name, relativePath };
   // A legal on-disk name that the path contract cannot address (for example
   // one containing ":") is shown, but cannot be opened or searched into.
@@ -238,7 +240,7 @@ function describeEntry(root: string, relativePath: string, child: Child): Worksp
   if (stat.nlink !== 1) return { ...base, kind: "file", state: "unsupported", bytes: stat.size, modifiedAt };
   // A file that changed under this listing or cannot be read is still listed,
   // without a revision until a listing can observe one state of it.
-  const revision = workspaceFileRevision(root, relativePath, stat);
+  const revision = includeRevision ? workspaceFileRevision(root, relativePath, stat) : undefined;
   return { ...base, kind: "file", state: "local", bytes: stat.size, modifiedAt, ...(revision ? { revision } : {}) };
 }
 
@@ -302,20 +304,26 @@ export function listWorkspaceDirectory(deps: WorkspaceFilesDeps, request: Worksp
   const parts = directoryParts(directory);
   const resolved = resolveWorkspaceRoot(deps, scope);
   requireReady(resolved);
-  const offsetFor = (directoryRevision: string, total: number) => {
-    if (request.cursor === undefined) return 0;
-    const value = decodeCursor(request.cursor, "l1.");
-    if (Object.keys(value).length !== 2 || typeof value.r !== "string" || !Number.isSafeInteger(value.i) || (value.i as number) < 1) fail("invalid-request", "This list continuation is not valid. Refresh to start again.");
-    if (value.r !== directoryRevision) fail("cursor-stale", STALE);
-    return Math.min(value.i as number, total);
-  };
   if (resolved.pending || !resolved.root || !resolved.rootStat) {
     if (parts.length) fail("not-found", "That folder was not found in this workspace.");
     const directoryRevision = `d1.${digest(JSON.stringify(["pending", scope.botId, scope.threadId]))}`;
-    offsetFor(directoryRevision, 0);
+    listOffset(request.cursor, directoryRevision, 0);
     return { scope, root: resolved.info, directory, directoryRevision, entries: [], incomplete: false };
   }
-  const root = resolved.root, observed = observeDirectoryPath(root, resolved.rootStat, parts), target = observed.at(-1)!;
+  return { scope, root: resolved.info, ...listWorkspaceDirectoryAt(resolved.root, resolved.rootStat, directory, request.cursor, [scope.botId, scope.threadId]) };
+}
+
+function listOffset(cursor: string | undefined, directoryRevision: string, total: number): number {
+  if (cursor === undefined) return 0;
+  const value = decodeCursor(cursor, "l1.");
+  if (Object.keys(value).length !== 2 || typeof value.r !== "string" || !Number.isSafeInteger(value.i) || (value.i as number) < 1) fail("invalid-request", "This list continuation is not valid. Refresh to start again.");
+  if (value.r !== directoryRevision) fail("cursor-stale", STALE);
+  return Math.min(value.i as number, total);
+}
+
+/** Callers must resolve and authorize the root identity before listing. */
+export function listWorkspaceDirectoryAt(root: string, rootStat: Stats, directory: string, cursor: string | undefined, scope: string[], includeRevision = true) {
+  const observed = observeDirectoryPath(root, rootStat, directoryParts(directory)), target = observed.at(-1)!;
   let read: ReturnType<typeof readChildren>;
   try { read = readChildren(target.path); }
   catch (error) {
@@ -324,14 +332,14 @@ export function listWorkspaceDirectory(deps: WorkspaceFilesDeps, request: Worksp
   }
   assertUnchanged(observed);
   const keyed = read.children.map(child => ({ child, key: `${child.directory ? 0 : 1}/${child.name}` })).sort((a, b) => byKey(a.key, b.key));
-  const directoryRevision = `d1.${digest(JSON.stringify([root, scope.botId, scope.threadId, directory, target.stat.dev, target.stat.ino, read.truncated, keyed.map(item => item.key)]))}`;
-  const offset = offsetFor(directoryRevision, keyed.length), next = Math.min(offset + WORKSPACE_LIST_PAGE_SIZE, keyed.length);
-  const entries = keyed.slice(offset, next).map(({ child }) => describeEntry(root, directory ? `${directory}/${child.name}` : child.name, child));
+  const directoryRevision = `d1.${digest(JSON.stringify([root, ...scope, directory, target.stat.dev, target.stat.ino, read.truncated, keyed.map(item => item.key)]))}`;
+  const offset = listOffset(cursor, directoryRevision, keyed.length), next = Math.min(offset + WORKSPACE_LIST_PAGE_SIZE, keyed.length);
+  const entries = keyed.slice(offset, next).map(({ child }) => describeEntry(root, directory ? `${directory}/${child.name}` : child.name, child, includeRevision));
   // describeEntry lstats through the folder chain: re-check it so a folder
   // swapped for a link during this page cannot report outside metadata.
   assertUnchanged(observed);
   const more = next < keyed.length;
-  return { scope, root: resolved.info, directory, directoryRevision, entries, ...(more ? { cursor: encodeCursor("l1.", { r: directoryRevision, i: next }) } : {}), incomplete: more || read.truncated };
+  return { directory, directoryRevision, entries, ...(more ? { cursor: encodeCursor("l1.", { r: directoryRevision, i: next }) } : {}), incomplete: more || read.truncated };
 }
 
 interface Frame { relative: string; depth: number; children: Child[]; index: number }
@@ -623,18 +631,24 @@ export function workspaceNewlineStyle(text: string): WorkspaceNewline {
 export function readWorkspaceFile(deps: WorkspaceFilesDeps, request: WorkspaceReadRequest): WorkspaceReadResult {
   const { scope, relativePath } = request;
   if (!isWorkspaceScopeRef(scope)) fail("invalid-request", "Choose a bot and conversation.");
-  const parts = fileParts(relativePath);
+  fileParts(relativePath);
   const { root, rootStat } = readyRoot(deps, scope);
-  const observed = observeFile(root, rootStat, parts);
+  const { stat, bytes, bom, content } = readWorkspaceTextAt(root, rootStat, relativePath);
+  return {
+    scope, relativePath, revision: requireRevision(root, relativePath, stat, bytes).revision, encoding: "utf-8", bom,
+    newline: workspaceNewlineStyle(content), bytes: bytes.length, modifiedAt: Math.trunc(stat.mtimeMs), content,
+  };
+}
+
+/** Callers must resolve and authorize the root identity before previewing. */
+export function readWorkspaceTextAt(root: string, rootStat: Stats, relativePath: string) {
+  const observed = observeFile(root, rootStat, fileParts(relativePath));
   if (!observed.stat) fail("not-found", NOT_FOUND);
   requireRegularFile(observed.stat);
   const bytes = readStable(observed.path, observed.stat);
   assertUnchanged(observed.directories);
   const { bom, content } = decodeWorkspaceText(bytes);
-  return {
-    scope, relativePath, revision: requireRevision(root, relativePath, observed.stat, bytes).revision, encoding: "utf-8", bom,
-    newline: workspaceNewlineStyle(content), bytes: bytes.length, modifiedAt: Math.trunc(observed.stat.mtimeMs), content,
-  };
+  return { stat: observed.stat, bytes, bom, content };
 }
 
 /**
@@ -650,15 +664,20 @@ export function readWorkspaceFile(deps: WorkspaceFilesDeps, request: WorkspaceRe
 export function nativeWorkspaceFile(deps: WorkspaceFilesDeps, request: WorkspaceReadRequest): WorkspaceNativeFile {
   const { scope, relativePath } = request;
   if (!isWorkspaceScopeRef(scope)) fail("invalid-request", "Choose a bot and conversation.");
-  const parts = fileParts(relativePath);
+  fileParts(relativePath);
   const { root, rootStat } = readyRoot(deps, scope);
   requireAuthorizedRoot(deps, scope, root);
-  const observed = observeFile(root, rootStat, parts);
+  return { scope, ...nativeWorkspaceFileAt(root, rootStat, relativePath) };
+}
+
+/** Callers must resolve and authorize the root identity before native open. */
+export function nativeWorkspaceFileAt(root: string, rootStat: Stats, relativePath: string): Omit<WorkspaceNativeFile, "scope"> {
+  const observed = observeFile(root, rootStat, fileParts(relativePath));
   if (!observed.stat) fail("not-found", NOT_FOUND);
   requireRegularFile(observed.stat);
   assertUnchanged(observed.directories);
   return {
-    scope, relativePath, root, revision: requireRevision(root, relativePath, observed.stat).revision,
+    relativePath, root, revision: requireRevision(root, relativePath, observed.stat).revision,
     bytes: observed.stat.size, identity: artifactSourceFingerprint(observed.stat),
   };
 }
@@ -789,6 +808,9 @@ async function holdWorkspace(deps: WorkspaceFilesDeps, leaseOwner: string, root:
 export async function writeWorkspaceMarkdown(deps: WorkspaceFilesDeps, body: WorkspaceWriteRequest | unknown, hooks: WorkspaceWriteHooks = {}): Promise<SaveReceipt> {
   const request = parseWorkspaceWriteRequest(body);
   const { scope, relativePath } = request;
+  if (deps.store.bots.find(bot => bot.id === scope.botId)?.tasks?.some(task => task.threadId === scope.threadId && task.channelProjectDesk)) {
+    fail("workspace-read-only", "Continue in a new thread");
+  }
   const parts = fileParts(relativePath);
   if (!WORKSPACE_EDITABLE_EXTENSIONS.includes(extname(parts.at(-1)!).toLowerCase())) fail("invalid-request", "Only Markdown files can be edited here.");
   const content = Buffer.from(request.content, "utf8");
@@ -837,21 +859,27 @@ export async function writeWorkspaceMarkdown(deps: WorkspaceFilesDeps, body: Wor
     hooks.beforeCommit?.();
     // Final identity recheck immediately before the atomic replacement.
     assertUnchanged(observed.directories);
-    const now = lstatOptional(observed.path);
     if (create) {
-      if (now) fail("already-exists", "A file with that name already exists. Choose another name.");
-      try { linkSync(temp, observed.path); }
+      if (lstatOptional(observed.path)) fail("already-exists", "A file with that name already exists. Choose another name.");
+      // a hard link where the drive has one; exFAT/FAT and shares without hard links reserve the name instead (never over a file)
+      try { publishNoReplace(temp, observed.path); }
       catch (error) { if (errno(error) === "EEXIST") fail("already-exists", "A file with that name already exists. Choose another name."); throw error; }
       committed = true;
-      unlinkSync(temp); temp = undefined;
+      try { unlinkSync(temp); } catch (error) { if (errno(error) !== "ENOENT") throw error; } // ENOENT: renamed into place
+      temp = undefined;
     } else {
-      if (!now) fail("not-found", MOVED);
-      requireRegularFile(now);
-      // Content included: an equal-length rewrite inside one timestamp tick
-      // keeps every metadata field and must still refuse.
-      const onDisk = workspaceFileRevision(root, relativePath, now);
-      if (onDisk !== previousRevision) conflict(onDisk);
-      renameSync(temp, observed.path);
+      // A short Windows lock (antivirus, indexer, an editor saving) is retried, and the revision is checked again before
+      // every attempt, so a retry never replaces an edit made while the file was locked.
+      renameWithRetry(temp, observed.path, (from, to) => {
+        const current = lstatOptional(observed.path);
+        if (!current) fail("not-found", MOVED);
+        requireRegularFile(current);
+        // Content included: an equal-length rewrite inside one timestamp tick
+        // keeps every metadata field and must still refuse.
+        const onDisk = workspaceFileRevision(root, relativePath, current);
+        if (onDisk !== previousRevision) conflict(onDisk);
+        renameSync(from, to);
+      });
       committed = true; temp = undefined;
     }
     syncDirectory(directory);

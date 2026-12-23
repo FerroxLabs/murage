@@ -30,11 +30,12 @@ const api = async (method: string, path: string, body?: unknown) => {
 const groupState = async (id: string) => (await api("GET", "/api/bots?messages=0")).body.groups.find((group: any) => group.id === id);
 const idle = async (id: string) => { const state = await groupState(id); return Boolean(state) && !state.working && !state.busyBotId; };
 const openRequests = async (groupId: string) => (await api("GET", `/api/groups/${groupId}/requests?open=1`)).body.requests as any[];
-type Turn = { servers: string[]; botId: string | null; threadId: string | null; depth: string | null };
+type Turn = { servers: string[]; botId: string | null; threadId: string | null; depth: number | null };
 const turns = (): Turn[] => existsSync(fixture.fixtureDumpLogPath) ? readFileSync(fixture.fixtureDumpLogPath, "utf8").trim().split("\n").filter(Boolean).map((line): Turn => {
   const dump = withTurnSecrets(JSON.parse(line));
   const servers = dump.mcpConfig?.mcpServers ?? {}, agents = servers.agents?.env ?? {};
-  return { servers: Object.keys(servers).sort(), botId: agents.MURAGE_BOT_ID ?? null, threadId: agents.MURAGE_THREAD_ID ?? null, depth: agents.MURAGE_TURN_DEPTH ?? null };
+  // L2W removed depth from the environment, so the fake engine reads the live token's claim.
+  return { servers: Object.keys(servers).sort(), botId: agents.MURAGE_BOT_ID ?? null, threadId: agents.MURAGE_THREAD_ID ?? null, depth: dump.claimDepth ?? null };
 }) : [];
 const gate = () => join(fixture.info.dataDir, "hold-gate");
 const seen = () => join(fixture.info.dataDir, "hold-seen");
@@ -119,12 +120,12 @@ posixOnly("the owner's paired phone in a room survives a real queued dispatch", 
     // not queued: the lead's @mention answering the owner reaches Second at once, with the owner's phone
     const direct = await roomRun(`${MENTION} check my phone for the launch`, false);
     expect(direct).toHaveLength(1);
-    expect(direct[0].depth).toBe("1");
+    expect(direct[0].depth).toBe(1);
     expect(direct[0].servers, "summoned member, not queued").toContain("phone");
     // queued: the same, with Second busy in the other room; the dispatcher starts it from the stamped request
     const queued = await roomRun(`${MENTION} check my phone for the launch again`, true);
     expect(queued).toHaveLength(1);
-    expect(queued[0].depth).toBe("1");
+    expect(queued[0].depth).toBe(1);
     expect(queued[0].servers, "summoned member, queued and dispatched").toEqual(direct[0].servers);
     const rows = (await api("GET", `/api/groups/${legacy.id}/requests`)).body.requests as any[];
     expect(rows.some((request) => request.verb === "room_turn" && request.toBotId === second.id && request.fromKind === "bot")).toBe(true);

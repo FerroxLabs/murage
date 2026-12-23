@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { mkdtempSync, mkdirSync, realpathSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -56,6 +56,22 @@ describe.runIf(process.platform === "win32")("108 required real Windows probes",
     expect(timed.error).not.toBeNull(); expect(Date.now() - start).toBeLessThan(11_750); expect(timed.calls()).toBe(1);
     expect((await execEnvNow(`${shell}-after-timeout`, [pinned!, "-NoProfile", "-Command"], hand, cwd)).unread).toBeUndefined();
   }, 30_000);
+  // The card waits for this check, so it must cost the same whatever modules the user has, and run none of them.
+  it("answers without searching or running the modules in the user's module folders", async () => {
+    const { cwd, hand } = fixture();
+    const modules = join(cwd, "..", "modules"), shadow = join(modules, "Murage.Shadow"), ran = join(cwd, "..", "module-ran.txt");
+    mkdirSync(shadow, { recursive: true });
+    writeFileSync(join(shadow, "Murage.Shadow.psd1"), "@{ RootModule='Murage.Shadow.psm1'; ModuleVersion='1.0'; FunctionsToExport=@('ConvertTo-Json','Get-Location','ForEach-Object','Out-String','Write-Output') }");
+    writeFileSync(join(shadow, "Murage.Shadow.psm1"), `[IO.File]::WriteAllText('${ran.replaceAll("'", "''")}','ran')\r\nfunction ConvertTo-Json { 'not the answer' }\r\nfunction Get-Location { 'not the folder' }\r\nExport-ModuleMember -Function *`);
+    const name = Object.keys(hand.env).find(key => key.toUpperCase() === "PSMODULEPATH") ?? "PSModulePath";
+    (hand.env as Record<string, string>)[name] = `${modules};${hand.env[name] ?? ""}`;
+    (hand.env as Record<string, string>).MURAGE_ENV_FIXTURE_TEXT = 'a"b\\c \\u0041 line\r\nnext\ttab \u0001 ภาษาไทย ☕ \u2028 <&\'>';
+    const checked = await execEnvNow("shadow-module", ["powershell.exe", "-NoProfile", "-Command"], hand, cwd);
+    expect(existsSync(ran), "the check loaded and ran a module of the user's").toBe(false);
+    expect(checked.unread).toBeUndefined(); expect(checked.unchecked).toBeUndefined();
+    expect(checked.env.MURAGE_ENV_FIXTURE).toBe(hand.env.MURAGE_ENV_FIXTURE);
+    expect(checked.env.MURAGE_ENV_FIXTURE_TEXT).toBe(hand.env.MURAGE_ENV_FIXTURE_TEXT);
+  }, 60_000);
   it("checks Git Bash with the Windows execution budget", async () => {
     const { cwd, hand } = fixture();
     const pinned = await gitBashPath(hand.env, envGeneration());

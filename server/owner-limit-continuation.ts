@@ -4,7 +4,7 @@
 // exactly one source -> backup application, and cannot grant service access.
 import { randomUUID } from 'node:crypto';
 import { beginWrite, endWrite, undoWrite } from './write-tx.ts';
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from "node:sqlite";
 import type { ModelSelection } from './contracts.ts';
 
 export const OWNER_LIMIT_OBJECTS = {
@@ -125,8 +125,45 @@ export class LimitApplications {
     return db;
   }
   epoch(threadId: string): number { return Number((this.db().prepare('SELECT epoch FROM owner_limit_epochs WHERE thread_id=?').get(threadId) as { epoch: number } | undefined)?.epoch ?? 0); }
+  claimBusy(threadId: string, sourceMessageId: string, epoch: number): boolean {
+    const db = this.db();
+    if (db.isTransaction || this.failedStops.has(threadId) || this.epoch(threadId) !== epoch) return false;
+    return db.prepare("INSERT INTO owner_limit_applications VALUES(?,?,?,'busy-spent','{}') ON CONFLICT(source_key) DO NOTHING")
+      .run(`${threadId}:${sourceMessageId}`, threadId, epoch).changes === 1;
+  }
+  busySpent(threadId: string, sourceMessageId: string, epoch: number): boolean {
+    if (this.failedStops.has(threadId) || this.epoch(threadId) !== epoch) return false;
+    return Boolean(this.db().prepare("SELECT 1 FROM owner_limit_applications WHERE source_key=? AND state='busy-spent' AND epoch=?")
+      .get(`${threadId}:${sourceMessageId}`, epoch));
+  }
+  recordBusyFork(threadId: string, sourceMessageId: string, epoch: number, fork: string): void {
+    const db = this.db();
+    if (!db.isTransaction || !this.busySpent(threadId, sourceMessageId, epoch)
+      || db.prepare("UPDATE owner_limit_applications SET value=? WHERE source_key=? AND state='busy-spent' AND value='{}'")
+        .run(JSON.stringify({ fork }), `${threadId}:${sourceMessageId}`).changes !== 1) throw new Error("busy resend fork was not recorded");
+  }
+  busyForks(): Array<{ threadId: string; fork: string }> {
+    return this.db().prepare(`SELECT thread_id AS threadId, json_extract(value,'$.fork') AS fork
+      FROM owner_limit_applications WHERE state='busy-spent' AND json_valid(value) AND json_type(value,'$.fork')='text'`)
+      .all() as Array<{ threadId: string; fork: string }>;
+  }
+  allowsBackup(threadId: string, sourceMessageId: string): boolean {
+    return !this.db().prepare("SELECT 1 FROM owner_limit_applications WHERE source_key=? AND state='busy-spent'")
+      .get(`${threadId}:${sourceMessageId}`);
+  }
+  /** Boot (Opus M1, ruling 02:27Z): spent busy roots not yet settled after a start. Nothing re-arms them. */
+  busyUnsettled(): Array<{ threadId: string; sourceMessageId: string }> {
+    return (this.db().prepare(`SELECT thread_id AS threadId, source_key AS sourceKey FROM owner_limit_applications
+      WHERE state='busy-spent' AND (NOT json_valid(value) OR json_type(value,'$.settled') IS NULL)`).all() as Array<{ threadId: string; sourceKey: string }>)
+      .filter(row => row.sourceKey.startsWith(`${row.threadId}:`)).map(row => ({ threadId: row.threadId, sourceMessageId: row.sourceKey.slice(row.threadId.length + 1) }));
+  }
+  /** Marks a spent root settled at boot: its value is no longer '{}', so recordBusyFork can never fork it afterwards. */
+  settleBusy(threadId: string, sourceMessageId: string): void {
+    this.db().prepare("UPDATE owner_limit_applications SET value=json_set(CASE WHEN json_valid(value) THEN value ELSE '{}' END,'$.settled',1) WHERE source_key=? AND state='busy-spent'")
+      .run(`${threadId}:${sourceMessageId}`);
+  }
   get(threadId: string, sourceMessageId: string): LimitApplication | undefined {
-    const row = this.db().prepare('SELECT value FROM owner_limit_applications WHERE source_key=?').get(`${threadId}:${sourceMessageId}`) as { value: string } | undefined;
+    const row = this.db().prepare("SELECT value FROM owner_limit_applications WHERE source_key=? AND state IN ('pending','submitted')").get(`${threadId}:${sourceMessageId}`) as { value: string } | undefined;
     return row && JSON.parse(row.value);
   }
   cardCurrent(approvalId: string, threadId: string): boolean {
@@ -142,8 +179,9 @@ export class LimitApplications {
     if (this.failedStops.has(snapshot.threadId) || this.epoch(snapshot.threadId) !== snapshot.epoch) throw new Error('backup-continuation-cancelled');
     const previous = db.prepare('SELECT state,value FROM owner_limit_applications WHERE source_key=?').get(sourceKey) as { state: string; value: string } | undefined;
     if (previous) {
+      if (previous.state !== 'pending') throw new Error('backup-continuation-already-applied');
       const app: LimitApplication = JSON.parse(previous.value);
-      if (previous.state !== 'pending' || app.snapshot.epoch !== snapshot.epoch || !same(app.to, to) || app.snapshot.principal !== snapshot.principal || app.snapshot.sourceDigest !== snapshot.sourceDigest) throw new Error('backup-continuation-already-applied');
+      if (app.snapshot.epoch !== snapshot.epoch || !same(app.to, to) || app.snapshot.principal !== snapshot.principal || app.snapshot.sourceDigest !== snapshot.sourceDigest) throw new Error('backup-continuation-already-applied');
       // Fresh owner authority may reconcile the same unsubmitted source after
       // restart, preserving the row/send identity. It never revives a ticket.
       const refreshed = { ...app, snapshot: structuredClone(snapshot), kind };

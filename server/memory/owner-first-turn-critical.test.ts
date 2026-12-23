@@ -20,6 +20,7 @@ import { MemoryWorkerController } from "./worker-controller.ts";
 import { resetWorkerLog } from "./worker-log.ts";
 import { resetMemoryClaimCursor } from "./jobs.ts";
 import type { MemoryWork } from "./worker-protocol.ts";
+import { stopWithFakeTimers } from "./testing/stop-controller.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 
 type Internals = { child: unknown; ready: boolean; onWorkerMessage(child: unknown, message: unknown): void };
@@ -35,7 +36,7 @@ beforeEach(() => {
   internals.child = { kill() {}, on() {}, send: (message: any) => { sent.push(message); } };
   internals.ready = true;
 });
-afterEach(async () => { for (const release of releases.splice(0)) release(); await controller.stop().catch(() => {}); vi.useRealTimers(); vi.restoreAllMocks(); });
+afterEach(async () => { for (const release of releases.splice(0)) release(); await stopWithFakeTimers(controller); vi.restoreAllMocks(); });
 
 const say = (threadId: string, id: string, text: string) => appendMessage(threadId, { id, at: Date.now(), role: "user", kind: "text", text });
 const captures = () => sent.filter(message => message.stage === "capture") as MemoryWork[];

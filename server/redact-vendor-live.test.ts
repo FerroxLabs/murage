@@ -37,7 +37,7 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => { await fixture?.close(); });
 
-it.each(values.map((value, index) => [index, value] as const))("vendor fixture %i stays masked in SSE, transcript and event logs", async (index, value) => {
+it.each(values.map((value, index) => [index, value] as const))("vendor fixture %i: the owner reads the reply as written; every other reader's live stream and page, the control transcript and the event log stay masked", async (index, value) => {
   const engines = (await api("GET", "/api/instances")).body.instances;
   const model = engines.find((engine: any) => engine.instanceId === "verification").models.options[0].id;
   const made = await api("POST", "/api/bots", { name: "Vendor masking fixture", modelSelection: { instanceId: "verification", model } });
@@ -45,9 +45,14 @@ it.each(values.map((value, index) => [index, value] as const))("vendor fixture %
   const bot = made.body.bot;
   await api("PATCH", `/api/bots/${bot.id}`, { computer: "off" });
   const stream = await openSse(fixture.info.url + "/api/events", headers);
+  // MAIN r187 and r276 (6): the owner's own chat is word for word; this reader sees every conversation and is not the owner's desktop
+  // (a control client on the installation key)
+  const otherHeaders = { authorization: `Bearer ${readFileSync(join(fixture.info.dataDir, "mcp-access.token"), "utf8").trim()}` };
+  const other = await openSse(fixture.info.url + "/api/events", otherHeaders);
   try {
     expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "Show the fixture result." })).status).toBe(202);
     await stream.until(frame => frame.kind === "runtime" && frame.event.type === "turn.completed" && frame.event.threadId === bot.threadId, 30_000);
+    await other.until(frame => frame.kind === "runtime" && frame.event.type === "turn.completed" && frame.event.threadId === bot.threadId, 30_000);
     const waitArgs = ["wait", "--bot", bot.id, "--timeout", "30", "--url", fixture.info.url];
     const messageArgs = ["messages", "--bot", bot.id, "--limit", "10", "--url", fixture.info.url];
     const wait = await runControlMurage(waitArgs) as { status: string };
@@ -59,13 +64,17 @@ it.each(values.map((value, index) => [index, value] as const))("vendor fixture %
     console.info("vendor-verification", JSON.stringify({ index, commands: [waitArgs, messageArgs], wait, transcript, logPath: fixture.info.logPath }));
     const page = (await api("GET", `/api/threads/${bot.threadId}/messages?limit=100`)).body;
     expect(readFileSync(join(fixture.info.dataDir, "execution.txt"), "utf8")).toContain(value);
-    const outward = JSON.stringify({ frames: stream.frames, page });
-    expect(outward).toContain("redacted");
+    expect(page.messages.filter((message: any) => message.role === "bot" && message.kind === "text").map((message: any) => message.text)).toContain(`Fixture result: ${value}`);
+    const otherPage = await (await fetch(`${fixture.info.url}/api/threads/${bot.threadId}/messages?limit=100`, { headers: otherHeaders })).json() as any;
+    const otherReplies = otherPage.messages.filter((message: any) => message.role === "bot" && message.kind === "text");
+    // the row before it is the new bot's own greeting
+    expect(otherReplies.at(-1)?.text).toMatch(/redacted|held back/);
+    const outward = JSON.stringify({ frames: other.frames, page: otherPage });
     expect(outward).not.toContain(value.slice(-8));
     if (index < 2) {
       expect(outward).not.toContain("A".repeat(22));
       expect(outward).not.toContain("B".repeat(22));
     }
     expect(readFileSync(join(fixture.info.dataDir, "events", `${bot.threadId}.ndjson`), "utf8")).not.toContain(value.slice(-8));
-  } finally { stream.close(); }
+  } finally { stream.close(); other.close(); }
 }, 60_000);

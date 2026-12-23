@@ -90,7 +90,7 @@ export interface WaitingMcpSignInCard {
   origin?: string;
 }
 
-/** The minimal database surface (node:sqlite's DatabaseSync fits). */
+/** The minimal database surface (Node's SQLite DatabaseSync fits). */
 export interface CardDatabase {
   prepare(sql: string): { all(...params: Array<string | number | null>): unknown[] };
 }

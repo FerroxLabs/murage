@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { execFileSync, type ChildProcess } from "node:child_process";
 import { chmodSync, symlinkSync } from "node:fs";
+import { win32 } from "node:path";
 import { waitForExit } from "./cleanup.ts";
 
 /** OS plumbing for a fixture child, without inheriting credentials or engine discovery. */
@@ -26,10 +27,12 @@ export function denyFixtureRead(path: string, platform: NodeJS.Platform = proces
     chmodSync(path, 0o000);
     return () => chmodSync(path, 0o600);
   }
-  const sid = execFileSync("whoami.exe", ["/user", "/fo", "csv", "/nh"], { windowsHide: true, encoding: "utf8" }).match(/S-1-\d+(?:-\d+)+/)?.[0];
+  // by full path: with Git for Windows' own folder first on PATH, plain "whoami.exe" is a Unix one that knows no /user
+  const system = (name: string) => win32.join(process.env.SystemRoot ?? "C:\\Windows", "System32", name);
+  const sid = execFileSync(system("whoami.exe"), ["/user", "/fo", "csv", "/nh"], { windowsHide: true, encoding: "utf8" }).match(/S-1-\d+(?:-\d+)+/)?.[0];
   if (!sid) throw new Error("The fixture could not resolve its Windows user SID");
-  execFileSync("icacls.exe", [path, "/deny", `*${sid}:(R)`], { windowsHide: true, stdio: "pipe" });
-  return () => { execFileSync("icacls.exe", [path, "/remove:d", `*${sid}`], { windowsHide: true, stdio: "pipe" }); };
+  execFileSync(system("icacls.exe"), [path, "/deny", `*${sid}:(R)`], { windowsHide: true, stdio: "pipe" });
+  return () => { execFileSync(system("icacls.exe"), [path, "/remove:d", `*${sid}`], { windowsHide: true, stdio: "pipe" }); };
 }
 
 

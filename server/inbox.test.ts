@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import { fillInboxProjection, inboxProjectionReady, inboxRequest, initializeInbox, listInbox, owedThreads, updateInboxState, type InboxAccess } from "./inbox.ts";
+import { addHeldSecretScrubber, HELD_SECRET_MASK } from "./redact.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
 const roots: string[] = [], databases: DatabaseSync[] = [];
@@ -91,6 +92,29 @@ it("keeps credential/connector/card secrets out of summaries and redacts backgro
   expect(page.total).toBe(4);
   expect(JSON.stringify(page)).not.toContain(secret);
   expect(page.items.find(item => item.kind === "connection")?.summary).toBe("");
+});
+
+it("searches visible approval commands without making their credentials searchable", () => {
+  const { db } = fixture();
+  const shaped = "sk-" + "NotARealCredential".repeat(3);
+  const held = "orchid-fixture-value";
+  const short = "seed";
+  const command = (requestId: string, subtitle: string) => ({ requestId, title: "Approval", subtitle, tool: "Bash", options: ["Allow", "Deny"] });
+  put(db, { id: "local", card: command("local", `publish fixtures ${held} password=${short} ${shaped}`) });
+  put(db, { id: "other", card: command("other", "publish fixtures hidden") }, "other");
+  const search = (query: string) => inboxRequest(db, { method: "GET", path: "/api/inbox", query: { view: "approvals", query } }, access, { cache: true });
+
+  expect(search("PUBLISH FIXTURES").body).toMatchObject({ total: 1, items: [{ link: { messageId: "local" } }] });
+  expect(search("publish  fixtures").body).toMatchObject({ total: 1, items: [{ link: { messageId: "local" } }] });
+  expect(search("fixtures hidden").body).toMatchObject({ total: 0, items: [] });
+  for (const value of [shaped, short]) expect(search(value).body).toMatchObject({ total: 0, items: [] });
+  expect(search(held).body).toMatchObject({ total: 1 });
+  const unregister = addHeldSecretScrubber(text => text.replaceAll(held, HELD_SECRET_MASK));
+  try {
+    expect(search(held).body).toMatchObject({ total: 0, items: [] });
+    expect(search("publish fixtures").body).toMatchObject({ total: 1 });
+    expect(JSON.stringify(search("publish fixtures").body)).not.toContain(held);
+  } finally { unregister(); }
 });
 
 it("only shows explicit attention sources and meaningful background results, not direct replies or quiet runs", () => {

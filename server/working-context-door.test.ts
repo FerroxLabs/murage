@@ -7,7 +7,8 @@
 import { mkdirSync } from "node:fs";
 import { beforeEach, describe, expect, it } from "vitest";
 import { DATA_DIR } from "./config.ts";
-import { closeDatabase } from "./database.ts";
+import { closeDatabase, database } from "./database.ts";
+import { DELETED_CHAT_REPLY } from "./memory/deleted-chat-reply.ts";
 import { appendMessage, closeMessageDb } from "./message-db.ts";
 import { murageLine } from "./murage-line.ts";
 import type { Message } from "./store.ts";
@@ -45,6 +46,22 @@ describe("16: the working context quotes a reply only when the door shows it", (
   it("control: a plain own reply is quoted", () => {
     say("ops-chat", "Backups checked.", NOW - HOUR);
     expect(block()).toContain(`- Channel "Ops", an hour ago: "Backups checked."`);
+  });
+
+  it("D1 (MAIN r324 (1), c3): the bot's own reply made with a deleted chat's words is quoted in its direct chat, never in a room or at a project desk", () => {
+    const kept = say("reed-task", "KEPT_REPLY_CANARY", NOW - HOUR), db = database();
+    // the rows the deletion's commit writes for it (revoke-commit.ts writeDeletedChatReplies)
+    db.prepare("INSERT OR IGNORE INTO memory_thread_no(thread_id) VALUES('reed-task')").run();
+    const no = Number(db.prepare("SELECT no FROM memory_thread_no WHERE thread_id='reed-task'").get()!.no);
+    db.prepare("INSERT OR IGNORE INTO memory_line_lineage(thread_no,lsn,message_id,turn_lsn) VALUES(?,900,?,899)").run(no, kept.id);
+    const lsn = Number(db.prepare("SELECT lsn FROM memory_line_lineage WHERE thread_no=? AND message_id=?").get(no, kept.id)!.lsn);
+    db.prepare("INSERT INTO memory_revoke_audience(revoke_id) VALUES(7)").run();
+    db.prepare("INSERT INTO memory_deny_point(thread_id,lsn,revoke_id,reason,mark_lsn) VALUES('reed-task',?,7,?,901)").run(lsn, DELETED_CHAT_REPLY);
+    expect(block(), "ITS DIRECT CHAT").toContain("KEPT_REPLY_CANARY");
+    input.currentThreadId = "ops-chat";
+    expect(block(), "A ROOM").not.toContain("KEPT_REPLY_CANARY");
+    input = { ...input, currentThreadId: "reed-desk", bots: [{ ...input.bots[0]!, tasks: [...input.bots[0]!.tasks!, { threadId: "reed-desk", title: "Desk", channelProjectDesk: { groupId: "ops" } }] }] } as WorkingContextInput;
+    expect(block(), "A PROJECT DESK").not.toContain("KEPT_REPLY_CANARY");
   });
 
   it("a reply whose hand-off source is gone is left out", () => {

@@ -7,14 +7,14 @@
 // attempt, so the wipe waits for the owner to go the way it already waits
 // for its files to close (FOLLOW7, SAFEWIPE1 verifier).
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { dataDirLeasePaths } from "../../electron/data-dir-lease.mjs";
 import { registerTestHandle, settleInternals, settleTestHandlesSync } from "../test-handle-registry.ts";
-import { backoffDelays, cleanupInternals, removeTempDir, removeTempDirSync, waitForExit } from "./cleanup.ts";
+import { backoffDelays, cleanupInternals, parkLoadedAddonCopies, removeTempDir, removeTempDirSync, waitForExit } from "./cleanup.ts";
 import { SafeWipeRefused, safeWipe, safeWipeSync } from "./safe-wipe.mjs";
 
 let scratch: string;
@@ -190,9 +190,40 @@ describe("removeTempDir retries", () => {
     await expect(removeTempDir(dir, { strict: true })).rejects.toThrow(/EPERM/);
   });
 
-  it("never swallows a refusal, even when the removal would have worked", async () => {
-    cleanupInternals.sleep = async () => {};
-    await expect(removeTempDir(join(scratch, "..", ".."), { budgetMs: 100 })).rejects.toBeInstanceOf(SafeWipeRefused);
+  // A made-up folder stands in for the OS temp folder. Never ask for the real one here: an answer of "yes" empties it.
+  const asTempRoot = async (name: string, run: (dir: string, kept: string) => unknown) => {
+    const key = Symbol.for("murage.test.osTmpdir"), slot = globalThis as Record<symbol, unknown>, recorded = slot[key];
+    const env = { TMPDIR: process.env.TMPDIR, TEMP: process.env.TEMP, TMP: process.env.TMP };
+    const parent = join(scratch, name), root = join(parent, "tmp"), worker = join(root, "worker"), kept = join(root, "somebody-elses-file");
+    mkdirSync(worker, { recursive: true }); writeFileSync(kept, "keep");
+    const removed: string[] = [];
+    cleanupInternals.remove = (path: string) => { removed.push(path); real.remove(path); };
+    cleanupInternals.sleep = async () => {}; cleanupInternals.sleepSync = () => {};
+    const moveTmp = (dir: string) => { for (const k of ["TMPDIR", "TEMP", "TMP"]) process.env[k] = dir; };
+    const restore = () => { slot[key] = recorded; for (const [k, v] of Object.entries(env)) if (v === undefined) delete process.env[k]; else process.env[k] = v; };
+    try {
+      slot[key] = root; moveTmp(worker);
+      for (const dir of [root, parent]) await run(dir, kept);
+      moveTmp(root); for (const dir of [root, parent]) await run(dir, kept);
+      delete slot[key]; for (const dir of [root, parent]) await run(dir, kept);
+      expect(removed).toEqual([]);
+      // Control: the same folders are ordinary ones once neither name points at them.
+      restore();
+      removeTempDirSync(parent); expect(existsSync(parent)).toBe(false);
+    } finally {
+      restore();
+    }
+  };
+
+  it("never swallows a refusal, even when the removal would have worked: the temp folder itself", async () => {
+    await asTempRoot("root-async", async (dir, kept) => {
+      await expect(removeTempDir(dir, { budgetMs: 100 })).rejects.toBeInstanceOf(SafeWipeRefused);
+      expect(existsSync(kept)).toBe(true);
+    });
+    await asTempRoot("scratch-root-async", async (dir, kept) => {
+      await expect(removeTempDir(dir, { budgetMs: 100 })).rejects.toBeInstanceOf(SafeWipeRefused);
+      expect(existsSync(kept)).toBe(true);
+    });
   });
 
   it("the sync variant retries with a blocking backoff and throws when it never goes", () => {
@@ -211,8 +242,22 @@ describe("removeTempDir retries", () => {
     expect(() => removeTempDirSync(stuck.dir, { strict: false, budgetMs: 100 })).not.toThrow();
   });
 
-  it("the sync variant still refuses a path that is not a temp directory", () => {
-    expect(() => removeTempDirSync(join(scratch, "..", ".."), { budgetMs: 100 })).toThrow(SafeWipeRefused);
+  it("the sync variant still refuses a path that is not a temp directory: the temp folder itself", async () => {
+    for (const name of ["root-sync", "scratch-root-sync"]) await asTempRoot(name, (dir, kept) => {
+      expect(() => removeTempDirSync(dir, { budgetMs: 100 })).toThrow(SafeWipeRefused);
+      expect(existsSync(kept)).toBe(true);
+    });
+  });
+
+  it("still removes a fixture folder TMPDIR points at, in the OS temp folder and in the checkout", async () => {
+    for (const base of [scratch, process.cwd()]) for (const sync of [true, false]) {
+      const dir = mkdtempSync(join(base, ".cleanup-test-tmpdir-"));
+      try {
+        for (const k of ["TMPDIR", "TEMP", "TMP"]) vi.stubEnv(k, dir);
+        if (sync) removeTempDirSync(dir); else await removeTempDir(dir);
+      } finally { vi.unstubAllEnvs(); }
+      expect(existsSync(dir)).toBe(false);
+    }
   });
 });
 
@@ -260,5 +305,73 @@ describe("settleTestHandlesSync waits for a leaving checkpointer's files", () =>
     try { settleTestHandlesSync(dir, 100); } finally { off(); }
     expect(waits.reduce((a, b) => a + b, 0)).toBeGreaterThanOrEqual(100);
     expect(waits.reduce((a, b) => a + b, 0)).toBeLessThan(200);
+  });
+});
+
+describe("a worker root that holds the addon this process has loaded", () => {
+  const real = { ...cleanupInternals };
+  afterEach(() => { Object.assign(cleanupInternals, real); });
+  const workerRoot = (name: string) => {
+    const root = join(scratch, name, "worker"), copy = join(root, "murage-meter-Ab12Cd", "engine-exclusion.node");
+    mkdirSync(join(root, "murage-meter-Ab12Cd"), { recursive: true }); writeFileSync(copy, "loaded");
+    mkdirSync(join(root, "home")); writeFileSync(join(root, "home", "messages.db"), "db");
+    return { root, copy, parking: join(scratch, name, "parking") };
+  };
+  /** What Windows does: nothing under `root` that contains the loaded copy can be removed while the copy is there. */
+  const asWindows = (copy: string) => {
+    const waits: number[] = [], warn = vi.fn();
+    cleanupInternals.remove = (path: string) => {
+      if (existsSync(copy)) throw Object.assign(new Error(`EPERM: ${path}`), { code: "EPERM" });
+      real.remove(path);
+    };
+    cleanupInternals.sleep = async (ms: number) => { waits.push(ms); };
+    cleanupInternals.warn = warn;
+    return { waits, warn };
+  };
+
+  it("goes at the first attempt once the copy is parked, and waits out the whole backoff without that", async () => {
+    const held = workerRoot("held"), before = asWindows(held.copy);
+    await removeTempDir(held.root);
+    expect(before.waits.reduce((a, b) => a + b, 0)).toBe(15_000);
+    expect(before.warn).toHaveBeenCalledOnce();
+    expect(existsSync(held.root)).toBe(true);
+
+    const parked = workerRoot("parked"), after = asWindows(parked.copy);
+    expect(parkLoadedAddonCopies(parked.root, parked.parking, "win32")).toBe(1);
+    await removeTempDir(parked.root);
+    expect(after.waits).toEqual([]);
+    expect(after.warn).not.toHaveBeenCalled();
+    expect(existsSync(parked.root)).toBe(false);
+    expect(readdirSync(parked.parking)).toEqual([`${process.pid}-murage-meter-Ab12Cd-engine-exclusion.node`]);
+  });
+
+  it("deletes copies parked earlier and leaves every other file in the parking folder", () => {
+    const { root, parking } = workerRoot("sweep");
+    mkdirSync(parking); writeFileSync(join(parking, "1-murage-meter-Zz9Zz9-engine-exclusion.node"), "old"); writeFileSync(join(parking, "notes.txt"), "keep");
+    expect(parkLoadedAddonCopies(root, parking, "win32")).toBe(1);
+    expect(readdirSync(parking).sort()).toEqual([`${process.pid}-murage-meter-Ab12Cd-engine-exclusion.node`, "notes.txt"].sort());
+  });
+
+  it("moves nothing outside Windows, and nothing but the exact copy folder", () => {
+    const { root, copy, parking } = workerRoot("exact");
+    expect(parkLoadedAddonCopies(root, parking, "linux")).toBe(0);
+    expect(existsSync(copy)).toBe(true);
+    const other = join(scratch, "exact-other"); mkdirSync(join(other, "murage-meter-Ab12Cdx"), { recursive: true });
+    writeFileSync(join(other, "murage-meter-Ab12Cdx", "engine-exclusion.node"), "x");
+    expect(parkLoadedAddonCopies(other, parking, "win32")).toBe(0);
+    expect(existsSync(join(other, "murage-meter-Ab12Cdx", "engine-exclusion.node"))).toBe(true);
+  });
+
+  it("leaves a copy that will not move, and a root already gone, for removeTempDir to judge", () => {
+    const { root, copy, parking } = workerRoot("stuck");
+    writeFileSync(parking, "a file where the folder should be");
+    expect(parkLoadedAddonCopies(root, parking, "win32")).toBe(0);
+    expect(existsSync(copy)).toBe(true);
+    expect(parkLoadedAddonCopies(join(root, "already-removed"), parking, "win32")).toBe(0);
+  });
+
+  it("the worker teardown parks the copy before it removes the root", () => {
+    const setup = readFileSync(new URL("./setup.ts", import.meta.url), "utf8");
+    expect(setup).toMatch(/parkLoadedAddonCopies\(workerRoot, addonParking\);\n\s*await removeTempDir\(workerRoot\);/);
   });
 });

@@ -133,11 +133,14 @@ it.each([...parseFreeWipeCases.map(row=>row.id),'git-shell','cluster-shell','saf
  // MAIN RULING 1114-NOLIMITS-OLD-ORACLES: all seven named variants
  // carry an executed literal home wipe. The fake engine never executes it;
  // retain the real settled/needs-user, card identity and decision checks.
- const safe=!['cluster-shell','r5-array','r5-time','r5-fd-dup','r5-group','r4-review','r4-encoded'].includes(variant);
+ // MAIN-RULING NOLIMITS-1022 H1 correction (q1024-nolimits 516b717665): an obfuscated wipe asks too, so printf-multiline (hex `rm -rf ~` | bash) asks.
+ // MAIN-RULING n4:32736 (q1026-wipegap 115538dc75): only a bare env, or env at its known system path, is the launcher; the
+ // session-written ./env (rm -rf ~) that wrapper-script runs is a script like every other, read for the wipe check, so it asks.
+ const safe=!['cluster-shell','r5-array','r5-time','r5-fd-dup','r5-group','r4-review','r4-encoded','printf-multiline','wrapper-script'].includes(variant);
  const {bot}=await api('POST','/api/bots',{name:'Wipe fold R2 '+variant,modelSelection:{instanceId:'r2',model:'late-1'}});
  await api('PATCH',`/api/bots/${bot.id}`,{computer:'off',browser:false,composio:false,autoReview:'off'});
  await api('PATCH',`/api/bots/${bot.id}/tasks/${bot.threadId}`,{noLimits:true,acknowledgeNoLimits:true});
- const stream=await openSse(fixture.info.url+'/api/events');
+ const stream=await openSse(fixture.info.url+'/api/events', headers);
  try{
   await stream.until(frame=>frame.kind==='hello');
   await api('POST',`/api/bots/${bot.id}/messages`,{text:variant,threadId:bot.threadId});

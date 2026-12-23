@@ -142,7 +142,7 @@ describe("Where I belong (BOT-VENUE-AWARENESS-106 Part 1)", () => {
     expect(index).toContain("venueKinds: venues.kindOf");
     expect(index).not.toMatch(/ForTurn\([^;\n]*venueBlock/);
     // message order: where-i-belong, learned, working-context, the person's text
-    expect(index).toContain("withVenues(withLearned(withWorkingContext(");
+    expect(index).toMatch(/withVenues\(withLearned\(withLearned\(withWorkingContext\([^\n]*?, workingBlock\), memcoreNotes\), learnedText\), venueBlock\)/);
     expect(index.match(/shapeLayer\("where-i-belong", venueBlock\)/g)).toHaveLength(2);
     expect(index.match(/venueTurnContext\(database\(\)/g)).toHaveLength(1);
   });

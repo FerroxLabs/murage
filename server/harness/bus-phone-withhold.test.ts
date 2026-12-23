@@ -241,7 +241,7 @@ describe("the event log and a phone thread (S18)", () => {
   it("writes an unmarked thread's plan, subtask, error and unknown events by their shape, unwithheld (r3)", () => {
     const { bus, log } = rig(["t-marked"]);
     bus.publish(base("t-plain", "plan.updated", { entries: [{ content: "plain plan words", status: "pending" }] }));
-    bus.publish(base("t-plain", "turn.subtask", { subtask: { id: "s", label: "plain subtask words", status: "done", startedAt: 1, toolCount: 0 }, subtasks: [] }));
+    bus.publish(base("t-plain", "turn.subtask", { subtask: { id: "s", label: "plain subtask words", status: "done", startedAt: 1, toolCount: 0 } }));
     bus.publish(base("t-plain", "runtime.error", { message: "plain error words" }));
     bus.publish(base("t-plain", "invented.future-event", { note: "plain note words" }));
     for (const w of ["plain plan words", "plain subtask words", "plain error words", "plain note words"]) expect(log()).not.toContain(w);

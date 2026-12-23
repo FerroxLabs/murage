@@ -98,3 +98,65 @@ it("applies the live web page reading permission to URLs and saved handles", asy
     await configure({ provider: "engine" });
   }
 }, 60_000);
+
+// sv10-tools rb1124 r2: one stored page-reading switch (top-level webRead.enabled, which v1.0.20 strips), one predicate for every surface.
+it("the page-reading switch saved from Web search never writes webSearch.readEnabled, so v1.0.20 can still read config.json", async () => {
+  const configure = (patch: Record<string, unknown>) => api("/api/config", patch, owner, "PUT");
+  const onDisk = () => JSON.parse(readFileSync(join(fixture.info.dataDir, "config.json"), "utf8")) as { webSearch?: Record<string, unknown>; webRead?: { enabled?: boolean } };
+  // v1.0.20's strict webSearch section, as it shipped: any other key fails the whole config load
+  const v1020WebSearch = new Set(["provider", "tavilyApiKey", "exaApiKey", "firecrawlApiKey"]);
+  try {
+    expect((await configure({ webSearch: { readEnabled: false } })).body.webSearch.readEnabled).toBe(false);
+    const stored = onDisk();
+    expect(Object.keys(stored.webSearch ?? {}).filter(key => !v1020WebSearch.has(key))).toEqual([]);
+    expect(stored.webRead).toEqual({ enabled: false });
+    expect((await configure({ webSearch: { readEnabled: true } })).body.webSearch.readEnabled).toBe(true);
+    expect(Object.keys(onDisk().webSearch ?? {}).filter(key => !v1020WebSearch.has(key))).toEqual([]);
+    expect(onDisk().webRead).toEqual({ enabled: true });
+  } finally { await configure({ webSearch: { provider: "engine", readEnabled: true } }); }
+}, 60_000);
+
+const surfaces = () => {
+  const read = (input: unknown) => api("/api/internal/web-read", { fromBotId: bot.id, fromThreadId: bot.threadId, input }, { authorization: `Bearer ${token}` });
+  const switches = async () => { const response = await fetch(fixture.info.url + `/api/internal/tool-switches?self=${bot.id}`, { headers: { authorization: `Bearer ${token}` } }); return { status: response.status, body: await response.json().catch(() => ({})) as any }; };
+  const status = async () => (await (await fetch(fixture.info.url + "/api/config", { headers: owner })).json()) as any;
+  const configure = (patch: Record<string, unknown>) => api("/api/config", patch, owner, "PUT");
+  return { read, switches, status, configure };
+};
+// One predicate (Web search not Off AND the stored reading bit on): the route, the proxy switches and the status answer the same, whichever switch was turned.
+it("the Web search card reading switch: the proxy switches and the refusal follow it, naming the Read web pages setting", async () => {
+  const { read, switches, configure } = surfaces();
+  try {
+    const saved = await read({ url }); expect(saved.status).toBe(200); expect((await configure({ webSearch: { readEnabled: false } })).status).toBe(200);
+    expect((await switches()).body.webRead.enabled).toBe(false);
+    expect(await read({ url })).toMatchObject({ status: 409, body: { error: "Web page reading is off in Settings.", code: "web-read-off", settingRef: { id: "tools.web-read" } } });
+    // the route is the authority: a page already saved is refused too, whatever the proxy-side check lets through
+    expect(await read({ handle: saved.body.handle })).toMatchObject({ status: 409, body: { error: "Web page reading is off in Settings." } });
+  } finally { await configure({ webSearch: { provider: "engine", readEnabled: true } }); }
+}, 60_000);
+it("Web search Off: the proxy switches and the route refuse reading and name Web search as the setting", async () => {
+  const { read, switches, configure } = surfaces();
+  try {
+    const saved = await read({ url }); expect(saved.status).toBe(200); expect((await configure({ webSearch: { provider: "off" } })).status).toBe(200);
+    expect((await switches()).body.webRead.enabled).toBe(false);
+    const refused = await read({ url });
+    expect(refused.status).toBe(409);
+    expect(refused.body.code).toBe("web-search-off");
+    expect(refused.body.settingRef).toMatchObject({ id: "tools.web-search" });
+    // a saved handle is refused too: the route is the authority while reading is off
+    expect(await read({ handle: saved.body.handle })).toMatchObject({ status: 409 });
+  } finally { await configure({ webSearch: { provider: "engine", readEnabled: true } }); }
+}, 60_000);
+// Last: on a build that rebuilds the fleet for a webRead save, this save ends the running turn, so nothing after it could reach its assertions.
+it("the Tools page reading switch: a save keeps the running turn, and the status, the proxy switches and the route all say off", async () => {
+  const { read, switches, status, configure } = surfaces();
+  try {
+    expect((await configure({ webRead: { enabled: false } })).status).toBe(200);
+    const afterSave = await switches();
+    // saving a reading switch must not rebuild the fleet and end the running turn, or the turn's credential stops working
+    expect(afterSave.status, "the running turn survives a reading-switch save").toBe(200);
+    expect(afterSave.body.webRead.enabled).toBe(false);
+    expect((await status()).webSearch.readEnabled).toBe(false);
+    expect(await read({ url })).toMatchObject({ status: 409, body: { error: "Web page reading is off in Settings.", code: "web-read-off", settingRef: { id: "tools.web-read" } } });
+  } finally { await configure({ webRead: { enabled: true }, webSearch: { provider: "engine" } }); }
+}, 60_000);

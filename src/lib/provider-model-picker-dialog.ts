@@ -128,8 +128,8 @@ function isNativeEngineRow(row: PickerModel): boolean { return !row.selection.co
  *  Within a rank: the shared current-family/price/version rule; unpriced live lists keep vendor order.
  *
  *  A tier the engine already offers natively is also listed by a Flux Router
- *  connection; that second copy is hidden, and the context size it carried
- *  moves onto the row that stays. The copy the user actually has selected is
+ *  connection; that second copy is hidden, and its catalog metadata moves
+ *  onto the row that stays. The copy the user actually has selected is
  *  never hidden, so their checkmark cannot vanish.
  *
  *  Only when there is a single Flux connection. The native row bills the one
@@ -141,13 +141,18 @@ export function orderedPickerModels(rows: readonly PickerModel[], query: string,
   const nativeTiers=new Map<number,PickerModel>();
   const fluxConnections=new Set(rows.filter(row=>row.provider==="flux"&&row.selection.connectionId).map(row=>row.selection.connectionId));
   if(fluxConnections.size<=1)for(const row of rows){const tier=fluxTierIndex(row);if(tier>=0&&!row.selection.connectionId&&!nativeTiers.has(tier))nativeTiers.set(tier,row);}
-  const contextFor=new Map<string,number>();
+  const catalogFor=new Map<string,PickerModel>();
   const kept=rows.filter(row=>{
-    const tier=fluxTierIndex(row),native=tier>=0&&row.selection.connectionId?nativeTiers.get(tier):undefined;
+    // Only the Flux connection's copy is the tier the native row bills; another provider's same id is a different model.
+    const tier=fluxTierIndex(row),native=tier>=0&&row.selection.connectionId&&row.provider==="flux"?nativeTiers.get(tier):undefined;
     if(!native||row.key===selectedKey)return true;
-    if(native.contextWindow===undefined&&row.contextWindow!==undefined&&!contextFor.has(native.key))contextFor.set(native.key,row.contextWindow);
+    if(!catalogFor.has(native.key))catalogFor.set(native.key,row);
     return false;
-  }).map(row=>contextFor.has(row.key)?{...row,contextWindow:contextFor.get(row.key)}:row);
+  }).map(row=>{
+    const catalog=catalogFor.get(row.key);
+    return catalog ? { ...row, contextWindow: row.contextWindow ?? catalog.contextWindow,
+      capabilities: { ...row.capabilities, ...catalog.capabilities }, stale: catalog.stale ?? row.stale } : row;
+  });
   const rank=(r:PickerModel)=>isFluxTierRow(r)?0:favorites.includes(r.key)?1:isNativeEngineRow(r)?2:!r.selection.connectionId&&!isFluxRouterRow(r)?3:isFluxPinnedRow(r)?4:5;
   const ordered = orderModels(kept.map(row => ({
     id: row.selection.model, label: row.label, pricing: row.pricing, row,

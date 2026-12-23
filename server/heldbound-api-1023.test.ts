@@ -15,7 +15,6 @@ import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
-import { REPLY_WITHHELD } from "./owner-display.ts";
 import { JWT, JWT_QUOTE, PEM_LINES, PEM_QUOTE, SA_JSON, fixtureChars } from "./testing/heldbound-fixtures-1023.ts";
 import { POWER_BLOCK_UNWRAP_SOURCE } from "./testing/power-block-test.ts";
 
@@ -94,7 +93,7 @@ async function turn(script: string, ready: (rows: any[]) => boolean, room = fals
   const read = ended ?? (await transcript(bot.threadId)).filter(m => !seeded.has(m.id));
   const stored = storedRows(bot.threadId).filter(m => !seeded.has(m.id));
   return { bot, first: engineReplies(read).map(m => first.get(m.id)), read, stored, ended: ended !== null, log: serverLog().slice(logFrom), replies: engineReplies(read).map(m => String(m.text ?? "")), kept: engineReplies(stored).map(m => String(m.text ?? "")),
-    all: [...read, ...stored].map(shown).join("\n"), diag: `rows ${JSON.stringify(read.map(m => [m.role, m.kind, shown(m).slice(0, 140)]))}` };
+    all: [...read, ...stored].map(shown).join("\n"), strict: stored.map(shown).join("\n"), diag: `rows ${JSON.stringify(read.map(m => [m.role, m.kind, shown(m).slice(0, 140)]))}` };
 }
 const replies = (n: number) => (rows: any[]) => engineReplies(rows).length >= n;
 const heldLines = (log: string) => log.split("\n").flatMap(line => line.match(/\[owner-held\] reply on thread \S+ held back for the owner: (\S+)/)?.[1] ?? []);
@@ -121,17 +120,22 @@ describe("q1023-heldbound, real path: after a tool printed a long key or token, 
     it(`HB-API-${script} a ${script === "pem" ? "3 KB private key (service-account JSON, PEM on one line)" : "2 KB JWT"} in a tool result, owner chat: the replies that do not repeat it are read and stored word for word, the one quoting 40 characters of it is shown with the quote masked in place`, async () => {
       const t = await turn(script, replies(3));
       expect(t.ended, t.diag).toBe(true);
-      // the quote is masked in place: read and stored, the reply's own words kept, never REPLY_WITHHELD, never the quote
-      expect({ read: t.replies, stored: t.kept }, t.diag).toEqual({ read: [DONE, said, NEXT], stored: [DONE, said, NEXT] });
+      // RE-PINNED q1026-ownerverb r21 (MAIN-RULING 2026-12-17T15:39:49Z, owner chat verbatim; 2026-12-16T10:31:07Z (a)): the owner reads the
+      // reply as written; the stored strict row (search, quotes, grants, export) keeps the quote masked in place, never REPLY_WITHHELD
+      const written = script === "pem" ? SAID_PEM(PEM_QUOTE) : SAID_JWT(JWT_QUOTE);
+      expect({ read: t.replies, stored: t.kept }, t.diag).toEqual({ read: [DONE, written, NEXT], stored: [DONE, said, NEXT] });
       expect(heldLines(t.log)).toEqual([]);
-      for (const part of [script === "pem" ? PEM_QUOTE : JWT_QUOTE, secret.slice(600, 640)]) { expect(t.all).not.toContain(part); expect(t.log).not.toContain(part); }
+      for (const part of [script === "pem" ? PEM_QUOTE : JWT_QUOTE, secret.slice(600, 640)]) { expect(t.strict).not.toContain(part); expect(t.log).not.toContain(part); }
     }, 180_000);
 
-  it("HB-API-pemsp owner chat: the 40 characters quoted in groups of 4 (no single word repeats the key) are masked whole, never shown in clear", async () => {
+  it("HB-API-pemsp owner chat: the 40 characters quoted in groups of 4 (no single word repeats the key) are masked in place as one run, never shown in clear", async () => {
     const t = await turn("pemsp", replies(3));
     expect(t.ended, t.diag).toBe(true);
-    expect({ read: t.replies, stored: t.kept }, t.diag).toEqual({ read: [DONE, `«redacted ${SAID_PEM(PEM_SPACED).length} chars»`, NEXT], stored: [DONE, `«redacted ${SAID_PEM(PEM_SPACED).length} chars»`, NEXT] });
-    for (const part of PEM_SPACED.split(" ").slice(0, 10).map((_, k, all) => all.slice(k, k + 2).join(" ")).filter(p => p.length > 5)) expect(t.all).not.toContain(part);
+    // CHANGED ASSERTION, MAIN-RULING ownermask 2026-11-27 (H1: "Owner's own chat: masking replaces ONLY the secret value in place; it NEVER drops words after it or cuts the reply"): the spaced groups are one run masked in place and the words around them stay (was: the whole reply one marker, `«redacted ${SAID_PEM(PEM_SPACED).length} chars»`); the two lines below still prove no group of the key is shown
+    const spaced = SAID_PEM(`«redacted ${PEM_SPACED.length} chars»`);
+    // RE-PINNED q1026-ownerverb r21 (owner chat verbatim): the owner reads the groups as written; the stored strict row keeps the one masked run
+    expect({ read: t.replies, stored: t.kept }, t.diag).toEqual({ read: [DONE, SAID_PEM(PEM_SPACED), NEXT], stored: [DONE, spaced, NEXT] });
+    for (const part of PEM_SPACED.split(" ").slice(0, 10).map((_, k, all) => all.slice(k, k + 2).join(" ")).filter(p => p.length > 5)) expect(t.strict).not.toContain(part);
     expect(t.log).not.toContain(PEM_SPACED);
   }, 180_000);
 
@@ -141,8 +145,9 @@ describe("q1023-heldbound, real path: after a tool printed a long key or token, 
       const t = await turn(script, replies(3));
       expect(t.ended, t.diag).toBe(true);
       const said = SAID_PEM(`«redacted ${quote.length} chars»`);
-      expect({ read: t.replies, stored: t.kept }, t.diag).toEqual({ read: [DONE, said, NEXT], stored: [DONE, said, NEXT] });
-      expect(t.all).not.toContain(quote); expect(t.log).not.toContain(quote);
+      // RE-PINNED q1026-ownerverb r21 (owner chat verbatim): the owner reads the quote as written; the stored strict row keeps it masked in place
+      expect({ read: t.replies, stored: t.kept }, t.diag).toEqual({ read: [DONE, SAID_PEM(quote), NEXT], stored: [DONE, said, NEXT] });
+      expect(t.strict).not.toContain(quote); expect(t.log).not.toContain(quote);
     }, 180_000);
 
   // MAIN-RULING 2026-11-26T23:37:25Z W9 (supersedes the option-B "shown" row here): a long value right after a credential label
@@ -151,17 +156,22 @@ describe("q1023-heldbound, real path: after a tool printed a long key or token, 
     const t = await turn("longkey", replies(3));
     expect(t.ended, t.diag).toBe(true);
     const said = SAID_KEY.replace(LONG_KEY, `«redacted ${LONG_KEY.length} chars»`);
-    expect({ read: t.replies, stored: t.kept }, t.diag).toEqual({ read: [DONE, said, NEXT], stored: [DONE, said, NEXT] });
-    expect(t.all).not.toContain(LONG_KEY); expect(t.log).not.toContain(LONG_KEY);
+    // RE-PINNED q1026-ownerverb r21 (owner chat verbatim): the owner reads the value as written; the stored strict row keeps it masked in place
+    expect({ read: t.replies, stored: t.kept }, t.diag).toEqual({ read: [DONE, SAID_KEY, NEXT], stored: [DONE, said, NEXT] });
+    expect(t.strict).not.toContain(LONG_KEY); expect(t.log).not.toContain(LONG_KEY);
   }, 180_000);
 
-  // the quote-hold of q1023-heldbound moves to a shared audience (MAIN-RULING 21:44:41Z): in a room the quote stays HELD
-  for (const [script, quote] of [["pem", PEM_QUOTE], ["jwt", JWT_QUOTE]] as const)
-    it(`HB-ROOM-${script} shared room, same tool result: the reply quoting 40 characters of it stays held back, read and stored; the room never reads the owner mask`, async () => {
+  // FLIPPED by q1025-owner-display (BUILD-PLAN-1025 S4, SIMPLIFY row 15: "treat a room with no guest and no channel like direct chat";
+  // was MAIN-RULING 21:44:41Z "in a room the quote stays HELD", asserting REPLY_WITHHELD and no ownerMasked row; the conflict is posted to
+  // MAIN). This fixture room holds only the owner's own bot: the quote is masked in place exactly as in his direct chat (HB-API-pem/jwt
+  // above), never in clear. A room with a guest keeps the hold (owner-mask-1023.test.ts W-OM3G).
+  for (const [script, quote, said] of [["pem", PEM_QUOTE, SAID_PEM(`«redacted ${PEM_QUOTE.length} chars»`)], ["jwt", JWT_QUOTE, SAID_JWT(`«redacted ${JWT_QUOTE.length} chars»`)]] as const)
+    it(`HB-ROOM-${script} owner-only room, same tool result: the reply quoting 40 characters of it is masked in place, never in clear`, async () => {
       const t = await turn(script, replies(3), true);
       expect(t.ended, t.diag).toBe(true);
-      expect({ read: t.replies[1], stored: t.kept[1] }, t.diag).toEqual({ read: REPLY_WITHHELD, stored: REPLY_WITHHELD });
-      expect(t.read.concat(t.stored).some(m => m.ownerMasked === true), t.diag).toBe(false);
-      expect(t.all).not.toContain(quote); expect(t.log).not.toContain(quote);
+      // RE-PINNED q1026-ownerverb r21 (owner chat verbatim): a room of only the owner's own bot reads as his direct chat: the quote as
+      // written for him, masked in place in the stored strict row (a room with a guest keeps the hold, owner-mask-1023 W-OM3G)
+      expect({ read: t.replies[1], stored: t.kept[1] }, t.diag).toEqual({ read: script === "pem" ? SAID_PEM(quote) : SAID_JWT(quote), stored: said });
+      expect(t.strict).not.toContain(quote); expect(t.log).not.toContain(quote);
     }, 180_000);
 });

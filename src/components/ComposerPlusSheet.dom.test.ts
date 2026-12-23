@@ -8,6 +8,7 @@ import { act, createElement as h } from 'react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, installDOMHarness, mount, press, settle } from '../testing/dom-harness';
 import { activeTrapCount } from '../lib/focus-trap';
+import { setDraftSubject } from "../lib/drafts";
 import { initialState, type Bot } from '../state/store';
 import { Composer } from './Composer';
 import { ComposerPlusMenu } from './ComposerPlusMenu';
@@ -39,7 +40,8 @@ const setViewport = (narrow: boolean) => vi.stubGlobal('matchMedia', (query: str
 beforeAll(() => { restore = installDOMHarness(); });
 afterAll(() => restore());
 beforeEach(() => {
-  fixture.state = { ...initialState, instances: [], bots: [] };
+  setDraftSubject("owner");
+  fixture.state = { ...initialState, config: { profile: { subject: "owner" } }, instances: [], bots: [] };
   fixture.dispatch.mockReset();
   fixture.surface = 'remote';
   fixture.intake.length = 0;

@@ -154,7 +154,7 @@ createRoot(document.getElementById('root')).render(h(React.StrictMode,{},h('main
   h('button',{type:'button','data-testid':'outside'},'Outside'),
   location.search.includes('callers')&&h(CallerProof),
   location.search.includes('workspace')&&h('section',{'data-testid':'workspace-images'},h(ChatMarkdown,{text:${JSON.stringify(workspaceMarkdown)},scope:${JSON.stringify(workspaceScope)}})),
-  location.search.includes('workspace')&&h('section',{'data-testid':'artifact-markdown'},h(InlineArtifactCard,{artifact:${JSON.stringify(markdownArtifact)},busy:false,onDownload:()=>{},onOpenHere:()=>{}})),
+  location.search.includes('workspace')&&h('section',{'data-testid':'artifact-markdown'},h(InlineArtifactCard,{artifact:${JSON.stringify(markdownArtifact)},start:'full',busy:false,onDownload:()=>{},onOpenHere:()=>{}})),
   location.search.includes('workspace')&&h('section',{'data-testid':'pane-markdown',style:{height:600,width:900}},h(WorkspacePaneSurface,{scope:${JSON.stringify(workspaceScope)},pane:workspacePaneReducer(initialWorkspacePaneState,{type:'open',scope:${JSON.stringify(workspaceScope)},relativePath:'note.md',mode:'preview'}),dispatch:()=>{},labelForScope:()=> 'Pane scope',narrow:false})),
   location.search.includes('bad')&&h('section',{'data-testid':'bad-picture'},h(ChatMarkdown,{text:'![Bad picture](outputs/bad.jpg)',scope:${JSON.stringify(workspaceScope)}})),
   location.search.includes('flood')&&h('section',{'data-testid':'flood-pictures'},h(ChatMarkdown,{text:Array.from({length:500},(_,i)=>'![Flood '+i+'](outputs/flood'+i+'.png)').join('\\n\\n'),scope:${JSON.stringify(workspaceScope)}})),

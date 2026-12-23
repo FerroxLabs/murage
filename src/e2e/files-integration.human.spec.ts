@@ -2,9 +2,9 @@ import { test, expect } from "./page-error-guard";
 import { createServer, type ViteDevServer } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "./scoped-tailwind";
-import { spawn, type ChildProcess } from "node:child_process";
+import { enableAgentsMailbox, heldAgents } from "./held-agents.ts";
 import { createHash } from "node:crypto";
-import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openSidebar } from "./fixtures.ts";
@@ -12,10 +12,10 @@ import type { Artifact } from "../../shared/artifacts.ts";
 import { openSidebarPlace, sidebarPlace } from "./sidebar-nav";
 import { withTurnSecrets } from "../../server/testing/fixture-dump.ts";
 
-interface Fixture { info: { url: string; dataDir: string; logPath: string }; fixtureDumpPath: string; child: ChildProcess; close(): Promise<void> }
+interface Fixture { info: { url: string; dataDir: string; logPath: string }; fixtureDumpPath: string; restart(): Promise<void>; close(): Promise<void> }
 type Launcher = (environment: NodeJS.ProcessEnv, signal?: AbortSignal, options?: { instrumentationSource?: string }) => Promise<Fixture>;
-let fixture: Fixture, vite: ViteDevServer, origin: string, headers: Record<string, string>, restartEnv: NodeJS.ProcessEnv;
-let restarted: ChildProcess | undefined, proxy: ChildProcess | undefined, bot: { id: string; threadId: string }, artifact: Artifact, workspace: string;
+let fixture: Fixture, vite: ViteDevServer, origin: string, headers: Record<string, string>;
+let bot: { id: string; threadId: string }, artifact: Artifact, workspace: string;
 const html = "<!doctype html><style>body{font:18px system-ui;padding:24px;color:#173047}</style><h1>Registered task report</h1><p>FILES_INTEGRATED_RESULT: three verified findings.</p>";
 test.describe.configure({ mode: "serial" });
 async function request(path: string, method = "GET", body?: unknown) {
@@ -25,42 +25,40 @@ async function api(path: string, method = "GET", body?: unknown) {
   const response = await request(path, method, body); expect(response.ok, `${method} ${path}: ${response.status}`).toBe(true); return await response.json() as any;
 }
 async function ownerProof() { const proof = await (await fetch(fixture.info.url + "/api/desktop-secret")).json() as { secret: string }; headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret }; }
-async function stop(child?: ChildProcess) {
-  if (!child || child.exitCode !== null || child.signalCode !== null) return;
-  const closed = new Promise<void>(resolve => child.once("close", () => resolve())); child.kill("SIGTERM");
-  const timer = setTimeout(() => child.kill("SIGKILL"), 5000); try { await closed; } finally { clearTimeout(timer); }
-}
 test.beforeAll(async () => {
   const { launchVerificationServer } = await import(new URL("../../scripts/control-murage.ts", import.meta.url).href) as { launchVerificationServer: Launcher };
-  fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `import {writeFileSync} from 'node:fs';import {join} from 'node:path';writeFileSync(join(process.env.MURAGE_DATA_DIR,'files-fixture-environment.json'),JSON.stringify(process.env),{mode:0o600});` });
+  fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: enableAgentsMailbox() });
   try {
-    await ownerProof(); restartEnv = JSON.parse(readFileSync(join(fixture.info.dataDir, "files-fixture-environment.json"), "utf8"));
+    await ownerProof();
+    await api("/api/config", "PATCH", { features: { fileDisplay: "full" } });
     await api("/api/bots", "POST", { name: "Unrelated Files fixture bot" });
     bot = (await api("/api/bots", "POST", { name: "Files proof bot", modelSelection: { instanceId: "verification", model: "sonnet" } })).bot;
     await api(`/api/bots/${bot.id}/messages`, "POST", { text: "__fixture_hold_authority__" });
-    let mount: { command: string; args: string[]; env: Record<string, string> } | undefined;
-    await expect.poll(() => { try { mount = withTurnSecrets(JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8"))).mcpConfig.mcpServers.agents; return Boolean(mount?.env.MURAGE_COMMS_TOKEN); } catch { return false; } }, { timeout: 15_000 }).toBe(true);
-    expect(mount!.env.MURAGE_BOT_ID).toBe(bot.id);
+    let pid = 0, botId: string | undefined;
+    await expect.poll(() => {
+      try {
+        const turn = withTurnSecrets(JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8")));
+        const env = turn.mcpConfig.mcpServers.agents.env;
+        pid = turn.pid;
+        botId = env.MURAGE_BOT_ID;
+        return Boolean(env.MURAGE_COMMS_TOKEN);
+      } catch { return false; }
+    }, { timeout: 15_000 }).toBe(true);
+    expect(botId).toBe(bot.id);
+    const call = heldAgents(fixture.info.dataDir, pid, 15_000);
     // Ask the server which folder this conversation actually resolved to
     // rather than assuming one: a task can own a folder of its own, and a
     // wrong guess here fails as "not found inside this task's workspace".
     workspace = (await api(`/api/artifacts/workspace?botId=${bot.id}&threadId=${bot.threadId}`)).path as string;
     mkdirSync(join(workspace, "reports"), { recursive: true });
     writeFileSync(join(workspace, "reports", "task.html"), html);
-    // Exercise the real mounted MCP proxy with its active, fixture-only claim.
-    // No bearer or environment is printed or passed through command arguments.
-    proxy = spawn(mount!.command, mount!.args, { env: { ...restartEnv, ...mount!.env }, stdio: ["pipe", "pipe", "pipe"] });
-    const replies = new Map<number, any>(); let buffered = "";
-    proxy.stdout!.on("data", chunk => { buffered += String(chunk); for (;;) { const end = buffered.indexOf("\n"); if (end < 0) break; const line = buffered.slice(0, end); buffered = buffered.slice(end + 1); try { const value = JSON.parse(line); if (typeof value.id === "number") replies.set(value.id, value); } catch {} } });
-    proxy.stderr!.resume();
-    const rpc = async (id: number, method: string, params: Record<string, unknown>) => { proxy!.stdin!.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n"); await expect.poll(() => replies.has(id), { timeout: 15_000 }).toBe(true); return replies.get(id); };
-    await rpc(1, "initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "files-fixture", version: "1" } });
-    const saved = await rpc(2, "tools/call", { name: "register_artifact", arguments: { relative_path: "reports/task.html", name: "Registered task report" } });
-    expect(saved.result.isError, JSON.stringify(saved.result)).not.toBe(true); artifact = JSON.parse(saved.result.content[0].text).artifact;
+    const register = () => call("register_artifact", { relative_path: "reports/task.html", name: "Registered task report" });
+    const saved = await register();
+    expect(saved.isError, JSON.stringify(saved)).not.toBe(true);
+    artifact = JSON.parse(saved.content[0].text).artifact;
     expect(artifact.sha256).toBe(createHash("sha256").update(html).digest("hex"));
-    const repeated = await rpc(3, "tools/call", { name: "register_artifact", arguments: { relative_path: "reports/task.html", name: "Registered task report" } });
-    expect(JSON.parse(repeated.result.content[0].text).artifact.id).toBe(artifact.id);
-    await stop(proxy); proxy = undefined;
+    const repeated = await register();
+    expect(JSON.parse(repeated.content[0].text).artifact.id).toBe(artifact.id);
     await api(`/api/bots/${bot.id}/interrupt`, "POST");
     await expect.poll(async () => Boolean((await api("/api/bots?messages=0")).bots.find((item: { id: string }) => item.id === bot.id).busy)).toBe(false);
     const state = (await api("/api/bots")).bots.find((item: { id: string }) => item.id === bot.id);
@@ -72,9 +70,9 @@ test.beforeAll(async () => {
     const root = fileURLToPath(new URL("../../", import.meta.url));
     vite = await createServer({ configFile: false, root, envFile: false, cacheDir: join(fixture.info.dataDir, "files-vite-cache"), resolve: { alias: { "@": join(root, "src") } }, plugins: [react(), tailwindcss()], server: { host: "127.0.0.1", watch: null, hmr: false, proxy: { "/api": { target: fixture.info.url } } } });
     await vite.listen(0); const address = vite.httpServer!.address(); if (!address || typeof address === "string") throw Error("Files integration fixture did not bind"); origin = `http://127.0.0.1:${address.port}`;
-  } catch (error) { await stop(proxy); await vite?.close(); await fixture.close(); throw error; }
+  } catch (error) { await vite?.close(); await fixture.close(); throw error; }
 });
-test.afterAll(async () => { try { await vite?.close(); } finally { await stop(proxy); await stop(restarted); await fixture?.close(); } });
+test.afterAll(async () => { try { await vite?.close(); } finally { await fixture?.close(); } });
 
 test("registered MCP task output appears once in Chat, Inbox and Files with a byte-exact download", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -124,9 +122,7 @@ test("saved copy survives a real fixture restart and task deletion; narrow Files
   const inbox = await api("/api/inbox?view=results"), item = inbox.items.find((item: { link: { artifactId?: string } }) => item.link.artifactId === artifact.id);
   await api("/api/inbox/state", "POST", { id: item.id, version: item.version, read: true });
   writeFileSync(join(workspace, "reports", "task.html"), "changed original after saved report");
-  await stop(fixture.child);
-  const log = openSync(fixture.info.logPath, "a");
-  restarted = spawn(fixture.child.spawnargs[0], fixture.child.spawnargs.slice(1), { env: restartEnv, stdio: ["ignore", log, log] }); closeSync(log);
+  await fixture.restart();
   await expect.poll(async () => { try { return (await fetch(fixture.info.url + "/api/health", { signal: AbortSignal.timeout(1000) })).status; } catch { return 0; } }, { timeout: 20_000 }).toBe(200);
   await ownerProof();
   expect((await api(`/api/artifacts/${artifact.id}`)).artifact.sourceState).toBe("changed");

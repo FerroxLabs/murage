@@ -6,7 +6,7 @@ import { openFixtureApproval } from './testing/approval-card.ts';
 // before it is complete, the start-up note is up for every blocking step, and the conversion of root sets reads no set into memory.
 import { mkdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { beforeEach, expect, it } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { DATA_DIR } from "./config.ts";
 import { closeDatabase, database, finishBackgroundUpgradeWorkNow, setUpgradeReporterForTest } from "./database.ts";
 import { newestPageSpan, openRequestCards, pendingBrowserCheckRows, updateMessage } from "./message-db.ts";
@@ -14,8 +14,6 @@ import { BROWSER_CHECKING_REASON, browserUnavailableActivityName } from "../shar
 import { indexBrowserCheckChunk, PENDING_BROWSER_CHECK_WHERE } from "./message-tables.ts";
 import { readIndexState } from "./transcript-backfill.ts";
 import { memoryUpgradeReporter } from "./memory/upgrade-status.ts";
-import { messageSearchIndexReady } from "./message-search-index.ts";
-import { waitSearchFixture } from "./testing/message-search-fixture.ts";
 import { searchMessagesWithMeta } from "./message-db.ts";
 import { compactRootSetsStep, lineageStorageStatus } from "./memory/root-set-compaction.ts";
 import { rootSetMembers } from "./memory/schema.ts";
@@ -81,16 +79,10 @@ it("S5: the search tail stays off the opening thread and the checkpoint stays un
   expect(events).toContain("blocking:committing");
   expect(events.lastIndexOf("done")).toBeGreaterThan(events.lastIndexOf("blocking:committing"));
   expect(events.lastIndexOf("done")).toBeGreaterThan(Math.max(...events.map((event, at) => event.startsWith("blocking:") ? at : -1)));
-  // 5d5a791f19 moved the tail to a separate worker. The synchronous open
-  // cannot service its ready event or run any FTS fill on messages.db.
-  expect(messageSearchIndexReady(db)).toBe(false);
-  expect(db.prepare("SELECT name FROM sqlite_schema WHERE name = 'messages_fts'").all()).toEqual([]);
-  // The legacy table may remain inert under a retired name (reviewed D2).
-  expect(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='messages_fts_retired'").get()).toBeTruthy();
-  await waitSearchFixture(db);
-  expect(messageSearchIndexReady(db)).toBe(true);
+  // 1.0.25: no index is filled. Search reads messages.db at once, and the inherited index is erased by the one-time removal
+  // (search-removal.ts), never trusted again.
   expect(searchMessagesWithMeta("late words", 40, "t0", { owner: true }).hits.map(hit => hit.messageId)).toContain("tail1");
-  expect(db.prepare("SELECT name FROM sqlite_schema WHERE name = 'messages_fts'").all()).toEqual([]);
+  await vi.waitFor(() => expect(db.prepare("SELECT name FROM sqlite_schema WHERE name GLOB 'messages_fts*'").all()).toEqual([]), { timeout: 30_000, interval: 20 });
 });
 
 it("S7: converting a large set reads none of its rows into memory, keeps its content, and a step spends at most its budget between sets", () => {

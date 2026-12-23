@@ -17,6 +17,8 @@ import type { AgentPlanEntry } from "../shared/agent-plan.ts";
 import type { EngineCommand } from "../shared/engine-commands.ts";
 
 export type DriverKind = string;
+/** The Claude engine's driver kind, the word every turn, instance and event carries (never the short "claude"). */
+export const CLAUDE_DRIVER_KIND = "claudeAgent";
 export type InstanceId = string;
 export type ThreadId = string;
 export type TurnId = string;
@@ -101,7 +103,7 @@ export interface RuntimeEventBase {
 /** One sub agent or background task of a running turn, in a shape no engine
  * owns. Times are epoch milliseconds. `toolCount` is the tool calls the task
  * has made so far (0 when the engine does not say). */
-export type SubtaskStatus = "started" | "running" | "done" | "failed";
+export type SubtaskStatus = "started" | "running" | "done" | "failed" | "stopped";
 export interface Subtask {
   id: string;
   label: string;
@@ -123,12 +125,15 @@ export type RuntimeEvent = RuntimeEventBase &
   (
     | { type: "turn.diagnostic"; category: "authentication" | "rate_limit" | "unavailable" | "tool_count"; quietMs: number }
     | { type: "session.started"; replayPending?: boolean; sessionId: string | null; model?: string | null;
+        /** The driver opened a replacement for the stored session and sent the replay to it. */
+        replacedWithReplay?: boolean;
         /** The driver's session contract this session was made under (ProviderInstance.sessionContract). */
         sessionContract?: number }
-    /** A sub agent or background task started, progressed or ended. `subtasks`
-     * is the whole list for the turn after this change, so a client that joins
-     * late renders from the latest event alone. Owner-only on every stream. */
-    | { type: "turn.subtask"; subtask: Subtask; subtasks: Subtask[] }
+    /** A helper snapshot replaces the whole list, including when empty.
+     * A native removal is recorded only on the snapshot's changed row. */
+    | { type: "turn.subtask"; subtasks: Subtask[]; subtask: Subtask | (Omit<Subtask, "status"> & { status: "removed" }) }
+    /** A change without a snapshot patches one row. Owner-only on every stream. */
+    | { type: "turn.subtask"; subtasks?: never; subtask: Subtask }
     | { type: "session.exited"; reason?: string }
     | { type: "turn.started" }
     | {
@@ -152,6 +157,8 @@ export type RuntimeEvent = RuntimeEventBase &
         charge?: number | null;
         /** CHARGE-UNKNOWN-1018: `charge` sums only the steps that reported one (another step reported none): a lower bound. */
         chargePartial?: boolean;
+        /** Execution-only proof bound to this turn's one failed Fuigo prompt. */
+        fuigoBusy?: { errorEventId: string; status: 503; dueAtMs: number; monotonicDueMs: number };
         denials?: string[];
         /** THIS turn's token total, as the provider reports it at the end.
          * The one figure the harness accumulates — thread.token-usage.updated
@@ -182,7 +189,9 @@ export type RuntimeEvent = RuntimeEventBase &
         /** Canonical tool kind and identity, separate from display text. */
         toolKind?: string; toolIdentity?: { namespace?: string; name?: string; kind?: string };
         /** NOLIMITS 1.0.19 A3 (server-side): the call's key (Claude tool + sorted input, Codex item id), matched by its ask */
-        callKey?: string; lateFrame?: boolean }
+        callKey?: string; lateFrame?: boolean;
+        /** askcardpay3 (server-side): the engine's own id of the call (Claude tool_use id, Codex item id, ACP toolCallId) */
+        callId?: string }
     | { type: "item.started"; itemType: "reasoning"; title?: string; summary?: string; input?: unknown; toolKind?: string; toolIdentity?: { namespace?: string; name?: string; kind?: string } }
     | { type: "item.updated"; itemType: "tool" | "reasoning"; tokens?: number | null }
     /** `detail` is why the tool failed, as the engine reported it. It reaches
@@ -216,6 +225,8 @@ export type RuntimeEvent = RuntimeEventBase &
     /** A steer the driver reported "uncertain" was taken into the turn after
      * all (Fuigo echoed it late). Names the steer by the id the server sent with it. */
     | { type: "steer.confirmed"; interjectionId: string }
+    /** 7A-DF D2: steers written into a turn that ended before the engine could have read them (never re-sent). */
+    | { type: "steer.unread"; interjectionIds: string[] }
     /** QW Q3 (173): the engine asked the owner and kept working (Codex request_user_input_async). No adapter ask is
      * open: the server shows the answer-as-send question card, and the answer is the owner's next message. */
     | { type: "question.async"; questions: QuestionSpec[] }
@@ -316,6 +327,9 @@ export type RuntimeEvent = RuntimeEventBase &
          *  `callKeyAmbiguous`: two started items of this turn share it, so the ask is judged on its marked turn */
         callKey?: string;
         callKeyAmbiguous?: boolean;
+        /** askcardpay3 (server-side): the engine's own id of the asked call (Claude tool_use_id through the permission proxy,
+         *  Codex item id, ACP toolCallId); only an ask with one can read its own call's mark clean */
+        callId?: string;
         /** Additive (1.0.4, F1): the driver runs this command's text under
          * PowerShell (`powershell.exe -Command`, Codex and ACP on Windows),
          * so the gates read it as PowerShell whatever it starts with. */
@@ -376,7 +390,7 @@ export type RuntimeEvent = RuntimeEventBase &
     | { type: "turn.served-model"; routed: string; requested: string }
     // `setup: true` marks a failure the user fixes by installing or
     // configuring something, not by retrying — the UI offers setup instead.
-    | { type: "runtime.error"; message: string; details?: string; setup?: boolean; authRequired?: boolean; /** the installed Claude Code is too old for the model */ claudeUpdate?: boolean; errorKind?: string; /** the engine's own upper-case error code (OpenCode's QUOTA_EXCEEDED), read from the RPC error, never from text */ engineCode?: string; /** Flux's refusal code (server/flux-refusal.ts), read from the raw error before its text is sanitised */ gatewayCode?: string; fluxDecision?: import("../shared/flux-busyloop.ts").Decision; /** HTTP status retained before ACP display sanitisation. */ httpStatus?: number; /** FLUX-BURN-COPY-1018: when Flux's hourly spend gate lifts (epoch ms), only from the retry_after its body carried */ gatewayResetsAt?: number; /** a reset time the engine reported as data (epoch ms), for limit detection */ limitResetsAt?: number; /** A device-side setup failure the chat words from its code (a bot's engine folder); localFailureEngine names the engine. */ localFailure?: LocalSetupFailure; localFailureEngine?: string; providerError?: ProviderErrorInfo; diagnostic?: RuntimeErrorDiagnostic }
+    | { type: "runtime.error"; message: string; details?: string; setup?: boolean; authRequired?: boolean; /** the installed Claude Code is too old for the model */ claudeUpdate?: boolean; errorKind?: string; /** the engine's own upper-case error code (OpenCode's QUOTA_EXCEEDED), read from the RPC error, never from text */ engineCode?: string; /** Flux's refusal code (server/flux-refusal.ts), read from the raw error before its text is sanitised */ gatewayCode?: string; fluxDecision?: import("../shared/flux-busyloop.ts").Decision; /** HTTP status retained before ACP display sanitisation. */ httpStatus?: number; /** FLUX-BURN-COPY-1018: when Flux's hourly spend gate lifts (epoch ms), only from the retry_after its body carried */ gatewayResetsAt?: number; /** a reset time the engine reported as data (epoch ms), for limit detection */ limitResetsAt?: number; /** Flux's own wait in seconds as its wire stated it (flux-busyloop-readers.ts explicitFluxWait) */ fluxWaitSeconds?: number; /** A device-side setup failure the chat words from its code (a bot's engine folder); localFailureEngine names the engine. */ localFailure?: LocalSetupFailure; localFailureEngine?: string; providerError?: ProviderErrorInfo; diagnostic?: RuntimeErrorDiagnostic }
   );
 
 export type RuntimeEventListener = (event: RuntimeEvent, source?: SourceContext) => void;
@@ -423,6 +437,8 @@ export type PrewarmFence = (cursor: string | null) => void;
 export interface SendTurnInput {
   /** Server-owned readiness of this ordinary conversation dispatch. */
   recall?: import('./memory/recall-readiness.ts').RecallMode;
+  /** Server-only: what the dispatch log says recall did (recall-readiness.ts recallLogLabel); removed before the adapter receives it. */
+  recallLog?: string;
   /** Server-only comparison facts, removed before the adapter receives the request. */
   recallPrepared?: import('./memory/recall-readiness.ts').RecallPrepared;
   /** Immutable admission identity and exact lease, propagated through relaunches.
@@ -439,6 +455,8 @@ export interface SendTurnInput {
   /** Routine, scheduled or memory work: not user activity. The warm pool
    * releases this turn's engine as soon as it finishes and never keeps it as a spare. */
   background?: boolean;
+  /** A delegated dispatch requires its admitted agents mount before the ACP prompt. */
+  requiresAgentsMount?: true;
   /** Driver-internal: this is an intent warm (prewarm), not a turn. The engine is
    * started and parked idle; nothing is sent, no turn events are emitted. */
   prewarm?: boolean;
@@ -451,7 +469,7 @@ export interface SendTurnInput {
    * text names (the stable memory label when F4b normalizes it); `body` carries
    * the concrete per-turn mounts used for the message text and the per-turn
    * binding line that rides in front of it. */
-  onToolSurface?: (surface: import("./murage-tool-surface.ts").McpToolSurface, mounts: import("./murage-tool-surface.ts").MurageToolMounts, body?: { mounts: import("./murage-tool-surface.ts").MurageToolMounts; binding: string; askRules?: string }) => void;
+  onToolSurface?: (surface: import("./murage-tool-surface.ts").McpToolSurface, mounts: import("./murage-tool-surface.ts").MurageToolMounts, body?: { mounts: import("./murage-tool-surface.ts").MurageToolMounts; binding: string; askRules?: string; missing?: string }) => void;
   /** Validate setup before spawning a process that must await readiness before its prompt write.
    * Releases no prompt and authorizes no later write: beforeSubmit still runs at that write. */
   beforePrepare?: () => void;
@@ -465,6 +483,9 @@ export interface SendTurnInput {
    * turn failed without writing. Only a verified unwritten attempt may be rebuilt;
    * a prior released or unknown submission must not be replayed automatically. */
   beforeSubmit?: () => void | number;
+  /** Execution-only comparison from the effective Fuigo prompt setup. */
+  fuigoBusyContext?: (digest: string | undefined, credential: string | undefined, retiredMount: boolean) => void;
+  fuigoBusyDispatchKey?: (credential: string | undefined) => void;
   /** Run the synchronous beforeSubmit checks during process preparation, without
    * releasing a prompt. The driver must call beforeSubmit again at the actual
    * write. Only the server's submission boundary supplies this scope. */
@@ -500,9 +521,18 @@ export interface SendTurnInput {
    * engine process warm across turns keys reuse on it, so a process is never
    * shared between bots or between the owner and any other audience. */
   warmIdentity?: { botId: string; audience: "owner" | "non-owner"; decidedOwner?: boolean; humanPrincipal?: string };
+  /** The owner's own automation, but the words came from outside (a webhook payload): see drivers/outsider-turn.ts. */
+  outsideWords?: true;
+  /** What the owner wrote for this turn, as it stands in `text`. Everything else in `text` may quote somebody else (drivers/outsider-turn.ts). */
+  ownWords?: readonly string[];
+  /** The bot's name, for a refusal line that names it. Set on a turn that is not the owner's. */
+  botName?: string;
   /** The thread holds a bank, card or id number (flux-capture-hold.ts), or this turn's text does: Flux Memory capture off, inject on.
    * Set by the server where the turn is sent (index.ts sendProjectUsageTurn). */
   fluxCaptureHold?: boolean;
+  /** The Flux spaces this owner turn reads back (the bot's capture space), stamped where the turn is sent (index.ts sendProjectUsageTurn)
+   * only for a driver that declares `fluxEnvelope`, so Flux returns the one memory block. Absent = no read header. */
+  fluxReadSpaces?: string[];
   /** What this turn is for, on the x-flux-feature usage tag of its Flux requests (flux-usage-tags.ts). Stamped by the server where
    * the turn is dispatched; absent = "chat", or "other" for background work. */
   usageFeature?: import("./flux-usage-tags.ts").FluxFeature;
@@ -516,6 +546,9 @@ export interface SendTurnInput {
   fuigoResume?: import("./drivers/acp/fuigo-policy.ts").FuigoResumeContext;
   /** Native ACP thinking choice, scoped to the selected model. */
   variant?: string;
+  /** ACP-EFFORT r9 W7: the live, store-backed record of what Murage ever sent to each engine session (never a snapshot). With none, the driver
+   * keeps a per-process map; after a restart it is empty, and a missing key reads as touched. */
+  effortTouch?: { get(sessionId: string): "clean" | "pending" | "set" | undefined; set(sessionId: string, state: "clean" | "pending" | "set"): boolean };
   resumeCursor?: unknown;
   /** Start without the previous native context, including a retained idle
    * process. Takes precedence over resumeCursor. Set whenever the harness
@@ -524,6 +557,9 @@ export interface SendTurnInput {
    * in `text`/`transcript`, and replaying it on top of the old context would
    * hand the engine both branches (upstream #1562). */
   sessionReset?: boolean;
+  /** H104 (1): this chat's memory was revoked, rebuilt or turned off, or its audience moved: its memory server name is replaced.
+   *  Not set by a turn that only has no cursor (sessionReset is): that name stays the same (acp/fuigo-memory-permission.ts). */
+  memoryAliasReset?: boolean;
   /** The thread is sealed (thread recall): this turn is cold by design. Read by the reuse gauge only. */
   sealed?: boolean;
   replayMetadata?: string;
@@ -531,6 +567,9 @@ export interface SendTurnInput {
   ownerMessageId?: string;
   /** The adapter reached its actual submission write. */
   onEngineWrite?: () => void;
+  /** H76-FORGET: a driver that sends the whole conversation again at every round (openai-chat) calls this synchronously before each round's
+   *  write, ahead of beforeSubmit; it throws to refuse that round. Unlike beforeSubmit's memory checks it keeps asking after onEngineWrite. */
+  beforeRound?: () => void;
   transcript?: Array<{ id?: string; role: "user" | "assistant"; text: string;
     /** Run header (turn-context.ts runHeaders): on the first reply of a run written on an engine, the line saying so. */
     header?: string }>;
@@ -544,6 +583,9 @@ export interface SendTurnInput {
   engineCommand?: { name: string; args: string };
   /** Thread recall (r6 rule 22): this turn reaches the thread tools through its memory mount, so renderMurageTurn says so once in the turn text. */
   threadRecall?: boolean;
+  /** q1024-chatrecall: the replay this turn carries leaves earlier lines of this chat out (turn-context.ts omittedNotice), so with
+   * threadRecall renderMurageTurn tells the bot they are saved and how to find them. */
+  earlierLines?: boolean;
   /** Per-bot integrations the driver may hand to the agent as tools. */
   integrations?: {
     memory?: { command: string; args: string[]; env: Record<string, string> };
@@ -615,12 +657,26 @@ export interface SendTurnInput {
    * `sources` names anything the folder would contribute. */
   folderTrust?: FolderTrustTurnInput;
   /** Server-owned provenance, never serialized or supplied by a tool/client. */
+  /** D5 (1.0.25): the driver's one write of a lasting folder-trust record, for an owner's Automatic turn's process-only grant on an unpicked folder. */
+  rememberFolderTrustOnce?: (key: string, folder: string) => void;
   folderTrustAuthorityNow?: () => import('./drivers/acp/fuigo-trust-reply.ts').FolderTrustAuthority | null;
   /** A Full access approve-setup grant took effect for this turn (R5). The core
    * calls it where the grant lands: at the turn's start on generation 1, and on
    * generation 2 only once the seed holding the policy folder is written. Keeps
    * the activity line and decision log honest about what happened. */
   onFolderPolicyApplied?: () => void;
+  /** C02 (MAIN-RULING :20903): the server's own folder-trust gate builder for this turn, the one the first gate came from
+   * (full-access wrap included). The driver calls it at most once, for the one retry after the saved-folder store moved between
+   * setup and start; absent or an undefined answer = the change is reported as before. */
+  folderTrustRebuild?: () => Promise<{ folderTrust: FolderTrustTurnInput | undefined; onFolderPolicyApplied?: () => void } | undefined>;
+  /** C02 post-spawn (MAIN-RULING :20986): set by the server only on a turn's first attempt. The driver calls it once when the folder
+   * settings moved after the engine started but before any prompt byte was written; the server then sets the turn up once more on a
+   * gate its own builder rebuilds (setupRetried), instead of the owner's "send again". Absent = the change is reported as before. */
+  refuseUnwritten?: (refusal: Error) => void;
+  /** A delegated Fuigo turn may try session setup once more before the first prompt. */
+  retrySessionSetup?: true;
+  /** This send is already the turn's one automatic re-preparation (the server's setupRetried): the driver takes no retry of its own. */
+  retried?: true;
   /** The bot is on Murage's Full access, which still stops before deleting
    * outside its folder, paying and messaging someone new (server/stop-line.ts).
    * The engine must send its permission asks to Murage for that to hold, so a
@@ -640,19 +696,36 @@ export interface SendTurnInput {
    * every other instance mode. Full access and No limits use stopLine above.
    * Engines without a permission setting have nothing to override. */
   routeAsks?: true;
+  /** Native tool names this turn must not offer (Claude's WebSearch when search is off app-wide or for the bot; server/settings/tools-off.ts claudeSearchDeny). Applies at every permission level, No limits included. */
+  nativeDeny?: readonly string[];
   /** The bot is at Ask for this turn (a routine run's effective level included); sent with routeAsks. An engine
    * that cannot ask before every change (Cursor, OpenClaw, Antigravity) runs read-only on this turn: it may read
    * and plan, and every file change or command is refused before it runs (server/drivers/ask-stop.ts). Engines
    * that ask for every change ignore it. */
   askLevel?: true;
+  /** The turn's project is at "Ask before every change" (project work_profile 'ask', design r4 5.4, MAIN-RULING :19822 (11)): every file
+   * change asks, whatever the engine's own mode. Claude runs this turn in its asking mode ("default") with no in-folder shortcut. */
+  askEveryChange?: true;
+  /** The turn works in its project's folder and the project grant (index.ts projectWorkApproval: desktop trust and the pin) answers for that folder,
+   * not the in-folder rule: the project lists a source folder, or its pinned folder was forgotten or replaced (q1026-projtrust, :20993 narrowed).
+   * Claude runs this turn in its asking mode ("default") with no in-folder shortcut, so the grant sees every change in the folder. */
+  projectFolderGrant?: true;
   /** Server-owned live level reader. Never serialized to an engine or accepted from tool input. */
   permissionNow?: () => Pick<SendTurnInput, "routeAsks" | "stopLine" | "askLevel" | "noLimits">;
+  /** Binds the driver's additional Forget restriction to this generation's authenticated memory route. */
+  bindMemoryForgetGuard?: (guard: (() => boolean) | undefined) => void;
+  /** Server-owned (MAIN-RULING n4:21286 (2)): releases this turn's browser claim at once and answers true only when its lifecycle
+   *  release and headless close both finished without error. A mounted engine that served a browser parks only with this hook. */
+  releaseBrowserClaim?: () => Promise<boolean>;
   /* Cards carry no deadline (Sean 10-26, 10-29, LONGWORK H4): a card waits until the owner answers it or the turn stops,
    * on every engine. The one exception is this flag, set only by the registry decorator (harness/ask-note-adapter.ts)
    * on a turn nobody is at, a routine run or an unattended turn. There a question still ends with the 30 minute note:
    * an open run holds back its routine's next occurrences, so one unanswered question would stop the routine (House
    * Rule 8), and a question, unlike an approval, can be gone past. Permission cards never take the note. */
   unattendedAskNote?: true;
+  /** The owner's own turn (harness/power-owner-adapter.ts, the registry decorator alone): the power block does not wrap it
+   *  (OVERREACH #5). Absent on a guest or unattended turn and whenever the turn is not known to be the owner's, which are wrapped. */
+  hostPowerOwnerTurn?: true;
   /** The Chief's hidden New project proposal turn (lane N/N2): it answers
    * with a proposal block in its reply; where the turn mounts the agents
    * server, project_propose is the one Murage tool it may use. A driver that
@@ -660,6 +733,11 @@ export interface SendTurnInput {
    * tool, reads included; Codex runs with no shell tool, no web search, no
    * ChatGPT apps and a read-only sandbox. Sent together with `stopLine`. */
   proposalOnly?: true;
+  /** A group chat member's turn (server/index.ts runGroupMemberTurnDispatch). Murage keeps the room's history, so an engine
+   *  that lists its own sessions (Codex) opens this turn's thread ephemeral: the owner's own history stays free of room chats. */
+  roomMember?: true;
+  /** The same fenced room prompt with already-restored transcript lines removed. Use only after opening the exact retained session. */
+  roomResumeText?: string;
   /** The bot is draft-only (server/draft-only.ts): it writes drafts for the owner and has no route that sends. Only a
    *  qualifying engine mode ever receives it (draftOnlyQualifies, enforced by harness/draft-only-adapter.ts on every engine
    *  call): Claude, launched with `--tools ""`, only Murage's connected-app relay, no broker, hooks off and an empty private
@@ -673,6 +751,8 @@ export interface FolderTrustTurnInput {
   /** Revision-bound saved records; production turn work never enumerates them. */
   snapshot?: import('./folder-trust-index.ts').FolderTrustSnapshot;
   sourceNow?: () => { revision: string; storeRevision?: string; readable: boolean; declined: boolean; seedComplete: boolean; picked: boolean };
+  /** One fresh off-thread stat of the engine's trust file; an automatic grant awaits it so `sourceNow` sees the file as it is now. */
+  sourceRefresh?: () => Promise<void>;
   upstreamReadable?: boolean;
   upstreamDeclined?: true;
   seedComplete?: boolean;
@@ -706,6 +786,11 @@ export interface FolderTrustTurnInput {
    * Only ever set for a native-login turn; a provider-routed turn runs
    * under a per-turn temporary home that trusts nothing. */
   upstreamTrusted?: true;
+  /** H261 D5 B1: the owner forgot this folder's Trust and has not trusted it again on a card. Never set with `upstreamTrusted` or a
+   * pick; the driver starts the engine on a private home without the owner's trust file (core.ts launch). */
+  forgotten?: true;
+  /** The same lookup read again at each physical start (core.ts spawnFresh, B4b): a gate built before a Forget is refused. */
+  forgottenNow?: () => boolean;
 }
 
 export interface TurnStartResult {
@@ -810,6 +895,8 @@ export interface ProviderAdapter<Delivery extends RequestOutcome | RequestDelive
      * the driver cannot set effort, so the app never offers the control —
      * same rule as computerMcp: never show a knob the driver cannot turn. */
     effortLevels?: readonly EffortLevel[];
+    /** "model": the engine picks effort per model on the live session (ACP model variants), so the engine-wide effort field never gates a turn. */
+    effortMode?: "model";
     /** True when the driver keeps a live session across turns and can take
      * a user message MID-TURN (delivered before the model's next call —
      * "steer"). The composer stays open during a turn on such an engine;
@@ -823,6 +910,10 @@ export interface ProviderAdapter<Delivery extends RequestOutcome | RequestDelive
      * MCP servers from config). Same rule as composioMcp: an entry in the
      * config says the servers exist, not that this engine can reach them. */
     customMcp?: boolean;
+    /** GH22: how long the engine itself waits for a handed MCP server to start before it runs the turn without it
+     * (Fuigo 1.0.48: 30 s, its gate reason `timeout-30s`). Murage's wrapper around the owner's command servers keeps no start
+     * window of its own (KILLLIST-1025 L2): this bound decides. */
+    mcpStartTimeoutMs?: number;
     /** True when the engine gates a folder's repo-local sources (AGENTS.md,
      * .mcp.json, skills, hooks) behind a per-folder trust decision that the
      * driver takes from `SendTurnInput.folderTrust` (Fuigo 1.0.13). The
@@ -893,6 +984,8 @@ export interface ProviderAdapter<Delivery extends RequestOutcome | RequestDelive
    * sessions. Resolves after retirement; callers must omit stale resume cursors.
    * Unlike interruptTurn, this must prevent implicit reuse on the next turn. */
   resetSession?(threadId: ThreadId, why?: { route: string }): Promise<void>;
+  /** After an id-less stop, prove this thread has no open driver work or owned processes. */
+  closeThread?(threadId: ThreadId): Promise<boolean>;
   /** Close every pooled or retained IDLE engine process this adapter holds and keep it from starting a warm one (a prewarm, a
    * process parked after a turn) until the returned release is called. Running turns are never touched. Used while Murage removes
    * a deleted conversation from the engine's own files (conversation-deletion.ts), so no process of ours writes to them then.
@@ -990,8 +1083,17 @@ export interface EngineInstall {
   docsUrl?: string;
   /** Interactive sign-in run after installing, when install isn't enough. */
   signInCommand?: string;
-  /** `command` needs npm on PATH, so the UI can say so when Node is absent. */
+  /** The npm commands in this descriptor require Node.js and npm on the host. */
   needsNode?: boolean;
+  nodeMinimum?: string;
+  /** A compatibility range when a minimum alone does not describe supported releases. */
+  nodeRange?: string;
+  /** Read on the server for the selected platform's npm command. */
+  nodeRuntime?: {
+    nodeVersion: string | null;
+    npmVersion: string | null;
+    nodeProblem: "missing" | "too-old" | "unsupported" | null;
+  };
   /** Murage installs this engine itself from the vendor's native build (engine-native-install.ts). */
   native?: boolean;
 }
@@ -1170,7 +1272,7 @@ export type AudienceRuntimeVariant = Readonly<{
 }> & (
   | { type: 'turn.diagnostic'; category?: string; quietMs?: number }
   | { type: 'session.started'; model?: string; sessionId?: string; replayPending?: boolean; sessionContract?: number }
-  | { type: 'turn.subtask'; subtasks: readonly Readonly<{ id: string; label: string; status?: string; startedAt?: number; endedAt?: number; toolCount?: number }>[] }
+  | { type: 'turn.subtask'; subtaskChange?: true; subtasks: readonly Readonly<{ id: string; label: string; status?: string; startedAt?: number; endedAt?: number; toolCount?: number }>[] }
   | { type: 'session.exited'; reason?: string }
   | { type: 'turn.started' }
   | { type: 'turn.retrying'; reason?: string; attempt?: number; delayMs?: number; maxAttempts?: number }

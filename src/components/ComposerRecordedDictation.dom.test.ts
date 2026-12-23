@@ -10,6 +10,7 @@ import { resetDictationForTests } from '../lib/dictation-session';
 import { createServer, type Server } from 'node:http';
 import { createVoiceBudget, handleTranscribeRoute } from '../../server/voice/transcribe-route';
 import { CLEANUP_NOTICE, CLEANUP_NOTICE_KEY, CLEANUP_PREF_KEY, markCleanupNoticeShown } from '../lib/dictation-cleanup';
+import { setDraftSubject } from "../lib/drafts";
 import { initialState, type Bot } from '../state/store';
 import { Composer } from './Composer';
 import { MIN_CLIP_BYTES } from './PushToTalk';
@@ -106,7 +107,8 @@ beforeEach(() => {
   localStorage.setItem(CLEANUP_PREF_KEY, 'on');
   urls.length = 0;
   modelCleanup.mockClear();
-  fixture.state = { ...initialState, config: { flux: { configured: true } }, instances: [], bots: [] };
+  setDraftSubject("owner");
+  fixture.state = { ...initialState, config: { profile: { subject: "owner" }, flux: { configured: true } }, instances: [], bots: [] };
   fixture.dispatch.mockReset();
   current = { id: `recorded-${++sequence}`, name: 'Fixture', threadId: 'thread', busy: false, messages: [], modelSelection: { instanceId: 'inst1' } } as unknown as Bot;
   vi.stubGlobal('MediaRecorder', Recorder);

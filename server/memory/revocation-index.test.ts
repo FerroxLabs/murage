@@ -207,7 +207,7 @@ it("after a whole forget or a one-record delete, the 1.0.1 scans find nothing le
   }
 });
 
-it("the index holds every live receipt's citations and nothing for revoked or deleted ones; a lost row fails validation", () => {
+it("the index holds every receipt's citations, revoked ones too (v16), and nothing for deleted ones; a lost row fails validation", () => {
   const db = open();
   db.prepare("INSERT INTO memory_disclosures(bundle_id,thread_id,driver_instance,record_versions,source_versions,policy_revision,deletion_epoch,token_count,state,created_at) VALUES('a','t','d',?,?,0,0,0,'prepared',0)")
     .run(JSON.stringify([{ id: "r1", version: 2 }, { id: "r2", version: 1 }]), JSON.stringify([{ id: "s1", revision: 3 }]));
@@ -219,8 +219,9 @@ it("the index holds every live receipt's citations and nothing for revoked or de
   expect(refs()).toHaveLength(3);
   db.exec(`UPDATE memory_disclosures SET record_versions='[{"id":"r9","version":1}]'`);
   expect(refs().map(row => row.ref_id)).toEqual(["r9", "s1"]);
+  // v16 (MAIN-RULING :33312 OPTION A): a revoked receipt keeps its rows (the state-only flip writes none), so a Forget finds it by index
   db.exec("UPDATE memory_disclosures SET state='revoked'");
-  expect(refs()).toEqual([]);
+  expect(refs().map(row => row.ref_id)).toEqual(["r9", "s1"]);
   db.exec("UPDATE memory_disclosures SET state='prepared'");
   expect(refs()).toHaveLength(2);
   validateMemorySchema(db);

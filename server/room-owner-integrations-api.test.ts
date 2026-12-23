@@ -143,9 +143,10 @@ posixOnly("the owner's integrations in a room turn", () => {
     expect(await roomTurnServers("owner asks for the browser again", true)).toContain("browser");
   }, 120000);
 
-  it("still mounts the room's own tools for words nobody proved", async () => {
-    // Nothing is taken from the turn that is not the owner's: the room's
-    // agents tools (asks and hand-offs) stay.
-    expect(await roomTurnServers("unproven caller asks a teammate", false)).toContain("agents");
+  it("mounts no agents tools for words nobody proved, and the owner's words keep them", async () => {
+    // MAIN-RULING :32646 (row 2, q1026-ownerdoors 12ab0ce6c0): a turn words nobody proved started keeps no right to
+    // message other bots, in a room as in a direct chat, so the room's agents tools (asks and hand-offs) are not mounted.
+    expect(await roomTurnServers("unproven caller asks a teammate", false)).not.toContain("agents");
+    expect(await roomTurnServers("owner asks a teammate", true)).toContain("agents");
   }, 60000);
 });

@@ -41,7 +41,7 @@ it("fails the build on a hash mismatch and keeps nothing bad in the cache", asyn
 
 it("fails the build on a size mismatch and on an HTTP error", async () => {
   await expect(stageMemoryModel({ manifest, target: "linux-x64", outDirectory: temp(), cacheRoot: temp(), fetchImpl: serve({ "onnx/model_quantized.onnx": "short" }) })).rejects.toThrow(/bytes/);
-  await expect(stageMemoryModel({ manifest, target: "linux-x64", outDirectory: temp(), cacheRoot: temp(), fetchImpl: vi.fn(async () => ({ ok: false, status: 503 })) })).rejects.toThrow(/HTTP 503/);
+  await expect(stageMemoryModel({ manifest, target: "linux-x64", outDirectory: temp(), cacheRoot: temp(), fetchImpl: vi.fn(async () => ({ ok: false, status: 503 })), sleep: async () => {} })).rejects.toThrow(/HTTP 503/);
 });
 
 it("re-downloads a poisoned cache entry", async () => {
