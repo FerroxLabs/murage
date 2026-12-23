@@ -1,5 +1,6 @@
 import { recordImpliedSql } from "./deny-rule.ts";
 import { RecallWorkBudget } from './recall-view-index.ts';
+import { MemoryPinProjectionPending } from "./recall-recovery.ts";
 import type { RecallViewHandle } from './recall-view.ts';
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
@@ -27,6 +28,7 @@ import { assertMemoryAccess, identityRecordReadable, type MemoryAccess } from ".
 import { checkpointLinesOnWithheldMessage, derivationAncestryCurrent, recordRestsOnWithheldMessage, type LineageAllowance } from "./replay-lineage.ts";
 import { DENIED_RECORD_SCOPE, DENIED_SOURCE } from "./deny.ts";
 import { checkpointMarksExplained, memoryLookup } from "./deny-read.ts";
+import { holdsForgottenWords, sourcesOfForgotten } from "./forget-siblings.ts";
 import { AUDIENCE_COALESCED, memoryRefKey, OWNER_TURN_READER, type LineageReader, type MemoryRef } from "./lineage-types.ts";
 import { ownerDirectChat, readerWithheldMessage } from "./disclosures.ts";
 import { redactSecretsInText } from "../redact.ts";
@@ -76,6 +78,23 @@ export function withReaderRule<T extends { allowance: LineageAllowance; withheld
   return rule ? { ...options, withheldMessage: rule } : options;
 }
 
+/** q1024-memsearch-fable2: which of `refs` have their OWN write-time verdict withheld for this reader. It is the refusal readRecord reaches at
+ * writetimeRecordRefusal for a read without checkpoint lines (the same memoryLookup, the same reader, the record's own ref with its scope), asked
+ * once for a batch, so a search that must pass thousands of withheld records to reach its readable ones does not pay a whole read for each.
+ * A verdict still "checking" is not in the set: the full read decides it (the limit error), as before. Never wider: every ref it leaves is
+ * still read by readableMemoryRecord before it is used. Keys are `${id}:${version}`. */
+export function writetimeWithheldRecords(refs: ReadonlyArray<{ id: string; version: number }>, access: MemoryAccess, ownerTurn: boolean): Set<string> {
+  const withheld = new Set<string>();
+  if (!refs.length) return withheld;
+  const db = database();
+  const reader = ownerTurn && ownerDirectChat(access.threadId, access) ? OWNER_TURN_READER : CONTENT_READER;
+  const rows = db.prepare("SELECT r.id,r.version,r.scope_id FROM json_each(?) j JOIN memory_records r ON r.id=json_extract(j.value,'$[0]') AND r.version=json_extract(j.value,'$[1]')").all(JSON.stringify(refs.map(ref => [ref.id, ref.version])));
+  const records: MemoryRef[] = rows.map(row => ({ kind: "record" as const, id: String(row.id), version: Number(row.version), scopeId: String(row.scope_id) }));
+  const verdicts = memoryLookup(db, records, reader);
+  for (const record of records) if (verdicts.get(memoryRefKey(record))?.state === "withheld") withheld.add(`${record.id}:${record.version}`);
+  return withheld;
+}
+
 /** The version lookup per mode: the state filter is part of the statement (the session checks count these by text). */
 const RECORD_SQL: Record<MemoryReadMode, string> = {
   current: "SELECT * FROM memory_records WHERE id=? AND version=? AND state='active'",
@@ -84,6 +103,13 @@ const RECORD_SQL: Record<MemoryReadMode, string> = {
 };
 /** A source captured in a thread the owner excluded from memory (settings.ts configure: excludedThreadIds). */
 export const EXCLUDED_THREAD_SOURCE = (alias: string) => `EXISTS (SELECT 1 FROM memory_recall_excluded xt WHERE xt.thread_id=${alias}.thread_id)`;
+/** A record alias `r` rests on evidence a reader may not read: a source gone, deleted, tombstoned, denied, excluded, or (current reads, the
+ * default) not active at the cited revision, e.g. retired by a branch switch. The one SQL form of the evidence check, shared by recall
+ * (plausiblyReadable) and by kept words that answer a proposal (record-write.ts keptForGoodSql). */
+export const EVIDENCE_UNREADABLE = (r: string, sourceBad = "(s.state!='active' OR s.revision!=e.source_revision)") => `EXISTS (SELECT 1 FROM memory_evidence e LEFT JOIN memory_sources s ON s.id=e.source_id LEFT JOIN memory_source_versions v ON v.source_id=e.source_id AND v.revision=e.source_revision
+  WHERE e.record_id=${r}.id AND e.record_version=${r}.version AND (s.id IS NULL OR v.source_id IS NULL OR ${sourceBad} OR ${DENIED_SOURCE("s")}
+    OR ${EXCLUDED_THREAD_SOURCE("s")}
+    OR EXISTS (SELECT 1 FROM memory_tombstones st WHERE st.target_type='source' AND st.target_id=s.id AND (st.revision IS NULL OR st.revision=v.revision))))`;
 const FAILED_KINDS = new Set(["source", "fact", "checkpoint"]);
 /** Evidence handles read per page, and the rows one source lookup reads (the source, its version, its tombstone): what the
  * allowance pays for before each read. */
@@ -114,6 +140,10 @@ function readRecord(id: string, version: number, access: MemoryAccess, options: 
     ? `${RECORD_SQL[mode].replace('memory_records WHERE','memory_records r WHERE')} AND ${CURRENT_CHECKPOINT_SQL}`
     : RECORD_SQL[mode]).get(id, version);
   if (!row) return "MEMORY_RECORD_UNAVAILABLE";
+  // PEERS 6 (q1024-memsupersede): an active version past its `until` (valid_to, routes.ts untilAt) is no longer current, for every
+  // current reader at once (bundle, search, get); history still reads it. Only an active row: a superseded or archived row's
+  // valid_to is the date it was replaced or archived, and so may be a checkpoint's restored on 1.0.23 (no until is ever set on one).
+  if (mode !== "historical" && row.state === "active" && row.kind !== "checkpoint" && row.valid_to !== null && Number(row.valid_to) <= Date.now()) return "MEMORY_RECORD_UNAVAILABLE";
   // forgotten (a record tombstone), or in a deleted bot's scope (deny.ts: refused from the deletion's commit, before its job marks it)
   if (db.prepare("SELECT 1 WHERE EXISTS(SELECT 1 FROM memory_tombstones WHERE target_type='record' AND target_id=?1 AND (revision IS NULL OR revision=?2)) OR EXISTS(SELECT 1 FROM memory_deny WHERE kind='scope' AND id=?3)").get(id, version, String(row.scope_id))) return "MEMORY_RECORD_UNAVAILABLE";
   if (!derivationAncestryCurrent(options.allowance, db, id, version, row.supersedes_id, mode === "historical")) return "MEMORY_RECORD_UNAVAILABLE";
@@ -123,6 +153,10 @@ function readRecord(id: string, version: number, access: MemoryAccess, options: 
   // A version that was only ever a candidate (waiting, or edited away before it was kept) is not history: nothing ever vouched for it.
   if (mode === "historical" && details?.claim_status === "provisional") return "MEMORY_RECORD_UNAVAILABLE";
   if (details?.partition === "identity" && !identityRecordReadable(String(row.scope_id), access)) return "MEMORY_SCOPE_DENIED";
+  // PIP A1: a PIP row reaches a bot only through the frame, so the agent's own read refuses it for good, before any write-time verdict. After
+  // it, an open revoke window (the brief's own revoke, left open when the writer's INLINE_REVOCATION deadline passes on a loaded box) read
+  // "checking" and the bot was told MEMORY_REPLAY_LIMIT ("not known now") for a row it may never read.
+  if (options.agent && isPipKind(String(row.kind))) return "MEMORY_RECORD_UNAVAILABLE";
   // Every read of the evidence is paid for BEFORE it is made (1.0.2 lineage-cold r3): a page of EVIDENCE_PAGE handles at a time, in
   // the primary key's order, then each source lookup. A read the allowance cannot pay for is not made: the limit error stops the
   // read, and every caller takes that as "not readable now" (withheld), never as a record that has no evidence.
@@ -188,11 +222,15 @@ function readRecord(id: string, version: number, access: MemoryAccess, options: 
   const ref = { kind: "record" as const, id, version, scopeId: String(row.scope_id) };
   // the owner's own direct turn recalls by the last settled view (lineage-types.ts LineageReader.settled): a walk in flight is no refusal
   const reader = options.ownerTurn === true && ownerDirectChat(access.threadId, access) ? OWNER_TURN_READER : CONTENT_READER;
+  // memfinal: a source a sibling memory keeps is not ended by the Forget (forget-siblings.ts), so what else rests on it is judged here: a
+  // version on the forgotten memory's own bytes (a copy, a checkpoint or line record quoting the line) is not read; a
+  // checkpoint read by lines leaves the lines on such a source out (checkpointLineRefusal).
+  if (!lines && holdsForgottenWords(db, id, version)) return "MEMORY_EVIDENCE_UNAVAILABLE";
   const refusal = lines ? checkpointLineRefusal(db, ref, evidence, omitted, lines, reader) : writetimeRecordRefusal(db, ref, evidence, reader);
   if (refusal) return refusal;
   // A line resting on a withheld message (the reader's own rule included) is left out like a line whose source is withheld; the whole-record
   // checks below would read the record's own mark, which checkpointLineRefusal has already judged.
-  if (lines) for (const handle of checkpointLinesOnWithheldMessage(options.allowance, evidence.filter(handle => !omitted.has(handle)), options.withheldMessage ?? undefined, lines)) omitted.add(handle);
+  if (lines) for (const handle of checkpointLinesOnWithheldMessage(options.allowance, evidence.filter(handle => !omitted.has(handle)), options.withheldMessage ?? undefined, lines, reader)) omitted.add(handle);
   let shown = row, kept = evidence, keptAt = occurredAt;
   if (lines && omitted.size) {
     kept = evidence.filter(handle => !omitted.has(handle));
@@ -207,10 +245,14 @@ function readRecord(id: string, version: number, access: MemoryAccess, options: 
     shown = { ...row, text };
   }
   if (lines) { lines.omitted = omitted.size; }
-  // A record resting on a generated message that is withheld (replay-lineage.ts) does not bring that reply back.
-  if (!lines && recordRestsOnWithheldMessage(options.allowance, id, version, undefined, false, reader)) return "MEMORY_EVIDENCE_UNAVAILABLE";
-  if (options.agent && isPipKind(String(row.kind))) return "MEMORY_RECORD_UNAVAILABLE";
-  if (!lines && options.withheldMessage && recordRestsOnWithheldMessage(options.allowance, id, version, options.withheldMessage)) return "MEMORY_EVIDENCE_UNAVAILABLE";
+  if (!lines) {
+    try {
+      if (recordRestsOnWithheldMessage(options.allowance, id, version, options.withheldMessage ?? undefined, options.discovery === true, reader)) return "MEMORY_EVIDENCE_UNAVAILABLE";
+    } catch (error) {
+      if (error instanceof MemoryPinProjectionPending) throw new Error("MEMORY_REPLAY_LIMIT");
+      throw error;
+    }
+  }
   // A captured chunk keeps its source's settlement (checkpoints.ts): an unsettled intention is not current evidence
   // (history and a disclosed version keep it); a failed tool output is recallable only as a failure.
   let sourceOutcome: "failed" | undefined;
@@ -236,7 +278,10 @@ function checkpointLineRefusal(db: ReturnType<typeof database>, record: MemoryRe
   const kept = evidence.filter(handle => !omitted.has(handle));
   const sources: MemoryRef[] = kept.map(handle => ({ kind: "source", id: String(handle.sourceId), version: Number(handle.revision) }));
   const verdicts = memoryLookup(db, [record, ...sources], reader);
+  // memfinal: a line quoting a source an owner-forgotten memory rested on is left out, also when a sibling memory keeps that source
+  const forgotten = sourcesOfForgotten(db, sources.map(source => source.id));
   kept.forEach((handle, index) => {
+    if (forgotten.has(sources[index]!.id)) { omitted.add(handle); return; }
     const verdict = verdicts.get(memoryRefKey(sources[index]!));
     if (verdict?.state === "shown") return;
     if (verdict?.state !== "withheld") lines.checking = true;
@@ -351,10 +396,7 @@ export function plausiblyReadable(refs: ReadonlyArray<{ id: string; version: num
         AND ${recordImpliedSql("r.id", "r.version", ownerReader)}=0
         AND NOT ${DENIED_RECORD_SCOPE("r")}
         AND (r.assertion='owner-statement' OR EXISTS (SELECT 1 FROM memory_evidence x WHERE x.record_id=r.id AND x.record_version=r.version))
-        AND NOT EXISTS (SELECT 1 FROM memory_evidence e LEFT JOIN memory_sources s ON s.id=e.source_id LEFT JOIN memory_source_versions v ON v.source_id=e.source_id AND v.revision=e.source_revision
-          WHERE e.record_id=r.id AND e.record_version=r.version AND (s.id IS NULL OR v.source_id IS NULL OR ${sourceBad} OR ${DENIED_SOURCE("s")}
-            OR ${EXCLUDED_THREAD_SOURCE("s")}
-            OR EXISTS (SELECT 1 FROM memory_tombstones st WHERE st.target_type='source' AND st.target_id=s.id AND (st.revision IS NULL OR st.revision=v.revision))))))`)
+        AND NOT ${EVIDENCE_UNREADABLE("r", sourceBad)}))`)
     .all(JSON.stringify(refs.map(ref => [ref.id, ref.version])),JSON.stringify(scopeIds));
   for (const row of rows) survivors.add(`${row.id}:${row.version}`);
   return survivors;

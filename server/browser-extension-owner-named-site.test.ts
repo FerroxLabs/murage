@@ -189,7 +189,7 @@ describe("Part 1: ownerNamedBareOrigin (A2-A5)", () => {
 });
 
 describe("A6: ownerTurnText, the production callback's rule (index.ts runs this function)", () => {
-  type Msg = { id: string; role?: string; kind?: string; origin?: { kind: string }; text?: string };
+  type Msg = { id: string; role?: string; kind?: string; origin?: { kind: string }; text?: string; copyOf?: { threadId: string; messageIds: string[] } };
   const owner = (o: { kind: string }) => o.kind === "desktop" || o.kind === "phone";
   const run = (message: Msg | undefined, turn: { triggerMessageId?: string; generation: unknown } | undefined = { triggerMessageId: "m1", generation: 4 }, active: unknown = 4) =>
     ownerTurnText(turn, active, id => (message && message.id === id ? message : undefined), owner);
@@ -197,6 +197,9 @@ describe("A6: ownerTurnText, the production callback's rule (index.ts runs this 
   it("the owner's own text with an owner origin, from the running turn, is returned", () => { expect(run(good)).toEqual({ id: "m1", text: "open google.com" }); });
   it("row 23 / A6: a legacy message with no origin does not count", () => { expect(run({ ...good, origin: undefined })).toBeUndefined(); });
   it("A6: a message from another origin (a bot, a channel) does not count", () => { expect(run({ ...good, origin: { kind: "channel" } })).toBeUndefined(); });
+  it("H-OWNERWORDS2 (8): a bot excerpt the owner shared into a room (copyOf) carries the owner origin but not the owner's words: does not count", () => {
+    expect(run({ ...good, copyOf: { threadId: "t1", messageIds: ["b1"] } })).toBeUndefined();
+  });
   it("A6: a bot row, a non-text row and a blank text do not count", () => {
     expect(run({ ...good, role: "bot" })).toBeUndefined(); expect(run({ ...good, kind: "activity" })).toBeUndefined(); expect(run({ ...good, text: "   " })).toBeUndefined();
   });

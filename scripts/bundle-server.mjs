@@ -53,6 +53,7 @@ const ENTRY_POINTS = [
   "approval-notification-state.ts",
   "incident-diagnostics.ts",
   "backup-coordinator.ts",
+  "backup-run-child.ts",
   "backup-remote-host.ts",
   "backup-restic.ts",
   "windows-backup-resources.ts",
@@ -93,7 +94,6 @@ const ENTRY_POINTS = [
   "drivers/phone-proxy.ts",
   "drivers/phone-jobs-proxy.ts",
   "drivers/browser-proxy.ts",
-  "drivers/headless-browser-proxy.ts",
   "drivers/unified-browser-proxy.ts",
   "drivers/host-computer-proxy.ts",
   // 1.0.9 Sentinel: the scanner service entry, run by the installed executable with ELECTRON_RUN_AS_NODE=1 (desktop)

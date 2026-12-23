@@ -18,7 +18,8 @@ import { ensureScope, legacyRecallScopes, personReadableScopes, reconcileMemoryR
 import { setMemoryMode } from "./repository.ts";
 import { ConstructionBudget } from "./recall-construction.ts";
 import { recallMembershipSteps } from "./recall-membership.ts";
-import { RECALL_BUILD_SLICE } from "./recall-view.ts";
+// the 1.0.24 build slice (recall-view.ts, deleted with the per-thread view in 1.0.25): the walk is stepped in slices of this size
+const RECALL_BUILD_SLICE = 256;
 
 beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); resetDataRootsForTest(); });
 afterEach(() => { vi.restoreAllMocks(); });

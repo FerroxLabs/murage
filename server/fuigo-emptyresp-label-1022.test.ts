@@ -15,6 +15,7 @@ const { ENGINE_ERROR_CATEGORIES } = providerError;
 const engineKindReason = (kind: string): string | undefined => (providerError as { engineKindReason?: (kind: string) => string | undefined }).engineKindReason?.(kind);
 import { EXPECTED_KIND_LINES } from "./testing/engine-kind-lines.ts";
 import { ERROR_REASON_WITHHELD, routinePresentation, shownErrorDetails, shownErrorReason } from "./owner-display.ts";
+import { UNAVAILABLE_VIEW } from "./harness/masked-values.ts";
 
 const SECRET = "api_key=" + "FIXTURESECRET123456";
 const LABEL = "The model thought it through but sent no reply. Try again or switch model.";
@@ -41,12 +42,23 @@ function maskedError(fields: object) {
 }
 
 describe("empty_response label keyed on the error kind", () => {
+  // MAIN-RULING E10 (:32510): the owner's error row masks only repeats of what the turn recorded; a list that is not complete masks no
+  // ordinary word (no maskUnproven guessing). Astra precheck on 9e9c2add86 (owner-display.ts:75): FileNotFoundError was masked.
+  it("owner: an error reason with an incomplete masked-values list keeps every ordinary word", () => {
+    const raw = "FileNotFoundError: LaunchPlan2026.pdf was not found";
+    expect({ reason: shownErrorReason("«redacted»", raw, true, undefined, () => UNAVAILABLE_VIEW), details: shownErrorDetails(undefined, raw, true, undefined, () => UNAVAILABLE_VIEW) })
+      .toEqual({ reason: raw, details: raw });
+  });
   for (const [audience, ownerOnly] of [["shared", false], ["owner", true]] as const) {
     it(`${audience}: a masked reason with kind empty_response reads Murage's words, details name the kind`, () => {
       const { execution, display } = maskedError({ message: ENGINE_TEXT, details: `ACP request: session/prompt ${SECRET}`, errorKind: "empty_response" });
       expect(display?.message).toBe("«redacted»");
-      expect(shownErrorReason(display?.message, ownerOnly ? `x ${SECRET}` : execution.message, ownerOnly, execution.errorKind)).toBe(LABEL);
-      expect(shownErrorDetails(display?.details, execution.details, ownerOnly, "empty_response")).toBe("Engine error kind: empty_response");
+      const reason = shownErrorReason(display?.message, ownerOnly ? `x ${SECRET}` : execution.message, ownerOnly, execution.errorKind);
+      const details = shownErrorDetails(display?.details, execution.details, ownerOnly, "empty_response");
+      // MAIN-RULING E10 (board :32510, Sean 2026-12-16): the owner reads the engine's real reason and details, never Murage's stand-in
+      // line, with the credential still masked in place; every other reader keeps Murage's words and the kind
+      if (ownerOnly) expect({ reason: reason.startsWith("x "), details: details?.startsWith("ACP request: session/prompt"), secret: `${reason} ${details}`.includes(SECRET) }).toEqual({ reason: true, details: true, secret: false });
+      else expect({ reason, details }).toEqual({ reason: LABEL, details: "Engine error kind: empty_response" });
     });
   }
 

@@ -6,7 +6,7 @@
 // failure to read. These two helpers exist so the fix lives in one place
 // instead of being re-derived (or forgotten) per suite.
 import type { ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -140,18 +140,19 @@ export const cleanupInternals = {
  * data directory, a live lease, the working directory itself) still applies, and anything outside both is refused as before.
  */
 function admit(dir: string): { path: string } {
+  // server/testing/setup.ts moves TMPDIR into a per-worker folder; a folder made directly under the
+  // real OS temp (short socket paths) is still OS temp, with every other safe-wipe rule unchanged.
+  const recorded = (globalThis as Record<symbol, unknown>)[Symbol.for("murage.test.osTmpdir")];
+  const osTmpdir = typeof recorded === "string" && recorded ? recorded : undefined;
   try {
     return assertSafeToWipe(dir);
   } catch (error) {
-    if (!(error instanceof SafeWipeRefused) || !/not under the OS temp directory/.test(error.message)) throw error;
-    // server/testing/setup.ts moves TMPDIR into a per-worker folder; a folder made directly under the
-    // real OS temp (short socket paths) is still OS temp, with every other safe-wipe rule unchanged.
-    const osTmpdir = (globalThis as Record<symbol, unknown>)[Symbol.for("murage.test.osTmpdir")];
-    if (typeof osTmpdir === "string" && osTmpdir) {
+    if (!(error instanceof SafeWipeRefused) || !/not under the OS temp directory|is or contains the OS temp directory/.test(error.message)) throw error;
+    if (osTmpdir) {
       try { return assertSafeToWipe(dir, { tmpdir: osTmpdir }); }
       catch (retry) { if (!(retry instanceof SafeWipeRefused) || !/not under the OS temp directory/.test(retry.message)) throw retry; }
     }
-    return assertSafeToWipe(dir, { within: process.cwd() });
+    return assertSafeToWipe(dir, { within: process.cwd(), tmpdir: osTmpdir });
   }
 }
 
@@ -224,6 +225,36 @@ export function removeTempDirSync(dir: string, options: RemoveTempDirOptions = {
     }
   }
   giveUp(dir, lastError, options.strict, true);
+}
+
+const ADDON_COPY_DIR = /^murage-meter-[A-Za-z0-9]{6}$/; // server/engine-exclusion.ts privateCopy, server/meter-copy-cleanup.ts
+const ADDON_COPY_FILE = "engine-exclusion.node";
+
+/**
+ * Windows never deletes a native addon this process has loaded, so a worker's temp root that holds the loaded private copy
+ * cannot go while the worker lives: every file of the gate waited out removeTempDir's whole backoff, about 18 s, and then left the
+ * root behind (hosted run 51335728039: 1,031 of 1,083 such warnings; no file whose tests ran to the end took under 18.2 s). Windows does let a loaded file be renamed.
+ * This moves the copies out of `root` into `parking` (same volume), so removeTempDir takes everything else with its usual checks
+ * and retries. Copies parked by processes that have since ended are deleted on the way. A copy that will not move stays where it
+ * is, and removeTempDir then behaves as it always did. Returns the number moved; nothing to do outside Windows.
+ */
+export function parkLoadedAddonCopies(root: string, parking: string, platform: NodeJS.Platform = process.platform): number {
+  if (platform !== "win32") return 0;
+  let moved = 0;
+  try {
+    const copies = readdirSync(root).filter(name => ADDON_COPY_DIR.test(name) && lstatSync(join(root, name)).isDirectory());
+    if (!copies.length) return 0;
+    mkdirSync(parking, { recursive: true });
+    if (!lstatSync(parking).isDirectory()) return 0; // a link by that name is never followed
+    for (const name of readdirSync(parking)) {
+      if (name.endsWith(`-${ADDON_COPY_FILE}`)) try { unlinkSync(join(parking, name)); } catch { /* its process still runs */ }
+    }
+    for (const name of copies) {
+      try { renameSync(join(root, name, ADDON_COPY_FILE), join(parking, `${process.pid}-${name}-${ADDON_COPY_FILE}`)); moved++; }
+      catch { /* no copy in it, or it will not move: removeTempDir decides */ }
+    }
+  } catch { /* no root any more, or no parking folder: removeTempDir decides */ }
+  return moved;
 }
 
 /**

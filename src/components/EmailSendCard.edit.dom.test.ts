@@ -41,6 +41,21 @@ it("an invalid presentation range refuses editing without submitting an empty re
   expect(fixture.api).not.toHaveBeenCalled();
 });
 
+it("edits an email from the opaque handle in the transcript", async () => {
+  const message = { card: { requestHandle: "p.email-fixture", title: "Email", subtitle: "Original mail",
+    emailSend: { revision: 3, phase: "open", actions: ["edit"], draft: { text: "Original mail" }, links: {} } } } as unknown as Message;
+  const app = mount(h(EmailSendCard, { threadId: "fixture-thread", message }));
+  const button = (label: string) => [...app.container.querySelectorAll("button")].find(item => item.textContent === label);
+  expect(button("Edit")).toBeDefined();
+  await act(async () => button("Edit")!.click());
+  expect(app.container.querySelector("textarea")?.value).toBe("Original mail");
+  await act(async () => button("Save")!.click());
+  expect(fixture.api).toHaveBeenCalledWith("/api/threads/fixture-thread/respond", {
+    method: "POST",
+    body: JSON.stringify({ requestHandle: "p.email-fixture", emailAction: "edit", emailRevision: 3, emailDraft: { text: "Original mail" } }),
+  });
+});
+
 it("renders delivered lifecycle updates and reloaded settled sends without open controls", () => {
   const message = { card: { requestId: "send-fixture", title: "Send email", subtitle: "Reviewed body", options: ["Send"],
     emailSend: { revision: 1, phase: "open", actions: ["send"], draft: { text: "" }, links: {} } } } as unknown as Message;
@@ -65,16 +80,18 @@ it("renders a delivered trust settlement after reloading without Add or Not now"
   expect(app.container.textContent).toContain("Added contact@example.invalid");
 });
 
-it("binds a displayed Retry to the original approval identity and fresh-auth card", async () => {
-  const message = { card: { requestId: "send-fixture", title: "Send email", subtitle: "Reviewed body", options: ["Send"],
+it.each([{ requestId: "send-fixture" }, { requestHandle: "p.send-fixture" }])("binds Retry to the original approval identity and fresh-auth card (%j)", async binding => {
+  const message = { card: { ...binding, title: "Send email", subtitle: "Reviewed body", options: ["Send"],
     emailSend: { revision: 1, phase: "open", actions: ["send"], draft: { text: "" }, links: {} } },
     emailDisplay: { requestId: "display-alias", title: "Try sending again", options: ["Retry"],
       emailSend: { revision: 3, phase: "open", actions: ["retry"], draft: { text: "" }, links: {} } } } as unknown as Message;
   const app = mount(h(EmailSendCard, { threadId: "fixture-thread", message }));
-  await act(async () => app.container.querySelector("button")!.click());
+  const retry = app.container.querySelector("button");
+  expect(retry?.textContent).toBe("Retry");
+  await act(async () => retry!.click());
   const [, init] = fixture.api.mock.calls[0] as unknown as [string, RequestInit];
-  expect(JSON.parse(init.body as string)).toMatchObject({ requestId: "send-fixture", emailRevision: 3, emailAction: "retry" });
-  expect(fixture.proof.mock.calls[0]![1]).toMatchObject({ requestId: "send-fixture", card: message.card });
+  expect(JSON.parse(init.body as string)).toMatchObject({ ...binding, emailRevision: 3, emailAction: "retry" });
+  expect(fixture.proof.mock.calls[0]![1]).toMatchObject({ requestId: binding.requestHandle ?? binding.requestId, card: message.card });
 });
 
 it("never reopens a superseded permission card from stale Retry display data", () => {
@@ -83,4 +100,18 @@ it("never reopens a superseded permission card from stale Retry display data", (
     emailDisplay: { title: "Try again", options: ["Retry"], emailSend: { phase: "open", actions: ["retry"], draft: { text: "" }, links: {} } } } as unknown as Message;
   const app = mount(h(EmailSendCard, { threadId: "fixture-thread", message }));
   expect(app.container.querySelectorAll("button")).toHaveLength(0);
+});
+
+it("a send card answered while its chunk loads never offers the stale Send action", async () => {
+  const { EmailSendCard: LazySend } = await import("./LazyChatCards");
+  const message = { card: { requestId: "send-fixture", title: "Email", subtitle: "Reviewed body",
+    emailSend: { revision: 1, phase: "open", actions: ["send"], draft: { text: "" }, links: {} } } } as unknown as Message;
+  const app = mount(h(LazySend, { threadId: "fixture-thread", message }));
+  expect(app.container.querySelector('[aria-label="Loading"]')).not.toBeNull();
+  app.rerender(h(LazySend, { threadId: "fixture-thread", message: { ...message, card: { ...message.card!, dismissed: true } } }));
+  await act(async () => { await vi.dynamicImportSettled(); });
+  expect(app.container.textContent).toContain("Reviewed body");
+  expect(app.container.querySelector("button")).toBeNull();
+  expect(fixture.proof).not.toHaveBeenCalled();
+  expect(fixture.api).not.toHaveBeenCalled();
 });

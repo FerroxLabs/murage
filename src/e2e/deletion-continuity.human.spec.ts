@@ -31,6 +31,8 @@ test("deleted approval is inert until replacement snapshot; late snapshots prese
   await page.route("**/api/**",route=>{
     const path=new URL(route.request().url()).pathname;
     if(route.request().method()!=="GET")writes.push(path);
+    // H133 (board :26844) holds the composer until hydration identifies the signed draft owner.
+    if(path==="/api/config")return route.fulfill({json:{surface:"desktop",composio:{},profile:{subject:"00000000-0000-4000-8000-000000000001"}}});
     const json=path==="/api/bots"?{bots:[initial],groups:[],computerControl:{}}:path==="/api/instances"?{instances:[]}:path==="/api/routines"?{routines:[],runs:[]}:path==="/api/webhooks"?{webhooks:[],attempts:[]}:{ };
     return route.fulfill({json});
   });
@@ -65,6 +67,7 @@ test("deleted approval is inert until replacement snapshot; late snapshots prese
   await expect(page.getByTestId("transcript")).toHaveText("Newer live text");
   await page.evaluate(bot=>(window as any).emit({kind:"bot",bot}),{...replacement,messages:[message],activeLeafId:message.id});
   await expect(page.getByTestId("transcript")).toHaveText("Newer live text");
+  await expect(composer).toBeEditable();
   await composer.fill("Ready for the surviving conversation");
   await page.screenshot({path:testInfo.outputPath("deletion-restored.png")});
   await page.evaluate(bot=>(window as any).fixtureDispatch({type:"taskSwitched",bot}),{...replacement,threadId:"c",messages:[{...message,id:"third",text:"Third transcript"}]});

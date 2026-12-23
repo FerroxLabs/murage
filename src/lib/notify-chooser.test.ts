@@ -144,3 +144,15 @@ describe("chooser and Notify me copy", () => {
     expect(E["notifyMe.finishedOff"]).toBe("Notifications for finished jobs are off. Turn on Task completed to get receipts.");
   });
 });
+
+// MAIN-RULING r195 (2): the edge dock shows the bots the owner picks, up to MAX_DOCK_BOTS. Every language says the cap.
+describe("r195 (2) edge dock wording", () => {
+  it("names the pick cap in every catalogue and no longer says every bot", async () => {
+    const { MAX_DOCK_BOTS } = await import("../../shared/notify-surfaces.mjs");
+    for (const code of ["en", "de", "es", "fr", "hi", "ja", "pt-br", "zh"]) {
+      const pack = JSON.parse(readFileSync(fileURLToPath(new URL(`../locales/${code}.json`, import.meta.url)), "utf8")) as Record<string, string>;
+      expect(pack["notifyChooser.dock.note"], code).toContain(String(MAX_DOCK_BOTS));
+    }
+    expect(en["notifyChooser.dock.note"]).not.toMatch(/every bot/i);
+  });
+});

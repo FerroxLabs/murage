@@ -122,5 +122,11 @@ it.each([{ error: { code: "key_budget_reached" } }, { error: "key_budget_reached
   const error = { data: { http_status: 402, body, message: "spent" } };
   expect(classifyProviderError(error, true)).toMatchObject({ provider: "flux-router", fluxBudget: true });
   expect(classifyProviderError(error)).not.toHaveProperty("fluxBudget");
-  expect(classifyProviderError({ data: { http_status: 402, body: { error: "premium_locked" } } }, true)).not.toHaveProperty("fluxBudget");
+  // H145: premium_locked is never a budget, nor a payment card: it is the plan line (shared/flux-refusal-copy.ts NOT_ON_PLAN_LINE).
+  expect(classifyProviderError({ data: { http_status: 402, body: { error: "premium_locked" } } }, true)).toBeUndefined();
+});
+
+it("H145 A6: a non-Flux 402 keeps its provider payment error", () => {
+  const error = { data: { http_status: 402, body: { error: "premium_locked" } } };
+  expect(classifyProviderError(error, false)).toEqual({ kind: "payment", httpStatus: 402 });
 });

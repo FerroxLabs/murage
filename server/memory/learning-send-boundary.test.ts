@@ -532,8 +532,9 @@ function scan(prog: ts.Program, pins: Pins): Scan {
     return v(root);
   };
   /** The emit's same-file helpers run inside it only as far as they run synchronously: an async helper, or a deferral in a helper,
-   *  that reaches a sink fails (the emit's own deferrals are caught by insideEmit). */
-  const followHelpers = (emit: ts.ArrowFunction | ts.FunctionExpression, sf: ts.SourceFile, local: Set<string>) => {
+   *  that reaches a sink fails (the emit's own deferrals are caught by insideEmit). `tail` is what an empty commit
+   *  (gate.send(() => undefined)) releases: it is walked like an emit body, and an await or a deferral in it that reaches a sink fails. */
+  const followHelpers = (emit: ts.ArrowFunction | ts.FunctionExpression, sf: ts.SourceFile, local: Set<string>, tail: readonly ts.Statement[] = []) => {
     const seen = new Set<ts.Node>();
     const walk = (body: ts.Node, label: string, absent = new Set<ts.Symbol>()) => {
       const absentCondition = (expression: ts.Expression): boolean | undefined => {
@@ -579,10 +580,12 @@ function scan(prog: ts.Program, pins: Pins): Scan {
         if (n !== body && fnLike(n) && !runsInline(n)) {
           if (calledLocally(n)) return;
           // a deferral: in a helper, any write it reaches fails; in the emit, its own writes fail in insideEmit and its helpers' here
-          if (label !== "the emit") { if (reachesSink(n, sf, local)) problems.push(`deferred write in helper ${label} (${deferralName(n)}) at ${where(n)}`); }
+          if (label === "the commit") { if (reachesSink(n, sf, local)) problems.push(`deferred write after the commit (${deferralName(n)}) at ${where(n)}`); }
+          else if (label !== "the emit") { if (reachesSink(n, sf, local)) problems.push(`deferred write in helper ${label} (${deferralName(n)}) at ${where(n)}`); }
           else for (const c of callsIn(n)) { const helper = sameFileHelper(c, sf); if (helper && reachesSink(helper, sf, local)) problems.push(`deferred write inside an emit (${deferralName(n)}) through helper ${c.expression.getText()} at ${where(c)}`); }
           return;
         }
+        if (label === "the commit" && (ts.isAwaitExpression(n) || ts.isYieldExpression(n) || (ts.isForOfStatement(n) && n.awaitModifier))) problems.push(`await between the commit and the launch at ${where(n)}`);
         if (ts.isCallExpression(n)) {
           const helper = sameFileHelper(n, sf);
           if (helper?.body && !seen.has(helper)) {
@@ -600,6 +603,21 @@ function scan(prog: ts.Program, pins: Pins): Scan {
       v(body);
     };
     walk(emit.body, "the emit");
+    for (const statement of tail) walk(statement, "the commit");
+  };
+  /** After an empty commit, the statements that follow it in its block, up to and including the first that reaches a sink (the
+   *  launch), must run in the same synchronous turn as the COMMIT (MAIN-RULING 1.0.22 :56). Fail closed: an empty commit that is not a
+   *  plain statement in a block, or with no launch after it in its block, is a problem, since its tail cannot be walked. */
+  const commitTail = (send: ts.CallExpression, emit: ts.ArrowFunction | ts.FunctionExpression, sf: ts.SourceFile, local: Set<string>): ts.Statement[] => {
+    const body = ts.isBlock(emit.body) ? undefined : peel(emit.body);
+    const empty = ts.isBlock(emit.body) ? emit.body.statements.length === 0 : !!body && ((ts.isIdentifier(body) && body.text === "undefined") || ts.isVoidExpression(body));
+    if (!empty) return [];
+    const statement = send.parent, block = statement?.parent;
+    if (!ts.isExpressionStatement(statement) || !block || !(ts.isBlock(block) || ts.isSourceFile(block))) { problems.push(`an empty commit that is not a plain statement in a block at ${where(send)}`); return []; }
+    const rest = block.statements.slice(block.statements.indexOf(statement) + 1);
+    const launch = rest.findIndex(s => reachesSink(s, sf, local));
+    if (launch < 0) problems.push(`an empty commit with no launch after it in its block at ${where(send)}`);
+    return launch < 0 ? rest : rest.slice(0, launch + 1);
   };
   const callsIn = (root: ts.Node): ts.CallExpression[] => { const out: ts.CallExpression[] = []; const v = (n: ts.Node) => { if (ts.isCallExpression(n)) out.push(n); ts.forEachChild(n, v); }; v(root); return out; };
 
@@ -774,7 +792,7 @@ function scan(prog: ts.Program, pins: Pins): Scan {
       if ((identKind || propKind) && insideConsuming(node)) admitted.push({ file: rel, fn: logicalFn(node), anchor: anchorOf(ts.isCallExpression(node.parent) ? node.parent : node), kind: identKind || propKind, reason: "learning-path", admittedBy: "fence:consuming" });
       if (ts.isCallExpression(node) && gateSendCall(node)) {
         const emit = node.arguments[0];
-        if (emit && (ts.isArrowFunction(emit) || ts.isFunctionExpression(emit))) followHelpers(emit, sf, local);
+        if (emit && (ts.isArrowFunction(emit) || ts.isFunctionExpression(emit))) followHelpers(emit, sf, local, commitTail(node, emit, sf, local));
       }
       if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
         const decl = resolve(node.expression)?.valueDeclaration;
@@ -1382,6 +1400,7 @@ function lintWriterContracts(prog: ts.Program): string[] {
     catch (error) { ownerFailure = true; throw error; }
     if (result && typeof (result as { then?: unknown }).then === "function") throw new Error("ASYNC_RELEASE_TRANSACTION");
     if (binding) assertConsumingBinding(binding);
+    fence.atWrite?.();
     checkEngineInput(fence, prompt, bytes);
   }`, "engineWriter");
   requireNode("server/drivers/engine-input.ts", "final write binding and generation", `emit = () => {
@@ -1822,8 +1841,8 @@ export const leak = (payload: string) => client.fetch("https://x.invalid", { met
       const file = "server/drivers/engine-input.ts", text = read(file);
       const validation = "if (binding) assertConsumingBinding(binding);\n      checkEngineInput(fence, prompt, bytes);";
       // Each node is individually targeted: one before entry and one at emit.
-      const first = mutate(text, `if (result && typeof (result as { then?: unknown }).then === "function") throw new Error("ASYNC_RELEASE_TRANSACTION");\n      ${validation}`,
-        'if (result && typeof (result as { then?: unknown }).then === "function") throw new Error("ASYNC_RELEASE_TRANSACTION");\n      checkEngineInput(fence, prompt, bytes);');
+      const first = mutate(text, 'if (result && typeof (result as { then?: unknown }).then === "function") throw new Error("ASYNC_RELEASE_TRANSACTION");\n      if (binding) assertConsumingBinding(binding);\n      fence.atWrite?.();\n      checkEngineInput(fence, prompt, bytes);',
+        'if (result && typeof (result as { then?: unknown }).then === "function") throw new Error("ASYNC_RELEASE_TRANSACTION");\n      fence.atWrite?.();\n      checkEngineInput(fence, prompt, bytes);');
       const bad = mutate(first, `assertReleaseContext(activeContext, db);\n      ${validation}`, "assertReleaseContext(activeContext, db);\n      checkEngineInput(fence, prompt, bytes);");
       const out = planted({ [file]: bad }).join("\n");
       expect(out).toMatch(/owner validation, binding and generation contract changed/);
@@ -2074,6 +2093,37 @@ export const leak = (payload: string) => client.fetch("https://x.invalid", { met
       const out = planted({ [file]: bad }).join("\n");
       expect(out).toMatch(/deferred write in helper writeAndSpawn \(setImmediate\)/);
       expect(out).not.toMatch(/unpinned sink:|vanished or moved sink pin:/); // the pin still matches: only the helper walk sees the deferral
+    }, 600_000);
+    it("an await between the empty commit and the launch (H5, MAIN-RULING :36158)", () => {
+      const file = "server/drivers/headless-text-only.ts", text = read(file);
+      const bad = mutate(text, "o.gate.send(() => undefined); child = writeAndSpawn();", "o.gate.send(() => undefined); await null; child = writeAndSpawn();");
+      expect(bad).not.toBe(text);
+      expect(planted({ [file]: bad }).join("\n")).toMatch(/await between the commit and the launch at server\/drivers\/headless-text-only\.ts/);
+    }, 600_000);
+    const COMMIT = "o.gate.send(() => undefined); child = writeAndSpawn();";
+    it("a for await between the empty commit and the launch (H5, MAIN-RULING :36158)", () => {
+      const file = "server/drivers/headless-text-only.ts", text = read(file);
+      const bad = mutate(text, COMMIT, "o.gate.send(() => undefined); for await (const _ of []) void _; child = writeAndSpawn();");
+      expect(bad).not.toBe(text);
+      expect(planted({ [file]: bad }).join("\n")).toMatch(/await between the commit and the launch at server\/drivers\/headless-text-only\.ts/);
+    }, 600_000);
+    it("a deferral of the launch directly after the empty commit (H5, MAIN-RULING :36158)", () => {
+      const file = "server/drivers/headless-text-only.ts", text = read(file);
+      const bad = mutate(text, COMMIT, "o.gate.send(() => undefined); setImmediate(() => { child = writeAndSpawn(); });");
+      expect(bad).not.toBe(text);
+      expect(planted({ [file]: bad }).join("\n")).toMatch(/deferred write after the commit \(setImmediate\) at server\/drivers\/headless-text-only\.ts/);
+    }, 600_000);
+    it("an empty commit that is not a plain statement fails closed (H5, FABLE :36213)", () => {
+      const file = "server/drivers/headless-text-only.ts", text = read(file);
+      const bad = mutate(text, COMMIT, "void o.gate.send(() => undefined); child = writeAndSpawn();");
+      expect(bad).not.toBe(text);
+      expect(planted({ [file]: bad }).join("\n")).toMatch(/an empty commit that is not a plain statement in a block at server\/drivers\/headless-text-only\.ts/);
+    }, 600_000);
+    it("an empty commit with no launch after it in its block fails closed (H5, FABLE :36213)", () => {
+      const file = "server/drivers/headless-text-only.ts", text = read(file);
+      const bad = mutate(text, COMMIT, "{ o.gate.send(() => undefined); } child = writeAndSpawn();");
+      expect(bad).not.toBe(text);
+      expect(planted({ [file]: bad }).join("\n")).toMatch(/an empty commit with no launch after it in its block at server\/drivers\/headless-text-only\.ts/);
     }, 600_000);
     it("the voice host SSE emit without projectEvent (D24CH)", () => {
       const file = "server/voice/voice-host-route.ts", text = read(file);

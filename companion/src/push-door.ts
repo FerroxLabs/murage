@@ -34,7 +34,7 @@ export type HarnessCall = (req: { method: string; path: string; headers: Record<
 export interface PushDoorDevices {
   issuePushTokens(deviceId: string, bindingId: string): { detail: string; respond: string; expiresAt: number } | null;
   pushBinding(deviceId: string): string | null;
-  authenticatePush(token: string | undefined, scope: "detail" | "respond"): { deviceId: string; bindingId: string } | null;
+  authenticatePush(token: string | undefined, scope: "detail" | "respond"): { deviceId: string; bindingId: string; demo?: true } | null;
 }
 export interface PushDoorOptions {
   devices: PushDoorDevices;
@@ -61,6 +61,7 @@ export async function handlePushBearer(
   if (!scope || !auth) return { status: 401, body: { error: "sign in" } };
   const headers = proven(o, auth.deviceId);
   if (!headers) return UNAVAILABLE;
+  if (scope === "detail" && !auth.demo) headers["x-murage-paired-profile"] = o.companionToken!;
   headers["x-murage-push-binding"] = auth.bindingId;
   headers["x-murage-push-scope"] = scope;
   if (req.body) headers["content-type"] = "application/json";

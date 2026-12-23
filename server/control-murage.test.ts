@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
@@ -120,6 +121,26 @@ describe("control-murage isolated verification loop", () => {
     }
     expect(existsSync(session.info.dataDir)).toBe(false);
   }, 30_000);
+
+  it("gives the server a temp folder its sockets fit in, under a temp folder as long as macOS's", async () => {
+    // macOS's per-user temp folder is 48 bytes and this worker's folder in it 69; on Linux the name is padded to 40, a length
+    // at which <data>/tmp still fits the power socket but not the delete guard's.
+    const deep = join(tmpdir(), "p".repeat(Math.max(1, 39 - Buffer.byteLength(tmpdir()))));
+    mkdirSync(deep);
+    vi.stubEnv("TMPDIR", deep);
+    let fixture: Awaited<ReturnType<typeof launchVerificationServer>> | undefined;
+    try {
+      fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
+        const { writeFileSync } = await import("node:fs"); const { join } = await import("node:path"); const { tmpdir } = await import("node:os");
+        writeFileSync(join(tmpdir(), "server-temp"), tmpdir());
+      ` });
+      // read where the tests read the server's temp files: <data>/tmp
+      const serverTemp = readFileSync(join(fixture.info.dataDir, "tmp", "server-temp"), "utf8");
+      expect(realpathSync(serverTemp)).toBe(realpathSync(join(fixture.info.dataDir, "tmp")));
+      // wipe-guard/server.ts refuses a No limits turn when this path has 104 bytes or more
+      if (process.platform !== "win32") expect(Buffer.byteLength(join(serverTemp, "murage-exec-XXXXXX", "wg-XXXXXX", "s.sock"))).toBeLessThan(104);
+    } finally { await fixture?.close(); vi.unstubAllEnvs(); }
+  }, 60_000);
 
   it("launches, drives a real fake-engine turn, and removes only its test data", async () => {
     const session = await launchVerificationServer({

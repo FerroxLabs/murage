@@ -1,0 +1,87 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "q1026portui-copyrev2",
+    "account": "Independent re-review of the reworded Connect Chrome step lines in eight languages"
+  },
+  "author": "q1026-portui",
+  "date": "2026-12-15",
+  "base": "67ecdd4f33470024aa38f550544cff82e455adb2",
+  "scope": "browser.connectSteps paste and switch after MAIN-RULING 2026-12-15T20:06Z rewording",
+  "strings": {
+    "en:browser.connectSteps.paste": {
+      "text": "Murage copied a link. Paste it into Chrome's address bar and press Enter.",
+      "en": "Murage copied a link. Paste it into Chrome's address bar and press Enter.",
+      "verdict": "fail",
+      "note": "Shown in place of the switch line (ConnectChromeSteps.tsx:57) only when the clipboard write succeeded, and the step ticks only once the switch is on (switchOn). Pasting and pressing Enter just opens chrome://inspect/#remote-debugging; the switch line is never shown on this path, so nothing tells the user to turn the toggle on and they wait for a tick that won't come. Otherwise the wording is fine: 'link' matches browser.copyLink and 'Murage copied' is true for the screen state. Fix: \"Murage copied a link. Paste it into Chrome's address bar, press Enter, then turn on the switch.\""
+    },
+    "de:browser.connectSteps.switch": {
+      "text": "Lege den Schalter um.",
+      "en": "Turn on the switch.",
+      "verdict": "pass",
+      "note": "du register. 'umlegen' matches notifyMe.intro ('Schalter ... umlegst'), and the switch starts off, so flipping it turns it on. This fixes the repetition in the old text."
+    },
+    "de:browser.connectSteps.paste": {
+      "text": "Murage hat einen Link kopiert. Füge ihn in die Adressleiste von Chrome ein und drücke Enter.",
+      "en": "Murage copied a link. Paste it into Chrome's address bar and press Enter.",
+      "verdict": "fail",
+      "note": "Shown in place of the switch line (ConnectChromeSteps.tsx:57) only when the clipboard write succeeded, and the step ticks only once the switch is on (switchOn). Pasting and pressing Enter just opens chrome://inspect/#remote-debugging; the switch line is never shown on this path, so nothing tells the user to turn the toggle on and they wait for a tick that won't come. Otherwise the wording is fine: 'link' matches browser.copyLink and 'Murage copied' is true for the screen state. du register and 'ihn' (der Link) are right. 'Enter' is acceptable because ux.l2b.door.keys uses it, though composer.uploadPending uses 'die Eingabetaste'. Fix: \"Murage hat einen Link kopiert. Füge ihn in die Adressleiste von Chrome ein, drücke Enter und lege dann den Schalter um.\""
+    },
+    "es:browser.connectSteps.paste": {
+      "text": "Murage ha copiado un enlace. Pégalo en la barra de direcciones de Chrome y pulsa Intro.",
+      "en": "Murage copied a link. Paste it into Chrome's address bar and press Enter.",
+      "verdict": "fail",
+      "note": "Shown in place of the switch line (ConnectChromeSteps.tsx:57) only when the clipboard write succeeded, and the step ticks only once the switch is on (switchOn). Pasting and pressing Enter just opens chrome://inspect/#remote-debugging; the switch line is never shown on this path, so nothing tells the user to turn the toggle on and they wait for a tick that won't come. Otherwise the wording is fine: 'link' matches browser.copyLink and 'Murage copied' is true for the screen state. tú register and 'Intro' match the pack (composer.uploadPending 'Pulsa Intro'). Fix: \"Murage ha copiado un enlace. Pégalo en la barra de direcciones de Chrome, pulsa Intro y luego activa el interruptor.\""
+    },
+    "fr:browser.connectSteps.switch": {
+      "text": "Active l’interrupteur.",
+      "en": "Turn on the switch.",
+      "verdict": "pass",
+      "note": "tu register matches the pack (BrowserSetupCard.10, notifyMe.intro 'interrupteur'). Uses the typographic apostrophe like its neighbours. Note: the bundle entry has no 'old' field."
+    },
+    "fr:browser.connectSteps.paste": {
+      "text": "Murage a copié un lien. Colle-le dans la barre d’adresse de Chrome et appuie sur Entrée.",
+      "en": "Murage copied a link. Paste it into Chrome's address bar and press Enter.",
+      "verdict": "fail",
+      "note": "Shown in place of the switch line (ConnectChromeSteps.tsx:57) only when the clipboard write succeeded, and the step ticks only once the switch is on (switchOn). Pasting and pressing Enter just opens chrome://inspect/#remote-debugging; the switch line is never shown on this path, so nothing tells the user to turn the toggle on and they wait for a tick that won't come. Otherwise the wording is fine: 'link' matches browser.copyLink and 'Murage copied' is true for the screen state. tu register, 'Entrée' and the apostrophes are right. Fix: \"Murage a copié un lien. Colle-le dans la barre d’adresse de Chrome, appuie sur Entrée, puis active l’interrupteur.\""
+    },
+    "hi:browser.connectSteps.paste": {
+      "text": "Murage ने एक लिंक कॉपी किया है। इसे Chrome के एड्रेस बार में पेस्ट करें और Enter दबाएँ।",
+      "en": "Murage copied a link. Paste it into Chrome's address bar and press Enter.",
+      "verdict": "fail",
+      "note": "Shown in place of the switch line (ConnectChromeSteps.tsx:57) only when the clipboard write succeeded, and the step ticks only once the switch is on (switchOn). Pasting and pressing Enter just opens chrome://inspect/#remote-debugging; the switch line is never shown on this path, so nothing tells the user to turn the toggle on and they wait for a tick that won't come. Otherwise the wording is fine: 'link' matches browser.copyLink and 'Murage copied' is true for the screen state. करें register and 'Enter दबाएँ' are fine. Fix: \"Murage ने एक लिंक कॉपी किया है। इसे Chrome के एड्रेस बार में पेस्ट करें, Enter दबाएँ, फिर स्विच चालू करें।\""
+    },
+    "ja:browser.connectSteps.switch": {
+      "text": "スイッチをオンにしてください。",
+      "en": "Turn on the switch.",
+      "verdict": "pass",
+      "note": "Uses the してください instruction form, matching BrowserSetupCard.10. This fixes the statement-style ます form."
+    },
+    "ja:browser.connectSteps.paste": {
+      "text": "Murage がリンクをコピーしました。Chrome のアドレスバーに貼り付けて Enter キーを押してください。",
+      "en": "Murage copied a link. Paste it into Chrome's address bar and press Enter.",
+      "verdict": "fail",
+      "note": "Shown in place of the switch line (ConnectChromeSteps.tsx:57) only when the clipboard write succeeded, and the step ticks only once the switch is on (switchOn). Pasting and pressing Enter just opens chrome://inspect/#remote-debugging; the switch line is never shown on this path, so nothing tells the user to turn the toggle on and they wait for a tick that won't come. Otherwise the wording is fine: 'link' matches browser.copyLink and 'Murage copied' is true for the screen state. The してください form and half-width spacing around Murage, Chrome and Enter are right. Fix: \"Murage がリンクをコピーしました。Chrome のアドレスバーに貼り付けて Enter キーを押し、スイッチをオンにしてください。\""
+    },
+    "pt-br:browser.connectSteps.switch": {
+      "text": "Ative o botão.",
+      "en": "Turn on the switch.",
+      "verdict": "pass",
+      "note": "'botão' is the pack's word for UI toggles (settings.workspaceFeature.browser.note), which avoids the API-key reading of 'chave'."
+    },
+    "pt-br:browser.connectSteps.paste": {
+      "text": "O Murage copiou um link. Cole-o na barra de endereços do Chrome e pressione Enter.",
+      "en": "Murage copied a link. Paste it into Chrome's address bar and press Enter.",
+      "verdict": "fail",
+      "note": "Shown in place of the switch line (ConnectChromeSteps.tsx:57) only when the clipboard write succeeded, and the step ticks only once the switch is on (switchOn). Pasting and pressing Enter just opens chrome://inspect/#remote-debugging; the switch line is never shown on this path, so nothing tells the user to turn the toggle on and they wait for a tick that won't come. Otherwise the wording is fine: 'link' matches browser.copyLink and 'Murage copied' is true for the screen state. 'O Murage' matches the pack (composer.files.busy etc.), and 'Cole-o' and 'pressione Enter' are fine. Fix: \"O Murage copiou um link. Cole-o na barra de endereços do Chrome, pressione Enter e depois ative o botão.\""
+    },
+    "zh:browser.connectSteps.paste": {
+      "text": "Murage 已复制一个链接。请将其粘贴到 Chrome 的地址栏，然后按 Enter 键。",
+      "en": "Murage copied a link. Paste it into Chrome's address bar and press Enter.",
+      "verdict": "fail",
+      "note": "Shown in place of the switch line (ConnectChromeSteps.tsx:57) only when the clipboard write succeeded, and the step ticks only once the switch is on (switchOn). Pasting and pressing Enter just opens chrome://inspect/#remote-debugging; the switch line is never shown on this path, so nothing tells the user to turn the toggle on and they wait for a tick that won't come. Otherwise the wording is fine: 'link' matches browser.copyLink and 'Murage copied' is true for the screen state. '请' and 'Enter 键' match the pack. Fix: \"Murage 已复制一个链接。请将其粘贴到 Chrome 的地址栏，按 Enter 键，然后打开开关。\""
+    }
+  },
+  "files": {}
+}

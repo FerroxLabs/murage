@@ -8,7 +8,8 @@
 import { PHONE_COPY } from "../shared/phone-copy.ts";
 import { GENERIC_TEXT, RESOLVED_TEXT } from "../shared/mobile-push.ts";
 import { applyNotificationPreferences } from "../shared/notification-preferences.ts";
-import { buildNotification, type NotifyBot } from "./notify.ts";
+import { withoutBuyingSentences } from "../shared/store-copy.ts";
+import { buildNotification, summarize, type NotifyBot } from "./notify.ts";
 import type { PushEventRow } from "./mobile-push-store.ts";
 
 export interface DetailWorld {
@@ -21,6 +22,8 @@ export interface DetailWorld {
   /** The live phone job behind a device-job push (its operationId), if it is still known. Only the capability is read, never the arguments. */
   /** X1, belt and braces: whether the thread has used the owner's phone now, for a row written before the mark. Throwing counts as marked. */
   phoneMarked?(threadId: string): boolean;
+  /** FORGET FENCE row 25: whether `text` holds a phrase on `botId`'s forgotten list (a word Forget leaves the chat, and so the card, as it was). */
+  forgotten?(botId: string, text: string): boolean;
   deviceJob?(operationId: string): { capability: string } | undefined;
 }
 
@@ -66,6 +69,11 @@ export function pushDetail(event: PushEventRow, world: DetailWorld, now: Date): 
     const message = world.message(event.threadId, event.messageId);
     if (!bot || !message) return generic;
     const detail = message.card?.pushBody ?? message.card?.subtitle ?? message.card?.title ?? message.text ?? "";
+    // FORGET FENCE row 25 (MC63 cl-fenceg7): a card or line whose words a word Forget listed since the push reads as the generic text.
+    // cl-fenceg8: the stored words and the flattened line the phone draws (summarize folds newlines and code fences into one space, so
+    // "blue\norchard" reads as a forgotten "blue orchard"), and below the rendered title and body as well.
+    const forgotten = (text: string) => world.forgotten?.(event.botId, text) === true;
+    if (forgotten(detail) || forgotten(summarize(detail, Number.MAX_SAFE_INTEGER))) return generic;
     if (kind === "device-job") return generic;
     const frame = buildNotification(kind, bot, event.threadId, detail);
     if (!frame) return generic;
@@ -73,7 +81,11 @@ export function pushDetail(event: PushEventRow, world: DetailWorld, now: Date): 
     // Content withheld reads exactly as the push did: this category's
     // generic text, not the preference filter's own sentence.
     if (!shown || shown.privatePreview) return generic;
-    return { title: shown.title, body: shown.body };
+    // H116: only the phone apps (store builds) read this detail, and their notification draws it as is: a saved credit or
+    // top-up line keeps what happened and drops the advice to buy.
+    const body = withoutBuyingSentences(shown.body) || generic.body;
+    if (forgotten(shown.title) || forgotten(body)) return generic;
+    return { title: shown.title, body };
   } catch {
     return generic;
   }

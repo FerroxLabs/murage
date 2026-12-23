@@ -21,6 +21,11 @@ final class PendingResults {
         files = callback;
     }
 
+    /** True while a chooser's callback is waiting for its answer. */
+    boolean hasFiles() {
+        return files != null;
+    }
+
     /** The chooser could not be launched: forget it without answering (the caller refuses it). */
     void dropFiles() {
         files = null;

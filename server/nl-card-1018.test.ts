@@ -67,6 +67,11 @@ describe("NL-CARD-1018 the exact turn: owner-clean No limits, bash ./build.sh in
     expect(turn({ outsideRead: ["web page"] }).approve).toBeTruthy();
     expect(turn({ ownerStarted: false }).approve).toBeTruthy();
     expect(turn({ inputTruncated: true }).approve).toBeTruthy();
-    expect(turn({ unattended: true }).approve).toBeNull();
+    // q1026-nolimcard (Sean 2026-11-12, MAIN-RULING ADMIT :32903/:33043, auto-approve.ts:2639-2640): at No limits the owner's stored turn marked
+    // unattended or automated is the owner's work and is wipe-only: a non-wipe command runs, a wipe still cards; another origin keeps its card
+    expect(turn({ unattended: true }).approve).toBe("auto-approved Bash (no limits)");
+    expect(autoVerdict(NO_LIMITS as never, "Bash", "rm -rf ~", { fullAccessOrigin: "owner", ownerStarted: true, stopLine: null, outsideRead: null,
+      commandText: "rm -rf ~", commandCwd: dir, workFolder: dir, unattended: true } as unknown as Context).approve).toBeNull();
+    expect(turn({ unattended: true, fullAccessOrigin: "other" }).approve).toBeNull();
   });
 });

@@ -4,8 +4,10 @@
 // (spec §6). Putting a site online and setting up the browser are each a
 // card a bot raises now and then, and so is a connected app's sign-in; their code (the Netlify connect flow, the
 // published-sites list, the browser checks) rides its own chunk instead of
-// the first paint, the way ProjectSinceYouLeftLazy does it.
-import { Suspense, type ComponentProps } from "react";
+// the first paint, the way other first-paint shells load their bodies.
+import { Suspense, type ComponentProps, type ComponentType } from "react";
+import { BotCallMessage } from "./BotCallMessage";
+import { LazyFallback } from "./LazyFallback";
 import { LazyBoundary, retryableLazy } from "./LazyBoundary";
 import type { FirstRunCard as FirstRunCardView } from "./FirstRunCard";
 import type { PublishCard as PublishCardView } from "./PublishCard";
@@ -23,36 +25,59 @@ const RoomShareEntry = retryableLazy(() => import("./RoomShareCard").then((modul
 const BrowserSetup = retryableLazy(() => import("./BrowserSetupCard").then((module) => ({ default: module.BrowserSetupCard })));
 
 export function PublishCard(props: ComponentProps<typeof PublishCardView>) {
-  return <LazyBoundary inline onRetry={Publish.retry}><Suspense fallback={null}><Publish.Component {...props} /></Suspense></LazyBoundary>;
+  return <LazyBoundary inline retryInPlace onRetry={Publish.retry}><Suspense fallback={null}><Publish.Component {...props} /></Suspense></LazyBoundary>;
 }
 
 export function BrowserSetupCard(props: ComponentProps<typeof BrowserSetupCardView>) {
-  return <LazyBoundary inline onRetry={BrowserSetup.retry}><Suspense fallback={null}><BrowserSetup.Component {...props} /></Suspense></LazyBoundary>;
+  return <LazyBoundary inline retryInPlace onRetry={BrowserSetup.retry}><Suspense fallback={null}><BrowserSetup.Component {...props} /></Suspense></LazyBoundary>;
 }
 
 export function McpEnableCard(props: ComponentProps<typeof McpEnableCardView>) {
-  return <LazyBoundary inline onRetry={McpEnable.retry}><Suspense fallback={null}><McpEnable.Component {...props} /></Suspense></LazyBoundary>;
+  return <LazyBoundary inline retryInPlace onRetry={McpEnable.retry}><Suspense fallback={null}><McpEnable.Component {...props} /></Suspense></LazyBoundary>;
 }
 
 export function McpSignInCard(props: ComponentProps<typeof McpSignInCardView>) {
-  return <LazyBoundary inline onRetry={McpSignIn.retry}><Suspense fallback={null}><McpSignIn.Component {...props} /></Suspense></LazyBoundary>;
+  return <LazyBoundary inline retryInPlace onRetry={McpSignIn.retry}><Suspense fallback={null}><McpSignIn.Component {...props} /></Suspense></LazyBoundary>;
 }
 
-// CROSS-CHAT-READ-1019: a share request card and the composer entry, loaded the first time a room shows one
+// CROSS-CHAT-READ-1019: a share request card, loaded the first time a room shows one
 export function RoomShareCard(props: ComponentProps<typeof RoomShareCardView>) {
-  return <LazyBoundary inline onRetry={RoomShare.retry}><Suspense fallback={null}><RoomShare.Component {...props} /></Suspense></LazyBoundary>;
+  return <LazyBoundary inline retryInPlace onRetry={RoomShare.retry}><Suspense fallback={null}><RoomShare.Component {...props} /></Suspense></LazyBoundary>;
 }
 
+// UI-SIDEBAR-PILLS-1222 4.4: the member's own picker, loaded the first time the paperclip menu's "Add from a private chat" opens it
 export function RoomShareAsk(props: ComponentProps<typeof RoomShareAskView>) {
-  return <LazyBoundary inline onRetry={RoomShareEntry.retry}><Suspense fallback={null}><RoomShareEntry.Component {...props} /></Suspense></LazyBoundary>;
+  return <LazyBoundary inline retryInPlace onRetry={RoomShareEntry.retry}><Suspense fallback={null}><RoomShareEntry.Component {...props} /></Suspense></LazyBoundary>;
 }
 
 // Guided setup loads with its first transcript card, including its job and app pickers.
 export function FirstRunCard(props: ComponentProps<typeof FirstRunCardView>) {
-  return <LazyBoundary inline onRetry={FirstRun.retry}><Suspense fallback={null}><FirstRun.Component {...props} /></Suspense></LazyBoundary>;
+  return <LazyBoundary inline retryInPlace onRetry={FirstRun.retry}><Suspense fallback={null}><FirstRun.Component {...props} /></Suspense></LazyBoundary>;
 }
 
 const OwnWrite = retryableLazy(() => import("./OwnWriteCard").then(module => ({ default: module.OwnWriteCard })));
 export function OwnWriteCard(props: ComponentProps<typeof import("./OwnWriteCard").OwnWriteCard>) {
-  return <LazyBoundary inline onRetry={OwnWrite.retry}><Suspense fallback={null}><OwnWrite.Component {...props} /></Suspense></LazyBoundary>;
+  return <LazyBoundary inline retryInPlace onRetry={OwnWrite.retry}><Suspense fallback={null}><OwnWrite.Component {...props} /></Suspense></LazyBoundary>;
 }
+
+function lazyCard<T extends ComponentType<any>>(load: () => Promise<{ default: T }>, fallbackText?: (props: ComponentProps<T>) => string | undefined) {
+  const Card = retryableLazy(load);
+  return function ChatCard(props: ComponentProps<T>) {
+    const card = <Suspense fallback={<LazyFallback pane />}><Card.Component {...props} /></Suspense>;
+    return <LazyBoundary inline retryInPlace onRetry={Card.retry} errorLabel={fallbackText?.(props)}>{card}</LazyBoundary>;
+  };
+}
+
+export const ArtifactCards = lazyCard(() => import("./ArtifactCards").then(module => ({ default: module.ArtifactCards })));
+const BotCallActions = lazyCard(() => import("./BotCallCard").then(module => ({ default: module.BotCallActions })));
+export function BotCallCard(props: ComponentProps<typeof BotCallActions>) {
+  return <BotCallMessage message={props.message}><BotCallActions {...props} /></BotCallMessage>;
+}
+export const BrowserUnavailableRow = lazyCard(() => import("./BrowserUnavailableRow").then(module => ({ default: module.BrowserUnavailableRow })));
+export const ConnectorCard = lazyCard(() => import("./ConnectorCard").then(module => ({ default: module.ConnectorCard })));
+export const EmailSendCard = lazyCard(() => import("./EmailSendCard").then(module => ({ default: module.EmailSendCard })));
+export const EmailTrustOfferCard = lazyCard(() => import("./EmailSendCard").then(module => ({ default: module.EmailTrustOfferCard })));
+export const QuestionCard = lazyCard(() => import("./QuestionCard").then(module => ({ default: module.QuestionCard })));
+export const SecretRequestCard = lazyCard(() => import("./SecretRequestCard").then(module => ({ default: module.SecretRequestCard })));
+export const TriageCard = lazyCard(() => import("./TriageReview").then(module => ({ default: module.TriageCard })), ({ message }) => message.text);
+export const WidgetMessage = lazyCard(() => import("./widget/WidgetMessage").then(module => ({ default: module.WidgetMessage })), ({ message }) => message.text);

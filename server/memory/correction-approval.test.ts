@@ -163,8 +163,9 @@ describe("owner approval of a correction", () => {
     const f = fixture();
     const candidate = await f.propose("forgotten");
     forgetMemory(f.owner, { kind: "record", id: f.target });
-    // Forgetting cascades to derived records, so the proposal is gone too.
-    await expect(f.act({ action: "approve", id: candidate, version: 1 })).rejects.toThrow("MEMORY_VERSION_CONFLICT");
+    // Memory screen B2 checks the proposal's tombstone before checking for a live candidate.
+    const refusal = await f.act({ action: "approve", id: candidate, version: 1 }).then(() => null, (error: unknown) => error);
+    expect(refusal).toMatchObject({ message: "MEMORY_NOT_FOUND" });
     expect(f.row(candidate).state).toBe("deleted");
     expect(f.current()).toEqual([]);
   });

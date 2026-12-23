@@ -28,6 +28,7 @@ import { removeTempDir } from './testing/cleanup.ts';
 import { expectMemoryRefused, watchEscapes } from './testing/nativecrash-harness.ts';
 import { fencedRefusals, type CloseResult, type FencedRefusal } from './drivers/engine-input.ts';
 import type { ProviderInstance } from './contracts.ts';
+import { W3, W4 } from './testing/sr11-words.ts';
 
 const FAKE_CLI = fileURLToPath(new URL('./testing/fake-codex-app-server.ts', import.meta.url));
 let dir: string, instance: ProviderInstance | undefined, recorder: EventRecorder | undefined;
@@ -124,7 +125,7 @@ it('CXK unconfirmed fenced close: teardown stop-failed, next dispatch refused, p
   recorder = recordEvents(instance.adapter);
   const sent = await instance.adapter.sendTurn(fixtureBoundTurn({ threadId: 'nc-codex', text: 'hello', cwd: dir, releaseBinding: f.binding }));
   // an unconfirmed stop keeps the turn open and the conversation busy (the existing rule): no terminal event yet
-  await recorder.until(e => e.type === 'runtime.error' && e.turnId === sent.turnId && /did not close after Stop/.test(String((e as { message?: string }).message)));
+  await expect.poll(() => (recorder!.events.find(e => e.type === 'runtime.error' && e.turnId === sent.turnId) as { message?: string } | undefined)?.message, { timeout: 10_000 }).toBe(W3('Fixture'));
   const ends = () => recorder!.events.filter(e => e.type === 'turn.completed' && e.turnId === sent.turnId);
   expect(ends(), 'no terminal event while the process is unconfirmed').toEqual([]);
   const rs = mineSince(before);
@@ -140,7 +141,7 @@ it('CXK unconfirmed fenced close: teardown stop-failed, next dispatch refused, p
   // the process is still owned: nothing new starts beside it
   const f2 = consumingFixture(undefined, { threadId: 'nc-codex' });
   cleanups.push(() => f2.close());
-  await expect(instance.adapter.sendTurn(fixtureBoundTurn({ threadId: 'nc-codex', text: 'again', cwd: dir, releaseBinding: f2.binding })), 'the next dispatch is refused while the process is unconfirmed').rejects.toThrow();
+  await expect(instance.adapter.sendTurn(fixtureBoundTurn({ threadId: 'nc-codex', text: 'again', cwd: dir, releaseBinding: f2.binding })), 'the next dispatch is refused while the process is unconfirmed').rejects.toThrow(W4('Fixture'));
   expect(R.lateConfirmedAt, 'a refused dispatch confirms nothing').toBeNull();
   expect(ends(), 'still no terminal event').toEqual([]);
   // release: the process goes away on its own; its close (not a later dispatch) confirms the refusal late

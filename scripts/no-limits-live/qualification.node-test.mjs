@@ -10,7 +10,7 @@ import { safeWipeSync } from '../../server/testing/safe-wipe.mjs';
 // These are independent CLI children, not Node test-runner IPC workers.
 const cliEnv={...process.env};delete cliEnv.NODE_TEST_CONTEXT;
 for (const script of ['qualify-mutants.mjs', 'qualify-product-mutant.mjs', 'self-test.mjs', 'qualify-native-mutant.mjs', 'qualify-bindings-mutants.mjs', 'qualify-ci-mutants.mjs']) {
-  test(`gate qualifier ${script} kills every activated mutant`, { timeout: 180000 }, () => {
+  test(`gate qualifier ${script} kills every activated mutant`, { timeout: 180000 }, t => {
     const preserve=Boolean(process.env.GNL_QUALIFICATION_OUT);
     const out = preserve ? resolve(process.env.GNL_QUALIFICATION_OUT,script.replace('.mjs','')) : mkdtempSync(join(tmpdir(), 'gnl-ci-qualification-'));
     mkdirSync(out,{recursive:true});
@@ -18,6 +18,7 @@ for (const script of ['qualify-mutants.mjs', 'qualify-product-mutant.mjs', 'self
       const result = spawnSync(process.execPath, ['--experimental-strip-types', fileURLToPath(new URL(script, import.meta.url)), out], {
         encoding: 'utf8', timeout: 175000, env:cliEnv,
       });
+      for(const file of ['verdict.json','candidate-mutant/verdict.json'])try{const {rows}=JSON.parse(readFileSync(join(out,file)));if(rows)t.diagnostic(`ROW-TIMES ${JSON.stringify(rows)}`);}catch{/* this qualifier writes no rows there */}
       if(result.status!==0){
         try{const r=JSON.parse(readFileSync(join(out,'verdict.json')));console.log(JSON.stringify(r));
           for(const b of r.baselines??[])if(b.verdict!=='PASS')console.log(readFileSync(join(out,`control-${b.test.replaceAll('/','-')}.log`),'utf8'));

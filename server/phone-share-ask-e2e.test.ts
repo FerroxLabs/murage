@@ -37,8 +37,9 @@ const connect = async () => {
   headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
 };
 const features = async (f: Record<string, boolean>) => { expect((await api("PATCH", "/api/config", { features: f })).status).toBe(200); };
-/** The door's phone envelope (companion/src/phone-door.ts phoneForwardHeaders), ask scope, and the jobs scope. */
-const askEnv = (deviceId: string, gen = 1): Record<string, string> => ({ "x-test-bare-loopback": "1", "x-murage-door-token": DOOR, "x-murage-phone-device": deviceId, "x-murage-phone-scope": "ask", "x-murage-phone-ask-gen": String(gen) });
+/** The door's phone envelope (companion/src/phone-door.ts phoneForwardHeaders), ask scope, and the jobs scope. An owner-paired phone's ask
+ * envelope carries the paired-profile proof (phone-door.ts phoneAskHeaders; without it a share or ask is refused, q1026-h122-transcript M4). */
+const askEnv = (deviceId: string, gen = 1): Record<string, string> => ({ "x-test-bare-loopback": "1", "x-murage-door-token": DOOR, "x-murage-phone-device": deviceId, "x-murage-phone-scope": "ask", "x-murage-phone-ask-gen": String(gen) , "x-murage-paired-profile": DOOR });
 const jobsEnv = (deviceId: string): Record<string, string> => ({ "x-test-bare-loopback": "1", "x-murage-door-token": DOOR, "x-murage-phone-device": deviceId, "x-murage-phone-scope": "jobs" });
 const companion = { "x-test-bare-loopback": "1", "x-murage-companion": "1", "x-murage-companion-token": DOOR };
 const quiet = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -524,6 +525,8 @@ posixOnly("share and ask, flags on, end to end (S44)", () => {
       const paths = tagPaths(line.text);
       expect(paths).toHaveLength(2);
       expect(paths.every((p) => existsSync(p))).toBe(true);
+      // A recovered line can be visible while the engine is still preparing its next prompt.
+      await settle(bot.threadId, 2);
       const turn = runs(bot.threadId).find((row) => String(row.text).includes("queued across a restart"))!;
       expect(turn).toBeDefined();
       expect(turn.phoneJobs).toBeUndefined();
@@ -651,6 +654,45 @@ posixOnly("share and ask, flags on, end to end (S44)", () => {
         expect(tagged).toContain(files[0]!.path);
         expect(existsSync(files[0]!.path)).toBe(true);
         expect(tagged.every((path) => existsSync(path))).toBe(true);
+      }, 150000);
+
+      // The chip is made the way a person makes one: the phone sends while the bot is busy, the owner presses Stop, and the app restarts.
+      it("a share chip and a phone ask chip are sent again after a restart, from the chat and from the receipt, each once, still unproven and without phone tools", async () => {
+        const chips: Array<{ bot: Bot; words: string; via: string; door: "chat" | "receipt" }> = [];
+        for (const via of ["share", "ask-intent"]) for (const door of ["chat", "receipt"] as const) {
+          const bot = await createBot(`S44 ${via} ${door} restart`, "queues");
+          const words = `kept words ${via} ${door}`;
+          await hold(bot, "owner turn holding the bot");
+          expect((via === "share" ? await share({ bot, note: words }) : await askLine({ bot, text: words })).status).toBe(200);
+          expect((await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId, queueIds: [] })).status).toBe(200);
+          release();
+          await idle(bot.id);
+          expect(ownerRows(bot.threadId).find((r) => r.via === via)).toMatchObject({ status: "refused", origin: "unproven", via_device: DEV_A });
+          chips.push({ bot, words, via, door });
+        }
+        await fixture.restart();
+        await connect();
+        const pressed: Array<[string, number]> = [];
+        for (const { bot, via, door } of chips) {
+          const row = readDb<OwnerRow & { stop_gen: string }>("SELECT * FROM owner_sends WHERE thread_id=? AND via=?", bot.threadId, via)[0]!;
+          const receipt = readDb<{ attempt_id: string; revision: number; binding_epoch: number }>("SELECT attempt_id, revision, binding_epoch FROM send_attempts WHERE thread_id=? AND send_id=?", bot.threadId, row.send_id!)[0]!;
+          const out = door === "chat"
+            ? await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: row.text, sendId: row.send_id, resend: true, actionId: uniq("resend"), stopGen: row.stop_gen })
+            : await api("POST", `/api/bots/${bot.id}/send-actions`, { contract: 1, actionId: randomUUID(), replacementSendId: randomUUID(), threadId: bot.threadId, sendId: row.send_id,
+              attemptId: receipt.attempt_id, receiptRevision: receipt.revision, bindingEpoch: receipt.binding_epoch, kind: "resend", confirmDuplicate: false, stopGen: row.stop_gen });
+          pressed.push([`${via} ${door}`, out.status]);
+        }
+        expect(pressed).toEqual(chips.map(({ via, door }) => [`${via} ${door}`, 202]));
+        for (const { bot, words, via } of chips) {
+          await settle(bot.threadId, 2);
+          await idle(bot.id);
+          expect(runs(bot.threadId).filter((turn) => String(turn.text).includes(words))).toHaveLength(1);
+          const turn = runs(bot.threadId)[1];
+          expect(turn.phoneJobs).toBeUndefined();
+          expect(turn.system).toContain(PHONE_COPY.withheldVia);
+          expect(ownerRows(bot.threadId).filter((r) => r.via === via).pop()).toMatchObject({ origin: "unproven", queue_only: 1, via_device: DEV_A });
+          expect((await userLines(bot.threadId)).filter((line) => line.via === via).map((line) => line.origin)).toEqual(["unproven"]);
+        }
       }, 150000);
 
       it("a busy owner turn is not steered into by the resend, and a resent \"stop\" never stops it (typedStop off)", async () => {

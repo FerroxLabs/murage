@@ -18,7 +18,7 @@ import { buildEngineExclusion } from "../scripts/build-engine-exclusion.mjs";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
 /** Written out here on purpose: the production list must equal it, and the C source's registered hooks must equal it. */
-const HOOKS = ["anchorTestStall", "anchorTestStallOpen", "anchorTestRelease", "anchorTestFail", "anchorTestWhy", "anchorTestDropPrivileges", "anchorTestStallMs", "anchorTestStallExit", "anchorTestStats", "anchorTestCorruptName", "anchorTestDeadlineAtPost", "anchorTestHeapMark", "anchorTestHeapCheck", "anchorTestHeapLeaks", "anchorTestHeapCanary", "anchorTestSchedule", "anchorTestWaitSettled", "anchorTestGateReset"];
+const HOOKS = ["anchorTestStall", "anchorTestStallOpen", "anchorTestRelease", "anchorTestFail", "anchorTestWhy", "anchorTestDropPrivileges", "anchorTestStallMs", "anchorTestStallExit", "anchorTestStats", "anchorTestCorruptName", "anchorTestDeadlineAtPost", "anchorTestHeapMark", "anchorTestHeapCheck", "anchorTestHeapLeaks", "anchorTestHeapCanary", "anchorTestSchedule", "anchorTestWaitSettled", "anchorTestGateReset", "anchorTestHoldTail"];
 
 const scratch = mkdtempSync(join(tmpdir(), "murage-r16-"));
 afterAll(() => removeTempDirSync(scratch));

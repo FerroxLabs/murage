@@ -33,7 +33,8 @@ const CHANNELS = {
 };
 const TWO_TICKED = [{ id: "q1", selected: ["Email", "Slack"] }];
 const ANSWER_TEXT = "Email, Slack";
-const LATE_TEXT = "Q: Which channels should I post the launch note to?\nA: Email, Slack";
+// a card of one question: its late answer is the plain answer, as on time (MC63 H103 ruling 1, arb-answerparts5/LAYOUT.md)
+const LATE_TEXT = "Email, Slack";
 const fenceReply = (body: unknown, before = "Before I post it:") => `${before}\n\n\`\`\`murage-question\n${typeof body === "string" ? body : JSON.stringify(body, null, 2)}\n\`\`\`\n`;
 
 const askDir = () => join(fixture.info.dataDir, "ask");
@@ -79,7 +80,7 @@ const arm = (name: string) => writeFileSync(join(askDir(), name), "");
 // A prior failed case may still own a held turn. Release only this turn;
 // another waiter's cleanup must never consume its successor's signal.
 const release = () => writeFileSync(join(askDir(), "release"), readFileSync(join(askDir(), "live"), "utf8"));
-const reset = () => { for (const name of ["hold", "agents-env.json", "live", "release", "reply.txt", "fail-accept", "fail-queue", "crash-before-dispatch", "crash-after-dispatch", "crash-after-stop", "not-owner.json"]) rmSync(join(askDir(), name), { force: true }); };
+const reset = () => { for (const name of ["hold", "agents-env.json", "live", "release", "reply.txt", "fail-accept", "fail-queue", "crash-before-dispatch", "crash-after-dispatch", "crash-after-stop", "not-owner.json", "probe-thread", "probe-capability"]) rmSync(join(askDir(), name), { force: true }); };
 const roomSendRows = (threadId: string) => {
   const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { readOnly: true });
   try { return db.prepare("SELECT send_id AS sendId, kind, owner_id AS ownerId, responder_id AS responderId, status FROM owner_sends WHERE thread_id=? AND send_id LIKE 'ask-%' ORDER BY seq").all(threadId) as Array<{ sendId: string; kind: string; ownerId: string; responderId: string | null; status: string }>; }
@@ -152,12 +153,14 @@ SendStore.prototype.markStopped=function(threadId){const out=__stopped.call(this
 \`;
       // A turn on a listed thread is a not-owner audience (as a channel person's, or a chain unproven words started), attended.
       const anchor='internalTurnOwners.set(threadId, { botId, generation, depth, skillAuthoring, eventId, notOwnerAudience, ownerAudience,';
+      const registered='coordination: coordination ?? (depth === 0 ? coordinationBudget.begin(botId, generation) : undefined), tokens: {} }); wakeLoopWatch();';
       registerHooks({ load(url, context, nextLoad) {
         if (url.endsWith('/server/send-store.ts')) { const loaded=nextLoad(url, context); return { ...loaded, source: String(loaded.source)+sendStorePatch }; }
         if (url.endsWith('/server/index.ts')) {
           const loaded=nextLoad(url, context); const source=String(loaded.source);
-          if (!source.includes(anchor)) throw new Error('not-owner fixture anchor changed');
+          if (!source.includes(anchor) || source.split(registered).length !== 2) throw new Error('ask fixture admission anchor changed');
           return { ...loaded, source: source.replace(anchor, anchor.replace('notOwnerAudience,', 'notOwnerAudience: notOwnerAudience || __fixtureNotOwner(threadId),'))
+            .replace(registered, registered + "const fs=process.getBuiltinModule('node:fs'); const probe=process.env.MURAGE_DATA_DIR+'/ask/'; if(fs.existsSync(probe+'probe-thread')&&fs.readFileSync(probe+'probe-thread','utf8')===threadId)fs.writeFileSync(probe+'probe-capability',internalToken(botId,threadId,generation,'agents'));")
             + "\\nfunction __fixtureNotOwner(threadId){try{return JSON.parse(process.getBuiltinModule('node:fs').readFileSync(process.env.MURAGE_DATA_DIR+'/ask/not-owner.json','utf8')).includes(threadId);}catch{return false;}}\\n" };
         }
         return nextLoad(url, context);
@@ -204,10 +207,13 @@ SendStore.prototype.markStopped=function(threadId){const out=__stopped.call(this
     // words nobody proved are the owner's run unattended: no card asks the owner from that turn
     const unattended = await createBot("Ask unattended", "steers");
     reset();
+    // Independently exercise the route's audience check with a live capability that the engine never received.
+    writeFileSync(join(askDir(), "probe-thread"), unattended.threadId);
     arm("hold");
     expect((await api("POST", `/api/bots/${unattended.id}/messages`, { threadId: unattended.threadId, text: "__hold__ unproven" }, false)).status).toBe(202);
-    const unprovenTurn = await liveTurn();
-    expect(await askUser(unprovenTurn.env.MURAGE_COMMS_TOKEN!, CHANNELS)).toEqual({ status: 403, body: { error: "Ask the owner from an owner conversation." } });
+    await expect.poll(() => existsSync(join(askDir(), "live")), { timeout: 15000 }).toBe(true);
+    expect(existsSync(join(askDir(), "agents-env.json"))).toBe(false);
+    expect(await askUser(readFileSync(join(askDir(), "probe-capability"), "utf8"), CHANNELS)).toEqual({ status: 403, body: { error: "Ask the owner from an owner conversation." } });
     expect(await questionCards(unattended.threadId)).toEqual([]);
     release(); await idle(unattended.id);
 
@@ -271,6 +277,20 @@ SendStore.prototype.markStopped=function(threadId){const out=__stopped.call(this
     expect(steersOn(room.threadId)).toEqual([]);
   }, 120000);
 
+  it("rejects a late ask_user answer after the asker leaves the room", async () => {
+    const { member, other, room, card, requestId } = await roomAsk("departed");
+    expect(card).toMatchObject({ from: { botId: member.id }, card: { answerAsSend: true } });
+    await fixture.restart();
+    await connect();
+    await expect.poll(async () => (await cardById(room.threadId, card.id)).card.expired, { timeout: 20000 }).toBe(true);
+    expect((await api("PATCH", `/api/groups/${room.id}`, { memberIds: [other.id] })).status).toBe(200);
+    const late = await answer(room.threadId, requestId, { sentAsMessage: true });
+    expect(late.status).toBe(409);
+    expect((await cardById(room.threadId, card.id)).card.sentAsMessage).not.toBe(true);
+    expect(roomSendRows(room.threadId)).toEqual([]);
+    expect(turnsWith(room.threadId, ANSWER_TEXT)).toEqual([]);
+  });
+
   it("rooms: a late answer to an expired room card takes the same claim (sent as a message, once); widgets stay refused there", async () => {
     const { member, room, card, requestId, sendId, turnId } = await roomAsk("late");
     expect(turnId).toBeTruthy();
@@ -287,7 +307,7 @@ SendStore.prototype.markStopped=function(threadId){const out=__stopped.call(this
     expect(late.body).toMatchObject({ ok: true, outcome: "sent-as-message", text: LATE_TEXT });
     expect((await answer(room.threadId, requestId, { sentAsMessage: true })).body.code).toBe("already_settled");
     expect((await cardById(room.threadId, card.id)).card).toMatchObject({ expired: true, sentAsMessage: true, sendId });
-    await expect.poll(() => turnsWith(room.threadId, "A: Email, Slack").length, { timeout: 20000 }).toBe(1);
+    await expect.poll(() => turnsWith(room.threadId, LATE_TEXT).length, { timeout: 20000 }).toBe(1);
     await idle(member.id);
     // MAIN RULING INT-CONFLICT-DEFAULT 5b51448693e 2a58070211c: confirmed native completion is delivered; failed never qualifies.
     expect(roomSendRows(room.threadId)).toEqual([expect.objectContaining({ sendId, kind: "group", responderId: member.id, status: "delivered" })]);
@@ -416,8 +436,8 @@ SendStore.prototype.markStopped=function(threadId){const out=__stopped.call(this
     expect((await cardById(bot.threadId, card.id)).card).toMatchObject({ expired: true, sentAsMessage: true, sendId });
     expect(steersOn(bot.threadId)).toEqual([]);
     release();
-    await expect.poll(() => turnsWith(bot.threadId, "A: Email, Slack").length, { timeout: 15000 }).toBe(1);
-    expect(turnsWith(bot.threadId, "A: Email, Slack")[0]!.turnId).not.toBe(live.turnId);
+    await expect.poll(() => turnsWith(bot.threadId, LATE_TEXT).length, { timeout: 15000 }).toBe(1);
+    expect(turnsWith(bot.threadId, LATE_TEXT)[0]!.turnId).not.toBe(live.turnId);
     await idle(bot.id);
     expect(steersOn(bot.threadId)).toEqual([]);
   }, 60000);
@@ -528,7 +548,7 @@ SendStore.prototype.markStopped=function(threadId){const out=__stopped.call(this
     expect((await answer(bot.threadId, requestId)).body.code).toBe("question_expired");
     const late = await answer(bot.threadId, requestId, { sentAsMessage: true });
     expect(late.body).toMatchObject({ ok: true, outcome: "sent-as-message" });
-    await expect.poll(() => turnsWith(bot.threadId, "A: Email, Slack").length, { timeout: 15000 }).toBe(1);
+    await expect.poll(() => turnsWith(bot.threadId, LATE_TEXT).length, { timeout: 15000 }).toBe(1);
     await idle(bot.id);
   }, 90000);
 

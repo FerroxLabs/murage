@@ -77,7 +77,8 @@ it("a background continuation that summons another member keeps that member's tu
  expect(memberTurnProvenance({orchestration:{kind:"schedule"},inherited:{kind:"card"},continuation:true})).toEqual({kind:"schedule"});
  const source=readFileSync(new URL("./index.ts",import.meta.url),"utf8");
  // the chained (recursive) member dispatch and the queued member dispatch both hand provenance down
- expect(source).toMatch(/keeps it background\n\s+turnAutomation,\n\s+\)\)\) \{/);
+ // the chained dispatch since took more trailing arguments (phone ancestry, sender, source); turnAutomation is still the one handed down
+ expect(source).toMatch(/keeps it background\n\s+turnAutomation,\n\s+false,\n(?:\s+undefined,\n){4}\s+\/\/ arbiter3 G2[^\n]*\n\s+roomTurnAncestry,\n\s+undefined, undefined, roomSender, roomSourceId,\n\s+\)\)\) \{/);
  expect(source).toMatch(/"request",\n\s+queuedRequestAutomation\(request, rootRow\)\);/);
  expect(source).toMatch(/opts\?\.cardContinuation \|\| turnIsBackground\(/);
 });

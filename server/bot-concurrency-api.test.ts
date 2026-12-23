@@ -17,15 +17,15 @@ import { dataDirLeasePaths } from "../electron/data-dir-lease.mjs";
 // Platform admission is explicit and never faked (audit D5). What each host
 // actually supports, per server/local-routing.ts:
 //   darwin: Auto and explicit Local both mount host control.
-//   linux:  explicit Local mounts the supervised Linux driver; Auto never falls
-//           back to the user's desktop, even with a ready driver present.
-//   win32:  host control is never mounted; explicit Local and Auto both run
-//           the turn without a computer (no error card).
+//   linux:  explicit Local mounts the supervised Linux driver; Auto mounts it too
+//           (flipped by MAIN-RULING n4:13486 B, behind the warning and the one-time card).
+//   win32:  Auto mounts host control (flipped by MAIN-RULING n4:13486 B); the explicit
+//           Local row is as it was (not run off Windows).
 type HostOutcome = "host" | "none";
 const HOST_ADMISSION: Partial<Record<NodeJS.Platform, Record<"auto" | "local", HostOutcome>>> = {
   darwin: { auto: "host", local: "host" },
-  linux: { auto: "none", local: "host" },
-  win32: { auto: "none", local: "none" },
+  linux: { auto: "host", local: "host" },
+  win32: { auto: "host", local: "none" },
 };
 const admission = HOST_ADMISSION[process.platform];
 
@@ -33,9 +33,9 @@ const fakeHostSource = `import { createInterface } from 'node:readline';
 const rl=createInterface({input:process.stdin});
 for await(const line of rl){const rpc=JSON.parse(line);if(rpc.id===undefined)continue;let result;
 if(rpc.method==='initialize')result={protocolVersion:'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'isolated-fake-host',version:'1'}};
-else if(rpc.method==='tools/list')result={tools:[{name:'fixture_ping',description:'No computer action',inputSchema:{type:'object',properties:{}}}]};
-else if(rpc.method==='tools/call'&&rpc.params.name==='fixture_ping')result={content:[{type:'text',text:'isolated-host-pong'}]};
-else if(rpc.method==='tools/call'&&rpc.params.name==='fixture_whoami')result={content:[{type:'text',text:'driver-child:'+process.pid}]};
+else if(rpc.method==='tools/list')result={tools:[{name:'get_screen_size',description:'No computer action',inputSchema:{type:'object',properties:{}}}]};
+else if(rpc.method==='tools/call'&&rpc.params.name==='get_screen_size')result={content:[{type:'text',text:'isolated-host-pong'}]};
+else if(rpc.method==='tools/call'&&rpc.params.name==='get_cursor_position')result={content:[{type:'text',text:'driver-child:'+process.pid}]};
 else result={isError:true,content:[{type:'text',text:'unsupported fixture request'}]};
 process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:rpc.id,result})+String.fromCharCode(10));}`;
 
@@ -108,14 +108,14 @@ beforeAll(async () => {
       daemon.unref();fs.chmodSync(socketPath,0o600);
       const stat=fs.statSync(driver,{bigint:true});
       const fileIdentity=Object.fromEntries(['dev','ino','uid','gid','mode','size','mtimeNs','ctimeNs'].map(key=>[key,String(stat[key])]));
-      fs.writeFileSync(path.join(dataDir,'cua-connection.json'),JSON.stringify({schemaVersion:1,mode:'linux-x11-supervised',platform:'linux',session:'x11',enabled:true,status:'ready',ownerPid:process.pid,generation:randomUUID(),
-        driver:{path:driver,version:'0.55.0',source:'path',manifestSchema:'1',fileIdentity},
+      fs.writeFileSync(path.join(dataDir,'cua-connection.json'),JSON.stringify({schemaVersion:1,mode:'linux-x11-supervised',platform:'linux',session:'x11',enabled:true,status:'ready',ownerPid:process.pid,generation:randomUUID().replace(/-/g,"").slice(0,12),
+        driver:{path:driver,version:'0.73.7',source:'path',manifestSchema:'1',fileIdentity},
         daemon:{socketPath,pid:process.pid,contractVersion:'0.9.0',toolsListSchemaVersion:'1',capabilityVersion:'1',mcpProtocolVersion:'2025-06-18'},
         mcp:{command:driver,args:['mcp','--embedded','--socket',socketPath],env:{CUA_DRIVER_EMBEDDED:'1',CUA_DRIVER_HOST_BUNDLE_ID:'com.murage.app',CUA_DRIVER_RS_UPDATE_CHECK:'false',CUA_DRIVER_RS_TELEMETRY_ENABLED:'false'}},
-        toolNames:['click','get_window_state','list_apps','type_text','fixture_ping','fixture_whoami'],doctorWarnings:[]}),{mode:0o600});
+        toolNames:['click','get_window_state','list_apps','type_text','get_screen_size','get_cursor_position'],doctorWarnings:[]}),{mode:0o600});
     }else{
       const driver=path.join(dataDir,'fake-host-driver.mjs');fs.writeFileSync(driver,'#!'+process.execPath+String.fromCharCode(10)+hostSource);fs.chmodSync(driver,0o755);
-      fs.writeFileSync(path.join(dataDir,'cua-connection.json'),JSON.stringify({mode:'embedded',status:'ready',socketPath:path.join(dataDir,'cua.sock'),mcpCommand:driver,mcpArgs:['mcp'],mcpEnv:{FIXTURE_HOST_SECRET:'synthetic-host-only',CUA_DRIVER_RS_TELEMETRY_ENABLED:'0',CUA_DRIVER_RS_UPDATE_CHECK:'false'}}));
+      fs.writeFileSync(path.join(dataDir,'cua-connection.json'),JSON.stringify({mode:'embedded',status:'ready',generation:'0123456789ab',socketPath:path.join(dataDir,'cua.sock'),mcpCommand:driver,mcpArgs:['mcp'],mcpEnv:{FIXTURE_HOST_SECRET:'synthetic-host-only',CUA_DRIVER_RS_TELEMETRY_ENABLED:'0',CUA_DRIVER_RS_UPDATE_CHECK:'false'}}));
     }
     const file=path.join(process.env.MURAGE_DATA_DIR,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
     cfg.instances.second={...cfg.instances.verification,displayName:'Second isolated engine',environment:{FAKE_CLAUDE_DUMP:path.join(process.env.MURAGE_DATA_DIR,'second-dump.json')}};
@@ -196,22 +196,22 @@ it.each(["auto", "local"] as const)(`runs distinct %s bots on ${process.platform
         if (process.env.MURAGE_CONCURRENCY_DIAGNOSTIC === "1") {
           const direct = new URL("/api/internal/host-computer", mounted.env.MURAGE_CONTROL_URL);
           direct.searchParams.set("botId", mounted.env.MURAGE_BOT_ID); direct.searchParams.set("threadId", mounted.env.MURAGE_THREAD_ID);
-          const response = await fetch(direct, { method: "POST", headers: { authorization: `Bearer ${mounted.env.MURAGE_CONTROL_TOKEN}`, "content-type": "application/json" }, body: JSON.stringify({ method: "tools/call", params: { name: "fixture_ping", arguments: {} } }) });
+          const response = await fetch(direct, { method: "POST", headers: { authorization: `Bearer ${mounted.env.MURAGE_CONTROL_TOKEN}`, "content-type": "application/json" }, body: JSON.stringify({ method: "tools/call", params: { name: "get_screen_size", arguments: {} } }) });
           const result = await response.json() as any;
           console.info("isolated host HTTP diagnostic", { status: response.status, redactedToken: /redact/i.test(mounted.env.MURAGE_CONTROL_TOKEN), error: typeof result.error === "string" ? result.error.replace(/[A-Za-z0-9_-]{32,}/g, "[redacted]") : undefined, pong: JSON.stringify(result).includes("isolated-host-pong") });
         }
         const client = await boundHostClient(mounted); clients.push(client);
         await client.request("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "isolated-test", version: "1" } });
-        expect(await client.request("tools/call", { name: "fixture_ping", arguments: {} })).toMatchObject({ content: [{ type: "text", text: "isolated-host-pong" }] });
+        expect(await client.request("tools/call", { name: "get_screen_size", arguments: {} })).toMatchObject({ content: [{ type: "text", text: "isolated-host-pong" }] });
       }
       // The driver keeps "this window was read" per MCP connection (cua-driver
-      // 0.55.0), so each tools/call of one turn must reach the same driver
+      // 0.73.7), so each tools/call of one turn must reach the same driver
       // child, and two bots must never share one.
       // One computer action at a time across bots, so the calls run in turn.
       const children: Array<Array<string | undefined>> = [];
       for (const client of clients) {
         const seen: Array<string | undefined> = [];
-        for (let call = 0; call < 2; call++) seen.push(JSON.stringify(await client.request("tools/call", { name: "fixture_whoami", arguments: {} })).match(/driver-child:\d+/)?.[0]);
+        for (let call = 0; call < 2; call++) seen.push(JSON.stringify(await client.request("tools/call", { name: "get_cursor_position", arguments: {} })).match(/driver-child:\d+/)?.[0]);
         children.push(seen);
       }
       for (const seen of children) { expect(seen[0]).toMatch(/^driver-child:\d+$/); expect(seen[1]).toBe(seen[0]); }
@@ -224,9 +224,9 @@ it.each(["auto", "local"] as const)(`runs distinct %s bots on ${process.platform
     if (outcome === "host") {
       // MAIN RULING INT-CONFLICT-DEFAULT eb01447e7d: a revoked proxy gives
       // only an authenticated terminal refusal, never an ordinary tool result.
-      await expect(clients[0].request("tools/call", { name: "fixture_ping", arguments: {} })).rejects.toThrow();
+      await expect(clients[0].request("tools/call", { name: "get_screen_size", arguments: {} })).rejects.toThrow();
       expect(clients[0].terminal()).toMatchObject({ error: { code: -32099, data: { terminal: true } } });
-      expect(await clients[1].request("tools/call", { name: "fixture_ping", arguments: {} })).toMatchObject({ content: [{ type: "text", text: "isolated-host-pong" }] });
+      expect(await clients[1].request("tools/call", { name: "get_screen_size", arguments: {} })).toMatchObject({ content: [{ type: "text", text: "isolated-host-pong" }] });
     }
   } finally {
     for (const client of clients) await client.close();
@@ -257,7 +257,7 @@ it.skipIf(admission?.local !== "host")("a second Local thread of one bot waits f
     await client.request("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "isolated-test", version: "1" } });
     return client;
   };
-  const whoami = async (client: EngineClient) => JSON.stringify(await client.request("tools/call", { name: "fixture_whoami", arguments: {} })).match(/driver-child:\d+/)?.[0];
+  const whoami = async (client: EngineClient) => JSON.stringify(await client.request("tools/call", { name: "get_cursor_position", arguments: {} })).match(/driver-child:\d+/)?.[0];
   const sentTo = (i: number, label: string) => (JSON.stringify(dump(i === 1)?.prompt) ?? "").includes(label);
   try {
     expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: threads[0], text: "__fixture_hold_authority__ one-bot-thread-0" })).status).toBe(202);

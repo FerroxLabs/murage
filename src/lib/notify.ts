@@ -81,7 +81,8 @@ export function showNotification(
     return fields;
   }
   if (typeof Notification === "undefined") return;
-  if (frame.kind !== "approval" && document.hasFocus() && visibleThreadId === frame.threadId) return;
+  // R5 (GH#24): approvals too; the card is on screen.
+  if (document.hasFocus() && visibleThreadId === frame.threadId) return;
   if (Notification.permission !== "granted") return;
   if (frame.kind === "connector-reconnect" && frame.deliveryId && connectorAlreadyShown(frame.deliveryId)) return;
   if (frame.kind === "approval" && frame.requestId && frame.messageId) {

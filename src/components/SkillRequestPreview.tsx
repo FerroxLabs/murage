@@ -10,7 +10,19 @@ export function SkillRequestPreview({ request: original, messageId }: { request:
   const shown = useRef<HTMLPreElement>(null);
   const request = review?.phase === "loaded" ? review.request : original;
   useLayoutEffect(() => {
-    if (review?.phase === "loaded" && shown.current?.textContent === request.preview) markPrivateSkillReviewRendered(original, messageId, request.preview!);
+    const preview = shown.current;
+    const text = request.preview;
+    if (review?.phase !== "loaded" || !preview || typeof text !== "string") return;
+    const reportDisplayed = () => {
+      if (preview.textContent === text && !preview.closest("details:not([open])")) {
+        markPrivateSkillReviewRendered(original, messageId, text);
+      }
+    };
+    reportDisplayed();
+    if (!preview.closest("details")) return;
+    const document = preview.ownerDocument;
+    document.addEventListener("toggle", reportDisplayed, true);
+    return () => document.removeEventListener("toggle", reportDisplayed, true);
   }, [review, original, messageId, request.preview]);
   const reviewedSha256 = reviewedSkillSha256(request);
   if (isSkillSwitchAction(original.action) && !original.preview && !reviewedSha256) {

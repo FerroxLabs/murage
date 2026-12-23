@@ -44,9 +44,9 @@ export const FIXTURES = {
     title: "Operations lead",
     description: "Keeps the week moving.",
   },
-  /** Created from the shipped `smart-trader` library profile, so it arrives
+  /** Created from the shipped `beacon` library profile, so it arrives
    *  with a persona and a real set of installed skills. */
-  smartTrader: { name: "E2E Trader", slug: "smart-trader" },
+  configured: { name: "E2E Bot", slug: "beacon" },
 } as const;
 
 /** The desktop marker header. Routes that install skills or apply a profile

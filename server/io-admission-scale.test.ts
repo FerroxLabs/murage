@@ -8,7 +8,7 @@ import {beforeAll,afterAll,expect,it} from "vitest";
 import {DATA_DIR} from "./config.ts";
 import {database,closeDatabase,transaction} from "./database.ts";
 import {forgetExclusionAddon} from "./engine-exclusion.ts";
-import {ioGrantSnapshot,registerBg,resetIoMeterForTest} from "./io-meter.ts";
+import {ioGrantSnapshot,resetIoMeterForTest} from "./io-meter.ts";
 import {ioBudget} from "./io-budget.ts";
 import {appendMessage,turnRows,TURN_ROWS_SQL} from "./message-db.ts";
 import {prepareThreadSync} from "./branch-store.ts";
@@ -17,10 +17,8 @@ import {captureScopeId} from "./memory/capture.ts";
 import {claimMemoryJob,publishMemoryWork} from "./memory/jobs.ts";
 import {captureWork} from "./memory/chunks.ts";
 import {MemoryIndex,type IndexedMemory} from "./memory/index.ts";
-import {configureHelperAdmission,acceptHelperTicket} from "./memory/helper-admission.ts";
 import {isBgDeferred} from "./bg-admission.ts";
 import {stopWalMaintenance} from "./wal-maintenance.ts";
-import {stopSearchIndex} from "./message-search-index.ts";
 import {removeTempDirSync} from "./testing/cleanup.ts";
 const root=mkdtempSync(join(tmpdir(),"admission-scale-")),prior=process.env.MURAGE_ENGINE_EXCLUSION_PATH;
 beforeAll(()=>{
@@ -40,7 +38,7 @@ async function seedIndex(index:MemoryIndex,count:number){
  await index.sealAndTruncate();
 }
 async function sample(history:number,corpus:number){
- closeDatabase();await stopWalMaintenance();await stopSearchIndex();removeTempDirSync(DATA_DIR);mkdirSync(DATA_DIR,{recursive:true});setMemoryMode("capture");
+ closeDatabase();await stopWalMaintenance();removeTempDirSync(DATA_DIR);mkdirSync(DATA_DIR,{recursive:true});setMemoryMode("capture");
  const db=database(),scope=captureScopeId(db,"fixture-thread");
  transaction(()=>{
   const message=db.prepare("INSERT INTO messages(thread_id,id,at,role,kind,text,json) VALUES(?,?,1,'bot','text',?,?)");
@@ -48,17 +46,11 @@ async function sample(history:number,corpus:number){
   const record=db.prepare("INSERT INTO memory_records(id,version,scope_id,kind,text,assertion,state,valid_from,created_at) VALUES(?,1,?,'fact',?,'owner-statement','active',0,0)");
   for(let n=0;n<corpus;n++)record.run(`corpus-${String(n).padStart(6,"0")}`,scope,"fixture history alpha "+"x".repeat(180));
  });
- prepareThreadSync("fixture-thread");await stopSearchIndex();await stopWalMaintenance();
+ prepareThreadSync("fixture-thread");await stopWalMaintenance();
  const index=await MemoryIndex.create(join(root,`index-${history}.db`),{charge:async()=>true});await seedIndex(index,corpus);
  const handle=(index as unknown as {db:ReturnType<typeof database>}).db;
- db.exec("PRAGMA shrink_memory");handle.exec("PRAGMA shrink_memory");expect(registerBg(handle)).toBe(true);
- const read=Reflect.get(ioBudget,"read") as ()=>unknown;let at=0,serial=0;
- Reflect.set(ioBudget,"read",()=>({at,fsWriteBlocks:0,cpuMicros:0}));ioBudget.resetAdmissionForFixture();ioBudget.setIsIdle(()=>false);
- const tickets=new Map<string,NonNullable<ReturnType<typeof ioBudget.admit>>>();
- configureHelperAdmission({request:ceiling=>{
-  let ticket=ioBudget.admit("BG",ceiling);if(!ticket){at+=60000;ticket=ioBudget.admit("BG",ceiling);}expect(ticket,"SCALE index allowance").not.toBeNull();
-  const id=`permit-${++serial}`;tickets.set(id,ticket!);acceptHelperTicket({...ticket!,id});
- },settle:(r,used)=>{ioBudget.settle(tickets.get(r.id)!,used);tickets.delete(r.id);}});
+ // MAIN-RULING :19285: the index runs without a background-ticket handshake.
+ db.exec("PRAGMA shrink_memory");handle.exec("PRAGMA shrink_memory");
  try{
   const before=ioGrantSnapshot(),written=before.threadRawBytes;
   appendMessage("fixture-thread",{id:"current-owner",at:2,role:"user",kind:"text",text:"A constant fixture preference "+"a".repeat(180),turnId:"current-turn"});
@@ -76,7 +68,7 @@ async function sample(history:number,corpus:number){
   const plan=db.prepare("EXPLAIN QUERY PLAN "+TURN_ROWS_SQL).all("fixture-thread","current-turn").map(r=>String(r.detail)).join(" ");
   expect(after.ceilingMiss,"SCALE no admission ceiling miss").toBe(before.ceilingMiss);
   return {reads,bytes,plan};
- }finally{configureHelperAdmission(undefined);index.close();Reflect.set(ioBudget,"read",read);closeDatabase();ioBudget.resetAdmissionForFixture();}
+ }finally{index.close();closeDatabase();}
 }
 it("SCALE per-turn xRead and xWrite remain bounded at H=1k/100k and memory=6k/60k",async()=>{
  // Both selected handles execute on this thread, including the awaited index check.

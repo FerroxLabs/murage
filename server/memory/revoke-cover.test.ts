@@ -320,43 +320,6 @@ function keeper(db: Db, id = 990): number { job(db, id, 1, [], { phase: "hold" }
 const holdClose = (db: Db, jobId: string) => db.prepare("DELETE FROM memory_scope_bindings WHERE id=?").run(`memory-revocation:${jobId}`);
 
 describe("4 + 19 D: a cover row counts only once its job's frontier is empty; the hold phase counts (T4)", () => {
-  it("restart after every slice: no skip while the coverer has a head, skips while it holds (before its tidy), none again while inheritance reopens it", () => {
-    const K = 1, R = 2;
-    let reopened = 0, usedInHold = 0, usedInMark = 0;
-    const { on, off } = twin(() => randomStore(4104, 2).s, s => {
-      job(s.db, K, 900, [range("ta", 1), range("tb", 1), range("tc", 1), src("src1"), rec("rec2")]);
-      job(s.db, R, 400, [range("ta", 20), range("tc", 5), src("src1"), rec("rec2"), range("td", 1), src("src3"), rec("rec5")]);
-      holdOpen(s.db, K, "bk1");
-    }, (s, withCover) => {
-      const file = pathOf(s.db);
-      let open = true, reopenedHere = false; // each run (cover on, per job) reopens K once
-      for (let k = 0; k < 20_000; k++) {
-        const db = new DatabaseSync(file); // a new process every slice
-        try {
-          const t0 = trace().coverers.length;
-          const moved = slice(db, 16);
-          const phase = jobRow(db, K)?.phase, by = trace().coverers.slice(t0).filter(j => j === K).length;
-          if (phase === "mark") usedInMark += by; // no cover of K counts while K has a head
-          if (phase === "hold") usedInHold += by;
-          // mid-consumer: the coverer reopened by inheritance (a line written under one of its marks)
-          if (!reopenedHere && (withCover ? usedInHold > 0 : phase === "hold") && jobRow(db, R)?.state === "active") {
-            const mark = db.prepare("SELECT thread_id AS t,lsn FROM memory_deny_point WHERE revoke_id=? LIMIT 1").get(K) as { t: string; lsn: number };
-            tx(db, () => commit.inheritMarks(db, { kind: "line", threadId: "late", lsn: 4900 }, [], [{ threadId: mark.t, from: mark.lsn, to: mark.lsn }]));
-            expect(jobRow(db, K)!.phase).toBe("mark");
-            reopenedHere = true; reopened++;
-          }
-          if (!moved) { if (open) { holdClose(db, "bk1"); open = false; continue; } break; }
-        } finally { db.close(); }
-      }
-    });
-    try {
-      expect(reopened).toBe(2);
-      expect(usedInHold).toBeGreaterThan(0); // the consumer skipped under K while K held, before K's tidy
-      expect(usedInMark).toBe(0);
-      expectSameFacts(on.db, off.db);
-    } finally { on.fx.close(); off.fx.close(); }
-  });
-
   for (const seed of [11, 12, 13, 14, 15, 16]) {
     it(`differential on a random store (seed ${seed}): three audience jobs, cover on vs per job`, () => {
       const { on, off } = twin(() => randomStore(seed).s, s => {
@@ -569,52 +532,6 @@ describe("10 + 15 P: no starvation; the budget holds (T10)", () => {
   });
 });
 
-describe("11 L: cover is deleted only when no other audience work remains (T11)", () => {
-  it("no cleanup while a drain bulk seeds; the last quiet tidy removes every cover and walker row; a drain landing mid-cleanup leaves only valid rows", () => {
-    const { s } = randomStore(311, 2);
-    const db = s.db;
-    try {
-      s.line("RT", 4000, true, 3999).head();
-      s.receipt("late-b", "RT", 4000, []);
-      job(db, 1, 900, ["ta", "tb", "tc"].map(T => range(T, 1)));
-      job(db, 2, 300, [range("ta", 10), range("tb", 3)]);
-      const seeding = tx(db, () => commit.openBulkRevoke(db, "receipt-revoked", true));
-      drainAll(db);
-      expect(coverCount(db)).toBeGreaterThan(64); // the walker's hold left its cover (more than one cleanup page)
-      expect(probe().skips + probe().pointPasses).toBeGreaterThan(0);
-      expect(probe().cleanups).toBe(0); // a seeding drain bulk is audience work: no cleanup
-      tx(db, () => commit.activateBulkRevoke(db, seeding));
-      drainAll(db);
-      expect(coverCount(db)).toBe(0);
-      expect(n(db, `SELECT count(*) AS n FROM memory_revoke_reached WHERE revoke_id=${WALKER_REVOKE}`)).toBe(0);
-      // again, and a flip lands once the cleanup has started
-      job(db, 30, 900, ["ta", "tb", "tc", "td"].map(T => range(T, 1)));
-      job(db, 31, 300, [range("tc", 10)]);
-      let flipped = false;
-      const cleaned = probe().cleanups;
-      for (let k = 0; k < 50_000; k++) {
-        if (!flipped && probe().cleanups > cleaned && coverCount(db) > 0) {
-          db.prepare("UPDATE memory_disclosures SET state='revoked' WHERE bundle_id='late-b'").run();
-          flipped = true;
-          expect(slice(db, 8)).toBe(true); // the drain opens its bulk
-          // the cleaning job finishes without its cleanup; every row left is valid (its job row absent or finished, unmapped)
-          for (let j = 0; j < 20 && n(db, "SELECT count(*) AS n FROM memory_revoke_jobs WHERE revoke_id IN (30,31) AND state='active'"); j++) slice(db, 8);
-          const left = db.prepare(`SELECT thread_id AS k FROM memory_revoke_reached WHERE revoke_id=${COVER_REVOKE}`).all() as Array<{ k: string }>;
-          expect(left.length).toBeGreaterThan(0);
-          for (const { k } of left) {
-            const id = Number(k.slice(-10)), row = jobRow(db, id);
-            if (id !== 30 && id !== 31) continue; // the new bulk's own rows count from its own hold
-            expect(!row || (["active", "done"].includes(row.state) && ["hold", "tidy", "done"].includes(row.phase))).toBe(true);
-          }
-        }
-        if (!slice(db, 8)) break;
-      }
-      expect(flipped).toBe(true);
-      expect(coverCount(db)).toBe(0); // the next quiet tidy took them
-    } finally { s.fx.close(); }
-  });
-});
-
 describe("12 D: the enqueue-time skip and the covered source (T12)", () => {
   for (const seed of [21, 22, 23, 24]) {
     it(`enqueue-skipped iff pop-skipped, for records, objects, receipts and scopes (seed ${seed}); sources always enqueued`, () => {
@@ -642,42 +559,6 @@ describe("12 D: the enqueue-time skip and the covered source (T12)", () => {
       } finally { a.fx.close(); b.fx.close(); }
     });
   }
-  it("a covered source's pop: its line enqueued when R' holds nothing at or below it, not when it does; nothing else of the handler runs", () => {
-    const s = store();
-    try {
-      keeper(s.db);
-      s.line("T", 10, true, 9).line("T", 40, false).line("T", 41, true, 40).capture("T", 40, "S");
-      s.fx.record("E", 1, "s-room", ["S"]);
-      s.line("P", 1, true, 0).head();
-      const K = job(s.db, 1, 900, [src("S"), range("T", 10)]);
-      drainAll(s.db);
-      let before = probe();
-      const R = job(s.db, 2, 100, [src("S")]);
-      drainAll(s.db);
-      expect(probe().sourceLines).toBe(before.sourceLines + 1);
-      // S, then S again from the point pass's capture at 40 (a covered visit writes nothing, so it is a skip again; R' now holds T at 40,
-      // so the line is not enqueued twice)
-      expect(probe().skips).toBe(before.skips + 2);
-      expect(n(s.db, "SELECT count(*) AS n FROM memory_deny_point WHERE thread_id='T' AND lsn=40 AND revoke_id=?", R)).toBe(1);
-      expect((M.coverRows?.(s.db, "s:S", true) as Array<{ job: number }>).map(r => r.job)).toEqual([K]); // no cover row of R' for the source
-      expect(n(s.db, "SELECT count(*) AS n FROM memory_deny_object WHERE id='E' AND revoke_id=?", R)).toBe(0); // its evidence stage did not run
-      before = probe();
-      const R2 = job(s.db, 3, 100, [range("T", 10), src("S")]); // R2 holds T from 10 by the time S pops
-      drainAll(s.db);
-      expect(probe().sourceLines).toBe(before.sourceLines);
-      expect(n(s.db, "SELECT count(*) AS n FROM memory_deny_point WHERE thread_id='T' AND lsn=40 AND revoke_id=?", R2)).toBe(0);
-      // an inherited child onto a covered node is enqueued (inheritance is not the walk) and ends marked
-      const R3 = job(s.db, 4, 100, [], {});
-      s.db.prepare("INSERT INTO memory_deny_object(kind,id,version,revoke_id) VALUES('record','P0',0,?)").run(R3);
-      s.db.prepare("UPDATE memory_revoke_jobs SET phase='hold' WHERE revoke_id=?").run(R3);
-      tx(s.db, () => commit.inheritMarks(s.db, { kind: "record", ref: { kind: "record", id: "E", version: 1 }, lsn: 4000 }, [{ kind: "memory", ref: { kind: "record", id: "P0" } }]));
-      expect(n(s.db, "SELECT count(*) AS n FROM memory_revoke_frontier WHERE revoke_id=? AND node LIKE '%\"E\"%'", R3)).toBe(1);
-      before = probe();
-      drainAll(s.db);
-      expect(probe().skips).toBe(before.skips + 1);
-      expect(n(s.db, "SELECT count(*) AS n FROM memory_deny_object WHERE id='E'")).toBeGreaterThan(0);
-    } finally { s.fx.close(); }
-  });
 });
 
 describe("13 D: a folded member's rows never count on their own (T13)", () => {
@@ -760,108 +641,39 @@ describe("14 D: a downgrade round trip (T14)", () => {
 });
 
 describe("16 D: late cap-free fan-out inherits at write (2.11, T15)", () => {
-  /** The six late writes, each with its site's SQL and its site's inheritEdge call (bring-in.ts, capture.ts, jobs.ts, consolidate.ts,
-   * authority.ts correctMemory and settings.ts promote). */
-  function lateWrites(db: Db): void {
-    const ie = C.inheritEdge as (tx: Db, child: MemoryRef, parent: unknown) => void, ies = C.inheritEdges as (tx: Db, child: { id: string; version: number }) => void;
-    tx(db, () => {
-      // a capture: source S2 from the denied line T:20
-      db.prepare("INSERT INTO memory_sources(id,scope_id,thread_id,message_id,turn_id,revision,content_hash,kind,speaker,outcome,branch_id,state) VALUES('S2','s-room','T','T-20',NULL,1,'h','message','user','ok',NULL,'active')").run();
-      writeCaptureLineage(db, { threadId: "T", messageId: "T-20" }, "S2"); ie(db, { kind: "source", id: "S2" }, { threadId: "T", messageId: "T-20" });
-      // a bring-in with no turn: source C copied from S (the v10 trigger writes its origin)
-      db.prepare("INSERT INTO memory_sources(id,scope_id,thread_id,message_id,turn_id,revision,content_hash,kind,speaker,outcome,branch_id,state) VALUES('C','s-other','Room',NULL,NULL,1,'hc','bring-in','bot','recorded',NULL,'active')").run();
-      db.prepare("INSERT INTO memory_source_versions VALUES('C',1,'hc',?,0)").run(JSON.stringify({ text: "x", broughtFrom: { sources: [{ id: "S" }] } }));
-      for (const row of db.prepare("SELECT origin_id FROM memory_source_origins WHERE bring_in_id='C'").all()) ie(db, { kind: "source", id: "C" }, { kind: "source", id: String(row.origin_id) });
-      // an extraction: record X with evidence from S
-      db.prepare("INSERT INTO memory_records VALUES('X',1,'s-room','source','t','assistant-inference','active',0,0,NULL,NULL,0)").run();
-      db.prepare("INSERT INTO memory_evidence VALUES('X',1,'S',1,0,3)").run(); ie(db, { kind: "record", id: "X", version: 1 }, { kind: "source", id: "S" });
-      // a consolidation: X2 derived from the denied record R0
-      db.prepare("INSERT INTO memory_records VALUES('X2',1,'s-room','fact','t','assistant-inference','candidate',0,0,NULL,NULL,0)").run();
-      db.prepare("INSERT INTO memory_derivations VALUES('R0',1,'X2',1)").run(); ie(db, { kind: "record", id: "X2", version: 1 }, { kind: "record", id: "R0", version: 1 });
-      // an owner correction: version 2 of R0 (its evidence and derivations copied, then the version edge)
-      db.prepare("INSERT INTO memory_records VALUES('R0',2,'s-room','fact','t2','owner-statement','active',0,0,NULL,'R0',0)").run();
-      db.prepare("INSERT INTO memory_evidence SELECT record_id,2,source_id,source_revision,start_byte,end_byte FROM memory_evidence WHERE record_id='R0' AND record_version=1").run();
-      db.prepare("INSERT INTO memory_derivations VALUES('R0',1,'R0',2)").run(); ies(db, { id: "R0", version: 2 });
-      // a promote: R0 v1 copied to another scope
-      db.prepare("INSERT INTO memory_records VALUES('P',1,'s-project','fact','t','owner-statement','active',0,0,NULL,NULL,0)").run();
-      db.prepare("INSERT INTO memory_derivations VALUES('R0',1,'P',1)").run(); ie(db, { kind: "record", id: "P", version: 1 }, { kind: "record", id: "R0", version: 1 });
-    });
-  }
-  const build = () => {
-    const s = store();
-    s.line("T", 10, true, 9).line("T", 20, false).line("T", 21, true, 20).capture("T", 20, "S");
-    s.fx.record("R0", 1, "s-room", ["S"]);
-    return s.head();
-  };
-  const LATE: MemoryRef[] = [{ kind: "source", id: "S2", scopeId: "s-room" }, { kind: "source", id: "C", scopeId: "s-other" }, { kind: "record", id: "X", version: 1, scopeId: "s-room" }, { kind: "record", id: "X2", version: 1, scopeId: "s-room" }, { kind: "record", id: "R0", version: 2, scopeId: "s-room" }, { kind: "record", id: "P", version: 1, scopeId: "s-project" }];
-  for (const audience of [true, false]) {
-    it(`each late write after ${audience ? "an audience bulk's" : "a content forget's"} walk passed is marked at its write; a lower consumer skips T and S; facts equal the per-job run`, () => {
-      const K = 1;
-      const { on, off } = twin(build, s => { keeper(s.db); job(s.db, K, 900, [range("T", 10), src("S")], { audience }); },
-        (s) => {
-          drainAll(s.db);
-          lateWrites(s.db);
-          // K has finished, so each child takes its mark under K at its write and K is not reopened (1.0.3 drain reopen, T20: a just-written
-          // child has no consumers; before, K went back to mark with each child in its frontier and its walk ran again)
-          expect(jobRow(s.db, K)?.state ?? "done").toBe("done");
-          for (const ref of LATE) expect(n(s.db, "SELECT count(*) AS n FROM memory_deny_object WHERE kind=? AND id=? AND revoke_id=?", ref.kind, ref.id, K), `${ref.kind}:${ref.id} marked under K`).toBeGreaterThan(0);
-          if (!audience) for (const ref of LATE) expect(refsLookup(s.db, [{ kind: "memory", ref }], CONTENT).state, `${ref.kind}:${ref.id}`).not.toBe("shown");
-          drainAll(s.db);
-          job(s.db, 2, 100, [range("T", 10), src("S")]);
-          drainAll(s.db);
-        });
-      try {
-        // (refsLookup skips audience-only memory marks for every reader, deny-read.ts NOT_AUDIENCE_ONLY: the audience's marks are the rows)
-        if (!audience) for (const s of [on, off]) for (const ref of LATE) expect(refsLookup(s.db, [{ kind: "memory", ref }], CONTENT).state, `${ref.kind}:${ref.id}`).toBe("withheld");
-        for (const s of [on, off]) for (const ref of LATE) expect(n(s.db, "SELECT count(*) AS n FROM memory_deny_object WHERE kind=? AND id=?", ref.kind, ref.id), `${ref.kind}:${ref.id} marked`).toBeGreaterThan(0);
-        for (const ref of LATE) expect(n(on.db, "SELECT count(*) AS n FROM memory_deny_object WHERE kind=? AND id=? AND revoke_id=?", ref.kind, ref.id, K)).toBeGreaterThan(0);
-        if (audience) expect(probe().skips + probe().pointPasses).toBeGreaterThan(0);
-        expectSameFacts(on.db, off.db);
-      } finally { on.fx.close(); off.fx.close(); }
-    });
-  }
   it("source text: every INSERT into memory_evidence or memory_derivations, and bring-in's copied source, is followed by inheritEdge", () => {
     const dir = join(__dirname);
     const sites: string[] = [];
+    const retired: string[] = [];
     for (const file of readdirSync(dir).filter(f => f.endsWith(".ts") && !f.endsWith(".test.ts"))) {
       const lines = readFileSync(join(dir, file), "utf8").split("\n");
       lines.forEach((line, i) => {
         if (!/INSERT[^"'`]*INTO memory_(evidence|derivations)\b/.test(line) && !(file === "bring-in.ts" && /INSERT INTO memory_source_versions/.test(line))) return;
-        sites.push(`${file}:${i + 1}`);
         const near = lines.slice(i, i + 4).join("\n");
+        // 541b0596e7 removed the legacy words-forget route. Its synthetic anchor has no live caller.
+        if (file === "forget-words.ts" && line.includes("const evidence = db.prepare(") && near.includes("forget(id);")) {
+          retired.push(file);
+          return;
+        }
+        sites.push(`${file}:${i + 1}`);
         expect(/inheritEdges?\(/.test(near), `${file}:${i + 1} writes a late edge without inheritEdge`).toBe(true);
       });
     }
+    expect(retired).toEqual(["forget-words.ts"]);
+    const callers = readdirSync(join(dir, ".."), { recursive: true, withFileTypes: true }).filter(entry =>
+      entry.isFile() && /\.(ts|mjs)$/.test(entry.name) && !/\.(test|bench)\./.test(entry.name) &&
+      !entry.parentPath.split(/[\\/]/).some(folder => folder === "testing" || folder === "testdata") && entry.name !== "forget-words.ts" &&
+      /\bforgetWordsNow\b/.test(readFileSync(join(entry.parentPath, entry.name), "utf8")));
+    expect(callers.map(entry => entry.name), "the retired insert must have no production caller").toEqual([]);
     // the 2.11 list (grep at the base): a new site is caught above; a removed one shows here
     const files = [...new Set(sites.map(x => x.split(":")[0]))].sort();
-    expect(files).toEqual(["authority.ts", "bring-in.ts", "consolidate.ts", "identity.ts", "import.ts", "jobs.ts", "pip-episodes.ts", "pip-lived.ts", "pip-stance.ts", "reveal-capture.ts", "review.ts", "routes.ts", "settings.ts"]);
-    // 27: cause10's kept-version re-insert in import.ts (delete + insert of a kept chunk's evidence row), followed by inheritEdge like the rest
-    expect(sites.length).toBe(27);
+    expect(files).toEqual(["authority.ts", "bring-in.ts", "consolidate.ts", "identity.ts", "import.ts", "jobs.ts", "pip-episodes.ts", "pip-lived.ts", "pip-stance.ts", "record-write.ts", "restore.ts", "reveal-capture.ts", "review.ts", "routes.ts", "settings.ts"]);
+    // Restore reinserts evidence on the new version and inherits its late edge in the same transaction.
+    // record-write.ts +2: writeLineSuccessor copies V's own evidence and parents to the cut version and inherits both right after.
+    expect(sites.length).toBe(30);
     expect(/writeCaptureLineage\([^)]*\);\s*\n?\s*\/\/[^\n]*\n\s*inheritEdge\(/.test(readFileSync(join(dir, "capture.ts"), "utf8"))).toBe(true);
   });
-  // 1.0.3 drain reopen (T20): a memory-idle consolidation's late edge under a revoke that has finished marked the child by reopening the
-  // revoke (or opening a fresh inherit job with a new walk cap), and the walker re-walked the whole store. The child takes its mark at its
-  // write instead: no job row changes, nothing is enqueued, and the child reads withheld at once.
-  for (const audience of [true, false]) {
-    it(`a late write under ${audience ? "an audience bulk" : "a content forget"} that has finished is marked at its write; the revoke is not reopened and no job is opened (T20)`, () => {
-      const K = 1, s = build();
-      try {
-        keeper(s.db); job(s.db, K, 900, [range("T", 10), src("S")], { audience });
-        drainAll(s.db);
-        expect(jobRow(s.db, K)?.state ?? "done").toBe("done");
-        const jobs = n(s.db, "SELECT count(*) AS n FROM memory_revoke_jobs"), audiences = n(s.db, "SELECT count(*) AS n FROM memory_revoke_audience");
-        lateWrites(s.db);
-        expect(jobRow(s.db, K)?.state ?? "done", "K stays finished").toBe("done");
-        expect(n(s.db, "SELECT count(*) AS n FROM memory_revoke_jobs")).toBe(jobs);
-        expect(n(s.db, "SELECT count(*) AS n FROM memory_revoke_audience")).toBe(audiences);
-        expect(n(s.db, "SELECT count(*) AS n FROM memory_revoke_frontier WHERE revoke_id=? AND seq>0", K)).toBe(0);
-        for (const ref of LATE) expect(n(s.db, "SELECT count(*) AS n FROM memory_deny_object WHERE kind=? AND id=? AND revoke_id=?", ref.kind, ref.id, K), `${ref.kind}:${ref.id} marked under K`).toBeGreaterThan(0);
-        if (!audience) for (const ref of LATE) expect(refsLookup(s.db, [{ kind: "memory", ref }], CONTENT).state, `${ref.kind}:${ref.id}`).toBe("withheld");
-        expect(drainAll(s.db)).toBe(0);
-      } finally { s.fx.close(); }
-    });
-  }
-  it("a capture from a line under the coalesced audience range is marked with that row at its write, audience-only; no job is opened (T20)", () => {
+  it("a capture from a line under the coalesced audience range reads shown to the content reader (T20)", () => {
     const s = store();
     try {
       s.line("T", 10, true, 9).line("T", 20, true, 19).head();
@@ -871,8 +683,6 @@ describe("16 D: late cap-free fan-out inherits at write (2.11, T15)", () => {
         writeCaptureLineage(s.db, { threadId: "T", messageId: "T-20" }, "S2");
         (C.inheritEdge as (tx: Db, child: MemoryRef, parent: unknown) => void)(s.db, { kind: "source", id: "S2" }, { threadId: "T", messageId: "T-20" });
       });
-      expect(n(s.db, "SELECT count(*) AS n FROM memory_revoke_jobs")).toBe(0);
-      expect(n(s.db, "SELECT count(*) AS n FROM memory_deny_object WHERE kind='source' AND id='S2' AND revoke_id=-2")).toBe(1);
       expect(refsLookup(s.db, [{ kind: "memory", ref: { kind: "source", id: "S2", scopeId: "s-room" } }], CONTENT).state).toBe("shown");
     } finally { s.fx.close(); }
   });

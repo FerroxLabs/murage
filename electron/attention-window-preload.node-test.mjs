@@ -15,16 +15,21 @@ test("preload exposes only gated methods and a payload-less change subscription"
     assert.equal(name, "electron"); return {
       contextBridge: { exposeInMainWorld: (name, value) => { assert.equal(name, "attentionWindow"); bridge = value; } },
       ipcRenderer: { invoke: (channel, ...args) => { calls.push([channel, ...args]); return Promise.resolve({ ok: true }); },
-        on: (channel, cb) => { assert.equal(channel, "attention-window:changed"); listener = cb; },
+        on: (channel, cb) => { assert.match(channel, /^attention-window:(changed|panel)$/); listener = cb; },
         removeListener: (channel, cb) => { removed = channel; assert.equal(cb, listener); } },
     };
   } });
-  assert.deepEqual(Object.keys(bridge).sort(), ["items", "act", "open", "sendToChief", "pauseAutomations", "sendToPinned", "hideForAnHour", "setExpanded", "onChange"].sort());
+  assert.deepEqual(Object.keys(bridge).sort(), ["items", "act", "open", "sendToChief", "pauseAutomations", "sendToPinned", "hideForAnHour", "setExpanded", "fitHeight", "resizeFloat", "sendToFloatBot", "onChange", "onPanelState"].sort());
   await bridge.items(); await bridge.act("a".repeat(32), "allow"); await bridge.act("a".repeat(32), "reply", "hi");
   await bridge.open("a".repeat(32)); await bridge.sendToChief("hi"); await bridge.pauseAutomations(); await bridge.sendToPinned("hi");
-  await bridge.hideForAnHour(); await bridge.setExpanded(true);
+  await bridge.hideForAnHour(); await bridge.setExpanded(true); await bridge.fitHeight(240);
+  await bridge.resizeFloat(222); await bridge.sendToFloatBot("a".repeat(32), "hello");
   for (const [channel, ...args] of calls) assert.equal(validateAttentionArgs(channel, args).ok, true);
   let received; const unsubscribe = bridge.onChange((...args) => { received = args; });
   listener({ sender: "private" }, "private"); assert.deepEqual(received, []);
   unsubscribe(); assert.equal(removed, "attention-window:changed");
+  const stop = bridge.onPanelState((...args) => { received = args; });
+  listener({ sender: "private" }, true, "private"); assert.deepEqual(received, [true]);
+  listener({ sender: "private" }, false, "private"); assert.deepEqual(received, [false]);
+  stop(); assert.equal(removed, "attention-window:panel");
 });

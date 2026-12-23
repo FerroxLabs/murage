@@ -4,6 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchVerificationServer, runControlMurage, type VerificationServer } from "../scripts/control-murage.ts";
+import { desktopHeaders } from "./testing/strict-fs.ts";
 
 let fixture: VerificationServer;
 describe.skipIf(process.platform === "win32")("bounded transcript preparation through a fake-engine server", () => {
@@ -11,9 +12,7 @@ describe.skipIf(process.platform === "win32")("bounded transcript preparation th
     fixture = await launchVerificationServer(process.env, undefined, { dumpLog: true, instrumentationSource: `
       const {Store}=await import(${JSON.stringify(new URL("./store.ts", import.meta.url).href)});
       const {transaction}=await import(${JSON.stringify(new URL("./database.ts", import.meta.url).href)});
-      const {setMemoryMode}=await import(${JSON.stringify(new URL("./memory/repository.ts", import.meta.url).href)});
       const {writeFileSync}=await import('node:fs'); const {join}=await import('node:path');
-      setMemoryMode('off');
       const store=new Store(()=>({instanceId:'verification',model:'claude-sonnet-5-5'}));
       const bot=store.createBot({name:'Transcript fixture',computer:'off',browser:false,composio:false},{seedMessages:false});
       transaction(()=>{for(let i=0;i<3000;i++)store.appendMessage(bot.threadId,{role:i%2?'bot':'user',kind:'text',text:'fixture line '+i});});
@@ -58,6 +57,13 @@ describe.skipIf(process.platform === "win32")("bounded transcript preparation th
     const ids = JSON.parse(readFileSync(join(fixture.info.dataDir, "transcript-fixture.json"), "utf8"));
     const url = fixture.info.url;
     const env = { MURAGE_DATA_DIR: fixture.info.dataDir };
+    const configured = await fetch(url + "/api/memory/action", {
+      method: "POST",
+      headers: { ...await desktopHeaders(Number(new URL(url).port)), "content-type": "application/json" },
+      body: JSON.stringify({ action: "configure", mode: "off" }),
+    });
+    expect(configured.status).toBe(200);
+    await configured.json();
     const send = await runControlMurage(["send", "--bot", ids.bot, "--text", "hello fixture", "--url", url], { env });
     expect(send).toBeTruthy();
     const settled = await runControlMurage(["wait", "--bot", ids.bot, "--timeout", "30", "--url", url], { env });
@@ -67,8 +73,8 @@ describe.skipIf(process.platform === "win32")("bounded transcript preparation th
     console.log("transcript fixture messages", JSON.stringify(transcript));
     expect(JSON.stringify(transcript)).toContain("hello from fake claude");
     const slices = JSON.parse(readFileSync(join(fixture.info.dataDir, "transcript-slices.json"), "utf8")) as { windows: Array<{limit: number; pulse: boolean}>; renderMax: number };
-    expect(slices.windows.map(s => s.limit)).toEqual([80, 160, 320, 640, 1280]);
-    expect(slices.windows.every(s => s.limit <= 1280 && s.pulse)).toBe(true);
+    expect(slices.windows.map(s => s.limit)).toEqual([80, 160, 320]);
+    expect(slices.windows.every(s => s.limit <= 320 && s.pulse)).toBe(true);
     expect(slices.renderMax).toBeGreaterThan(0);
     expect(slices.renderMax).toBeLessThanOrEqual(40);
     expect(existsSync(fixture.fixtureDumpLogPath)).toBe(true);

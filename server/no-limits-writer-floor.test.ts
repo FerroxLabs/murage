@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { beginOutsideTurn, markTurnOutside, restartOutsideForTests, wireOutsideStore, ownWritten, turnOutsideRead } from './email/external-marks.ts';
 import { fileOutsideStore } from './outside-store.ts';
-import { ownToolGate, ownWritePlan, ownWriteApplyPlan, ownWriteCommit, OUTSIDE_WRITE_REFUSAL, OWN_WRITERS, OWN_HOLD_EXEMPT, type OwnCall } from './outside-own.ts';
+import { ownToolGate, ownWritePlan, ownWriteApplyPlan, ownWriteCommit, OUTSIDE_WRITE_REFUSAL, OWN_WRITERS, OWN_HOLD_EXEMPT, OWN_TAINT_REFUSED, type OwnCall } from './outside-own.ts';
 import { PHONE_TOOL_NAMES } from '../shared/phone-jobs-contract.ts';
 import { installPermissionInheritance, type PermissionSetting } from './permission-inheritance.ts';
 import { noLimitsAppliesTo, type NoLimitsOrigin } from './no-limits-origin.ts';
@@ -61,6 +61,7 @@ it('V6-1 marked No limits owner runs every own writer and phone tool without a s
   for (const tool of [...OWN_WRITERS, ...PHONE_TOOL_NAMES, 'phone']) {
     expect(ownToolGate(call(explicit, 'owner', tool)), tool).toBeNull();
   }
+  expect([...OWN_TAINT_REFUSED]).toEqual(['propose_card_triage']);
 });
 
 it('V6-2 marked No limits owner records successful target keys without changing the outside mark', () => {

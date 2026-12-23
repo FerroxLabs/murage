@@ -7,6 +7,7 @@
 // (Store.branchExportReader, a page at a time, oldest first), each followed by a yield, and the response is written
 // in chunks that wait for the socket. The bytes are exactly those of the one
 // synchronous load it replaces.
+import { neutralAccountHistory } from "./account-history.ts";
 import type { ServerResponse } from "node:http";
 import { browserUnavailableDisplayName } from "../shared/browser-unavailable.ts";
 import { folderTrustDisplayName } from "../shared/folder-trust.ts";
@@ -44,7 +45,10 @@ export function markdownLinesFor(msg: Message, who: string, activityLine: (msg: 
 /** One message as an element of the pretty-printed `messages` array. */
 export function jsonElementFor(msg: Message): string {
   // pixels stripped: an export is for reading and archiving, and a base64 desktop frame is neither
-  const { png: _png, mime: _mime, ...rest } = msg;
+  // q1026-redactbuild (design r2 W-CROSS, thread-export.ts is a reader that is not the owner's screen): an export file carries the strict
+  // stored text only, never the owner's own view (ownerText: under S1 it shows labelled values) nor the reply as the bot wrote it (raw)
+  // q1026-ownerverb H1: nor the owner's own view of a tool or error row (ownerTool: its fields as written)
+  const { png: _png, mime: _mime, ownerText: _ownerText, ownerTool: _ownerTool, ...rest } = msg;
   return JSON.stringify(rest, null, 2).replace(/\n/g, "\n    ");
 }
 
@@ -76,7 +80,8 @@ export async function streamThreadExport(args: {
   const gone = () => res.destroyed || res.writableEnded;
   const piecesOf = (messages: readonly Message[]): string[] => {
     const pieces: string[] = [];
-    for (const msg of messages) {
+    for (const stored of messages) {
+      const msg = neutralAccountHistory(stored);
       if (format === "json") pieces.push(jsonElementFor(msg));
       else {
         const lines = markdownLinesFor(msg, args.who(msg), args.activityLine);

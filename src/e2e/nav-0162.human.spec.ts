@@ -126,14 +126,18 @@ for (const [width, height] of [[1440, 900], [1280, 720], [1280, 560]] as const) 
   await page.keyboard.press("ControlOrMeta+,");
   await expect(settings(page)).toBeVisible();
   const nav = settings(page).getByRole("navigation", { name: "Settings sections" });
-  // 1.0.19: thirteen sidebar pages plus Apps > Messaging, under six headings; Advanced mode is on here
+  // Cross the heading between Keys & engines and Tools & access.
+  await nav.getByRole("button", { name: "Usage", exact: true }).focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(nav.getByRole("button", { name: "Tools", exact: true })).toBeFocused();
+  // 1.0.26 H17: Overview on its own, then the five approved headings (v10 rail); Advanced mode is on here
   await expect(nav.getByRole("group")).toHaveCount(6);
-  await expect(nav.getByRole("group", { name: "Models and tools" }).getByRole("button")).toHaveText(["Models & engines", "Search, images and dictation"]);
-  await expect(nav.getByRole("group", { name: "Connections" }).getByRole("button")).toHaveText(["Connected apps", "Computer & browser", "Phone and other devices"]);
+  await expect(nav.getByRole("group", { name: "Keys & engines" }).getByRole("button")).toHaveText(["Models & engines", "Search, images and dictation", "Usage"]);
+  await expect(nav.getByRole("group", { name: "Tools & access" }).getByRole("button")).toHaveText(["Tools", "Connected apps", "Computer & browser"]);
   const shape = await scrollShape(page);
   expect(shape).toMatchObject({ dialogClips: true, dialogFits: true, navOverflowY: "auto", pageOverflowY: "auto" });
   // the ten fixture bots plus the one starter bot every fresh data dir gets (Store.seedIfEmpty, server/index.ts): five rows under
-  // Each bot, then Browse bots (11), which lists them all on a page of its own
+  // Bots, then Browse bots (11), which lists them all on a page of its own
   expect(shape.botRows).toBe(5);
   const browse = nav.getByRole("button", { name: "Browse bots (11)", exact: true });
   await browse.click();
@@ -146,6 +150,9 @@ for (const [width, height] of [[1440, 900], [1280, 720], [1280, 560]] as const) 
 
   // Up/Down move between sections; headings are not stops
   await nav.getByRole("button", { name: "General", exact: true }).focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(nav.getByRole("button", { name: "Backups", exact: true })).toBeFocused();
+  await nav.getByRole("button", { name: "Phone and other devices", exact: true }).focus();
   await page.keyboard.press("ArrowDown");
   await expect(nav.getByRole("button", { name: "Calls", exact: true })).toBeFocused();
 
