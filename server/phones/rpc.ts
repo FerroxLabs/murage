@@ -32,6 +32,8 @@ export interface PhoneRpcDeps {
   registry: PhoneRegistry;
   jobs: PhoneJobs;
   markThread(threadId: string): void;
+  /** q1026-askphone: the phone whose message started this generation's turn; undefined for a turn started at the desktop. */
+  askingDevice?(generation: string): string | null | undefined;
   copy: PhoneRpcCopy;
   /** Bot name, workspace name and the AI company for the phone's card. Null when they cannot be named: the call is refused. */
   identity(botId: string, threadId: string): PhoneRpcIdentity | null;
@@ -44,16 +46,18 @@ function isTool(name: unknown): name is PhoneToolName {
   return typeof name === "string" && (PHONE_TOOL_NAMES as readonly string[]).includes(name);
 }
 
-/** The phone a tool would run on, or null: the registry's pick for the tool's capability, if that phone's report and the grant allow the tool. */
-export function phoneForTool(grant: PhoneApps, registry: PhoneRegistry, tool: PhoneToolName, noLimits = false): PhoneRegistration | null {
-  const reg = registry.chooseFor(PHONE_ACTIONS[tool].capability);
-  if (reg === null) return null;
+/** The phone a tool would run on, or null: the registry's pick for the tool's capability, if that phone's report and the grant allow the tool.
+ *  q1026-askphone: a turn started from a phone (askingDevice) runs its phone tools on that phone only, never on another paired one;
+ *  null is a turn whose asker cannot be known: no phone at all. */
+export function phoneForTool(grant: PhoneApps, registry: PhoneRegistry, tool: PhoneToolName, noLimits = false, askingDevice?: string | null): PhoneRegistration | null {
+  const reg = registry.chooseFor(PHONE_ACTIONS[tool].capability, askingDevice ?? undefined);
+  if (reg === null || (askingDevice !== undefined && reg.deviceId !== askingDevice)) return null;
   return phoneTools(noLimits ? unrestrictedPhoneGrant : grant, reg.capabilities).includes(tool) ? reg : null;
 }
 
 /** Available device tools in catalog order. No limits ignores saved grants and retains the device report. */
-export function offeredPhoneTools(grant: PhoneApps, registry: PhoneRegistry, noLimits = false): PhoneToolName[] {
-  return PHONE_TOOL_NAMES.filter((tool) => phoneForTool(grant, registry, tool, noLimits) !== null);
+export function offeredPhoneTools(grant: PhoneApps, registry: PhoneRegistry, noLimits = false, askingDevice?: string | null): PhoneToolName[] {
+  return PHONE_TOOL_NAMES.filter((tool) => phoneForTool(grant, registry, tool, noLimits, askingDevice) !== null);
 }
 
 export const unrestrictedPhoneGrant: PhoneApps = { calendar: "change", reminders: "change", contacts: "read", location: "precise", alarms: "set", messages: "compose", calls: "dial" };
@@ -79,7 +83,7 @@ export async function phoneRpc(claim: InternalCapability, call: { tool: PhoneToo
     // 3. The phone must report the capability. Saved granular grants apply below No limits.
     if (!isTool(call.tool)) return no("refused");
     const grant = noLimits ? unrestrictedPhoneGrant : deps.grant(claim.botId);
-    const phone = phoneForTool(grant, deps.registry, call.tool, noLimits);
+    const phone = phoneForTool(grant, deps.registry, call.tool, noLimits, deps.askingDevice?.(claim.generation));
     if (phone === null) return noLimits
       ? { ok: false, code: "unsupported", text: "That phone capability is off or unavailable. Enable it in Murage on your phone or in your phone's app permissions." }
       : no("refused");

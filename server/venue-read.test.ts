@@ -6,14 +6,17 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DATA_DIR } from "./config.ts";
 import { closeDatabase, database } from "./database.ts";
+import { stageConsumingResponse, stageResultProvenance } from "./consuming-turn-response.ts";
 import { setExecutionStore } from "./execution-audience.ts";
 import { bindHumanThread, linkHumanBinding, observeVerifiedHuman, resolveHumanBinding } from "./human-principals.ts";
 import { InternalCapabilities, requiredInternalKind } from "./internal-capabilities.ts";
+import { LEDGER_REFUSAL_LINE } from "./ledger-refusal-line.ts";
 import { appendMessage } from "./message-db.ts";
 import { ownerMemoryTicket } from "./memory/authority.ts";
 import { captureSource } from "./memory/capture.ts";
 import { setMemoryCaptureRoster } from "./memory/capture-scope.ts";
 import { forgetMemory } from "./memory/forget.ts";
+import { closeTurnLineage, openTurnLineage } from "./memory/lineage-write.ts";
 import { ensureScope, reconcileMemoryRoster } from "./memory/policy.ts";
 import { setMemoryMode } from "./memory/repository.ts";
 import { fixedCopy } from "./bot-read.ts";
@@ -23,6 +26,7 @@ import { channelToProjectRows } from "./project-settings.ts";
 import { turnRequestByGeneration } from "./project-tool-routing.ts";
 import type { BotRecord, GroupRecord, Message, Store } from "./store.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
+import { bindFixtureTurn, fixtureHttp } from "./testing/consuming-fixture.ts";
 import { forgetAllVenueReadTurns, recordVenueReadTurn, serveVenueRead, setVenueReadLive,
   venueReadMounts, venueReadTurns, venueThreads, VENUE_NOT_AVAILABLE as L2, VENUE_READ_LIMIT as L3, VENUE_READ_UNAVAILABLE as L1 } from "./venue-read.ts";
 
@@ -44,8 +48,28 @@ function say(threadId: string, text: string, extra: Partial<Message> = {}) {
   appendMessage(threadId, message); heads.set(threadId, message.id); return message;
 }
 function call(body: Record<string, unknown> = {}) { return serveVenueRead(database(), claim, { venueId: "venue", ...body }); }
-function page(body: Record<string, unknown> = {}) {
-  const response = call(body); expect(response.status).toBe(200);
+function release(body: Record<string, unknown> = {}) {
+  const db = database();
+  const turn = openTurnLineage(db, { threadId: claim.threadId, turnId: claim.generation });
+  try {
+    const { binding } = bindFixtureTurn(db, turn, claim.botId, claim.generation, { audience: null }, true);
+    const sink = fixtureHttp(binding, "POST /api/internal/venue/read-messages");
+    const result = serveVenueRead(db, claim, { venueId: "venue", ...body }, turn);
+    try {
+      if (result.status !== 200) stageConsumingResponse(sink.writer, []);
+      stageResultProvenance(sink.writer, result.body);
+      sink.writer.writeHead(result.status, { "content-type": "application/json" });
+      sink.writer.end(JSON.stringify(result.body));
+    } catch (error) {
+      if ((error as { code?: string }).code !== "MEMORY_CONTEXT_REVOKED") throw error;
+    }
+    const status = sink.output[0]?.status ?? 0;
+    const text = sink.output.map(part => part.body ?? "").join("");
+    return { status, body: text === LEDGER_REFUSAL_LINE ? text : JSON.parse(text) };
+  } finally { closeTurnLineage(turn); }
+}
+function page(body: Record<string, unknown> = {}, readPage = call) {
+  const response = readPage(body); expect(response.status).toBe(200);
   return response.body as { threadId: string; messages: VenueLine[]; before?: string };
 }
 function refused(result: ReturnType<typeof call>, line: string) {
@@ -95,13 +119,13 @@ it("T16 newest 20 lines, ordered, with only the reader input and consuming-threa
   const lines = Array.from({ length: 25 }, (_, n) => say("room", `line ${n}`));
   const handler = venueToolHandlers.get("read-messages")!;
   const spy = vi.fn(handler); venueToolHandlers.set("read-messages", spy);
-  const first = page();
+  const first = page({}, release);
   expect(first.messages.map(line => line.text)).toEqual(lines.slice(5).map(line => line.text));
   expect(first.before).toBe(`r${database().prepare("SELECT rowid FROM messages WHERE id=?").get(lines[5]!.id)!.rowid}`);
   expect(spy.mock.calls[0]![0].input).toEqual({ threadId: "room", before: undefined, limit: undefined });
   expect(shown).toHaveBeenCalledWith("direct", lines.slice(5).map(line => ({ threadId: "room", messageId: line.id })));
   expect(read).toHaveBeenCalledWith("direct", "dax", lines.slice(5).map(line => ({ threadId: "room", id: line.id, role: "bot" })));
-  expect(page({ before: first.before }).messages.map(line => line.text)).toEqual(lines.slice(0, 5).map(line => line.text));
+  expect(page({ before: first.before }, release).messages.map(line => line.text)).toEqual(lines.slice(0, 5).map(line => line.text));
 });
 
 it("T17 stand-in-only pages advance using rowids, without leaking message ids", () => {
@@ -318,8 +342,8 @@ it("T28 six empty/repeated calls count even without a memory receipt; seventh ne
 });
 it("T28 149 emitted lines then 50 refuses, but one remaining line succeeds", () => {
   for (let i = 0; i < 50; i++) say("room", `line ${i}`);
-  page({ limit: 50 }); page({ limit: 50 }); page({ limit: 49 });
-  refused(call({ limit: 50 }), L3); expect(page({ limit: 1 }).messages).toHaveLength(1);
+  page({ limit: 50 }, release); page({ limit: 50 }, release); page({ limit: 49 }, release);
+  refused(release({ limit: 50 }), L3); expect(page({ limit: 1 }, release).messages).toHaveLength(1);
   expect(venueReadTurns.get("turn")!.lines).toBe(150);
   expect(shown).toHaveBeenCalledTimes(4);
 });
@@ -329,9 +353,11 @@ it("T28 stand-ins consume the line budget", () => {
 });
 it("T28 a read throwing after scanning counts, and a full receipt returns no messages", () => {
   say("room", "CANARY");
-  shown.mockImplementationOnce(() => { throw new Error("scan failed"); }); refused(call(), L1);
+  shown.mockImplementationOnce(() => { throw new Error("scan failed"); });
+  expect(release()).toEqual({ status: 409, body: LEDGER_REFUSAL_LINE });
   expect(venueReadTurns.get("turn")!.attempts).toBe(1);
-  shown.mockImplementationOnce(() => { throw Object.assign(new Error("full"), { status: 409 }); }); refused(call(), L3);
+  shown.mockImplementationOnce(() => { throw Object.assign(new Error("full"), { status: 409 }); });
+  expect(release()).toEqual({ status: 409, body: LEDGER_REFUSAL_LINE });
   expect(read).not.toHaveBeenCalled(); expect(venueReadTurns.get("turn")!.attempts).toBe(2);
 });
 it("T28 failed authorization attempts count too", () => {
@@ -408,12 +434,14 @@ it("T31 capability expiration, replacement, revocation and forgery cannot retain
 
 it("T16/T31 production route keeps the existing capability boundary before the venue handler", () => {
   const code = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
-  const boundary = code.indexOf("const internalClaim = internalCapabilities.resolve(req.headers.authorization)");
+  const resolve = code.indexOf("const requestClaim = consumingRequest ? internalCapabilities.resolve(req.headers.authorization)");
+  const boundary = code.indexOf("const internalClaim = requestClaim;");
   const route = code.indexOf('if (method === "POST" && path === "/api/internal/venue/read-messages")');
-  expect(boundary).toBeGreaterThan(0); expect(route).toBeGreaterThan(boundary);
-  expect(code.slice(boundary, route)).toContain('return json(res, 401, { error: "unauthorized" })');
-  const wire = code.slice(route, code.indexOf("const projectToolMatch", route));
+  expect(resolve).toBeGreaterThan(0); expect(boundary).toBeGreaterThan(resolve); expect(route).toBeGreaterThan(boundary);
+  expect(code.slice(boundary, route)).toContain('if (stale) return json(res, 401, { error: "internal turn owner is unavailable" })');
+  expect(code.slice(boundary, route)).toContain('return denyConsumingHttp(res);');
+  const wire = code.slice(route, code.indexOf("// VENUE-POST-1017", route));
   expect(wire).toContain("await readInternalBody()");
   expect(wire).toContain("fromBotId: _fromBotId, fromThreadId: _fromThreadId, depth: _depth, ...body");
-  expect(wire).toContain("serveVenueRead(database(), internalClaim, body)");
+  expect(wire).toContain("serveVenueRead(database(), internalClaim, body, responseBinding.turn)");
 });

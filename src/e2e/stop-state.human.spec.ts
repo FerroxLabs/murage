@@ -45,7 +45,8 @@ const evidencePath = (info: TestInfo, name: string) => {
 };
 const createBot = async (name: string) => {
   const bot = (await api("POST", "/api/bots", { name, modelSelection: { instanceId: "verification", model: (await api("GET", "/api/instances")).instances.find((e: any) => e.instanceId === "verification").models.options[0].id } })).bot;
-  await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false });
+  // The host-stop fixture uses Ask. The new-bot default follows board :31718.
+  await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false, autoApprove: false });
   return bot;
 };
 

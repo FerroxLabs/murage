@@ -2,10 +2,11 @@
 // Copyright 2026 Ferrox Labs
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
+import { CLOSE_1025_INSTRUMENTATION } from "./testing/project-close-1025.ts";
 let fixture:VerificationServer, headers:Record<string,string>, memberId:string;
 async function api(method:string,path:string,body?:unknown){const response=await fetch(`${fixture.info.url}${path}`,{method,headers:{"content-type":"application/json",...headers},...(body===undefined?{}:{body:JSON.stringify(body)})});return{status:response.status,body:await response.json() as any};}
 beforeAll(async()=>{
-  fixture=await launchVerificationServer(process.env,undefined,{instrumentationSource: `
+  fixture=await launchVerificationServer(process.env,undefined,{instrumentationSource: `${CLOSE_1025_INSTRUMENTATION}
     const fs=await import('node:fs');const path=await import('node:path');
     process.env.FAKE_CLAUDE_MODE='slow';process.env.FAKE_CLAUDE_REPLY_GATE=path.join(process.env.MURAGE_DATA_DIR,'tmp','close-reply');
     fs.writeFileSync(path.join(process.env.MURAGE_DATA_DIR,'groups.json'),JSON.stringify([{id:'pair-fixture',threadId:'pair-thread',name:'Pair',memberIds:[],dm:true,bulletin:'',unread:false,createdAt:1,busyBotId:null,defaultResponder:{kind:'mentions'}}]));
@@ -46,14 +47,20 @@ it("creates, closes with a fallback, reopens paused, and ends with readable hist
 });
 it("rejects dm lifecycle actions and unknown request fields",async()=>{
   for(const action of ["close","reopen","export-brief"])expect((await api("POST",`/api/groups/pair-fixture/project/${action}`,{})).status).toBe(404);
-  expect((await api("POST","/api/projects/proposal",{purpose:"Test",extra:true})).status).toBe(400);
+  expect((await api("POST","/api/projects/proposal",{purpose:"Test",extra:true})).status).toBe(404);
+  expect((await api("POST","/api/projects",{clientId:"unknown-project-field",purpose:"Test",mode:"chat",members:[memberId],extra:true})).status).toBe(400);
 });
 
-it('C1 HTTP sign-off starts a durable summary request with the goal transition',async()=>{
+// MAIN-RULING :31925 (design r4 8.2): an old goal's sign-off is a retired goal write: 409 "Boards were replaced by threads in this version",
+// the goal stays as it was (state and revision) and no close summary is queued. Ended with goals: "sign-off starts a durable summary request".
+it('C1 HTTP sign-off of an old goal is the retired-goal refusal and queues no summary',async()=>{
   const base='/api/groups/signoff-http';const project=(await api('GET',`${base}/project`)).body;
-  expect(await api('PATCH',`${base}/project/goals/${project.goal.id}`,{action:'sign_off',expectedRevision:project.goal.revision})).toMatchObject({status:200,body:{goal:{state:'done'}}});
+  expect(await api('PATCH',`${base}/project/goals/${project.goal.id}`,{action:'sign_off',expectedRevision:project.goal.revision})).toMatchObject({status:409,body:{error:'not_allowed',reason:'Boards were replaced by threads in this version'}});
   const {DatabaseSync}=await import('node:sqlite');const {join}=await import('node:path');const db=new DatabaseSync(join(fixture.info.dataDir,'messages.db'),{readOnly:true});
-  try{expect(db.prepare("SELECT id FROM room_requests WHERE group_id='signoff-http' AND admission_key LIKE 'goal-close:%'").all()).toHaveLength(1);}finally{db.close();}
+  try{
+    expect(db.prepare("SELECT state,revision FROM project_goals WHERE id=?").get(project.goal.id)).toMatchObject({state:project.goal.state,revision:project.goal.revision});
+    expect(db.prepare("SELECT id FROM room_requests WHERE group_id='signoff-http' AND admission_key LIKE 'goal-close:%'").all()).toHaveLength(0);
+  }finally{db.close();}
 });
 it('C3 HTTP Close fences Resume, End and Make project with the exact refusal',async()=>{
   const made=await api('POST','/api/projects',{clientId:'closing-http',purpose:'Closing',mode:'chat',members:[memberId],leadBotId:memberId});expect(made.status).toBe(200);
@@ -88,8 +95,11 @@ it('R5 HTTP Close interrupts a live room turn through the real Stop path and sti
   await until(()=>read<{settle_key:string}>("SELECT settle_key FROM usage_ledger WHERE request_id=?",running.id)[0],
     ()=>'its usage row; ledger: '+JSON.stringify(read("SELECT settle_key,request_id,group_id,ok FROM usage_ledger"))+' request: '+JSON.stringify(read("SELECT state,dispatched_at,outcome_note FROM room_requests WHERE id=?",running.id)));
 },30000);
-it('C Start now with project work turned off keeps the draft goal and says why',async()=>{
-  const made=await api('POST','/api/projects',{clientId:'start-off-http',purpose:'Start now',mode:'goal',members:[memberId],leadBotId:memberId,goal:{title:'Start now'},startGoal:true});
-  expect(made).toMatchObject({status:200,body:{startReason:'Projects work on their own is off.'}});
-  expect((await api('GET','/api/groups/start-off-http/project')).body.goal).toMatchObject({state:'draft'});
+// MAIN-RULING :31925: a Start of a draft goal is the retired-goal refusal before any project-work check; the draft stays at its revision.
+it('C explicit Start with project work turned off is the retired-goal refusal and keeps the draft goal',async()=>{
+  const made=await api('POST','/api/projects',{clientId:'start-off-http',purpose:'Start now',mode:'goal',members:[memberId],leadBotId:memberId,goal:{title:'Start now'}});
+  expect(made.status).toBe(200);
+  const draft=(await api('GET','/api/groups/start-off-http/project')).body.goal;
+  expect(await api('PATCH',`/api/groups/start-off-http/project/goals/${draft.id}`,{action:'start',expectedRevision:draft.revision})).toMatchObject({status:409,body:{error:'not_allowed',reason:'Boards were replaced by threads in this version'}});
+  expect((await api('GET','/api/groups/start-off-http/project')).body.goal).toMatchObject({state:'draft',revision:draft.revision});
 });

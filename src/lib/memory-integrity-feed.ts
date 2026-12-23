@@ -25,7 +25,7 @@ export interface FeedDeps {
 
 /** What a listener cares about: when it does not change, nobody is told. */
 function fingerprint(ctx: MachineContext): string {
-  return JSON.stringify([selectStrip(ctx), ctx.mode, ctx.held, ctx.capture, ctx.recall, ctx.storedMode, selectReclaim(ctx)]);
+  return JSON.stringify([selectStrip(ctx), ctx.mode, ctx.held, ctx.capture, ctx.recall, ctx.storedMode, selectReclaim(ctx), ctx.setAside]);
 }
 
 /** The waits between looks that failed after a wake: 2 s, doubling to a minute. */
@@ -113,6 +113,19 @@ export function createIntegrityFeed(deps: FeedDeps) {
 }
 
 const feed = createIntegrityFeed({ read: () => api("/api/health") });
+let setAsidePost = false;
+export async function requestSetAside(): Promise<void> {
+  if (setAsidePost || feed.context().setAside !== "available") return;
+  setAsidePost = true;
+  try {
+    await api("/api/memory/action", { method: "POST", body: JSON.stringify({ action: "set-aside-damaged" }) }, 0);
+  } catch {
+    // A refused or interrupted request leaves the next health reading in charge of the offer.
+  } finally {
+    setAsidePost = false;
+    requestMemoryWake("VISIBLE");
+  }
+}
 onMemoryWake(kind => feed.wake(kind));
 if (typeof document !== "undefined") document.addEventListener?.("visibilitychange", () => { if (document.visibilityState === "visible") requestMemoryWake("VISIBLE"); });
 if (typeof window !== "undefined") {

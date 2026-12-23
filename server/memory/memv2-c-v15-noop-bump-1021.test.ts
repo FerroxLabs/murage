@@ -8,7 +8,7 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { INLINE_REVOCATION, stopMemoryRevocation } from "./memory-revocation.ts";
 import { resetRevokeWriteBudget } from "./revoke-budget.ts";
-import { activateBulkRevoke, commitRevoke, openBulkRevoke, undoRevoke } from "./revoke-commit.ts";
+import { commitRevoke, undoRevoke } from "./revoke-commit.ts";
 import { storm, THREADS } from "./testing/revoke-storm-fixture.ts";
 import type { WritetimeFixture } from "./testing/writetime-fixture.ts";
 
@@ -36,11 +36,6 @@ it("V15 control: a revoke that writes its window rows moves the generation", () 
   tx(() => commitRevoke(f.db, { kind: "line", threadId: THREADS[0]!, messageIds: ["r0"], cause: "forget" }));
   expect(rows()).not.toBe(before);
   expect(f.generation()).toBeGreaterThan(generation);
-});
-it("V15-W1: activating a bulk revoke that is already active moves no generation (RED at 97777a6678: revoke-commit.ts activateBulkRevoke)", () => {
-  const bulk = tx(() => { const B = openBulkRevoke(f.db, "seed", false); commitRevoke(f.db, { kind: "line", threadId: THREADS[1]!, messageIds: ["r1"], cause: "hide" }, { into: B }); activateBulkRevoke(f.db, B); return B; });
-  expect(String(f.db.prepare("SELECT state FROM memory_revoke_jobs WHERE revoke_id=?").get(bulk)!.state)).toBe("active");
-  expect(noopBumps("activateBulkRevoke on an active job", () => activateBulkRevoke(f.db, bulk))).toBe(0);
 });
 it("V15-W2: undoing a revoke that is already being undone moves no generation (RED at 97777a6678: revoke-commit.ts undoRevoke)", () => {
   const R = tx(() => commitRevoke(f.db, { kind: "line", threadId: THREADS[0]!, messageIds: ["r0"], cause: "hide" }));

@@ -7,70 +7,81 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
+import { openSqlite } from "./sqlite-open.ts";
 import { setWrittenMeter } from "./io-written.ts";
 import { loadIoMeterAddon, type ExclusionAddon, type IoMeterFileId } from "./engine-exclusion.ts";
 import { useApplicationMeter } from "./sentinel/io-meter.ts";
-let bootstrap:DatabaseSync|undefined, addon:ExclusionAddon|undefined, attempted=false;
-useApplicationMeter(()=>{ensureIoMeter();return addon;});
-let highest=0, uncertain=false;
-let nativeMeterPath:string|undefined, nativeMeterId:IoMeterFileId|undefined;
+const meterKey=Symbol.for("murage.io.application-meter");
+interface MeterState {
+ bootstrap?:DatabaseSync;
+ addon?:ExclusionAddon;
+ attempted:boolean;
+ highest:number;
+ uncertain:boolean;
+ nativeMeterPath?:string;
+ nativeMeterId?:IoMeterFileId;
+}
+// Independently bundled preloads and entries must share one native meter in this isolate.
+const meterGlobal=globalThis as typeof globalThis&{[meterKey]:MeterState|undefined};
+const meter=meterGlobal[meterKey]??={attempted:false,highest:0,uncertain:false};
+useApplicationMeter(()=>{ensureIoMeter();return meter.addon;});
 /** Coverage is closed by writer class. Runtime failures (including a missing
  * final child receipt) still fail closed independently of this static census. */
 export const IO_METER_COVERAGE_GAPS=Object.freeze([] as string[]);
 export function ioMeterCoverageKnown(sentinelKnown?:boolean):boolean{return IO_METER_COVERAGE_GAPS.length===0&&copyMeterGlobal[copyMeterKey]===true&&childIoMeterInstalled()&&ownedChildIoKnown()&&(sentinelKnown??sentinelIoCovered());}
 export function ensureIoMeter():boolean {
- if(attempted)return addon!==undefined;
- attempted=true;
+ if(meter.attempted)return meter.addon!==undefined;
+ meter.attempted=true;
  try{
   const loaded=loadIoMeterAddon(),candidate=loaded?.addon,path=loaded?.path,id=loaded?.id;
   if(!candidate?.ioMeterAdd||!candidate.ioMeterTotal||!candidate.ioMeterBytes||!path||!id)return false;
-  const db=new DatabaseSync(":memory:",{allowExtension:true});
-  try{db.loadExtension(path,"sqlite3_muragemeter_init");db.enableLoadExtension(false);nativeMeterPath=path;nativeMeterId=id;}catch(error){db.close();throw error;}
+  const db=openSqlite(":memory:",{allowExtension:true});
+  try{db.loadExtension(path,"sqlite3_muragemeter_init");db.enableLoadExtension(false);meter.nativeMeterPath=path;meter.nativeMeterId=id;}catch(error){db.close();throw error;}
   // SQLITE_OK_LOAD_PERMANENTLY pins the callbacks; this handle additionally keeps
   // the bootstrap alive for the lifetime of this thread. No disk/shm is opened.
-  bootstrap=db;addon=candidate;return true;
+  meter.bootstrap=db;meter.addon=candidate;return true;
  }catch{return false;}
 }
 export function ioMeterActive():boolean{return ensureIoMeter();}
 export function ioMeterTotal():number|null {
- if(!ensureIoMeter()||uncertain)return null;
+ if(!ensureIoMeter()||meter.uncertain)return null;
  try{
-  const n=addon!.ioMeterTotal!();
-  if(n===null||!Number.isSafeInteger(n)||n<highest)return null;
-  highest=n;return n;
+  const n=meter.addon!.ioMeterTotal!();
+  if(n===null||!Number.isSafeInteger(n)||n<meter.highest)return null;
+  meter.highest=n;return n;
  }catch{return null;}
 }
 export function ioMeterSnapshot():{total:number;known:boolean;buckets:Array<[string,number]>}|null {
  if(!ensureIoMeter())return null;
  try{
-  const snapshot=addon!.ioMeterSnapshot?.();
+  const snapshot=meter.addon!.ioMeterSnapshot?.();
   if(!snapshot)return null;
-  if(!Number.isSafeInteger(snapshot.total)||snapshot.total<highest){markIoMeterUnknown();return null;}
-  highest=snapshot.total;
-  return {...snapshot,known:snapshot.known&&!uncertain};
+  if(!Number.isSafeInteger(snapshot.total)||snapshot.total<meter.highest){markIoMeterUnknown();return null;}
+  meter.highest=snapshot.total;
+  return {...snapshot,known:snapshot.known&&!meter.uncertain};
  }catch{markIoMeterUnknown();return null;}
 }
 export function ioMeterBytes(source:string):number {
  if(!ensureIoMeter())return 0;
- try{const n=addon!.ioMeterBytes!(source);if(Number.isSafeInteger(n)&&n>=0)return n;}catch{/* unknown below */}
- uncertain=true;return 0;
+ try{const n=meter.addon!.ioMeterBytes!(source);if(Number.isSafeInteger(n)&&n>=0)return n;}catch{/* unknown below */}
+ meter.uncertain=true;return 0;
 }
 export function noteIoMeterBytes(source:string,bytes:number):void {
- if(!Number.isSafeInteger(bytes)||bytes<0){uncertain=true;return;}
+ if(!Number.isSafeInteger(bytes)||bytes<0){meter.uncertain=true;return;}
  if(!bytes)return;
  if(!ensureIoMeter())return;
- try{addon!.ioMeterAdd!(source,bytes);}catch{uncertain=true;}
+ try{meter.addon!.ioMeterAdd!(source,bytes);}catch{meter.uncertain=true;}
 }
 /** An uncertain partial write cannot turn a successful save into an exception.
  * It invalidates measurement instead, until a fresh process starts. */
-export function markIoMeterUnknown():void{uncertain=true;try{if(ensureIoMeter())addon!.ioMeterUnknown?.();}catch{/* fail closed locally too */}}
+export function markIoMeterUnknown():void{meter.uncertain=true;try{if(ensureIoMeter())meter.addon!.ioMeterUnknown?.();}catch{/* fail closed locally too */}}
 /** Only tests that swap the native stand-in may reset the JS loader. The VFS
  * and native counters remain registered and cumulative. */
 export function resetIoMeterForTest():void {
  if(process.env.NODE_ENV!=="test")throw new Error("IO_METER_TEST_ONLY");
  // Do not close an extension bootstrap while other connections can use its VFS.
- void bootstrap;attempted=false;addon=undefined;highest=0;uncertain=false;
+ void meter.bootstrap;meter.attempted=false;meter.addon=undefined;meter.highest=0;meter.uncertain=false;
 }
 
 // Install lazily callable readers; importing the lightweight leaf alone never
@@ -150,23 +161,23 @@ export function installCopyMeter():void {
 // Ticket issuer owner: scperf-p1 (io-budget). Enforcement owner: scperf-p1 (meter.c).
 export interface BgTicket { bytes:number; expiresAt:number }
 export function ioGrantSnapshot():import("./engine-exclusion.ts").IoGrantState {
- if(!ensureIoMeter()||!addon?.ioGrantSnapshot)throw new Error("BG_ENFORCEMENT_UNAVAILABLE");
- return addon.ioGrantSnapshot();
+ if(!ensureIoMeter()||!meter.addon?.ioGrantSnapshot)throw new Error("BG_ENFORCEMENT_UNAVAILABLE");
+ return meter.addon.ioGrantSnapshot();
 }
 export function ioMeterSqlDeadline():boolean {
  try{return ioGrantSnapshot().sqlDeadline===true;}catch{return false;}
 }
 export function beginBgGrant(ticket:BgTicket):void {
- if(!ensureIoMeter()||!addon?.ioGrantBegin)throw new Error("BG_ENFORCEMENT_UNAVAILABLE");
- addon.ioGrantBegin(ticket.bytes,ticket.expiresAt);
+ if(!ensureIoMeter()||!meter.addon?.ioGrantBegin)throw new Error("BG_ENFORCEMENT_UNAVAILABLE");
+ meter.addon.ioGrantBegin(ticket.bytes,ticket.expiresAt);
 }
 export function endBgGrant():ReturnType<typeof ioGrantSnapshot> {
- if(!addon?.ioGrantEnd)throw new Error("BG_ENFORCEMENT_UNAVAILABLE");
- return addon.ioGrantEnd();
+ if(!meter.addon?.ioGrantEnd)throw new Error("BG_ENFORCEMENT_UNAVAILABLE");
+ return meter.addon.ioGrantEnd();
 }
 export function chargeBgBytes(bytes:number):void {
- if(!addon?.ioGrantCharge)throw new Error("BG_ENFORCEMENT_UNAVAILABLE");
- addon.ioGrantCharge(bytes);
+ if(!meter.addon?.ioGrantCharge)throw new Error("BG_ENFORCEMENT_UNAVAILABLE");
+ meter.addon.ioGrantCharge(bytes);
 }
 export function registerBg(db:DatabaseSync):boolean {
  if(!ensureIoMeter())return false;
@@ -175,8 +186,8 @@ export function registerBg(db:DatabaseSync):boolean {
  return answer!==undefined&&Number(Object.values(answer)[0])===1;
 }
 export function registerBgProcess():void {
- if(!ensureIoMeter()||!addon?.ioAllBg)throw new Error("BG_ENFORCEMENT_UNAVAILABLE");
- addon.ioAllBg();
+ if(!ensureIoMeter()||!meter.addon?.ioAllBg)throw new Error("BG_ENFORCEMENT_UNAVAILABLE");
+ meter.addon.ioAllBg();
 }
 export class BgRefused extends Error {
  constructor(){super("BG_REFUSED");}
@@ -211,33 +222,36 @@ export function checkpointCeiling(frames:number,sqlitePageSize=4096,osPageSize=i
 
 /** Files written synchronously in a BG bracket use the same currency as SQLite. */
 export function admitPlainWrite(length:number,offset=0):void {
- if(!ensureIoMeter()||!addon?.ioGrantSnapshot)return;
- const state=addon.ioGrantSnapshot();
+ if(!ensureIoMeter()||!meter.addon?.ioGrantSnapshot)return;
+ const state=meter.addon.ioGrantSnapshot();
  if(!state.live&&!state.backgroundProcess)return;
  const p=state.pageSize;
  chargeBgBytes((Math.ceil((offset+length)/p)-Math.floor(offset/p))*p);
 }
 
 export function ioMeterPageSize():number {
- if(ensureIoMeter()&&addon?.ioGrantSnapshot)return addon.ioGrantSnapshot().pageSize;
+ if(ensureIoMeter()&&meter.addon?.ioGrantSnapshot)return meter.addon.ioGrantSnapshot().pageSize;
  // Enforcement is unavailable; use a conservative idle-copy bound on old/unqualified builds.
  return 65536;
 }
 
-export function ioMeterNativePath():string|undefined {ensureIoMeter();return nativeMeterPath;}
-export function ioMeterNativeId():IoMeterFileId|undefined {ensureIoMeter();return nativeMeterId;}
+export function ioMeterNativePath():string|undefined {ensureIoMeter();return meter.nativeMeterPath;}
+/** macOS: the native meter addon's own kernel write count for this process (exclusion.c diskWritten), undefined when there is no
+ * meter addon or it has none. Unchecked: os-disk-written.ts judges the value. */
+export function ioMeterDiskWritten():unknown {return ensureIoMeter()?meter.addon!.diskWritten?.():undefined;}
+export function ioMeterNativeId():IoMeterFileId|undefined {ensureIoMeter();return meter.nativeMeterId;}
 
 /** FGCOPY is metered but uncapped; a caller's synchronous BG bracket is restored afterwards. */
 export function withForegroundCopy<T>(fn:()=>T):{result:T;usedBytes:number|null;rawBytes:number} {
- if(!ensureIoMeter()||!addon?.ioFgBegin||!addon.ioFgEnd)return {result:fn(),usedBytes:null,rawBytes:0};
- addon.ioFgBegin();
+ if(!ensureIoMeter()||!meter.addon?.ioFgBegin||!meter.addon.ioFgEnd)return {result:fn(),usedBytes:null,rawBytes:0};
+ meter.addon.ioFgBegin();
  let result:T,state:ReturnType<typeof ioGrantSnapshot>;
- try{result=fn();}finally{state=addon.ioFgEnd();}
+ try{result=fn();}finally{state=meter.addon.ioFgEnd();}
  return {result,usedBytes:state.usedBytes,rawBytes:state.rawBytes};
 }
 
 /** Ticket expiration uses the same OS wall clock as native enforcement. */
 export function ioMeterWallTime():number {
- if(ensureIoMeter()&&addon?.ioGrantSnapshot)return addon.ioGrantSnapshot().wallTime??Date.now();
+ if(ensureIoMeter()&&meter.addon?.ioGrantSnapshot)return meter.addon.ioGrantSnapshot().wallTime??Date.now();
  return Date.now();
 }

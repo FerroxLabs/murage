@@ -12,6 +12,7 @@ import { schemaPromptInstruction } from "./headless-text-only.ts";
 import type { TextOnlyTurnInput } from "../memory/pip-transport.ts";
 import { fixedPrompt } from "../memory/fixed-prompt.ts";
 import { openLearningGate } from "../testing/open-learning-gate.ts";
+import { refusalLine } from "../../src/lib/continuity.ts";
 
 const SCHEMA = { type: "object", required: ["ok"], properties: { ok: { type: "boolean" } }, additionalProperties: false };
 let server: Server, url: string, seen: Array<{ body: any; headers: IncomingMessage["headers"] }>, reply: (res: import("node:http").ServerResponse) => void;
@@ -37,6 +38,13 @@ const turn = (over: Partial<TextOnlyTurnInput> = {}): TextOnlyTurnInput => ({
 const options = (extra = {}) => ({ baseUrl: url, apiKey: "k", jsonSchemaResponse: true, buildBody: (model: string, messages: unknown[]) => ({ model, messages, stream: true, tools: [{ type: "function" }], tool_choice: "auto", stream_options: { include_usage: true } }), ...extra });
 
 describe("httpTextOnlyTurn", () => {
+  it("H145 H2: HTTP 402 on Flux Standard gives the plain plan refusal", async () => {
+    const fetchImpl = async () => Response.json({ detail: { error: "premium_locked", requested_model: "flux-standard" } }, { status: 402 });
+    const { verdict } = await httpTextOnlyTurn(turn({ model: "flux-standard" }), options({ baseUrl: "https://api.fluxrouter.ai/v1", fetchImpl }));
+    expect(verdict).toEqual({ state: "unsupported", reason: "plan", detail: "planLocked" });
+    if (verdict.state !== "unsupported") throw new Error("expected unsupported verdict");
+    expect(refusalLine("refused:unsupported", `${verdict.reason}:${verdict.detail}`)).toBe("That model isn't on your plan");
+  });
   it("sends no tools field, max_tokens, the call's model and a json-schema response format; reports the A.5 facts", async () => {
     const r = await httpTextOnlyTurn(turn(), options());
     expect(r.verdict).toEqual({ state: "validated", structured: { ok: true } });

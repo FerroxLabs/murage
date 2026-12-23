@@ -2,6 +2,7 @@ import { parseBotPackage, type BotPackageDefinition, type BotPackagePlaybook, ty
 import type { Routine } from "./routines.ts";
 import { inertBot, type BotRecord, type GroupRecord, type InstalledPlaybook } from "./store.ts";
 import { boundEmailAddress, scrubEmailAddress, scrubOptional } from "./email/export-scrub.ts";
+import { redactExportStrings } from "./export-secrets.ts";
 
 export function botExportRole(bot: BotRecord): "individual" | "member" | "leader" | "chief" {
   return bot.chiefOfStaff ? bot.chiefScope === "workspace" ? "chief" : "leader" : bot.individual ? "individual" : "member";
@@ -45,7 +46,7 @@ export interface BotPackageExportInput {
 
 const FIELD_WORDS: Record<string, string> = {
   name: "name", title: "title", description: "description (its instructions)", team: "team name", mascotExpression: "mascot expression",
-  mascotBody: "mascot body", prompt: "instructions", bulletin: "bulletin", summary: "summary", instructions: "instructions", triggers: "triggers",
+  mascotBody: "mascot body", mascotProp: "mascot prop", prompt: "instructions", bulletin: "bulletin", summary: "summary", instructions: "instructions", triggers: "triggers",
 };
 
 /** A package check names a schema path ("package.agents.2.description is too
@@ -187,6 +188,7 @@ function buildBotPackageExport(input: BotPackageExportInput, validate = true) {
     const appearance: BotPackageDefinition["agents"][number]["appearance"] = { color: bot.color };
     if (bot.mascotExpression) appearance.mascotExpression = bot.mascotExpression;
     if (bot.mascotBody) appearance.mascotBody = bot.mascotBody;
+    if (bot.mascotProp) appearance.mascotProp = bot.mascotProp;
     const agent: BotPackageDefinition["agents"][number] = {
       key: idToKey.get(bot.id)!,
       name: bot.name,
@@ -230,7 +232,8 @@ function buildBotPackageExport(input: BotPackageExportInput, validate = true) {
   let parsed: ParsedBotPackage | undefined;
   if (validate) {
     try {
-      parsed = parseBotPackage({ format: "murage.package", version: 1, package: definition });
+      // 1.0.26 q1026-exportsecrets: what leaves has its secret-shaped values removed.
+      parsed = parseBotPackage({ format: "murage.package", version: 1, package: redactExportStrings(definition, selectedBots.map(bot => bot.id)) });
     } catch (error) {
       throw new Error(plainExportProblem(error instanceof Error ? error.message : String(error), definition));
     }

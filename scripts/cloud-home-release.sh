@@ -11,7 +11,7 @@
 #
 # Two steps run here, on the builder, and neither ever holds the private key (the key never leaves the Mac; scripts/cloud-home-sign.sh
 # is the third step and the only one that touches it):
-#   PREPARE   cloud-home-release.sh prepare ARCH REVISION SOURCE_CHECKOUT BUILT_TREE SEQUENCE OUT_DIR
+#   PREPARE   cloud-home-release.sh prepare ARCH REVISION SOURCE BUILT_TREE SEQUENCE OUT_DIR [COMMIT_TIME]
 #             Builds the archive and the canonical treeSha256 and writes OUT_DIR/<arch>/manifest.json (unsigned) with the archive.
 #   FINALIZE  cloud-home-release.sh finalize ARCH REVISION OUT_DIR PUBLIC_KEY
 #             After the Mac signed OUT_DIR/<arch>/manifest.json into manifest.json.sig: verifies that signature with the public key and
@@ -19,7 +19,8 @@
 #   ARCH             x86_64 or aarch64, always explicit (never uname: the Mac is arm64). It is cross-checked against the tree: every ELF
 #                    under BUILT_TREE/bin and bin/fuigo itself must be that architecture.
 #   REVISION         full 40-hex commit the tree was built from
-#   SOURCE_CHECKOUT  a git checkout that has REVISION (the tree's deploy files are compared with it, byte for byte)
+#   SOURCE           a git checkout with REVISION or its qualification-verified export when COMMIT_TIME is supplied
+#   COMMIT_TIME      the revision's Unix timestamp for an exported source tree
 #   BUILT_TREE       a copy of the image's /opt/murage-releases/A (stage 1 of build-image.sh), built on the architecture it will run on
 #   SEQUENCE         positive integer, strictly above every release already published (homes never take a lower one)
 #   OUT_DIR          receives <arch>/manifest.json, <arch>/manifest.json.sig (after signing) and <arch>/murage-cloud-home-<SEQUENCE>.tar.gz
@@ -33,7 +34,7 @@ set -euo pipefail
 export PYTHONDONTWRITEBYTECODE=1
 umask 077
 
-mode=${1:?Usage: cloud-home-release.sh prepare ARCH REVISION SOURCE_CHECKOUT BUILT_TREE SEQUENCE OUT_DIR | finalize ARCH REVISION OUT_DIR PUBLIC_KEY}
+mode=${1:?Usage: cloud-home-release.sh prepare ARCH REVISION SOURCE BUILT_TREE SEQUENCE OUT_DIR [COMMIT_TIME] | finalize ARCH REVISION OUT_DIR PUBLIC_KEY}
 shift
 # The trusted tooling: the checkout this script is part of.
 trusted=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -61,15 +62,21 @@ elf_arch() {
 if [[ $mode = prepare ]]; then
 arch=${1:?ARCH is required (x86_64 or aarch64)}
 revision=${2:?REVISION is required}
-source_dir=${3:?Source checkout is required}
+source_dir=${3:?Source checkout or export is required}
 tree=${4:?Built tree is required}
 sequence=${5:?Sequence is required}
 out_dir=${6:?Output directory is required}
+commit_time=${7-}
 [[ $arch = x86_64 || $arch = aarch64 ]] || { echo "ARCH must be x86_64 or aarch64, not '$arch'"; exit 1; }
 [[ $revision =~ ^[0-9a-f]{40}$ ]] || { echo 'REVISION must be a full 40-hex commit'; exit 1; }
 [[ $sequence =~ ^[1-9][0-9]{0,8}$ ]] || { echo 'SEQUENCE must be a positive integer'; exit 1; }
 [[ -d $tree && ! -L $tree ]] || { echo 'BUILT_TREE must be a directory'; exit 1; }
-[[ $(git -C "$source_dir" rev-parse --verify --quiet "$revision^{commit}") = "$revision" ]] || { echo 'REVISION is not a commit of SOURCE_CHECKOUT'; exit 1; }
+if (( $# == 7 )); then
+    [[ $commit_time =~ ^[0-9]+$ && -d $source_dir && ! -L $source_dir ]] || { echo 'Exported SOURCE needs a valid COMMIT_TIME'; exit 1; }
+else
+    [[ $# == 6 && $(git -C "$source_dir" rev-parse --verify --quiet "$revision^{commit}") = "$revision" ]] || { echo 'REVISION is not a commit of SOURCE'; exit 1; }
+    commit_time=$(git -C "$source_dir" show -s --format=%ct "$revision")
+fi
 
 # ARCH is the operator's word; the tree is the evidence. Every native binary in the tree must be that architecture, and bin/fuigo
 # (installed by every image build) must exist and be one.
@@ -100,12 +107,15 @@ PY
 )
 while IFS= read -r file; do
     in_tree=$(sha256sum "$tree/deploy/cloud-home/$file" | cut -d' ' -f1)
-    in_revision=$(git -C "$source_dir" show "$revision:deploy/cloud-home/$file" | sha256sum | cut -d' ' -f1)
+    if (( $# == 7 )); then
+        in_revision=$(sha256sum "$source_dir/deploy/cloud-home/$file" | cut -d' ' -f1)
+    else
+        in_revision=$(git -C "$source_dir" show "$revision:deploy/cloud-home/$file" | sha256sum | cut -d' ' -f1)
+    fi
     [[ $in_tree = "$in_revision" ]] || { echo "BUILT_TREE deploy/cloud-home/$file is not the one in $revision"; exit 1; }
 done <<< "$launcher_files"
 
 archive_name="murage-cloud-home-$sequence.tar.gz"
-commit_time=$(git -C "$source_dir" show -s --format=%ct "$revision")
 # Regular files, directories and in-tree links only; hard links are written as copies (the home refuses link entries it cannot place).
 # File names reach tar NUL-separated and verbatim (--null --verbatim-files-from): a name such as --checkpoint-action=exec=... is
 # archived as data and can never be read as a tar option.

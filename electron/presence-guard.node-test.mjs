@@ -9,7 +9,7 @@ const RES = "/Applications/Murage.app/Contents/Resources";
 const FILE = `${RES}/${ADDON_FILE}`;
 
 test("the loader refuses a link, a shared or writable file, a moved one, a relative folder and an addon without read()", () => {
-  const ok = { resourcesPath: RES, load: () => ({ read: () => ({}) }), lstat: () => stat(), realpath: f => f };
+  const ok = { resourcesPath: RES, load: () => ({ read: () => ({}) }), lstat: () => stat(), realpath: f => f, platform: "darwin" };
   assert.equal(typeof loadPresenceAddon(ok).read, "function");
   for (const [label, over] of [
     ["symlink", { lstat: () => stat({ isSymbolicLink: () => true }) }],
@@ -22,6 +22,9 @@ test("the loader refuses a link, a shared or writable file, a moved one, a relat
     ["no read", { load: () => ({}) }],
     ["missing", { lstat: () => { throw Object.assign(new Error("ENOENT"), { code: "ENOENT" }); } }],
   ]) assert.throws(() => loadPresenceAddon({ ...ok, ...over }), /PRESENCE_ADDON_UNAVAILABLE|ENOENT/, label);
+  // Windows reports every writable file as 0o666, so its write bits refuse nothing there; every other row still refuses.
+  assert.equal(typeof loadPresenceAddon({ ...ok, platform: "win32", lstat: () => stat({ mode: 0o100666 }) }).read, "function");
+  assert.throws(() => loadPresenceAddon({ ...ok, platform: "win32", lstat: () => stat({ mode: 0o100666, nlink: 2 }) }), /PRESENCE_ADDON_UNAVAILABLE/);
 });
 
 test("an addon's booleans map to quiet(); anything else is not detected", async () => {

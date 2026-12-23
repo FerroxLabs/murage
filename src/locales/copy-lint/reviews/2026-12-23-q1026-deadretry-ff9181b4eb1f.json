@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "q1026-deadretry-copyrev",
+    "account": "claude opus 5.6 subagent, fresh read-only copy seat for q1026-deadretry (MAIN r246 item 1): the shortened restart line of a stopped project step in eight languages; wrote and proposed none of them"
+  },
+  "author": "q1026-deadretry",
+  "date": "2026-12-23",
+  "base": "c829bad582e03903db690f3b049fe0b7a3dd9c1f",
+  "scope": "r246 item 1: the restart line without its Retry hint, and the reviewers list entry pair",
+  "strings": {
+    "en:projects.inbox.restartStep": {
+      "text": "This step stopped at a restart",
+      "en": "This step stopped at a restart",
+      "verdict": "pass",
+      "note": "Plain and complete without the colon, names no retry, and parallels \"This step needs your answer\"; \"at a restart\" is slightly clipped but clear."
+    },
+    "de:projects.inbox.restartStep": {
+      "text": "Dieser Schritt wurde durch einen Neustart unterbrochen",
+      "en": "This step stopped at a restart",
+      "verdict": "pass",
+      "note": "Natural and complete, with \"Schritt\" and \"Neustart\" as elsewhere; \"unterbrochen\" is a little more explicit than \"stopped\" but accurate to the situation."
+    },
+    "es:projects.inbox.restartStep": {
+      "text": "Este paso se detuvo en un reinicio",
+      "en": "This step stopped at a restart",
+      "verdict": "fail",
+      "note": "\"Se detuvo en un reinicio\" is a calque that reads as if the restart were a place or stage where the step halted; proposed: \"Este paso se interrumpió por un reinicio\"."
+    },
+    "fr:projects.inbox.restartStep": {
+      "text": "Cette étape s’est arrêtée lors d’un redémarrage",
+      "en": "This step stopped at a restart",
+      "verdict": "pass",
+      "note": "Natural, complete sentence with the neighbours' \"étape\" and the usual \"redémarrage\"; \"lors d’un\" gives the right temporal sense."
+    },
+    "hi:projects.inbox.restartStep": {
+      "text": "यह चरण रीस्टार्ट पर रुक गया",
+      "en": "This step stopped at a restart",
+      "verdict": "fail",
+      "note": "With the bare noun, \"रीस्टार्ट पर रुक गया\" can read as the step getting stuck at a restart stage rather than being cut off by one, though projects.requestState.unknown uses the same phrase; proposed: \"यह चरण रीस्टार्ट की वजह से बीच में रुक गया\"."
+    },
+    "ja:projects.inbox.restartStep": {
+      "text": "このステップは再起動で停止しました",
+      "en": "This step stopped at a restart",
+      "verdict": "pass",
+      "note": "Clear, complete polite sentence using the neighbours' \"ステップ\" and the usual \"再起動\"; \"中断されました\" would be slightly closer to projects.requestState.unknown, but \"停止しました\" is not wrong."
+    },
+    "pt-br:projects.inbox.restartStep": {
+      "text": "Esta etapa parou em uma reinicialização",
+      "en": "This step stopped at a restart",
+      "verdict": "fail",
+      "note": "\"Parou em uma reinicialização\" is a calque that reads as if the step halted at a restart stage; proposed: \"Esta etapa foi interrompida por uma reinicialização\"."
+    },
+    "zh:projects.inbox.restartStep": {
+      "text": "此步骤在重启时中断",
+      "en": "This step stopped at a restart",
+      "verdict": "pass",
+      "note": "Concise and natural, with \"步骤\" and \"重启\" as elsewhere, and \"中断\" matches projects.requestState.unknown."
+    }
+  },
+  "files": {}
+}

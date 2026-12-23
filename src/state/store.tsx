@@ -1,3 +1,5 @@
+import { appendArrayItem, arrayChange, onArrayChange, prependArrayItems, replaceArrayItem } from "../lib/persistent-array";
+import { transcriptIndex } from "./transcript-index";
 import { privateSkillReviewDigest, privateSkillReviewVerdict } from "@/lib/skill-switch-review";
 import type { TurnStateCapabilities, TurnStateEnvelope, ResendAction, ResendActionResult, SendActionTarget } from "../../shared/help-turn-state";
 import { chatsGenHello, chatsGenFrame, chatsGenUnproven, registerChatsGenReplacement } from "@/lib/chats-gen";
@@ -6,6 +8,7 @@ import { acceptCreatedBot } from "./bot-creation";
 import { raiseTransientError, useChatErrorClear } from "./chat-error";
 import { createNewTaskOnce, NEW_TASK_DEADLINE_MS, NewTaskStalled, withDeadline } from "./new-task-once";
 import { t } from "@/lib/i18n";
+import { CALM_BODY_SILENCE_MS, CalmCut, calmSentence, calmTypeError, isCalmRead, isWriteMethod, readCalmBody, startCalmRun, type CalmRun } from "@/lib/calm-reads";
 import { requestMemoryWake } from "@/lib/memory-integrity-wake";
 import { probeInstances } from "@/lib/instances-probe";
 import { projectEvents, type ProjectFrame } from "@/lib/project-events";
@@ -22,9 +25,10 @@ import { EMAIL_STATUS_EVENT } from "@/lib/email-status-event";
 // stream from the harness server into local state. The reducer stays
 // pure; everything async lives in the wrapped dispatch + SSE fold.
 import type { SharedRow, SharedWorkMarker } from "@/lib/shared-teams";
-import { RECONNECTING_SENTENCE, requestFailedSentence } from "@/lib/request-failed";
+import { RECONNECTING_SENTENCE, refusalSentence, requestFailedSentence } from "@/lib/request-failed";
 import type { TaskResourceWait } from "@/lib/resource-wait";
 import type { BotSettingsSection } from "@/components/bot-settings-sections";
+import { readOnlyKey } from "@/components/DiskLowCard";
 import {
   createContext,
   useCallback,
@@ -38,21 +42,23 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import type { CloudBackend, EffortLevel, Subtask } from "../../server/contracts.ts";
+import type { CloudBackend, EffortLevel, EngineInstall, Subtask } from "../../server/contracts.ts";
 import type { LocalSetupFailure, ProviderErrorInfo } from "../../shared/provider-error";
 import type { RuntimeErrorDiagnostic } from "../../shared/error-diagnostic";
 import type { RoutineUsageMonth, UsageMonth } from "../../shared/usage-month";
 import { hostStoppedReason } from "../../shared/host-stop";
-import { sendNoticeCode, type SendNoticeCode } from "../../shared/send-notice";
+import { isSendNoticeCode, sendNoticeCode, type SendNoticeCode } from "../../shared/send-notice";
 import { sendNoticeFromBody } from "@/lib/send-notice";
 import { parseSidebarOrder } from "../../shared/sidebar-order";
 import type { TurnHelper } from "../../shared/turn-helpers";
-import { EMPTY_HELPERS, helpersAfterEvent, type HelperState } from "@/lib/subtasks";
+import { EMPTY_HELPERS, helpersAfterEvent, normalizeSubtasks, type HelperState } from "@/lib/subtasks";
 import { normalizeAgentPlan, type AgentPlanEntry } from "../../shared/agent-plan";
 import type { EmberColor, EmberMotion } from "@/lib/mascot";
-import { botRole } from "@/lib/bot-role";
+import { botRole, botRolePatch } from "@/lib/bot-role";
+import { chiefTransferBlocksPatch } from "@/lib/chief-transfer";
 import { SETUP_VIEW_EVENT } from "@/lib/app-events";
 import { idToSaveOnSetupView, landingId, readLastConversation, shouldRemember, workspaceKey, writeLastConversation } from "@/lib/last-conversation";
+import { takeChunkReloadChat, watchChunkReloadChat } from "@/lib/chunk-reload";
 import { homeMeta } from "@/lib/cloud-home-meta";
 import { ownerCodeRetryInit } from "@/lib/owner-code";
 import { extraTasksPatch, findTask, mayHoldTask, viewedThreadGone, windowCovers, withExtraTasks } from "@/lib/task-window";
@@ -63,7 +69,9 @@ import { normalizeSettingsSection, type AppSettingsSection } from "@/lib/setting
 import { resolveSettingsSection } from "@/lib/settings-pages";
 import type { BotAvatarCrop } from "../../shared/bot-avatar";
 import type { MascotBodyId } from "../../shared/mascot-bodies";
+import { botMascotProp, type MascotPropId } from "../../shared/mascot-props";
 import type { AutomationRequestCardData } from "../../shared/routine-request";
+import type { LibraryAddCard } from "../../shared/library-add";
 import type { RoutineRunCardData } from "../../shared/routine-run";
 import type { GroupGoalRunCardData } from "../../shared/group-goal-run";
 import type { ChannelProject, ChannelProjectInput } from "../../shared/project";
@@ -89,34 +97,39 @@ import { dropReplayedNotify, forwardAttentionBot, forwardAttentionConfig, forwar
 import { replyController } from "@/lib/tts/reply-speech";
 import { knownComputer, surface } from "@/lib/surface";
 import { refreshAfterFluxKey } from "@/lib/flux-key-paste";
+import { fileDisplayOf, type FileDisplay } from "../../shared/file-display";
 import { createBotPatchQueue, type BotUpdatePatch } from "./bot-patch-queue";
 import { configReply, instancesReply, localOnlyEngineNames, openCardsReply, routinesReply, sidebarReply, webhooksReply } from "./hydrate-bodies";
 import type { ImageApprovalSetting } from "../../shared/image-approval-setting";
 import { fullAccessRefusalMessage } from "@/lib/permission-mode";
 import { createFirstPageTopUp, createScrollback, MESSAGE_PAGE_SIZE, needsFirstPage, type FirstPageAnswer } from "@/lib/scrollback";
-import { sameSidebarLine, sidebarLineOf, type SidebarLine } from "../../shared/sidebar-line";
+import { sameSidebarLine, sidebarLineOf, skipsSidebarLine, type SidebarLine } from "../../shared/sidebar-line";
 import { ThreadSettingsWrites } from "./thread-settings-writes";
 import { persistCardPatch } from "./card-persist";
 import { noteTurnEvent } from "./turn-status";
 import { noteStarTurn } from "@/lib/star-prompt";
 import { applyTranscriptInput, hydrateTranscript, legacyTranscriptInput, transcriptState, vouches, type InputKind, type SeqTranscript } from "./transcript-seq";
 import { skillRecorderEnabled } from "@/lib/feature-flags";
-import { desktopSurfaceHeaders, ensureDesktopSurfaceSecret, openLiveEvents, responderIsOurs } from "@/lib/live-events";
+import { desktopBridgePresent, desktopSurfaceHeaders, ensureDesktopSurfaceSecret, openLiveEvents, responderIsOurs, type LiveFramePosition } from "@/lib/live-events";
 import { newSendId } from "@/lib/send-id";
-import { busyRetriesFor, busyRetryDelayMs, createOutbox, createSendDelivery, sendActionRequest, terminalSendReceipt, deliverEdit, isDatabaseBusyAnswer, retryWhileBusy, venuePostBody, type OutboxDraft, type OutboxEntry, type VenuePostPick } from "./send-delivery";
-import { checkPinnedDrafts, draftJournal, forgetDeletedDrafts, migrateLegacyDrafts, noteRefusedChips, releaseRecoveredSend, setDraftOwnerCheck, setDraftSendLookup, settleDraftSend, type DraftSendLookupResult } from "@/lib/drafts";
+import { setSlowSignal } from "@/lib/connectivity";
+import { heldForgetStamp, learnForgetStamp, loadForgetStamp, type ForgetStampAnswer } from "../lib/forget-stamp";
+import { ForgetStampHeld, forgetStampUnanswered, isForgetStampHeld, isForgetStampUnanswered, busyRetriesFor, busyRetryDelayMs, createOutbox, createSendDelivery, isHelpOrResend, listedSendIds, sendActionRequest, terminalSendReceipt, deliverEdit, isDatabaseBusyAnswer, retryWhileBusy, venuePostBody, type OutboxDraft, type OutboxEntry, type VenuePostPick } from "./send-delivery";
+import { currentDraft, resumeDrafts, setDraftSubject, claimKeptLines, draftJournal, hasKeptFailure, keepFailedWords, keptOwnerAccount, keptSendAllowed, matchesKeptAccount, noteRefusedChips, publishFailedSends, releaseRecoveredSend, retireKeptLine, retireUnheldRetryItems, setDraftOwnerCheck, setDraftSendLookup, settleDraftSend, subscribeFailedSends, withDraftLock, type DraftSendLookupResult, type KeptSendWords } from "@/lib/drafts";
+import { manualSignOutPending } from "@/lib/remote-sign-out";
 import { checkSession, onSignedOut, sessionSignedOut } from "@/lib/session-check";
 import { onSaveFailed } from "@/lib/save-file";
 import { callNative, nativeAvailable } from "@/lib/native-shell";
 import { isPhoneClient } from "@/lib/phone-client";
-import { isCloudOrigin, notificationBridge } from "@/lib/cloud-workspace";
+import { isCloudHome, isCloudOrigin, notificationBridge } from "@/lib/cloud-workspace";
 import { applyThreadDelta, conversationCache, loadConversationCache } from "@/lib/conversation-cache-host";
 import type { CachedConversation } from "@/lib/conversation-cache";
 import { deletionErrorSentence, deletionNote, owedNote, type OwedLine } from "@/lib/deletion-notes";
 import { permissionAnswerBody } from "./permission-answer";
 import { ANSWER_TTL_MS, answerClock, carryAnswerTag, fromAnswer, sentAtOf, tagAnswer, type HttpOrigin, type RoomOrigin } from "./answer-tag";
 export { asAnswer, freshAnswer, fromAnswer } from "./answer-tag";
-import { hiddenPatchFrom } from "@/lib/record-numbers";
+import { hiddenPatchFrom, type RecordNumbers } from "@/lib/record-numbers";
+import { localizedEngineClose } from "@/lib/plain-error";
 import { holdForBotPage } from "@/lib/settings-leave";
 import { requestPage } from "./page-intent";
 export { newDeleteAttempt, requestPage } from "./page-intent";
@@ -239,6 +252,7 @@ export function normalizeAudienceWire(value: any, depth = 0): any {
 }
 
 export interface OptionCardData {
+  detail?: string;
   writer?: import("../../shared/own-write-card").OwnWriteCardData;
   botReviewId?: string;
   botAuthority?: import("../../server/bot-call-authority").BotCardAuthority;
@@ -257,6 +271,8 @@ export interface OptionCardData {
   subtitle: string;
   options: string[];
   answered?: string;
+  /** H67 Meet Concierge card: its phase (server/concierge-offer.ts). */
+  conciergeOffer?: { phase: import("../../shared/concierge-offer").ConciergeOfferPhase };
   dismissed?: boolean;
   /** 1021 Retry: the owner's answer did not reach the bot, which still waits ('offered': Send again; 'sending'). The card is open. */
   deliveryRetry?: "offered" | "sending";
@@ -330,6 +346,7 @@ export interface OptionCardData {
   folderTrust?: { key: string; folder: string; sources: string[]; v2?: true; declines?: string[]; late?: "finished" | "stopped" | "failed" | "timeout" };
   /** Persisted proposal used by the server when the user confirms it. */
   routineRequest?: AutomationRequestCardData;
+  libraryAdd?: Pick<LibraryAddCard, "facts">;
   /** SL-J J2: Undo put back what this applied routine or webhook change replaced. */
   undone?: boolean;
   routineProposalDigest?: string;
@@ -427,13 +444,16 @@ export interface Message {
   requestId?: string;
   workItemId?: string;
   to?: string[];
-  murage?: { desk?: { botId: string; threadId: string }; digestDay?: string; kind: "failure" | "status" | "queue" | "budget" | "restore" | "milestone" | "result" | "progress" | "cap"; held?: { count: number; items?: Array<{ id: string; text: string; rowId?: string; error?: string; botId?: string; state?: "ready" | "retry" | "authority" | "recovery"; restoreGen?: string }> }; retry?: { requestId: string }; reassign?: { workItemId: string } };
+  murage?: { desk?: { botId: string; threadId: string }; digestDay?: string; kind: "failure" | "status" | "queue" | "budget" | "restore" | "milestone" | "result" | "progress" | "cap"; held?: { count: number; items?: Array<{ id: string; text: string; rowId?: string; error?: string; botId?: string; state?: "ready" | "retry" | "authority" | "recovery"; restoreGen?: string; ended?: true; routineId?: string }> }; retry?: { requestId: string }; reassign?: { workItemId: string }; state?: "open" | "kept" | "removed"; routineId?: string; ask?: "switched" | "turn-on"; answered?: "keep-asking" | "ok" | "turn-on" };
   id: string;
   role: "bot" | "user";
   kind: "text" | "options" | "activity" | "screen" | "connector" | "mcpSignIn" | "secret" | "routine.run" | "goal.run";
   text?: string;
   /** QW Q4: a bot-authored widget, canonical (shared/widget.ts), on a bot `kind: "text"` row; drawn wherever it is present. */
   widget?: import("../../shared/widget").WidgetPayload;
+  /** CHIEF-TRIAGE-1023: the Chief's proposal on a text row; the card fetches /api/triage/<proposalId> for its live state. */
+  triage?: { proposalId: string; proposed: number; groups: Array<{ label: string; n: number }>; note: string;
+    closed?: { reason: "applied" | "stale" | "expired" | "superseded" | "stopped" | "empty"; at: number; counts?: { approved: number } } };
   /** Verified registry identities, never inferred from message prose. */
   artifactIds?: string[];
   /** Provider-generated files attached to this assistant response. */
@@ -451,11 +471,12 @@ export interface Message {
   /** activity messages: tool name + outcome. `spoken` is the server's
    * narration of the same chip ("reading a file"), used by call mode. */
   /** `setup` marks an error fixed by installing something, not by retrying. */
-  tool?: { name: string; ok?: boolean; spoken?: string; summary?: string; setup?: boolean; authRequired?: boolean; claudeUpdate?: boolean; errorDetails?: string; errorKind?: string; providerError?: ProviderErrorInfo; busy?: { engine: string; reason: Exclude<import("../../shared/flux-busyloop").Reason, "other"> | "repeated"; resetsAt?: number; waitSeconds?: number; shortReason?: string }; localFailure?: LocalSetupFailure; localFailureEngine?: string; diagnostic?: RuntimeErrorDiagnostic; /** Full access approvals collapsed into one line: each step, newest last (bounded), and how many in all. */ steps?: string[]; stepCount?: number; /** 1.0.18 U6 E15: the turn ended with this step still open ("No result"). */ unrecorded?: boolean; /** An image made without an approval card: what was asked for and the whole prompt. */ imageRecord?: { summary: string; prompt: string }; /** U4 S3: a hand-off's "done when" line. */ doneWhen?: string };
+  tool?: { name: string; ok?: boolean; spoken?: string; summary?: string; setup?: boolean; handoff?: { id: string; state: string; to: string; detail?: string; /** H27: set once lines were lent; opens them (DelegationPack.tsx). */ pack?: string }; /** F2 S1: a "Continued from/in" or not-shared line; shown with Tool calls off. */ continuation?: boolean; authRequired?: boolean; claudeUpdate?: boolean; errorDetails?: string; errorKind?: string; providerError?: ProviderErrorInfo; busy?: { engine: string; reason: Exclude<import("../../shared/flux-busyloop").Reason, "other"> | "repeated"; resetsAt?: number; waitSeconds?: number; shortReason?: string; retryAt?: number }; localFailure?: LocalSetupFailure; localFailureEngine?: string; localFailureEngineKind?: string; diagnostic?: RuntimeErrorDiagnostic; /** Full access approvals collapsed into one line: each step, newest last (bounded), and how many in all. */ steps?: string[]; stepCount?: number; /** 1.0.18 U6 E15: the turn ended with this step still open ("No result"). */ unrecorded?: boolean; /** An image made without an approval card: what was asked for and the whole prompt. */ imageRecord?: { summary: string; prompt: string }; /** U4 S3: a hand-off's "done when" line. */ doneWhen?: string };
   /** user messages sent into a running turn — the model saw it mid-turn */
   steered?: boolean;
   /** a steered message the bot has not confirmed yet; cleared when it does */
   steerUnconfirmed?: boolean;
+  steerUnread?: boolean;
   steerId?: string;
   /** Provider turn that produced this message. */
   turnId?: string;
@@ -547,8 +568,10 @@ export interface Group {
   /** when the busy member's turn started (server epoch ms), for the elapsed
    * readout; absent while the room is idle */
   turnStartedAt?: number | null;
-  /** True for the whole orchestrated run, including hand-offs between members. */
+  /** True for the whole orchestrated run, including hand-offs between members. Room-wide: any thread. For one thread, `roomThreadWorking`. */
   working?: boolean;
+  /** Every working thread of the room and who speaks in it (server `workingThreadsOf`); absent from an older server. */
+  workingThreads?: Record<string, { botId: string | null; startedAt: number | null }>;
   /** the room's shared desk — where member turns run their shell tools,
    * overriding each member's own folder; absent = each member's own */
   cwd?: string;
@@ -643,6 +666,10 @@ export interface GroupTask {
   lastActivityAt?: number;
   pinnedCwd?: string | null;
   pinnedMessageId?: string;
+  /** A project thread's status on the Threads panel (1.0.26 D5). Contract:
+   * server side served by lane q1026-proj-core, UI side read by q1026-proj-ui
+   * (ProjectPage.tsx threadStatus); absent = derived from the running turn. */
+  projectStatus?: "waiting" | "working" | "queued" | "idle" | "done";
 }
 
 export interface ModelSelection {
@@ -680,6 +707,8 @@ export interface Task {
   turnStartedAt?: number;
   /** runtime only: this thread's running turn has the browser mounted */
   browserMounted?: boolean;
+  /** F32 ladder: the one server-written line about the browser route of this thread's latest owner request (server/browser-ladder.ts RouteLine). */
+  routeLine?: { state: string; rung: number; text: string; button?: string; helper?: string; code?: string };
   pinnedMessageId?: string;
   /** Listed first in the task switcher; absent means not pinned. */
   pinned?: boolean;
@@ -708,6 +737,10 @@ export interface TaskUsage {
    * from builds before cost existed lack the field entirely */
   costUsd: number | null;
   turns: number;
+  /** What the server could and could not count. A cache count it marks incomplete is a partial sum, so the split is unknown. */
+  usageAccounting?: { version: 1; inputComplete: boolean; cacheComplete: boolean };
+  /** Every record whose cache count is not marked complete is a saved one from before the marks: the split it carries stands. */
+  cacheUnmarkedOnly?: true;
 }
 
 export interface Bot {
@@ -725,6 +758,7 @@ export interface Bot {
   partitionedAt?: number;
   /** Shared with other teams right now. */
   shared?: boolean;
+  accountThreadId?: string | null;
   /** One row per team it is shared with, for the owner (SPEC-X 12.3). */
   sharedRows?: SharedRow[];
   /** every context this bot has, newest first */
@@ -756,6 +790,8 @@ export interface Bot {
   mascotExpression?: string | null;
   /** Which mascot body this bot wears; absent means the Ember flame. */
   mascotBody?: MascotBodyId | null;
+  /** H63: the prop the mascot wears; null or absent means none. */
+  mascotProp?: MascotPropId | null;
   /** App-owned image attachment used for this bot's profile. */
   avatarUrl?: string | null;
   /** Mascot, or the crop applied to avatarUrl. */
@@ -786,6 +822,8 @@ export interface Bot {
   /** Auto on macOS reaches this computer: the owner's one-time answer for
    * this bot. "ask" (or absent) asks before the bot first acts on it. */
   hostComputerConsent?: "ask" | "allowed" | "declined";
+  /** F32 "Can use your browser" (server/browser-grant.ts): unset = not decided. */
+  chrome?: "on" | "off";
   /** where new tasks run their shell tools; absent = the private bot workspace */
   cwd?: string;
   /** auto mode: the bot approves its own tool permissions */
@@ -807,6 +845,7 @@ export interface Bot {
   /** The Images setting. The server stores only `ask` or `allow`; `follow`
    * (the default) is an absent field, and is only ever sent, never read back. */
   imageApproval?: ImageApprovalSetting;
+  fileDisplay?: FileDisplay;
   /** Ask again after this many images in one turn. Absent is the default of 50; `null`
    * is only ever sent, to clear it. */
   imageAskAfter?: number | null;
@@ -819,6 +858,8 @@ export interface Bot {
   taskAllowanceCount?: number;
   /** speak this bot's replies aloud as they settle */
   speakReplies?: boolean;
+  /** 1.0.26 D9: 2-4 tappable next steps under its replies; absent = on in projects, off in plain chats */
+  suggestNextSteps?: boolean;
   /** this bot's own voice id (falls back to the app-wide one) */
   voice?: string;
   /** This agent's voice service; unset uses the workspace's. */
@@ -828,6 +869,8 @@ export interface Bot {
   pinned?: boolean;
   hidden?: boolean;
   sidebarHidden?: boolean;
+  /** Tools switched off for this bot alone (Settings, Tools, Which bots). Absent means none. */
+  toolsOff?: string[];
   /** Sidebar section this bot renders under; absent = unsectioned. */
   section?: string;
   /** the one message pinned to the top of this bot's active thread */
@@ -950,7 +993,6 @@ export interface Bot {
  * so a view is recomputed only when the transcript changed, not on each of the
  * dispatches (busy, unread, stream frames) that leave it alone. */
 const visibleCache = new WeakMap<Message[], { leafId: string | null | undefined; path: Message[] | null }>();
-const versionCache = new WeakMap<Message[], Map<string | null, Message[]>>();
 
 /** The visible conversation: walk parentId links from the active leaf back
  * to the root. Falls back to the flat list for pre-branching payloads. A leaf
@@ -962,18 +1004,48 @@ export function visibleMessages(bot: Bot): Message[] {
   const cached = visibleCache.get(bot.messages);
   let path = cached && cached.leafId === leafId ? cached.path : undefined;
   if (path === undefined) {
-    const byId = new Map(bot.messages.map((m) => [m.id, m]));
-    path = byId.has(leafId) ? [] : null;
-    for (let cur = byId.get(leafId); cur && path; cur = cur.parentId ? byId.get(cur.parentId) : undefined) path.push(cur);
+    const byId = transcriptIndex(bot.messages).byId;
+    path = byId.get(leafId) ? [] : null;
+    const seen = new Set<string>();
+    for (let row = byId.get(leafId)?.message; row && path && !seen.has(row.id); row = row.parentId ? byId.get(row.parentId)?.message : undefined) {
+      seen.add(row.id);
+      path.push(row);
+    }
     path?.reverse();
+    if (path) transcriptIndex(path);
     visibleCache.set(bot.messages, { leafId, path });
   }
   return path ?? (bot.hasMore ? EMPTY_MESSAGES : bot.messages);
 }
 const EMPTY_MESSAGES: Message[] = [];
 
+onArrayChange<Message>((before, after) => {
+  const visible = visibleCache.get(before);
+  const change = arrayChange(after);
+  if (!visible?.path || !change) return;
+  let { leafId, path } = visible;
+  const { index, value } = change;
+  if (index === before.length) {
+    if (value.parentId === leafId) {
+      path = appendArrayItem(path, value);
+      leafId = value.id;
+    } else if (path[0]?.parentId === value.id) {
+      return;
+    }
+  } else {
+    if (before[index]?.parentId !== value.parentId || before[index]?.id !== value.id) return;
+    const position = transcriptIndex(path).byId.get(value.id)?.position;
+    if (position !== undefined) path = replaceArrayItem(path, position, value);
+  }
+  visibleCache.set(after, { leafId, path });
+});
+
 /** True while the selected branch head is older than every held row. */
 export const branchHeadMissing = (bot: Bot): boolean => Boolean(bot.activeLeafId && bot.hasMore) && visibleMessages(bot) === EMPTY_MESSAGES;
+
+export function openIntakeQuestion(bot: Bot): Message | null {
+  return transcriptIndex(visibleMessages(bot)).intake.last ?? null;
+}
 
 /** What the composer and a call answer: the open cards on the visible branch,
  * and in front of them the ones older than the held rows (`openCards`) while
@@ -1001,29 +1073,24 @@ export function withRefreshedCards<T extends { openCards?: Message[]; openCardsL
   const merged = [...held.filter((card) => !fresh.has(card.id)), ...action.cards].sort((x, y) => x.at - y.at);
   return { ...b, openCards: merged.length ? merged : undefined, openCardsLeaf: action.cards.length || !held.length ? action.leafId : b.openCardsLeaf, openCardsPending: true };
 }
+const olderCardsCache = new WeakMap<Message[], { cards: Message[]; leaf?: string; combined: Message[] }>();
+
 export function olderOpenCards(owner: { openCards?: Message[]; openCardsLeaf?: string }, visible: Message[]): Message[] {
   const older = owner.openCards;
   if (!older?.length || visible[0]?.parentId === null) return visible;
-  // The cards were worked out for one branch head. A branch that no longer
-  // passes through it (an edit, a switch to a sibling) is not theirs.
-  if (owner.openCardsLeaf && !visible.some((m) => m.id === owner.openCardsLeaf)) return visible;
-  const held = new Set(visible.map((m) => m.id));
-  return [...older.filter((card) => !held.has(card.id)), ...visible];
+  const cached = olderCardsCache.get(visible);
+  if (cached?.cards === older && cached.leaf === owner.openCardsLeaf) return cached.combined;
+  const held = transcriptIndex(visible).byId;
+  if (owner.openCardsLeaf && !held.get(owner.openCardsLeaf)) return visible;
+  const combined = prependArrayItems(older.filter(card => !held.get(card.id)), visible);
+  olderCardsCache.set(visible, { cards: older, leaf: owner.openCardsLeaf, combined });
+  return combined;
 }
 
-/** All versions of a user message (itself + the forks that replaced it),
- * oldest first. Length 1 = never edited. Indexed by parent once per held
- * transcript, so a row asks in O(versions), not O(held messages). */
+/** All versions of a user message, oldest first. */
 export function messageVersions(bot: Bot, message: Message): Message[] {
   if (message.role !== "user" || message.kind !== "text") return [message];
-  let index = versionCache.get(bot.messages);
-  if (!index) {
-    index = new Map();
-    for (const m of bot.messages) if (m.role === "user" && m.kind === "text") index.set(m.parentId ?? null, [...(index.get(m.parentId ?? null) ?? []), m]);
-    for (const list of index.values()) list.sort((x, y) => x.at - y.at);
-    versionCache.set(bot.messages, index);
-  }
-  return index.get(message.parentId ?? null) ?? [];
+  return transcriptIndex(bot.messages).versions.get(message.parentId ?? "") ?? [];
 }
 
 /** GET /api/config — configured flags only; secrets are never echoed. */
@@ -1067,16 +1134,18 @@ export interface ConfigStatus extends TurnStateCapabilities {
   flux?: { configured: boolean; keyState?: FluxKeyState };
   /** Decision model switches (never a key). Absent from an older harness. */
   decider?: { enabled: boolean; /** false while this key's plan cannot use it */ available?: boolean; byoKeyConfigured?: boolean; jobs?: { roomRouting?: boolean } };
-  webSearch?: { provider: "engine" | "auto" | "flux" | "tavily" | "exa" | "firecrawl" | "off"; readEnabled?: boolean; tavilyConfigured: boolean; exaConfigured: boolean; firecrawlConfigured: boolean; fluxConfigured?: boolean };
+  webSearch?: { provider: "engine" | "auto" | "flux" | "tavily" | "exa" | "firecrawl" | "off"; readEnabled?: boolean; tavilyConfigured: boolean; exaConfigured: boolean; firecrawlConfigured: boolean; fluxConfigured?: boolean; lastProvider?: "engine" | "auto" | "flux" | "tavily" | "exa" | "firecrawl" | "off" };
+  /** Read web pages (Settings v10 T1): absent means on. */
+  webRead?: { enabled: boolean };
   notifications?: import("../../shared/notification-preferences").NotificationPreferences;
   /** who's using the app — collected in onboarding, shown in the sidebar */
-  profile?: { name: string; email: string };
+  profile?: { name: string; email: string; subject?: string };
   /** UI language override; "" (or absent) follows the system language. */
   language?: string;
   /** The monthly limit (a heads-up only) and the server's Flux key fingerprint, never a figure (src/lib/spend-meter.ts). The desktop's only; absent elsewhere. */
   spend?: { monthlyLimitUsd: number | null; headsUpLeft: string | null; keyFingerprint: string | null; pauseFingerprint?: string | null };
   /** Opt-in flags. Absent means off. */
-  features?: { skillRecorder: boolean; fluxDesktopSignin?: boolean; showToolCalls?: boolean; browser?: boolean; projectsLead?: boolean; projectsGoals?: boolean; projectsBoard?: boolean; projectsDigest?: boolean; projectsAutonomy?: boolean; projectsParallelCards?: boolean; roomsQueue?: boolean };
+  features?: { fileDisplay?: FileDisplay; skillRecorder: boolean; fluxDesktopSignin?: boolean; showToolCalls?: boolean; browser?: boolean; cloudBoxComputers?: boolean; projectsLead?: boolean; projectsGoals?: boolean; projectsBoard?: boolean; projectsDigest?: boolean; projectsAutonomy?: boolean; projectsParallelCards?: boolean; roomsQueue?: boolean };
   /** Named browser sessions any bot can be pointed at. */
   browserProfiles?: BrowserProfile[];
   /** The harness announcing itself: `platform` is its `process.platform`,
@@ -1088,6 +1157,8 @@ export interface ConfigStatus extends TurnStateCapabilities {
   harness?: { platform: string };
   /** Whether the owner has accepted No limits as it now stands. Desktop only: the phone's copy has no such field. */
   noLimitsTerms?: { accepted: boolean };
+  /** F33: a fresh install's one Automatic-mode notice is still unanswered. Absent (an upgrade, or an older harness) never shows it. */
+  automaticNotice?: { pending: boolean };
   /** A Cloud home's owner browser: false once the owner factor ran out (chat only until they open Murage from murage.ai). Absent off a home. */
   owner?: boolean;
   /** When the owner factor ends (ms epoch), on a Cloud home. */
@@ -1111,7 +1182,7 @@ export type FluxKeyState = "ok" | "missing" | "not-flux" | "refused";
 
 export type ConfigStatusFrame = Pick<
   ConfigStatus,
-  "turnStateContract" | "scopedTurnStop" | "sendActionContract" | "queueRemovable" | "settingsDefaultMode" | "xai" | "composio" | "box" | "vps" | "rooms" | "newBots" | "newBotComputer" | "claudeCodeImport" | "localVm" | "opencodeGo" | "tts" | "imageGen" | "flux" | "decider" | "webSearch" | "notifications" | "profile" | "language" | "spend" | "features" | "browserProfiles" | "harness"
+  "turnStateContract" | "scopedTurnStop" | "sendActionContract" | "queueRemovable" | "settingsDefaultMode" | "xai" | "composio" | "box" | "vps" | "rooms" | "newBots" | "newBotComputer" | "claudeCodeImport" | "localVm" | "opencodeGo" | "tts" | "imageGen" | "flux" | "decider" | "webSearch" | "webRead" | "notifications" | "profile" | "language" | "spend" | "features" | "browserProfiles" | "harness" | "automaticNotice"
 >;
 
 export function configStatusFromFrame(frame: ConfigStatusFrame): ConfigStatus {
@@ -1139,6 +1210,7 @@ export function configStatusFromFrame(frame: ConfigStatusFrame): ConfigStatus {
     flux: frame.flux,
     decider: frame.decider,
     webSearch: frame.webSearch,
+    webRead: frame.webRead,
     notifications: frame.notifications,
     profile: frame.profile,
     language: frame.language,
@@ -1146,21 +1218,11 @@ export function configStatusFromFrame(frame: ConfigStatusFrame): ConfigStatus {
     features: frame.features,
     browserProfiles: frame.browserProfiles,
     harness: frame.harness,
+    ...(frame.automaticNotice ? { automaticNotice: frame.automaticNotice } : {}),
   };
 }
 
-/** How an engine gets installed — declared by its driver, mirrors
- * EngineInstall in server/contracts.ts. Absent for engines that need no
- * local binary. `command` omits platforms that have no one-liner. */
-export interface EngineInstall {
-  command?: Partial<Record<"darwin" | "win32" | "linux", string>>;
-  /** The OS of the computer running the server; the setup card shows that OS's command. */
-  platform?: "darwin" | "win32" | "linux";
-  docsUrl?: string;
-  signInCommand?: string;
-  needsNode?: boolean;
-  native?: boolean;
-}
+export type { EngineInstall } from "../../server/contracts.ts";
 
 /** One row of GET /api/instances — the model picker's data. */
 export interface InstanceInfo {
@@ -1252,8 +1314,11 @@ export interface AppState {
   /** Rule 74a, from GET /api/instances; null until the server has said */
   shellEnvironment?: ShellEnvironment | null;
   config: ConfigStatus | null;
+  /** The order of the newest config request or frame whose file display this renderer applied. */
+  fileDisplaySeq?: number;
   /** selected chat — a bot id OR a group id */
   selectedId: string;
+  lastDirectBotId?: string;
   /** Bumped when the person here opens a conversation: select, a new bot,
    * switch or new task in a bot or a room. The selection and thread id also
    * move on their own (hydration, another surface); the phone drawer closes
@@ -1261,15 +1326,24 @@ export interface AppState {
   conversationPicks?: number;
   /** UX 1.0.13 shell (HANDOFF-1013-UX-L2A.md): Today, Needs you and Health are views too. */
   activeView: "chat" | "team-map" | "routines" | "skill-recorder" | "all-chats" | "today" | "needs-you" | "health";
+  /** TEACH-ENTRY D5: the bot an entry click opened the recorder for ("Only {bot}"); absent = All my bots. Only an entry sets or clears it. */
+  skillRecorderFor?: string;
+  /** TEACH-ENTRY D9: the chat card's task, the review step's Skill name suggestion. */
+  skillRecorderTask?: string;
+  /** TEACH-ENTRY D5/D9.4: the one-shot start token, set only by the chat card's Start click. Exists only while the recorder is the view. */
+  skillRecorderStart?: number;
   /** The Needs you page's tab; "decisions" (the Needs you umbrella) unless a door or a link asked for another. */
   needsYouTab?: import("../../shared/inbox").InboxView;
   /** Today was chosen by the launch, not by the person. It holds only until the setup view answers: while first run
    *  owns the main view the launch landing gives way to the Chief's chat (cancelTodayLanding). */
   todayLanding?: boolean;
-  /** All chats opened from a bot's or a channel's chat list: the Bot or Project/channel filter it starts with. */
-  allChatsScope?: { botId?: string; groupId?: string };
+  /** All chats opened from a bot's or a channel's chat list: the Bot or Project/channel filter it starts with; or
+   *  from the palette's "See all results": the search it starts with. */
+  allChatsScope?: { botId?: string; groupId?: string; query?: string };
   teamMapMemoryOpen?: boolean;
   routines: Routine[];
+  /** H105: /api/routines has answered once (set by routinesHydrated, never reset); until then no "no routines" line. */
+  routinesLoaded?: boolean;
   routineRuns: RoutineRun[];
   webhooks: WebhookTrigger[];
   webhookAttempts: WebhookAttempt[];
@@ -1345,7 +1419,7 @@ export interface AppState {
   } | null;
   /** Queued follow-up lines waiting for drain; keyed by threadId.
    * Each entry is identified by the server queueId, not by text. */
-  pendingQueued: Record<string, Array<{ queueId: string; text: string; sending?: true; sendId?: string; local?: true; refused?: PendingRefusal }>>;
+  pendingQueued: Record<string, Array<{ queueId: string; text: string; account?: string; sending?: true; sendId?: string; local?: true; refused?: PendingRefusal; saved?: { notice: SendNoticeCode } }>>;
   /** queueIds whose drain frame beat the POST continuation. One-shot and
    * bounded to a short event window so other clients cannot grow it forever. */
   consumedQueueIds: Record<string, true>;
@@ -1471,6 +1545,7 @@ export interface HelpSendReceipt {
 // PROVISIONAL INTERFACE: the existing sends projection has no frozen target
 // fields in the base. I supplies these three fields from the v1 attempt receipt.
 export interface ServerPendingSend {
+  account?: string;
   attemptId?: string;
   receiptRevision?: number;
   bindingEpoch?: number;
@@ -1480,6 +1555,8 @@ export interface ServerPendingSend {
   /** "refused": the bot or room could not start it; the words wait for "Send again" or "Dismiss". */
   state: "sending" | "queued" | "refused";
   notice?: SendNoticeCode;
+  /** A newer notice for an app that knows it: "forgotten", a Forget rewrote the held line (server/send-store.ts pendingItem). */
+  noticeDetail?: string;
   replyToId?: string;
   mode?: "chat" | "goal";
   responderId?: string;
@@ -1508,6 +1585,8 @@ export interface PendingRefusal {
 function mergeServerPending(
   prev: AppState["pendingQueued"][string] | undefined,
   server: ServerPendingSend[],
+  // The outbox owner of a Help or resend line, by the send id the server lists ("" when unsigned)
+  listed?: Record<string, string>,
 ): AppState["pendingQueued"][string] {
   const serverSendIds = new Set(server.flatMap((entry) => (entry.sendId ? [entry.sendId] : [])));
   const serverQueueIds = new Set(server.map((entry) => entry.queueId));
@@ -1517,13 +1596,23 @@ function mergeServerPending(
     const sendId = entry.sendId ?? entry.queueId.replace(/^sending:/, "");
     return !serverSendIds.has(sendId);
   });
+  // a line the closing server answered "saved for the restart" keeps its words while that server still lists it as sending (the next
+  // server lists it queued, then runs it)
+  const saved = new Map((prev ?? []).flatMap((entry) => (entry.saved ? [[entry.queueId, entry.saved] as const] : [])));
+  const owners = new Map<string, string>();
+  for (const row of prev ?? []) if (row.account !== undefined) {
+    owners.set(row.queueId, row.account);
+    if (row.sendId) owners.set(row.sendId, row.account);
+  }
   const fromServer = server.map((entry) => ({
+    account: entry.account ?? owners.get(entry.sendId ?? entry.queueId) ?? owners.get(entry.queueId) ?? (entry.sendId ? listed?.[entry.sendId] : undefined),
     queueId: entry.queueId,
     text: entry.text,
     ...(entry.sendId ? { sendId: entry.sendId } : {}),
-    ...(entry.state === "sending" ? { sending: true as const } : {}),
+    ...(entry.state === "sending" ? (saved.has(entry.queueId) ? { saved: saved.get(entry.queueId)! } : { sending: true as const }) : {}),
     ...(entry.state === "refused" ? { refused: {
-      notice: entry.notice ?? "refused",
+      // the newer notice when the server sends one this app knows (a Forget rewrote the held line), else the chip's own code
+      notice: entry.noticeDetail === "forgotten" ? "forgotten" as const : entry.notice ?? "refused",
       attemptId: entry.attemptId,
       receiptRevision: entry.receiptRevision,
       bindingEpoch: entry.bindingEpoch,
@@ -1537,6 +1626,11 @@ function mergeServerPending(
   return [...fromServer, ...local];
 }
 
+/** A 202 queued answer that carries a notice (1.0.25 S-e: savedForRestart, the server closed before the send ran): shown under the
+ * queued chip until the server's own list replaces the line. */
+const queuedNotice = (body: { noticeCode?: unknown } | null | undefined): { notice?: SendNoticeCode } =>
+  isSendNoticeCode(body?.noticeCode) ? { notice: body.noticeCode } : {};
+
 /** The send id behind a waiting or refused line, wherever it is listed. */
 function queuedSendId(pending: AppState["pendingQueued"], queueId: string): string | undefined {
   for (const entries of Object.values(pending)) {
@@ -1546,6 +1640,15 @@ function queuedSendId(pending: AppState["pendingQueued"], queueId: string): stri
   return undefined;
 }
 
+/** A listed row whose owner is known stays with that owner after the profile changed (configStatus filters only once),
+ * and waits for the profile when it is not known yet: an unsigned ("") row is not shown to a tab still loading an account. */
+function ownedByProfile(entry: { account?: string }, config: AppState["config"]) {
+  if (entry.account === undefined) return true;
+  if (!config) return false;
+  const owner = keptOwnerAccount(config.profile);
+  return matchesKeptAccount(entry.account, owner, config.profile?.email) || (entry.account === "" && !owner);
+}
+
 function applyServerPending(
   state: AppState,
   pendingSends: Record<string, ServerPendingSend[]>,
@@ -1553,7 +1656,8 @@ function applyServerPending(
   const pendingQueued: AppState["pendingQueued"] = {};
   const threads = new Set([...Object.keys(state.pendingQueued), ...Object.keys(pendingSends)]);
   for (const threadId of threads) {
-    const merged = mergeServerPending(state.pendingQueued[threadId], pendingSends[threadId] ?? []);
+    const merged = mergeServerPending(state.pendingQueued[threadId], pendingSends[threadId] ?? [])
+      .filter(entry => ownedByProfile(entry, state.config));
     if (merged.length) pendingQueued[threadId] = merged;
   }
   return { ...state, pendingQueued };
@@ -1640,8 +1744,9 @@ export type Action =
       liveGen?: number;
       /** The conversation this device left open last time, passed only when setup is finished; a landing preference ahead of the Chief. */
       resumeId?: string;
+      chunkReloadChatId?: string;
     } & HttpOrigin)
-  | { type: "serverSends"; threadId: string; pending: ServerPendingSend[] }
+  | { type: "serverSends"; threadId: string; pending: ServerPendingSend[]; owners?: Record<string, string> }
   | { type: "showRoutines" }
   /** UX 1.0.13 shell doors (HANDOFF-1013-UX-L2A.md, shell contract). */
   | { type: "showToday" }
@@ -1653,9 +1758,12 @@ export type Action =
   | { type: "showTeamMap"; memory?: boolean }
   | { type: "showTeamLibrary"; botId?: string; view?: TeamLibraryView; tab?: "import" }
   | { type: "hideTeamLibrary" }
-  | { type: "showSkillRecorder" }
+  /** TEACH-ENTRY 1.0.23 D5: an entry click states who the recorder is for (and, from the chat card only, `start`); a Back return keeps it. */
+  | { type: "showSkillRecorder"; via: "entry" | "return"; forBotId?: string; task?: string; start?: true }
+  /** The recorder page took the one-shot start token (D9.4); clears only a matching token. */
+  | { type: "skillRecorderStartConsumed"; token: number }
   /** All chats (CHATS-FINDABILITY-DESIGN 3): every chat across bots and channels; a scope pre-sets its filter. */
-  | { type: "showAllChats"; botId?: string; groupId?: string }
+  | { type: "showAllChats"; botId?: string; groupId?: string; query?: string }
   /** Back from All chats to the chat that was open. */
   | { type: "closeAllChats" }
   | { type: "routinesHydrated"; routines: Routine[]; runs: RoutineRun[] }
@@ -1670,15 +1778,15 @@ export type Action =
   | { type: "createRoutine"; input: RoutineInput }
   | { type: "updateRoutine"; routineId: string; patch: Partial<RoutineInput> }
   | { type: "deleteRoutine"; routineId: string }
-  | { type: "runRoutine"; routineId: string }
-  | { type: "stopDelegation"; delegationId: string }
+  | { type: "runRoutine"; routineId: string; settled?: DelegationActionSettled }
+  | { type: "stopDelegation"; delegationId: string; settled?: DelegationActionSettled }
   | { type: "resendDelegation"; delegationId: string; threadId?: string; settled?: DelegationActionSettled }
   | { type: "dismissDelegation"; delegationId: string; threadId?: string; settled?: DelegationActionSettled }
   | { type: "cancelRoutineRun"; runId: string }
   | { type: "markRoutineRunSeen"; runId: string }
   | { type: "markAllRoutineRunsSeen" }
   /** The server's statement about a room: an answer or a frame, never the client's own change (ROOM-ORDER-DESIGN §2.1). */
-  | { type: "groupPatched"; origin: RoomOrigin; group: Partial<Group> & { id: string }; removedTaskIds?: string[] }
+  | { type: "groupPatched"; origin: RoomOrigin; group: Partial<Group> & { id: string; removedTaskIds?: string[] }; removedTaskIds?: string[] }
   /** This client's own change to the keys only it writes. Applies to a held room; never inserts, never numbers, never touches a tombstone. */
   | { type: "groupEdited"; group: RoomEdit }
   /** A channel edit the server refused: puts the fields the optimistic patch changed back, so the control does not show a value that was never saved. */
@@ -1703,7 +1811,11 @@ export type Action =
       text: string;
       /** What the composer held, so a reload cannot lose it (the send outbox). */
       outboxDraft?: OutboxDraft;
+      draftOwner?: { account: string; at: number };
+      keep?: KeptSendWords;
       sendId?: string;
+      /** Room Retry: a press while this same send is still going out does nothing (the send in flight is the retry). */
+      skipWhileSending?: true;
       /** The owner pressed Send again on a refused chip: the only action that may run a restore-held send. */
       resend?: true;
       /** The restore generation the refused chip carried (PendingRefusal.restoreGen). */
@@ -1723,7 +1835,7 @@ export type Action =
       onReceipt?: (receipt: HelpSendReceipt & { requestId?: string }) => void;
       /** Runs after a failed send. Returning true means the caller has shown
        * the failure where it happened, so the store adds no toast of its own. */
-      onError?: (error: unknown) => boolean | void;
+      onError?: (error: unknown, undelivered?: OutboxEntry) => boolean | void;
     }
   | {
       type: "patchGroup";
@@ -1743,10 +1855,12 @@ export type Action =
   | { type: "renameGroupTask"; groupId: string; threadId: string; title: string }
   | { type: "deleteGroupTask"; groupId: string; threadId: string }
   /** queueIds: an inject for these queued sends; a no-op once they started. */
-  | { type: "interruptGroup"; groupId: string; queueIds?: string[] }
+  /** Stop, or Inject with `queueIds`, for ONE thread of a room: every caller names it. A request without a thread stops the whole room. */
+  | { type: "interruptGroup"; groupId: string; threadId: string; queueIds?: string[] }
   | { type: "instances"; instances: InstanceInfo[]; shellEnvironment?: ShellEnvironment | null; engineNote?: string; localOnlyEngines?: string[] }
-  | { type: "configStatus"; config: ConfigStatus }
+  | { type: "configStatus"; config: ConfigStatus; fileDisplaySeq?: number }
   | { type: "noLimitsTermsAccepted" }
+  | { type: "automaticNoticeAnswered" }
   | { type: "select"; id: string; threadId?: string }
   | {
       type: "send";
@@ -1754,6 +1868,8 @@ export type Action =
       text: string;
       /** What the composer held, so a reload cannot lose it (the send outbox). */
       outboxDraft?: OutboxDraft;
+      draftOwner?: { account: string; at: number };
+      keep?: KeptSendWords;
       sendId?: string;
       /** The owner pressed Send again on a refused chip: the only action that may run a restore-held send. */
       resend?: true;
@@ -1763,6 +1879,9 @@ export type Action =
       stopGen?: string;
       /** Minted fresh by each Send again press; an automatic retry of the press replays it. */
       actionId?: string;
+      /** DESIGN-FENCEPOST-1216 delayed D7: a chat resend row's Send again. `text` is empty: the server reads the words from the line the row
+       * names, claims the row and accepts the send together, so no copy of the words is kept on this device (components/ResendNote.tsx). */
+      resendNote?: string;
       replyToId?: string;
       /** VENUE-POST-1017: the composer's Post in… pick and the reply it quotes, on both send paths. */
       postTo?: VenuePostPick;
@@ -1777,23 +1896,25 @@ export type Action =
        * step on a send it had never heard back from.
        */
       noSteer?: boolean;
+      /** TEACH-ENTRY D9.2: the composer drew a Teach card for this send. */
+      teachCard?: true;
       onReceipt?: (receipt: HelpSendReceipt) => void;
       onIndexing?: () => void;
       onSent?: () => void;
       /** Runs after a failed send. Returning true means the caller has shown
        * the failure where it happened, so the store adds no toast of its own. */
-      onError?: (error: unknown) => boolean | void;
+      onError?: (error: unknown, undelivered?: OutboxEntry) => boolean | void;
     }
-  | { type: "pendingQueued"; threadId: string; queueId: string; text: string }
+  | { type: "pendingQueued"; account?: string; threadId: string; queueId: string; text: string; notice?: SendNoticeCode }
   /** A send is in flight while the bot is busy: its words show at once, as a
    * "Sending" line above the composer, until the server answers (steered,
    * queued or refused). Never silently gone. */
-  | { type: "sendingStarted"; threadId: string; sendId: string; text: string }
+  | { type: "sendingStarted"; threadId: string; sendId: string; text: string; account?: string }
   | { type: "sendingSettled"; threadId: string; sendId: string }
   | { type: "consumePendingQueued"; threadId: string; queueId: string }
   | { type: "cancelQueued"; botId: string; queueId: string; target?: SendActionTarget; signal?: AbortSignal; onDone?: () => void; onError?: (error: unknown) => boolean | void }
   | { type: "resendSend"; kind: "bot" | "group"; subjectId: string; text: string; action: ResendAction; onReceipt?: (receipt: ResendActionResult) => void; onError?: (error: unknown) => boolean | void }
-  | { type: "sendReplaced"; threadId: string; sendId: string; text: string; result: ResendActionResult }
+  | { type: "sendReplaced"; account?: string; threadId: string; sendId: string; text: string; result: ResendActionResult }
   | { type: "sendDismissed"; threadId: string; sendId: string }
   | {
       type: "cancelGroupQueued";
@@ -1881,8 +2002,7 @@ export type Action =
       /** Local recovery hook for the card. Never sent to the server. */
       onError?: (message: string) => void;
     }
-  /** An expired question's answer as an ordinary message. A 1:1 chat (`botId`) sends one request that records the card
-   * and the message together (QW Q1b); a room (`groupId`) posts the message, then records it on the card. */
+  /** One request records an expired question's answer and its owner send together. */
   | {
       type: "sendQuestionAsMessage";
       displayAction?: DisplayAction;
@@ -1892,8 +2012,6 @@ export type Action =
       requestId: string;
       text: string;
       answers: QuestionAnswer[];
-      /** QW: a bot's ask_user card (also in a room): its late answer is ONE claim on the server, like a 1:1 chat's. */
-      answerAsSend?: boolean;
       onError?: (message: string) => void;
     }
   | { type: "newTask"; botId: string; cwd?: string }
@@ -1908,7 +2026,7 @@ export type Action =
   | { type: "pinTask"; botId: string; threadId: string; pinned: boolean }
   | { type: "deleteTask"; botId: string; threadId: string; nextThreadId?: string }
   /** `profile`: hire in one sentence (UX-L6A part 2, src/lib/hire-defaults.ts). The engine is still the server's birth rule. */
-  | { type: "newBot"; profile?: { name: string; description: string }; onSettled?: (error: unknown | null) => void }
+  | { type: "newBot"; profile?: { name: string; description: string }; onSettled?: (error: unknown | null) => void; role?: "chief" }
   | { type: "botComputerNotice"; botId: string; message: string }
   | ({ type: "botAdded"; bot: Bot } & HttpOrigin)
   /** The person deleted a bot (the sidebar, or the archived list with `archived`): removed at once, pending until the DELETE's own
@@ -1951,7 +2069,7 @@ export type Action =
   | { type: "sidebarSectionOrder"; order: string[] }
   | { type: "setModel"; botId: string; threadId?: string; selection: ModelSelection }
   | { type: "updateTask"; botId: string; threadId: string; patch: Partial<Pick<Task,"modelSelection"|"autoApprove"|"fullAccess"|"noLimits"|"cwd"|"unread"|"title">> & {link?:string|null;acknowledgeLocalAuto?:boolean;acknowledgeFullAccess?:boolean;acknowledgeNoLimits?:boolean} }
-  | { type: "interrupt"; botId: string; threadId?: string }
+  | { type: "interrupt"; botId: string; threadId?: string; queueIds?: string[] }
   | { type: "connected"; value: boolean }
   | { type: "signedOut" }
   | { type: "error"; message: string | null }
@@ -1983,7 +2101,7 @@ export type Action =
   // a task list fetched to repair a delta that did not fit; applied only if no newer frame has landed
   | ({ type: "tasksResynced"; botId: string; tasks: Task[]; tasksSeq?: number; tasksEpoch?: string; tasksTotal?: number; tasksOlder?: string | null; usageTotal?: TaskUsage; grantsAll?: string[] } & HttpOrigin)
   // tasks outside the window, asked for by thread id or as an older page; held beside the window, never in it
-  | { type: "tasksFetched"; owner: "bot" | "group"; id: string; tasks: Task[] }
+  | { type: "tasksFetched"; owner: "bot" | "group"; id: string; tasks: Task[]; room?: RecordNumbers }
   | { type: "threadSettingsSaved"; botId: string; threadId: string; keys: string[]; task: Partial<Task>; sentSeq: number | undefined }
   // the open cards of the branch a conversation now shows
   | { type: "openCardsRefreshed"; threadId: string; leafId: string; cards: Message[]; rev: number; pending?: boolean; readyRev?: number; gen?: number; requestLeaf?: string }
@@ -2244,7 +2362,8 @@ function roomTranscriptInput(group: Group, input: { kind: InputKind; rows: Messa
 /** The line a held transcript's head makes: a bot's visible branch head, a room's newest row. `undefined` when nothing is held; `null` when the
  * head is not held (the selected branch head is older than the page), and the line held stays. */
 function headLineOf(owner: Bot | Group): SidebarLine | undefined | null {
-  const head = isGroupOwner(owner) ? owner.messages.at(-1) : visibleMessages(owner).at(-1);
+  // H145 ADD: a refused model switch is never the line (shared/sidebar-line.ts skipsSidebarLine); the row before it is.
+  const head = (isGroupOwner(owner) ? owner.messages : visibleMessages(owner)).findLast((message) => !skipsSidebarLine(message));
   if (head) return sidebarLineOf(head);
   return owner.messages.length || owner.hasMore ? null : undefined;
 }
@@ -2332,11 +2451,20 @@ function withMascotMotion(
   };
 }
 
+function messageInTranscript(bot: Bot | undefined, id: string): Message | undefined {
+  return bot ? transcriptIndex(bot.messages).byId.get(id)?.message : undefined;
+}
+
+function patchTranscriptMessage(messages: Message[], id: string, patch: (message: Message) => Message): Message[] {
+  const position = transcriptIndex(messages).byId.get(id)?.position;
+  return position === undefined ? messages : replaceArrayItem(messages, position, patch(messages[position]!));
+}
+
 function patchCard(state: AppState, botId: string, messageId: string, patch: Partial<OptionCardData>): AppState {
   const apply = (m: Message) => (m.id === messageId && m.card ? { ...m, card: { ...m.card, ...patch } } : m);
   return updateBot(state, botId, (b) => ({
     ...b,
-    messages: b.messages.map(apply),
+    messages: patchTranscriptMessage(b.messages, messageId, apply),
     openCards: patchOpenCards(b.openCards, messageId, apply),
     cardsRev: (b.cardsRev ?? 0) + 1,
   }));
@@ -3129,16 +3257,26 @@ function applyBotFrame(state: AppState, incoming: BotAnnouncement): AppState {
     typeof bot.threadId === "string" && bot.threadId !== before.threadId &&
     viewedThreadGone(before, bot);
   const deletedSelection = switchedThread && Array.isArray(bot.tasks);
+  const fileDisplay = typeof bot.name === "string" ? { fileDisplay: bot.fileDisplay } : {};
+  // An explicit mode carries the complete selection. JSON omits cleared Chrome fields.
+  const browserSelection = bot.browserMode === undefined ? {} : {
+    useMyChrome: bot.useMyChrome,
+    browserTransport: bot.browserTransport,
+    browserExtensionProfileId: bot.browserExtensionProfileId,
+    browserExtensionBrowser: bot.browserExtensionBrowser,
+  };
   if (Array.isArray(bot.messages) &&
       (switchedThread || (before.awaitingThreadSnapshot && bot.threadId === before.threadId))) {
     // hasMore spelled out: `before`'s answer belongs to the thread being left. The record was admitted already (C1: stream).
-    return reducer(switchedThread ? bumpPageIntent(next, bot.id) : next, { type: "taskSwitched", source: "stream", bot: { ...before, ...bot, messages: bot.messages, hasMore: bot.hasMore } });
+    return reducer(switchedThread ? bumpPageIntent(next, bot.id) : next, { type: "taskSwitched", source: "stream", bot: { ...before, ...bot, ...fileDisplay, ...browserSelection, messages: bot.messages, hasMore: bot.hasMore } });
   }
   // Only the server's own move of the viewed thread (it was deleted) is its page intent (§2.6 r6): an own switch's echo, or
   // another window's switch, leaves the intent standing and the answer that follows applies its page.
   const patched = updateBot(deletedSelection ? bumpPageIntent(bumpTranscriptGeneration(next, before.threadId), bot.id) : next, bot.id, (b) => ({
     ...b,
     ...bot,
+    ...fileDisplay,
+    ...browserSelection,
     // A frame with the whole description (every frame but the roster's) replaces the roster's cut copy and its marker.
     ...(typeof bot.description === "string" && bot.descriptionCut !== true ? { descriptionCut: undefined } : {}),
     // Messages are ignored on a same-thread frame, so its page marker is
@@ -3182,12 +3320,33 @@ function settingsShownBotId(state: AppState): string | null {
   return (state.bots.find((bot) => bot.id === state.selectedId) ?? state.bots[0])?.id ?? null;
 }
 
+let skillRecorderStartSeq = 0;
+// Taken when a config request starts or a config frame arrives, so answers that return out of order keep the newest file display.
+let fileDisplaySeq = 0;
+export const nextFileDisplaySeq = () => ++fileDisplaySeq;
+// Bumped when a file display save starts and again when it ends, so it is odd while one is in flight. A read that overlapped a
+// save cannot tell which the server did first, so it keeps the current choice and the save's own answer decides.
+let fileDisplaySaveMarks = 0;
+export const markFileDisplaySave = () => { fileDisplaySaveMarks += 1; };
+
 export function reducer(state: AppState, action: Action): AppState {
-  const next = reduceState(state, action);
+  let next = reduceState(state, action);
+  // TEACH-ENTRY D5 rule (b): the start token can only exist while the recorder is the view.
+  if (next.skillRecorderStart !== undefined && next.activeView !== "skill-recorder") next = { ...next, skillRecorderStart: undefined };
   return next === state ? next : withSidebarLines(state, next);
 }
 
 function reduceState(state: AppState, action: Action): AppState {
+  // The original refusal can outlive the press until the next server list arrives.
+  if (action.type === "resendSend" || ((action.type === "send" || action.type === "sendGroup") && action.resend)) {
+    const { threadId, sendId } = action.type === "resendSend" ? action.action : action;
+    const rows = threadId && state.pendingQueued[threadId];
+    if (threadId && sendId && rows) {
+      const account = keptOwnerAccount(state.config?.profile) ?? "";
+      const pending = rows.map(row => row.refused && row.sendId === sendId && row.account === undefined ? { ...row, account } : row);
+      state = { ...state, pendingQueued: { ...state.pendingQueued, [threadId]: pending } };
+    }
+  }
   if (action.type === "messageAdded" || action.type === "messagePatched" || action.type === "threadActive") {
     const waiting = state.bots.find(bot => bot.awaitingThreadSnapshot && bot.threadId === action.threadId);
     if (waiting) return updateBot(state, waiting.id, bot => ({ ...bot, pendingThreadEvents: [...(bot.pendingThreadEvents ?? []), action] }));
@@ -3220,11 +3379,13 @@ function reduceState(state: AppState, action: Action): AppState {
       // does not even list.
       // A returning person lands on the conversation they left (`resumeId`, only ever passed once setup is finished, see
       // lib/last-conversation.ts); a hidden or deleted one falls through to the Chief exactly as before.
+      const resumable = (id: string) => visible.some((candidate) => candidate.id === id) || action.groups.some((g) => g.id === id && !g.hidden);
+      const recoveredChat = action.chunkReloadChatId && resumable(action.chunkReloadChatId) ? action.chunkReloadChatId : undefined;
       const selectedId = landingId({
         selectedId: state.selectedId,
         known,
-        resumeId: action.resumeId,
-        resumable: (id) => visible.some((candidate) => candidate.id === id) || action.groups.some((g) => g.id === id && !g.hidden),
+        resumeId: recoveredChat ?? action.resumeId,
+        resumable,
         fallback: chief?.id ?? visible[0]?.id ?? action.bots[0]?.id ?? "",
       });
       // Every transcript in the snapshot replaces the one held before it.
@@ -3439,14 +3600,15 @@ function reduceState(state: AppState, action: Action): AppState {
           hydrated: true,
           // A returning owner (a saved conversation exists only once setup finished) opens on Today, once per launch;
           // a fresh install stays on the Chief's chat, and a link or a pick that came first wins (HANDOFF-1013-UX-L2A.md).
-          ...(landsOnToday(state, action.resumeId) ? { activeView: "today" as const, todayLanding: true } : {}),
+          ...(!recoveredChat && landsOnToday(state, action.resumeId) ? { activeView: "today" as const, todayLanding: true } : {}),
         },
         [...bots, ...groups].map((owner) => ({ messages: owner.messages.length ? owner.messages : owner.sidebarLine?.queueId ? [{ queueId: owner.sidebarLine.queueId, at: owner.sidebarLine.at }] : [] })),
       );
       return action.pendingSends ? applyServerPending(reconciled, action.pendingSends) : reconciled;
     }
     case "serverSends": {
-      const merged = mergeServerPending(state.pendingQueued[action.threadId], action.pending);
+      const merged = mergeServerPending(state.pendingQueued[action.threadId], action.pending, action.owners)
+        .filter(entry => ownedByProfile(entry, state.config));
       const pendingQueued = { ...state.pendingQueued };
       if (merged.length) pendingQueued[action.threadId] = merged;
       else delete pendingQueued[action.threadId];
@@ -3482,7 +3644,10 @@ function reduceState(state: AppState, action: Action): AppState {
       return updateBot(state, action.botId, (b) => heldRecordSeq(b) === action.sentSeq ? withSavedThreadSettings(b, action.threadId, action.keys, action.task) : b);
     case "tasksFetched": {
       if (action.owner === "bot") return updateBot(state, action.id, (b) => ({ ...b, extraTasks: withExtraTasks(b.extraTasks, action.tasks) }));
-      return { ...state, groups: state.groups.map((g) => (g.id === action.id ? { ...g, extraTasks: withExtraTasks(g.extraTasks, action.tasks as GroupTask[]) } : g)) };
+      return { ...state, groups: state.groups.map(g => {
+        if (g.id !== action.id || action.room && (g.recordSeq !== action.room.recordSeq || g.recordEpoch !== action.room.recordEpoch)) return g;
+        return { ...g, extraTasks: withExtraTasks(g.extraTasks, action.tasks as GroupTask[]) };
+      }) };
     }
     case "openCardsRefreshed": {
       // accepted only if the response still describes this transcript: the generation and the leaf the request was made for are the ones held now,
@@ -3618,7 +3783,7 @@ function reduceState(state: AppState, action: Action): AppState {
       return {
         ...state,
         activeView: "all-chats",
-        allChatsScope: action.botId ? { botId: action.botId } : action.groupId ? { groupId: action.groupId } : undefined,
+        allChatsScope: action.botId ? { botId: action.botId } : action.groupId ? { groupId: action.groupId } : action.query ? { query: action.query } : undefined,
         settingsOpen: false,
         computerOpen: false,
         inspectorOpen: false,
@@ -3627,10 +3792,21 @@ function reduceState(state: AppState, action: Action): AppState {
       };
     case "closeAllChats":
       return state.activeView === "all-chats" ? { ...state, activeView: "chat", allChatsScope: undefined } : state;
-    case "showSkillRecorder":
+    case "showSkillRecorder": {
       if (isCloudOrigin() || !skillRecorderEnabled(state.config)) return state;
+      // D5: an entry with a bot sets it; an entry with none keeps it while the recorder is already open (F2), else clears it.
+      // A return (closeCalendar, healthReturn) keeps who and what exactly as they are.
+      const entry = action.via === "entry";
+      const skillRecorderFor = !entry ? state.skillRecorderFor
+        : action.forBotId ?? (state.activeView === "skill-recorder" ? state.skillRecorderFor : undefined);
+      const skillRecorderTask = entry ? action.task : state.skillRecorderTask;
+      // Rule (a): only an entry with start sets a fresh token; every other showSkillRecorder clears it.
+      const skillRecorderStart = entry && action.start === true ? ++skillRecorderStartSeq : undefined;
       return {
         ...state,
+        skillRecorderFor,
+        skillRecorderTask,
+        skillRecorderStart,
         activeView: "skill-recorder",
         settingsOpen: false,
         computerOpen: false,
@@ -3638,10 +3814,14 @@ function reduceState(state: AppState, action: Action): AppState {
         appSettingsOpen: false,
         pluginsOpen: false,
       };
+    }
+    case "skillRecorderStartConsumed":
+      // Rule (c): only the token the page read; a newer click's token survives a stale consume.
+      return state.skillRecorderStart === action.token ? { ...state, skillRecorderStart: undefined } : state;
     case "routinesHydrated":
       // A reply that slipped past its shape check keeps what is on screen (PHONE-HYDRATE-BAD-BODY).
       if (!Array.isArray(action.routines) || !Array.isArray(action.runs)) return state;
-      return { ...state, routines: action.routines, routineRuns: trimRoutineRuns(action.runs) };
+      return { ...state, routines: action.routines, routineRuns: trimRoutineRuns(action.runs), routinesLoaded: true };
     case "routinePatched": {
       const exists = state.routines.some((routine) => routine.id === action.routine.id);
       return {
@@ -3697,13 +3877,13 @@ function reduceState(state: AppState, action: Action): AppState {
       // the same and join a live transcript of the same thread. It closes no gap and inserts nothing.
       if (admitted.verdict === "stale") return unionStaleRoomPage(admitted.state, action.group);
       state = admitted.state;
-      const incoming = action.group;
+      const { removedTaskIds: reportedRemovedTasks, ...incoming } = action.group;
       const heldGroup = state.groups.find((g) => g.id === incoming.id);
       // A partial row for a room this client does not hold applies to nothing: it is not a record.
       if (!heldGroup && incoming.threadId === undefined) return state;
       // A whole numbered statement sets every server-owned key, absent meaning cleared (r2); anything else sets the keys it carries.
       const whole = admitted.verdict !== "legacy" && wholeRoom(incoming);
-      const removedTaskIds = new Set(action.removedTaskIds ?? []);
+      const removedTaskIds = new Set(action.removedTaskIds ?? reportedRemovedTasks ?? []);
       // r4 T1-T4: the page unions into the held transcript (never replaces it); whether it may close a gap is decided by its origin.
       const page = roomPageOf(incoming);
       const closesGap = page !== undefined && pageClosesGap(state, action.origin);
@@ -3739,17 +3919,35 @@ function reduceState(state: AppState, action: Action): AppState {
     case "instances":
       if (!Array.isArray(action.instances)) return state;
       return { ...state, instances: action.instances, engineNote: action.engineNote ?? "", localOnlyEngines: action.localOnlyEngines ?? state.localOnlyEngines,...(action.shellEnvironment !== undefined ? { shellEnvironment: action.shellEnvironment } : {}) };
-    case "configStatus":
+    case "configStatus": {
+      const fileDisplay = state.config?.features?.fileDisplay;
+      // A config answer or frame updates the choice only if no later-started request or frame already did.
+      const updateFileDisplay = action.fileDisplaySeq !== undefined && action.fileDisplaySeq > (state.fileDisplaySeq ?? 0);
+      const config = updateFileDisplay || (!action.config.features && fileDisplay === undefined)
+        ? action.config
+        : { ...action.config, features: { skillRecorder: false, ...action.config.features, fileDisplay } };
+      const profile = action.config?.profile;
+      const owner = keptOwnerAccount(profile);
       return {
         ...state,
-        config: action.config,
+        config,
+        ...(updateFileDisplay ? { fileDisplaySeq: action.fileDisplaySeq } : {}),
+        ...(keptOwnerAccount(state.config?.profile) !== owner || state.config?.profile?.email !== profile?.email ? {
+          pendingQueued: Object.fromEntries(Object.entries(state.pendingQueued).map(([id, entries]) =>
+            [id, entries.filter(entry => entry.account !== undefined
+              ? matchesKeptAccount(entry.account, owner, profile?.email) || (entry.account === "" && !owner)
+              : !entry.local || !owner)])),
+        } : {}),
         activeView:
           state.activeView === "skill-recorder" && (isCloudOrigin() || !skillRecorderEnabled(action.config))
             ? "chat"
             : state.activeView,
       };
+    }
     case "noLimitsTermsAccepted":
       return state.config?.noLimitsTerms ? { ...state, config: { ...state.config, noLimitsTerms: { accepted: true } } } : state;
+    case "automaticNoticeAnswered":
+      return state.config?.automaticNotice ? { ...state, config: { ...state.config, automaticNotice: { pending: false } } } : state;
     case "select": {
       // An id this client has neither a bot nor a group for (E1, 2026-09-28:
       // a companion selecting a bot⇄bot group the server never sent it) used
@@ -3757,20 +3955,22 @@ function reduceState(state: AppState, action: Action): AppState {
       // fell back to `state.bots[0]`, silently opening a different bot.
       // Keep the current selection instead: the select is inert, the same
       // state back, and not a pick, so it closes no drawer either.
-      if (!state.groups.some((g) => g.id === action.id) && !state.bots.some((b) => b.id === action.id)) return state;
+      const selectingGroup = state.groups.some((g) => g.id === action.id);
+      if (!selectingGroup && !state.bots.some((b) => b.id === action.id)) return state;
       // Every select is the person navigating (a row, a shortcut, the Inbox
       // after it switched the task itself), so it counts as a pick.
       state = { ...state, conversationPicks: (state.conversationPicks ?? 0) + 1 };
-      if (state.groups.some((g) => g.id === action.id)) {
+      if (selectingGroup) {
         return {
           ...state,
           activeView: "chat",
           selectedId: action.id,
+          lastDirectBotId: state.bots.find((bot) => bot.id === state.selectedId)?.id ?? state.lastDirectBotId,
           groups: state.groups.map((g) => (g.id === action.id ? { ...g, unread: false, tasks: g.tasks?.map((task) => task.threadId === g.threadId ? { ...task, unreadCount: 0, unread: false, unreadMessageIds: [] } : task) } : g)),
         };
       }
       return updateBot(
-        withMascotMotion({ ...state, activeView: "chat", selectedId: action.id }, action.id, "switch"),
+        withMascotMotion({ ...state, activeView: "chat", selectedId: action.id, lastDirectBotId: action.id }, action.id, "switch"),
         action.id,
         (b) => withThreadUnread(b,action.threadId??b.threadId,false),
       );
@@ -3778,7 +3978,7 @@ function reduceState(state: AppState, action: Action): AppState {
     // optimistic card settle; the server's message.patch confirms it later
     case "answerCard": {
       const bot = state.bots.find((candidate) => candidate.id === action.botId);
-      const card = (bot?.messages.find((message) => message.id === action.messageId) ?? bot?.openCards?.find((message) => message.id === action.messageId))?.card;
+      const card = (messageInTranscript(bot, action.messageId) ?? bot?.openCards?.find((message) => message.id === action.messageId))?.card;
       return withMascotMotion(
         patchCard(state, action.botId, action.messageId, {
           answered: action.answer,
@@ -3793,7 +3993,7 @@ function reduceState(state: AppState, action: Action): AppState {
       // A live question never vanishes on dismiss: it is skipped (the
       // engine is told at once) and the server's patch shows it as skipped.
       const owner = state.bots.find((bot) => bot.id === action.botId);
-      const card = (owner?.messages.find((message) => message.id === action.messageId) ?? owner?.openCards?.find((message) => message.id === action.messageId))?.card;
+      const card = (messageInTranscript(owner, action.messageId) ?? owner?.openCards?.find((message) => message.id === action.messageId))?.card;
       if (isQuestionCard(card)) return state;
       return patchCard(state, action.botId, action.messageId, { dismissed: true });
     }
@@ -3994,7 +4194,7 @@ function reduceState(state: AppState, action: Action): AppState {
           ...state,
           groups: state.groups.map((g) => g.id === group.id ? {
             ...placed,
-            ...(unloaded ? { sidebarLine: sidebarLineOf(action.message) } : {}),
+            ...(unloaded && !skipsSidebarLine(action.message) ? { sidebarLine: sidebarLineOf(action.message) } : {}),
             ...(active && !counted && g.messagesTotal !== undefined ? { messagesTotal: g.messagesTotal + 1 } : {}),
             unread: g.unread || unseen,
             tasks: g.tasks?.map((entry) => entry.threadId === action.threadId && unseen ? {
@@ -4009,7 +4209,7 @@ function reduceState(state: AppState, action: Action): AppState {
       // back: a newer reply that won the race is past it. It does move the head
       // forward when it chains onto it (a create response folded the row in
       // while the head was still its parent): a child of the head is never older.
-      if (bot.messages.some((message) => message.id === action.message.id)) {
+      if (messageInTranscript(bot, action.message.id)) {
         const forward = (action.message.parentId ?? null) === (bot.activeLeafId ?? null) && action.message.id !== bot.activeLeafId;
         return forward ? updateBot(state, bot.id, (b) => ({ ...b, activeLeafId: action.message.id })) : state;
       }
@@ -4018,7 +4218,7 @@ function reduceState(state: AppState, action: Action): AppState {
         // nobody opened). A row that becomes the branch head moves the line and the head; the page read when the thread opens holds it.
         if (bot.sidebarLine?.messageId === action.message.id) return state;
         const adopts = (action.message.parentId ?? null) === (bot.activeLeafId ?? null);
-        const lined = adopts ? updateBot(state, bot.id, (b) => ({ ...b, activeLeafId: action.message.id, sidebarLine: sidebarLineOf(action.message) })) : state;
+        const lined = adopts ? updateBot(state, bot.id, (b) => ({ ...b, activeLeafId: action.message.id, ...(skipsSidebarLine(action.message) ? {} : { sidebarLine: sidebarLineOf(action.message) }) })) : state;
         const motion = action.message.kind === "options" ? "thinking" : action.message.kind === "activity" ? activityMotion(action.message) : action.message.role === "bot" && action.message.kind === "text" ? "blink" : null;
         return motion ? withMascotMotion(lined, bot.id, motion) : lined;
       }
@@ -4029,16 +4229,17 @@ function reduceState(state: AppState, action: Action): AppState {
         // turn artifact (settle-time screenshot) — the leaf must stay put,
         // or the follow-up send it raced would fall off the active branch.
         const adoptsLeaf = (action.message.parentId ?? null) === (b.activeLeafId ?? null);
-        let messages = [...b.messages, action.message];
+        let messages = appendArrayItem(b.messages, action.message);
         // base64 screen frames are big; a long computer-use session would
         // grow memory without bound. Keep the newest few frames' pixels and
         // strip the rest (the message row survives as a placeholder).
         if (action.message.kind === "screen") {
-          const withPng = messages.filter((m) => m.kind === "screen" && m.png);
+          const withPng = transcriptIndex(messages).screens;
           const excess = withPng.length - MAX_KEPT_SCREEN_FRAMES;
           if (excess > 0) {
-            const dropIds = new Set(withPng.slice(0, excess).map((m) => m.id));
-            messages = messages.map((m) => (dropIds.has(m.id) ? { ...m, png: undefined } : m));
+            for (const { message: old } of withPng.slice(0, excess)) {
+              messages = patchTranscriptMessage(messages, old.id, row => ({ ...row, png: undefined }));
+            }
           }
         }
         return { ...b, messages, activeLeafId: adoptsLeaf ? action.message.id : b.activeLeafId };
@@ -4060,7 +4261,7 @@ function reduceState(state: AppState, action: Action): AppState {
         const group = state.groups.find((g) => g.threadId === action.threadId);
         if (!group) return state;
         if (group.messagesUnloaded) {
-          if (group.sidebarLine?.messageId !== action.message.id) return state;
+          if (group.sidebarLine?.messageId !== action.message.id || skipsSidebarLine(action.message)) return state;
           return { ...state, groups: state.groups.map((g) => (g.id === group.id ? { ...g, sidebarLine: sidebarLineOf(action.message) } : g)) };
         }
         // r6 Q3 / r8 R8: a patch replaces the row by id; in a numbered room it is held at its number (it may promote a legacy room)
@@ -4078,11 +4279,11 @@ function reduceState(state: AppState, action: Action): AppState {
       const motion = action.message.kind === "activity" ? activityMotion(action.message) : null;
       const next = motion ? withMascotMotion(state, bot.id, motion) : state;
       if (bot.messagesUnloaded) {
-        return bot.sidebarLine?.messageId === action.message.id ? updateBot(next, bot.id, (b) => ({ ...b, sidebarLine: sidebarLineOf(action.message) })) : next;
+        return bot.sidebarLine?.messageId === action.message.id && !skipsSidebarLine(action.message) ? updateBot(next, bot.id, (b) => ({ ...b, sidebarLine: sidebarLineOf(action.message) })) : next;
       }
       return updateBot(next, bot.id, (b) => ({
         ...b,
-        messages: b.messages.map((m) => (m.id === action.message.id ? action.message : m)),
+        messages: patchTranscriptMessage(b.messages, action.message.id, () => action.message),
         openCards: patchOpenCards(b.openCards, action.message.id, () => action.message),
         ...(b.patchedSinceOpen ? { patchedSinceOpen: [...b.patchedSinceOpen, action.message.id] } : {}),
         ...(action.message.kind === "options" ? { cardsRev: (b.cardsRev ?? 0) + 1 } : {}),
@@ -4228,10 +4429,17 @@ function reduceState(state: AppState, action: Action): AppState {
     case "appSettingsAnchorDone":
       return state.appSettingsAnchor === null ? state : { ...state, appSettingsAnchor: null };
     case "updateBot": {
+      // CHIEF-TRANSFER D2: while a workspace Chief exists the role only moves through a committed transfer, so the optimistic update never
+      // paints a Chief change the server will refuse (409 chief-transfer-required). The rest of the patch applies as before.
+      if (chiefTransferBlocksPatch(state.bots, action.botId, action.patch)) {
+        const { chiefOfStaff: _chief, chiefTier: _tier, hidden: _hidden, ...rest } = action.patch;
+        return Object.keys(rest).length === 0 ? state : reducer(state, { ...action, patch: rest });
+      }
       const mascotChanged =
         Object.prototype.hasOwnProperty.call(action.patch, "color") ||
         Object.prototype.hasOwnProperty.call(action.patch, "mascotExpression") ||
-        Object.prototype.hasOwnProperty.call(action.patch, "mascotBody");
+        Object.prototype.hasOwnProperty.call(action.patch, "mascotBody") ||
+        Object.prototype.hasOwnProperty.call(action.patch, "mascotProp");
       const animated = mascotChanged
         ? withMascotMotion(state, action.botId, "customize")
         : state;
@@ -4271,7 +4479,7 @@ function reduceState(state: AppState, action: Action): AppState {
                     : b,
               ),
             };
-      const { acknowledgeLocalAuto: _ack, acknowledgeFullAccess: _fullAck, chiefTier: _tier, settingsScope:_scope, ...botPatch } = action.patch;
+      const { acknowledgeLocalAuto: _ack, acknowledgeFullAccess: _fullAck, chiefTier: _tier, settingsScope:_scope, fileDisplay, ...botPatch } = action.patch;
       // A handover is one change: the former Chief keeps its own team when it
       // can lead there, and otherwise joins it as a member (the harness rule).
       const formerChief = tier === "workspace"
@@ -4293,6 +4501,7 @@ function reduceState(state: AppState, action: Action): AppState {
       return updateBot(handedOver, action.botId, (b) => ({
         ...b,
         ...botPatch,
+        ...(fileDisplay === undefined ? {} : { fileDisplay: fileDisplayOf(fileDisplay) }),
         computer: Object.hasOwn(botPatch, "computer") ? botPatch.computer ?? undefined : b.computer,
         // Absent, never false — one shape for "no", the same as on disk.
         ...(botPatch.individual === false ? { individual: undefined } : {}),
@@ -4347,7 +4556,7 @@ function reduceState(state: AppState, action: Action): AppState {
       // A server SSE may already contain the replacement. Never add a second chip.
       const rest = prev.filter(e => e.sendId !== action.sendId && e.sendId !== replacementSendId);
       return { ...state, pendingQueued: { ...state.pendingQueued, [action.threadId]: [...rest, {
-        queueId: receipt.queueId ?? sendingQueueId(replacementSendId), sendId: replacementSendId,
+        account: action.account, queueId: receipt.queueId ?? sendingQueueId(replacementSendId), sendId: replacementSendId,
         text: action.text, ...(receipt.state === "queued" ? {} : { sending: true as const }), local: true as const,
       }] } };
     }
@@ -4359,22 +4568,47 @@ function reduceState(state: AppState, action: Action): AppState {
         return { ...state, consumedQueueIds };
       }
       const prev = state.pendingQueued[action.threadId] ?? [];
-      if (prev.some((entry) => entry.queueId === action.queueId)) return state;
+      const existing = prev.find(entry => entry.queueId === action.queueId);
+      if (existing) {
+        if (!action.notice && (action.account === undefined || existing.account !== undefined)) return state;
+        // the server's own list showed the line first (still "sending" to it); its answer says it waits, saved, with this notice
+        const notice = action.notice;
+        return {
+          ...state,
+          pendingQueued: {
+            ...state.pendingQueued,
+            [action.threadId]: prev.map(row => {
+              if (row !== existing) return row;
+              const account = row.account ?? action.account;
+              if (!notice) return { ...row, account };
+              const { sending: _sending, ...entry } = row;
+              return { ...entry, account, saved: { notice } };
+            }),
+          },
+        };
+      }
       return {
         ...state,
         pendingQueued: {
           ...state.pendingQueued,
-          [action.threadId]: [...prev, { queueId: action.queueId, text: action.text }],
+          [action.threadId]: [...prev, { queueId: action.queueId, text: action.text, account: action.account, ...(action.notice ? { saved: { notice: action.notice } } : {}) }],
         },
       };
     }
     case "sendingStarted": {
       const queueId = sendingQueueId(action.sendId);
       const prev = state.pendingQueued[action.threadId] ?? [];
-      if (prev.some((entry) => entry.queueId === queueId)) return state;
+      const existing = prev.find(entry => entry.queueId === queueId);
+      if (existing) {
+        if (existing.account || !action.account) return state;
+        return {
+          ...state,
+          pendingQueued: { ...state.pendingQueued, [action.threadId]: prev.map(entry => entry === existing ? { ...entry, account: action.account } : entry) },
+        };
+      }
       return {
         ...state,
-        pendingQueued: { ...state.pendingQueued, [action.threadId]: [...prev, { queueId, text: action.text, sending: true, sendId: action.sendId, local: true }] },
+        pendingQueued: { ...state.pendingQueued, [action.threadId]: [...prev, { queueId, text: action.text, sending: true, sendId: action.sendId, local: true, ...(action.account ? { account: action.account } : {}) }] },
       };
     }
     case "sendingSettled": {
@@ -4658,7 +4892,101 @@ export const initialState: AppState = {
 const RECONNECT_TRIES = 8;
 const RECONNECT_RETRY_MS = 1000;
 
-export async function api(path: string, init?: RequestInit, busyTries: number = busyRetriesFor(init?.method), reconnectTries: number = RECONNECT_TRIES): Promise<any> {
+async function desktopQuestion(bridge: NonNullable<Window["muragebox"]>, path: string, body: BodyInit | null | undefined) {
+  if (!bridge.serverLaunch || !bridge.postQuestion || typeof body !== "string") return null;
+  const reply = await bridge.postQuestion(path, body).catch(() => null);
+  return reply && new Response(reply.body || null, reply);
+}
+
+/** `question`: a desktop question answer goes through the bridge (postQuestion) when it has one. */
+type ApiInit = RequestInit & {
+  question?: boolean;
+  /** Called once the request itself is answered OK, before a Cloud settings write's follow-up read (the card's confirm prompt ends there). */
+  answered?: () => void;
+  /** H211 (b2) C3: an automatic attempt of a send stamped `expect` at its press (undefined: never learned). The last step before the request
+   *  leaves is a read of the Forget stamp; it goes only on that same value, carrying ?autoRetry=<it>. */
+  autoRetry?: { expect: string | undefined };
+};
+
+/** H211 (b2): GET /api/forget-stamp, wordless. Network failure, abort, a 5xx or a null stamp is no answer; anything else but a string is other. */
+/** H211 (b2) C6: an in-memory busy repeat (retryWhileBusy) follows C3. Try 1 is the press; every repeat reads the Forget stamp as api()'s
+ *  last step and goes only on the value this device held when try 1 began, carrying ?autoRetry=<it>; otherwise the repeat throws and the
+ *  caller's failure path runs, the words staying with the owner. */
+function stampedRepeats<A extends unknown[], T>(run: (stamped: Pick<ApiInit, "autoRetry">, ...args: A) => Promise<T>): (...args: A) => Promise<T> {
+  const expect = heldForgetStamp();
+  let tries = 0, busy: unknown;
+  return async (...args: A) => {
+    const first = tries++ === 0;
+    try { return await run(first ? {} : { autoRetry: { expect } }, ...args); }
+    catch (error) {
+      // a repeat the check holds sent nothing: the busy answer it repeats is what the caller gets, as on the last try
+      if (!first && busy !== undefined && (isForgetStampHeld(error) || isForgetStampUnanswered(error))) throw busy;
+      busy = error;
+      throw error;
+    }
+  };
+}
+const FORGET_STAMP_REREAD_MS = [2_000, 5_000, 15_000, 30_000, 60_000];
+let forgetStampRefresh: Promise<void> | null = null;
+/** C1 (a)(d): one read now; until one answers a string, again on the send retry delays (send-delivery.ts RETRY_DELAYS_MS). */
+function refreshForgetStamp(): void {
+  if (forgetStampRefresh) return;
+  forgetStampRefresh = (async () => {
+    for (let round = 0; ; round++) {
+      if ((await readForgetStamp()).kind === "stamp") return;
+      await new Promise<void>(resolve => setTimeout(resolve, FORGET_STAMP_REREAD_MS[Math.min(round, FORGET_STAMP_REREAD_MS.length - 1)]));
+    }
+  })().finally(() => { forgetStampRefresh = null; });
+}
+export async function readForgetStamp(signal?: AbortSignal): Promise<ForgetStampAnswer> {
+  await ensureDesktopSurfaceSecret();
+  let res: Response;
+  try {
+    res = await fetch("/api/forget-stamp", { method: "GET", signal, cache: "no-store", redirect: "error",
+      headers: { "content-type": "application/json", "x-murage-surface": "desktop", ...desktopSurfaceHeaders() } });
+  } catch { return { kind: "none" }; }
+  if (!responderIsOurs(res) || res.status >= 500) return { kind: "none" };
+  if (!res.ok) return { kind: "other" };
+  let body: unknown;
+  try { body = await res.json(); } catch { return { kind: "other" }; }
+  const stamp = (body as { stamp?: unknown } | null)?.stamp;
+  if (stamp === null) return { kind: "none" };
+  if (typeof stamp === "string" && stamp) { learnForgetStamp(stamp); return { kind: "stamp", value: stamp }; }
+  return { kind: "other" };
+}
+
+/** Where api() shows the plain sentence after a read was cut (the error line). The provider sets it; null when no store is mounted. */
+type CalmReadNotice = (message: string) => (() => void) | undefined;
+let calmReadNotice: CalmReadNotice | null = null;
+export function setCalmReadNotice(notice: CalmReadNotice | null): void { calmReadNotice = notice; }
+
+/** The words for a request that got no answer, away from the desktop app (H75b). `error` itself when it is not one of those. */
+function calmFetchFailure(error: unknown, init: RequestInit | undefined, run: CalmRun | null): unknown {
+  if (desktopBridgePresent() || init?.signal?.aborted) return error;
+  if (run?.cut) return new CalmCut();
+  return error instanceof TypeError ? calmTypeError(error, isWriteMethod(init?.method)) : error;
+}
+
+export async function api(path: string, init?: ApiInit, busyTries: number = busyRetriesFor(init?.method), reconnectTries: number = RECONNECT_TRIES, stillActive?: () => boolean): Promise<any> {
+  // Two named reads change nothing and get a time limit; every other call, and the whole desktop app, is as before.
+  const listed = !desktopBridgePresent() && isCalmRead(path, init?.method);
+  if (!listed) return apiCore(path, init, busyTries, reconnectTries, null, false, stillActive);
+  const run = startCalmRun(init?.signal);
+  let finishNotice: (() => void) | undefined;
+  try {
+    return await apiCore(path, init, busyTries, reconnectTries, run, true, stillActive);
+  } catch (error) {
+    if (!(error instanceof CalmCut)) throw error;
+    // Cut: say it once, then ONE more try of the same read with no clock. Never a third.
+    finishNotice = calmReadNotice?.(calmSentence(false));
+    return await apiCore(path, init, busyTries, reconnectTries, null, true, stillActive);
+  } finally {
+    run.stop();
+    finishNotice?.();
+  }
+}
+
+async function apiCore(path: string, init: ApiInit | undefined, busyTries: number, reconnectTries: number, run: CalmRun | null, listed: boolean, stillActive?: () => boolean): Promise<any> {
   // Resolve the desktop proof before the first call rather than racing it.
   // Already known in the packaged app (the preload answered synchronously),
   // so this costs a microtask; in dev it is one loopback fetch, memoized.
@@ -4667,52 +4995,88 @@ export async function api(path: string, init?: RequestInit, busyTries: number = 
   await ensureDesktopSurfaceSecret();
   // The send time every bot inside the answer carries (BOTADDED-DESIGN-V3 r6 §2.1): an answer is applied only within its life.
   const sentAt = answerClock.now();
-  const res = await fetch(path, {
-    ...init,
-    cache: "no-store",
-    // `init` is spread FIRST on purpose: spreading it last let any caller
-    // that passed headers of its own silently drop both of these.
-    headers: {
-      "content-type": "application/json",
-      // Transcript routes are scoped to a phone's view by default. This is
-      // the desktop app talking to its own harness over loopback, so it says
-      // so — without this the sidebar loses every hidden bot and every
-      // bot-to-bot room on hydration.
-      "x-murage-surface": "desktop",
-      // This renderer holds open request cards beside a page it was sent
-      // (server/task-delta.ts CARDS_BESIDE_*); an older one says nothing and is
-      // sent every card inside its page.
-      "x-murage-cards": "beside",
-      // This client carries the Connect entry and the masked code field for Antigravity, so the home may offer it (the flag means UI support, never
-      // authorization: the sign-in guard is the backstop; server/cloud-home/runnable-engines.ts CLIENT_CAPABILITIES_HEADER).
-      "x-murage-client-capabilities": "antigravity-signin",
-      // Saying it is not proving it. The harness believes the marker only
-      // when this launch's secret rides along; without it every call above
-      // is answered as though it came from a paired phone. Spread before
-      // `init?.headers` for the same reason the marker is: a caller with
-      // headers of its own must not be able to drop the proof.
-      ...desktopSurfaceHeaders(),
-      ...init?.headers,
-    },
-    // After the spreads, so a caller's `redirect: "follow"` cannot undo it: a followed
-    // redirect would hand the launch secret to whatever it points at.
-    redirect: "error",
-  });
-  if (!responderIsOurs(res)) {
+  if (stillActive && !stillActive()) throw new Error("Send no longer active");
+  let target = path;
+  if (init?.autoRetry) {
+    // H211 (b2) C3, the last step before an automatic request leaves: after every wait above (and the caller's threadWrites.ready), the
+    // Forget stamp is read; no await stands between its answer and the request below.
+    const expect = init.autoRetry.expect;
+    const answer = await readForgetStamp(init.signal ?? undefined);
+    if (stillActive && !stillActive()) throw new Error("Send no longer active");
+    // no answer: a failed attempt on today's retry path (no status: a network failure), ending at today's give-up
+    if (answer.kind === "none") throw forgetStampUnanswered();
+    if (answer.kind !== "stamp" || expect === undefined || answer.value !== expect) throw new ForgetStampHeld();
+    target = `${path}${path.includes("?") ? "&" : "?"}autoRetry=${encodeURIComponent(answer.value)}`;
+  }
+  const bridge = (globalThis as { muragebox?: Window["muragebox"] }).muragebox;
+  let res: Response | null;
+  try {
+    res = init?.question && bridge && ("serverLaunch" in bridge || bridge.postQuestion)
+      ? await desktopQuestion(bridge, target, init.body)
+      : await fetch(target, {
+      ...init,
+      ...(run ? { signal: run.signal } : {}),
+      cache: "no-store",
+      // `init` is spread FIRST on purpose: spreading it last let any caller
+      // that passed headers of its own silently drop both of these.
+      headers: {
+        "content-type": "application/json",
+        // Transcript routes are scoped to a phone's view by default. This is
+        // the desktop app talking to its own harness over loopback, so it says
+        // so — without this the sidebar loses every hidden bot and every
+        // bot-to-bot room on hydration.
+        "x-murage-surface": "desktop",
+        // This renderer holds open request cards beside a page it was sent
+        // (server/task-delta.ts CARDS_BESIDE_*); an older one says nothing and is
+        // sent every card inside its page.
+        "x-murage-cards": "beside",
+        // This client carries the Connect entry and the masked code field for Antigravity, so the home may offer it (the flag means UI support, never
+        // authorization: the sign-in guard is the backstop; server/cloud-home/runnable-engines.ts CLIENT_CAPABILITIES_HEADER).
+        "x-murage-client-capabilities": "antigravity-signin",
+        // Saying it is not proving it. The harness believes the marker only
+        // when this launch's secret rides along; without it every call above
+        // is answered as though it came from a paired phone. Spread before
+        // `init?.headers` for the same reason the marker is: a caller with
+        // headers of its own must not be able to drop the proof.
+        ...desktopSurfaceHeaders(),
+        ...init?.headers,
+      },
+      // After the spreads, so a caller's `redirect: "follow"` cannot undo it: a followed
+      // redirect would hand the launch secret to whatever it points at.
+      redirect: "error",
+    });
+  } catch (error) {
+    throw calmFetchFailure(error, init, run);
+  }
+  run?.headersArrived();
+  if (!res || !responderIsOurs(res)) {
     // Not our engine answering (another program on this port, or a launch this page has no proof for): its words are never shown and its body
     // never applied. A read asks again while main moves the window to the engine (electron/server-follow.mjs); a write is not repeated, because
     // it may have reached an engine that did not answer as ours.
     const method = (init?.method ?? "GET").toUpperCase();
     if ((method === "GET" || method === "HEAD") && reconnectTries > 1) {
       await new Promise<void>((resolve) => setTimeout(resolve, RECONNECT_RETRY_MS));
-      return api(path, init, busyTries, reconnectTries - 1);
+      return apiCore(path, init, busyTries, reconnectTries - 1, run, listed, stillActive);
     }
     throw Object.assign(new Error(RECONNECTING_SENTENCE), { status: 503, reconnecting: true, body: { error: RECONNECTING_SENTENCE } });
   }
-  const body = normalizeAudienceWire(await res.json().catch(() => ({})));
   // Not proof on its own: a harness route answers 401 for a provider it
   // could not sign in to. The door's /session decides (lib/session-check.ts).
   if (res.status === 401) void checkSession();
+  let wire: unknown;
+  if (listed) {
+    // A listed read: a 2xx body that breaks off or goes silent is never taken for an empty answer; a refusal with a broken body is today's refusal.
+    try {
+      wire = await readCalmBody(res, run ? CALM_BODY_SILENCE_MS : 0);
+    } catch (error) {
+      if (init?.signal?.aborted) throw error;
+      if (res.ok) throw error instanceof CalmCut ? error : calmTypeError(error, false);
+      wire = {};
+    }
+  } else {
+    wire = await res.json().catch(() => ({}));
+  }
+  const body = normalizeAudienceWire(wire);
   // The status rides along, the way `composer-attachments.ts` already does it.
   // Without it every failure looks alike to a caller, and the peripheral
   // retry loop cannot tell "the harness hiccuped" from "this surface is never
@@ -4729,18 +5093,24 @@ export async function api(path: string, init?: RequestInit, busyTries: number = 
     // An owner browser on a Cloud home: a high-risk change is refused with 403 email_code. The owner types the 6-digit code from
     // their email (OwnerCodeDialog) and this exact request goes once more with the proof. null (anything else, anywhere else) falls through.
     const withProof = res.status === 403 ? await ownerCodeRetryInit(init, res.status, body) : null;
-    if (withProof) return api(path, withProof, busyTries);
-    const error = Object.assign(new Error(sendNoticeFromBody(body) ?? body.error ?? requestFailedSentence(res.status)), { status: res.status, body });
+    if (withProof) return apiCore(path, withProof, busyTries, RECONNECT_TRIES, run, listed, stillActive);
+    const engineClose = typeof body.error === "string" ? localizedEngineClose(body.error) : undefined;
+    const error = Object.assign(new Error(sendNoticeFromBody(body) ?? refusalSentence(body) ?? engineClose ?? body.error ?? requestFailedSentence(res.status)), { status: res.status, body });
     // A delete or a settings write (PUT, PATCH: repeating one changes nothing a first run did not) that met the server's busy answer (503
     // DATABASE_BUSY) is repeated after its Retry-After, a few times, before the failure reaches the caller (send-delivery.ts busyRetriesFor).
     // Only that answer: any other 503 is a real failure and reaches the caller on the first try.
     if (busyTries > 1 && isDatabaseBusyAnswer(error)) {
       await new Promise<void>((resolve) => setTimeout(resolve, busyRetryDelayMs(error)));
-      return api(path, init, busyTries - 1, reconnectTries);
+      return api(path, init, busyTries - 1, reconnectTries, stillActive);
     }
     throw error;
   }
   tagAnswer(body, sentAt);
+  init?.answered?.();
+  // A Cloud settings write omits the subject and can arrive after its config frame.
+  if (path === "/api/config" && (init?.method === "PUT" || init?.method === "PATCH") && isCloudHome()) {
+    return api("/api/config").catch(() => body);
+  }
   return body;
 }
 
@@ -4854,7 +5224,8 @@ export function createStreamDeltaBuffer(
   onFlush: (entries: Array<[string, PendingStreamDelta]>) => void,
 ) {
   const buffer = new Map<string, PendingStreamDelta>();
-  const regions = new Map<string, Map<string, { revision: number; text: string; suppressed: boolean }>>();
+  const regions = new Map<string, Map<string, { revision: number; raw: string }>>();
+  const shownRegion = (kind: string, raw: string) => kind === "assistant_text" && raw.includes("«redacted»") && !raw.replaceAll("«redacted»", "").trim() ? LIVE_REPLY_WITHHELD : raw;
   const regionKey = (threadId: string, kind: string) => JSON.stringify([threadId, kind]);
   const clearRegions = (threadId: string, kind?: string) => {
     if (!kind || kind === "assistant_text") regions.delete(regionKey(threadId, "assistant_text"));
@@ -4881,27 +5252,18 @@ export function createStreamDeltaBuffer(
       if (audience?.regionId && Number.isSafeInteger(audience.itemRevision)) {
         const key = regionKey(threadId, kind);
         let own = regions.get(key);
-        if (!own) {
-          // Active display state is bounded; callers clear it at settlement.
-          if (regions.size >= 512) return;
-          own = new Map(); regions.set(key, own);
-        }
+        // One entry per region of a running turn; callers clear it at settlement.
+        if (!own) { own = new Map(); regions.set(key, own); }
         const previous = own.get(audience.regionId);
         if (previous && audience.itemRevision! <= previous.revision) return;
-        // This is the server's fixed display marker, not a client secret
-        // detector. Once suppressed, a later snapshot cannot restore it.
-        const suppressed = audience.speechDisposition === "none" && delta.includes("«redacted»");
-        if (previous?.suppressed) { previous.revision = audience.itemRevision!; return; }
-        if (!previous && own.size >= 64) return;
         const raw = audience.op === "omit" ? "«redacted»"
-          : audience.op === "replace" ? delta : (previous?.text ?? "") + delta;
+          : audience.op === "replace" ? delta : (previous?.raw ?? "") + delta;
         // 1.0.20 redact2-1020: an assistant region that is only the marker paints the plain line, never a bare «redacted» bubble while the
         // bot works (the stored row replaces it when the item completes); an inline mask inside other words is kept as the server sent it.
-        const withheld = kind === "assistant_text" && raw.includes("«redacted»") && !raw.replaceAll("«redacted»", "").trim();
-        const text = withheld ? LIVE_REPLY_WITHHELD : raw;
-        own.set(audience.regionId, { revision: audience.itemRevision!, text, suppressed: suppressed || audience.op === "omit" });
+        const withheld = shownRegion(kind, raw) !== raw;
+        own.set(audience.regionId, { revision: audience.itemRevision!, raw });
         if (audience.op === "replace" || audience.op === "omit" || withheld) {
-          delta = [...own.values()].map((entry) => entry.text).join("");
+          delta = [...own.values()].map((entry) => shownRegion(kind, entry.raw)).join("");
           replacement = true;
         }
       }
@@ -4987,6 +5349,9 @@ const VERIFY_FAILURES_MAX = 12;
 
 /** Ambiguous DELETE failures (no answer) tried before the Delete is given up and shown (§2.7 r6). */
 export const DELETE_RETRY_MAX = 20;
+
+// Only the id and owner cross a reload. A sends frame can precede the POST answer.
+const queueOwnerKey = (sendId: string) => "murage-queue-owner:" + sendId;
 
 function browserStorage(): Storage | undefined {
   try { return window.localStorage; } catch { return undefined; }
@@ -5074,8 +5439,24 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return () => { alive = false; document.removeEventListener("visibilitychange", visibility); window.removeEventListener("keydown", escape); replyController.disconnect(); };
   }, []);
 
-  // One six-second clock for the error banner (state/chat-error.ts).
-  useChatErrorClear(state.error, () => rawDispatch({ type: "error", message: null }));
+  const [startupRetryNotices, setStartupRetryNotices] = useState<{ message: string }[]>([]);
+  // Keep the cold-start notice through the clockless retry before arming the error timer.
+  const holdingStartupNotice = !state.hydrated && startupRetryNotices.some(({ message }) => message === state.error);
+  useChatErrorClear(holdingStartupNotice ? null : state.error, () => rawDispatch({ type: "error", message: null }));
+  useEffect(() => {
+    setCalmReadNotice((message) => {
+      raiseTransientError(rawDispatch, message);
+      if (stateRef.current.hydrated) return;
+      const pending = { message };
+      setStartupRetryNotices((notices) => [...notices, pending]);
+      return () => setStartupRetryNotices((notices) => notices.filter((notice) => notice !== pending));
+    });
+    return () => setCalmReadNotice(null);
+  }, []);
+  useEffect(() => watchChunkReloadChat(() => {
+    const { activeView, selectedId } = stateRef.current;
+    if (activeView === "chat" && selectedId) return { workspace: workspaceKey(homeMeta(document).homeId), id: selectedId };
+  }), []);
   // Remember the open conversation, per workspace, once setup is finished (read back by the hydrate above).
   useEffect(() => {
     if (!state.hydrated || !state.selectedId) return;
@@ -5098,6 +5479,27 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // The Delete runs live inside the dispatch closure; the stream handler reaches them through this.
   const deleteControl = useRef<{ kick: () => void; stop: (botId: string) => void }>({ kick: () => {}, stop: () => {} });
   // The live effect's hydrate, for a reducer that asks for the roster again (reconcileRequested).
+  // Keep only the owner while a queue is hidden. Ask the server for its latest state on return.
+  const deferredQueueOwners = useRef(new Set<string>());
+  // The viewing account, "" once the profile is known to be unsigned, undefined until it is known.
+  const queueAccount = useRef<string | undefined>(undefined);
+  const localQueueOwner = (sendId?: string) => {
+    if (!sendId) return undefined;
+    try {
+      const account = localStorage.getItem(queueOwnerKey(sendId));
+      if (account === null) return undefined;
+      // "" (an unsigned press) is an owner like any other: only an unsigned viewer gets it.
+      if (account !== queueAccount.current) {
+        deferredQueueOwners.current.add(account);
+        return false;
+      }
+      return account;
+    } catch { return false; }
+  };
+  const ownedPending = (rows: ServerPendingSend[]) => rows.flatMap(row => {
+    const account = localQueueOwner(row.sendId);
+    return account === false ? [] : [{ ...row, account }];
+  });
   const reconcileRef = useRef<() => void>(() => {});
   const verifying = useRef(new Set<string>());
   const verifyFailures = useRef(new Map<string, number>());
@@ -5107,24 +5509,56 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // before the composer clears, shown as "Sending" until the server has a
   // receipt, retried with the same sendId, and given back to the person only
   // after a definitive refusal (see send-delivery.ts).
+  const ownsKeptAccount = (account?: string) => {
+    const profile = stateRef.current.config?.profile;
+    return matchesKeptAccount(account, keptOwnerAccount(profile), profile?.email);
+  };
+  const firstKeptSubject = useRef<string | undefined>(undefined);
   const delivery = useMemo(
-    () =>
-      createSendDelivery({
-        // Undrafted sends live in the outbox key; a composer draft's send lives in its draft record (lib/drafts.ts).
-        outbox: createOutbox(
-          (() => { try { return window.localStorage; } catch { return undefined; } })(),
-          draftJournal,
-          () => stateRef.current.config?.profile?.email,
-        ),
+    () => {
+      // H211 (b2) C1: the Forget stamp this device kept, read at page start, before hydrate
+      loadForgetStamp();
+      // Undrafted sends live in the outbox key; a composer draft's send lives in its draft record (lib/drafts.ts).
+      const outbox = createOutbox(
+        (() => { try { return window.localStorage; } catch { return undefined; } })(),
+        draftJournal,
+        () => keptOwnerAccount(stateRef.current.config?.profile),
+        { allowed: keptSendAllowed, matches: ownsKeptAccount, claimAccount: () => firstKeptSubject.current, changed: publishFailedSends, lock: withDraftLock },
+      );
+      return createSendDelivery({
+        outbox,
+        keepWords: keepFailedWords,
+        claimKeptLines,
+        retireLine: retireKeptLine,
+        hasKeptFailure,
         now: () => Date.now(),
         setTimer: (fn, ms) => setTimeout(fn, ms),
-        post: (entry, signal) => {
+        onSlowChange: () => setSlowSignal(deliveryRef.current.slow()),
+        pressStamp: heldForgetStamp,
+        post: (entry, signal, automatic) => {
+          // H211 (b2) C3: an automatic attempt checks the entry's own Forget stamp as api()'s last step
+          const autoRetry = automatic ? { autoRetry: { expect: entry.forgetStamp } } : {};
+          const stillOwned = () => {
+            if (signal?.aborted) return false;
+            if (entry.draft) return outbox.allowed(entry) && draftJournal.holds(entry);
+            if ("displayCommand" in entry) return outbox.allowed(entry) && outbox.list().some(e =>
+              e.sendId === entry.sendId && e.at === entry.at && e.account === entry.account && "displayCommand" in e);
+            if (!entry.keep) return outbox.allowed(entry);
+            const current = outbox.currentKept(entry);
+            return !!current && (current.account ? ownsKeptAccount(current.account) : !firstKeptSubject.current);
+          };
+          if (!stillOwned()) return Promise.reject(new Error("Send owner changed"));
+          // Under every id the server lists the press by; a Help or resend line from no account is marked "" (redacted once signed in).
+          const queueOwner = entry.account ?? (isHelpOrResend(entry) ? "" : undefined);
+          // Kept after the message commits: every tab on this device reads it, and a refused row stays listed (server/send-store.ts).
+          if (queueOwner !== undefined) for (const id of listedSendIds(entry)) localStorage.setItem(queueOwnerKey(id), queueOwner);
           const request = sendActionRequest(entry);
-          if (request) return api(request.path, { method: "POST", signal, body: request.body });
+          if (request) return api(request.path, { method: "POST", signal, body: request.body, ...autoRetry }, undefined, undefined, stillOwned);
           return entry.kind === "group"
             ? api(`/api/groups/${entry.groupId}/messages`, {
                 method: "POST",
                 signal,
+                ...autoRetry,
                 body: JSON.stringify({
                   text: entry.text,
                   replyToId: entry.replyToId,
@@ -5134,31 +5568,42 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                   mode: entry.mode ?? "chat",
                   ...(entry.responderId ? { responderId: entry.responderId } : {}),
                 }),
-              })
-            : threadWrites.ready(entry.threadId ?? "").then(() =>
-                api(`/api/bots/${entry.botId}/messages`, {
+              }, undefined, undefined, stillOwned)
+            : threadWrites.ready(entry.threadId ?? "").then(() => {
+                if (signal?.aborted || !stillOwned()) throw new Error("Send no longer active");
+                return api(`/api/bots/${entry.botId}/messages`, {
                   method: "POST",
                   signal,
-                  body: JSON.stringify(commandOutboxBody(entry) ?? { text: entry.text, replyToId: entry.replyToId, threadId: entry.threadId, sendId: entry.sendId, ...venuePostBody(entry), ...(entry.noSteer ? { noSteer: true, typedStop: false } : {}), ...(entry.resend ? { resend: true, ...(entry.restoreGen ? { restoreGen: entry.restoreGen } : {}), ...(entry.stopGen ? { stopGen: entry.stopGen } : {}), ...(entry.actionId ? { actionId: entry.actionId } : {}) } : {}) }),
-                }),
-              );
+                  ...autoRetry,
+                  body: JSON.stringify(commandOutboxBody(entry) ?? { text: entry.text, replyToId: entry.replyToId, threadId: entry.threadId, sendId: entry.sendId, ...venuePostBody(entry), ...(entry.noSteer ? { noSteer: true, typedStop: false } : {}), ...(entry.teachCard ? { teachCard: true } : {}), ...(entry.resend ? { resend: true, ...(entry.restoreGen ? { restoreGen: entry.restoreGen } : {}), ...(entry.stopGen ? { stopGen: entry.stopGen } : {}), ...(entry.actionId ? { actionId: entry.actionId } : {}) } : {}), ...(entry.resendNote ? { resendNote: entry.resendNote } : {}) }),
+                }, undefined, undefined, stillOwned);
+              });
         },
-        releaseRefused: (sendId) => {
-          releaseRecoveredSend(sendId);
+        releaseRefused: (sendId, entry) => {
+          const profile = stateRef.current.config?.profile;
+          releaseRecoveredSend(sendId, {
+            account: entry?.account ?? keptOwnerAccount(profile),
+            legacyAccount: entry?.account && !ownsKeptAccount(entry.account) ? undefined : profile?.email,
+          });
         },
-        showSending: (entry) => !entry.sendAction && rawDispatch({ type: "sendingStarted", threadId: entry.threadId, sendId: entry.sendId, text: entry.text }),
+        showSending: (entry) => !entry.sendAction && !entry.resendNote && (entry.keep ? keptSendAllowed(entry.account, entry.at) : outbox.allowed(entry)) && rawDispatch({ type: "sendingStarted", threadId: entry.threadId, sendId: entry.sendId, text: entry.text, account: entry.account }),
         settleSending: (entry) => !entry.sendAction && rawDispatch({ type: "sendingSettled", threadId: entry.threadId, sendId: entry.sendId }),
         receipt: (entry, body) => {
+          // A late answer for another account's send (a Help question too) is never shown to whoever is signed in now.
+          if (!outbox.allowed(entry) || (entry.account && !ownsKeptAccount(entry.account))) return;
+          if (entry.keep && !keptSendAllowed(entry.account, entry.at)) return;
           if (entry.sendAction && body?.replacementSendId === entry.sendAction.replacementSendId && typeof body?.replacementAttemptId === "string" && body.receipt) {
-            rawDispatch({ type: "sendReplaced", threadId: entry.threadId, sendId: entry.sendAction.sendId, text: entry.text, result: body });
-            releaseRecoveredSend(entry.sendAction.sendId, { includeFrozen: true });
+            rawDispatch({ type: "sendReplaced", account: entry.account ?? "", threadId: entry.threadId, sendId: entry.sendAction.sendId, text: entry.text, result: body });
+            releaseRecoveredSend(entry.sendAction.sendId, { includeFrozen: true, account: entry.account });
             return;
           }
           if (body?.message && typeof body.threadId === "string") {
             rawDispatch({ type: "messageAdded", threadId: body.threadId, message: body.message, ...seqEnvelope(body), origin: answerOrigin(body) });
           }
           if (body?.queued && typeof body.threadId === "string" && typeof body.queueId === "string") {
-            rawDispatch({ type: "pendingQueued", threadId: body.threadId, queueId: body.queueId, text: entry.text });
+            // An empty account marks a redacted receipt, distinct from an unrelated server row.
+            const account = entry.account ?? (entry.noSteer || entry.resend ? "" : undefined);
+            rawDispatch({ type: "pendingQueued", threadId: body.threadId, queueId: body.queueId, text: entry.text, account, ...queuedNotice(body) });
           }
         },
         // A refusal the server meant for an undrafted send, with nobody waiting on it. A drafted send's words
@@ -5170,12 +5615,52 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
           raiseTransientError(rawDispatch, error instanceof Error ? error.message : requestFailedSentence(0));
         },
-      }),
+      });
+    },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
   const deliveryRef = useRef(delivery);
   deliveryRef.current = delivery;
+  const firstKeptClaim = useRef<Promise<void> | undefined>(undefined);
+  const applyConfig = useCallback((config: ConfigStatus, fileDisplaySeq?: number) => {
+    queueAccount.current = keptOwnerAccount(config.profile) ?? "";
+    if (!firstKeptSubject.current && config.profile?.subject) {
+      firstKeptSubject.current = config.profile.subject;
+      firstKeptClaim.current = Promise.resolve(delivery.claimKept(config.profile.subject));
+    }
+    const apply = () => {
+      setDraftSubject(config.profile?.subject);
+      rawDispatch({ type: "configStatus", config, fileDisplaySeq });
+    };
+    if (firstKeptClaim.current) void firstKeptClaim.current.then(apply, apply);
+    else apply();
+  }, [delivery]);
+  const keptReceipts = useRef<Parameters<typeof delivery.reconcile>[0] | undefined>(undefined);
+  useEffect(() => {
+    const retry = () => { void delivery.retryKept(keptReceipts.current); };
+    window.addEventListener("storage", retry);
+    window.addEventListener("online", retry);
+    return () => {
+      window.removeEventListener("storage", retry);
+      window.removeEventListener("online", retry);
+    };
+  }, [delivery]);
+  const keptAccount = keptOwnerAccount(state.config?.profile);
+  const legacyKeptAccount = state.config?.profile?.email;
+  const configKnown = Boolean(state.config);
+  useEffect(() => { resumeDrafts(); }, [state.config?.profile?.subject]);
+  useEffect(() => {
+    if (configKnown && deferredQueueOwners.current.delete(keptAccount ?? "")) {
+      reconcileRef.current();
+      return;
+    }
+    const known = keptReceipts.current;
+    if (!configKnown || !known) return;
+    delivery.reconcile(known, true);
+    if (keptAccount) retireUnheldRetryItems(new Set([...known.messageSendIds, ...known.pendingSendIds]), keptAccount, legacyKeptAccount);
+  }, [delivery, configKnown, keptAccount, legacyKeptAccount]);
+  useEffect(() => subscribeFailedSends(() => delivery.purgeSignedOut(keptSendAllowed)), [delivery]);
   // GET /api/sends/:threadId/:sendId: whether a pinned send arrived (lib/drafts.ts section 4a). Read only.
   useEffect(() => {
     setDraftSendLookup(async (threadId, sendId, signal) => {
@@ -5189,7 +5674,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     });
     // A draft another tab deleted is written again only while its conversation is still listed here (lib/drafts.ts A2).
     setDraftOwnerCheck((draftId) => draftOwnerLive(stateRef.current, draftId));
-    return () => { setDraftSendLookup(null); setDraftOwnerCheck(null); };
+    return () => { setDraftSendLookup(null); setDraftOwnerCheck(null); setDraftSubject(); };
   }, []);
   // One recovery surface per send id: a refused chip (the server's durable copy) owns its words; the
   // restored draft, the retry list and the outbox entry for the same id give theirs up.
@@ -5199,7 +5684,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const refused = new Set<string>();
     for (const entries of Object.values(state.pendingQueued)) for (const entry of entries) if (entry.refused && entry.sendId) refused.add(entry.sendId);
-    noteRefusedChips(refused);
+    const profile = stateRef.current.config?.profile;
+    noteRefusedChips(refused, keptOwnerAccount(profile), profile?.email);
     for (const sendId of refused) deliveryRef.current.resolveRefused(sendId);
   }, [state.pendingQueued]);
   // A save the person asked for and did not get (lib/save-file.ts): the same
@@ -5269,7 +5755,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return plan === prev.plan ? prev : { ...prev, plan };
     });
   };
-  const updateHelpers = (event: { type?: unknown; threadId?: unknown; subtasks?: unknown }) => {
+  const updateHelpers = (event: Parameters<typeof helpersAfterEvent>[1]) => {
     setStream((prev) => {
       const helpers = helpersAfterEvent(prev.helpers, event);
       return helpers === prev.helpers ? prev : { ...prev, helpers };
@@ -5364,6 +5850,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     // up after DELETE_RETRY_MAX. The stream's deletion frame for the id ends it at any point.
     type DeleteRun = { botId: string; attempt: string; emailConfirm?: string; bulk?: boolean; endedByStream?: boolean; noted?: boolean; name: string; archived: boolean; tries: number; inFlight: boolean; timer?: ReturnType<typeof setTimeout>; onSettled?: (result: DeleteOutcome) => void };
     const deleteRuns = new Map<string, DeleteRun>();
+    const { forgetDeletedDrafts } = deliveryRef.current;
     const forgetBotDrafts = (botId: string) => {
       forgetDeletedDrafts({ botId });
       forgetDocumentDrafts({ botId });
@@ -5460,6 +5947,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         else if (action.type === "decideRequest" || action.type === "answerQuestion" || action.type === "sendQuestionAsMessage") action.onError?.(error.message);
         return;
       }
+      if ((action.type === "send" || action.type === "sendGroup") && action.outboxDraft) {
+        const owner = action.draftOwner;
+        if (!owner || !currentDraft(owner.account, owner.at) || owner.account !== stateRef.current.config?.profile?.subject) return;
+      }
       const botBeforeUpdate =
         action.type === "updateBot"
           ? stateRef.current.bots.find((candidate) => candidate.id === action.botId)
@@ -5481,7 +5972,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const groupBeforePatch =
         action.type === "patchGroup" ? stateRef.current.groups.find((group) => group.id === action.groupId) : undefined;
       if (["select", "switchTask", "newTask", "switchGroupTask", "newGroupTask", "deleteBot", "deleteGroup"].includes(action.type) || action.type.startsWith("show")) replyController.stop();
-      if (action.type !== "cancelQueued" && action.type !== "cancelGroupQueued") rawDispatch(action);
+      if (action.type === "configStatus") applyConfig(action.config, action.fileDisplaySeq);
+      else if (action.type !== "cancelQueued" && action.type !== "cancelGroupQueued") rawDispatch(action);
       switch (action.type) {
         case "createRoutine":
           api("/api/routines", { method: "POST", body: JSON.stringify(action.input) }).catch(showError);
@@ -5496,10 +5988,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           api(`/api/routines/${action.routineId}`, { method: "DELETE" }).catch(showError);
           break;
         case "runRoutine":
-          api(`/api/routines/${action.routineId}/run`, { method: "POST" }).catch(showError);
+          api(`/api/routines/${action.routineId}/run`, { method: "POST" })
+            .then(() => action.settled?.resolve())
+            .catch((error) => { showError(error); action.settled?.reject(error); });
           break;
         case "stopDelegation":
-          api(`/api/delegations/${action.delegationId}/stop`, { method: "POST" }).catch(showError);
+          api(`/api/delegations/${action.delegationId}/stop`, { method: "POST" })
+            .then(() => action.settled?.resolve())
+            .catch((error) => { showError(error); action.settled?.reject(error); });
           break;
         case "resendDelegation":
         case "dismissDelegation": {
@@ -5527,7 +6023,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             sendId: a.replacementSendId, kind: action.kind,
             ...(action.kind === "bot" ? { botId: action.subjectId } : { groupId: action.subjectId }),
             threadId: a.threadId, text: action.text, sendAction: a,
-            account: stateRef.current.config?.profile?.email, at: Date.now(), attempts: 0,
+            account: keptOwnerAccount(stateRef.current.config?.profile), at: Date.now(), attempts: 0,
           }, {
             onReceipt: (_entry, result) => action.onReceipt?.(result),
             onFailed: (_entry, error) => {
@@ -5565,6 +6061,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         }
         case "send": {
+          if (action.keep?.lineAccount && !ownsKeptAccount(action.keep.lineAccount)) return;
           replyController.stop();
           // persist through the existing card route so an older server that
           // does not auto-dismiss still hides the quiz on this client
@@ -5572,6 +6069,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const threadId =
             action.threadId ?? stateRef.current.bots.find((bot) => bot.id === action.botId)?.threadId;
           const sendId = action.sendId ?? newSendId();
+          const profile = stateRef.current.config?.profile;
+          const account = keptOwnerAccount(profile);
+          const lineAccount = action.keep?.lineAccount ? profile?.email || action.keep.lineAccount : undefined;
           // The words are in the persisted outbox and on screen as a "Sending"
           // line before this handler returns (the composer clears right after),
           // whatever the busy flags say. They leave only on a receipt or a
@@ -5587,10 +6087,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 text: action.text,
                 ...(action.replyToId ? { replyToId: action.replyToId } : {}),
                 ...venuePostBody(action),
-                ...(action.noSteer ? { noSteer: true, account: stateRef.current.config?.profile?.email } : {}),
-                ...(action.outboxDraft ? { draft: action.outboxDraft } : {}),
-                ...(action.resend ? { resend: true as const, ...(action.restoreGen ? { restoreGen: action.restoreGen } : {}), ...(action.stopGen ? { stopGen: action.stopGen } : {}), ...(action.actionId ? { actionId: action.actionId } : {}) } : {}),
-                at: Date.now(),
+                ...(action.noSteer ? { noSteer: true, account } : {}),
+                ...(action.outboxDraft ? { draft: action.outboxDraft, account: action.draftOwner?.account } : {}),
+                ...(action.keep ? { keep: { ...action.keep, lineAccount, draftId: `bot:${action.botId}:${threadId}` }, account } : {}),
+                ...(action.teachCard ? { teachCard: true as const } : {}),
+                ...(action.resend ? { resend: true as const, account, ...(action.restoreGen ? { restoreGen: action.restoreGen } : {}), ...(action.stopGen ? { stopGen: action.stopGen } : {}), ...(action.actionId ? { actionId: action.actionId } : {}) } : {}),
+                ...(action.resendNote ? { resendNote: action.resendNote, account } : {}),
+                at: action.draftOwner?.at ?? Date.now(),
                 attempts: 0,
               },
               {
@@ -5602,18 +6105,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                   action.onReceipt?.({ sendId, queued: receipt?.queued === true || receipt?.receipt?.state === "queued", queueId: receipt?.queueId ?? receipt?.receipt?.queueId, cancelled: receipt?.cancelled, failure: receipt?.failure, receipt: receipt?.receipt });
                   if (!receipt?.failure && !receipt?.cancelled) action.onSent?.();
                 },
-                onFailed: (_entry, error) => {
-                  if (action.onError?.(error) !== true) showError(error);
+                onFailed: (entry, error) => {
+                  const undelivered = entry.keep && (error as { outbox?: unknown })?.outbox ? entry : undefined;
+                  if (action.onError?.(error, undelivered) !== true) showError(error);
                   return true;
                 },
               },
             );
           } else {
             // the same sendId on every repeat: a busy answer means the send did not run, and a repeat that did is deduplicated
-            retryWhileBusy(() => api(`/api/bots/${action.botId}/messages`, {
+            retryWhileBusy(stampedRepeats((stamped) => api(`/api/bots/${action.botId}/messages`, {
               method: "POST",
               body: JSON.stringify({ text: action.text, replyToId: action.replyToId, threadId, sendId, ...venuePostBody(action) }),
-            })).then(() => action.onSent?.()).catch((error) => {
+              ...stamped,
+            }))).then(() => action.onSent?.()).catch((error) => {
               if (action.onError?.(error) !== true) showError(error);
             });
           }
@@ -5623,11 +6128,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const threadId = action.threadId ?? stateRef.current.bots.find((bot) => bot.id === action.botId)?.threadId;
           // one sendId for every repeat: the server answers a repeat of an edit it already forked with that fork, so a busy answer is repeated safely
           // within a deadline (EDIT_DEADLINE_MS); `signal` is the editor's Cancel while it saves
-          void deliverEdit((sendId, signal) => api(`/api/bots/${action.botId}/messages/${action.messageId}/edit`, {
+          void deliverEdit(stampedRepeats((stamped, sendId: string, signal: AbortSignal) => api(`/api/bots/${action.botId}/messages/${action.messageId}/edit`, {
             method: "POST",
             body: JSON.stringify({ text: action.text, threadId, sendId }),
             signal,
-          }), { sendId: action.sendId ?? newSendId(), onSent: action.onSent, onFailed: (error) => { action.onError?.(error); showError(error); } }, { signal: action.signal });
+            ...stamped,
+          })), { sendId: action.sendId ?? newSendId(), onSent: action.onSent, onFailed: (error) => { action.onError?.(error); showError(error); } }, { signal: action.signal });
           break;
         }
         case "switchBranch":
@@ -5646,7 +6152,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               rawDispatch({ type: "messageAdded", threadId: body.threadId, message: body.message, ...seqEnvelope(body), origin: answerOrigin(body) });
             }
             if (body?.queued && typeof body.threadId === "string" && typeof body.queueId === "string" && typeof body.text === "string") {
-              rawDispatch({ type: "pendingQueued", threadId: body.threadId, queueId: body.queueId, text: body.text });
+              rawDispatch({ type: "pendingQueued", threadId: body.threadId, queueId: body.queueId, text: body.text, ...queuedNotice(body) });
             }
             action.onSuccess?.();
           }).catch((error) => {
@@ -5668,7 +6174,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         case "sendEngineCommand": {
           // PROVISIONAL INTERFACE: F8 command body uses the existing bot message
           // endpoint, pinned to the authenticated thread. The server resolves it.
-          const entry: CommandOutboxEntry = { kind: "bot", botId: action.botId, threadId: action.threadId,
+          const account = stateRef.current.config?.profile?.subject;
+          if (!currentDraft(account, Date.now())) return;
+          const entry: CommandOutboxEntry = { account, kind: "bot", botId: action.botId, threadId: action.threadId,
             sendId: action.sendId, text: action.text ?? action.args, at: Date.now(), attempts: 0,
             displayCommand: { commandHandle: action.commandHandle, args: action.args } };
           void deliveryRef.current.submit(entry, {
@@ -5740,7 +6248,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
         case "answerQuestion": {
           api(`/api/threads/${action.threadId}/respond`, {
-            method: "POST",
+            method: "POST", question: true,
             body: JSON.stringify(action.displayAction ?? {
               requestId: action.requestId,
               behavior: action.behavior,
@@ -5752,7 +6260,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               rawDispatch({ type: "messageAdded", threadId: body.threadId, message: body.message, ...seqEnvelope(body), origin: answerOrigin(body) });
             }
             if (body?.queued && typeof body.threadId === "string" && typeof body.queueId === "string" && typeof body.text === "string") {
-              rawDispatch({ type: "pendingQueued", threadId: body.threadId, queueId: body.queueId, text: body.text });
+              rawDispatch({ type: "pendingQueued", threadId: body.threadId, queueId: body.queueId, text: body.text, ...queuedNotice(body) });
             }
           }).catch((error) => {
             showError(error);
@@ -5761,8 +6269,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         }
         case "sendQuestionAsMessage": {
-          // A room: send first, record second. A card is marked "sent" only once the
-          // message really went out through the room's composer route.
           const fail = (error: unknown) => {
             showError(error);
             action.onError?.(error instanceof Error ? error.message : String(error));
@@ -5771,58 +6277,23 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             fail(new Error("This conversation can no longer take a message."));
             break;
           }
-          if (!action.groupId || action.answerAsSend) {
-            // A direct conversation (QW Q1b), or a room's ask_user card: ONE request. The server records the card and the owner's message in one
-            // transaction and queues the words; a second press or another device gets "already settled".
-            void api(`/api/threads/${action.threadId}/respond`, {
-              method: "POST",
-              body: JSON.stringify(action.displayAction ?? { requestId: action.requestId, behavior: "answer", answers: action.answers, sentAsMessage: true }),
-            })
-              .then((body) => {
-                if (body?.message && typeof body.threadId === "string") {
-                  rawDispatch({ type: "messageAdded", threadId: body.threadId, message: body.message, ...seqEnvelope(body), origin: answerOrigin(body) });
-                }
-                if (body?.queued && typeof body.threadId === "string" && typeof body.queueId === "string") {
-                  rawDispatch({ type: "pendingQueued", threadId: body.threadId, queueId: body.queueId, text: typeof body.text === "string" ? body.text : action.text });
-                }
-              })
-              .catch(fail);
-            break;
-          }
-          const sendId = action.displayAction ? `ask-${action.displayAction.requestHandle.slice(2)}` : newSendId();
-          // PROVISIONAL INTERFACE: ordinary late room questions retain the
-          // existing send-then-record flow. The group message route resolves
-          // this DisplayAction against the stored card (owner, expiry, settled,
-          // secret and folder-trust checks included) before accepting the
-          // owner send; display labels must never be its execution text.
-          const post = action.groupId
-            ? () => api(`/api/groups/${action.groupId}/messages`, {
-                method: "POST",
-                body: JSON.stringify(action.displayAction ? { threadId: action.threadId, sendId, mode: "chat", ...action.displayAction } : { text: action.text, threadId: action.threadId, sendId, mode: "chat" }),
-              })
-            : () => threadWrites.ready(action.threadId).then(() => api(`/api/bots/${action.botId}/messages`, {
-                method: "POST",
-                body: JSON.stringify({ text: action.text, threadId: action.threadId, sendId }),
-              }));
+          const body = JSON.stringify(action.displayAction ?? { requestId: action.requestId, behavior: "answer", answers: action.answers, sentAsMessage: true });
+          const post = stampedRepeats((stamped) => api(`/api/threads/${action.threadId}/respond`, { method: "POST", question: true, body, ...stamped }));
           void retryWhileBusy(post)
             .then((body) => {
               if (body?.message && typeof body.threadId === "string") {
                 rawDispatch({ type: "messageAdded", threadId: body.threadId, message: body.message, ...seqEnvelope(body), origin: answerOrigin(body) });
               }
               if (body?.queued && typeof body.threadId === "string" && typeof body.queueId === "string") {
-                rawDispatch({ type: "pendingQueued", threadId: body.threadId, queueId: body.queueId, text: action.text });
+                rawDispatch({ type: "pendingQueued", threadId: body.threadId, queueId: body.queueId, text: typeof body.text === "string" ? body.text : action.text, ...queuedNotice(body) });
               }
-              return api(`/api/threads/${action.threadId}/respond`, {
-                method: "POST",
-                body: JSON.stringify(action.displayAction ?? { requestId: action.requestId, behavior: "answer", answers: action.answers, sentAsMessage: true }),
-              });
             })
             .catch(fail);
           break;
         }
         case "answerCard": {
           const bot = stateRef.current.bots.find((b) => b.id === action.botId);
-          const card = bot?.messages.find((m) => m.id === action.messageId)?.card;
+          const card = messageInTranscript(bot, action.messageId)?.card;
           if (card?.requestId) {
             const behavior = card.skillRequest
               ? skillRequestBehavior(action.answer, card.skillRequest, card.options)
@@ -5870,7 +6341,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
         case "dismissCard": {
           const bot = stateRef.current.bots.find((b) => b.id === action.botId);
-          const card = bot?.messages.find((m) => m.id === action.messageId)?.card;
+          const card = messageInTranscript(bot, action.messageId)?.card;
           if (card?.requestId) {
             // A question's X is an explicit skip the engine hears at once.
             // Sending "deny" to a question used to be refused, and the bot
@@ -5898,6 +6369,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             .then((answer) => {
               acceptCreatedBot(rawDispatch, answer);
               action.onSettled?.(null);
+              // "Add a Chief" (no Chief left): the new bot takes the workspace tier through the role control's own PATCH.
+              if (action.role === "chief") {
+                const patch = botRolePatch("chief");
+                rawDispatch({ type: "updateBot", botId: answer.bot.id, patch });
+                botPatchQueue.enqueue(answer.bot.id, patch, answer.bot);
+              }
             })
             // A caller that says what happened (the Hire sheet) shows the refusal itself, with the owner's draft kept.
             .catch((error: unknown) => (action.onSettled ? action.onSettled(error) : showError(error)));
@@ -5920,6 +6397,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             avatarFocusX: source.avatarFocusX,
             avatarFocusY: source.avatarFocusY,
             mascotBody: source.mascotBody ?? undefined,
+            // An id this build does not know (a newer file, a rollback) would fail the whole copy PATCH: copy no prop instead.
+            mascotProp: botMascotProp(source.mascotProp) ?? undefined,
           };
           // Two gated answers (V2 §2.3): the POST answer as served (record, transcript, head; selected), then the PATCH answer as a
           // record (no transcript, no selection). Each is admitted by its own number.
@@ -5938,11 +6417,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
         case "deleteBot": {
           conversationCache()?.dropOwner(action.botId);
-          // drafts go at the click, as before (Linux re-test 3): a refused Delete keeps the bot, never its unsent words on disk.
-          // An archived bot's Delete (the archive list) is conditional (`ifArchived`): another client may have restored it, and a
-          // 409 then hands the bot back, so its drafts go only once the deletion is confirmed (settleDelete "deleted", or the
-          // stream's deletion frame), never on refused or gaveUp (astra-botint H3).
-          if (action.archived !== true) forgetBotDrafts(action.botId);
           const previous = deleteRuns.get(action.botId);
           if (previous?.timer) clearTimeout(previous.timer);
           const run: DeleteRun = { botId: action.botId, attempt: action.attempt, ...(typeof action.emailConfirm === "string" ? { emailConfirm: action.emailConfirm } : {}), ...(action.bulk ? { bulk: true } : {}), name: botBeforeDelete?.name || "This bot", archived: action.archived === true, tries: 0, inFlight: false, onSettled: action.onSettled };
@@ -5992,10 +6466,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             .catch(showError);
           break;
         case "sendGroup": {
+          if (action.keep?.lineAccount && !ownsKeptAccount(action.keep.lineAccount)) return;
           replyController.stop();
           const threadId =
             action.threadId ?? stateRef.current.groups.find((group) => group.id === action.groupId)?.threadId;
           const sendId = action.sendId ?? newSendId();
+          if (action.skipWhileSending && deliveryRef.current.inFlight(sendId)) return;
+          const profile = stateRef.current.config?.profile;
+          const account = keptOwnerAccount(profile);
+          const lineAccount = action.keep?.lineAccount ? profile?.email || action.keep.lineAccount : undefined;
           // Same promise as a 1:1 send: outbox first, "Sending" line at once,
           // a receipt or a meant refusal to leave.
           if (threadId) {
@@ -6009,9 +6488,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 ...(action.replyToId ? { replyToId: action.replyToId } : {}),
                 mode: action.mode ?? "chat",
                 ...(action.responderId ? { responderId: action.responderId } : {}),
-                ...(action.outboxDraft ? { draft: action.outboxDraft } : {}),
-                ...(action.resend ? { resend: true as const, ...(action.restoreGen ? { restoreGen: action.restoreGen } : {}), ...(action.stopGen ? { stopGen: action.stopGen } : {}), ...(action.actionId ? { actionId: action.actionId } : {}) } : {}),
-                at: Date.now(),
+                ...(action.outboxDraft ? { draft: action.outboxDraft, account: action.draftOwner?.account } : {}),
+                ...(action.keep ? { keep: { ...action.keep, lineAccount, draftId: `group:${action.groupId}:${threadId}` }, account } : {}),
+                ...(action.resend ? { resend: true as const, account, ...(action.restoreGen ? { restoreGen: action.restoreGen } : {}), ...(action.stopGen ? { stopGen: action.stopGen } : {}), ...(action.actionId ? { actionId: action.actionId } : {}) } : {}),
+                at: action.draftOwner?.at ?? Date.now(),
                 attempts: 0,
               },
               {
@@ -6023,8 +6503,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                     ...(typeof body?.queueId === "string" ? { requestId: body.queueId } : typeof body?.message?.requestId === "string" ? { requestId: body.message.requestId } : {}),
                   });
                 },
-                onFailed: (_entry, error) => {
-                  if (action.onError?.(error) !== true) showError(error);
+                onFailed: (entry, error) => {
+                  const undelivered = entry.keep && (error as { outbox?: unknown })?.outbox ? entry : undefined;
+                  if (action.onError?.(error, undelivered) !== true) showError(error);
                   return true;
                 },
               },
@@ -6063,19 +6544,24 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               showError(error);
             });
           break;
-        case "deleteGroup":
-          forgetDeletedDrafts({ groupId: action.groupId });
-          forgetProjectTab(action.groupId);
-          if (groupBeforeDelete) forgetDocumentDrafts({ threadIds: [groupBeforeDelete.threadId, ...(groupBeforeDelete.tasks ?? []).map((task) => task.threadId)] });
+        case "deleteGroup": {
+          // Forgotten once the room is gone (MAIN :19890): a refused delete (409) keeps the room and what the owner typed in it.
+          const forgetRoom = () => {
+            forgetDeletedDrafts({ groupId: action.groupId });
+            forgetProjectTab(action.groupId);
+            if (groupBeforeDelete) forgetDocumentDrafts({ threadIds: [groupBeforeDelete.threadId, ...(groupBeforeDelete.tasks ?? []).map((task) => task.threadId)] });
+          };
           api(`/api/groups/${action.groupId}`, { method: "DELETE" })
             .then((answer: any) => {
+              forgetRoom();
               showDeletionNote(answer);
               // the answer carries the deletion's own number (ROOM-ORDER-DESIGN §1): it orders against the frames and answers about this room
               rawDispatch({ type: "groupDeleted", origin: fromAnswer(answer), groupId: action.groupId, recordSeq: answer?.recordSeq, recordEpoch: answer?.recordEpoch });
             })
             // the room is not in the server's registry or ledger: the roster says what is left (r2 §2.3, DELETE 404)
-            .catch((error: unknown) => { if ((error as { status?: unknown } | null)?.status === 404) reconcileRef.current(); else showError(error); });
+            .catch((error: unknown) => { if ((error as { status?: unknown } | null)?.status === 404) { forgetRoom(); reconcileRef.current(); } else showError(error); });
           break;
+        }
         case "setModel":
           if(action.threadId){void saveThread(action.botId,action.threadId,{modelSelection:action.selection}).catch(showError);break;}
           api(`/api/bots/${action.botId}`, {
@@ -6085,7 +6571,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         case "interrupt":
           replyController.stop();
-          api(`/api/bots/${action.botId}/interrupt`, { method: "POST",body:JSON.stringify({threadId:action.threadId??stateRef.current.bots.find(bot=>bot.id===action.botId)?.threadId}) }).catch(showError);
+          api(`/api/bots/${action.botId}/interrupt`, {
+            method: "POST",
+            body: JSON.stringify({ threadId: action.threadId ?? stateRef.current.bots.find(bot => bot.id === action.botId)?.threadId, queueIds: action.queueIds }),
+          }).catch(showError);
           break;
         // tasks: the server answers with the bot AND the live transcript,
         // because switching changes which conversation is on screen
@@ -6150,9 +6639,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }).catch(showError);
           break;
         case "deleteTask":
-          forgetDeletedDrafts({ threadId: action.threadId });
-          conversationCache()?.drop(action.threadId);
-          forgetDocumentDrafts({ threadIds: [action.threadId] });
           {
             // A page change of its own: an earlier switch's answer no longer lands. Its own answer is adopted by the thread rule (the
             // record already moved to it and waits for its snapshot), not by intent: the server's deletion frame, which precedes this
@@ -6161,6 +6647,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             const next = action.nextThreadId === undefined ? "" : `?nextThreadId=${encodeURIComponent(action.nextThreadId)}`;
             api(`/api/bots/${action.botId}/tasks/${action.threadId}${next}`, { method: "DELETE" })
               .then((r: any) => {
+                forgetDeletedDrafts({ threadId: action.threadId });
+                conversationCache()?.drop(action.threadId);
+                forgetDocumentDrafts({ threadIds: [action.threadId] });
                 showDeletionNote(r);
                 const current = stateRef.current.bots.find(bot => bot.id === action.botId);
                 if (r?.bot && current && (current.threadId === action.threadId || current.awaitingThreadSnapshot)) {
@@ -6191,10 +6680,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }).catch(showError);
           break;
         case "deleteGroupTask":
-          forgetDeletedDrafts({ threadId: action.threadId });
-          forgetDocumentDrafts({ threadIds: [action.threadId] });
+          // A missing task may have moved to another project, where its drafts still belong.
           api(`/api/groups/${action.groupId}/tasks/${action.threadId}`, { method: "DELETE" })
             .then((r: any) => {
+              forgetDeletedDrafts({ threadId: action.threadId });
+              forgetDocumentDrafts({ threadIds: [action.threadId] });
               showDeletionNote(r);
               // the answer states the deletion with the room (numbered); the thread leaves whatever the window, extras included (r3 R6)
               if (r?.group) dispatch({ type: "groupPatched", origin: fromAnswer(r.group), group: r.group, removedTaskIds: Array.isArray(r.removedTaskIds) ? r.removedTaskIds : [action.threadId] });
@@ -6203,9 +6693,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         case "interruptGroup":
           replyController.stop();
-          api(`/api/groups/${action.groupId}/interrupt`, action.queueIds?.length
-            ? { method: "POST", body: JSON.stringify({ queueIds: action.queueIds }) }
-            : { method: "POST" }).catch(showError);
+          api(`/api/groups/${action.groupId}/interrupt`, {
+            method: "POST",
+            body: JSON.stringify({ threadId: action.threadId, ...(action.queueIds?.length ? { queueIds: action.queueIds } : {}) }),
+          }).catch(showError);
           break;
         case "updateTask":
           void saveThread(action.botId,action.threadId,action.patch).catch((error: unknown) => showError(fullAccessRefusalMessage(action.patch, error) ?? error));
@@ -6249,7 +6740,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
     };
     return wrapped;
-  }, [botPatchQueue,threadWrites]);
+  }, [applyConfig, botPatchQueue, threadWrites]);
 
   // The boot roster holds no rows (view=sidebar): the conversation on screen fetches its first page right away, whenever it is selected or
   // switched to (needsFirstPage). The fetch runs once per (thread, transcript generation) so a dead link does not loop; a failed fetch
@@ -6310,7 +6801,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // out for (an edit, a switch to a sibling): they belong to the branch it
   // left, so the ones on this branch are fetched, once per head.
   const cardsBot = onScreen && "activeLeafId" in onScreen ? (onScreen as Bot) : null;
-  const cardsLeaf = cardsBot?.activeLeafId && cardsBot.openCardsLeaf && cardsBot.openCardsLeaf !== cardsBot.activeLeafId && !visibleMessages(cardsBot).some((m) => m.id === cardsBot.openCardsLeaf) ? cardsBot.activeLeafId : "";
+  const cardsLeaf = cardsBot?.activeLeafId && cardsBot.openCardsLeaf && cardsBot.openCardsLeaf !== cardsBot.activeLeafId
+    && !transcriptIndex(visibleMessages(cardsBot)).byId.get(cardsBot.openCardsLeaf) ? cardsBot.activeLeafId : "";
   const cardsThread = cardsBot?.threadId ?? "";
   const cardsRev = cardsBot?.cardsRev ?? 0;
   const fetchedCards = useRef("");
@@ -6478,8 +6970,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       {
         key: "config",
         request: async () => {
+          const fileDisplaySeq = nextFileDisplaySeq(), saveMarks = fileDisplaySaveMarks;
           const config = configReply<ConfigStatus>(await api("/api/config"));
-          return () => { rawDispatch({ type: "configStatus", config }); };
+          return () => {
+            const overlapped = saveMarks % 2 === 1 || saveMarks !== fileDisplaySaveMarks;
+            applyConfig(config, overlapped ? undefined : fileDisplaySeq);
+          };
         },
       },
       {
@@ -6556,7 +7052,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const bumpPeripheralVersion = (...keys: PeripheralKey[]) => {
       for (const key of keys) refreshState(key).version += 1;
     };
+    let helpersPosition: LiveFramePosition | undefined;
     const loadAll = async (): Promise<boolean> => {
+      // H211 (b2) C1 (a)(d): learn the Forget stamp at every hydrate; a failed or null read is asked again on the retry delays
+      refreshForgetStamp();
       // §2.8 r6: membership is decided against the order of admission read when the roster is asked for, and a roster asked for
       // under an older live-events generation is ignored (another hydrate follows).
       const sentTick = stateRef.current.admitTick ?? 0;
@@ -6566,12 +7065,27 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         // with history, and the conversation on screen fetches its first page at once (scrollback loadFirstPage).
         api(`/api/bots?view=sidebar`).then((reply) => {
           const answer = sidebarReply(reply) as any;
-          const { bots, groups, computerControl, sidebarSectionOrder, pendingSends, tasksEpoch, removed, removedGroups, roomClock } = answer;
+          const { bots, groups, computerControl, sidebarSectionOrder, tasksEpoch, removed, removedGroups, roomClock } = answer;
+          const pendingSends = answer.pendingSends && Object.fromEntries(
+            Object.entries(answer.pendingSends as Record<string, ServerPendingSend[]>).map(([id, rows]) =>
+              [id, ownedPending(rows)]));
           if (!alive) return;
           if (askedUnder !== liveGen) { rehydrateRequested = true; return; }
           // A saved id means setup was finished when it was saved (it is only ever written then), so the read does not wait on the
           // server: launch is no slower. A person who quit mid first run has no saved id and lands on the Chief.
-          const resumeId = readLastConversation(browserStorage(), workspaceKey(homeMeta(document).homeId));
+          const workspace = workspaceKey(homeMeta(document).homeId);
+          const resumeId = readLastConversation(browserStorage(), workspace);
+          const chunkReloadChatId = takeChunkReloadChat(workspace);
+          const live = Object.create(null) as HelperState["live"];
+          for (const chat of [...bots as Bot[], ...(groups ?? []) as Group[]]) {
+            for (const task of [chat, ...(Array.isArray(chat.tasks) ? chat.tasks : [])]) {
+              const rows = normalizeSubtasks("subtasks" in task ? task.subtasks : undefined);
+              if (rows && typeof task.threadId === "string") live[task.threadId] = rows;
+            }
+          }
+          const position = answer.helpersPosition;
+          helpersPosition = typeof position?.stream === "string" && Number.isSafeInteger(position.seq) ? position : undefined;
+          setStream(prev => ({ ...prev, helpers: { ...prev.helpers, live } }));
           // A fresh snapshot: frames may have been missed, so nothing cached is trusted.
           conversationCache()?.clear();
           rawDispatch({ type: "clientScope", scoped: phone || !Object.keys(desktopSurfaceHeaders()).length });
@@ -6582,6 +7096,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             sentTick,
             liveGen: askedUnder,
             ...(resumeId ? { resumeId } : {}),
+            chunkReloadChatId,
             bots,
             groups: groups ?? [],
             computerControl: computerControl ?? {},
@@ -6600,15 +7115,24 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             for (const message of conversation.messages ?? []) if (typeof message.sendId === "string") messageSendIds.add(message.sendId);
           }
           const pendingSendIds = new Set<string>();
+          const refusedSendIds = new Set<string>();
           for (const list of Object.values((pendingSends ?? {}) as Record<string, ServerPendingSend[]>)) {
-            for (const entry of list) if ((entry.state === "queued" || entry.state === "refused") && entry.sendId) pendingSendIds.add(entry.sendId);
+            for (const entry of list) {
+              if ((entry.state === "queued" || entry.state === "refused") && entry.sendId) pendingSendIds.add(entry.sendId);
+              if (entry.state === "refused" && entry.sendId) refusedSendIds.add(entry.sendId);
+            }
           }
           // The draft records first: a 1.0.4 draft becomes its record, and every failed send whose words are still
           // in the box is looked up (the late-ack check after a reload); then the outbox and the records reconcile.
-          void migrateLegacyDrafts().catch(() => undefined).then(() => {
-            void checkPinnedDrafts().catch(() => undefined);
-            deliveryRef.current.reconcile({ messageSendIds, pendingSendIds });
-          });
+          {
+            const known = { messageSendIds, pendingSendIds, refusedSendIds };
+            keptReceipts.current = known;
+            // A recovered kept send waits for the profile or a confirmed redacted config.
+            deliveryRef.current.reconcile(known, false, Boolean(stateRef.current.config));
+            const profile = stateRef.current.config?.profile;
+            const account = keptOwnerAccount(profile);
+            if (account) retireUnheldRetryItems(new Set([...messageSendIds, ...pendingSendIds]), account, profile?.email);
+          }
         });
       const peripherals = peripheralParts.map((part) => ({
         key: part.key,
@@ -6631,8 +7155,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     let rehydrateRequested = false;
     // Bumped by every non-resumable hello (§9.4 r6 L1): a frame buffered under an older generation is never drained over a newer snapshot.
     let liveGen = 0;
-    const pendingFrames: Array<{ frame: any; replayed: boolean; liveGen: number }> = [];
-    let handleFrame: (frame: any, replayed?: boolean) => void;
+    const pendingFrames: Array<{ frame: any; replayed: boolean; liveGen: number; position?: LiveFramePosition | null }> = [];
+    let handleFrame: (frame: any, replayed?: boolean, position?: LiveFramePosition | null) => void;
     let attentionGen = 0;
     const forwardedAttention = new WeakSet<object>();
     function forwardAttentionControl(frame: { kind: string; threadId?: unknown; requestId?: unknown; bot?: { id?: unknown } }) {
@@ -6665,7 +7189,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         if (!alive || !loaded) return false;
         hydrated = true;
         refreshOwed();
-        for (const pending of pendingFrames.splice(0)) if (pending.liveGen === liveGen) handleFrame(pending.frame, pending.replayed);
+        for (const pending of pendingFrames.splice(0)) if (pending.liveGen === liveGen) handleFrame(pending.frame, pending.replayed, pending.position);
         rawDispatch({ type: "streamDrained" });
         return true;
       })().finally(() => {
@@ -6682,10 +7206,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     // The hydrate decision belongs to the hello frame, not to onopen: the
     // server replays what we missed when it can, and re-downloading every
     // transcript on a reconnect it already covered is pure waste.
-    handleFrame = (frame, replayed = false) => {
+    handleFrame = (frame, replayed = false, position) => {
       forwardAttentionControl(frame);
       frame = normalizeAudienceWire(frame);
-      if (frame.kind === "inbox.changed") { emitInboxChanged(frame.pollScale); return; }
+      if (frame.kind === "inbox.changed") { emitInboxChanged(); return; }
       if (frame.kind === "attention.settled") return;
       // A memory the bot just kept (B5m): the open chat attaches its chip under the reply it came from.
       if (frame.kind === "learning.remembered" || frame.kind === "learning.improved") { window.dispatchEvent(new CustomEvent(REMEMBERED_EVENT, { detail: frame })); return; }
@@ -6718,14 +7242,30 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
         case "sends": {
           if (typeof frame.threadId === "string" && Array.isArray(frame.pending)) {
-            rawDispatch({ type: "serverSends", threadId: frame.threadId, pending: frame.pending });
+            const pending = ownedPending(frame.pending);
+            rawDispatch({ type: "serverSends", threadId: frame.threadId, pending, owners: deliveryRef.current.listedOwners(frame.threadId) });
+            const accepted = new Set<string>();
+            for (const row of pending) {
+              if (row.state === "queued" && row.sendId) {
+                deliveryRef.current.acknowledgeKept(row.sendId, { queued: true, queueId: row.queueId });
+                accepted.add(row.sendId);
+              }
+            }
+            const profile = stateRef.current.config?.profile;
+            const account = keptOwnerAccount(profile);
+            if (account) retireUnheldRetryItems(accepted, account, profile?.email);
           }
           break;
         }
         case "message": {
+          if (frame.message?.role === "user" && localQueueOwner(frame.message.sendId) === false) break;
           conversationCache()?.applyFrame(frame);
           rawDispatch({ type: "messageAdded", threadId: frame.threadId, message: frame.message, ...seqEnvelope(frame) });
           if (frame.message?.role === "user" && typeof frame.message.sendId === "string") {
+            deliveryRef.current.acknowledgeKept(frame.message.sendId, { message: frame.message });
+            const profile = stateRef.current.config?.profile;
+            const account = keptOwnerAccount(profile);
+            if (account) retireUnheldRetryItems(new Set([frame.message.sendId]), account, profile?.email);
             rawDispatch({ type: "sendingSettled", threadId: frame.threadId, sendId: frame.message.sendId });
             // The server committed this send: ack(s) on whichever draft record still holds it.
             void settleDraftSend(undefined, frame.message.sendId, undefined, "acked").catch(() => undefined);
@@ -6798,7 +7338,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           if (dropReplayedNotify(frame.notification?.kind, replayed)) break;
           // A read-only start (boot tolerance D3): one fixed line in the owner's language, opens the Inbox where the same line and the restart button are.
           if (isDiskNotice(frame.notification)) {
-            if (!replayed) showDiskNotice({ title: "Murage", body: t("ux.l2b.disk.readOnly") }, () => dispatch({ type: "showNeedsYou" }));
+            if (!replayed) showDiskNotice({ title: "Murage", body: t(readOnlyKey()) }, () => dispatch({ type: "showNeedsYou" }));
             break;
           }
           // A Health page (1.0.9 Sentinel): generic text only, opens Health; never shown again from a replay.
@@ -6854,6 +7394,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         case "runtime": {
           const event = frame.event;
+          const helpersCovered = position && helpersPosition && position.stream === helpersPosition.stream && position.seq <= helpersPosition.seq;
           // Whether the thread's turn has ended keeps the mascot for the whole turn (turn-status.ts).
           noteTurnEvent(event);
           // The star card counts days of use and whether the last turn went well; local only (lib/star-prompt.ts).
@@ -6868,13 +7409,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           } else if (event.type === "plan.updated") {
             updatePlans(event);
           } else if (event.type === "turn.subtask" || event.type === "turn.started" || event.type === "session.exited") {
-            updateHelpers(event);
+            if (!helpersCovered) updateHelpers(event);
           } else if (event.type === "turn.completed") {
             // flush any buffered tail before clearing so no tokens are lost
             flushDeltas();
             clearStream(event.threadId);
             updatePlans(event);
-            updateHelpers(event);
+            if (!helpersCovered) updateHelpers(event);
             // a turn that met an unproven large set has asked for its check: the memory strip looks again (it says "Checking earlier memory" while it runs)
             requestMemoryWake("TURN");
           }
@@ -6923,10 +7464,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         // a key changed and the fleet hot-reloaded — refresh the picker so
         // newly available providers un-dim immediately
         case "config":
-          rawDispatch({
-            type: "configStatus",
-            config: configStatusFromFrame(frame),
-          });
+          applyConfig(configStatusFromFrame(frame), nextFileDisplaySeq());
           {
             const instances = partByKey.get("instances");
             if (instances) {
@@ -6977,11 +7515,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         },
         onFrame: (frame, delivery) => {
           forwardAttentionControl(frame);
+          // H211 (b2) C1 (b): the owner stream's Forget stamp, live or replayed
+          if (frame.kind === "forget.stamp") { learnForgetStamp((frame as { stamp?: unknown }).stamp); return; }
           if (frame.kind === "chats.forgot") { if (frame.gen) chatsGenFrame(frame.gen, delivery?.replayed === true); return; }
           syncReplyContext(hydrated);
           replyController.receive(frame as unknown as Record<string, unknown>, delivery?.replayed === true);
-          if (hydrated) handleFrame(frame, delivery?.replayed);
-          else pendingFrames.push({ frame, replayed: delivery?.replayed === true, liveGen });
+          if (hydrated) handleFrame(frame, delivery?.replayed, delivery?.position);
+          else pendingFrames.push({ frame, replayed: delivery?.replayed === true, position: delivery?.position, liveGen });
         },
         stillSignedIn: async () => (await checkSession()) !== "signed-out",
       });
@@ -6995,7 +7535,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     // app show its own re-pair screen. A browser gets SignedOutCard.
     const stopSignedOut = onSignedOut(() => {
       replyController.disconnect();
-      rawDispatch({ type: "signedOut" });
       liveClosed = true;
       chatsGenUnproven();
       stopLive?.();
@@ -7003,6 +7542,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         if (refresh.timer) clearTimeout(refresh.timer);
         refresh.timer = null;
       }
+      if (manualSignOutPending()) return;
+      rawDispatch({ type: "signedOut" });
       void nativeAvailable("rePair")
         .then((available) => (available ? callNative("rePair") : undefined))
         .catch(() => {});
@@ -7037,8 +7578,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     rawDispatch({ type: "instances", instances, shellEnvironment: shellEnvironment ?? null, engineNote, localOnlyEngines: localOnlyEngineNames(localOnlyEngines) });
   }, []);
   const refreshAfterKey = useCallback(
-    () => refreshAfterFluxKey({ request: api, applyConfig: (config) => rawDispatch({ type: "configStatus", config }), refreshInstances }),
-    [refreshInstances],
+    () => refreshAfterFluxKey({ request: api, applyConfig, refreshInstances }),
+    [applyConfig, refreshInstances],
   );
 
   // Installing a CLI or signing one in happens in a terminal, outside this

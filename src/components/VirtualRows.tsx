@@ -1,7 +1,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// A windowed list for "All apps": 1,500+ rows, of which only the ones in
+// A windowed list for "All apps": 2,000+ rows, of which only the ones in
 // view (plus a few either side) are in the document. Rows may differ in
 // height (an app's accounts, its label form), so each rendered row is
 // measured and the rest use an estimate. It scrolls with the panel's own

@@ -55,8 +55,10 @@ export interface LiveEventsPlatform {
   resumeSignal?: (listener: () => void) => () => void;
 }
 
+export interface LiveFramePosition { stream: string; seq: number }
+
 export interface LiveEventsHandlers {
-  onFrame: (frame: LiveFrame, delivery?: { replayed: boolean }) => void;
+  onFrame: (frame: LiveFrame, delivery?: { replayed: boolean; position?: LiveFramePosition | null }) => void;
   /** Rebuild the consumer's complete snapshot after the server says its
    * replay gap cannot be filled. The transport commits the new cursor only
    * after this succeeds; false/rejection closes the stream and retries from
@@ -114,6 +116,13 @@ const bridgeSecret = (): string => {
   const bridge = (globalThis as { muragebox?: { desktopSurfaceSecret?: unknown } }).muragebox;
   return typeof bridge?.desktopSurfaceSecret === "string" ? bridge.desktopSurfaceSecret : "";
 };
+
+/** The desktop app: its bridge is present, whatever secret it hands over (an empty one does not make it a phone). */
+export const desktopBridgePresent = (): boolean =>
+  typeof (globalThis as { muragebox?: { desktopSurfaceSecret?: unknown } }).muragebox?.desktopSurfaceSecret === "string";
+
+/** On every client but the desktop app the first secret lookup is given up after this long (H75b). */
+export const SECRET_LOOKUP_LIMIT_MS = 20_000;
 
 let desktopSecret = bridgeSecret();
 
@@ -266,14 +275,17 @@ export function ensureDesktopSurfaceSecret(refresh = false): Promise<string> {
   if (typeof globalThis.fetch !== "function") {
     return Promise.resolve("");
   }
-  pendingSecret ??= globalThis
+  let abandoned = false;
+  const lookup: Promise<string> = globalThis
     .fetch(DEV_SECRET_PATH)
     .then((res) => {
+      if (abandoned) return null;
       secretRetryable = res.ok || (res.status !== 403 && res.status !== 404);
       if (res.status === 403 || res.status === 404) secretRefused = true;
       return res.ok ? res.json() : null;
     })
     .then((body: { secret?: unknown } | null) => {
+      if (abandoned) return desktopSecret;
       const secret = typeof body?.secret === "string" ? body.secret : "";
       if (secret) {
         desktopSecret = secret;
@@ -284,13 +296,25 @@ export function ensureDesktopSurfaceSecret(refresh = false): Promise<string> {
       return desktopSecret;
     })
     .catch(() => {
-      secretRetryable = true;
+      if (!abandoned) secretRetryable = true;
       return desktopSecret;
     })
     .finally(() => {
-      pendingSecret = null;
+      if (pendingSecret === shared) pendingSecret = null;
     });
-  return pendingSecret;
+  // Away from the desktop app a lookup that never answers is given up: it counts as "no secret", is not remembered, and the next call asks again.
+  const shared: Promise<string> = desktopBridgePresent()
+    ? lookup
+    : new Promise<string>((resolve) => {
+        const timer = setTimeout(() => {
+          abandoned = true;
+          if (pendingSecret === shared) pendingSecret = null;
+          resolve(desktopSecret);
+        }, SECRET_LOOKUP_LIMIT_MS);
+        void lookup.then((value) => { clearTimeout(timer); resolve(value); });
+      });
+  pendingSecret = shared;
+  return shared;
 }
 
 /** Test seam. The renderer never calls this; `live-events.test.ts` does, to
@@ -658,7 +682,7 @@ export function openLiveEvents(
         const position = parseCursor(event.lastEventId);
         const replayed = replayBoundary !== null && (!position || (position.stream === replayBoundary.stream && position.seq <= replayBoundary.seq));
         if (position && replayBoundary && (position.stream !== replayBoundary.stream || position.seq > replayBoundary.seq)) replayBoundary = null;
-        handlers.onFrame(frame, { replayed });
+        handlers.onFrame(frame, { replayed, position });
       }
     };
   };

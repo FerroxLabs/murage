@@ -1,5 +1,5 @@
 {
-  "_about": "Every shipped code line naming a PowerShell program is fingerprinted. Direct launches require the exact user-terminal entry or one of the three reviewed security reads authorized by MAIN POWERSHELL GUARD RULING r2 (2026-11-11). reviewed_security pins each real launch by holder, call and full-source digests, with callsite, reason and citations; these are never names_only. The command-environment probe in engine-env.ts uses execCli, a fixed nonce-tagged script, a pinned NoProfile form, closed stdin, a hidden console, bounded output and bounded cleanup. No command text or environment value is interpolated into that script.",
+  "_about": "Every shipped code line naming a PowerShell program is fingerprinted. Direct launches require the exact user-terminal entry or one of the five reviewed security calls authorized by MAIN POWERSHELL GUARD RULING r2 and r3. reviewed_security pins each real launch by holder, call and full-source digests, with callsite, reason and citations; these are never names_only. The command-environment probe in engine-env.ts uses execCli, a fixed nonce-tagged script, a pinned NoProfile form, closed stdin, a hidden console, bounded output and bounded cleanup. No command text or environment value is interpolated into that script.",
   "shell_dialects": {
     "server/auto-approve.ts": {
       "reason": "A local dialect variable and the shellGlobWords lexer option choose the command text grammar.",
@@ -19,15 +19,16 @@
       "counts": {
         "f4fed2ac0cdad3b2": 2
       }
+    },
+    "server/always-ask.ts": {
+      "reason": "The always-ask command and routine readers type their dialect parameter as shell: \"pwsh\"; a type annotation, it starts nothing.",
+      "counts": {
+        "ab5f10082522b4e5": 1,
+        "0a458b1a1447b044": 1
+      }
     }
   },
   "names_only": {
-    "server/engine-reply-check.ts": {
-      "reason": "fixed owner probe: resolves Windows PowerShell under the server's absolute SystemRoot, never PATH; execCliSync runs a fixed NoProfile command with closed stdin, hidden console, timeout and output bound. The literal owner path is passed only in MURAGE_CHECK_PATH, never command text (engine-check-folder.test.ts). No direct launch is authorized.",
-      "lines": {
-        "13fb1c14573bb7b8": "const executable = environmentProbeProgram(\"powershell.exe\", \"win32\");"
-      }
-    },
     "electron/terminal-launch.mjs": {
       "reason": "label: WINDOWS_FALLBACK_SHELL names the shell the Open terminal fallback window runs, so its tests can compare it with the shell the shown commands are written for; starts nothing",
       "lines": {
@@ -43,14 +44,16 @@
         "44dbaba2e814a529": "if (!value) throw new Unreadable(\"pwsh\", `${text} without a value`);",
         "87f5b759d65e9bb4": "export function alwaysAskCommand(text: string | undefined, cwd?: string, mode: \"command\" |",
         "856694841b5b0975": "function read(text: string, cwd: string | undefined, shell?: \"pwsh\", windowsBash?: string[",
-        "9928c0bbc7789cbc": "export function alwaysAskRoutineCommand(text: string | undefined, cwd?: string, shell?: \"p",
+        "e2ee5a43264e1ba0": "export function alwaysAskRoutineCommand(text: string | undefined, cwd?: string, shell?: \"p",
         "90d273ca2fc0b2b5": "function readWhole(text: string, cwd: string | undefined, shell?: \"pwsh\", windowsBash?: st",
         "53b17291b37d0e87": "function unseenShapeAdmits(text: string, paths: string[], cwd: string | undefined, shell?:",
         "497b7b04b60c1a26": "if (shell === \"pwsh\" || looksLikePowerShell(text) !== null || /^\\s*robocopy(\\.exe)?(?=\\s|$",
         "dc0d467803f91f89": "case \"pwsh\": return walkPwsh(text, ctx, visitor);",
         "781dda1c72235ff0": "const found = shell === \"pwsh\" ? walkPwsh(text, { ...newContext(ownerDeny() ? cwd : cwd || unde",
         "97a775695efa30b6": "const bashShape = shell === \"pwsh\" && (ownerDeny() && options.pwshOwnerBash === true || options.pwshFullBash === true) ? PWSH_BASH_SCRIPT.exec(text)?.[1] : undefined;",
-        "8dfc401ff8a1c466": "if (shell === \"pwsh\" && bashShape === undefined && windowsBash?.length && !pwshBashIsGitBash(\"bash\", options)) return unreadableHit();"
+        "8dfc401ff8a1c466": "if (shell === \"pwsh\" && bashShape === undefined && windowsBash?.length && !pwshBashIsGitBash(\"bash\", options)) return unreadableHit();",
+        "ab5f10082522b4e5": "function alwaysAskCommandRead(text: string, cwd: string | undefined, mode: \"command\" | \"text\", s",
+        "0a458b1a1447b044": "function alwaysAskRoutineRead(text: string, cwd: string | undefined, shell: \"pwsh\" | undefined, "
       }
     },
     "server/auto-approve.ts": {
@@ -66,12 +69,11 @@
         "18937de8359a9c38": "if (dialect === \"pwsh\" && executable.includes(\"/\") && !/\\.(exe|com)$/i.test(executable)) r",
         "203bdd47c0c1c407": "const program = simpleProgram(summary, isPowerShellTool(tool) || call?.commandShell === \"p",
         "7d1492fed80afe89": "const shell = isPowerShellTool(tool) || (commandTool && context?.call?.commandShell === \"p",
-        "f7f4f3d0f1e47544": "const windowsBash = shell === \"pwsh\" && fullAccessOriginOf(context) === \"owner\" && fullAcc",
+        "595056c21e850af5": "const windowsBash = shell === \"pwsh\" && fullAccessCovers(bot, fullAccessOriginOf(context))",
         "cf3fd17ebff44577": "const pinShell = isPowerShellTool(tool) || (isCommandTool(tool) && context?.call?.commandS",
         "b7899b27a0da7d3f": "const cmd = !isCommandTool(tool) && context?.exactCommand === undefined ? \"none\" : isPower",
         "a97a271e3bccca0b": "const dequoted = (pinShell === \"pwsh\" && !windowsBash?.length || !commandGlobText.trim()) ",
         "7a740b380a441e1e": "const reads = (pinShell === \"pwsh\" ? windowsBash ?? [] : [isCommandTool(tool) ? summary : ",
-        "dd418132b926e346": "type OutsideShell = \"pwsh\" | undefined;",
         "55823e68eb2ea605": "const keyGuard = sensitive ?? (destructive ? keyHit() : null) ?? gateHitSpelled([keyText, rawDe",
         "9b7816ba8720d13e": "const shell: 'pwsh' | undefined = isPowerShellTool(tool) || call?.commandShell === \"pwsh\" ? \"pwsh\" : undefined;",
         "273714c54ac9795e": "if (gateParts.some(part => part !== undefined && (fullRead ? part.length > COMMAND_GATE_CHARS : commandReadWork(part, shell === \"pwsh\") > COMMAND_READ_MAX_WORK)",
@@ -80,13 +82,15 @@
         "6ead55cb62cf8284": "const provenCds = options.shell === \"pwsh\" || options.directoryBuiltins === false || !shellAndList(text) ? -1 : provenCdList(text);",
         "6e64e65d24d0733b": "let chain: { targets: string[]; lastAbsolute: boolean; seen: boolean; command: string } | undefined = options.shell !== \"pwsh\" && provenCds >= 0",
         "6ce7eacffa620337": "export function invalidateShellJudgement(prepared: { local: ShellCwdState; rule: string | null; start: ShellStartSet }, text: string, shell?: \"pwsh\"): void {",
-        "b30db4e75ebee9db": "home?: string; cdpath?: string; shell?: \"pwsh\"; fs?: CredentialGlobFs;"
+        "b30db4e75ebee9db": "home?: string; cdpath?: string; shell?: \"pwsh\"; fs?: CredentialGlobFs;",
+        "e6ab4e01feaa30b6": "const posixLine = process.platform !== \"win32\" && !isPowerShellTool(tool) && context?.call?.comm",
+        "12bd31dd3d7a844d": "&& pinShell !== \"pwsh\" && isPrivateRead(fields?.read === true,"
       }
     },
     "server/claude-accounts.ts": {
       "reason": "label: tells the sign-in screen which shell the pasted sign-in command is written for; starts nothing",
       "lines": {
-        "d1ca29f5931e72c8": "return {configDir,managed:!!configDir,isDefault:instanceId===\"claude\",signInCommand:unavai"
+        "d09b1237441c80c9": "return {configDir,managed:!!configDir,isDefault:instanceId===\"claude\",signInCommand:unavailable|"
       }
     },
     "server/contracts.ts": {
@@ -335,6 +339,7 @@
     "server/drivers/pi-wipe-check.generated.mjs": {
       "reason": "Generated in-process wipe checker. Its PowerShell names are command vocabularies, parser modes and diagnostics.",
       "lines": {
+        "9c06ad867d0a564e": "if ((inv.dialect === \"cmd\" || inv.dialect === \"pwsh\") && !windows2 && !unc && path.startsWith(\"/\")) path = path.replaceAll(\"\\\\\", \"/\");",
         "7646516687bf051e": "const read2 = dialect === \"pwsh\" ? text4.replace(/`/g, \"\") : text4;",
         "d00d32e4c306756a": "return (dialect === \"pwsh\" ? PWSH_MENTION : POSIX_MENTION).exec(read2)?.[0] ?? STARTUP_FILES.exec(read2)?.[0];",
         "0e310265f3221ab1": "if (ctx.windowsForeign && (powershellRunner(name) === \"interpreter\" || interpreterKey(name) !== void 0)) throw new Unreadable(\"pwsh\", `${name} reached through a",
@@ -376,6 +381,7 @@
         "f918ec6967e3b0f2": "const match = (state.dialect === \"pwsh\" ? /^(?:\\{([\\w:]+)\\}|([\\w:]+))/ : /^(?:\\{(\\w+)\\}|(\\w+))/).exec(input.slice(i + 1));",
         "8d2d75375cb9a20f": "next.dialect = lang === \"pwsh\" ? \"pwsh\" : lang === \"cmd\" ? \"cmd\" : \"sh\";",
         "8fc715976327d09b": "var escapeOf = (dialect) => dialect === \"pwsh\" ? \"`\" : dialect === \"sh\" ? \"\\\\\" : \"\";",
+        "9defc744dbf46ea1": "const end = words2.indexOf(\"--\"), passes = program === \"cat\" ? st.dialect !== \"cmd\" && words2.every((w, j) => w === \"-\" || j === end || w === \"-u\" && (end < 0 |",
         "6132fd1315bfff60": "return globValue(s, st.dialect === \"sh\" && s.includes(\"\\\\\") ? \"pwsh\" : st.dialect);",
         "34af34752c6b15d9": "const unc = (windows2 || inv.dialect === \"pwsh\" || inv.dialect === \"cmd\") && /^\\/\\/[^/]+\\/[^/]+/.test(candidate);",
         "0d2f11d3d3f0108e": "} else if ((inv.dialect === \"pwsh\" || inv.dialect === \"cmd\") && /^\\\\(?![\\\\/])[^/]*$/.test(path)) path = \"C:\" + path;",
@@ -386,7 +392,6 @@
         "93c707bd9e66cbf5": "lang: \"pwsh\",",
         "15f5da44ec7ecae8": "return host?.kind === \"cmdlet\" && dialect !== \"pwsh\" ? void 0 : host;",
         "83fa8afcc3fee83b": "if (host.style === \"pwsh\") {",
-        "a5ffe1f2ae9abf17": "model = { ...plain2, ...globValue(pattern ?? s, \"pwsh\", literal2), candidates: void 0 };",
         "bcf2af5305d84391": "if (!properties.some((v) => v.k === \"known\" && globRegExp(v.s, \"pwsh\", true).test(\"PSPath\"))) {",
         "23783a2107931e0a": "if (bound.flags.has(\"excludeproperty\") && (bound.values.get(\"excludeproperty\") ?? []).some((v) => v.k === \"known\" && globRegExp(v.s, \"pwsh\", true).test(\"PSPath\"",
         "7eb0449f72cceff5": "if (inv.dialect !== \"pwsh\") return [];",
@@ -402,7 +407,10 @@
         "d44553fdc1b5bf58": "if (st.dialect === \"pwsh\") for (const assignment of c.assigns) {",
         "8126b64fd0d12aa9": "const parsed = globValue(legacy.dir.replace(/[\\\\/]$/, \"\") + \"/\" + legacy.pattern, this.ctx.dialect ?? (this.ctx.lang === \"pwsh\" ? \"pwsh\" : \"sh\"));",
         "d6f9ace38a1e615e": "const dialect = ctx.dialect ?? (ctx.shell === \"pwsh\" || ctx.lang === \"pwsh\" ? \"pwsh\" : /^\\s*(?:[&.]\\s+)?(?:Remove-Item|Move-Item|ri|mi|Set-Location|Push-Locatio",
-        "f84b7bacccb1fdae": "for (const dialect of [pwshMarker.test(text4) && !cmdSwitch.test(text4) ? \"pwsh\" : void 0, cmdMarker.test(text4) || hostEscapedQuote.test(text4) ? \"cmd\" : void "
+        "f84b7bacccb1fdae": "for (const dialect of [pwshMarker.test(text4) && !cmdSwitch.test(text4) ? \"pwsh\" : void 0, cmdMarker.test(text4) || hostEscapedQuote.test(text4) ? \"cmd\" : void ",
+        "05e1420665061f5d": "model = { ...plain2, ...globValue(pattern ?? s, \"pwsh\", literal3), candidates: void 0 };",
+        "aec657e9a153437d": "return wipeBreaker(text4, options) ?? argvDisk(text4) ?? obfuscatedWipe(text4, (decoded, pwsh) =",
+        "38b6c08a840747e0": "const posixRoot = windows2 && inv.dialect !== \"pwsh\" && inv.dialect !== \"cmd\" && /^\\/(?!\\/)/.test(candidate) && canonical !== posixDevice ? canonical : void 0;"
       }
     },
     "server/engine-bash-binding.ts": {
@@ -542,11 +550,14 @@
       }
     },
     "server/wipe/expand.ts": {
-      "reason": "Models PowerShell glob quoting, Windows UNC paths and drive-relative operands for wipe inspection.",
+      "reason": "Models PowerShell pipeline input, glob quoting, Windows UNC paths and drive-relative operands for wipe inspection.",
       "lines": {
+        "e886883be9cfb762": "if((inv.dialect==='cmd'||inv.dialect==='pwsh')&&!windows&&!unc&&path.startsWith('/'))path=path.replaceAll('\\\\','/');",
+        "6355e3d1de78767d": ":st.dialect==='pwsh'&&!words.some((w,j)=>/^-inp/i.test(w)&&(end<0||j<end));",
         "cbab406711eea8a2": "return globValue(s,st.dialect==='sh'&&s.includes('\\\\')?'pwsh':st.dialect);",
         "49721dd6ded10bd1": "const unc=(windows||inv.dialect==='pwsh'||inv.dialect==='cmd')&&/^\\/\\/[^/]+\\/[^/]+/.test(candidate);",
-        "a12d18827c5c7bca": "else if((inv.dialect==='pwsh'||inv.dialect==='cmd')&&/^\\\\(?![\\\\/])[^/]*$/.test(path))path='C:'+path;"
+        "a12d18827c5c7bca": "else if((inv.dialect==='pwsh'||inv.dialect==='cmd')&&/^\\\\(?![\\\\/])[^/]*$/.test(path))path='C:'+path;",
+        "cbace18c71d8d478": "const posixRoot=windows&&inv.dialect!=='pwsh'&&inv.dialect!=='cmd'&&/^\\/(?!\\/)/.test(candidate)&&canonical!==posixDevice?canonical:undefined;"
       }
     },
     "server/wipe/glob.ts": {
@@ -578,7 +589,7 @@
         "6fcde179ebd0ee5e": "argv=c.words.flatMap((w,i)=>expandWords(st.dialect==='pwsh'&&(/^-(?:literalpath|literalp|literal|lit|li|l)$/i.test(c.words[i-1]?.raw??'')||/^-(?:literalpath|lit",
         "7c1559a837c09e69": "if(st.dialect==='pwsh'&&['rd','rmdir'].includes(program)&&argv.some(v=>/^\\/s/i.test(text(v)??'')))child.dialect='cmd';",
         "3b44e5e03847718a": "if(child.dialect==='pwsh')program=aliases[program]??program;",
-        "28525ac4743b6404": "if(output.k==='known')inv.stdout=[output];if(st.dialect==='pwsh')for(const assignment of c.assigns){setVar(st,assignment.name,output,!!st.weak||!!n.cond);if(!st"
+        "f0d6410bc752b13a": "if(output.k==='known'||output.k==='opaque'&&output.why==='stdin-either')inv.stdout=[output];if(st.dialect==='pwsh')for(const assignment of c.assigns){setVar(st,"
       }
     },
     "server/wipe/matrix.fixture.ts": {
@@ -647,12 +658,6 @@
         "16978c6c3b1d870d": "for(const dialect of [pwshMarker.test(text)&&!cmdSwitch.test(text)?'pwsh':undefined,cmdMarker.test(text)||hostEscapedQuote.test(text)?'cmd':undefined] as (Diale"
       }
     },
-    "server/wipe-guard/server.ts": {
-      "reason": "The operation normalizer supplies the dialect of proposed remove text to the wipe evaluator.",
-      "lines": {
-        "631dc802f83ede8e": "cwd: known(r.cwd), dialect: tool.includes('-') ? 'pwsh' : 'sh', platform: ctx.platform, home: ctx.home });"
-      }
-    },
     "server/wipe-proof/adapter.mjs": {
       "reason": "Path to the guard scripts copied into an isolated proof fixture by the packaging verification driver.",
       "lines": {
@@ -694,6 +699,18 @@
         "e6bf8e259fe4927b": "export function shellDirectoryEffects(text: string, child = false, depth = 0, payloads?: string[], shell?: \"pwsh\"): ShellDirectoryEffect[] {",
         "ef05804d33ddaaa8": "if (shell !== \"pwsh\" && char === \"\\\\\" && quote !== \"'\") { escaped = true; continue; }",
         "ac1fd5b8a51dbc7b": "if (shell !== \"pwsh\" && char === \"\\\\\" && quote !== \"'\" && at + 1 < word.length && (!quote || /[$`\"\\\\\\n]/.test(word[at + 1]!))) {"
+      }
+    },
+    "server/no-limits-wipe.ts": {
+      "reason": "Wipe check entry: a PowerShell-decoded command is re-read with the pwsh dialect label; it compares and parses text and starts nothing.",
+      "lines": {
+        "43853cbb26ffb92e": "return wipeBreaker(text, options) ?? argvDisk(text) ?? obfuscatedWipe(text, (decoded, pwsh) => w"
+      }
+    },
+    "server/wipe-guard/server.ts": {
+      "reason": "label: the wipe decision names the pwsh dialect of a hyphenated tool name to parse its arguments; starts nothing. H236 (1.0.26) removed this file's only PowerShell launch: the guard pipe DACL is set by the engine-exclusion addon's securePipe.",
+      "lines": {
+        "631dc802f83ede8e": "cwd: known(r.cwd), dialect: tool.includes('-') ? 'pwsh' : 'sh', platform: ctx.platform, home: ctx.home });"
       }
     }
   },
@@ -738,7 +755,7 @@
       "launches": {
         "cea115c174263717": "run(win32.join(systemRoot, \"System32/WindowsPowerShell/v1.0/powershell.exe\"),\n        [\"-NoProfile\", \"-NonInteractive\", \"-ExecutionPolicy\", \"Bypass\", \"-Command\", \"-\"], { env: { ...env, MURAGE_SIGNAL_DIRS: JSON.stringify(existing) }, timeout: 15000,\n          input: DIRECTORY_SECURITY_SCRIPT })"
       },
-      "source_sha256": "6b9d5bee3c50100fc87b56a5fde10c87861f7b32866ec4b51dd7c4c1563f9c11"
+      "source_sha256": "2a228147b97d9afff83615da84ac19e0cdb8235cc35487b7cadff394b8b55635"
     },
     "server/browser-window-chrome.ts": {
       "reason": "Read-only Registry64 HKLM Chrome policy query: only explicit absent-key output permits preparation; reg.exe combines absence/access errors as exit 1 with localized diagnostics, and the shipped native helper has no registry query. Keep this fixed registry API script, absolute SystemRoot program, bounded hidden runner and fail-closed output validation.",
@@ -750,7 +767,31 @@
       "launches": {
         "47b9127a4de91dec": "run(join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script])"
       },
-      "source_sha256": "3ce2c4e42068e646e5fc00d594b509298cb680dce365897e418bad193b58cf72"
+      "source_sha256": "7258fe32a252120a26154731aaf72260e5d0a58730fbaf30c9b40456fb62d9a3"
+    },
+    "server/engine-reply-check.ts": {
+      "reason": "Fixed Get-Acl owner SID read for the Windows engine check. Uses an absolute system executable and a literal path supplied in the environment. The hidden, bounded child has closed stdin; unreadable or malformed owner evidence fails closed.",
+      "citation": "POWERSHELL GUARD RULING r3 :25847",
+      "callsite": "server/engine-reply-check.ts:111-114 owner -> execCliSync",
+      "lines": {
+        "13fb1c14573bb7b8": "const executable = environmentProbeProgram(\"powershell.exe\", \"win32\");"
+      },
+      "launches": {
+        "907258e25f99ea70": "execCliSync(executable, [\"-NoProfile\", \"-NonInteractive\", \"-Command\", \"(Get-Acl -LiteralPath $env:MURAGE_CHECK_PATH).GetOwner([System.Security.Principal.SecurityIdentifier]).Value\"],\n        withHideInherit({ windowsHide: true, timeout: 20_000, maxBuffer: 1024 * 1024, env: { ...process.env, MURAGE_CHECK_PATH: folder } }))"
+      },
+      "source_sha256": "8a742bcda50fd570de7654e9d45921e2e9b45c10e5bffdb6dd2324d0f45e2e3c"
+    },
+    "server/channels/signal/park-windows-protect.ts": {
+      "reason": "Fixed Set-Acl script, reachable only with the Signal channel on, which 1.0.26 does not ship (H55 g0 null); removal owed before the channel is enabled, MAIN-RULING on :25859.",
+      "citation": "POWERSHELL GUARD RULING r3 :25861",
+      "callsite": "server/channels/signal/park-windows-protect.ts:45 protectBatch -> defaultSecurityRunner or injected runner",
+      "lines": {
+        "4a24d1881cce8893": "const output=run(win32.join(root,'System32','WindowsPowerShell','v1.0','powershell.exe'),['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-Command','-'],{"
+      },
+      "launches": {
+        "43eba8a0fba0ade9": "run(win32.join(root,'System32','WindowsPowerShell','v1.0','powershell.exe'),['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-Command','-'],{\n      input:PROTECT_SCRIPT,env:{...env,MURAGE_SIGNAL_NEW:JSON.stringify(entries),MURAGE_SIGNAL_SID:sid},timeout:remaining,\n    })"
+      },
+      "source_sha256": "022d9e0dbf6d60c6fdc5d9e096d4576d9be15359c652369f5d94af58aa4ed301"
     }
   }
 }

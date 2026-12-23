@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { expect, it, vi } from "vitest";
+import { hostedClaimRefused } from "./host/hosted-generations.ts";
 
 // Exercise the production dispatch prefix with every later dispatch/fence
 // dependency blocked. The comms e2e suites also check the real HTTP response.
@@ -30,8 +31,9 @@ function dispatch(claim: object | null = null) {
   const resolve = vi.fn(() => claim);
   const noteOwnerRequest = vi.fn();
   const handle = runInNewContext(handler, {
-    URL, PORT: 1, ownerClock: { note: vi.fn() },
-    ioBudget: { noteOwnerRequest },
+    URL, PORT: 1, ownerClock: { note: vi.fn() }, hostedClaimRefused,
+    // io-budget.ts beginOwnerWrite answers null for every /api/internal/ route, as here
+    ioBudget: { noteOwnerRequest, beginOwnerWrite: vi.fn(() => null) },
     TURN_RELEASE_VERDICT_PATH: "/api/internal/turn-release/v1/verdict",
     internalCapabilities: { resolve, retiredOwner: blocked },
     chiefProposals: { bindingFor: blocked }, internalResponseBindings: { get: blocked },

@@ -27,13 +27,22 @@ const realDelay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const refused = async () => { throw new Error("connection refused"); };
 const answer = (pid) => async () => ({ ok: true, status: 200, json: async () => ({ app: "murage", pid, launch: launchOf("n7"), static: true }) });
 
+/** Returns once this child's real note is on disk. "beating" comes from the child's own thread, which can print it before the heartbeat
+ * thread has written anything, and the watcher counts its first sight of the note as the step starting. */
+async function firstNote(dir, child) {
+  for (let i = 0; i < 250; i += 1) { if (readBootProgress(dir, { pid: child.pid })) return; await realDelay(20); }
+  throw new Error("the note never appeared");
+}
+
 /** A child that starts the real note and then holds its only thread in one statement (Atomics.wait), as a CREATE INDEX, a log replay or a
- * table drop holds the server thread before listen. Its heartbeat is quick so this test's fake minutes see it move. */
-async function blockedChild(dir) {
+ * table drop holds the server thread before listen. Its heartbeat is quick so this test's fake minutes see it move. `lateNoteMs` says
+ * "beating" that long before the note starts, as a heartbeat thread slow to start on a busy machine does (the shard 38 "ended at 315000"). */
+async function blockedChild(dir, { lateNoteMs = 0 } = {}) {
   const script = join(dir, "child.mjs");
   writeFileSync(script, `import { startBootProgress } from ${JSON.stringify(new URL("../server/boot-progress.ts", import.meta.url).href)};
+if (${lateNoteMs} > 0) { console.log("beating"); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${lateNoteMs}); }
 startBootProgress(process.argv[2], { intervalMs: 20, step: "database.memory" });
-console.log("beating");
+if (${lateNoteMs} === 0) console.log("beating");
 Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
 `);
   const child = spawn(process.execPath, [script, dir], { stdio: ["ignore", "pipe", "inherit"] });
@@ -42,6 +51,7 @@ Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
     child.stdout.on("data", (chunk) => { if (String(chunk).includes("beating")) resolve(); });
   });
   const closed = new Promise((resolve) => child.once("close", resolve));
+  await firstNote(dir, child).catch(async (error) => { child.kill("SIGKILL"); await closed; throw error; });
   return { child, closed, stop: async () => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); await closed; } };
 }
 
@@ -61,6 +71,7 @@ console.log("beating");
     child.stdout.on("data", (chunk) => { if (String(chunk).includes("beating")) resolve(); });
   });
   const closed = new Promise((resolve) => child.once("close", resolve));
+  await firstNote(dir, child).catch(async (error) => { child.kill("SIGKILL"); await closed; throw error; });
   const step = async (name) => {
     child.stdin.write(`${name}\n`);
     for (let i = 0; i < 250; i += 1) { if (readBootProgress(dir, { pid: child.pid })?.step === name) return; await realDelay(20); }
@@ -92,6 +103,16 @@ test("a child alive but held in one step (only its heartbeat rewrites the note) 
     assert.ok(end.at >= LIMIT_MS && end.at <= LIMIT_MS + 10_000, `ended at ${end.at}`);
     // the heartbeat was beating the whole time: the note was this child's and fresh when the wait ended
     assert.equal(readBootProgress(dir, { pid: run.child.pid })?.step, "database.memory");
+  } finally { await run.stop(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a heartbeat whose first note lands after the child says it is beating still gets the recovery window at the 5-minute limit", { timeout: 120_000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "boot-progress-"));
+  const run = await blockedChild(dir, { lateNoteMs: 400 });
+  try {
+    const end = await shellWait({ dir, pid: run.child.pid, readyAt: 6 * MIN });
+    assert.equal(end.outcome, "timeout");
+    assert.ok(end.at >= LIMIT_MS && end.at <= LIMIT_MS + 10_000, `ended at ${end.at}`);
   } finally { await run.stop(); rmSync(dir, { recursive: true, force: true }); }
 });
 

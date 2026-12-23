@@ -37,6 +37,7 @@ test.beforeAll(async () => {
           import React from 'react';
           import { createRoot } from 'react-dom/client';
           import { api } from '/src/state/store.tsx?original';
+          import { setDraftSubject } from '/src/lib/drafts.ts';
           import '/src/styles.css';
           window.dispatched = [];
           const listeners = new Set();
@@ -44,7 +45,9 @@ test.beforeAll(async () => {
           const bot = { id:'bot-a', name:'Fixture bot', color:'blue', modelSelection:{instanceId:'fixture',model:'fixture'}, threadId:'thread-a', tasks:[], description:'', title:'' };
           const at = Date.now() + 3600000;
           const routine = { id:'routine-a', name:'Fixture routine', botId:bot.id, prompt:'Fixture instructions', enabled:true, schedule:{type:'once',at}, durationMinutes:30, runOn:'ember', createdAt:1, updatedAt:1, nextRunAt:at };
-          const state = { config:{ profile:{name:'Fixture name',email:'fixture@example.com'}, composio:{mode:'unavailable',configured:false}, features:{}, browserProfiles:[], rooms:{turnTimeoutMinutes:5} }, bots:[bot], groups:[], routines:[routine], routineRuns:[], webhooks:[], appSettingsSection:'general', instances:[{instanceId:'engine-fixture',driverKind:'claudeAgent',displayName:'Fixture engine',enabled:false,snapshot:{state:'unavailable',reason:'disabled'},models:{default:'',options:[]}}] };
+          const profile = ${JSON.stringify(profile)};
+          const state = { config:{ profile, composio:{mode:'unavailable',configured:false}, features:{}, browserProfiles:[], rooms:{turnTimeoutMinutes:5} }, bots:[bot], groups:[], routines:[routine], routineRuns:[], webhooks:[], appSettingsSection:'general', instances:[{instanceId:'engine-fixture',driverKind:'claudeAgent',displayName:'Fixture engine',enabled:false,snapshot:{state:'unavailable',reason:'disabled'},models:{default:'',options:[]}}] };
+          setDraftSubject(profile.subject);
           async function refreshInstances() {
             const response = await api('/api/instances');
             state.instances = response.instances;
@@ -63,6 +66,9 @@ test.beforeAll(async () => {
           if (which === 'engines-api') state.instances[0].driverKind = 'openai-compat';
           let element;
           if (which === 'engines' || which === 'engines-api') {
+            await import('/src/lib/settings-copy.ts');
+            const { setSettingsMode } = await import('/src/lib/settings-mode.ts');
+            setSettingsMode('advanced');
             const { EnginesSettings } = await import('/src/components/EnginesSettings.tsx');
             element = React.createElement(EnginesSettings);
           } else if (which === 'settings') {
@@ -117,6 +123,9 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => { await server?.close(); if (cache) safeWipeSync(cache); });
 
+// H133 (:26844) keeps an owner's routine suggestion in that owner's draft.
+const profile = { name: "Fixture name", email: "fixture@example.com", subject: "00000000-0000-4000-8000-000000000001" };
+
 async function mount(page: Page, component: string, desktop = false, { claudeAccounts = { accounts: [] } as unknown, lowRisk = false, cloudHome = false } = {}) {
   await page.route("**/api/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
@@ -126,7 +135,7 @@ async function mount(page: Page, component: string, desktop = false, { claudeAcc
     if (path === "/api/claude-accounts") return desktop
       ? route.fulfill({ json: claudeAccounts })
       : route.fulfill({ status: 404, json: { error: "no such route" } });
-    if (path === "/api/config") return route.fulfill({ json: { surface: desktop ? "desktop" : "remote", profile: { name: "Fixture name", email: "fixture@example.com" } } });
+    if (path === "/api/config") return route.fulfill({ json: { surface: desktop ? "desktop" : "remote", profile } });
     // The Me page now also loads the About me card (desktop only).
     if (path === "/api/about-me") return route.fulfill({ json: { text: "", saved: false, chars: 0, maxChars: 4000, suggestion: "" } });
     if (path === "/api/connectors/catalog") return route.fulfill({ json: { cards: [], configured: false, mode: "unavailable" } });
@@ -372,7 +381,8 @@ test("engine enablement requires confirmation, stays pending, then reflects veri
   await expect(page.getByRole("button", { name: "Saving...", exact: true })).toBeDisabled();
   await page.screenshot({ path: testInfo.outputPath("engine-enable-pending.png") });
   release();
-  await expect(page.getByRole("status")).toHaveText("Engine enabled.");
+  await expect(page.getByText("Engine enabled.", { exact: true })).toBeVisible();
+  await expect(page.locator('[data-engine-row="Fixture engine"]')).toHaveAttribute("data-route-state", "ready");
   await expect(page.getByRole("button", { name: "Disable", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Choose location…", exact: true })).toHaveCount(0);
   expect(writes).toBe(1);
@@ -382,11 +392,13 @@ test("engine enablement requires confirmation, stays pending, then reflects veri
 test("engine enablement failure stays actionable without claiming success", async ({ page }, testInfo) => {
   await mount(page, "engines", true);
   await page.route("**/api/instances/engine-fixture", route => route.fulfill({ status: 409, json: { error: "Provider settings are busy. Try again." } }));
+  await page.getByRole("button", { name: /^More engines/ }).click();
   await page.getByRole("button", { name: "Enable", exact: true }).click();
   await page.getByRole("button", { name: "Confirm enable", exact: true }).click();
   await expect(page.getByRole("alert")).toHaveText("Provider settings are busy. Try again.");
   await expect(page.getByRole("button", { name: "Confirm enable", exact: true })).toBeEnabled();
-  await expect(page.getByRole("status")).toHaveCount(0);
+  await expect(page.getByText("Engine enabled.", { exact: true })).toHaveCount(0);
+  await expect(page.locator('[data-engine-row="Fixture engine"]')).not.toHaveAttribute("data-route-state", "ready");
   await page.screenshot({ path: testInfo.outputPath("engine-enable-failed.png") });
 });
 
@@ -396,6 +408,7 @@ test("engine settings stay usable when the Claude account list cannot be read", 
   await mount(page, "engines", true, { claudeAccounts: { error: "Unexpected success body" } });
   await expect(page.getByRole("alert")).toHaveText("Could not read the Claude account list. Use Refresh accounts to try again.");
   await expect(page.getByRole("button", { name: "Refresh accounts", exact: true })).toBeEnabled();
+  await page.getByRole("button", { name: /^More engines/ }).click();
   await page.getByRole("button", { name: "Enable", exact: true }).click();
   await expect(page.getByRole("button", { name: "Confirm enable", exact: true })).toBeEnabled();
   await page.screenshot({ path: testInfo.outputPath("engine-accounts-unreadable.png") });
@@ -449,7 +462,8 @@ test("remote calendar preserves Run now while hiding schedule administration", a
     await sheet.getByRole("button", { name: "Ask Fixture bot to set it up", exact: true }).click();
     await expect(sheet).toHaveCount(0);
     await expect(page.getByPlaceholder("Add title")).toHaveCount(0);
-    await expect.poll(() => page.evaluate((text) => Object.values(localStorage).some((value) => value.includes(text)), words)).toBe(true);
+    const key = `murage-dr2:${profile.subject}:bot:bot-a:thread-a`;
+    await expect.poll(() => page.evaluate(draftKey => JSON.parse(localStorage.getItem(draftKey) ?? "null")?.text, key)).toBe(words);
     expect(writes).toEqual([]);
   }
   // A phone lists routines by day instead of the grid, so it opens one from its row.

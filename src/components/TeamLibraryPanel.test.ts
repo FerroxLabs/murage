@@ -129,7 +129,7 @@ describe("a skill the agent already has", () => {
 
 describe("the agent picker", () => {
   it("carries a second line, because names are not unique", () => {
-    // The live workspace has "Bruce" and "Bruce (Smart Trader)", and two
+    // The live workspace has "Bruce" and "Bruce (Research)", and two
     // agents both called "Seam Audit Probe".
     expect(source).toContain("const detail = bot.title?.trim() || bot.description?.trim() || \"\";");
     expect(source).toMatch(/\{detail && <span[^>]*>\{detail\}<\/span>\}/);

@@ -207,3 +207,19 @@ test("handler: SSE reconnect gets Last-Event-ID injected from the teed stream", 
   await drain((await handler(req("murage-home://h-abc/api/events"))).body);
   assert.equal(calls[3].init.headers.get("last-event-id"), "3");
 });
+
+test("a transport exception reaches the warn sink as a fixed category, never its message (DESIGN-CHANTOKEN-1216 W9)", async () => {
+  const canary = "xoxb-transport-canary-6b1d";
+  const warnings = [];
+  const handler = createCloudHomeHandler({
+    homeId: "h-abc",
+    home: () => ({ homeId: "h-abc", origin: ORIGIN, getAccessToken: () => "TOK" }),
+    netFetch: async () => { throw new TypeError(`fetch failed: {"slack":{"botToken":"${canary}"}}`); },
+    readAsset: async () => null,
+    warn: (message) => warnings.push(message),
+  });
+  const response = await handler(req("murage-home://h-abc/api/config", { method: "PATCH", headers: { "content-type": "application/json" }, body: new Response(JSON.stringify({ slack: { botToken: canary } })).body }));
+  assert.equal(response.status, 502);
+  assert.equal(await response.text(), "cloud home unreachable");
+  assert.deepEqual(warnings, ["proxy fetch failed: unreachable"]);
+});

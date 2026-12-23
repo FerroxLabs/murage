@@ -1,14 +1,15 @@
-import { readFileSync } from "node:fs";
-import { connectedAppTurnUnattended } from "./connected-app-unattended.ts";
+// H23 (LEDGER-1026, Sean 11-12 shopify-parked: "we're not building anything special or custom for it"): Shopify goes
+// through Composio exactly like every other app. SITES.md (q1026-smallfixes) lists the three Shopify-only rules this
+// table drives, one row each, through the real relay (relayConnectedAppCall); S1 on the booted connectors route is shopify-unattended-booted-1026.test.ts:
+//   S1 server/composio.ts: unattended turns were refused Shopify's REST actions (GraphQL only).
+//   S2 server/composio.ts: Shopify's reconnect line was shown once per outage; every other app announces each blocked call.
+//   S3 server/connected-app-health.ts: only Shopify read token wording in a failed answer as a sign-in failure.
+// Each row runs Gmail beside Shopify and asserts the same outcome.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as composio from "./composio.ts";
 import { connectorHealthStore } from "./connected-app-health.ts";
 import type { AppConfig } from "./config.ts";
 
-// Shopify actions that run unattended (routines, scheduled or background turns,
-// delegated work) use the GraphQL actions only; attended chat is unchanged. A
-// Shopify call that fails on an expired or invalid token shows one plain
-// reconnect prompt and is not retried.
 const cfg = {} as AppConfig;
 let calls: any[], reply: any, isError: boolean;
 let mcpStatus: number;
@@ -42,15 +43,6 @@ const textOf = (answer: { bytes: Uint8Array }) => {
 };
 const multi = (...slugs: string[]) => ["COMPOSIO_MULTI_EXECUTE_TOOL", { tools: slugs.map(tool_slug => ({ tool_slug, arguments: {} })) }] as const;
 
-it("an unattended turn is refused a Shopify REST action, with a plain reason, and nothing is sent", async () => {
-  const answer = await dispatch("SHOPIFY_GET_ORDERS", { account: "S1" }, { unattended: true });
-  expect(calls).toHaveLength(0);
-  expect(answer.delivery).toBe("not-sent");
-  const text = textOf(answer);
-  expect(text).toMatch(/Shopify/);
-  expect(text).toMatch(/GraphQL/);
-  expect(text).toMatch(/unattended|routine|scheduled|background/i);
-});
 
 it("an unattended turn may use the Shopify GraphQL actions", async () => {
   await dispatch("SHOPIFY_GRAPH_QL_QUERY", { account: "S1", query: "{ shop { name } }" }, { unattended: true });
@@ -58,20 +50,6 @@ it("an unattended turn may use the Shopify GraphQL actions", async () => {
   expect(calls).toHaveLength(2);
 });
 
-it("an unattended batch with any Shopify REST row is refused whole; an all-GraphQL batch goes through", async () => {
-  const refused = await dispatch(...multi("SHOPIFY_GRAPH_QL_QUERY", "SHOPIFY_GET_ORDERS"), { unattended: true });
-  expect(calls).toHaveLength(0);
-  expect(refused.delivery).toBe("not-sent");
-  await dispatch(...multi("SHOPIFY_GRAPH_QL_QUERY"), { unattended: true });
-  expect(calls).toHaveLength(1);
-});
-
-it("an unattended REST refusal is not a sign-in problem: no reconnect incident, no reconnect callback", async () => {
-  const onReconnect = vi.fn();
-  await dispatch("SHOPIFY_GET_ORDERS", { account: "S1" }, { unattended: true, onReconnect });
-  expect(onReconnect).not.toHaveBeenCalled();
-  expect(composio.appsNeedingReconnect(cfg)).toEqual([]);
-});
 
 it("an attended turn still uses Shopify REST actions", async () => {
   await dispatch("SHOPIFY_GET_ORDERS", { account: "S1" });
@@ -79,35 +57,6 @@ it("an attended turn still uses Shopify REST actions", async () => {
   expect(calls).toHaveLength(2);
 });
 
-it("an unattended turn is not restricted on other toolkits", async () => {
-  await dispatch("GMAIL_FETCH_EMAILS", { account: "G1" }, { unattended: true });
-  expect(calls).toHaveLength(1);
-});
-
-it.each([
-  ["structured 401", { successful: false, status_code: 401, error: "denied" }],
-  ["invalid token text", { successful: false, error: "[API] Invalid API key or access token (unrecognized login or wrong password)" }],
-  ["expired token text", { successful: false, error: "Access token has expired" }],
-])("a Shopify call that fails on %s shows one reconnect prompt and is not retried", async (_name, answer) => {
-  reply = answer; isError = true;
-  const onReconnect = vi.fn();
-  const first = await dispatch("SHOPIFY_GRAPH_QL_QUERY", { account: "S1", query: "{ shop { name } }" }, { onReconnect });
-  expect(textOf(first)).toMatch(/Reconnect Shopify/i);
-  expect(onReconnect).toHaveBeenCalledTimes(1);
-  expect(composio.appsNeedingReconnect(cfg).map(app => app.slug)).toEqual(["shopify"]);
-  const again = await dispatch("SHOPIFY_GRAPH_QL_QUERY", { account: "S1", query: "{ shop { id } }" }, { onReconnect });
-  expect(onReconnect).toHaveBeenCalledTimes(1);
-  expect(calls).toHaveLength(1);
-  expect(again.delivery).toBe("not-sent");
-  expect(textOf(again)).toMatch(/Reconnect Shopify/i);
-});
-
-it("the same expired-token failure on an unattended GraphQL call also becomes the reconnect prompt", async () => {
-  reply = { successful: false, error: "Invalid API key or access token" }; isError = true;
-  const answer = await dispatch("SHOPIFY_GRAPH_QL_QUERY", { account: "S1" }, { unattended: true });
-  expect(textOf(answer)).toMatch(/Reconnect Shopify/i);
-  expect(composio.appsNeedingReconnect(cfg).map(app => app.slug)).toEqual(["shopify"]);
-});
 
 it("a Shopify error that is not about the token stays a plain failure", async () => {
   reply = { successful: false, error: "Throttled: try again later" }; isError = true;
@@ -116,11 +65,6 @@ it("a Shopify error that is not about the token stays a plain failure", async ()
   expect(composio.appsNeedingReconnect(cfg)).toEqual([]);
 });
 
-it("other toolkits do not get the token-wording reading", async () => {
-  reply = { successful: false, error: "Invalid API key or access token" }; isError = true;
-  await dispatch("GMAIL_FETCH_EMAILS", { account: "G1" });
-  expect(composio.appsNeedingReconnect(cfg)).toEqual([]);
-});
 
 it.each([
   ["a nested message that only mentions the token", { error: "Validation failed", data: { message: "Access token expired" } }],
@@ -132,32 +76,83 @@ it.each([
   expect(composio.appsNeedingReconnect(cfg)).toEqual([]);
 });
 
-it("text that is not JSON still counts as a token failure", async () => {
-  reply = "Access token has expired"; isError = true;
-  const result = await dispatch("SHOPIFY_GRAPH_QL_QUERY", { account: "S1" });
-  expect(textOf(result)).toMatch(/Reconnect Shopify/i);
+
+// One fixture per app: the same action shape, the same account, the same failure. Only the toolkit differs.
+const APPS = { shopify: { rest: "SHOPIFY_GET_ORDERS", account: "S1" }, gmail: { rest: "GMAIL_FETCH_EMAILS", account: "G1" } } as const;
+type Slug = keyof typeof APPS;
+
+/** S2: a sign-in failure, then the same app again while it is marked. Returns how often the owner was told. */
+async function reconnectAnnouncements(slug: Slug): Promise<number> {
+  reply = { successful: false, status_code: 401, error: "denied" }; isError = true;
+  const onReconnect = vi.fn();
+  await dispatch(APPS[slug].rest, { account: APPS[slug].account }, { onReconnect });
+  expect(composio.appsNeedingReconnect(cfg).map(app => app.slug), `${slug}: marked after the 401`).toContain(slug);
+  const sent = calls.length;
+  const repeats = [await dispatch(APPS[slug].rest, { account: APPS[slug].account, n: 2 }, { onReconnect }),
+    await dispatch(APPS[slug].rest, { account: APPS[slug].account, n: 3 }, { onReconnect })];
+  // a marked app's repeats are answered here, never sent and never retried (every app alike)
+  expect(calls.length, `${slug}: a blocked repeat was sent`).toBe(sent);
+  expect(repeats.map(answer => answer.delivery), slug).toEqual(["not-sent", "not-sent"]);
+  return onReconnect.mock.calls.length;
+}
+
+/** S3: a failed answer whose only signal is token wording. Returns the apps marked for reconnect. */
+async function markedByTokenWording(slug: Slug, text: unknown): Promise<string[]> {
+  reply = text; isError = true;
+  await dispatch(APPS[slug].rest, { account: APPS[slug].account });
+  return composio.appsNeedingReconnect(cfg).map(app => app.slug);
+}
+
+describe("H23: Shopify has no rule of its own (SITES.md S1-S3)", () => {
+  it("S1 an unattended turn sends a Shopify REST action, as it sends Gmail's", async () => {
+    const shop = await dispatch(APPS.shopify.rest, { account: "S1" }, { unattended: true });
+    const mail = await dispatch(APPS.gmail.rest, { account: "G1" }, { unattended: true });
+    expect(calls).toHaveLength(2);
+    expect(shop.delivery).toBe(mail.delivery);
+  });
+
+  it("S1 an unattended batch with a Shopify REST row is sent whole", async () => {
+    await dispatch(...multi("SHOPIFY_GRAPH_QL_QUERY", "SHOPIFY_GET_ORDERS"), { unattended: true });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("S2 a marked Shopify is announced on every blocked call, the same count as Gmail", async () => {
+    const gmail = await reconnectAnnouncements("gmail");
+    const shopify = await reconnectAnnouncements("shopify");
+    expect(gmail).toBeGreaterThan(1);
+    expect(shopify).toBe(gmail);
+  });
+
+  it.each([
+    ["invalid token text", { successful: false, error: "[API] Invalid API key or access token (unrecognized login or wrong password)" }],
+    ["expired token text", { successful: false, error: "Access token has expired" }],
+    ["plain text that is not JSON", "Access token has expired"],
+  ])("S3 %s marks no app for reconnect, Shopify as Gmail", async (_name, text) => {
+    const gmail = await markedByTokenWording("gmail", text);
+    const shopify = await markedByTokenWording("shopify", text);
+    expect(gmail).toEqual([]);
+    expect(shopify).toEqual(gmail);
+  });
+
+  // S3 batch row (connected-app-health.ts readAppAnswer, per-row read): a multi-execute row that failed with only token wording.
+  it.each([
+    ["invalid token text", "[API] Invalid API key or access token (unrecognized login or wrong password)"],
+    ["expired token text", "Access token has expired"],
+  ])("S3 a batch row with %s marks no app for reconnect, Shopify as Gmail", async (_name, error) => {
+    const marked = async (slug: Slug) => {
+      reply = { successful: true, data: { results: [{ index: 0, tool_slug: APPS[slug].rest, successful: false, error }] } }; isError = false;
+      // a well-formed batch (dispatch() adds a top-level nonce, which makes the call shape unrecognised and skips the per-row read)
+      await composio.relayConnectedAppCall(cfg, payload("COMPOSIO_MULTI_EXECUTE_TOOL", { tools: [{ tool_slug: APPS[slug].rest, account: APPS[slug].account, arguments: { nonce: `b${id + 1}` } }] }),
+        undefined, undefined, { botId: "shopify-fixture" });
+      return composio.appsNeedingReconnect(cfg).map(app => app.slug);
+    };
+    const gmail = await marked("gmail");
+    const shopify = await marked("shopify");
+    expect(gmail).toEqual([]);
+    expect(shopify, "a Shopify batch row read as a sign-in failure").toEqual(gmail);
+  });
 });
 
-// The connectors route, as production runs it (the slice of index.ts that builds the relay options), with the real relay.
-// threadState says what the server knows about the turn's thread.
-async function route(threadState: { unattended?: boolean; liveRoutine?: boolean; routinePeer?: boolean; wake?: boolean }, body: unknown) {
-  const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
-  const start = source.indexOf("        // Actions get an operation identity");
-  const end = source.indexOf("        authorize();", start);
-  const { stripTypeScriptTypes } = await import("node:module");
-  // The callbacks the slice builds only run on the paths this test does not take, except the grant re-check, which has no grants to fail.
-  const js = "const requireActiveInternal = () => {}, store = { bot: () => ({}), appendMessage() {} }, routinesStub = { failThread() {} }, proxyGuard = { assert() {}, refused: () => false }, connectedAppReceipts = { record() {} }, receiptForAnswer = () => ({}), murageLine = (line) => line, assertStoredConnectedAppAccess = () => {}, highlevelConnectionActive = () => false;\n"
-    + stripTypeScriptTypes(source.slice(start, end), { mode: "strip" });
-  const deps = { isUnattended: () => threadState.unattended === true, routines: () => ({ isActiveThread: () => threadState.liveRoutine === true }), routineAuthority: () => threadState.routinePeer === true || threadState.wake === true };
-  let reply: { bytes: Uint8Array; delivery?: string } | undefined;
-  const manager = { routineRunForThread: () => null };
-  await new Function("composio", "cfg", "routines", "req", "internalClaim", "authorize", "CONNECTED_APP_WAIT_HEADER", "body", "internalCapabilities", "serviceNoLimits", "connectedAppUnattended",
-    `return (async () => { ${js} })();`)(
-    { relayConnectedAppCall: async (...args: any[]) => (reply = await (composio.relayConnectedAppCall as any)(...args)) }, cfg, manager,
-    { headers: {} }, { threadId: "peer-thread", botId: "shopify-fixture", generation: "g" }, () => {}, "x-fixture-wait", body, { providerTurnOf: () => "t" }, () => false,
-    (threadId: string) => connectedAppTurnUnattended(deps, threadId));
-  return reply!;
-}
 const shapes = {
   direct: (tool: string) => payload(tool, { account: "S1", nonce: `d${++id}` }),
   useTool: (tool: string) => payload("USE_TOOL", { tool_name: "COMPOSIO_MULTI_EXECUTE_TOOL", tool_input: { tools: [{ tool_slug: tool, account: "S1", arguments: { nonce: `u${++id}` } }] } }),
@@ -169,7 +164,7 @@ describe.each([429, 503])("Shopify GraphQL under a broker HTTP %s hold", status 
   it.each(Object.entries(shapes))("honors Retry-After for %s without reconnecting Shopify or replaying the action", async (_shape, make) => {
     const onReconnect = vi.fn();
     const send = () => composio.relayConnectedAppCall(cfg, make("SHOPIFY_GRAPH_QL_QUERY"), undefined, undefined,
-      { botId: "shopify-fixture", unattended: true, onReconnect });
+      { botId: "shopify-fixture", onReconnect });
     mcpStatus = status;
     await send();
     expect(calls).toHaveLength(1);
@@ -195,27 +190,4 @@ describe.each([429, 503])("Shopify GraphQL under a broker HTTP %s hold", status 
     expect(onReconnect).not.toHaveBeenCalled();
   });
 });
-const unattendedStates = {
-  "an unattended mark": { unattended: true },
-  "a live routine run": { liveRoutine: true },
-  "a routine peer carrying routine authority, unattended false, thread outside a live routine": { routinePeer: true, unattended: false, liveRoutine: false },
-  "a wake of the owner's routine": { wake: true },
-};
-describe.each(Object.entries(unattendedStates))("route dispatch with %s", (_label, state) => {
-  it.each(Object.entries(shapes))("refuses a Shopify REST action sent as %s and sends nothing", async (_shape, make) => {
-    const answer = await route(state, make("SHOPIFY_GET_ORDERS"));
-    expect(calls).toHaveLength(0);
-    expect(answer.delivery).toBe("not-sent");
-    expect(textOf(answer)).toMatch(/GraphQL/);
-  });
-  it("still sends a Shopify GraphQL action", async () => {
-    await route(state, shapes.direct("SHOPIFY_GRAPH_QL_QUERY"));
-    expect(calls).toHaveLength(1);
-  });
-});
-describe("route dispatch on an attended thread", () => {
-  it.each(Object.entries(shapes))("still sends a Shopify REST action sent as %s", async (_shape, make) => {
-    await route({}, make("SHOPIFY_GET_ORDERS"));
-    expect(calls).toHaveLength(1);
-  });
-});
+// S1 on the real connectors route (a booted server, a routine-run turn): server/shopify-unattended-booted-1026.test.ts.

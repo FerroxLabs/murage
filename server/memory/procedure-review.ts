@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { database, transaction } from "../database.ts";
+import { dataVersion } from "./data-version.ts";
 import { readMemoryLearning } from "./learning-policy.ts";
 import { capturedSourceWithheld, derivationAncestryCurrent, LineageAllowance, recordRestsOnWithheldMessage } from "./replay-lineage.ts";
 import { isGepaCallNotStarted } from "../gepa-worker.ts";
@@ -192,7 +193,7 @@ function pendingScan(limit:number,host?:ProcedureReviewHost):string[] {
   if(!result.length&&!wrapped&&start>0){visit(query.all(PENDING,0).filter(row=>Number(row.rowid)<=start));scanCursor=forward;}
   return result;
 }
-function expand(db:DatabaseSync,intent:Intent,host:ProcedureReviewHost) {
+function prepareExpansion(db:DatabaseSync,intent:Intent,host:ProcedureReviewHost):(db:DatabaseSync)=>void {
   const trigger=intent.trigger!,evidence=[...intent.evidence];
   if(trigger.threadId&&trigger.turnId){
     const rows=db.prepare("SELECT id,revision FROM memory_sources WHERE thread_id=? AND turn_id=? AND state='active' AND kind!='turn' ORDER BY id LIMIT 65").all(trigger.threadId,trigger.turnId);
@@ -207,26 +208,31 @@ function expand(db:DatabaseSync,intent:Intent,host:ProcedureReviewHost) {
   const canonical=unique(evidence);if(canonical.length>MAX_EVIDENCE)throw Error("PROCEDURE_EVIDENCE_LIMIT");hydrate(db,canonical,intent.scopeId,host);
   const targets=[...new Map(host.resolveTargets({...trigger,evidence:canonical}).map(target=>[procedureTargetDigest(target),target])).entries()]
     .sort(([a],[b])=>a.localeCompare(b)).map(([,target])=>target);
-  if(!targets.length){save(db,{...intent,status:"complete",reason:"no-applicable-procedure"});return;}
+  if(!targets.length)return db=>save(db,{...intent,status:"complete",reason:"no-applicable-procedure"});
   const targetSetDigest=hash(targets),cursor=intent.targetCursor??0;
   if(intent.targetSetDigest&&intent.targetSetDigest!==targetSetDigest)throw Error("PROCEDURE_TARGET_SET_CHANGED");
   if(!Number.isSafeInteger(cursor)||cursor<0||cursor>targets.length)throw Error("PROCEDURE_TARGET_CURSOR_INVALID");
-  for(const target of targets.slice(cursor,cursor+16)){
+  const batch=targets.slice(cursor,cursor+16);
+  for(const target of batch){
     if(!target.scopeId||!target.ownerId||!target.artifactId||!target.baseRevision||!target.bundleId||!target.threadId||!host.isTargetCurrent(target))throw Error("PROCEDURE_TARGET_STALE");
     // Normalize the work audience without changing the original trigger scope.
     // Every original handle needs fresh authorization for this target audience.
     hydrate(db,canonical,target.scopeId,host);
-    // Coalesce only unclaimed work. A claimed evaluation snapshot never changes.
-    // Explicit owner edits cannot coalesce with automatic learning evidence.
-    const artifact=hash([target.scopeId,target.kind,target.ownerId,target.artifactId,target.baseRevision,...(trigger.ownerAuthorized?["owner-authorized"]:[])]);
-    const id=`procedure-review:${artifact}:${hash(canonical)}`;if(read(db,id))continue;
-    const pending=db.prepare("SELECT intent FROM memory_scope_bindings WHERE subject_type='system' AND subject_id=? AND id LIKE ? ORDER BY rowid LIMIT 16").all(PENDING,`procedure-review:${artifact}:%`)
-      .map(row=>JSON.parse(String(row.intent)) as Intent).find(row=>!row.ownerAuthorized&&!row.snapshot&&["pending","deferred"].includes(row.status)&&row.policyRevision===intent.policyRevision&&row.deletionEpoch===intent.deletionEpoch&&row.learningRevision===intent.learningRevision&&unique([...row.evidence,...canonical]).length<=MAX_EVIDENCE);
-    if(pending){save(db,{...pending,evidence:unique([...pending.evidence,...canonical]),status:"pending",retryAfter:undefined});continue;}
-    save(db,{schema:1,id,scopeId:target.scopeId,target:structuredClone(target),...(trigger.ownerAuthorized?{ownerAuthorized:true as const}:{}),evidence:canonical,status:"pending",policyRevision:intent.policyRevision,deletionEpoch:intent.deletionEpoch,learningRevision:intent.learningRevision});
   }
-  const targetCursor=Math.min(cursor+16,targets.length);
-  save(db,{...intent,evidence:canonical,targetCursor,targetSetDigest,status:targetCursor===targets.length?"complete":"pending"});
+  return db=>{
+    for(const target of batch){
+      // Coalesce only unclaimed work. A claimed evaluation snapshot never changes.
+      // Explicit owner edits cannot coalesce with automatic learning evidence.
+      const artifact=hash([target.scopeId,target.kind,target.ownerId,target.artifactId,target.baseRevision,...(trigger.ownerAuthorized?["owner-authorized"]:[])]);
+      const id=`procedure-review:${artifact}:${hash(canonical)}`;if(read(db,id))continue;
+      const pending=db.prepare("SELECT intent FROM memory_scope_bindings WHERE subject_type='system' AND subject_id=? AND id LIKE ? ORDER BY rowid LIMIT 16").all(PENDING,`procedure-review:${artifact}:%`)
+        .map(row=>JSON.parse(String(row.intent)) as Intent).find(row=>!row.ownerAuthorized&&!row.snapshot&&["pending","deferred"].includes(row.status)&&row.policyRevision===intent.policyRevision&&row.deletionEpoch===intent.deletionEpoch&&row.learningRevision===intent.learningRevision&&unique([...row.evidence,...canonical]).length<=MAX_EVIDENCE);
+      if(pending){save(db,{...pending,evidence:unique([...pending.evidence,...canonical]),status:"pending",retryAfter:undefined});continue;}
+      save(db,{schema:1,id,scopeId:target.scopeId,target:structuredClone(target),...(trigger.ownerAuthorized?{ownerAuthorized:true as const}:{}),evidence:canonical,status:"pending",policyRevision:intent.policyRevision,deletionEpoch:intent.deletionEpoch,learningRevision:intent.learningRevision});
+    }
+    const targetCursor=cursor+batch.length;
+    save(db,{...intent,evidence:canonical,targetCursor,targetSetDigest,status:targetCursor===targets.length?"complete":"pending"});
+  };
 }
 async function evaluateBounded(host:ProcedureReviewHost,snapshot:ProcedureReviewSnapshot,signal:AbortSignal) {
   const controller=new AbortController();
@@ -250,45 +256,68 @@ function procedureLearningDecision(db:DatabaseSync,snapshot:ProcedureReviewSnaps
   if(decision.decision!=="auto")throw Error(decision.reason);
  }
 }
-export async function processProcedureReview(id:string,host:ProcedureReviewHost,signal:AbortSignal) {
-  const claim=transaction(db=>{
-    let intent=read(db,id);if(!intent||["complete","cancelled"].includes(intent.status))return undefined;
-    if(intent.status==="running"&&(intent.expiresAt??0)>Date.now())return undefined;
-    if(intent.snapshot&&intent.receipt&&host.wasPublished?.(intent.snapshot,intent.receipt)){save(db,{...intent,status:"complete",reason:"accepted"});return undefined;}
-    // Before hydration, not after it. Two exemptions, both load-bearing:
-    // an evaluated review still holds its receipt and must be allowed through
-    // to PUBLISH, and a TRIGGER is discovery rather than evaluation — it is
-    // what expands into the review rows in the first place, and gating it
-    // left the queue empty instead of parked (B34 Q14 caught exactly that).
-    // The rows a trigger creates carry no trigger of their own, so they meet
-    // this gate on their next visit and come to rest here.
-    if(!intent.receipt&&!intent.trigger){
-      const open=host.evaluatorAvailable?.();
-      if(open&&!open.ready){save(db,{...intent,status:"deferred",reason:open.reason,retryAfter:Date.now()+60000});return undefined;}
-    }
-    // Unstarted work can be reauthorized against current grants. Evaluated
-    // snapshots keep their original fences and can never inherit a new grant.
-    if(!intent.snapshot&&!intent.receipt){
-      try{hydrate(db,intent.evidence,intent.scopeId,host);if(intent.target&&!host.isTargetCurrent(intent.target))throw Error("PROCEDURE_TARGET_STALE");}
-      catch(error){save(db,{...intent,status:"cancelled",reason:error instanceof Error?error.message:"PROCEDURE_REVIEW_REVOKED"});return undefined;}
-      intent={...intent,...versions(db)};save(db,intent);
-    }
-    try{assertCurrent(db,intent,host);}catch(error){const reason=error instanceof Error?error.message:"PROCEDURE_REVIEW_REVOKED";save(db,{...intent,status:reason==="PROCEDURE_REVIEW_PAUSED"?"deferred":"cancelled",reason,retryAfter:Date.now()+60000});return undefined;}
-    if(signal.aborted)return undefined;
-    if(intent.trigger){
-      try{const triggerIntent=intent;transaction(inner=>expand(inner,triggerIntent,host));}
-      catch(error){const reason=error instanceof Error?error.message:"PROCEDURE_TARGET_UNAVAILABLE",attempts=(intent.attempts??0)+1;save(db,{...intent,status:"deferred",attempts,reason,retryAfter:attempts>=3||reason.endsWith("_LIMIT")?null:Date.now()+60000});}
-      return undefined;
-    }
-    if(!host.evaluate&&!intent.receipt||!host.publish){save(db,{...intent,status:"deferred",reason:"procedure-evaluator-unavailable",retryAfter:Date.now()+60000});return undefined;}
-    const evidence=hydrate(db,intent.evidence,intent.scopeId,host);
-    const snapshot=intent.snapshot??{requestId:id,scopeId:intent.scopeId,target:intent.target!,evidenceDigest:hash(evidence),policyRevision:intent.policyRevision,deletionEpoch:intent.deletionEpoch,learningRevision:intent.learningRevision,evidence,outcomeBasis:"source-reported" as const};
-    try{procedureLearningDecision(db,snapshot,intent.ownerAuthorized);}catch(error){save(db,{...intent,status:"deferred",reason:error instanceof Error?error.message:"needs-owner-approval",retryAfter:null});return undefined;}
-    if(!host.canPublish(snapshot)){save(db,{...intent,status:"deferred",reason:"scope-widening-unavailable",retryAfter:Date.now()+60000});return undefined;}
-    const readiness=host.evaluationReadiness?.(snapshot);
-    if(readiness&&!readiness.ready){save(db,{...intent,status:"deferred",reason:readiness.reason,retryAfter:Date.now()+60000});return undefined;}
-    const next={...intent,status:"running" as const,generation:randomUUID(),expiresAt:Date.now()+LEASE_MS,snapshot};save(db,next);return next;
+function claimProcedureReview(id:string,host:ProcedureReviewHost,signal:AbortSignal) {
+  const db=database(),version=dataVersion(db);
+  // Authorize synchronously before taking the writer lock so committed audience answers can be reused.
+  // If another handle committed while we read, leave the queue untouched for the next poll.
+  const write = <T>(apply: (db: DatabaseSync) => T) => transaction(locked => {
+    if (locked === db && version !== undefined && dataVersion(locked) === version) return apply(locked);
   });
+  const persist=<T extends Intent>(intent:T)=>write(db=>{save(db,intent);return intent;});
+  const initial=read(db,id);
+  if(!initial||["complete","cancelled"].includes(initial.status))return undefined;
+  let intent=initial;
+  if(intent.status==="running"&&(intent.expiresAt??0)>Date.now())return undefined;
+  if(initial.snapshot&&initial.receipt&&host.wasPublished){
+    const {snapshot,receipt}=initial;
+    const recovered=write(db=>{
+      if(!host.wasPublished!(snapshot,receipt))return false;
+      save(db,{...initial,status:"complete",reason:"accepted"});return true;
+    });
+    if(recovered!==false)return undefined;
+  }
+  // Before hydration, not after it. Two exemptions, both load-bearing:
+  // an evaluated review still holds its receipt and must be allowed through
+  // to PUBLISH, and a TRIGGER is discovery rather than evaluation — it is
+  // what expands into the review rows in the first place, and gating it
+  // left the queue empty instead of parked (B34 Q14 caught exactly that).
+  // The rows a trigger creates carry no trigger of their own, so they meet
+  // this gate on their next visit and come to rest here.
+  if(!intent.receipt&&!intent.trigger){
+    const open=host.evaluatorAvailable?.();
+    if(open&&!open.ready){persist({...intent,status:"deferred",reason:open.reason,retryAfter:Date.now()+60000});return undefined;}
+  }
+  // Unstarted work can be reauthorized against current grants. Evaluated
+  // snapshots keep their original fences and can never inherit a new grant.
+  if(!intent.snapshot&&!intent.receipt){
+    try{hydrate(db,intent.evidence,intent.scopeId,host);if(intent.target&&!host.isTargetCurrent(intent.target))throw Error("PROCEDURE_TARGET_STALE");}
+    catch(error){persist({...intent,status:"cancelled",reason:error instanceof Error?error.message:"PROCEDURE_REVIEW_REVOKED"});return undefined;}
+    intent={...intent,...versions(db)};
+  }
+  try{assertCurrent(db,intent,host);}catch(error){const reason=error instanceof Error?error.message:"PROCEDURE_REVIEW_REVOKED";persist({...intent,status:reason==="PROCEDURE_REVIEW_PAUSED"?"deferred":"cancelled",reason,retryAfter:Date.now()+60000});return undefined;}
+  if(signal.aborted){if(intent!==initial)persist(intent);return undefined;}
+  if(intent.trigger){
+    const deferred=(error:unknown):Intent=>{
+      const reason=error instanceof Error?error.message:"PROCEDURE_TARGET_UNAVAILABLE",attempts=(intent.attempts??0)+1;
+      return {...intent,status:"deferred",attempts,reason,retryAfter:attempts>=3||reason.endsWith("_LIMIT")?null:Date.now()+60000};
+    };
+    let apply:ReturnType<typeof prepareExpansion>;
+    try{apply=prepareExpansion(db,intent,host);}catch(error){persist(deferred(error));return undefined;}
+    write(db=>{try{transaction(apply);}catch(error){save(db,deferred(error));}});
+    return undefined;
+  }
+  if(!host.evaluate&&!intent.receipt||!host.publish){persist({...intent,status:"deferred",reason:"procedure-evaluator-unavailable",retryAfter:Date.now()+60000});return undefined;}
+  const evidence=hydrate(db,intent.evidence,intent.scopeId,host);
+  const snapshot=intent.snapshot??{requestId:id,scopeId:intent.scopeId,target:intent.target!,evidenceDigest:hash(evidence),policyRevision:intent.policyRevision,deletionEpoch:intent.deletionEpoch,learningRevision:intent.learningRevision,evidence,outcomeBasis:"source-reported" as const};
+  try{procedureLearningDecision(db,snapshot,intent.ownerAuthorized);}catch(error){persist({...intent,status:"deferred",reason:error instanceof Error?error.message:"needs-owner-approval",retryAfter:null});return undefined;}
+  if(!host.canPublish(snapshot)){persist({...intent,status:"deferred",reason:"scope-widening-unavailable",retryAfter:Date.now()+60000});return undefined;}
+  const readiness=host.evaluationReadiness?.(snapshot);
+  if(readiness&&!readiness.ready){persist({...intent,status:"deferred",reason:readiness.reason,retryAfter:Date.now()+60000});return undefined;}
+  const next={...intent,status:"running" as const,generation:randomUUID(),expiresAt:Date.now()+LEASE_MS,snapshot};
+  return persist(next);
+}
+export async function processProcedureReview(id:string,host:ProcedureReviewHost,signal:AbortSignal) {
+  const claim=claimProcedureReview(id,host,signal);
   if(!claim)return {status:"settled" as const};
   try{
     const snapshot=claim.snapshot!;
@@ -300,7 +329,7 @@ export async function processProcedureReview(id:string,host:ProcedureReviewHost,
     const publication=transaction(db=>{
       const saved=current();
       // The one memory gate, before anything can be published: a hold (or a pass still going over earlier memory) puts this off without spending an attempt.
-      if(receipt.decision==="accepted"&&memoryGate(db,"publish-procedure")!=="ok"){save(db,{...saved,status:"deferred",reason:"memory-held",retryAfter:Date.now()+60000});return undefined;}
+      if(receipt.decision==="accepted"&&memoryGate(db,"automatic-publish")!=="ok"){save(db,{...saved,status:"deferred",reason:"memory-held",retryAfter:Date.now()+60000});return undefined;}
       procedureLearningDecision(db,snapshot,saved.ownerAuthorized);
       if(receipt.decision==="accepted"){
         const landing=host.landing?.(structuredClone(snapshot),structuredClone(receipt))??{mode:"auto" as const,beforeSha256:"",label:""};
@@ -310,7 +339,7 @@ export async function processProcedureReview(id:string,host:ProcedureReviewHost,
         if(!change){
           // nothing to record (no ledger row): the publication is still the LAST statement, so a throw rolls the rows back
           save(db,{...saved,status:"complete",receipt,reason:receipt.decision});
-          if(memoryGate(db,"publish-procedure")!=="ok")throw Object.assign(Error("MEMORY_HELD"),{memoryHeld:true});
+          if(memoryGate(db,"automatic-publish")!=="ok")throw Object.assign(Error("MEMORY_HELD"),{memoryHeld:true});
           recordProcedureLineage(db,snapshot);
           host.publish!(structuredClone(snapshot),structuredClone(receipt));
           return undefined;
@@ -325,7 +354,7 @@ export async function processProcedureReview(id:string,host:ProcedureReviewHost,
       // is settled from what the text is now before the error leaves; a crash is settled by the boot and idle sweeps.
       let thrown:unknown;
       try{
-        if(memoryGate(database(),"publish-procedure")!=="ok")throw Object.assign(Error("MEMORY_HELD"),{memoryHeld:true});
+        if(memoryGate(database(),"automatic-publish")!=="ok")throw Object.assign(Error("MEMORY_HELD"),{memoryHeld:true});
         host.publish!(structuredClone(snapshot),structuredClone(receipt));
         const landed=host.appliedChange?.(snapshot,receipt,publication.landing);
         transaction(db=>{

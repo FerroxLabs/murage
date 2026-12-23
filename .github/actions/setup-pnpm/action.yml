@@ -1,0 +1,32 @@
+name: Setup pnpm
+description: Install the pnpm named by package.json packageManager through corepack, pinned to its sha512.
+# pnpm/action-setup installs a pnpm 11 bootstrap and then self-updates to packageManager,
+# fetching the registry signature a second time with no retry; one dropped connection ended
+# macOS Vitest shard 8/10 before it ran (ERR_PNPM_PNPM_ENGINE_IDENTITY_UNVERIFIABLE). Corepack
+# downloads packageManager once and refuses any bytes whose sha512 differs from package.json.
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      with:
+        node-version: 24
+    - name: Enable pnpm through corepack
+      shell: bash
+      run: |
+        set -euo pipefail
+        expected=$(node -p 'const pm = require("./package.json").packageManager; /^pnpm@\d+\.\d+\.\d+\+sha512\.[0-9a-f]{128}$/.test(pm) ? pm.slice(5).split("+")[0] : ""')
+        test -n "$expected" || { echo "package.json packageManager must be pnpm@<version>+sha512.<hex>" >&2; exit 1; }
+        bin="$RUNNER_TEMP/corepack-bin"
+        mkdir -p "$bin"
+        corepack enable --install-directory "$bin" pnpm
+        echo "$bin" >> "$GITHUB_PATH"
+        echo "COREPACK_ENABLE_DOWNLOAD_PROMPT=0" >> "$GITHUB_ENV"
+        export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+        # A dropped connection is retried; a sha512 mismatch fails every attempt the same way.
+        for attempt in 1 2 3; do
+          if actual=$("$bin/pnpm" --version); then break; fi
+          test "$attempt" -lt 3 || exit 1
+          sleep $((attempt * 5))
+        done
+        test "$actual" = "$expected" || { echo "pnpm $actual answered, packageManager pins $expected" >&2; exit 1; }
+        echo "pnpm $actual from corepack, sha512 pinned by packageManager"

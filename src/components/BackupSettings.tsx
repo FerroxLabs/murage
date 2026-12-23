@@ -272,12 +272,13 @@ function ScheduleMessages({s,area,attention=[]}:{s:ScheduleController;area:Sched
 }
 /** Status, lock and failure lines for the schedule, shown on whichever of
  * the setup or schedule card is visible so they are never folded away. */
-function ScheduleState({s,attention}:{s:ScheduleController;attention:readonly string[]}) {
+function ScheduleState({s,attention,pageMode}:{s:ScheduleController;attention:readonly string[];pageMode?:SettingsMode}) {
   const {status,bridge,unavailable,stale,closedStale}=s;
   const local=s.area==="schedule"?s.error:null;
   const notice=scheduleCardNotice(local,status?.error,attention,status?.refs?.destinationLabel);
+  const compactOff=pageMode==="simple"&&status?.supported&&status.refs&&!status.enabled&&!status.pending&&status.phase==="idle";
   return <>
-    <p role="status" className="text-[13px] font-medium text-ink">{status?`Daily backups are ${status.enabled?"on":"off"}. ${schedulePhase(status.phase)}`:bridge?"Checking schedule status…":"Scheduling unavailable in this window"}</p>
+    <p role="status" className="text-[13px] font-medium text-ink">{status?<>{!compactOff&&`Daily backups are ${status.enabled?"on":"off"}. `}{schedulePhase(status.phase)}</>:bridge?"Checking schedule status…":"Scheduling unavailable in this window"}</p>
     {unavailable&&(!bridge||status)&&!status?.unavailable&&<p className="text-[13px] text-ink-secondary">Scheduled backups work in the Murage desktop app.</p>}
     {status?.pending&&<p role="status" className="text-[13px] text-ink-secondary">Backup work is pending. Settings are locked; status updates automatically.</p>}
     {stale&&<p role="alert" className="text-[13px] text-warning">Status refresh failed. The last confirmed state is shown; changes are locked. Refresh schedule status to try again.</p>}
@@ -357,7 +358,7 @@ export function ScheduleSetup({s,onSetLimits,attention=[],pageMode}:{s:ScheduleC
   return <section aria-labelledby="backup-setup-title" className={card}>
     <h3 id="backup-setup-title" className="text-[15px] font-medium text-ink">Set up backups</h3>
     <p className="text-[13px] text-ink-secondary">{piped?"Save a private copy of your chats, files and settings every day.":"Murage can save an encrypted copy of your settings, conversations, files and message history every day."}</p>
-    <ScheduleState s={s} attention={attention}/>
+    <ScheduleState s={s} attention={attention} pageMode={pageMode}/>
     {status?.supported&&<>
       <RecoveryKeyCloudNotice s={s}/><RecoveryKeyKeepsafe s={s} pageMode={pageMode}/>
       {!status.refs&&<div className="min-w-0 space-y-3">
@@ -546,7 +547,7 @@ export function BackupHeadline({summary,s,pageMode}:{summary:BackupSummary;s:Sch
         {s.status?.supported&&s.status.refs&&<Switch data-setting-control="backups-heading" aria-label="Backups on" checked={Boolean(s.status.enabled)} disabled={s.locked} onClick={s.toggleBackups} className={switchFocus}/>}
       </div>
     </div>
-    {s.status?.supported&&s.status.refs&&!s.status.enabled&&<p data-backup-consent className="text-[12px] text-ink-secondary">Murage briefly restarts when idle to take the daily backup.</p>}
+    {s.status?.supported&&s.status.refs&&!s.status.enabled&&(pageMode!=="simple"||pending||s.status.phase!=="idle")&&<p data-backup-consent className="text-[12px] text-ink-secondary">Murage briefly restarts when idle to take the daily backup.</p>}
     {s.confirmRun&&<p className="text-[13px] text-ink">Murage will close and reopen this window to take the backup.</p>}
     {s.status?.supported&&s.status.enabled&&!piped&&<p className="text-[12px] text-ink-secondary">To be sure a restore works, try one from Restore.</p>}
     {pending&&<p role="status" className="text-[13px] text-ink-secondary">Taking a backup. This page updates when it has been checked.</p>}

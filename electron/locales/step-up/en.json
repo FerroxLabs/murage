@@ -43,6 +43,8 @@
   "label.projectWorkRoots": "Choose the folders a project can work in",
   "label.projectWorkProfile": "Change a project's work profile",
   "label.projectSettings": "Change a project's settings",
+  "label.projectDuplicate": "Duplicate a project as a template",
+  "label.projectExport": "Export a project's chats and memory to a folder",
   "label.roomShareAnswer": "Share or keep private what a bot found in its other chats",
   "label.roomShareAsk": "Ask a bot to look in its other chats for this room",
   "label.groupChange": "Change a team or group",
@@ -130,5 +132,17 @@
   "prepare.voiceFinishingDetail": "Try again in about {minutes} min. Your chats and memories are as they were.",
   "prepare.quit": "Quit",
   "label.claudeCodeImport": "Import skills and tool servers from Claude Code",
-  "label.restoreBackup": "Restore from an existing backup"
+  "label.restoreBackup": "Restore from an existing backup",
+  "label.projectLimit": "Keep or remove this project’s limit",
+  "label.projectUpdateApproval": "Choose whether bots can change files in the project folder without asking",
+  "label.projectMoveThread": "Move a conversation to another project",
+  "label.retryApprovalDelivery": "Send your saved approval answer again",
+  "label.backupRun": "Start a backup now",
+  "label.backupBeforeUpdate": "Back up before updating Murage",
+  "label.backupStop": "Stop the running backup",
+  "label.automaticNotice": "Confirm your choice about Automatic mode",
+  "label.connectorRecovery": "Try to restore access to your connected apps",
+  "label.continueChat": "Continue this conversation in a new chat",
+  "label.chiefTransfer": "Hand over the Chief role and its connected channels",
+  "label.dismissContinuation": "Dismiss a paused step that can’t continue"
 }

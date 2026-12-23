@@ -44,7 +44,7 @@ describe('G-WEB review regressions', () => {
     const source = '# Intro\nSource context\n\n# Keep\n- [Keep](https://a.test/keep)\n\n# Tail\nGuarantee fine print checkout';
     const ctx = { documents: new WebDocuments(), currentUrl: 'https://a.test', activeHtml: async () => '', authorize: () => true, admitUrl: async () => {}, fetch: vi.fn(async () => new Response(source, { headers: { 'content-type': 'text/markdown' } })) as typeof fetch };
     const view = await readWithBrowserAuthority({ llms, filter: 'Keep' }, ctx);
-    expect(view.structuredContent.source_handle).toMatch(/^w-/);
+    expect(view.structuredContent.source_handle).toEqual(expect.stringMatching(/^w-/));
     const full = await readWithBrowserAuthority({ handle: view.structuredContent.source_handle }, ctx);
     expect(full.structuredContent.content).toBe(source);
   });

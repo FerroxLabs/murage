@@ -24,7 +24,7 @@ import { OWNER_FIRST_MAX_DEFER_MS } from "./owner-first.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { sessionBoundAcpPermissionEnvironment } from "./testing/acp-permission-fixture.ts";
 import { fixtureDisplayApi } from "./testing/display-fixture.ts";
-import { freePortBlock } from "./testing/ports.ts";
+import { bootOnOwnPorts } from "./testing/own-ports.ts";
 import { fakeEngineImportArgs, powerBlockTestEnv } from "./testing/power-block-test.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
@@ -139,8 +139,6 @@ async function makePermissionBot(patch: Record<string, unknown>) {
 
 posixOnly("authorization decisions are logged", () => {
   beforeAll(async () => {
-    const port = await freePortBlock([0, 1]);
-    base = `http://127.0.0.1:${port}`;
     chmodSync(FAKE_CLI, 0o755);
     home = mkdtempSync(join(tmpdir(), "murage-decisions-e2e-"));
     mkdirSync(join(home, ".murage"), { recursive: true });
@@ -163,34 +161,28 @@ posixOnly("authorization decisions are logged", () => {
         },
       }),
     );
-    child = spawn(process.execPath, [...fakeEngineImportArgs(), join(SERVER_DIR, "index.ts")], {
-      windowsHide: true,
-      cwd: join(SERVER_DIR, ".."),
-      env: { ...powerBlockTestEnv(),
-        ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
-        ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
-        HOME: home,
-        USERPROFILE: home,
-        NODE_ENV: "test",
-        MURAGE_ENGINE_EXCLUSION_PATH: process.env.MURAGE_ENGINE_EXCLUSION_PATH,
-        MURAGE_PORT: String(port),
-        MURAGE_WEBHOOK_PORT: String(port + 1),
-        MURAGE_ALLOW_DEV_DESKTOP_SECRET: "1",
-      },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    child.stdout!.on("data", (c) => (stdout += c)); // the owner-first deferral lines go here
-    child.stderr!.on("data", (c) => (stderr += c));
-    const deadline = Date.now() + 20_000;
-    for (;;) {
-      try {
-        if ((await fetch(`${base}/api/health`)).ok) break;
-      } catch {
-        /* not up yet */
-      }
-      if (Date.now() > deadline) throw new Error(`server never came up. stderr:\n${stderr}`);
-      await new Promise((r) => setTimeout(r, 150));
-    }
+    const port = (await bootOnOwnPorts((port) => {
+      child = spawn(process.execPath, [...fakeEngineImportArgs(), join(SERVER_DIR, "index.ts")], {
+        windowsHide: true,
+        cwd: join(SERVER_DIR, ".."),
+        env: { ...powerBlockTestEnv(),
+          ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
+          ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
+          HOME: home,
+          USERPROFILE: home,
+          NODE_ENV: "test",
+          MURAGE_ENGINE_EXCLUSION_PATH: process.env.MURAGE_ENGINE_EXCLUSION_PATH,
+          MURAGE_PORT: String(port),
+          MURAGE_WEBHOOK_PORT: String(port + 1),
+          MURAGE_ALLOW_DEV_DESKTOP_SECRET: "1",
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      child.stdout!.on("data", (c) => (stdout += c)); // the owner-first deferral lines go here
+      child.stderr!.on("data", (c) => (stderr += c));
+      return child;
+    }, { waitMs: 20_000 }).catch((error) => { throw new Error(`${error.message}. stderr:\n${stderr}`); })).port;
+    base = `http://127.0.0.1:${port}`;
     const proof = await api("GET", "/api/desktop-secret");
     expect(proof.status).toBe(200);
     expect(proof.body.secret).toMatch(/^[a-f0-9]{64}$/);

@@ -13,7 +13,7 @@ import { launchVerificationServer, type VerificationServer } from "../scripts/co
 const posixOnly = describe.skipIf(process.platform === "win32");
 const DOOR = "c".repeat(64);
 const DEVICE = "22222222-2222-4222-8222-222222222222";
-const ask = { "x-test-bare-loopback": "1", "x-murage-door-token": DOOR, "x-murage-phone-device": DEVICE, "x-murage-phone-scope": "ask", "x-murage-phone-ask-gen": "1" };
+const ask = { "x-test-bare-loopback": "1", "x-murage-door-token": DOOR, "x-murage-phone-device": DEVICE, "x-murage-phone-scope": "ask", "x-murage-phone-ask-gen": "1", "x-murage-paired-profile": DOOR };
 const companion = { "x-test-bare-loopback": "1", "x-murage-companion": "1", "x-murage-companion-token": DOOR };
 
 let fixture: VerificationServer;

@@ -2207,7 +2207,7 @@ describe("canReach", () => {
   // for him and neither was covered — the chart's whole point is that he is
   // reachable by the Chief and by nobody else.
   describe("the individual assistant", () => {
-    const bruce = bot({ section: "Smart Trader", individual: true });
+    const bruce = bot({ section: "Market Fixture", individual: true });
 
     it("reaches the workspace chief, and is reached by her", () => {
       expect(canReach(ember, bruce)).toBe(true);
@@ -2229,7 +2229,7 @@ describe("canReach", () => {
     // somebody has to keep working — otherwise a lone bot in the unsectioned
     // bucket would silently lose contact with every other unsectioned bot.
     it("still reaches a bot that shares its section, because that rule is first", () => {
-      expect(canReach(bruce, bot({ section: "Smart Trader" }))).toBe(true);
+      expect(canReach(bruce, bot({ section: "Market Fixture" }))).toBe(true);
     });
 
     it("means nothing on a bot that also leads — the chart wins over the flag", () => {
@@ -2250,7 +2250,7 @@ describe("canReach", () => {
 });
 
 // ── the Chief's second branch: individual assistants ──────────────────
-// Bruce, a trading assistant, sits alone in "Smart Trader" with no leader
+// Bruce, a trading assistant, sits alone in "Market Fixture" with no leader
 // above him and reports straight to the Chief. Before this he matched no
 // clause of canReach at all: the Chief could not reach him and he could not
 // reach the Chief. An orphan in the org chart.
@@ -2259,7 +2259,7 @@ describe("canReach — individual assistants", () => {
   const bot = (over: Record<string, unknown> = {}) =>
     ({ section: undefined, ...over }) as unknown as BotRecord;
   const ember = bot({ section: null, chiefOfStaff: true, chiefScope: "workspace" });
-  const bruce = bot({ section: "Smart Trader", individual: true });
+  const bruce = bot({ section: "Market Fixture", individual: true });
   const salesLead = bot({ section: "Sales", chiefOfStaff: true });
   const salesGrunt = bot({ section: "Sales" });
 
@@ -2279,14 +2279,14 @@ describe("canReach — individual assistants", () => {
     // The whole reason the role is explicit. Without the flag, adding a
     // second bot to Bruce's group would silently flip him between
     // "reports to the Chief" and "unreachable", with no visible cause.
-    const alone = bot({ section: "Smart Trader" });
+    const alone = bot({ section: "Market Fixture" });
     expect(canReach(ember, alone)).toBe(false);
     expect(canReach(alone, ember)).toBe(false);
     expect(canReach(salesLead, alone)).toBe(false);
   });
 
   it("keeps an individual assistant unreachable from outside its own group", () => {
-    const roommate = bot({ section: "Smart Trader" });
+    const roommate = bot({ section: "Market Fixture" });
     expect(canReach(bruce, roommate)).toBe(true); // same section, unchanged
     expect(canReach(salesGrunt, roommate)).toBe(false);
     expect(canReach(salesLead, roommate)).toBe(false);
@@ -2312,7 +2312,7 @@ describe("canReach — individual assistants", () => {
     const chiefless = [
       bot({ section: "Sales", chiefOfStaff: true }),
       bot({ section: "Sales" }),
-      bot({ section: "Smart Trader", individual: true }),
+      bot({ section: "Market Fixture", individual: true }),
       bot({ section: "Content" }),
       bot({ section: null }),
     ];
@@ -2333,7 +2333,7 @@ describe("Store.setIndividual", () => {
 
   it("marks a bot as working alone under the Chief, and persists it", () => {
     const store = new Store(selection);
-    const bruce = store.createBot({ name: "Bruce", section: "Smart Trader" });
+    const bruce = store.createBot({ name: "Bruce", section: "Market Fixture" });
     const result = store.setIndividual(bruce.id, true);
 
     expect(result).toMatchObject({ ok: true });
@@ -2343,7 +2343,7 @@ describe("Store.setIndividual", () => {
 
   it("spells 'no' as an absent field, never as false", () => {
     const store = new Store(selection);
-    const bruce = store.createBot({ name: "Bruce", section: "Smart Trader" });
+    const bruce = store.createBot({ name: "Bruce", section: "Market Fixture" });
     store.setIndividual(bruce.id, true);
     store.setIndividual(bruce.id, false);
     expect(store.bot(bruce.id)?.individual).toBeUndefined();
@@ -2377,7 +2377,7 @@ describe("Store.setIndividual", () => {
     // Opposite direction from the refusal above, and deliberately so: the
     // human just asked for the larger role, and the result is visible.
     const store = new Store(selection);
-    const bruce = store.createBot({ name: "Bruce", section: "Smart Trader" });
+    const bruce = store.createBot({ name: "Bruce", section: "Market Fixture" });
     store.setIndividual(bruce.id, true);
     store.setChiefOfStaff(bruce.id);
     expect(store.bot(bruce.id)).toMatchObject({ chiefOfStaff: true });
@@ -2387,7 +2387,7 @@ describe("Store.setIndividual", () => {
   it("drops a both-roles record and an explicit false at load", () => {
     const store = new Store(selection);
     const rex = store.createBot({ name: "Rex", section: "Sales" });
-    const bruce = store.createBot({ name: "Bruce", section: "Smart Trader" });
+    const bruce = store.createBot({ name: "Bruce", section: "Market Fixture" });
     store.setChiefOfStaff(rex.id);
     store.setIndividual(bruce.id, true);
 

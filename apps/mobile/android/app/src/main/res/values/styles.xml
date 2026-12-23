@@ -8,8 +8,6 @@
         <item name="android:forceDarkAllowed">false</item>
         <item name="android:windowLightStatusBar">@bool/murage_is_light</item>
         <item name="android:windowLightNavigationBar">@bool/murage_is_light</item>
-        <item name="android:statusBarColor">@color/murage_canvas</item>
-        <item name="android:navigationBarColor">@color/murage_canvas</item>
         <item name="android:windowBackground">@color/murage_canvas</item>
     </style>
     <style name="AppTheme.NoActionBar" parent="AppTheme">
@@ -35,5 +33,7 @@
     <style name="AppTheme.AssistUnlock" parent="AppTheme.NoActionBar">
         <item name="android:windowNoDisplay">false</item>
         <item name="android:windowIsTranslucent">false</item>
+        <!-- No EdgeToEdge here: the AppCompat/Material status bar takes ?colorPrimaryDark, so it gets the canvas colour. -->
+        <item name="colorPrimaryDark">@color/murage_canvas</item>
     </style>
 </resources>

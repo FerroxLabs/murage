@@ -16,43 +16,43 @@
     ]
   },
   "D022": {
-    "sha256": "7be0a144ccc377880f294204aa271d76e4b79554b42a751151d425ce6ebac143",
-    "bytes": 9733199,
+    "sha256": "0962c515acd9fb6937a658e9d8505200f72a6a0c6a2d334c0290b8002377dfb7",
+    "bytes": 12147949,
     "urls": [
-      "https://github.com/restic/restic/releases/download/v0.19.1/restic_0.19.1_darwin_arm64.bz2",
-      "https://api.github.com/repos/restic/restic/releases/assets/467000314"
+      "https://github.com/restic/restic/releases/download/v0.20.0/restic_0.20.0_darwin_arm64.bz2",
+      "https://api.github.com/repos/restic/restic/releases/assets/767548483"
     ]
   },
   "D034": {
-    "sha256": "c24d40a3786322ff3a5e3ac6eed162226cbaf07ebe468715407827226b0f8897",
-    "bytes": 105057133,
+    "sha256": "9ab7c86e4bee7ad5d0d6ae4eb7f23ebf82392cb404ed1e92664095bd152265e7",
+    "bytes": 105065585,
     "urls": [
-      "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.36/mac-arm64/chrome-headless-shell-mac-arm64.zip",
-      "https://storage.googleapis.com/download/storage/v1/b/chrome-for-testing-public/o/158.0.8127.36%2Fmac-arm64%2Fchrome-headless-shell-mac-arm64.zip?alt=media"
+      "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.107/mac-arm64/chrome-headless-shell-mac-arm64.zip",
+      "https://storage.googleapis.com/download/storage/v1/b/chrome-for-testing-public/o/158.0.8127.107%2Fmac-arm64%2Fchrome-headless-shell-mac-arm64.zip?alt=media"
     ]
   },
   "D035": {
-    "sha256": "e0c5d07d8f5bcc5bdd5ef370e7daf3770856b585fcc9eecf441c7e3bb2e3d1cf",
-    "bytes": 112306247,
+    "sha256": "342b6f94805bc36cfd19118e34991d8416956d79189cf027c6c1fd74d75b91b7",
+    "bytes": 111826542,
     "urls": [
-      "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.36/mac-x64/chrome-headless-shell-mac-x64.zip",
-      "https://storage.googleapis.com/download/storage/v1/b/chrome-for-testing-public/o/158.0.8127.36%2Fmac-x64%2Fchrome-headless-shell-mac-x64.zip?alt=media"
+      "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.107/mac-x64/chrome-headless-shell-mac-x64.zip",
+      "https://storage.googleapis.com/download/storage/v1/b/chrome-for-testing-public/o/158.0.8127.107%2Fmac-x64%2Fchrome-headless-shell-mac-x64.zip?alt=media"
     ]
   },
   "D036": {
-    "sha256": "2d3a23017323c54fd457a678e4351f895c4076d8050e39d5aa6247f93448b73a",
-    "bytes": 132087165,
+    "sha256": "a471489f6d63a8bf235009d2a74f4465e9adff3c79eb8620602775a284b999af",
+    "bytes": 132004236,
     "urls": [
-      "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.36/linux64/chrome-headless-shell-linux64.zip",
-      "https://storage.googleapis.com/download/storage/v1/b/chrome-for-testing-public/o/158.0.8127.36%2Flinux64%2Fchrome-headless-shell-linux64.zip?alt=media"
+      "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.107/linux64/chrome-headless-shell-linux64.zip",
+      "https://storage.googleapis.com/download/storage/v1/b/chrome-for-testing-public/o/158.0.8127.107%2Flinux64%2Fchrome-headless-shell-linux64.zip?alt=media"
     ]
   },
   "D037": {
-    "sha256": "9655950dfeddf565561cd64cfe8ee716ccd6482fa3798503b632219efc65a71e",
-    "bytes": 127876264,
+    "sha256": "8d16d67cab7cd6a45a90af8cb56446c02afad7e5d6f2e3741f026054607b7de8",
+    "bytes": 129064493,
     "urls": [
-      "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.36/win64/chrome-headless-shell-win64.zip",
-      "https://storage.googleapis.com/download/storage/v1/b/chrome-for-testing-public/o/158.0.8127.36%2Fwin64%2Fchrome-headless-shell-win64.zip?alt=media"
+      "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.107/win64/chrome-headless-shell-win64.zip",
+      "https://storage.googleapis.com/download/storage/v1/b/chrome-for-testing-public/o/158.0.8127.107%2Fwin64%2Fchrome-headless-shell-win64.zip?alt=media"
     ]
   },
   "D039": {
@@ -296,29 +296,29 @@
     ]
   },
   "D074": {
-    "sha256": "ee39ad5967e95c2a07f04dbcbde96b1a0c916ba376096db5d2f498b7727a5d1d",
-    "bytes": 16110554,
+    "sha256": "df21339b9371fef9b19264404338dc686f59a88a1dce634b963da344909001d6",
+    "bytes": 16597626,
     "urls": [
-      "https://dl.google.com/android/repository/platform-tools_r37.0.1-darwin.zip",
-      "https://dl.google.com/dl/android/repository/platform-tools_r37.0.1-darwin.zip",
-      "https://redirector.gvt1.com/edgedl/android/repository/platform-tools_r37.0.1-darwin.zip"
+      "https://dl.google.com/android/repository/platform-tools_r37.0.3-darwin.zip",
+      "https://dl.google.com/dl/android/repository/platform-tools_r37.0.3-darwin.zip",
+      "https://redirector.gvt1.com/edgedl/android/repository/platform-tools_r37.0.3-darwin.zip"
     ]
   },
   "D075": {
-    "sha256": "d230f13842f60f782a8645f9c813f8f845bf36089ea7289f28c48f17979313f1",
-    "bytes": 9054187,
+    "sha256": "214548146cadb2ca3508143d8a1d4be4c59de5bb837253e3ede89ed74cf450d1",
+    "bytes": 9571024,
     "urls": [
-      "https://dl.google.com/android/repository/platform-tools_r37.0.1-linux.zip",
-      "https://dl.google.com/dl/android/repository/platform-tools_r37.0.1-linux.zip",
-      "https://redirector.gvt1.com/edgedl/android/repository/platform-tools_r37.0.1-linux.zip"
+      "https://dl.google.com/android/repository/platform-tools_r37.0.3-linux.zip",
+      "https://dl.google.com/dl/android/repository/platform-tools_r37.0.3-linux.zip",
+      "https://redirector.gvt1.com/edgedl/android/repository/platform-tools_r37.0.3-linux.zip"
     ]
   },
   "D076": {
-    "sha256": "45f4d63113e895ebde0c90f194099a4676b6ac653bd28d54314a9e022bbc1a99",
-    "bytes": 8044989,
+    "sha256": "89d108360a3bf2924d3bea837239edaccc22fd6ff5befd3787c4348a9fe4f09d",
+    "bytes": 8188601,
     "urls": [
-      "https://dl.google.com/android/repository/platform-tools_r37.0.1-win.zip",
-      "https://redirector.gvt1.com/edgedl/android/repository/platform-tools_r37.0.1-win.zip"
+      "https://dl.google.com/android/repository/platform-tools_r37.0.3-win.zip",
+      "https://redirector.gvt1.com/edgedl/android/repository/platform-tools_r37.0.3-win.zip"
     ]
   },
   "D079": {
@@ -330,19 +330,19 @@
     ]
   },
   "D080": {
-    "sha256": "1f97e49381f8a42a629482eff8be98aa96d62e2e94410a8ec98e738f9c787680",
-    "bytes": 3041,
+    "sha256": "ef5c2a900b41cdcddcd0009a535c8a9f34e536f91240d0156be4e2d0b0287d13",
+    "bytes": 3045,
     "urls": [
-      "https://registry.npmjs.org/opencode-ai/-/opencode-ai-1.19.5.tgz",
-      "https://registry.yarnpkg.com/opencode-ai/-/opencode-ai-1.19.5.tgz"
+      "https://registry.npmjs.org/opencode-ai/-/opencode-ai-1.19.6.tgz",
+      "https://registry.yarnpkg.com/opencode-ai/-/opencode-ai-1.19.6.tgz"
     ]
   },
   "D081": {
-    "sha256": "2d7cfc303decc6cbbcdb22ff1be258b03ce2b5eae57583545afc8f12c01dd5e0",
-    "bytes": 79136190,
+    "sha256": "378f7ba827c63e61390e35b9b26336c56b202bfe71a531cd10b488da771321ff",
+    "bytes": 79341276,
     "urls": [
-      "https://registry.npmjs.org/opencode-linux-x64/-/opencode-linux-x64-1.19.5.tgz",
-      "https://registry.yarnpkg.com/opencode-linux-x64/-/opencode-linux-x64-1.19.5.tgz"
+      "https://registry.npmjs.org/opencode-linux-x64/-/opencode-linux-x64-1.19.6.tgz",
+      "https://registry.yarnpkg.com/opencode-linux-x64/-/opencode-linux-x64-1.19.6.tgz"
     ]
   },
   "D099": {
@@ -351,6 +351,14 @@
     "urls": [
       "https://registry.npmjs.org/pnpm/-/pnpm-11.1.3.tgz",
       "https://registry.yarnpkg.com/pnpm/-/pnpm-11.1.3.tgz"
+    ]
+  },
+  "D120": {
+    "sha256": "05357887df50d3153efc681bdf432c321d3e2f9ce5788f99f4515b27e8fda0ac",
+    "bytes": 14391248,
+    "urls": [
+      "https://api.nuget.org/v3-flatcontainer/python/3.13.15/python.3.13.15.nupkg",
+      "https://www.nuget.org/api/v2/package/python/3.13.15"
     ]
   }
 }

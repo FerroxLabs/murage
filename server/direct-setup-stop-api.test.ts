@@ -3,7 +3,8 @@
 // Fixture and HTTP consumer owner: r7orph-fx3. Behavior authority: MAIN G17.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ENGINE_CLOSED_LATE_NOTE, PROVIDER_STOP_UNCONFIRMED_LINE } from "./direct-late-close.ts";
+import { ENGINE_CLOSED_LATE_NOTE } from "./direct-late-close.ts";
+import { W1_LINE as PROVIDER_STOP_UNCONFIRMED_LINE } from "./testing/sr11-words.ts";
 import { CLI_CALLER_DEADLINE_MS } from "./procs.ts";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
@@ -40,6 +41,10 @@ beforeAll(async () => {
       await new Promise(resolve=>{const timer=setInterval(()=>{if(fs.existsSync(plan+'.released')){clearInterval(timer);resolve();}},10);});
     };
     globalThis.__setupCloseThreads=new WeakMap();
+    // Hold the bus writer gate (as a memory index build does) until the test opens it: durable deliveries queue meanwhile.
+    globalThis.__holdSetupDeliveries = open => { const bus=globalThis.__setupBus(); const real=bus.gate;
+      bus.gateDeliveries({held:()=>true,isBusy:error=>real?real.isBusy(error):false,overflow:()=>real?.overflow?.(),
+        wait:()=>new Promise(resolve=>{const timer=setInterval(()=>{if(fs.existsSync(open)){clearInterval(timer);bus.gateDeliveries(real);resolve();}},10);})}); };
     registerHooks({load(url,context,next){
       if(url.endsWith('/server/direct-late-close.ts')){
         const loaded=next(url,context);const source=String(loaded.source);
@@ -53,10 +58,14 @@ beforeAll(async () => {
       if(!url.endsWith('/server/index.ts'))return next(url,context);
       let source=fs.readFileSync(new URL(url),'utf8');
       const replace=(from,to)=>{if(source.split(from).length!==2)throw Error('setup fixture anchor moved');source=source.replace(from,to);};
+      // The fixture sets memory to off over HTTP before sending; let that request start the worker in off mode.
+      replace('      if (!homeExecutionGate || homeExecutionGate.open()) memoryWorker.start();', '');
       replace('const foldRuntimeEvent = (executionEvent: RuntimeEvent) => {',
         "const setupActivity=store.setTaskActivity.bind(store);store.setTaskActivity=(botId,threadId,activity)=>{globalThis.__setupEvent({kind:'activity',threadId,activity});return setupActivity(botId,threadId,activity);};\\nglobalThis.__directSetupState = threadId => { const run=directRuns.get(threadId);return {busy:store.taskByThread(run?.botId,threadId)?.busy,phase:run?.phase,generation:run?.generation,ledger:run?admittedLedgerLeases.has(run.generation):false,leases:run?directRuns.heldBy(run):[]}; };\\nconst foldRuntimeEvent = (executionEvent: RuntimeEvent) => {\\n  if(executionEvent.type==='turn.completed')globalThis.__setupEvent({kind:'completion-fold',threadId:executionEvent.threadId,turnId:executionEvent.turnId});");
       replace('const foldRuntimeEvent = (executionEvent: RuntimeEvent) => {',
         "globalThis.__claimSetupResources = async threadId => { const run=directRuns.get(threadId); if(!await directRuns.acquire(run,['workspace:'+threadId,'computer:'+threadId,'browser:'+threadId]))throw Error('fixture resources refused'); };\\nconst foldRuntimeEvent = (executionEvent: RuntimeEvent) => {");
+      replace('const terminalPreparations = new WeakMap<RuntimeEvent, TerminalPreparation>();',
+        'const terminalPreparations = new WeakMap<RuntimeEvent, TerminalPreparation>(); globalThis.__setupDuplicateTerminals = () => bus.dupTerminalRejected; globalThis.__setupBus = () => bus;');
       const cancel = 'function cancelDirectTurnDispatch(';
       replace(cancel,
         "globalThis.__changeSetupOwner = (threadId,change) => { const run=directRuns.get(threadId); if(change==='delete')store.deleteBot(run.botId); else { const resources=directRuns.heldBy(run);directRuns.release(run);const next=directRuns.admit(run.botId,threadId,run.snapshot,resources);store.setTaskActivity(run.botId,threadId,'working');globalThis.__setupEvent({kind:'successor',threadId,generation:next.generation});} };\\n" + cancel);
@@ -68,6 +77,8 @@ beforeAll(async () => {
       }
       replace('      if(acceptedTurnCleanupFailed) {',
         "      globalThis.__setupEvent({kind:'catch-state',threadId,cleanupFailed:acceptedTurnCleanupFailed,...globalThis.__directSetupState(threadId)});\\n      if(acceptedTurnCleanupFailed) {");
+      replace('  if (executionEvent.type === "turn.completed" && !terminalDispatchFor(executionEvent)) return;',
+        '  if (executionEvent.type === "turn.completed" && !terminalDispatchFor(executionEvent)) { globalThis.__setupEvent({kind:"completion-ignored",threadId:executionEvent.threadId,turnId:executionEvent.turnId}); return; }');
       replace('  if (shouldIgnoreProviderEvent(event)) return;\\n  const attemptRun =',
         "  if (shouldIgnoreProviderEvent(event)) { globalThis.__setupEvent({kind:'completion-ignored',threadId:event.threadId,turnId:event.turnId}); return; }\\n  const attemptRun =");
       replace('      await acquireDirectTurnSlot(run);',
@@ -109,7 +120,10 @@ beforeAll(async () => {
         }
         const tick=path.join(dir,'advance-setup-clock');if(fs.existsSync(tick)){fs.unlinkSync(tick);mock.timers.tick(3*5500+1);mock.timers.reset();globalThis.__setupEvent({kind:'clock-advanced'});}
       },10);commands.unref();
-      instance.adapter.interruptTurn=async (threadId,turnId)=>{if(fs.existsSync(inflight(threadId))){if(turnId)fs.writeFileSync(inflight(threadId)+'.interrupted','');globalThis.__setupEvent({kind:'interrupt',threadId,turnId:turnId??null});return;}return interrupt(threadId,turnId);};
+      instance.adapter.interruptTurn=async (threadId,turnId)=>{if(fs.existsSync(inflight(threadId))){
+        // An engine that ends its turn while a Stop is in flight answers the interrupt after that turn end.
+        if(JSON.parse(fs.readFileSync(inflight(threadId),'utf8')).completionFirst&&!fs.existsSync(inflight(threadId)+'.emitted')){globalThis.__setupEvent({kind:'interrupt-asked',threadId});await new Promise(resolve=>{const timer=setInterval(()=>{if(fs.existsSync(inflight(threadId)+'.emitted')){clearInterval(timer);resolve();}},10);});}
+        if(turnId)fs.writeFileSync(inflight(threadId)+'.interrupted','');globalThis.__setupEvent({kind:'interrupt',threadId,turnId:turnId??null});return;}return interrupt(threadId,turnId);};
       instance.adapter.awaitTurnTeardown=async (threadId,turnId)=>{
         const plan=inflight(threadId);if(!fs.existsSync(plan))return {closeConfirmed:false};
         globalThis.__setupEvent({kind:'teardown',threadId,turnId});
@@ -130,13 +144,25 @@ beforeAll(async () => {
           globalThis.__setupEvent({kind:'prompt-released',threadId:turn.threadId,turnId,text:turn.text});
           turn.attemptWritten?.(attempt);turn.onEngineWrite?.();
         }
-        const emit=type=>{const event={eventId:crypto.randomUUID(),type,provider:'fakeLateTerminal',providerInstanceId:instance.instanceId,createdAt:new Date().toISOString(),threadId:turn.threadId,turnId,ok:false,stopReason:'interrupted'};for(const listener of listeners)listener(event,turn.sourceContext);};
+        const emit=(type,source=turn.sourceContext)=>{const event={eventId:crypto.randomUUID(),type,provider:'fakeLateTerminal',providerInstanceId:instance.instanceId,createdAt:new Date().toISOString(),threadId:turn.threadId,turnId,ok:false,stopReason:'interrupted'};for(const listener of listeners)listener(event,source??undefined);};
         emit('turn.started');
         globalThis.__setupEvent({kind:'inflight',threadId:turn.threadId,turnId});
         await new Promise(resolve=>{const timer=setInterval(()=>{if(fs.existsSync(plan+'.released')){clearInterval(timer);resolve();}},10);});
         if(settings.reject)throw Error('fixture setup rejected after Stop');
+        if(settings.gateHeld)globalThis.__holdSetupDeliveries(plan+'.gate-open');
         if(!settings.noCompletion)emit('turn.completed');
-        const replay=setInterval(()=>{if(fs.existsSync(plan+'.replay')){clearInterval(replay);emit('turn.completed');}},10);replay.unref();
+        if(settings.completionFirst)fs.writeFileSync(plan+'.emitted','');
+        const replay=setInterval(()=>{
+          if(!fs.existsSync(plan+'.replay'))return;
+          clearInterval(replay);
+          const before=globalThis.__setupDuplicateTerminals();
+          const delivered=listeners.size>0;
+          emit('turn.completed');
+          globalThis.__setupEvent({kind:'completion-redelivered',threadId:turn.threadId,turnId,delivered});
+          globalThis.__setupEvent({kind:'duplicate-terminal',threadId:turn.threadId,rejected:globalThis.__setupDuplicateTerminals()-before});
+          // A legacy adapter can also redeliver the retired id without a source.
+          const legacy=setInterval(()=>{if(!fs.existsSync(plan+'.replay-legacy'))return;clearInterval(legacy);emit('turn.completed',null);globalThis.__setupEvent({kind:'legacy-redelivered',threadId:turn.threadId,turnId});},10);legacy.unref();
+        },10);replay.unref();
         globalThis.__setupEvent({kind:'sync-completed',threadId:turn.threadId,turnId,...globalThis.__directSetupState(turn.threadId)});
         return {turnId};
       };
@@ -203,30 +229,45 @@ it("W5: synchronous production completion before handback cannot settle a replac
   const bot = (await api("POST", "/api/bots", { name: "In-flight fixture", modelSelection: { instanceId: "setup", model: "late-1" } })).body.bot;
   expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
   const plan = file("inflight-" + bot.threadId);
-  writeFileSync(plan, JSON.stringify({ confirmed: true }));
+  writeFileSync(plan, JSON.stringify({ confirmed: true, completionFirst: true }));
   try {
     expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "hold send before handback" })).status).toBe(202);
     await expect.poll(() => events().some(event => event.kind === "inflight" && event.threadId === bot.threadId), { timeout: 5_000 }).toBe(true);
-    const stopped = await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId });
-    expect(stopped.status).toBe(200);
-    expect(stopped.body.ok).toBe(true);
+    // The engine ends its turn while the owner's Stop waits for its interrupt, before the send hands back.
+    const stopping = api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId });
+    await expect.poll(() => events().some(event => event.kind === "interrupt-asked" && event.threadId === bot.threadId), { timeout: 5_000 }).toBe(true);
     expect(await busy(bot)).toBe(true);
     writeFileSync(plan + ".released", "");
+    const stopped = await stopping;
+    expect(stopped.status).toBe(200);
+    expect(stopped.body.ok).toBe(true);
     await expect.poll(() => events().some(event => event.kind === "cancelled" && event.threadId === bot.threadId), { timeout: 5_000 }).toBe(true);
+    // The bus can deliver the engine's turn end after the Stop answered: it waits out a held writer gate.
+    await expect.poll(() => events().filter(event => event.kind === "completion-fold" && event.threadId === bot.threadId).length, { timeout: 5_000 }).toBe(1);
     const observed = events().filter(event => event.threadId === bot.threadId);
     expect(observed.filter(event => event.kind === "completion-fold")).toHaveLength(1);
     expect(observed.filter(event => event.kind === "completion-ignored")).toHaveLength(1);
     expect(observed.find(event => event.kind === "sync-completed")).toMatchObject({ busy: true, phase: "stopping" });
     expect(observed.find(event => event.kind === "cancelled")).toMatchObject({ proofPhase: "dispatching", proofCanRetry: false, canRetry: false });
-    expect(observed.filter(event => event.kind === "teardown")).toHaveLength(1);
+    // Stop checks the folder lease and the accepted turn handback through one shared teardown of the stopped turn.
+    const stoppedTurn = observed.find(event => event.kind === "inflight").turnId;
+    expect(observed.filter(event => event.kind === "teardown").map(event => event.turnId)).toEqual([stoppedTurn]);
     expect(await busy(bot)).toBe(false);
     // Hold the replacement before any adapter call while the old completion is redelivered.
     writeFileSync(file("hold-" + bot.threadId), "dispatching");
     expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "replacement remains busy" })).status).toBe(202);
     await expect.poll(() => existsSync(file("hold-" + bot.threadId + ".waiting")), { timeout: 5_000 }).toBe(true);
     writeFileSync(plan + ".replay", "");
+    await expect.poll(() => events().filter(event => event.kind === "completion-redelivered" && event.threadId === bot.threadId), { timeout: 5_000 })
+      .toEqual([{ kind: "completion-redelivered", threadId: bot.threadId, turnId: stoppedTurn, delivered: true }]);
+    // The retired dispatch is excluded before the fold, including while its replacement is preparing.
+    expect(events().filter(event => event.kind === "completion-fold" && event.threadId === bot.threadId)).toHaveLength(1);
+    expect(events().filter(event => event.kind === "completion-ignored" && event.threadId === bot.threadId)).toHaveLength(1);
+    expect(threadEvents(bot.threadId).find(event => event.kind === "duplicate-terminal")?.rejected).toBe(1);
+    writeFileSync(plan + ".replay-legacy", "");
     await expect.poll(() => events().filter(event => event.kind === "completion-fold" && event.threadId === bot.threadId).length, { timeout: 5_000 }).toBe(2);
     expect(events().filter(event => event.kind === "completion-ignored" && event.threadId === bot.threadId)).toHaveLength(2);
+    expect(threadEvents(bot.threadId).filter(event => event.kind === "teardown")).toHaveLength(1);
     expect(await busy(bot)).toBe(true);
     expect(events().filter(event => event.threadId === bot.threadId && event.kind === "terminal-capture")).toEqual([]);
     const messages = (await api("GET", `/api/threads/${bot.threadId}/messages`)).body.messages;
@@ -235,6 +276,36 @@ it("W5: synchronous production completion before handback cannot settle a replac
     writeFileSync(plan + ".released", "");
     await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId });
     writeFileSync(file("hold-" + bot.threadId + ".released"), "");
+  }
+});
+
+it("W5b: a stopped setup's turn end delivered after the guarded send shares its one teardown", async () => {
+  const bot = (await api("POST", "/api/bots", { name: "Late delivery fixture", modelSelection: { instanceId: "setup", model: "late-1" } })).body.bot;
+  expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
+  const plan = file("inflight-" + bot.threadId);
+  writeFileSync(plan, JSON.stringify({ confirmed: true, completionFirst: true, gateHeld: true }));
+  try {
+    expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "hold send before handback" })).status).toBe(202);
+    await expect.poll(() => threadEvents(bot.threadId).some(event => event.kind === "inflight"), { timeout: 5_000 }).toBe(true);
+    const stopping = api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId });
+    await expect.poll(() => threadEvents(bot.threadId).some(event => event.kind === "interrupt-asked"), { timeout: 5_000 }).toBe(true);
+    // The engine ends its turn while the writer gate is held, so the bus queues that turn end past the guarded send.
+    writeFileSync(plan + ".released", "");
+    const stopped = await stopping;
+    expect(stopped.status).toBe(200);
+    expect(stopped.body.ok).toBe(true);
+    await expect.poll(() => threadEvents(bot.threadId).some(event => event.kind === "cancelled"), { timeout: 5_000 }).toBe(true);
+    expect(threadEvents(bot.threadId).filter(event => event.kind === "completion-fold")).toEqual([]);
+    const stoppedTurn = threadEvents(bot.threadId).find(event => event.kind === "inflight").turnId;
+    writeFileSync(plan + ".gate-open", "");
+    await expect.poll(() => threadEvents(bot.threadId).filter(event => event.kind === "completion-fold").length, { timeout: 5_000 }).toBe(1);
+    expect(await busy(bot)).toBe(false);
+    expect(threadEvents(bot.threadId).filter(event => event.kind === "completion-ignored")).toHaveLength(1);
+    expect(threadEvents(bot.threadId).filter(event => event.kind === "teardown").map(event => event.turnId)).toEqual([stoppedTurn]);
+  } finally {
+    writeFileSync(plan + ".gate-open", "");
+    writeFileSync(plan + ".released", "");
+    await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId });
   }
 });
 

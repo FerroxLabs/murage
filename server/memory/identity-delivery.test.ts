@@ -31,7 +31,9 @@ const readJson = (path: string) => { try { return existsSync(path) ? JSON.parse(
 const escaped = (text: string) => JSON.stringify(text).slice(1, -1);
 const authenticate = async () => { headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": (await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string }).secret }; };
 const idle = async () => { const state = await api("GET", "/api/bots?messages=0"); return !state.bots.some((bot: any) => bot.busy) && !state.groups.some((group: any) => group.busyBotId || group.working); };
-const marker = () => `B28_TURN_${++sequence}`;
+// One token that shares no word with any canary: the word index splits on "_", so the old B28_TURN_n shared "b28" with the hidden canon,
+// and since the memrecall design ruling 2026-11-28T11:20Z a word hit is always answered (long canon stays searchable, bundle.ts).
+const marker = () => `ZQTURN${++sequence}`;
 
 /** Post a direct message and return the exact Claude request that carried it. */
 async function claudeTurn(botId: string, threadId: string) {

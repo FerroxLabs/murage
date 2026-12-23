@@ -17,8 +17,8 @@ export function activitySelector(comm?: Pick<NonNullable<Message["comm"]>, "with
   const avatar = stable(state => {
     const bot = comm ? state.bots.find(bot => bot.id === comm.withBotId) : undefined;
     if (!bot) return undefined;
-    const { id, name, color, mascotBody, avatarUrl, avatarCrop, avatarZoom, avatarFocusX, avatarFocusY } = bot;
-    return { id, name, color, mascotBody, avatarUrl, avatarCrop, avatarZoom, avatarFocusX, avatarFocusY };
+    const { id, name, color, mascotBody, mascotProp, avatarUrl, avatarCrop, avatarZoom, avatarFocusX, avatarFocusY } = bot;
+    return { id, name, color, mascotBody, mascotProp, avatarUrl, avatarCrop, avatarZoom, avatarFocusX, avatarFocusY };
   });
   return stable(state => ({
     peer: avatar(state),
