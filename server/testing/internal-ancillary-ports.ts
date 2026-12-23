@@ -70,7 +70,8 @@ export function closeAncillaryFixturePorts(): void {
 const indexClasses=extractFunction({file:new URL("../index.ts",import.meta.url),select:()=>"() => [GroupSpeakers,ProviderSelections]"});
 await indexClasses.preload();
 function indexInstance(name: "GroupSpeakers" | "ProviderSelections", context: InternalPortContext) {
-  const ports=name === "ProviderSelections" ? [context.port("modelSignIns")] : [];
+  // GroupSpeakers mirrors each speaker change into its room (busyBotId) through the module store: the fixture's own real Store.
+  const ports=name === "ProviderSelections" ? [context.port("modelSignIns")] : [{ name: "store", fresh: () => context.store, reason: "The fixture's real Store; GroupSpeakers mirrors room busy state into it." }];
   if (name === "ProviderSelections" && !context.state.get("modelSignIns")) throw new Error("FIXTURE_SCOPE_UNRESOLVED modelSignIns (ancillary state dependency)");
   const value = extractFunction({ file: new URL("../index.ts", import.meta.url), select: () => `() => new ${name}()` }).preflightSync({}, {ports}).value();
   // This constructor was just generated from a private canonical declaration;

@@ -55,7 +55,9 @@ describe("serviceIdentity", () => {
 it("the server stamps every recorded provider error with the engine that ran the turn", () => {
   const source = readFileSync(new URL("../server/index.ts", import.meta.url), "utf8");
   const start = source.indexOf('case "runtime.error": {');
-  const block = source.slice(start, source.indexOf("break;", start));
+  // q1026-busyresendfix 12fab26744 opens the case with an early break (a held deletion records nothing): read up to the case's own end.
+  const block = source.slice(start, source.indexOf("\n      break;\n    }\n", start));
+  expect(block).toContain("clampProviderSaid");
   expect(block).toContain("stampService(clampProviderSaid(event.providerError), {");
   expect(block).toContain("engine: event.provider");
   expect(block).toContain("...(providerError ? { providerError } : {})");

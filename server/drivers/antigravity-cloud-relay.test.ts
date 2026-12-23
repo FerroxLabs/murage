@@ -438,12 +438,12 @@ describe("home relay (c) and (d): the real driver on a home", () => {
     expect(r.seen.prompt).toBeUndefined();
   });
 
-  it("(c) D3 through the REAL boundary: the launch attempt (spawn sends no prompt bytes) and a second fence refused are all unwritten, so the turn may rebuild", async () => {
+  it.each([true, false])("(c) D3 through the REAL boundary: the launch attempt (spawn sends no prompt bytes) and a second fence refused are all unwritten, so the turn may rebuild (fencedWrites=%s)", async fencedWrites => {
     agyWrites = (spawn) => loadedLog(spawn);
     const boundary = new TurnSubmissionBoundary();
     const withdraws = vi.fn();
     boundary.onNotWritten(withdraws);
-    boundary.started();
+    boundary.started(fencedWrites);
     let fences = 0;
     const r = await turn({
       routeAsks: true,
@@ -457,16 +457,16 @@ describe("home relay (c) and (d): the real driver on a home", () => {
     expect(r.done).toMatchObject({ ok: false, stopReason: "submission_refused" });
     expect(r.seen.prompt).toBeUndefined();
     expect(boundary.hasReleasedSubmission).toBe(false);
-    expect(boundary.canRetry).toBe(true);
+    expect(boundary.canRetry).toBe(fencedWrites);
     expect(withdraws).toHaveBeenCalled();
   });
 
-  it("(c) R3: the launch attempt is settled only at the prompt's own fence: the stamp is not withdrawn at spawn, and a late refusal is classified against settled attempts", async () => {
+  it.each([true, false])("(c) R3: the launch attempt is settled only at the prompt's own fence: the stamp is not withdrawn at spawn, and a late refusal is classified against settled attempts (fencedWrites=%s)", async fencedWrites => {
     agyWrites = (spawn) => loadedLog(spawn);
     const boundary = new TurnSubmissionBoundary();
     const withdraws = vi.fn();
     boundary.onNotWritten(withdraws);
-    boundary.started();
+    boundary.started(fencedWrites);
     let late: { priorSubmissionReleased: boolean } | undefined;
     boundary.acceptedBy((_refusal, context) => { late = context; });
     let fences = 0;
@@ -484,7 +484,7 @@ describe("home relay (c) and (d): the real driver on a home", () => {
     expect(r.done).toMatchObject({ ok: false, stopReason: "submission_refused" });
     expect(withdrawnAtSecondFence).toBe(0); // spawn withdrew nothing: the owner's row stays stamped for the whole hook wait
     expect(late).toEqual({ priorSubmissionReleased: false });
-    expect(boundary.canRetry).toBe(true);
+    expect(boundary.canRetry).toBe(fencedWrites);
     expect(withdraws).toHaveBeenCalledTimes(1); // withdrawn once, by the refusal itself
   });
 

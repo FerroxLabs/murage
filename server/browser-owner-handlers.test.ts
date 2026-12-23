@@ -128,7 +128,14 @@ describe("a working-folder change from an owner's browser writes no folder trust
   test("every rememberPickedFolder caller passes isDesktopApp, which an owner browser is not", () => {
     const callers = [...source.matchAll(/rememberPickedFolder\(([^;]*)\);/g)].filter((m) => !m[1]!.includes("cwd: string"));
     expect(callers.length).toBe(6);
-    for (const call of callers) expect(call[1], call[0]).toMatch(/isDesktopApp\(req\.headers, ?url\.searchParams\)$/);
+    // fix/1024-library-propose: the package import's folder is remembered inside importLibraryPackage, which takes `fromDesktop`
+    // from its callers: the import route passes isDesktopApp, the library proposal passes false and no folder
+    const helper = callers.filter((call) => call[1] === "projectCwd, fromDesktop");
+    expect(helper).toHaveLength(1);
+    for (const call of callers.filter((call) => !helper.includes(call))) expect(call[1], call[0]).toMatch(/isDesktopApp\(req\.headers, ?url\.searchParams\)$/);
+    expect(source.match(/importLibraryPackage\(/g)).toHaveLength(3);
+    expect(source).toContain('importLibraryPackage(body, importOfficial, importMode, projectCwd, url.searchParams.get("room"), isDesktopApp(req.headers, url.searchParams),');
+    expect(source).toContain('importLibraryPackage(doc, verifyOfficialPackage(doc), "add", null, null, false,');
   });
   test("the task create and the task PATCH are among them", () => {
     expect(source).toContain("rememberPickedFolder(startFolder, isDesktopApp(req.headers, url.searchParams))");

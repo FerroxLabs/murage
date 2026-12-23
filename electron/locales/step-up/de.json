@@ -1,5 +1,5 @@
 {
-  "@source": "f5be60d75f8dfdae69794bd6aeba3a92fb69cfc5",
+  "@source": "b2502cb0a3b2a6f69bb64a6f1dfa4e6f51e86e63",
   "label.cloudPairing": "Ein neues Gerät zu deinem Cloud-Home hinzufügen",
   "label.cloudDevicesAccount": "Die Geräte oder das Konto deines Cloud-Homes ändern",
   "label.modelSigninStart": "Eine Modell-Anmeldung auf deinem Cloud-Home starten",
@@ -44,6 +44,8 @@
   "label.projectWorkRoots": "Die Ordner auswählen, in denen ein Projekt arbeiten darf",
   "label.projectWorkProfile": "Das Arbeitsprofil eines Projekts ändern",
   "label.projectSettings": "Die Einstellungen eines Projekts ändern",
+  "label.projectDuplicate": "Ein Projekt als Vorlage duplizieren",
+  "label.projectExport": "Chats und Erinnerungen eines Projekts in einen Ordner exportieren",
   "label.roomShareAnswer": "Teilen oder privat halten, was ein Bot in seinen anderen Chats gefunden hat",
   "label.roomShareAsk": "Einen Bot bitten, für diesen Raum in seinen anderen Chats nachzusehen",
   "label.groupChange": "Ein Team oder eine Gruppe ändern",
@@ -131,5 +133,17 @@
   "prepare.voiceFinishingDetail": "Versuch es in etwa {minutes} Min. noch einmal. Deine Chats und Erinnerungen sind unverändert.",
   "prepare.quit": "Beenden",
   "label.claudeCodeImport": "Skills und Tool-Server aus Claude Code importieren",
-  "label.restoreBackup": "Aus einem vorhandenen Backup wiederherstellen"
+  "label.restoreBackup": "Aus einem vorhandenen Backup wiederherstellen",
+  "label.projectLimit": "Limit dieses Projekts behalten oder entfernen",
+  "label.projectUpdateApproval": "Festlegen, ob Bots Dateien im Projektordner ohne Rückfrage ändern dürfen",
+  "label.projectMoveThread": "Einen Chat in ein anderes Projekt verschieben",
+  "label.retryApprovalDelivery": "Deine gespeicherte Freigabeantwort erneut senden",
+  "label.backupRun": "Jetzt ein Backup starten",
+  "label.backupBeforeUpdate": "Vor der Aktualisierung von Murage ein Backup erstellen",
+  "label.backupStop": "Laufendes Backup stoppen",
+  "label.automaticNotice": "Deine Wahl zum Modus „Automatisch“ bestätigen",
+  "label.connectorRecovery": "Versuchen, den Zugriff auf deine verbundenen Apps wiederherzustellen",
+  "label.continueChat": "Dieses Gespräch in einem neuen Chat fortsetzen",
+  "label.chiefTransfer": "Die Chief-Rolle und ihre verbundenen Kanäle übergeben",
+  "label.dismissContinuation": "Einen angehaltenen Schritt verwerfen, der nicht fortgesetzt werden kann"
 }

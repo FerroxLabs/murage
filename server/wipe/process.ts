@@ -13,7 +13,7 @@ export type Transition='same'|'subshell'|'new';
 export function fork(st:ShellState,kind:Transition,host?:Host,opts:ProcOpts={}):ShellState {
  if(kind==='same')return st;
  const next:ShellState={...st,proc:{...st.proc},env:new Map(st.env),vars:new Map(st.vars),blocks:new Map(st.blocks),locals:st.locals?.slice(),arrays:new Map(st.arrays),functions:new Map(st.functions),links:new Map(st.links),dirStack:[...(st.dirStack??[])],positional:st.positional?.slice(),
-  exported:st.exported&&new Set(st.exported),exportedFns:st.exportedFns&&new Set(st.exportedFns),inheritedFns:st.inheritedFns&&new Set(st.inheritedFns)};
+  exported:st.exported&&new Set(st.exported),namedFds:st.namedFds&&new Set(st.namedFds),exportedFns:st.exportedFns&&new Set(st.exportedFns),inheritedFns:st.inheritedFns&&new Set(st.inheritedFns)};
  if(kind==='subshell')return next;
  const lang=host?.lang??'sh',posix=st.dialect==='sh'&&st.exported!==undefined;
  next.dialect=lang==='pwsh'?'pwsh':lang==='cmd'?'cmd':'sh';

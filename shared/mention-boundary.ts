@@ -56,3 +56,19 @@ export function mentionedPeers<T extends { name: string; hidden?: boolean }>(tex
   }
   return found;
 }
+
+/** `text` with the "@" of every place `mentionedPeers` reads as a mention of
+ * one of `peers` (or of `@everyone`) written as "＠" (U+FF20, shown alike):
+ * the same reading, so an address (anna@example.com), a URL path or a handle
+ * no peer carries keeps its "@" byte for byte (MC63 H103 ruling 4). */
+export function inertMentions(text: string, peers: readonly { name: string; hidden?: boolean }[]): string {
+  const roster = [...peers, { name: "everyone" }];
+  let out = text;
+  for (;;) {
+    // mentionedPeers reports the first mention of each peer: read again until none is left (each pass removes at least one "@")
+    const at: number[] = [];
+    mentionedPeers(out, roster, (_peer, index) => at.push(index));
+    if (!at.length) return out;
+    for (const index of at) out = `${out.slice(0, index)}＠${out.slice(index + 1)}`;
+  }
+}

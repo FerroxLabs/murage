@@ -11,6 +11,9 @@ import org.json.JSONObject;
 /** UI-thread state machine. IO/prompt adapters always answer on that thread. */
 final class PhoneForBotsModel {
     static final String[] ROWS = {"calendar", "contacts", "location", "precise", "alarms", "messages", "calls"};
+    /** H129: the id the computer sends for a service it cannot name. One Allow must never cover the next unnamed service,
+     *  so it is asked every time, never stored, and admitted at commit only for the job whose sheet was just allowed (PhoneJobRunner). */
+    static final String UNKNOWN_PROVIDER = "unknown";
     static final class Consent {
         boolean enabled, sharing;
         final Set<String> providers = new HashSet<>(), rows = new HashSet<>();
@@ -20,18 +23,19 @@ final class PhoneForBotsModel {
         void write(WorkspaceOrigin workspace, Consent consent) throws Exception;
         default boolean needsProviderSheet(WorkspaceOrigin workspace, String providerId) throws Exception {
             Consent c = read(workspace);
-            return !c.sharing || !c.providers.contains(providerId);
+            return !c.sharing || UNKNOWN_PROVIDER.equals(providerId) || !c.providers.contains(providerId);
         }
         default void recordProviderConsent(WorkspaceOrigin workspace, String providerId) throws Exception {
             Consent c = read(workspace);
             if (!c.enabled || !c.sharing || providerId == null || providerId.isEmpty()) throw new IllegalStateException();
+            if (UNKNOWN_PROVIDER.equals(providerId)) return;
             c.providers.add(providerId);
             write(workspace, c);
         }
         /** N4 re-reads this AND OS permission at the commit point. */
         default boolean readForCommit(WorkspaceOrigin workspace, String providerId, String capability) throws Exception {
             Consent c = read(workspace);
-            return c.enabled && c.sharing && c.providers.contains(providerId) && c.rows.contains(capability);
+            return c.enabled && c.sharing && (UNKNOWN_PROVIDER.equals(providerId) || c.providers.contains(providerId)) && c.rows.contains(capability);
         }
     }
     interface Done { void finish(Exception error); }

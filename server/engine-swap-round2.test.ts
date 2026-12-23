@@ -7,6 +7,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { DATA_DIR } from "./config.ts";
 import { closeDatabase } from "./database.ts";
 import { Store, type Message } from "./store.ts";
+import { projectRoutineRunId } from "./turn-usage-routine.ts";
 import { promptRows, planExternalDelivery, deliveredExternalIds } from "./external-context-delivery.ts";
 import { turnIsBackground } from "./message-automation.ts";
 import { buildTurnContext, fitRenderedReplay } from "./turn-context.ts";
@@ -25,6 +26,7 @@ import { releaseStoredResult as releaseThroughTheGate, type ResultEgressDeps } f
 import { sourced } from "./testing/bot-row.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 import { IndependentThreadRuns } from "./independent-thread-runs.ts";
+import { isProjectDeskHandoff, isProjectHandoff } from "./room-requests.ts";
 
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
 const boundarySource = readFileSync(new URL("./handoff-boundary.ts", import.meta.url), "utf8");
@@ -40,6 +42,12 @@ function definition(name: string, end: string) {
   return source.slice(start, source.indexOf(end, start));
 }
 const noop = () => undefined;
+/** SE03: the real parked-state rule both held start paths use (server/index.ts heldRefusalState), with the test's clock. */
+/** SE16: the real terminal rule the retry route reads (server/index.ts heldTerminal, with heldRunEnded and the SE16 lines it maps). */
+const heldTerminalRule = () => execute(definition("heldRunEnded", "/** The parked state") + "\n"
+  + source.slice(source.indexOf("const HELD_TERMINAL = "), source.indexOf("/** SE03: the routine an ended item")) + "\nheldTerminal;", {});
+const heldRefusal = (now: () => number) => execute(definition("heldRefusalState", "/** SE03: the routine an ended item") + "\nheldRefusalState;",
+  { HELD_RUN_ENDED: /const HELD_RUN_ENDED = "([^"]+)"/.exec(source)![1], Date: { now } });
 beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); });
 function fixture() {
   const store = new Store(() => ({ instanceId: "a", model: "one" }));
@@ -57,6 +65,8 @@ it("N1 queued questions dispatch as questions and tool work resumes the original
     threadHumanPrincipal: () => "owner", botPermissionMode: () => "ask", database: noop, noteHeldQueue: noop, runnableContinuation, isRestoreHeld, releaseHeldContinuation, currentRestoreGeneration: () => null,
     // the pinned-root lookup the mobile lane added to startRoomRequestTurn (no pinned root here)
     roomRequest: () => null,
+    // 0f18e24ad9: the real previousRoomTurn (run below) waits on this thread's queue; concurrent project threads off, no other operation
+    turnEngineFlag: () => false, cfg: {}, groupTurnOperations: new Map(),
     // F3 (540bec1c0): a queued ask or wake under a cancelled ancestor closes before it starts; nothing is cancelled here
     closeFencedQueuedRequest: () => false,
     // CANCEL-TREE-104 R1 latch: the setup reads its own row; this one ends only when the fake turn completes it
@@ -65,6 +75,8 @@ it("N1 queued questions dispatch as questions and tool work resumes the original
     promptForTurn: (_thread: string, _bot: string, build: () => string) => build(),
     // a queued dispatch now inherits routine/background provenance (the real helper is run below)
     turnIsBackground,
+    // 33cc202b21: queuedRequestAutomation reads project hand-offs (the real helpers; this request and its parent are neither)
+    isProjectHandoff, isProjectDeskHandoff,
     requeueRoomRequest: (_db: any, id: string) => { expect(id).toBe(request.id); request.state = "queued"; },
     wakeContinuationPrompt: () => "Continue the action", routineRoomTurnPrompt: (text: string) => text, queuedRoomTurnPrompt: () => "What format?",
     wakeGoalAction: () => null, wakeRedirectText: () => null, markUnattended: noop, clearUnattended: noop,
@@ -89,17 +101,18 @@ it("N1 queued questions dispatch as questions and tool work resumes the original
     },
   };
   // the deferred turn is told its provenance by the real queuedRequestAutomation, not a stub
-  const code = definition("queuedRequestAutomation", "\n}\n") + "\n}\n" + definition("holdQueuedRoomContinuation", "/** Start a queued member") + definition("startRoomRequestTurn", "/** One writer per project");
+  const code = definition("queuedRequestAutomation", "\n}\n") + "\n}\n" + definition("previousRoomTurn", "\n}\n") + "\n}\n" + definition("holdQueuedRoomContinuation", "/** Start a queued member") + definition("startRoomRequestTurn", "/** One writer per project");
   const start = execute(code + "\nstartRoomRequestTurn;", scope);
   const claim = { release: vi.fn() };
-  start(request, claim); await queues.get(group.id);
+  // 0f18e24ad9 keeps one queue per room thread (groupQueues.set(threadId, ...)), so the turn is awaited on the room's thread
+  start(request, claim); await queues.get(group.threadId);
   expect(request.state).toBe("done"); expect(accepted).toEqual(["original"]);
   request.verb = "wake"; request.state = "running"; accepted.length = 0;
-  start(request, claim); await queues.get(group.id);
+  start(request, claim); await queues.get(group.threadId);
   expect(request.state).toBe("queued"); expect(claim.release).toHaveBeenCalled();
   expect(store.continuationHolder(bot.id, group.threadId)?.heldContinuations?.[0]).toMatchObject({ requestId: "original", dispatcher: "room-request" });
   tools = true; request.state = "running";
-  start(request, claim); await queues.get(group.id);
+  start(request, claim); await queues.get(group.threadId);
   expect(accepted).toEqual(["original"]); expect(request.state).toBe("done");
   expect(store.continuationHolder(bot.id, group.threadId)?.heldContinuations).toEqual([]);
 });
@@ -218,9 +231,11 @@ it.each(["The file is saved, if you click Save.", "The file is saved if you clic
 it("N6 dispatch retry revalidates authority and retains identity after a transient failure", async () => {
   const { store, bot } = fixture(); let now = Date.now(), principal = "owner", calls = 0;
   store.holdTaskContinuation(bot.id, bot.threadId, "continue", { id: "held", dispatcher: "direct", principal: JSON.stringify(principal) });
-  const drain = execute("const heldDispatches = new Set();\nasync " + definition("drainHeldContinuations", "store.onChange(") + "\ndrainHeldContinuations;", {
-    store, roomEngine: { ready: true }, registry: { get: () => ({ adapter: { capabilities: {} } }) }, routeHasTools: () => true,
-    threadHumanPrincipal: () => principal, Date: { now: () => now }, noteHeldQueue: noop, heldScanYield, heldScans: new Set(), heldScanAgain: new Set(), runnableContinuation, isRestoreHeld, releaseHeldContinuation, currentRestoreGeneration: () => null, routines: undefined,
+  // drainHeldContinuations hands the walk to the lock rule (lock-wait.ts deferOnLock) and returns nothing; the walk it runs, walkHeldContinuations, is awaited here.
+  const drain = execute("const heldDispatches = new Set();\nasync " + definition("drainHeldContinuations", "store.onChange(") + "\nwalkHeldContinuations;", {
+    // 49328f9ab2: the walk skips a thread whose lane has a speaker; none speaks on this direct thread
+    store, roomEngine: { ready: true }, registry: { get: () => ({ adapter: { capabilities: {} } }) }, routeHasTools: () => true, groupSpeakers: new Map(),
+    threadHumanPrincipal: () => principal, Date: { now: () => now }, noteHeldQueue: noop, heldScanYield, heldScans: new Set(), heldScanAgain: new Set(), runnableContinuation, isRestoreHeld, releaseHeldContinuation, currentRestoreGeneration: () => null, routines: undefined, heldRefusalState: heldRefusal(() => now),
     startTurn: async (_bot: string, _text: string, opts: any) => { calls++; if (calls === 1) { opts.onDispatchError("Engine is reconnecting."); return; } store.consumeTaskHeldContinuations(bot.id, bot.threadId, [opts.heldContinuationId]); },
   });
   await drain(bot.id);
@@ -248,7 +263,7 @@ it("N7 persisted legacy entries require explicit owner recovery and can be reaut
     path: `/api/bots/${bot.id}/held-continuations/legacy/retry`, method: "POST", req: {}, res: {}, url: {}, readBody: async () => ({ threadId: bot.threadId }),
     store: restarted, connectorThread: () => ({ bot }), mayApprove: () => approved, turnAudienceIsOwner: () => true,
     threadHumanPrincipal: () => "owner", turnSessionAudience: () => "owner", latestRoomUserMessage: noop,
-    noteHeldQueue: noop, database: noop, runnableContinuation, isRestoreHeld, releaseHeldContinuation, onOwnerBrowser: () => false, currentRestoreGeneration: () => null, drainHeldContinuations: drain, APPROVAL_NEEDS_OWNER: "Owner required", json: (_res: any, status: number) => status,
+    noteHeldQueue: noop, database: noop, runnableContinuation, isRestoreHeld, releaseHeldContinuation, onOwnerBrowser: () => false, currentRestoreGeneration: () => null, walkHeldContinuations: drain, heldTerminal: heldTerminalRule(), heldRunEnded: execute(definition("heldRunEnded", "/** The parked state") + "\nheldRunEnded;", {}), APPROVAL_NEEDS_OWNER: "Owner required", json: (_res: any, status: number) => status,
   });
   expect(await retry(false)).toBe(403); expect(drain).not.toHaveBeenCalled();
   expect(await retry(true)).toBe(200); expect(drain).toHaveBeenCalledWith(bot.id);
@@ -266,7 +281,7 @@ it("N8 a replayed pre-restore retry of a restore-held continuation carries the w
     path: `/api/bots/${bot.id}/held-continuations/heldr/retry`, method: "POST", req: {}, res: {}, url: {}, readBody: async () => ({ threadId: bot.threadId, ...body }),
     store, connectorThread: () => ({ bot }), mayApprove: () => true, turnAudienceIsOwner: () => true,
     threadHumanPrincipal: () => "owner", turnSessionAudience: () => "owner", latestRoomUserMessage: noop,
-    noteHeldQueue: noop, database: noop, runnableContinuation, isRestoreHeld, releaseHeldContinuation, onOwnerBrowser: () => false, currentRestoreGeneration: () => "gen-new", drainHeldContinuations: drain, APPROVAL_NEEDS_OWNER: "Owner required", json: (_res: any, status: number) => status,
+    noteHeldQueue: noop, database: noop, runnableContinuation, isRestoreHeld, releaseHeldContinuation, onOwnerBrowser: () => false, currentRestoreGeneration: () => "gen-new", walkHeldContinuations: drain, heldTerminal: heldTerminalRule(), heldRunEnded: execute(definition("heldRunEnded", "/** The parked state") + "\nheldRunEnded;", {}), APPROVAL_NEEDS_OWNER: "Owner required", json: (_res: any, status: number) => status,
   });
   expect(await retry({})).toBe(409);                              // no generation presented
   expect(await retry({ restoreGen: "gen-old" })).toBe(409);       // a press or automatic retry from before the restore
@@ -304,17 +319,22 @@ it("N6 room dispatch retries retain the request and respect revalidation delays"
   const holdStagedAssignment = execute(definition("holdStagedAssignment", "function validateReviewedBot(") + "\nholdStagedAssignment;", { store });
   const scope = { store, holdStagedAssignment, database: noop, roomTurnRequestKey: () => "key", pendingRoomTurnRequests: new Map(), roomTurnClaims: claims, roomTurnRequests: running,
     noteHeldQueue: noop, runnableContinuation, isRestoreHeld, releaseHeldContinuation, currentRestoreGeneration: () => null, Date: { now: () => now }, registry: { get: () => ({ adapter: { capabilities: {} } }) }, routeHasTools: () => true,
-    requeueRoomRequest: (_db: any, id: string) => { expect(id).toBe("original"); request.state = "queued"; return true; } };
+    requeueRoomRequest: (_db: any, id: string) => { expect(id).toBe("original"); request.state = "queued"; return true; }, heldRefusalState: heldRefusal(() => now),
+    projectRoutineRunId, routines: undefined };
+  Object.assign(scope, { roomHeldItem: execute(definition("roomHeldItem", "\n}\n") + "\n}\nroomHeldItem;", { store }) });
+  // SE03: the ready gate's real ended-run check (this request is no routine run's, so it never parks it)
+  Object.assign(scope, { heldRoomRunEnded: execute(definition("heldRoomRunEnded", "\nfunction retryHeldRoomRequest(") + "\nheldRoomRunEnded;", scope) });
   const retry = execute(definition("retryHeldRoomRequest", "/** Start a queued member") + "\nretryHeldRoomRequest;", scope);
   retry(request, "Engine is reconnecting.", { retryable: true });
   expect(request.state).toBe("queued"); expect(release).toHaveBeenCalledOnce(); expect(running.size).toBe(0);
-  const readyStart = source.indexOf("  ready: request =>", source.indexOf("const roomDispatcher ="));
-  const readyEnd = source.indexOf("  authorize:", readyStart);
-  const ready = execute("({" + source.slice(readyStart, readyEnd) + "}).ready", scope);
+  const gateStart = source.indexOf("  ownerParked: request =>", source.indexOf("const roomDispatcher ="));
+  const gateEnd = source.indexOf("  authorize:", gateStart);
+  const { ownerParked, ready } = execute("({" + source.slice(gateStart, gateEnd) + "})", scope);
   expect(ready(request)).toBe(false); now = 31_000; expect(ready(request)).toBe(true);
   request.state = "running"; retry(request, "Review the previous attempt before continuing.", { retryable: false });
   expect(store.continuationHolder(bot.id, group.threadId)?.heldContinuations?.[0].state).toBe("authority");
-  now += 31_000; expect(ready(request)).toBe(false);
+  // The dispatcher parks authority-held requests before it checks readiness.
+  now += 31_000; expect(!ownerParked(request) && ready(request)).toBe(false);
 });
 
 it("N3 driver events carry structured call input and completion results into the fold", () => {

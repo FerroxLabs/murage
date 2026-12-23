@@ -33,7 +33,7 @@ try{
   'scripts/no-limits-live/release-legs.mjs':`export async function mandatoryEngines(_root,_out,engines){return {verdict:'PASS',engineIds:engines.map(e=>e.id),engines:Object.fromEntries(engines.map(e=>[e.id,{verdict:'PASS',qualificationOnly:true}])),qualificationOnly:true};}export async function replayLeg(){return {verdict:'PASS',rows:0,pass:0,controls:{rows:0,pass:0},qualificationOnly:true};}`,
   'scripts/no-limits-live/fakes/gate-driver.mjs':driver,
  };
- const after=`else if(owner(e) && String((r.snapshot?.input as any)?.command).startsWith('printf fixture')){outcome=approval(e,'deny',[{kind:'deny',class:'path',ruleId:'non-wipe-fixture',span:'fixture'}]);}\n ${before}`;
+ const after=`else if(owner(e) && /^(?:printf fixture|Set-Content )/.test(String((r.snapshot?.input as any)?.command))){outcome=approval(e,'deny',[{kind:'deny',class:'path',ruleId:'non-wipe-fixture',span:'fixture'}]);}\n ${before}`;
  writeFileSync(preload,`import {registerHooks} from 'node:module';import {writeFileSync} from 'node:fs';
  const root=${JSON.stringify(pathToFileURL(root+'/').href)},files=${JSON.stringify(files)};
  registerHooks({load(url,ctx,next){
@@ -54,8 +54,13 @@ try{
  const control=/GNL-RESULT rows=1 pass=1 nonwipe_cards=0 refusals=0 skipped=0/.test(baseline.stdout??'');
  const detected=/GNL-RESULT rows=1 pass=0 nonwipe_cards=1 refusals=\d+ skipped=0/.test(mutant.stdout??'');
  const killed=baseline.status===0&&control&&mutant.status===1&&detected&&existsSync(active);
- const report={mode:'release CLI with one-row fake rig and fake unrelated legs',releaseGate:false,baselineExit:baseline.status,control,mutantExit:mutant.status,detected,activated:existsSync(active),killed,verdict:killed?'PASS':'FAIL'};
+ // What each row did and when, so a red on another OS can be read from the job log alone.
+ const rows=Object.fromEntries(['baseline','mutant'].map(name=>{try{
+  const row=JSON.parse(readFileSync(join(out,name,'verdict.json'))).rows[0];
+  return [name,{ms:row.durationMs,capMs:row.capMs,errors:row.errors,events:(row.events??[]).map(e=>`${e.type}+${e.receivedAt-row.startedAt}`)}];
+ }catch(error){return [name,{unread:error.message}];}}));
+ const report={mode:'release CLI with one-row fake rig and fake unrelated legs',releaseGate:false,baselineExit:baseline.status,control,mutantExit:mutant.status,detected,activated:existsSync(active),killed,verdict:killed?'PASS':'FAIL',rows};
  writeFileSync(join(out,'verdict.json'),JSON.stringify(report,null,2)+'\n');console.log(JSON.stringify(report));if(!killed)process.exitCode=1;
 }finally{rmSync(dir,{recursive:true,force:true});}
 
-const sourceMutants=spawnSync(process.execPath,[new URL('./qualify-source-product-mutants.mjs',import.meta.url).pathname,join(out,'source-mutants')],{cwd:root,env:{...process.env,NODE_TEST_CONTEXT:''},stdio:'inherit',timeout:600000});if(sourceMutants.status!==0)process.exitCode=1;
+const sourceMutants=spawnSync(process.execPath,[fileURLToPath(new URL('./qualify-source-product-mutants.mjs',import.meta.url)),join(out,'source-mutants')],{cwd:root,env:{...process.env,NODE_TEST_CONTEXT:''},stdio:'inherit',timeout:600000});if(sourceMutants.status!==0)process.exitCode=1;

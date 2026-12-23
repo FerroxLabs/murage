@@ -14,6 +14,8 @@
   "ux.l2a.door.routinesAttention": "{label}, a routine needs a look",
   "ux.l2a.offline.desktop": "No internet connection. Bots on this computer keep working; connected apps and Flux Router wait until it is back.",
   "ux.l2a.offline.phone": "No internet. Your computer's bots keep working; this phone catches up when it is back.",
+  "ux.l2a.slow.desktop": "Slow connection. Your messages are saved and will send when the connection improves.",
+  "ux.l2a.slow.phone": "Slow connection. Your messages are saved and will send when the signal improves.",
   "ux.l2a.tag.signedIn": "{engine} signed in",
   "ux.l2a.tag.checking": "Checking {engine} sign-in",
   "ux.l2a.tag.signedOut": "{engine} is signed out",

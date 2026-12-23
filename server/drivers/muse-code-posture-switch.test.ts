@@ -39,8 +39,9 @@ it('S3a/M70 restarts serve without immutable Ask flags and continues the stopped
   ask = false; expect(instance.adapter.onPostureChange).toBeTypeOf('function');
   // Release an actual native item boundary after the owner changes level.
   // A silent hung fixture would consume the production 10-second fallback.
+  const changed = instance.adapter.onPostureChange!('switch');
   writeFileSync(boundary, 'owner changed level');
-  await instance.adapter.onPostureChange!('switch');
+  await changed;
   const frames = readFileSync(log, 'utf8').trim().split('\n').map(x => JSON.parse(x));
   const launches = frames.filter(x => x.launch?.[0] === 'serve' && !x.launch.includes('--no-session-log'));
   expect(launches).toHaveLength(2); expect(launches[0].launch).toContain('--disable-shell'); expect(launches[1].launch).not.toContain('--disable-write');

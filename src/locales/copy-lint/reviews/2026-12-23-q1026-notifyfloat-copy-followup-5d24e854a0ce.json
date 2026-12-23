@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "claude-copyrev",
+    "account": "claude sonnet 5.5, copy-review seat for MurageMain"
+  },
+  "author": "ci",
+  "date": "2026-12-23",
+  "base": "ffc14b62ba8c679904680d1b442ca1c043f9690f",
+  "scope": "Corrections after independent review. This Settings sentence says the pinned bot bubble is hidden while the strip shows the same bot.",
+  "strings": {
+    "de:notifyMe.bubbleYields": {
+      "text": "Die Bubble wird ausgeblendet, solange ihr Bot in der Leiste ist.",
+      "en": "The bubble steps aside while its bot is in the edge strip.",
+      "verdict": "pass"
+    },
+    "ja:notifyMe.bubbleYields": {
+      "text": "ボットがバーに表示されている間、そのバブルは非表示になります。",
+      "en": "The bubble steps aside while its bot is in the edge strip.",
+      "verdict": "pass"
+    },
+    "pt-br:notifyMe.bubbleYields": {
+      "text": "A bolha fica oculta enquanto o bot dela está na barra.",
+      "en": "The bubble steps aside while its bot is in the edge strip.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

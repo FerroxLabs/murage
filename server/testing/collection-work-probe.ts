@@ -35,9 +35,9 @@ export function collectionWorkProbe() {
   }
   function labelPayload(value: object): boolean {
     const id = Object.getOwnPropertyDescriptor(value, "id")?.value;
+    if (typeof id !== "string") return false;
     const routineId = Object.getOwnPropertyDescriptor(value, "routineId")?.value;
-    const schedule = Object.getOwnPropertyDescriptor(value, "schedule")?.value;
-    if (typeof id !== "string" || (typeof routineId !== "string" && schedule === undefined)) return false;
+    if (typeof routineId !== "string" && Object.getOwnPropertyDescriptor(value, "schedule")?.value === undefined) return false;
     labelWorkCollection(workCollectionLabel(value) ?? "routine.payload", value);
     const raw = untracked(value);
     labelWorkCollection(workCollectionLabel(raw) ?? "routine.payload", raw);
@@ -64,9 +64,10 @@ export function collectionWorkProbe() {
     if (labelPayload(value)) return value;
     labelWorkCollection(workCollectionLabel(value) ?? path, value);
     const root = Object.getOwnPropertyDescriptor(value, "root")?.value;
-    const prototype = Object.getPrototypeOf(value);
-    if (root && typeof root === "object" && Object.getOwnPropertyDescriptor(root, "children")?.value instanceof Map
-        && typeof prototype?.entries === "function" && typeof prototype?.audit === "function") triePrototypes.add(prototype);
+    if (root && typeof root === "object" && Object.getOwnPropertyDescriptor(root, "children")?.value instanceof Map) {
+      const prototype = Object.getPrototypeOf(value);
+      if (typeof prototype?.entries === "function" && typeof prototype?.audit === "function") triePrototypes.add(prototype);
+    }
     if (Array.isArray(value)) {
       if (auditing && value.length >= 64 && (!knownArrays.has(value) || (arraySizes.get(value) ?? 0) < 64) && !allocations.has(value)) throw new Error(`Uncounted history array replacement: ${path}`);
       knownArrays.add(value); arraySizes.set(value, value.length);

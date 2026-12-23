@@ -16,7 +16,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { awaitWriterGate, DEFAULT_BUSY_MS, isDatabaseBusy, setBusy } from "../database.ts";
 import { ownerFirst, type OwnerFirstGate } from "../owner-first.ts";
-import { ioBudget, IO_BUDGET_IDLE_BYTES_PER_MINUTE } from "../io-budget.ts";
+import { ioBudget } from "../io-budget.ts";
 import { frameBytes, REVOKE_WRITE_WINDOW_MS, walIndexMark } from "./revoke-budget.ts";
 import { AGE_KEY_MAX, AGE_KEY_WINDOW, ageKeyAllocationSql, ensureRecordKeys, RECORD_KEYS_BUILD, RECORD_KEYS_TABLE, recordKeysPresent, recordKeysReady } from "./schema.ts";
 
@@ -39,7 +39,8 @@ export const RECORD_KEYS_PAUSE_MS = 5;
 export const RECORD_KEYS_LOCKED_RETRY_MS = 1000;
 
 /** WAL allowance per sliding minute. The remaining idle allowance covers checkpoint copies. Tests may change it. */
-export const RECORD_KEYS_WRITE_BUDGET = { bytesPerMinute: IO_BUDGET_IDLE_BYTES_PER_MINUTE / 2 };
+// a pace, not the idle bar: half of the old 1 MiB bar, kept when the bar was raised to 4 MiB (MAIN-RULING 2026-11-30T20:14:18Z)
+export const RECORD_KEYS_WRITE_BUDGET = { bytesPerMinute: 512 * 1024 };
 /** Normal WAL reservation cap per tick; larger pages may reserve one record plus transaction overhead. */
 export const RECORD_KEYS_SLICE_WRITE_BYTES = 128 * 1024;
 /** Conservative frames per keyed record: its table leaf, five index leaves, and interior/progress overhead. */
@@ -47,7 +48,7 @@ export const RECORD_KEYS_CHANGE_CEILING_FRAMES = 7;
 
 let budgetClock: () => number = () => Date.now();
 type Charge = { at: number; bytes: number; until: number };
-// I15: for fixed budget B, reservation U = 2 * per and minimum positive charge m, the exact maximum is
+// I15: for fixed budget B, reservation U = overhead + per and minimum positive charge m, the exact maximum is
 // max(1, floor((B - U) / m) + 1): immediately before each admitted charge, earlier entries total <= B - U;
 // each holds >= m bytes, and this charge adds at most one entry. Oversized mode (U > B) admits only an empty
 // ledger. Expiry/merging only reduce the count; zero writes add none. Distinct-time minimum charges attain it.
@@ -105,12 +106,13 @@ function noteMeasuredCost(db: DatabaseSync, walBytes: number | null | undefined,
 /** Admit a bounded normal slice, or one indivisible oversized unit when all earlier debt has expired. */
 export function recordKeysAdmission(db: DatabaseSync, now: number = budgetClock()): { rows: number; waitMs: number; oversized: boolean } {
   trimCharges(now);
-  const budget = RECORD_KEYS_WRITE_BUDGET.bytesPerMinute, per = recordKeysCostPerRow(db), unit = 2 * per;
+  const budget = RECORD_KEYS_WRITE_BUDGET.bytesPerMinute, per = recordKeysCostPerRow(db), overhead = recordKeysCostCeiling(db), unit = per + overhead;
   const maxUntil = () => Math.max(now + 1, ...charges.map(c => c.until));
   if (unit > budget) return charged === 0 ? { rows: 1, waitMs: 0, oversized: true }
     : { rows: 0, waitMs: Math.max(1, maxUntil() - now), oversized: true };
   const tickBytes = Math.max(RECORD_KEYS_SLICE_WRITE_BYTES, unit);
-  const rows = Math.floor((Math.min(budget - charged, tickBytes) - per) / per);
+  // A short final slice cannot spread the transaction's fixed page writes over a full batch.
+  const rows = Math.floor((Math.min(budget - charged, tickBytes) - overhead) / per);
   if (rows >= 1) return { rows, waitMs: 0, oversized: false };
   let left = charged;
   for (const c of [...charges].sort((a, b) => a.until - b.until)) {
@@ -308,18 +310,18 @@ export function startRecordKeysBuild(db: DatabaseSync, options: RecordKeysBuildO
     state = "building";
     try {
       const t0 = performance.now();
-      const per = recordKeysCostPerRow(db);
+      const reserved = Math.min(size, a.rows) * recordKeysCostPerRow(db) + recordKeysCostCeiling(db);
       let step: ReturnType<typeof fillRecordKeysSlice>;
       try { step = ioBudget.withSource(RECORD_KEYS_SOURCE, () => fillRecordKeysSlice(db, Math.min(size, a.rows), { budgetMs: target })); }
       catch (error) {
         // A failed slice can dirty pages too: charge its whole reservation, including transaction overhead.
-        charge(Math.ceil((Math.min(size, a.rows) + 1) * per), budgetClock());
+        charge(reserved, budgetClock());
         throw error;
       }
       if (step.busy) { stats.lockedRetries++; state = "waiting"; later(pause); return; }
       const ms = performance.now() - t0;
       // Charge measured WAL bytes; if unreadable, charge the entire admitted reservation including transaction overhead.
-      const written = step.walBytes ?? Math.ceil((Math.min(size, a.rows) + 1) * per);
+      const written = step.walBytes ?? reserved;
       charge(written, budgetClock());
       noteMeasuredCost(db, step.walBytes, step.keyed);
       stats.bytes += written;

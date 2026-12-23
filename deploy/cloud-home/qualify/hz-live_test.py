@@ -5,10 +5,13 @@ import importlib.util
 import io
 import hashlib
 import json
+import os
 import pathlib
 import re
+import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("hz_live", pathlib.Path(__file__).with_name("hz-live.py"))
 hz = importlib.util.module_from_spec(spec)
@@ -297,12 +300,11 @@ class ImageEnv:
     """The image subcommand with SSH, rsync, openssl, signing and the Hetzner API all mocked."""
 
     def __init__(self, d, pub_body=None, typ="cx33", lane=None, prod=False, live=None):
-        import os
         import subprocess
         self.d = pathlib.Path(d)
         self.repo = self.d / "repo"
         self.repo.mkdir()
-        git = lambda *a: subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@e.x", *a], check=True, capture_output=True)
+        git = lambda *a: subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=ci", "-c", "user.email=ci@ferroxlabs.invalid", *a], check=True, capture_output=True)
         git("init", "-q")
         (self.repo / "f").write_text("x")
         git("add", "f")
@@ -318,6 +320,12 @@ class ImageEnv:
         else:
             self.key = self.d / "staging-release.pem"
         self.key.write_text("not a real key")
+        self.custody = self.d / "custody-input"
+        self.custody.write_text("".join(f"Synthetic-{group}-{i}\n" for group in ("publication", "historical") for i in range(6)))
+        self.payloads = []
+        self.edit_export = None
+        self.omit_source_digest = False
+        self.corrupt_upload = False
         pub_body = pub_body if pub_body is not None else (hz.PROD_RELEASE_PUBLIC_B64 if prod else PUB_BODY)
         self.pub_body, self.typ, self.lane = pub_body, typ, lane
         self.runs, self.api, self.bodies = [], [], []
@@ -365,6 +373,27 @@ class ImageEnv:
         def run(argv, env_extra=None, **kw):
             self.runs.append((list(argv), env_extra))
             text = " ".join(argv)
+            if argv[0] in ("ssh", "rsync"):
+                with patch.object(hz.subprocess, "run") as child:
+                    hz.Driver.run(self.drv, argv, env_extra, **kw)
+                self.payloads.append((argv, child.call_args.kwargs))
+            if self.edit_export is not None and argv[0] == "ssh":
+                command = argv[-1]
+                if "cat > /build/source.tar.gz" in command:
+                    data = bytearray(kw["input"])
+                    if self.corrupt_upload:
+                        data[4] ^= 1  # gzip timestamp, so normal extraction still works
+                    (self.d / "source.tar.gz").write_bytes(data)
+                if "tar -xzf /build/source.tar.gz" in command:
+                    source = self.d / "murage"
+                    source.mkdir()
+                    unpack = hz.subprocess.run(["bash", "-ec", command.replace("/build", str(self.d))],
+                                               env=child.call_args.kwargs["env"], capture_output=True)
+                    if unpack.returncode:
+                        return unpack
+                    self.edit_export(source)
+                if "MURAGE_IMAGE_STAGE=tree" in command:
+                    return self.check_export(command, kw["stdout"])
             if argv[0] == "/fake/openssl":
                 self.openssl_calls.append(argv)
                 if "-pubout" in argv:
@@ -387,25 +416,43 @@ class ImageEnv:
         self._orig_probe = hz.probe_snapshot_mirror
         hz.probe_snapshot_mirror = lambda arch, **k: None
 
+    def check_export(self, command, log):
+        tools = pathlib.Path(__file__).resolve().parent.parent
+        script = (tools / "build-image.sh").read_text()
+        start = script.index('cp -a -- "$source_dir/."')
+        end = script.index("# deploy/cloud-home/testdata", start)
+        gate = script[start:end].replace("/opt/murage-releases/A", '"$slot"').replace('"$source_dir/deploy/cloud-home/', '"$tools/')
+        slot = self.d / "slot"
+        slot.mkdir()
+        match = re.search(r"\bMURAGE_IMAGE_SOURCE_SHA256=([0-9a-f]{64})\b", command)
+        digest = match[1] if match and not self.omit_source_digest else ""
+        env = dict(hz.child_env(), tools=str(tools), source_dir=str(self.d / "murage"), slot=str(slot),
+                   MURAGE_IMAGE_SOURCE_SHA256=digest)
+        return hz.subprocess.run(["bash", "-euc", gate], env=env, stdout=log, stderr=log)
+
+    def commit_files(self, files):
+        for name, body in files.items():
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body)
+        git = ["git", "-C", str(self.repo), "-c", "user.name=ci", "-c", "user.email=ci@ferroxlabs.invalid"]
+        hz.subprocess.run(git + ["add", "--", *files], check=True, capture_output=True)
+        hz.subprocess.run(git + ["commit", "-qm", "Fixture files"], check=True, capture_output=True)
+        self.rev = hz.subprocess.check_output(git + ["rev-parse", "HEAD"], text=True).strip()
+
     def close(self):
         hz.resolve_openssl = self._orig
         hz.release_key_pin = self._orig_pin
         hz.probe_snapshot_mirror = self._orig_probe
 
-    def go(self, **kw):
-        import os
+    def go(self, custody_env=None, **kw):
         args = dict(revision=self.rev, source=str(self.repo), typ=self.typ, location="fsn1", ssh_key="k", lane=self.lane, release_key=str(self.key),
                     release_channel=hz.PROD_RELEASE_CHANNEL if self.prod else CHANNEL, release_sequence="7", env="prod" if self.prod else "staging")
         args.update(kw)
-        old = os.environ.get("HOME")
-        os.environ["HOME"] = str(self.home)
-        try:
+        fixture_env = {"HOME": str(self.home), "MURAGE_PRIVATE_STRINGS_FILE": str(self.custody), "MURAGE_PRIVATE_STRINGS": ""}
+        fixture_env.update(custody_env or {})
+        with patch.dict(os.environ, fixture_env):
             self.drv.cmd_image(**args)
-        finally:
-            if old is None:
-                del os.environ["HOME"]
-            else:
-                os.environ["HOME"] = old
 
     def remote(self):
         return [a[-1] for a, _ in self.runs if a[0] == "ssh"]
@@ -434,6 +481,214 @@ class ImageTest(unittest.TestCase):
         self.assertEqual(e.drv.evidence.joinpath("sign.log").exists(), True)
         # snapshot logic ran only after seal
         self.assertEqual([m for m, _ in e.api][-5:], ["GET", "POST", "GET", "DELETE", "GET"])
+
+    def test_builder_payload_excludes_private_rules_and_checkout_metadata(self):
+        for from_file in (True, False):
+            with self.subTest(from_file=from_file):
+                e = self.env()
+                rules = e.custody.read_text()
+                e.commit_files({".gitattributes": "/excluded export-ignore\n", "excluded": rules})
+                e.go(custody_env=None if from_file else {"MURAGE_PRIVATE_STRINGS_FILE": "", "MURAGE_PRIVATE_STRINGS": rules})
+                private = [*rules.splitlines(), str(e.custody), "/run/murage-custody-rules"]
+                for argv, kw in e.payloads:
+                    wire = " ".join(argv).encode() + repr(kw["env"]).encode() + (kw.get("input") or b"")
+                    self.assertTrue(all(value.encode() not in wire for value in private), "private input reached a builder payload")
+                self.assertFalse(any("/.git/" in arg for argv, _ in e.payloads for arg in argv))
+                archive, = [kw["input"] for _, kw in e.payloads if (kw.get("input") or b"").startswith(b"\x1f\x8b")]
+                with tarfile.open(fileobj=io.BytesIO(archive)) as source:
+                    self.assertEqual(sorted(source.getnames()), [".gitattributes", "f"])
+                    self.assertEqual(source.extractfile("f").read(), b"x")
+
+    def test_custody_prohibited_archive_stops_before_provisioning(self):
+        for is_path in (True, False):
+            with self.subTest(is_path=is_path):
+                e = self.env()
+                rule = e.custody.read_text().splitlines()[0]
+                e.commit_files({".planning/fixture": "allowed text"} if is_path else {"ordinary": rule})
+                with self.assertRaisesRegex(hz.QualError, "Source archive failed private custody"):
+                    e.go()
+                self.assertEqual(e.api, [])
+                self.assertEqual(e.payloads, [])
+
+    def test_case_folding_unpack_stops_before_provisioning(self):
+        e = self.env()
+        e.edit_export = lambda source: None
+        e.commit_files({"LICENSES/a.txt": "a", "licenses/sub/b.txt": "b"})
+        real_run = hz.subprocess.run
+
+        def folding_run(argv, *a, **kw):
+            done = real_run(argv, *a, **kw)
+            if argv[0] == "tar" and "-C" in argv:
+                # APFS reuses the existing folder and keeps the member names as created.
+                root = pathlib.Path(argv[argv.index("-C") + 1])
+                for child in (root / "licenses").iterdir():
+                    child.rename(root / "LICENSES" / child.name)
+                (root / "licenses").rmdir()
+            return done
+        with patch.object(hz.subprocess, "run", side_effect=folding_run):
+            with self.assertRaisesRegex(hz.QualError, "case-sensitive"):
+                e.go()
+        self.assertEqual(e.api, [])
+        self.assertEqual(e.payloads, [])
+
+    def mac_source(self, e, after_tar=lambda work: None):
+        """image_source as on a Mac: hdiutil is only recorded (the mount point stays a plain folder), every other command runs."""
+        calls, real_run = [], hz.subprocess.run
+        tmp = e.d / "tmp"
+        tmp.mkdir(exist_ok=True)
+
+        def run(argv, *a, **kw):
+            if argv[0] == "hdiutil":
+                calls.append(list(argv))
+                return hz.subprocess.CompletedProcess(argv, 0, b"", b"")
+            done = real_run(argv, *a, **kw)
+            if argv[0] == "tar" and "-C" in argv:
+                calls.append(list(argv))
+                after_tar(argv[argv.index("-C") + 1])
+            return done
+        fixture_env = {"MURAGE_PRIVATE_STRINGS_FILE": str(e.custody), "MURAGE_PRIVATE_STRINGS": ""}
+        with patch.object(hz.sys, "platform", "darwin"), patch.object(hz.tempfile, "tempdir", str(tmp)), \
+                patch.object(hz.subprocess, "run", side_effect=run), patch.dict(os.environ, fixture_env):
+            try:
+                return calls, tmp, hz.image_source(e.repo, e.rev)
+            except BaseException as err:  # SystemExit included
+                return calls, tmp, err
+
+    def test_mac_export_unpacks_on_its_own_case_sensitive_volume(self):
+        e = self.env()
+        e.commit_files({"LICENSES/a.txt": "a", "licenses/sub/b.txt": "b"})
+        calls, tmp, result = self.mac_source(e)
+        self.assertRegex(result[2], "^[0-9a-f]{64}$")
+        self.assertEqual([c[1] if c[0] == "hdiutil" else c[0] for c in calls], ["create", "attach", "tar", "detach"])
+        create, attach, tar, detach = calls
+        self.assertEqual(create[2:-1], ["-size", "2048m", "-fs", "Case-sensitive APFS", "-type", "SPARSE", "-volname", "murage-export"])
+        mount = attach[attach.index("-mountpoint") + 1]
+        self.assertIn("-nobrowse", attach)
+        self.assertEqual(attach[-1], create[-1])
+        self.assertEqual(pathlib.Path(tar[tar.index("-C") + 1]).parent, pathlib.Path(mount))
+        self.assertEqual(detach, ["hdiutil", "detach", mount])
+        self.assertEqual(os.listdir(tmp), [])
+
+    def test_mac_export_volume_is_detached_when_the_tar_or_the_check_fails(self):
+        def tar_fails(work):
+            raise hz.subprocess.CalledProcessError(2, ["tar"])
+        for after_tar, message in ((tar_fails, "Cannot check source archive custody"),
+                                   (lambda work: pathlib.Path(work, "extra").write_text("x"), "case-sensitive")):
+            with self.subTest(message=message):
+                calls, tmp, err = self.mac_source(self.env(), after_tar)
+                self.assertIsInstance(err, hz.QualError)
+                self.assertRegex(str(err), message)
+                self.assertEqual([c[1] if c[0] == "hdiutil" else c[0] for c in calls], ["create", "attach", "tar", "detach"])
+                self.assertEqual(os.listdir(tmp), [])
+
+    def test_mac_export_volume_is_detached_when_the_run_is_terminated(self):
+        import signal
+        delivered = []
+        record = lambda *a: delivered.append(a)  # without the driver's handler the signal is only recorded, not a kill
+        before = signal.signal(signal.SIGTERM, record)
+        self.addCleanup(signal.signal, signal.SIGTERM, before)
+        calls, tmp, err = self.mac_source(self.env(), lambda work: os.kill(os.getpid(), signal.SIGTERM))
+        self.assertIsInstance(err, SystemExit)
+        self.assertEqual(err.code, 128 + signal.SIGTERM)
+        self.assertEqual(delivered, [])
+        self.assertEqual([c[1] if c[0] == "hdiutil" else c[0] for c in calls], ["create", "attach", "tar", "detach"])
+        self.assertEqual(os.listdir(tmp), [])
+        self.assertIs(signal.getsignal(signal.SIGTERM), record)
+
+    def test_mac_export_volume_of_a_killed_run_is_swept(self):
+        e = self.env()
+        gone = hz.subprocess.Popen(["true"])
+        gone.wait()
+        tmp = e.d / "tmp"
+        for name in ("murage-export-%d-a" % gone.pid, "murage-export-%d-b" % os.getpid(), "other-%d-c" % gone.pid):
+            (tmp / name / "mnt").mkdir(parents=True)
+        calls, tmp, result = self.mac_source(e)
+        self.assertRegex(result[2], "^[0-9a-f]{64}$")
+        self.assertEqual(calls[0], ["hdiutil", "detach", "-force", str(tmp / ("murage-export-%d-a" % gone.pid) / "mnt")])
+        self.assertEqual([c[1] if c[0] == "hdiutil" else c[0] for c in calls[1:]], ["create", "attach", "tar", "detach"])
+        self.assertEqual(sorted(os.listdir(tmp)), ["murage-export-%d-b" % os.getpid(), "other-%d-c" % gone.pid])
+
+    def test_exported_rule_file_stops_before_provisioning(self):
+        e = self.env()
+        e.commit_files({"input": e.custody.read_text()})
+        with self.assertRaisesRegex(hz.QualError, "Source archive failed private custody"):
+            e.go(custody_env={"MURAGE_PRIVATE_STRINGS_FILE": str(e.repo / "input")})
+        self.assertEqual(e.api, [])
+        self.assertEqual(e.payloads, [])
+
+    def test_tracked_rule_duplicate_stops_before_provisioning(self):
+        # Anchors keep the rules from matching their own source text.
+        rules = "".join(f"^Fixture-{i}$\n" for i in range(12))
+        for from_file in (True, False):
+            with self.subTest(from_file=from_file):
+                e = self.env()
+                e.custody.write_text(rules)
+                duplicate = rules if from_file else rules.rstrip("\n").replace("\n", "\r\n")
+                e.commit_files({"nested/data.txt": duplicate})
+                custody_env = None if from_file else {"MURAGE_PRIVATE_STRINGS_FILE": "", "MURAGE_PRIVATE_STRINGS": rules}
+                with self.assertRaisesRegex(hz.QualError, "Source archive failed private custody"):
+                    e.go(custody_env=custody_env)
+                self.assertEqual(e.api, [])
+                self.assertEqual(e.payloads, [])
+
+    def test_unpacked_builder_export_with_missing_file_is_refused(self):
+        e = self.env()
+        e.edit_export = lambda source: (source / "f").unlink()
+        with self.assertRaisesRegex(hz.QualError, "build-image.sh stage tree failed"):
+            e.go()
+        self.assertIn("source tree differs", (e.drv.evidence / "build.log").read_text())
+        self.assertNotIn(("POST", "/servers/88/actions/create_image"), e.api)
+
+    def test_unpacked_builder_export_with_one_changed_byte_is_refused(self):
+        e = self.env()
+        e.edit_export = lambda source: (source / "f").write_bytes(b"y")
+        with self.assertRaisesRegex(hz.QualError, "build-image.sh stage tree failed"):
+            e.go()
+        self.assertIn("source tree differs", (e.drv.evidence / "build.log").read_text())
+        self.assertNotIn(("POST", "/servers/88/actions/create_image"), e.api)
+
+    def test_unpacked_matching_builder_export_is_accepted(self):
+        e = self.env()
+        e.edit_export = lambda source: None
+        e.go()
+        self.assertIn(("POST", "/servers/88/actions/create_image"), e.api)
+
+    def test_unpacked_builder_export_without_digest_is_refused(self):
+        e = self.env()
+        e.edit_export = lambda source: None
+        e.omit_source_digest = True
+        with self.assertRaisesRegex(hz.QualError, "build-image.sh stage tree failed"):
+            e.go()
+        self.assertIn("source digest unavailable", (e.drv.evidence / "build.log").read_text())
+        self.assertNotIn(("POST", "/servers/88/actions/create_image"), e.api)
+
+    def test_unreadable_builder_export_is_refused(self):
+        e = self.env()
+        e.edit_export = lambda source: (source / "f").chmod(0)
+        with self.assertRaisesRegex(hz.QualError, "build-image.sh stage tree failed"):
+            e.go()
+        self.assertNotIn(("POST", "/servers/88/actions/create_image"), e.api)
+
+    def test_archive_transport_corruption_is_refused_before_build(self):
+        e = self.env()
+        e.edit_export = lambda source: None
+        e.corrupt_upload = True
+        with self.assertRaisesRegex(hz.QualError, "verify and unpack checked source archive failed"):
+            e.go()
+        self.assertFalse(any("MURAGE_IMAGE_STAGE=tree" in command for command in e.remote()))
+        self.assertNotIn(("POST", "/servers/88/actions/create_image"), e.api)
+
+    def test_missing_custody_set_refuses_before_launching_builder(self):
+        e = self.env()
+        rules = e.custody.read_text().splitlines(keepends=True)
+        for missing in ("", "".join(rules[:6]), "".join(rules[6:])):
+            with self.assertRaisesRegex(hz.QualError, "Missing or invalid private custody rules"):
+                e.go(custody_env={"MURAGE_PRIVATE_STRINGS_FILE": "", "MURAGE_PRIVATE_STRINGS": missing})
+        e.custody.unlink()
+        with self.assertRaisesRegex(hz.QualError, "Missing or invalid private custody rules"):
+            e.go()
+        self.assertEqual(e.api, [])
+        self.assertEqual(e.runs, [])
 
     def test_finalize_gets_the_image_env_and_the_build_sets_no_heap(self):
         for env in ("staging", "prod"):

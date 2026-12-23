@@ -241,13 +241,18 @@ function planHermes(pl: Planner, home: string, ids: string[]): void {
   const p = api(home);
   // Descendants an earlier run found stay in the set: their rows may be gone, their transcripts are not.
   const all = new Set([...ids, ...pl.facts.get("ids")]);
-  if (!all.size) return;
   const path = p.join(home, "state.db");
+  // owed with no session named: the start pass over what earlier builds left (conversation-deletion.ts indexPass), no delete
+  const indexPass = !all.size && pl.facts.get("dirtyDbs").has(path);
+  if (!all.size && !indexPass) return;
   pl.fs.withDb(path, (db) => {
     const tables = db.all("SELECT name FROM sqlite_master WHERE type='table'").map((row) => String(row.name)).filter((name) => /^\w+$/.test(name));
     const cols = (table: string) => new Set(db.all(`PRAGMA table_info("${table}")`).map((row) => String(row.name)));
+    // The full-text tables, by what the file declares: a row deleted through Hermes's triggers only adds a delete marker, and the
+    // words stay in the index segments until a merge rewrites them (q1026-ftskeys S-HERMES).
+    const fts = db.all("SELECT name, sql FROM sqlite_master WHERE type='table'").filter((row) => /^\w+$/.test(String(row.name)) && /^\s*CREATE\s+VIRTUAL\s+TABLE\b[^(]*\bUSING\s+fts[345]\b/i.test(String(row.sql ?? ""))).map((row) => String(row.name));
     const closure = tables.includes("sessions") && cols("sessions").has("parent_session_id");
-    if (closure) {
+    if (closure && !indexPass) {
       for (let grew = true; grew;) {
         grew = false;
         const current = [...all];
@@ -270,8 +275,21 @@ function planHermes(pl: Planner, home: string, ids: string[]): void {
       changed += pl.count(db, "sessions", `id IN (${marks(list)})`, list);
       stmts.push({ table: "sessions", where: "id IN ({ids})", params: [], useIds: true });
     }
-    pl.sqlDelete(path, { ids: list, ...(closure ? { closure: { table: "sessions", idCol: "id", parentCol: "parent_session_id", fact: "ids" } } : {}), stmts, changed });
-    pl.checkpointIfDirty(path);
+    if (!indexPass) pl.sqlDelete(path, { ids: list, ...(closure ? { closure: { table: "sessions", idCol: "id", parentCol: "parent_session_id", fact: "ids" } } : {}), stmts, changed });
+    if (indexPass) {
+      if (fts.length) pl.push({ k: "ftsOptimize", cls: "content", group: path, db: path, tables: fts });
+      pl.push({ k: "vacuumIfFree", cls: "content", group: path, db: path, always: true });
+      pl.push({ k: "checkpoint", cls: "content", group: path, db: path });
+    } else if (fts.length) {
+      // As for Fuigo's session index (engine-plan-files.ts): every scrub merges those tables, vacuums and checkpoints. A merge owed
+      // by this run's delete is content: until it is done the words are still in the file, so the deletion is not done. So is the
+      // VACUUM: Hermes's own merges leave old text in pages the next merge reuses, with no page free (H289d). The checkpoint, which
+      // settles what is owed, comes last, so a merge or VACUUM that fails keeps the delete owed.
+      const cls = pl.facts.get("dirtyDbs").has(path) ? "content" : "hygiene";
+      pl.push({ k: "ftsOptimize", cls, group: path, db: path, tables: fts });
+      pl.push({ k: "vacuumIfFree", cls, group: path, db: path, ...(cls === "content" ? { always: true } : {}) });
+      pl.push({ k: "checkpoint", cls, group: path, db: path });
+    } else pl.checkpointIfDirty(path);
   });
   pl.facts.add("ids", ...all);
   const sessions = p.join(home, "sessions");

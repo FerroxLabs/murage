@@ -5,52 +5,51 @@
 import { mkdirSync } from 'node:fs';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DATA_DIR } from '../config.ts';
-import { closeDatabase, database, transaction as realTransaction } from '../database.ts';
+import { closeDatabase, database, DatabaseBusyError, transaction as realTransaction } from '../database.ts';
 import { appendMessage } from '../message-db.ts';
 import { ioBudget } from '../io-budget.ts';
 import { removeTempDirSync } from '../testing/cleanup.ts';
 import { setMemoryMode } from './repository.ts';
-import { BgDeferred, isBgDeferred } from '../bg-admission.ts';
+import { isBgDeferred } from '../bg-admission.ts';
 import { stopWalMaintenance, walMaintenanceCounters } from '../wal-maintenance.ts';
-import { stopSearchIndex } from '../message-search-index.ts';
 import { MemoryWorkerController } from './worker-controller.ts';
 
-type Attempt={rows:number;bytes:number;committed:boolean;window:number};
-const probe=vi.hoisted(()=>({on:false,window:0,refuseAt:-1,attempts:[] as Array<{rows:number;bytes:number;committed:boolean;window:number}>}));
+type Attempt={rows:number;before:number;bytes:number;committed:boolean;window:number};
+const probe=vi.hoisted(()=>({on:false,window:0,refuseAt:-1,attempts:[] as Attempt[]}));
 vi.mock('../database.ts',async original=>{
   const actual=await original<typeof import('../database.ts')>();
   const {ioBudget}=await import('../io-budget.ts');
   return {...actual,transaction:((operation:any)=>{
     if(!probe.on)return actual.transaction(operation);
-    let rows=0,committed=false;
+    let rows=0,start=0,committed=false;
     const before=ioBudget.admissionState().bg;
     try{
       const result=actual.transaction(db=>{
         const count=()=>Number(db.prepare("SELECT count(*) n FROM memory_projection_receipts WHERE lexical_status='indexed'").get()!.n);
-        const start=count();
+        start=count();
         try{
           const result=operation(db);
-          // A refusal after the row work: the slice rolls back having attempted `rows`, as a grant ceiling does.
-          if(probe.refuseAt===probe.attempts.length)throw new BgDeferred(60_000);
+          // MAIN :25310: the retired grant cannot refuse this write. A busy transaction still rolls the slice back.
+          if(probe.refuseAt===probe.attempts.length)throw new DatabaseBusyError("fixture-receipts",0);
           return result;
         }finally{rows=count()-start;}
       });
       committed=true;return result;
-    }finally{probe.attempts.push({rows,bytes:Math.max(0,ioBudget.admissionState().bg-before),committed,window:probe.window});}
+    }finally{probe.attempts.push({rows,before:start,bytes:Math.max(0,ioBudget.admissionState().bg-before),committed,window:probe.window});}
   }) as typeof actual.transaction};
 });
 type State={child:unknown;ready:boolean;indexing:boolean;indexRequestId:string|null;indexSent:Map<string,string>;later(step:()=>void,delay?:number):void;onWorkerMessage(child:unknown,event:unknown):void};
 let controller:MemoryWorkerController,state:State;
 beforeEach(async()=>{
-  closeDatabase();await stopWalMaintenance();await stopSearchIndex();removeTempDirSync(DATA_DIR);mkdirSync(DATA_DIR,{recursive:true});setMemoryMode('capture');
+  closeDatabase();await stopWalMaintenance();removeTempDirSync(DATA_DIR);mkdirSync(DATA_DIR,{recursive:true});setMemoryMode('capture');
   appendMessage('thread',{id:'anchor',at:1,role:'user',kind:'text',text:'Fixture evidence.'});
   // The fixture rotates a closed admission ledger; a real-clock checkpointer must not race its minute resets.
-  await stopWalMaintenance();await stopSearchIndex();
+  await stopWalMaintenance();
   controller=new MemoryWorkerController();state=controller as unknown as State;
   state.child={kill(){},on(){},send(){}};state.ready=true;
   probe.on=false;probe.window=0;probe.refuseAt=-1;probe.attempts=[];
 });
-afterEach(async()=>{probe.on=false;state.child=null;await controller.stop();closeDatabase();await stopWalMaintenance();await stopSearchIndex();vi.restoreAllMocks();});
+afterEach(async()=>{probe.on=false;state.child=null;await controller.stop();closeDatabase();await stopWalMaintenance();vi.restoreAllMocks();});
 function seed(n:number){
   const db=database(),scope=String(db.prepare('SELECT id FROM memory_scopes LIMIT 1').get()!.id);
   const records=Array.from({length:n},(_,i)=>({id:`r${i}`,version:1,deleted:false}));
@@ -153,11 +152,13 @@ it('W5 a slice after a committed one never exceeds the grant its measured cost a
   expect(second).toBeDefined();
   expect(second!.rows*(first!.bytes/first!.rows)).toBeLessThanOrEqual(grant);
 },180_000);
-it('W6 a refused slice keeps its halved size after an earlier commit, even when the fit would allow more',async()=>{
+it('W6 a busy slice retries from its committed prefix and publishes every receipt',async()=>{
   probe.refuseAt=2;
   await runAll(8000);
   const refusedAt=probe.attempts.findIndex(a=>!a.committed),next=probe.attempts[refusedAt+1];
   expect(refusedAt).toBe(2);
   expect(next).toBeDefined();
-  expect(next!.rows).toBeLessThanOrEqual(Math.floor(probe.attempts[refusedAt]!.rows/2));
+  expect(next!.before).toBe(probe.attempts[refusedAt]!.before);
+  expect(state.indexing).toBe(false);
+  expect(database().prepare("SELECT count(*) AS n FROM memory_projection_receipts WHERE lexical_status='indexed'").get()?.n).toBe(8000);
 },180_000);

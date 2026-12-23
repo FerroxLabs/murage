@@ -35,6 +35,12 @@ export type SwitchPlan = ({ ok: true; source: string; shared: boolean; preview: 
   title: string; subtitle: string; allowLabel: "Turn on" | "Turn off" | "Delete" } & SwitchInput)
   | { ok: false; status: 404 | 409 | 422; error: string };
 
+const FINDINGS_SEPARATOR = "\n\nThe skill check found:\n";
+
+export function publicSkillSwitchSubtitle(subtitle: string): string {
+  return subtitle.split(FINDINGS_SEPARATOR, 1)[0]!;
+}
+
 export function skillSwitchCopy(action: SkillSwitchAction, name: string, source: string, botName = "this bot") {
   const shared = /^(collection|library):/.test(source);
   const allowLabel = action === "turn_on" ? "Turn on" : action === "turn_off" ? "Turn off" : "Delete";
@@ -68,7 +74,7 @@ export function planSkillSwitch(listing: SkillListing | undefined, text: string 
     ? [...new Set(listing.scan.findings.map(finding => finding.message))].map(line => `- ${redactSecretsInText(line)}`).join("\n") : "";
   return { ok: true, schema: 1, action, name, source: listing.source, enabledBefore: listing.enabled, skillSha256: listing.sha256,
     preview, previewSha256, ...copy,
-    subtitle: copy.subtitle + (findings ? `\n\nThe skill check found:\n${findings}` : ""),
+    subtitle: copy.subtitle + (findings ? FINDINGS_SEPARATOR + findings : ""),
     verdictHash, scanContentHash: listing.scan.contentHash,
   };
 }

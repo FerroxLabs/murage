@@ -10,7 +10,7 @@ import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { removeTempDirSync } from "../testing/cleanup.ts";
-import { LOG_SUFFIXES, MOVED_SUFFIXES, prepareIndexOpen, quarantineIndex, removeIndexQuarantines, removeStopMarker } from "./index-quarantine.ts";
+import { LOG_SUFFIXES, MOVED_SUFFIXES, prepareIndexOpen, quarantineIndex, indexQuarantines, removeStopMarker } from "./index-quarantine.ts";
 import { IndexWalWriter, MEMW_C_BYTES, MEMW_W_STEP_BYTES, openIndexWal, readSidecar, WalStop, walTestHooks, writeSidecar, type ChargeTransport, type OpenedIndexWal, type OpenRuleOptions } from "./index-wal.ts";
 
 class Exited extends Error { constructor(readonly code: number) { super(`exit ${code}`); } }
@@ -123,20 +123,23 @@ it("Ma: a stop beside an existing marker (the reset's fresh open) never rewrites
   expect(a.wal.stopped).toBe(true);
   expect(markerStamp(p1)).toEqual(m1);
   expect(readSidecar(p1, STOP)).toMatchObject({ state: "ok", value: { fileId: "999", seq: 5, kind: "merge" } });
-  // (2) the post-ack stop (a rise over its reserve): index_meta wal_over_stop is still written, the marker is not
+  // (2) An unusable PASSIVE check still writes index_meta without rewriting the existing marker.
   const p2 = fresh();
   writeFileSync(`${p2}${STOP}`, ""); // a torn (zero-length) marker counts as present too
   const m2 = markerStamp(p2);
   const b = await open(p2, { ignoreMarker: true });
   await fill(b, "open", 4 * MB, 100_000);
-  await expect(fill(b, "fill", MEMW_W_STEP_BYTES, 6 * MB)).rejects.toThrow(WalStop);
+  walTestHooks.checkpoint = () => ({ busy: 1, log: 0, checkpointed: 0 });
+  expect(() => b.wal.write("fill", MEMW_W_STEP_BYTES, () => { throw new Error("SQLITE_FULL"); })).toThrow("SQLITE_FULL");
+  await expect(b.wal.check()).rejects.toThrow("live_check_unusable");
+  delete walTestHooks.checkpoint;
   expect(b.wal.stopped).toBe(true);
   expect(markerStamp(p2)).toEqual(m2);
   expect(String(b.writable.prepare("SELECT value FROM index_meta WHERE key='wal_over_stop'").get()?.value)).toContain("\"kind\":\"fill\"");
   // (3) control: no marker, the same stop writes it
   const p3 = fresh(), c = await open(p3);
   await fill(c, "open", 4 * MB, 100_000);
-  await expect(fill(c, "fill", MEMW_W_STEP_BYTES, 6 * MB)).rejects.toThrow(WalStop);
+  await expect(fill(c, "fill", MEMW_W_STEP_BYTES, MEMW_C_BYTES + MB)).rejects.toThrow("stop_in_place");
   expect(readSidecar(p3, STOP)).toMatchObject({ state: "ok", value: { fileId: c.wal.fileId.toString(), kind: "fill" } });
 });
 
@@ -164,7 +167,7 @@ it("M-MOVE: MOVED_SUFFIXES is LOG_SUFFIXES minus -walstop; quarantineIndex leave
   expect(r.verdict).toMatchObject({ state: "stopped" });
   expect(markerStamp(path)).toEqual(m);
   close(r);
-  expect(removeIndexQuarantines(path).removed.sort()).toEqual(["", ...MOVED_SUFFIXES].map(s => `${basename(aside)}${s}`).sort());
+  expect(indexQuarantines(path).sort()).toEqual(["", ...MOVED_SUFFIXES].map(s => `${basename(aside)}${s}`).sort());
   if (process.platform !== "win32") {
     const p2 = fresh();
     writeFileSync(`${p2}.target`, "");
@@ -214,10 +217,13 @@ it("R-OPEN: ignoreMarker opens the reset's fresh file beside the marker; trigger
   removeStopMarker(p1);
   expect((await open(p1)).verdict).toEqual({ state: "writable" });
 
+  const pastLine = await open(fresh());
+  await expect(fill(pastLine, "fill", MEMW_W_STEP_BYTES, MEMW_C_BYTES + MB)).rejects.toThrow("stop_in_place");
+
   // trigger B (3.2.4): stopped by index_meta, marker lost outside our code
   const p2 = fresh(), b = await open(p2);
   await fill(b, "open", 4 * MB, 100_000);
-  await expect(fill(b, "fill", MEMW_W_STEP_BYTES, 6 * MB)).rejects.toThrow(WalStop);
+  expect(() => b.wal.stop("fixture_stop", "fill", 1)).toThrow(WalStop);
   close(b);
   unlinkSync(`${p2}${STOP}`);
   const noReset = await open(p2);
@@ -251,9 +257,12 @@ it("R-OPEN: ignoreMarker opens the reset's fresh file beside the marker; trigger
 });
 
 it("TB-CLOSE: trigger B closes every handle of the stopped set (writable, guard, the writer's -shm reader, opened here by a read) before it is renamed aside: no descriptor is left on the .corrupt copy", async () => {
+  const pastLine = await open(fresh());
+  await expect(fill(pastLine, "fill", MEMW_W_STEP_BYTES, MEMW_C_BYTES + MB)).rejects.toThrow("stop_in_place");
+
   const path = fresh(), b = await open(path);
   await fill(b, "open", 4 * MB, 100_000);
-  await expect(fill(b, "fill", MEMW_W_STEP_BYTES, 6 * MB)).rejects.toThrow(WalStop);
+  expect(() => b.wal.stop("fixture_stop", "fill", 1)).toThrow(WalStop);
   close(b);
   unlinkSync(`${path}${STOP}`); // the marker lost outside our code: stopped by index_meta alone
   const fds = () => process.platform === "linux" ? readdirSync("/proc/self/fd").map(fd => { try { return readlinkSync(`/proc/self/fd/${fd}`); } catch { return ""; } }) : [];

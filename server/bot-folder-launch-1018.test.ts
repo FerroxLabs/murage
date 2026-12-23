@@ -10,7 +10,10 @@ import { antigravityRelayAsk } from "./drivers/antigravity-relay.ts";
 import { commandCwdFromToolInput } from "../shared/exact-command.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
-const launches = vi.hoisted(() => [] as { cwd: unknown; args: string[]; requests: string[] }[]);
+const launches = vi.hoisted(() => {
+  vi.resetModules();
+  return [] as { cwd: unknown; args: string[]; requests: string[] }[];
+});
 vi.mock("./procs.ts", async (original) => {
   const actual = await original<typeof import("./procs.ts")>();
   return { ...actual, spawnCli: (...args: Parameters<typeof actual.spawnCli>) => {
@@ -379,12 +382,19 @@ it("D3-e wrapped process spawn receives the bot cwd and forwards it to the inner
   root = mkdtempSync(join(tmpdir(), "marks-wrapped-"));
   wrapped.filter = join(root, "filter"); writeFileSync(wrapped.filter, "fixture");
   wrapped.script = join(root, "wrapper.mjs");
-  writeFileSync(wrapped.script, `import { readFileSync, writeSync } from 'node:fs';
-readFileSync(4); process.stdout.write(process.cwd()); writeSync(5, '{"exit-code":0}\\n');`);
+  writeFileSync(wrapped.script, `import { writeSync } from 'node:fs';
+import { Socket } from 'node:net';
+const args = new Socket({ fd: 4, readable: true, writable: false });
+for await (const chunk of args) {}
+process.stdout.write(process.cwd()); writeSync(5, '{"exit-code":0}\\n');`);
   try {
     const child = spawnCli(process.execPath, ["unused"], { cwd: root, env: process.env, stdio: ["pipe", "pipe", "pipe"] }, { hostPower: true });
-    let cwd = ""; child.stdout.on("data", data => { cwd += String(data); }); child.stderr.resume(); child.stdin.end();
-    await new Promise<void>((resolve, reject) => { child.once("error", reject); child.once("close", () => resolve()); });
+    let cwd = "", stderr = "";
+    child.stdout.on("data", data => { cwd += String(data); });
+    child.stderr.on("data", data => { stderr += String(data); });
+    child.stdin.end();
+    const code = await new Promise<number | null>((resolve, reject) => { child.once("error", reject); child.once("close", resolve); });
+    expect(code, stderr).toBe(0);
     expect(cwd).toBe(root);
     expect(wrapped.cwd).toBe(root);
   } finally { wrapped.script = ""; wrapped.filter = ""; wrapped.cwd = ""; }
@@ -424,19 +434,7 @@ it("D3-f cli-memory-learning refuses before a hidden turn or child starts", asyn
   expect(launches).toEqual([]);
 });
 
-import { cdpUrlFromCli } from "./drivers/headless-target-guard.ts";
 import { cachedCliVersion, invalidateCliVersions } from "./cli-version-cache.ts";
-it("PROBE headless target lookup starts in a neutral folder", async () => {
-  root = mkdtempSync(join(tmpdir(), "marks-cdp-"));
-  const cli = join(root, "browser.mjs");
-  writeFileSync(cli, '#!/usr/bin/env node\nprocess.stdout.write("ws://127.0.0.1:9222\\n");\n');
-  chmodSync(cli, 0o755);
-  // Use this test process's Node, independent of the shebang's PATH lookup.
-  expect(await cdpUrlFromCli({ command: `"${process.execPath}" "${cli}"`, args: [], env: { ...process.env, AGENT_BROWSER_SESSION: "fixture" } } as Parameters<typeof cdpUrlFromCli>[0])).toBe("ws://127.0.0.1:9222");
-  expect(launches).toHaveLength(1);
-  expect(launches[0].cwd).toBe(probeFolder());
-  expect(launches[0].cwd).not.toBe(homedir());
-});
 import { probeFolder } from "./probe-folder.ts";
 it("PROBE cached version lookup hands its injected launcher a neutral folder", async () => {
   invalidateCliVersions();

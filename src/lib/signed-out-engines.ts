@@ -25,7 +25,7 @@
 import { firstRunOwnsMainView } from "@/lib/first-run";
 import type { SetupEngineUser, SetupView } from "../../shared/setup";
 import { isCloudHome } from "@/lib/cloud-workspace";
-import { BROWSER_SIGNIN_ENGINES, canSignInHere } from "@/lib/cloud-signin-status";
+import { BROWSER_SIGNIN_ENGINES, canSignInHere, LAUNCH_HIDDEN_ENGINES } from "@/lib/cloud-signin-status";
 
 export interface SignedOutEngineRow {
   id: string;
@@ -142,7 +142,7 @@ export type CloudSignInPlan = { kind: "button" } | { kind: "words"; text: string
 export function cloudSignInPlan(row: Pick<SignedOutEngineRow, "id" | "name" | "driverKind">, env: { cloud: boolean; homePage: boolean; bridge: boolean }): CloudSignInPlan | null {
   if (!env.cloud) return null;
   const kind = row.driverKind ?? row.id;
+  if (LAUNCH_HIDDEN_ENGINES.includes(kind)) return null;
   if (env.bridge ? canSignInHere(kind) : env.homePage && BROWSER_SIGNIN_ENGINES.includes(kind)) return { kind: "button" };
-  if (kind === "antigravityAgent") return { kind: "words", text: "Sign in from Settings, then Connect." };
   return { kind: "words", text: `${row.name} cannot be signed in from here yet. If you don't use it, turn it off.` };
 }

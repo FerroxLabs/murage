@@ -1,5 +1,5 @@
 import { onRunTerminal as inboxRollupOnRunTerminal, onRunRemoved as inboxRollupOnRunRemoved, onRunsReplaced as inboxRollupOnRunsReplaced } from "./inbox-routine-lifecycle.ts";
-import { rebaseScheduledAttachmentPaths } from "./scheduled-attachment-paths.ts";
+import { rebasedAttachmentLists } from "./scheduled-attachment-paths.ts";
 import { REQUIRED_MCP_SERVERS, startsWithNotDone, toolsUnavailableRunError } from "./drivers/mcp-readiness.ts";
 import { readOwnerTimeZone, nextOwnerDailyOccurrence } from "./cloud-home/timezone.ts";
 import { assertHumanPrincipal, type HumanPrincipal } from "./human-principals.ts";
@@ -17,9 +17,10 @@ import { inTxScope } from "./tx-scope.ts";
 import { DATA_DIR } from "./config.ts";
 import { rateLimited } from "./observe.ts";
 import type { RuntimeEvent } from "./contracts.ts";
-import { cancelCoalesced, flushCoalesced, scheduleCoalesced, writeFileAtomic } from "./atomic.ts";
+import { cancelCoalesced, flushCoalesced, scheduleCoalesced, syncParentDirectory, writeFileAtomic } from "./atomic.ts";
 import { bootStep } from "./read-only-start.ts";
 import { RoutineRunsJournal, routineRunsFileName, routinesCommit } from "./routine-runs-journal.ts";
+import { channelReply } from "./channels/reply-text.ts";
 import { labelWorkCollection } from "./work-collections.ts";
 import { isTracked, plainCopy, track, trackedRoot, untracked, type TrackedWrite } from "./tracked-state.ts";
 import { PersistedStateRecoveryError, readPersistedJson } from "./persisted-state.ts";
@@ -95,6 +96,20 @@ export type RoutineRunStatus = typeof ROUTINE_RUN_STATUSES[number];
 const LIVE_RUN_STATUSES: readonly RoutineRunStatus[] = ["running", "waiting", "needs-you"];
 /** A run that is not settled yet. */
 const OPEN_RUN_STATUSES: readonly RoutineRunStatus[] = ["queued", ...LIVE_RUN_STATUSES];
+/** The owner-visible state of a run whose marker or result waits for the database (cleared when it is written). */
+export const DATABASE_WAIT_NOTE = "Waiting for the database; this is written as soon as it is free";
+/** What the file keeps of a run. The "Waiting for the database" note on a settled run whose result is still owed lives in memory only: an older
+ * version (v1.0.20) that sends the result on a rollback marks it sent without taking the note off, and it would stay on a sent result for good. */
+function persistedRun(run: RoutineRun): RoutineRun {
+  const raw = untracked(run);
+  return raw.attention === DATABASE_WAIT_NOTE && raw.delivery?.state === "pending" && !isOpen(raw.status) ? { ...raw, attention: undefined } : raw;
+}
+/** A database refusal, also when a committed write wrapped it (store.ts RosterPostCommitError: the roster was written, a later database step was refused). */
+function isBusyRefusal(error: unknown): boolean {
+  const wrapped = error as { committed?: unknown; original?: unknown } | null;
+  return isDatabaseBusy(error) || (typeof error === "object" && error !== null && wrapped?.committed === true && isDatabaseBusy(wrapped.original));
+}
+
 /** What a locked messages.db says (DatabaseBusyError's sentence, or SQLite's own): never a reason to fail a run. */
 const BUSY_MESSAGE = /Busy for a moment, try again|database is locked|SQLITE_BUSY/i;
 const isLive = (status: RoutineRunStatus) => LIVE_RUN_STATUSES.includes(status);
@@ -169,6 +184,9 @@ export const ONCE_JUST_PASSED_MS = 10 * 60_000;
 
 export type RoutineOnceInPast = { code: "once_in_past" | "once_just_passed"; error: string } | { runNowAt: number };
 
+/** Run now stamps the moment at the request (index.ts runNowAt) just before create() stamps createdAt: the gap is milliseconds. */
+const RUN_NOW_SLACK_MS = 1_000;
+
 /** A routine created through the app with a one-time moment already gone would fire on the next tick and switch itself off:
  *  it would come up Paused. The create route answers it here. Passed within ONCE_JUST_PASSED_MS: accepted as a run-now (the
  *  moment becomes now) when the body says runNow, else refused with code once_just_passed so the app can offer it. Older: refused
@@ -229,8 +247,8 @@ export interface Routine {
   /** The routine's own conversation: every scheduled and manual run of a
    * bot routine works in this one task, one run after another, instead of a
    * new task per run. Set by the scheduler at the first run (and again if
-   * that conversation was deleted); never written by an edit. Older routines
-   * have none until their next run, and their per-run tasks stay as they are. */
+   * that conversation was deleted). Project repeats instead keep the task
+   * the owner chose at creation, even when paused. */
   threadId?: string;
   /** How many scheduled occurrences were skipped because a run was still
    * active, and when the last one was due. Absent means none. */
@@ -265,6 +283,21 @@ function loadRunDelivery(value: unknown): RoutineRunDelivery | undefined {
   const thread = typeof threadId === "string" ? persistedSourceThreadId.safeParse(threadId) : undefined;
   return thread?.success && thread.data ? { state, threadId: thread.data } : { state };
 }
+
+/** L5H 2.2: a webhook run's result marker, set when the run is created (same journal commit), so no cross-store transaction
+ * is needed at settlement. owed/held runs are never retired by the run cap; `done` is reached only through clearEventResult. */
+export type RoutineEventResultReason = "target_moved" | "bot_shared" | "cloud_check_unavailable";
+export interface RoutineEventResult { state: "owed" | "held" | "done"; reason?: string }
+/** L5H (Opus r2 H1b, Fable r2 M1): the most HELD results one route keeps; older ones end as held_overflow (the reply stays in the run's task). */
+export const EVENT_RESULT_HELD_CAP = 20;
+
+function loadRunEventResult(value: unknown): RoutineEventResult | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const { state, reason } = value as { state?: unknown; reason?: unknown };
+  if (state !== "owed" && state !== "held" && state !== "done") return undefined;
+  return typeof reason === "string" && reason.length <= 64 ? { state, reason } : { state };
+}
+const eventResultOpen = (run: { eventResult?: RoutineEventResult }) => run.eventResult?.state === "owed" || run.eventResult?.state === "held";
 
 /** The most history lines one run keeps. */
 const RUN_NOTES_MAX = 20;
@@ -307,6 +340,7 @@ export interface RoutineRun {
   triggerSource?: RoutineRunTrigger;
   webhookId?: string;
   telegramConnectionId?: string;
+  telegramProject?: { audience: string; target?: { groupId: string; threadId: string } };
   channelOrigin?: ChannelOrigin;
   humanPrincipal?: HumanPrincipal;
   /** Server-owned: the audience of this channel run is not the owner (a WhatsApp group). Carried into startTurn as defence beside the guest principal. */
@@ -325,6 +359,8 @@ export interface RoutineRun {
    * only. Absent on runs from before 1.0.10 and on webhook, channel and room
    * runs, which keep their own delivery. */
   delivery?: RoutineRunDelivery;
+  /** L5H 2.2: a webhook run's Results-chat marker (routines.ts loadRunEventResult). Absent = no marker, the base path. */
+  eventResult?: RoutineEventResult;
   threadId?: string;
   /** Provider identity for a Telegram turn in a reused conversation. */
   channelTurnId?: string;
@@ -528,6 +564,8 @@ type RoutineRequestCommitFor<Action extends RoutineRequestOperation["action"]> =
 
 export interface RoutineInput {
   watch?: RoutineWatchInput;
+  /** Creation only, for Repeat on a project task. */
+  threadId?: string;
   name: string;
   prompt: string;
   target?: RoutineTarget;
@@ -577,8 +615,9 @@ export interface RoutineManagerOptions {
   appRunStore?: AppEventRunStore;
   /** The bot's current level when a routine's ceiling is pinned. */
   botMode?: (botId: string) => RoutinePermissionMode | undefined;
-  /** Capability switch: a disabled channel never admits a provider turn. */
-  channelMessagesEnabled?: (botId: string) => boolean;
+  /** Capability switch: a disabled channel never admits a provider turn for the owner. The switch stops the owner's own channel messages at every level
+   * (INT-CONFLICT-DEFAULT, RULINGS-1114A); a verified guest or other person is not the owner and keeps the Ask turn it had in 1.0.18. */
+  channelMessagesEnabled?: (botId: string, principal?: HumanPrincipal) => boolean;
   /** Host evaluator must validate the retained receipt, exact candidate and current source authority. */
   validateInstructionPromotion?: (routine: Readonly<Routine>, proposal: Readonly<RoutineInstructionPromotion>) => boolean;
   validateInstructionEvidence?: (context: Pick<Routine, "botId" | "groupId" | "target">, evidence: NonNullable<RoutineInstructionRevision["evidence"]>) => boolean;
@@ -592,6 +631,9 @@ export interface RoutineManagerOptions {
    * (server/index.ts opens it as its last step, right before start()). Work that arrives meanwhile is kept, queued,
    * for the first tick after. Absent: always open. */
   dispatchOpen?: () => boolean;
+  /** SR17: true while this one queued run must wait (index.ts: a Signal run while a Signal recovery is held). Every other run
+   *  still starts and run limits still apply; the run stays queued for the first tick after. */
+  runHeld?: (run: RoutineRun) => boolean;
   /** 1.0.8 owner zone: true while no new run may start because daily next times are still to be worked out in the
    *  owner's zone (index.ts ownerZoneReconciler). Unlike a closed dispatchOpen, run limits are still enforced. */
   dispatchHeld?: () => boolean;
@@ -613,18 +655,14 @@ export interface RoutineManagerOptions {
   maxConcurrentAutomaticRuns?: number;
   /** The most the cap above may grow to when measured service time says it must (automaticRunCap). Absent: it never grows. */
   automaticCapCeiling?: number;
-  /** Owner first (owner-first.ts): false while the owner's own work should go first. An automatic run then
-   * stays queued for a later tick; the gate admits it at its bound. `waitedMs` is how long this run has been
-   * held back at the cap or the gate, on a monotonic clock (0 the first time it is asked). */
-  admitAutomatic?: (run: Readonly<RoutineRun>, waitedMs: number) => boolean;
   /** A run is starting (1.0.2 bgwork): held from its dispatch until startTurn/startGoal has returned, so
    * background work yields between a due run and its engine start (owner-first.ts beginStart). */
   beginStart?: () => () => void;
   /** Project routine work still queued or running in project rooms (room_requests): it counts against
    * maxConcurrentAutomaticRuns like a running automatic run. */
   activeProjectRoutineRuns?: () => number;
-  /** An automatic run held back this long (cap or owner-first gate) gets past the cap, up to twice the cap
-   * (aging: never starved behind newer runs). Default 120 s, the owner-first gate's own bound. */
+  /** An automatic run held back at the cap this long gets past it, up to twice the cap
+   * (aging: never starved behind newer runs). Default 120 s. */
   automaticAgingMs?: number;
   /** A monotonic clock for the waits above (default performance.now; tests pass their own). */
   monotonicNow?: () => number;
@@ -640,6 +678,9 @@ export interface RoutineManagerOptions {
   connectorsMissing?: (botId: string) => boolean | Promise<boolean>;
   file?: string;
   now?: () => number;
+  /** Sleep the server has counted so far (sleep-clock.ts), only growing. A run
+   * limit counts working time: time the computer slept is added back. */
+  slept?: () => number;
   /** Keyed frames only: every payload on this bus is `{ kind, … }`, which
    * is what lets the server number and replay them. */
   emit?: (payload: Record<string, unknown>) => void;
@@ -649,6 +690,9 @@ export interface RoutineManagerOptions {
   threadBusy?: (botId: string, threadId: string) => boolean;
   goalState?: (groupId: string, coordinatorBotId: string) => "ready" | "busy" | "missing" | "staged";
   createTask: (botId: string, title: string, activate?: boolean) => { threadId: string } | null;
+  /** L5H 2.2/2.4 (Fable r2 H2, Opus r2 H1c): whether a new webhook run's result goes to its Results chat. False or absent = the
+   * base path (no marker, the run task activates): a Cloud home with no ResultAudiencePort wired, or no results writer wired. */
+  eventResultRouting?: (webhookId: string, botId: string) => boolean;
   /** Does this bot still have this conversation? A routine's own
    * conversation is reused only while it does. Without it, every run gets a
    * new task as before. */
@@ -704,7 +748,8 @@ export interface RoutineManagerOptions {
     onDispatchError: (message: string) => void,
   ) => Promise<void>;
   /** generation: the turn the Stop is for, when the caller knows it (a held rebuild it already released): a turn that took the thread since is left alone. */
-  interruptTurn?: (botId: string, threadId: string, runOn: RoutineRunOn, generation?: string) => Promise<void>;
+  /** Resolves true only when the engine confirmed the turn closed. */
+  interruptTurn?: (botId: string, threadId: string, runOn: RoutineRunOn, generation?: string) => Promise<boolean | undefined | void>;
   interruptGoal?: (
     groupId: string,
     threadId: string,
@@ -719,7 +764,7 @@ export interface RoutineManagerOptions {
   /** The run limit came while a card was waiting on the owner. */
   onRunNeedsYou?: (run: RoutineRun) => void;
   /** F2 (1.0.4): false when this group is a project that is closed or ended. Run now refuses such a project's routine. */
-  projectOpen?: (groupId: string) => boolean;
+  projectOpen?: (groupId: string, threadId?: string, botId?: string) => boolean;
   /** F2 (1.0.4): true when the bot's own engine is the Cloud VM (the boxAgent driver). The scheduler's early refusal;
    * startTurn (index.ts) repeats it on the engine it resolves, which is the one that counts. */
   boxEngine?: (botId: string) => boolean;
@@ -905,6 +950,7 @@ function cloneRun(tracked: RoutineRun): RoutineRun {
     ...(run.event ? { event: plainCopy(run.event) } : {}),
     ...(run.eventBudget ? { eventBudget: plainCopy(run.eventBudget) } : {}),
     ...(run.humanPrincipal ? { humanPrincipal: plainCopy(run.humanPrincipal) } : {}),
+    ...(run.telegramProject ? { telegramProject: plainCopy(run.telegramProject) } : {}),
     ...(run.channelOrigin ? { channelOrigin: plainCopy(run.channelOrigin) } : {}),
     ...(run.limitWait ? { limitWait: { ...run.limitWait } } : {}),
     ...(run.delivery ? { delivery: { ...run.delivery } } : {}),
@@ -1333,10 +1379,12 @@ export class RoutineManager {
   private readonly file: string;
   private readonly now: () => number;
   private readonly monotonicNow: () => number;
-  /** Automatic runs held back at the cap or the owner-first gate, by run id: how long each has waited. Elapsed time,
+  /** Automatic runs held back at the cap, by run id: how long each has waited. Elapsed time,
    * not awake time: a Mac asleep counts (the wall clock moved while the monotonic one did not), a relaunch starts from
    * the age the run's own stored creation time gives, and a wall clock set back adds nothing (the monotonic step counts). */
   private readonly automaticHeldSince = new Map<string, { waitedMs: number; monotonic: number; wall: number }>();
+  /** The holders already logged for a due run held past the aging bound: a long wait names each holder once (1.0.24). */
+  private readonly heldReason = new Map<string, Set<string>>();
   private readonly options: RoutineManagerOptions;
   private routinesRaw: Routine[] = [];
   /** Stored routines this build could not load (a schedule or watch it cannot
@@ -1490,7 +1538,7 @@ export class RoutineManager {
   }
   private clearRunSideMaps(id: string): void {
     this.openRequests.delete(id); this.requiredToolCalls.delete(id); this.deferrals.delete(id);
-    this.heldByStartup.delete(id); this.unsavedStartTasks.delete(id); this.automaticHeldSince.delete(id);
+    this.heldByStartup.delete(id); this.unsavedStartTasks.delete(id); this.automaticHeldSince.delete(id); this.heldReason.delete(id);
     this.endDispatch(id);
   }
   private removeRun(run: RoutineRun, tombstone = true): void {
@@ -1560,7 +1608,8 @@ export class RoutineManager {
       ownerKey: JSON.stringify([run.watch?.ownerBotId ?? run.botId, run.routineId]), scheduledKey,
       listKey: scheduledKey, scheduleKey: !quarantined && source === "schedule" ? scheduledKey : undefined,
       invalidScheduled: !quarantined && source === "schedule" && Number.isNaN(+run.scheduledFor),
-      retireClass: settled ? eligibleBase === -Infinity ? "free" : "owed" : undefined,
+      // L5H 2.2: a result still owed or held is never retired by the run cap, whatever its age (bounded per route by EVENT_RESULT_HELD_CAP)
+      retireClass: settled && !eventResultOpen(run) ? eligibleBase === -Infinity ? "free" : "owed" : undefined,
       owedBase: base, eligibleBase,
       historyKey: settled ? historyKey(scheduledNumber(run.finishedAt ?? run.createdAt), scheduledNumber(run.createdAt), -order) : undefined,
       outcomeKey: outcome && run.finishedAt !== undefined ? historyKey(scheduledNumber(run.finishedAt), order) : undefined,
@@ -1852,7 +1901,6 @@ export class RoutineManager {
     // A missing file is a fresh start. Any other read, parse or shape failure
     // stops startup (like webhooks.json) instead of loading empty state that
     // the next save would write over the person's routines.
-    rebaseScheduledAttachmentPaths(this.file, ["routines", "runs"]);
     let original = "";
     const parsedDisk = readPersistedJson(this.file, (path) => {
       original = readFileSync(path, "utf8");
@@ -1862,14 +1910,18 @@ export class RoutineManager {
     });
     try {
       if (parsedDisk === undefined) throw new MissingRoutinesFile();
-      const disk = parsedDisk as Partial<RoutineFile>;
+      // After a data-folder move, attachment paths are corrected in this loaded copy only: startup never writes routines.json for them, so a held
+      // or read-only start leaves the file as it was. The end-of-start full save (fullSave starts true) stores them once, after the last hold.
+      const rebased = rebasedAttachmentLists(parsedDisk as Partial<RoutineFile>, ["routines", "runs"]);
+      if (rebased.count) console.warn(`data-dir-rebase kind=attachment count=${rebased.count}`);
+      const disk = rebased.data;
       // Run history and routine state lines (routine-runs-journal.ts) are read before the routines: a
       // state line of this file's generation is the routine's newer state (a moved cursor, an adopted thread).
       this.runsCommit = routinesCommit(disk);
       this.unknownFileFields = Object.fromEntries(Object.entries(disk).filter(([key]) => !KNOWN_FILE_FIELDS.has(key)));
       this.generation = typeof disk.stateGeneration === "string" ? disk.stateGeneration : undefined;
-      const journalRuns = this.journal.load(this.runsCommit, this.generation) as RoutineRun[];
-      this.installCommitBaseline(disk);
+      const journalRuns = this.journal.load(this.runsCommit, this.generation, { deferPin: true }) as RoutineRun[]; // H207: the first save carries the pin
+      this.installCommitBaseline(parsedDisk as Partial<RoutineFile>); // the raw document: a baseline pin never carries moved paths
       const states = this.journal.routineStates;
       const diskRoutines = Array.isArray(disk.routines) ? [...disk.routines] : [];
       for (const [id, state] of [...states].sort(([, a], [, b]) => (Number.isSafeInteger(a.proposalOrder) ? Number(a.proposalOrder) : -1) - (Number.isSafeInteger(b.proposalOrder) ? Number(b.proposalOrder) : -1))) {
@@ -1962,7 +2014,9 @@ export class RoutineManager {
               attachments: loadAttachments(run.attachments),
               sourceThreadId: persistedSourceThreadId.parse(run.sourceThreadId),
               delivery: loadRunDelivery(run.delivery),
+              eventResult: loadRunEventResult((run as { eventResult?: unknown }).eventResult),
             };
+            if (loaded.eventResult === undefined) delete loaded.eventResult;
             if (loaded.timeoutMinutes === undefined) delete loaded.timeoutMinutes;
             if (loaded.delivery === undefined) delete loaded.delivery;
             loaded.event = routineEventForRun(loaded);
@@ -2074,8 +2128,9 @@ export class RoutineManager {
     const prePinFile = routinesPrePinFile(this.file);
     if (prePin !== undefined && !existsSync(prePinFile)) {
       mkdirSync(dirname(prePinFile), { recursive: true, mode: 0o700 });
-      writeFileAtomic(prePinFile, prePin, { mode: 0o600 });
-    }
+      writeFileAtomic(prePinFile, prePin, { mode: 0o600, syncDir: true }); // durable before any routines.json write (H207)
+    } else if (prePin !== undefined) syncParentDirectory(prePinFile); // a copy whose folder sync failed in an earlier start
+    if (prePin !== undefined) syncParentDirectory(dirname(prePinFile)); // the events/ entry can be new too
     if ((migratedLegacyRuns || prePin !== undefined) && recovered.length === 0 && requeued.length === 0) this.save();
     if (recovered.length > 0 || requeued.length > 0) {
       this.save();
@@ -2561,6 +2616,10 @@ export class RoutineManager {
       }
     }
     const clean = sanitizeInput(input);
+    if (input.threadId !== undefined && (clean.target !== "room-goal" || typeof input.threadId !== "string" ||
+        !input.threadId || !this.options.projectOpen?.(clean.groupId!, input.threadId, clean.botId))) {
+      throw Object.assign(new Error("Choose an open project thread and its bot."), { status: 409 });
+    }
     if (this.targetState(clean) === "missing") throw new Error(this.missingTargetMessage(clean.target));
     const at = this.now();
     const watchInput = input.watch === undefined ? undefined : routineWatchInputSchema.parse(input.watch);
@@ -2574,6 +2633,7 @@ export class RoutineManager {
       ...(request ? { proposalOrder: this.nextProposalOrder++ } : {}),
       id: request ? this.matchingRoutineRequestReceipt(request)?.journalRoutineId ?? randomUUID() : randomUUID(),
       ...clean,
+      ...(input.threadId ? { threadId: input.threadId } : {}),
       permissionMode: clean.permissionMode ?? this.options.botMode?.(clean.botId) ?? "ask",
       permissionExplicit: clean.permissionMode !== undefined,
       // Only a confirmed chat card supplies `request`; the public calendar
@@ -2627,6 +2687,11 @@ export class RoutineManager {
       permissionMode: Object.hasOwn(patch, "permissionMode") ? patch.permissionMode : routine.permissionMode,
       deliverTo: Object.hasOwn(patch, "deliverTo") ? patch.deliverTo : routine.deliverTo,
     });
+    if (routine.target === "room-goal" && routine.threadId &&
+        (clean.groupId !== routine.groupId || clean.botId !== routine.botId ||
+         clean.enabled && !this.options.projectOpen?.(clean.groupId!, routine.threadId, clean.botId))) {
+      throw Object.assign(new Error("This routine needs its original project thread and bot."), { status: 409 });
+    }
     // Keep a concrete fallback below No limits; permissionExplicit controls
     // whether the owner's No limits default replaces that fallback.
     const permissionExplicit = Object.hasOwn(patch,"permissionMode") ? clean.permissionMode !== undefined : routine.permissionExplicit;
@@ -2660,6 +2725,7 @@ export class RoutineManager {
         routine.instructionRevision = routineInstructionRevision(routine);
         routine.instructionHistory = retainRoutineInstructions(routine);
       }
+      if (routine.target !== clean.target) delete routine.threadId;
       Object.assign(routine, clean, {
         permissionExplicit,
         nextRunAt: !clean.enabled ? null : keepsCursor ? routine.nextRunAt : this.initialOccurrence(clean.schedule, now),
@@ -2818,6 +2884,11 @@ export class RoutineManager {
     return true;
   }
 
+  /** SU07: a deleted bot's routines go with it (bot delete calls this only after the deletion committed). */
+  removeForBot(botId: string): void {
+    for (const id of this.routines.filter((routine) => routine.botId === botId).map((routine) => routine.id)) this.remove(id);
+  }
+
   disableForBot(botId: string) {
     this.commitMutation(() => {
       for (const routine of this.routines) {
@@ -2848,6 +2919,31 @@ export class RoutineManager {
         }
       }
     });
+  }
+
+  pauseThreadRoutines(groupId: string, threadId: string, destination: string | null, confirmed: unknown) {
+    const bound = this.routines.filter(r => r.target === "room-goal" && r.groupId === groupId && r.threadId === threadId);
+    // A Run now or scheduled occurrence can still be waiting for its room, before it has a room request.
+    for (const run of this.indexes.openRuns) {
+      if (run.threadId === threadId || bound.some(r => r.id === run.routineId)) {
+        return { error: "this thread is working, queued or waiting on you: finish that first" };
+      }
+    }
+    const active = bound.filter(r => r.enabled);
+    if (!active.length) return;
+    const confirmPause = createHash("sha256").update(JSON.stringify([groupId, threadId, destination, active.map(r => [r.id, r.updatedAt])])).digest("hex");
+    if (confirmed !== confirmPause) {
+      return { error: "Confirm turning off this thread's routines.", code: "confirm_pause_routines", count: active.length, confirmPause };
+    }
+    // Persist all confirmed pauses before the task can leave the project or become read-only.
+    this.commitMutation(() => {
+      for (const routine of active) {
+        routine.enabled = false;
+        routine.nextRunAt = null;
+        routine.updatedAt = Math.max(this.now(), routine.updatedAt + 1);
+      }
+    });
+    for (const routine of active) this.emitRoutine(routine);
   }
 
   disableForGroup(groupId: string) {
@@ -2891,7 +2987,7 @@ export class RoutineManager {
     // A connected-app routine starts only from an admitted event, never from Run now (section 4.1).
     if (routine.schedule.type === "app_event") throw Object.assign(new Error("This routine runs when its connected app sends an event"), { status: 409 });
     // F2: a closed or ended project's routine does not start (an Error, so the route keeps this message)
-    if (routine.target === "room-goal" && routine.groupId && this.options.projectOpen?.(routine.groupId) === false) {
+    if (routine.target === "room-goal" && routine.groupId && this.options.projectOpen?.(routine.groupId, routine.threadId, routine.botId) === false) {
       throw Object.assign(new Error(PROJECT_CLOSED_COPY), { status: 409 });
     }
     if (routine.watch && (!routine.enabled || this.now() >= routine.watch.state.definition.expiresAt || routine.watch.state.checks.length >= routine.watch.state.definition.maxChecks)) throw new Error("This file watch is paused, expired or has reached its check limit");
@@ -2919,6 +3015,7 @@ export class RoutineManager {
     receivedAt: number;
     eventType?: string;
     telegramConnectionId?: string;
+    telegramProject?: RoutineRun["telegramProject"];
     channelOrigin?: ChannelOrigin;
     humanPrincipal?: HumanPrincipal;
     /** Group audiences only (WhatsApp). Stored on the run and forwarded to startTurn. */
@@ -2960,16 +3057,24 @@ export class RoutineManager {
       attachments: cloneAttachments(attachments),
       createdAt: this.now(),
     };
-    if (run.triggerSource === "channel" && this.options.channelMessagesEnabled?.(run.botId) === false) {
+    if (input.telegramProject) {
+      // Only a delivery receipt. The room owns execution and its result, never the direct scheduler.
+      if (!input.telegramConnectionId || !run.humanPrincipal || !run.notOwnerAudience) throw new Error("Missing channel binding");
+      run.telegramProject = plainCopy(input.telegramProject);
+      run.status = "completed";
+      run.finishedAt = this.now();
+    } else if (run.triggerSource === "channel" && this.options.channelMessagesEnabled?.(run.botId, run.humanPrincipal) === false) {
       // Ingress already verified this principal. Keep the early no-engine
       // completion, and publish the same owner line as the dispatch-time guard.
       const disabled = this.options.channelMessagesOff?.(run.botId, run.humanPrincipal);
       if (disabled?.threadId) run.threadId = disabled.threadId;
       run.status = "completed"; run.finishedAt = this.now();
-      run.output = disabled?.line ?? "Channel messages are off. Turn them on in Settings > Bot permissions > Channel messages.";
+      run.output = disabled?.line ?? channelReply("channelReply.messagesOffAutomatic");
     }
     run.event = routineEventForRun(run);
     run.eventBudget = newEventActionBudget();
+    // L5H 2.2: the result marker is part of the run record, in the same journal commit (webhook runs only; channel runs keep base)
+    if (run.triggerSource === "webhook" && run.status === "queued" && this.options.eventResultRouting?.(input.webhookId, input.botId) === true) run.eventResult = { state: "owed" };
     this.commitScoped({ append: run }, () => { this.appendRun(run); });
     this.emitRun(run);
     queueMicrotask(() => void this.tick());
@@ -3125,11 +3230,12 @@ export class RoutineManager {
     });
   }
 
-  /** interruptGeneration: the turn generation the caller is stopping (see interruptTurn). */
-  async cancelRun(id: string, interruptGeneration?: string): Promise<RoutineRun | null> {
-    return this.withMaintenance(() => this.cancelRunWithBudget(id, interruptGeneration));
+  /** interruptGeneration: the turn generation the caller is stopping (see interruptTurn). onClosed hears whether the engine confirmed the
+   * turn closed (a forget's Stop needs that proof; the interrupt itself releases the run, so a second interrupt cannot find it). */
+  async cancelRun(id: string, interruptGeneration?: string, onClosed?: (closed: boolean) => void): Promise<RoutineRun | null> {
+    return this.withMaintenance(() => this.cancelRunWithBudget(id, interruptGeneration, onClosed));
   }
-  private async cancelRunWithBudget(id: string, interruptGeneration?: string): Promise<RoutineRun | null> {
+  private async cancelRunWithBudget(id: string, interruptGeneration?: string, onClosed?: (closed: boolean) => void): Promise<RoutineRun | null> {
     const run = this.lookupRun(id);
     if (!run || !isOpen(run.status)) return null;
     const routine = run.watch ? this.routines.find(item => item.id === run.routineId) : undefined;
@@ -3156,8 +3262,9 @@ export class RoutineManager {
         await this.options.interruptGoal?.(run.groupId, run.threadId).catch(() => {});
       } else {
         const runOn = run.runOn ?? "ember";
-        await (interruptGeneration === undefined ? this.options.interruptTurn?.(run.botId, run.threadId, runOn)
-          : this.options.interruptTurn?.(run.botId, run.threadId, runOn, interruptGeneration))?.catch(() => {});
+        const closed = await (interruptGeneration === undefined ? this.options.interruptTurn?.(run.botId, run.threadId, runOn)
+          : this.options.interruptTurn?.(run.botId, run.threadId, runOn, interruptGeneration))?.catch(() => false);
+        onClosed?.(closed === true);
       }
     }
     queueMicrotask(() => void this.tick());
@@ -3246,9 +3353,60 @@ export class RoutineManager {
   markRunDelivered(runId: string): void {
     const run = this.lookupRun(runId);
     if (!run || run.delivery?.state !== "pending" || isOpen(run.status)) return;
-    const before = run.delivery;
+    const before = run.delivery, waiting = run.attention === DATABASE_WAIT_NOTE;
     run.delivery = { ...run.delivery, state: "sent" };
-    try { this.save({ runs: [run] }); } catch (error) { run.delivery = before; throw error; }
+    // the waiting note leaves in the same save that marks the result sent: a crash between two saves would leave it on a delivered run
+    if (waiting) run.attention = undefined;
+    try { this.save({ runs: [run] }); } catch (error) { run.delivery = before; if (waiting) run.attention = DATABASE_WAIT_NOTE; throw error; }
+  }
+
+  /** L5H 2.3: settled webhook runs whose result is owed or held (the replay pass). A cancelled run owes no card: it ends here as done. */
+  eventResultsOwed(): RoutineRun[] {
+    const owed: RoutineRun[] = [];
+    for (const run of this.runStore) {
+      if (this.rollbackPending.has(run) || !eventResultOpen(run) || isOpen(run.status)) continue;
+      if (run.status === "cancelled") { this.clearEventResult(run.id, "cancelled"); continue; }
+      owed.push(cloneRun(run));
+    }
+    return owed;
+  }
+
+  hasMovedWebhookResults(webhookId: string): boolean {
+    for (const run of this.runStore) {
+      if (run.webhookId === webhookId && run.triggerSource === "webhook" && run.eventResult?.state === "held"
+        && run.eventResult.reason === "target_moved" && !this.rollbackPending.has(run)) return true;
+    }
+    return false;
+  }
+
+  /** L5H 2.3: OWED -> HELD(reason), or back to OWED with null. Past EVENT_RESULT_HELD_CAP held results on one route, the oldest end
+   * as held_overflow, so a lasting HELD reason never grows the run store without bound. */
+  holdEventResult(runId: string, reason: RoutineEventResultReason | null): boolean {
+    const run = this.lookupRun(runId);
+    if (!run || !eventResultOpen(run)) return false;
+    const before = run.eventResult;
+    run.eventResult = reason === null ? { state: "owed" } : { state: "held", reason };
+    try { this.save({ runs: [run] }); } catch (error) { run.eventResult = before; throw error; }
+    if (before?.state !== run.eventResult.state || before.reason !== run.eventResult.reason) {
+      this.options.emit?.({ kind: "routine.run", run: cloneRun(run) });
+    }
+    if (reason !== null && run.webhookId) {
+      const held = [...this.runStore].filter(other => other.webhookId === run.webhookId && other.eventResult?.state === "held")
+        .sort((a, b) => (b.finishedAt ?? b.createdAt) - (a.finishedAt ?? a.createdAt));
+      for (const older of held.slice(EVENT_RESULT_HELD_CAP)) this.clearEventResult(older.id, "held_overflow");
+    }
+    return true;
+  }
+
+  /** L5H 2.3: the one terminal path of a webhook result: owed or held -> done with its reason. */
+  clearEventResult(runId: string, reason: string): boolean {
+    const run = this.lookupRun(runId);
+    if (!run || !eventResultOpen(run)) return false;
+    const before = run.eventResult;
+    run.eventResult = { state: "done", reason };
+    try { this.save({ runs: [run] }); } catch (error) { run.eventResult = before; throw error; }
+    this.options.emit?.({ kind: "routine.run", run: cloneRun(run) });
+    return true;
   }
 
   /** Settled runs whose result was not written yet (a crash between the run's end and its delivery). Read once at start-up. */
@@ -3303,6 +3461,10 @@ export class RoutineManager {
    * themselves be slow; a slow interrupt must not stack scans, but it also
    * must not block dispatch. Found by an external audit, 2026-09-05. */
   private enforcing = false;
+  /** Sleep already handed out, and per live run the sleep inside its limit
+   * window (keyed by the window's start, so a new start drops old sleep). */
+  private sleptCounted = 0;
+  private readonly sleptInRun = new Map<string, { from: number; ms: number }>();
 
   async enforceRunLimits(): Promise<void> { return this.withMaintenance(() => this.enforceRunLimitsWithBudget()); }
   private async enforceRunLimitsWithBudget(): Promise<void> {
@@ -3310,6 +3472,22 @@ export class RoutineManager {
     this.enforcing = true;
     try {
       const now = this.now();
+      // SP11: a laptop that slept mid-run woke to "Stopped after reaching the
+      // N-minute run limit". Sleep counted since the last scan goes to every
+      // live run, and its limit is measured without it. Never more than the
+      // run's own window: a sleep before it opened (answered on wake) is not its.
+      const slept = this.options.slept?.() ?? 0, newSleep = Math.max(0, slept - this.sleptCounted);
+      this.sleptCounted = Math.max(this.sleptCounted, slept);
+      const live = new Set<string>();
+      const sleptIn = (run: RoutineRun, from: number) => {
+        live.add(run.id);
+        const kept = this.sleptInRun.get(run.id);
+        const ms = Math.min(Math.max(0, now - from), (kept?.from === from ? kept.ms : 0) + newSleep);
+        this.sleptInRun.set(run.id, { from, ms });
+        return ms;
+      };
+      for (const run of [...this.indexes.liveRuns]) if (run.startedAt != null) sleptIn(run, run.resumedAt ?? run.seatGrantedAt ?? run.startedAt);
+      for (const id of this.sleptInRun.keys()) if (!live.has(id)) this.sleptInRun.delete(id);
       for (const run of [...this.indexes.liveRuns]) {
         if (this.recoveryRequired) return;
         if (
@@ -3319,7 +3497,7 @@ export class RoutineManager {
           // SL-L section 8: time in line for a first seat is not the routine's
           // own work, so no limit runs until that seat is granted.
           (run.seatWait !== undefined && run.seatGrantedAt === undefined && run.resumedAt === undefined) ||
-          now - (run.resumedAt ?? run.seatGrantedAt ?? run.startedAt) < run.timeoutMinutes * 60_000
+          now - (run.resumedAt ?? run.seatGrantedAt ?? run.startedAt) - (this.sleptInRun.get(run.id)?.ms ?? 0) < run.timeoutMinutes * 60_000
         ) continue;
         // Waiting on the owner is not a runaway. A bot routine whose card is
         // still open ends its active time as "waiting on you", naming what it
@@ -3362,10 +3540,13 @@ export class RoutineManager {
       // threshold. Recovery itself still runs only in its lifecycle context.
       if (this.recoveryRequired && this.lastTickFault) throw new RecoveryRequired();
       if (writersHeldForIndexBuild()) await awaitWriterGate();
+      this.busyThisTick = false;
+      const waiting = this.now() < this.busyUntil; // a tick that only waited out the delay is not a clean one
       await this.tickBody();
+      if (!this.busyThisTick && !waiting) this.busyStreak = 0;
       if (!this.recoveryRequired) this.tickFailures = 0;
     } catch (error) {
-      if (isDatabaseBusy(error)) this.retrySoon();
+      if (isBusyRefusal(error)) this.retrySoon();
       else {
         this.tickFailures += 1;
         this.lastTickFault = error instanceof Error ? error.message : String(error);
@@ -3390,15 +3571,35 @@ export class RoutineManager {
     return { stalled: this.recoveryRequired && this.tickFailures === 0 || this.tickFailures >= limit || this.saveFaults >= limit, consecutiveFailures: this.tickFailures, saveFaults: this.saveFaults };
   }
 
+  /** Consecutive ticks that met the refusing gate: the retry wait doubles from 1 s to 60 s and starts over at the first tick that meets none. */
+  private busyStreak = 0;
+  private busyThisTick = false;
+  /** No dispatch before this time: the 10 s tick and every event's tick wait out the growing delay instead of meeting the gate again. */
+  private busyUntil = 0;
   private retrySoon(): void {
+    this.busyThisTick = true;
     if (this.busyRetry) return;
-    this.busyRetry = setTimeout(() => { this.busyRetry = null; void this.tick(); }, 1_000);
+    const wait = Math.min(60_000, 1_000 * 2 ** Math.min(this.busyStreak++, 6));
+    this.busyUntil = this.now() + wait;
+    // The timer IS the end of the wait: it runs on the event loop's clock and can fire before now() reaches busyUntil, and a tick that
+    // met its own delay dispatched nothing and armed nothing, so the run sat until the 10 s tick.
+    this.busyRetry = setTimeout(() => { this.busyRetry = null; this.busyUntil = 0; void this.tick(); }, wait);
     this.busyRetry.unref?.();
   }
 
-  /** A run that met a locked database goes back to queued, with nothing of it lost, and the tick runs again. */
+  /** A run whose result card waits for the database says so to its owner (markRunDelivered takes the note off in its own save). */
+  noteResultWaiting(runId: string): void {
+    const run = this.lookupRun(runId);
+    if (!run || run.attention !== undefined) return;
+    run.attention = DATABASE_WAIT_NOTE;
+    this.save({ runs: [run] }); this.emitRun(run);
+  }
+
+  /** A run that met a locked database goes back to queued, with nothing of it lost, says why, and the tick runs again. */
   private requeueBusy(run: RoutineRun): void {
     if (isLive(run.status)) { run.status = "queued"; run.startedAt = undefined; }
+    // a refused turn start (a room goal's group turn, a bot turn's own write) tells the owner, as a refused marker does; the next start clears it
+    if (run.status === "queued" && run.attention === undefined) run.attention = DATABASE_WAIT_NOTE;
     this.save({ runs: [run] });
     this.emitRun(run);
     this.retrySoon();
@@ -3415,6 +3616,7 @@ export class RoutineManager {
     if (this.recoveryRequired || this.halted) return;
     // After the limits, on purpose: runs already going still stop at their limit while new ones wait.
     if (this.options.dispatchHeld?.()) return;
+    if (this.now() < this.busyUntil) return;
     if (this.ticking) return;
     this.ticking = true;
     try {
@@ -3560,6 +3762,15 @@ export class RoutineManager {
       const admissionLimit = (limit: number, aged: boolean) => Math.min(aged ? limit * 2 : limit, Math.max(limit, machineCeiling));
       const queuedIds = new Set(queuedNow.map(run => run.id));
       for (const id of [...this.automaticHeldSince.keys()]) if (!queuedIds.has(id)) this.automaticHeldSince.delete(id);
+      for (const id of [...this.heldReason.keys()]) if (!queuedIds.has(id)) this.heldReason.delete(id);
+      // a due run still held past the aging bound says once in the log what holds it, so a long wait names its holder
+      const noteHeld = (run: RoutineRun, why: string) => {
+        const waitedMs = this.now() - (Number(run.dueAt ?? run.scheduledFor ?? run.createdAt) || this.now());
+        const named = this.heldReason.get(run.id) ?? new Set<string>();
+        if (waitedMs < agingMs || named.has(why)) return;
+        this.heldReason.set(run.id, named.add(why));
+        console.log(`[routines] run ${run.id} of routine ${run.routineId} has waited ${Math.round(waitedMs / 1000)} s past its due time: ${why}`);
+      };
       // F2: is the run object this pass holds still the live one, and still queued? Another path can settle a run while the
       // pass awaits (a cancel), and a failed commitMutation replaces every run object with a clone (rollback): then every
       // later dispatchOrder entry is stale and a write through one would be persisted by dirtyRuns, so a replaced list ends
@@ -3578,6 +3789,7 @@ export class RoutineManager {
         const head = recheck(run);
         if (head === "replaced") break;
         if (head === "skip") continue;
+        if (this.options.runHeld?.(untracked(run))) continue;
         const spendWait = this.options.spendHold?.(untracked(run));
         if (spendWait) {
           if (run.spendWait !== spendWait) { run.spendWait = spendWait; run.attention = spendWait; this.save({ runs: [run] }); this.emitRun(run); }
@@ -3601,10 +3813,11 @@ export class RoutineManager {
           this.failRun(run, "Channel binding changed; review it in Murage."); continue;
         }
         if(run.triggerSource==="channel"){try{if(!run.humanPrincipal)throw new Error("HUMAN_LINK_REQUIRED");assertHumanPrincipal(run.humanPrincipal);}catch(error){this.failRun(run,error instanceof Error?error.message:String(error));continue;}}
-        const disabledChannel = run.triggerSource === "channel" ? this.options.channelMessagesOff?.(run.botId, run.humanPrincipal) ?? (this.options.channelMessagesEnabled?.(run.botId) === false ? { line: "Channel messages are off. Turn them on in Settings > Bot permissions > Channel messages.", threadId: run.threadId } : undefined) : undefined;
+        const disabledChannel = run.triggerSource === "channel" ? this.options.channelMessagesOff?.(run.botId, run.humanPrincipal) ?? (this.options.channelMessagesEnabled?.(run.botId, run.humanPrincipal) === false ? { line: channelReply("channelReply.messagesOffAutomatic"), threadId: run.threadId } : undefined) : undefined;
         if (disabledChannel) {
+          // No start time: like the enqueue-time refusal, the DM ran nothing (the remote-control feed lists only runs that started).
           run.threadId = disabledChannel.threadId;
-          run.status = "completed"; run.output = disabledChannel.line; run.startedAt = this.now(); run.finishedAt = this.now();
+          run.status = "completed"; run.output = disabledChannel.line; run.finishedAt = this.now();
           this.save({ runs: [run] }); this.emitRun(run); continue;
         }
         const sharedChannel = run.triggerSource === "channel" && run.target === "bot" && !!this.options.channelThread;
@@ -3685,7 +3898,10 @@ export class RoutineManager {
           if (run.error !== note) { run.error = note; this.emitRun(run); this.save({ runs: [run] }); }
           continue;
         }
-        if (state === "busy") continue;
+        if (state === "busy") {
+          noteHeld(run, sameRoutineWorking ? "an earlier run of this routine is still working" : run.target === "room-goal" ? "its room is busy with another turn" : "its bot is busy (a room turn, or a backup restart)");
+          continue;
+        }
         if (state === "missing") {
           this.failRun(run, this.missingTargetMessage(run.target));
           continue;
@@ -3698,13 +3914,14 @@ export class RoutineManager {
           this.failRun(run, CLOUD_ROUTINE_NOT_YET);
           continue;
         }
-        // Automatic runs (schedule, webhook) are spread, capped and owner-first (F19, A21), project routines
-        // included (they are room work once delivered). The run stays queued with its id, so a held-back run starts
-        // exactly once, on a later tick; nothing is missed. Oldest first (dispatchOrder); a run held back past
-        // automaticAgingMs gets past the cap (up to twice the cap) and the gate admits it at its bound.
+        // Automatic runs (schedule, webhook) are spread and capped (F19, A21), project routines included (they are
+        // room work once delivered). The run stays queued with its id, so a held-back run starts exactly once, on a
+        // later tick; nothing is missed. Oldest first (dispatchOrder); a run held back past automaticAgingMs gets past
+        // the cap (up to twice the cap). The owner's typing or turns in other conversations hold nothing back (1.0.24):
+        // only an owner turn in the run's own conversation does, below (threadBusy), until that turn ends.
         if (!run.watch && (triggerSource === "schedule" || triggerSource === "webhook")) {
           const stagger = this.options.dispatchStaggerMs ?? 0;
-          if (triggerSource === "schedule" && stagger > 0 && run.scheduledFor >= this.startedAt &&
+          if (triggerSource === "schedule" && stagger > 0 && run.scheduledFor >= this.startedAt && !this.ranNow(run) &&
             this.now() < run.scheduledFor + RoutineManager.staggerOffset(run.routineId, stagger)) continue;
           const monotonic = this.monotonicNow();
           const wall = this.now();
@@ -3719,8 +3936,7 @@ export class RoutineManager {
           }
           const waitedMs = held.waitedMs;
           const aged = waitedMs >= agingMs;
-          if (cap !== undefined && automaticRunning >= admissionLimit(cap, aged)) { capHeld++; continue; }
-          if (this.options.admitAutomatic && !this.options.admitAutomatic(untracked(run), waitedMs)) continue;
+          if (cap !== undefined && automaticRunning >= admissionLimit(cap, aged)) { capHeld++; noteHeld(run, "the automatic-run cap is full"); continue; }
         }
         if (run.target === "room-goal" && this.options.projectRoutine) {
           // a refusal (a closed or ended project) or any other fault fails this run in the guard below
@@ -3750,14 +3966,18 @@ export class RoutineManager {
         // 1.0.4 SL-I I3: a run back from a limit wait carries on in its own conversation
         const limitRetry = Boolean(run.limitWait && run.threadId && run.target === "bot" && !sharedChannel && this.options.taskExists?.(run.botId, run.threadId));
         const reusable = limitRetry ? run.threadId : owner?.threadId && this.options.taskExists?.(run.botId, owner.threadId) ? owner.threadId : undefined;
-        if (reusable && (liveThreads.has(reusable) || this.options.threadBusy?.(run.botId, reusable))) continue;
+        if (reusable && (liveThreads.has(reusable) || this.options.threadBusy?.(run.botId, reusable))) {
+          noteHeld(run, liveThreads.has(reusable) ? "its own conversation has another run in it" : "its own conversation has a live turn");
+          continue;
+        }
         // A webhook is an incoming message, so make its task the bot's live
         // chat immediately. Scheduled work remains detached and unobtrusive.
         // From here to its engine start the run is starting: background work waits (owner-first.ts).
         let releaseStart: () => void = () => {};
         try { releaseStart = this.options.beginStart?.() ?? releaseStart; } catch { /* no gate: nothing held */ }
         try {
-        const unsaved = !reusable && !sharedChannel ? this.unsavedStartTasks.get(run.id) : undefined;
+        // a room goal sent back to the queue (its group turn met a locked database) carries on in the room task it already opened
+        const unsaved = !reusable && !sharedChannel ? this.unsavedStartTasks.get(run.id) ?? (run.target === "room-goal" ? run.threadId : undefined) : undefined;
         const keptTask = unsaved && (run.target === "room-goal"
           ? Boolean(run.groupId && this.options.goalTaskExists?.(run.groupId, unsaved))
           : !this.options.taskExists || this.options.taskExists(run.botId, unsaved)) ? unsaved : undefined;
@@ -3772,7 +3992,7 @@ export class RoutineManager {
             ? this.options.channelThread!(run.botId,run.humanPrincipal)
             : reusable
               ? { threadId: reusable }
-              : this.options.createTask(run.botId, run.routineName, run.triggerSource === "webhook");
+              : this.options.createTask(run.botId, run.routineName, run.triggerSource === "webhook" && !run.eventResult);
         if (!task) {
           this.failRun(run, run.target === "room-goal"
             ? "Could not create a room task for this goal"
@@ -3793,6 +4013,7 @@ export class RoutineManager {
         if (countedAutomatic) automaticRunning++;
         if (triggerSource === "schedule" && run.scheduledFor < this.startedAt) this.lastCatchUpAt = this.now();
         if (this.deferrals.delete(run.id) && run.attention?.startsWith("Waiting for connected apps")) run.attention = undefined;
+        if (run.attention === DATABASE_WAIT_NOTE) run.attention = undefined;
         this.heldByStartup.delete(run.id);
         const adopted = owner && this.options.taskExists && owner.threadId !== task.threadId;
         if (adopted) owner.threadId = task.threadId;
@@ -3826,7 +4047,19 @@ export class RoutineManager {
         if (adopted) this.emitRoutine(owner);
         if (owner && !limitRetry) {
           try { this.options.onRunDispatch?.(cloneRun(run), Boolean(reusable)); }
-          catch (error) { console.error("routine: run marker failed", error); }
+          catch (error) {
+            if (isDatabaseBusy(error)) {
+              // The gate refused the marker: the run goes back to queued with its task kept (nothing started, nothing dropped), says why,
+              // and the tick waits out a growing delay; the rest of this pass would meet the same gate.
+              rateLimited("routine-marker-busy", 60_000, (suppressed) => `[routines] run marker waiting for the database${suppressed ? ` (${suppressed} more refusals since the last line)` : ""}: ${error instanceof Error ? error.message.slice(0, 200) : "busy"}`);
+              run.status = "queued"; run.startedAt = undefined; run.slotAt = before.slotAt; run.attention = DATABASE_WAIT_NOTE;
+              this.liveDispatch.delete(run.id); this.openDispatch.delete(run.id);
+              if (!reusable && !sharedChannel) this.unsavedStartTasks.set(run.id, task.threadId);
+              this.requeueBusy(run);
+              break;
+            }
+            console.error("routine: run marker failed", error);
+          }
         }
         const failDispatch = (message: string) => this.settleDispatch({ runId: run.id, seq: dispatchSeq }, message);
         try {
@@ -3885,7 +4118,14 @@ export class RoutineManager {
           // A failed persistence prerequisite holds admission. Keep a failed start's exact task for lifecycle retry.
           if (this.recoveryRequired) { laterFault ??= error; break; }
           // a locked database is contention, not a failure of the run: it stays queued and the tick runs again shortly
-          if (isDatabaseBusy(error)) this.retrySoon();
+          if (isBusyRefusal(error)) {
+            // the refused start (the run's conversation could not be recorded) keeps the run queued, tells its owner, and waits out a growing delay
+            if (live?.status === "queued" && live.attention === undefined) {
+              live.attention = DATABASE_WAIT_NOTE;
+              try { this.save({ runs: [live] }); this.emitRun(live); } catch { live.attention = undefined; }
+            }
+            this.retrySoon();
+          }
           else if (live?.status === "queued") this.failRun(live, error instanceof Error ? error.message : String(error));
           else laterFault ??= error;
           if (this.runsGeneration !== generation) break;
@@ -3973,8 +4213,18 @@ export class RoutineManager {
     const stagger = this.options.dispatchStaggerMs ?? 0;
     // from the due time recorded when the run was scheduled, never the one a queued interval run was moved on to
     const due = run.dueAt ?? run.scheduledFor;
-    return triggerSource === "schedule" && stagger > 0 && due >= this.startedAt
+    return triggerSource === "schedule" && stagger > 0 && due >= this.startedAt && !this.ranNow(run)
       ? due + RoutineManager.staggerOffset(run.routineId, stagger) : due;
+  }
+
+  /** The owner's "Run it now" on a one-time moment that just passed (index.ts runNowAt): a once routine made due at the
+   *  moment it was created. It starts on the next tick; the spread is for clock times many routines share, not for a Run now.
+   *  A once routine whose moment had passed well before it was made (made switched off and enabled later, a chat card
+   *  confirmed late) is still spread. */
+  private ranNow(run: RoutineRun): boolean {
+    const routine = this.routines.find((r) => r.id === run.routineId);
+    const due = run.dueAt ?? run.scheduledFor;
+    return routine?.schedule.type === "once" && due <= routine.createdAt && routine.createdAt - due <= RUN_NOW_SLACK_MS;
   }
 
   static staggerOffset(routineId: string, windowMs: number): number {
@@ -4261,6 +4511,7 @@ export class RoutineManager {
         }
       }
       run.status = "completed";
+      if (run.triggerSource === "channel") run.limitWait = undefined;
       this.endDispatch(run.id);
       run.attention = undefined;
       run.finishedAt = this.now();
@@ -4433,6 +4684,7 @@ export class RoutineManager {
    * failed in memory, so this process never dispatches it again, and is counted in schedulerStatus().saveFaults; after a
    * restart the run reloads as it was last saved and is evaluated afresh. Owner notification is best-effort. */
   private failRun(run: RoutineRun, message: string) {
+
     this.requiredToolCalls.delete(run.id);
     this.unsavedStartTasks.delete(run.id);
     run.status = "failed";
@@ -4967,7 +5219,7 @@ export class RoutineManager {
         if (!this.lifecycle && !this.fullTransaction) { this.requestRecovery(); throw new RecoveryRequired(); }
         this.saveFull();
       } else {
-        this.journal.append({ runs: [...this.dirtyRuns].map(untracked), routines: [...this.dirtyRoutines].map(untracked), removed: [...this.removedRuns.values()].map(untracked) });
+        this.journal.append({ runs: [...this.dirtyRuns].map(persistedRun), routines: [...this.dirtyRoutines].map(untracked), removed: [...this.removedRuns.values()].map(untracked) });
       }
       this.fullSave = false; this.recoveryRequired = false; this.dirtyRuns.clear(); this.dirtyRoutines.clear(); this.removedRuns.clear();
       this.saveFaults = 0;
@@ -5105,16 +5357,17 @@ export class RoutineManager {
     } satisfies RoutineFile, null, 2);
     // A live state line means routines.json alone is not the whole state: rewrite it even if it reads the same.
     if (this.pendingCommit === null && !this.journal.hasRoutineLines() && this.fileUnchanged(textFor(this.runsCommit, this.generation))) {
-      this.journal.sync([...this.runStore].map(untracked));
+      this.journal.sync([...this.runStore].map(persistedRun));
       return;
     }
     const tag = this.pendingCommit ?? Math.max(this.runsCommit ?? 0, this.journal.highestTag) + 1;
     if (!Number.isSafeInteger(tag) || tag >= Number.MAX_SAFE_INTEGER) throw new RecoveryRequired();
     this.pendingCommit = tag;
-    this.journal.sync([...this.runStore].map(untracked), tag);
+    this.journal.sync([...this.runStore].map(persistedRun), tag);
     const generation = randomUUID();
     const text = textFor(tag, generation);
-    writeFileAtomic(this.file, text, { mode: 0o600 });
+    // Future tagged writes rely on the first baseline's directory entry surviving a crash.
+    writeFileAtomic(this.file, text, { mode: 0o600, syncDir: this.journal.hasDeferredPin });
     this.runsCommit = tag;
     this.pendingCommit = null;
     this.generation = generation;

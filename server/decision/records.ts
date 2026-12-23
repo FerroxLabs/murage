@@ -1,9 +1,6 @@
-import type { Store } from "../store.ts";
-import { mailboxSealed } from "../mailbox/custody.ts";
-import { rowToMessage } from "../transcript-seq.ts";
 import { ownWriteCardAuthorized, sameOwnWriteCard } from "../own-write-holds.ts";
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from "node:sqlite";
 import { beginWrite, endWrite, undoWrite } from '../write-tx.ts';
 import { PERMISSION_CARD_KINDS, PERMISSION_CARD_KEYS, CARD_TERMINAL_FIELDS, CARD_DISPLAY_FIELDS, QUEUE_REF_PATHS, actionProjection } from '../../shared/permission-card.ts';
 import { hash, canonical } from './bounds.ts';
@@ -18,12 +15,16 @@ const resultFields=['held','answers','expired','folderTrust.late'];
 const sendReceiptSql=(value:string)=>`CASE WHEN json_extract(${value},'$.answerAsSend')=1 THEN json_remove(${value},'$.sendId','$.sentAsMessage') ELSE ${value} END`;
 const resultSql=(value:string)=>`json_remove(${sendReceiptSql(value)},${resultFields.map(k=>sql('$.'+k)).join(',')})`;
 const projectionSql=(x:string,display=false)=>`json_remove(${sendReceiptSql(`json_extract(${x}.json,'$.card')`)},${[...CARD_TERMINAL_FIELDS,'undone','held','answers','expired','folderTrust.late','deliveryRetry',...(display?CARD_DISPLAY_FIELDS:[])].map(k=>sql('$.'+k)).join(',')})`;
+const allowedPublishSql=(x:string)=>`json_extract(${x}.json,'$.card.kind') IS 'publish' AND json_extract(${x}.json,'$.card.answered') IN ('allow','Allowed')`;
+const withoutPublishProgressSql=(projection:string)=>`json_remove(${projection},'$.publish.progress')`;
 const invalidSendReceiptSql=(x:string)=>`json_extract(${x}.json,'$.card.answerAsSend')=1 AND (json_extract(${x}.json,'$.card.sendId') IS NOT NULL OR json_extract(${x}.json,'$.card.sentAsMessage') IS NOT NULL) AND
  (NOT (${termSql(x)}) OR json_extract(${x}.json,'$.card.sendId') IS NOT ('ask-'||${x}.id) OR (json_extract(${x}.json,'$.card.sentAsMessage') IS NOT NULL AND (json_extract(${x}.json,'$.card.sentAsMessage') IS NOT 1 OR json_extract(${x}.json,'$.card.expired') IS NOT 1)))`;
 // MAIN RULING 2026-11-17T04:53Z: the one late change a terminal card takes is sentAsMessage absent/false -> true,
 // and only on an expired question card. Approval cards and every other change stay guarded.
 const lateSendSql=`json_extract(OLD.json,'$.card.cardClass.reason') IS 'question' AND json_extract(NEW.json,'$.card.cardClass.reason') IS 'question' AND json_type(OLD.json,'$.card.expired') IS 'true' AND json_type(NEW.json,'$.card.expired') IS 'true' AND json_extract(OLD.json,'$.card.answerAsSend') IS NULL AND json_extract(NEW.json,'$.card.answerAsSend') IS NULL AND (json_type(OLD.json,'$.card.sentAsMessage') IS NULL OR json_type(OLD.json,'$.card.sentAsMessage') IS 'false') AND json_type(NEW.json,'$.card.sentAsMessage') IS 'true'`;
 const credentialSql=(x:string)=>`CASE WHEN ${x}.kind IN ('secret','mcpSignIn','connector') AND json_valid(${x}.json) THEN json_type(${x}.json,'$.card') IS NOT NULL ELSE 0 END`;
+/** A trigger's text as sqlite_schema keeps it (no IF NOT EXISTS, no trailing semicolon), for comparing an installed trigger with this build's. */
+const storedTriggerSql=(text:string)=>text.trim().replace(/^CREATE\s+TRIGGER\s+IF\s+NOT\s+EXISTS\s+/i,'CREATE TRIGGER ').replace(/;\s*$/,'').trim();
 export function initializeApprovals(db:DatabaseSync):void {
  // This connection marker is absent in older binaries. Querying the built-in
  // function inventory keeps inherited triggers executable on a plain reinstall;
@@ -50,36 +51,43 @@ export function initializeApprovals(db:DatabaseSync):void {
  CREATE TABLE IF NOT EXISTS decision_continuations(key TEXT PRIMARY KEY, value TEXT NOT NULL);
  CREATE INDEX IF NOT EXISTS decision_continuations_shared_peer ON decision_continuations(key) WHERE ${SHARED_PEER_PREDICATE};`);
  if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='approval_card_insert'").get()){
+ // the upgrade blanks an unsent email draft's words and replaces old cards' answers
  db.exec(`UPDATE messages SET json=json_set(json,'$.card.emailSend.draft.text','') WHERE kind='options' AND json_valid(json) AND json_extract(json,'$.card.approvalId') IS NULL AND json_type(json,'$.card.emailSend.draft.text') IS NOT NULL AND NOT (${termSql('messages')});`);
  db.exec(`UPDATE messages SET json=json_set(json,'$.card.orphaned',json('true'),'$.card.answered','Expired (upgrade)') WHERE (${cardClassSql('messages')}) AND json_extract(json,'$.card.approvalId') IS NULL AND NOT (${termSql('messages')});`);
  }
  // Refresh older trigger definitions without repeating the legacy migration.
- for(const name of APPROVAL_OBJECTS.triggers){
-  const installed=db.prepare("SELECT sql FROM sqlite_schema WHERE type='trigger' AND name=?").get(name);
-  if(installed&&((['approval_card_insert','approval_card_update'].includes(name)&&!String(installed.sql).includes('card-result-v4'))||(name==='approval_card_update'&&!String(installed.sql).includes('undo-progress'))||(name==='approval_card_update'&&!String(installed.sql).includes('answer-send-receipt'))||(name==='approval_card_update'&&!String(installed.sql).includes('late-send-receipt'))||!String(installed.sql).includes("'$.sentAsMessage'")||!String(installed.sql).includes("'$.undone'")||!String(installed.sql).includes('own-write')||!String(installed.sql).includes('murage_approval_guard')||String(installed.sql).includes('WHEN (EXISTS(SELECT 1 FROM pragma_function_list')))db.exec(`DROP TRIGGER ${name}`);
- }
  const guarded="EXISTS(SELECT 1 FROM pragma_function_list WHERE name='murage_approval_guard')";
  const clsN=cardClassSql('NEW'),clsO=cardClassSql('OLD'),termN=termSql('NEW'),termO=termSql('OLD'),poN=projectionSql('NEW'),poO=projectionSql('OLD');
  const rid="json_extract(NEW.json,'$.card.approvalId')";
  // Generic queue IDs remain stable when a refreshed card receives a new public answer key.
  const queueCase=`CASE R.queue_kind ${Object.entries(QUEUE_REF_PATHS).map(([k,p])=>`WHEN ${sql(k)} THEN json_extract(NEW.json,${sql(p==='$.card.requestId'?'$.card.requestRef':p)})`).join(' ')} END`;
- db.exec(`CREATE TRIGGER IF NOT EXISTS approval_card_insert /* card-result-v4 */ BEFORE INSERT ON messages
+ const triggerSql={
+ approval_card_insert:`CREATE TRIGGER IF NOT EXISTS approval_card_insert /* card-result-v4 */ BEFORE INSERT ON messages
  WHEN NEW.kind IN ('options','secret','mcpSignIn','connector') AND ((${clsN}) OR (${credentialSql('NEW')})) AND (${guarded}) BEGIN
  SELECT RAISE(ABORT,'card-without-approval') WHERE (${credentialSql('NEW')}) OR (${invalidSendReceiptSql('NEW')}) OR NOT (
  (${rid} IS NULL AND (${termN})) OR (${rid} IS NOT NULL AND EXISTS(SELECT 1 FROM approval_records R WHERE
  R.id IS ${rid} AND R.thread_id IS NEW.thread_id AND R.chat_message_id IS NEW.id AND R.action_hash IS json_extract(NEW.json,'$.card.actionHash')
  AND R.request_id IS json_extract(NEW.json,'$.card.requestRef') AND (R.queue_kind IS NULL OR R.queue_ref IS ${queueCase})
- AND (R.state='open' OR (${termN})) AND (R.presented_action IS NULL OR ${resultSql("R.presented_action")} IS ${poN})))); END;
- CREATE TRIGGER IF NOT EXISTS approval_card_presented AFTER INSERT ON messages WHEN (${clsN}) AND ${rid} IS NOT NULL AND (${guarded}) BEGIN
- UPDATE approval_records SET presented_action=${poN} WHERE id IS ${rid} AND presented_action IS NULL; END;
- CREATE TRIGGER IF NOT EXISTS approval_card_update /* card-result-v4 undo-progress answer-send-receipt late-send-receipt */ BEFORE UPDATE ON messages WHEN (OLD.kind IN ('options') OR NEW.kind IN ('options','secret','mcpSignIn','connector')) AND ((${clsO}) OR (${clsN}) OR (${credentialSql('NEW')})) AND (${guarded}) BEGIN
+ AND (R.state='open' OR (${termN})) AND (R.presented_action IS NULL OR ${resultSql("R.presented_action")} IS ${poN}
+ OR (${allowedPublishSql("NEW")} AND R.state='answered' AND ${resultSql("R.presented_action")} IS ${withoutPublishProgressSql(poN)}))))); END;`,
+ approval_card_presented:` CREATE TRIGGER IF NOT EXISTS approval_card_presented AFTER INSERT ON messages WHEN (${clsN}) AND ${rid} IS NOT NULL AND (${guarded}) BEGIN
+ UPDATE approval_records SET presented_action=${poN} WHERE id IS ${rid} AND presented_action IS NULL; END;`,
+ approval_card_update:` CREATE TRIGGER IF NOT EXISTS approval_card_update /* card-result-v4 undo-progress answer-send-receipt late-send-receipt forget-resign */ BEFORE UPDATE ON messages WHEN (OLD.kind IN ('options') OR NEW.kind IN ('options','secret','mcpSignIn','connector')) AND ((${clsO}) OR (${clsN}) OR (${credentialSql('NEW')})) AND (${guarded}) BEGIN
  SELECT RAISE(ABORT,'card-action-changed') WHERE
  (${invalidSendReceiptSql('NEW')}) OR
  (NOT (${termN}) AND (${['answers','expired','folderTrust.late'].map(k=>`json_extract(NEW.json,'$.card.${k}') IS NOT json_extract(OLD.json,'$.card.${k}')`).join(' OR ')}))
  OR (${credentialSql('NEW')}) OR NOT (
  NEW.id IS OLD.id AND NEW.thread_id IS OLD.thread_id AND NEW.kind IS OLD.kind AND (${clsO}) AND (${clsN})
- AND (CASE WHEN NOT (${termO}) THEN ${poN} IS ${poO} AND json_extract(NEW.json,'$.card.undone') IS json_extract(OLD.json,'$.card.undone') ELSE (CASE WHEN (${termN}) AND (${lateSendSql}) THEN json_remove(${projectionSql('NEW',true)},'$.sentAsMessage') IS json_remove(${projectionSql('OLD',true)},'$.sentAsMessage') ELSE ${projectionSql('NEW',true)} IS ${projectionSql('OLD',true)} END) AND (${termN}) END)
- AND (NOT ((${termN}) AND NOT (${termO})) OR ${rid} IS NULL OR EXISTS(SELECT 1 FROM approval_records R WHERE R.id IS ${rid} AND R.state IS NOT 'open'))); END;`);
+ AND (CASE WHEN NOT (${termO}) THEN (${poN} IS ${poO} OR ${poN} IS (SELECT R.presented_action FROM approval_records R WHERE R.id IS ${rid} AND R.state='open')) AND json_extract(NEW.json,'$.card.undone') IS json_extract(OLD.json,'$.card.undone') ELSE (CASE WHEN (${termN}) AND (${lateSendSql}) THEN json_remove(${projectionSql('NEW',true)},'$.sentAsMessage') IS json_remove(${projectionSql('OLD',true)},'$.sentAsMessage') ELSE (${projectionSql('NEW',true)} IS ${projectionSql('OLD',true)}
+ OR (${allowedPublishSql('OLD')} AND ${allowedPublishSql('NEW')} AND ${withoutPublishProgressSql(projectionSql('NEW',true))} IS ${withoutPublishProgressSql(projectionSql('OLD',true))})) END) AND (${termN}) END)
+ AND (NOT ((${termN}) AND NOT (${termO})) OR ${rid} IS NULL OR EXISTS(SELECT 1 FROM approval_records R WHERE R.id IS ${rid} AND R.state IS NOT 'open'))); END;`};
+ for(const name of APPROVAL_OBJECTS.triggers){
+  const installed=db.prepare("SELECT sql FROM sqlite_schema WHERE type='trigger' AND name=?").get(name);
+  // GitHub #50: the markers above stayed the same while the body changed (1.0.20 -> 1.0.21), so an older body was kept and every
+  // backup refused it. A trigger whose stored text is not exactly this build's is made again; a trigger holds no rows.
+  if(installed&&(storedTriggerSql(String(installed.sql))!==storedTriggerSql(triggerSql[name as keyof typeof triggerSql])||(['approval_card_insert','approval_card_update'].includes(name)&&!String(installed.sql).includes('card-result-v4'))||(name==='approval_card_update'&&!String(installed.sql).includes('undo-progress'))||(name==='approval_card_update'&&!String(installed.sql).includes('answer-send-receipt'))||(name==='approval_card_update'&&!String(installed.sql).includes('late-send-receipt'))||!String(installed.sql).includes("'$.sentAsMessage'")||!String(installed.sql).includes("'$.undone'")||!String(installed.sql).includes('own-write')||!String(installed.sql).includes('murage_approval_guard')||String(installed.sql).includes('WHEN (EXISTS(SELECT 1 FROM pragma_function_list')))db.exec(`DROP TRIGGER ${name}`);
+ }
+ db.exec(APPROVAL_OBJECTS.triggers.map(name=>triggerSql[name as keyof typeof triggerSql]).join('\n'));
  endWrite(db, 'approval_migration');
  }catch(e){undoWrite(db, 'approval_migration');throw e;}
 }
@@ -93,6 +101,8 @@ const caches=new WeakMap<DatabaseSync,Map<string,RecordRow>>();
 function cache(db:DatabaseSync){let c=caches.get(db);if(!c)caches.set(db,c=new Map());return c;}
 export function remember(db:DatabaseSync,r:RecordRow):void{onRollback(()=>cache(db).delete(r.id));afterCommit(()=>{const c=cache(db);c.delete(r.id);c.set(r.id,{...r});let terminal=0;for(const v of c.values())if(v.state!=='open')terminal++;for(const [id,v] of c)if(terminal>1024&&v.state!=='open'){c.delete(id);terminal--;}});}
 export function readRecord(db:DatabaseSync,id:string):RecordRow|undefined{const r=db.prepare('SELECT * FROM approval_records WHERE id=?').get(id) as unknown as RecordRow|undefined;if(r)remember(db,r);return r;}
+// BASE can present a question as a generic approval; its signed card type still identifies it.
+export function isQuestionRecord(row:RecordRow):boolean{return row.why==='question'||JSON.parse(row.evidence).action?.cardClass?.reason==='question';}
 export function findRecord(db:DatabaseSync,source:string,thread:string,key:string):RecordRow|undefined{return db.prepare('SELECT * FROM approval_records WHERE source_kind=? AND thread_id=? AND request_key=?').get(source,thread,key) as unknown as RecordRow|undefined;}
 export function openBasePage(db:DatabaseSync,botId:string,after=''):RecordRow[]{
  return db.prepare("SELECT * FROM approval_records INDEXED BY approval_open_bot_base WHERE state='open' AND why='base' AND bot_id=? AND id>? ORDER BY id LIMIT 17").all(botId,after) as unknown as RecordRow[];
@@ -103,6 +113,29 @@ export function recoveryPage(db:DatabaseSync,source:'engine'|'service',state:'op
   : db.prepare("SELECT * FROM approval_records INDEXED BY approval_recovery_state WHERE state='answered' AND delivery='pending' AND source_kind=? AND id>? ORDER BY id LIMIT 17").all(source,after)) as unknown as RecordRow[];
 }
 export function openRecords(db:DatabaseSync,thread?:string):RecordRow[]{return db.prepare(`SELECT * FROM approval_records WHERE state='open'${thread?' AND thread_id=?':''} ORDER BY created_at,rowid`).all(...(thread?[thread]:[])) as unknown as RecordRow[];}
+/** The question record whose partial answer holds this owner press (answerQuestionReply), open or since settled; pruned with it. */
+// H210: a settled question keeps its presses in its own evidence (keepPresses), so the same press sent again never answers the next question.
+export function questionPressRecord(db:DatabaseSync,thread:string,press:string):RecordRow|undefined{return db.prepare("SELECT * FROM approval_records WHERE thread_id=? AND why='question' AND (answer_id IS NULL AND json_valid(answer) AND EXISTS(SELECT 1 FROM json_each(answer,'$.presses') WHERE value=?) OR json_valid(evidence) AND EXISTS(SELECT 1 FROM json_each(evidence,'$.presses') WHERE value=?)) LIMIT 1").get(thread,press,press) as unknown as RecordRow|undefined;}
+/** q1026-askphone (MAIN-RULING :43598 (2)): a question record of this thread whose answer or evidence is not valid JSON (questionPressRecord
+ * cannot see it, so it cannot say which line it was answered with). */
+export function damagedQuestionRecord(db:DatabaseSync,thread:string):boolean{return db.prepare("SELECT 1 FROM approval_records WHERE thread_id=? AND why='question' AND (evidence IS NULL OR NOT json_valid(evidence) OR answer IS NOT NULL AND NOT json_valid(answer)) LIMIT 1").get(thread)!==undefined;}
+export type TypedQuestionSend = {press:string;fingerprint:string;atomic?:boolean};
+/** A record's stored answer (the JSON column `answer`), decoded. */
+export function storedRecordAnswer(row:{answer:string}):unknown{return JSON.parse(row.answer);}
+/** H210: the settle write of a question whose partial answer holds presses moves them into its evidence: the answer it settles with is
+ * the one an engine is sent (and sent again), the evidence never is. */
+export function keepPresses(row:RecordRow,admitted?:TypedQuestionSend|'legacy'):Partial<RecordRow>{
+ if(row.why!=='question'||row.answer_id||!row.answer)return {};
+ try{
+  const {presses,pressFingerprints,typedSend,pendingTypedPresses=[]}=JSON.parse(row.answer);
+  if(!Array.isArray(presses)||!presses.length)return {};
+  const receipt=admitted==='legacy'?(typedSend?.atomic===true?undefined:typedSend):admitted;
+  const pending=typedSend?.atomic===true?[...pendingTypedPresses,typedSend.press]:pendingTypedPresses;
+  const supersededPresses=pending.filter((press:string)=>press!==receipt?.press);
+  return {evidence:JSON.stringify({...JSON.parse(row.evidence),presses,...(pressFingerprints?{pressFingerprints}:{}),
+   ...(receipt?{typedSend:receipt}:{}),...(supersededPresses.length?{supersededPresses}:{})})};
+ }catch{return {};}
+}
 export function lookupRecord(db:DatabaseSync,thread:string,message:string){return db.prepare('SELECT * FROM approval_records WHERE thread_id=? AND chat_message_id=?').get(thread,message) as unknown as RecordRow|undefined;}
 export function insertRecord(db:DatabaseSync,r:RecordRow){const cols=Object.keys(r);db.prepare(`INSERT INTO approval_records(${cols.join(',')}) VALUES(${cols.map(()=>'?').join(',')})`).run(...Object.values(r));remember(db,r);}
 export function updateRecord(db:DatabaseSync,id:string,patch:Partial<RecordRow>){const cols=Object.keys(patch);db.prepare(`UPDATE approval_records SET ${cols.map(k=>k+'=?').join(',')} WHERE id=?`).run(...Object.values(patch),id);const r=readRecord(db,id);if(r)remember(db,r);}
@@ -111,11 +144,18 @@ export const isPermission=(m:any):boolean=>PERMISSION_CARD_KINDS.includes(m?.kin
 export const isTerminal=(m:any):boolean=>CARD_TERMINAL_FIELDS.some(k=>!!m?.card?.[k]);
 export class CardAuthorizationViolation extends Error {}
 export class CardIdentityChange extends Error {}
-function projection(card:any,display=false){
+const allowedPublish=(card:any)=>card?.kind==='publish'&&(card.answered==='allow'||card.answered==='Allowed');
+function withoutPublishProgress(action:Record<string,unknown>){
+ const publish=action.publish;
+ if(!publish||typeof publish!=='object'||Array.isArray(publish))return action;
+ const {progress:_progress,...target}=publish as Record<string,unknown>;
+ return {...action,publish:target};
+}
+function projection(card:any,display=false,publishProgress=false){
  const action=actionProjection(card??{});
  if(!display)for(const k of CARD_DISPLAY_FIELDS)if(k in (card??{}))action[k]=card[k];
  if(card?.actionHash!==undefined)action.actionHash=card.actionHash;
- return action;
+ return publishProgress?withoutPublishProgress(action):action;
 }
 function resultProjection(card:any){return [card?.answers,card?.expired,card?.folderTrust?.late];}
 function invalidSendReceipt(message:any):boolean {
@@ -135,14 +175,16 @@ export function assertCardPatch(before:any,after:any){
 if(!isPermission(before)&&!isPermission(after))return;
  if(invalidSendReceipt(after))throw new CardIdentityChange('card-action-changed');
  const late=lateSend(before,after);
+ const publishProgress=allowedPublish(before.card)&&allowedPublish(after.card);
  if(!isTerminal(after)&&canonical(resultProjection(before.card))!==canonical(resultProjection(after.card)))throw new CardIdentityChange('card-action-changed');
- if((!isTerminal(before)&&before.card?.undone!==after.card?.undone)||before.id!==after.id||before.kind!==after.kind||!isPermission(before)||!isPermission(after)||canonical(projection(late?withoutSend(before.card):before.card,isTerminal(before)))!==canonical(projection(late?withoutSend(after.card):after.card,isTerminal(before)))||(isTerminal(before)&&!isTerminal(after)))throw new CardIdentityChange('card-action-changed');}
+ if((!isTerminal(before)&&before.card?.undone!==after.card?.undone)||before.id!==after.id||before.kind!==after.kind||!isPermission(before)||!isPermission(after)||canonical(projection(late?withoutSend(before.card):before.card,isTerminal(before),publishProgress))!==canonical(projection(late?withoutSend(after.card):after.card,isTerminal(before),publishProgress))||(isTerminal(before)&&!isTerminal(after)))throw new CardIdentityChange('card-action-changed');}
 /** Old cards signed their initial status copy too. Their original persisted
  * presentation proves that signature; only the newly defined result fields
  * may differ on a terminal replay. No executable field gets a compatibility bypass. */
 function signedActionMatches(r:RecordRow,card:any):boolean {
  const action=actionProjection(card);
  if(r.action_hash===hash(action))return true;
+ if(allowedPublish(card)&&r.state==='answered'&&r.action_hash===hash(withoutPublishProgress(action)))return true;
  if(!r.presented_action)return false;
  try{
   const original=JSON.parse(r.presented_action);
@@ -150,17 +192,47 @@ function signedActionMatches(r:RecordRow,card:any):boolean {
   return r.action_hash===hash(legacy)&&canonical(actionProjection(original))===canonical(action);
  }catch{return false;}
 }
-export function decisionMessage(db: DatabaseSync, store: Pick<Store, "messageById">,
- record: Pick<RecordRow, "thread_id" | "chat_message_id" | "id">, options?: { buildIndex: false }) {
- if (!mailboxSealed(db, record.thread_id)) return store.messageById(record.thread_id, record.chat_message_id, options);
- const row = db.prepare("SELECT seq,json FROM messages WHERE thread_id=? AND id=? AND json_extract(json,'$.card.approvalId')=?")
-  .get(record.thread_id, record.chat_message_id, record.id) as { seq: number | null; json: string } | undefined;
- return row ? rowToMessage(row) : undefined;
+/** MAIN round 5 H3: a Forget's rewrite of an open card already shown. The decision record re-signs the card's display (title, subtitle,
+ * detail) with the words masked, in the write that patches the line (Store.forgetWordsInCard); the card guard (assertCardPatchIn here, the
+ * approval_card_update trigger in SQL) then takes exactly that display and nothing else of the card. `questions`: a question card's
+ * questions with the words masked (round 9, Astra r8 High); its queue row is held by the same Forget, so its Allow never runs them. */
+export function resignCardDisplay(db:DatabaseSync,approvalId:string,display:Readonly<Record<string,string>>,questions?:readonly unknown[],skillRequest?:unknown):boolean{
+ const r=readRecord(db,approvalId);
+ if(!r||r.state!=='open'||!r.presented_action)return false;
+ const presented=JSON.parse(r.presented_action);
+ for(const k of CARD_DISPLAY_FIELDS)if(typeof display[k]==='string'&&typeof presented[k]==='string')presented[k]=display[k];
+ const evidence=JSON.parse(r.evidence);
+ // the record's own copy of the questions (evidence.action, read by a typed answer and the next question) loses them too (Astra r9 High)
+ const evidenceQuestions=!!questions&&Array.isArray(evidence.action?.questions);
+ if(questions&&Array.isArray(presented.questions))presented.questions=questions;
+ if(evidenceQuestions)evidence.action.questions=questions;
+ // a skill card's staged SKILL.md, name and gist, in its presented copy and the record's own copy (round 17, Astra High)
+ const evidenceSkill=skillRequest!==undefined&&!!evidence.action?.skillRequest&&typeof evidence.action.skillRequest==='object';
+ if(skillRequest!==undefined&&presented.skillRequest&&typeof presented.skillRequest==='object')presented.skillRequest=skillRequest;
+ if(evidenceSkill)evidence.action.skillRequest=skillRequest;
+ updateRecord(db,approvalId,{presented_action:JSON.stringify(presented),...(evidenceQuestions||evidenceSkill?{evidence:JSON.stringify(evidence)}:{})});
+ return true;
 }
+function resignedDisplay(db:DatabaseSync,thread:string,before:any,after:any):boolean{
+ if(!isPermission(before)||!isPermission(after)||isTerminal(before)||isTerminal(after)||before.id!==after.id||before.kind!==after.kind)return false;
+ const id=after.card.approvalId,r=id&&id===before.card.approvalId?readRecord(db,id):undefined;
+ if(!r||r.state!=='open'||r.thread_id!==thread||r.chat_message_id!==after.id||!r.presented_action)return false;
+ if(before.card.undone!==after.card.undone||canonical(resultProjection(before.card))!==canonical(resultProjection(after.card)))return false;
+ const presented=JSON.parse(r.presented_action);
+ // a question card's questions are what it shows (round 9, Astra r8 High): a Forget re-signs them as it re-signs the display
+ // and a skill card's skill request (round 17): each re-signed field is taken only when it IS the open record's presented copy
+ const resigned=(['questions','skillRequest'] as const).filter(k=>canonical(before.card[k])!==canonical(after.card[k])&&!!after.card[k]&&typeof after.card[k]==='object'
+  &&canonical(presented[k])===canonical(after.card[k]));
+ const fixed=(card:any)=>Object.fromEntries(Object.entries(card).filter(([k])=>!(resigned as string[]).includes(k)));
+ if(canonical(projection(fixed(before.card),true))!==canonical(projection(fixed(after.card),true)))return false;
+ return CARD_DISPLAY_FIELDS.every(k=>presented[k]===after.card[k]);
+}
+/** assertCardPatch, which also takes a display the decision record re-signed (resignCardDisplay). */
+export function assertCardPatchIn(db:DatabaseSync,thread:string,before:any,after:any):void{if(!resignedDisplay(db,thread,before,after))assertCardPatch(before,after);}
 export function assertCardAuthorized(db:DatabaseSync,thread:string,message:any,prior?:any):void{
  if(message?.card?.kind==='own-write'){if(!ownWriteCardAuthorized(db,thread,message))throw new CardAuthorizationViolation('writer-card-without-hold');if(prior)assertCardPatch(prior,message);return;}
  if(['secret','mcpSignIn','connector'].includes(message.kind)&&message.card!=null)throw new CardAuthorizationViolation('credential-with-card');
- if(prior){assertCardPatch(prior,message);return;}
+ if(prior){assertCardPatchIn(db,thread,prior,message);return;}
  if(!isPermission(message))return;
  if(invalidSendReceipt(message))throw new CardAuthorizationViolation('card-without-approval');
  if(!message.card.approvalId&&isTerminal(message))return;

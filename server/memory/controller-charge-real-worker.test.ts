@@ -1,76 +1,205 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// MEMW WP2a charge handler (r3.2.2 D1, r3.2.6 A2'): a REAL helper process opens its index through a charged open check, and the real
-// controller's charge handler is the only thing that can answer it. The ack names the charge's (helperRunId, fileId, attempt) and says
-// granted. Kill: with the handler removed the open charge is never answered, so the helper never reports `initialised`. Controls: a
-// controller still inside its start hold refuses (no `initialised` either); one past the hold grants (`initialised`).
-import {fixtureHelperPermits} from "./testing/helper-permits.ts";
-import { fork, type ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+// The production controller and its real helper agree on the opening checkpoint charge's identity.
+// MAIN :25558, 918340aea0 and b15fd9d34f retired the helper boot grant and time-based refusal.
+import type { ChildProcess, ForkOptions } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
-import { closeDatabase } from "../database.ts";
+import { closeDatabase, database } from "../database.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { setMemoryMode } from "./repository.ts";
-import { CHARGE_START_HOLD_MS, MemoryWorkerController } from "./worker-controller.ts";
+import { MemoryWorkerController } from "./worker-controller.ts";
+import { ownerMemoryTicket } from "./authority.ts";
+import { memoryOwnerRoute } from "./settings.ts";
+import { FTS_SEGMENT_LIMIT } from "./segment-limit.ts";
 
 type Msg = { type: string; [key: string]: unknown };
-type Internals = { onWorkerMessage(child: unknown, message: unknown): void; workerBytes: number };
-const manifest = JSON.parse(readFileSync(resolve("shared/memory-model-manifest.json"), "utf8"));
-let controller: MemoryWorkerController, internals: Internals, child: ChildProcess | null = null, root = "", realNow: () => number;
+const fixture = vi.hoisted(() => ({ seen: [] as Msg[], acks: [] as Msg[], debits: [] as number[], before: 0, stderr: "", invalid: false,
+  preload: null as string | null, onMessage: null as ((message: Msg) => void) | null,
+  sent: [] as Msg[], dropGateClear: false }));
+vi.mock("node:child_process", async original => {
+  const actual = await original<typeof import("node:child_process")>();
+  return { ...actual, fork(file: string, args: string[], options: ForkOptions): ChildProcess {
+    const preload = fixture.preload;
+    fixture.preload = null;
+    const child = actual.fork(file, args, preload
+      ? { ...options, execArgv: [...options.execArgv!, "--import", preload] } : options);
+    const emit = child.emit.bind(child);
+    child.emit = (event: string | symbol, ...args: unknown[]) => {
+      if (event === "message" && (args[0] as Msg).type === "gate-clear" && fixture.dropGateClear) {
+        fixture.seen.push(args[0] as Msg);
+        return true;
+      }
+      return emit(event, ...args);
+    };
+    child.stderr!.on("data", data => { fixture.stderr = (fixture.stderr + data).slice(-2000); });
+    child.on("message", (message: Msg) => {
+      fixture.seen.push({ ...message });
+      fixture.onMessage?.(message);
+      if (message.type === "charge") {
+        fixture.before = workerBytes();
+        if (fixture.invalid) message.bytes = -1;
+      }
+    });
+    child.send = new Proxy(child.send, { apply(send, receiver, args) {
+      const message = args[0] as Msg;
+      fixture.sent.push(message);
+      if (message.type === "charge-ack") {
+        fixture.acks.push(message);
+        fixture.debits.push(workerBytes() - fixture.before);
+      }
+      return Reflect.apply(send, receiver, args);
+    } });
+    return child;
+  } };
+});
 
+let controller: MemoryWorkerController;
 beforeEach(() => {
-  closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); setMemoryMode("capture");
-  root = mkdtempSync(join(tmpdir(), "memw-charge-real-"));
-  realNow = performance.now.bind(performance);
-  controller = new MemoryWorkerController();
-  internals = controller as unknown as Internals;
+  closeDatabase();
+  removeTempDirSync(DATA_DIR);
+  mkdirSync(DATA_DIR, { recursive: true });
+  setMemoryMode("active");
+  fixture.seen = [];
+  fixture.acks = [];
+  fixture.debits = [];
+  fixture.stderr = "";
+  Object.assign(fixture, { invalid: false, preload: null, onMessage: null, sent: [], dropGateClear: false });
+  controller = new MemoryWorkerController({ startHoldMs: 0 });
 });
-afterEach(async () => {
-  vi.restoreAllMocks();
-  child?.kill("SIGKILL"); child = null;
-  await controller.stop().catch(() => {}); closeDatabase(); removeTempDirSync(root);
-});
+afterEach(async () => { await controller.stop(); closeDatabase(); });
 
-/** Start a real helper, hand each charge it sends to the controller's handler, and report what it said. */
-async function run(pastHold: boolean, waitMs: number) {
-  if (pastHold) vi.spyOn(performance, "now").mockImplementation(() => realNow() + CHARGE_START_HOLD_MS);
-  const permits=fixtureHelperPermits();
-  const helper = fork(resolve("server/memory/worker.ts"), [], { execArgv: ["--experimental-strip-types", "--no-warnings"], stdio: ["ignore", "ignore", "pipe", "ipc"], env:permits.env });
-  permits.attach(helper);
-  child = helper;
-  const seen: Msg[] = [];
-  let stderr = "";
-  helper.stderr!.on("data", data => { stderr = (stderr + data).slice(-2000); });
-  helper.on("message", message => {
-    const m = message as Msg; seen.push(m);
-    if (m.type === "charge") internals.onWorkerMessage(helper, m);
-  });
-  await vi.waitFor(() => expect(seen.some(m => m.type === "ready")).toBe(true), { timeout: 30_000 });
-  const authority = new DatabaseSync(join(root, "authority.db"));
-  authority.exec("CREATE TABLE memory_meta(id INTEGER PRIMARY KEY, policy_revision INTEGER, deletion_epoch INTEGER, data_revision INTEGER); INSERT INTO memory_meta VALUES(1,1,1,1); CREATE TABLE memory_records(scope_id TEXT, id TEXT, version INTEGER, state TEXT)");
-  authority.close();
-  helper.send({ type: "init", indexPath: join(root, "index.db"), authorityPath: join(root, "authority.db"), modelDirectory: join(root, "model"), manifest });
-  const until = Date.now() + waitMs;
-  while (Date.now() < until && !seen.some(m => m.type === "initialised")) await new Promise(r => setTimeout(r, 50));
-  return { seen, stderr };
+const charges = () => fixture.seen.filter(event => event.type === "charge");
+const initialised = () => fixture.seen.some(event => event.type === "initialised");
+const workerBytes = () => (controller as unknown as { workerBytes: number }).workerBytes;
+async function start() {
+  controller.start();
+  controller.warmForIntent();
+  await vi.waitFor(() => expect(charges().length, fixture.stderr).toBeGreaterThan(0), { timeout: 15_000 });
+  return charges()[0]!;
 }
 
 it("a real helper's open charge is granted by the controller's handler, and the ack names the charge", async () => {
-  const { seen, stderr } = await run(true, 20_000);
-  const charge = seen.find(m => m.type === "charge");
-  expect(charge, stderr).toBeDefined();
-  expect(typeof charge!.helperRunId).toBe("string");
-  expect(seen.some(m => m.type === "initialised"), stderr).toBe(true);
-  expect(internals.workerBytes).toBeGreaterThanOrEqual(0);
+  const charge = await start();
+  expect(charge).toMatchObject({ opening: true, helperRunId: expect.any(String), fileId: expect.any(String), attempt: expect.any(Number) });
+  expect(fixture.acks[0]).toEqual({ type: "charge-ack", helperRunId: charge.helperRunId, fileId: charge.fileId, attempt: charge.attempt, granted: true });
+  await vi.waitFor(() => expect(initialised(), fixture.stderr).toBe(true), { timeout: 20_000 });
+  expect(fixture.debits).toEqual(charges().map(message => Number(message.bytes)));
 }, 60_000);
 
-it("control: inside the start hold the handler refuses, and the helper does not open", async () => {
-  const { seen } = await run(false, 6_000);
-  expect(seen.some(m => m.type === "charge")).toBe(true);
-  expect(seen.some(m => m.type === "initialised")).toBe(false);
+it("control: an invalid open charge is refused, and the helper still owes the open check", async () => {
+  fixture.invalid = true;
+  const charge = await start();
+  expect(fixture.acks[0]).toEqual({ type: "charge-ack", helperRunId: charge.helperRunId, fileId: charge.fileId, attempt: charge.attempt, granted: false });
+  await vi.waitFor(() => expect(charges().length, fixture.stderr).toBeGreaterThan(1), { timeout: 10_000 });
+  expect(fixture.acks.every(event => event.granted === false)).toBe(true);
+  expect(initialised()).toBe(false);
+  expect(fixture.debits).toEqual(charges().map(() => 0));
 }, 60_000);
+
+const indexPath = join(DATA_DIR, "memory-index.db");
+const oldWords = "willow lantern fixture";
+const nextWords = "cedar compass fixture";
+function indexContains(text: string) {
+  return ["", "-wal", "-shm"].some(suffix => {
+    try { return readFileSync(indexPath + suffix).includes(text); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      throw error;
+    }
+  });
+}
+const ownerAction = (ticket: object, body: unknown) => memoryOwnerRoute("/api/memory/action", body, ticket, { bots: [], groups: [] });
+const transcript = () => JSON.stringify(fixture.seen.slice(-20).map(m => [m.type, m.failed, m.on])) + fixture.stderr;
+const status = (id: string) => database().prepare("SELECT lexical_status FROM memory_projection_receipts WHERE record_id=?").get(id)?.lexical_status;
+
+// Load an old-style segment pile into the real SQLite file between two batches.
+// The fixture runs under the worker's write slot. Calls to applyBatch, maintenanceStep,
+// the WAL stop and every IPC handler are production code.
+function loadLegacyPile(segments: number) {
+  const script = join(DATA_DIR, "legacy-segments.mjs");
+  writeFileSync(script, `
+    import { MemoryIndex } from ${JSON.stringify(new URL("./index.ts", import.meta.url).href)};
+    const apply = MemoryIndex.prototype.applyBatch;
+    let loaded = false;
+    MemoryIndex.prototype.applyBatch = function (records) {
+      if (!loaded && records.some(record => record.text === ${JSON.stringify(nextWords)})) {
+        loaded = true;
+        const db = this.db;
+        db.exec("INSERT INTO lexical(lexical,rank) VALUES('automerge',0),('crisismerge',100000)");
+        const insert = db.prepare("INSERT INTO lexical(id,version,text) VALUES(?,1,'fixture filler')");
+        for (let i = 0; i < ${segments}; i++) insert.run("legacy-" + i);
+        const checkpoint = db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get();
+        if (checkpoint.busy !== 0) throw new Error("fixture: legacy segments were not checkpointed");
+        if (this.segmentCount("lexical") < ${segments}) throw new Error("fixture: missing legacy segments");
+        // The WAL admission of the first merge is refused. Maintenance either
+        // stops at the real segment limit or asks for a real drain and retries.
+        const admit = this.writer.admit.bind(this.writer);
+        let refused = 0;
+        this.writer.admit = (kind, reserve) => kind === "merge" && refused++ < 2 ? false : admit(kind, reserve);
+      }
+      return apply.call(this, records);
+    };
+  `);
+  fixture.preload = pathToFileURL(script).href;
+}
+
+async function startWithIndexedRecord(segments: number) {
+  loadLegacyPile(segments);
+  const ticket = ownerMemoryTicket();
+  await start();
+  const saved = await remember(ticket, "initial-record", oldWords);
+  await vi.waitFor(() => expect(status(saved.id), fixture.stderr).toBe("indexed"), { timeout: 15_000 });
+  expect(indexContains(oldWords)).toBe(true);
+  return { ticket, saved };
+}
+
+async function remember(ticket: object, actionId: string, text: string) {
+  const saved = await ownerAction(ticket, { action: "remember", actionId, text });
+  if (!("record" in saved) || !saved.record) throw new Error("fixture: missing saved record");
+  return saved.record;
+}
+
+it("finishes a Forget after a real helper stops during maintenance with a batch handed back", async () => {
+  const { ticket, saved } = await startWithIndexedRecord(FTS_SEGMENT_LIMIT - 96);
+  let forget: ReturnType<typeof ownerAction> | undefined;
+  fixture.onMessage = (message) => {
+    if (message.type === "index-stop" && !forget) forget = ownerAction(ticket, { action: "forget", kind: "record", id: saved.id });
+  };
+  const next = await remember(ticket, "next-record", nextWords);
+  await vi.waitFor(() => expect(forget, transcript()).toBeDefined(), { timeout: 15_000 });
+  expect(await forget).toMatchObject({ status: "excluded", derivedCleanup: "pending" });
+  const returned = fixture.seen.findIndex(m => m.type === "index-result" && m.failed === "segment-gate");
+  const stopped = fixture.seen.findIndex(m => m.type === "index-stop");
+  expect(returned).toBeGreaterThan(-1);
+  expect(stopped).toBeGreaterThan(returned);
+  const report = fixture.seen[stopped]!;
+  expect(report.stop ?? report).toMatchObject({ kind: "merge", reason: "segment_limit:lexical" });
+  expect(fixture.seen.slice(returned, stopped).some(m => m.type === "gate-clear")).toBe(false);
+  await vi.waitFor(() => {
+    expect({ receipt: status(saved.id), containsWords: indexContains(oldWords), retained: status(next.id) }, "Forget finishes in the running app and other index work continues")
+      .toEqual({ receipt: "deleted", containsWords: false, retained: "indexed" });
+  }, { timeout: 15_000 });
+}, 60_000);
+
+it("matches the real helper's WAL drain requests to their acknowledgements", async () => {
+  const { ticket } = await startWithIndexedRecord(60);
+  await remember(ticket, "next-record", nextWords);
+  const drains = () => fixture.seen.filter(m => m.type === "wal-drain");
+  await vi.waitFor(() => expect(drains().map(m => m.on), transcript()).toEqual([true, false]), { timeout: 15_000 });
+  const requests = drains();
+  expect(fixture.sent.filter(m => m.type === "wal-drain-ack").map(m => m.requestId), "ack identifies the drain").toEqual(requests.map(m => m.requestId));
+}, 60_000);
+
+it("retries the handed-back batch when the real helper's gate-clear is dropped", async () => {
+  const { ticket } = await startWithIndexedRecord(60);
+  fixture.dropGateClear = true;
+  const next = await remember(ticket, "next-record", nextWords);
+  await vi.waitFor(() => expect(fixture.seen.some(m => m.type === "gate-clear"), transcript()).toBe(true), { timeout: 20_000 });
+  expect(fixture.seen.some(m => m.type === "index-result" && m.failed === "segment-gate")).toBe(true);
+  await vi.waitFor(() => expect(status(next.id), "the controller retries without a clear message or an outside wake").toBe("indexed"), { timeout: 35_000 });
+}, 80_000);

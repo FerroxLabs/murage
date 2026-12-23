@@ -8,7 +8,7 @@
 //     Murage as a session/request_permission and is answered by Murage's own level decision. Nothing sets a mode.
 //   - a provider key reaches OMP only from this instance's own environment, and never a workspace credential.
 //   - discovery runs in a temporary session folder, so a model refresh leaves no session in the person's history.
-// The CLI is the owner's own install (`npm install -g @oh-my-pi/pi-coding-agent`).
+// The owner installs the vendor's prebuilt CLI.
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -55,11 +55,10 @@ export const ompSupport: AcpSupport = {
   loginNote: "OMP has no usable models. Run `omp login` or configure a provider in `~/.omp/agent/models.yml`, then check again.",
   install: {
     command: {
-      darwin: "npm install -g @oh-my-pi/pi-coding-agent",
-      linux: "npm install -g @oh-my-pi/pi-coding-agent",
-      win32: "npm install -g @oh-my-pi/pi-coding-agent",
+      darwin: "curl -fsSL https://omp.sh/install | sh",
+      linux: "curl -fsSL https://omp.sh/install | sh",
+      win32: "irm https://omp.sh/install.ps1 | iex",
     },
-    needsNode: true,
     docsUrl: "https://omp.sh",
     signInCommand: "omp login",
   },

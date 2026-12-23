@@ -4,6 +4,7 @@
 // 1.0.4 SL-K / SL-I controls: chats that follow their bot's model, the
 // engine that takes over at a limit, the limit offer card, and Refresh
 // permissions. The server decides every rule; these only ask it.
+import { accountOption } from "../../shared/engine-account";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { api, useStore, type Bot, type Message } from "@/state/store";
 import { t } from "@/lib/i18n";
@@ -141,9 +142,10 @@ export const isLimitOfferCard = (message: Pick<Message, "card">): boolean => mes
 export const limitChoiceSettled = (message: Pick<Message, "card" | "limitApplication">): boolean =>
   Boolean(message.card?.answered || message.card?.dismissed) && !message.limitApplication;
 
-export function LimitOfferCard({ threadId, message }: { threadId: string; message: Message }) {
+export function LimitOfferCard({ threadId, message, instances }: { threadId: string; message: Message; instances?: readonly { instanceId: string; displayName: string }[] }) {
   const card = message.card!;
   const offer = card.limitOffer!;
+  const display = (option: string) => accountOption(option, offer.choices[card.options.indexOf(option)], instances);
   const [nextTime, setNextTime] = useState(message.limitApplication?.nextTime ?? false);
   const [routines, setRoutines] = useState(message.limitApplication?.routines ?? false);
   const [busy, setBusy] = useState(false);
@@ -160,11 +162,11 @@ export function LimitOfferCard({ threadId, message }: { threadId: string; messag
     <div data-limit-offer className="w-full max-w-[840px] rounded-xl border border-hairline/40 bg-card p-4">
       <div className="text-[15px] font-medium text-ink">{card.title}</div>
       <div className="mt-0.5 text-[13px] text-ink-secondary">{card.subtitle}</div>
-      {settled ? <div className="mt-3 text-[13px] text-ink-secondary">{card.answered}</div> : (
+      {settled ? <div className="mt-3 text-[13px] text-ink-secondary">{card.answered && display(card.answered)}</div> : (
         <>
           <div className="mt-3 flex flex-wrap gap-2">
             {(message.limitApplication ? card.options.filter((_option, index) => index === message.limitApplication!.optionIndex) : card.options).map((option) => (
-              <button key={option} type="button" disabled={busy} onClick={() => void answer(option)} className={cn("rounded-lg px-3 py-1.5 text-[13px]", option === "Wait" ? "border border-hairline/50 text-ink" : "bg-accent text-white", "disabled:opacity-60")}>{option === "Wait" ? t("slik.wait") : option}</button>
+              <button key={option} type="button" disabled={busy} onClick={() => void answer(option)} className={cn("rounded-lg px-3 py-1.5 text-[13px]", option === "Wait" ? "border border-hairline/50 text-ink" : "bg-accent text-white", "disabled:opacity-60")}>{option === "Wait" ? t("slik.wait") : display(option)}</button>
             ))}
           </div>
           {offer.choices.length > 0 && (

@@ -18,6 +18,8 @@ export function BotCallRing() {
   const { state, dispatch } = useStore();
   const [ringing, setRinging] = useState<ActiveCalls["ringing"]>(null);
   const [note, setNote] = useState("");
+  // a ring the server already ended: the banner says it was missed and offers Call back (SWEEP-1210 SE29)
+  const [missed, setMissed] = useState<{ botId: string; threadId: string } | null>(null);
   const [menu, setMenu] = useState(false);
   const [busy, setBusy] = useState(false);
   const notified = useRef<string | null>(null);
@@ -42,9 +44,9 @@ export function BotCallRing() {
     void refresh();
     const onHint = (event: Event) => {
       const detail = (event as CustomEvent<{ type?: string; text?: unknown }>).detail;
-      if (detail?.type === "call.answered") setNote(CALL_COPY.answeredElsewhere);
+      if (detail?.type === "call.answered") { setMissed(null); setNote(CALL_COPY.answeredElsewhere); }
       // the call ended here for a reason the owner should hear (bot-call-session.ts: no session could be opened)
-      else if (detail?.type === "call.note" && typeof detail.text === "string") { setNote(detail.text); return; }
+      else if (detail?.type === "call.note" && typeof detail.text === "string") { setMissed(null); setNote(detail.text); return; }
       void refresh();
     };
     window.addEventListener(CALL_EVENT, onHint);
@@ -62,7 +64,7 @@ export function BotCallRing() {
   useEffect(() => {
     if (!ring || notified.current === ring.intentId) return;
     notified.current = ring.intentId;
-    setNote("");
+    setNote(""); setMissed(null);
     if (document.visibilityState === "visible" && document.hasFocus()) return;
     try {
       if (typeof Notification !== "undefined" && Notification.permission === "granted") {
@@ -72,7 +74,13 @@ export function BotCallRing() {
     } catch { /* no notifications on this surface */ }
   }, [ring]);
 
-  useEffect(() => { if (!note) return; const t = setTimeout(() => setNote(""), 6000); return () => clearTimeout(t); }, [note]);
+  useEffect(() => { if (!note) return; const t = setTimeout(() => { setNote(""); setMissed(null); }, 6000); return () => clearTimeout(t); }, [note]);
+  const callBack = () => {
+    if (!missed) return;
+    setNote(""); setMissed(null);
+    dispatch({ type: "select", id: missed.botId, threadId: missed.threadId });
+    startCall(missed.botId);
+  };
 
   if (!ring && !note) return null;
   const botName = ring?.botName ?? state.bots.find((b) => b.id === ring?.botId)?.name ?? "Your bot";
@@ -96,7 +104,11 @@ export function BotCallRing() {
       setRinging(null);
     } catch (error) {
       const code = (error as { body?: { error?: unknown } })?.body?.error;
-      setNote(code === "answered_elsewhere" ? CALL_COPY.answeredElsewhere : BOT_CALL_WORDS.failed);
+      const ended = code === "expired" || code === "gone" || code === "not_ringing" || code === "not_found";
+      // the server ended this ring: it goes now, so a slow or failed re-read never leaves a dead Answer over the notice
+      if (ended) setRinging(null);
+      setMissed(ended ? { botId, threadId } : null);
+      setNote(code === "answered_elsewhere" ? CALL_COPY.answeredElsewhere : ended ? BOT_CALL_WORDS.missed : BOT_CALL_WORDS.failed);
       void refresh();
     } finally { setBusy(false); }
   };
@@ -123,7 +135,12 @@ export function BotCallRing() {
             )}
           </div>
         </>
-      ) : <span>{note}</span>}
+      ) : (
+        <>
+          <span>{note}</span>
+          {missed && <button type="button" onClick={callBack} className="min-h-9 rounded-lg bg-accent px-3 font-medium text-white">{BOT_CALL_WORDS.callBack}</button>}
+        </>
+      )}
     </div>
   );
 }

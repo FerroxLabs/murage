@@ -1,6 +1,6 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import {DatabaseSync} from "../../sqlite-open.ts";
+import { openSqlite } from "../../sqlite-open.ts";
 import {join} from 'node:path';
 import {readRoutineRunsStrict,routinesCommit} from '../../routine-runs-journal.ts';
 import {ParkFs,refuse} from './park-fs.ts';
@@ -19,7 +19,7 @@ export function assertSignalDowngradeAuthority(io:ParkFs,control:ParkControl) {
  }
  const file=join(io.root,'messages.db');if(!io.checked(file,true)?.isFile())refuse('conflict');
  for(const suffix of ['-wal','-shm'])if(io.checked(file+suffix))io.checked(file+suffix,true);
- const db=new DatabaseSync(file,{readOnly:true});
+ const db=openSqlite(file,{readOnly:true});
  try{
   db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=1000');
   let count=0;

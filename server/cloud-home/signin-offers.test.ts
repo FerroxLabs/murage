@@ -52,7 +52,7 @@ describe("the create-bot step", () => {
     // Complete: the per-bot sign-in ends, and the bot moves onto Codex. No token is copied: only the bot's own store changes.
     h.bots.find(bot => bot.id === "bea")!.signedIn.codex = own;
     let moved = "";
-    expect(await useEngineAfterSignIn("codex", { id: "bea", driverKind: "fuigoAgent" }, kind => { moved = kind; h.bots.find(bot => bot.id === "bea")!.driverKind = kind; return true; }, h.source)).toBe("codex");
+    expect(await useEngineAfterSignIn("codex", { id: "bea", driverKind: "fuigoAgent", completed: true }, kind => { moved = kind; h.bots.find(bot => bot.id === "bea")!.driverKind = kind; return true; }, h.source)).toBe("codex");
     expect(moved).toBe("codex");
     expect(await stepOf(base, "bea")).toBeNull();
     expect(h.bots.find(bot => bot.id === "atlas")!.signedIn.codex).toEqual(own); // the other bot's sign-in is untouched
@@ -61,7 +61,7 @@ describe("the create-bot step", () => {
     const h = home([{ id: "atlas", name: "Atlas", driverKind: "codex", signedIn: { codex: own } }]);
     h.create("bea", "Bea");
     let moved = false;
-    expect(await useEngineAfterSignIn("codex", { id: "bea", driverKind: "fuigoAgent" }, () => { moved = true; return true; }, h.source)).toBeNull();
+    expect(await useEngineAfterSignIn("codex", { id: "bea", driverKind: "fuigoAgent", completed: true }, () => { moved = true; return true; }, h.source)).toBeNull();
     expect(moved).toBe(false);
   });
   it("the offer survives a panel reopen and a server restart", async () => {

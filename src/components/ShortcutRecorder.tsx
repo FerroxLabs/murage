@@ -13,6 +13,8 @@ export interface ShortcutRecorderProps {
   onClear?: () => Promise<ShortcutRecordResult>;
   disabled?: boolean;
   unsupported?: boolean;
+  /** Offered as a one-click save while no key is recorded (MAIN-RULING r195 (1)). */
+  suggested?: string;
 }
 
 type ShortcutKeyEvent = Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "altKey" | "shiftKey" | "metaKey">;
@@ -45,7 +47,7 @@ const errorKeys = {
 } as const;
 const buttonClass = "min-h-11 rounded-lg border border-hairline/50 bg-control px-3 text-[13px] text-ink disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus";
 
-export function ShortcutRecorder({ value, platform, onRecord, onClear, disabled = false, unsupported = false }: ShortcutRecorderProps) {
+export function ShortcutRecorder({ value, platform, onRecord, onClear, disabled = false, unsupported = false, suggested }: ShortcutRecorderProps) {
   const [recording, setRecording] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -103,6 +105,9 @@ export function ShortcutRecorder({ value, platform, onRecord, onClear, disabled 
         onClick={() => { if (recording) cancel(); else { setError(""); setRecording(true); } }} className={buttonClass}>
         {t(recording ? "notifyMe.shortcut.cancel" : "notifyMe.shortcut.record")}
       </button>
+      {value === null && suggested && validAccelerator(suggested) && !unsupported &&
+        <button type="button" disabled={disabled || busy || recording} onClick={() => void save(suggested)} className={buttonClass}>
+          {t("notifyMe.shortcut.suggest", { key: suggested })}</button>}
       <button type="button" disabled={disabled || busy || recording || value === null} aria-label={t("notifyMe.shortcut.clear")}
         onClick={() => void save(null)} className={buttonClass}>{t("notifyMe.shortcut.clear")}</button>
     </div>
