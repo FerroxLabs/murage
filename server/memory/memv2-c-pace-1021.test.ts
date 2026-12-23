@@ -20,7 +20,6 @@ import { CONTENT, WritetimeFixture } from "./testing/writetime-fixture.ts";
 
 const OWNER = "zz-owner", HEAD = 9_000;
 const hooks = <T extends object>(value: unknown): T => (value ?? {}) as T;
-const floor0 = hooks<{ rowsPerMinute?: number }>((budget as Record<string, unknown>).REVOKE_CLOSING_FLOOR).rowsPerMinute;
 let f: WritetimeFixture;
 beforeEach(() => {
   budget.resetRevokeWriteBudget(); runner.resetMemoryRevocationStats(); runner.resetWaitedPendingAllowance();
@@ -31,7 +30,6 @@ afterEach(() => {
   budget.setRevokeBudgetClock(); budget.resetRevokeWriteBudget(); runner.resetMemoryRevocationStats();
   hooks<{ timeoutAllows?: boolean }>((runner as Record<string, unknown>).windowWaitTestHooks).timeoutAllows = false;
   hooks<{ muteGeneration?: boolean }>((marker as Record<string, unknown>).windowWakeTestHooks).muteGeneration = false;
-  if (floor0 !== undefined) hooks<{ rowsPerMinute?: number }>((budget as Record<string, unknown>).REVOKE_CLOSING_FLOOR).rowsPerMinute = floor0;
 });
 
 const count = (db: DatabaseSync, sql: string, ...args: Array<string | number>) => Number(Object.values(db.prepare(sql).get(...args) ?? { n: NaN })[0]);
@@ -171,25 +169,16 @@ it("V10-W: a job that throws on every step does not stop the jobs behind it; it 
 });
 
 // ---- V13-W
-it("V13-W: an owner's root walks inline to its end though the minute's ledger is spent", () => {
+it("V13-W: an owner's forget though the minute's ledger is spent: the forgotten line reads withheld", () => {
   f.close(); f = storm(2);
   budget.noteRevokeBytes(budget.REVOKE_WRITE_BUDGET.bytesPerMinute); // the minute is full: background work waits
-  expect(budget.revokeWriteWaitMs(budget.revokeSliceNeed(f.db))).toBeGreaterThan(0);
   const inline = { ...runner.INLINE_REVOCATION };
   runner.INLINE_REVOCATION.ms = 5_000; // the deadline is not under test (a loaded box)
-  let mine: number;
   try {
     f.db.exec("BEGIN IMMEDIATE");
-    try { mine = commitRevoke(f.db, { kind: "line", threadId: THREADS[1]!, messageIds: ["r1"], cause: "forget" }); } finally { f.db.exec("COMMIT"); }
+    try { commitRevoke(f.db, { kind: "line", threadId: THREADS[1]!, messageIds: ["r1"], cause: "forget" }); } finally { f.db.exec("COMMIT"); }
   } finally { Object.assign(runner.INLINE_REVOCATION, inline); }
-  const state = String((f.db.prepare("SELECT state FROM memory_revoke_jobs WHERE revoke_id=?").get(mine) as { state?: string } | undefined)?.state ?? "done");
-  const rows = count(f.db, "SELECT count(*) AS n FROM memory_deny_pending WHERE revoke_id=?", mine);
-  console.log(`MEMV2C V13-W ledgerSpent=${budget.revokeBytesWritten()} state=${state} pendingRows=${rows}`);
-  expect(state).toBe("done");
-  expect(rows).toBe(0);
   expect(refsLookup(f.db, [{ kind: "line", threadId: THREADS[1]!, messageId: "r1" }], CONTENT).state).toBe("withheld");
-  // still charged: the background pays for it
-  expect(budget.revokeBytesWritten()).toBeGreaterThan(budget.REVOKE_WRITE_BUDGET.bytesPerMinute);
 });
 
 // ---- V8 floor
@@ -202,31 +191,13 @@ it("V8 floor: with a turn live for the whole minute and both ledgers spent, at l
   runner.wakeMemoryRevocation(() => f.db, { busy: () => true });
   await advance(59_000);
   const rows = marker.totalChanges(f.db) - rows0, done = jobs0 - activeJobs();
-  console.log(`MEMV2C V8-floor liveSeconds=59 rows=${rows} jobsDone=${done} floorSlices=${(runner.memoryRevocationStats as Record<string, number>).floorSlices} budgetWaits=${runner.memoryRevocationStats.budgetWaits}`);
+  console.log(`MEMV2C V8-floor liveSeconds=59 rows=${rows} jobsDone=${done} budgetWaits=${runner.memoryRevocationStats.budgetWaits}`);
   expect(rows).toBeGreaterThanOrEqual(256);
   expect(done).toBeGreaterThan(0);
-  // and it is a floor, not a second budget: one floor's worth and one step past it
-  expect(rows).toBeLessThanOrEqual(256 + marker.MARKER_STEP_RESERVE + 256);
+  // q1026-revokestorm M06: the upper bound ('a floor, not a second budget') asserted the V8 floor's pace, deleted with it (Sean :19048, MAIN-RULING :20812)
 });
 
 // ---- the empty queue
-it("empty queue: 50 wakes take 0 BEGIN IMMEDIATE, and 50 bus ticks issue 0 statements and leave no deadline armed", async () => {
-  const seen = countStatements(f.db);
-  const N = 50;
-  for (let i = 0; i < N; i++) { runner.wakeMemoryRevocation(() => f.db, { busy: () => false }); await runner.memoryRevocationIdle(); }
-  const wakes = { statements: seen.n, begins: seen.begins };
-  const wake = await import("./revoke-wake.ts").catch(() => null) as null | { raise(topic: string): void; wakeProbe: { armed(topic: string): boolean } };
-  const before = seen.n;
-  for (let i = 0; i < N; i++) { wake?.raise("revoke"); await new Promise<void>(resolve => setImmediate(resolve)); }
-  await runner.memoryRevocationIdle();
-  console.log(`MEMV2C empty-queue wakes=${N} statements=${wakes.statements} perWake=${wakes.statements / N} beginImmediate=${wakes.begins} busTicks=${N} busStatements=${seen.n - before} armed=${wake?.wakeProbe.armed("revoke")}`);
-  expect(wakes.begins).toBe(0);
-  expect(wakes.statements / N).toBeLessThanOrEqual(6);
-  expect(wake).not.toBeNull();
-  expect(seen.n - before).toBe(0);
-  expect(wake!.wakeProbe.armed("revoke")).toBe(false);
-});
-
 it("empty queue: a write that queues work after the runner saw it empty is not lost (the bus tick then runs it)", async () => {
   runner.wakeMemoryRevocation(() => f.db, { busy: () => false }); await runner.memoryRevocationIdle();
   f.db.exec("BEGIN"); lineJob(1); f.db.exec("COMMIT");

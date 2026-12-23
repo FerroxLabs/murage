@@ -63,7 +63,7 @@ posixOnly("a room member reads every teammate reply after a roster change", () =
       expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
       return bot;
     };
-    const alpha = await bot("Alpha"), bravo = await bot("Bravo"), charlie = await bot("Charlie");
+    const alpha = await bot("Alpha"), bravo = await bot("Bravo");
     const created = await api("POST", "/api/groups", { name: "Transcript room", memberIds: [alpha.id, bravo.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: alpha.id } } });
     expect(created.status).toBe(201);
     const room = created.body.group as { id: string; threadId: string };
@@ -81,7 +81,9 @@ posixOnly("a room member reads every teammate reply after a roster change", () =
       // A room's main chat captures into the room's scope (memory/capture-scope.ts,
       // 0.1.61 lane M); its checkpoint is threadCheckpointId(<room scope>, <thread>).
       const checkpointIds = () => JSON.stringify((db.prepare("SELECT id FROM memory_scopes WHERE (kind='conversation' AND owner_key=?) OR (kind='room' AND owner_key=?)").all(room.threadId, room.id) as Array<{ id: string }>).map(scope => threadCheckpointId(scope.id, room.threadId)));
-      const checkpoint = () => db.prepare("SELECT state FROM memory_records WHERE kind='checkpoint' AND id IN (SELECT value FROM json_each(?)) ORDER BY created_at DESC, version DESC LIMIT 1").get(checkpointIds()) as { state: string } | undefined;
+      // Each roll publishes its own record (<checkpoint id>:<sequence>) and moves the
+      // thread's head to it (memory/consolidate.ts): the head names the current one.
+      const checkpoint = () => db.prepare("SELECT r.id,r.version,r.state FROM memory_checkpoint_heads h JOIN memory_records r ON r.id=h.record_id AND r.version=h.record_version WHERE h.family_id IN (SELECT value FROM json_each(?))").get(checkpointIds()) as { id: string; version: number; state: string } | undefined;
       const receiptFor = (messageId: string) => db.prepare("SELECT state,record_versions FROM memory_disclosures WHERE thread_id=? AND output_message_ids LIKE ? ORDER BY created_at DESC LIMIT 1").get(room.threadId, `%${messageId}%`) as { state: string; record_versions: string } | undefined;
 
       // Alpha answers twice, each under a memory receipt linked to the reply;
@@ -90,28 +92,19 @@ posixOnly("a room member reads every teammate reply after a roster change", () =
       await send("first question");
       await expect.poll(async () => (await repliesBy(alpha.id)).length, { timeout: 15000 }).toBe(1);
       await expect.poll(() => checkpoint()?.state, { timeout: 20000 }).toBe("active");
-      // the version a dispatch of the next turn can select: it cites the
-      // owner's first message and not the reply that turn will produce
-      const selectable = db.prepare("SELECT id,version FROM memory_records WHERE kind='checkpoint' AND id IN (SELECT value FROM json_each(?)) AND state='active'").get(checkpointIds()) as { id: string; version: number };
       await send("second question");
       await expect.poll(async () => (await repliesBy(alpha.id)).length, { timeout: 15000 }).toBe(2);
       const [first, second] = await repliesBy(alpha.id);
       expect(receiptFor(first.id)?.state).toBe("delivered");
-      if (!JSON.parse(receiptFor(second.id)!.record_versions).length) {
-        // 0.1.60 counts the reference frame inside the recall share, so at
-        // this engine's context size the checkpoint does not fit (fixed on
-        // next/0161 by c43022db). Give the receipt the checkpoint the reply
-        // would have used, so the forget below reaches it on either base.
-        const writer = new DatabaseSync(join(fixture.info.dataDir, "messages.db"));
-        try { writer.prepare("UPDATE memory_disclosures SET record_versions=? WHERE thread_id=? AND output_message_ids LIKE ? AND output_message_ids NOT LIKE ?").run(JSON.stringify([{ id: selectable.id, version: selectable.version }]), room.threadId, `%${second.id}%`, `%${first.id}%`); }
-        finally { writer.close(); }
-      }
-      expect(JSON.parse(receiptFor(second.id)!.record_versions).length).toBeGreaterThan(0);
+      // the second reply's receipt cites this room's own checkpoint, put there by the real recall
+      const families: string[] = JSON.parse(checkpointIds());
+      expect((JSON.parse(receiptFor(second.id)!.record_versions) as Array<{ id: string }>).some(ref => families.some(family => ref.id.startsWith(`${family}:`)))).toBe(true);
 
-      // The roster changes: a bot in the workspace moves to another team (an
-      // audience change; adding a bot withdraws nothing). Every receipt in the
-      // install is revoked, the ones on Alpha's replies included.
-      expect((await api("PATCH", `/api/bots/${charlie.id}`, { section: "Moved team" })).status).toBe(200);
+      // The roster changes: a member of this room moves to another team. That ends
+      // the receipts of its own threads and of the rooms it sits in, the ones on
+      // Alpha's replies included (a bot outside the room ends none of them since
+      // 1.0.20: memory/policy.ts movedReaders, roster-scoped-revokes.test.ts).
+      expect((await api("PATCH", `/api/bots/${bravo.id}`, { section: "Moved team" })).status).toBe(200);
       await expect.poll(() => receiptFor(first.id)?.state, { timeout: 10000 }).toBe("revoked");
 
       // Bravo's next prompt still carries both of Alpha's replies.

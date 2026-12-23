@@ -7,7 +7,7 @@
 // completion must go through afterRoomCompletion so that (a) the running turn of an ask under it is interrupted and (b) a queued hand-off
 // under it is dropped from the queue, as for any other ending. Completed without it, the rows read `cancelled` but the worker keeps running
 // and the hand-off stays queued.
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -23,7 +23,7 @@ const api = async (method: string, path: string, body?: unknown) => {
   return { status: response.status, body: (await response.json().catch(() => null)) as any };
 };
 const dataFile = (name: string) => join(fixture.info.dataDir, name);
-type Turn = { token: string; botId: string; threadId: string; depth: number };
+type Turn = { token: string; botId: string; threadId: string };
 /** The turn of `botId` whose prompt carries `marker`, read from the instance's dump history (one line per dumped turn). */
 const dumpToken = (tag: string, botId: string, marker: string): Turn | null => {
   let lines: string[];
@@ -33,7 +33,7 @@ const dumpToken = (tag: string, botId: string, marker: string): Turn | null => {
       const dump = withTurnSecrets(JSON.parse(line));
       const env = dump.mcpConfig.mcpServers.agents.env;
       if (env.MURAGE_BOT_ID !== botId || !JSON.stringify(dump.prompt ?? "").includes(marker)) continue;
-      return { token: env.MURAGE_COMMS_TOKEN, botId: env.MURAGE_BOT_ID, threadId: env.MURAGE_THREAD_ID, depth: Number(env.MURAGE_TURN_DEPTH ?? 0) };
+      return { token: env.MURAGE_COMMS_TOKEN, botId: env.MURAGE_BOT_ID, threadId: env.MURAGE_THREAD_ID };
     } catch { /* a line being written */ }
   }
   return null;
@@ -56,7 +56,7 @@ const requestTo = (botId: string, verb: string) => withDb((db) => db.prepare("SE
 const requestById = (id: string) => withDb((db) => db.prepare("SELECT id,state,parent_id,verb FROM room_requests WHERE id=?").get(id) as Row | undefined);
 const call = (turn: Turn, path: string, body: Record<string, unknown>, signal?: AbortSignal) => fetch(fixture.info.url + path, { method: "POST", signal,
   headers: { authorization: `Bearer ${turn.token}`, "content-type": "application/json" },
-  body: JSON.stringify({ fromBotId: turn.botId, fromThreadId: turn.threadId, depth: turn.depth, ...body }) });
+  body: JSON.stringify({ fromBotId: turn.botId, fromThreadId: turn.threadId, ...body }) });
 
 beforeAll(async () => {
   fixture = await launchVerificationServer(process.env, undefined, { portRange: { from: 48_400, span: 90 }, readyTimeoutMs: 90_000, instrumentationSource: `
@@ -97,11 +97,29 @@ describe("F3 M2: a failed usage root cancels its asks the whole way", () => {
     await fixture.restart();
     headers["x-murage-surface-secret"] = ((await (await fetch(fixture.info.url + "/api/desktop-secret")).json()) as { secret: string }).secret;
 
+    // control: a desk turn that succeeds publishes its hand-off once the turn is done (fc52e6b3b4), as an ask under its usage root; this proves
+    // the hand-off below is a real one that only its failed asking turn keeps back
+    const control = await (async () => {
+      const sent = await api("POST", `/api/bots/${bots.Lead.id}/messages`, { text: "HOLDA hand it on now", threadId: deskThreadId });
+      expect(sent.status, JSON.stringify(sent.body)).toBeLessThan(300);
+      const turn = await until(() => dumpToken("A", bots.Lead.id, "HOLDA hand it on now"));
+      const root = await until(() => withDb((db) => db.prepare("SELECT id FROM room_requests WHERE admission_key LIKE 'usage:%' AND to_bot_id=? AND state='running'").get(bots.Lead.id) as { id: string } | undefined));
+      const handed = await (await call(turn, "/api/internal/delegate-bot", { toBotId: bots.Helper.id, message: "the control piece" })).json().catch(() => null) as any;
+      expect(handed?.queued, JSON.stringify(handed)).toBe(true);
+      expect(requestTo(bots.Helper.id, "ask")).toBeUndefined();
+      writeFileSync(dataFile("gateA"), "go");
+      const published = (await until(() => requestTo(bots.Helper.id, "ask")))!;
+      expect(published.parent_id).toBe(root.id);
+      await until(() => requestById(published.id)?.state === "done" && requestById(root.id)?.state === "done");
+      rmSync(dataFile("gateA"), { force: true });
+      return { root: root.id, ask: published.id };
+    })();
+
     // the owner writes on the desk: no request started this turn, so it runs under a usage root; it is held, then fails when released
     const sent = await api("POST", `/api/bots/${bots.Lead.id}/messages`, { text: "HOLDA fail the root __fixture_fail_turn__", threadId: deskThreadId });
     expect(sent.status, JSON.stringify(sent.body)).toBeLessThan(300);
     const lead1 = await until(() => dumpToken("A", bots.Lead.id, "HOLDA fail the root"));
-    const root = await until(() => withDb((db) => db.prepare("SELECT id,state FROM room_requests WHERE admission_key LIKE 'usage:%' AND to_bot_id=? AND state='running'").get(bots.Lead.id) as { id: string; state: string } | undefined));
+    const root = await until(() => withDb((db) => db.prepare("SELECT id,state FROM room_requests WHERE admission_key LIKE 'usage:%' AND to_bot_id=? AND state='running' AND id<>?").get(bots.Lead.id, control.root) as { id: string; state: string } | undefined));
 
     // an ask under the root whose turn is running (held), and a hand-off under the root that is queued behind the lead's own turn
     const abort = new AbortController();
@@ -110,22 +128,22 @@ describe("F3 M2: a failed usage root cancels its asks the whole way", () => {
     const handed = await (await call(lead1, "/api/internal/delegate-bot", { toBotId: bots.Helper.id, message: "a piece for later" })).json().catch(() => null) as any;
     expect(handed?.queued, JSON.stringify(handed)).toBe(true);
     const running = (await until(() => requestTo(bots.Worker.id, "ask")))!;
-    const queued = (await until(() => requestTo(bots.Helper.id, "ask")))!;
-    expect([running.parent_id, queued.parent_id], JSON.stringify({ root, running, queued })).toEqual([root.id, root.id]);
+    expect(running.parent_id, JSON.stringify({ root, running })).toBe(root.id);
     expect(running.state).toBe("running");
+    // fc52e6b3b4: a desk hand-off publishes only after its asking turn succeeds, so while the lead's turn is held it is no request yet
+    expect(requestTo(bots.Helper.id, "ask")?.id).toBe(control.ask);
     expect((await api("GET", "/api/bots")).body.bots.find((b: any) => b.id === bots.Worker.id).busy).toBe(true);
 
     // the lead's turn fails: the root ends failed
     writeFileSync(dataFile("gateA"), "go");
     await until(() => requestById(root.id)?.state === "failed");
     expect(requestById(running.id)?.state).toBe("cancelled");
-    expect(requestById(queued.id)?.state).toBe("cancelled");
     // (a) the running ask's turn was interrupted (it is held at its gate, which is never opened here)
     await until(async () => (await api("GET", "/api/bots")).body.bots.find((b: any) => b.id === bots.Worker.id).busy === false, 20_000);
-    // (b) the queued hand-off was dropped from the queue: the asker's desk says so, once, in the closing line (CANCEL-TREE-104 R6)
-    const closing = `Hand-off to @${bots.Helper.name} cancelled because the request that asked ended`;
-    const dropped = await until(async () => JSON.stringify((await api("GET", `/api/threads/${deskThreadId}/messages?limit=200`)).body?.messages ?? []).split(closing).length === 2, 20_000);
-    expect(dropped).toBe(true);
+    // (b) the hand-off under the failed root is dropped: it never becomes a request, so the helper's only ask is still the control's
+    await sleep(3_000);
+    const helperAsks = withDb((db) => db.prepare("SELECT parent_id FROM room_requests WHERE verb='ask' AND to_bot_id=?").all(bots.Helper.id) as Array<{ parent_id: string }>);
+    expect(helperAsks).toEqual([{ parent_id: control.root }]);
     abort.abort();
     writeFileSync(dataFile("gateB"), "go");
   }, 180_000);

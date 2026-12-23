@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isRetiredAnthropicModel } from "../shared/retired-anthropic-models.ts";
 import { lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { PROVIDER_PRESETS, isFluxKeyShape, keyIssuer, parseProviderBank } from "../electron/provider-connections.mjs";
@@ -152,7 +153,8 @@ const presentedModels = new WeakMap<ProviderModel[], ProviderModel[]>();
 function presentModels(models: ProviderModel[]): ProviderModel[] {
  const previous = presentedModels.get(models);
  if (previous) return previous;
- const result = orderModels(models.map(currentCachedModel));
+ // q1024-retiredmodels: an AI service's list never offers a model Anthropic retired (a stale cache or a gateway may still list one).
+ const result = orderModels(models.filter(model => !isRetiredAnthropicModel(model.id)).map(currentCachedModel));
  presentedModels.set(models, result);
  return result;
 }
@@ -213,6 +215,14 @@ export class ProviderConnectionsService {
    await this.refresh(connection.id,signal).catch(()=>{});
   }
  }
+ refreshPlanCatalog(id:string):void {
+  const canonical=this.options.resolveAlias?.(id)?"legacy-flux":id;
+  const connection=this.resolve(canonical);
+  if(connection?.preset!=="flux" || !connection.enabled || "legacyError" in connection)return;
+  const attempt=this.attempted.get(canonical);
+  if(attempt?.revision===connection.revision && this.now()-attempt.at<60_000)return;
+  void this.refresh(canonical).catch(()=>{});
+ }
  async refresh(id:string,signal?:AbortSignal):Promise<ProviderCatalog>{
   const connection=this.resolve(id);if(!connection)throw Object.assign(new Error("Model connection not found."),{status:404});
   if(!connection.enabled)throw Object.assign(new Error("Enable this connection before refreshing models."),{status:409});
@@ -256,6 +266,8 @@ export class ProviderConnectionsService {
     if(Number(response.headers.get("content-length")??0)>MAX_BYTES||!response.body){void response.body?.cancel();throw new CatalogFailure("invalid-catalog");}
     const reader=response.body.getReader();let size=0;const chunks:Uint8Array[]=[];try{for(;;){const next=await reader.read();if(next.done)break;size+=next.value.length;if(size>MAX_BYTES){await reader.cancel();throw new CatalogFailure("invalid-catalog");}chunks.push(next.value);}}finally{reader.releaseLock();}
     let data:unknown;try{data=JSON.parse(Buffer.concat(chunks).toString("utf8"));}catch{throw new CatalogFailure("invalid-catalog");}
+    // Keep the last usable home list until Flux provides a complete catalog.
+    if(connection.id==="legacy-flux"&&process.env.MURAGE_CLOUD_ROLE==="home"&&(response.status===206||(object(data)&&data.has_more===true)))throw new CatalogFailure("invalid-catalog",response.status);
     active();for(const model of normalizeProviderModels(connection,data,this.now(),secret))if(!seen.has(model.id)){seen.add(model.id);all.push(model);}
     if(all.length>MAX_MODELS)throw new CatalogFailure("invalid-catalog");
     if(connection.preset!=="anthropic"||!object(data)||data.has_more!==true){

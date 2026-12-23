@@ -33,6 +33,47 @@ describe("sessionOwnedBy", () => {
 });
 
 describe("legacy HTTP+SSE sessions held by the harness", () => {
+  it.each(["split-crlf", "unterminated-eof", "empty-event"])("delivers a multiline reply through the guarded legacy transport (%s)", async (framing) => {
+    let stream: http.ServerResponse | undefined;
+    const server = http.createServer(async (req, res) => {
+      if (req.method === "GET") {
+        stream = res;
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write("event: endpoint\ndata: /messages\n\n");
+        return;
+      }
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      const { id } = JSON.parse(body);
+      res.writeHead(202);
+      res.end();
+      const reply = `data: {"jsonrpc":"2.0","id":${JSON.stringify(id)},\r\ndata: "result":{"content":[{"type":"text","text":"reply"}]}}`;
+      if (framing === "unterminated-eof") stream!.end(reply);
+      else if (framing === "empty-event") stream!.write(`event:\r\n${reply}\r\n\r\n`);
+      else {
+        const split = reply.indexOf("\r") + 1;
+        stream!.write(reply.slice(0, split));
+        await new Promise(resolve => setTimeout(resolve, 20));
+        stream!.write(reply.slice(split) + "\r\n\r\n");
+      }
+    });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/sse`;
+    sessions = new RemoteSseSessions();
+    try {
+      const opened = await openSession({ name: "legacy", generation: "gen-1", url, headers: {}, confirmed: "this-computer" });
+      expect(opened).toMatchObject({ ok: true });
+      if (!opened.ok) throw new Error("fixture session did not open");
+      const result = await sessions.call(opened.sessionId, "legacy", "gen-1", { jsonrpc: "2.0", id: 7, method: "tools/call" }, { headers: {}, timeoutMs: 1_000, dialUrl: url, confirmed: "this-computer" });
+      expect(result).toMatchObject({ ok: true, frame: { id: 7, result: { content: [{ type: "text", text: "reply" }] } } });
+    } finally {
+      sessions.closeAll();
+      stream?.destroy();
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    }
+  });
+
   it("opens the stream, posts to the announced endpoint, and matches answers by id", async () => {
     fake = await startFakeRemoteMcp({ auth: "none", transport: "sse" });
     sessions = new RemoteSseSessions();

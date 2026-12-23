@@ -15,8 +15,8 @@ const writers: Record<string, readonly string[]> = {
   "server/testing/backup-fixture.ts": ["test fixture only: isolated test connection"],
   "server/testing/restored-by-meaning.ts": ["test fixture only: isolated test connection"],
   "server/testing/engine-history-fixtures.ts": ["test fixture only: isolated test connection", "test fixture only: isolated test connection", "test fixture only: isolated test connection"],
-  "server/testing/search-index-r3-crash-child.ts": ["test fixture only: isolated test connection", "test fixture only: isolated test connection"],
   "server/testing/fts-copy-fixture.ts": ["test fixture only: isolated test connection", "test fixture only: isolated test connection"],
+  "server/test-support/stepsettled-history.ts": ["test fixture only: isolated test connection"],
   "server/memory/testing/replay-session-corpus.ts": ["test fixture only: isolated test connection", "test fixture only: isolated test connection", "test fixture only: isolated test connection", "test fixture only: isolated test connection"],
   "server/memory/testing/writetime-fixture.ts": ["test fixture only: isolated test connection"],
   "server/memory/testing/anchor-message.ts": ["test fixture only: isolated test connection"],
@@ -27,14 +27,30 @@ const writers: Record<string, readonly string[]> = {
   "server/memory/testing/captured-message.ts": ["test fixture only: isolated test connection"],
   "server/transcript-backfill.ts": ["seq only; row/json/copyOf/exclusions unchanged"],
   "server/send-attempt-compat.ts": ["exportSendAttemptCompat -> bumpCompatReplayEpochs", "importSendAttemptCompat -> bumpCompatReplayEpochs"],
-  "server/send-attempt-state.ts": ["setEligibility -> send_replay_epochs", "setEligibility -> send_replay_epochs", "retireThread -> send_replay_epochs"],
+  "server/send-attempt-state.ts": ["link(fromLine) hands a terminal holder's exclusion row to the new attempt (attempt_id only, row existence and reason unchanged; H201 f9ef63725a4); setEligibility of the new attempt follows in the same transaction", "setEligibility -> send_replay_epochs", "setEligibility -> send_replay_epochs", "retireThread -> send_replay_epochs"],
   "server/decision/records.ts": ["pre-serving migration, no ReplaySession can exist: initializeDecisionRecords", "pre-serving migration, no ReplaySession can exist: initializeDecisionRecords", "cancelOpenRecords changes card metadata only"],
   "server/restore-prep-core.ts": ["pre-serving migration, no ReplaySession can exist: isolated staged restore"],
   "server/memory/lineage-warm-surface.ts": ["test fixture only: lineage warm surface", "test fixture only: lineage warm surface", "test fixture only: lineage warm surface", "test fixture only: lineage warm surface"],
+  "server/testing/boot-fixture-recoveries.ts": ["test fixture only: seeds the isolated pre-boot database"],
+  "server/testing/redact-sink-witnesses.ts": ["test fixture only: seeds one isolated card", "test fixture only: seeds one isolated transcript row"],
+  "server/memory/testing/site-drivers/g1.ts": ["test fixture only: seeds an isolated lineage row"],
+  "server/memory/testing/site-drivers/g2.ts": ["test fixture only: seeds an isolated lineage row"],
+  "server/memory/testing/site-drivers/g7.ts": ["test fixture only: seeds malformed JSON on an isolated connection"],
   "server/memory/lineage-backfill.ts": ["withheldFromBots metadata only; copyOf and validity unchanged"],
-  "server/installation-database-snapshot.ts": ["pre-serving migration, no ReplaySession can exist: archive database projection"],
+  "server/installation-database-snapshot.ts": [
+    "setAsideUnreadableRows removes a row only in the staged archive copy",
+    "setAsideUnreadableRows pins a surviving parent only in the staged archive copy",
+    "setAsideUnreadableRows rejoins a branch only in the staged archive copy",
+    "sanitizeStagedEmailRows edits card fields only in the staged archive copy",
+  ],
   "server/own-write-holds.ts": ["pre-serving migration, no ReplaySession can exist: sanitizeOwnWriteHoldsForRestore"],
-  "server/message-db.ts": ["append -> afterInsert -> noteReplayAncestryChange; plain new rows protected by missing probes", "splice -> afterInsert -> noteReplayAncestryChange", "updateMessage -> afterUpdate(copyChanged) -> noteReplayAncestryChange", "deleteThread -> forgetThread -> noteReplayAncestryChange", "pre-serving migration, no ReplaySession can exist: rebaseMessageAttachmentPaths"],
+  // forgetSpansInMessages writes no messages row since 9b79240d3f2 (Forget records rows by id in forget-refs.ts, never rewrites them): its two rows left with it
+  "server/message-db.ts": [
+    "append and splice share MESSAGE_REPLACE_SQL; afterInsert marks ancestry changes and missing probes protect plain inserts",
+    "message patches share MESSAGE_PATCH_SQL; afterUpdate marks ancestry changes",
+    "deleteThread -> forgetThread -> noteReplayAncestryChange",
+    "pre-serving migration, no ReplaySession can exist: rebaseMessageAttachmentPaths",
+  ],
 };
 function files(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap(entry => entry.isDirectory() ? files(join(dir, entry.name)) : entry.name.endsWith(".ts") && !entry.name.endsWith(".test.ts") ? [join(dir, entry.name)] : []);

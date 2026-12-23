@@ -58,7 +58,8 @@ export class WritetimeFixture {
     return this;
   }
   message(thread: string, id: string, role: "user" | "bot", extra: Record<string, unknown> = {}): this {
-    this.db.prepare("INSERT OR REPLACE INTO messages(thread_id,id,at,role,kind,text,json) VALUES(?,?,?,?,'text','',?)").run(thread, id, Date.now(), role, JSON.stringify({ id, role, ...extra }));
+    const at = Date.now();
+    this.db.prepare("INSERT OR REPLACE INTO messages(thread_id,id,at,role,kind,text,json) VALUES(?,?,?,?,'text','',?)").run(thread, id, at, role, JSON.stringify({ id, role, kind: "text", at, ...extra }));
     return this;
   }
   lineage(thread: string, id: string, lsn: number, row: { generated?: boolean; turnLsn?: number | null; memLsn?: number | null; footprint?: number | null } = {}): this {

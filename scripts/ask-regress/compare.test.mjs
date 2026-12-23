@@ -1,10 +1,11 @@
+import { fileURLToPath } from 'node:url';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { afterEach, expect, test } from 'vitest';
 
-const script = new URL('./compare.py', import.meta.url).pathname;
+const script = fileURLToPath(new URL('./compare.py', import.meta.url));
 const roots = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true }); });
 function fixture(change = () => {}) {

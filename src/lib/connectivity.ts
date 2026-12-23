@@ -17,7 +17,27 @@ import { useSyncExternalStore } from "react";
 
 export const OFFLINE_DEBOUNCE_MS = 3_000;
 
-export type Connectivity = "online" | "offline";
+/** "slow" is derived from the send outbox (see createSendDelivery().slow); "offline" always wins over it. */
+export type Connectivity = "online" | "offline" | "slow";
+
+export function combineConnectivity(base: "online" | "offline", slow: boolean): Connectivity {
+  return base === "offline" ? "offline" : slow ? "slow" : "online";
+}
+
+/** The slow line yields only where RemoteConnectionBanner can render (a phone, or a Cloud browser) and only while it is showing. */
+export function bandConnectivity(c: Connectivity, banner: { canRender: boolean; showing: boolean }): Connectivity {
+  return c === "slow" && banner.canRender && banner.showing ? "online" : c;
+}
+
+let slowNow = false;
+const slowListeners = new Set<() => void>();
+/** The send delivery reports whether a send is slow or waiting to retry; no sticky state is kept here beyond the latest answer. */
+export function setSlowSignal(slow: boolean): void {
+  if (slow === slowNow) return;
+  slowNow = slow;
+  for (const listener of [...slowListeners]) listener();
+}
+const subscribeSlow = (listener: () => void) => { slowListeners.add(listener); return () => { slowListeners.delete(listener); }; };
 
 export interface ConnectivityEnv {
   isOnline: () => boolean;
@@ -28,7 +48,7 @@ export interface ConnectivityEnv {
 }
 
 export interface ConnectivityWatch {
-  get: () => Connectivity;
+  get: () => "online" | "offline";
   subscribe: (listener: () => void) => () => void;
   dispose: () => void;
 }
@@ -37,10 +57,10 @@ export interface ConnectivityWatch {
 export function watchConnectivity(env: ConnectivityEnv, debounceMs = OFFLINE_DEBOUNCE_MS): ConnectivityWatch {
   // Starting offline counts as offline at once: there is nothing to debounce
   // against, and an app opened with no network should say so straight away.
-  let value: Connectivity = env.isOnline() ? "online" : "offline";
+  let value: "online" | "offline" = env.isOnline() ? "online" : "offline";
   let pending: unknown = null;
   const listeners = new Set<() => void>();
-  const set = (next: Connectivity) => {
+  const set = (next: "online" | "offline") => {
     if (next === value) return;
     value = next;
     for (const listener of [...listeners]) {
@@ -101,10 +121,13 @@ function sharedWatch(): ConnectivityWatch | null {
 }
 
 const subscribeShared = (listener: () => void) => sharedWatch()?.subscribe(listener) ?? (() => undefined);
-const readShared = (): Connectivity => sharedWatch()?.get() ?? "online";
-const readServer = (): Connectivity => "online";
+const readShared = (): "online" | "offline" => sharedWatch()?.get() ?? "online";
+const readServer = (): "online" => "online";
+const readSlow = () => slowNow;
 
-/** "online" | "offline" for this device, debounced. Server render: always online. */
+/** "online" | "offline" | "slow" for this device (offline debounced). Server render: always online. */
 export function useConnectivity(): Connectivity {
-  return useSyncExternalStore(subscribeShared, readShared, readServer);
+  const base = useSyncExternalStore(subscribeShared, readShared, readServer);
+  const slow = useSyncExternalStore(subscribeSlow, readSlow, () => false);
+  return combineConnectivity(base, slow);
 }

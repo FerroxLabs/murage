@@ -4,13 +4,13 @@ import { CopilotMcpConfig } from "./copilot-mcp-config.ts";
 //
 // GitHub Copilot CLI over ACP (adapted from upstream af59c2ec4, #3740). Murage starts the person's own
 // installed `copilot --acp --stdio` as a child process, signed in with their own GitHub account and billed to
-// their own Copilot plan. Murage never bundles, downloads or installs the CLI: when it is missing, the setup
-// card links to GitHub's own install instructions and offers no install command. GitHub documents ACP mode as
+// their own Copilot plan. The setup card shows GitHub's installer for the owner to run. GitHub documents ACP mode as
 // a public preview (docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server).
 //
 // The model list and premium multipliers come from an empty native ACP session. Copilot's own `allow_all` stays off: the ACP broker answers every
 // permission request, so COPILOT_ALLOW_ALL is never inherited.
 import { createHash } from "node:crypto";
+import { realpathSync, statSync } from "node:fs";
 import { readFile, realpath, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -20,10 +20,11 @@ import type { AcpConfig } from "./core.ts";
 import type { ModelCatalog, ProviderErrorCode } from "../../contracts.ts";
 import { createAcpDriver, type AcpSupport } from "./core.ts";
 import { configFilesReach, engineReach } from "../../flux-engine-reach.ts";
+import { resolveEngineExecutable } from "../../procs.ts";
 
 export const COPILOT_SPAWN_ARGS: readonly string[] = ["--acp", "--stdio"];
 export const COPILOT_SIGN_IN = "copilot login";
-export const COPILOT_INSTALL_URL = "https://docs.github.com/en/copilot/how-tos/set-up/install-copilot-cli";
+export const COPILOT_INSTALL_URL = "https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli";
 export const COPILOT_LOGIN_NOTE = `GitHub Copilot is not signed in. Run ${COPILOT_SIGN_IN} in a terminal, then check again.`;
 export const COPILOT_DEFAULT_MODEL = "auto";
 const AUTO = COPILOT_DEFAULT_MODEL;
@@ -100,11 +101,25 @@ const DISCOVERY: AcpDiscoveryOptions = {
   default: AUTO, label: copilotModelLabel, exitGraceMs: 2_000, forgetSession: forgetCopilotDiscoverySession,
 };
 
+/** The file a `cli` runs, not its text: two paths to one install share a sign-in, and a file replaced behind
+ * the same path (an upgrade, another install) is asked again. A `cli` that does not resolve keys by its text. */
+function cliIdentity(env: Record<string, string | undefined>, cli: string): string {
+  try {
+    const resolved = resolveEngineExecutable(cli, env, process.cwd());
+    if (!resolved) return JSON.stringify([cli]);
+    const file = realpathSync(resolved.command);
+    const { dev, ino, size, mtimeMs } = statSync(file);
+    return JSON.stringify([file, dev, ino, size, mtimeMs, resolved.args]);
+  } catch {
+    return JSON.stringify([cli]);
+  }
+}
+
 /** The home holds the CLI's stored login, GH_HOST picks the GitHub it signs in to, and a token in the
  * environment outranks both; only its digest is kept. */
 const signInKey = (env: Record<string, string | undefined>, cli: string) => {
   const tokens = createHash("sha256").update(TOKEN_ENV.map((name) => env[name]?.trim() ?? "").join("\0")).digest("hex");
-  return [cli, copilotHome(env), env.GH_HOST ?? "", tokens].join("\0");
+  return [cliIdentity(env, cli), copilotHome(env), env.GH_HOST ?? "", tokens].join("\0");
 };
 const signIns = new Map<string, { signedIn: Promise<boolean>; until: number }>();
 const lastSignIns = new Map<string, boolean>();
@@ -203,6 +218,7 @@ export const copilotSupport: AcpSupport = {
     });
   },
   displayName: "GitHub Copilot",
+  asksBeforeReads: true,
   models: { default: COPILOT_DEFAULT_MODEL, options: [{ id: COPILOT_DEFAULT_MODEL, label: "Auto" }] },
   resolveModels: (env, config) => resolveCopilotModels(env, config),
   resolveModelsOnCreate: false,
@@ -217,7 +233,15 @@ export const copilotSupport: AcpSupport = {
   images: true,
   loginNote: COPILOT_LOGIN_NOTE,
   // No `command`: Murage never runs an installer for Copilot. The card links GitHub's own instructions.
-  install: { docsUrl: COPILOT_INSTALL_URL, signInCommand: COPILOT_SIGN_IN },
+  install: {
+    command: {
+      darwin: "curl -fsSL https://gh.io/copilot-install | bash",
+      linux: "curl -fsSL https://gh.io/copilot-install | bash",
+      win32: "winget install GitHub.Copilot",
+    },
+    docsUrl: COPILOT_INSTALL_URL,
+    signInCommand: COPILOT_SIGN_IN,
+  },
   spawnArgs: (_config, turn) => [...COPILOT_SPAWN_ARGS, ...(turn.integrations?.agents && !(turn.permissionNow?.() ?? turn).noLimits ? ["--excluded-tools=web_fetch"] : [])],
   transformEnv(env) {
     scrubCopilotEnv(env);

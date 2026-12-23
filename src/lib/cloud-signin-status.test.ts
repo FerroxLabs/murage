@@ -74,10 +74,10 @@ describe("the sticky offer and the create step", () => {
 describe("the sign-in offer in a browser on a Cloud home", () => {
   const ENGINES = ["claudeAgent", "codex", "grokAgent", "kimiAgent", "opencodeGo", "antigravityAgent", "chatgpt", "supergrok"];
   const FORBIDDEN = /on this computer|on your computer|your computer|this computer/i;
-  it("is shown only for an engine with a browser route, hidden for the rest, and unchanged with the desktop bridge or off a home", () => {
+  it("is shown only for an engine with a browser route, hidden for the rest, and hidden at launch even with the Cloud bridge, and unchanged off a home", () => {
     for (const engine of ENGINES) {
       expect(signInOfferHere(engine, { homePage: true, bridge: false }), engine).toBe(BROWSER_SIGNIN_ENGINES.includes(engine));
-      expect(signInOfferHere(engine, { homePage: true, bridge: true }), engine).toBe(true);
+      expect(signInOfferHere(engine, { homePage: true, bridge: true }), engine).toBe(engine !== "antigravityAgent");
       expect(signInOfferHere(engine, { homePage: false, bridge: false }), engine).toBe(true);
     }
   });
@@ -118,10 +118,10 @@ describe("the sign-in offer in a browser on a Cloud home", () => {
     expect(html).not.toContain("composer");
   });
 });
-describe("Antigravity signs in from Connect and an owner browser (AGY-ON-CLOUD 5)", () => {
-  it("is a sign-in engine here, has a browser route, and is named in plain words", () => {
+describe("Antigravity is hidden on Cloud for launch", () => {
+  it("keeps its desktop sign-in and name but no browser route", () => {
     expect(canSignInHere("antigravityAgent")).toBe(true);
-    expect(BROWSER_SIGNIN_ENGINES).toContain("antigravityAgent");
+    expect(BROWSER_SIGNIN_ENGINES).not.toContain("antigravityAgent");
     expect(engineName("antigravityAgent")).toBe("Antigravity");
   });
 });

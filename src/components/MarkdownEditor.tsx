@@ -679,6 +679,8 @@ export function saveErrorMessage(code: DocumentErrorCode, message?: string): str
     case "not-found": return t("markdownEditor.saveError.notFound");
     case "network": return t("markdownEditor.saveError.network");
     case "quota-exceeded": return t("markdownEditor.saveError.diskFull");
+    // The server's line says "Refresh and try again"; the editor has no Refresh, and Save is what tries again (SE33).
+    case "root-changed": return t("markdownEditor.saveError.folderChanged");
     default: return message ? t("markdownEditor.saveError.withDetail", { detail: message }) : t("markdownEditor.saveError.generic");
   }
 }

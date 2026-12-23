@@ -247,8 +247,8 @@ test("the accounts section stays usable while the engine list re-probes", async 
   await expectNoNamedAccounts();
   await page.goto(origin + "/__accounts?component=engines&skin=" + (info.project.name === "narrow" ? "dark" : "light"));
   const section = page.getByRole("region", { name: "Claude accounts" });
-  const engineRow = (name: string) => // The engine list row; the Advanced "Engine command lines" card repeats each name, so it is left out.
-  page.locator(`span[title="${name}"]:not(#engine-command-lines-heading *)`);
+  // Settings v10 (H17) also shows the name in Engine command lines. Select the live status row.
+  const engineRow = (name: string) => page.locator(`[data-engine-row="${name}"]`);
   await expect(engineRow("Verification fixture")).toBeVisible();
   await expect(section.getByText("Verification fixture", { exact: true })).toBeVisible();
   const others = page.getByText(/^Other accounts and installations/);
@@ -355,7 +355,7 @@ test("reports an engine list that could not refresh, without greying the section
   await expect(section.getByRole("alert")).toHaveCount(0);
   await expect(others).toHaveText(/Other accounts and installations · 1/);
   await others.click();
-  await expect(page.locator('span[title="Work renamed"]:not(#engine-command-lines-heading *)')).toBeVisible();
+  await expect(page.locator('[data-engine-row="Work renamed"]')).toBeVisible();
   expect(failed).toBe(1);
 
   await section.getByRole("button", { name: "Remove Work renamed account", exact: true }).click();

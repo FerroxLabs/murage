@@ -172,6 +172,18 @@ export function tailscaleCandidates(home = homedir()): string[] {
   // gets /usr/bin:/bin:/usr/sbin:/sbin — no Homebrew, no /usr/local. Relying
   // on the lookup alone works in a terminal and fails in the real app, which
   // is exactly the way round that is hardest to notice.
+  // One OS's list only: on Windows a POSIX path resolves against the drive root
+  // (C:\usr\local\bin), a folder any account on the PC can create.
+  if (process.platform === "win32") {
+    // Windows GUI launches may omit Tailscale from PATH. Use the OS install
+    // roots when supplied (including custom drives), with standard defaults.
+    // execFile takes these space-containing paths as one unquoted argument.
+    return [
+      win32.join(process.env.ProgramFiles || "C:\\Program Files", "Tailscale", "tailscale.exe"),
+      win32.join(process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)", "Tailscale", "tailscale.exe"),
+      "tailscale",
+    ];
+  }
   return [
     "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
     join(home, "Applications", "Tailscale.app", "Contents", "MacOS", "Tailscale"),
@@ -179,11 +191,6 @@ export function tailscaleCandidates(home = homedir()): string[] {
     "/usr/local/bin/tailscale",
     "/usr/bin/tailscale",
     "/run/current-system/sw/bin/tailscale",
-    // Windows GUI launches may omit Tailscale from PATH. Use the OS install
-    // roots when supplied (including custom drives), with standard defaults.
-    // execFile takes these space-containing paths as one unquoted argument.
-    win32.join(process.env.ProgramFiles || "C:\\Program Files", "Tailscale", "tailscale.exe"),
-    win32.join(process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)", "Tailscale", "tailscale.exe"),
     "tailscale",
   ];
 }
@@ -192,9 +199,10 @@ export function tailscaleCandidates(home = homedir()): string[] {
 export const TAILSCALE_BUDGET_MS = 5000;
 
 /** PATH with the usual package-manager locations added back, for the bare
- * `tailscale` attempt. Costs nothing when PATH was already complete. */
+ * `tailscale` attempt. Costs nothing when PATH was already complete. Not on
+ * Windows, where these would be drive-root folders anyone can create. */
 const searchPath = (): string =>
-  [process.env.PATH ?? "", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+  [process.env.PATH ?? "", ...(process.platform === "win32" ? [] : ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"])]
     .filter(Boolean)
     .join(delimiter);
 

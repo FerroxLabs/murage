@@ -80,6 +80,27 @@ it("fences reversed request responses and responses from a previous view",async(
  const calls=fixture.setters[1].mock.calls.length;old.resolve({ok:true,data:{lifecycle:"open",requests:[]}});await Promise.resolve();
  expect(fixture.setters[1]).toHaveBeenCalledTimes(calls);
 });
+it("keeps the board requests through one unreadable refresh and replaces them on retry", async () => {
+  await mount();
+  vi.useFakeTimers();
+  const queued: RoomRequest[] = [{
+    id: "request-1", verb: "ask", state: "queued", fromKind: "bot", toBotId: "bot",
+    refusalLine: null, createdAt: 1, workItemId: "c", outcomeNote: null,
+  }];
+  const requests = vi.mocked(projectClient.requests);
+  requests.mockResolvedValueOnce({ ok: true, data: { lifecycle: "open", requests: queued } });
+  projectEvents.replayGap();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fixture.setters[1]).toHaveBeenLastCalledWith(queued);
+
+  requests.mockClear().mockResolvedValueOnce({ ok: false, unavailable: true, reason: "Unavailable" });
+  projectEvents.replayGap();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fixture.setters[1]).toHaveBeenLastCalledWith(queued);
+  await vi.advanceTimersByTimeAsync(250);
+  expect(fixture.setters[1]).toHaveBeenLastCalledWith([]);
+  expect(requests).toHaveBeenCalledTimes(2);
+});
 it("Cancel refresh uses the current archive query after its delayed PATCH",async()=>{
  await mount();const patch=deferred<ProjectResult<{card:ProjectBoardRead["cards"][number]}>>();
  vi.spyOn(projectClient,"card").mockReturnValue(patch.promise);

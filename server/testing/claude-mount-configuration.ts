@@ -13,8 +13,9 @@ import { safeWipeSync } from "./safe-wipe.mjs";
 
 function mountUnit() {
   const source = ts.createSourceFile("claude.ts", readFileSync(new URL("../drivers/claude.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-  let collection = "", disallowed = "", native = "";
+  let collection = "", disallowed = "", native = "", session = "";
   const visit = (node: ts.Node) => {
+    if (ts.isVariableDeclaration(node) && node.name.getText(source) === "sessionId") session = node.initializer!.getText(source);
     if (ts.isVariableDeclaration(node) && node.name.getText(source) === "nativeTools") native = node.initializer!.getText(source);
     if (ts.isVariableDeclaration(node) && node.name.getText(source) === "disallowedTools") disallowed = node.initializer!.getText(source);
     if (ts.isBlock(node)) {
@@ -39,6 +40,7 @@ function mountUnit() {
   const unit = extractFunction({ file: new URL("../drivers/claude.ts", import.meta.url),
     select: () => `() => {
       const args = []; const config = {};
+      const sessionId = ${session};
       const NODE_ENV_FLAG = ${constant("NODE_ENV_FLAG")};
       const CLAUDE_BROKER_TOOLS = ${constant("CLAUDE_BROKER_TOOLS")};
       const nativeTools = ${native};

@@ -200,7 +200,7 @@ async function launchReplyServer(kind: "write" | "hook"): Promise<ReplyServer> {
  // server, so a hook that is not registered, or an ask that is not marked out of band, lets the 5 MiB allow through and the row fails.
  const original=fs.default.readFileSync;
  fs.default.readFileSync=function(file,...rest){
-  if(String(file)==='/etc/claude-code/managed-settings.json')return JSON.stringify({env:${kind==='write'?"{MAX_MCP_OUTPUT_TOKENS:'25000'}":"{}"}});
+  if(['/etc/claude-code/managed-settings.json','/Library/Application Support/ClaudeCode/managed-settings.json'].includes(String(file)))return JSON.stringify({env:${kind==='write'?"{MAX_MCP_OUTPUT_TOKENS:'25000'}":"{}"}});
   return original.call(this,file,...rest);
  };
  (await import('node:module')).syncBuiltinESMExports();

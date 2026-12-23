@@ -82,14 +82,15 @@ export function instanceRouteHasTools(instance: ProfileInstance, model?: string 
   return routeHasTools(engineProfile(instance, model));
 }
 
-/** The stamp a bot row from this turn carries. */
-export function engineStamp(instance: ProfileInstance & { instanceId: string }, model: string | null | undefined, connectionId?: string): MessageEngine {
+/** The stamp a bot row from this turn carries. `asked` (H109) is carried as given and never read for the model. */
+export function engineStamp(instance: ProfileInstance & { instanceId: string }, model: string | null | undefined, connectionId?: string, asked?: MessageEngine["asked"]): MessageEngine {
   const resolved = model || instance.models.default || "";
   return {
     instanceId: instance.instanceId,
     driverKind: instance.driverKind,
     model: resolved,
     ...(connectionId ? { connectionId } : {}),
+    ...(asked ? { asked } : {}),
     capabilityHash: capabilityHash(engineProfile(instance, resolved)),
   };
 }

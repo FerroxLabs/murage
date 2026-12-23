@@ -12,6 +12,7 @@ import { emailOwnerRoute, type OwnerRouteDeps, type OwnerRouteRequest } from "./
 import { FakeFlux, fluxError, type FakeReply } from "../testing/fake-flux-email.ts";
 import { EMAIL_OWNER_COPY, EMAIL_POLICY_COPY, EMAIL_SETUP_COPY, emailOwnerActionCard, FLUX_EMAIL_ANSWER_COPY, emailOwnerActionRequestId } from "../../shared/email-copy.ts";
 import type { BotRecord } from "../store.ts";
+import { initializeMailAccounts } from "../mailbox/accounts.ts";
 
 const ACCOUNT = "sk-flux-account-fixture";
 const OWNER = "owner-fixture-token";
@@ -259,6 +260,24 @@ describe("a bot's address (2.5, 2.6, section 6)", () => {
     expect(resumed?.body.state).toBe("active");
   });
 
+  // H82 E8 (MAIN-RULING :20709): a spend wait with no receipt on a paused inbox shows the existing paused line in Activity (before: no line at all)
+  it("E8 a receiptless spend wait shows the paused line while its inbox is paused (support pause: the support line); a released one is not given it", async () => {
+    await enable();
+    await giveAddress();
+    const store = runtime.services()!.store;
+    const base = { botId: "b1", generation: 1, threadId: "t-b1", inboxId: "ibx_1", kind: "send" as const, replyMessageId: null, payloadHash: "h", idemSuffix: 1, stopRequested: false, ownerSent: false, replaces: null, receipt: null, attempts: [], heldIds: [], approvalId: null, messageId: null, reconcileStep: 0, dueAt: null, updatedAt: clock, dispatchedAt: null, settledAt: null, deliveryNote: null, revision: 1 };
+    const summary = { to: ["known@x.test"], cc: [], subject: "Hi", textLength: 2, attachments: [], replySource: null };
+    store.insertSend({ ...base, sendId: "s-wait", summary, state: "prepared", code: "spend_limit", why: "origin_direct", createdAt: clock });
+    store.insertSend({ ...base, sendId: "s-sent", summary, state: "prepared", code: "spend_limit", why: "owner_send", ownerSent: true, receipt: { sendId: "s-sent", payloadHash: "h", revision: 1, at: clock, device: "desktop", used: false }, createdAt: clock - 10 });
+    let pause: unknown = { reason: "owner", resumable_by: "owner" };
+    fake.always("GET", /^\/v1\/email\/inboxes\/ibx_1$/, () => inboxRead("paused", pause));
+    const owner = (await call("GET", "/api/email/bots/b1"))!.body as { state: string; activity: Array<{ ref: string; line: string }> };
+    expect({ state: owner.state, lines: owner.activity.map(item => item.line) }).toEqual({ state: "paused", lines: [EMAIL_OWNER_COPY.pausedLine("Juniper")] });
+    pause = { reason: "abuse", resumable_by: "support" };
+    const support = (await call("GET", "/api/email/bots/b1"))!.body as { activity: Array<{ line: string }> };
+    expect(support.activity.map(item => item.line)).toEqual([EMAIL_OWNER_COPY.supportPausedLine]);
+  });
+
   it("Remove needs the 2.6 confirm, then withdraws and asks Flux to delete", async () => {
     await enable();
     await giveAddress();
@@ -346,5 +365,22 @@ describe("contract r2.5 (dark bot keys, closing, Keep address)", () => {
     expect(paused).toMatchObject({ status: 403, body: { code: "inbox_closing", error: "This address is closing, so changes wait. Choose Keep address to bring it back first." } });
     const keep = await call("POST", "/api/email/bots/b1/keep", {});
     expect(keep).toMatchObject({ status: 409, body: { code: "not_closing", error: "This address is already open." } });
+  });
+});
+
+describe("a connected local mailbox with Flux on (q1026-mailchannel self-review High B)", () => {
+  it("GET /api/email/bots/:id answers the full panel from local rows and makes no Flux call or binding refresh", async () => {
+    await enable();
+    await giveAddress();
+    fake.always("GET", /^\/v1\/email\/inboxes\/ibx_1$/, inboxRead("active"));
+    initializeMailAccounts(db);
+    const settings = { address: "desk@example.test", preset: "other", imap: { host: "127.0.0.1", port: 993, security: "tls" }, smtp: { host: "127.0.0.1", port: 465, security: "tls" } };
+    db.prepare("INSERT INTO mail_accounts (bot_id, inbox_id, settings, read_enabled, state, sent_path, saves_sent) VALUES (?, ?, ?, 1, 'active', NULL, 0)")
+      .run("b1", "mbx_1", JSON.stringify(settings));
+    const before = fake.requests.length;
+    const panel = await call("GET", "/api/email/bots/b1");
+    const body = panel?.body as Record<string, any>;
+    expect([panel?.status, Array.isArray(body?.activity), Array.isArray(body?.trusted), Array.isArray(body?.blocked), body?.mailbox?.inboxId, body?.address,
+      fake.requests.length - before]).toEqual([200, true, true, true, "mbx_1", "desk@example.test", 0]);
   });
 });

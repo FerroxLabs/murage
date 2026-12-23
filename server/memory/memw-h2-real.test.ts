@@ -1,4 +1,3 @@
-import {fixtureHelperPermits} from "./testing/helper-permits.ts";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // MEMW WP2a r3.2.8-H.1 1 and 6 on a REAL helper process: it announces index-opening first (process.send callback answered by Node), creates the
@@ -18,9 +17,8 @@ afterEach(() => { child?.kill("SIGKILL"); child = null; if (root) rmSync(root, {
 
 it("a real helper sends index-opening before anything else about the index, then its open charges carry opening: true and it initialises", async () => {
   root = mkdtempSync(join(tmpdir(), "memw-h2-real-"));
-  const permits=fixtureHelperPermits();
-  const helper = fork(resolve("server/memory/worker.ts"), [], { execArgv: ["--experimental-strip-types", "--no-warnings"], stdio: ["ignore", "ignore", "pipe", "ipc"],env:permits.env });
-  permits.attach(helper);
+  // b15fd9d34f removed the native background registration from a production worker's launch.
+  const helper = fork(resolve("server/memory/worker.ts"), [], { execArgv: ["--experimental-strip-types", "--no-warnings"], stdio: ["ignore", "ignore", "pipe", "ipc"] });
   child = helper;
   const seen: Msg[] = [];
   let stderr = "";
@@ -46,6 +44,7 @@ it("a real helper sends index-opening before anything else about the index, then
   const firstCharge = types.indexOf("charge");
   if (firstCharge >= 0) expect(types.indexOf("index-opening")).toBeLessThan(firstCharge);
   expect(charges.length).toBeGreaterThan(0);
-  expect(charges.every(m => m.opening === true || m.opening === false)).toBe(true);
+  expect(seen.slice(0, types.indexOf("initialised")).filter(m => m.type === "charge").every(m => m.opening === true)).toBe(true);
   expect(charges[0]!.opening).toBe(true);
+  expect(charges.every(m => m.opening === true || m.opening === false)).toBe(true);
 }, 90_000);

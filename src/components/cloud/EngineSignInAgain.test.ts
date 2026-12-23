@@ -9,7 +9,7 @@ const cloud = vi.hoisted(() => ({ on: true }));
 vi.mock("@/lib/cloud-workspace", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/cloud-workspace")>()), isCloudHome: () => cloud.on }));
 
 const { EngineSignInAgainView, signInAgainPlan, signInAgainComputerLine } = await import("./EngineSignInAgain");
-const { runOfferSignIn } = await import("./BotSignInOffer");
+const { ChatSignInGate, runOfferSignIn } = await import("./BotSignInOffer");
 const { ProviderErrorCard } = await import("../ProviderErrorCard");
 
 const BANNED = new RegExp(["\\b(?:sa", "fe|sa", "fely|sa", "fety|fr", "ee|will fa", "il)\\b"].join(""), "i");
@@ -25,7 +25,7 @@ const ENGINES: Array<{ kind: string; label: string; desktop: "button" | "none"; 
   { kind: "grokAgent", label: "Grok", desktop: "button", browser: "button" },
   { kind: "kimiAgent", label: "Kimi", desktop: "button", browser: "button" },
   { kind: "opencodeGo", label: "OpenCode", desktop: "button", browser: "computer" },
-  { kind: "antigravityAgent", label: "Antigravity", desktop: "button", browser: "button" },
+  { kind: "antigravityAgent", label: "Antigravity", desktop: "none", browser: "none" },
 ];
 const desktopEnv = { homePage: true, bridge: true };
 const browserEnv = { homePage: true, bridge: false };
@@ -70,13 +70,48 @@ describe("the card line per surface", () => {
     asHome({ requestSignIn: async () => ({ requested: true }) });
     expect(renderToStaticMarkup(createElement(ProviderErrorCard, { info: { kind: "authentication", httpStatus: 401 }, engineName: "OpenCode", signInAgain: { bot: { id: "b1", name: "Bea" }, engine: "opencodeGo" }, onOpenProviderSettings: () => {} }))).toContain("data-engine-sign-in-again");
   });
-  it("Antigravity signs in again from the Cloud window and from an owner browser: the button, never the chat", async () => {
+  it("never prompts an existing Antigravity bot in the Cloud window or the browser", async () => {
+    const { ErrorRow } = await import("../ChatView");
+    const { ownSignInNeeded } = await import("@/lib/cloud-signin-status");
+    const engine = "antigravityAgent";
+    const bot = { id: "one", name: "One", modelSelection: { instanceId: "saved" } };
+    const signIn = { engine, label: "Antigravity", signedIn: false, uses: null, signedInEngines: [] };
+    const error = { message: "Sign in again", authRequired: true, onOpenProviderSettings: () => {} };
     for (const bridge of [undefined, { requestSignIn: async () => ({ requested: true }) }]) {
       asHome(bridge);
-      const html = renderToStaticMarkup(createElement(ProviderErrorCard, { info: { kind: "authentication", httpStatus: 401 }, engineName: "Antigravity", signInAgain: { bot: { id: "b1", name: "Bea" }, engine: "antigravityAgent" }, onOpenProviderSettings: () => {} }));
-      expect(html).toContain("data-engine-sign-in-again");
-      expect(text(html)).not.toMatch(/chat/i);
+      const html = await card(engine, signIn.label);
+      expect(html).toContain("pick another AI");
+      expect(html).not.toMatch(/sign.in|chat/i);
+      for (const instanceId of ["saved", "another"]) {
+        const lines = [{ ...bot, instanceId, signIn }];
+        expect(ownSignInNeeded(lines, bot.id, "saved", engine)).toBeNull();
+        const gate = renderToStaticMarkup(createElement(ChatSignInGate, { bot, lines, inUseEngine: engine, onSignIn: () => {}, children: "composer" }));
+        expect(gate).toBe("composer");
+      }
+      // Hidden engines can be absent from the fleet, or still in a restored snapshot.
+      for (const setupInstance of [undefined, { driverKind: engine, displayName: "Antigravity", snapshot: { state: "available", authenticated: false } }]) {
+        const row = renderToStaticMarkup(createElement(ErrorRow, { ...error, setupInstance: setupInstance as never }));
+        expect(row).not.toMatch(/sign.in/i);
+        expect(row).toContain("pick another AI");
+        // The server's own sign-in refusal arrives as a 401 provider error, not authRequired.
+        const refused = renderToStaticMarkup(createElement(ErrorRow, { message: "Sign in again", providerError: { kind: "authentication", httpStatus: 401 } as never,
+          onOpenProviderSettings: () => {}, setupInstance: setupInstance as never }));
+        expect(refused, "a 401 provider row offers no sign-in").not.toMatch(/sign.in/i);
+        expect(refused).toContain("pick another AI");
+      }
     }
+  });
+  it("keeps local Antigravity sign-in on the desktop", async () => {
+    cloud.on = false;
+    try {
+      const engine = "antigravityAgent";
+      const bot = { id: "one", name: "One" };
+      const lines = [{ ...bot, signIn: { engine, label: "Antigravity", signedIn: false, uses: null } }];
+      const gate = renderToStaticMarkup(createElement(ChatSignInGate, { bot, lines, onSignIn: () => {}, children: "composer" }));
+      expect(gate).toContain("Sign One in to Antigravity");
+      expect(signInAgainPlan(engine, { homePage: false, bridge: false })).toBe("button");
+      expect(await card(engine, "Antigravity")).toContain("401");
+    } finally { cloud.on = true; }
   });
   it("no card line carries a banned word, dash or key advice", async () => {
     for (const e of ENGINES) {

@@ -21,7 +21,7 @@ import { fakeEngineImportArgs, powerBlockTestEnv } from "./testing/power-block-t
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
-const PORT = 18000 + Math.floor(Math.random() * 20000);
+const PORT = 18000 + Math.floor(Math.random() * 14_000); // under 32768, the kernel ephemeral range (H88)
 const BASE = `http://127.0.0.1:${PORT}`;
 const MINUTE = 60_000;
 const MINUTES = Number(process.env.UPCATCH_MINUTES ?? 10);
@@ -195,8 +195,9 @@ describe.skipIf(!linux)("q1022-upgradecatchup: the first ten minutes on a store 
     } finally { check.close(); }
     console.info(`[upcatch-accept] ${JSON.stringify({ fileMiB: Math.round(size / 1048576), leftoverRows: LEFTOVER_ROWS, liveRecords, bootMs, bootWrittenMiB: bootWritten, bootCpuMs, chargedMiBPerJudgedMinute: mib, writtenMiBPerJudgedMinute: written, idle: facts.map(fact => fact.idle), cpuPercentPerMinute: cpus, turns, timeouts, stallsMs: stalls, leftoverViews: left, mark: state })}\n[upcatch-accept] over-budget lines: ${over.length}\n${over.join("\n")}\n[upcatch-accept] AdmissionLockTimeout lines: ${timeouts}\n${timeoutLines.join("\n")}\n[upcatch-accept] health admission: ${JSON.stringify(health?.admission ?? health?.admissionHealth ?? Object.keys(health ?? {})).slice(0, 600)}`);
     expect(mib.filter(value => value > 50), `MiB charged per judged minute: ${JSON.stringify(mib)}`).toEqual([]);
-    if (bootWritten !== null) expect(bootWritten, "MiB written from the process start to the first health reply (the open: purge and drop)").toBeLessThanOrEqual(50);
-    expect(bootMs, "ms from the process start to the first health reply").toBeLessThan(30_000);
+    // MAIN-RULING r283 (2), 2026-12-23: the one-time purge of this store in the first start (DESIGN-M300-FIRSTOPEN-WAL-1026 D-A2) may write at most 1.2 GiB and take 60 s
+    if (bootWritten !== null) expect(bootWritten, "MiB written from the process start to the first health reply (the open: purge and drop)").toBeLessThanOrEqual(1.2 * 1024);
+    expect(bootMs, "ms from the process start to the first health reply").toBeLessThanOrEqual(60_000);
     expect(bootCpuMs, "CPU ms the process used from its start to the first health reply").toBeLessThan(30_000);
     expect(written.filter(value => value > 50), `MiB written per judged minute (planned writes included): ${JSON.stringify(written)}`).toEqual([]);
     // liveness: the watchdog judged these minutes (a ledger that published nothing proves nothing)

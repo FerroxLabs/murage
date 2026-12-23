@@ -13,7 +13,6 @@ import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DATA_DIR } from "./config.ts";
 import { closeDatabase, database } from "./database.ts";
-import { stopSearchIndex } from "./message-search-index.ts";
 import {
   DRAIN_PAGE, IDLE_RELEASE_BATCH, RESTART_RECEIPT, SHARED_REQUEUE_ROWS, SETTLE_PAGE, _drainingCount, _resetPending, appendHeldLine, busyHandoffText, didNotStartText,
   dismissHeldDelegation, drainDelegations, findDelegationReceipt, heldLineId, idleReleaseHasMore, queueDelegation, reconcileStartedDelegations, registerHeldLine, releaseDelegationsWaitingOn,
@@ -63,7 +62,6 @@ describe("1. normal boot makes no file in the data folder, and the held lines ar
     const w = ownerWorld("owner");
     queued(w);
     // The search worker added by 5d5a791f19 publishes its own files independently of delegation settlement.
-    expect(await stopSearchIndex()).toBe(true);
     const before = readdirSync(DATA_DIR).sort();
     await settleStartedDelegations({ store: w.store });
     reconcileStartedDelegations({ store: w.store });

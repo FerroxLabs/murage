@@ -1,5 +1,5 @@
 import { runVoiceBrief, runVoiceHostTurn } from "../testing/protected-host.ts";
-// Live routing eval for the voice host. Skipped unless MURAGE_VOICE_HOST_TEST_EVAL
+// The no-connection check always runs. For live Flux routing, MURAGE_VOICE_HOST_TEST_EVAL
 // names a file holding a Flux key (the key is read, never printed). Each case
 // is a spoken sentence and what the host must do with it: answer from the
 // snapshot, hand it down, or cancel. The host's worst failure is answering
@@ -17,7 +17,7 @@ import { runVoiceBrief, runVoiceHostTurn } from "../testing/protected-host.ts";
 // that provider's own web search when it has one, else xAI's.
 import { existsSync, readFileSync } from "node:fs";
 import { userInfo } from "node:os";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { PROVIDER_PRESETS } from "../../electron/provider-connections.mjs";
 import type { ProviderPreset } from "../../shared/provider-connections.ts";
@@ -107,6 +107,21 @@ const CASES: Array<{ said: string; state: VoiceHostState; want: Expect }> = [
   { said: "How's it going?", state: BUSY, want: "answer" },
   { said: "Actually, stop that, never mind.", state: BUSY, want: "cancel" },
 ];
+
+it("without a saved connection, turns and briefs report a missing key without contacting a provider", async () => {
+  const fetchImpl = vi.fn<typeof fetch>();
+  const options = { state: IDLE, host: routeVia("host", []), fetchImpl };
+  expect(options.host).toBeNull();
+  for (const stream of [
+    runVoiceHostTurn({ ...options, history: [], said: "What's my first meeting?" }),
+    runVoiceBrief({ ...options, answer: "The first meeting is at ten." }),
+  ]) {
+    const events = [];
+    for await (const event of stream) events.push(event);
+    expect(events).toMatchObject([{ type: "error", reason: "key" }]);
+  }
+  expect(fetchImpl).not.toHaveBeenCalled();
+});
 
 const planned = routeVia("host", [via]);
 

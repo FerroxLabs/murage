@@ -1,12 +1,11 @@
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { RESEND_OFFER_LINE } from "../shared/resend-offer.ts";
 
-// 1.0.19 H1: a room member's refusal row names the owner message THAT turn answered (A, which waited), never the newest user line (B, sent to
-// another member meanwhile); and a teammate's @mention turn (hop 1) is not the owner's message, so it gets no Send again at all.
+// A room member's refusal row says the message was not sent twice and offers no Send again: it carries no resendOf (a direct chat's does, below).
 let fixture: VerificationServer, headers: Record<string, string>, dir: string;
 const api = async (method: string, path: string, body?: unknown) => {
   const response = await fetch(`${fixture.info.url}${path}`, { method, headers: { "content-type": "application/json", ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -19,7 +18,7 @@ const mkBot = async (name: string, instanceId: string) => {
 };
 const mkRoom = async (name: string, members: any[]) => (await api("POST", "/api/groups", { name, memberIds: members.map(m => m.id), setup: { bulletin: "", defaultResponder: { kind: "member", botId: members[0].id } } })).body.group;
 const thread = async (room: any) => (await api("GET", `/api/threads/${room.threadId}/messages?limit=100`)).body.messages as any[];
-describe.skipIf(process.platform === "win32")("a room member's Send again row names the right owner message (H1)", () => {
+describe.skipIf(process.platform === "win32")("a room member's refusal row offers no Send again", () => {
   beforeAll(async () => {
     fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
       const fs=await import('node:fs'); const path=await import('node:path');
@@ -43,7 +42,7 @@ describe.skipIf(process.platform === "win32")("a room member's Send again row na
     headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
   }, 30000);
   afterAll(async () => { await fixture?.close(); });
-  it("A waits behind member one's running turn, B goes to member two, then member one's turns are refused: each row is for the message it answered, never B", async () => {
+  it("A waits behind member one's running turn, B goes to member two, then member one's turns are refused: each row carries no Send again source", async () => {
     const m1 = await mkBot("Alpha", "gated"), m2 = await mkBot("Gamma", "plain");
     const room = await mkRoom("H1 room", [m1, m2]);
     const gate = join(dir, "gate");
@@ -59,22 +58,11 @@ describe.skipIf(process.platform === "win32")("a room member's Send again row na
     await expect.poll(async () => (await thread(room)).filter(m => m.role === "user").length, { timeout: 30000 }).toBe(3);
     await new Promise(resolve => setTimeout(resolve, 1500));
     const all = await thread(room);
-    const text = (id: string) => all.find(m => m.id === id)?.text;
     const rows = await mine();
     expect(rows.every(r => r.tool.name === RESEND_OFFER_LINE)).toBe(true);
-    // every row of member one's refusals names T0 or A, and A's turn (which ran after B was sent) names A
-    expect(rows.map(r => text(r.resendOf?.messageId)).sort()).toEqual(["message A", "message T0"]);
-    for (const r of rows) expect(r.resendOf).toMatchObject({ threadId: room.threadId, botId: m1.id });
+    expect(rows).toHaveLength(2);
+    expect(all.filter(m => m.resendOf)).toEqual([]);
   }, 90000);
-  it("an @mention hop, a wake or a routine turn gets no Send again source (the guard on roomResendSource)", () => {
-    // The fake engine cannot produce a bot-to-bot @mention chain on this server shape, so the guard is pinned where it is written.
-    const source = readFileSync(join(process.cwd(), "server/index.ts"), "utf8");
-    const line = source.split("\n").find(l => l.trimStart().startsWith("const roomResendSource ="));
-    expect(line).toBeDefined();
-    for (const guard of ["hop === 0", "!continuationPrompt", "!orchestration", "!heldContinuation", 'roomLineageRow.verb === "room_turn"', 'roomLineageRow.fromKind === "owner"']) expect(line).toContain(guard);
-    expect(source).toContain("...(roomResendSource ? { resendOf: { messageId: roomResendSource.id");
-    expect(source).not.toMatch(/resendOf: \{ messageId: latestUser\.id/);
-  });
   it("C3R3-1: a drained batch of two lines that is refused gets a line but no Send again source", async () => {
     const bot = await mkBot("Batcher", "gated");
     const gate = join(dir, "gate");

@@ -7,9 +7,10 @@ import { ChannelSendError, type ChannelRuns } from "../durable-delivery.ts";
 import type { GroupsPolicy } from "./core/access.ts";
 import type { InboundEnvelope } from "./core/protocol.ts";
 import { WhatsAppService, chatKeyOf, type ChatContext, type TransportContext, type WhatsAppSettings } from "./service.ts";
+import { wipeWhatsAppData } from "./wipe.ts";
 import type { HealthEvent, LinkEvent, StatusNote, TransportHandlers, WhatsAppTransport } from "./transport.ts";
 import { removeTempDirSync } from "../../testing/cleanup.ts";
-import { fault, ledgerFilesIn, rawText, stored } from "../delivery-ledger-test-support.ts";
+import { fault, ledgerFilesIn, putState, rawText, stored } from "../delivery-ledger-test-support.ts";
 
 const T = 1_700_000_000_000;
 const OWNER = "15550001111@s.whatsapp.net";
@@ -37,27 +38,30 @@ function world(dir?: string): World {
     results: new Map(), contexts: [], enqueued: [] };
 }
 
-function build(w: World, over: { people?: Partial<ReturnType<typeof peopleMock>>; receipts?: Map<string, { id: string }> } = {}) {
+function build(w: World, over: { people?: Partial<ReturnType<typeof peopleMock>>; receipts?: Map<string, { id: string }>; target?: string; realWipe?: boolean } = {}) {
   let n = 0, rand = 0;
   const reserve = vi.fn(async (_i: { chatId: string; text: string }) => ({ ids: [`WA${++n}`] }));
   const sendText = vi.fn(async (i: { chatId: string; text: string; ids: string[] }) => ({ ids: i.ids }));
   const transportStop = vi.fn(async () => {}), unlink = vi.fn(async () => {}), link = vi.fn(async () => {}), markRead = vi.fn();
+  const transportStart = vi.fn(async (h: TransportHandlers) => {
+    w.handlers = h;
+    const dir = join(w.dir, "whatsapp", "outbound"), file = join(dir, `${connectionId(w)}.json`);
+    mkdirSync(dir, { recursive: true });
+    if (!existsSync(file)) writeFileSync(file, JSON.stringify({ records: [] }));
+  });
   const transport: WhatsAppTransport = {
     capabilities: { linking: "qr-or-code", groups: true, presence: true, readReceipts: true, lidResolution: true, ownSendEcho: true },
-    start: async h => { w.handlers = h;
-      const dir = join(w.dir, "whatsapp", "outbound"), file = join(dir, `${connectionId(w)}.json`);
-      mkdirSync(dir, { recursive: true }); if (!existsSync(file)) writeFileSync(file, JSON.stringify({ records: [] }));
-    }, onLink: l => { w.linkListener = l; }, link, stop: transportStop, unlink, revoke: vi.fn(),
+    start: transportStart, onLink: l => { w.linkListener = l; }, link, stop: transportStop, unlink, revoke: vi.fn(),
     self: () => ({ pn: OWNER }), resolve: { pnForLid: async () => undefined, lidForPn: async () => undefined },
     reserve, sendText: sendText as WhatsAppTransport["sendText"], markRead,
   };
   const factory = vi.fn((_context: TransportContext) => transport);
   const people = { ...peopleMock(), ...over.people };
-  const wipeData = vi.fn(async () => {});
+  const wipeData = vi.fn(over.realWipe ? (id: string, scope: "auth" | "all") => wipeWhatsAppData(w.dir, id, scope) : async () => {});
   const revokeRuns = vi.fn(async () => {});
   const addAllowFrom = vi.fn((entry: string) => { w.settings = { ...w.settings, allowFrom: [...w.settings.allowFrom, entry] }; });
   const service = new WhatsAppService({
-    dataDir: w.dir, chosen: { chiefBotId: "chief" }, settings: () => w.settings, transport: factory, authKey: { get: async () => KEY },
+    dataDir: w.dir, chosen: { chiefBotId: over.target ?? "chief" }, settings: () => w.settings, transport: factory, authKey: { get: async () => KEY },
     isCurrentChief: () => w.chief, now: () => w.now, random: () => (rand = (rand + 1) % 31), people, wipeData, revokeRuns, addAllowFrom,
     runs: (ctx): ChannelRuns => {
       w.contexts.push(ctx);
@@ -80,7 +84,7 @@ function build(w: World, over: { people?: Partial<ReturnType<typeof peopleMock>>
     await flush(); return ack;
   };
   const toSelf = (messageId: string, text = "hi me") => deliver({ messageId, chatJid: OWNER, fromMe: true, upsertType: "append", text });
-  return { service, transport, factory, reserve, sendText, unlink, link, markRead, transportStop, people, wipeData, revokeRuns, addAllowFrom, health, note, connect, deliver, toSelf };
+  return { service, transport, factory, reserve, sendText, unlink, link, markRead, transportStart, transportStop, people, wipeData, revokeRuns, addAllowFrom, health, note, connect, deliver, toSelf };
 }
 function peopleMock() {
   return {
@@ -94,6 +98,35 @@ const read = (w: World, ...parts: string[]) => readFileSync(join(w.dir, "channel
 /** The ledger file path (the store key) of one chat. */
 const ledgerOf = (w: World, c: string, jid: string) => join(w.dir, "channels", "whatsapp", c, `${chatKeyOf(jid)}.json`);
 const connectionId = (w: World) => JSON.parse(read(w, "connection.json")).connectionId as string;
+
+it("W10b a live WhatsApp move retires the old tick and keeps the owner linked", async () => {
+  vi.useFakeTimers();
+  const from = world(), old = build(from);
+  await old.connect();
+  const file = () => JSON.parse(read(from, "connection.json"));
+  const before = file();
+  from.chief = false;
+  old.service.quiesce?.();
+  await vi.advanceTimersByTimeAsync(2600);
+  expect(file()).toEqual(before);
+  expect(old.revokeRuns).not.toHaveBeenCalled();
+
+  await old.service.stop();
+  old.service.retarget?.("next");
+  expect(file()).toMatchObject({ paused: false, chiefBotId: "next", binding: { chiefBotId: "next", linkedPn: OWNER } });
+  const to = world(from.dir), moved = build(to, { target: "next" });
+  await moved.service.resume();
+  moved.health({ state: "connected", self: { pn: OWNER, lid: OWNER_LID } });
+  await flush();
+  expect(moved.service.status().state).toBe("connected");
+  expect(old.transportStart).toHaveBeenCalledTimes(1);
+  expect(old.transportStop).toHaveBeenCalledTimes(1);
+  expect(moved.transportStart).toHaveBeenCalledTimes(1);
+  expect(moved.transportStop).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(2600);
+  expect(file()).toMatchObject({ paused: false, chiefBotId: "next", binding: { chiefBotId: "next" } });
+  expect(old.revokeRuns).not.toHaveBeenCalled();
+});
 
 it.each([false, true])("dedupes owner aliases without bridge history, LID first %s", async lidFirst => {
   const w = world(), f = build(w); await f.connect();
@@ -698,4 +731,115 @@ it("retains a LID principal when its PN becomes available after restart", async 
   expect(w.enqueued).toHaveLength(2);
   expect(w.contexts.every(c => c.principal.kind === "sender" && c.principal.userId === `lid:${lid}`)).toBe(true);
   expect(Object.keys(JSON.parse(read(w, connectionId(w), "chats.json")).chats)).toHaveLength(1);
+});
+
+// SR19 WhatsApp (ledger SR19): after a restart one chat ledger (Bob's) cannot be opened; Carol's is fine.
+async function damagedChatLedger(over: { realWipe?: boolean } = {}) {
+  const w = world(); w.settings.mode = "contacts"; w.settings.allowFrom = [BOB, CAROL];
+  const f = build(w); await f.connect();
+  await f.deliver({ messageId: "B1", chatJid: BOB }); await f.deliver({ messageId: "C1", chatJid: CAROL });
+  const c = connectionId(w); await f.service.stop();
+  const damaged = ledgerOf(w, c, BOB);
+  putState(damaged, "{\"version\":1,\"bindingKey\":");
+  const g = build(w, over); await g.service.resume();
+  return { w, c, g, damaged };
+}
+it("SR19 WhatsApp: one chat ledger that cannot be opened no longer blocks Resume; that chat keeps its file and fails closed, the others run", async () => {
+  const { w, c, g, damaged } = await damagedChatLedger();
+  expect(g.service.status().error).not.toBe("connection-recovery-required");
+  expect(g.transportStart).toHaveBeenCalledTimes(1);
+  g.health({ state: "connected", self: { pn: OWNER, lid: OWNER_LID } }); await flush();
+  expect(Object.keys(JSON.parse(read(w, c, "chats.json")).chats)).toContain(chatKeyOf(BOB));
+  expect(rawText(damaged)).toContain("{\"version\":1,\"bindingKey\":");
+  const bob = await g.deliver({ messageId: "B2", chatJid: BOB });
+  expect(bob).not.toHaveBeenCalled(); expect(g.service.status().error).toBe("ledger-write-failed");
+  await g.deliver({ messageId: "C2", chatJid: CAROL });
+  expect(w.enqueued.map(e => e.deliveryId).filter(id => id.endsWith(":C2"))).toHaveLength(1);
+});
+it("SR19 WhatsApp: Relink of a dead session completes with one chat ledger that cannot be opened, and keeps that chat's file", async () => {
+  const { w, c, g, damaged } = await damagedChatLedger();
+  // The phone dropped the session (on a build where Resume already blocked, this reaches the stopped first service only).
+  g.health({ state: "logged-out" }); await flush();
+  await expect(g.service.link({ method: "qr" })).resolves.toBeUndefined();
+  expect(g.link).toHaveBeenCalledTimes(1);
+  expect(g.service.status()).toMatchObject({ state: "linking", error: null });
+  expect(Object.keys(JSON.parse(read(w, c, "chats.json")).chats)).toContain(chatKeyOf(BOB));
+  expect(rawText(damaged)).toContain("{\"version\":1,\"bindingKey\":");
+  // the new pairing completes: the phone scans the QR and the session connects
+  w.linkListener!({ kind: "qr", text: "2@fixture-qr", version: 1, issuedAt: T });
+  g.health({ state: "connected", self: { pn: OWNER, lid: OWNER_LID } }); await flush();
+  expect(g.service.status()).toMatchObject({ state: "connected", linked: true });
+});
+// SR19 bar (MAIN-RULING :22200 term 2): with one chat file damaged on disk, Disconnect (route index.ts:38002 -> unlink) completes AND a new
+// pairing completes (route index.ts:37960 -> link). Only the transport is fake: the wipe is the real wipeWhatsAppData. A guard, GREEN on
+// base (Unlink never read the damaged file); SR19 WhatsApp's base RED is Resume and Relink above.
+it("SR19 WhatsApp: with one chat ledger that cannot be opened, Disconnect completes and a new pairing completes", async () => {
+  const { w, c, g, damaged } = await damagedChatLedger({ realWipe: true });
+  g.health({ state: "connected", self: { pn: OWNER, lid: OWNER_LID } }); await flush();
+  await expect(g.service.unlink()).resolves.toBeUndefined();
+  expect(g.service.status()).toMatchObject({ state: "idle", error: null });
+  expect(g.wipeData).toHaveBeenCalledWith(c, "all");
+  expect(existsSync(damaged)).toBe(false);
+  await expect(g.service.link({ method: "qr" })).resolves.toBeUndefined();
+  expect(g.link).toHaveBeenCalledTimes(1);
+  expect(g.service.status()).toMatchObject({ state: "linking", error: null });
+  expect(connectionId(w)).not.toBe(c);
+  w.linkListener!({ kind: "qr", text: "2@fixture-qr", version: 1, issuedAt: T });
+  g.health({ state: "connected", self: { pn: OWNER, lid: OWNER_LID } }); await flush();
+  expect(g.service.status()).toMatchObject({ state: "connected", linked: true });
+  expect(JSON.parse(read(w, "connection.json")).binding).toMatchObject({ linkedPn: OWNER, chiefBotId: "chief" });
+  await g.deliver({ messageId: "C3", chatJid: CAROL });
+  expect(w.enqueued.map(e => e.deliveryId).filter(id => id.endsWith(":C3"))).toHaveLength(1);
+});
+it("SR19 WhatsApp: a chat whose PN and LID receipts cannot be merged (the PN file unreadable) is held whole; its readable LID alias runs nothing", async () => {
+  const w = world(); w.settings.mode = "contacts"; w.settings.allowFrom = [BOB];
+  const f = build(w); await f.connect(); await f.service.stop();
+  const c = connectionId(w), dir = join(w.dir, "channels/whatsapp", c), lid = "222@lid";
+  mkdirSync(dir, { recursive: true });
+  // The LID entry comes first, so the inbound lookup and the drain reach the readable alias first.
+  const chats = Object.fromEntries([lid, BOB].map(jid => [chatKeyOf(jid), { jid, kind: "dm", userId: BOB, conversationKey: `dm:${BOB}`, state: "active", pn: BOB }]));
+  writeFileSync(join(dir, "chats.json"), JSON.stringify({ version: 1, chats }));
+  writeFileSync(join(dir, `${chatKeyOf(lid)}.json`), JSON.stringify({ version: 1,
+    bindingKey: createHash("sha256").update(JSON.stringify({ c, j: lid })).digest("hex"), recipient: lid,
+    records: [{ deliveryId: `${lid}:PENDING-LID`, prompt: "pending", occurredAt: T, attempts: 0, state: "accepted" }], tombstones: [] }));
+  putState(ledgerOf(w, c, BOB), "{\"version\":1,\"bindingKey\":");
+  const g = build(w); await g.service.resume();
+  expect(g.service.status().error).not.toBe("connection-recovery-required");
+  g.health({ state: "connected", self: { pn: OWNER, lid: OWNER_LID } }); await flush(); await g.service.tick();
+  const again = await g.deliver({ messageId: "AGAIN", chatJid: lid, chatJidAlt: BOB });
+  expect(again).not.toHaveBeenCalled();
+  expect(w.enqueued).toEqual([]);
+  expect(Object.keys(JSON.parse(read(w, c, "chats.json")).chats).sort()).toEqual([chatKeyOf(BOB), chatKeyOf(lid)].sort());
+});
+it("SR19 WhatsApp: a pairing chat held unreadable is not paired again from its other form (a PN message for a LID chat)", async () => {
+  const w = world(); w.settings.mode = "contacts";
+  const f = build(w); await f.connect(); await f.service.stop();
+  const c = connectionId(w), dir = join(w.dir, "channels/whatsapp", c), lid = "222@lid";
+  mkdirSync(dir, { recursive: true });
+  // Only the LID chat exists (its pairing request expired); its receipts cannot be read.
+  writeFileSync(join(dir, "chats.json"), JSON.stringify({ version: 1, chats: { [chatKeyOf(lid)]: { jid: lid, kind: "dm", userId: BOB, conversationKey: `dm:${BOB}`, state: "pairing", pn: BOB } } }));
+  putState(ledgerOf(w, c, lid), "{\"version\":1,\"bindingKey\":");
+  const g = build(w); await g.service.resume();
+  expect(g.service.status().error).not.toBe("connection-recovery-required");
+  g.health({ state: "connected", self: { pn: OWNER, lid: OWNER_LID } }); await flush();
+  const fromPn = await g.deliver({ messageId: "PAIR-AGAIN", chatJid: BOB, chatJidAlt: lid });
+  expect(fromPn).not.toHaveBeenCalled();
+  await g.service.tick();
+  expect(g.reserve).not.toHaveBeenCalled();
+  expect(Object.keys(JSON.parse(read(w, c, "chats.json")).chats)).toEqual([chatKeyOf(lid)]);
+});
+it("SR19 WhatsApp: a held LID pairing chat that knows its PN only as its user is not paired again by a PN-only message", async () => {
+  const w = world(); w.settings.mode = "contacts";
+  const f = build(w); await f.connect(); await f.service.stop();
+  const c = connectionId(w), dir = join(w.dir, "channels/whatsapp", c), lid = "222@lid";
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "chats.json"), JSON.stringify({ version: 1, chats: { [chatKeyOf(lid)]: { jid: lid, kind: "dm", userId: BOB, conversationKey: `dm:${BOB}`, state: "pairing" } } }));
+  putState(ledgerOf(w, c, lid), "{\"version\":1,\"bindingKey\":");
+  const g = build(w); await g.service.resume();
+  expect(g.service.status().error).not.toBe("connection-recovery-required");
+  g.health({ state: "connected", self: { pn: OWNER, lid: OWNER_LID } }); await flush();
+  const fromPn = await g.deliver({ messageId: "PAIR-PN", chatJid: BOB });
+  expect(fromPn).not.toHaveBeenCalled();
+  await g.service.tick();
+  expect(g.reserve).not.toHaveBeenCalled();
 });

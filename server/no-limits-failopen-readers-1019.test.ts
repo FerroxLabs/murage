@@ -7,7 +7,8 @@ import { wiring } from './decision-wiring/fixture.ts';
 import { DATA_DIR } from './config.ts';
 import { noLimitsAppliesTo } from './no-limits-origin.ts';
 import { applyResolvedRoutineCeilings, applyRoutinePermissionMode, effectiveRoutinePermissionMode } from './routine-permissions.ts';
-import { createBrowserExtensionService } from './browser-extension-service.ts';
+import { createBrowserExtensionService, ownerTurnText } from './browser-extension-service.ts';
+import { isOwnerOrigin } from './store.ts';
 import { serviceThreadNoLimitsPolicy } from './service-no-limits.ts';
 import { ownerNoLimitsSource } from './execution-audience.ts';
 import { privateTestDirectorySync } from './testing/private-test-dir.ts';
@@ -28,7 +29,7 @@ function browserReadTurn(ceiling: 'routine' | 'peer' | 'ask') {
   const settings = { autoApprove: true, fullAccess: true, noLimits: true, permissionExplicit: true };
   // Capture the options at the real BrowserExtensionIntegration constructor.
   // Both readTurn and ownPermissionFacts are evaluated from production index.ts.
-  const api = wiring(['browserExtensionRuntime', 'ownPermissionFacts'], {
+  const api = wiring(['browserExtensionRuntime', 'ownPermissionFacts', 'ownerApprovalInstruction'], {
     BrowserExtensionIntegration: class { constructor(options: object) { return options; } },
     browserExtension: undefined, DATA_DIR, join, createHash,
     browserExtensionRuntimeDir: () => DATA_DIR, approvalBus: {}, store: {},
@@ -43,6 +44,8 @@ function browserReadTurn(ceiling: 'routine' | 'peer' | 'ask') {
     decisionProvenance: new Map([['g', { initiator: { k: 'owner-typed' } }]]),
     decisionNoLimitsOrigin: () => 'owner', readTurnPolicy: d.readTurnPolicy,
     applyRoutinePermissionMode, applyResolvedRoutineCeilings, effectiveRoutinePermissionMode, noLimitsAppliesTo,
+    // index.ts:14356 ownerApprovalInstruction is cut as written; its imports are the real ones (index.ts:278, store.ts) (the wiring fixture's internalTurnOwners starts empty, as the index.ts module Map)
+    ownerTurnText, isOwnerOrigin,
   });
   return api.browserExtensionRuntime().readTurn as (botId: string, threadId: string) => { noLimits: boolean; origin: 'owner' };
 }

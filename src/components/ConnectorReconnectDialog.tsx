@@ -8,11 +8,12 @@ import { openExternalPage } from "@/lib/open-external";
 import { ConnectLabelForm } from "./ConnectLabelForm";
 import type { ConfirmedConnectLabel } from "@/lib/connect-app";
 import { useNativeDialogLayer } from "@/lib/native-dialog-layer";
+import type { LoadedLayerProps } from "./LazyOverlay";
 import { BOX_DIALOG, BoxHead, BoxBody } from "./ui/BoxShell";
 import { cn } from "@/lib/cn";
 
 type Incident = { slug: string; label: string; accounts: Array<{ id: string; alias?: string }> };
-export function ConnectorReconnectDialog({ incidentId }: { incidentId: string }) {
+export function ConnectorReconnectDialog({ incidentId, layerLifecycle }: { incidentId: string; layerLifecycle: LoadedLayerProps }) {
   const { dispatch } = useStore();
   const desktop = useDesktopSurface();
   const [incident, setIncident] = useState<Incident | null>(null);
@@ -20,14 +21,15 @@ export function ConnectorReconnectDialog({ incidentId }: { incidentId: string })
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
-  const native = useNativeDialogLayer(dialog, { name: "connector-reconnect" });
-  const close = () => native.dismiss(() => dispatch({ type: "openConnectorReconnect" }));
+  const { opener, lease, dismiss } = layerLifecycle;
+  const native = useNativeDialogLayer(dialog, { name: "connector-reconnect", returnFocusTo: opener, lease });
+  const close = () => native.dismiss(dismiss);
   useEffect(() => { if (incident) native.show(); }, [incident]);
   useEffect(() => {
     let alive = true;
-    void api(`/api/connector-incidents/${encodeURIComponent(incidentId)}`).then(value => { if (alive) setIncident(value); }).catch(() => { if (alive) dispatch({ type: "openConnectorReconnect" }); });
+    void api(`/api/connector-incidents/${encodeURIComponent(incidentId)}`).then(value => { if (alive) setIncident(value); }).catch(() => { if (alive) dismiss(); });
     return () => { alive = false; };
-  }, [incidentId, dispatch]);
+  }, [incidentId, dismiss]);
   const connect = async (accountId: string, alias: ConfirmedConnectLabel) => {
     setBusy(true); setProblem(null);
     try {

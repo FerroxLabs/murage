@@ -26,8 +26,8 @@ async function start(): Promise<Database> { vi.resetModules(); return await impo
 /** A stopped process, by the production shutdown order (data-writers.ts): the server connection closes, then the log checkpointer and the search
  * worker have really exited, so no other handle on the file is left. Same module instances as this start's database.ts. */
 const stop = async (db: Database) => {
-  const [{ stopDataWriters }, { stopWalMaintenance }, { stopSearchIndex }] = await Promise.all([import("./data-writers.ts"), import("./wal-maintenance.ts"), import("./message-search-index.ts")]);
-  expect(await stopDataWriters({ closeDatabase: db.closeDatabase, stopEngineHistory: async () => true, stopWalMaintenance, stopSearchIndex })).toBe(true);
+  const [{ stopDataWriters }, { stopWalMaintenance }] = await Promise.all([import("./data-writers.ts"), import("./wal-maintenance.ts")]);
+  expect(await stopDataWriters({ closeDatabase: db.closeDatabase, stopEngineHistory: async () => true, stopWalMaintenance })).toBe(true);
 };
 
 beforeAll(async () => {

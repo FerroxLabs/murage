@@ -102,9 +102,16 @@ function installWindowsHide(cp, syncExports) {
       const options = args[1];
       if (options !== undefined && (options === null || typeof options !== 'object'))
         return Reflect.construct(target, args, receiver);
-      return Reflect.construct(target, [args[0], inherit({ ...options,
-        execArgv: options?.execArgv === undefined ? process.execArgv : options.execArgv,
-      })], receiver);
+      const start = execArgv => Reflect.construct(target, [args[0], inherit({ ...options, execArgv })], receiver);
+      if (options?.execArgv !== undefined) return start(options.execArgv);
+      // Node never validates its own default, but refuses an explicit list naming a V8 or process-wide flag
+      // (--max-old-space-size, the test runner's). Those already hold for the whole process: leave out what it names.
+      try { return start(process.execArgv); }
+      catch (error) {
+        if (error?.code !== 'ERR_WORKER_INVALID_EXEC_ARGV') throw error;
+        const refused = new Set(error.message.slice(error.message.indexOf(': ') + 2).split(', '));
+        return start(process.execArgv.filter(value => !refused.has(value)));
+      }
     },
   });
   process[key] = { inherit };

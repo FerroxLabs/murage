@@ -16,6 +16,7 @@
 // writer gate awaited before each slice, a longer pause while an owner turn is live, a held lock tried again later.
 import { beginWrite, endWrite, undoWrite } from "../write-tx.ts";
 import type { DatabaseSync } from "node:sqlite";
+import { isBgDeferred } from "../bg-admission.ts";
 import { beginBackground } from "../database.ts";
 import { TURN_SOURCE_HIGH, TURN_SOURCE_LOW } from "./schema.ts";
 
@@ -35,8 +36,9 @@ const rollback = (db: DatabaseSync) => { if (db.isTransaction) { try { db.exec("
 const lockedError = (error: unknown): boolean => {
   const e = error as { errcode?: unknown; message?: unknown } | null;
   if (!e || typeof e !== "object") return false;
-  // the background budget's own refusal (database.ts beginBackground, DatabaseBusyError): try later too
-  if ((e as { code?: unknown }).code === "DATABASE_BUSY") return true;
+  // the background budget's own refusal (database.ts beginBackground, DatabaseBusyError) and the start's background gate (BgDeferred,
+  // wal-maintenance.ts C3): try later too
+  if ((e as { code?: unknown }).code === "DATABASE_BUSY" || isBgDeferred(error)) return true;
   if (typeof e.errcode === "number" && (e.errcode & 0xff) === 5) return true;
   return typeof e.message === "string" && /database is locked|SQLITE_BUSY/i.test(e.message);
 };

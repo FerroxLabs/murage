@@ -15,7 +15,13 @@ type ExecCli = (
   callback: (error: Error | null, stdout: string, stderr?: string) => void,
 ) => void;
 
-const FALLBACK = "Run `claude update` in Terminal, then try again.";
+// Platform-neutral: Windows has no "Terminal" by that name (SWEEP-1210 SE19).
+const FALLBACK = "Try again. If it keeps failing, run `claude update` in a terminal window (Command Prompt on Windows), then try again.";
+// Murage cannot start the executable at all: running the same command by hand
+// fails the same way, so the step is Murage's own install (SE19).
+const REINSTALL = "Open Settings, Models & engines and install Claude Code there, then try again.";
+/** The route's code for that case: the card then offers the install page, not the command (SE19). */
+export const CLAUDE_NOT_STARTABLE = "CLAUDE_NOT_STARTABLE";
 
 function stderrOf(error: unknown): string {
   const stderr = (error as { stderr?: unknown }).stderr;
@@ -37,7 +43,11 @@ function updateFailure(error: unknown, cli: string): Error {
   const err = error instanceof Error ? error : new Error(String(error));
   const processError = err as NodeJS.ErrnoException & { killed?: boolean };
   if (processError.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return new Error(`Claude update printed too much output. ${FALLBACK}`);
-  if (typeof processError.code === "string") return new Error(`${describeSpawnFailure(processError, cli).message}. ${FALLBACK}`);
+  if (typeof processError.code === "string") {
+    const spawn = describeSpawnFailure(processError, cli);
+    const failure = new Error(`${spawn.message}. ${spawn.setup ? REINSTALL : FALLBACK}`);
+    return spawn.setup ? Object.assign(failure, { murageCode: CLAUDE_NOT_STARTABLE }) : failure;
+  }
   if (processError.killed) return new Error(`Claude update did not finish within 3 minutes. ${FALLBACK}`);
   const detail = engineStderrRedacted(stderrOf(err).trim() || err.message, false).split("\n")[0].slice(0, 400);
   return new Error(`Claude update failed${detail ? `: ${detail}` : ""}. ${FALLBACK}`);
@@ -59,6 +69,6 @@ export async function updateClaudeCli(cli: string, env: NodeJS.ProcessEnv, execu
     if (!version) throw new Error("Claude returned an empty version");
     return { version };
   } catch {
-    throw new Error("Claude finished updating, but Murage could not read the installed version. Open Settings, Engines to check it.");
+    throw new Error("Claude finished updating, but Murage could not read the installed version. Open Settings, Models & engines to check it.");
   }
 }

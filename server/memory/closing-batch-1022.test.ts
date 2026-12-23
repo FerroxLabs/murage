@@ -18,10 +18,18 @@
 //             14-minute walk that completes, batching kept (log a mark <= 0.5 of the 8 ms runner's)
 //   TURN-05B  turns arriving at random real times during the idle 05b walk: at most 1 in 20 waits behind closing work, none past one batch
 //   FENCE-05B a turn waiting on a window while the walk waits on its byte budget gets runner commits at once (never held by the pace)
+//   VACPACE-05IO q1025-vacpace (MAIN-RULING 2026-12-03T23:46:50Z): the idle 05b walk under the 05io rule (io-rows.py r3: the app's disk
+//             writes, every window of 5..60 s after the warmup scaled to a minute, bar 4 MiB/min): its log plus that log's copy <= 4 MiB/min in
+//             every such window, and the walk keeps walking. q1025-vacpace also restates WALK, HELD, WALK-05B and WALK-05B-RT: idle closing
+//             is now the hand-back's small even steps (batch 1, REVOKE_IDLE_CLOSING 1 MiB of log a minute), so "rows a minute not below the base
+//             runner", "held no longer than the base", "batching kept" and "completes inside 20 minutes" no longer hold by design (DECISIONS D5)
+//   VACPACE-TRIM q1025-vacpace (ASTRA r6): twenty idle minutes of paced closing leave the wall-clock window holding only its last minutes of
+//             commits, never the whole catch-up (the next live tick would drop them all at once)
 //   ORPHAN    a pending row whose revoke job no longer exists is cleared at the start at listen; the store then reads non-closing and the
 //             idle pause holds (0 rows written by the runner on the idle minute after)
 import { createHash } from "node:crypto";
-import { statSync } from "node:fs";
+import { statSync, statfsSync } from "node:fs";
+import { loadavg, tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -31,7 +39,7 @@ import { walIndexReader } from "../io-written.ts";
 import { PENDING_ALL_SCOPES, PENDING_ALL_THREADS } from "./lineage-types.ts";
 import * as runner from "./memory-revocation.ts";
 import * as budget from "./revoke-budget.ts";
-import { noteRevokeClosing, resetRevokeWriteBudget, setRevokeBudgetClock } from "./revoke-budget.ts";
+import { resetRevokeWriteBudget, setRevokeBudgetClock } from "./revoke-budget.ts";
 import * as marker from "./revoke-marker.ts";
 import { WritetimeFixture } from "./testing/writetime-fixture.ts";
 
@@ -40,7 +48,7 @@ let f: WritetimeFixture | null = null;
 beforeEach(() => { resetRevokeWriteBudget(); });
 afterEach(() => {
   vi.restoreAllMocks(); vi.useRealTimers();
-  runner.stopMemoryRevocation(); noteRevokeClosing(false); setRevokeBudgetClock(); resetRevokeWriteBudget();
+  runner.stopMemoryRevocation(); setRevokeBudgetClock(); resetRevokeWriteBudget();
   f?.close(); f = null;
 });
 function ledgerIdle(idle: () => boolean): void {
@@ -53,7 +61,9 @@ async function advance(ms: number, step = 250): Promise<void> {
 }
 const THREADS = 1000, LINES = 8;
 const SLICE_MS = Number(process.env.Q22CLO_SLICE_MS ?? "1");
-if (process.env.Q22CLO_BATCH) (budget as { REVOKE_IDLE_CLOSING?: { batch: number } }).REVOKE_IDLE_CLOSING!.batch = Number(process.env.Q22CLO_BATCH);
+/** The deleted REVOKE_IDLE_CLOSING's figures (q1026-revokestorm M06, MAIN-RULING :20617: the idle closing budget and batch are gone), kept
+ * only as these rows' old bounds until each row is re-pointed to the :20081 (c) clock (CHECKLIST.md, M06 (4)). */
+const OLD_IDLE = { batch: 1, rows: 8, bytesPerMinute: 256 * 1024 };
 /** An owner's revoke in its mark phase whose '*' rows stand (uncertified: the whole walk is closing work), N threads x LINES line nodes. */
 function walkFixture(): WritetimeFixture {
   const fx = new WritetimeFixture().cert(false);
@@ -103,14 +113,22 @@ const marks05 = (fx: WritetimeFixture) => Number(fx.db.prepare("SELECT (SELECT c
 /** CLOSING-1022 TURN-05B: turns arriving at random real times, from another thread on their own connection (a turn's write queues behind the
  * runner's write lock exactly as the server's does): every 4-20 ms for `ms` of real time, BEGIN IMMEDIATE (the write lock) then ROLLBACK
  * (nothing written, so the runner's own log measure is never refused); each arrival's wait for the lock, ms. */
-function turnArrivals(file: string, ms: number): Promise<number[]> {
+function turnArrivals(file: string, ms: number): Promise<{ waits: number[]; windows: Array<[number, number]> }> {
+  // windows: each arrival's wait for the lock on the epoch clock (performance.timeOrigin + now(), the same clock in every thread)
   const code = `const { parentPort, workerData } = require("node:worker_threads"); const { DatabaseSync } = require("node:sqlite");
     const db = new DatabaseSync(workerData.file); db.exec("PRAGMA busy_timeout=5000");
-    const waits = []; const end = performance.now() + workerData.ms;
+    const waits = [], windows = []; const end = performance.now() + workerData.ms;
     while (performance.now() < end) { const gap = performance.now() + 4 + Math.random() * 16; while (performance.now() < gap) {}
-      const t = performance.now(); db.exec("BEGIN IMMEDIATE"); waits.push(performance.now() - t); db.exec("ROLLBACK"); }
-    db.close(); parentPort.postMessage(waits);`;
+      const t = performance.now(); db.exec("BEGIN IMMEDIATE"); const t2 = performance.now(); waits.push(t2 - t);
+      windows.push([performance.timeOrigin + t, performance.timeOrigin + t2]); db.exec("ROLLBACK"); }
+    db.close(); parentPort.postMessage({ waits, windows });`;
   return new Promise((resolve, reject) => { const w = new Worker(code, { eval: true, workerData: { file, ms } }); w.once("message", resolve); w.once("error", reject); });
+}
+/** When each runner transaction on `db` took the write lock (BEGIN IMMEDIATE returned), on the same epoch clock as turnArrivals' windows. */
+function lockTakes(db: WritetimeFixture["db"]): number[] {
+  const at: number[] = [], exec = db.exec.bind(db);
+  (db as { exec: (sql: string) => void }).exec = (sql: string) => { exec(sql); if (/^\s*BEGIN\s+IMMEDIATE/i.test(sql)) at.push(performance.timeOrigin + performance.now()); };
+  return at;
 }
 /** The log bytes every COMMIT on `db` adds (frames past the previous commit's mxFrame, or all frames after a log restart), the count, and
  * each commit's bytes at its Date.now() (WALK-05B-RT: the exact wall-clock window). */
@@ -136,12 +154,12 @@ function commitMeter(db: WritetimeFixture["db"]): { bytes: () => number; commits
   meters.set(db, m);
   return m;
 }
-const meters = new WeakMap<WritetimeFixture["db"], { bytes: () => number; commits: () => number }>();
+const meters = new WeakMap<WritetimeFixture["db"], { bytes: () => number; commits: () => number; log: Array<{ at: number; bytes: number }> }>();
 const commitMeterTotal = (fx: WritetimeFixture) => meters.get(fx.db)!.bytes();
 const pendingStands = (fx: WritetimeFixture) => Boolean(fx.db.prepare("SELECT 1 FROM memory_deny_pending WHERE revoke_id=1 UNION ALL SELECT 1 FROM memory_deny_pending_scope WHERE revoke_id=1 LIMIT 1").get());
 const marked = (fx: WritetimeFixture) => Number(fx.db.prepare("SELECT count(*) AS n FROM memory_deny_point WHERE revoke_id=1").get()!.n);
 /** Runs the walk on an idle minute until its '*' rows are gone (or `capMs` of runner time): fake minutes, log bytes, commits, rows. */
-async function idleWalk(fx: WritetimeFixture, capMs = 20 * 60_000, opts: { rows?: (fx: WritetimeFixture) => number; sliceMs?: number } = {}): Promise<{ ms: number; bytes: number; commits: number; rows: number; done: boolean; maxMinuteBytes: number }> {
+async function idleWalk(fx: WritetimeFixture, capMs = 20 * 60_000, opts: { rows?: (fx: WritetimeFixture) => number; sliceMs?: number } = {}): Promise<{ ms: number; bytes: number; commits: number; rows: number; done: boolean; maxMinuteBytes: number; perSecond: number[] }> {
   ledgerIdle(() => true);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] }); setRevokeBudgetClock();
   vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -153,7 +171,7 @@ async function idleWalk(fx: WritetimeFixture, capMs = 20 * 60_000, opts: { rows?
   while (Date.now() - t0 < capMs) { await advance(1000, 50); at.push(meter.bytes()); if (!pendingStands(fx)) { done = true; break; } }
   let maxMinuteBytes = 0;
   for (let i = 0; i < at.length; i++) maxMinuteBytes = Math.max(maxMinuteBytes, at[Math.min(at.length - 1, i + 60)] - at[i]);
-  return { ms: Date.now() - t0, bytes: meter.bytes(), commits: meter.commits(), rows: (opts.rows ?? marked)(fx), done, maxMinuteBytes };
+  return { ms: Date.now() - t0, bytes: meter.bytes(), commits: meter.commits(), rows: (opts.rows ?? marked)(fx), done, maxMinuteBytes, perSecond: at };
 }
 /** Base figures at 68ed0def17: this file run unchanged on the base worktree (job dir logs/base2.log): the walk took 242,000 and 244,000 ms of runner
  * time (base2.log, base3.log: HELD uses the slower) at 1,983 rows a minute and 6.1-6.3 MB of log a minute in 556 COMMITs (14.4 rows each). The slice is 1 ms (SLICE_MS):
@@ -167,31 +185,85 @@ const TURN_SLICE_MS = 8, TURN_HOLD_BOUND_MS = 10;
  * (q1022-closing-opus-r4 logs base2/pre1/tip5): 68ed0def17 2.1% wait, max 8.45 ms; e76c047de1 0.24%, 8.31 ms; paced tip 0.06%, 8.23 ms: the
  * longest wait is one commit's fsync on every sha, so the bound is 12 ms (one 12-slice batch of the 05b slice is 16.8 ms of work, which no
  * batch reaches before its commit cap here); a 200-slice batch waits 18 ms (M9). A GUARD: the base never held arrivals, it is not base-RED. */
-const ARRIVAL_WAITED_MS = 0.5, ARRIVAL_WAITED_SHARE = 0.05, ARRIVAL_BOUND_MS = 12;
+const ARRIVAL_WAITED_MS = 0.5, ARRIVAL_BOUND_MS = 12, TURN05B_MIN_ARRIVALS = 500;
+// MAIN-RULING :21001 (R14-Q1): the 12 ms bar is graded on tmpfs only (on the shared loaded disk the PACED base waits 134 ms: one COMMIT fsync,
+// not runner work); off tmpfs that row prints SKIPPED-NOT-TMPFS and is skipped, while the real-disk row keeps mostBehind <= 1 and the walk ended
+const TMPFS_MAGIC = 0x01021994;
+let turn05b: { maxWait: number; onTmpfs: boolean } | undefined;
+/** q1025-vacpace: the most log an idle closing walk may write in any 60 s: its budget plus the one commit the even pace lets start inside it. */
+const ONE_COMMIT_BYTES = 512 * 1024, IDLE_MINUTE_BOUND = OLD_IDLE.bytesPerMinute + ONE_COMMIT_BYTES;
+/** The 05io rule (io-rows.py r3): every window of 5..60 s scaled to a minute, bar 4 MiB/min of disk writes; a commit's log is written once
+ * and copied once into the file (the drain copies its own log right after its COMMIT, wal-maintenance.ts r3.6c), so 2 x log. */
+const IO05_BAR_MIB = 4, MiB = 1024 * 1024;
+function worst05io(perSecond: number[]): number {
+  let worst = 0;
+  for (let i = 0; i < perSecond.length; i++) for (let w = 5; w <= 60 && i + w < perSecond.length; w += 5) worst = Math.max(worst, (2 * (perSecond[i + w] - perSecond[i])) / w * 60 / MiB);
+  return worst;
+}
 
-it("WALK: an idle owner closing walk over 1000 threads writes <= 5 MB of log a minute at no fewer rows a minute than the base runner, and <= 1 MB a minute once it is done", async () => {
+/** q1026-revokestorm M06 (MAIN-RULING :20617 (4), the :20081 (c) clock): closing work is not paced; it writes fast and ENDS, and the idle
+ * minute starts when nothing is owed. Every statement run on `db` from now on (installed before the runner prepared one on this handle, so
+ * its cached statements count too; memv2-c-pace-1021.test.ts countStatements). */
+function countStatements(db: WritetimeFixture["db"]): { n: number } {
+  const seen = { n: 0 };
+  const prepare = db.prepare.bind(db), exec = db.exec.bind(db);
+  (db as { prepare: unknown }).prepare = (sql: string) => {
+    const statement = prepare(sql) as unknown as Record<string, (...args: unknown[]) => unknown>;
+    for (const method of ["get", "all", "run", "iterate"]) {
+      const real = statement[method]?.bind(statement);
+      if (real) statement[method] = (...args: unknown[]) => { seen.n++; return real(...args); };
+    }
+    return statement;
+  };
+  (db as { exec: unknown }).exec = (sql: string) => { seen.n++; return exec(sql); };
+  return seen;
+}
+type Quiet = { r: Awaited<ReturnType<typeof idleWalk>>; gateWaits: number; stopped: boolean; owedMs: number; after: { bytes: number; statements: number; perSecond: number[] } };
+/** `fx`'s closing walk on an idle minute until it ends (no pending row of revoke 1 stands), then until nothing is owed (the runner stopped:
+ * the job's tidy and prune done), then the minute AFTER owed is 0: its log bytes and its statements. `gateWaits` (logged): the runner's ledger
+ * waits while the closing work was owed (the marker's own pace admission and its floor, revoke-budget.ts budgetedMarkerSlice; not M06's
+ * three waits). MiB a minute while owed is logged, not asserted. */
+async function closeThenQuiet(label: string, fx: WritetimeFixture, rows: (fx: WritetimeFixture) => number, sliceMs?: number, capMs = 120 * 60_000): Promise<Quiet> {
+  const seen = countStatements(fx.db), gate0 = runner.memoryRevocationStats.budgetWaits;
+  const r = await idleWalk(fx, capMs, { rows, sliceMs });
+  const gateWaits = runner.memoryRevocationStats.budgetWaits - gate0;
+  let stopped = false;
+  void runner.memoryRevocationIdle().then(() => { stopped = true; });
+  const t1 = Date.now();
+  // the tidy and prune after the walk keep the pace (MAIN-RULING :22187 (1)); on the 05b shape they took 6.37-6.98 M fake ms in passing runs
+  // and ran past the walk's own 7.2 M cap on a loaded box (r30: 3/3 red on a2e2b2182d and 3/3 on 97a255f91e, same moment, still working at
+  // the cap: a slice is 8 real ms, so a loaded box does fewer rows a slice and more fake minutes). This wait is only a runaway guard: a runner
+  // that never stops still fails `stopped` below, and the minute after the stop is graded as before
+  for (let i = 0; i < 3 * capMs / 1000 && !stopped; i++) await advance(1000, 50);
+  const owedMs = r.ms + Date.now() - t1, bytes0 = commitMeterTotal(fx), n0 = seen.n, at: number[] = [0];
+  for (let i = 0; i < 60; i++) { await advance(1000, 50); at.push(commitMeterTotal(fx) - bytes0); }
+  const after = { bytes: commitMeterTotal(fx) - bytes0, statements: seen.n - n0, perSecond: at };
+  console.log(`Q26M06 ${label} closedMs=${r.ms} owedZeroMs=${owedMs} done=${r.done} stopped=${stopped} rows=${r.rows} owedMBmin=${(r.bytes / Math.max(1, r.ms / 60_000) / MiB).toFixed(3)} owedMaxMinuteMB=${(r.maxMinuteBytes / 1e6).toFixed(3)} gateWaits=${gateWaits} afterBytes=${after.bytes} afterStatements=${after.statements}`);
+  return { r, gateWaits, stopped, owedMs, after };
+}
+/** The re-pointed rows' common assertions: the work ends with every row closed, nothing is owed after it, and the
+ * minute after writes no more log than the row's old idle figure (`afterBound`) and issues no statement. */
+function expectEndsThenQuiet(q: Quiet, closed: number, afterBound: number): void {
+  expect(q.r.done, "the closing work ended (no pending row stands)").toBe(true);
+  expect(q.r.rows, "every row of the walk closed").toBe(closed);
+  expect(q.stopped, "nothing owed after the walk: the runner stopped").toBe(true);
+  expect(q.after.bytes, "log bytes in the minute after owed is 0 (the row's old idle figure)").toBeLessThanOrEqual(afterBound);
+  expect(q.after.statements, "statements in the minute after owed is 0").toBe(0);
+}
+
+it("WALK: an owner closing walk over 1000 threads on an idle minute ends with every line closed; the minute after owed is 0 writes <= its old idle figure and issues 0 statements", async () => {
   f = walkFixture();
-  const r = await idleWalk(f);
-  const minutes = r.ms / 60_000, mbMin = r.bytes / minutes / 1e6, rowsMin = r.rows / minutes;
-  console.log(`Q22CLO WALK ms=${r.ms} bytes=${r.bytes} commits=${r.commits} rows=${r.rows} done=${r.done} MBmin=${mbMin.toFixed(3)} rowsMin=${rowsMin.toFixed(0)} bytesPerRow=${(r.bytes / Math.max(1, r.rows)).toFixed(0)} rowsPerCommit=${(r.rows / Math.max(1, r.commits)).toFixed(1)} sliceMs=${SLICE_MS} batch=${(budget as { REVOKE_IDLE_CLOSING?: { batch: number } }).REVOKE_IDLE_CLOSING?.batch ?? "none"}`);
-  expect(r.done, "the walk finished while idle").toBe(true);
-  expect(r.rows, "every line node was marked").toBe(THREADS * LINES);
-  expect(rowsMin, "rows a minute not below the base runner's (V8: closing is never paced per minute)").toBeGreaterThanOrEqual(BASE.rowsPerMinute * 0.98);
-  expect(mbMin, "log bytes a minute of the closing walk").toBeLessThanOrEqual(5);
-  // the walk is done: its tidy is not closing work, so on the idle minutes after it the runner writes (almost) nothing
-  const after = r.bytes, t1 = Date.now();
-  await advance(3 * 60_000, 1000);
-  const idleMb = (commitMeterTotal(f) - after) / ((Date.now() - t1) / 60_000) / 1e6;
-  console.log(`Q22CLO IDLE-AFTER MBmin=${idleMb.toFixed(3)}`);
-  expect(idleMb, "log bytes a minute on the idle minutes after the walk").toBeLessThanOrEqual(1);
+  const q = await closeThenQuiet("WALK", f, marked);
+  expectEndsThenQuiet(q, THREADS * LINES, IDLE_MINUTE_BOUND);
 }, 600_000);
 
-it("HELD: the '*' window of the same walk holds every thread at checking no longer than the base runner's walk", async () => {
+it("HELD: the '*' window of the same walk holds every thread at checking no longer than its log at the idle budget", async () => {
   f = walkFixture();
-  const r = await idleWalk(f);
-  console.log(`Q22CLO HELD ms=${r.ms} base=${BASE.heldMs}`);
+  const r = await idleWalk(f, 480 * 60_000); // q1025-vacpace: ~6 h of fake time at the idle budget
+  console.log(`Q22CLO HELD ms=${r.ms} base=${BASE.heldMs} bytes=${r.bytes}`);
   expect(r.done, "the walk finished while idle").toBe(true);
-  expect(r.ms, "held time of the '*' window (runner time from the wake to the last pending row gone)").toBeLessThanOrEqual(BASE.heldMs);
+  // q1025-vacpace D5: the held time is the walk's log at the idle budget, and never more (the even pace waits for nothing else)
+  expect(r.ms, "held time of the '*' window: its log at the idle budget plus one minute").toBeLessThanOrEqual((r.bytes / OLD_IDLE.bytesPerMinute + 1) * 60_000);
 }, 600_000);
 
 it("TURN: an owner turn admitted mid-walk (the server's busy predicate, server/index.ts: workAdmission.liveTurns) holds the write lock behind no runner transaction longer than the 8 ms runner's", async () => {
@@ -212,7 +284,8 @@ it("TURN: an owner turn admitted mid-walk (the server's busy predicate, server/i
     exec(sql);
   };
   runner.wakeMemoryRevocation(() => f!.db, { busy: () => workAdmission.liveTurns({}).length > 0, sliceMs: TURN_SLICE_MS });
-  await advance(10_000, 50);
+  // q1026-revokestorm M06 (MAIN-RULING :20812): the unpaced walk ends in about a second, so the turn arrives after its first transactions
+  for (let i = 0; i < 400 && holds.length < 3; i++) await advance(10, 10);
   expect(pendingStands(f), "the walk is still going").toBe(true);
   const idleMax = Math.max(...holds.map(h => h.ms));
   // the owner's turn is admitted; the ledger's idle verdict has not moved yet (its next section flips it)
@@ -227,9 +300,34 @@ it("TURN: an owner turn admitted mid-walk (the server's busy predicate, server/i
   console.log(`Q22CLO TURN idleMaxHoldMs=${idleMax.toFixed(1)} turnTx=${under.length} turnMaxHoldMs=${Math.max(...under).toFixed(1)} bound=${TURN_HOLD_BOUND_MS}`);
   expect(under.length, "the walk still moves under the turn (V8)").toBeGreaterThan(0);
   expect(Math.max(...under), "the longest write-lock hold a runner transaction puts ahead of the turn's writes, ms").toBeLessThanOrEqual(TURN_HOLD_BOUND_MS);
+  for (let i = 0; i < 120 && pendingStands(f); i++) await advance(1_000, 50);
+  expect(pendingStands(f), "the walk ended with every line closed").toBe(false);
 }, 600_000);
 
-it("ORPHAN: a pending row whose revoke job no longer exists is cleared at the start at listen; the idle pause then holds for the tidy", async () => {
+// q1026-revokestorm M06 witness (MAIN-RULING :20812): on 24299e0c96 / 7589fab408 closing work met the write ledger and its closing pace
+// (revoke-budget.ts budgetedMarkerSlice -> "budget") and was put to sleep for it (memory-revocation.ts budgetWait), moving only the V8 floor
+// of 256 rows a minute. Closing work now takes the uncapped walker catch-up uses: no ledger wait, and the walk ends.
+it("LEDGER-SPENT: closing work owed while the minute's write ledger has no room takes no ledger wait, and the walk ends with every line closed", async () => {
+  f = walkFixture();
+  ledgerIdle(() => true);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] }); setRevokeBudgetClock();
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  const stats = runner.memoryRevocationStats, waits0 = stats.budgetWaits, slices0 = stats.slices;
+  const ledger = budget.REVOKE_WRITE_BUDGET, prior = ledger.bytesPerMinute;
+  ledger.bytesPerMinute = 1; // the minute's ledger has no room for one row
+  let owedWaits = 0;
+  try {
+    runner.wakeMemoryRevocation(() => f!.db, { busy: () => false, sliceMs: TURN_SLICE_MS });
+    // the waits counted are those taken while closing work stood (after it ends, tidy meets the spent ledger, as it should)
+    for (let i = 0; i < 6_000 && pendingStands(f); i++) { owedWaits = stats.budgetWaits - waits0; await advance(5, 5); }
+  } finally { ledger.bytesPerMinute = prior; }
+  const waits = owedWaits;
+  console.log(`Q22CLO LEDGERSPENT budgetWaits=${waits} slices=${stats.slices - slices0} pending=${pendingStands(f)} lines=${marked(f)}/${THREADS * LINES}`);
+  expect(waits, "ledger waits the runner took while closing work was owed").toBe(0);
+  expect(pendingStands(f), "the walk ended with every line closed").toBe(false);
+}, 600_000);
+
+it("ORPHAN: a pending row whose revoke job no longer exists is cleared at the start at listen; the work then ends and the minute after owed is 0 writes <= 1 MB and issues 0 statements", async () => {
   f = new WritetimeFixture().cert(true);
   f.db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
   f.reply("line-1", "reply", 10).job(1, 11);
@@ -239,21 +337,26 @@ it("ORPHAN: a pending row whose revoke job no longer exists is cleared at the st
   f.pending(PENDING_ALL_THREADS, 1, 9).pendingScope(PENDING_ALL_SCOPES, 1, 9); for (let i = 0; i < 300; i++) f.pending(`orphan-${i}`, 1, 9); // more than one sweep page (256)
   const orphans = () => Number(f!.db.prepare("SELECT (SELECT count(*) FROM memory_deny_pending WHERE revoke_id=9)+(SELECT count(*) FROM memory_deny_pending_scope WHERE revoke_id=9) AS n").get()!.n);
   const job = () => f!.db.prepare("SELECT phase,state FROM memory_revoke_jobs WHERE revoke_id=1").get() ?? null;
-  const jobBefore = job();
   ledgerIdle(() => true);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] }); setRevokeBudgetClock();
   vi.spyOn(console, "warn").mockImplementation(() => {});
-  const meter = commitMeter(f.db);
+  const seen = countStatements(f.db), meter = commitMeter(f.db);
   // the start at listen passes options (a resume wake)
   runner.wakeMemoryRevocation(() => f!.db, { busy: () => false });
   await advance(60_000, 250);
   expect(orphans(), "the orphan pending rows are cleared at the start").toBe(0);
-  const cleared = meter.bytes(), t1 = Date.now();
-  await advance(3 * 60_000, 1000);
-  const idleMb = (meter.bytes() - cleared) / ((Date.now() - t1) / 60_000) / 1e6;
-  console.log(`Q22CLO ORPHAN idleMBmin=${idleMb.toFixed(3)} commits=${meter.commits()}`);
-  expect({ job: job(), closing: budget.revokeBacklogBurst() }, "with the orphan gone the tidy is not closing work and waits on the idle minute").toEqual({ job: jobBefore, closing: false });
-  expect(idleMb, "log bytes a minute on the idle minutes after the sweep").toBeLessThanOrEqual(1);
+  // the orphans' sweep and the remaining job's tidy are the work; it ends, then the minute after owed is 0 (the idle DO-LESS pause the old
+  // assertion here waited on is gone since 918340aea0, :19310; q1026-revokestorm M06 re-points it to the :20081 (c) clock)
+  let stopped = false;
+  void runner.memoryRevocationIdle().then(() => { stopped = true; });
+  for (let i = 0; i < 120 * 60 && !stopped; i++) await advance(1000, 250);
+  const done = meter.bytes(), n0 = seen.n;
+  await advance(60_000, 1000);
+  const after = { bytes: meter.bytes() - done, statements: seen.n - n0 }; // read before this row's own reads below
+  console.log(`Q26M06 ORPHAN stopped=${stopped} job=${JSON.stringify(job())} afterBytes=${after.bytes} afterStatements=${after.statements} commits=${meter.commits()}`);
+  expect(stopped, "nothing owed after the sweep and the tidy: the runner stopped").toBe(true);
+  expect(after.bytes, "log bytes in the minute after owed is 0 (the row's old idle figure, 1 MB)").toBeLessThanOrEqual(1e6);
+  expect(after.statements, "statements in the minute after owed is 0").toBe(0);
 }, 600_000);
 
 it("ORPHAN-BUSY: a start whose orphan sweep meets another writer's lock keeps the sweep owed and clears the orphans on the lock retry", async () => {
@@ -282,106 +385,121 @@ it("ORPHAN-BUSY: a start whose orphan sweep meets another writer's lock keeps th
   } finally { if (other.isTransaction) other.exec("ROLLBACK"); other.close(); }
 }, 600_000);
 
-it("WALK-05B: on the 05b real-store shape the idle owner deletion walk writes <= 5 MB of log in every minute of a 10+ minute walk, completes, and at most half the log a mark of the 8 ms runner's commits", async () => {
-  const knob = (budget as { REVOKE_IDLE_CLOSING?: { batch: number } }).REVOKE_IDLE_CLOSING;
-  const shipped = knob?.batch ?? 1;
-  const walk = async (batch: number) => {
-    if (knob) knob.batch = batch;
-    resetRevokeWriteBudget();
-    f = walkFixture05b();
-    try { return await idleWalk(f, 60 * 60_000, { rows: marks05, sliceMs: SLICE05_MS }); }
-    finally { runner.stopMemoryRevocation(); noteRevokeClosing(false); vi.restoreAllMocks(); vi.useRealTimers(); f.close(); f = null; }
-  };
-  let control: Awaited<ReturnType<typeof idleWalk>>, r: Awaited<ReturnType<typeof idleWalk>>;
-  // the control: the same walk on the same host committing every 8 ms runner slice (the base's commits); then the shipped batch and pace
-  try { control = await walk(1); r = await walk(shipped); } finally { if (knob) knob.batch = shipped; }
-  const fig = (x: typeof r) => ({ perMark: x.bytes / Math.max(1, x.rows), mbMin: x.bytes / (x.ms / 60_000) / 1e6, maxMinuteMb: x.maxMinuteBytes / 1e6, marksMin: x.rows / (x.ms / 60_000), perCommit: x.rows / Math.max(1, x.commits), minutes: x.ms / 60_000 });
-  const c = fig(control), b = fig(r);
-  console.log(`Q22CLO WALK05B control: MBmin=${c.mbMin.toFixed(3)} maxMinuteMB=${c.maxMinuteMb.toFixed(3)} marksMin=${c.marksMin.toFixed(0)} minutes=${c.minutes.toFixed(1)} bytesPerMark=${c.perMark.toFixed(0)} marksPerCommit=${c.perCommit.toFixed(2)} | batch=${shipped}: MBmin=${b.mbMin.toFixed(3)} maxMinuteMB=${b.maxMinuteMb.toFixed(3)} marksMin=${b.marksMin.toFixed(0)} minutes=${b.minutes.toFixed(1)} bytesPerMark=${b.perMark.toFixed(0)} marksPerCommit=${b.perCommit.toFixed(2)} ratio=${(b.perMark / c.perMark).toFixed(3)} sliceMs=${SLICE05_MS} marks=${RECORDS + LINES05}`);
-  expect([control.done, r.done], "both walks finished while idle").toEqual([true, true]);
-  expect(r.rows, "every record and line node was marked").toBe(RECORDS + LINES05);
-  // MAIN-RULING 2026-11-25T17:44:19Z CLOSING-1022: idle closing is paced to a wall-clock byte budget (V8 reversed for idle closing only), so
-  // the marks a minute are no longer held at the control's; the walk's every minute is the ruling's figure
-  expect(b.maxMinuteMb, "the most log any 60 s of the 05b closing walk wrote, MB").toBeLessThanOrEqual(5);
-  expect(b.minutes, "the paced walk ran 10 minutes or more (the ruling's 10-minute run)").toBeGreaterThanOrEqual(10);
-  expect(b.perMark / c.perMark, "log bytes a mark against the 8 ms runner's commits on the 05b shape (batching kept)").toBeLessThanOrEqual(0.5);
+it("WALK-05B: on the 05b real-store shape the owner deletion walk on an idle minute ends with every node marked; the minute after owed is 0 writes <= its old idle figure and issues 0 statements", async () => {
+  f = walkFixture05b();
+  const want = marks05(f) + RECORDS + LINES05;
+  const q = await closeThenQuiet("WALK-05B", f, marks05, SLICE05_MS);
+  expectEndsThenQuiet(q, want, IDLE_MINUTE_BOUND);
 }, 3_600_000);
 
-it("WALK-05B-RT: on real timers and the real clock, the idle 05b closing walk writes <= 5 MB of log in every wall-clock minute of a 10+ minute walk, keeps walking and completes", async () => {
+/** VACPACE-05IO re-pointed (q1026-revokestorm M06, :20081 (c)): the 05io rule (every 5..60 s window scaled to a minute, log + copy, bar
+ * 4 MiB/min) grades the minute AFTER owed is 0; while closing work is owed its worst window is logged, not asserted. */
+async function vacpace05io(label: string, fx: WritetimeFixture, rows: (fx: WritetimeFixture) => number, closed: number, sliceMs?: number): Promise<void> {
+  f = fx;
+  const q = await closeThenQuiet(`05IO-${label}`, f, rows, sliceMs);
+  console.log(`Q26M06 05IO ${label} owedWorstMiBmin=${worst05io(q.r.perSecond).toFixed(3)} afterWorstMiBmin=${worst05io(q.after.perSecond).toFixed(3)}`);
+  expectEndsThenQuiet(q, closed, IO05_BAR_MIB * MiB);
+  expect(worst05io(q.after.perSecond), "the worst 05io-scaled window of the minute after owed is 0, MiB/min").toBeLessThanOrEqual(IO05_BAR_MIB);
+}
+
+it("VACPACE-05IO: the 05b closing walk (deep b-trees, few marks a commit) ends, and the minute after owed is 0 is under the 05io bar (4 MiB/min) with 0 statements", async () => {
+  const fx = walkFixture05b();
+  await vacpace05io("05b", fx, marks05, marks05(fx) + RECORDS + LINES05, SLICE05_MS);
+}, 3_600_000);
+
+it("VACPACE-05IO-LINES: the closing walk over 1000 threads (cheap marks, many a slice) ends, and the minute after owed is 0 is under the 05io bar with 0 statements", async () => {
+  await vacpace05io("lines", walkFixture(), marked, THREADS * LINES);
+}, 3_600_000);
+
+// WALK-05B-RT cap: this shape's walk ends at ~841 s on fake time (WALK-05B), under the marker pace (CHECKLIST F1); 630 s did not hold it
+const RUN_MS_RT = Number(process.env.Q22CLO_RT_MS ?? "1200000");
+// VACPACE-TRIM (the wall-clock closing window held only its last minute) is deleted with that window: q1026-revokestorm M06, MAIN-RULING
+// :20617 (revokeClosingWaitMs and its window are gone; 918340aea0 turned the idle pace off, :19310)
+it("WALK-05B-RT: on real timers and the real clock, the 05b closing walk on an idle minute ends inside the run with every node marked (no wall-clock closing budget holds it)", async () => {
   f = walkFixture05b();
-  // no fake timer or Date: the runner, its pace (revoke-budget.ts clock) and the per-second samples all run on wall-clock time (Astra ccddeef0b0)
+  // no fake timer or Date: the runner, the ledger (revoke-budget.ts clock) and the samples all run on wall-clock time (Astra ccddeef0b0)
   ledgerIdle(() => true);
   vi.spyOn(console, "warn").mockImplementation(() => {});
-  const RUN_MS = Number(process.env.Q22CLO_RT_MS ?? "1200000"); // a cap: the run ends when the walk is done
-  const meter = commitMeter(f.db), marks0 = marks05(f), t0 = Date.now();
+  const RUN_MS = RUN_MS_RT;
+  const want = marks05(f) + RECORDS + LINES05;
+  const seen = countStatements(f.db), meter = commitMeter(f.db), t0 = Date.now(), gate0 = runner.memoryRevocationStats.budgetWaits;
   runner.wakeMemoryRevocation(() => f!.db, { busy: () => false, sliceMs: SLICE05_MS });
-  // the exact worst wall-clock 60 s: every window that starts at a commit (the heaviest window always does), over each commit's Date.now()
-  const exactWorst = () => {
-    let most = 0, sum = 0, j = 0;
-    for (let i = 0; i < meter.log.length; i++) {
-      while (j < meter.log.length && meter.log[j].at < meter.log[i].at + 60_000) sum += meter.log[j++].bytes;
-      most = Math.max(most, sum); sum -= meter.log[i].bytes;
-    }
-    return most;
-  };
-  let worst = 0, done = false;
-  // looked at every wall-clock second; a minute over the bound ends the run at once (it cannot come back under)
-  while (Date.now() - t0 < RUN_MS) {
-    await new Promise(resolve => setTimeout(resolve, 1000));
-    worst = exactWorst();
-    if (worst > 5e6) break;
-    if (!pendingStands(f)) { done = true; break; }
-  }
-  const minutes = (Date.now() - t0) / 60_000, moved = marks05(f) - marks0;
-  console.log(`Q22CLO WALK05BRT minutes=${minutes.toFixed(2)} maxMinuteMB=${(worst / 1e6).toFixed(3)} MBmin=${(meter.bytes() / minutes / 1e6).toFixed(3)} commits=${meter.commits()} marksMoved=${moved} marksMin=${(moved / minutes).toFixed(0)} done=${done} waits=${runner.memoryRevocationStats.idleClosingWaits ?? "-"}`);
-  expect(worst / 1e6, "the most log any wall-clock 60 s of the 05b closing walk wrote, MB").toBeLessThanOrEqual(5);
-  expect(done, "the paced walk finished on the real clock (every '*' row gone)").toBe(true);
-  expect(minutes, "the paced walk ran 10 wall-clock minutes or more (the ruling's 10-minute run)").toBeGreaterThanOrEqual(10);
-  expect(moved / minutes, "marks a wall-clock minute: the paced walk keeps walking").toBeGreaterThanOrEqual(100);
-}, 1_500_000);
+  let done = false;
+  while (Date.now() - t0 < RUN_MS) { await new Promise(resolve => setTimeout(resolve, 250)); if (!pendingStands(f)) { done = true; break; } }
+  const closedMs = Date.now() - t0, gateWaits = runner.memoryRevocationStats.budgetWaits - gate0, owedBytes = meter.bytes();
+  console.log(`Q26M06 WALK-05B-RT closedMs=${closedMs} done=${done} rows=${marks05(f)} want=${want} owedMBmin=${(owedBytes / Math.max(1, closedMs / 60_000) / MiB).toFixed(3)} commits=${meter.commits()} gateWaits=${gateWaits} statements=${seen.n}`);
+  expect(done, "the closing work ended (no pending row stands)").toBe(true);
+  expect(marks05(f), "every node of the walk marked").toBe(want);
+  // the minute after owed is 0 is graded on fake time by WALK-05B (same fixture). On the wall clock the job's tidy after the walk is still
+  // paced (revoke-budget.ts REVOKE_PACE, not M06; listed in the FIXR) and takes hours, so this row ends with the walk: it no longer waits up
+  // to 2 x RUN_MS for a stop that never comes (FABLE :20750 (b)); afterEach stops the runner
+}, RUN_MS_RT + 120_000);
 
-it("TURN-05B: turns arriving at random times during the idle 05b closing walk are admitted to the write lock on time: at most 1 in 20 waits behind closing work, none longer than one batch", async () => {
+it("TURN-05B: turns arriving at random times during the idle 05b closing walk wait behind no more than one runner transaction begun while it waited; the walk ends", async () => {
   f = walkFixture05b();
+  // the app's handle (database.ts:360): no checkpoint ever runs inside a runner COMMIT; the log is wal-maintenance's (not M06)
+  f.db.exec("PRAGMA wal_autocheckpoint=0");
   // the production admission and the production busy predicate (server/index.ts wakeMemoryRevocation at listen), real timers: real minutes
   const workAdmission = createWorkAdmission({ restoreReview: () => false, flags: () => ({ autonomy: true, budgets: false }), threadRunning: () => false, speakingInRoom: () => false, directThreads: () => 0, maxThreads: 3, installCardCap: 4, rootCounters: () => ({ wakes: 0, workMs: 0 }), askWouldDeadlock: () => false, reachable: () => true, dependencyOpen: () => false, claimWriterRoot: () => () => {}, now: () => 1 });
   ledgerIdle(() => true);
   vi.spyOn(console, "warn").mockImplementation(() => {});
   const file = String(f.db.prepare("PRAGMA database_list").all().find(row => row.name === "main")!.file);
-  const shipped = (budget as { REVOKE_IDLE_CLOSING?: { batch: number } }).REVOKE_IDLE_CLOSING?.batch ?? 1;
+  const shipped = OLD_IDLE.batch;
   const meter = commitMeter(f.db);
+  runner.resetMemoryRevocationStats();
   runner.wakeMemoryRevocation(() => f!.db, { busy: () => workAdmission.liveTurns({}).length > 0, sliceMs: SLICE05_MS });
-  const ARRIVE_MS = Number(process.env.Q22CLO_ARRIVE_MS ?? "20000");
-  const waits = await turnArrivals(file, ARRIVE_MS);
-  const stillClosing = pendingStands(f), commits = meter.commits();
-  const waited = waits.filter(w => w > ARRIVAL_WAITED_MS).length, share = waited / Math.max(1, waits.length);
-  const bound = ARRIVAL_BOUND_MS;
-  console.log(`Q22CLO TURN05B arrivals=${waits.length} waited=${waited} share=${share.toFixed(4)} maxWaitMs=${Math.max(...waits).toFixed(2)} bound=${bound.toFixed(1)} runnerCommits=${commits} closing=${stillClosing} marks=${marks05(f)} batch=${shipped}`);
-  expect(waits.length, "turns arrived beside the walk").toBeGreaterThan(500);
+  const ARRIVE_MS = Number(process.env.Q22CLO_ARRIVE_MS ?? "60000"); // q1026-revokestorm M06: long enough for the unpaced walk to END inside it (graded while it runs)
+  const takes = lockTakes(f.db);
+  // when the walk ended (its pending rows went), on the epoch clock of the arrival windows
+  let endedAt = Number.POSITIVE_INFINITY;
+  const watch = setInterval(() => { if (endedAt === Number.POSITIVE_INFINITY && !pendingStands(f!)) endedAt = performance.timeOrigin + performance.now(); }, 2);
+  const all = await turnArrivals(file, ARRIVE_MS).finally(() => clearInterval(watch));
+  // q1026-revokestorm M06 (6) as amended by MAIN-RULING :20812: graded over the arrivals while the walk runs. The bar is what the owner waits:
+  // no wait over ARRIVAL_BOUND_MS, and no arrival behind more than one runner transaction begun while it waited (mostBehind <= 1); share,
+  // backToBack and the paired figure are logged only (the 5% share belonged to a runner that mostly slept)
+  const during = all.windows.map((w, i) => ({ w, wait: all.waits[i]! })).filter(x => x.w[0] < endedAt);
+  const waits = during.map(x => x.wait), behind = during.map(({ w: [a, b] }) => takes.filter(t => t > a && t < b).length);
+  const backToBack = behind.filter(n => n > 0).length, mostBehind = Math.max(0, ...behind), commits = meter.commits();
+  const waited = waits.filter(w => w > ARRIVAL_WAITED_MS).length, share = waited / Math.max(1, waits.length), maxWait = Math.max(0, ...waits);
+  console.log(`Q22CLO TURN05B arrivals=${waits.length} of=${all.waits.length} waited=${waited} share=${share.toFixed(4)} maxWaitMs=${maxWait.toFixed(2)} bound=${ARRIVAL_BOUND_MS.toFixed(1)} runnerCommits=${commits} ended=${Number.isFinite(endedAt)} marks=${marks05(f)} batch=${shipped} runnerTakes=${takes.length} backToBack=${backToBack} mostBehind=${mostBehind} maxSliceMs=${runner.memoryRevocationStats.maxSliceMs.toFixed(1)} maxWorkMs=${runner.memoryRevocationStats.maxWorkMs.toFixed(1)} maxStepWaitMs=${Math.max(0, ...all.waits).toFixed(1)}`);
+  const onTmpfs = statfsSync(tmpdir()).type === TMPFS_MAGIC;
+  console.log(`Q22CLO TURN05B-DISK tmpfs=${onTmpfs} load1=${loadavg()[0]!.toFixed(1)} maxWaitMs=${maxWait.toFixed(2)} maxSliceMs=${runner.memoryRevocationStats.maxSliceMs.toFixed(1)}`);
+  expect(waits.length, "turns arrived while the walk ran").toBeGreaterThan(TURN05B_MIN_ARRIVALS);
   expect(commits, "the closing walk committed while the turns arrived").toBeGreaterThan(0);
-  expect(stillClosing, "the walk was still closing for the whole run").toBe(true);
-  expect(share, "share of turn arrivals that waited behind closing work for the write lock").toBeLessThanOrEqual(ARRIVAL_WAITED_SHARE);
-  expect(Math.max(...waits), "the longest a turn's arrival waited for the write lock, ms").toBeLessThanOrEqual(bound);
+  expect(Number.isFinite(endedAt), "the walk ENDED inside the run").toBe(true);
+  expect(mostBehind, "runner transactions begun while one arrival waited").toBeLessThanOrEqual(1);
+  turn05b = { maxWait, onTmpfs };
 }, 600_000);
 
-it("FENCE-05B: a turn waiting on a window (settleRevokesForTurn, the send fence's settle) while the idle 05b walk waits on its byte budget is never held by the pace: the runner commits for it at once", async () => {
+it("TURN-05B-TMPFS: on tmpfs the longest an arrival waits for the write lock while the 05b closing walk runs is at most 12 ms", ctx => {
+  expect(turn05b, "TURN-05B ran to its end and measured the arrivals").toBeDefined();
+  if (!turn05b!.onTmpfs) { console.log(`Q22CLO TURN05B SKIPPED-NOT-TMPFS maxWaitMs=${turn05b!.maxWait.toFixed(2)}`); ctx.skip(); }
+  expect(turn05b!.maxWait, "the longest an arrival waited for the write lock while the walk ran, ms").toBeLessThanOrEqual(ARRIVAL_BOUND_MS);
+});
+
+// q1026-revokestorm M06: the idle byte budget this row waited on is deleted; the gate closing work still meets is the ledger (the marker's
+// pace admission, budgetWaits; CHECKLIST.md F1), so the row now waits for that one
+it("FENCE-05B: a turn waiting on a window (settleRevokesForTurn, the send fence's settle) while the 05b closing walk runs is never held by it: the runner commits for it at once, and the walk ends", async () => {
   f = walkFixture05b();
   ledgerIdle(() => true);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] }); setRevokeBudgetClock();
   vi.spyOn(console, "warn").mockImplementation(() => {});
   const meter = commitMeter(f.db), stats = runner.memoryRevocationStats as Record<string, number>;
-  const waits0 = stats.idleClosingWaits ?? 0;
+  const waits0 = stats.budgetWaits;
   runner.wakeMemoryRevocation(() => f!.db, { busy: () => false, sliceMs: SLICE05_MS });
-  // until the idle walk waits on its wall-clock byte budget (the pace), at most 2 fake minutes
-  for (let i = 0; i < 120 && (stats.idleClosingWaits ?? 0) === waits0; i++) await advance(1000, 50);
+  // q1026-revokestorm M06 (MAIN-RULING :20812): closing work no longer waits on the ledger, so the settle starts once the walk has committed
+  for (let i = 0; i < 400 && meter.commits() < 3; i++) await advance(10, 10);
   expect(pendingStands(f), "the walk is still going").toBe(true);
   const before = meter.commits(), s0 = { ...stats };
   const settle = runner.settleRevokesForTurn(f.db, 2_000);
   await advance(2_000, 50);
   await settle;
   const during = meter.commits() - before;
-  console.log(`Q22CLO FENCE05B paceWaits=${(stats.idleClosingWaits ?? 0) - waits0} commitsDuringSettle=${during} marks=${marks05(f)} ${["budgetWaits", "floorSlices", "markerSlices", "lockedRetries", "busyPauses", "markerYields", "idleClosingWaits", "slices"].map(k => `${k}+${(stats[k] ?? 0) - (s0[k] ?? 0)}`).join(" ")} paceWaitMs=${budget.revokePaceWaitMs?.(0) ?? "-"}`);
-  // the pace would hold the next commit for seconds (its 61 s window); one commit inside the settle proves the gate let the waiter through
+  console.log(`Q22CLO FENCE05B ledgerWaits=${stats.budgetWaits - waits0} commitsDuringSettle=${during} marks=${marks05(f)} ${["budgetWaits", "markerSlices", "lockedRetries", "busyPauses", "markerYields", "slices"].map(k => `${k}+${(stats[k] ?? 0) - (s0[k] ?? 0)}`).join(" ")} paceWaitMs=${budget.revokePaceWaitMs?.(0) ?? "-"}`);
+  // one commit inside the settle proves the ledger let the waiter through
   expect(during, "runner commits for the waiting turn within its 2 s settle").toBeGreaterThanOrEqual(1);
+  for (let i = 0; i < 300 && pendingStands(f); i++) await advance(1_000, 50);
+  expect(pendingStands(f), "the walk ended with every node marked").toBe(false);
 }, 600_000);
 
 it.runIf(process.env.Q22CLO_PROBE === "1")("PROBE-05B: the 05b-shape walk's figures (calibration only)", async () => {

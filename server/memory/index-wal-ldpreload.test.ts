@@ -5,13 +5,13 @@
 // Linux command (in the node:24-bookworm runner): gcc -shared -fPIC -o /tmp/memw-shim.so server/memory/index-wal-ldpreload.c -ldl, then
 // MEMW_SHIM_FLAG=/tmp/memw-shim-flag LD_PRELOAD=/tmp/memw-shim.so vitest run server/memory/index-wal-ldpreload.test.ts. On every
 // other host the suite skips and S21i (1) in index-wal-state.test.ts carries the emulation. Throwaway temp dirs only.
-import { existsSync, mkdtempSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, statSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { removeTempDirSync } from "../testing/cleanup.ts";
-import { IndexWalWriter, MEMW_W_STEP_BYTES, openIndexWal, readSidecar, WalStop, walTestHooks, type ChargeTransport, type OpenedIndexWal } from "./index-wal.ts";
+import { IndexWalWriter, MEMW_C_BYTES, MEMW_W_STEP_BYTES, openIndexWal, readSidecar, WalStop, walTestHooks, type ChargeTransport, type OpenedIndexWal } from "./index-wal.ts";
 
 const FLAG = process.env.MEMW_SHIM_FLAG ?? "";
 const roots: string[] = [];
@@ -46,7 +46,7 @@ async function scenario(fail: boolean): Promise<{ path: string; w: IndexWalWrite
   return { path, w, floor, after: walLen(path) };
 }
 
-it.skipIf(!FLAG)("S21i (2): a real ftruncate failure on the -wal after a restart: the commit is ok, the file keeps its length, the next failed attempt is a false OVERRUN counted truncate_failed (control: without the failure the same restart shortens the file)", async () => {
+it.skipIf(!FLAG).each([false, true])("S21i (2): a real ftruncate failure leaves a stale tail after restart (past hard line=%s)", async pastLine => {
   const control = await scenario(false);
   expect(control.floor).toBeGreaterThan(3 * MB);
   expect(control.after).toBeLessThan(control.floor); // the truncate works when the shim is off
@@ -57,7 +57,19 @@ it.skipIf(!FLAG)("S21i (2): a real ftruncate failure on the -wal after a restart
   expect((bad.w as unknown as { truncateFailed: boolean }).truncateFailed).toBe(true);
   expect(existsSync(`${bad.path}-walstop`)).toBe(false);
   expect(() => bad.w.write("fill", MB, () => { throw new Error("SQLITE_FULL"); })).toThrow("SQLITE_FULL");
-  await expect(bad.w.check()).rejects.toThrow(WalStop);
-  expect(bad.w.counters.truncate_failed).toBe(1);
-  expect(readSidecar(bad.path, "-walstop").state).toBe("ok");
+  if (pastLine) {
+    truncateSync(`${bad.path}-wal`, MEMW_C_BYTES + MB);
+    await expect(bad.w.check()).rejects.toThrow("stop_in_place");
+    expect(readSidecar(bad.path, "-walstop").state).toBe("ok");
+  } else {
+    const stopped = await bad.w.check().then(() => bad.w.stopped, error => {
+      if (!(error instanceof WalStop)) throw error;
+      return true;
+    });
+    expect(stopped).toBe(false);
+    expect(bad.w.counters.over_reserve).toBe(1);
+    expect(bad.w.counters.truncate_failed).toBe(0);
+    expect(readSidecar(bad.path, "-walattempt")).toMatchObject({ state: "ok", value: { state: "resolved", checkedEnd: bad.after } });
+    expect(readSidecar(bad.path, "-walstop").state).toBe("absent");
+  }
 });
