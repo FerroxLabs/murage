@@ -22,6 +22,8 @@ import { RateLimitedError, retryAfterMs } from "./rate-limit.ts";
 import { fluxCallHeaders } from "../flux-memory-headers.ts";
 import { voiceRefusalCode, isBudgetReached, notPermitted, VoiceUnavailable, type VoiceEndpoint } from "../voice/voice-routes.ts";
 import { XAI_VOICES } from "./xai-speech.ts";
+import { authorizeFluxDispatch } from "../flux-start-gate.ts";
+import { SpendGateRefusal } from "../spend-gate.ts";
 
 /** The provider answered, but speech is not switched on for this account
  *  (Flux while its speech capability is dark). The next source can take over. */
@@ -39,6 +41,10 @@ export class SpeechBudgetReached extends SpeechUnavailable {
     super(VOICE_BUDGET_REACHED);
   }
 }
+
+/** The owner's pause held this clip before it was sent (authorizeFluxDispatch). It takes the past-budget path, but
+ *  nothing is remembered: Flux never answered, so the next clip asks the gate again. */
+export class SpeechPaused extends SpeechBudgetReached {}
 
 /** Flux's alias for xAI's voices (2026-09-23): the same Flux request, xAI's
  *  voice names. Flux translates it to xAI's own schema. */
@@ -215,7 +221,6 @@ async function refusal(res: Response): Promise<{ message: string; code: string; 
     return { message: "", code: "", param: "" };
   }
 }
-const said = async (res: Response) => (await refusal(res)).message;
 
 export async function synthesize(text: string, voice: string, endpoint: VoiceEndpoint | null, call: typeof fetch = fetch): Promise<Audio> {
   return (await synthesizeClip(text, voice, endpoint, false, call)) as Audio;
@@ -253,6 +258,11 @@ export async function synthesizeClip(text: string, voice: string, endpoint: Voic
   let res: Response | undefined;
   const requestedAt = Date.now();
   for (let attempt = 0; attempt < (policy.attempts ?? 2); attempt++) {
+    // spend gate, before every billable Flux attempt: entitled inside an admitted turn, a start otherwise
+    if (endpoint.via === "flux") {
+      try { await authorizeFluxDispatch(endpoint.key); }
+      catch (error) { if (error instanceof SpendGateRefusal) throw new SpeechPaused(); throw error; }
+    }
     const started = Date.now();
     const timer = setTimeout(() => control.abort(), headerMs);
     let retry = false;
@@ -273,14 +283,13 @@ export async function synthesizeClip(text: string, voice: string, endpoint: Voic
         retry = policy.attempts !== 1 && attempt === 0 && Date.now() - started <= RETRY_ONLY_IF_WITHIN_MS;
         if (retry) await res.body?.cancel().catch(() => undefined);
       }
-    } catch (error) {
+    } catch {
       clearTimeout(timer);
       if (policy.signal?.aborted) throw new DOMException("Speech cancelled", "AbortError");
       const timedOut = control.signal.aborted;
       fail(timedOut ? "timeout" : "network", Date.now() - started);
-      retry = policy.attempts !== 1 && attempt === 0 && !timedOut && Date.now() - started <= RETRY_ONLY_IF_WITHIN_MS;
-      if (!retry) throw unreachable();
-      res = undefined;
+      // Fetch can reject after the provider received the paid POST.
+      throw unreachable();
     }
     if (!retry) break;
     await new Promise((resolve) => setTimeout(resolve, retryMs));
@@ -309,16 +318,13 @@ export async function synthesizeClip(text: string, voice: string, endpoint: Voic
     if (endpoint.via !== "flux" || classifyFluxRefusal(res.status, { code }) !== "budget") throw new Error(`${provider} voices need a paid plan. The key is fine; the plan does not cover it yet.`);
     throw new SpeechBudgetReached();
   }
-  if (res.status === 429) throw new RateLimitedError((await said(res)) || `${provider} is rate-limiting this account. Wait a moment and try again.`, retryAfterMs(res.headers.get("retry-after")));
+  if (res.status === 429) throw new RateLimitedError(`${provider} is rate-limiting this account. Wait a moment and try again.`, retryAfterMs(res.headers.get("retry-after")));
   if (eleven && res.status === 400) {
     const { param } = await refusal(res);
     if (param === "voice") throw new ElevenVoiceNotOffered(`Flux no longer offers the ElevenLabs voice ${chosen}. Pick another voice.`);
     throw new ElevenRefused("ElevenLabs couldn't speak this text through Flux. Try again, or pick another voice.");
   }
-  if (!res.ok) {
-    const theirs = await said(res);
-    throw new Error(theirs ? `Speaking failed: ${theirs}` : `Speaking failed (${res.status})`);
-  }
+  if (!res.ok) throw new Error(`Speaking failed (${res.status})`);
   // A reply that is not audio (a proxy's error page, JSON sent with 200) must
   // never reach the player as if it were sound.
   const type = res.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() || "audio/mpeg";

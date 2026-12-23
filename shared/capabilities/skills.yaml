@@ -10,7 +10,7 @@ entries:
       - Can I change a library skill?
       - How do I undo my edits to a skill?
     answer: >
-      Yes. The Library window's Skills tab holds 2,247 skills across 141 topics. Search, pick a topic,
+      Yes. The Library window's Skills tab holds 2,236 skills across 141 topics. Search, pick a topic,
       or narrow to On your bots or Your copies. Open a skill to read its instructions and files, then use
       Add or remove bots to choose which bots use it. Save as my copy keeps your edits yours, and Go back to
       the original returns a skill to the library version.
@@ -26,7 +26,7 @@ entries:
     verified: 1.0.19
     since: 1.0.19
     doc: features/skills#overview
-    internal: 1.0.19 headline. The 2,247 skills and 141 topics are asserted by server/skills-library-shipped.test.ts against the shipped library; update both when the library changes. Settings → Skills (useSkillsBrowser, features/skills#settings-skills) is the older list and still exists beside the Library tab.
+    internal: 1.0.19 headline. The 2,236 skills and 141 topics are asserted by server/skills-library-shipped.test.ts against the shipped library; update both when the library changes. Settings → Skills (useSkillsBrowser, features/skills#settings-skills) is the older list and still exists beside the Library tab.
   - id: skills.claude-code-import
     name: Bring your Claude Code setup
     status: can
@@ -47,7 +47,7 @@ entries:
     anchors:
       - 'file:src/components/ClaudeCodeImportCard.tsx#settings.claudeCode.reviewRequired'
       - settings-card:connections/claude-code
-      - 'file:server/claude-code-import.ts#const DISABLED_REASON = "Copied from Claude Code; turn on to use it"'
+      - 'file:server/claude-code-import.ts#const DISABLED_REASON = disabledReasonFor("Claude Code");'
     verified: 1.0.19
     since: 1.0.19
     internal: 1.0.19 "Bring your Claude Code setup" (a9e405c196, 1692e65430, 401597398f; 2026-11-09/10, after the 1.0.18 bump). Windows reads through the engine-exclusion addon version 11 and refuses without it (server/claude-code-import.ts importPlatform); Mac needs Darwin 20 or later. A Cloud window gets the computer-only stub (ConnectionsPage.tsx ClaudeCodeCard).

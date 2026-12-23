@@ -8,8 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../../server/config.ts";
 import { closeDatabase, database, transaction } from "../../server/database.ts";
 import { IoBudget, osWriteBlocks, walFrameReader } from "../../server/io-budget.ts";
-import { searchIndexTestHooks } from "../../server/message-search-index.ts";
-import { checkpointPassive, walMaintenanceReady } from "../../server/wal-maintenance.ts";
+import { checkpointPassive, stopWalMaintenance, walMaintenanceReady } from "../../server/wal-maintenance.ts";
 import { closeMemoryIndexReader } from "../../server/memory/index-reader.ts";
 import { ensureScope, reconcileMemoryRoster } from "../../server/memory/policy.ts";
 import * as keys from "../../server/memory/record-keys.ts";
@@ -26,9 +25,6 @@ beforeEach(async () => {
   closeMemoryIndexReader(); await removeTempDir(DATA_DIR, { strict: true });
   mkdirSync(DATA_DIR, { recursive: true });
   resetRecordKeysWriteBudget();
-  // Reviewed 5d5a791f19 adds independent search-reset marker transactions.
-  // This meter attributes record-key writes only; hold search activation.
-  searchIndexTestHooks.failStart = true;
 });
 afterEach(async () => {
   build?.stop(); if (build) await build.done;
@@ -36,7 +32,6 @@ afterEach(async () => {
   vi.useRealTimers(); closeMemoryIndexReader(); closeDatabase();
   wal?.close(); wal = undefined;
   await removeTempDir(DATA_DIR); resetRecordKeysWriteBudget();
-  searchIndexTestHooks.failStart = false;
   RECORD_KEYS_WRITE_BUDGET.bytesPerMinute = originalBudget;
   keys.setRecordKeysBudgetClock();
 });
@@ -137,6 +132,8 @@ it("equal-timestamp ticks use bounded probes across slices and a database reopen
 async function pageProgress(pageSize, equivalentPage = pageSize) {
   const db = history(12, { pageSize });
   await settleRecordKeysSeed(db);
+  // Keep the real-clock checkpointer from racing the virtual-time slice measurements.
+  expect(await stopWalMaintenance()).toBe(true);
   if (equivalentPage !== pageSize) RECORD_KEYS_WRITE_BUDGET.bytesPerMinute = Math.round(524_288 * 65_560 / (equivalentPage + 24));
   expect(recordKeysRoom(db)).toBeGreaterThan(0);
   const admission = keys.recordKeysAdmission(db);
@@ -145,6 +142,7 @@ async function pageProgress(pageSize, equivalentPage = pageSize) {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   keys.setRecordKeysBudgetClock(() => Date.now());
   const began = Date.now(), initialWal = wal(), samples = [], slices = [];
+  const restartWal = equivalentPage === 524_288;
   let lastSlices = 0, lastBytes = 0, built;
   build = start(db);
   void build.done.then(value => { built = value; });
@@ -156,6 +154,11 @@ async function pageProgress(pageSize, equivalentPage = pageSize) {
       const bytes = build.stats.bytes - lastBytes;
       slices.push({ at: Date.now(), bytes, keyed: build.stats.keyed });
       lastSlices = build.stats.slices; lastBytes = build.stats.bytes;
+      if (restartWal && lastSlices === 1) {
+        const folded = db.prepare("PRAGMA wal_checkpoint(PASSIVE)").get();
+        expect(folded.log).toBeGreaterThan(0);
+        expect(folded).toMatchObject({ busy: 0, checkpointed: folded.log });
+      }
     }
   }
   expect(built).toBe(true);
@@ -174,8 +177,8 @@ async function pageProgress(pageSize, equivalentPage = pageSize) {
   } else {
     for (const a of samples) for (const b of samples) if (b.at >= a.at && b.at - a.at < 60_000) expect(b.bytes - a.bytes).toBeLessThanOrEqual(budget);
   }
-  // walFrameReader counts frames; admission also charges the first 32-byte WAL header.
-  expect(build.stats.bytes).toBe(wal() - initialWal + 32);
+  // The byte budget charges a 32-byte header for each WAL generation.
+  expect(build.stats.bytes).toBe(wal() - initialWal + (restartWal ? 64 : 32));
   console.log(JSON.stringify({ pageSize, equivalentPage, budget, minutes: (Date.now() - began) / 60_000, slices }));
 }
 it.each([4_096, 16_384, 32_768, 65_536])("R4 %i-byte pages make budgeted progress and finish", async pageSize => pageProgress(pageSize));

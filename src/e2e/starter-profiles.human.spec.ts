@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { safeWipeSync } from "../../server/testing/safe-wipe.mjs";
 let server: ViteDevServer, origin: string, cache: string;
+const profile = { subject: "00000000-0000-4000-8000-000000000001" };
 test.beforeAll(async () => {
   const root = fileURLToPath(new URL("../../", import.meta.url));
   cache = mkdtempSync(join(tmpdir(), "murage-starter-ui-"));
@@ -18,7 +19,11 @@ test.beforeAll(async () => {
       name: "starter-profiles-fixture",
       resolveId(id) { if (id === "/__starters.js") return "\0starter-profiles"; if (id === "/starter-fixture-store") return "\0starter-store"; },
       load(id) {
-        if (id === "\0starter-store") return "import {useSyncExternalStore} from 'react';import {asAnswer} from '/src/state/answer-tag.ts';let state={instances:[]};const listeners=new Set();export async function api(path,init){const r=await fetch(path,init);const data=await r.json();if(!r.ok)throw Object.assign(new Error(data.error),{status:r.status});return asAnswer(data);}function dispatch(action){(window.fixtureActions??=[]).push(action);if(action.type==='instances'){state={...state,instances:action.instances};listeners.forEach(fn=>fn())}}export function useStoreActions(){return {dispatch,flushBotPatches:async()=>{}};}export function useStoreActionsIfAny(){return useStoreActions();}export function useStoreIfAny(){return useStore();} export function useStore(){return {state:useSyncExternalStore(fn=>{listeners.add(fn);return ()=>listeners.delete(fn)},()=>state),dispatch}}";
+        if (id === "\0starter-store") return `import {useSyncExternalStore} from 'react';import {asAnswer} from '/src/state/answer-tag.ts';
+          import {setDraftSubject} from '/src/lib/drafts.ts';
+          const profile=${JSON.stringify(profile)};
+          setDraftSubject(profile.subject);
+          let state={instances:[],config:{profile}};const listeners=new Set();export async function api(path,init){const r=await fetch(path,init);const data=await r.json();if(!r.ok)throw Object.assign(new Error(data.error),{status:r.status});return asAnswer(data);}function dispatch(action){(window.fixtureActions??=[]).push(action);if(action.type==='instances'){state={...state,instances:action.instances};listeners.forEach(fn=>fn())}}export function useStoreActions(){return {dispatch,flushBotPatches:async()=>{}};}export function useStoreActionsIfAny(){return useStoreActions();}export function useStoreIfAny(){return useStore();} export function useStore(){return {state:useSyncExternalStore(fn=>{listeners.add(fn);return ()=>listeners.delete(fn)},()=>state),dispatch}}`;
         if (id !== "\0starter-profiles") return;
         return "import React from 'react';import {createRoot} from 'react-dom/client';import {StarterProfiles} from '/src/components/StarterProfiles.tsx';import '/src/styles.css';document.documentElement.dataset.skin=new URLSearchParams(location.search).get('skin')||'dark';window.fixtureActions=[];createRoot(document.getElementById('root')).render(React.createElement(StarterProfiles));";
       },
@@ -41,7 +46,8 @@ const profiles = [
   { id: "starter-business-team", name: "Business team", summary: "Clarify team work and responsibilities.", outcomes: ["Identify owners and questions"], members: 1, agents: [{ key: "coordinator", name: "Coordinator" }], routines: [], connectionsRequired: false },
 ];
 const importedBot = { id: "new-bot", threadId: "new-thread", name: "Planner", chiefOfStaff: false, composio: false, computer: "off", browser: false };
-const draftId = "bot:new-bot:new-thread";
+// H133 (board :26844) keeps unsigned drafts dormant and writes only the signed record.
+const draftKey = `murage-dr2:${profile.subject}:bot:new-bot:new-thread`;
 async function fixture(page: Page, options: { stale?: boolean; fail?: boolean; taken?: boolean } = {}) {
   const requests: any[] = [];
   let stale = options.stale ?? false;
@@ -93,11 +99,10 @@ test("three starters require selection and fresh review, import inert records, t
   await expect(page.getByRole("status")).toContainText("No task has been sent");
   const actions = await page.evaluate(() => (window as any).fixtureActions);
   expect(actions).toEqual([{ type: "botAdded", source: "http", sentAt: expect.any(Number), expired: false, bot: importedBot }]);
-  // U36: a draft is one record, `murage-draft:<draftId>`.
-  expect(await page.evaluate(id => JSON.parse(localStorage.getItem("murage-draft:" + id) ?? "null")?.text, draftId)).toBeUndefined();
+  expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key) ?? "null")?.text, draftKey)).toBeUndefined();
   await page.getByRole("button", { name: "Open first task" }).click();
-  await expect.poll(() => page.evaluate(id => JSON.parse(localStorage.getItem("murage-draft:" + id) ?? "null")?.text ?? "", draftId)).toContain("My notes:");
-  const opened = await page.evaluate(id => ({ text: JSON.parse(localStorage.getItem("murage-draft:" + id) ?? "null")?.text, actions: (window as any).fixtureActions }), draftId);
+  await expect.poll(() => page.evaluate(key => JSON.parse(localStorage.getItem(key) ?? "null")?.text ?? "", draftKey)).toContain("My notes:");
+  const opened = await page.evaluate(key => ({ text: JSON.parse(localStorage.getItem(key) ?? "null")?.text, actions: (window as any).fixtureActions }), draftKey);
   expect(opened.text).toContain("My notes:");
   expect(opened.actions.slice(-2)).toEqual([{ type: "select", id: "new-bot" }, { type: "toggleAppSettings", open: false }]);
   expect(requests.filter(request => request.action === "import").at(-1)).toMatchObject({ profileId: "starter-personal-home", archiveSha256: "archive-sha", reviewHash: "review-hash", selection: { routines: ["review"] } });
@@ -112,20 +117,18 @@ test("opening the first task preserves existing text, whitespace and attachment-
     await chooseAndReview(page);
     await page.getByRole("button", { name: "Import starter profile" }).click();
     await expect(page.getByRole("button", { name: "Open first task" })).toBeVisible();
-    await page.evaluate(({ id, existing }) => {
-      localStorage.removeItem("murage-draft:" + id);
-      localStorage.setItem("murage-drafts", JSON.stringify({ [id]: existing.text }));
-      localStorage.setItem("murage-draft-attachments", JSON.stringify({ [id]: existing.attachments }));
-    }, { id: draftId, existing });
+    await page.evaluate(({ key, existing }) => {
+      localStorage.setItem(key, JSON.stringify({
+        v: 3, n: 0, at: Date.now(), text: existing.text, att: existing.attachments, mode: "chat",
+      }));
+    }, { key: draftKey, existing });
     await page.getByRole("button", { name: "Open first task" }).click();
-    // Opening migrates old drafts into the current single-record format.
-    // Wait for the action to finish and inspect the active draft, rather than
-    // racing a read of the old keys while migration is still in progress.
+    // Wait for the action to finish before checking that it preserved the active draft.
     await expect.poll(() => page.evaluate(() => (window as any).fixtureActions.some((action: any) => action.type === "select"))).toBe(true);
-    expect(await page.evaluate(id => {
-      const draft = JSON.parse(localStorage.getItem("murage-draft:" + id) ?? "null");
+    expect(await page.evaluate(key => {
+      const draft = JSON.parse(localStorage.getItem(key) ?? "null");
       return draft ? { text: draft.text, attachments: draft.att } : null;
-    }, draftId)).toEqual(existing);
+    }, draftKey)).toEqual(existing);
   }
 });
 

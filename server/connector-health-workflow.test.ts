@@ -60,6 +60,10 @@ it("an idle fixture discovers a lapse, retains it through restart and missing in
     expect(first.notifications[0].title).toBe("Buffer needs you to sign in again");
     const tray = await get("/api/desktop/tray");
     expect(tray.items).toContainEqual(expect.objectContaining({ reconnectIncidentId: first.apps[0].incidentId, quick: false }));
+    const affected = tray.items.find((item: any) => item.reconnectIncidentId === first.apps[0].incidentId).botId;
+    const float = (await get(`/api/desktop/tray?float=1&include=${affected}`)).bots.find((bot: any) => bot.id === affected);
+    expect(float.problem).toBe("sign-in");
+    expect(float.needsYouCount).toBeGreaterThanOrEqual(1);
     evidence.push({ idleDiscovery: first, inventoryReads: reads, tray });
     const incidentPath = `/api/connector-incidents/${first.apps[0].incidentId}`;
     const unproven = await fetch(`${fixture.info.url}${incidentPath}`);
@@ -94,6 +98,7 @@ it("an idle fixture discovers a lapse, retains it through restart and missing in
     expect(recovered.apps).toEqual([]);
     const recoveredTray = await get("/api/desktop/tray");
     expect(recoveredTray.items.some((item: any) => item.reconnectIncidentId)).toBe(false);
+    expect((await get(`/api/desktop/tray?float=1&include=${affected}`)).bots.find((bot: any) => bot.id === affected).problem).toBeNull();
     evidence.push({ verifiedRecovery: recovered, recoveredTray });
     const desktopHeaders = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof, "content-type": "application/json" };
     const createTool = await fetch(`${fixture.info.url}/api/mcp/servers`, { method: "POST", headers: desktopHeaders,

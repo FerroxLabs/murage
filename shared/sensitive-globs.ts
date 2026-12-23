@@ -493,19 +493,79 @@ export function credentialGlobHit(words: readonly string[], options: CredentialG
   return null;
 }
 
-/** PowerShell expands wildcards in quoted arguments too. */
+/** A comparison operator of `Where-Object`'s simplified syntax; its operand is a value or a pattern, never a path. */
+const WHERE_COMPARISON = /^-[ci]?(?:eq|ne|gt|ge|lt|le|(?:not)?(?:like|match|contains|in))$/i;
+const WHERE_STAGES = new Set(["where-object", "where", "?"]);
+/** A word that may point `where`, `?` or `Where-Object` at another program: an alias command or the `alias:` drive, the
+ * `function:` drive, a module, `iex`; dot-sourcing is checked as a program word. */
+const ALIAS_WORD = /alias|function:|module|^(?:sal|nal|ipal|ipmo|using|iex|invoke-expression)$/i;
+/** A word that hands text or the matched files on past this reader: `--%` passes the rest of the line (`;` too) to the program
+ * as is; `-OutVariable` / `-PipelineVariable` (and their aliases and short forms) store the matched files with no `$`. */
+const HAND_ON_WORD = /^--%$|^-(?:ov|pv|outv|pip)/i;
+/** PowerShell's other quote marks and line breaks this reader does not split on: any of them keeps every word. */
+const UNREAD_MARKS = /[\u0085\u2018-\u201e\u2028\u2029]/;
+/** Stages that only shape or print the items handed to them; any other later stage may open them (`| Get-Content`). */
+const SHOW_STAGES = new Set(["where-object", "where", "?", "select-object", "select", "sort-object", "sort", "format-table", "ft", "format-list", "fl", "measure-object", "measure", "out-null", "out-string", "out-host"]);
+
+/** PowerShell expands wildcards in quoted arguments too. 1.0.26 H226: the operand of a comparison in a simplified
+ * `Where-Object` stage (`gci | Where-Object Name -like 'cred*' | Select-Object Name`) filters names already listed and
+ * opens no file, so it is left out, as is a stage's `?` alias; only when every later stage of its pipeline just shapes
+ * or prints, and the text holds no unquoted `(`, `)`, `{`, `}`, `$`, `=` or `@` and no double-quoted `$` (a subexpression,
+ * block, variable or splat could hand the matched files on). A line break ends the stage unless a pipe or a comma ends the line
+ * or a pipe opens the next, and a text that may point `where` or `?` at another program (an alias, `iex`, dot-sourcing) keeps every
+ * word (FABLE :26436). A redirect target is never an operand, and any `&` (a call stage or a `2>&1` redirect) keeps every word
+ * (FABLE + ASTRA on 7b8762d6b1). */
 export function powershellGlobWords(text: string): string[] {
-  const words: string[] = []; let word = "", quote = "";
+  const found: Array<{ word: string; pipeline: number; stage: number; operand: boolean }> = [];
+  const programs = new Map<string, string>();
+  let word = "", quote = "", pipeline = 0, stage = 0, held = false, open = UNREAD_MARKS.test(text), piped = false, ahead = 0;
+  const push = () => {
+    if (!word) return;
+    const key = pipeline + ":" + stage;
+    const program = programs.get(key);
+    // a stage's `?` is the Where-Object alias, not a one-character glob
+    if (program === undefined) { programs.set(key, word.toLowerCase()); if (word === "?") { word = ""; return; } }
+    if (ALIAS_WORD.test(word) || HAND_ON_WORD.test(word) || (program === undefined && word === ".")) open = true;
+    found.push({ word, pipeline, stage, operand: held });
+    held = program !== undefined && WHERE_STAGES.has(program) && WHERE_COMPARISON.test(word);
+    word = "";
+  };
   for (let i = 0; i < text.length; i++) {
     const c = text[i]!;
-    if (c.charCodeAt(0) === 96 && i + 1 < text.length) { word += text[++i]; continue; }
-    if (quote) { if (c === quote) { if (text[i + 1] === quote) { word += c; i++; } else quote = ""; } else word += c; }
+    // a trailing comma continues the argument list on the next line, as a trailing pipe continues the pipeline
+    if (!/\s/.test(c)) piped = (c === "|" || c === ",") && !quote;
+    if (c.charCodeAt(0) === 96 && i + 1 < text.length) { word += text[++i]; open = true; continue; }
+    if (quote) {
+      // a double-quoted `$` expands (`"$(Get-Content ...)"` runs the subexpression)
+      if (quote === '"' && c === "$") open = true;
+      if (c === quote) { if (text[i + 1] === quote) { word += c; i++; } else quote = ""; } else word += c;
+    }
     else if (c === "'" || c === '"') quote = c;
-    else if (/[\s;|&()<>]/.test(c)) { if (word) words.push(word); word = ""; }
-    else word += c;
+    else if (/[\s;|&()<>]/.test(c)) {
+      push();
+      if (c === "|") { stage++; held = false; }
+      // `;`, `&` and a line break end a pipeline, but a pipe may end one line or open the next (`... |` or `| Get-Content`)
+      else if (c === ";" || c === "&") { pipeline++; stage = 0; held = false; }
+      // a lone carriage return is a line break too (the `\r` of `\r\n` leaves it to the `\n`)
+      else if (c === "\n" || (c === "\r" && text[i + 1] !== "\n")) {
+        held = false;
+        if (ahead <= i) for (ahead = i + 1; ahead < text.length && /\s/.test(text[ahead]!); ahead++);
+        if (!piped && text[ahead] !== "|") { pipeline++; stage = 0; }
+      }
+      if (c === "(" || c === ")") open = true;
+      // the word after `>` or `<` is a file, not a comparison operand; `&` may be a call stage or part of a `2>&1` redirect
+      if (c === "<" || c === ">") held = false;
+      if (c === "&") open = true;
+    }
+    // a `#` that starts a word opens a comment, whose quote marks this reader would take for strings (Astra r7 pass 3)
+    else { if (/[{}$=@]/.test(c) || (c === "#" && !word)) open = true; word += c; }
   }
-  if (word) words.push(word);
-  return words;
+  push();
+  const shows = (one: { pipeline: number; stage: number }): boolean => {
+    for (let later = one.stage + 1; programs.has(one.pipeline + ":" + later); later++) if (!SHOW_STAGES.has(programs.get(one.pipeline + ":" + later)!)) return false;
+    return true;
+  };
+  return found.filter(one => !one.operand || open || !shows(one)).map(one => one.word);
 }
 
 /** A `*`, `?` or closed bracket expression the shells would expand (a

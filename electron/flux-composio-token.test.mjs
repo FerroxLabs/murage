@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it, vi } from "vitest";
 
-import { brokerTokenFingerprint, clearFluxComposioBrokerToken, fluxKeyFingerprint, sha256Hex } from "./flux-composio-token.mjs";
+import { FLUX_REFUSAL_RETRY_MS, brokerTokenFingerprint, clearFluxComposioBrokerToken, fluxKeyFingerprint, sha256Hex } from "./flux-composio-token.mjs";
 import { ensureFluxComposioBrokerToken, revokeFluxComposioBrokerToken } from "./testing/composio-fixture.mjs";
 
 const FLUX = "https://api.fluxrouter.ai/composio";
@@ -296,7 +296,7 @@ describe("the connected-apps token needs a real Flux key", () => {
     const first = await ensureFluxComposioBrokerToken(base({ credentials: {}, fetchImpl: impl }));
     expect(calls).toHaveLength(1);
     expect(first.fluxComposioTokenError).toBe("invalid_api_key");
-    const second = await ensureFluxComposioBrokerToken(base({ credentials: first, fetchImpl: impl, now: NOW + DAY }));
+    const second = await ensureFluxComposioBrokerToken(base({ credentials: first, fetchImpl: impl, now: NOW + 60_000 }));
     expect(calls).toHaveLength(1);
     expect(second.fluxComposioTokenError).toBe("invalid_api_key");
     await ensureFluxComposioBrokerToken(base({ credentials: second, fluxKey: "sk-flux-replacement", fetchImpl: impl }));
@@ -308,6 +308,33 @@ describe("the connected-apps token needs a real Flux key", () => {
     const first = await ensureFluxComposioBrokerToken(base({ credentials: {}, fetchImpl: impl }));
     await ensureFluxComposioBrokerToken(base({ credentials: first, fetchImpl: impl }));
     expect(calls).toHaveLength(1);
+  });
+});
+
+// GitHub #29: a refusal that was once wrong held an install tokenless for good.
+describe("a refused key is asked again, never held forever", () => {
+  const refusal = () => new Response("{}", { status: 401, headers: { "content-type": "application/json" } });
+  it("GH29B-3 after the refusal window an ordinary pass asks again and keeps the token the broker now gives", async () => {
+    let answers = [refusal];
+    const { impl, calls } = fakeFetch({ "/v1/tokens": init => (answers.shift() ?? minted())(init) });
+    const first = await ensureFluxComposioBrokerToken(base({ credentials: {}, fetchImpl: impl }));
+    expect(first.fluxComposioBrokerToken).toBeUndefined();
+    const inside = await ensureFluxComposioBrokerToken(base({ credentials: first, fetchImpl: impl, now: NOW + FLUX_REFUSAL_RETRY_MS - 1 }));
+    expect(calls).toHaveLength(1);
+    expect(inside.fluxComposioBrokerToken).toBeUndefined();
+    const after = await ensureFluxComposioBrokerToken(base({ credentials: inside, fetchImpl: impl, now: NOW + FLUX_REFUSAL_RETRY_MS }));
+    expect(calls).toHaveLength(2);
+    expect(after.fluxComposioBrokerToken).toBe(NEXT_TOKEN);
+    expect(after.fluxComposioTokenRefusedKeyFingerprint).toBeUndefined();
+  });
+
+  it("GUARD-GH29B-4 (unchanged behaviour, green on base by design, not a fix witness) an owner's forced pass asks inside the window", async () => {
+    let answers = [refusal];
+    const { impl, calls } = fakeFetch({ "/v1/tokens": init => (answers.shift() ?? minted())(init) });
+    const first = await ensureFluxComposioBrokerToken(base({ credentials: {}, fetchImpl: impl, fluxKey: "sk-flux-forced" }));
+    const forced = await ensureFluxComposioBrokerToken(base({ credentials: first, fetchImpl: impl, fluxKey: "sk-flux-forced", force: true, now: NOW + 1000 }));
+    expect(calls).toHaveLength(2);
+    expect(forced.fluxComposioBrokerToken).toBe(NEXT_TOKEN);
   });
 });
 

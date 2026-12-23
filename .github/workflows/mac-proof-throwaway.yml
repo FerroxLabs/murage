@@ -1,0 +1,167 @@
+name: mac-proof-throwaway
+run-name: ${{ format('mac-proof {0}', github.sha) }}
+# THROWAWAY copy of mac-full.yml (MAIN-RULING r221, r222). Never merged.
+on:
+  push:
+    branches: ['ci/try-macfull-0aac78c25ex']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-proof-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # THROWAWAY (MAIN-RULING r221): macOS runners get HTTP 504 for the memory model, so one Ubuntu job fetches the inputs, every
+  # pin checked, and the Mac jobs restore them. Their setup steps still check every pinned SHA-256.
+  inputs:
+    name: Fetch the pinned inputs (Ubuntu)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-pnpm
+      - run: ELECTRON_SKIP_BINARY_DOWNLOAD=1 pnpm install --frozen-lockfile
+      - name: Fetch and check the model, the backup archives and macOS Electron
+        shell: bash
+        run: |
+          set -euo pipefail
+          in="$RUNNER_TEMP/mac-inputs"; mkdir -p "$in/pinned"
+          node --experimental-strip-types scripts/qualify-memory-runtime.ts --prepare-model --allow-download --destination "$in/model"
+          cat > "$RUNNER_TEMP/stage.mjs" <<'EOF'
+          import { writeFileSync } from "node:fs";
+          import { pathToFileURL } from "node:url";
+          const at = path => import(pathToFileURL(`${process.cwd()}/${path}`).href);
+          const { BACKUP_AGE_PINS } = await at("shared/backup-age-pins.mjs");
+          const { RESTIC_ARCHIVE_SHA256, RESTIC_ARCHIVE_URL } = await at("shared/backup-restic-pin.mjs");
+          const { fetchBuildInput } = await at("scripts/fetch-build-input.mjs");
+          const age = BACKUP_AGE_PINS["darwin-arm64"], out = process.argv[2], index = {};
+          for (const [url, sha256] of [[age.url, age.archiveSha256], [RESTIC_ARCHIVE_URL, RESTIC_ARCHIVE_SHA256]]) {
+            writeFileSync(`${out}/${sha256}`, Buffer.from(await (await fetchBuildInput(url, { sha256 })).arrayBuffer()));
+            index[url] = sha256;
+          }
+          writeFileSync(`${out}/index.json`, JSON.stringify(index));
+          // Preloaded only while the Mac jobs prepare their runtime: a staged URL answers from the artifact, any other goes out.
+          writeFileSync(`${out}/preload.mjs`, `import { readFileSync } from "node:fs";
+          const index = JSON.parse(readFileSync(new URL("./index.json", import.meta.url), "utf8")), real = globalThis.fetch;
+          globalThis.fetch = async (url, init) => {
+            const name = Object.hasOwn(index, String(url)) ? index[String(url)] : undefined;
+            if (!name) return real(url, init);
+            console.error("staged input " + name);
+            return new Response(readFileSync(new URL("./" + name, import.meta.url)));
+          };
+          `);
+          EOF
+          node "$RUNNER_TEMP/stage.mjs" "$in/pinned"
+          ELECTRON_INSTALL_PLATFORM=darwin ELECTRON_INSTALL_ARCH=arm64 electron_config_cache="$in/electron" node node_modules/electron/install.js
+          find "$in" -type f -size +0 | wc -l; du -sh "$in"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: mac-inputs
+          path: ${{ runner.temp }}/mac-inputs
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+  vitest:
+    name: ${{ matrix.vitest_shard == 'own-config' && 'Vitest mac-full own-config files' || 'Files the AWS Mac could not finish' }} (macos-latest)
+    needs: [inputs]
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        vitest_shard: [1]
+    runs-on: macos-latest
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-pnpm
+      - name: Stage the shipped 1.0.25 test tree
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          r25=ffc62f8bb92da768cc1da8b4727a16497d9ccfa8
+          git fetch --no-tags --no-write-fetch-head --depth=1 origin "$r25"
+          mkdir -p .r25
+          git archive "$r25" | tar -x -C .r25
+          echo '/.r25/' >> .git/info/exclude
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            .r25/pnpm-lock.yaml
+      - name: Restore the inputs the Ubuntu job checked
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: mac-inputs
+          path: ${{ runner.temp }}/mac-inputs
+      - name: Put the model where the setup step reads it
+        shell: bash
+        run: |
+          mkdir -p .planning/memory-evidence
+          cp -R "$RUNNER_TEMP/mac-inputs/model" .planning/memory-evidence/model
+          find .planning/memory-evidence/model -type f
+      - shell: bash
+        env:
+          electron_config_cache: ${{ runner.temp }}/mac-inputs/electron
+        run: |
+          pnpm install --frozen-lockfile
+          if [ -f .r25/pnpm-lock.yaml ]; then
+            pnpm --dir .r25 install --frozen-lockfile
+          fi
+      # The model, Electron, backup fixtures, server bundle and native helpers
+      # every Vitest run needs; nightly.yml runs the same steps.
+      - uses: ./.github/actions/vitest-runtime
+        env:
+          NODE_OPTIONS: --import=${{ runner.temp }}/mac-inputs/pinned/preload.mjs
+      - name: Run Vitest shard
+        if: matrix.vitest_shard != 'own-config'
+        shell: bash
+        env:
+          MURAGE_SKIP_REAL_ELECTRON_BROWSER_FIXTURE: "0"
+          SHARD: ${{ matrix.vitest_shard }}/55
+          NODE_OPTIONS: --max-old-space-size=6144
+        run: |
+          printf '%s\n' server/no-limits-owner-integration.test.ts server/memory/m14-retired-index-1026.test.ts server/memory/forget-inplace-route-1026.test.ts server/connector-reconnect-r3-schedule.test.ts server/no-limits-taint.test.ts server/memory/learning-send-boundary.test.ts server/decision-wiring/fix-round3.test.ts server/email/exec-spec/keystore/keystore-ci.test.ts > "$RUNNER_TEMP/vitest-args.txt"
+          args=(); while IFS= read -r arg; do args+=("${arg%$'\r'}"); done < "$RUNNER_TEMP/vitest-args.txt"
+          test "${#args[@]}" -gt 0 || { echo "::error::no GATE files selected for mac-full shard $SHARD"; exit 1; }
+          echo "GATE files for mac-full shard $SHARD: ${#args[@]} arguments"
+          node node_modules/vitest/vitest.mjs run --maxWorkers=1 --tags-filter='!nightly && !perf-budget' --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$RUNNER_TEMP/vitest-gate.json" "${args[@]}"
+      - name: Run the GATE files that have their own Vitest config
+        # As in ci.yml: a file a root vitest.*.config.ts names runs only through that config.
+        if: matrix.vitest_shard == 'own-config'
+        shell: bash
+        env:
+          MURAGE_SKIP_REAL_ELECTRON_BROWSER_FIXTURE: "0"
+          WAL_PROD_HEAD_DIR: ${{ runner.temp }}/wal-head
+        run: |
+          mkdir -p "$WAL_PROD_HEAD_DIR/server"
+          for f in server/wal-maintenance.ts server/io-budget.ts server/admission-shared.ts; do git show "HEAD:$f" > "$WAL_PROD_HEAD_DIR/$f"; done
+          for config in vitest.wal.config.ts vitest.walguard.config.ts vitest.walprod.config.ts vitest.walrecovery.config.ts; do
+            node scripts/ci-test-tiers.mjs list --tier gate --os mac --config $config > "$RUNNER_TEMP/vitest-config-args.txt"
+            args=(); while IFS= read -r arg; do args+=("${arg%$'\r'}"); done < "$RUNNER_TEMP/vitest-config-args.txt"
+            if [ "${#args[@]}" -eq 0 ]; then echo "no GATE files for mac in $config"; continue; fi
+            echo "GATE files for mac through $config: ${#args[@]} arguments"
+            filter=(); if grep -q 'from "./vite.config.ts"' "$config"; then filter=(--tags-filter='!nightly && !perf-budget'); fi
+            node node_modules/vitest/vitest.mjs run --config $config "${filter[@]}" --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$RUNNER_TEMP/vitest-gate-$config.json" "${args[@]}"
+          done
+      - name: List GATE files whose tests all skipped
+        # As in ci.yml (warnings only, ledger SC11b).
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          reports=(); for report in "$RUNNER_TEMP"/vitest-gate*.json; do if [ -e "$report" ]; then reports+=(--report "$report"); fi; done
+          node scripts/ci-test-tiers.mjs skipped --os mac "${reports[@]}"
+      - name: Keep the per-file results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: vitest-${{ matrix.vitest_shard }}
+          path: ${{ runner.temp }}/vitest-gate*.json
+          if-no-files-found: warn
+          retention-days: 14

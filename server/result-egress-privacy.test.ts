@@ -1,7 +1,9 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { launchVerificationServer } from "../scripts/control-murage.ts";
 import { boundaryStore } from "./boundary-ports.ts";
 import { configureBotEgress, RowSink } from "./bot-egress.ts";
 import { DATA_DIR } from "./config.ts";
@@ -56,9 +58,9 @@ function world() {
   return { store, chief, worker, deps };
 }
 
-it("the owner receives a Chief's delegated reply after moving a sub-bot to another team bumps policy between write and release", () => {
+it("the owner receives a Chief's delegated reply after a room section change bumps policy between write and release", () => {
   const { store, chief, worker, deps } = world();
-  const subBot = store.createBot({ name: "New sub-bot", section: "Ops" }, { seedMessages: false });
+  const room = store.createGroup("Fixture room", [chief.id, worker.id], false, "Ops");
   const turn = openTurnLineage(database(), { threadId: worker.threadId, turnId: "delegated" });
   // An inherited receipt age, with no receipt revocation: only the policy watermark is under test.
   addTurnParents(turn, [{ kind: "receipt", bundleId: "inherited", lsn: currentLsn(database()), scopeIds: [] }]);
@@ -67,8 +69,8 @@ it("the owner receives a Chief's delegated reply after moving a sub-bot to anoth
   const release = () => releaseAskReply({ requestId: "owner-ask", origin: { threadId: worker.threadId, messageIds: [message.id] } },
     worker.id, chief.threadId, { fromBotId: chief.id }, false, new WorkerText(SECRET), deps);
   expect(release()).toMatchObject({ ok: true, withheld: false });
-  // an audience change moves the policy revision; adding a bot withdraws nothing and would not
-  store.patchBot(subBot.id, { section: "Moved team" });
+  // Rule 4 still treats a non-DM room section change as an audience change (ebae49a9df narrowed bot moves).
+  store.patchGroup(room.id, { section: "Moved team" });
   const page = { threadId: worker.threadId, lines: [{ messageId: message.id, author: "generated" as const }] };
   expect(denyLookup(database(), page, { audience: { owner: true, scopeIds: [] } }).get(message.id))
     .toEqual({ state: "withheld", reason: "watermark" });
@@ -77,7 +79,10 @@ it("the owner receives a Chief's delegated reply after moving a sub-bot to anoth
   if (result.ok) expect(outboundWords(result.text)).toBe(SECRET);
 });
 
-it.each(["forget", "delete"] as const)("a %s of the delegated reply's source still withholds it from the owner", cause => {
+// S1 / D1 (DESIGN-REVOKE-SIMPLE-1026 :31-32, DESIGN-REVOKEREACH-1026 :211-213, MAIN-RULING :21374 (3)): the delegated reply sits in the
+// worker's chat and carried in a line of the chief's chat; a forget or delete of that line is not chased for the OWNER reader, so the reply
+// stays shown to the owner. Forgetting the reply's own line still withholds it (P1).
+it.each(["forget", "delete"] as const)("a %s of the delegated reply's source leaves it shown to the owner; forgetting the reply withholds it", cause => {
   const { store, chief, worker, deps } = world();
   const source = store.appendMessage(chief.threadId, { role: "user", kind: "text", text: SECRET });
   const turn = openTurnLineage(database(), { threadId: worker.threadId, turnId: "delegated" });
@@ -89,6 +94,10 @@ it.each(["forget", "delete"] as const)("a %s of the delegated reply's source sti
   expect(release()).toMatchObject({ ok: true, withheld: false });
   commitRevoke(database(), { kind: "line", threadId: chief.threadId, messageIds: [source.id], cause });
   expect(drainRevokeMarker(database()).pending).toBe(false);
+  const shown = release();
+  expect(shown).toMatchObject({ ok: true, withheld: false });
+  if (shown.ok) expect(outboundWords(shown.text)).toBe(SECRET);
+  commitRevoke(database(), { kind: "line", threadId: worker.threadId, messageIds: [message.id], cause: "forget" });
   const result = release();
   expect(result).toMatchObject({ ok: true, withheld: true });
   if (result.ok) expect(outboundWords(result.text)).toBe("[withheld]");
@@ -197,6 +206,51 @@ it("the direct-turn initializer flags a linked person's nested turn and preserve
   }
   // F3 (6ef059ff6): the coordination argument is now the request tree's (requestCoordination falls back to opts?.coordination); the two audience arguments are unchanged
   // APPROVE-ALL (1.0.17): a trailing ownerTyped flag follows the two audience arguments; they are unchanged
-  expect(source).toContain("beginInternalTurn(bot.id, threadId, dispatchClaimId, commsDepth, skillAuthoring, eventId, requestCoordination, memoryNotOwner, directOwnerAudience, ownerTyped)");
-  expect(source).toContain("beginInternalTurn(bot.id, threadId, internalGeneration, hop, skillAuthoring, undefined, undefined, !roomOwnerAudience, roomOwnerAudience)");
+  expect(source.includes("beginInternalTurn(dispatchProvenance, bot.id, threadId, dispatchClaimId, commsDepth, skillAuthoring, eventId, requestCoordination, memoryNotOwner, directOwnerAudience, ownerTyped)")).toBe(true);
+  // Projects: a project hand-off keeps its request's depth (roomCommsDepth, 7a1f33fafc8) and a paired Telegram project run passes its channel check
+  // (6bae5116ac9) after ownerTyped; the two audience arguments are unchanged
+  expect(source.includes("beginInternalTurn(roomProvenance, bot.id, threadId, internalGeneration, roomCommsDepth, skillAuthoring, undefined, undefined, !roomOwnerAudience, roomOwnerAudience, false,")).toBe(true);
 });
+
+it("keeps the production turn claim scoped to the sender on direct and room routes", async () => {
+  const fixture = await launchVerificationServer(process.env, undefined, { separateHome: true, instrumentationSource: `
+    import { registerHooks } from 'node:module';
+    import { join } from 'node:path';
+    const trace = join(process.env.MURAGE_DATA_DIR, 'audience-fixture.jsonl');
+    registerHooks({load(url, context, next) {
+      const result = next(url, context);
+      if (!url.endsWith('/server/index.ts')) return result;
+      const mark = 'ownerTyped = false, channelCurrent?: () => boolean): void {'; // Projects 6bae5116ac9 added channelCurrent
+      if (!String(result.source).includes(mark)) throw new Error('beginInternalTurn fixture anchor changed');
+      const source = String(result.source).replace(mark, mark + 'appendAudience('+JSON.stringify(trace)+', JSON.stringify([threadId,notOwnerAudience,ownerAudience])+String.fromCharCode(10));');
+      return {...result,source:"import { appendFileSync as appendAudience } from 'node:fs';\\n"+source};
+    }});
+  ` });
+  try {
+    const proof = await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string };
+    const desktop = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
+    const door = { "x-murage-door-token": process.env.MURAGE_TEST_DOOR_TOKEN! };
+    const post = (path: string, body: unknown, headers: Record<string, string> = desktop) => fetch(`${fixture.info.url}${path}`, {
+      method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(body),
+    });
+    const trace = join(fixture.info.dataDir, "audience-fixture.jsonl");
+    for (const kind of ["direct", "room"] as const) for (const owner of [true, false]) {
+      const made = await post("/api/bots", { name: `${kind} audience fixture` });
+      expect(made.status).toBe(201);
+      const { bot } = await made.json() as { bot: { id: string; threadId: string } };
+      let threadId = bot.threadId, path = `/api/bots/${bot.id}/messages`;
+      if (kind === "room") {
+        const madeRoom = await post("/api/groups", { name: "Audience fixture", memberIds: [bot.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } } });
+        expect(madeRoom.status).toBe(201);
+        const { group } = await madeRoom.json() as { group: { id: string; threadId: string } };
+        threadId = group.threadId;
+        path = `/api/groups/${group.id}/messages`;
+      }
+      expect((await post(path, { threadId, text: "Run the audience fixture." }, owner ? desktop : door)).status).toBe(202);
+      await expect.poll(() => {
+        try { return readFileSync(trace, "utf8").trim().split("\n").map(line => JSON.parse(line) as unknown[]).find(row => row[0] === threadId); }
+        catch { return undefined; }
+      }, { timeout: 15_000 }).toEqual([threadId, !owner, owner]);
+    }
+  } finally { await fixture.close(); }
+}, 90_000);

@@ -20,6 +20,13 @@ const FIXED: Record<string, Company> = {
   museCode: co("meta", "Meta"),
   // Copilot CLI runs on the owner's own GitHub sign-in and plan: GitHub receives the data whatever model it picks.
   copilotAgent: co("github", "GitHub"),
+  // Command Code sends every turn to its own service (api.commandcode.ai), billed to the `cmd login` account.
+  commandCodeAgent: co("commandcode", "Command Code"),
+  // Kiro is AWS's: it signs in with AWS Builder ID or IAM Identity Center, and Kiro's service receives the data.
+  kiroAgent: co("aws", "Amazon Web Services"),
+  // Devin is Cognition's (cognition.ai ACP metadata, WINDSURF_API_KEY): Devin's service receives the data.
+  devinAgent: co("cognition", "Cognition"),
+  // OMP is not here: it sends to the providers the person configured in it (omp.ts), so it is a router.
 };
 
 /** Model id prefix -> the model's maker. */

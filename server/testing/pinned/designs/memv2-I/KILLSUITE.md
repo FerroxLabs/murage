@@ -16,7 +16,7 @@ Prove that an interruption at each migration write or fence preserves the owner'
 
 Binding inputs are MEMORY-V2-DESIGN sections 2, 3.4–3.5, 4.2–4.3, 4.5, 4.7, 4.10, 5, 7 and lane I in 8, plus board 2917 and 2931. Section 5 supplies the M2 drain (marks, jobs, windows, phases and cursors), M3 range/floor/newest, M4 term delete, M5 retention/optional payload write, and M6 expiry/orphan/marker work. Section 3.5 supplies all runner markers. Section 2 supplies the authority and derived stores and the release, shown-probe and window fences. M0/M1 and M7 get explicit boundary/companion rows because they are part of the upgrade sequence. The required 50-seed gate covers M2–M6.
 
-Source positions in the write tables refer to `9f2f7188ce`, the r6 review tree, except where marked. The r5 and r6 changes are test-side deltas over `f8679932d4`. The production judge references include MAIN's picked C `c8beb80561`, F `b84f2473a3`, H `5c33ff89ff` and FORGET-ATOMIC `7719c5235b` and lane J's suite manifest `a76e3d4c6f`. Run the matrix on the actual combined product pins. The write inventory refresh is part of that build, with a line move rebased by source identity and every genuinely added site reviewed. I's design branch can carry this note independently of those code refs.
+Unpinned source positions name the live writer or fence. The retired view writers remain at their original r6 source positions on `9f2f7188ce` (approach reviewed in MAIN board :18105). Their successors are the open-time schema purge and the M3/M4 completion markers (MAIN :12387 and :12399). The session cleanup rider still runs through `session-upkeep.ts` and H-entry stays open. The r5 and r6 changes are test-side deltas over `f8679932d4`. The production judge references include MAIN's picked C `c8beb80561`, F `b84f2473a3`, H `5c33ff89ff` and FORGET-ATOMIC `7719c5235b` and lane J's suite manifest `a76e3d4c6f`. Run the matrix on the actual combined product pins. The write inventory refresh is part of that build, with a line move rebased by source identity and every genuinely added site reviewed. I's design branch can carry this note independently of those code refs.
 
 ### Mechanical inventory
 
@@ -48,213 +48,213 @@ Paths are under `server/memory/` unless a path starts with `server/`. A source c
 
 | ID | Source | Cut and durable state | Distinguished invariant | Targeted RED mutant |
 | --- | --- | --- | --- | --- |
-| O01 | `server/database.ts:299` | F writable reopen before TEMP install | No persistent schema or epoch change. Reopened file has the real bus. | Skip writable installation on reopen. |
+| O01 | `server/database.ts:314` | F writable reopen before TEMP install | No persistent schema or epoch change. Reopened file has the real bus. | Skip writable installation on reopen. |
 | O02 | `wake.ts:540` | F before open-time probes | Persisted unfinished M2, journal and M5 work wakes even when the prior callback was lost. | Skip the probe for the seeded topic. |
 | O03 | `wake.ts:539` | F between install hook and fanout | Migration resumes on the new generation. | Reuse installed state from the previous handle. |
-| O04 | `server/index.ts:41182` | F after listen, before first migration wake | Real bootstrap registers and schedules pending migration. | Delete the after-listen runner start. |
-| O05 | `server/index.ts:41240` | F before real revoke runner starts | Standing jobs wake and drain under C's paced writer. | Suppress the startup C wake. |
-| O06 | `migration-v2.ts:227` | F real deadline dispatch just before the slice | Runner reaches the expected first eligible task in order. | Route the wake around the slice. |
-| O07 | `migration-v2.ts:249` | F at reopen registration | Dropping a pending wake in the dead process still resumes. | Omit the reopen re-raise. |
-| O08 | `migration-v2.ts:124` | T before no-progress exit, same cursor on held M2 or M3 | I5 real ROLLBACK and zero COMMIT in the stalled batch. | Return normally instead of throwing NO_PROGRESS. |
-| O09 | `migration-v2.ts:231` | F after stalled ROLLBACK | Bounded retry wakes again when the hold clears and a stall has no commit receipt. | Mark a stalled batch as successful and cancel the retry. |
-| O10 | `migration-v2.ts:150` | F before task admission | M2 precedes M3/M4 and M5 waits while an owner turn is live. | Advance the next task past a standing revoke or admit M5 on a live turn. |
-| O11 | `migration-v2.ts:170` | F after reading M6 completion | A real current-build marker and actual cleanup prove M6 finished. | Treat an absent or obsolete marker as completion. |
-| I2-begin | `server/database.ts:605` | F at outer BEGIN of M2 | An unentered batch leaves work and cursor unchanged and gets retried. | Swallow the cancelled M2 batch and suppress its next wake. |
-| I2-work | `migration-v2.ts:119` | T after M2 step returns, before marker | No durable work without matching progress. I2 is C's read-only probe. | Skip the M2 step and advance its marker. |
-| I2-cursor | `migration-v2.ts:94` | T at M2 marker upsert | Work, cursor, and done bit roll back together, and system marker leaves authority epoch unchanged. | Persist the M2 cursor before committing its work. |
-| I2-precommit | `server/database.ts:620` | T immediately before M2 COMMIT | The prior progress and exact affected rows survive. | Move the M2 work into a preceding autocommit. |
-| I2-commit | `server/database.ts:620` | C after a witnessed M2 outer COMMIT | Matching task effects and progress survive together in a fresh process. | Restore the old M2 cursor after committed work. |
-| I2-rollback | `server/database.ts:621` | F after actual M2 ROLLBACK | Prior state, no reported commit, next run redoes the interrupted work. | Publish M2 progress from the rollback path. |
-| I2-publish | `server/database.ts:620` | F at M2 transaction-scope notification after COMMIT | A lost wake is recovered by open probes and committed cursor. | Drop recovery discovery for the committed M2 boundary. |
-| I2-reopen | `server/database.ts:299` | F on restart from a committed M2 boundary | New handle starts from exactly the committed resume point. | Use the pre-batch M2 cursor on the new handle. |
-| I3-begin | `server/database.ts:605` | F at outer BEGIN of M3 | An unentered batch leaves work and cursor unchanged and gets retried. | Swallow the cancelled M3 batch and suppress its next wake. |
-| I3-work | `migration-v2.ts:119` | T after M3 step returns, before marker | No durable work without matching progress. I2 is C's read-only probe. | Skip the M3 step and advance its marker. |
-| I3-cursor | `migration-v2.ts:94` | T at M3 marker upsert | Work, cursor, and done bit roll back together, and system marker leaves authority epoch unchanged. | Persist the M3 cursor before committing its work. |
-| I3-precommit | `server/database.ts:620` | T immediately before M3 COMMIT | The prior progress and exact affected rows survive. | Move the M3 work into a preceding autocommit. |
-| I3-commit | `server/database.ts:620` | C after a witnessed M3 outer COMMIT | Matching task effects and progress survive together in a fresh process. | Restore the old M3 cursor after committed work. |
-| I3-rollback | `server/database.ts:621` | F after actual M3 ROLLBACK | Prior state, no reported commit, next run redoes the interrupted work. | Publish M3 progress from the rollback path. |
-| I3-publish | `server/database.ts:620` | F at M3 transaction-scope notification after COMMIT | A lost wake is recovered by open probes and committed cursor. | Drop recovery discovery for the committed M3 boundary. |
-| I3-reopen | `server/database.ts:299` | F on restart from a committed M3 boundary | New handle starts from exactly the committed resume point. | Use the pre-batch M3 cursor on the new handle. |
-| I4-begin | `server/database.ts:605` | F at outer BEGIN of M4 | An unentered batch leaves work and cursor unchanged and gets retried. | Swallow the cancelled M4 batch and suppress its next wake. |
-| I4-work | `migration-v2.ts:119` | T after M4 step returns, before marker | No durable work without matching progress. I2 is C's read-only probe. | Skip the M4 step and advance its marker. |
-| I4-cursor | `migration-v2.ts:94` | T at M4 marker upsert | Work, cursor, and done bit roll back together, and system marker leaves authority epoch unchanged. | Persist the M4 cursor before committing its work. |
-| I4-precommit | `server/database.ts:620` | T immediately before M4 COMMIT | The prior progress and exact affected rows survive. | Move the M4 work into a preceding autocommit. |
-| I4-commit | `server/database.ts:620` | C after a witnessed M4 outer COMMIT | Matching task effects and progress survive together in a fresh process. | Restore the old M4 cursor after committed work. |
-| I4-rollback | `server/database.ts:621` | F after actual M4 ROLLBACK | Prior state, no reported commit, next run redoes the interrupted work. | Publish M4 progress from the rollback path. |
-| I4-publish | `server/database.ts:620` | F at M4 transaction-scope notification after COMMIT | A lost wake is recovered by open probes and committed cursor. | Drop recovery discovery for the committed M4 boundary. |
-| I4-reopen | `server/database.ts:299` | F on restart from a committed M4 boundary | New handle starts from exactly the committed resume point. | Use the pre-batch M4 cursor on the new handle. |
-| I5-begin | `server/database.ts:605` | F at outer BEGIN of M5 | An unentered batch leaves work and cursor unchanged and gets retried. | Swallow the cancelled M5 batch and suppress its next wake. |
-| I5-work | `migration-v2.ts:119` | T after M5 step returns, before marker | No durable work without matching progress. I2 is C's read-only probe. | Skip the M5 step and advance its marker. |
-| I5-cursor | `migration-v2.ts:94` | T at M5 marker upsert | Work, cursor, and done bit roll back together, and system marker leaves authority epoch unchanged. | Persist the M5 cursor before committing its work. |
-| I5-precommit | `server/database.ts:620` | T immediately before M5 COMMIT | The prior progress and exact affected rows survive. | Move the M5 work into a preceding autocommit. |
-| I5-commit | `server/database.ts:620` | C after a witnessed M5 outer COMMIT | Matching task effects and progress survive together in a fresh process. | Restore the old M5 cursor after committed work. |
-| I5-rollback | `server/database.ts:621` | F after actual M5 ROLLBACK | Prior state, no reported commit, next run redoes the interrupted work. | Publish M5 progress from the rollback path. |
-| I5-publish | `server/database.ts:620` | F at M5 transaction-scope notification after COMMIT | A lost wake is recovered by open probes and committed cursor. | Drop recovery discovery for the committed M5 boundary. |
-| I5-reopen | `server/database.ts:299` | F on restart from a committed M5 boundary | New handle starts from exactly the committed resume point. | Use the pre-batch M5 cursor on the new handle. |
-| I2-poll | `memory-revocation.ts:1477` | F queue fence before reporting M2 done | Open marker or bookkeeping work blocks M3 immediately. | Report drained while the fixture still has a flow or bookkeeping job. |
+| O04 | `server/index.ts:45987` | F after listen, before first migration wake | Real bootstrap registers and schedules pending migration. | Delete the after-listen runner start. |
+| O05 | `server/index.ts:46049` | F before real revoke runner starts | Standing jobs wake and drain under C's paced writer. | Suppress the startup C wake. |
+| O06 | `migration-v2.ts:229` | F real deadline dispatch just before the slice | Runner reaches the expected first eligible task in order. | Route the wake around the slice. |
+| O07 | `migration-v2.ts:251` | F at reopen registration | Dropping a pending wake in the dead process still resumes. | Omit the reopen re-raise. |
+| O08 | `migration-v2.ts:126` | T before no-progress exit, same cursor on held M2 or M3 | I5 real ROLLBACK and zero COMMIT in the stalled batch. | Return normally instead of throwing NO_PROGRESS. |
+| O09 | `migration-v2.ts:233` | F after stalled ROLLBACK | Bounded retry wakes again when the hold clears and a stall has no commit receipt. | Mark a stalled batch as successful and cancel the retry. |
+| O10 | `migration-v2.ts:152` | F before task admission | M2 precedes M3/M4 and M5 waits while an owner turn is live. | Advance the next task past a standing revoke or admit M5 on a live turn. |
+| O11 | `migration-v2.ts:172` | F after reading M6 completion | A real current-build marker and actual cleanup prove M6 finished. | Treat an absent or obsolete marker as completion. |
+| I2-begin | `server/database.ts:704` | F at outer BEGIN of M2 | An unentered batch leaves work and cursor unchanged and gets retried. | Swallow the cancelled M2 batch and suppress its next wake. |
+| I2-work | `migration-v2.ts:121` | T after M2 step returns, before marker | No durable work without matching progress. I2 is C's read-only probe. | Skip the M2 step and advance its marker. |
+| I2-cursor | `migration-v2.ts:96` | T at M2 marker upsert | Work, cursor, and done bit roll back together, and system marker leaves authority epoch unchanged. | Persist the M2 cursor before committing its work. |
+| I2-precommit | `server/database.ts:719` | T immediately before M2 COMMIT | The prior progress and exact affected rows survive. | Move the M2 work into a preceding autocommit. |
+| I2-commit | `server/database.ts:719` | C after a witnessed M2 outer COMMIT | Matching task effects and progress survive together in a fresh process. | Restore the old M2 cursor after committed work. |
+| I2-rollback | `server/database.ts:720` | F after actual M2 ROLLBACK | Prior state, no reported commit, next run redoes the interrupted work. | Publish M2 progress from the rollback path. |
+| I2-publish | `server/database.ts:719` | F at M2 transaction-scope notification after COMMIT | A lost wake is recovered by open probes and committed cursor. | Drop recovery discovery for the committed M2 boundary. |
+| I2-reopen | `server/database.ts:314` | F on restart from a committed M2 boundary | New handle starts from exactly the committed resume point. | Use the pre-batch M2 cursor on the new handle. |
+| I3-begin | `server/database.ts:704` | F at outer BEGIN of M3 | An unentered batch leaves work and cursor unchanged and gets retried. | Swallow the cancelled M3 batch and suppress its next wake. |
+| I3-work | `migration-v2.ts:121` | T after M3 step returns, before marker | No durable work without matching progress. I2 is C's read-only probe. | Skip the M3 step and advance its marker. |
+| I3-cursor | `migration-v2.ts:96` | T at M3 marker upsert | Work, cursor, and done bit roll back together, and system marker leaves authority epoch unchanged. | Persist the M3 cursor before committing its work. |
+| I3-precommit | `server/database.ts:719` | T immediately before M3 COMMIT | The prior progress and exact affected rows survive. | Move the M3 work into a preceding autocommit. |
+| I3-commit | `server/database.ts:719` | C after a witnessed M3 outer COMMIT | Matching task effects and progress survive together in a fresh process. | Restore the old M3 cursor after committed work. |
+| I3-rollback | `server/database.ts:720` | F after actual M3 ROLLBACK | Prior state, no reported commit, next run redoes the interrupted work. | Publish M3 progress from the rollback path. |
+| I3-publish | `server/database.ts:719` | F at M3 transaction-scope notification after COMMIT | A lost wake is recovered by open probes and committed cursor. | Drop recovery discovery for the committed M3 boundary. |
+| I3-reopen | `server/database.ts:314` | F on restart from a committed M3 boundary | New handle starts from exactly the committed resume point. | Use the pre-batch M3 cursor on the new handle. |
+| I4-begin | `server/database.ts:704` | F at outer BEGIN of M4 | An unentered batch leaves work and cursor unchanged and gets retried. | Swallow the cancelled M4 batch and suppress its next wake. |
+| I4-work | `migration-v2.ts:121` | T after M4 step returns, before marker | No durable work without matching progress. I2 is C's read-only probe. | Skip the M4 step and advance its marker. |
+| I4-cursor | `migration-v2.ts:96` | T at M4 marker upsert | Work, cursor, and done bit roll back together, and system marker leaves authority epoch unchanged. | Persist the M4 cursor before committing its work. |
+| I4-precommit | `server/database.ts:719` | T immediately before M4 COMMIT | The prior progress and exact affected rows survive. | Move the M4 work into a preceding autocommit. |
+| I4-commit | `server/database.ts:719` | C after a witnessed M4 outer COMMIT | Matching task effects and progress survive together in a fresh process. | Restore the old M4 cursor after committed work. |
+| I4-rollback | `server/database.ts:720` | F after actual M4 ROLLBACK | Prior state, no reported commit, next run redoes the interrupted work. | Publish M4 progress from the rollback path. |
+| I4-publish | `server/database.ts:719` | F at M4 transaction-scope notification after COMMIT | A lost wake is recovered by open probes and committed cursor. | Drop recovery discovery for the committed M4 boundary. |
+| I4-reopen | `server/database.ts:314` | F on restart from a committed M4 boundary | New handle starts from exactly the committed resume point. | Use the pre-batch M4 cursor on the new handle. |
+| I5-begin | `server/database.ts:704` | F at outer BEGIN of M5 | An unentered batch leaves work and cursor unchanged and gets retried. | Swallow the cancelled M5 batch and suppress its next wake. |
+| I5-work | `migration-v2.ts:121` | T after M5 step returns, before marker | No durable work without matching progress. I2 is C's read-only probe. | Skip the M5 step and advance its marker. |
+| I5-cursor | `migration-v2.ts:96` | T at M5 marker upsert | Work, cursor, and done bit roll back together, and system marker leaves authority epoch unchanged. | Persist the M5 cursor before committing its work. |
+| I5-precommit | `server/database.ts:719` | T immediately before M5 COMMIT | The prior progress and exact affected rows survive. | Move the M5 work into a preceding autocommit. |
+| I5-commit | `server/database.ts:719` | C after a witnessed M5 outer COMMIT | Matching task effects and progress survive together in a fresh process. | Restore the old M5 cursor after committed work. |
+| I5-rollback | `server/database.ts:720` | F after actual M5 ROLLBACK | Prior state, no reported commit, next run redoes the interrupted work. | Publish M5 progress from the rollback path. |
+| I5-publish | `server/database.ts:719` | F at M5 transaction-scope notification after COMMIT | A lost wake is recovered by open probes and committed cursor. | Drop recovery discovery for the committed M5 boundary. |
+| I5-reopen | `server/database.ts:314` | F on restart from a committed M5 boundary | New handle starts from exactly the committed resume point. | Use the pre-batch M5 cursor on the new handle. |
+| I2-poll | `memory-revocation.ts:2064` | F queue fence before reporting M2 done | Open marker or bookkeeping work blocks M3 immediately. | Report drained while the fixture still has a flow or bookkeeping job. |
 
 ### M2 actual revoke drain, flow, transaction boundaries and proof
 
 | ID | Source | Cut and durable state | Distinguished invariant | Targeted RED mutant |
 | --- | --- | --- | --- | --- |
-| C-entry | `memory-revocation.ts:1467` | F at the real revoke commit subscriber | A committed pending job is picked up after reopen. | Disconnect the subscriber for the selected wake. |
-| C-pick | `memory-revocation.ts:1080` | F after wake and before writer work | Standing closing rows become real counted work. | Suppress runner work after a valid admission. |
-| C-begin | `memory-revocation.ts:1126` | F before the background begin | A busy or killed attempt preserves the entire queue and resumes. | Treat failed begin as a drained queue. |
-| C-rollback | `memory-revocation.ts:1166` | F after observed ROLLBACK, no COMMIT | Old queue, phase, marks, holds and cursors are exact. | Suppress rollback invalidation and reuse a verdict obtained in the batch. |
-| C-publish | `memory-revocation.ts:1165` | F after commit, before publishing queue progress | Restart finds durable remaining work without the old publisher. | Advance queue-empty publication on rollback. |
-| C-reopen | `memory-revocation.ts:1212` | F after C commit, fresh process and handle | Real start/wake resumes exactly the durable phase and cursor. | Seed the new process with a stale empty-queue memo. |
-| C-send-begin | `memory-revocation.ts:1326` | F before send drain's own BEGIN | An owner send sees the outstanding hold and resumes via the proper path. | Skip a needed drain on the matching send. |
-| C-send-rollback | `memory-revocation.ts:1335` | F after rolling back the bounded drain | No advanced cursor or stale pending verdict. | Reuse a verdict computed in the aborted send drain. |
-| C-wait-recheck | `memory-revocation.ts:1293` | F inside writer after waiter selection | A key moved back to mark or having a new frontier remains pending. | Use the pre-lock key list without READY_REVOKE. |
-| C-precommit | `memory-revocation.ts:1161` | T real tick after marker/legacy work, before COMMIT | Whole transaction rolls back and C restarts its actual work. | Commit the phase save ahead of the required mark. |
-| C-commit | `memory-revocation.ts:1161` | C real tick after COMMIT | Commit receipt contains non-empty effect and its cursor. Outstanding work continues. | Persist the cursor after losing the selected work. |
-| C-send-commit | `memory-revocation.ts:1332` | C bounded sender drain commit | Chunk's marks/cursor survive, no unauthorized release follows. | Report completion with marks that were lost. |
-| C-wait-begin | `memory-revocation.ts:1288` | F before the waited-close writer lock | A changed target is reselected under the lock. | Delete on the stale selection after a foreign writer changes phase. |
-| C-wait-thread | `memory-revocation.ts:1294` | T waited-close thread delete | Only the exact eligible thread tuple of its revoke closes. | Remove the revoke id qualifier. |
-| C-wait-scope | `memory-revocation.ts:1294` | T waited-close scope delete | Only the exact eligible scope tuple closes. | Drop the proof predicate for scope deletes. |
-| C-wait-gen | `memory-revocation.ts:1295` | T waited close invalidation | Next retained release sees the new window set. | Suppress invalidation after a real close. |
-| C-wait-commit | `memory-revocation.ts:1296` | C waited close commit | No unrelated tuple closes and completed tuple stays closed. | Commit closure without its matching proof. |
-| C-wait-rollback | `memory-revocation.ts:1298` | F a failed waiter write rolls back | All original tuples and protected turn verdicts survive. | Publish progress on a waiter rollback. |
-| C-gen | `revoke-marker.ts:132` | T before or after generation bump | A changed mark/hold invalidates warmed release and window reads. | Skip invalidation on the changed batch. |
-| C-frontier-one | `revoke-marker.ts:186` | T one frontier enqueue | One required descendant is reached on resume. | Drop the selected node but advance its parent. |
-| C-frontier-page | `revoke-marker.ts:192` | T each node in batched enqueue | Every queued child is walked under its own job. | Drop the last qualifying child from the enqueue. |
-| C-flow-push | `revoke-marker.ts:198` | T flow frontier put | Flow proof includes this downstream key. | Advance flow without putting the key. |
-| C-hold-thread | `revoke-marker.ts:214` | T pending thread insertion | Dependent thread stays checking under the correct revoke id. | Omit just the thread hold. |
-| C-hold-scope | `revoke-marker.ts:214` | T pending scope insertion | Dependent object is withheld until its own scope hold closes. | Omit just the scope hold. |
-| C-mark-range | `revoke-marker.ts:244` | T range mark put | Content/audience bounds of the real line read remain exact. | Clip the selected range too early. |
-| C-range-merge-delete | `revoke-marker.ts:252` | T covered range delete | No committed gap in the coalesced mark set. | Commit the delete before replacing the ranges. |
-| C-range-merge-put | `revoke-marker.ts:253` | T replacement range write | No interval is lost and later turn outside cap reads. | Narrow the replacement endpoint. |
-| C-mark-line | `revoke-marker.ts:257` | T point mark put | Exact marked line withheld from the relevant release. | Skip a single marked point. |
-| C-mark-object | `revoke-marker.ts:260` | T record/source mark put | Exact retained ref and live readable result deny the target. | Use the wrong version for this mark. |
-| C-mark-session | `revoke-marker.ts:263` | T session mark put | Only the relevant session is withheld. | Skip just the kept session mark. |
-| C-visited-key | `revoke-marker.ts:269` | T node visit dedup put | A visit certificate exists only for work reached. | Pre-mark an unworked node visited. |
-| C-book-hold-put | `revoke-marker.ts:277` | T bookkeeping hold insertion | The marker waits while its own deletion job can still reach anything shown. | Drop its bookkeeping hold. |
-| C-book-hold-drop | `revoke-marker.ts:281` | T bookkeeping hold removal | Only the finished job's hold is released. | Release a second still-live job's hold. |
-| C-reopen-done | `revoke-marker.ts:291` | T late receipt enqueued on a done job | Late shown dependency makes that job active again. | Keep the job done after enqueue. |
-| C-reopen-tidy | `revoke-marker.ts:292` | T late receipt restarts hold/tidy as mark | Window proof remains tied to all current frontier rows. | Keep the job tidy with new receipt work. |
-| C-pop-flow | `revoke-marker.ts:333` | T flow head delete | Every committed pop has written the required flow edges and holds. | Pop before putting a descendant hold. |
-| C-delete-proof | `revoke-marker.ts:376` | T deletion-done proof row | Done cert agrees with completed forget closure. | Write it while proof of one target is missing. |
-| C-cover-put | `revoke-marker.ts:420` | T cover certificate put | Any shared coverage covers the exact key/range and owning job. | Reuse a cover outside its valid scope. |
-| C-range-progress | `revoke-marker.ts:582` | T first reached-range cursor write | Expansion resumes from the exact covered prefix. | Advance over an uncovered range. |
-| C-range-fallback | `revoke-marker.ts:619` | T unindexed range's reached row | Fallback preserves affected points. | Promote point progress to the whole range. |
-| C-range-page | `revoke-marker.ts:651` | T paged reached-range upsert | Last completed row and next row agree with exact marks. | Advance one row past actual work. |
-| C-frontier-covered | `revoke-marker.ts:838` | T covered frontier pop | A validated covering job supplies the omitted proof. | Pop on another job's stale cover. |
-| C-frontier-done | `revoke-marker.ts:852` | T completed node pop | The node and child work cannot be silently lost. | Pop after a partial node. |
-| C-tidy-reached | `revoke-marker.ts:866` | T purge visited rows for one tidy revoke | Only completed proof scratch rows disappear. | Purge scratch for the wrong revoke. |
-| C-tidy-thread | `revoke-marker.ts:871` | T tidy calls deletePage for thread tuples | Tidy uses its own completed walk to release only its own holds. | Drop the revoke id scope from the delete. |
-| C-tidy-scope | `revoke-marker.ts:872` | T tidy calls deletePage for scope tuples | Scope hold lasts until its own proof, including overlap. | Allow a scope close with a nonempty frontier. |
-| C-undo-frontier | `revoke-marker.ts:880` | T previously authorized undo's frontier page | Unrelated forget and active revoke remain effective. | Erase another revoke's frontier. |
-| C-undo-reached | `revoke-marker.ts:882` | T previously authorized undo's visited page | Reclaim only the authorized prior undo's proof scratch. | Delete currently visited nodes for another id. |
-| C-prune-full | `revoke-marker.ts:895` | T legacy unlimited branch prune | Only terminal rows below max id may go. V2 background must take the bounded branch where required. | Select an active row; credit bounded policy separately. |
-| C-prune-page | `revoke-marker.ts:899` | T budgeted finished prune | One page, preserves live revokes and newest id. | Drop the terminal filter or prune the max id. |
-| C-phase-save | `revoke-marker.ts:913` | T phase/cursor/state save | Restart resumes after the last completed prefix; started_lsn is fixed outside activation. | Jump to tidy after a partial mark batch. |
-| C-narrow-thread | `revoke-marker.ts:924` | T flow closes wildcard thread hold | Specific holds and proof already exist, otherwise wildcard stays. | Delete wildcard before its thread replacements. |
-| C-narrow-scope | `revoke-marker.ts:925` | T flow closes wildcard scope hold | Relevant scope remains checking through flow. | Delete wildcard without the scope replacement. |
-| C-prune-folded | `revoke-marker.ts:961` | T cleanup for an already folded cohort | Delete only the folded members of this owning job. | Drop ownership filter and delete other cohort member. |
-| C-cover-clean | `revoke-marker.ts:969` | T terminal cover cleanup page | No active job loses proof and exact deny rows survive. | Clean cover while the relevant job still needs it. |
-| C-walker-clean | `revoke-marker.ts:972` | T terminal walker cleanup | A live walk resumes or reconstructs its cursor. | Clear the active cohort's walker row. |
-| C-cert-work | `revoke-marker.ts:1088` | T lineage certificate progress write | Certified work count matches the applied rows and cannot conceal missing work. | Credit work that the selected mark never did. |
-| C-walker-put | `revoke-marker.ts:1214` | T persist selected walker | Resume the matching eligible walk. | Store a stale revoke id for this key. |
-| C-walker-drop | `revoke-marker.ts:1215` | T drop no-longer-eligible walker | Another active walk remains discoverable. | Drop a valid walker before its proof. |
-| C-undo-line | `revoke-marker.ts:881` | T deletePage for memory_deny_line with an already authorized Undo | Only that undo's rows are removed and the forgotten record stays refused. | Expand the deletion of memory_deny_line to a second revoke. |
-| C-undo-range | `revoke-marker.ts:881` | T deletePage for memory_deny_range with an already authorized Undo | Only that undo's rows are removed and the forgotten record stays refused. | Expand the deletion of memory_deny_range to a second revoke. |
-| C-undo-session | `revoke-marker.ts:881` | T deletePage for memory_deny_session with an already authorized Undo | Only that undo's rows are removed and the forgotten record stays refused. | Expand the deletion of memory_deny_session to a second revoke. |
-| C-undo-memory | `revoke-marker.ts:881` | T deletePage for memory_deny_memory with an already authorized Undo | Only that undo's rows are removed and the forgotten record stays refused. | Expand the deletion of memory_deny_memory to a second revoke. |
-| C-undo-pending-thread | `revoke-marker.ts:881` | T deletePage for memory_deny_pending with an already authorized Undo | Only that undo's rows are removed and the forgotten record stays refused. | Expand the deletion of memory_deny_pending to a second revoke. |
-| C-undo-pending-scope | `revoke-marker.ts:881` | T deletePage for memory_deny_pending_scope with an already authorized Undo | Only that undo's rows are removed and the forgotten record stays refused. | Expand the deletion of memory_deny_pending_scope to a second revoke. |
-| C-flow-fence | `revoke-marker.ts:923` | F at wildcard narrowing guard | Wildcard tuple closes only after a completed, certified flow for that id. | Narrow on a partial or unreadable frontier. |
-| C-tidy-fence | `revoke-marker.ts:868` | F at tidy entry | Exact P4 tuples remain for every job with unfinished descendants. | Let a partial mark job take the tidy path. |
-| C-bg-keepall | `server/index.ts:41217` | T keep-all repair's background bounded marker walk (4096 rows, 250 ms) during upgrade; its own transaction | Drain tables row for row as before the transaction; P4/P5 against the pre-cut baseline. Owner of the production side: lane C (evidence plan Q2). | Commit part of the walk's marks before the kill. |
-| C-bg-upgrade | `upgrade-background.ts:243` | T upgrade background seed's bounded marker walk (512 rows) during upgrade; its own transaction | Drain tables row for row as before the transaction; P4/P5 against the pre-cut baseline. Owner of the production side: lane C (evidence plan Q2). | Commit part of the walk's marks before the kill. |
+| C-entry | `memory-revocation.ts:2054` | F at the real revoke commit subscriber | A committed pending job is picked up after reopen. | Disconnect the subscriber for the selected wake. |
+| C-pick | `memory-revocation.ts:1549` | F after wake and before writer work | Standing closing rows become real counted work. | Suppress runner work after a valid admission. |
+| C-begin | `memory-revocation.ts:1636` | F before the background begin | A busy or killed attempt preserves the entire queue and resumes. | Treat failed begin as a drained queue. |
+| C-rollback | `memory-revocation.ts:1699` | F after observed ROLLBACK, no COMMIT | Old queue, phase, marks, holds and cursors are exact. | Suppress rollback invalidation and reuse a verdict obtained in the batch. |
+| C-publish | `memory-revocation.ts:1694` | F after commit, before publishing queue progress | Restart finds durable remaining work without the old publisher. | Advance queue-empty publication on rollback. |
+| C-reopen | `memory-revocation.ts:1770` | F after C commit, fresh process and handle | Real start/wake resumes exactly the durable phase and cursor. | Seed the new process with a stale empty-queue memo. |
+| C-send-begin | `memory-revocation.ts:2066` | F before send drain's own BEGIN | An owner send sees the outstanding hold and resumes via the proper path. | Skip a needed drain on the matching send. |
+| C-send-rollback | `memory-revocation.ts:2075` | F after rolling back the bounded drain | No advanced cursor or stale pending verdict. | Reuse a verdict computed in the aborted send drain. |
+| C-wait-recheck | `memory-revocation.ts:1879` | F inside writer after waiter selection | A key moved back to mark or having a new frontier remains pending. | Use the pre-lock key list without READY_REVOKE. |
+| C-precommit | `memory-revocation.ts:1689` | T real tick after marker/legacy work, before COMMIT | Whole transaction rolls back and C restarts its actual work. | Commit the phase save ahead of the required mark. |
+| C-commit | `memory-revocation.ts:1689` | C real tick after COMMIT | Commit receipt contains non-empty effect and its cursor. Outstanding work continues. | Persist the cursor after losing the selected work. |
+| C-send-commit | `memory-revocation.ts:2072` | C bounded sender drain commit | Chunk's marks/cursor survive, no unauthorized release follows. | Report completion with marks that were lost. |
+| C-wait-begin | `memory-revocation.ts:1874` | F before the waited-close writer lock | A changed target is reselected under the lock. | Delete on the stale selection after a foreign writer changes phase. |
+| C-wait-thread | `memory-revocation.ts:1880` | T waited-close thread delete | Only the exact eligible thread tuple of its revoke closes. | Remove the revoke id qualifier. |
+| C-wait-scope | `memory-revocation.ts:1880` | T waited-close scope delete | Only the exact eligible scope tuple closes. | Drop the proof predicate for scope deletes. |
+| C-wait-gen | `memory-revocation.ts:1881` | T waited close invalidation | Next retained release sees the new window set. | Suppress invalidation after a real close. |
+| C-wait-commit | `memory-revocation.ts:1882` | C waited close commit | No unrelated tuple closes and completed tuple stays closed. | Commit closure without its matching proof. |
+| C-wait-rollback | `memory-revocation.ts:1884` | F a failed waiter write rolls back | All original tuples and protected turn verdicts survive. | Publish progress on a waiter rollback. |
+| C-gen | `revoke-marker.ts:135` | T before or after generation bump | A changed mark/hold invalidates warmed release and window reads. | Skip invalidation on the changed batch. |
+| C-frontier-one | `revoke-marker.ts:351` | T one frontier enqueue | One required descendant is reached on resume. | Drop the selected node but advance its parent. |
+| C-frontier-page | `revoke-marker.ts:357` | T each node in batched enqueue | Every queued child is walked under its own job. | Drop the last qualifying child from the enqueue. |
+| C-flow-push | `revoke-marker.ts:363` | T flow frontier put | Flow proof includes this downstream key. | Advance flow without putting the key. |
+| C-hold-thread | `revoke-marker.ts:460` | T pending thread insertion | Dependent thread stays checking under the correct revoke id. | Omit just the thread hold. |
+| C-hold-scope | `revoke-marker.ts:431` | T pending scope insertion | Dependent object is withheld until its own scope hold closes. | Omit just the scope hold. |
+| C-mark-range | `revoke-marker.ts:501` | T range mark put | Content/audience bounds of the real line read remain exact. | Clip the selected range too early. |
+| C-range-merge-delete | `revoke-marker.ts:532` | T covered range delete | No committed gap in the coalesced mark set. | Commit the delete before replacing the ranges. |
+| C-range-merge-put | `revoke-marker.ts:534` | T replacement range write | No interval is lost and later turn outside cap reads. | Narrow the replacement endpoint. |
+| C-mark-line | `revoke-marker.ts:538` | T point mark put | Exact marked line withheld from the relevant release. | Skip a single marked point. |
+| C-mark-object | `revoke-marker.ts:541` | T record/source mark put | Exact retained ref and live readable result deny the target. | Use the wrong version for this mark. |
+| C-mark-session | `revoke-marker.ts:544` | T session mark put | Only the relevant session is withheld. | Skip just the kept session mark. |
+| C-visited-key | `revoke-marker.ts:550` | T node visit dedup put | A visit certificate exists only for work reached. | Pre-mark an unworked node visited. |
+| C-book-hold-put | `revoke-marker.ts:580` | T bookkeeping hold insertion | The marker waits while its own deletion job can still reach anything shown. | Drop its bookkeeping hold. |
+| C-book-hold-drop | `revoke-marker.ts:584` | T bookkeeping hold removal | Only the finished job's hold is released. | Release a second still-live job's hold. |
+| C-reopen-done | `revoke-marker.ts:594` | T late receipt enqueued on a done job | Late shown dependency makes that job active again. | Keep the job done after enqueue. |
+| C-reopen-tidy | `revoke-marker.ts:595` | T late receipt restarts hold/tidy as mark | Window proof remains tied to all current frontier rows. | Keep the job tidy with new receipt work. |
+| C-pop-flow | `revoke-marker.ts:636` | T flow head delete | Every committed pop has written the required flow edges and holds. | Pop before putting a descendant hold. |
+| C-delete-proof | `revoke-marker.ts:679` | T deletion-done proof row | Done cert agrees with completed forget closure. | Write it while proof of one target is missing. |
+| C-cover-put | `revoke-marker.ts:723` | T cover certificate put | Any shared coverage covers the exact key/range and owning job. | Reuse a cover outside its valid scope. |
+| C-range-progress | `revoke-marker.ts:948` | T first reached-range cursor write | Expansion resumes from the exact covered prefix. | Advance over an uncovered range. |
+| C-range-fallback | `revoke-marker.ts:994` | T unindexed range's reached row | Fallback preserves affected points. | Promote point progress to the whole range. |
+| C-range-page | `revoke-marker.ts:1026` | T paged reached-range upsert | Last completed row and next row agree with exact marks. | Advance one row past actual work. |
+| C-frontier-covered | `revoke-marker.ts:1214` | T covered frontier pop | A validated covering job supplies the omitted proof. | Pop on another job's stale cover. |
+| C-frontier-done | `revoke-marker.ts:1228` | T completed node pop | The node and child work cannot be silently lost. | Pop after a partial node. |
+| C-tidy-reached | `revoke-marker.ts:1242` | T purge visited rows for one tidy revoke | Only completed proof scratch rows disappear. | Purge scratch for the wrong revoke. |
+| C-tidy-thread | `revoke-marker.ts:1273` | T tidy calls deletePage for thread tuples | Tidy uses its own completed walk to release only its own holds. | Drop the revoke id scope from the delete. |
+| C-tidy-scope | `revoke-marker.ts:1274` | T tidy calls deletePage for scope tuples | Scope hold lasts until its own proof, including overlap. | Allow a scope close with a nonempty frontier. |
+| C-undo-frontier | `revoke-marker.ts:1296` | T previously authorized undo's frontier page | Unrelated forget and active revoke remain effective. | Erase another revoke's frontier. |
+| C-undo-reached | `revoke-marker.ts:1298` | T previously authorized undo's visited page | Reclaim only the authorized prior undo's proof scratch. | Delete currently visited nodes for another id. |
+| C-prune-full | `revoke-marker.ts:1313` | T legacy unlimited branch prune | Only terminal rows below max id may go. V2 background must take the bounded branch where required. | Select an active row; credit bounded policy separately. |
+| C-prune-page | `revoke-marker.ts:1320` | T budgeted finished prune | One page, preserves live revokes and newest id. | Drop the terminal filter or prune the max id. |
+| C-phase-save | `revoke-marker.ts:1334` | T phase/cursor/state save | Restart resumes after the last completed prefix; started_lsn is fixed outside activation. | Jump to tidy after a partial mark batch. |
+| C-narrow-thread | `revoke-marker.ts:1345` | T flow closes wildcard thread hold | Specific holds and proof already exist, otherwise wildcard stays. | Delete wildcard before its thread replacements. |
+| C-narrow-scope | `revoke-marker.ts:1346` | T flow closes wildcard scope hold | Relevant scope remains checking through flow. | Delete wildcard without the scope replacement. |
+| C-prune-folded | `revoke-marker.ts:1398` | T cleanup for an already folded cohort | Delete only the folded members of this owning job. | Drop ownership filter and delete other cohort member. |
+| C-cover-clean | `revoke-marker.ts:1406` | T terminal cover cleanup page | No active job loses proof and exact deny rows survive. | Clean cover while the relevant job still needs it. |
+| C-walker-clean | `revoke-marker.ts:1409` | T terminal walker cleanup | A live walk resumes or reconstructs its cursor. | Clear the active cohort's walker row. |
+| C-cert-work | `revoke-marker.ts:1575` | T lineage certificate progress write | Certified work count matches the applied rows and cannot conceal missing work. | Credit work that the selected mark never did. |
+| C-walker-put | `revoke-marker.ts:1734` | T persist selected walker | Resume the matching eligible walk. | Store a stale revoke id for this key. |
+| C-walker-drop | `revoke-marker.ts:1735` | T drop no-longer-eligible walker | Another active walk remains discoverable. | Drop a valid walker before its proof. |
+| C-undo-line | `revoke-marker.ts:1297` | T deletePage for memory_deny_line with an already authorized Undo | Only that undo's rows are removed and the forgotten record stays refused. | Expand the deletion of memory_deny_line to a second revoke. |
+| C-undo-range | `revoke-marker.ts:1297` | T deletePage for memory_deny_range with an already authorized Undo | Only that undo's rows are removed and the forgotten record stays refused. | Expand the deletion of memory_deny_range to a second revoke. |
+| C-undo-session | `revoke-marker.ts:1297` | T deletePage for memory_deny_session with an already authorized Undo | Only that undo's rows are removed and the forgotten record stays refused. | Expand the deletion of memory_deny_session to a second revoke. |
+| C-undo-memory | `revoke-marker.ts:1297` | T deletePage for memory_deny_memory with an already authorized Undo | Only that undo's rows are removed and the forgotten record stays refused. | Expand the deletion of memory_deny_memory to a second revoke. |
+| C-undo-pending-thread | `revoke-marker.ts:1297` | T deletePage for memory_deny_pending with an already authorized Undo | Only that undo's rows are removed and the forgotten record stays refused. | Expand the deletion of memory_deny_pending to a second revoke. |
+| C-undo-pending-scope | `revoke-marker.ts:1297` | T deletePage for memory_deny_pending_scope with an already authorized Undo | Only that undo's rows are removed and the forgotten record stays refused. | Expand the deletion of memory_deny_pending_scope to a second revoke. |
+| C-flow-fence | `revoke-marker.ts:1344` | F at wildcard narrowing guard | Wildcard tuple closes only after a completed, certified flow for that id. | Narrow on a partial or unreadable frontier. |
+| C-tidy-fence | `revoke-marker.ts:1270` | F at tidy entry | Exact P4 tuples remain for every job with unfinished descendants. | Let a partial mark job take the tidy path. |
+| C-bg-keepall | `server/index.ts:46022` | T keep-all repair's background bounded marker walk (4096 rows, 250 ms) during upgrade; its own transaction | Drain tables row for row as before the transaction; P4/P5 against the pre-cut baseline. Owner of the production side: lane C (evidence plan Q2). | Commit part of the walk's marks before the kill. |
+| C-bg-upgrade | `upgrade-background.ts:255` | T upgrade background seed's bounded marker walk (512 rows) during upgrade; its own transaction | Drain tables row for row as before the transaction; P4/P5 against the pre-cut baseline. Owner of the production side: lane C (evidence plan Q2). | Commit part of the walk's marks before the kill. |
 
 ### M2 receipt flips and pre-existing fold paths
 
 | ID | Source | Cut and durable state | Distinguished invariant | Targeted RED mutant |
 | --- | --- | --- | --- | --- |
-| C-flip-bulk | `revoke-commit.ts:70` | T open bulk in seeding | Bulk is invisible to the worker until seeded and activated, while its holds are conservative. | Open it active before all receipt roots land. |
-| C-flip-audience | `revoke-commit.ts:71` | T attach audience classification | Content and audience release differ only as the proof requires. | Drop the audience row. |
-| C-flip-activate | `revoke-commit.ts:84` | T set active and started_lsn once | Seeding becomes active with exact cap; an existing active job never moves its cap. | Drop the seeding condition. |
-| C-flip-root-update | `revoke-commit.ts:323` | T add root progress to opened bulk | Every selected queued receipt is owned by the barrier that walks it. | Skip the chosen root_lsn update. |
-| C-flip-scope-hold | `revoke-commit.ts:327` | T set initial wildcard scope hold | Relevant object remains checking between flip and mark. | Omit the initial scope hold. |
-| C-flip-carry | `revoke-commit.ts:355` | T object carry insertion | The shown-dependent target is withdrawn through the flip gap. | Skip the selected carry. |
+| C-flip-bulk | `revoke-commit.ts:73` | T open bulk in seeding | Bulk is invisible to the worker until seeded and activated, while its holds are conservative. | Open it active before all receipt roots land. |
+| C-flip-audience | `revoke-commit.ts:74` | T attach audience classification | Content and audience release differ only as the proof requires. | Drop the audience row. |
+| C-flip-activate | `revoke-commit.ts:87` | T set active and started_lsn once | Seeding becomes active with exact cap; an existing active job never moves its cap. | Drop the seeding condition. |
+| C-flip-root-update | `revoke-commit.ts:357` | T add root progress to opened bulk | Every selected queued receipt is owned by the barrier that walks it. | Skip the chosen root_lsn update. |
+| C-flip-scope-hold | `revoke-commit.ts:361` | T set initial wildcard scope hold | Relevant object remains checking between flip and mark. | Omit the initial scope hold. |
+| C-flip-carry | `revoke-commit.ts:389` | T object carry insertion | The shown-dependent target is withdrawn through the flip gap. | Skip the selected carry. |
 | C-flip-lsn | `lineage-write.ts:186` | T LSN allocation on flip open/activation | LSN order and exact cap survive as one transaction. | Reuse the previous completed cap. |
 | C-flip-thread-no | `thread-no.ts:20` | T RETURNING allocation in carry insert path | Exact thread is held and the unrelated thread still reads. | Bind the carry to a different thread number. |
-| C-flip-queue | `schema.ts:288` | T receipt-state trigger enqueues its matching flip | V1 sees the selected outstanding receipt and P5 does not omit shown work. | Skip enqueue of the actually shown receipt. |
+| C-flip-queue | `schema.ts:290` | T receipt-state trigger enqueues its matching flip | V1 sees the selected outstanding receipt and P5 does not omit shown work. | Skip enqueue of the actually shown receipt. |
 | C-flip-pop | `receipt-outputs.ts:65` | T dequeue consumed flip after creating bulk work | Queued flip or equivalent installed carry/roots is always present. | Consume the flip without installing its bulk root. |
-| C-fold-entry | `revoke-marker.ts:1130` | F pre-existing fold callback when eligible | M2 adds no fold mechanism. Existing reachable folded/seeding state cannot drop active holds or rewrite an already-active cap. | Select an active, ineligible cohort member. |
-| C-fold-root | `revoke-fold.ts:108` | T create or expand seeding bulk root | Union of eligible members uses the proper cap and holds. | Rewrite an already-active member cap. |
-| C-fold-scope | `revoke-fold.ts:110` | T cohort wildcard scope hold | No gap before copied holds are effective. | Omit the bulk scope hold. |
-| C-fold-closure | `revoke-fold.ts:158` | T persist folded root proof | Copy progress cannot prove a wider closure than it has walked. | Set closure for an unwalked member. |
-| C-fold-save | `revoke-fold.ts:169` | T copy-stage cursor update | Same source member and suffix resume on restart. | Advance past a skipped copy page. |
-| C-fold-map | `revoke-fold.ts:182` | T map member to bulk | Reads resolve to the correct bulk without losing own holds. | Omit the matching member mapping. |
-| C-fold-copy-frontier | `revoke-fold.ts:232` | T copy one frontier row | All eligible descendants still get marked. | Omit one member's frontier row. |
-| C-fold-copy-holds | `revoke-fold.ts:244` | T copy one bookkeeping hold | A standalone hold remains owned until its work finishes. | Omit the still-live hold. |
-| C-fold-member | `revoke-fold.ts:247` | T fold member state | Original cannot stop before replacement frontier/holds are certified. | Fold it before its copy completes. |
-| C-fold-finish | `revoke-fold.ts:268` | T clear bulk copy cursor | The correct active phase survives a restart. | Clear an unfinished page cursor. |
-| C-fold-narrow | `revoke-fold.ts:274` | T record narrow proof flag | Wildcards close only after certification of all members. | Set narrow with one uncovered member. |
-| C-fold-clean-pending-thread | `revoke-fold.ts:256` | T deleteMemberPage pending-thread for one covered member | The copied hold/mark obligation remains on its owner until its proof. Own rows only. | Delete pending-thread for a member whose replacement proof is incomplete. |
-| C-fold-clean-pending-scope | `revoke-fold.ts:256` | T deleteMemberPage pending-scope for one covered member | The copied hold/mark obligation remains on its owner until its proof. Own rows only. | Delete pending-scope for a member whose replacement proof is incomplete. |
-| C-fold-clean-frontier | `revoke-fold.ts:256` | T deleteMemberPage frontier for one covered member | The copied hold/mark obligation remains on its owner until its proof. Own rows only. | Delete frontier for a member whose replacement proof is incomplete. |
-| C-fold-clean-reached | `revoke-fold.ts:256` | T deleteMemberPage reached for one covered member | The copied hold/mark obligation remains on its owner until its proof. Own rows only. | Delete reached for a member whose replacement proof is incomplete. |
-| C-fold-sweep-pending-thread | `revoke-fold.ts:263` | T deleteMemberPage pending-thread for one covered member | The copied hold/mark obligation remains on its owner until its proof. Own rows only. | Delete pending-thread for a member whose replacement proof is incomplete. |
-| C-fold-sweep-pending-scope | `revoke-fold.ts:263` | T deleteMemberPage pending-scope for one covered member | The copied hold/mark obligation remains on its owner until its proof. Own rows only. | Delete pending-scope for a member whose replacement proof is incomplete. |
-| C-fold-sweep-frontier | `revoke-fold.ts:263` | T deleteMemberPage frontier for one covered member | The copied hold/mark obligation remains on its owner until its proof. Own rows only. | Delete frontier for a member whose replacement proof is incomplete. |
-| C-fold-sweep-reached | `revoke-fold.ts:263` | T deleteMemberPage reached for one covered member | The copied hold/mark obligation remains on its owner until its proof. Own rows only. | Delete reached for a member whose replacement proof is incomplete. |
-| C-fold-activate | `revoke-fold.ts:275` | T activate completed seeding bulk | Activate only after all proof-bearing copies and cleanup are complete. | Activate before the final member copy. |
-| C-fold-new | `revoke-fold.ts:134` | F start of a possible new cohort while migrating | M2 does not newly fold standing jobs under the section 5 contract. Previously committed fold state is safely resumed. | Allow the M2 drain to enroll a new cohort. |
+| C-fold-entry | `revoke-marker.ts:1617` | F pre-existing fold callback when eligible | M2 adds no fold mechanism. Existing reachable folded/seeding state cannot drop active holds or rewrite an already-active cap. | Select an active, ineligible cohort member. |
+| C-fold-root | `revoke-fold.ts:111` | T create or expand seeding bulk root | Union of eligible members uses the proper cap and holds. | Rewrite an already-active member cap. |
+| C-fold-scope | `revoke-fold.ts:113` | T cohort wildcard scope hold | No gap before copied holds are effective. | Omit the bulk scope hold. |
+| C-fold-closure | `revoke-fold.ts:161` | T persist folded root proof | Copy progress cannot prove a wider closure than it has walked. | Set closure for an unwalked member. |
+| C-fold-save | `revoke-fold.ts:172` | T copy-stage cursor update | Same source member and suffix resume on restart. | Advance past a skipped copy page. |
+| C-fold-map | `revoke-fold.ts:185` | T map member to bulk | Reads resolve to the correct bulk without losing own holds. | Omit the matching member mapping. |
+| C-fold-copy-frontier | `revoke-fold.ts:236` | T copy one frontier row | All eligible descendants still get marked. | Omit one member's frontier row. |
+| C-fold-copy-holds | `revoke-fold.ts:249` | T copy one bookkeeping hold | A standalone hold remains owned until its work finishes. | Omit the still-live hold. |
+| C-fold-member | `revoke-fold.ts:252` | T fold member state | Original cannot stop before replacement frontier/holds are certified. | Fold it before its copy completes. |
+| C-fold-finish | `revoke-fold.ts:273` | T clear bulk copy cursor | The correct active phase survives a restart. | Clear an unfinished page cursor. |
+| C-fold-narrow | `revoke-fold.ts:279` | T record narrow proof flag | Wildcards close only after certification of all members. | Set narrow with one uncovered member. |
+| C-fold-clean-pending-thread | `revoke-fold.ts:261` | T deleteMemberPage pending-thread for one covered member | The copied hold/mark obligation remains on its owner until its proof. Own rows only. | Delete pending-thread for a member whose replacement proof is incomplete. |
+| C-fold-clean-pending-scope | `revoke-fold.ts:261` | T deleteMemberPage pending-scope for one covered member | The copied hold/mark obligation remains on its owner until its proof. Own rows only. | Delete pending-scope for a member whose replacement proof is incomplete. |
+| C-fold-clean-frontier | `revoke-fold.ts:261` | T deleteMemberPage frontier for one covered member | The copied hold/mark obligation remains on its owner until its proof. Own rows only. | Delete frontier for a member whose replacement proof is incomplete. |
+| C-fold-clean-reached | `revoke-fold.ts:261` | T deleteMemberPage reached for one covered member | The copied hold/mark obligation remains on its owner until its proof. Own rows only. | Delete reached for a member whose replacement proof is incomplete. |
+| C-fold-sweep-pending-thread | `revoke-fold.ts:268` | T deleteMemberPage pending-thread for one covered member | The copied hold/mark obligation remains on its owner until its proof. Own rows only. | Delete pending-thread for a member whose replacement proof is incomplete. |
+| C-fold-sweep-pending-scope | `revoke-fold.ts:268` | T deleteMemberPage pending-scope for one covered member | The copied hold/mark obligation remains on its owner until its proof. Own rows only. | Delete pending-scope for a member whose replacement proof is incomplete. |
+| C-fold-sweep-frontier | `revoke-fold.ts:268` | T deleteMemberPage frontier for one covered member | The copied hold/mark obligation remains on its owner until its proof. Own rows only. | Delete frontier for a member whose replacement proof is incomplete. |
+| C-fold-sweep-reached | `revoke-fold.ts:268` | T deleteMemberPage reached for one covered member | The copied hold/mark obligation remains on its owner until its proof. Own rows only. | Delete reached for a member whose replacement proof is incomplete. |
+| C-fold-activate | `revoke-fold.ts:280` | T activate completed seeding bulk | Activate only after all proof-bearing copies and cleanup are complete. | Activate before the final member copy. |
+| C-fold-new | `revoke-fold.ts:137` | F start of a possible new cohort while migrating | M2 does not newly fold standing jobs under the section 5 contract. Previously committed fold state is safely resumed. | Allow the M2 drain to enroll a new cohort. |
 
 ### M2 durable deletion/bookkeeping jobs and derived trigger writes
 
 | ID | Source | Cut and durable state | Distinguished invariant | Targeted RED mutant |
 | --- | --- | --- | --- | --- |
-| C-task-target | `memory-revocation.ts:140` | T insert discovered target tuple | Affected closure is complete and precise. | Skip one supporting target. |
-| C-task-source | `memory-revocation.ts:152` | T retire affected source version | Only the intended source/revision ends. | Retire an unrelated source or omit the target. |
-| C-task-create | `memory-revocation.ts:168` | T queue a scoped bookkeeping continuation | All deferred targets are reachable after recovery. | Drop the continuation after recording deferred work. |
-| C-task-roots | `memory-revocation.ts:189` | T retire the affected session root set | Dependent session re-proves, control session remains valid. | Keep the ended session root. |
-| C-task-cancel | `memory-revocation.ts:204` | T cancel jobs and clear leases | An affected leased job cannot publish forgotten data. | Leave the old lease usable. |
-| C-task-unpark | `memory-revocation.ts:205` | T clear cancelled job's parked error | A cancelled forgotten job cannot be reactivated by unpark. | Keep the affected parked marker. |
-| C-task-source-events | `memory-revocation.ts:212` | T remove affected source learning events | Forgotten source cannot return through learning. | Omit the event deletion for the chosen source. |
-| C-task-source-payload | `memory-revocation.ts:238` | T rewrite affected historical payload | The ended payload is unavailable, surviving hashes stay exact. | Preserve target text while advancing the cursor. |
-| C-task-projection | `memory-revocation.ts:283` | T mark receipt delete-pending for the addressed record | Helper cleanup remains owed until its own durable removal. | Skip enqueueing this record for helper removal. |
-| C-task-import-key | `memory-revocation.ts:331` | T write supporting import tombstone | Exact prior hash is refused when tried under another source id. | Leave the supported historical hash unblocked. |
-| C-task-source-key | `memory-revocation.ts:334` | T write supporting source tombstone | Previously imported matching source is withheld. | Drop one supporting tombstone. |
-| C-task-legacy-hash | `memory-revocation.ts:354` | T write earlier queued forget's next import hash | Legacy partial forget covers all hashes as its cursor advances. | Advance over the chosen hash. |
-| C-task-import-window | `memory-revocation.ts:376` | T write tombstone on late matching import | Late matching text is refused without hiding unaffected new text. | Skip the late copy after its scan reaches it. |
-| C-task-thread-key | `memory-revocation.ts:391` | T tombstone placed source | Placed copy belonging to the ended thread remains refused. | Use another source id for the placed tombstone. |
-| C-task-thread-payload | `memory-revocation.ts:396` | T clear placed-source payload page | Only the owning placed copy is scrubbed, rest still owed. | Advance the payload page with words left. |
-| C-task-bot-record | `memory-revocation.ts:438` | T tombstone bot-deleted record | Affected record is refused, other bot control still served. | Drop only that record tombstone. |
-| C-task-bringin | `memory-revocation.ts:493` | T retire matching brought-in copy | Bring-in derived from a forgotten revision is withheld. | Skip its actual retirement. |
-| C-task-record | `memory-revocation.ts:567` | T blank record/member text and end record version | P1-W and P1-W2 distinguish the specific forgotten record and family member. | Blank only the head and preserve an old member's text. |
-| C-task-record-events | `memory-revocation.ts:574` | T remove affected record learning events | No learning candidate rereads the forgotten record. | Skip removal for the selected event. |
-| C-task-pop-parent | `memory-revocation.ts:605` | T pop processed parent expansion target | Parent has affected all applicable children. | Drop the parent before enumerating its children. |
-| C-task-pop-child | `memory-revocation.ts:614` | T pop processed child target | One affected child is not silently skipped. | Drop the child before applying its effect. |
-| C-task-receipt-seek | `memory-revocation.ts:716` | T revoke exact receipt from bounded seek | Real retained release cannot emit its forgotten ref. | Skip the matching receipt in the seek. |
-| C-task-receipt-scan | `memory-revocation.ts:725` | T revoke receipt from legacy scan | Real retained release sees the same revocation as the indexed path. | Skip a receipt in the selected page. |
-| C-task-ref-pop | `memory-revocation.ts:736` | T pop next transitive record target | A derived receipt cannot escape by skipping its parent. | Pop and skip the derivation link. |
-| C-task-ref-page | `memory-revocation.ts:737` | T enqueue derivation targets from the parent | Every reachable shown derivation is withdrawn by that job. | Exclude a shown child. |
-| C-task-record-scan-tomb | `memory-revocation.ts:800` | T revoke selected receipt through tombstone affected set | Wrong held release fails even when that receipt is beyond the first page. | Remove the final target from the tombstone query. |
-| C-task-record-scan | `memory-revocation.ts:801` | T revoke selected receipt through regular records scan | viaSources retains shown evidence dependencies. | Drop the source-dependent receipt. |
-| C-task-all-receipts | `memory-revocation.ts:814` | T revoke selected old-epoch receipt page | D5 refusal of the old held receipt remains effective. | Skip selected old-epoch receipt. |
-| C-task-view-terms | `memory-revocation.ts:831` | T clear forgotten view terms in deletion completion | No forgotten posting after this target's forget finishes, live terms exact. | Skip the selected forgotten view term. |
-| C-task-target-clean | `memory-revocation.ts:837` | T reclaim completed target tuples | Completion is proved for the removed tuples; untouched job tuples are intact. | Delete unfinished target tuples. |
-| C-task-rescan-link | `memory-revocation.ts:849` | T rearm legacy tracked import link | The next real sync rechecks this source without re-admitting forgotten content. | Preserve its stale successful hash. |
-| C-late-evidence | `memory-revocation.ts:952` | T backfill one evidence-by-source entry | Source-dependent shown probe remains conservative until ready, then exact. | Advance cursor without that entry. |
-| C-late-origins | `memory-revocation.ts:955` | T backfill brought-in origins | Late bring-in stays linked to its forgotten source. | Skip that origin but advance. |
-| C-late-save | `memory-revocation.ts:959` | T save late build cursor and ready | Do not report a partial build as complete. | Set ready with an omitted row. |
-| C-task-drain-save | `memory-revocation.ts:1056` | T write bounded drain continuation | Pending closure and exact resume key remain. | Clear continuation before its last phase. |
-| C-task-phase-save | `memory-revocation.ts:1062` | T write normal bookkeeping cursor/phase | Committed phase is the longest proven prefix only. | Jump the next owed phase. |
-| C-task-row-clean | `memory-revocation.ts:1065` | T delete completed bookkeeping marker | Target state and held release prove that no work was lost. | Delete active marker with nonempty frontier. |
-| C-eval-binding | `evolution-forgetting.ts:50` | T revoke one evaluation-call binding | Forget cannot persist through addressed evaluator metadata. | Retain the matching binding as current. |
-| C-eval-row | `evolution-forgetting.ts:52` | T revoke the evaluation binding | The exact affected lesson evidence is withdrawn. | Keep the chosen affected evaluation evidence. |
-| C-proc-binding | `evolution-forgetting.ts:54` | T revoke procedure binding | The forgotten evidence cannot be served via its procedure. | Keep the forgotten source in revoked metadata. |
-| C-review-binding | `evolution-forgetting.ts:58` | T cancel a procedure review | The affected review cannot republish the forgotten text. | Skip cancellation for the selected review. |
-| C-learning-lesson | `evolution-forgetting.ts:182` | T scrub lesson text and evidence | W-FENCE-INPUTS notices the changed lesson. P1/P5 protect the dependency. | Leave the affected lesson text available. |
-| C-learning-feedback | `evolution-forgetting.ts:191` | T expire affected feedback | Correction text cannot be resurfaced. | Skip the selected correction. |
-| C-learning-outcome | `evolution-forgetting.ts:200` | T clear affected outcome label/reason | Owner-hidden words absent from that outcome. | Retain the affected label. |
-| C-learning-event-drop | `evolution-forgetting.ts:205` | T remove prior-record dependent learning event | Dependent event cannot revive the affected record. | Retain the event tied to the exact forgotten version. |
-| C-learning-event-clear | `evolution-forgetting.ts:209` | T scrub event label | Only tied evidence is removed, all independent control data survives. | Keep the selected event label. |
-| C-learning-episode | `evolution-forgetting.ts:215` | T exclude affected episode | The affected episode is ineligible. | Leave it eligible. |
-| C-learning-run | `evolution-forgetting.ts:239` | T cancel affected learning run | Loss of evidence prevents publication of the affected result. | Leave the affected run publishable. |
+| C-task-target | `memory-revocation.ts:152` | T insert discovered target tuple | Affected closure is complete and precise. | Skip one supporting target. |
+| C-task-source | `memory-revocation.ts:164` | T retire affected source version | Only the intended source/revision ends. | Retire an unrelated source or omit the target. |
+| C-task-create | `memory-revocation.ts:180` | T queue a scoped bookkeeping continuation | All deferred targets are reachable after recovery. | Drop the continuation after recording deferred work. |
+| C-task-roots | `memory-revocation.ts:201` | T retire the affected session root set | Dependent session re-proves, control session remains valid. | Keep the ended session root. |
+| C-task-cancel | `memory-revocation.ts:216` | T cancel jobs and clear leases | An affected leased job cannot publish forgotten data. | Leave the old lease usable. |
+| C-task-unpark | `memory-revocation.ts:217` | T clear cancelled job's parked error | A cancelled forgotten job cannot be reactivated by unpark. | Keep the affected parked marker. |
+| C-task-source-events | `memory-revocation.ts:224` | T remove affected source learning events | Forgotten source cannot return through learning. | Omit the event deletion for the chosen source. |
+| C-task-source-payload | `memory-revocation.ts:251` | T rewrite affected historical payload | The ended payload is unavailable, surviving hashes stay exact. | Preserve target text while advancing the cursor. |
+| C-task-projection | `memory-revocation.ts:296` | T mark receipt delete-pending for the addressed record | Helper cleanup remains owed until its own durable removal. | Skip enqueueing this record for helper removal. |
+| C-task-import-key | `memory-revocation.ts:546` | T write supporting import tombstone | Exact prior hash is refused when tried under another source id. | Leave the supported historical hash unblocked. |
+| C-task-source-key | `memory-revocation.ts:551` | T write supporting source tombstone | Previously imported matching source is withheld. | Drop one supporting tombstone. |
+| C-task-legacy-hash | `memory-revocation.ts:574` | T write earlier queued forget's next import hash | Legacy partial forget covers all hashes as its cursor advances. | Advance over the chosen hash. |
+| C-task-import-window | `memory-revocation.ts:596` | T write tombstone on late matching import | Late matching text is refused without hiding unaffected new text. | Skip the late copy after its scan reaches it. |
+| C-task-thread-key | `memory-revocation.ts:611` | T tombstone placed source | Placed copy belonging to the ended thread remains refused. | Use another source id for the placed tombstone. |
+| C-task-thread-payload | `memory-revocation.ts:620` | T clear placed-source payload page | Only the owning placed copy is scrubbed, rest still owed. | Advance the payload page with words left. |
+| C-task-bot-record | `memory-revocation.ts:668` | T tombstone bot-deleted record | Affected record is refused, other bot control still served. | Drop only that record tombstone. |
+| C-task-bringin | `memory-revocation.ts:724` | T retire matching brought-in copy | Bring-in derived from a forgotten revision is withheld. | Skip its actual retirement. |
+| C-task-record | `memory-revocation.ts:806` | T blank record/member text and end record version | P1-W and P1-W2 distinguish the specific forgotten record and family member. | Blank only the head and preserve an old member's text. |
+| C-task-record-events | `memory-revocation.ts:813` | T remove affected record learning events | No learning candidate rereads the forgotten record. | Skip removal for the selected event. |
+| C-task-pop-parent | `memory-revocation.ts:844` | T pop processed parent expansion target | Parent has affected all applicable children. | Drop the parent before enumerating its children. |
+| C-task-pop-child | `memory-revocation.ts:853` | T pop processed child target | One affected child is not silently skipped. | Drop the child before applying its effect. |
+| C-task-receipt-seek | `memory-revocation.ts:955` | T revoke exact receipt from bounded seek | Real retained release cannot emit its forgotten ref. | Skip the matching receipt in the seek. |
+| C-task-receipt-scan | `memory-revocation.ts:964` | T revoke receipt from legacy scan | Real retained release sees the same revocation as the indexed path. | Skip a receipt in the selected page. |
+| C-task-ref-pop | `memory-revocation.ts:975` | T pop next transitive record target | A derived receipt cannot escape by skipping its parent. | Pop and skip the derivation link. |
+| C-task-ref-page | `memory-revocation.ts:976` | T enqueue derivation targets from the parent | Every reachable shown derivation is withdrawn by that job. | Exclude a shown child. |
+| C-task-record-scan-tomb | `memory-revocation.ts:1056` | T revoke selected receipt through tombstone affected set | Wrong held release fails even when that receipt is beyond the first page. | Remove the final target from the tombstone query. |
+| C-task-record-scan | `memory-revocation.ts:1057` | T revoke selected receipt through regular records scan | viaSources retains shown evidence dependencies. | Drop the source-dependent receipt. |
+| C-task-all-receipts | `memory-revocation.ts:1070` | T revoke selected old-epoch receipt page | D5 refusal of the old held receipt remains effective. | Skip selected old-epoch receipt. |
+| C-task-view-terms | `memory-revocation.ts:1087` | T clear forgotten view terms in deletion completion | No forgotten posting after this target's forget finishes, live terms exact. | Skip the selected forgotten view term. |
+| C-task-target-clean | `memory-revocation.ts:1093` | T reclaim completed target tuples | Completion is proved for the removed tuples; untouched job tuples are intact. | Delete unfinished target tuples. |
+| C-task-rescan-link | `memory-revocation.ts:1105` | T rearm legacy tracked import link | The next real sync rechecks this source without re-admitting forgotten content. | Preserve its stale successful hash. |
+| C-late-evidence | `memory-revocation.ts:1208` | T backfill one evidence-by-source entry | Source-dependent shown probe remains conservative until ready, then exact. | Advance cursor without that entry. |
+| C-late-origins | `memory-revocation.ts:1211` | T backfill brought-in origins | Late bring-in stays linked to its forgotten source. | Skip that origin but advance. |
+| C-late-save | `memory-revocation.ts:1215` | T save late build cursor and ready | Do not report a partial build as complete. | Set ready with an omitted row. |
+| C-task-drain-save | `memory-revocation.ts:1482` | T write bounded drain continuation | Pending closure and exact resume key remain. | Clear continuation before its last phase. |
+| C-task-phase-save | `memory-revocation.ts:1488` | T write normal bookkeeping cursor/phase | Committed phase is the longest proven prefix only. | Jump the next owed phase. |
+| C-task-row-clean | `memory-revocation.ts:1491` | T delete completed bookkeeping marker | Target state and held release prove that no work was lost. | Delete active marker with nonempty frontier. |
+| C-eval-binding | `evolution-forgetting.ts:52` | T revoke one evaluation-call binding | Forget cannot persist through addressed evaluator metadata. | Retain the matching binding as current. |
+| C-eval-row | `evolution-forgetting.ts:54` | T revoke the evaluation binding | The exact affected lesson evidence is withdrawn. | Keep the chosen affected evaluation evidence. |
+| C-proc-binding | `evolution-forgetting.ts:56` | T revoke procedure binding | The forgotten evidence cannot be served via its procedure. | Keep the forgotten source in revoked metadata. |
+| C-review-binding | `evolution-forgetting.ts:60` | T cancel a procedure review | The affected review cannot republish the forgotten text. | Skip cancellation for the selected review. |
+| C-learning-lesson | `evolution-forgetting.ts:196` | T scrub lesson text and evidence | W-FENCE-INPUTS notices the changed lesson. P1/P5 protect the dependency. | Leave the affected lesson text available. |
+| C-learning-feedback | `evolution-forgetting.ts:205` | T expire affected feedback | Correction text cannot be resurfaced. | Skip the selected correction. |
+| C-learning-outcome | `evolution-forgetting.ts:214` | T clear affected outcome label/reason | Owner-hidden words absent from that outcome. | Retain the affected label. |
+| C-learning-event-drop | `evolution-forgetting.ts:219` | T remove prior-record dependent learning event | Dependent event cannot revive the affected record. | Retain the event tied to the exact forgotten version. |
+| C-learning-event-clear | `evolution-forgetting.ts:223` | T scrub event label | Only tied evidence is removed, all independent control data survives. | Keep the selected event label. |
+| C-learning-episode | `evolution-forgetting.ts:229` | T exclude affected episode | The affected episode is ineligible. | Leave it eligible. |
+| C-learning-run | `evolution-forgetting.ts:253` | T cancel affected learning run | Loss of evidence prevents publication of the affected result. | Leave the affected run publishable. |
 | J-ring-floor | `recall-view-schema.ts:48` | T trigger raises persisted projection floor | Reader at or above floor sees complete replay; a build snapshot remains pinned. | Raise floor past the oldest live build snapshot. |
 | J-ring-delete | `recall-view-schema.ts:49` | T trigger trims old ring sequence | Exact remaining journal suffix and IDs survive, newest kept. | Delete the wrong sequence. |
 | J-record-old | `recall-view-schema.ts:52` | T first record-update trigger INSERT | Canonical journal contains the old record key with exact version when required. | Drop the old-key journal event. |
@@ -263,28 +263,28 @@ Paths are under `server/memory/` unless a path starts with `server/`. A source c
 | J-jobs-delete | `recall-view-schema.ts:56` | T job-delete trigger INSERT | M5's commit retains the exact journal event for the deleted job. | Drop that job event. |
 | J-projection-update | `recall-view-schema.ts:58` | T projection-update trigger INSERT | Dirty view key remains present until the applier can read it. | Suppress the required projection event. |
 | J-term-storage | `recall-view-schema.ts:14` | T live terms accounting trigger on the affected term table | Accounting matches recomputed rows at both sides of the delete. | Skip the storage decrement. |
-| S-proof-ring | `session-proof-schema.ts:31` | T session-log ring trigger | No proof claims across an invalid span or unexplained gap. | Delete the newest session event. |
-| S-proof-source | `session-proof-schema.ts:34` | T source invalidation trigger inserts log row | A previously shown session re-proves the changed source. | Suppress its selected invalidation. |
-| S-proof-record | `session-proof-schema.ts:37` | T record invalidation trigger inserts log row | Changed record is rechecked, unaffected proof still valid. | Suppress the selected record log row. |
-| S-proof-key | `session-proof-schema.ts:40` | T tombstone invalidation trigger | A proof before the forget cannot be reused to release it. | Drop the target's tombstone log row. |
-| S-proof-receipt | `session-proof-schema.ts:43` | T receipt invalidation trigger | The old receipt cannot support a stale session proof. | Omit its invalidation. |
-| S-proof-deny | `session-proof-schema.ts:60` | T deny-generation trigger inserts log row | A changed mark invalidates the exact reusable proof. | Suppress the deny-generation entry. |
-| S-proof-root | `session-proof-schema.ts:83` | T root-set change trigger deletes empty check | Ended root cannot reuse its old proof; orphan recovery remains discoverable. | Keep the stale check eligible. |
+| S-proof-ring | `session-proof-schema.ts:33` | T session-log ring trigger | No proof claims across an invalid span or unexplained gap. | Delete the newest session event. |
+| S-proof-source | `session-proof-schema.ts:36` | T source invalidation trigger inserts log row | A previously shown session re-proves the changed source. | Suppress its selected invalidation. |
+| S-proof-record | `session-proof-schema.ts:39` | T record invalidation trigger inserts log row | Changed record is rechecked, unaffected proof still valid. | Suppress the selected record log row. |
+| S-proof-key | `session-proof-schema.ts:42` | T tombstone invalidation trigger | A proof before the forget cannot be reused to release it. | Drop the target's tombstone log row. |
+| S-proof-receipt | `session-proof-schema.ts:45` | T receipt invalidation trigger | The old receipt cannot support a stale session proof. | Omit its invalidation. |
+| S-proof-deny | `session-proof-schema.ts:62` | T deny-generation trigger inserts log row | A changed mark invalidates the exact reusable proof. | Suppress the deny-generation entry. |
+| S-proof-root | `session-proof-schema.ts:88` | T root-set change trigger deletes empty check | Ended root cannot reuse its old proof; orphan recovery remains discoverable. | Keep the stale check eligible. |
 
 ### M3 journal and M4 dead terms
 
 | ID | Source | Cut and durable state | Distinguished invariant | Targeted RED mutant |
 | --- | --- | --- | --- | --- |
-| A-journal-fence | `recall-view.ts:594` | F at active-build/hydration gate | An in-flight build and hydration retain their required rows through abort/restart. | Trim despite a held snapshot. |
-| A-journal-low | `recall-view.ts:598` | F after deriving safe end from watermark, applied mark and newest | Boundary cannot pass any eligible low watermark or the newest row. | Use the highest watermark or include the newest row. |
-| A-journal-drop | `recall-view.ts:601` | T M3 range delete | The committed range is bounded and identity-exact; rows above the floor survive. | Delete a single row above the proven limit. |
-| A-journal-floor | `recall-view.ts:602` | T M3 floor advance | Floor advances with the actual delete and history below it cannot be served as current. | Advance the floor one page beyond the deletion. |
-| A-flush-fence | `recall-view.ts:578` | F before choosing flushable ready views | A hydration's watermark stays protected and restart conserves the ready view. | Flush the hydration watermark prematurely. |
-| A-flush-write | `recall-view.ts:579` | T applier advances persisted watermarks | Exactly the proven views advance. Floor/delete in this flush follow this same commit. | Drop one eligible ready watermark update. |
-| A-flush-drop | `recall-view.ts:601` | T applier-call variant of journal range delete | Applier and runner produce the same bounded journal boundary under the scheduled inputs. | Lose one row above the committed flush mark. |
-| A-flush-floor | `recall-view.ts:602` | T applier-call variant of floor update | Reopened applier bases progress on the persisted flush, preserving the unread suffix. | Flush rows without raising the real floor. |
-| A-terms-read | `recall-view.ts:634` | F when selecting old non-live version | A5 distinguishes dead, candidate and live even before the cleanup reaches the version. | Put an active or candidate version in the selected delete set. |
-| A-terms-drop | `recall-view.ts:635` | T per-version indexed term delete across views | Continue a full version page from the same cursor. Precisely no dead terms after the pass, all live/candidate terms intact. | Skip one view's term deletes and advance the cursor. |
+| A-journal-fence | `recall-view.ts:594` @ `9f2f7188ce` | F at active-build/hydration gate | An in-flight build and hydration retain their required rows through abort/restart. | Trim despite a held snapshot. |
+| A-journal-low | `recall-view.ts:598` @ `9f2f7188ce` | F after deriving safe end from watermark, applied mark and newest | Boundary cannot pass any eligible low watermark or the newest row. | Use the highest watermark or include the newest row. |
+| A-journal-drop | `recall-view.ts:601` @ `9f2f7188ce` | T M3 range delete | The committed range is bounded and identity-exact; rows above the floor survive. | Delete a single row above the proven limit. |
+| A-journal-floor | `recall-view.ts:602` @ `9f2f7188ce` | T M3 floor advance | Floor advances with the actual delete and history below it cannot be served as current. | Advance the floor one page beyond the deletion. |
+| A-flush-fence | `recall-view.ts:578` @ `9f2f7188ce` | F before choosing flushable ready views | A hydration's watermark stays protected and restart conserves the ready view. | Flush the hydration watermark prematurely. |
+| A-flush-write | `recall-view.ts:579` @ `9f2f7188ce` | T applier advances persisted watermarks | Exactly the proven views advance. Floor/delete in this flush follow this same commit. | Drop one eligible ready watermark update. |
+| A-flush-drop | `recall-view.ts:601` @ `9f2f7188ce` | T applier-call variant of journal range delete | Applier and runner produce the same bounded journal boundary under the scheduled inputs. | Lose one row above the committed flush mark. |
+| A-flush-floor | `recall-view.ts:602` @ `9f2f7188ce` | T applier-call variant of floor update | Reopened applier bases progress on the persisted flush, preserving the unread suffix. | Flush rows without raising the real floor. |
+| A-terms-read | `recall-view.ts:634` @ `9f2f7188ce` | F when selecting old non-live version | A5 distinguishes dead, candidate and live even before the cleanup reaches the version. | Put an active or candidate version in the selected delete set. |
+| A-terms-drop | `recall-view.ts:635` @ `9f2f7188ce` | T per-version indexed term delete across views | Continue a full version page from the same cursor. Precisely no dead terms after the pass, all live/candidate terms intact. | Skip one view's term deletes and advance the cursor. |
 
 ### M5 retention, lap and real jobs wake
 
@@ -293,103 +293,103 @@ Paths are under `server/memory/` unless a path starts with `server/`. A source c
 | R-eligible | `retention-v2.ts:27` | F retention selection | Control jobs with receipts, debt, records, reactivation eligibility or age protection survive, and old eligible jobs are pruned. | Drop the per-scenario ownership, checkpoint-debt or age predicate. |
 | R-jobs | `retention-v2.ts:67` | T bounded old terminal zero-record jobs delete | Exact dead page and cursor survive together. Latest rowid, unrelated records, tombstones, evidence and checkpoint rows are preserved. | Delete a live/publishing job or skip the selected dead row. |
 | R-stub-off | `retention-v2.ts:108` | F current fallback: unreachable payload UPDATE | Trace zero stub calls and payload/hash bytes unchanged after a crash and upgrade. If enabled, the site becomes T and RET-W covers all four cases and older readers. | Enable stubbing without RET-W or invoke the writer despite the switch. |
-| R-lap-due | `migration-v2.ts:184` | F before lap deadline calculation | Both age and post-pass-write inputs derive a fixed restart-stable deadline. | Recompute the new-write deadline from each restart's present time. |
-| R-lap-begin | `migration-v2.ts:195` | F at lap transaction entrance | Before due the finished marker is unchanged and no work starts. | Start the lap before its durable due time. |
-| R-lap-open | `migration-v2.ts:198` | T on M5 lap-specific writeMarker call | Either the prior done marker or new lap-start cursor persists, with no skipped first page. | Persist an already advanced lap cursor. |
-| R-lap-commit | `migration-v2.ts:244` | C after lap open commits, before migration wake | Fresh process discovers new lap work even when the follow-up wake was lost. | Discard discovery of the committed lap cursor. |
-| R-lap-subscribe | `migration-v2.ts:248` | F real jobs subscriber to deadline | A committed jobs wake arms a finite lap, a rolled-back write does not. | Drop the committed raise after the trigger fires. |
-| R-born-turn | `capture.ts:149` | T settled turn's born-complete job | Wakes real lap even when the thread already owes a checkpoint and no debt insert masks the jobs trigger. | Remove trigger for this selected complete job commit. |
-| R-born-working | `capture.ts:154` | T working capture's born-cancelled job | Cancelled recorded work also wakes lap. | Exclude just cancelled jobs from the real jobs trigger. |
-| R-born-excluded | `capture.ts:154` | T excluded capture's born-complete job | Left-out capture still moves the real lap deadline. | Exclude the left-out born-complete variant. |
-| R-born-pending | `capture.ts:154` | T pending capture uses pending trigger | Complementary trigger classification has no gap or duplicate committed wake. | Exclude pending jobs from both triggers. |
+| R-lap-due | `migration-v2.ts:186` | F before lap deadline calculation | Both age and post-pass-write inputs derive a fixed restart-stable deadline. | Recompute the new-write deadline from each restart's present time. |
+| R-lap-begin | `migration-v2.ts:197` | F at lap transaction entrance | Before due the finished marker is unchanged and no work starts. | Start the lap before its durable due time. |
+| R-lap-open | `migration-v2.ts:200` | T on M5 lap-specific writeMarker call | Either the prior done marker or new lap-start cursor persists, with no skipped first page. | Persist an already advanced lap cursor. |
+| R-lap-commit | `migration-v2.ts:246` | C after lap open commits, before migration wake | Fresh process discovers new lap work even when the follow-up wake was lost. | Discard discovery of the committed lap cursor. |
+| R-lap-subscribe | `migration-v2.ts:250` | F real jobs subscriber to deadline | A committed jobs wake arms a finite lap, a rolled-back write does not. | Drop the committed raise after the trigger fires. |
+| R-born-turn | `capture.ts:168` | T settled turn's born-complete job | Wakes real lap even when the thread already owes a checkpoint and no debt insert masks the jobs trigger. | Remove trigger for this selected complete job commit. |
+| R-born-working | `capture.ts:173` | T working capture's born-cancelled job | Cancelled recorded work also wakes lap. | Exclude just cancelled jobs from the real jobs trigger. |
+| R-born-excluded | `capture.ts:173` | T excluded capture's born-complete job | Left-out capture still moves the real lap deadline. | Exclude the left-out born-complete variant. |
+| R-born-pending | `capture.ts:173` | T pending capture uses pending trigger | Complementary trigger classification has no gap or duplicate committed wake. | Exclude pending jobs from both triggers. |
 | R-born-bring | `bring-in.ts:193` | T completed bring-in job | Real bring-in commit re-arms via jobs, with the same post-restart deadline. | Filter completed bring-in from the trigger. |
 | R-born-trigger | `wake.ts:341` | T born-closed TEMP trigger writes wake row | Once the job commits every born-closed branch causes its own jobs wake. | Disable just the born-closed trigger and keep every masking topic instrumented. |
-| R-bounded | `retention-v2.test.ts:76` | F independent full-day bounded acceptance after migration and quiescence | G-BOUNDED measures every section 4.10 store, including an actual ready/applied journal with retained newest and build allowance. | Skip trim/floor work so a large journal survives while the job count passes. |
+| R-bounded | `retention-v2.test.ts:90` | F independent full-day bounded acceptance after migration and quiescence | G-BOUNDED measures every section 4.10 store, including an actual ready/applied journal with retained newest and build allowance. | Skip trim/floor work so a large journal survives while the job count passes. |
 
 ### M6 collector and its independent writes
 
 | ID | Source | Cut and durable state | Distinguished invariant | Targeted RED mutant |
 | --- | --- | --- | --- | --- |
-| H-entry | `recall-view.ts:1623` | F upkeep wake subscriber | Real H slice runs from upkeep/deadline after reopen. | Suppress H registration or its due invocation. |
-| H-install | `session-proof-schema.ts:192` | F during TEMP guard installation | Fresh writable handle detects later check deletes and failed install can retry. | Mark the guards installed when the delete guard is absent. |
-| H-guard-delete | `session-proof-schema.ts:195` | F in check-delete callback before its statement commits | Collector notices a check delete after commit or finds orphan after a lost callback. | Make the callback skip invalidation and suppress the recovery scan. |
-| H-expiry | `session-proof-schema.ts:358` | A expiry deleteSessionChecks → :234 | Expired check disappears, live-lineage control survives, and any dependents retain their cleanup obligation. | Delete a live unexpired check or skip actual expiry. |
-| H-lap-check | `session-proof-schema.ts:337` | A S3 no-lineage check deletion → :234 | A real no-lineage check is removed, live/old proof distinguished, and its cites/messages are recoverable after restart. | Delete current proof or skip the no-lineage check and write the marker. |
-| H-cites | `session-proof-schema.ts:247` | A concrete cite-dependent delete | Delete only if no check exists for that session. A committed cite delete can precede the message delete. | Drop the cite write or omit the live-check guard for a reappearing session. |
-| H-messages | `session-proof-schema.ts:247` | A concrete message-dependent delete | A restart finishes any surviving message suffix, preserving live message rows. | Skip the message delete while completing the orphan key. |
-| H-dequeue | `session-proof-schema.ts:370` | F after both deletes, before queue progress | Durable obligations are recoverable under partial cleanup or a borrowed rollback. | Drop the key with an unfinished dependent page and mark the cycle done. |
-| H-orphan-begin | `session-proof-schema.ts:279` | F before final-window read transaction | No quiet-proof cache without a consistent snapshot. | Treat a borrowed transaction as the collector's own. |
-| H-orphan-version | `session-proof-schema.ts:285` | F around same-handle PRAGMA before read window | Foreign deletion or other handle change invalidates quiet proof. | Read the version after the snapshot or reuse an old handle's value. |
-| H-orphan-done | `session-proof-schema.ts:303` | F before marking quiet and caching generation/version | Any discovered orphan or intervening delete/foreign commit prevents quiet completion. | Drop the generation/version condition. |
-| H-orphan-rollback | `session-proof-schema.ts:308` | F after actual window rollback | Borrowed or rolled-back proof cannot be reused. | Keep quiet cache from an aborted window. |
-| H-orphan-commit | `session-proof-schema.ts:310` | C observed final-window COMMIT | No persistent deletes are attributed to this read-only transaction. Fresh collector finds prior durable cleanup exactly. | Reuse the old process collector to hide a remaining orphan. |
-| H-orphan-commit-error | `session-proof-schema.ts:311` | F failed final-window COMMIT | Quiet proof is cleared and the next cycle retries. | Retain the done cache on a failed COMMIT. |
-| H-lap-cursor | `session-proof-schema.ts:339` | F after a full cleanup page, before next page | In-memory progress can vanish; all prior deletes survive and next startup makes another complete lap. | Persist a done marker for a full but unfinished page. |
-| H-lap-marker | `session-proof-schema.ts:327` | A marker upsert, also force statement abort before commit | A caught marker failure has no marker and a fresh process retries; on success only a current build gets credit. | Swallow a failed write and credit a completed durable lap anyway. |
-| H-lap-commit | `session-proof-schema.ts:327` | C observed marker autocommit before return | All covered no-lineage checks are gone. Fresh H collector recognizes current-build proof. | Insert marker before the last required check deletion. |
-| H-lap-reopen | `session-proof-schema.ts:376` | F fresh process before reading persisted marker | New collector repairs orphan debt even when the S3 marker exists. Obsolete build marker reruns S3. | Use done marker to skip orphan recovery or carry cached state across processes. |
+| H-entry | `session-upkeep.ts:82` | F upkeep wake subscriber | Real H slice runs from upkeep/deadline after reopen. | Suppress H registration or its due invocation. |
+| H-install | `session-proof-schema.ts:212` | F during TEMP guard installation | Fresh writable handle detects later check deletes and failed install can retry. | Mark the guards installed when the delete guard is absent. |
+| H-guard-delete | `session-proof-schema.ts:215` | F in check-delete callback before its statement commits | Collector notices a check delete after commit or finds orphan after a lost callback. | Make the callback skip invalidation and suppress the recovery scan. |
+| H-expiry | `session-proof-schema.ts:411` | A expiry deleteSessionChecks → :234 | Expired check disappears, live-lineage control survives, and any dependents retain their cleanup obligation. | Delete a live unexpired check or skip actual expiry. |
+| H-lap-check | `session-proof-schema.ts:390` | A S3 no-lineage check deletion → :234 | A real no-lineage check is removed, live/old proof distinguished, and its cites/messages are recoverable after restart. | Delete current proof or skip the no-lineage check and write the marker. |
+| H-cites | `session-proof-schema.ts:299` | A concrete cite-dependent delete | Delete only if no check exists for that session. A committed cite delete can precede the message delete. | Drop the cite write or omit the live-check guard for a reappearing session. |
+| H-messages | `session-proof-schema.ts:299` | A concrete message-dependent delete | A restart finishes any surviving message suffix, preserving live message rows. | Skip the message delete while completing the orphan key. |
+| H-dequeue | `session-proof-schema.ts:423` | F after both deletes, before queue progress | Durable obligations are recoverable under partial cleanup or a borrowed rollback. | Drop the key with an unfinished dependent page and mark the cycle done. |
+| H-orphan-begin | `session-proof-schema.ts:331` | F before final-window read transaction | No quiet-proof cache without a consistent snapshot. | Treat a borrowed transaction as the collector's own. |
+| H-orphan-version | `session-proof-schema.ts:338` | F around same-handle PRAGMA before read window | Foreign deletion or other handle change invalidates quiet proof. | Read the version after the snapshot or reuse an old handle's value. |
+| H-orphan-done | `session-proof-schema.ts:356` | F before marking quiet and caching generation/version | Any discovered orphan or intervening delete/foreign commit prevents quiet completion. | Drop the generation/version condition. |
+| H-orphan-rollback | `session-proof-schema.ts:361` | F after actual window rollback | Borrowed or rolled-back proof cannot be reused. | Keep quiet cache from an aborted window. |
+| H-orphan-commit | `session-proof-schema.ts:363` | C observed final-window COMMIT | No persistent deletes are attributed to this read-only transaction. Fresh collector finds prior durable cleanup exactly. | Reuse the old process collector to hide a remaining orphan. |
+| H-orphan-commit-error | `session-proof-schema.ts:364` | F failed final-window COMMIT | Quiet proof is cleared and the next cycle retries. | Retain the done cache on a failed COMMIT. |
+| H-lap-cursor | `session-proof-schema.ts:392` | F after a full cleanup page, before next page | In-memory progress can vanish; all prior deletes survive and next startup makes another complete lap. | Persist a done marker for a full but unfinished page. |
+| H-lap-marker | `session-proof-schema.ts:380` | A marker upsert, also force statement abort before commit | A caught marker failure has no marker and a fresh process retries; on success only a current build gets credit. | Swallow a failed write and credit a completed durable lap anyway. |
+| H-lap-commit | `session-proof-schema.ts:380` | C observed marker autocommit before return | All covered no-lineage checks are gone. Fresh H collector recognizes current-build proof. | Insert marker before the last required check deletion. |
+| H-lap-reopen | `session-proof-schema.ts:429` | F fresh process before reading persisted marker | New collector repairs orphan debt even when the S3 marker exists. Obsolete build marker reruns S3. | Use done marker to skip orphan recovery or carry cached state across processes. |
 
 ### M7 existing self-heal and optional companion writes
 
 | ID | Source | Cut and durable state | Distinguished invariant | Targeted RED mutant |
 | --- | --- | --- | --- | --- |
-| H7-begin | `selfheal-1021.ts:316` | F before existing per-slice transaction | No progress is persisted before actual committed repair. | Persist an advanced repair cursor before work. |
-| H7-receipt | `selfheal-1021.ts:165` | T conditional receipt ref replacement | Only unchanged eligible version moves. A forgotten hash/ref never becomes releasable. | Accept a changed or forgotten target as unchanged. |
-| H7-proof | `selfheal-1021.ts:96` | T session proof invalidation log entry | Repair's ref move invalidates previous proof of that receipt. | Omit log invalidation after the ref replacement. |
-| H7-undo | `selfheal-1021.ts:186` | T existing Undo entry for guarded unchanged re-import | P4/P5 and older-build equality: no owner forget or unrelated revoke is undone. | Remove the revise/unchanged guard. |
-| H7-undo-live | `revoke-commit.ts:503` | T existing Undo update on a held job | Only permitted target is moved to undo. | Set the phase for an owner forget. |
-| H7-undo-new | `revoke-commit.ts:504` | T existing Undo creates job when prior job pruned | Undo proof remains keyed to that eligible terminal id. | Create undo for an unrelated revoke. |
-| H7-commit | `selfheal-1021.ts:329` | C existing per-slice COMMIT, before disk cursor save | Replay from an older saved cursor is idempotent and repairs cannot be lost. | Advance saved state on the failure path. |
-| H7-rollback | `selfheal-1021.ts:330` | F after observed rollback | Exact preceding file and in-memory counters restored. | Preserve advanced cursor after rolling back data. |
-| H7-file | `selfheal-1021.ts:223` | A staged state file write before rename | Previous complete cursor is read, partial staged state cannot count as progress. | Read abandoned temporary state as authoritative. |
-| H7-rename | `selfheal-1021.ts:224` | A durable cursor publication namespace cut | Fresh process sees either original or complete renamed state for the same installation. | Publish a cursor for a different installation. |
-| H7-reopen | `selfheal-1021.ts:291` | F read retained ends on next start | Prior prefix replays safely while excluded forgets stay withheld. | Treat a partial saved cursor as completed. |
+| H7-begin | `selfheal-1021.ts:320` | F before existing per-slice transaction | No progress is persisted before actual committed repair. | Persist an advanced repair cursor before work. |
+| H7-receipt | `selfheal-1021.ts:169` | T conditional receipt ref replacement | Only unchanged eligible version moves. A forgotten hash/ref never becomes releasable. | Accept a changed or forgotten target as unchanged. |
+| H7-proof | `selfheal-1021.ts:100` | T session proof invalidation log entry | Repair's ref move invalidates previous proof of that receipt. | Omit log invalidation after the ref replacement. |
+| H7-undo | `selfheal-1021.ts:190` | T existing Undo entry for guarded unchanged re-import | P4/P5 and older-build equality: no owner forget or unrelated revoke is undone. | Remove the revise/unchanged guard. |
+| H7-undo-live | `revoke-commit.ts:537` | T existing Undo update on a held job | Only permitted target is moved to undo. | Set the phase for an owner forget. |
+| H7-undo-new | `revoke-commit.ts:538` | T existing Undo creates job when prior job pruned | Undo proof remains keyed to that eligible terminal id. | Create undo for an unrelated revoke. |
+| H7-commit | `selfheal-1021.ts:333` | C existing per-slice COMMIT, before disk cursor save | Replay from an older saved cursor is idempotent and repairs cannot be lost. | Advance saved state on the failure path. |
+| H7-rollback | `selfheal-1021.ts:334` | F after observed rollback | Exact preceding file and in-memory counters restored. | Preserve advanced cursor after rolling back data. |
+| H7-file | `selfheal-1021.ts:227` | A staged state file write before rename | Previous complete cursor is read, partial staged state cannot count as progress. | Read abandoned temporary state as authoritative. |
+| H7-rename | `selfheal-1021.ts:228` | A durable cursor publication namespace cut | Fresh process sees either original or complete renamed state for the same installation. | Publish a cursor for a different installation. |
+| H7-reopen | `selfheal-1021.ts:295` | F read retained ends on next start | Prior prefix replays safely while excluded forgets stay withheld. | Treat a partial saved cursor as completed. |
 
 ### Interleavings with the real journal applier
 
 | ID | Source | Cut and durable state | Distinguished invariant | Targeted RED mutant |
 | --- | --- | --- | --- | --- |
-| A-project-drop-terms | `recall-view.ts:335` | T applier delete unheld terms | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected delete in one owning view and still advance the watermark. |
-| A-project-drop-record | `recall-view.ts:335` | T applier delete unheld projection | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected delete in one owning view and still advance the watermark. |
-| A-project-drop-pending | `recall-view.ts:335` | T applier delete unheld pending projection | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected delete in one owning view and still advance the watermark. |
-| A-project-one-stale-terms | `recall-view.ts:365` | T applier delete stale terms | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected delete in one owning view and still advance the watermark. |
-| A-project-one-stale-record | `recall-view.ts:366` | T applier delete stale projection | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected delete in one owning view and still advance the watermark. |
-| A-project-one-stale-pending | `recall-view.ts:367` | T applier delete stale pending projection | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected delete in one owning view and still advance the watermark. |
-| A-project-one-record-del | `recall-view.ts:373` | T applier delete old projection | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected delete in one owning view and still advance the watermark. |
-| A-project-one-record-put | `recall-view.ts:374` | T applier insert new exact projection | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected insert in one owning view and still advance the watermark. |
-| A-project-one-terms-del | `recall-view.ts:380` | T applier delete old exact terms | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected delete in one owning view and still advance the watermark. |
-| A-project-one-terms-put | `recall-view.ts:382` | T applier insert changed terms | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected insert in one owning view and still advance the watermark. |
-| A-project-one-pending-del | `recall-view.ts:388` | T applier delete old pending projection | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected delete in one owning view and still advance the watermark. |
-| A-project-one-pending-put | `recall-view.ts:389` | T applier insert changed pending projection | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected insert in one owning view and still advance the watermark. |
-| A-project-one-job-del | `recall-view.ts:397` | T applier delete old job projection | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected delete in one owning view and still advance the watermark. |
-| A-project-one-job-put | `recall-view.ts:398` | T applier insert new job projection | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected insert in one owning view and still advance the watermark. |
-| A-project-drop-jobs | `recall-view.ts:338` | T applier delete unheld job projection | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected delete in one owning view and still advance the watermark. |
-| A-project-set-record-del | `recall-view.ts:412` | T applier delete old holder records | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected delete in one owning view and still advance the watermark. |
-| A-project-set-record-put | `recall-view.ts:415` | T applier insert new holder records | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected insert in one owning view and still advance the watermark. |
-| A-project-set-terms-del | `recall-view.ts:417` | T applier delete old holder terms | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected delete in one owning view and still advance the watermark. |
-| A-project-set-terms-put | `recall-view.ts:420` | T applier insert new holder terms | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected insert in one owning view and still advance the watermark. |
-| A-project-set-pending-del | `recall-view.ts:422` | T applier delete old holder pending | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected delete in one owning view and still advance the watermark. |
-| A-project-set-pending-put | `recall-view.ts:424` | T applier insert new holder pending | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected insert in one owning view and still advance the watermark. |
-| A-project-set-job-del | `recall-view.ts:430` | T applier delete old holder jobs | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected delete in one owning view and still advance the watermark. |
-| A-project-set-job-put | `recall-view.ts:432` | T applier insert new holder jobs | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected insert in one owning view and still advance the watermark. |
-| A-ride-open | `recall-view.ts:441` | T ride-along SAVEPOINT, nested only | A failed holder/page leaves its watermark and rows unchanged, successful siblings advance only on outer commit. | Keep the partial projection or count nested ride-along SAVEPOINT as a durable commit. |
-| A-ride-release | `recall-view.ts:442` | T ride-along RELEASE, nested only | A failed holder/page leaves its watermark and rows unchanged, successful siblings advance only on outer commit. | Keep the partial projection or count nested ride-along RELEASE as a durable commit. |
-| A-ride-rollback | `recall-view.ts:445` | T ride-along ROLLBACK TO then RELEASE, nested only | A failed holder/page leaves its watermark and rows unchanged, successful siblings advance only on outer commit. | Keep the partial projection or count nested ride-along ROLLBACK TO then RELEASE as a durable commit. |
-| A-holder-open | `recall-view.ts:522` | T set-route SAVEPOINT, nested only | A failed holder/page leaves its watermark and rows unchanged, successful siblings advance only on outer commit. | Keep the partial projection or count nested set-route SAVEPOINT as a durable commit. |
-| A-holder-release | `recall-view.ts:523` | T set-route RELEASE, nested only | A failed holder/page leaves its watermark and rows unchanged, successful siblings advance only on outer commit. | Keep the partial projection or count nested set-route RELEASE as a durable commit. |
-| A-holder-rollback | `recall-view.ts:526` | T set-route ROLLBACK TO then RELEASE, nested only | A failed holder/page leaves its watermark and rows unchanged, successful siblings advance only on outer commit. | Keep the partial projection or count nested set-route ROLLBACK TO then RELEASE as a durable commit. |
-| A-fleet-open | `recall-view.ts:781` | T fleet page SAVEPOINT, nested only | A failed holder/page leaves its watermark and rows unchanged, successful siblings advance only on outer commit. | Keep the partial projection or count nested fleet page SAVEPOINT as a durable commit. |
-| A-fleet-retry | `recall-view.ts:788` | T fleet page ROLLBACK TO retry, nested only | A failed holder/page leaves its watermark and rows unchanged, successful siblings advance only on outer commit. | Keep the partial projection or count nested fleet page ROLLBACK TO retry as a durable commit. |
-| A-fleet-release | `recall-view.ts:791` | T fleet page RELEASE, nested only | A failed holder/page leaves its watermark and rows unchanged, successful siblings advance only on outer commit. | Keep the partial projection or count nested fleet page RELEASE as a durable commit. |
-| A-fleet-error | `recall-view.ts:793` | T fleet page ROLLBACK TO and RELEASE, nested only | A failed holder/page leaves its watermark and rows unchanged, successful siblings advance only on outer commit. | Keep the partial projection or count nested fleet page ROLLBACK TO and RELEASE as a durable commit. |
-| A-empty-flush | `recall-view.ts:730` | A requested-view watermark with zero remaining work | Only its proved mark survives; no unrelated view advances. | Write newest journal sequence in place of applied mark. |
-| A-flush-refused | `recall-view.ts:798` | T preserve lagging view's proven watermark | Retry sees operative lagging view and exact unconsumed journal rows. | Set its watermark to the result of the refused page. |
-| A-flush-asked | `recall-view.ts:805` | T requested watermark without fleet flush | It matches committed projection, other views keep their own marks. | Advance unrelated view watermark. |
-| A-temp-clear-empty | `recall-view.ts:769` | T clear processed TEMP routing notes when fleet empty | Restart computes routing again from durable state. | Erase a needed source route before a holder reads it. |
-| A-temp-clear-page | `recall-view.ts:800` | T clear processed TEMP routing notes after page | Only routing notes below the applied range can disappear. | Clear one newer old-scope note and leave stale holder terms. |
-| A-page-commit | `server/database.ts:620` | C applier page commit | Projection rows, flush and floor present atomically or idempotently replayable above durable marks. | Commit applied mark before the holder writes. |
-| A-page-publish | `recall-view.ts:809` | F post-commit in-memory mark publication | Process loss replays from persisted watermarks without rebuilding ready views. | Initialize mark from a discarded uncommitted page. |
-| A-alone-watermark | `recall-view.ts:1370` | T lagging lone view's watermark write | The lone view catches up precisely and rejoins without a rebuild. | Advance lone view without its projected rows. |
+| A-project-drop-terms | `recall-view.ts:335` @ `9f2f7188ce` | T applier delete unheld terms | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected delete in one owning view and still advance the watermark. |
+| A-project-drop-record | `recall-view.ts:335` @ `9f2f7188ce` | T applier delete unheld projection | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected delete in one owning view and still advance the watermark. |
+| A-project-drop-pending | `recall-view.ts:335` @ `9f2f7188ce` | T applier delete unheld pending projection | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected delete in one owning view and still advance the watermark. |
+| A-project-one-stale-terms | `recall-view.ts:365` @ `9f2f7188ce` | T applier delete stale terms | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected delete in one owning view and still advance the watermark. |
+| A-project-one-stale-record | `recall-view.ts:366` @ `9f2f7188ce` | T applier delete stale projection | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected delete in one owning view and still advance the watermark. |
+| A-project-one-stale-pending | `recall-view.ts:367` @ `9f2f7188ce` | T applier delete stale pending projection | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected delete in one owning view and still advance the watermark. |
+| A-project-one-record-del | `recall-view.ts:373` @ `9f2f7188ce` | T applier delete old projection | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected delete in one owning view and still advance the watermark. |
+| A-project-one-record-put | `recall-view.ts:374` @ `9f2f7188ce` | T applier insert new exact projection | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected insert in one owning view and still advance the watermark. |
+| A-project-one-terms-del | `recall-view.ts:380` @ `9f2f7188ce` | T applier delete old exact terms | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected delete in one owning view and still advance the watermark. |
+| A-project-one-terms-put | `recall-view.ts:382` @ `9f2f7188ce` | T applier insert changed terms | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected insert in one owning view and still advance the watermark. |
+| A-project-one-pending-del | `recall-view.ts:388` @ `9f2f7188ce` | T applier delete old pending projection | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected delete in one owning view and still advance the watermark. |
+| A-project-one-pending-put | `recall-view.ts:389` @ `9f2f7188ce` | T applier insert changed pending projection | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected insert in one owning view and still advance the watermark. |
+| A-project-one-job-del | `recall-view.ts:397` @ `9f2f7188ce` | T applier delete old job projection | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected delete in one owning view and still advance the watermark. |
+| A-project-one-job-put | `recall-view.ts:398` @ `9f2f7188ce` | T applier insert new job projection | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected insert in one owning view and still advance the watermark. |
+| A-project-drop-jobs | `recall-view.ts:338` @ `9f2f7188ce` | T applier delete unheld job projection | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected delete in one owning view and still advance the watermark. |
+| A-project-set-record-del | `recall-view.ts:412` @ `9f2f7188ce` | T applier delete old holder records | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected delete in one owning view and still advance the watermark. |
+| A-project-set-record-put | `recall-view.ts:415` @ `9f2f7188ce` | T applier insert new holder records | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected insert in one owning view and still advance the watermark. |
+| A-project-set-terms-del | `recall-view.ts:417` @ `9f2f7188ce` | T applier delete old holder terms | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected delete in one owning view and still advance the watermark. |
+| A-project-set-terms-put | `recall-view.ts:420` @ `9f2f7188ce` | T applier insert new holder terms | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected insert in one owning view and still advance the watermark. |
+| A-project-set-pending-del | `recall-view.ts:422` @ `9f2f7188ce` | T applier delete old holder pending | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected delete in one owning view and still advance the watermark. |
+| A-project-set-pending-put | `recall-view.ts:424` @ `9f2f7188ce` | T applier insert new holder pending | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected insert in one owning view and still advance the watermark. |
+| A-project-set-job-del | `recall-view.ts:430` @ `9f2f7188ce` | T applier delete old holder jobs | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected delete in one owning view and still advance the watermark. |
+| A-project-set-job-put | `recall-view.ts:432` @ `9f2f7188ce` | T applier insert new holder jobs | Exact holder rows, changed and unmodified controls, readiness and journal watermark agree after replay. | Skip the selected insert in one owning view and still advance the watermark. |
+| A-ride-open | `recall-view.ts:441` @ `9f2f7188ce` | T ride-along SAVEPOINT, nested only | A failed holder/page leaves its watermark and rows unchanged, successful siblings advance only on outer commit. | Keep the partial projection or count nested ride-along SAVEPOINT as a durable commit. |
+| A-ride-release | `recall-view.ts:442` @ `9f2f7188ce` | T ride-along RELEASE, nested only | A failed holder/page leaves its watermark and rows unchanged, successful siblings advance only on outer commit. | Keep the partial projection or count nested ride-along RELEASE as a durable commit. |
+| A-ride-rollback | `recall-view.ts:445` @ `9f2f7188ce` | T ride-along ROLLBACK TO then RELEASE, nested only | A failed holder/page leaves its watermark and rows unchanged, successful siblings advance only on outer commit. | Keep the partial projection or count nested ride-along ROLLBACK TO then RELEASE as a durable commit. |
+| A-holder-open | `recall-view.ts:522` @ `9f2f7188ce` | T set-route SAVEPOINT, nested only | A failed holder/page leaves its watermark and rows unchanged, successful siblings advance only on outer commit. | Keep the partial projection or count nested set-route SAVEPOINT as a durable commit. |
+| A-holder-release | `recall-view.ts:523` @ `9f2f7188ce` | T set-route RELEASE, nested only | A failed holder/page leaves its watermark and rows unchanged, successful siblings advance only on outer commit. | Keep the partial projection or count nested set-route RELEASE as a durable commit. |
+| A-holder-rollback | `recall-view.ts:526` @ `9f2f7188ce` | T set-route ROLLBACK TO then RELEASE, nested only | A failed holder/page leaves its watermark and rows unchanged, successful siblings advance only on outer commit. | Keep the partial projection or count nested set-route ROLLBACK TO then RELEASE as a durable commit. |
+| A-fleet-open | `recall-view.ts:781` @ `9f2f7188ce` | T fleet page SAVEPOINT, nested only | A failed holder/page leaves its watermark and rows unchanged, successful siblings advance only on outer commit. | Keep the partial projection or count nested fleet page SAVEPOINT as a durable commit. |
+| A-fleet-retry | `recall-view.ts:788` @ `9f2f7188ce` | T fleet page ROLLBACK TO retry, nested only | A failed holder/page leaves its watermark and rows unchanged, successful siblings advance only on outer commit. | Keep the partial projection or count nested fleet page ROLLBACK TO retry as a durable commit. |
+| A-fleet-release | `recall-view.ts:791` @ `9f2f7188ce` | T fleet page RELEASE, nested only | A failed holder/page leaves its watermark and rows unchanged, successful siblings advance only on outer commit. | Keep the partial projection or count nested fleet page RELEASE as a durable commit. |
+| A-fleet-error | `recall-view.ts:793` @ `9f2f7188ce` | T fleet page ROLLBACK TO and RELEASE, nested only | A failed holder/page leaves its watermark and rows unchanged, successful siblings advance only on outer commit. | Keep the partial projection or count nested fleet page ROLLBACK TO and RELEASE as a durable commit. |
+| A-empty-flush | `recall-view.ts:730` @ `9f2f7188ce` | A requested-view watermark with zero remaining work | Only its proved mark survives; no unrelated view advances. | Write newest journal sequence in place of applied mark. |
+| A-flush-refused | `recall-view.ts:798` @ `9f2f7188ce` | T preserve lagging view's proven watermark | Retry sees operative lagging view and exact unconsumed journal rows. | Set its watermark to the result of the refused page. |
+| A-flush-asked | `recall-view.ts:805` @ `9f2f7188ce` | T requested watermark without fleet flush | It matches committed projection, other views keep their own marks. | Advance unrelated view watermark. |
+| A-temp-clear-empty | `recall-view.ts:769` @ `9f2f7188ce` | T clear processed TEMP routing notes when fleet empty | Restart computes routing again from durable state. | Erase a needed source route before a holder reads it. |
+| A-temp-clear-page | `recall-view.ts:800` @ `9f2f7188ce` | T clear processed TEMP routing notes after page | Only routing notes below the applied range can disappear. | Clear one newer old-scope note and leave stale holder terms. |
+| A-page-commit | `server/database.ts:719` | C applier page commit | Projection rows, flush and floor present atomically or idempotently replayable above durable marks. | Commit applied mark before the holder writes. |
+| A-page-publish | `recall-view.ts:809` @ `9f2f7188ce` | F post-commit in-memory mark publication | Process loss replays from persisted watermarks without rebuilding ready views. | Initialize mark from a discarded uncommitted page. |
+| A-alone-watermark | `recall-view.ts:1370` @ `9f2f7188ce` | T lagging lone view's watermark write | The lone view catches up precisely and rejoins without a rebuild. | Advance lone view without its projected rows. |
 | J-projection-old | `recall-view-schema.ts:58` | T second projection-update trigger write when identity changes | Replay preserves the prior identity to clean up its view. | Omit old-key event on projection identity change. |
 | J-job-insert | `recall-view-schema.ts:54` | T job INSERT trigger for born jobs | The exact born-job journal event survives the commit and becomes visible to the ready view. | Substitute a control job id in the journal. |
 | A-store-put-terms | `recall-view-schema.ts:13` | T storage trigger increments terms | No accounting change survives a rolled back projection. Exact live sum survives a commit. | Drop only this table's increment. |
@@ -421,28 +421,28 @@ Paths are under `server/memory/` unless a path starts with `server/`. A source c
 | K-legacy-marker | `legacy-forget-keys.ts:109` @ `7719c5235b` | T mark the repaired legacy job | Keys and marker commit together and only once. | Save keys=true before the key write. |
 | K-legacy-commit | `legacy-forget-keys.ts:113` @ `7719c5235b` | C after committed legacy page | Fresh V2 or restore sees exact key set, epoch and continuation. | Delete a committed key before older open. |
 | K-legacy-rollback | `legacy-forget-keys.ts:117` @ `7719c5235b` | F after rollback of failed legacy page | No partial marker; next open repairs entire page before serving. | Accept a rolled-back pass as complete. |
-| K-helper-receipt | `worker-controller.ts:1836` | A projection result acknowledgement to main store | Acknowledgement follows observed helper deletion/debt. Lost acknowledgement on crash can safely replay. | Acknowledge addressed record before helper commit. |
-| K-helper-entry | `index.ts:803` | T helper entries delete from real worker | Helper exact record/version entry removed or write rolled back with pending receipt intact. | Keep the addressed entry but report it deleted. |
-| K-helper-keys | `index.ts:796` | T helper lexical-key delete | Exact forgotten lexical mapping is gone after commit; control keys survive. | Keep target lexical key after completion. |
-| K-helper-age | `index.ts:797` | T helper age-deletion call | All affected aged/retired copies stop surfacing after the helper work. | Keep the selected aged row. |
-| K-helper-vector | `index.ts:798` | T affected vector delete | Semantic search cannot recover the target and control still ranks. | Keep addressed vector in the completed deletion. |
+| K-helper-receipt | `worker-controller.ts:2374` | A projection result acknowledgement to main store | Acknowledgement follows observed helper deletion/debt. Lost acknowledgement on crash can safely replay. | Acknowledge addressed record before helper commit. |
+| K-helper-entry | `index.ts:832` | T helper entries delete from real worker | Helper exact record/version entry removed or write rolled back with pending receipt intact. | Keep the addressed entry but report it deleted. |
+| K-helper-keys | `index.ts:827` | T helper lexical-key delete | Exact forgotten lexical mapping is gone after commit; control keys survive. | Keep target lexical key after completion. |
+| K-helper-age | `index.ts:828` | T helper age-deletion call | All affected aged/retired copies stop surfacing after the helper work. | Keep the selected aged row. |
+| K-helper-vector | `index.ts:829` | T affected vector delete | Semantic search cannot recover the target and control still ranks. | Keep addressed vector in the completed deletion. |
 | K-helper-posting-inline | `postings.ts:43` | T normal entries trigger deletes exact posting | Physical posting for the target (term, scope, seq) gone, live overlapping term still present. | Suppress inline DELETE for target seq. |
 | K-helper-posting-queue | `postings.ts:44` | T oversize entries trigger inserts durable drop debt | If work remains it is owed by exact retired seq and all words are hidden. | Skip debt insertion for the selected removed seq. |
 | K-helper-todo | `postings.ts:47` | T trigger deletes fill debt for the removed seq | Backfill cannot re-add a forgotten posting. | Keep fill debt for the removed generation and let it republish. |
 | K-helper-token-scratch | `postings.ts:48` | T trigger clears tokenization scratch | No target's terms bleed into next live record. | Leave stale terms in the scratch for the next entry. |
-| K-helper-debt-start | `index.ts:828` | T persist scrub owed | Cleanup remains live after loss of the worker reply. | Skip recording scrub owed. |
-| K-helper-debt-target | `index.ts:829` | T persist scrub generation | Correct target survives process loss and later deletions remain owed. | Put an older generation in the target. |
-| K-helper-list | `index.ts:894` | T recover live record's posting list work | Live seq can rebuild while retired seq remains isolated. | Omit the live seq's refill and lose its control posting. |
-| K-helper-drop | `index.ts:904` | T stepwise posting delete | Each committed term disappears and next process continues its remaining debt. | Skip the selected physical posting while finishing its debt. |
-| K-helper-empty | `index.ts:910` | T clear drop term list | Advance only when all listed postings are actually absent. | Empty the list while a target posting remains. |
-| K-helper-finish | `index.ts:914` | T consume completed posting debt row | Debt disappears only after no old posting remains. | Delete the debt one transaction early. |
-| K-helper-scrub-done | `index.ts:974` | T write durable scrub completion | Done is for exactly the generation whose FTS contents were scrubbed. | Use newer generation that still contains an affected term. |
-| K-helper-scrub-clear | `index.ts:975` | T clear durable helper scrub work | Physical copies checked before reporting completion. Reopen does not lose unfinished debt. | Clear current owed work after older generation finishes. |
-| K-helper-commit | `index-wal.ts:445` | C helper writer transaction commit | After real helper restart, postings/debt are consistent and absent target never served. Main acknowledgement may still be pending. | Send helper success before the actual commit. |
-| K-compat-schema | `server/installation-database-snapshot.ts:768` | F backup/validation from finished and intermediate V2 file | Unmodified v13 sqlite_schema bytes compare exactly and supported old validators accept the untouched file. | Add a persistent upgrade marker object. |
-| K-compat-restore | `server/installation-restore.ts:143` | F real restore preparation/activation rename boundary | Destination later tombstones merge into candidate and survive restart; affected import/recall refuse and control serves. | Omit destination deletion merge while retaining the rest of activation. |
-| K-compat-downgrade | `server/installation-memory-downgrade.ts:388` | F real installation downgrade on copied cut | Downgraded/activated file serves control and refuses target. Assert at the behavioral observation after validating schema. | Remove only the source/import tombstones from the downgraded output. |
-| K-compat-old | `server/database.ts:299` | F older-build open through the old tree's own modules | Old read/recall/import run on an untouched V2 file and preserve the forget, then V2 re-upgrade drives pending work to equality. | Drop the forgotten key only for older-build verdict, leaving old schema and control path valid. |
+| K-helper-debt-start | `index.ts:865` | T persist scrub owed | Cleanup remains live after loss of the worker reply. | Skip recording scrub owed. |
+| K-helper-debt-target | `index.ts:866` | T persist scrub generation | Correct target survives process loss and later deletions remain owed. | Put an older generation in the target. |
+| K-helper-list | `index.ts:929` | T recover live record's posting list work | Live seq can rebuild while retired seq remains isolated. | Omit the live seq's refill and lose its control posting. |
+| K-helper-drop | `index.ts:939` | T stepwise posting delete | Each committed term disappears and next process continues its remaining debt. | Skip the selected physical posting while finishing its debt. |
+| K-helper-empty | `index.ts:945` | T clear drop term list | Advance only when all listed postings are actually absent. | Empty the list while a target posting remains. |
+| K-helper-finish | `index.ts:949` | T consume completed posting debt row | Debt disappears only after no old posting remains. | Delete the debt one transaction early. |
+| K-helper-scrub-done | `index.ts:1005` | T write durable scrub completion | Done is for exactly the generation whose FTS contents were scrubbed. | Use newer generation that still contains an affected term. |
+| K-helper-scrub-clear | `index.ts:1006` | T clear durable helper scrub work | Physical copies checked before reporting completion. Reopen does not lose unfinished debt. | Clear current owed work after older generation finishes. |
+| K-helper-commit | `index-wal.ts:447` | C helper writer transaction commit | After real helper restart, postings/debt are consistent and absent target never served. Main acknowledgement may still be pending. | Send helper success before the actual commit. |
+| K-compat-schema | `server/installation-database-snapshot.ts:1319` | F backup/validation from finished and intermediate V2 file | Unmodified v13 sqlite_schema bytes compare exactly and supported old validators accept the untouched file. | Add a persistent upgrade marker object. |
+| K-compat-restore | `server/installation-restore.ts:151` | F real restore preparation/activation rename boundary | Destination later tombstones merge into candidate and survive restart; affected import/recall refuse and control serves. | Omit destination deletion merge while retaining the rest of activation. |
+| K-compat-downgrade | `server/installation-memory-downgrade.ts:396` | F real installation downgrade on copied cut | Downgraded/activated file serves control and refuses target. Assert at the behavioral observation after validating schema. | Remove only the source/import tombstones from the downgraded output. |
+| K-compat-old | `server/database.ts:314` | F older-build open through the old tree's own modules | Old read/recall/import run on an untouched V2 file and preserve the forget, then V2 re-upgrade drives pending work to equality. | Drop the forgotten key only for older-build verdict, leaving old schema and control path valid. |
 
 ### Window and retained-release fences on the picked C/F pins
 
@@ -580,29 +580,29 @@ These are part of the same generator inventory. Per-site trigger generation uses
 | K-set-source-hash | `memory-revocation.ts:401` @ `7719c5235b` | T set-based import ledger for forgotten source | Later historical hashes are protected immediately. | Exclude the final known hash. |
 | K-set-record-hash | `memory-revocation.ts:394` @ `7719c5235b` | T set-based import ledger for supporting sources | Exact target hash rejected before deferred work. | Omit one kept supporting span. |
 | K-set-record-source | `memory-revocation.ts:396` @ `7719c5235b` | T supporting source ledger | Already imported supporting source immediately unavailable. | Drop chosen support-source key only. |
-| K-helper-attempt | `index-wal.ts:429` | A write in-flight sidecar before helper writer enters | Reopen uses pending attempt evidence and does not forget actual deletion debt. | Clear attempt on crash without resolving its write. |
-| K-helper-begin | `index-wal.ts:433` | F helper writer begins | No acknowledgement without an admitted and committed helper batch. | Credit deleted before writer admission. |
-| K-helper-pragmas | `index-wal.ts:435` | F secure delete and synchronous guard | Real helper deletion only under qualified durability settings. | Admit the selected wrong PRAGMA setting. |
-| K-helper-check | `index-wal.ts:440` | T WAL check marker | Check token describes same transaction as helper deletion. | Store a different sequence token. |
-| K-helper-verified | `index-wal.ts:442` | T WAL verification cursor | Verification never claims selected new transaction before actual check. | Credit the unverified new transaction. |
-| K-helper-file-id | `index-wal.ts:443` | T writer identity marker | Fresh helper resolves debt for this index file only. | Use stale id of another fixture copy. |
-| K-helper-rollback | `index-wal.ts:448` | F helper rollback | No delete acknowledgement or lost pending replay after a failed batch. | Acknowledge the aborted deletion. |
+| K-helper-attempt | `index-wal.ts:431` | A write in-flight sidecar before helper writer enters | Reopen uses pending attempt evidence and does not forget actual deletion debt. | Clear attempt on crash without resolving its write. |
+| K-helper-begin | `index-wal.ts:435` | F helper writer begins | No acknowledgement without an admitted and committed helper batch. | Credit deleted before writer admission. |
+| K-helper-pragmas | `index-wal.ts:437` | F secure delete and synchronous guard | Real helper deletion only under qualified durability settings. | Admit the selected wrong PRAGMA setting. |
+| K-helper-check | `index-wal.ts:442` | T WAL check marker | Check token describes same transaction as helper deletion. | Store a different sequence token. |
+| K-helper-verified | `index-wal.ts:444` | T WAL verification cursor | Verification never claims selected new transaction before actual check. | Credit the unverified new transaction. |
+| K-helper-file-id | `index-wal.ts:445` | T writer identity marker | Fresh helper resolves debt for this index file only. | Use stale id of another fixture copy. |
+| K-helper-rollback | `index-wal.ts:450` | F helper rollback | No delete acknowledgement or lost pending replay after a failed batch. | Acknowledge the aborted deletion. |
 | K-helper-age-row | `age-index.ts:176` | T delete dated lexical row | Forgotten text absent from target aged payload after this work. | Keep only the dated lexical row. |
 | K-helper-age-key | `age-index.ts:177` | T delete dated lexical key | Dated search cannot find the target key after delete. | Retain the target's date key. |
 | K-helper-age-stage | `age-index.ts:178` | T delete matching staged age row | Reopen cannot copy target back through staging. | Preserve only the target's staging key. |
 | K-helper-age-entry-map | `age-index.ts:180` | T delete entry age map | A retired entry can't retain its date route. | Leave target entry map active. |
 | K-helper-age-retired | `age-index.ts:186` | T delete retired lexical text | Retired text surface has no target. | Skip addressed retired text. |
 | K-helper-age-retired-key | `age-index.ts:187` | T delete retired lexical key | Target's retired key absent, unrelated key preserved. | Skip only addressed retired key. |
-| H-proof-seed | `session-proof.ts:395` | F real upkeep seed via live authority | S4 never reuses a failed proof and the cut has the right live session. | Reuse a denied seed as a valid retained session. |
-| H-proof-begin | `session-proof.ts:358` | F open seed proof's transaction | Snapshot cannot authorize a stale checkpoint after a foreign change. | Use only the pre-lock observation. |
-| H-proof-fence | `session-proof.ts:363` | T recheck seed proof immediately before writes | Deny, recall epoch, log and foreign-version inputs match the locked snapshot. | Omit a changed input and bless stale retained context. |
-| H-proof-cite | `session-proof.ts:366` | T seed cite insertion | Selected live dependency is proven with the checkpoint, or neither persists. | Omit the selected cite and advance the check. |
-| H-proof-message | `session-proof.ts:367` | T seed message insertion | Exact affected message must not escape a later proof check. | Omit the relevant message but advance proof. |
-| H-proof-check | `session-proof.ts:371` | T seed checkpoint upsert | This checkpoint accounts for exact scope, versions and dependencies. | Persist an advanced proof before its deps. |
-| H-proof-commit | `session-proof.ts:373` | C real seed proof commit | Resume honors durable current proof and re-proves removed context. | Allow proof published from an uncommitted seed. |
-| H-proof-rollback | `session-proof.ts:374` | F after seed rollback | No partial proof is carried into next reader. | Remember a seed success from the failed write. |
-| H-frame-check | `session-proof-schema.ts:390` | A real first-frame stale check delete | A shown frame cannot reuse an empty proof. | Keep a pre-frame empty check active. |
-| H-frame-state | `session-proof-schema.ts:392` | A frame state upsert | Restart distinguishes real shown frame vs unknown. | Persist a wrong negative despite actual frame. |
+| H-proof-seed | `session-proof.ts:416` | F real upkeep seed via live authority | S4 never reuses a failed proof and the cut has the right live session. | Reuse a denied seed as a valid retained session. |
+| H-proof-begin | `session-proof.ts:379` | F open seed proof's transaction | Snapshot cannot authorize a stale checkpoint after a foreign change. | Use only the pre-lock observation. |
+| H-proof-fence | `session-proof.ts:384` | T recheck seed proof immediately before writes | Deny, recall epoch, log and foreign-version inputs match the locked snapshot. | Omit a changed input and bless stale retained context. |
+| H-proof-cite | `session-proof.ts:387` | T seed cite insertion | Selected live dependency is proven with the checkpoint, or neither persists. | Omit the selected cite and advance the check. |
+| H-proof-message | `session-proof.ts:388` | T seed message insertion | Exact affected message must not escape a later proof check. | Omit the relevant message but advance proof. |
+| H-proof-check | `session-proof.ts:392` | T seed checkpoint upsert | This checkpoint accounts for exact scope, versions and dependencies. | Persist an advanced proof before its deps. |
+| H-proof-commit | `session-proof.ts:394` | C real seed proof commit | Resume honors durable current proof and re-proves removed context. | Allow proof published from an uncommitted seed. |
+| H-proof-rollback | `session-proof.ts:395` | F after seed rollback | No partial proof is carried into next reader. | Remember a seed success from the failed write. |
+| H-frame-check | `session-proof-schema.ts:443` | A real first-frame stale check delete | A shown frame cannot reuse an empty proof. | Keep a pre-frame empty check active. |
+| H-frame-state | `session-proof-schema.ts:445` | A frame state upsert | Restart distinguishes real shown frame vs unknown. | Persist a wrong negative despite actual frame. |
 
 ### Board High mapping
 
@@ -636,6 +636,8 @@ Positions refer to the review board entry numbers. Review groups share the same 
 - Purpose gap. If control turns on only the killed path write journal entries, exact recovery cannot be compared. The canonical reference and faulted writer get the same input log and probe writes remain on independent cut replays. The oracle then catches identity substitution and empty journals.
 - Rule conflict. The enabled fold callback can try to enroll a new cohort while the M2 contract says no fold. C-fold-entry/new distinguish existing durable fold continuations from new enrollment. A newly enrolled cohort on the migration path fails the contract, with C owning the runner behavior and I owning this gate.
 - Rule conflict. A resident older build may reopen a file with queued legacy keys, and an artificial current-version validator can mask a lost tombstone. Use the true old executable/module tree and actual v13 file plus real restore/downgrade output.
+
+- Rule conflict. After the 1.0.25 view retirement, an upgraded file can have historical projection rows and unfinished migration markers. The old applier sites are historical pins. The live crash twins still compare the settled file after writable-open purge, and the moved H rider remains in the live inventory.
 
 ### Parked
 

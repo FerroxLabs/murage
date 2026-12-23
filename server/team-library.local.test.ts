@@ -133,9 +133,9 @@ describe("offline", () => {
     scratch.push(roots.library);
     mkdirSync(join(roots.library, "packages"), { recursive: true });
     const borrowed = readFileSync(join(repoRoot, "library", "assistants", "beacon.json"), "utf8");
-    writeFileSync(join(roots.library, "packages", "smart-trader.json"), borrowed);
+    writeFileSync(join(roots.library, "packages", "market-fixture.json"), borrowed);
     // Otherwise one catalog entry could install another entry's bots.
-    expect(loadLocalTeam("smart-trader", roots)).toBeNull();
+    expect(loadLocalTeam("market-fixture", roots)).toBeNull();
   });
 
   it("refuses a slug that names a path", () => {

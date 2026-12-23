@@ -53,7 +53,7 @@ describe("bearer routes", () => {
     const result = await handlePushBearer({ method: "GET", path: `/api/mobile/push/${REF}`, authorization: `Bearer ${DETAIL}`, body: null }, options(harness));
     expect(result.status).toBe(200);
     const sent = harness.mock.calls[0][0];
-    expect(sent.headers).toEqual({ accept: "application/json", "x-murage-companion": "1", "x-murage-companion-token": PROOF, "x-murage-push-device": "d1", "x-murage-push-binding": B, "x-murage-push-scope": "detail" });
+    expect(sent.headers).toEqual({ accept: "application/json", "x-murage-companion": "1", "x-murage-companion-token": PROOF, "x-murage-push-device": "d1", "x-murage-push-binding": B, "x-murage-push-scope": "detail", "x-murage-paired-profile": PROOF });
     expect(JSON.stringify(sent)).not.toContain(DETAIL);
   });
 
@@ -238,7 +238,7 @@ describe("through the door", () => {
     expect(answer.status).toBe(200);
     expect(seen).toHaveLength(1);
     const { host: _host, connection: _connection, ...headers } = seen[0].headers;
-    expect(headers).toEqual({ accept: "application/json", "x-murage-companion": "1", "x-murage-companion-token": PROOF, "x-murage-push-device": "d1", "x-murage-push-binding": B, "x-murage-push-scope": "detail" });
+    expect(headers).toEqual({ accept: "application/json", "x-murage-companion": "1", "x-murage-companion-token": PROOF, "x-murage-push-device": "d1", "x-murage-push-binding": B, "x-murage-push-scope": "detail", "x-murage-paired-profile": PROOF });
     expect(JSON.stringify(seen[0])).not.toContain(DETAIL);
   });
 

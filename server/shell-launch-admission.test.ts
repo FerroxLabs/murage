@@ -48,9 +48,10 @@ it("sendProjectUsageTurn registers its launch only at the adapter calls, after s
   expect(body).not.toContain("shellSessions.launch(");
   expect(body).toContain("shellSessions.dispatch(shellGeneration, shellLaunch, () => instance.adapter.sendTurn(input), spawnFolder)");
   expect(body).toContain("sharedOwnerUsageTurn(instance, turn, owner, fence, consumingBinding, sendShellTurn)");
-  expect(source).toContain("const accepted = await dispatchSpendTurn(turn, fence, () => send(turn));");
-  expect(body).toContain("dispatchSpendTurn(turn, fence, () => sendShellTurn(turn))");
-  expect(body).toContain("dispatchSpendTurn(input, fence, () => sendShellTurn(input))");
+  // q1026-planpickfix b1b30d469d: each spend dispatch also names the engine that runs it (fluxDispatchScope).
+  expect(source).toContain("const accepted = await dispatchSpendTurn(turn, fence, () => send(turn), instance.driverKind);");
+  expect(body).toContain("dispatchSpendTurn(turn, fence, () => sendShellTurn(turn), instance.driverKind)");
+  expect(body).toContain("dispatchSpendTurn(input, fence, () => sendShellTurn(input), instance.driverKind)");
 });
 
 it("the Chief proposal turn registers its launch through the same adapter-call dispatch", () => {

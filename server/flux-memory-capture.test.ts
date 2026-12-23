@@ -52,7 +52,7 @@ function runTurn(capture: FluxMemoryCapture, turn: Parameters<FluxMemoryCapture[
   capture.observe({ type: "turn.completed", ok, threadId: turn.threadId, turnId: "u1", provider } as never);
 }
 
-beforeEach(() => { setFluxMemorySettings({}); setFluxExternalMemory(undefined); setFluxMemoryCaptureVault(undefined); });
+beforeEach(() => { setFluxMemorySettings({}); setFluxExternalMemory(true); setFluxMemoryCaptureVault(undefined); });
 afterEach(() => { setFluxMemorySettings({}); setFluxExternalMemory(undefined); setFluxMemoryCaptureVault(undefined); });
 
 it.each(["key", "asksFirst", "botCaptures", "threadCaptures", "keyOff", "userText"] as const)("reports a payload-free %s lookup failure and refuses capture", async (lookup) => {
@@ -144,7 +144,7 @@ describe("Flux Memory capture after the turn", () => {
 
   it("a switch turned off after dispatch reaches the capture: nothing is posted", async () => {
     for (const flip of [() => setFluxExternalMemory(false), () => setFluxMemorySettings({ killSwitch: true })]) {
-      setFluxMemorySettings({}); setFluxExternalMemory(undefined);
+      setFluxMemorySettings({}); setFluxExternalMemory(true);
       const { capture, sent, settle } = rig();
       capture.begin({ threadId: "s", warmIdentity: owner });
       capture.observe({ type: "item.completed", itemType: "assistant_text", origin: "engine", text: "ok", threadId: "s" });
@@ -257,9 +257,9 @@ describe("every engine alike: memory on captures, memory off never does", () => 
     expect(source).toContain("new FluxMemoryCapture(");
   });
 
-  it("openai-chat no longer declares the envelope, so no flux_memory metadata leaves Murage", () => {
+  it("openai-chat declares the envelope (1.0.25 read-back: one memory block, Flux reads the bot space)", () => {
     const source = readFileSync(join(import.meta.dirname, "drivers/openai-chat.ts"), "utf8");
-    expect(source).not.toMatch(/fluxEnvelope:\s*true/);
+    expect(source).toMatch(/fluxEnvelope:\s*true/);
   });
 });
 

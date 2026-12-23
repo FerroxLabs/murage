@@ -1,12 +1,14 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { afterEach, describe, expect, it } from 'vitest';
-import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { lex, literalText, type Word } from './shell/lex.ts';
 import { newContext, simpleCommand } from './shell/walk.ts';
 import { effectiveDestinations } from './no-limits-placement.ts';
+// macOS keeps /etc as a link to /private/etc; the resolver reports the real folder.
+const etc = process.platform === 'win32' ? '/etc' : realpathSync.native('/etc');
 const roots:string[]=[];
 afterEach(()=>{for(const root of roots.splice(0))rmSync(root,{recursive:true,force:true});});
 function fixture(protectedChild=false){
@@ -31,7 +33,7 @@ describe('C2b E32 effective destinations independently of taint',()=>{
    if(program==='cp')expect(child).toMatchObject({semantics:'write-through',followFinal:true});
    else expect(child).toMatchObject({semantics:'replace-entry',followFinal:false});
    if(safe)expect(child.decisions).toEqual([]);
-   else expect(child.decisions.find(decision=>decision.reason==='effective-destination')).toMatchObject({observedDestinationResolution:{kind:'known',physical:'/etc/hosts'},destinationPlacement:{sourceOperandId:'source:0',child:'d/blob'}});
+   else expect(child.decisions.find(decision=>decision.reason==='effective-destination')).toMatchObject({observedDestinationResolution:{kind:'known',physical:`${etc}/hosts`},destinationPlacement:{sourceOperandId:'source:0',child:'d/blob'}});
   }
  });
  it.each(['cp','mv','install','ln'])('honors every GNU target-directory form and last source for %s',program=>{

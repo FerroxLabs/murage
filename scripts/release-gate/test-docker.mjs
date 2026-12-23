@@ -25,12 +25,12 @@ if (args[0] === 'run') {
     const revision = process.env.MURAGE_TEST_REVISION;
     if (revision && !/^[a-f0-9]{40}$/.test(revision)) throw Error('MURAGE_TEST_REVISION must be a full commit SHA');
     if (revision) args.splice(image, 0, '--env', `FIELD_REPLAY_SHA=${revision}`);
-    // The leak guard deliberately delegates to the shared, authoritative pair.
+    // The leak guard delegates to the authoritative pair and uses custody for its independent probe.
     // Transport it read-only; never replace it with a local pattern list.
     const shared = process.env.MURAGE_TEST_SHARED_GUARD_DIR;
     if (shared) {
       if (!isAbsolute(shared)) throw Error('MURAGE_TEST_SHARED_GUARD_DIR must be absolute');
-      args.splice(image, 0, ...['leak-guard.sh', 'public-leak-patterns.txt'].flatMap(file =>
+      args.splice(image, 0, ...['leak-guard.sh', 'public-leak-patterns.txt', 'repository-custody-rules.txt'].flatMap(file =>
         ['--mount', `type=bind,source=${join(shared, file)},target=/opt/murage-test-shared/${file},readonly`]),
       '--env', 'PUBLIC_LEAK_GUARD_SHARED_DIR=/opt/murage-test-shared');
     }

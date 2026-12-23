@@ -12,6 +12,7 @@
 // Interface: cloudLiveStatus() -> Promise<{ live: boolean, origin: string }>, rejecting when no verified answer exists.
 import fs from "node:fs";
 import path from "node:path";
+import { CLOUD_BUILD_CHANNEL, isStagingQualification } from "./cloud-build-channel.mjs";
 
 /** A file older builds wrote. It is never read; a verified answer removes it. */
 export const CLOUD_LIVE_CACHE_FILE = "cloud-live.json";
@@ -60,9 +61,12 @@ export function createStubCloudLiveStatus() {
 /**
  * Pure policy: true only for live:true from the pinned PROD https origin that has a JWK pinned.
  * Anything else (staging, wrong origin, missing JWK, malformed answer) is false.
+ * G1: a build made with the staging qualification channel baked in (cloud-build-channel.mjs) takes the pinned STAGING
+ * origin instead, and never production. The channel is a build constant; nothing at run time can change it.
  */
-export function evaluateCloudLive(cp, answer, now = Date.now()) {
-  if (!cp || cp.environment !== "prod" || !cp.jwk || !cp.baseUrl || !cp.baseUrl.startsWith("https://")) return false;
+export function evaluateCloudLive(cp, answer, now = Date.now(), channel = CLOUD_BUILD_CHANNEL) {
+  const environment = isStagingQualification(channel) ? "staging" : "prod";
+  if (!cp || cp.environment !== environment || !cp.jwk || !cp.baseUrl || !cp.baseUrl.startsWith("https://")) return false;
   return Boolean(answer) && typeof answer === "object" && answer.live === true && answer.origin === cp.baseUrl;
 }
 
@@ -72,15 +76,19 @@ export function evaluateCloudLive(cp, answer, now = Date.now()) {
  * @param {() => Promise<object>} deps.cloudLiveStatus
  * @param {() => string} [deps.cacheDir]  user-data directory (only to remove the file older builds wrote)
  * @param {() => boolean} [deps.hardOff]  MURAGE_DESKTOP_CLOUD=0: nothing probes and nothing turns Cloud on
+ * @param {string} [deps.channel]  the baked build channel (tests only pass it)
  */
 export function createCloudLiveGate({
   resolve, cloudLiveStatus = createCloudLiveStatus({ resolve }), cacheDir, now = Date.now,
   startDelayMs = 15_000, intervalMs = CLOUD_LIVE_INTERVAL_MS, focusMinGapMs = 10 * 60_000,
   setTimer = (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; }, clearTimer = clearTimeout, warn = () => {},
-  hardOff = () => false, probeNowTimeoutMs = 5000,
+  hardOff = () => false, probeNowTimeoutMs = 5000, channel = CLOUD_BUILD_CHANNEL,
 }) {
   const file = () => path.join(typeof cacheDir === "function" ? cacheDir() : cacheDir, CLOUD_LIVE_CACHE_FILE);
   let timer = null; let started = false; let inFlight = false; let lastProbeAt = -Infinity;
+  // SE07: did the last probe get an answer? An outage, a timeout or no connection is not "not live", and a Cloud link must not read as if
+  // an update could help.
+  let lastProbeAnswered = false;
   const listeners = new Set();
   // Always false at construction: nothing read from disk can activate Cloud. Only refresh() below sets it true.
   let state = false;
@@ -106,15 +114,16 @@ export function createCloudLiveGate({
   }
   async function probeOnce() {
     if (hardOff()) { setState(false); return false; }
-    inFlight = true; lastProbeAt = now();
+    inFlight = true; lastProbeAt = now(); lastProbeAnswered = false;
     try {
       const cp = resolve();
-      if (!cp) { clearLegacyCache(); setState(false); return false; }
+      if (!cp) { clearLegacyCache(); setState(false); lastProbeAnswered = true; return false; }
       let answer;
       try { answer = await cloudLiveStatus(); } catch (error) { warn(`cloud live probe failed: ${error?.message ?? error}`); return state; }
-      const live = evaluateCloudLive(cp, answer, now());
+      const live = evaluateCloudLive(cp, answer, now(), channel);
       clearLegacyCache();
       setState(live);
+      lastProbeAnswered = true;
       return live;
     } catch { return state; } finally { inFlight = false; }
   }
@@ -143,8 +152,19 @@ export function createCloudLiveGate({
   }
   /** The runtime answer: what the scheme handler and IPC stubs check on every call. */
   const isLive = () => state;
+  /**
+   * probeNow for a Cloud link that arrived while not live (SE07): "live", "not_live" (the policy answered no: hard off, no prod JWK, not
+   * open yet) or "unreachable" (no answer within probeNowTimeoutMs, or the probe failed), so the person is told the true thing.
+   */
+  function probeForLink() {
+    if (hardOff()) return Promise.resolve("not_live");
+    let timer = null, timedOut = false;
+    const bounded = new Promise((resolve) => { timer = setTimer(() => { timedOut = true; resolve(); }, probeNowTimeoutMs); });
+    return Promise.race([refresh().then(() => {}, () => {}), bounded]).finally(() => { if (timer !== null) clearTimer(timer); })
+      .then(() => (state ? "live" : timedOut || !lastProbeAnswered ? "unreachable" : "not_live"));
+  }
   function onChange(listener) { listeners.add(listener); return () => listeners.delete(listener); }
   function stop() { started = false; if (timer !== null) clearTimer(timer); timer = null; }
 
-  return { isLive, onChange, refresh, probeNow, probeOnFocus, start, stop };
+  return { isLive, onChange, refresh, probeNow, probeForLink, probeOnFocus, start, stop };
 }

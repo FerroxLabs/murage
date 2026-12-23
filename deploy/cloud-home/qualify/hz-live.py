@@ -29,11 +29,17 @@ Required `image` options (no defaults; a missing or bad one fails before any ser
                                LibreSSL (macOS /usr/bin/openssl) is refused; elsewhere `openssl` on PATH must be OpenSSL 3+.
 The architecture is derived from the builder (--lane arm = aarch64 on a cax* type, any other lane = x86_64 on a non-cax type; the builder needs 8 GB: cx33 or cax21 at minimum, default cx33), is
 cross-checked against the builder's `uname -m`, and is passed explicitly to prepare, sign and finalize.
+The qualification host needs Node for the private custody check of the Git export before provisioning.
+The export is unpacked on a case-sensitive file system: on macOS the driver makes, attaches and removes its own case-sensitive APFS
+sparse image (hdiutil), elsewhere it uses TMPDIR, which must be case-sensitive. An export that does not unpack exactly stops image
+before any server exists.
 """
 import argparse
+import contextlib
 import datetime as dt
 import decimal
 import hashlib
+import io
 import ipaddress
 import json
 import math
@@ -42,8 +48,11 @@ import pathlib
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
+import tarfile
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -147,8 +156,128 @@ def builder_arch(lane, typ):
     return arch
 
 
+def child_env():
+    return {k: v for k, v in os.environ.items() if "TOKEN" not in k.upper() and "HCLOUD" not in k.upper()
+            and k not in ("MURAGE_PRIVATE_STRINGS", "MURAGE_PRIVATE_STRINGS_FILE")}
+
+
+EXPORT_DIR_PREFIX = "murage-export-"
+
+
+def _terminated(signum, frame):
+    raise SystemExit(128 + signum)
+
+
+def sweep_export_volumes(tmp):
+    """A run killed with SIGKILL cannot detach its export volume. Detach and delete the ones left by runs that are gone; a live run's
+    volume (its pid in the folder name) is never touched."""
+    for entry in os.scandir(tmp):
+        owner = re.fullmatch(re.escape(EXPORT_DIR_PREFIX) + r"([0-9]+)-.+", entry.name)
+        if not owner or not entry.is_dir(follow_symlinks=False):
+            continue
+        try:
+            os.kill(int(owner[1]), 0)
+            continue
+        except ProcessLookupError:
+            pass
+        except OSError:
+            continue
+        mount = os.path.join(entry.path, "mnt")
+        subprocess.run(["hdiutil", "detach", "-force", mount], env=child_env(), capture_output=True)
+        if not os.path.ismount(mount):
+            shutil.rmtree(entry.path, ignore_errors=True)
+
+
+@contextlib.contextmanager
+def export_tree(size):
+    """An empty folder on a case-sensitive file system for the source export. macOS volumes fold case by default, so there the export
+    goes on a case-sensitive APFS sparse image this run creates and attaches, and always detaches and deletes, also on an error,
+    SIGTERM, SIGHUP or Ctrl-C. Elsewhere it is a plain temporary folder."""
+    if sys.platform != "darwin":
+        with tempfile.TemporaryDirectory() as work:
+            yield work
+        return
+    sweep_export_volumes(tempfile.gettempdir())
+    env = child_env()
+    tmp = tempfile.mkdtemp(prefix="%s%d-" % (EXPORT_DIR_PREFIX, os.getpid()))
+    image, mount = os.path.join(tmp, "x.sparseimage"), os.path.join(tmp, "mnt")
+    try:
+        os.mkdir(mount)
+        subprocess.run(["hdiutil", "create", "-size", "%dm" % max(2048, -(-2 * size // 2**20)), "-fs", "Case-sensitive APFS",
+                        "-type", "SPARSE", "-volname", "murage-export", image], env=env, check=True, capture_output=True)
+        previous = {sig: signal.signal(sig, _terminated) for sig in (signal.SIGTERM, signal.SIGHUP)}
+        try:
+            subprocess.run(["hdiutil", "attach", "-nobrowse", "-mountpoint", mount, image], env=env, check=True, capture_output=True)
+            # The volume root gets entries such as .fseventsd that are not in the export.
+            work = os.path.join(mount, "export")
+            os.mkdir(work)
+            yield work
+        finally:
+            try:
+                subprocess.run(["hdiutil", "detach", mount], env=env, check=True, capture_output=True)
+            finally:
+                for sig, handler in previous.items():
+                    signal.signal(sig, handler if handler is not None else signal.SIG_DFL)
+    finally:
+        # Deletes the image. A volume still attached is left for the sweep, never emptied through its mount point.
+        if not os.path.ismount(mount):
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def image_source(source, revision):
+    """Scan the exact export before a builder exists. Keep private input local to the checker."""
+    env = child_env()
+    git = ["git", "-C", str(source)]
+    try:
+        head = subprocess.check_output(git + ["rev-parse", "HEAD"], env=env, stderr=subprocess.PIPE).strip()
+        dirty = subprocess.check_output(git + ["status", "--porcelain"], env=env, stderr=subprocess.PIPE)
+        if head != revision.encode() or dirty:
+            raise QualError("source checkout must be clean and at --revision")
+        archive = subprocess.check_output(git + ["archive", "--format=tar.gz", revision], env=env, stderr=subprocess.PIPE)
+        timestamp = subprocess.check_output(git + ["show", "-s", "--format=%ct", revision], env=env, stderr=subprocess.PIPE).strip().decode("ascii")
+        if not re.fullmatch(r"[0-9]+", timestamp):
+            raise QualError("Source archive commit time unavailable")
+        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as members:
+            members = members.getmembers()
+        expected = {m.name.rstrip("/") for m in members}
+        with export_tree(sum(m.size for m in members)) as work:
+            tree = pathlib.Path(work)
+            custody_env = {"PATH": env.get("PATH", os.defpath)}
+            subprocess.run(["tar", "-xzf", "-", "--no-same-owner", "-C", work], input=archive,
+                           env=custody_env, check=True, capture_output=True)
+            found = set()
+            for top, dirs, files in os.walk(work):
+                rel = os.path.relpath(top, work)
+                found.update(n if rel == "." else rel + "/" + n for n in dirs + files)
+            if found != expected:
+                raise QualError("Source export did not unpack exactly; set TMPDIR to a case-sensitive volume")
+            for name in ("MURAGE_PRIVATE_STRINGS", "MURAGE_PRIVATE_STRINGS_FILE"):
+                if name in os.environ:
+                    custody_env[name] = os.environ[name]
+            rules_path = custody_env.get("MURAGE_PRIVATE_STRINGS_FILE")
+            if rules_path:
+                rules_file = pathlib.Path(rules_path).resolve()
+                if rules_file.is_relative_to(source) and os.path.lexists(tree / rules_file.relative_to(source)):
+                    raise QualError("Source archive failed private custody")
+            checked = subprocess.run(["node", str(REPO_ROOT / "scripts" / "check-repository-custody.mjs"), "--tree", work],
+                                     env=custody_env, capture_output=True)
+            if checked.returncode:
+                if b"Missing or invalid private custody rules" in checked.stderr:
+                    raise QualError("Missing or invalid private custody rules")
+                raise QualError("Source archive failed private custody")
+            tools = REPO_ROOT / "deploy" / "cloud-home"
+            digest = subprocess.check_output(
+                [sys.executable, "-I", "-B", str(tools / "image-stage.py"), "source-digest", str(tools / "murage-commands"), work],
+                env=env, stderr=subprocess.PIPE).strip().decode("ascii")
+            if not re.fullmatch(r"[a-f0-9]{64}", digest):
+                raise QualError("Source archive digest unavailable")
+    except (OSError, ValueError, subprocess.SubprocessError, tarfile.TarError):
+        raise QualError("Cannot check source archive custody") from None
+    return archive, timestamp, digest
+
+
 # The Ubuntu snapshot build-image.sh pins every apt call to (kept equal to its -S timestamps by hz-live_test.py).
-SNAPSHOT_TS = "20260930T000000Z"
+SNAPSHOT_TS = "20261129T000000Z"
 SNAPSHOT_URL = "https://snapshot.ubuntu.com/ubuntu/" + SNAPSHOT_TS
 DEB_ARCH = {"x86_64": "amd64", "aarch64": "arm64"}
 
@@ -879,7 +1008,7 @@ class Driver:
         self.out("verify-image ok id=%s kind=customer description=%s" % (image_id, desc))
 
     def run(self, argv, env_extra=None, **kw):
-        env = {k: v for k, v in os.environ.items() if "TOKEN" not in k.upper() and "HCLOUD" not in k.upper()}
+        env = child_env()
         env.update(env_extra or {})
         return subprocess.run(argv, env=env, **kw)
 
@@ -927,11 +1056,8 @@ class Driver:
             raise QualError("scripts/cloud-home-sign.sh not found next to this driver")
         arch = builder_arch(lane, typ)
         openssl_bin = resolve_openssl(openssl)
-        src = pathlib.Path(source)
-        head = subprocess.run(["git", "-C", str(src), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-        dirty = subprocess.run(["git", "-C", str(src), "status", "--porcelain"], capture_output=True, text=True).stdout.strip()
-        if head != revision or dirty:
-            raise QualError("source checkout must be clean and at --revision")
+        archive, commit_time, source_digest = image_source(pathlib.Path(source).resolve(), revision)
+        archive_digest = hashlib.sha256(archive).hexdigest()
         public_jwk = public_control_jwk(control_public_key) if control_public_key else None
         short = revision[:12]
         # --lane NAME (e.g. arm): builder mcq-NAME-build labelled lane=NAME, snapshot mcq-home-<sha>-NAME,
@@ -1036,19 +1162,16 @@ class Driver:
             sshcmd += "".join(" " + part for part in ssh_jump())
             if self.run(ssh + ["mkdir -p /build/murage"], capture_output=True).returncode:
                 raise QualError("remote mkdir failed")
-            # Only tracked files (plus .git, which build-image.sh archives from)
-            # reach the builder: ignored local files such as .env never leave.
-            tracked = subprocess.run(["git", "-C", str(src), "ls-files", "-z"], capture_output=True).stdout
-            if not tracked:
-                raise QualError("rsync of checkout failed")
-            for argv, data in ((["rsync", "-a", "--no-owner", "--no-group", "--from0", "--files-from=-", "-e", sshcmd, str(src) + "/", "root@%s:/build/murage/" % ip], tracked),
-                               (["rsync", "-a", "--no-owner", "--no-group", "-e", sshcmd, str(src) + "/.git/", "root@%s:/build/murage/.git/" % ip], None)):
-                for attempt in range(3):
-                    if self.run(argv, input=data, capture_output=True).returncode == 0:
-                        break
-                    self.c.sleep(30)
-                else:
-                    raise QualError("rsync of checkout failed")
+            for _ in range(3):
+                if self.run(ssh + ["umask 077; cat > /build/source.tar.gz"], input=archive, capture_output=True).returncode == 0:
+                    break
+                self.c.sleep(30)
+            else:
+                raise QualError("upload of checked source archive failed")
+            del archive
+            # Verify the transported bytes before loading any tools from the export.
+            self._stage(ssh, "source.log", f"echo '{archive_digest}  /build/source.tar.gz' | sha256sum --check --status"
+                        " && tar -xzf /build/source.tar.gz --no-same-owner -C /build/murage", "verify and unpack checked source archive")
             trust = ""
             if control_public_key:
                 # Only the validated public fields leave this machine; the
@@ -1059,8 +1182,7 @@ class Driver:
             # Images are built on the smallest type (its disk size sticks to
             # the snapshot); 4 GB is too little for the server bundle's heap,
             # so the builder gets temporary swap, removed before the snapshot.
-            prep = ("chown -R root:root /build/murage && git config --global --add safe.directory /build/murage"
-                    " && fallocate -l 4G /mcq-build.swap && chmod 600 /mcq-build.swap && mkswap -q /mcq-build.swap && swapon /mcq-build.swap")
+            prep = "fallocate -l 4G /mcq-build.swap && chmod 600 /mcq-build.swap && mkswap -q /mcq-build.swap && swapon /mcq-build.swap"
             res = self.run(ssh + [prep], capture_output=True)
             (self.evidence / "prep.log").write_bytes(res.stdout + res.stderr)
             if res.returncode:
@@ -1072,10 +1194,11 @@ class Driver:
             out_dir, tree_copy, remote_pub = "/build/out", "/build/tree", "/build/release-public.pem"
             remote_manifest = "%s/%s/manifest.json" % (out_dir, arch)
             # 1. stage tree: builds the final slot A tree (pnpm runs here, once) and writes the stage 1 marker.
-            self._stage(ssh, "build.log", "MURAGE_IMAGE_STAGE=tree " + remote_build, "build-image.sh stage tree")
+            self._stage(ssh, "build.log", f"MURAGE_IMAGE_SOURCE_SHA256={source_digest} MURAGE_IMAGE_STAGE=tree " + remote_build,
+                        "build-image.sh stage tree")
             # 2. prepare on a copy of the tree: archive plus unsigned manifest.json (no key on the builder).
-            self._stage(ssh, "prepare.log", "install -d -m 0755 %s && cp -a /opt/murage-releases/A/. %s/ && %s prepare %s %s /build/murage %s %s %s"
-                        % (tree_copy, tree_copy, remote_release, arch, revision, tree_copy, release_sequence, out_dir), "release prepare")
+            self._stage(ssh, "prepare.log", "install -d -m 0755 %s && cp -a /opt/murage-releases/A/. %s/ && %s prepare %s %s /build/murage %s %s %s %s"
+                        % (tree_copy, tree_copy, remote_release, arch, revision, tree_copy, release_sequence, out_dir, commit_time), "release prepare")
             # 3. manifest.json back to this machine.
             for stale in ("manifest.json", "manifest.json.sig"):
                 (release_dir / stale).unlink(missing_ok=True)

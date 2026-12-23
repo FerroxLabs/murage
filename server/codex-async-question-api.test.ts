@@ -66,7 +66,9 @@ posixOnly("Codex asks while it keeps working (QW Q3, 173)", () => {
     mkdirSync(gates, { recursive: true });
     const codex = (name: string, extra: Record<string, string> = {}) => ({
       driver: "codex",
-      environment: { FAKE_CODEX_MODE: "async-question", FAKE_CODEX_ASYNC_QUESTION_ONCE: join(gates, `${name}.asked`), ...extra },
+      // The version this question format comes from: a Codex older than the call gate answers only the owner (drivers/outsider-turn.ts),
+      // and Murage reads the version once per program. The question is the only output: a command first would wait on its own card.
+      environment: { FAKE_CODEX_VERSION: "codex-cli 0.163.0", FAKE_CODEX_ASYNC_QUESTION_ONLY: "1", FAKE_CODEX_MODE: "async-question", FAKE_CODEX_ASYNC_QUESTION_ONCE: join(gates, `${name}.asked`), ...extra },
       config: { cli: FAKE_CODEX, fullAuto: true },
     });
     writeFileSync(join(home, ".murage", "config.json"), JSON.stringify({

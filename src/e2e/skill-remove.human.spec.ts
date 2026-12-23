@@ -42,7 +42,7 @@ test.describe("a skill the person wants gone", () => {
     const created = await api("POST", "/api/bots", { name: "E2E Remove Skill" });
     const botId: string = created.bot.id;
     try {
-      const added = await api("POST", `/api/bots/${botId}/skills/library`, { ids: ["chart-analysis"] });
+      const added = await api("POST", `/api/bots/${botId}/skills/library`, { ids: ["car-buying-guide"] });
       expect(added.installed.length).toBe(1);
       await app.reload();
       await openBot(app, "E2E Remove Skill");
@@ -60,12 +60,12 @@ test.describe("a skill the person wants gone", () => {
       // A bot's skills are their own section of Bot settings (51786fe3).
       await app.getByRole("dialog", { name: "Bot settings" }).getByRole("navigation", { name: "Bot settings sections" })
         .getByRole("button", { name: "Skills", exact: true }).click();
-      const remove = app.getByRole("button", { name: "Remove chart-analysis" });
+      const remove = app.getByRole("button", { name: "Take off car-buying-guide" });
       await expect(remove).toBeVisible({ timeout: 30_000 });
 
       const deleted = app.waitForRequest(
         (request) =>
-          request.method() === "DELETE" && request.url().includes(`/api/bots/${botId}/skills/chart-analysis`),
+          request.method() === "DELETE" && request.url().includes(`/api/bots/${botId}/skills/car-buying-guide`),
         { timeout: 15_000 },
       );
       await remove.click();

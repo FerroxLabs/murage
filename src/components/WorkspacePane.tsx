@@ -395,7 +395,7 @@ export function WorkspacePaneSurface({
 
       <div className="min-h-0 flex-1 overflow-y-auto">
         {active
-          ? pane.tabs.map(tab => <div key={tab.id} id={`workspace-file-panel-${tab.id}`} role="tabpanel" aria-labelledby={`workspace-file-tab-${tab.id}`} hidden={tab.id !== active.id} tabIndex={0}>{tab.id === active.id ? <WorkspaceDocument tab={tab} api={api} dispatch={dispatch} editorFor={editorFor} editors={editors} nativeAction={nativeAction} onOpenFiles={onOpenFiles} probeMs={probeMs} /> : null}</div>)
+          ? pane.tabs.map(tab => <div key={tab.id} id={`workspace-file-panel-${tab.id}`} role="tabpanel" aria-labelledby={`workspace-file-tab-${tab.id}`} hidden={tab.id !== active.id} tabIndex={0}>{tab.id === active.id ? <WorkspaceDocument tab={tab} api={api} dispatch={dispatch} editorFor={editorFor} editors={editors} nativeAction={nativeAction} onOpenFiles={onOpenFiles} probeMs={probeMs} refreshToken={refreshToken} /> : null}</div>)
           : <p className="px-4 py-6 text-[13px] text-ink-secondary" data-testid="workspace-pane-empty">{t("workspacePane.noTabs")}</p>}
       </div>
       </div>
@@ -624,11 +624,13 @@ export function readErrorMessage(code: string | null, name: string, message?: st
   return message || t("workspacePane.readError", { name });
 }
 
-function WorkspaceDocument({ tab, api, dispatch, editorFor, editors, nativeAction, onOpenFiles, probeMs }: {
+function WorkspaceDocument({ tab, api, dispatch, editorFor, editors, nativeAction, onOpenFiles, probeMs, refreshToken }: {
   tab: WorkspaceTab; api: ApiCall; dispatch: WorkspacePaneDispatch;
   editorFor: (tab: WorkspaceTab, read: WorkspaceReadResult) => Promise<EditorEntry>;
   editors: { current: Map<string, EditorEntry> };
   nativeAction?: WorkspaceNativeAction; onOpenFiles?: (scope: WorkspaceScopeRef) => void; probeMs: number;
+  /** The pane's Refresh: it also reads again a document that could not be read (SE33). */
+  refreshToken: number;
 }) {
   useSanitizerReady(); // markup made before the sanitizer loaded is empty: draw again when it arrives
   const name = fileName(tab.relativePath);
@@ -641,6 +643,7 @@ function WorkspaceDocument({ tab, api, dispatch, editorFor, editors, nativeActio
   const [copyName, setCopyName] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const generation = useRef(0);
+  const [attempt, setAttempt] = useState(0);
 
   // Load, or adopt the editor this tab already has.
   useEffect(() => {
@@ -687,13 +690,22 @@ function WorkspaceDocument({ tab, api, dispatch, editorFor, editors, nativeActio
     return () => controller.abort();
     // The tab is keyed by id; mode and identity are what can change under it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab.id, tab.mode, tab.scope.botId, tab.scope.threadId, tab.relativePath]);
+  }, [tab.id, tab.mode, tab.scope.botId, tab.scope.threadId, tab.relativePath, attempt]);
 
   // Notice external changes: probe the folder for the file's revision, and
   // only when it moved, read the file and hand it over. The session decides
   // between a quiet reload and a conflict; a preview simply shows the new text.
   const loadRef = useRef(load);
   loadRef.current = load;
+  // A read refused as "changed while it was being read. Refresh and try again"
+  // names the pane's Refresh: that button reads the failed document again.
+  // A loaded document is left alone (an editor keeps its own state).
+  const seenRefresh = useRef(refreshToken);
+  useEffect(() => {
+    if (seenRefresh.current === refreshToken) return;
+    seenRefresh.current = refreshToken;
+    if (loadRef.current.status === "error") setAttempt(value => value + 1);
+  }, [refreshToken]);
   const pageVisible = usePageVisible();
   const probeOnShow = useRef(false);
   useEffect(() => {
@@ -740,7 +752,8 @@ function WorkspaceDocument({ tab, api, dispatch, editorFor, editors, nativeActio
   const act = async (operation: () => Promise<void>) => {
     if (busy) return;
     setBusy(true); setError(null); setNotice(null);
-    try { await operation(); } catch (reason) { setError(reasonText(reason, t("workspacePane.actionError"))); } finally { setBusy(false); }
+    // Save a copy / Save this version refused as root-changed: the server line says "Refresh", which does not retry these; Save does (SE33).
+    try { await operation(); } catch (reason) { setError(saveFailureFrom(reason).code === "root-changed" ? t("markdownEditor.saveError.folderChanged") : reasonText(reason, t("workspacePane.actionError"))); } finally { setBusy(false); }
   };
   const read = load.status === "ready" || load.status === "editor" ? load.read : null;
   const currentText = () => (load.status === "editor" ? load.entry.session.getState().draft : read?.content ?? "");

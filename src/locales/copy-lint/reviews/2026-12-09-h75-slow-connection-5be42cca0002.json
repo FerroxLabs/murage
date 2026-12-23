@@ -1,0 +1,111 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "claude-copyrev",
+    "account": "claude sonnet 5.5, copy-review seat for MurageMain"
+  },
+  "author": "h75-builder",
+  "date": "2026-12-09",
+  "base": "a5807ca0b0",
+  "scope": "h75-slow-connection",
+  "strings": {
+    "en:ux.l2a.slow.desktop": {
+      "text": "Slow connection. Your messages are saved and will send when the connection improves.",
+      "en": "Slow connection. Your messages are saved and will send when the connection improves.",
+      "verdict": "pass",
+      "note": "calm; saved and will send; matches offline register"
+    },
+    "en:ux.l2a.slow.phone": {
+      "text": "Slow connection. Your messages are saved and will send when the signal improves.",
+      "en": "Slow connection. Your messages are saved and will send when the signal improves.",
+      "verdict": "pass",
+      "note": "calm; saved and will send; matches offline register"
+    },
+    "de:ux.l2a.slow.desktop": {
+      "text": "Langsame Verbindung. Deine Nachrichten sind gespeichert und werden gesendet, sobald die Verbindung besser wird.",
+      "en": "Slow connection. Your messages are saved and will send when the connection improves.",
+      "verdict": "pass",
+      "note": "calm; saved and will send; matches offline register"
+    },
+    "de:ux.l2a.slow.phone": {
+      "text": "Langsame Verbindung. Deine Nachrichten sind gespeichert und werden gesendet, sobald das Signal besser wird.",
+      "en": "Slow connection. Your messages are saved and will send when the signal improves.",
+      "verdict": "pass",
+      "note": "calm; saved and will send; matches offline register"
+    },
+    "es:ux.l2a.slow.desktop": {
+      "text": "Conexión lenta. Tus mensajes están guardados y se enviarán cuando la conexión mejore.",
+      "en": "Slow connection. Your messages are saved and will send when the connection improves.",
+      "verdict": "pass",
+      "note": "calm; saved and will send; matches offline register"
+    },
+    "es:ux.l2a.slow.phone": {
+      "text": "Conexión lenta. Tus mensajes están guardados y se enviarán cuando mejore la señal.",
+      "en": "Slow connection. Your messages are saved and will send when the signal improves.",
+      "verdict": "pass",
+      "note": "calm; saved and will send; matches offline register"
+    },
+    "fr:ux.l2a.slow.desktop": {
+      "text": "Connexion lente. Tes messages sont enregistrés et partiront dès que la connexion s'améliorera.",
+      "en": "Slow connection. Your messages are saved and will send when the connection improves.",
+      "verdict": "pass",
+      "note": "calm; saved and will send; matches offline register"
+    },
+    "fr:ux.l2a.slow.phone": {
+      "text": "Connexion lente. Tes messages sont enregistrés et partiront dès que le signal s'améliorera.",
+      "en": "Slow connection. Your messages are saved and will send when the signal improves.",
+      "verdict": "pass",
+      "note": "calm; saved and will send; matches offline register"
+    },
+    "hi:ux.l2a.slow.desktop": {
+      "text": "कनेक्शन धीमा है। आपके संदेश सहेजे गए हैं और कनेक्शन बेहतर होने पर भेज दिए जाएँगे।",
+      "en": "Slow connection. Your messages are saved and will send when the connection improves.",
+      "verdict": "pass",
+      "note": "calm; saved and will send; matches offline register"
+    },
+    "hi:ux.l2a.slow.phone": {
+      "text": "कनेक्शन धीमा है। आपके संदेश सहेजे गए हैं और सिग्नल बेहतर होने पर भेज दिए जाएँगे।",
+      "en": "Slow connection. Your messages are saved and will send when the signal improves.",
+      "verdict": "pass",
+      "note": "calm; saved and will send; matches offline register"
+    },
+    "ja:ux.l2a.slow.desktop": {
+      "text": "接続が遅くなっています。メッセージは保存されており、接続が良くなり次第送信されます。",
+      "en": "Slow connection. Your messages are saved and will send when the connection improves.",
+      "verdict": "pass",
+      "note": "calm; saved and will send; matches offline register"
+    },
+    "ja:ux.l2a.slow.phone": {
+      "text": "接続が遅くなっています。メッセージは保存されており、電波が良くなり次第送信されます。",
+      "en": "Slow connection. Your messages are saved and will send when the signal improves.",
+      "verdict": "pass",
+      "note": "calm; saved and will send; matches offline register"
+    },
+    "pt-br:ux.l2a.slow.desktop": {
+      "text": "Conexão lenta. Suas mensagens estão salvas e serão enviadas quando a conexão melhorar.",
+      "en": "Slow connection. Your messages are saved and will send when the connection improves.",
+      "verdict": "pass",
+      "note": "calm; saved and will send; matches offline register"
+    },
+    "pt-br:ux.l2a.slow.phone": {
+      "text": "Conexão lenta. Suas mensagens estão salvas e serão enviadas quando o sinal melhorar.",
+      "en": "Slow connection. Your messages are saved and will send when the signal improves.",
+      "verdict": "pass",
+      "note": "calm; saved and will send; matches offline register"
+    },
+    "zh:ux.l2a.slow.desktop": {
+      "text": "连接较慢。你的消息已保存，连接改善后会自动发送。",
+      "en": "Slow connection. Your messages are saved and will send when the connection improves.",
+      "verdict": "pass",
+      "note": "calm; saved and will send; matches offline register"
+    },
+    "zh:ux.l2a.slow.phone": {
+      "text": "连接较慢。你的消息已保存，信号改善后会自动发送。",
+      "en": "Slow connection. Your messages are saved and will send when the signal improves.",
+      "verdict": "pass",
+      "note": "calm; saved and will send; matches offline register"
+    }
+  },
+  "files": {}
+}

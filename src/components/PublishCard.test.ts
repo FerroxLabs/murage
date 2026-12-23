@@ -3,9 +3,9 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
-import { failureCopy, PublishCardView, PublishedSitesView, type PublishCardViewProps } from "./PublishCard";
+import { failureCopy, PublishCard, PublishCardView, PublishedSitesView, type PublishCardViewProps } from "./PublishCard";
 import { pendingApprovals } from "./PendingApproval";
-import type { Message } from "@/state/store";
+import { StoreProvider, type Message } from "@/state/store";
 
 const data = { action: "publish" as const, host: "netlify" as const, url: "https://my-shop.netlify.app", siteName: "my-shop",
   files: [{ path: "index.html", size: 2048 }, { path: "css/style.css", size: 512 }], totalBytes: 2560, skipped: [".env"] };
@@ -64,6 +64,11 @@ it("shows honest progress, then Live with an Open button", () => {
   expect(live).toContain("Live at https://my-shop.netlify.app");
   expect(live).toContain("data-publish-open");
   expect(live).toContain(">Open<");
+  const changedAddress = view({ settled: "allow", data: { ...data, progress: { step: "live", url: "https://live-shop.netlify.app" } } });
+  expect(changedAddress).toContain("Live at https://live-shop.netlify.app");
+  const takenDown = view({ settled: "allow", data: { ...data, action: "take-down", progress: { step: "taken-down" } } });
+  expect(takenDown).toContain("Taken down. Your files stay here.");
+  expect(takenDown).not.toContain("Getting started");
   expect(view({ settled: "allow", data: { ...data, progress: { step: "uploading", fileCount: 1 } } })).toContain("Uploading 1 file<");
 });
 
@@ -81,6 +86,20 @@ it("a failure is one plain sentence and the next step", () => {
     expect(html).toContain(copy.sentence.replace(/'/g, "&#x27;"));
     expect(html).not.toContain("data-choice");
   }
+});
+
+it("renders the finished approval's failure detail in place of its starting line", () => {
+  const detail = "Netlify is limiting how often I can publish. Please try again in a minute.";
+  const message: Message = { id: "card-1", role: "bot", kind: "options", at: 1,
+    card: { kind: "publish", publish: data, title: "Publish this site?", subtitle: "", options: ["Allow", "Deny"], answered: "allow", detail } };
+  const html = renderToStaticMarkup(createElement(StoreProvider, { children: createElement(PublishCard, { threadId: "t1", message }) }));
+  expect(html).toContain(detail);
+  expect(html).toContain('data-publish-state="failed"');
+  expect(html).not.toContain("Getting started");
+  expect(html).not.toContain("data-choice");
+  const checking = view({ settled: "allow", failureDetail: detail, data: { ...data, progress: { step: "checking" } } });
+  expect(checking).toContain(detail);
+  expect(checking).not.toContain("Checking it loads");
 });
 
 it("a declined card says nothing was changed", () => {

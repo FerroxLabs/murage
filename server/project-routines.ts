@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import type { DatabaseSync } from "node:sqlite";
-import { createProjectCard } from "./project-cards.ts";
 import { activeProjectGoal, insertProjectActivity, insertRoomRequest, projectSettingsFor, roomRequestByAdmissionKey } from "./project-records.ts";
 import type { RoomRequest } from "./room-requests.ts";
 import type { AutoApprover } from "./auto-approve.ts";
@@ -15,13 +14,7 @@ export function recordProjectRoutine(db: DatabaseSync, input: { groupId: string;
   const settings = projectSettingsFor(db, input.groupId);
   if (!settings || settings.endedAt !== null || settings.closedAt !== null) throw new Error("This project is not open.");
   const goal = activeProjectGoal(db, input.groupId);
-  let cardId: string | null = null;
-  if (!goal && settings.mode === "ongoing") {
-    const made = createProjectCard(db, { groupId: input.groupId, title: input.name.slice(0, 120), description: input.prompt.slice(0, 2000), assigneeBotId: input.botId, actor: { kind: "server" }, createdBy: "server", createKey: admissionKey, memberIds: input.memberIds, now: input.now });
-    if (!made.ok) throw new Error(made.reason);
-    cardId = made.card.id;
-  }
-  const requestId = insertRoomRequest(db, { groupId: input.groupId, verb: "routine", fromKind: "routine", origin: "server", admissionKey, payloadText: input.prompt, projectGoalId: goal?.id, workItemId: cardId, toBotId: goal ? settings.leadBotId : input.botId, rootThreadId: input.threadId, targetThreadId: input.threadId, unattended: true, now: input.now });
+  const requestId = insertRoomRequest(db, { groupId: input.groupId, verb: "routine", fromKind: "routine", origin: "server", admissionKey, payloadText: input.prompt, projectGoalId: goal?.id, toBotId: goal ? settings.leadBotId : input.botId, rootThreadId: input.threadId, targetThreadId: input.threadId, unattended: true, now: input.now });
   if (!requestId) throw new Error("The routine could not be queued.");
   if (input.authority) {
     const a = input.authority;
@@ -34,7 +27,7 @@ export function recordProjectRoutine(db: DatabaseSync, input: { groupId: string;
   // RESIDUALS-1018-B row 7 (U28b M1): the routine rides with the request, so the room turn's Usage share survives the run
   // record being deleted or pruned from history before the turn runs (projectRoutineUsageRun)
   const usage = input.routineId ? { routineId: input.routineId.slice(0, 100), routineName: input.name.slice(0, 200), ...(input.trigger ? { trigger: input.trigger.slice(0, 20) } : {}) } : {};
-  insertProjectActivity(db, { groupId: input.groupId, kind: "routine_run", actor: "server", workItemId: cardId, goalId: goal?.id, requestId, at: input.now, detail: { runId: input.runId, threadId: input.threadId, ...usage } });
+  insertProjectActivity(db, { groupId: input.groupId, kind: "routine_run", actor: "server", goalId: goal?.id, requestId, at: input.now, detail: { runId: input.runId, threadId: input.threadId, ...usage } });
   return { requestId, created: true };
 }
 

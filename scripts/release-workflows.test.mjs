@@ -1,12 +1,13 @@
 // Static assertions over the release workflows.
 //
-// These exist because merging a version bump to main now auto-starts a signed,
-// notarized build that uploads to a public releases repo. Nothing in the repo
-// executes that path before it runs for real, so the properties that keep it
-// safe are asserted here instead of discovered in production:
+// These exist because a Release run is a signed, notarized build that uploads
+// to a public releases repo. Nothing in the repo executes that path before it
+// runs for real, so the properties that keep it safe are asserted here instead
+// of discovered in production:
 //
-//   - the push trigger is narrow (main + package.json only)
-//   - a push-started run cannot publish; `publish` is a dispatch input only
+//   - no push trigger: a commit landing on public main never starts a build;
+//     releases start only from workflow_dispatch (plus the build-nothing resign)
+//   - `publish` is a dispatch input only
 //   - the release repo is ours, reached with RELEASES_PAT
 //   - the should_release guard fails closed when the pre-push blob is missing
 //   - every expensive job is gated on that guard
@@ -196,23 +197,22 @@ describe("Linux Vitest cage preparation", () => {
 // but read both so this does not silently assert on `undefined`.
 const triggers = (doc) => doc.on ?? doc[true];
 
-describe("release.yml push trigger", () => {
+describe("release.yml triggers", () => {
   const release = load("release.yml");
 
-  it("starts only on main, and only when package.json changed", () => {
-    const push = triggers(release).push;
-    expect(push.branches).toEqual(["main"]);
-    expect(push.paths).toEqual(["package.json"]);
+  it("never starts from a push: a commit merged to public main cannot start a signed build", () => {
+    // Releases are dispatched by hand (workflow_dispatch); the schedule only runs the
+    // build-nothing ring resign. Any other event key (push, pull_request, release, ...)
+    // would let a public-history commit start the signed workflow.
+    const on = triggers(release);
+    expect(Object.keys(on).sort()).toEqual(["schedule", "workflow_dispatch"]);
+    expect(on.push).toBeUndefined();
   });
 
-  it("keeps publish a manual input, so a merge can only ever draft", () => {
+  it("keeps publish a manual input that defaults to a draft", () => {
     const on = triggers(release);
     expect(Object.keys(on.workflow_dispatch.inputs)).toContain("publish");
     expect(on.workflow_dispatch.inputs.publish.default).toBe(false);
-    // If `publish` were readable on a push it would be the empty string, and
-    // every `inputs.publish` check downstream would have to be falsy-safe.
-    // It is not settable from `push` at all: assert nothing added it there.
-    expect(on.push.inputs).toBeUndefined();
   });
 
   it("pins the exact pushed commit rather than a moving branch tip", () => {
@@ -251,12 +251,16 @@ describe("release.yml should_release guard", () => {
   });
 
   it("gates every job that signs, builds or uploads", () => {
-    for (const job of ["mac", "mac-x64", "windows", "linux", "ci-gate", "stage"]) {
+    for (const job of ["mac-inputs", "mac", "mac-x64", "windows", "linux", "ci-gate", "stage"]) {
       expect(release.jobs[job].if, job).toBe("needs.prepare.outputs.should_release == 'true'");
     }
-    // assemble publishes: it keeps the should_release guard and, since the
-    // artifact-only rehearsal (a724ab3ba0), also refuses an artifact_only run.
-    expect(release.jobs.assemble.if).toBe("needs.prepare.outputs.should_release == 'true' && needs.prepare.outputs.artifact_only == 'false'");
+    // Rings B7: assemble (the only RELEASES_PAT job) also runs a ring_op; prepare forces should_release=false then,
+    // so nothing is built (scripts/release-guard-rings.node-test.mjs B6(f)) and every release step is ring_op-gated.
+    expect(release.jobs.assemble.if).toBe("(needs.prepare.outputs.should_release == 'true' && needs.prepare.outputs.artifact_only == 'false') || needs.prepare.outputs.ring_op != ''");
+    for (const step of release.jobs.assemble.steps.filter(step => step.env?.GH_TOKEN || step.env?.RELEASE_ID)) {
+      const ring = /ring|internal ring/i.test(step.name);
+      expect(String(step.if), step.name).toMatch(ring ? /ring_op (?:!= ''|== '' }}$)/ : /^(?:needs\.prepare\.outputs\.ring_op == ''|\$\{\{ inputs\.publish && needs\.prepare\.outputs\.ring_op == '' }})$/);
+    }
     expect(JSON.stringify(release.jobs.prepare)).not.toContain("RELEASES_PAT");
   });
 });
@@ -292,7 +296,7 @@ describe("release mutation boundaries", () => {
   const release = load("release.yml");
   const assemble = release.jobs.assemble;
   it("serializes assembly and publication by version", () => {
-    expect(assemble.concurrency.group).toBe("release-assemble-v${{ needs.prepare.outputs.version }}");
+    expect(assemble.concurrency.group).toBe("${{ needs.prepare.outputs.ring_op == 'resign' && format('release-rings-resign-{0}', github.run_id) || needs.prepare.outputs.ring_op != '' && 'release-rings' || format('release-assemble-v{0}', needs.prepare.outputs.version) }}");
     expect(assemble.concurrency["cancel-in-progress"]).toBe(false);
   });
   it("checks out the pinned guard and carries the exact draft ID through publication", () => {
@@ -300,8 +304,11 @@ describe("release mutation boundaries", () => {
     expect(checkout.with.ref).toBe("${{ needs.prepare.outputs.sha }}");
     const upload = assemble.steps.find(step => step.id === "upload");
     expect(upload.run).toBe("node scripts/release-guard.mjs upload-prepared");
-    const publish = assemble.steps.find(step => String(step.name).startsWith("Publish"));
-    expect(publish.env.RELEASE_ID).toBe("${{ steps.upload.outputs.release_id }}");
+    expect(assemble.outputs.release_id).toBe("${{ steps.upload.outputs.release_id }}");
+    const publish = release.jobs.publish.steps.find(step => String(step.name).startsWith("Publish"));
+    expect(publish.env.RELEASE_ID).toBe("${{ needs.assemble.outputs.release_id }}");
+    expect(publish.env.SHA).toBe("${{ needs.prepare.outputs.sha }}"); // R13E: the receipts are checked for this RC
+    expect(publish.env.RELEASE_CI_TOKEN).toBe("${{ github.token }}");
     expect(publish.run).toBe("node scripts/release-guard.mjs publish-prepared");
   });
 
@@ -353,14 +360,13 @@ describe("published Linux artifact verification", () => {
 
 describe("scoped CI confirmation", () => {
   // CI is split into quality (all OSes: validator, typecheck, lint, broker,
-  // Electron and packaged-server gates), vitest (sharded, needs quality) and
-  // human jobs; scoped confirmation narrows only the Vitest step.
+  // Electron and packaged-server gates), vitest (sharded, in parallel with
+  // quality) and human jobs; scoped confirmation narrows only the Vitest step.
   const workflow = load("ci.yml");
   const steps = workflow.jobs.quality.steps;
-  const guard = steps.find(step => step.name === "Validate scoped CI confirmation input");
-  const javascript = guard.run.split("<<'EOF'\n")[1].split("\nEOF")[0];
-  const validate = (env) => spawnSync(process.execPath, ["--input-type=module", "-"], {
-    input: javascript, encoding: "utf8", cwd: join(workflows, "../.."),
+  const VALIDATE = "node scripts/ci-validate-scoped-input.mjs";
+  const validate = (env) => spawnSync(process.execPath, ["scripts/ci-validate-scoped-input.mjs"], {
+    encoding: "utf8", cwd: join(workflows, "../.."),
     env: { GITHUB_EVENT_NAME: "workflow_dispatch", WINDOWS_ONLY: "true",
       VITEST_FILE: "scripts/release-workflows.test.mjs", ...env },
   });
@@ -391,18 +397,35 @@ describe("scoped CI confirmation", () => {
 
   it("preserves the default test chain and every downstream gate during scoped confirmation", () => {
     const vitest = workflow.jobs.vitest;
-    expect(vitest.needs).toBe("quality");
+    // A red quality job must never skip the Vitest shards (rehearsal 51165613511 ran 0/32): the two run in parallel and
+    // the required completion job still demands both.
+    expect(vitest.needs).toBeUndefined();
+    expect(workflow.jobs.required.needs).toEqual(expect.arrayContaining(["quality", "vitest"]));
+    expect(workflow.jobs.required.steps[0].run).toContain('test "$QUALITY" = success');
+    expect(workflow.jobs.required.steps[0].run).toContain('test "$VITEST" = success');
+    // Without the wait on quality, each job validates the scoped input itself, before anything else reads it.
+    for (const job of [workflow.jobs.quality, vitest]) {
+      const guard = job.steps.findIndex(step => step.name === "Validate scoped CI confirmation input");
+      expect(job.steps[guard].run).toBe(VALIDATE);
+      expect(job.steps[guard].env.VITEST_FILE).toBe("${{ inputs.vitest_file }}");
+      expect(job.steps[guard].if).toBeUndefined();
+      expect(guard).toBeLessThan(job.steps.findIndex(step => step.uses === "./.github/actions/setup-pnpm"));
+    }
+    expect(vitest.steps.findIndex(step => step.name === "Validate scoped CI confirmation input"))
+      .toBeLessThan(vitest.steps.findIndex(step => step.name === "Scoped Vitest confirmation"));
     expect(vitest.name).toContain("Scoped Vitest confirmation");
-    expect(vitest.strategy.matrix.vitest_shard).toBe("${{ fromJSON(inputs.vitest_file && '[1]' || '[1,2,3,4,5,6,7,8,9,10,11,12]') }}");
-    // Windows runs twelve shards; macOS and ubuntu keep ten, so their 11 and 12 are excluded.
+    const to = (from, last) => Array.from({ length: last - from + 1 }, (_, at) => from + at);
+    expect(vitest.strategy.matrix.vitest_shard).toBe(`\${{ fromJSON(inputs.vitest_file && '[1]' || '${JSON.stringify(to(1, 60))}') }}`);
+    // Windows runs the 60 measured shards of ci/windows-plan.tsv (scripts/ci-windows-plan.test.mjs) and ubuntu ten; macOS runs two shards of
+    // the Mac-specific set (MAIN-RULING r202, scripts/ci-mac-split.test.mjs). The rest are excluded.
     expect(vitest.strategy.matrix.exclude).toEqual([
-      { os: "macos-latest", vitest_shard: 11 }, { os: "macos-latest", vitest_shard: 12 },
-      { os: "ubuntu-24.04", vitest_shard: 11 }, { os: "ubuntu-24.04", vitest_shard: 12 },
+      ...to(3, 60).map(vitest_shard => ({ os: "macos-latest", vitest_shard })),
+      ...to(11, 60).map(vitest_shard => ({ os: "ubuntu-24.04", vitest_shard })),
     ]);
     const full = vitest.steps.find(step => step.name === "Run Vitest shard");
     expect(full.if).toBe("inputs.vitest_file == ''");
     // The blocking shards run only GATE files, each on the OSes ci/gate-tests.txt names for it.
-    expect(full.run).toContain('node scripts/ci-test-tiers.mjs list --tier gate --os "$os" --shard "$SHARD"');
+    expect(full.run).toContain('node scripts/ci-test-tiers.mjs list --tier gate --os "$os" --scope per-change --plan "$PLAN" --shard "$SHARD"');
     expect(full.run).toContain("--skip server/installation-windows-backup-roundtrip.test.ts");
     expect(full.run).toContain("--skip server/cloud-home/placeholder-launcher-root.test.ts");
     // The gate file the shards leave out needs root (the launcher makes .agents 0555, then creates targets in it); it runs as root once.
@@ -410,10 +433,10 @@ describe("scoped CI confirmation", () => {
     expect(full.run).not.toContain("--skip server/cloud-home/placeholder-launcher.test.ts");
     const placeholderRoot = vitest.steps.find(step => step.name === "Run the root-only placeholder-launcher test as root");
     expect(placeholderRoot.if).toBe("${{ !cancelled() && inputs.vitest_file == '' && matrix.os == 'ubuntu-24.04' && matrix.vitest_shard == 1 }}");
-    expect(placeholderRoot.run).toContain("node_modules/vitest/vitest.mjs run server/cloud-home/placeholder-launcher-root.test.ts");
+    expect(placeholderRoot.run).toContain("node_modules/vitest/vitest.mjs run --reporter=default --reporter=github-actions --reporter=json --outputFile.json=\"$RUNNER_TEMP/vitest-gate-root.json\" server/cloud-home/placeholder-launcher-root.test.ts");
     expect(placeholderRoot.run.startsWith("sudo -E ")).toBe(true);
-    expect(full.run).toContain("node node_modules/vitest/vitest.mjs run --tags-filter='!nightly && !perf-budget' \"${args[@]}\"");
-    expect(full.env.SHARD).toBe("${{ matrix.vitest_shard }}/${{ matrix.os == 'windows-latest' && 12 || 10 }}");
+    expect(full.run).toContain("node node_modules/vitest/vitest.mjs run --tags-filter='!nightly && !perf-budget' --reporter=default --reporter=github-actions --reporter=json --outputFile.json=\"$RUNNER_TEMP/vitest-gate.json\" \"${args[@]}\"");
+    expect(full.env.SHARD).toBe("${{ matrix.vitest_shard }}/${{ matrix.os == 'windows-latest' && 60 || matrix.os == 'macos-latest' && 2 || 10 }}");
     expect(full.env.MURAGE_SKIP_REAL_ELECTRON_BROWSER_FIXTURE).toBe("${{ matrix.os == 'windows-latest' && '1' || '0' }}");
     // EXTENDED files run on Linux in a job that never fails the run, and `required` does not wait on it.
     const extended = workflow.jobs.extended;
@@ -537,7 +560,7 @@ const FULL_RUN = "(github.event_name != 'workflow_dispatch' || inputs.full || en
 const LIGHT_OR_FULL_OS = `\${{ fromJSON(inputs.windows_only && '["windows-latest"]' || !${FULL_RUN} && '["ubuntu-24.04","windows-latest"]' || '["macos-latest","ubuntu-24.04","windows-latest"]') }}`;
 
 describe("light ci/try runs and full runs (CIOPT-1019)", () => {
-  it("human and extended jobs and the macOS shards run only on a full run; the Windows runner never serves pull_request", () => {
+  it("human and extended jobs and the macOS shards run only on a full run; the Windows gate never waits for a self-hosted PC", () => {
     const ci = load("ci.yml");
     expect(triggers(ci).workflow_dispatch.inputs.full.default).toBe(false);
     expect(ci.jobs.extended.if).toContain(FULL_RUN);
@@ -545,16 +568,33 @@ describe("light ci/try runs and full runs (CIOPT-1019)", () => {
     expect(ci.jobs.required.needs).toContain("human");
     const required = ci.jobs.required.steps[0].run;
     expect(required).toContain('test "$HUMAN" = success || { test "$FULL_RUN" != true && test "$HUMAN" = skipped; }');
-    for (const job of ["quality", "vitest"]) {
-      expect(ci.jobs[job]["runs-on"], job).toContain("github.event_name != 'pull_request'");
-      expect(ci.jobs[job]["runs-on"], job).toContain("vars.MURAGE_WIN_RUNNER");
-      expect(ci.jobs[job]["runs-on"], job).toContain("github.repository == 'FerroxLabs/murage'"); // a fork's own push or dispatch never reaches the runner
-    }
+    // MAIN-RULING r215: the Windows gate runs on GitHub-hosted runners only. The two self-hosted PCs run one job each at a time.
+    for (const job of ["quality", "vitest"]) expect(ci.jobs[job]["runs-on"], job).toBe("${{ matrix.os }}");
     expect(JSON.stringify(ci)).not.toContain("pull_request_target");
+  });
+
+  // H05 (Sean 12-05 firstrun-layout-gate): the first run as a person meets it was only ever walked on a full run, at one size.
+  it("walks the first run on every run, light dispatches too, at both window sizes on a fresh folder, and required waits on it", () => {
+    const ci = load("ci.yml");
+    expect(Object.keys(ci.jobs)).toContain("first-run-layout");
+    const job = ci.jobs["first-run-layout"];
+    expect(job.if).toBe("${{ !inputs.windows_only && !inputs.human_files && !inputs.vitest_file }}");
+    expect(job.strategy.matrix.viewport).toEqual(["1288x810", "1440x900"]);
+    const walk = job.steps.find(step => step.run?.includes("src/e2e/first-run-layout.human.spec.ts"));
+    expect(walk.env.FRL_VIEWPORT).toBe("${{ matrix.viewport }}");
+    expect(walk.run).toContain("pnpm exec playwright test --config playwright.first-run.config.ts src/e2e/first-run-layout.human.spec.ts");
+    expect(walk.run).toContain('test ! -e "$MURAGE_E2E_DATA_DIR"');
+    expect(ci.jobs.required.needs).toContain("first-run-layout");
+    expect(ci.jobs.required.steps[0].run).toContain('test "$FIRST_RUN_LAYOUT" = success\n');
   });
 });
 
 describe("scoped Ubuntu human confirmation", () => {
+  it.each(["human", "human-confirmation"])("installs the browser engines used by %s specs", job => {
+    const install = load("ci.yml").jobs[job].steps.find(step => step.run?.startsWith("pnpm exec playwright install "));
+    expect(install?.run).toBe("pnpm exec playwright install --with-deps chromium webkit");
+  });
+
   it("uses explicit manual selection while preserving default CI", () => {
     const ci = load("ci.yml");
     expect(triggers(ci).workflow_dispatch.inputs.human_files.type).toBe("string");
@@ -658,9 +698,11 @@ describe("release.yml provenance gates (audit C8)", () => {
   it("platform builds wait for the early probe; staging waits for CI", () => {
     const needs = job => [release.jobs[job].needs].flat();
     // Option A (Sean 2026-11-18T06:42Z): 1.0.19 signs Windows in-job exactly as 1.0.18 shipped; controller-admitted signing + SAC qualification are the first post-release item.
-    for (const job of ["mac", "windows", "linux"]) {
+    for (const job of ["windows", "linux"]) {
       expect(needs(job), job).toEqual(["prepare", "preflight"]);
     }
+    // mac also waits for its staged downloads (scripts/mac-build-inputs.test.mjs); that job cannot fail it.
+    expect(needs("mac")).toEqual(["prepare", "preflight", "mac-inputs"]);
     expect(release.jobs["windows-signing"]).toBeUndefined();
     expect(release.jobs["windows-preparation"]).toBeUndefined();
     expect(needs("mac-x64")).toEqual(["prepare", "preflight", "mac"]);
@@ -804,10 +846,9 @@ describe("tests CI's shards leave out still run (nightly.yml)", () => {
   it("runs nightly and on demand, and its one result fails when the slow job fails", () => {
     expect(triggers(nightly).schedule?.length).toBeGreaterThan(0);
     expect(triggers(nightly)).toHaveProperty("workflow_dispatch");
-    // MAIN RULING INT-CONFLICT-DEFAULT c24d4d9fef 619386c4b7: both slow tests and portal journeys block nightly.
-    expect(nightly.jobs.nightly.needs).toEqual(["slow", "nightly-scale", "cloud-portal", "real-engine-package", "real-engine"]);
-    expect(nightly.jobs.nightly.steps[0].env.CLOUD_PORTAL).toBe("${{ needs.cloud-portal.result }}");
-    expect(nightly.jobs.nightly.steps[0].run).toContain('test "$CLOUD_PORTAL" = success');
+    // MAIN RULING INT-CONFLICT-DEFAULT c24d4d9fef 619386c4b7: slow tests block nightly. The portal journeys left nightly by MAIN-RULING q1025-nightlyfix :13903 (dead code).
+    // lock-stress blocks nightly by MAIN-RULING q1025-dbgate (b) (ff09fe82ba).
+    expect(nightly.jobs.nightly.needs).toEqual(["slow", "nightly-scale", "lock-stress", "real-engine-package", "real-engine"]);
     expect(nightly.jobs.nightly.if).toBe("${{ always() }}");
     expect(nightly.jobs.nightly.steps[0].run).toContain('test "$SLOW" = success');
   });
@@ -879,10 +920,12 @@ describe("tests CI's shards leave out still run (nightly.yml)", () => {
       ...Object.fromEntries(Object.keys(step.env).map(name => [name, "success"])),
       REAL_ENGINE_PACKAGE: "success",
       REAL_ENGINE: "success",
+      REAL_ENGINE_RUNNER: "on",
     };
     const status = (overrides = {}) => spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", step.run], {
       env: { ...env, ...overrides },
     }).status;
+    expect(step.env.REAL_ENGINE_RUNNER).toBe("${{ vars.MURAGE_REAL_ENGINE_RUNNER }}");
     expect(status()).toBe(0);
     for (const [name, job] of [["REAL_ENGINE_PACKAGE", "real-engine-package"], ["REAL_ENGINE", "real-engine"]]) {
       for (const result of ["skipped", "failure", "cancelled", ""]) {
@@ -893,6 +936,24 @@ describe("tests CI's shards leave out still run (nightly.yml)", () => {
     }
   });
 
+  it("with the real-engine runner off by config, the skipped engine legs report NOT-RUN and the other jobs alone decide nightly", () => {
+    // MAIN-RULING 2026-12-02T16:51:10Z: both real-engine jobs are skipped whenever vars.MURAGE_REAL_ENGINE_RUNNER is not 'on', which made every public
+    // nightly red by construction (run 46798174076). Skipped by config is NOT-RUN, printed; release-ci-gate.mjs still requires its own real-engine verdict.
+    const step = nightly.jobs.nightly.steps[0];
+    const run = (overrides = {}) => spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", step.run], {
+      env: { ...process.env, SLOW: "success", SCALE: "success", LOCK_STRESS: "success", REAL_ENGINE_PACKAGE: "skipped", REAL_ENGINE: "skipped", ...overrides },
+      encoding: "utf8",
+    });
+    for (const runner of ["", "off"]) {
+      const off = run({ REAL_ENGINE_RUNNER: runner });
+      expect({ runner, status: off.status, stdout: off.stdout }).toEqual({ runner, status: 0, stdout: expect.stringContaining("real-engine: NOT-RUN by config") });
+      // skipped is the only result the off runner can produce; anything else, and every other red job, still fails nightly
+      for (const name of ["REAL_ENGINE_PACKAGE", "REAL_ENGINE"]) for (const result of ["success", "failure", "cancelled", ""]) expect(run({ REAL_ENGINE_RUNNER: runner, [name]: result }).status, `${runner} ${name}=${result}`).toBe(1);
+      for (const name of ["SLOW", "SCALE"]) expect(run({ REAL_ENGINE_RUNNER: runner, [name]: "failure" }).status, `${runner} ${name}`).toBe(1);
+    }
+    expect(run({ REAL_ENGINE_RUNNER: "on" }).status).toBe(1);
+  });
+
   it("the release gate reads this workflow", () => {
     const release = load("release.yml");
     const gate = release.jobs["ci-gate"].steps.find(step => step.id === "gate");
@@ -900,8 +961,8 @@ describe("tests CI's shards leave out still run (nightly.yml)", () => {
   });
 
   it("shard caps sit above the slowest expected shard, and a cancelled shard is never the plan", () => {
-    expect(ci.jobs.vitest.strategy.matrix.vitest_shard).toContain("[1,2,3,4,5,6,7,8,9,10,11,12]");
-    expect(ci.jobs.vitest["timeout-minutes"]).toBe("${{ matrix.os == 'windows-latest' && 60 || matrix.os == 'macos-latest' && 45 || 90 }}");
+    expect(ci.jobs.vitest.strategy.matrix.vitest_shard).toContain(`[${Array.from({ length: 60 }, (_, i) => i + 1)}]`);
+    expect(ci.jobs.vitest["timeout-minutes"]).toBe("${{ matrix.os == 'windows-latest' && 60 || matrix.os == 'macos-latest' && 45 || 330 }}");
     expect(nightly.jobs.slow["timeout-minutes"]).toBeGreaterThanOrEqual(120);
   });
 });
@@ -918,7 +979,7 @@ describe("only GATE tests block CI (ci/gate-tests.txt)", () => {
       if (path === "server/cloud-home/i16c-r5.test.ts") expect(entry.oses, path).toEqual(["linux", "mac", "windows"]); // Pure policy checks run everywhere.
       else if (path.startsWith("server/cloud-home/")) expect(entry.oses, path).toEqual(["linux"]);
     }
-    const count = os => (os === "windows" ? 12 : 10);
+    const count = os => (os === "windows" ? 60 : 10);
     const shards = os => Array.from({ length: count(os) }, (_, i) => select({ tier: "gate", os, shard: `${i + 1}/${count(os)}` }).files).flat();
     const all = new Set(["linux", "mac", "windows"].flatMap(shards));
     for (const config of configGateRunners()) {
@@ -1094,15 +1155,14 @@ describe("previously unwired packages block their CI tier", () => {
     expect(ci.jobs.required.steps[0].run).toContain('test "$PUSH_RELAY" = success');
   });
 
-  it("builds the portal and runs both specs with the isolated fake control plane", () => {
+  it("keeps the dead cloud-portal journeys off nightly, so they neither run nor decide the nightly result", () => {
+    // MAIN-RULING q1025-nightlyfix :13903: cloud-portal/ is dead code (no DNS, the buy path is the murage.ai site checkout); its
+    // journeys are parked under fix/portal-buy-r1 until portal-buy passes reviews. Nothing in nightly may build, run or require it.
     const nightly = load("nightly.yml");
-    const job = nightly.jobs["cloud-portal"];
-    expect(job.env.JOURNEY_CP).toBe("fake");
-    expect(job.defaults.run["working-directory"]).toBe("cloud-portal");
-    expect(job["continue-on-error"]).toBeUndefined();
-    const commands = job.steps.filter(step => step.run).map(step => step.run);
-    expect(commands).toEqual(["npm ci", "npx playwright install --with-deps chromium", "npm run build", "npm run test:e2e"]);
-    expect(nightly.jobs.nightly.needs).toContain("cloud-portal");
+    const portalJobs = Object.entries(nightly.jobs).filter(([, job]) => JSON.stringify(job).includes("cloud-portal")).map(([id]) => id);
+    expect(portalJobs).toEqual([]);
+    expect(nightly.jobs.nightly.needs).toEqual(["slow", "nightly-scale", "lock-stress", "real-engine-package", "real-engine"]);
+    expect(nightly.jobs.nightly.steps[0].run).not.toContain("CLOUD_PORTAL");
   });
 });
 
@@ -1155,6 +1215,91 @@ describe('Fuigo current release qualification', () => {
     expect(stage.steps.indexOf(gate)).toBeLessThan(stage.steps.findIndex(step => step.with?.name === 'release-staged-assets-${{ github.run_attempt }}'));
     const wait = assemble.steps.findIndex(step => step.run === 'node scripts/release-guard.mjs wait-stage');
     expect(wait).toBeGreaterThan(-1);
-    expect(wait).toBeLessThan(assemble.steps.findIndex(step => step.run === 'node scripts/release-guard.mjs publish-prepared'));
+    // publish-prepared lives in the `publish` job, which only starts after assemble (and its wait-stage) succeeded.
+    expect(assemble.steps.some(step => step.run === 'node scripts/release-guard.mjs publish-prepared')).toBe(false);
+    expect(load('release.yml').jobs.publish.needs).toEqual(expect.arrayContaining(['prepare', 'assemble']));
   });
+});
+
+// PUBLISH LOCK (SEAN-YES 12-15): going public is gated by the `publish` GitHub environment's required reviewer.
+describe("publish lock", () => {
+  const release = load("release.yml");
+  const guardCommand = (step, command) => String(step.run ?? "").split("\n").some(line => line.trim() === `node scripts/release-guard.mjs ${command}`);
+  it("runs publish-prepared and ring-publish-internal only in a job with environment: publish", () => {
+    let seen = 0;
+    for (const [name, job] of Object.entries(release.jobs)) {
+      for (const step of job.steps ?? []) {
+        for (const command of ["publish-prepared", "publish", "ring-publish-internal"]) {
+          if (!guardCommand(step, command)) continue;
+          seen++;
+          expect(job.environment, `${name}: ${command}`).toBe("publish");
+        }
+      }
+    }
+    expect(seen).toBe(2);
+  });
+  it("keeps assemble approval-free: it creates and verifies the draft but never publishes", () => {
+    const assemble = release.jobs.assemble;
+    expect(assemble.environment).toBeUndefined();
+    expect(assemble.steps.some(step => guardCommand(step, "upload-prepared"))).toBe(true);
+    expect(assemble.steps.some(step => guardCommand(step, "verify-digests"))).toBe(true);
+    expect(assemble.steps.some(step => /Publish|internal ring/.test(String(step.name)) && step.env?.RELEASE_ID)).toBe(false);
+  });
+  it("the publish job needs prepare and assemble, only when asked, with the same pinned setup", () => {
+    expect(Object.keys(release.jobs)).toContain("publish");
+    const { publish, assemble } = release.jobs;
+    expect(publish.needs).toEqual(["prepare", "assemble"]);
+    expect(publish.if).toBe("inputs.publish && needs.prepare.outputs.ring_op == '' && needs.prepare.outputs.should_release == 'true' && needs.prepare.outputs.artifact_only == 'false'");
+    expect(publish.permissions.contents).toBe("write");
+    for (const step of publish.steps) expect(step.if, step.name).toBeUndefined();
+    for (const key of ["uses"]) {
+      expect(publish.steps.filter(step => step[key]).map(step => step[key])).toEqual(assemble.steps.filter(step => step[key]).map(step => step[key]));
+    }
+    expect(publish.steps.find(step => String(step.uses).startsWith("actions/checkout")).with.ref).toBe("${{ needs.prepare.outputs.sha }}");
+    expect(publish.steps.findIndex(step => step.run === "node scripts/release-guard.mjs bootstrap")).toBeLessThan(publish.steps.findIndex(step => guardCommand(step, "publish-prepared")));
+    expect(publish.steps.findIndex(step => step.run === "node scripts/release-guard.mjs download")).toBeLessThan(publish.steps.findIndex(step => guardCommand(step, "publish-prepared")));
+  });
+});
+
+// q1026-skiprow (MAIN-RULING :34303, extended CI receipt): a test that starts the shipped 1.0.25 reads it from .r25
+// (server/testing/step-back-to-r25.ts r25Root) and fails at setup without it, so every job that runs such a test stages
+// that exact tree and installs it before Vitest starts. One row per tier list and the job that runs it.
+describe("the shipped 1.0.25 tree (.r25) is staged wherever a listed test starts it", () => {
+  const repo = dirname(workflows);
+  const r25 = "ffc62f8bb92da768cc1da8b4727a16497d9ccfa8";
+  const startsR25 = file => existsSync(join(repo, "..", file)) && /MURAGE_R25_ROOT|\br25Root\(/.test(readFileSync(join(repo, "..", file), "utf8"));
+  const listed = list => readFileSync(join(repo, "..", "ci", list), "utf8").split("\n").filter(line => line && !line.startsWith("#")).map(line => line.split("\t")[0]);
+  it.each([["gate-tests.txt", "vitest"], ["extended-tests.txt", "extended"]])("%s -> ci.yml:%s", (list, job) => {
+    const files = listed(list).filter(startsR25);
+    expect(files.length, `setup: ${list} lists a test that starts 1.0.25`).toBeGreaterThan(0);
+    const steps = load("ci.yml").jobs[job].steps;
+    const stage = steps.findIndex(step => [r25, "git archive", "| tar -x -C .r25"].every(part => (step.run ?? "").includes(part)));
+    const install = steps.findIndex(step => (step.run ?? "").includes("pnpm --dir .r25 install --frozen-lockfile"));
+    const tests = steps.findIndex(step => /\bvitest(?:\s|\/vitest\.mjs)/.test(step.run ?? ""));
+    expect(stage, `ci.yml:${job} stages .r25 (${r25}) for ${files.join(", ")}`).toBeGreaterThan(-1);
+    const commands = steps[stage].run;
+    expect(commands.indexOf('git fetch --no-tags --no-write-fetch-head --depth=1 origin "$r25"')).toBeGreaterThan(-1);
+    expect(commands.indexOf('git archive "$r25"')).toBeGreaterThan(commands.indexOf('git fetch'));
+    expect(install, `ci.yml:${job} installs .r25 after staging it`).toBeGreaterThan(stage);
+    expect(tests, `ci.yml:${job} runs Vitest after .r25 is installed`).toBeGreaterThan(install);
+  });
+});
+
+it("builds the production Windows addon before the real Git Bash wipe proof", () => {
+  const steps = load("ci.yml").jobs["wipe-proof"].steps;
+  const build = steps.findIndex(step => step.uses === "./.github/actions/windows-engine-exclusion");
+  const proof = steps.findIndex(step => step.name === "Assert fixture root guard and run real Git Bash proof");
+  expect(build, "Windows wipe proof needs the addon implementing the real pipe DACL").toBeGreaterThan(-1);
+  expect(proof).toBeGreaterThan(build);
+  expect(steps[build].if).toBe(steps[proof].if);
+  const addonSteps = load("../actions/windows-engine-exclusion/action.yml").runs.steps;
+  const headers = addonSteps.findIndex(step => (step.run ?? "").includes("NODE_HEADERS_DIR="));
+  const nativeBuild = addonSteps.findIndex(step => (step.run ?? "").includes("pnpm build:engine-exclusion"));
+  expect(headers).toBeGreaterThan(-1);
+  expect(nativeBuild).toBeGreaterThan(headers);
+  const runtimeSteps = load("../actions/vitest-runtime/action.yml").runs.steps;
+  const windowsRuntimeBuild = runtimeSteps.find(step => step.uses === steps[build].uses);
+  const otherRuntimeBuild = runtimeSteps.find(step => (step.run ?? "").includes("pnpm build:engine-exclusion"));
+  expect(windowsRuntimeBuild?.if).toBe(steps[proof].if);
+  expect(otherRuntimeBuild?.if).toBe("runner.os != 'Windows'");
 });

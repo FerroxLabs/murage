@@ -31,9 +31,9 @@ def pin(repository, ref):
 
 def inspect(corpus):
     corpus = export.no_links(corpus)
-    if corpus.stat().st_mode & 0o777 != 0o700: raise ValueError('DIRECTORY-MODE')
+    if not export.owner_only(corpus, 0o700): raise ValueError('DIRECTORY-MODE')
     for path in corpus.iterdir():
-        if path.lstat().st_mode & 0o777 != 0o600: raise ValueError('FILE-MODE')
+        if not export.owner_only(path, 0o600): raise ValueError('FILE-MODE')
     data = export.bundle_bytes(corpus)
     for blob in data.values(): export.scan(blob)
     m = export.strict(data['manifest.json'])

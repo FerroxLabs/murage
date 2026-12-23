@@ -39,7 +39,7 @@ import time
 import urllib.error
 import zlib
 
-# J5B_DEPLOYED=1 (the rig, real units): the real paths, binding and CP transport are kept; only the fault points, barriers and scaled time apply.
+# J5B_DEPLOYED=1 keeps the secure binding and uses the real machine protocol on the isolated Worker.
 # Faults and barriers then live in J5B_ROOT, which must be a path the control sandbox can write: /run/murage-control/j5b (ReadWritePaths=/run/murage-control).
 DEPLOYED = os.environ.get("J5B_DEPLOYED") == "1"
 ROOT = os.environ["J5B_ROOT"]
@@ -240,12 +240,17 @@ _real_atomic_public = mc.atomic_public
 
 
 def atomic_public(path, value, expected_uid=0):
-    if str(path).endswith("home-events-ack.json") and flag("fault-stall-ack") and isinstance(value, dict) and value.get("accepted") and threading.current_thread() is threading.main_thread():
+    is_ack = str(path).endswith("home-events-ack.json")
+    if is_ack and flag("fault-stall-ack") and isinstance(value, dict) and value.get("accepted") and threading.current_thread() is threading.main_thread():
         note("ack_stall")
         end = time.monotonic() + 3
         while not os.path.exists(ROOT + "/release-ack_stall") and time.monotonic() < end:
             time.sleep(0.02)
-    return _real_atomic_public(path, value, expected_uid)
+    result = _real_atomic_public(path, value, expected_uid)
+    if DEPLOYED and is_ack and value.get("control") == 1:
+        with _real_builtin_open(ROOT + "/ack-publisher", "w") as handle:
+            print(os.getpid(), file=handle)
+    return result
 
 
 mc.atomic_public = atomic_public
@@ -301,8 +306,23 @@ binding = {"homeId": "home-test", "generation": 1, "adminUrl": "https://cp.test"
 started = time.monotonic()
 
 
+def deployed_request(binding, operation, body=None, **options):
+    return mc.machine_request({**binding, "adminUrl": "http://127.0.0.1:8787"}, operation, body, **options)
+
+
 if DEPLOYED:
-    mc.run(load=_deployed_binding, request=mc.machine_request, clock=mc.read_clock, sleep=lambda seconds: time.sleep(seconds / SCALE),
+    class ReceiptChannel(mc.Channel):
+        def accept(self, sent_keys):
+            # Control reaches accept only after validating the exact heartbeat ACK.
+            super().accept(sent_keys)
+            if sent_keys:
+                with _real_builtin_open(ROOT + "/receipts.jsonl", "a") as log:
+                    for kind, at in sorted(sent_keys):
+                        print(json.dumps({"key": f"{kind}:{at}", "at": at}), file=log)
+
+
+    mc.Channel = ReceiptChannel
+    mc.run(load=_deployed_binding, request=deployed_request, clock=mc.read_clock, sleep=lambda seconds: time.sleep(seconds / SCALE),
            monotonic=lambda: (time.monotonic() - started) * SCALE, public=mc.PUBLIC, expected_uid=0)
 else:
     mc.run(load=lambda: binding, request=cp_request, clock=lambda: {}, sleep=lambda seconds: time.sleep(seconds / SCALE),

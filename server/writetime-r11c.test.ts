@@ -23,13 +23,20 @@ import type { RoomRequest } from "./room-requests.ts";
 
 // The modules under test are loaded after the mocks, from a fresh module graph: a module some earlier import already evaluated would keep
 // the S0 stubs (vitest mocks only what is imported after vi.mock, and resetModules starts the graph again).
+// Two graphs on purpose: each mock loads its original, and the original's own imports lead round to project-notes.ts and memory/prompt-parts.ts
+// (transcript-page.ts, Store, lineage) while the mock is still being made, so in that graph those two keep the original. The first graph only
+// makes the two mocks; the second, with both ready, is the one under test. fakeLineage is the first graph's, the one the mocks answer from.
 let fakeLineage: typeof import("./memory/testing/fake-lineage.ts").fakeLineage;
 let egress: typeof import("./bot-egress.ts"), cards: typeof import("./project-cards.ts"), prompt: typeof import("./project-prompt.ts");
 let records: typeof import("./project-records.ts"), tables: typeof import("./project-tables.ts"), engine: typeof import("./project-turn-engine.ts");
 let results: typeof import("./result-egress.ts"), requests: typeof import("./room-requests.ts"), statusMod: typeof import("./murage-status.ts");
 beforeAll(async () => {
   vi.resetModules();
-  fakeLineage = (await import("./memory/testing/fake-lineage.ts")).fakeLineage;
+  const mocked = { write: await import("./memory/lineage-write.ts"), read: await import("./memory/deny-read.ts") };
+  const fake = await import("./memory/testing/fake-lineage.ts");
+  fakeLineage = fake.fakeLineage;
+  expect([mocked.write.writeRecordLineage, mocked.read.memoryLookup], "setup: the mocks answer from this fakeLineage").toEqual([fake.fakeWrite.writeRecordLineage, fake.fakeRead.memoryLookup]);
+  vi.resetModules();
   [egress, cards, prompt, records, tables, engine, results, requests, statusMod] = await Promise.all([import("./bot-egress.ts"), import("./project-cards.ts"),
     import("./project-prompt.ts"), import("./project-records.ts"), import("./project-tables.ts"), import("./project-turn-engine.ts"), import("./result-egress.ts"),
     import("./room-requests.ts"), import("./murage-status.ts")]);

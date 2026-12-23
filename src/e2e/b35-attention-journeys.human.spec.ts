@@ -53,7 +53,7 @@ test.beforeAll(async () => {
   test.setTimeout(180_000);
   mkdirSync(evidence, { recursive: true, mode: 0o700 });
   harness = await createHarness({ label: "b35-attention", evidenceDir: evidence, preload: join(ROOT, "scripts", "channel-live-telegram-fake-api.mjs"),
-    env: () => ({ CHANNEL_LIVE_TELEGRAM_DIR: api, FAKE_CLAUDE_MODE: "channel-permission", FAKE_PERMISSION_DECISIONS: join(harness.root, "decisions.jsonl") }),
+    env: () => ({ CHANNEL_LIVE_TELEGRAM_DIR: api }),
     secretEnv: (): Record<string, string> => delivered ? { MURAGE_TELEGRAM_BOT_TOKEN: TOKEN } : {} });
   api = join(harness.root, "telegram-api");
   mkdirSync(api, { mode: 0o700 });
@@ -81,6 +81,7 @@ test.beforeAll(async () => {
   chmodSync(fixtureCli, 0o700);
   const configPath = join(harness.data, "config.json"), config = JSON.parse(readFileSync(configPath, "utf8"));
   config.instances.fixtureClaude.config.cli = fixtureCli;
+  config.instances.fixtureClaude.environment = { FAKE_CLAUDE_MODE: "channel-permission", FAKE_PERMISSION_DECISIONS: join(harness.root, "decisions.jsonl") };
   writeFileSync(configPath, JSON.stringify(config));
   try {
     await harness.boot();

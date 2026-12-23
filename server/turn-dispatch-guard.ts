@@ -87,7 +87,7 @@ export class TurnSubmissionBoundary {
     // This is separate from onPassed: a failed durable gate never releases work.
     try { this.persistence?.invocation(fencedWrites); }
     catch (error) { this.state = "unknown"; this.seal(error); throw error; }
-    this.unfencedInvocation = Boolean(this.persistence) && !fencedWrites;
+    this.unfencedInvocation ||= !fencedWrites;
     this.state = "unknown";
   }
   invoke<T>(operation: () => T, fencedWrites = false): T {
@@ -152,7 +152,7 @@ export class TurnSubmissionBoundary {
    * can never write the old prompt later, and the caller may rebuild the turn. Anything else (no flag, a released write, a state other
    * than unknown) proves nothing: false, and the boundary is left as it was. */
   sealUnwritten(error: unknown, fencedWrites: boolean | undefined): boolean {
-    if (fencedWrites !== true || this.state !== "unknown" || this.hasReleasedSubmission || this.accepted) return false;
+    if (fencedWrites !== true || this.state !== "unknown" || this.hasReleasedSubmission || this.accepted || this.unfencedInvocation) return false;
     this.state = "refused"; this.refusal = error; this.sealed = true;
     return true;
   }

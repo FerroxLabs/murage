@@ -29,7 +29,9 @@ describe("room sender labels", () => {
   it("an error row uses Murage presentation, never bot speech", () => {
     expect(source).toContain('import { isErrorActivity } from "../../shared/message-visibility";');
     expect(transcript).toContain("const errorRow = isErrorActivity(m);");
-    expect(transcript).toContain('actor === "murage" || errorRow');
+    // H120 (1.0.26, MAIN ruling 2026-12-11): an ordinary room shows the failed bot's own error card (sign-in help, no Send again); the
+    // Murage row stays for project rooms, Murage's own rows and a bot that left the room. See room-failed-card.dom.test.ts.
+    expect(transcript).toContain('actor === "murage" || (errorRow && (group.channelProject || m.murage || !memberFor(m))) ?');
     expect(transcript).toContain('actor === "bot" && !errorRow && m.from && newTurn');
   });
 });

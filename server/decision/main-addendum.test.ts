@@ -80,13 +80,14 @@ it('CA4 S1 terminal writers leave answeredAt absent through allow, deny, expiry 
 it('accepted question receipts retain their recorded answer when a different click replays',async()=>{
  const source=readFileSync('server/index.ts','utf8');
  const start=source.indexOf('async function answerRegisteredApproval(');
- const body=source.slice(source.indexOf('{',start),source.indexOf('\nfunction assertQuestionDelivery',start));
+ // the function's own body, up to its closing brace at column 0 (library tap helpers now follow it)
+ const body=source.slice(source.indexOf('{',start),source.indexOf('\n}\n',start)+2);
  for(const behavior of ['answer','deny'] as const){
   const receipt={delivery:'accepted',answer:{behavior,answers:[{id:'q',selected:['Original']}]}};
   const row={id:'message',card:{questions:[{id:'q'}],answered:behavior==='deny'?'skipped':'answer',answers:receipt.answer.answers}};
   const store={messageById:()=>row,patchMessagePoint:vi.fn((_thread:any,_id:any,patch:any)=>Object.assign(row,patch))};
   // MAIN RULING F §1.3: this source-evaluation fixture supplies the new server-only argument; OPEN for GrokBuild.
-  const evaluate=new Function('answerApproval','readApprovalExecution','readApproval','store','isQuestionCard','recordableAnswers','questionsForCard','return async function(ref,answer,settlement={kind:"automatic",cause:"replay"})'+body)(
+  const evaluate=new Function('answerApproval','readApprovalExecution','readApproval','store','isQuestionCard','recordableAnswers','questionsForCard','return async function(ref,answer,settlement={kind:"automatic",cause:"replay"},stillVisible)'+body)(
    vi.fn(async()=>{}),()=>receipt,()=>({threadId:'t',chatMessageId:'message'}),store,()=>true,(_questions:any,answers:any)=>answers,()=>[]);
   await evaluate({approvalId:'approval'},{behavior:behavior==='deny'?'answer':'deny'});
   expect(row.card.answered).toBe(behavior==='deny'?'skipped':'answer');
