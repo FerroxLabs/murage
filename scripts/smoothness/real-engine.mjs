@@ -1,12 +1,14 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve, delimiter } from 'node:path';
+import { accessSync, chmodSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, join, resolve, delimiter } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { isMainModule, judge, waitFor } from './smooth-config.mjs';
 import { packagedLayout, readAppMetadata } from './packaged.mjs';
+
+import { PACKAGE_KINDS } from "../release-canary/real-engine-receipts.mjs";
 
 export const ENGINES = ['claude', 'codex', 'gemini', 'fuigo', 'opencode'];
 
@@ -30,11 +32,13 @@ export async function engineTurn({ bot, text, send, state, wait = waitFor }) {
 // Existing CLI logins are only read. Never run login or synthesize an auth file.
 export function prerequisites(engine, env, { exists = existsSync, executable = file => {
   try { accessSync(file, constants.X_OK); return true; } catch { return false; }
-} } = {}) {
+}, platform = process.platform } = {}) {
   if (!ENGINES.includes(engine)) throw Error('unknown real engine');
-  const home = env.HOME || '';
+  // Windows: no HOME by default, and the engines are .cmd/.exe shims found through PATHEXT.
+  const home = env.HOME || (platform === 'win32' ? env.USERPROFILE : '') || '';
+  const names = platform === 'win32' ? (env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean).map(ext => engine + ext.toLowerCase()) : [engine];
   const missing = [];
-  if (!(env.PATH || '').split(delimiter).some(dir => executable(join(dir, engine)))) missing.push(`${engine} binary on PATH`);
+  if (!(env.PATH || env.Path || '').split(platform === 'win32' ? ';' : delimiter).some(dir => names.some(name => executable(join(dir, name))))) missing.push(`${engine} binary on PATH`);
   const auth = {
     claude: Boolean(env.CLAUDE_CODE_OAUTH_TOKEN) || exists(join(home, '.claude/.credentials.json')),
     codex: exists(join(home, '.codex/auth.json')),
@@ -42,9 +46,9 @@ export function prerequisites(engine, env, { exists = existsSync, executable = f
     fuigo: Boolean(env.FUIGO_API_KEY) || exists(join(home, '.fuigo/auth.json')),
     opencode: exists(join(home, '.local/share/opencode/auth.json')),
   };
-  const names = { claude: 'CLAUDE_CODE_OAUTH_TOKEN or existing .claude/.credentials.json', codex: 'existing .codex/auth.json',
+  const labels = { claude: 'CLAUDE_CODE_OAUTH_TOKEN or existing .claude/.credentials.json', codex: 'existing .codex/auth.json',
     gemini: 'GEMINI_API_KEY or GOOGLE_API_KEY', fuigo: 'FUIGO_API_KEY or existing .fuigo/auth.json', opencode: 'existing .local/share/opencode/auth.json' };
-  if (!auth[engine]) missing.push(names[engine]);
+  if (!auth[engine]) missing.push(labels[engine]);
   return missing;
 }
 
@@ -90,6 +94,39 @@ export function realEngineResult(result, budgets, { engine, sha }) {
     at: new Date().toISOString(), rows: judged.rows.map(({ error, invalid, ...row }) => row), invalid: judged.invalid ? 'packaged evidence incomplete' : null };
 }
 
+/** MAIN-RULING R13E: the receipt's evidence: the packaged run's identity and tool-turn counts, never message text. */
+export function releaseEvidence(result, engine, packageInfo = null) {
+  const real = result?.scenarios?.realEngine ?? {}, count = value => Number.isFinite(value) ? value : 0;
+  return { schema: 'murage-real-engine-evidence/1', engine, tree: result?.tree ?? null, mode: result?.mode ?? null, engines: result?.engines ?? null, package: packageInfo,
+    realEngine: { engine: real.engine ?? null, cards: count(real.cards), steers: count(real.steers), stopped: count(real.stopped), completed: count(real.completed) } };
+}
+
+const sha256File = file => createHash('sha256').update(readFileSync(file)).digest('hex');
+const packageIdentity = file => ({ name: basename(file), sha256: sha256File(file) });
+
+export function unpackPackage(packageFile, into, { platform = process.platform, spawn = spawnSync, exists = existsSync, chmod = chmodSync } = {}) {
+  const name = basename(packageFile);
+  if (!PACKAGE_KINDS[platform]?.test(name)) throw Error(`${name} is not the ${platform} package`);
+  // NSIS takes /D= unquoted and last; Node quotes an argument with a space, which NSIS would keep in the path.
+  if (platform === 'win32' && /\s/.test(into)) throw Error(`unpack dir ${into} has a space; set TEMP to a path without one`);
+  // AppImage: self-extracts to ./squashfs-root (no FUSE; a downloaded one has no exec bit). zip: the notarized
+  // Murage.app. NSIS: a silent per-user install into `into` (it leaves an uninstall entry on the canary machine).
+  if (platform === 'linux') chmod(packageFile, 0o755);
+  const [command, args, app, check] = platform === 'linux' ? [packageFile, ['--appimage-extract'], join(into, 'squashfs-root'), 'squashfs-root/resources']
+    : platform === 'darwin' ? ['ditto', ['-x', '-k', packageFile, into], join(into, 'Murage.app'), 'Murage.app/Contents/Resources']
+    : [packageFile, ['/S', `/D=${into}`], into, 'Murage.exe'];
+  const done = spawn(command, args, { cwd: into, stdio: 'ignore', timeout: 10 * 60000, windowsHide: true });
+  if (done.status !== 0 || !exists(join(into, check))) throw Error(`${name} did not unpack`);
+  return app;
+}
+
+/** MAIN-RULING R13E: the release receipt (release-canary/real-engine-receipts.mjs checks it against the staged SHA256SUMS). */
+export function releaseReceipt(verdict, { packageFile, packageInfo = packageFile ? packageIdentity(packageFile) : null, evidenceFile, platform = process.platform, version }) {
+  return { ...verdict, schema: 'murage-real-engine-receipt/1', rc_sha: verdict.sha, os: platform, engine_version: version, pass: verdict.status === 'PASS',
+    evidence: evidenceFile ? { file: basename(evidenceFile), sha256: sha256File(evidenceFile) } : null,
+    package: packageInfo };
+}
+
 if (isMainModule(import.meta.url, process.argv[1])) {
   const engine = process.argv[2], checkOnly = process.argv.includes('--preflight');
   const out = resolve(process.env.SMOOTH_OUT || join(tmpdir(), 'smooth-real-evidence'));
@@ -107,12 +144,26 @@ if (isMainModule(import.meta.url, process.argv[1])) {
   else if (checkOnly) console.log(`REAL-ENGINE: prerequisites present (${engine}; not a verdict)`);
   else {
     try {
-      if (!process.env.SMOOTH_APP_DIR) { emit({ engine, sha, status: 'NOT-RUN', missing: ['SMOOTH_APP_DIR packaged app'] }); process.exit(1); }
-      const app = packagedLayout(process.env.SMOOTH_APP_DIR);
-      if (readAppMetadata(app.resources).murageSourceSha !== sha) throw Error('packaged murageSourceSha does not match RC');
+      const staged = process.env.SMOOTH_PACKAGE_FILE;
+      let appDir = process.env.SMOOTH_APP_DIR, packageInfo = null;
+      if (!staged && !appDir) { emit({ engine, sha, status: 'NOT-RUN', missing: ['SMOOTH_PACKAGE_FILE or SMOOTH_APP_DIR packaged app'] }); process.exit(1); }
       const fixture = mkdtempSync(join(tmpdir(), 'smooth-nightly-'));
+      if (staged) {
+        const privatePackage = join(fixture, 'package'); mkdirSync(privatePackage);
+        const copy = join(privatePackage, basename(staged));
+        try {
+          copyFileSync(staged, copy);
+          packageInfo = packageIdentity(copy);
+          const into = join(fixture, 'app'); mkdirSync(into);
+          appDir = unpackPackage(copy, into);
+        } finally {
+          rmSync(copy, { force: true });
+        }
+      }
+      const app = packagedLayout(appDir);
+      if (readAppMetadata(app.resources).murageSourceSha !== sha) throw Error('packaged murageSourceSha does not match RC');
       const data = join(fixture, 'data'); mkdirSync(data);
-      const env = { ...process.env, MURAGE_DATA_DIR: data, SMOOTH_CTL: join(fixture, 'ctl'), SMOOTH_FIXTURE_ROOT: fixture,
+      const env = { ...process.env, SMOOTH_APP_DIR: appDir, MURAGE_DATA_DIR: data, SMOOTH_CTL: join(fixture, 'ctl'), SMOOTH_FIXTURE_ROOT: fixture,
         SMOOTH_ENGINES: 'real', SMOOTH_SCENARIOS: 'boot,realEngine', SMOOTH_REAL_ENGINE: engine,
         SMOOTH_REAL_FAST: engine, SMOOTH_REAL_SCRIPTED: engine, SMOOTH_REAL_CLAUDE: engine,
         SMOOTH_OUT: out, SMOOTH_LABEL: engine, TREE_SHA: sha };
@@ -121,7 +172,10 @@ if (isMainModule(import.meta.url, process.argv[1])) {
       const budgets = JSON.parse(readFileSync(new URL('./budgets.json', import.meta.url), 'utf8'));
       const verdict = realEngineResult(result, budgets, { engine, sha });
       if (child.status !== 0 && verdict.status !== 'NOT-RUN') verdict.status = 'FAIL';
-      emit(verdict);
+      const version = spawnSync(engine, ['--version'], { encoding: 'utf8', timeout: 30000, shell: process.platform === 'win32' }).stdout?.trim().split('\n')[0] || '';
+      const evidenceFile = join(out, `evidence-real-engine-${engine}.json`);
+      writeFileSync(evidenceFile, JSON.stringify(releaseEvidence(result, engine, packageInfo), null, 2) + '\n');
+      emit(releaseReceipt(verdict, { packageInfo, evidenceFile, version }));
       // Evidence and the isolated fixture remain in the ephemeral job container until it exits.
     } catch (error) {
       // Never include provider error text or credentials in the public verdict.

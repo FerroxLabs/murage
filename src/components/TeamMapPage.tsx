@@ -20,6 +20,8 @@ import { MemorySettings } from "./MemorySettings";
 import { sharedIntoTeam, sharedRowLabel } from "@/lib/shared-teams";
 import { SectionContextDialog } from "./SectionContextDialog";
 import { OpenBotListButton } from "./OpenBotListButton";
+import { catalogModelLabel } from "../../shared/catalog-model-label";
+import { useKnownModels } from "@/lib/use-known-models";
 import { useWindowDrag } from "@/hooks/use-window-drag";
 
 const statusTone = {
@@ -58,7 +60,7 @@ function BotNode({ bot, top = false }: { bot: Bot; top?: boolean }) {
           <span className="truncate text-[13.5px] font-semibold text-ink">{bot.name}</span>
           <RoleIcon bot={bot} size={12} className={role === "chief" ? "text-accent" : "text-ink-secondary"} />
         </span>
-        <span className="block truncate text-[11.5px] text-ink-secondary">{bot.title || bot.modelSelection.model}</span>
+        <span className="block truncate text-[11.5px] text-ink-secondary">{bot.title || catalogModelLabel(bot.modelSelection.model)}</span>
       </span>
       <span className="flex shrink-0 items-center gap-1.5 text-[10.5px] text-ink-secondary">
         <span className={cn("size-1.5 rounded-full", statusTone[status.tone], status.label === "Working" && "animate-pulse")} />
@@ -172,6 +174,7 @@ function TeamCard({
 }
 
 export function TeamMapPage() {
+  useKnownModels();
   const windowDrag = useWindowDrag();
   const { state } = useStore();
   const [snapshot, setSnapshot] = useState<TeamMapSnapshot>(EMPTY_TEAM_MAP_SNAPSHOT);
@@ -300,10 +303,11 @@ export function TeamMapPage() {
             </div>
           ) : (
             <div className="mt-2.5 space-y-3">
-              <div className="rounded-xl border border-dashed border-hairline bg-panel px-4 py-3 text-[12.5px] leading-relaxed text-ink-secondary">
+              {/* H105: no Chief is a fact only once the roster has answered */}
+              {state.hydrated && <div className="rounded-xl border border-dashed border-hairline bg-panel px-4 py-3 text-[12.5px] leading-relaxed text-ink-secondary">
                 No Chief of Staff yet. Open an agent's profile, set its Role to Chief of Staff, and it takes the
                 top of this chart; team leaders and individual assistants report to it.
-              </div>
+              </div>}
               <div className="grid grid-cols-[repeat(auto-fit,minmax(280px,1fr))] items-start gap-4">{branches}</div>
             </div>
           )}

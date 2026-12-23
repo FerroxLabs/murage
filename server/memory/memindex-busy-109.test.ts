@@ -1,8 +1,8 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // MEMINDEX-BUSY-109. A healthy memory index is never set aside because another connection held a lock or was running WAL recovery while
-// the helper checked it; a damaged one still is, and the set-aside copy (with its log files) is removed once the new index is open, so the
-// words of deleted conversations do not outlive the deletion in it. Copies an earlier build left are removed at the next start. Nothing
+// the helper checked it. A damaged one is kept with its logs until the owner removes it (MAIN :25136). Forget reports the copy.
+// This includes copies an earlier build left behind. Nothing
 // outside the index's own directory, and no other quarantine, is touched. Fixtures in throwaway temp directories only.
 import { closeSealed, openTestIndex, put } from "./testing/open-index.ts";
 import { chmodSync, copyFileSync, renameSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 import { spawn } from "node:child_process";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase } from "../database.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
@@ -19,7 +19,7 @@ import { closeMemoryIndexReader, indexScrubOwed } from "./index-reader.ts";
 import { setMemoryMode } from "./repository.ts";
 import { MemoryWorkerController } from "./worker-controller.ts";
 import { MemoryIndex } from "./index.ts";
-import { indexDamaged, IndexDamagedError, indexFilesRegular, prepareIndexOpen, quarantineIndex, removeIndexQuarantines } from "./index-quarantine.ts";
+import { indexDamaged, IndexDamagedError, indexFilesRegular, prepareIndexOpen, quarantineIndex, indexQuarantines } from "./index-quarantine.ts";
 
 const MARKER = "quarantinedorchidwords";
 const roots: string[] = [];
@@ -91,7 +91,7 @@ it("a lock held past the wait fails the open (the helper's start is retried) and
   try { expect(index.rebuilt).toBe(false); expect(finds(index, MARKER)).toEqual(["kept"]); } finally { index.close(); }
 }, 30_000);
 
-it("a file that is not a database is set aside, rebuilt empty, and the set-aside copy and its log are removed", async () => {
+it("a file that is not a database is set aside, rebuilt empty, and the set-aside copy and its log are preserved", async () => {
   const { data, path } = fresh();
   writeFileSync(path, Buffer.concat([Buffer.from("not a sqlite file at all "), Buffer.from(MARKER), Buffer.alloc(8192, 7)]));
   writeFileSync(`${path}-wal`, Buffer.concat([Buffer.from("stale log "), Buffer.from(MARKER)]));
@@ -100,12 +100,14 @@ it("a file that is not a database is set aside, rebuilt empty, and the set-aside
   try {
     expect(index.rebuilt).toBe(true);
     expect(finds(index, MARKER)).toEqual([]);
-    expect(quarantines(data)).toEqual([]);
-    expect(holding(data)).toEqual([]);
+    // MAIN :25136(7) keeps the damaged bytes outside the rebuilt index.
+    expect(quarantines(data).length).toBeGreaterThan(0);
+    expect(holding(data).filter(name => !quarantines(data).includes(name))).toEqual([]);
+    expect(holding(data).length).toBe(2);
   } finally { index.close(); }
 });
 
-it("an index whose pages are damaged is set aside and rebuilt, and no copy of its words is left in the directory", async () => {
+it("an index whose pages are damaged is set aside and rebuilt, and its words survive only in the safety copy", async () => {
   const { data, path } = fresh();
   const index0 = await openTestIndex(path);
   try { await put(index0, Array.from({ length: 400 }, (_, n) => row(`r${n}`, `${MARKER} filler${n} ${"x".repeat(200)}`))); (await index0.sealAndTruncate()).truncated; } finally { index0.close(); }
@@ -118,12 +120,14 @@ it("an index whose pages are damaged is set aside and rebuilt, and no copy of it
   const index = await MemoryIndex.create(path, { charge: async () => true, reset: { resetId: 1, resets: 1, kind: "open" } });
   try {
     expect(index.rebuilt).toBe(true);
-    expect(quarantines(data)).toEqual([]);
-    expect(holding(data)).toEqual([]);
+    // MAIN :25136(7) keeps the damaged bytes outside the rebuilt index.
+    expect(quarantines(data).length).toBeGreaterThan(0);
+    expect(holding(data).filter(name => !quarantines(data).includes(name))).toEqual([]);
+    expect(holding(data).length).toBeGreaterThan(0);
   } finally { index.close(); }
 });
 
-it("a set-aside copy an earlier build left behind is removed at the next start of a healthy index", async () => {
+it("a set-aside copy an earlier build left behind survives the next start of a healthy index", async () => {
   const { data, path } = fresh();
   await seed(path, "currentwords");
   for (const name of ["memory-index.db.corrupt-1790000000000", "memory-index.db.corrupt-1790000000000-wal", "memory-index.db.corrupt-1790000000000-shm", "memory-index.db.corrupt-1700000000001"])
@@ -132,8 +136,10 @@ it("a set-aside copy an earlier build left behind is removed at the next start o
   try {
     expect(index.rebuilt).toBe(false);
     expect(finds(index, "currentwords")).toEqual(["kept"]);
-    expect(quarantines(data)).toEqual([]);
-    expect(holding(data)).toEqual([]);
+    // MAIN :25136(7) keeps the damaged bytes outside the rebuilt index.
+    expect(quarantines(data).length).toBeGreaterThan(0);
+    expect(holding(data).filter(name => !quarantines(data).includes(name))).toEqual([]);
+    expect(holding(data).length).toBe(4);
   } finally { index.close(); }
 });
 
@@ -160,24 +166,23 @@ it("touches nothing outside the index's directory, nothing nested, no other quar
     if (linked) expect(readdirSync(data)).toContain("memory-index.db.corrupt-1790000000007");
   } finally { index.close(); }
   // the sweep reads only the directory it is given an index path in, by that index's own file name
-  expect(removeIndexQuarantines(join(data, "other.db"))).toEqual({ removed: [], left: [] });
+  expect(indexQuarantines(join(data, "other.db"))).toEqual([]);
   expect(existsSync(outside)).toBe(true);
 });
 
-it("a set-aside copy that cannot be removed now is reported as left, and removed on a later try", () => {
+it("a set-aside copy is reported on both a read-only and a writable directory", () => {
   const { data, path } = fresh();
   writeFileSync(join(data, "memory-index.db.corrupt-1790000000000"), MARKER);
   chmodSync(data, 0o555);
-  let first: ReturnType<typeof removeIndexQuarantines>;
-  try { first = removeIndexQuarantines(path); } finally { chmodSync(data, 0o755); }
-  // root (or Windows) can unlink in a read-only directory: then the first try already removes it
-  if (first.removed.length === 0) expect(first.left).toEqual(["memory-index.db.corrupt-1790000000000"]);
-  expect(removeIndexQuarantines(path).left).toEqual([]);
-  expect(quarantines(data)).toEqual([]);
-  expect(removeIndexQuarantines(join(data, "missing", "memory-index.db"))).toEqual({ removed: [], left: [] });
+  let first: ReturnType<typeof indexQuarantines>;
+  try { first = indexQuarantines(path); } finally { chmodSync(data, 0o755); }
+  expect(first).toEqual(["memory-index.db.corrupt-1790000000000"]);
+  expect(indexQuarantines(path)).toEqual(first);
+  expect(quarantines(data)).toEqual(first);
+  expect(() => indexQuarantines(join(data, "missing", "memory-index.db"))).toThrow(/ENOENT/);
 });
 
-it.each(["off", "capture"] as const)("with memory %s and nothing owed (no helper starts), the controller removes an old set-aside copy at start", async mode => {
+it.each(["off", "capture"] as const)("with memory %s and nothing owed (no helper starts), the controller preserves an old set-aside copy at start", async mode => {
   closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); setMemoryMode(mode);
   const names = ["memory-index.db.corrupt-1790000000000", "memory-index.db.corrupt-1790000000000-wal", "memory-index.db.corrupt-1790000000000-shm"];
   for (const name of names) writeFileSync(join(DATA_DIR, name), MARKER);
@@ -185,7 +190,7 @@ it.each(["off", "capture"] as const)("with memory %s and nothing owed (no helper
   const controller = new MemoryWorkerController({ modelDirectory: join(DATA_DIR, "no-model") });
   try {
     controller.start();
-    await vi.waitFor(() => expect(quarantines(DATA_DIR)).toEqual(["messages.db.corrupt-1790000000001"]), { timeout: 20_000, interval: 25 });
+    expect(quarantines(DATA_DIR).sort(), mode).toEqual([...names, "messages.db.corrupt-1790000000001"].sort());
     expect((controller as unknown as { child: unknown }).child).toBeNull();
   } finally { controller.stop().catch(() => {}); closeMemoryIndexReader(); closeDatabase(); }
 }, 30_000);
@@ -331,8 +336,8 @@ it("when a log cannot be put back after a failed set-aside, the index file stays
   try {
     expect(index.rebuilt).toBe(true);
     expect(finds(index, "currentwords")).toEqual([]);
-    expect(holding(data)).toEqual([]);
-    expect(quarantines(data)).toEqual([]);
+    expect(holding(data).filter(name => !quarantines(data).includes(name))).toEqual([]);
+    expect(quarantines(data)).toContain("memory-index.db.corrupt-789");
   } finally { index.close(); }
 });
 
@@ -371,14 +376,13 @@ it("read-only connections refuse a linked log too: the controller's start-up rea
   } finally { closeMemoryIndexReader(); }
 });
 
-it("a set-aside copy that cannot be looked at now is reported as left, not taken as gone, and removed once it can be", () => {
+it("a set-aside copy that cannot be looked at now is reported as left, not taken as gone, and kept once it can be", () => {
   const { data, path } = fresh();
   writeFileSync(join(data, "memory-index.db.corrupt-1790000000000"), MARKER);
   chmodSync(data, 0o444); // the names can be listed but not looked at (no search permission)
-  let first: ReturnType<typeof removeIndexQuarantines>;
-  try { first = removeIndexQuarantines(path); } finally { chmodSync(data, 0o755); }
-  // root (or Windows) can look anyway: then the first try already removes it
-  if (first.removed.length === 0) expect(first.left).toEqual(["memory-index.db.corrupt-1790000000000"]);
-  expect(removeIndexQuarantines(path)).toEqual({ removed: first.removed.length ? [] : ["memory-index.db.corrupt-1790000000000"], left: [] });
-  expect(quarantines(data)).toEqual([]);
+  let first: ReturnType<typeof indexQuarantines>;
+  try { first = indexQuarantines(path); } finally { chmodSync(data, 0o755); }
+  expect(first).toEqual(["memory-index.db.corrupt-1790000000000"]);
+  expect(indexQuarantines(path)).toEqual(first);
+  expect(quarantines(data)).toEqual(first);
 });

@@ -18,12 +18,15 @@ import type { SendTurnInput } from "../contracts.ts";
 import * as procs from "../procs.ts";
 import { ChatMcpDescendants, openChatMcpServers } from "./chat-mcp-client.ts";
 
-const stop = vi.hoisted(() => ({ confirmed: true }));
+const stop = vi.hoisted(() => ({ confirmed: true, alive: true }));
 vi.mock("../procs.ts", async original => ({
   ...await original<typeof import("../procs.ts")>(),
   killCliTree: vi.fn(), awaitCliTreeStopped: async () => stop.confirmed,
   cliTreeStoppedSignal: () => new Promise<true>(() => {}),
+  // q1024-relayquar: a fake child given HELD_UNIT_PID is a live process until stop.alive is cleared; any other fake pid names none.
+  pidAlive: (pid: number) => pid === 2_000_000_019 && stop.alive,
 }));
+const HELD_UNIT_PID = 2_000_000_019;
 // A base checkout fails an assertion, not module loading.
 const api = existsSync(new URL("./cli-mount-relay.ts", import.meta.url)) ? await import("./cli-mount-relay.ts") : undefined;
 function relayApi() {
@@ -31,7 +34,7 @@ function relayApi() {
   return api!;
 }
 const cleanups: Array<() => void | Promise<unknown>> = [];
-afterEach(async () => { stop.confirmed = true; for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+afterEach(async () => { stop.confirmed = true; stop.alive = true; for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 const custom = { command: "fixture-mcp", args: [], env: {} };
 function fixture() {
   const f = consumingFixture(undefined, { botId: randomUUID() }); cleanups.push(() => f.close());
@@ -266,27 +269,34 @@ describe("S1 admitted relay", () => {
     expect(clear).toHaveBeenCalledOnce(); expect(dispose).toHaveBeenCalledOnce(); expect(admission).toHaveBeenCalledOnce(); expect(close).toHaveBeenCalledOnce();
     close.mockRestore(); relay.close(); dispose.mockRestore(); x.cred.dispose();
   });
-  it("T-TEARDOWN-FAIL: unconfirmed CLI stop quarantines the bot and clears credentials", async () => {
+  it("T-TEARDOWN-FAIL: unconfirmed CLI stop quarantines the bot and clears credentials while the CLI lives", async () => {
     const x = fixture(); const relay = await x.create(); stop.confirmed = false;
-    expect(await relay.finish(x.children[0])).toBe(false);
+    const cli = Object.assign(new EventEmitter(), { stdin: new PassThrough(), pid: HELD_UNIT_PID, exitCode: null, signalCode: null }) as unknown as ChildProcess;
+    expect(await relay.finish(cli)).toBe(false);
     expect(existsSync(x.cred.path)).toBe(false);
-    expect(() => relayApi().assertRelayAvailable(x.turn)).toThrow("MOUNT_RELAY_STOP_UNCONFIRMED");
+    expect(relayApi().relayHeld(x.turn)).toBe(true);
+    // q1024-relayquar: the hold ends as soon as its CLI is gone (pid no longer alive), at the next turn's sweep.
+    stop.alive = false;
+    expect(relayApi().relayHoldReleased(x.turn, 10)).toBeNull();
+    expect(relayApi().relayHeld(x.turn)).toBe(false);
   });
-  it("T-A3F-STOP-CONFIRM-MUTANT: a closed CLI without tree confirmation cannot launch another mounted turn", async () => {
+  // q1024-relayquar (MAIN: a quarantine clears as soon as the held child's exit is seen): this used to stay refused.
+  it("T-A3F-STOP-CONFIRM-MUTANT: a CLI whose exit is seen releases the hold without tree confirmation; the next mounted turn launches", async () => {
     const x = fixture(); const relay = await x.create();
     const cli = x.children[0]!;
     stop.confirmed = false;
     // Root exit is not positive confirmation of its whole tree. This remains
     // refused even though the fake presents the normal exit/close events.
-    cli.emit("exit", 0, null);
-    cli.emit("close", 0, null);
+    Object.assign(cli, { pid: HELD_UNIT_PID });
     expect(await relay.finish(cli)).toBe(false);
-    expect(() => relayApi().assertRelayAvailable(x.turn)).toThrow("MOUNT_RELAY_STOP_UNCONFIRMED");
+    expect(relayApi().relayHeld(x.turn)).toBe(true);
+    Object.assign(cli, { exitCode: 0 });
+    cli.emit("exit", 0, null);
+    expect(relayApi().relayHeld(x.turn)).toBe(false);
     const next = fixture();
     const turn = { ...next.turn, warmIdentity: x.turn.warmIdentity };
-    await expect(relayApi().CliMountRelay.create(turn, { one: custom }, {}, next.cred, next.spawn))
-      .rejects.toThrow("MOUNT_RELAY_STOP_UNCONFIRMED");
-    expect(next.spawn).not.toHaveBeenCalled();
+    await relayApi().CliMountRelay.create(turn, { one: custom }, {}, next.cred, next.spawn);
+    expect(next.spawn).toHaveBeenCalledOnce();
   });
   it("T-STOP-ENGINE-FIRST: a Stop ends the engine at once, while the mount servers still wait for their process list", async () => {
     const x = fixture(); const relay = await x.create();
@@ -320,21 +330,26 @@ describe("S1 admitted relay", () => {
       expect(order).toEqual(["write session/cancel", "end", "kill"]);
     } finally { vi.mocked(procs.killCliTree).mockReset(); }
   });
-  it("T-TEARDOWN-DESCENDANT: CLI death alone cannot release mount quarantine", async () => {
+  // q1024-relayquar (MAIN: the hold clears once the held child is gone; descendants are no longer waited for): this used to stay held.
+  it("T-TEARDOWN-DESCENDANT: CLI death alone releases mount quarantine", async () => {
     const x = fixture(); const relay = await x.create();
     const stopDescendants = vi.spyOn(ChatMcpDescendants.prototype, "stop").mockResolvedValue(false);
     let confirmDescendants!: (value: true) => void;
     const gone = vi.spyOn(ChatMcpDescendants.prototype, "goneSignal").mockReturnValue(new Promise<true>(resolve => { confirmDescendants = resolve; }));
     const cliGone = vi.spyOn(procs, "cliTreeStoppedSignal").mockResolvedValue(true);
     try {
+      Object.assign(x.children[0]!, { pid: HELD_UNIT_PID });
       expect(await relay.finish(x.children[0])).toBe(false);
       expect(existsSync(x.cred.path)).toBe(false);
-      expect(() => relayApi().assertRelayAvailable(x.turn)).toThrow("MOUNT_RELAY_STOP_UNCONFIRMED");
-      x.children[0]!.emit("close", 0, null);
+      expect(relayApi().relayHeld(x.turn)).toBe(true);
+      Object.assign(x.children[0]!, { exitCode: 0 });
+      x.children[0]!.emit("exit", 0, null);
+      expect(relayApi().relayHeld(x.turn), "released with the descendants still unconfirmed").toBe(false);
+      // a9b2c3b7ba review High (FABLE/OPUS H1, ASTRA): the hold is gone, but the stop itself is still not certified until its whole tree is.
+      expect(await relay.finish(x.children[0]), "the stop stays unconfirmed while descendants are unproven").toBe(false);
       confirmDescendants(true);
       await relay.stopped;
       expect(await relay.finish(x.children[0])).toBe(true);
-      expect(() => relayApi().assertRelayAvailable(x.turn)).not.toThrow();
     } finally { stopDescendants.mockRestore(); gone.mockRestore(); cliGone.mockRestore(); }
   });
 });

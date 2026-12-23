@@ -75,6 +75,26 @@ describe("launch secret handoff over a private pipe (audit P1, S1b R8)", () => {
     expect(again).toEqual([]);
   });
 
+  // H110: in the packaged single-file bundle the takes run one after another (workspace-secrets.ts starts its take at import,
+  // reached through config.ts, long before companion-authority.ts awaits its own), while main.mjs sends the companion token first. A
+  // secret that arrives while another is awaited is held for its own taker, never dropped; an early message is replayed once.
+  it("H110 two secrets taken one after another, in the bundle's order: none is dropped, an early message replays once", async () => {
+    vi.resetModules();
+    const fresh = await import("./launch-secret.ts");
+    const port = new EventEmitter();
+    const env: NodeJS.ProcessEnv = { MURAGE_WORKSPACE_SECRETS_VIA: "parent", MURAGE_COMPANION_TOKEN_VIA: "parent" };
+    const workspace = fresh.takeLaunchSecret("MURAGE_WORKSPACE_SECRETS", env, { parentPort: port as never, waitMs: 2_000 });
+    port.emit("message", { data: { type: "murage:launch-secret", name: "MURAGE_COMPANION_TOKEN", value: SECRET } });
+    port.emit("message", { data: { type: "murage:launch-secret", name: "MURAGE_WORKSPACE_SECRETS", value: "{}" } });
+    port.emit("message", { data: { type: "murage:email-owner", n: 1 } });
+    expect(await workspace).toBe("{}");
+    const companion = await fresh.takeLaunchSecret("MURAGE_COMPANION_TOKEN", env, { parentPort: port as never, waitMs: 200 });
+    expect(companion).toBe(SECRET);
+    const replayed: unknown[] = [];
+    fresh.replayEarlyParentMessages((event) => replayed.push(event.data));
+    expect(replayed).toEqual([{ type: "murage:email-owner", n: 1 }]);
+  });
+
   it("the writers carry the value and name only the transport in the environment", () => {
     expect(launchSecretVia("MURAGE_X", "stdin")).toEqual({ MURAGE_X_VIA: "stdin" });
     expect(() => launchSecretVia("MURAGE_X", "file" as never)).toThrow();

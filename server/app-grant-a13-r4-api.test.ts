@@ -61,7 +61,10 @@ describe.skipIf(process.platform === "win32")("Astra a13 r4: Always allow on a c
     chmodSync(FAKE_CLI, 0o755);
     home = mkdtempSync(join(tmpdir(), "murage-a13-r4-"));
     mkdirSync(join(home, ".murage"), { recursive: true });
+    // MAIN-RULING 2026-12-15 (:31718): a bot the owner creates starts at Full access unless the owner chose a new-bot level; this
+    // suite is about the Ask card, so it sets that level itself, as an owner would (1e10774310).
     writeFileSync(join(home, ".murage", "config.json"), JSON.stringify({
+      newBots: { permissionLevel: "ask" },
       instances: {
         grok: { driver: "grokAgent", environment: { ...GROK_MCP_READY, FAKE_ACP_MODE: "ask-peer" }, config: { cli: FAKE_CLI, fullAuto: true } },
       },
@@ -124,7 +127,7 @@ describe.skipIf(process.platform === "win32")("Astra a13 r4: Always allow on a c
     const settled = await poll(async () => {
       const a = await botState(asker.id);
       const h = await botState(helper.id);
-      const answered = a.messages.find((m: any) => m.card?.requestId === card.card.requestId)?.card?.answered === "Allowed";
+      const answered = a.messages.find((m: any) => m.card?.requestId === card.card.requestId)?.card?.answered === "allow"; // the always-allow route stores "allow" (server/index.ts); src/components/ApprovalCard.tsx shows it as Allowed
       return answered && peerReplies(a) >= 1 && !a.busy && !h.busy ? a : null;
     }, 25_000);
     expect(settled, `the peer never ran after Always allow. stderr: ${stderr.slice(-2000)}`).not.toBeNull();

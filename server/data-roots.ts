@@ -1,4 +1,4 @@
-import { isReadOnly } from "./read-only-start.ts";
+import { isReadOnly, startWriteFailed } from "./read-only-start.ts";
 import { walkOwnedDirectories } from "./owned-directory-walk.ts";
 // The data-root model (designs/S5-DATADIR-PATHS.md r4.1 section 3, DR0-DR7).
 //
@@ -189,6 +189,7 @@ export class DataRoots {
       this.recordWritable = true;
       return true;
     } catch (error) {
+      startWriteFailed(error);
       if (this.recordWritable) this.log(`data-root-record write failed code=${errno(error) ?? "error"}`);
       this.recordWritable = false;
       return false;

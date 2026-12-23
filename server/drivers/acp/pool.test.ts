@@ -94,8 +94,7 @@ async function until(check: () => boolean, what: string, timeoutMs = 5_000) {
   }
 }
 
-// The opt-in pool is off on Windows (acpPoolingEnabled), so its behaviour is
-// covered on macOS and Linux; Windows runs per turn, checked below.
+// The generic poolTest driver can opt in on POSIX. Windows qualifies only Fuigo in fuigo-warm-real-1026.test.ts.
 describe.skipIf(process.platform === "win32")("ACP process pool (fake CLI)", () => {
   let instance: ProviderInstance | undefined;
   let recorder: EventRecorder;
@@ -773,8 +772,7 @@ describe.skipIf(process.platform === "win32")("ACP process pool (fake CLI)", () 
     expect(warmPool.idleCount()).toBe(0);
   });
 
-  // Windows has no argv probe (processParentsAndArgs is null there), so a replaced MCP child cannot be
-  // verified and the pooled process is recycled by design; the pool is opt-in (MURAGE_ACP_POOL=1).
+  // The fake CLI uses a POSIX sleep fixture here. Native Windows argv is checked with the real Fuigo connector fixture.
   it.skipIf(process.platform === "win32")("MCP servers the engine replaces each turn are baseline: four replacing turns on one process, never closed as a leftover", async () => {
     const mcpLog = join(scratch, "mcp-children.log");
     process.env.FAKE_ACP_MCP_CHILD_LOG = mcpLog;
@@ -1243,7 +1241,7 @@ describe.skipIf(process.platform === "win32")("ACP process pool (fake CLI)", () 
       const { turnId } = await instance!.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-b", text: "two", resumeCursor: "t-b-own-session" });
       await until(() => calls("session/prompt").length === 2, "t-b's prompt on the moved process");
       expect(spawns()).toHaveLength(1);
-      await until(() => existsSync(lateLog), "the late request to be answered");
+      await until(() => existsSync(lateLog) && readFileSync(lateLog, "utf8").endsWith("\n"), "the late request to be answered");
       const reply = JSON.parse(readFileSync(lateLog, "utf8").trim()) as { result?: unknown; error?: { message?: string } };
       expect(reply.result).toBeUndefined();
       expect(reply.error?.message).toMatch(/not active/);
@@ -1293,7 +1291,7 @@ describe.skipIf(process.platform === "win32")("ACP process pool (fake CLI)", () 
       const { turnId } = await instance!.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-b", text: "two", resumeCursor: "t-b-own-session" });
       await until(() => calls("session/prompt").length === 2, "t-b's prompt on the moved process");
       expect(spawns()).toHaveLength(1);
-      await until(() => existsSync(lateLog), "the earlier session's late request to be answered");
+      await until(() => existsSync(lateLog) && readFileSync(lateLog, "utf8").endsWith("\n"), "the earlier session's late request to be answered");
       const reply = JSON.parse(readFileSync(lateLog, "utf8").trim()) as { result?: unknown; error?: { message?: string } };
       expect(reply.result).toBeUndefined();
       expect(reply.error?.message).toMatch(/not active/);

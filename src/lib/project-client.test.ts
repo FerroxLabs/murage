@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Ferrox Labs
 import { afterEach, expect, it, vi } from "vitest";
-import { createProjectClient, projectSurfaceEnabled } from "./project-client";
+import { createProjectClient, projectCloseOffered, projectSurfaceEnabled, type ProjectRead } from "./project-client";
 import { createProjectEvents } from "./project-events";
 
 afterEach(() => vi.useRealTimers());
@@ -34,12 +34,30 @@ it("returns unavailable without automatic retries or throwing on a missing serve
   expect(await client.usage("g")).toMatchObject({ ok: false, unavailable: true });
   expect(send).toHaveBeenCalledTimes(2);
 });
+it.each([null, { error: "Request list unavailable" }, { requests: [null] }])(
+  "returns unavailable for a malformed request list: %j", async (body) => {
+    const client = createProjectClient(vi.fn().mockResolvedValue(body));
+    expect(await client.requests("g")).toMatchObject({ ok: false, unavailable: true });
+  },
+);
+it("keeps the usable rows and the wire cursor on a mixed request page", async () => {
+  const valid = { id: "valid", verb: "owner_send", state: "waiting_owner", toBotId: null };
+  const send = vi.fn().mockResolvedValueOnce({ requests: [
+    { ...valid, id: 8 }, valid, { ...valid, id: "wrong-verb", verb: {} },
+    { ...valid, id: "wrong-state", state: "unexpected" },
+  ] }).mockResolvedValueOnce({ requests: [] });
+  const client = createProjectClient(send);
+  expect(await client.requests("g", { limit: 4 })).toEqual({
+    ok: true, data: { requests: [valid], nextAfter: "wrong-state" },
+  });
+  expect(await client.requests("g", { after: "wrong-state" })).toEqual({ ok: true, data: { requests: [] } });
+});
 it("retains 403 and both 409 shapes for inline refusals and refetch", async () => {
   const send = vi.fn(); const client = createProjectClient(send);
   for (const [status, body, reason] of [
     [403, { error: "This needs the Murage app on your computer." }, "This needs the Murage app on your computer."],
     [409, { error: "not_allowed", reason: "This project is closed" }, "This project is closed"],
-    [409, { error: "changed", settings: { revision: 4 } }, "This changed. Refresh and try again."],
+    [409, { error: "changed", settings: { revision: 4 } }, "This changed while you were working on it. Open it again to see the latest, then try again."],
   ] as const) {
     send.mockRejectedValueOnce(Object.assign(new Error(body.error), { status, body }));
     expect(await client.control("g", "resume")).toMatchObject({ ok: false, status, reason, body });
@@ -123,4 +141,15 @@ it("saves Cards at once to the desktop settings route with the current revision"
   const send = vi.fn().mockResolvedValue({ settings: { parallelCards: 5 } });
   expect(await createProjectClient(send).parallelCards("g/1", 7, 5)).toMatchObject({ ok: true });
   expect(send).toHaveBeenCalledExactlyOnceWith("/api/groups/g%2F1/project/settings", { method: "PATCH", body: JSON.stringify({ expectedRevision: 7, parallelCards: 5 }) });
+});
+
+// SR16 (1), moved here from src/components/ProjectWorkSettings.test.ts (deleted with D6): a close a restore held is offered Close, the
+// action its restore note names; the project GET marks it closeHeld (server/restore-fence.test.ts). A close still running, and a closed
+// project, are not offered Close. The rendered menu is witnessed in src/e2e/project-lifecycle.human.spec.ts (MAIN-RULING :22200).
+it("SR16 offers Close on a close a restore held, and only there while closing", () => {
+  const read = () => ({ lifecycle: "open", settings: { revision: 1, runState: "paused", workRoots: [] }, goal: { id: "current", state: "working" }, budgets: [] }) as unknown as ProjectRead;
+  expect(projectCloseOffered({ ...read(), closing: true, closeHeld: true })).toBe(true);
+  expect(projectCloseOffered({ ...read(), closing: true })).toBe(false);
+  expect(projectCloseOffered({ ...read(), lifecycle: "closed" })).toBe(false);
+  expect(projectCloseOffered(read())).toBe(true);
 });

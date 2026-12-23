@@ -16,7 +16,8 @@
 //                                      decision it received
 //
 // The engine log (FAKE_B35_LOG, JSONL) records only whitelisted identity keys
-// (MURAGE_BOT_ID, MURAGE_THREAD_ID, MURAGE_TURN_DEPTH). It never records the
+// (MURAGE_BOT_ID, MURAGE_THREAD_ID) plus claimDepth, the depth the server's token record
+// accepts (probed through the real route; depth is read from the token record, L2W #5768). It never records the
 // comms token, the MCP config or an environment dump.
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -34,7 +35,7 @@ export const B35_ACTION = "fixture_b35_delegated_action_no_execution";
 export const B35_LOG_NAME = "b35-engine.jsonl";
 export const B35_CLI_NAME = "b35-delegation-claude.ts";
 
-export type B35Identity = { MURAGE_BOT_ID?: string; MURAGE_THREAD_ID?: string; MURAGE_TURN_DEPTH?: string };
+export type B35Identity = { MURAGE_BOT_ID?: string; MURAGE_THREAD_ID?: string; claimDepth?: number | null };
 export interface B35LogEntry {
   pid: number;
   role: "parent-create" | "parent-delegate" | "child-asked" | "child-decision" | "fixture-error";
@@ -53,10 +54,11 @@ export interface B35LogEntry {
 
 /** Helpers the inserted block reuses from the fake CLI instead of duplicating. */
 const REQUIRED_HELPERS = [
-  'import { spawn, type ChildProcess } from "node:child_process";',
-  "const argAfter = ",
+  "const mcpSession = ",
+  "const readCredFile = ",
+  "const claimDepthNow = ",
   "const out = ",
-  'import { fixtureRequested } from "./fixture-request.ts";',
+  'import { fixtureRequested } from "',
   "const promptText = ",
   "const callPermissionPromptTool = ",
   "const finishIfDone = ",
@@ -83,59 +85,18 @@ const block = () => String.raw`  // ── B35-DELEGATION fixture: inserted by s
         if (!file) throw new Error("FAKE_B35_LOG is required by the B35 delegation fixture");
         appendFileSync(file, JSON.stringify({ pid: process.pid, ...entry }) + "\n");
       };
-      const b35McpServers = (): Record<string, { command?: string; args?: string[]; env?: Record<string, string> }> => {
-        const configPath = argAfter("--mcp-config");
-        return configPath ? (JSON.parse(readFileSync(configPath, "utf8")).mcpServers ?? {}) : {};
-      };
-      // Whitelisted identity keys only: never MURAGE_COMMS_TOKEN, the config or an env dump.
+      // Identity is on the admitted mount behind the shim. Only log the two IDs and depth.
       const b35Identity = () => {
-        const env = b35McpServers().agents?.env ?? {};
-        return { MURAGE_BOT_ID: env.MURAGE_BOT_ID, MURAGE_THREAD_ID: env.MURAGE_THREAD_ID, MURAGE_TURN_DEPTH: env.MURAGE_TURN_DEPTH };
+        const { agents } = JSON.parse(readFileSync(readCredFile().path + ".fixture-mounts.json", "utf8"));
+        const env = agents.env;
+        return { MURAGE_BOT_ID: env.MURAGE_BOT_ID, MURAGE_THREAD_ID: env.MURAGE_THREAD_ID,
+          claimDepth: claimDepthNow(env) };
       };
-      // A generic MCP tool call, the same stdio JSON-RPC exchange
-      // callPermissionPromptTool makes, but for any server in --mcp-config.
-      const b35CallMcpTool = (serverName: string, tool: string, args: Record<string, unknown>): Promise<{ text: string; isError: boolean }> => {
-        const server = b35McpServers()[serverName];
-        if (!server || typeof server.command !== "string") return Promise.reject(new Error("MCP server " + serverName + " is not mounted"));
-        return new Promise((resolve, reject) => {
-          const child = spawn(server.command!, server.args ?? [], { env: { ...process.env, ...(server.env ?? {}) }, stdio: ["pipe", "pipe", "ignore"] });
-          let buffered = "";
-          let settled = false;
-          const send = (message: unknown) => { if (!child.stdin.destroyed) child.stdin.write(JSON.stringify(message) + "\n"); };
-          const finish = (error: Error | null, value?: { text: string; isError: boolean }) => {
-            if (settled) return;
-            settled = true;
-            if (!child.stdin.destroyed) child.stdin.end();
-            if (error) reject(error);
-            else resolve(value!);
-          };
-          child.stdin.on("error", () => {});
-          child.on("error", (error) => finish(error));
-          child.on("exit", (code) => finish(new Error("MCP server " + serverName + " exited before answering (" + String(code) + ")")));
-          child.stdout.setEncoding("utf8");
-          child.stdout.on("data", (chunk: string) => {
-            buffered += chunk;
-            let nl;
-            while ((nl = buffered.indexOf("\n")) !== -1) {
-              const line = buffered.slice(0, nl);
-              buffered = buffered.slice(nl + 1);
-              let message: { id?: number; error?: { message?: string }; result?: { content?: Array<{ text?: string }>; isError?: boolean } };
-              try {
-                message = JSON.parse(line);
-              } catch {
-                continue;
-              }
-              if (message.id === 1) {
-                send({ jsonrpc: "2.0", method: "notifications/initialized" });
-                send({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: tool, arguments: args } });
-              } else if (message.id === 2) {
-                if (message.error) finish(new Error(String(message.error.message ?? "MCP error")));
-                else finish(null, { text: String(message.result?.content?.[0]?.text ?? ""), isError: message.result?.isError === true });
-              }
-            }
-          });
-          send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "fake-claude-b35", version: "1" } } });
-        });
+      const b35CallMcpTool = async (tool: string, args: Record<string, unknown>) => {
+        const session = mcpSession("agents");
+        if (!session) throw new Error("Missing agents mount");
+        const result = await session.callResult(tool, args);
+        return { text: String(result.content?.[0]?.text ?? ""), isError: result.isError === true };
       };
       const b35Reply = (text: string, isError = false) => {
         out({ type: "assistant", message: { content: [{ type: "text", text }] } });
@@ -147,7 +108,7 @@ const block = () => String.raw`  // ── B35-DELEGATION fixture: inserted by s
         try {
           if (b35Marker === B35_CREATE) {
             const team = b35Argument();
-            const result = await b35CallMcpTool("agents", "create_bot", {
+            const result = await b35CallMcpTool("create_bot", {
               name: ${JSON.stringify(B35_CHILD_NAME)},
               role: "Fixture specialist",
               instructions: "Fictional B35 fixture specialist. It performs no real work.",
@@ -160,7 +121,7 @@ const block = () => String.raw`  // ── B35-DELEGATION fixture: inserted by s
             const botId = b35Argument();
             if (!/^[\w-]+$/.test(botId)) throw new Error("the delegate marker needs a bot id");
             // No reason: a reason line would follow the child marker and hide it.
-            const result = await b35CallMcpTool("agents", "delegate_bot", { bot_id: botId, message: ${JSON.stringify(B35_CHILD_TASK)} });
+            const result = await b35CallMcpTool("delegate_bot", { bot_id: botId, message: ${JSON.stringify(B35_CHILD_TASK)} });
             b35Log({ role: "parent-delegate", botId, text: result.text, isError: result.isError, taskId: /Task id: ([\w-]+)/.exec(result.text)?.[1] ?? null, env: b35Identity() });
             b35Reply("B35 delegate: " + result.text);
           } else {

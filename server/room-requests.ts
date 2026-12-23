@@ -1,4 +1,5 @@
 import { issueWorkAudience, issueExecutionAudience, validExecutionAudience } from "./execution-audience.ts";
+import type { ExecutionAudience } from "./work-admission.ts";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
@@ -44,12 +45,14 @@ import { isDispatchToken, type HandoffDispatchToken } from "./handoff-capability
 import { sweepAddedOrphans } from "./added-table-lifecycle.ts";
 import { writeRequestStatus } from "./room-request-status.ts";
 import type { MurageStatus } from "./murage-status.ts";
+import { forgetHeldRequest, forgetHeldSql, forgetRefsScope, forgetRefsTable, recordForgetRefs } from "./forget-refs.ts";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { senderSubjectOf, setSenderSubject } from "./sender-subject-store.ts";
 
 export type RoomRequestVerb = "owner_send" | "room_turn" | "ask" | "assign" | "message" | "review" | "wake" | "routine";
 export type RoomRequestFromKind = "owner" | "bot" | "murage" | "routine";
-export type RoomRequestOrigin = "desktop" | "companion" | "unproven" | "server";
+export type RoomRequestOrigin = "telegram" | "desktop" | "companion" | "unproven" | "server";
 export type RoomRequestPriority = "owner" | "coordinator" | "work";
 export type RoomRequestState = "queued" | "running" | "waiting_owner" | "waiting_bot" | "done" | "failed" | "cancelled" | "expired" | "unknown";
 export type RoomRequestTerminalState = "done" | "failed" | "cancelled" | "expired" | "unknown";
@@ -64,6 +67,7 @@ export const ROOM_REQUEST_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 /** Deadlock walk bound (5.2). */
 const DEADLOCK_WALK_HOPS = 20;
 
+export const APP_CLOSED_STOP_REASON = "Murage closed while this was running";
 export const RESTART_NOTE = "interrupted by a restart; it may have changed files";
 
 export interface RoomRequestLineage {
@@ -109,8 +113,18 @@ export interface RoomRequest extends RoomRequestLineage {
   waitingSince: number | null;
   resultMessageId: string | null;
   outcomeNote: string | null;
+  /** q1026-h122-transcript: the sender context an owner_send's line is written with when it starts (store.ts Message.senderSubject); null = none. */
+  senderSubject: string | null;
   /** Set only on a sweep read (queuedRoomRequests with dueAt): this request is retained and has been looked at this many times. */
   retryAttempts?: number;
+}
+
+export function isProjectHandoff(request: Pick<RoomRequest, "verb" | "fromKind" | "returnBotId"> | null | undefined): boolean {
+  return request?.verb === "room_turn" && request.fromKind === "bot" && request.returnBotId != null;
+}
+
+export function isProjectDeskHandoff(request: Pick<RoomRequest, "verb" | "admissionKey"> | null | undefined): boolean {
+  return request?.verb === "ask" && request.admissionKey.startsWith("project-desk-delegation:");
 }
 
 /** One continuation result, as carried by a wake's `payload_text`. */
@@ -139,6 +153,9 @@ export interface NewRoomRequest {
    * not the owner's replaces the parent's origin and audience, and an
    * unattended one marks the child unattended. It never widens. */
   narrow?: RoomRequestLineage;
+  /** The owner No limits proof the ask's own admission issued for this request id while its turn was live (a project room's hand-off is
+   * published only after that turn ended, fc52e6b3b4): it is kept as issued, never re-read from the source turn. */
+  admitted?: ExecutionAudience | null;
   fromBotId?: string | null;
   toBotId?: string | null;
   targetThreadId?: string | null;
@@ -157,6 +174,8 @@ export interface NewRoomRequest {
   deadlineAt?: number | null;
   /** `running` for a turn that starts at once (dispatched_at = now). */
   state?: "queued" | "running";
+  /** q1026-h122-transcript: an owner_send's sender context (RoomRequest.senderSubject). */
+  senderSubject?: string;
   /** A waiting asker's continuation wake (`wake:<parent>`, inserted by `wakeWaitingParent`). Only this input, and an `ask`, engage the
    * cancelled-ancestor fence (F3): the fence is applied by call site, never by admission key or parent state, so a return wake that carries
    * the same `wake:<id>` key under a cancelled request (a cancelled card returned to its lead) is a lineage edge and is never refused. */
@@ -226,7 +245,7 @@ export function askerCancelled(db: DatabaseSync, request: RoomRequest): boolean 
 
 function askerChainEnded(db: DatabaseSync, request: RoomRequest, failedEnds: boolean): boolean {
   const continuation = isContinuationWake(db, request) !== null;
-  return (request.verb === "ask" || continuation) && request.parentId !== null && endedUpChain(db, request.parentId, failedEnds);
+  return (request.verb === "ask" || isProjectHandoff(request) || continuation) && request.parentId !== null && endedUpChain(db, request.parentId, failedEnds);
 }
 
 /** What other lanes plug into the one completion transaction. Each runs
@@ -238,7 +257,7 @@ export interface CompletionHooks {
   /** Lane R: apply the 5.1 / 5.1a card effect. Called only when fenced-current. */
   cardEffect?: (db: DatabaseSync, request: RoomRequest) => void;
   /** Lane B: insert the usage row. Called whenever the request ran. */
-  settleUsage?: (db: DatabaseSync, request: RoomRequest) => void;
+  settleUsage?: (db: DatabaseSync, request: RoomRequest, appClosed: boolean) => void;
   /** Lane R: the activity row. */
   activity?: (db: DatabaseSync, request: RoomRequest) => void;
   /** Where a card run's or review's result goes back to when the row names
@@ -295,7 +314,7 @@ export function ownerSendsOwingWords(db: DatabaseSync, _now: number = Date.now()
   // the row out of every prune until the words are a chip (or in the transcript).
   const rows = db.prepare(`SELECT * FROM room_requests WHERE ${OWNER_WORDS_OWED_LITERAL_SQL} ORDER BY finished_at, id`)
     .all() as Record<string, unknown>[];
-  return rows.map(fromRow);
+  return rows.map(row => fromRow(row, db));
 }
 
 /** A deleted conversation takes its owner words with it: every owner send aimed at the thread loses
@@ -359,7 +378,7 @@ function str(value: unknown): string | null {
   return value === null || value === undefined ? null : String(value);
 }
 
-function fromRow(row: Record<string, unknown>): RoomRequest {
+function fromRow(row: Record<string, unknown>, db: DatabaseSync): RoomRequest {
   let executionAudience: unknown = null;
   if (typeof row.execution_audience === "string") {
     try { executionAudience = JSON.parse(row.execution_audience); } catch { executionAudience = null; }
@@ -382,7 +401,8 @@ function fromRow(row: Record<string, unknown>): RoomRequest {
     replyToId: str(row.reply_to_id),
     sendId: str(row.send_id),
     mode: (str(row.mode) as "chat" | "goal" | null),
-    origin: row.origin as RoomRequestOrigin,
+    // Older databases only accept the four original origins. They must read channel work as unproven.
+    origin: row.origin === "unproven" && String(row.audience_fingerprint).startsWith("telegram:") ? "telegram" : row.origin as RoomRequestOrigin,
     rootThreadId: String(row.root_thread_id),
     audienceFingerprint: String(row.audience_fingerprint),
     notOwnerAudience: Number(row.not_owner_audience) === 1,
@@ -404,6 +424,7 @@ function fromRow(row: Record<string, unknown>): RoomRequest {
     waitingSince: num(row.waiting_since),
     resultMessageId: str(row.result_message_id),
     outcomeNote: str(row.outcome_note),
+    senderSubject: senderSubjectOf(db, "r", row.id),
     ...(row.retry_attempts !== undefined && row.retry_attempts !== null ? { retryAttempts: Number(row.retry_attempts) } : {}),
   };
 }
@@ -414,7 +435,7 @@ export function isTerminalRoomRequestState(state: RoomRequestState): state is Ro
 
 export function roomRequest(db: DatabaseSync, id: string): RoomRequest | null {
   const row = db.prepare("SELECT * FROM room_requests WHERE id=?").get(id) as Record<string, unknown> | undefined;
-  return row ? fromRow(row) : null;
+  return row ? fromRow(row, db) : null;
 }
 
 /** The request a hand-off stands for, found by its ID (a hand-off and its request share one id by construction, at the one place they are created). Never by the
@@ -426,7 +447,7 @@ export function handoffRequest(db: DatabaseSync, id: string): RoomRequest | null
 
 export function roomRequestByKey(db: DatabaseSync, admissionKey: string): RoomRequest | null {
   const row = db.prepare("SELECT * FROM room_requests WHERE admission_key=?").get(admissionKey) as Record<string, unknown> | undefined;
-  return row ? fromRow(row) : null;
+  return row ? fromRow(row, db) : null;
 }
 
 /** Insert a request, or return the one already holding its admission key
@@ -469,7 +490,11 @@ export function insertRoomRequest(db: DatabaseSync, input: NewRoomRequest): { re
       if (executionAudience && !validExecutionAudience(executionAudience)) throw new Error("Invalid execution audience");
     }
     if (executionAudience != null && !validExecutionAudience(executionAudience)) throw new Error("Invalid execution audience");
-    executionAudience = issueWorkAudience(input.fromBotId ?? undefined, input.toBotId ?? undefined, (input.parentId ? roomRequest(db, input.parentId)?.targetThreadId : null) ?? input.returnThreadId ?? lineage.rootThreadId, validExecutionAudience(executionAudience) ? executionAudience : null, id, !lineage.notOwnerAudience);
+    const sourceThreadId = (input.parentId ? roomRequest(db, input.parentId)?.targetThreadId : null) ?? input.returnThreadId ?? lineage.rootThreadId;
+    const admission = input.admitted?.admission;
+    executionAudience = validExecutionAudience(input.admitted) && admission && admission.requestId === id && admission.fromBotId === input.fromBotId
+      && admission.toBotId === input.toBotId && admission.sourceThreadId === sourceThreadId && !lineage.notOwnerAudience ? input.admitted
+      : issueWorkAudience(input.fromBotId ?? undefined, input.toBotId ?? undefined, sourceThreadId, validExecutionAudience(executionAudience) ? executionAudience : null, id, !lineage.notOwnerAudience);
     const state = input.state ?? "queued";
     db.prepare(`INSERT INTO room_requests
       (id, root_id, parent_id, card_generation, attempt, group_id, target_thread_id, project_goal_id, work_item_id, verb,
@@ -480,19 +505,20 @@ export function insertRoomRequest(db: DatabaseSync, input: NewRoomRequest): { re
       id, rootId, input.parentId ?? null, input.cardGeneration ?? null, input.attempt ?? 1, input.groupId,
       input.targetThreadId ?? null, projectGoalId, input.workItemId ?? null, input.verb,
       input.fromKind, input.fromBotId ?? null, input.toBotId ?? null, input.payloadText ?? null,
-      input.replyToId ?? null, input.sendId ?? null, input.mode ?? null, lineage.origin, lineage.rootThreadId,
+      input.replyToId ?? null, input.sendId ?? null, input.mode ?? null, lineage.origin === "telegram" ? "unproven" : lineage.origin, lineage.rootThreadId,
       lineage.audienceFingerprint, lineage.notOwnerAudience ? 1 : 0, lineage.unattended ? 1 : 0,
       executionAudience === null || executionAudience === undefined ? null : JSON.stringify(executionAudience),
       input.sourceMessageId ?? null, input.returnThreadId ?? null, input.returnBotId ?? null, input.admissionKey,
       input.priority ?? "work", state, input.now, state === "running" ? input.now : null, input.deadlineAt ?? null,
     );
+    if (input.senderSubject !== undefined) setSenderSubject(db, "r", id, input.senderSubject);
     return { request: roomRequest(db, id)!, created: true };
   });
 }
 
 export function listRoomRequests(
   db: DatabaseSync,
-  filter: { groupId?: string; open?: boolean; before?: number; limit?: number; rootId?: string } = {},
+  filter: { groupId?: string; open?: boolean; before?: number; after?: { createdAt: number; id: string }; limit?: number; rootId?: string } = {},
 ): RoomRequest[] {
   const where: string[] = [];
   const args: Array<string | number> = [];
@@ -500,9 +526,11 @@ export function listRoomRequests(
   if (filter.rootId) { where.push("root_id=?"); args.push(filter.rootId); }
   if (filter.open) where.push(`state IN ${OPEN_SQL}`);
   if (filter.before !== undefined) { where.push("created_at < ?"); args.push(filter.before); }
+  // the next page after a row, in the list's own order (created_at, id)
+  if (filter.after) { where.push("(created_at > ? OR (created_at = ? AND id > ?))"); args.push(filter.after.createdAt, filter.after.createdAt, filter.after.id); }
   const limit = Math.max(1, Math.min(filter.limit ?? 1000, 1000));
   const sql = `SELECT * FROM room_requests${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at, id LIMIT ${limit}`;
-  return (db.prepare(sql).all(...args) as Record<string, unknown>[]).map(fromRow);
+  return (db.prepare(sql).all(...args) as Record<string, unknown>[]).map(row => fromRow(row, db));
 }
 
 /** The dispatch order (5.2): owner, then coordinator, then work; then created_at; then id. */
@@ -545,7 +573,7 @@ function requestsByIds(db: DatabaseSync, ids: readonly string[], extra: Readonly
   for (const id of ids) {
     const row = select.get(id) as Record<string, unknown> | undefined;
     if (!row) continue;
-    out.push(fromRow(extra.has(id) ? { ...row, retry_attempts: extra.get(id) } : row));
+    out.push(fromRow(extra.has(id) ? { ...row, retry_attempts: extra.get(id) } : row, db));
   }
   return out;
 }
@@ -607,8 +635,9 @@ export function markRequestDispatched(
     const retry = db.prepare("SELECT retry_at, attempts FROM room_request_retry JOIN room_requests ON room_requests.id=request_id WHERE request_id=? AND (refusal='spend_limit' OR parked_refusal='spend_limit')")
       .get(id) as { retry_at: number; attempts: number } | undefined;
     const result = db.prepare(`UPDATE room_requests SET state='running', dispatched_at=?, refusal=NULL, parked_refusal=NULL,
+      outcome_note=CASE WHEN outcome_note=? THEN NULL ELSE outcome_note END,
       target_thread_id=COALESCE(?, target_thread_id) WHERE id=? AND state='queued'${partnered}`)
-      .run(input.now, input.targetThreadId ?? null, id);
+      .run(input.now, APP_CLOSED_STOP_REASON, input.targetThreadId ?? null, id);
     if (Number(result.changes) !== 1) return false;
     if (retry) db.prepare("INSERT INTO room_request_retry(request_id,retry_at,attempts) VALUES(?,?,?)").run(id, retry.retry_at, retry.attempts);
     // The hand-off row of the same id (if any) is stamped by the hand-off dispatch (handoff-dispatch.ts), in the transaction that writes the turn's prompt, never here:
@@ -652,14 +681,14 @@ export function leaveOwnerWait(db: DatabaseSync, id: string, now: number): void 
 
 export function openAskChildren(db: DatabaseSync, parentId: string): RoomRequest[] {
   return (db.prepare(`SELECT * FROM room_requests WHERE parent_id=? AND verb='ask' AND state IN ${OPEN_SQL} ORDER BY created_at, id`)
-    .all(parentId) as Record<string, unknown>[]).map(fromRow);
+    .all(parentId) as Record<string, unknown>[]).map(row => fromRow(row, db));
 }
 
 /** Terminal ask children whose outcome the asker has not seen yet. */
 function undeliveredAskResults(db: DatabaseSync, parentId: string): ContinuationResult[] {
   return (db.prepare(`SELECT * FROM room_requests WHERE parent_id=? AND verb='ask' AND state IN ${TERMINAL_SQL}
       AND (outcome_note IS NULL OR outcome_note <> 'delivered') ORDER BY created_at, id`)
-    .all(parentId) as Record<string, unknown>[]).map(fromRow).map(resultOf);
+    .all(parentId) as Record<string, unknown>[]).map(row => fromRow(row, db)).map(resultOf);
 }
 
 function resultOf(request: RoomRequest): ContinuationResult {
@@ -706,10 +735,13 @@ function insertWake(
         WHERE w.verb='wake' AND w.state='queued' AND w.group_id=? AND w.to_bot_id=? AND w.target_thread_id=?
           AND w.payload_text LIKE '[%' AND w.admission_key NOT LIKE 'continue:%'
           AND (w.refusal IS NULL OR w.refusal <> 'lead_not_member')
-          AND (p.id IS NULL OR p.state <> 'waiting_bot') ORDER BY w.created_at, w.id LIMIT 1`)
-      .get(input.parent.groupId, input.toBotId, input.threadId) as Record<string, unknown> | undefined);
+          AND (p.id IS NULL OR p.state <> 'waiting_bot')
+          AND (CASE WHEN (p.verb='room_turn' AND p.from_kind='bot' AND p.return_bot_id IS NOT NULL)
+            OR (p.verb='ask' AND p.admission_key GLOB 'project-desk-delegation:*') THEN 1 ELSE 0 END)=?
+        ORDER BY w.created_at, w.id LIMIT 1`)
+      .get(input.parent.groupId, input.toBotId, input.threadId, Number(isProjectHandoff(input.parent) || isProjectDeskHandoff(input.parent))) as Record<string, unknown> | undefined);
     if (pending) {
-      const wake = fromRow(pending);
+      const wake = fromRow(pending, db);
       const merged = [...continuationResults(wake), ...input.results];
       db.prepare("UPDATE room_requests SET payload_text=? WHERE id=?").run(JSON.stringify(merged), wake.id);
       return null;
@@ -881,6 +913,8 @@ function terminalWrite(
 ): { request: RoomRequest; wakes: RoomRequest[]; changed: boolean } {
     const id = current.id;
     if (isTerminalRoomRequestState(current.state)) return { request: current, wakes: [], changed: false };
+    const appClosed = current.outcomeNote === APP_CLOSED_STOP_REASON;
+    if (outcome.state === "unknown" && appClosed) outcome = { state: "failed", now: outcome.now };
     const ran = current.dispatchedAt !== null;
     // only a run that started can be superseded: a queued card run carries
     // the generation its dispatch will write (lane R), not the card's current one
@@ -893,7 +927,8 @@ function terminalWrite(
     const reviewVerdict = current.verb === "review" && (current.outcomeNote === "pass" || current.outcomeNote === "changes");
     // lane review: a review run that finished without any verdict says so
     const noVerdict = current.verb === "review" && !reviewVerdict && !fenced && outcome.state === "done" && !outcome.outcomeNote && !current.outcomeNote;
-    const note = reviewVerdict ? current.outcomeNote : fenced ? "superseded" : noVerdict ? "No verdict given" : (outcome.outcomeNote ?? current.outcomeNote);
+    const priorNote = appClosed ? null : current.outcomeNote;
+    const note = reviewVerdict ? priorNote : fenced ? "superseded" : noVerdict ? "No verdict given" : (outcome.outcomeNote ?? priorNote);
     // C-I1: an ended spend park shows its kept reason again (as before the park column existed); any other unresolved row ends with none.
     db.prepare(`UPDATE room_requests SET state=?, finished_at=?, result_message_id=COALESCE(?, result_message_id),
         outcome_note=?, waiting_since=NULL, owner_wait_ms=owner_wait_ms+?,
@@ -906,7 +941,7 @@ function terminalWrite(
     if (!fenced && done.workItemId && (done.verb !== "wake" || done.state === "unknown")) hooks.cardEffect?.(db, done);
     // a review's card effect may re-point its result to the current lead (lane review)
     if (done.verb === "review") Object.assign(done, roomRequest(db, id)!);
-    if (ran) hooks.settleUsage?.(db, done);
+    if (ran) hooks.settleUsage?.(db, done, appClosed);
     hooks.activity?.(db, done);
     if (hooks.ownerWords && ownerWordsOwed(done)) hooks.ownerWords(db, done);
     // An interrupted card is an owner decision, including a card whose
@@ -934,7 +969,7 @@ function collectSubtree(db: DatabaseSync, rootId: string, scope: "whole" | "depe
   for (let frontier = [rootId]; frontier.length > 0;) {
     const next: string[] = [];
     for (const parentId of frontier) {
-      for (const row of (children.all(parentId) as Record<string, unknown>[]).map(fromRow)) {
+      for (const row of (children.all(parentId) as Record<string, unknown>[]).map(row => fromRow(row, db))) {
         if (seen.has(row.id)) continue;
         if (scope === "dependencies" && !isDependencyEdge(db, row)) continue;
         seen.add(row.id);
@@ -985,7 +1020,8 @@ function continueFrom(db: DatabaseSync, done: RoomRequest, now: number, hooks: C
     if (openAskChildren(db, parent.id).length > 0) return [];
     return wakeWaitingParent(db, parent, now, hooks);
   }
-  if (done.verb === "ask" && parent) return []; // the asker's turn is still running: its end decides
+  const deferredDeskReturn = isProjectDeskHandoff(done) && parent?.state === "done" && done.state === "done";
+  if (done.verb === "ask" && parent && !deferredDeskReturn) return []; // the asker's turn is still running: its end decides
   // A waiting asker's continuation finished: the asker finishes with it.
   if (done.verb === "wake" && parent && parent.state === "waiting_bot" && done.admissionKey === `wake:${parent.id}`) {
     // a restart that cut the continuation off is a restart for the asker too,
@@ -996,8 +1032,17 @@ function continueFrom(db: DatabaseSync, done: RoomRequest, now: number, hooks: C
   // Stop still settles the waiting parent and its card effect; only the
   // outgoing handoff to the lead is suppressed.
   if (suppressReturnWake) return [];
+  // A nested Project desk result: the asker's continuation on its own desk takes what came back, and its answer goes on to whoever handed
+  // the asker its work, as that hand-off's result and under it (so the woken turn keeps the source's allowance through requestTrace).
+  const answered = done.verb === "wake" && done.state === "done" && !stopped && isProjectDeskHandoff(parent) && parent!.parentId
+    && parent!.returnBotId === done.toBotId && parent!.returnThreadId === done.targetThreadId ? roomRequest(db, parent!.parentId) : null;
+  if (answered && isProjectDeskHandoff(answered) && answered.toBotId === done.toBotId && answered.returnBotId && answered.returnThreadId) {
+    const wake = insertWake(db, { parent: answered, key: `wake:${answered.id}:${done.id}`, toBotId: answered.returnBotId, threadId: answered.returnThreadId, results: [{ ...resultOf(answered), ...(done.resultMessageId ? { messageId: done.resultMessageId } : {}) }], now, absorb: true, continuation: true });
+    return wake ? [wake] : [];
+  }
   // A handed-over piece of work comes back to whoever handed it over.
-  const returns = done.verb === "assign" || done.verb === "review" || (done.verb === "ask" && !parent);
+  const returns = done.verb === "assign" || done.verb === "review" || (done.verb === "ask" && !parent)
+    || deferredDeskReturn || (isProjectHandoff(done) && done.state === "done" && !stopped);
   const returnThreadId = done.returnThreadId ?? (done.workItemId ? hooks.returnThread?.(db, done) ?? null : null);
   if (returns && done.returnBotId && returnThreadId) {
     // `wake:<id>` is also the key of this request's own continuation wake when
@@ -1005,7 +1050,7 @@ function continueFrom(db: DatabaseSync, done: RoomRequest, now: number, hooks: C
     // return bot then takes the `:return` form, so neither swallows the other.
     const continued = Boolean(roomRequestByKey(db, `wake:${done.id}`));
     const key = done.state === "unknown" ? `wake:restart:${done.id}` : continued ? `wake:${done.id}:return` : `wake:${done.id}`;
-    const wake = insertWake(db, { parent: done, key, toBotId: done.returnBotId, threadId: returnThreadId, results: [{ ...resultOf(done), ...(stopped ? { stopped: true } : {}) }], now, absorb: true });
+    const wake = insertWake(db, { parent: done, key, toBotId: done.returnBotId, threadId: returnThreadId, results: [{ ...resultOf(done), ...(stopped ? { stopped: true } : {}) }], now, absorb: true, ...(isProjectHandoff(done) || deferredDeskReturn ? { continuation: true } : {}) });
     return wake ? [wake] : [];
   }
   // An owner card has nobody to return to. When its run put it in review in
@@ -1093,7 +1138,7 @@ export function readdressReviewWake(db: DatabaseSync, request: RoomRequest, inpu
 function keepOldLeadAnswers(db: DatabaseSync, request: RoomRequest, parent: RoomRequest, staying: ContinuationResult[], now: number): { ok: boolean; wake?: RoomRequest } {
   const keptRows = db.prepare("SELECT * FROM room_requests WHERE admission_key=? OR admission_key LIKE ? ORDER BY created_at, id")
     .all(`wake:kept:${request.id}`, `wake:kept:${request.id}:%`) as Array<Record<string, unknown>>;
-  const open = keptRows.map(fromRow).find((wake) => wake.state === "queued");
+  const open = keptRows.map(row => fromRow(row, db)).find((wake) => wake.state === "queued");
   if (open) {
     db.prepare("UPDATE room_requests SET payload_text=? WHERE id=?").run(JSON.stringify([...continuationResults(open), ...staying]), open.id);
     return { ok: true };
@@ -1119,11 +1164,17 @@ export function requestReplyTarget(db: DatabaseSync, request: RoomRequest | null
 
 /** Whether a wake is a continuation of a request that runs on its worker's own thread (a desk or home thread that is not one of the room's
  * tasks): the bot that asked on the parent request, woken on the thread that request was started in, with what its own asks returned. Such
- * a wake is the parent's to continue, not a room turn, so the room does not have to own the thread (it is started there). */
+ * a wake is the parent's to continue, not a room turn, so the room does not have to own the thread (it is started there). A Project desk
+ * hand-off's result wake is the same: it returns to its asker on the thread the asker's own request ran in (a nested desk hand-off). */
 export function wakeContinuesOnParentThread(db: DatabaseSync, request: Pick<RoomRequest, "verb" | "parentId" | "toBotId" | "targetThreadId" | "admissionKey">): boolean {
-  if (request.verb !== "wake" || !request.parentId || !request.targetThreadId || request.admissionKey !== `wake:${request.parentId}`) return false;
+  if (request.verb !== "wake" || !request.parentId || !request.targetThreadId || !request.toBotId) return false;
   const parent = roomRequest(db, request.parentId);
-  return Boolean(parent && parent.toBotId && parent.toBotId === request.toBotId && parent.targetThreadId === request.targetThreadId);
+  if (!parent) return false;
+  if (request.admissionKey === `wake:${parent.id}` && parent.toBotId === request.toBotId && parent.targetThreadId === request.targetThreadId) return true;
+  if (!isProjectDeskHandoff(parent) || ![`wake:${parent.id}`, `wake:${parent.id}:return`].includes(request.admissionKey)) return false;
+  if (parent.returnBotId !== request.toBotId || parent.returnThreadId !== request.targetThreadId || !parent.parentId) return false;
+  const source = roomRequest(db, parent.parentId);
+  return Boolean(source && source.toBotId === parent.fromBotId && source.toBotId === request.toBotId && source.targetThreadId === request.targetThreadId);
 }
 
 function wakeWaitingParent(db: DatabaseSync, parent: RoomRequest, now: number, hooks: CompletionHooks = {}): RoomRequest[] {
@@ -1206,26 +1257,38 @@ function isContinuationWake(db: DatabaseSync, request: RoomRequest): RoomRequest
 }
 
 /** The coordination trace a request's turn carries (F3, 02-3), derived from the request tree, never stored: the execution-chain root R is the
- * nearest ancestor-or-self that is neither an `ask` nor a continuation wake (a row whose depth-0 turn ran it: a member or usage `room_turn`,
- * `routine`, `assign`, `review`, a return or review wake); `rootId` is `req:<R.id>`; `path` is R's bot then the bot of each ask from R down to
- * the request, continuation wakes skipped; `commsDepth` is `path.length - 1`. Null for a parentless `ask` (a shared ask from a direct
+ * nearest row that starts its own allowance. An ask or Project room hand-off adds its recipient. A continuation wake keeps its
+ * asker's path, and a Project room or desk hand-off's result wake resumes the path of the request that sent it. The root is `req:<R.id>`;
+ * `commsDepth` is `path.length - 1`. Null for a parentless `ask` (a shared ask from a direct
  * conversation: the caller derives its trace from its admission key or carries its hand-off row's), for an owner root (no bot), and for a
  * chain the walk cannot finish (a missing row, more than 50 hops). */
 export function requestTrace(db: DatabaseSync, request: RoomRequest): { rootId: string; path: string[]; commsDepth: number } | null {
-  const asks: string[] = [];
+  const recipients: string[] = [];
   const seen = new Set<string>();
   for (let current: RoomRequest | null = request; current && !seen.has(current.id) && seen.size < 50;) {
     seen.add(current.id);
-    if (current.verb === "ask") {
+    if (current.verb === "ask" || isProjectHandoff(current)) {
       if (!current.toBotId || !current.parentId) return null;
-      asks.push(current.toBotId);
-      current = roomRequest(db, current.parentId);
+      const parent: RoomRequest | null = roomRequest(db, current.parentId);
+      if (isProjectHandoff(current) && (!parent || parent.toBotId !== current.fromBotId)) return null;
+      recipients.push(current.toBotId);
+      current = parent;
       continue;
     }
     const asker = isContinuationWake(db, current);
     if (asker) { current = asker; continue; }
+    if (current.verb === "wake" && current.parentId) {
+      const completed = roomRequest(db, current.parentId);
+      if (!completed) return null;
+      if ((isProjectHandoff(completed) || isProjectDeskHandoff(completed)) && completed.returnBotId === current.toBotId && completed.returnThreadId === current.targetThreadId) {
+        const source = completed.parentId ? roomRequest(db, completed.parentId) : null;
+        if (!source || source.toBotId !== completed.fromBotId) return null;
+        current = source;
+        continue;
+      }
+    }
     if (!current.toBotId) return null;
-    const path = [current.toBotId, ...asks.reverse()];
+    const path = [current.toBotId, ...recipients.reverse()];
     return { rootId: `req:${current.id}`, path, commsDepth: path.length - 1 };
   }
   return null;
@@ -1325,7 +1388,7 @@ export function recoverCommittedAskResults(
   findResult: (request: RoomRequest) => { messageId: string; ok: boolean } | null,
   hooks: CompletionHooks = {},
 ): RoomRequest[] {
-  const rows = (db.prepare("SELECT * FROM room_requests WHERE state IN ('running','waiting_owner') AND verb='ask' ORDER BY created_at, id").all() as Record<string, unknown>[]).map(fromRow);
+  const rows = (db.prepare("SELECT * FROM room_requests WHERE state IN ('running','waiting_owner') AND verb='ask' ORDER BY created_at, id").all() as Record<string, unknown>[]).map(row => fromRow(row, db));
   const woke: RoomRequest[] = [];
   for (const row of rows) {
     const result = findResult(row);
@@ -1360,14 +1423,15 @@ export function reconcileRoomRequestsAtBoot(db: DatabaseSync, now: number, hooks
     // BOOT-SETTLE-108 3: a held row (started, no start time) is a partner too: the hand-off's own settling ends its request, from the receipt it saved
     // when it has one, so a restart between that receipt and its settle never ends the request as interrupted first.
     const partner = tableExists(db, "pending_delegations") ? " AND NOT EXISTS (SELECT 1 FROM pending_delegations p WHERE p.id=room_requests.id)" : "";
-    const rows = (db.prepare(`SELECT * FROM room_requests WHERE (state IN ('running','waiting_owner') OR (state='queued' AND work_item_id IS NOT NULL AND dispatched_at IS NOT NULL))${partner} ORDER BY created_at, id`).all() as Record<string, unknown>[]).map(fromRow);
+    const rows = (db.prepare(`SELECT * FROM room_requests WHERE (state IN ('running','waiting_owner') OR (state='queued' AND work_item_id IS NOT NULL AND dispatched_at IS NOT NULL))${partner} ORDER BY created_at, id`).all() as Record<string, unknown>[]).map(row => fromRow(row, db));
     const wakes: RoomRequest[] = [];
     let unknown = 0;
     for (const row of rows) {
       const current = roomRequest(db, row.id);
       if (!current || isTerminalRoomRequestState(current.state)) continue;
-      unknown += 1;
-      wakes.push(...completeRequest(db, row.id, { state: "unknown", now, outcomeNote: RESTART_NOTE }, hooks).wakes);
+      const ended = completeRequest(db, row.id, { state: "unknown", now, outcomeNote: RESTART_NOTE }, hooks);
+      if (ended.request.state === "unknown") unknown += 1;
+      wakes.push(...ended.wakes);
     }
     const groups = new Map<string, Set<string>>();
     for (const row of rows) if (row.workItemId && (!hooks.cardGenerationCurrent || hooks.cardGenerationCurrent(db, row))) {
@@ -1462,7 +1526,9 @@ export function pruneTerminalRoomRequests(db: DatabaseSync, now: number): number
     // a request whose handoff row is still in the queue (waiting, or started and not yet receipted) is that row's partner: never pruned from under it
     const handoffs = Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='pending_delegations'").get());
     const debtKeep = (debt ? " OR id IN (SELECT request_id FROM room_request_owed)" : "") + (dismissals ? " OR id IN (SELECT request_id FROM room_request_dismissal_receipts)" : "")
-      + (handoffs ? " OR id IN (SELECT id FROM pending_delegations)" : "");
+      + (handoffs ? " OR id IN (SELECT id FROM pending_delegations)" : "")
+      // a request a Forget holds is kept (Astra fenceg3 High 3): with its chip pruned it is the one record that ties the send id to the hold
+      + (forgetRefsTable(db) ? ` OR ${forgetHeldSql("request", "root_thread_id", "id")}` : "");
     // an owner send whose words are not yet a chip or a transcript line is never pruned, however old
     const owed = OWNER_WORDS_OWED_LITERAL_SQL;
     const doomed = `SELECT id FROM room_requests WHERE state IN ${TERMINAL_SQL} AND finished_at < ? AND NOT (${keep}${heldKeep}${debtKeep}) AND NOT ${owed}`;
@@ -1477,12 +1543,105 @@ export function pruneTerminalRoomRequests(db: DatabaseSync, now: number): number
   });
 }
 
+/** The outcome note of a room request a word Forget closed (FORGET FENCE W7): its words were rewritten, so it never runs. */
+export const FORGET_HELD_NOTE = "held by a Forget";
+const FORGET_OPEN_WAITING = ["queued", "waiting_owner", "waiting_bot"];
+
+/** FORGET FENCE W7/W1 (DESIGN-FORGET-FENCE-1216 A rows room/deferred/shared hand-off, B; owner MC63): the word Forget's room_requests place,
+ * run inside the Forget's messages.db transaction (memory/forget-words-places.ts carry). `payload_text` is the one engine-bound copy a room
+ * request keeps (owner send, deferred room_turn, ask, assign, message, the shared hand-off's stored ask): a request whose payload holds the
+ * words gets its payload scrubbed and a durable Forget hold (forget-refs.ts kind "request", under its root chat). One still waiting is closed
+ * as held, never dispatched; one running keeps its running turn (the Forget never stops a running turn, D8) but can never be requeued; a
+ * closed owner send owes no chip of the rewritten words (OWNER_WORDS_KEPT), so no Send again can run them. Rows of other chats are untouched. */
+export function forgetInRoomRequests(db: DatabaseSync, line: (text: string) => string, threadIds: readonly string[] | null, now: number = Date.now()): { held: string[] } {
+  if (!db.prepare("SELECT 1 AS x FROM sqlite_master WHERE type='table' AND name='room_requests'").get()) return { held: [] };
+  // FORGET FENCE W3: a bot's reach is the chats its requests start from; a stored destination grants no ownership, so bot A's Forget never
+  // rewrites or closes bot B's hand-off to A (only the owner's Forget, null reach, reaches every request)
+  const scope = threadIds ? " AND root_thread_id IN (SELECT value FROM json_each(?1))" : "";
+  const rows = db.prepare(`SELECT id, root_thread_id, verb, state, payload_text FROM room_requests WHERE payload_text IS NOT NULL${scope}`)
+    .all(...(threadIds ? [JSON.stringify(threadIds)] : [])) as Array<{ id: string; root_thread_id: string; verb: string; state: string; payload_text: string }>;
+  const held: string[] = [];
+  for (const row of rows) {
+    const scrubbed = scrubPayload(row.payload_text, line);
+    if (scrubbed === row.payload_text) continue;
+    db.prepare("UPDATE room_requests SET payload_text=? WHERE id=?").run(scrubbed, row.id);
+    recordForgetRefs(db, [{ kind: "request", threadId: row.root_thread_id, id: row.id }], now);
+    // Astra fencebuild3 High 5/6/7: a waiting one is closed through the ordinary completion, so a waiting parent whose last ask this was is
+    // woken, and an owner send's words owed become a chip that keepRefusedOwnerSend holds (word-free, no Send again); a running or closed
+    // owner send stays owed the same way, so its chip, made when it ends or at recovery, is held too, never an ordinary retry chip
+    if (FORGET_OPEN_WAITING.includes(row.state)) completeRequest(db, row.id, { state: "cancelled", now, outcomeNote: FORGET_HELD_NOTE }, forgetCompletionHooks, { continuation: true });
+    held.push(row.id);
+  }
+  // FORGET FENCE row 24 (Astra DESIGN-FENCE 1216 "deferred and cross-chat copies", fenceg5): a deferred room turn keeps only the first 2,000
+  // characters of its source message, so words past that never meet the payload match above. Its source message is in this Forget's record
+  // (message-db.ts records the touched lines before the places run, in the same transaction): an open request on a recorded source is held the same way
+  const recorded = forgetRefsScope(db);
+  const sourced = db.prepare(`SELECT id, root_thread_id, target_thread_id, source_message_id, state FROM room_requests WHERE source_message_id IS NOT NULL AND state NOT IN ${TERMINAL_SQL}${scope}`)
+    .all(...(threadIds ? [JSON.stringify(threadIds)] : [])) as Array<{ id: string; root_thread_id: string; target_thread_id: string | null; source_message_id: string; state: string }>;
+  for (const row of sourced) {
+    if (held.includes(row.id)) continue;
+    if (!recorded(row.target_thread_id ?? "").message(row.source_message_id) && !recorded(row.root_thread_id).message(row.source_message_id)) continue;
+    recordForgetRefs(db, [{ kind: "request", threadId: row.root_thread_id, id: row.id }], now);
+    if (FORGET_OPEN_WAITING.includes(row.state)) completeRequest(db, row.id, { state: "cancelled", now, outcomeNote: FORGET_HELD_NOTE }, forgetCompletionHooks, { continuation: true });
+    held.push(row.id);
+  }
+  return { held };
+}
+
+/** The completion hooks a Forget's closures run with (index.ts sets the room's own: the held owner send's chip). */
+let forgetCompletionHooks: CompletionHooks = {};
+export function setForgetCompletionHooks(hooks: CompletionHooks): void { forgetCompletionHooks = hooks; }
+
+/** Astra fencebuild3 High 1: a payload stored as JSON (a redirect, a stored ask) is matched on its decoded prose, never on the escaped text
+ * (an escaped newline glues "n" to the next word): every string in it is scrubbed and the payload written back as JSON. Plain text as is. */
+function scrubPayload(payload: string, line: (text: string) => string): string {
+  const start = payload.trimStart()[0];
+  if (start !== "{" && start !== "[" && start !== "\"") return line(payload);
+  let decoded: unknown;
+  try { decoded = JSON.parse(payload); } catch { return line(payload); }
+  let changed = false;
+  const walk = (value: unknown): unknown => {
+    if (typeof value === "string") { const next = line(value); if (next !== value) changed = true; return next; }
+    if (Array.isArray(value)) return value.map(walk);
+    if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, inner]) => [walk(key) as string, walk(inner)]));
+    return value;
+  };
+  const scrubbed = walk(decoded);
+  return changed ? JSON.stringify(scrubbed) : payload;
+}
+
+/** A request under a Forget hold is closed instead of being put back in line (forgetInRoomRequests): its words were rewritten. */
+function closeIfForgetHeld(db: DatabaseSync, id: string): boolean {
+  const row = db.prepare("SELECT root_thread_id, state FROM room_requests WHERE id=?").get(id) as { root_thread_id: string; state: string } | undefined;
+  if (!row || !forgetHeldRequest(db, row.root_thread_id, id)) return false;
+  // through the ordinary completion (Astra fencebuild3 High 5/7): a waiting parent is woken, an owner send's chip is made and held
+  if (!isTerminalRoomRequestState(row.state as RoomRequestState)) completeRequest(db, id, { state: "cancelled", now: Date.now(), outcomeNote: FORGET_HELD_NOTE }, forgetCompletionHooks, { continuation: true });
+  return true;
+}
+
 /** A dispatched request whose turn could not start after all (the arbiter
  * refused it in the turn's own check, a race with another start): back to
  * `queued`, as if it had never been dispatched. */
 export function requeueRoomRequest(db: DatabaseSync, id: string, refusal: string | null): boolean {
+  if (closeIfForgetHeld(db, id)) return false;
   const result = db.prepare("UPDATE room_requests SET state='queued', dispatched_at=NULL, refusal=? WHERE id=? AND state='running'").run(refusal, id);
   return Number(result.changes) === 1;
+}
+
+/** 1.0.25 q1025-releasebusy (MAIN-RULING :14656, the backstop): a request the room dispatcher or the shared drain dispatched (room_turn, wake,
+ * routine, shared work; never an owner send or a card run) that is still `running` while nothing runs it (a project routine's request is
+ * included: its start only queues its card run, so running with nothing live is stranded, MAIN-RULING n4:17787 (1)) (`live` false: no admission claim, no
+ * turn, no hand-off, no move owed) goes back to `queued`, as requeueRoomRequest does after a start that could not happen. A start and its
+ * failure settlement that both met another writer's lock left such a row behind (shared-work.ts drainSharedWork, room-dispatcher.ts once()).
+ * Read per bot (room_requests_to_bot). Idempotent: the guarded move writes nothing for a row that moved on. Returns the rows it moved. */
+export function requeueStrandedRequests(db: DatabaseSync, botIds: Iterable<string>, live: (request: RoomRequest) => boolean): RoomRequest[] {
+  const running = db.prepare("SELECT * FROM room_requests WHERE to_bot_id=? AND state='running' AND (work_item_id IS NULL OR verb='routine') AND (verb IN ('room_turn','wake','routine') OR shared_work=1) AND verb<>'owner_send'");
+  const moved: RoomRequest[] = [];
+  for (const botId of botIds) for (const row of running.all(botId) as Record<string, unknown>[]) {
+    const request = fromRow(row, db);
+    if (!live(request) && requeueRoomRequest(db, request.id, null)) moved.push(request);
+  }
+  return moved;
 }
 
 /** A room start the spend gate refused (before the engine got the prompt): back to `queued` with the refusal `spend_limit`. When admission's own view
@@ -1501,6 +1660,7 @@ export function requeueSpendHeldRoomRequest(db: DatabaseSync, id: string, now: n
 /** A hand-off's request whose turn did not start (a wait, a restart that cut the start short): back to `queued` from `running` or `waiting_owner`, the
  * refusal recorded, so the dispatch that follows finds both records agreeing. Never terminal: a request that finished is left alone. */
 export function requeueRequest(db: DatabaseSync, id: string, refusal: string | null = null): boolean {
+  if (closeIfForgetHeld(db, id)) return false;
   const result = db.prepare("UPDATE room_requests SET state='queued', dispatched_at=NULL, waiting_since=NULL, refusal=? WHERE id=? AND state IN ('running','waiting_owner')").run(refusal, id);
   return Number(result.changes) === 1;
 }
@@ -1508,7 +1668,7 @@ export function requeueRequest(db: DatabaseSync, id: string, refusal: string | n
 /** The same ask, to the same bot, with the same words, already made under this parent (a room turn): in ANY state. A repeated tool call is answered from this request's
  * own outcome (queued or running: the same task; finished: its receipt), never by starting the work again (SPEC-P 5.2 idempotency). */
 export function findRoomAskDuplicate(db: DatabaseSync, parentId: string, toBotId: string, message: string): RoomRequest | null {
-  const row = db.prepare("SELECT id FROM room_requests WHERE parent_id=? AND verb='ask' AND to_bot_id=? AND payload_text=? ORDER BY created_at LIMIT 1")
+  const row = db.prepare("SELECT id FROM room_requests WHERE parent_id=? AND (verb='ask' OR (verb='room_turn' AND from_kind='bot' AND return_bot_id IS NOT NULL)) AND to_bot_id=? AND payload_text=? ORDER BY created_at LIMIT 1")
     .get(parentId, toBotId, message.slice(0, 100_000)) as { id: string } | undefined;
   return row ? roomRequest(db, row.id) : null;
 }

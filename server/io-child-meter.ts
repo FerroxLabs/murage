@@ -3,6 +3,7 @@
 // launch's executable and pinned entry select its class; names are never inferred
 // from a PID or an executable's basename after launch.
 import "../shared/win-hide-child-process.mjs";
+import { atProcessExit } from "./process-exit.ts";
 import childProcess from "node:child_process";
 import {existsSync} from "node:fs";
 import {randomUUID} from "node:crypto";
@@ -128,7 +129,7 @@ export function installChildProcessMeter():void {
  }
 
  syncBuiltinESMExports();
- process.once("exit",reportChildIoCensus);
+ atProcessExit(reportChildIoCensus);
 }
 
 export function registerOwnedChildForTest(relative:string):void {

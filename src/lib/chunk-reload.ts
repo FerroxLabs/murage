@@ -7,8 +7,30 @@
 // reach RootErrorBoundary, not spin the page. No storage, no reload, for
 // the same reason.
 
+import { hasPendingDrafts, persistPendingDrafts } from "./drafts";
+import { readOnline } from "./first-run";
+
 export const CHUNK_RELOAD_KEY = "murage-chunk-reload-at";
 export const CHUNK_RELOAD_WINDOW_MS = 60_000;
+
+const chatKey = (workspace: string) => "murage-chunk-reload-chat:" + workspace;
+let readOpenChat: (() => { workspace: string; id: string } | undefined) | undefined;
+
+export function watchChunkReloadChat(read: NonNullable<typeof readOpenChat>): () => void {
+  readOpenChat = read;
+  return () => { if (readOpenChat === read) readOpenChat = undefined; };
+}
+
+export function takeChunkReloadChat(workspace: string): string | undefined {
+  try {
+    const key = chatKey(workspace);
+    const id = sessionStorage.getItem(key);
+    if (id) sessionStorage.removeItem(key);
+    return id || undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export interface ChunkReloadDeps {
   target: Pick<EventTarget, "addEventListener" | "removeEventListener">;
@@ -25,16 +47,32 @@ export function shouldReloadForChunk(lastAt: string | null, now: number): boolea
 }
 
 export function installChunkReload(deps: ChunkReloadDeps): () => void {
-  const onPreloadError = (event: Event) => {
+  const reload = (event: Event, missingChatChunk = false) => {
+    if (!readOnline()) return;
     try {
       const store = deps.storage();
-      if (!store || !shouldReloadForChunk(store.getItem(CHUNK_RELOAD_KEY), deps.now())) return;
-      store.setItem(CHUNK_RELOAD_KEY, String(deps.now()));
+      const now = deps.now();
+      if (!store || !shouldReloadForChunk(store.getItem(CHUNK_RELOAD_KEY), now)) return;
+      store.setItem(CHUNK_RELOAD_KEY, String(now));
+      const chat = missingChatChunk ? readOpenChat?.() : undefined;
+      if (chat) store.setItem(chatKey(chat.workspace), chat.id);
     } catch {
       return;
     }
     event.preventDefault();
     deps.reload();
+  };
+  const onPreloadError = (event: Event) => {
+    // Let Vite reject into the card boundary while offline or on an unproven network failure.
+    const { retryInChat, missingChatChunk } = event as Event & { retryInChat?: boolean; missingChatChunk?: boolean };
+    if (retryInChat) return;
+    if (missingChatChunk) {
+      void persistPendingDrafts().then(() => {
+        if (!hasPendingDrafts()) reload(event, true);
+      }, () => {});
+    } else {
+      reload(event);
+    }
   };
   deps.target.addEventListener("vite:preloadError", onPreloadError);
   return () => deps.target.removeEventListener("vite:preloadError", onPreloadError);

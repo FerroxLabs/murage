@@ -5,7 +5,9 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
+import { LEDGER_REFUSAL_LINE } from "./ledger-refusal-line.ts";
 import { turnSecret } from "./turn-credential.ts";
+import { withTurnSecrets } from "./testing/fixture-dump.ts";
 
 describe.skipIf(process.platform !== "linux")("venue reader through an isolated server", () => {
   let fixture: VerificationServer, headers: Record<string, string>, model: string;
@@ -21,12 +23,6 @@ describe.skipIf(process.platform !== "linux")("venue reader through an isolated 
     return !state.bots.some((bot: any) => bot.busy) && !state.groups.some((group: any) => group.busyBotId || group.working);
   };
   const dump = () => { try { return existsSync(fixture.fixtureDumpPath) ? JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8")) : null; } catch { return null; } };
-  function agentsEnv(value: any): Record<string, string> | undefined {
-    if (!value || typeof value !== "object") return undefined;
-    if (typeof value.env?.MURAGE_COMMS_TOKEN === "string" || typeof value.env?.MURAGE_CRED_FILE === "string" && value.env?.MURAGE_VENUE_READ === "1") return value.env;
-    for (const child of Object.values(value)) { const found = agentsEnv(child); if (found) return found; }
-    return undefined;
-  }
   beforeAll(async () => {
     fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: "process.env.FAKE_CLAUDE_DUMP_EACH_TURN='1';" });
     headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": (await (await fetch(new URL("/api/desktop-secret", fixture.info.url))).json() as { secret: string }).secret };
@@ -34,7 +30,7 @@ describe.skipIf(process.platform !== "linux")("venue reader through an isolated 
   }, 30000);
   afterAll(async () => { await fixture?.close(); });
 
-  it("T16/T31 dispatch mounts the reader, the route reads, and revoked or forged claims get 401", async () => {
+  it("T16/T31 dispatch mounts the reader, the route reads, and revoked and unknown claims get their exact refusal", async () => {
     const bot = (await api("POST", "/api/bots", { name: "Venue reader", modelSelection: { instanceId: "verification", model } })).bot;
     await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false });
     const group = (await api("POST", "/api/groups", { name: "Fixture channel", memberIds: [bot.id],
@@ -44,7 +40,7 @@ describe.skipIf(process.platform !== "linux")("venue reader through an isolated 
     await expect.poll(idle, { timeout: 20000 }).toBe(true);
     await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "VENUE_DIRECT_HOLD\n__fixture_hold_authority__" });
     await expect.poll(() => JSON.stringify(dump()?.prompt).includes("VENUE_DIRECT_HOLD"), { timeout: 20000 }).toBe(true);
-    const held = dump();
+    const held = withTurnSecrets(dump());
     // the direct owner turn carries the Where I belong block naming this channel (part 1, end to end)
     expect(JSON.stringify(held.prompt)).toContain("<where-i-belong>");
     expect(JSON.stringify(held.prompt)).toMatch(/- Channel \\*"Fixture channel\\*": /);
@@ -53,10 +49,12 @@ describe.skipIf(process.platform !== "linux")("venue reader through an isolated 
       const response = await fetch(new URL("/api/internal/venue/read-messages", fixture.info.url), {
         method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${bearer}` }, body: JSON.stringify(body),
       });
-      return { status: response.status, body: await response.json() as any };
+      const bodyText = await response.text();
+      const json = response.headers.get("content-type")?.startsWith("application/json");
+      return { status: response.status, body: json ? JSON.parse(bodyText) as any : bodyText };
     };
     try {
-      const env = agentsEnv(held.mcpConfig);
+      const env = held.mcpConfig?.mcpServers?.agents?.env;
       expect(env?.MURAGE_VENUE_READ).toBe("1"); expect(env?.MURAGE_PROJECT_ROLE).toBeUndefined();
       token = turnSecret("MURAGE_COMMS_TOKEN", env!);
       const first = await post(token, { venueId: group.id });
@@ -65,11 +63,12 @@ describe.skipIf(process.platform !== "linux")("venue reader through an isolated 
       expect(first.body.messages.some((line: { text: string }) => line.text.includes("VENUE_FIXTURE_LINE"))).toBe(true);
       const foreign = await post(token, { venueId: group.id, venueThreadId: bot.threadId });
       expect(foreign).toEqual({ status: 403, body: { error: "That conversation is not available from here." } });
-      expect((await post("0".repeat(48), { venueId: group.id })).status).toBe(401);
+      // 7C P3 gives unknown credentials the uniform denial; a known retired claim still receives 401.
+      expect(await post("0".repeat(48), { venueId: group.id })).toEqual({ status: 409, body: LEDGER_REFUSAL_LINE });
     } finally {
       writeFileSync(join(fixture.fixtureFinishGateDir, String(held.pid)), "");
       await expect.poll(idle, { timeout: 20000 }).toBe(true);
     }
-    expect((await post(token, { venueId: group.id })).status).toBe(401);
+    expect(await post(token, { venueId: group.id })).toEqual({ status: 401, body: { error: "internal turn owner is unavailable" } });
   }, 90000);
 });

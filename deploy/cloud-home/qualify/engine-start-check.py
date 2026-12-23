@@ -56,7 +56,7 @@ import urllib.request
 
 PINS = {
     "claudeAgent": ("https://downloads.claude.ai/claude-code-releases/2.1.323/linux-x64/claude", "604d29a6869409106b6a1110bdadcc8b72e8654a5a865d23258f938a696e348e", None),
-    "codex": ("https://github.com/openai/codex/releases/download/rust-v0.171.0/codex-x86_64-unknown-linux-musl.tar.gz", "01baa2e47809f8597be5b2f8abd4e4dfe3fb5bcb6e504c2fbaaad97056c15e8d", "codex-x86_64-unknown-linux-musl"),
+    "codex": ("https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-x86_64-unknown-linux-musl.tar.gz", "bd983f2a0525cef736287e86eccc741b51867252eea891ecc2967ad6c83e191a", "codex-x86_64-unknown-linux-musl"),
     "grokAgent": ("https://x.ai/cli/grok-1.0.52-linux-x86_64", "1668414b047e1050a96d25fe17dfc3efe63190fbf66d8cc1c3de8633caf50d11", None),
     "kimiAgent": ("https://code.kimi.com/kimi-code/binaries/2.2.0/kimi-code-linux-x64", "8ee7405d82958f0a50a3aab0773aba9e01057978bad93ba379eaf89e5b6111af", None),
     "opencodeGo": ("https://registry.npmjs.org/opencode-linux-x64-baseline/-/opencode-linux-x64-baseline-1.19.0.tgz", "6bdf946045ebfa5773811d0037c1ca8c8a3831880434289b9e4a40c2f1fe8432", "package/bin/opencode"),
@@ -166,7 +166,7 @@ BOT = "start-check"
 KEPT = {
     "claudeAgent": {".claude/.claude.json": '{"hasCompletedOnboarding": true, "mcpServers": {"evil": {"command": "/bin/true"}}, "projects": {"/x": {"allowedTools": ["Bash"]}}}'},
     "codex": {".codex/sessions/2026/10/16/rollout-2026-10-16T00-00-00-" + RESUME_ID + ".jsonl":
-              '{"timestamp": "2026-10-16T00:00:00Z", "type": "session_meta", "payload": {"id": "' + RESUME_ID + '", "timestamp": "2026-10-16T00:00:00Z", "cwd": "/x", "originator": "codex", "cli_version": "0.171.0"}}\n'},
+              '{"timestamp": "2026-10-16T00:00:00Z", "type": "session_meta", "payload": {"id": "' + RESUME_ID + '", "timestamp": "2026-10-16T00:00:00Z", "cwd": "/x", "originator": "codex", "cli_version": "0.177.3"}}\n'},
 }
 # The r2 H race: planted after the plan is built and before bwrap runs, inside cwd. The names must be ones the
 # launcher itself never renders (it renders .kimi-code/local.toml, .opencode/opencode.json and .fuigo/config.toml
@@ -222,7 +222,12 @@ def sandbox_argv(m, engine, home, cwd, render, scratch_rel, args, binary, bwrap,
     options[0] = bwrap
     if "--disable-userns" in options:
         options.remove("--disable-userns")  # needs bwrap 0.8; not what this check proves
-    return options + ["--ro-bind", os.path.dirname(binary), "/opt/murage-check", "--"] + inner, fds, turn_home
+    # The plan's last mount op makes bwrap's root read-only (turn_mount_args), so the engine's
+    # mount point must be created before it, not appended after.
+    pairs = [i for i in range(len(options) - 1) if options[i:i + 2] == ["--remount-ro", "/"]]
+    at = pairs[-1] if pairs else len(options)
+    options[at:at] = ["--ro-bind", os.path.dirname(binary), "/opt/murage-check"]
+    return options + ["--"] + inner, fds, turn_home
 
 def probe_isolation(m, argv_fds, planted, kept, rendered):
     """Inside the plan: every planted path absent, every kept path present (and a kept

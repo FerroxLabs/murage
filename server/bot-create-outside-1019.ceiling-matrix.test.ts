@@ -8,7 +8,7 @@ import { removeTempDirSync } from './testing/cleanup.ts';
 import * as permissions from './routine-permissions.ts';
 import * as shared from './shared-work.ts';
 import { restoreHeldPeerAuthority } from './held-peer-authority.ts';
-import { requestAutomationAncestry, threadAutomationAncestry } from './automation-ancestry.ts';
+import { hopAutomationAncestry, requestAutomationAncestry, threadAutomationAncestry } from './automation-ancestry.ts';
 import { insertRoomRequest, roomRequest } from './room-requests.ts';
 import { _resetPending, queueDelegation } from './delegations.ts';
 import { _resetOwnerMigration } from './pending-delegations-schema.ts';
@@ -59,7 +59,7 @@ function capture(routinePeerSource: any, botId: string, threadId: string, unatte
   const code = productionFunction(boundary, 'captureHeldPeerAuthority');
   const original = 'routineAuthority: routine ? { permissionMode: routine.permissionMode, triggerSource: routine.triggerSource } : null';
   if (drop) expect(code.split(original)).toHaveLength(2);
-  const fn = evaluate(drop ? code.replace(original, 'routineAuthority: null') : code, { restoreHeldPeerAuthority, randomUUID, threadAutomationAncestry }, 'captureHeldPeerAuthority');
+  const fn = evaluate(drop ? code.replace(original, 'routineAuthority: null') : code, { restoreHeldPeerAuthority, randomUUID, threadAutomationAncestry, hopAutomationAncestry }, 'captureHeldPeerAuthority');
   return fn({ internalClaim: { threadId, botId, generation: 'original', depth: 0 }, isUnattended: () => unattended,
     ownerSurfacesByThread: new Map(), routinePeerSource, sourceExecutionAudience: () => null, roomAskParent: () => null,
     coordinationBudget: { advance: () => ({ rootId: randomUUID(), path: [botId, 'B'] }) }, internalOwner: {},

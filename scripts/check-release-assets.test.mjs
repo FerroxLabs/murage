@@ -176,6 +176,19 @@ it("recognises every shipped GitHub release-download and asset-API pin as a rele
   expect(github.filter(pin => !releaseAssetRef(pin.url)).map(pin => `${pin.id} ${pin.url}`)).toEqual([]);
 });
 
+// The CHECK probes every pinned URL from the GitHub release runner. A host that answers
+// from a desktop but not from that runner (1.0.25 rehearsal run 46891049447: the D066
+// mirror pypi.tuna.tsinghua.edu.cn) stops the release, so pins stay on hosts the published
+// 1.0.24 release run fetched; a new host needs its own hosted rehearsal before it lands here.
+it("probes only hosts the published 1.0.24 release run already reached", () => {
+  const reached = new Set(["api.github.com", "codeload.github.com", "deb.debian.org", "dl.google.com", "downloads.gradle.org",
+    "files.pythonhosted.org", "ftp.debian.org", "github.com", "hf-mirror.com", "huggingface.co", "pypi.io", "redirector.gvt1.com",
+    "registry.npmjs.org", "registry.yarnpkg.com", "services.gradle.org", "static.rust-lang.org", "storage.googleapis.com"]);
+  const signalPin = JSON.parse(readFileSync(new URL("../server/channels/signal/runtime-pin.json", import.meta.url)));
+  const pins = pinnedReleaseAssets({ signalPin: { ...signalPin, g0: { reviewed: true } } });
+  expect(pins.filter(pin => !reached.has(new URL(pin.url).hostname)).map(pin => `${pin.id} ${pin.url}`)).toEqual([]);
+});
+
 // Rate limits (release draft rehearsal 4: "Anonymous asset HTTP 403" on API-ID
 // alternates). The anonymous probe must not use api.github.com, 403/429 is retried
 // within a bounded budget, and 404 or mismatched metadata still fails at once.

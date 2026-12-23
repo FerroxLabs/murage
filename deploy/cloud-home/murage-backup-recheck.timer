@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[Unit]
+Description=Murage read the counted backup snapshot again every 10 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=10min
+# Spread per home so the fleet does not list the storage box at once.
+RandomizedDelaySec=2min
+
+[Install]
+WantedBy=timers.target

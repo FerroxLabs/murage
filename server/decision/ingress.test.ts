@@ -29,6 +29,14 @@ it('service execution joins concurrent calls, retains frozen content and never u
 it('ingress duplicate event envelope metadata does not change input identity',()=>{
  const f=fixture();const event=f.event();f.publish(event);f.publish({...event,eventId:'new-event',createdAt:'new-time',summary:'different display'});expect(d.decide(d.openRequest({kind:'engine',threadId:'t',requestId:'r'}),baseCard).kind).toBe('run');
 });
+it.each([{ count: 2, expected: 2 }, { count: 10_001, expected: null }])('H245 Codex partition policy receives only complete destination facts ($count)', ({ count, expected }) => {
+ const f = fixture();
+ const partition = vi.fn((r: d.Registration) => r.snapshot?.event.filePaths?.length ?? null);
+ d.installDecisionHost({ store: f.store, view: () => ({ title: 'Action', subtitle: 'Fixture' }), engineEdge: r => { partition(r); return undefined; } });
+ const filePaths = Array.from({ length: count }, (_, i) => `/fixture/note-${i}.txt`);
+ d.decide(f.open('r', { paths: ['/fixture/note.txt'] }, { toolEngine: 'codex', tool: 'edit', filePaths, toolCall: { name: 'edit', input: { paths: ['/fixture/note.txt'] } } }), baseCard);
+ expect(partition).toHaveReturnedWith(expected);
+});
 it('R16 service request keys are scoped to their verified conversation, never another owner handle',()=>{
  const f=fixture();d.installProvenanceReader({turnGenerationFor:t=>t==='t'?'g':'g2',provenance:g=>({generation:g,threadId:g==='g'?'t':'t2',botId:'b',principal:g==='g'?'owner':'other',roomOwnerOnly:true,at:1,initiator:g==='g'?{k:'owner-typed'}:{k:'other-human'}}),live:t=>({botId:'b',turnId:'turn-'+t,providerInstanceId:'p',principal:t==='t'?'owner':'other',owner:t==='t',level:t==='t'?'unlimited':'ask'})});
  const issue=d.installClaimVerifier(proof=>typeof proof==='string'?{threadId:proof,botId:'b',generation:proof==='t'?'g':'g2'}:undefined);const call=f.serviceCall({command:'echo x'});const own=d.openRequest({kind:'service',service:'email',claim:issue('t')!,call}),other=d.openRequest({kind:'service',service:'email',claim:issue('t2')!,call});expect(d.decide(own,baseCard).kind).toBe('run');expect(d.decide(other,baseCard).kind).toBe('card');

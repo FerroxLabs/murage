@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { beforeEach, expect, it, vi } from "vitest";
 import { DATA_DIR } from "./config.ts";
 import { resetDataRootsForTest } from "./data-roots.ts";
@@ -102,6 +103,38 @@ it("keeps the real production host pending when no evaluator is configured", asy
   settle(f); const rows = await review(f);
   expect(rows).toHaveLength(1); expect(f.evaluator).not.toHaveBeenCalled();
   expect(JSON.parse(String(database().prepare("SELECT intent FROM memory_scope_bindings WHERE id=?").get(rows[0].id)!.intent))).toMatchObject({ status: "deferred", reason: "procedure-evaluator-unavailable" });
+});
+it("retries trigger discovery when another connection changes the evidence before the claim commits", async () => {
+  const f = fixture();
+  settle(f);
+  const [id] = pendingProcedureReviews();
+  const read = () => JSON.parse(String(database().prepare("SELECT intent FROM memory_scope_bindings WHERE id=?").get(id)!.intent));
+  const host = f.bridge.host, resolve = host.resolveTargets;
+  const writer = new DatabaseSync(join(DATA_DIR, "messages.db"));
+  writer.exec("PRAGMA busy_timeout=0");
+  let writeResult: "committed" | "busy" | undefined;
+  host.resolveTargets = trigger => {
+    const targets = resolve(trigger);
+    try {
+      writer.prepare("UPDATE memory_sources SET state='retired' WHERE id='synthetic-terminal'").run();
+      writeResult = "committed";
+    } catch (error) {
+      if ((error as { errcode?: number }).errcode !== 5) throw error;
+      writeResult = "busy";
+    }
+    return targets;
+  };
+  const signal = new AbortController().signal;
+  try {
+    await processProcedureReview(id, host, signal);
+    expect(["busy", "committed"]).toContain(writeResult);
+    expect(read()).toMatchObject({ status: "pending" });
+    expect(writeResult).toBe("committed");
+    expect(writer.prepare("SELECT state FROM memory_sources WHERE id='synthetic-terminal'").get()?.state).toBe("retired");
+    await processProcedureReview(id, host, signal);
+    expect(read()).toMatchObject({ status: "cancelled", reason: "PROCEDURE_EVIDENCE_STALE" });
+    expect(f.evaluator).not.toHaveBeenCalled();
+  } finally { writer.close(); }
 });
 it("reviews a procedure pinned in a pair room (a room that is its own holder) for the bot that pinned it", async () => {
   const f = fixture(); install(f);

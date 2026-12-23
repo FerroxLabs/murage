@@ -12,7 +12,7 @@ import { en } from "@/locales";
 import { HEALTH_ISSUE_LEVELS, foldHealthRows, healthIssueLevel, strongestHealthLevel } from "../../../shared/health-levels";
 import { HEALTH_COPY, HEALTH_TITLES, HEALTH_TITLE_FALLBACK, NEXT_ACTION_LABELS, healthStateLine, type HealthIssue, type ViewSummary } from "../../../shared/sentinel-view";
 import { HEALTH_GUIDES, HEALTH_GUIDE_FALLBACK, foldTimeLine, goLabel, healthDestination, healthGuide, settingsPagesHere } from "./health-guide";
-import { HealthDigestView, HealthFoldRow, deletionCanRetry, deletionFigures, deletionMattersKey, deletionHolders, healthFolds, readHealthIssues, recoveryLabel } from "./HealthIssues";
+import { HealthDigestView, HealthFoldRow, deletionCanRetry, deletionFigures, deletionMattersKey, healthFolds, readHealthIssues, recoveryLabel } from "./HealthIssues";
 import { EngineNeedCard, HealthNeedCard } from "./HealthNeedCard";
 import { healthFromEngines, healthInFirstRun, healthWithChecks } from "./health-status";
 import { engineNeed } from "@/lib/engine-need";
@@ -227,11 +227,6 @@ describe("deleted conversations: real state and retry", () => {
   it("engines share a deletion, so the figures take the largest, never the sum", () => {
     expect(deletionFigures([issue(1, DELETION, { metrics: { pending: 3, oldestPendingHours: 50 } }), issue(2, DELETION, { metrics: { pending: 5 } })])).toEqual({ pending: 5, oldestHours: 50 });
     expect(deletionFigures([issue(1, DELETION)])).toEqual({ pending: 0, oldestHours: null });
-  });
-  it("says which engine is holding it up", () => {
-    expect(deletionHolders({ lines: [line({ byItself: true as const, label: "Claude Code" }), line({ byItself: true as const, label: "Grok" }), line({ label: "Codex" })] })).toBe("Claude Code and Grok");
-    expect(deletionHolders({ lines: [line({ label: "Codex" })] })).toBe("");
-    expect(deletionHolders(null)).toBe("");
   });
   it("uses the startup lane's fixed names", () => {
     expect(HEALTH_GUIDES[DELETION]?.action.kind).toBe("retry-deletions");

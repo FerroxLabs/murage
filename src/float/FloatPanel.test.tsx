@@ -6,7 +6,9 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Bubble } from "./Bubble";
 import { Dock } from "./Dock";
+import { MASCOT_BODIES } from "../../shared/mascot-bodies";
 import { setLocale, t } from "@/lib/i18n";
+import murageMark from "@/assets/brand/murage-mark.svg";
 import type { AttentionItems, AttentionResult, AttentionWindowBridge } from "../attention-ui/bridge";
 
 let root: Root, container: HTMLDivElement, bridge: AttentionWindowBridge, data: AttentionItems, change: () => void, rev = 0;
@@ -39,7 +41,7 @@ afterEach(async () => { await act(async () => root.unmount()); container.remove(
 it("Bubble shows only the pinned avatar; quick chat sends cleaned words exactly once and no bot id", async () => {
   let finish!: (value: AttentionResult) => void;
   bridge.sendToPinned = vi.fn(() => new Promise<AttentionResult>(resolve => { finish = resolve; }));
-  await mount(); expect(container.querySelectorAll(".float-bot")).toHaveLength(1); expect(container.querySelector(".float-dot")).toBeNull();
+  await mount(); expect(container.querySelectorAll(".float-bot")).toHaveLength(1); expect(container.querySelector(".float-chip")).toBeNull();
   await choose(); expect(bridge.setExpanded).toHaveBeenCalledWith(true); expect(bridge.items).toHaveBeenCalledTimes(2);
   expect(button(t("trayPanel.send")).disabled).toBe(true);
   const input = container.querySelector("input")!; expect(input.maxLength).toBe(4000);
@@ -53,13 +55,13 @@ it("Bubble shows only the pinned avatar; quick chat sends cleaned words exactly 
   expect(input.value).toBe("");
 });
 it("Bubble opens its pending card and dock clicks choose that bot's card with full detail and shared actions", async () => {
-  data.bots = [data.bots![1]!]; await mount(); expect(container.querySelectorAll(".float-dot")).toHaveLength(1);
+  data.bots = [data.bots![1]!]; await mount(); expect(container.querySelectorAll(".float-chip")).toHaveLength(1);
   await choose(); expect(container.querySelector("input")).toBeNull(); expect(container.querySelector("pre")!.textContent).toBe(data.items[0]!.display!.willRun);
   await click(t("trayPanel.deny")); expect(bridge.act).toHaveBeenCalledExactlyOnceWith("card-action", "deny", undefined);
   await act(async () => root.render(null));
   data.bots = [{ key: "a", name: "Alpha", state: "working", openToken: "alpha-open", item: null }, { key: "b", name: "Beta", state: "needs-you", openToken: "beta-open", item: data.items[0]! }];
-  await mount("dock"); expect(container.querySelectorAll(".float-bot")).toHaveLength(2); expect(container.querySelectorAll(".float-dot")).toHaveLength(1);
-  await choose(0); expect(container.querySelector("article")).toBeNull(); await click(t("trayPanel.open")); expect(bridge.open).toHaveBeenCalledWith("alpha-open");
+  await mount("dock"); expect(container.querySelectorAll(".float-bot")).toHaveLength(2); expect(container.querySelectorAll(".float-chip")).toHaveLength(1);
+  await choose(0); expect(container.querySelector("article")).toBeNull(); await click(t("float.openChat")); expect(bridge.open).toHaveBeenCalledWith("alpha-open");
   await choose(1); expect(container.querySelector("pre")!.textContent).toContain("cat more.txt");
   await click(t("trayPanel.allow")); expect(bridge.act).toHaveBeenLastCalledWith("card-action", "allow", undefined);
   expect(bridge.sendToPinned).not.toHaveBeenCalled();
@@ -86,8 +88,10 @@ it.each(["bubble", "dock"] as const)("%s retains the selected card and Reply thr
   expect(container.querySelector("textarea")).toBe(input);
   expect(input.value).toBe("  Still writing  ");
   expect(button(t("trayPanel.sendReply")).disabled).toBe(true);
-  expect(button(t("trayPanel.open")).disabled).toBe(true);
-  await click(t("trayPanel.sendReply")); await click(t("trayPanel.open"));
+  // Notify me v2 item 2: the reply row (field, Send, Cancel) replaces Allow/Deny/Reply/Open, so Cancel is the second control held here.
+  expect(button(t("trayPanel.open"))).toBeUndefined(); expect(button(t("projects.common.cancel")).disabled).toBe(true);
+  await click(t("trayPanel.sendReply")); await click(t("projects.common.cancel"));
+  expect(container.querySelector("textarea")).toBe(input);
   expect(bridge.act).not.toHaveBeenCalled(); expect(bridge.open).not.toHaveBeenCalled();
   const renewed = { ...data.items[0]!, actionToken: "fresh-action", openToken: "fresh-open" };
   data = { ...data, items: [renewed], bots: [
@@ -176,4 +180,128 @@ it("F2 restores a Reply when the bot card is collapsed and chosen again with the
   data.bots = [data.bots![1]!]; await mount(); await choose(); await click(t("trayPanel.reply")); await enterReply("Float draft");
   await click(t("float.collapse")); expect(container.querySelector("textarea")).toBeNull();
   await choose(); expect(container.querySelector("textarea")?.value).toBe("Float draft");
+});
+
+// N13 (ledger 1026; ASTRA e1f4090e80 High: no witness clicked the new buttons): every dock bot's card and the pinned bubble's card
+// carry that bot's own Dictate and Call; a click opens that one-use capability and folds the card.
+for (const kind of ["dock", "bubble"] as const) it(`N13: the ${kind}'s expanded card has Dictate and Call for its bot; each opens that bot's own capability`, async () => {
+  data.bots = [{ key: "a", name: "Alpha", state: "idle", openToken: "alpha-open", item: null, dictateToken: "alpha-dictate", callToken: "alpha-call" },
+    { key: "b", name: "Beta", state: "idle", openToken: "beta-open", item: null, dictateToken: "beta-dictate", callToken: "beta-call" }] as AttentionItems["bots"];
+  await mount(kind); await choose(0);
+  expect(button(t("float.dictate", { name: "Alpha" }))?.disabled).toBe(false);
+  await click(t("float.dictate", { name: "Alpha" }));
+  expect(bridge.open).toHaveBeenCalledExactlyOnceWith("alpha-dictate");
+  expect(bridge.setExpanded).toHaveBeenLastCalledWith(false);
+  await choose(0);
+  expect(button(t("calls.call", { name: "Alpha" }))?.disabled).toBe(false);
+  await click(t("calls.call", { name: "Alpha" }));
+  expect(vi.mocked(bridge.open).mock.calls.map(call => call[0])).toEqual(["alpha-dictate", "alpha-call"]);
+});
+
+it("the idle strip opens a one-line composer for the selected bot", async () => {
+  await mount("dock"); await choose();
+  expect(container.querySelector("input")).not.toBeNull();
+});
+
+const pointerAllow = async () => {
+  await act(async () => { button(t("trayPanel.allow")).dispatchEvent(new MouseEvent("click", {
+    bubbles: true, cancelable: true, detail: 1,
+  })); });
+};
+
+it("pointer actions on the float are guarded for 400 milliseconds on open", async () => {
+  let clock = 0;
+  const now = vi.spyOn(performance, "now").mockImplementation(() => clock);
+  try {
+    await mount("dock"); await choose(1);
+    await pointerAllow(); expect(bridge.act).not.toHaveBeenCalled();
+    clock = 399;
+    await pointerAllow(); expect(bridge.act).not.toHaveBeenCalled();
+    clock = 400;
+    await pointerAllow(); expect(bridge.act).toHaveBeenCalledTimes(1);
+  } finally { now.mockRestore(); }
+});
+
+it("pointer actions are guarded again when the top request changes", async () => {
+  let clock = 0;
+  const now = vi.spyOn(performance, "now").mockImplementation(() => clock);
+  try {
+    await mount("dock"); await choose(1);
+    clock = 1000;
+    const next = { ...data.items[0]!, cardId: "next", actionToken: "next-action" };
+    data = { ...data, items: [next], bots: [data.bots![0]!, { ...data.bots![1]!, item: next }] };
+    await act(async () => change());
+    await pointerAllow(); expect(bridge.act).not.toHaveBeenCalled();
+    await click(t("trayPanel.allow")); expect(bridge.act).toHaveBeenLastCalledWith("next-action", "allow", undefined);
+  } finally { now.mockRestore(); }
+});
+
+it("a native fold drops the selected card without dropping its Reply draft", async () => {
+  let fold: (open: boolean) => void = () => {};
+  bridge.onPanelState = cb => { fold = cb; return () => {}; };
+  await mount("dock"); await choose(1); await click(t("trayPanel.reply")); await enterReply("Keep these words");
+  await act(async () => fold(false));
+  expect(container.querySelector("article")).toBeNull();
+  expect(container.querySelector("textarea")).toBeNull();
+  expect(bridge.setExpanded).toHaveBeenCalledExactlyOnceWith(true);
+  await choose(1);
+  expect(container.querySelector("textarea")?.value).toBe("Keep these words");
+});
+
+it("a successful bubble send clears its own composer even if Escape folded it while sending", async () => {
+  let finish!: (value: AttentionResult) => void;
+  bridge.sendToPinned = vi.fn(() => new Promise<AttentionResult>(resolve => { finish = resolve; }));
+  await mount(); await choose();
+  await act(async () => {
+    const input = container.querySelector("input")!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "hello");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await click(t("trayPanel.send"));
+  await act(async () => { container.querySelector("main")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+  await act(async () => finish({ ok: true }));
+  await choose();
+  expect(container.querySelector("input")?.value).toBe("");
+  expect(bridge.sendToPinned).toHaveBeenCalledExactlyOnceWith("hello");
+});
+
+it.each(["bubble", "dock"] as const)("%s draws the chosen body and prop, and announces the bot and state", async kind => {
+  Object.assign(data.bots![0]!, { state: "working", avatar: { color: "blue", mascotBody: "star", mascotProp: "glasses" } });
+  await mount(kind);
+  const face = container.querySelector(".float-bot")!;
+  expect(face.querySelector("svg")?.innerHTML ?? "").toContain(MASCOT_BODIES.star.clip.match(/d="([^"]{40})/)![1]);
+  expect(face.querySelector("[data-mascot-prop]")?.getAttribute("data-mascot-prop")).toBe("glasses");
+  expect(face.getAttribute("aria-label")).toBe("Alpha: Working");
+  expect(face.textContent).toBe("···");
+});
+
+it.each(["bubble", "dock"] as const)("%s shows 99+ and a glyph when a bot has both requests and a problem", async kind => {
+  Object.assign(data.bots![0]!, { state: "problem", problem: "sign-in", needsYouCount: 105, avatar: { color: "blue" } });
+  await mount(kind);
+  const face = container.querySelector(".float-bot")!;
+  expect([...face.querySelectorAll(".float-chip, .float-glyph")].map(node => node.textContent)).toEqual(["99+", "!"]);
+  expect(face.getAttribute("aria-label")).toContain("Alpha: Sign in again");
+  expect(face.getAttribute("aria-label")).toContain("99+");
+});
+
+it.each(["bubble", "dock"] as const)("%s shows the Murage mark and count when the bridge withholds previews", async kind => {
+  Object.assign(data.bots![0]!, { name: "", state: "needs-you", needsYouCount: 3 });
+  await mount(kind);
+  const face = container.querySelector(".float-bot")!;
+  expect(face.querySelector("img")?.getAttribute("src")).toBe(murageMark);
+  expect(face.textContent).toBe("3");
+  expect(face.getAttribute("aria-label")).toContain("Your bot: Needs you");
+  expect(face.getAttribute("aria-label")).not.toContain("Alpha");
+});
+
+it.each(["bubble", "dock"] as const)("%s loads the portrait delivered by the gated bridge", async kind => {
+  const photo = "data:image/png;base64,cGl4ZWxz";
+  Object.assign(data.bots![0]!, { avatar: { color: "blue", mascotProp: "glasses", photo, avatarZoom: 1.5 } });
+  await mount(kind);
+  const image = container.querySelector<HTMLImageElement>(".float-bot img");
+  expect(image?.getAttribute("src")).toBe(photo);
+  await act(async () => image!.dispatchEvent(new Event("load")));
+  expect(image!.style.display).toBe("");
+  expect(image!.style.transform).toBe("scale(1.5)");
+  expect(container.querySelector(".float-bot [data-mascot-prop]")).toBeNull();
 });

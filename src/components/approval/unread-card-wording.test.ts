@@ -26,21 +26,24 @@ import type { Message } from "@/state/store";
 const CWD = "/work/site";
 const PLACE: StopLinePlace = { cwd: CWD, roots: [CWD], home: "/home/u", knownRecipients: new Set<string>(), realpath: (path: string) => path };
 const FULL = { id: "builder", autoApprove: true, fullAccess: true };
+// OVERREACH #6 (MAIN 2026-11-26): the owner's own Full access turn runs a command Murage could not read, so the
+// could-not-read card is raised at Auto (and Ask); server/written-script-interpreter.test.ts pins the Full access side.
+const AUTO = { id: "builder", autoApprove: true };
 const OWNER: AutoContext = { ownerStarted: true, fullAccessOrigin: "owner", commandCwd: CWD, workFolder: CWD, promptFacts: { home: "/home/u", cwd: CWD } } as AutoContext;
 
 /** The card one command ask opens at Full access, as the server builds it, and the words the client puts on it. */
-function commandCard(command: string) {
+function commandCard(command: string, level: "full" | "auto" = "full") {
   const stopHit = classifyStopLine("Bash", { command }, command, PLACE);
-  const verdict = autoVerdict(FULL, "Bash", command, { ...OWNER, commandText: command, stopLine: stopHit });
-  return { verdict, stopHit, ...worded("Bash", command, stopHit, verdict) };
+  const verdict = autoVerdict(level === "auto" ? AUTO : FULL, "Bash", command, { ...OWNER, commandText: command, stopLine: stopHit });
+  return { verdict, stopHit, ...worded("Bash", command, stopHit, verdict, level) };
 }
 
-function worded(tool: string, summary: string, stopHit: StopHit | null, verdict: { source: string; rule?: string }) {
+function worded(tool: string, summary: string, stopHit: StopHit | null, verdict: { source: string; rule?: string }, level: "full" | "auto" = "full") {
   const grants = approvalCardGrants({
     permission: true, questionAsk: false, inputCut: false, stopHit, tool, summary, routineAllowCard: {},
     verdict: verdict as never, hardText: summary,
   });
-  const why = cardWhy({ cardClass: grants.cardClass!, stopHit, level: "full", botName: "Builder", ...(verdict.rule !== undefined ? { rule: verdict.rule } : {}) });
+  const why = cardWhy({ cardClass: grants.cardClass!, stopHit, level, botName: "Builder", ...(verdict.rule !== undefined ? { rule: verdict.rule } : {}) });
   // what the client is sent: the stored row through the display sanitizer (a field it does not list never arrives)
   const sent = sanitizeBotDisplayMessage({ id: "m1", role: "bot", kind: "approval", text: summary, card: { requestId: "r1", tool, summary, ...grants, why } }, { authorship: "bot" });
   const card = sent.card as FoldCard & { why?: unknown };
@@ -56,7 +59,7 @@ describe("an unreadable command's card never says delete", () => {
     "rm -rf /srv/www/checkers; cd /srv/www && node deploy.js > deploy.log 2>&1 &",
   ];
   it.each(UNREADABLE_WITH_DELETE)("could-not-read body, Run / Don't run buttons: %s", (command) => {
-    const card = commandCard(command);
+    const card = commandCard(command, "auto");
     // the two readers disagree exactly as on the reported card
     expect(card.verdict).toMatchObject({ approve: null, source: "always-ask", rule: "unreadable" });
     expect(card.stopHit).toMatchObject({ kind: "delete" });
@@ -74,7 +77,7 @@ describe("an unreadable command's card never says delete", () => {
     "cat > job <<'EOF'\n#!./tool\nstep one\nEOF\nchmod +x job; ./job > job.log 2>&1 &",
   ];
   it.each(UNFOLLOWED_SCRIPTS)("a written script with an interpreter the reader cannot follow: could-not-read body, Run / Don't run buttons: %s", (command) => {
-    const card = commandCard(command);
+    const card = commandCard(command, "auto");
     expect(card.verdict).toMatchObject({ approve: null, source: "always-ask", rule: "unreadable" });
     expect(card.body).toBe("Murage could not read this command, so it asks you before it runs.");
     expect(card.verb).toBe("run");
@@ -99,7 +102,7 @@ describe("an unreadable command's card never says delete", () => {
   });
 
   it("the class the client receives still says which reader gave up", () => {
-    const card = commandCard(UNREADABLE_WITH_DELETE[0]!);
+    const card = commandCard(UNREADABLE_WITH_DELETE[0]!, "auto");
     expect(card.cardClass).toMatchObject({ reason: "always-ask", rule: "unreadable-held", stop: { kind: "delete" } });
   });
 });

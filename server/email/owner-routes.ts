@@ -18,6 +18,7 @@ import { isGateRefusal } from "./removal-gate.ts";
 import { LIVE_BINDING_STATES, OPEN_SEND_STATES, TERMINAL_SEND_STATES, type SendState } from "./email-store.ts";
 import type { EmailRuntime } from "./runtime.ts";
 import { emailRef } from "./canonical.ts";
+import { releasedFor } from "./send-service.ts";
 import { filteredReason, isFilteredMail } from "./inbound.ts";
 import { addrSpec } from "./tools.ts";
 import { botScope, buildRows, otherScope, OwnerTokens, parkScope, tokensFor, type ParkPort } from "./owner-view.ts";
@@ -36,7 +37,7 @@ export interface OwnerRouteRequest {
 }
 export interface OwnerRouteDeps {
   runtime: Pick<EmailRuntime, "enabled" | "services" | "probe" | "client" | "everEnabled"> & { secrets?: Pick<EmailRuntime["secrets"], "owner"> & Partial<Pick<EmailRuntime["secrets"], "available" | "unavailable">> }
-    & Partial<Pick<EmailRuntime, "keyRejected" | "ownerKeyLine" | "botKeyLine">>;
+    & Partial<Pick<EmailRuntime, "keyRejected" | "ownerKeyLine" | "botKeyLine" | "mailboxes" | "emailLive" | "startTick">>;
   bot: (botId: string) => { id: string; name: string; threadId: string; installedPackage?: { emailIntent?: "was-on" } } | undefined;
   fluxKeyPresent: () => boolean;
   /** Phone acts: the fresh device proof over this card; null = go on. */
@@ -57,7 +58,7 @@ const clock = (deps: OwnerRouteDeps): number => (deps.now ?? Date.now)();
 
 export const EMAIL_OWNER_PREFIX = "/api/email/";
 const ACTIONS: Record<string, EmailOwnerAction> = {
-  setup: "setup", retry: "retry", pause: "pause", resume: "resume", remove: "remove", keep: "keep", reconnect: "reconnect", policy: "policy",
+  setup: "setup", retry: "retry", pause: "pause", resume: "resume", remove: "remove", keep: "keep", reconnect: "reconnect", policy: "policy", "daily-cap": "daily_cap",
   "trusted-add": "trust_add", "trusted-remove": "trust_remove", "blocked-add": "block_add", "blocked-remove": "block_remove",
 };
 const USERNAME = /^[a-z0-9][a-z0-9.-]{1,63}$/i;
@@ -67,6 +68,7 @@ const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 const ALL_STATES: SendState[] = [...OPEN_SEND_STATES, ...TERMINAL_SEND_STATES];
 
 const refuse = (status: number, error: string, extra: Record<string, unknown> = {}): OwnerRouteAnswer => ({ status, body: { error, ...extra } });
+const refusedTransport = () => refuse(409, EMAIL_OWNER_COPY.actionFailed, { code: "transport_conflict" });
 const record = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 export const exactAddress = (value: unknown): string | null => {
   const text = typeof value === "string" ? value.trim().toLowerCase() : "";
@@ -84,6 +86,29 @@ export async function emailOwnerRoute(deps: OwnerRouteDeps, request: OwnerRouteR
   if (request.botCredential || request.surface === null) return refuse(403, EMAIL_OWNER_COPY.ownerOnly);
   try {
     const status = request.path === "/api/email/status" && request.method === "GET";
+    const boxes = deps.runtime.mailboxes;
+    const write = request.path.match(/^\/api\/email\/bots\/([\w-]{1,160})\/mailbox\/(connect|password|read|disconnect)$/);
+    if (boxes && write && request.method === "POST") {
+      if (request.surface !== "desktop") return refuse(403, EMAIL_OWNER_COPY.computerOnly);
+      if (deps.restoreWindow?.()) return refuse(409, RESTORE_FINISHING_LINE, { code: "restore_finishing" });
+      if (!deps.bot(write[1]!)) return refuse(404, "No such bot.");
+      const result = await boxes.change(write[1]!, write[2]!, record(request.body));
+      if (result.status === 200 && write[2] === "connect") deps.runtime.startTick?.();
+      return result;
+    }
+    const botPath = request.path.match(/^\/api\/email\/bots\/([\w-]{1,160})(\/setup|\/mailbox)?$/);
+    const pathBot = boxes && botPath ? deps.bot(botPath[1]!) : undefined;
+    if (boxes && botPath && pathBot) {
+      const mailbox = boxes.get(botPath[1]!);
+      // The mailbox settings card reads this with Flux on or off: the connected mailbox, or null to offer Connect.
+      if (botPath[2] === "/mailbox" && request.method === "GET") return { status: 200, body: { mailbox: mailbox ?? null } };
+      if (mailbox && !botPath[2] && request.method === "GET") return { status: 200, body: boxes.panel(pathBot.id, pathBot.name)! };
+      if (mailbox && botPath[2] === "/setup" && request.method === "POST") return refusedTransport();
+    }
+    if (status && boxes && deps.runtime.emailLive?.() && boxes.exists()) {
+      const flux = deps.runtime.enabled() ? await enabledRoute(deps, request) : { status: 200, body: { enabled: false } };
+      return { status: flux.status, body: { ...flux.body, mailboxes: boxes.list() } };
+    }
     if (status && request.query.get("refresh") === "1" && deps.fluxKeyPresent()) void deps.runtime.probe.refresh().catch(() => undefined);
     // rule 4: a saved key with no definitive answer yet is Checking, never off
     if (status && deps.fluxKeyPresent() && !deps.runtime.enabled() && deps.runtime.probe.checking()) {
@@ -360,6 +385,7 @@ async function botAct(deps: OwnerRouteDeps, bot: { id: string; name: string; thr
       if (!USERNAME.test(username)) return refuse(400, EMAIL_OWNER_COPY.invalidUsername);
       if (!displayName || displayName.length > 64 || CONTROL.test(displayName)) return refuse(400, "Give the address a display name of up to 64 characters.");
       await bindings.enable(bot.id, { username, displayName });
+      if (deps.runtime.mailboxes?.get(bot.id)) return refusedTransport();
       return store.getBinding(bot.id) ? view() : dark();
     }
     case "retry":
@@ -373,8 +399,10 @@ async function botAct(deps: OwnerRouteDeps, bot: { id: string; name: string; thr
       }
       // 2.3: Reconnect on a live binding whose key Flux refused gives the bot a new email key (mint, check #5, save, revoke the old one)
       if (action === "reconnect" && binding && LIVE_BINDING_STATES.has(binding.state) && deps.runtime.keyRejected?.(bot.id)) {
-        const rotated = await bindings.rotateKey(bot.id, botId => services.send.canRotate(botId));
+        // SR20: a send left `unknown` cannot settle while this key is refused, so it does not hold the rotation; the new key reads it at once
+        const rotated = await bindings.rotateKey(bot.id, botId => services.send.canRotate(botId, true));
         if (!rotated.ok) return refuse(rotated.code === "sends_in_flight" ? 409 : rotated.code === "email_dark" ? 404 : 503, ownerRouteLine(rotated.code), { code: rotated.code });
+        await services.send.recheckUnknown(bot.id);
         return view();
       }
       const result = action === "pause" ? await bindings.pause(bot.id) : action === "resume" ? await bindings.resume(bot.id) : await bindings.reconnect(bot.id);
@@ -397,6 +425,14 @@ async function botAct(deps: OwnerRouteDeps, bot: { id: string; name: string; thr
       if (!policy) return refuse(400, "Choose who the bot can email without asking.");
       if (!binding) return refuse(404, "This bot has no email address.");
       await bindings.setPolicy(bot.id, policy);
+      return view();
+    }
+    case "daily_cap": {
+      // H69: Murage's own rule (no Flux call); the tool refuses the bot's 26th email of the UTC day while it is on.
+      // A string, so the phone's fresh proof (emailOwnerActionCard signs string fields) covers the choice.
+      if (body.cap !== "on" && body.cap !== "off") return refuse(400, "Choose on or off.");
+      if (!binding) return refuse(404, "This bot has no email address.");
+      store.setDailyCap(bot.id, body.cap === "on", now);
       return view();
     }
     case "trust_add": case "trust_remove": case "block_add": case "block_remove": {
@@ -457,13 +493,15 @@ export async function botView(deps: Pick<OwnerRouteDeps, "runtime">, bot: { id: 
   const blocked: EmailTrustEntry[] = entries.filter(item => item.rule === "block").map(item => ({ entry: item.entry, source: item.source, sourceLabel: label(item.source) }));
   const activity = sends.slice().sort((a, b) => b.createdAt - a.createdAt).slice(0, 50).flatMap(send => {
     const address = send.kind === "reply" && send.summary.replySource ? send.summary.replySource.from : send.summary.to[0];
-    const line = activityLine(send.state, send.why, send.code, address);
+    // H82 E8 (MAIN-RULING :20709): a spend wait with no release waits on a paused inbox; it is shown with the existing paused line, not left unseen
+    const pausedWait = state === "paused" && send.state === "prepared" && send.code === "spend_limit" && !releasedFor(send);
+    const line = pausedWait ? (supportOnly ? EMAIL_OWNER_COPY.supportPausedLine : EMAIL_OWNER_COPY.pausedLine(bot.name)) : activityLine(send.state, send.why, send.code, address);
     return line ? [{ ref: emailRef(send.sendId), line, at: send.createdAt }] : [];
   });
   return {
     botId: bot.id, botName: bot.name, state, address: row?.address ?? null, chip: headerChip(state, waiting, row?.address ?? null), panelLine,
     failure: state === "failed" ? bindingFailureLine(row?.failure) : null,
-    policy: row?.policy ?? "auto", policyPending: store.getPolicySync(bot.id)?.state === "pending",
+    policy: row?.policy ?? "auto", policyPending: store.getPolicySync(bot.id)?.state === "pending", dailyCap: store.dailyCapOn(bot.id),
     trusted, blocked, activity, waiting, pauseReason: state === "paused" ? (pause?.reason ?? null) : null,
     // 5.2: the bot never sees these; the owner does, from the envelope cache (no subject, no text)
     filtered: row?.inboxId ? store.receivedEvents(row.inboxId, 100).filter(event => isFilteredMail(event.data)).slice(0, 50).flatMap(event => {

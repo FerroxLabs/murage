@@ -1,5 +1,5 @@
 import { test, expect } from "./page-error-guard";
-import { headerMoreButton, openBotProfile, phoneLayout } from "./chat-controls";
+import { headerMoreButton, openBotProfile, openSettingsSection, phoneLayout } from "./chat-controls";
 import { createServer, type ViteDevServer } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "./scoped-tailwind";
@@ -121,7 +121,7 @@ test("Appearance is open at the top of Identity & instructions, and an image ava
   await page.getByRole("button", { name: "Open bot settings", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Bot settings: Settings proof bot", exact: true });
   await expect(dialog).toBeVisible();
-  // the panel opens on what the bot is FOR; Appearance is no longer on Overview
+  await openSettingsSection(page, "Overview");
   await expect(dialog.getByText("What is this bot for?", { exact: true })).toBeVisible();
   await expect(dialog.getByRole("button", { name: "Upload image", exact: true })).toHaveCount(0);
   // A phone picks the section from a list; a wider window has the rail.
@@ -180,6 +180,8 @@ for (const skin of ["light", "dark"]) for (const width of [390, 1440]) test(`sec
   const opener = await phoneLayout(page) ? headerMoreButton(page) : page.getByRole("button", { name: "Open Settings proof bot's profile", exact: true }).first();
   await openBotProfile(page, "Settings proof bot");
   const dialog = page.getByRole("dialog", { name: "Bot settings: Settings proof bot", exact: true }); await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("heading", { name: "What it can reach", exact: true })).toBeVisible();
+  await openSettingsSection(page, "Overview");
   await expect(dialog.getByText("Imported role: Team leader", { exact: true })).toBeVisible();
   await expect(dialog.getByText("Imported team: Studio", { exact: true })).toBeVisible();
   await expect(dialog.getByText("The imported role is not active. Use the role control below to assign a role explicitly.", { exact: true })).toBeVisible();
@@ -208,7 +210,7 @@ for (const skin of ["light", "dark"]) for (const width of [390, 1440]) test(`sec
     finishUpload!(); await expect(dialog.getByRole("button", { name: "Upload image", exact: true })).toBeEnabled();
   }
   const search = dialog.getByRole("searchbox", { name: "Search settings" });
-  await search.fill("working folder"); await expect(dialog.getByRole("heading", { name: "Access", exact: true })).toBeVisible();
+  await search.fill("working folder"); await expect(dialog.getByRole("heading", { name: "What it can reach", exact: true })).toBeVisible();
   const folder = dialog.getByRole("textbox", { name: "Working folder path", exact: true }); const original = await folder.inputValue();
   await folder.fill("/fixture-unsaved-folder");
   await search.fill("personality"); await expect(dialog.getByRole("textbox", { name: /^Personality/ })).toBeVisible();
@@ -223,7 +225,9 @@ for (const skin of ["light", "dark"]) for (const width of [390, 1440]) test(`sec
   await search.fill("notebook"); await dialog.getByRole("button", { name: /^Legacy notebook/ }).click();
   const notebook = dialog.getByRole("textbox", { name: "Legacy bot notebook", exact: true }); await expect(notebook).toBeVisible();
   const note = `Draft retained ${width} ${skin}`; await notebook.fill(note);
-  await search.fill("permissions"); await expect(dialog.getByRole("radio", { name: "Auto", exact: true })).not.toBeChecked();
+  await search.fill("permissions");
+  await dialog.locator("[data-level-advanced] summary").click();
+  await expect(dialog.getByRole("radio", { name: "Auto", exact: true })).not.toBeChecked();
   await search.fill("notebook"); await expect(notebook).toHaveValue(note);
   let release: (() => void) | undefined;
   await page.route(`**/api/bots/${botId}/memory`, async route => {
@@ -257,13 +261,13 @@ test("a refused Full access snaps back to the saved level and says why; away fro
   await page.getByRole("button", { name: "Open bot settings", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Bot settings: Level proof bot", exact: true });
   await dialog.getByRole("searchbox", { name: "Search settings" }).fill("permissions");
-  const full = dialog.getByRole("radio", { name: "Full access", exact: true });
+  const full = dialog.getByRole("radio", { name: "Automatic", exact: true });
   await full.click();
   // The confirm card stands in place of the example table (3.3), and stays open with the refusal.
   await dialog.getByRole("button", { name: "Use Full access", exact: true }).click();
   await expect(dialog.getByRole("alert")).toHaveText(FULL_ACCESS_DESKTOP_ONLY);
   await dialog.getByRole("button", { name: "Keep Ask", exact: true }).click();
-  await expect(dialog.getByRole("radio", { name: "Ask", exact: true })).toBeChecked();
+  await expect(dialog.getByRole("radio", { name: "Ask first", exact: true })).toBeChecked();
   await expect(full).not.toBeChecked();
   await expect(dialog.getByRole("switch", { name: /^Also approve setup requests/ })).toBeDisabled();
   await expect(dialog.getByRole("switch", { name: /^Also skip approvals/ })).toBeDisabled();
@@ -280,7 +284,8 @@ test("a refused Full access snaps back to the saved level and says why; away fro
     await phone.getByRole("button", { name: "Open bot settings", exact: true }).click();
     const remote = phone.getByRole("dialog", { name: "Bot settings: Level proof bot", exact: true });
     await remote.getByRole("searchbox", { name: "Search settings" }).fill("permissions");
-    await expect(remote.getByRole("radio", { name: "Full access", exact: true })).toBeDisabled();
+    await expect(remote.getByRole("radio", { name: "Automatic", exact: true })).toBeDisabled();
+    await remote.locator("[data-level-advanced] summary").click();
     await expect(remote.getByRole("radio", { name: "Auto", exact: true })).toBeEnabled();
     await expect(remote.getByText(FULL_ACCESS_DESKTOP_ONLY, { exact: true })).toBeVisible();
   } finally { await context.close(); }

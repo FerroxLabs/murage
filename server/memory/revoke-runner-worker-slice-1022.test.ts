@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Owners: lane deep1022-withheld-fable owns this witness and the runner's source rule it pins (memory-revocation.ts tick under
-// ioBudget.withoutSource); worker-controller.ts owns the worker's slices and their sources; io-budget.ts owns the background byte gate
-// (instrumentDatabase beforeWrite); consolidate.ts owns the supersede and its revoke; revoke-budget.ts owns the runner's own pace.
+// ioBudget.withoutSource). worker-controller.ts owns publication, consolidate.ts owns the supersede and its revoke,
+// and revoke-budget.ts owns the runner's pace.
 //
 // 1.0.22 release gate, root cause A on the production path, nothing named by the test: no deferCurrentSlice, no wakeIfStarted, no
 // commitRevoke here. The wake is the one a memory worker makes in production:
@@ -12,19 +12,11 @@
 //   -> the checkpoint refresh -> completedSource -> onCompletedSource under ioBudget.withSource("memory-worker") (worker-controller.ts)
 //   -> consolidateCompletedMemorySource (the function index.ts passes as that hook) supersedes an earlier memory
 //   -> revokeRecordDisclosures -> commitRevoke (the all-chat '*' windows) -> wakeIfStarted, inside the worker's io-budget store.
-// Background load is real too: other background slices write through the same instrumented connection until the gate itself refuses a
-// one-row write (the 12 MB background minute is spent). On base the runner woken by that worker runs as "memory-worker": every write
-// of its walk meets the gate (io-budget.ts beforeWrite -> refusalRetry), the field line "[memory] revocation job: BG_DEFERRED; trying
-// again" repeats, the receipt flips of the worker's commit stay queued, and while one is queued no revoke advances (revoke-marker.ts): the
-// windows of every later Forget stay open and every chat reads checking. The runner has its own pace ledger and is nobody's background
-// slice: it drains the queue whatever the background minute holds.
-//
-// Stand-ins, none of them the thing under test: the helper process is an object (its one message is the real captureWork result of the
-// leased job), the extractor is a fixture engine reply, and the runner's `admit` hook (production: index.ts passes awaitWriterGate) is
-// held while the load is written, as a writer hold does.
+// MAIN :25310, 918340aea0: the worker's byte admission was removed. The runner still owns the flip and revoke drain after its writer hold.
+// The helper sends the real captureWork result of a leased job with a fixture extractor reply. The runner's admit hook
+// holds the drain until after the worker publishes, as awaitWriterGate does in production.
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { mkdirSync } from 'node:fs';
-import { isBgDeferred } from '../bg-admission.ts';
 import { DATA_DIR } from '../config.ts';
 import { closeDatabase, database } from '../database.ts';
 import { ioBudget } from '../io-budget.ts';
@@ -69,26 +61,9 @@ function extractor(quote: string, update = false): TextOnlyExtractor {
   return fn;
 }
 const ownerLine = (id: string, text: string) => captureSource(database(), { id, threadId: 'thread', origin: { kind: 'attended' }, kind: 'text', speaker: 'owner', outcome: 'recorded', text });
-/** One background write through the gate, as another worker slice makes it. True when the gate let it commit. */
-function backgroundWrite(bytes: number): boolean {
-  try { ioBudget.withSource('memory-worker', () => { database().prepare('INSERT INTO w1022_background_load(b) VALUES(zeroblob(?))').run(bytes); }); return true; }
-  catch (error) { if (isBgDeferred(error)) return false; throw error; }
-}
-/** Background load: slices write until the gate refuses even a one-row write. Returns the bytes the gate admitted. */
-function spendBackgroundMinute(): number {
-  let size = 512 * 1024, admitted = 0;
-  for (let i = 0; i < 2_000; i++) {
-    if (backgroundWrite(size)) { admitted += size; continue; }
-    if (size === 1) break;
-    size = Math.max(1, size >> 2);
-  }
-  return admitted;
-}
-
-it('W-WORKER-SLICE the revoke work committed by a real memory worker slice (a consolidation that supersedes a memory three chats were shown) is drained by the runner while the background minute is spent: no BG_DEFERRED retry, no flip, window or revoke left', async () => {
+it('W-WORKER-SLICE the revoke work committed by a real memory worker slice (a consolidation that supersedes a memory three chats were shown) is drained by the runner once the writer hold ends: no BG_DEFERRED retry, no flip, window or revoke left', async () => {
   const db = database();
   await stopWalMaintenance();
-  db.exec('CREATE TABLE IF NOT EXISTS w1022_background_load(id INTEGER PRIMARY KEY, b BLOB)');
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   // the start at listen (index.ts: wakeMemoryRevocation(database, { admit: awaitWriterGate, busy })): nothing queued, the runner idles
   let hold: Promise<void> = Promise.resolve();
@@ -134,17 +109,10 @@ it('W-WORKER-SLICE the revoke work committed by a real memory worker slice (a co
   // are queued (while one is queued no revoke advances, the owner's next Forget included: its windows would hold every chat at checking)
   const flipsAtCommit = queuedFlips();
   expect(flipsAtCommit, trace()).toBe(3);
-  // background load while the hold lasts: the gate's own refusal of a one-row background write is the proof the minute is spent
-  const minute = () => Math.floor(Date.now() / 60_000); // the background minute is a wall-clock bucket (io-budget.ts)
-  const admittedBytes = spendBackgroundMinute();
-  const spentIn = minute();
-  expect(admittedBytes).toBeGreaterThan(1024 * 1024);
-  expect(backgroundWrite(1)).toBe(false);
   expect(queuedFlips()).toBe(flipsAtCommit);
   release(); // the hold ends: the runner drains the flips and walks the receipts' revokes
   await settle(15_000, () => queuedFlips() === 0 && pendingRows() === 0 && unfinishedRevokes() === 0);
   const deferred = warn.mock.calls.map(call => String(call[0])).filter(line => line === DEFERRED_LINE);
-  // base: the runner woken by the worker's commit is "memory-worker"; the spent background minute refuses each write of its walk
-  expect({ flips: queuedFlips(), windows: pendingRows(), unfinishedRevokes: unfinishedRevokes(), deferredRetries: deferred.length, backgroundStillRefused: minute() !== spentIn || !backgroundWrite(1) }, trace())
-    .toEqual({ flips: 0, windows: 0, unfinishedRevokes: 0, deferredRetries: 0, backgroundStillRefused: true });
+  expect({ flips: queuedFlips(), windows: pendingRows(), unfinishedRevokes: unfinishedRevokes(), deferredRetries: deferred.length }, trace())
+    .toEqual({ flips: 0, windows: 0, unfinishedRevokes: 0, deferredRetries: 0 });
 }, 90_000);

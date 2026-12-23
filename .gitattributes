@@ -25,8 +25,8 @@
 # customer's home. None of them is read by the install, the build or the
 # running home: they are maintainer notes, agent records, audit logs, the
 # mobile app, store-submission assets and dev-only proofs and tests that carry
-# maintainer machine paths. build-image.sh then fails the build if any
-# check-repository-custody pattern still matches under /opt/murage.
+# maintainer machine paths. Image qualification stops before provisioning
+# if any check-repository-custody pattern still matches in the export.
 # Removed from the public tree by the publish scrub as well:
 **/.planning export-ignore
 /lanes export-ignore

@@ -10,7 +10,7 @@ const build = source("build-image.sh");
 const PINS = [
   ["claude", "2.1.323", "604d29a6869409106b6a1110bdadcc8b72e8654a5a865d23258f938a696e348e", "452dddff140b5caf00a5410333a3d6db82c73ea2dec74b1541fae18e97d47dca",
     "https://downloads.claude.ai/claude-code-releases/$claude_version/$claude_platform/claude", "$stage/claude", 'install -o root -g root -m 0755 "$stage/claude" bin/claude'],
-  ["codex", "0.171.0", "01baa2e47809f8597be5b2f8abd4e4dfe3fb5bcb6e504c2fbaaad97056c15e8d", "bcf50b836385e51bd2976ab2bbe92b1b08a1cbe37712eb8dbe378aa78d24871c",
+  ["codex", "0.177.3", "bd983f2a0525cef736287e86eccc741b51867252eea891ecc2967ad6c83e191a", "88db59695c8cf9637ae9ac9978e037d969d11c1d862f7e26847af44803746080",
     "https://github.com/openai/codex/releases/download/rust-v$codex_version/codex-$codex_triple.tar.gz", "$stage/codex.tar.gz", 'install -o root -g root -m 0755 "$stage/codex-$codex_triple" bin/codex'],
   ["grok", "1.0.52", "1668414b047e1050a96d25fe17dfc3efe63190fbf66d8cc1c3de8633caf50d11", "fc32410b6883c15a39b9f33ec04a6bfb7d070b383e5dbad7efbc48c787e5050d",
     "https://x.ai/cli/grok-$grok_version-$grok_platform", "$stage/grok", 'install -o root -g root -m 0755 "$stage/grok" bin/grok'],
@@ -103,7 +103,7 @@ it("lists all five engines plus Fuigo in the engine manifest with digests", () =
 it("records a redistribution row for every preinstalled engine CLI", () => {
   const licenses = source("LICENSES.md");
   for (const row of ["| Claude Code |", "| Codex |", "| Grok Build |", "| Kimi Code |", "| OpenCode |"]) expect(licenses).toContain(row);
-  for (const row of ["| Claude Code 2.1.323 |", "| Codex 0.171.0 |", "| Grok Build 1.0.52 |", "| Kimi Code 2.2.0 |", "| OpenCode 1.19.0 |"]) expect(licenses).toContain(row);
+  for (const row of ["| Claude Code 2.1.323 |", "| Codex 0.177.3 |", "| Grok Build 1.0.52 |", "| Kimi Code 2.2.0 |", "| OpenCode 1.19.0 |"]) expect(licenses).toContain(row);
 });
 
 it("pins Antigravity 1.4.4 to Google's published SHA-512 for both architectures, verified before it is unpacked", () => {
@@ -133,7 +133,7 @@ it("never uses grep -q pipes", () => {
 // here so the evidence file cannot move together with its own record.
 const FLOORS = {
   claude: { version: "2.1.292", binarySha256: "a967e7b1d8b4e47ee421d5433027880347952b0c0857abf880e2c942a4ec93b3" },
-  codex: { version: "0.162.1", archiveSha256: "86f268d81b898f3e144c5ecff2ad2fda2c5802e042d6195b72538fe0fa125057", binarySha256: "628e35487d888a28f0427fc37501da529dd3d81fcbad7a2c3421c1e8670d92e1" },
+  codex: { version: "0.169.1", archiveSha256: "bd8383e0eaf3e4ca2aa5628f91ed9456bc3392d26134a04e949f47d7ef3660c1", binarySha256: "105102da93472e8641b839554c7713849817943a09f76db3f4ea333fd67ce8b5" },
 };
 const atLeast = (version: string, floor: string) => {
   const a = version.split(".").map(Number), b = floor.split(".").map(Number);
@@ -146,7 +146,7 @@ it("captures model support from the exact floor artifacts, gates both engines at
   const { CLAUDE_MIN_VERSION } = await import("../drivers/claude-guards.ts");
   const catalog = readFileSync(new URL("../drivers/codex-catalog.ts", import.meta.url), "utf8");
   const codexFloor = /versionAtLeast\(version, \[(\d+), (\d+), (\d+)\]\)\) throw new CodexCatalogUpdateRequired/.exec(catalog)?.slice(1).join(".");
-  expect(evidence.codex.catalogRow).toMatchObject({ slug: "gpt-6.1-sol", visibility: "list", supported_in_api: true });
+  expect(evidence.codex.catalogRow).toMatchObject({ slug: "gpt-6.2-sol", visibility: "list", supported_in_api: true });
   expect(evidence.claude.embeddedSourceExcerpt).toContain("claude-sonnet-5-5");
   expect(CLAUDE_MIN_VERSION).toBe(FLOORS.claude.version);
   expect(codexFloor).toBe(FLOORS.codex.version);
