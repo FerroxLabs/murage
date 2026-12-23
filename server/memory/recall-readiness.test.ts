@@ -249,3 +249,16 @@ it('OWNERFB-U5: a pin added after a zero-pin owner hold still fences submission'
   fixturePin();
   expect(() => readiness.assertHeld(true)).toThrow(MemoryPinProjectionPending);
 });
+
+it.each([false, true])('local recall storage limit leaves the owner path available without reprobe (rebuild=%s)', async rebuild => {
+  fixturePin();
+  const limit = new Error('MEMORY_RECALL_STORAGE_LIMIT');
+  const read = vi.fn(() => { throw limit; });
+  const signal = new AbortController().signal;
+  const owner = new RecallReadiness();
+  const result = await owner.access(read, signal, undefined, { owner: true, rebuild }).catch(error => error);
+  expect(result).toBeInstanceOf(rebuild ? RecallViewNotReady : RecallHeld);
+  expect(read).toHaveBeenCalledTimes(1);
+  if (!rebuild) expect(() => owner.assertHeld(true)).not.toThrow();
+  await expect(new RecallReadiness().access(read, signal, undefined, { rebuild })).rejects.toBe(limit);
+});

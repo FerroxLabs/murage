@@ -121,7 +121,7 @@ describe("the message a person sees", () => {
   it("tells an AppImage to install the .deb", () => {
     const text = linuxSandboxBlockedMessage({ chrome: "/tmp/.mount_MuragexYz12/resources/browser-engine/chrome/chrome-headless-shell-linux64/chrome-headless-shell", namespaces });
     expect(text).toContain("Install Murage from the .deb package to use the browser.");
-    expect(text).toContain("Murage never runs the browser without its sandbox.");
+    expect(text).toContain("Murage never runs the browser without its built-in protections.");
   });
   it("tells an AppImage it can enable the browser, with the .deb as the alternative", () => {
     const text = linuxSandboxBlockedMessage({ chrome: "/home/a/x", namespaces, appImage: true });

@@ -98,10 +98,13 @@ it("M1: a resumed session whose receipt cites a withheld reply is reset, though 
   database().prepare("UPDATE memory_sources SET state='deleted' WHERE id='message:private:gone'").run();
   transaction(tx=>commitRevoke(tx,{kind:'receipt',bundleId:'R-x',cause:'receipt-content'})); drainRevokeMarker(database());
   expect(state("R-b")).toBe("delivered");
+  // revoke 1 marks S-B by the durable range row its commit wrote (deny-read.ts heldSpanRevoked, the session reader's own query): no walk
+  // writes a deny_session row for a single root since DESIGN-REVOKE-SIMPLE-1026 (deny-read.ts sessionLookup; FABLE :14290 / ASTRA :14291)
+  const sb = database().prepare("SELECT first_lsn,last_lsn FROM memory_session_lineage WHERE thread_id='private' AND driver_instance='fuigo' AND native_session='S-B'").get() as { first_lsn: number; last_lsn: number };
+  expect(database().prepare("SELECT revoke_id FROM memory_deny_range WHERE thread_id='private' AND from_lsn<=? AND until_turn_lsn>? AND revoke_id=1").get(sb.last_lsn, sb.first_lsn))
+    .toEqual({ revoke_id: 1 });
   expect(sessionLookup(database(), { threadId: "private", driverInstance: "fuigo", nativeSession: "S-B" }, { audience: null }))
     .toEqual({ state: "withheld", reason: "deny-session" });
-  expect(database().prepare("SELECT revoke_id FROM memory_deny_session WHERE thread_id='private' AND driver_instance='fuigo' AND native_session='S-B' AND revoke_id=1").get())
-    .toEqual({ revoke_id: 1 });
   expect(database().prepare("SELECT revoke_id FROM memory_revoke_audience").all()).toEqual([]);
   const messages: M[] = [bot("x-old"), bot("a-old")];
   for (let i = 0; i < 60; i++) messages.push(owner(`o-${i}`), bot(`b-${i}`)); // another engine's turns

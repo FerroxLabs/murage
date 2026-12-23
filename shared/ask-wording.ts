@@ -53,3 +53,10 @@ export const WIDGET_RULE_LINE =
 
 /** The rule line every engine's turn carries (renderMurageTurn), word for word the same on every engine. */
 export const TURN_ASK_RULES = `${ASK_RULE_LINE} ${WIDGET_RULE_LINE}`;
+
+/** q1024-toolgaps2: the rule line of a tool turn whose tools have no ask_user or show_widget (no agents server mounted, or the
+ * proposal role's agents server, which lists project_propose and email only). The fenced blocks alone, so no tool is named that
+ * the turn does not serve; the same fences as a turn with no tools. */
+export const TURN_ASK_FENCE_RULES =
+  `To ask the owner something, write the question as JSON in a \`\`\`${QUESTION_FENCE} fenced block. Then end your turn: the answer arrives as the owner's next message. `
+  + `${WIDGET_FOLLOW_UP} Write the widget as JSON in a \`\`\`${WIDGET_FENCE} fenced block.`;

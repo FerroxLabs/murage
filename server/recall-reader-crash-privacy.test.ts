@@ -1,23 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Producer owner: B2 recall-reader-crash. Native replay consumer owner: new3-g5; MAIN integrates.
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
+import { replyHiddenFromBots } from './memory/revoke-commit.ts';
 import { proofWorld } from './session-proof-world.ts';
 
 it('a killed dispatch captures no assistant output and excludes its input from the next retained native context', async () => {
+  const killed = 'Private never submitted fixture input.';
   const w = await proofWorld('claude', 'none', `
     process.env.FAKE_CLAUDE_DUMP_LOG = (await import('node:path')).join(process.env.MURAGE_DATA_DIR,'fixture-prompts.jsonl');
     const {registerHooks:crashHooks}=await import('node:module');
     crashHooks({load(url,ctx,next){const result=next(url,ctx);
-      if(!url.endsWith('/server/memory/session-proof.ts'))return result;
-      return {...result,source:String(result.source)+\`
-        import {existsSync as crashExists,unlinkSync as crashUnlink} from 'node:fs';
-        import {join as crashJoin} from 'node:path';
-        import {DATA_DIR as crashData} from '../config.ts';
-        setSessionProofCommitFaultForTest(()=>{const flag=crashJoin(crashData,'fixture-crash');
-          if(crashExists(flag)){crashUnlink(flag);process.kill(process.pid,'SIGKILL');}});
-      \`};
+      if(!url.endsWith('/server/index.ts'))return result;
+      // A proof commit can coalesce or run in background upkeep. Crash in this send's setup, before submission.
+      const dispatch='await acquireDirectTurnSlot(run);';
+      return {...result,source:String(result.source).replace(dispatch,
+        'if(text===${JSON.stringify(killed)}) process.kill(process.pid,"SIGKILL");'+dispatch)};
     }});
   `);
   try {
@@ -25,10 +24,9 @@ it('a killed dispatch captures no assistant output and excludes its input from t
     await w.acceptedTurn(bot, 'First accepted fixture input.');
     await w.acceptedTurn(bot, 'Second accepted fixture input.');
     const old = w.session(bot.threadId);
-    const before = w.read(db => db.prepare('SELECT up_to FROM memory_session_checks WHERE thread_id=? AND native_session=?').get(bot.threadId, old)?.up_to);
+    const cursor = () => w.read(db => db.prepare('SELECT up_to FROM memory_session_checks WHERE thread_id=? AND native_session=?').get(bot.threadId, old)?.up_to);
+    const before = cursor();
     expect(before).toBeGreaterThan(0);
-    const killed = 'Private never submitted fixture input.';
-    writeFileSync(join(w.fixture.info.dataDir, 'fixture-crash'), 'fixture');
     await w.api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: killed });
     await expect.poll(() => w.fixture.child.signalCode, { timeout: 15_000 }).toBe('SIGKILL');
     const input = w.read(db => db.prepare('SELECT id FROM messages WHERE thread_id=? AND text=?').get(bot.threadId, killed));
@@ -41,7 +39,7 @@ it('a killed dispatch captures no assistant output and excludes its input from t
       AND m.rowid<COALESCE((SELECT rowid FROM messages WHERE thread_id=? AND text=?),9223372036854775807)`)
       .get(bot.threadId, bot.threadId, input!.id, bot.threadId, next)!.n));
     expect(captures()).toBe(0);
-    expect(w.read(db => db.prepare('SELECT up_to FROM memory_session_checks WHERE thread_id=? AND native_session=?').get(bot.threadId, old)?.up_to)).toBe(before);
+    expect(cursor()).toBe(before);
     await w.fixture.restart(); await w.login();
     await w.acceptedTurn(bot, next);
     expect(w.session(bot.threadId)).toBe(old);
@@ -55,5 +53,7 @@ it('a killed dispatch captures no assistant output and excludes its input from t
     }));
     expect(kept.base.length).toBeGreaterThan(0);
     expect(JSON.stringify(kept)).not.toContain(String(input!.id));
+    // Even when recall has not caught up yet, this line must stay out of future replay.
+    expect(w.read(db => replyHiddenFromBots(db, bot.threadId, String(input!.id)))).toBe(true);
   } finally { await w.fixture.close(); }
 }, 180_000);

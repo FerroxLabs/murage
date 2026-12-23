@@ -7,6 +7,7 @@
 // the proxy's ceiling), the turn goes on and ends, and then the owner clicks
 // Allow. That card showed "allowed" and no image was made. Now it
 // closes as expired with a plain line, and nothing is sent to the provider.
+import { CARD_1025_INSTRUMENTATION } from "./testing/project-legacy-1025.ts";
 import { chmodSync, existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,7 +27,7 @@ const imageRequests = () => { const file = join(fixture.info.dataDir, "network.l
 
 beforeAll(async () => {
   chmodSync(FAKE_ACP, 0o755);
-  fixture = await launchVerificationServer(process.env, undefined, { env: { MURAGE_MODEL_PROVIDER_CONNECTIONS: bank } as Record<string, string>, instrumentationSource: `${POWER_BLOCK_UNWRAP_SOURCE}
+  fixture = await launchVerificationServer(process.env, undefined, { env: { MURAGE_MODEL_PROVIDER_CONNECTIONS: bank } as Record<string, string>, instrumentationSource: `${CARD_1025_INSTRUMENTATION}${POWER_BLOCK_UNWRAP_SOURCE}
     const fs=await import('node:fs');const path=await import('node:path');
     const originalFetch=globalThis.fetch;
     globalThis.fetch=(input,init)=>{ const url=String(input instanceof Request?input.url:input); if(url.startsWith('https://')){ fs.appendFileSync(path.join(process.env.MURAGE_DATA_DIR,'network.log'),url+'\\n'); return Promise.reject(new Error('External network blocked in this test')); } return originalFetch(input,init); };
@@ -44,7 +45,9 @@ it("a late Allow on a project-held image card whose call ended closes the card a
   const made = await api("POST", "/api/bots", { name: "Pax", modelSelection: { instanceId: "imager", model: instance.models.options[0]?.id || instance.models.default || "fixture-model" } });
   expect(made.status, JSON.stringify(made.body)).toBe(201);
   const bot = made.body.bot;
-  await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false });
+  // the card's premise is Ask: an owner-created bot now starts at Full access (index.ts ownerCreatedLevel, 1f8fe17552d), and Full access makes
+  // images without a card (image-approval.ts "Follow permission level"), so at that level there is no card to answer late
+  expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false, autoApprove: false })).status).toBe(200);
   const group = (await api("POST", "/api/groups", { name: "Images", memberIds: [bot.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } } })).body.group;
   expect((await api("PATCH", `/api/groups/${group.id}`, { channelProject: { goal: "Make a cube" } })).status).toBe(200);
   const card = (await api("POST", `/api/groups/${group.id}/board/cards`, { clientId: "late-allow", title: "Cube image", assigneeBotId: bot.id, writes: false })).body.card;
@@ -54,8 +57,10 @@ it("a late Allow on a project-held image card whose call ended closes the card a
   await expect.poll(async () => (await board())?.deskThreadId, { timeout: 30000 }).toBeTruthy();
   const desk = (await board()).deskThreadId as string;
   const approval = async () => (await api("GET", `/api/threads/${desk}/messages`)).body.messages.find((message: any) => message.card?.tool === "generate_image");
-  await expect.poll(async () => (await approval())?.card?.requestId, { timeout: 30000 }).toMatch(/^image-/);
-  const requestId = (await approval()).card.requestId;
+  await expect.poll(async () => Boolean(await approval()) || imageRequests().length > 0, { timeout: 30000 }).toBe(true);
+  const shown = await approval();
+  expect({ id: shown?.card?.requestId, providerCalls: imageRequests() }).toEqual({ id: expect.stringMatching(/^image-/), providerCalls: [] });
+  const requestId = shown.card.requestId;
   // MAIN ruling 2026-11-17T02:02Z Q2: a visible approval card, service (image) or engine, parks its board card on the owner
   await expect.poll(async () => { const current = await board(); return { state: current?.state, waiting: current?.waitingOn?.kind }; }, { timeout: 10000 }).toEqual({ state: "waiting", waiting: "owner_approval" });
   // the call ends (the owner interrupts the card, or its turn ends first)
@@ -77,7 +82,7 @@ it("a late Allow on a project-held image card whose call ended closes the card a
   expect(answered.status, JSON.stringify(answered.body)).toBe(503);
   expect(answered.body).toEqual({ ok: false, code: "delivery_failed_terminal", error: "The tool permission could not be delivered. Nothing was confirmed.", outcome: "unavailable" });
   const closed = await approval();
-  expect(closed.card.answered).not.toBe("allow");
+  expect(String(closed.card.answered).toLowerCase()).not.toMatch(/^allow(?:ed)?$/);
   const messages = (await api("GET", `/api/threads/${desk}/messages`)).body.messages;
   expect(messages.filter((message: any) => message.tool?.name === CLOSED_LINE)).toHaveLength(1);
   expect(messages.some((message: any) => message.kind === "image" || (message.artifactIds?.length ?? 0) > 0)).toBe(false);

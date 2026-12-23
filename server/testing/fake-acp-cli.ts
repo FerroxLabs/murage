@@ -135,9 +135,13 @@ import { holdFixtureRelayClient } from "./relay-client-lifetime.ts";
 //                     drained turn was sent)
 //   FAKE_ACP_PERMISSION_COMMAND  the command a permission-mode ask names
 //                   (default "echo hi")
+//   FAKE_ACP_TRUST_GATE_FILE  folder-trust mode: hold a prompt carrying __fixture_trust_gate__ open until this file exists
+//   FAKE_ACP_LOAD_HOLD_FILE  once <file>.armed exists, hold the next session/load of this process's resident session until <file> exists, then answer it an error
+//   FAKE_ACP_PERMISSION_HOLD_GATE  permission mode: once the ask is answered, hold session/prompt (and its reply text) until this file exists
 //   FAKE_ACP_PERMISSION_TOOLCALL  JSON tool call a permission-mode ask sends
 //   FAKE_ACP_PERMISSION_TOOLCALL_NEXT  JSON tool call the second ask (TWICE=1) sends
 //   FAKE_ACP_PERMISSION_SESSION=1  the permission-mode ask names the live session
+//   FAKE_ACP_RUN_PATH  dir: node runs the allowed program’s .mjs fixture stub from this directory
 //                   verbatim instead of the default shell command
 //   FAKE_ACP_PERMISSION_TIMING_FILE  append {askedAt, waitMs} per answered
 //                   permission-mode ask: how long the client took to answer,
@@ -161,11 +165,15 @@ import { holdFixtureRelayClient } from "./relay-client-lifetime.ts";
 //                        surface: session/new and session/load return
 //                        configOptions, and session/set_config_option switches
 //                        the model (rejecting an unadvertised one with -32602).
+//   FAKE_ACP_THINKING_SETTABLE=1  with FAKE_ACP_VARIANT_WITHOUT_DEFAULT, session/set_config_option
+//                        takes an offered `thinking` value and answers with it as currentValue
 //   FAKE_ACP_MODEL_STICKS  session/set_config_option succeeds but leaves the
 //                        model where it was, so the confirmation guard in
 //                        core.ts has something to catch
 //   FAKE_ACP_USAGE_ROOT  put the prompt result's usage at the root instead of
-//                        under _meta (what opencode 1.18.18 actually does)
+//                        under _meta (what opencode 1.18.18 actually does);
+//                        "fuigo-billed": Fuigo 1.0.47+ _meta with billed* and no usage;
+//                        "fuigo-billed-part": billedOutputTokens only
 //
 // Process pool fixtures (#1575):
 //   FAKE_ACP_SPAWN_LOG   append this child's pid, one line per process start,
@@ -181,6 +189,12 @@ import { holdFixtureRelayClient } from "./relay-client-lifetime.ts";
 //                        with the turn's own capability; never a dump
 //   FAKE_ACP_UNIQUE_SESSIONS=1  every session/new opens its own session id
 //                        (`fake-acp-session-<launch-id>-<n>`), the way a real engine does
+//   FAKE_ACP_PINNED_SESSIONS=1  a session/new whose `_meta.sessionId` names an id opens under that id (Fuigo's pinned
+//                        open, H104); one that names none falls to the rules above
+//   FAKE_ACP_SESSION_HISTORY_DIR  keep each session's prompts on disk (<dir>/<session id>.json, one text per prompt), the way a
+//                        real engine persists its conversation: session/load restores that history (a session id never
+//                        written there fails to load, -32002) and every session/prompt appends to it. A fuigo-script
+//                        `useTool` step reads its tool from the RESTORED history only (see runFuigoScript).
 //   FAKE_ACP_LATE_FRAMES_MS  N: N ms after this process's FIRST prompt completes,
 //                        send that session's late output (an agent_message_chunk
 //                        "LATE FRAME FROM THE EARLIER SESSION") and a
@@ -192,7 +206,22 @@ import { holdFixtureRelayClient } from "./relay-client-lifetime.ts";
 //                        notification/request the fixture sends without `_meta.promptId`
 //                        is stamped with the prompt id of the session/prompt it is
 //                        answering (null before the first one), and each prompt ends with
-//                        `_fuigo/session_notification` turn_completed {prompt_id, background}
+//                        `_fuigo/session_notification` turn_completed {prompt_id, _meta.background}, then the
+//                        real engine's idle notifications (hooks_changed, sessions/changed, queue/changed; promptId null)
+//   FAKE_ACP_PSCOPE_IDLE_LATE_MS  N: those idle notifications, plus the config_option_update echo of a set_config_option this
+//                        process took and has not echoed yet, are sent N ms after the prompt's turn_completed (after the
+//                        client parked the process) instead of before its result
+//   FAKE_ACP_PSCOPE_EXTRA_LATE_MS  N: FAKE_ACP_PSCOPE_IDLE_EXTRA alone is sent N ms after turn_completed (after the park)
+//   FAKE_ACP_PSCOPE_ECHO_VALUE  the config_option_update echo of a set_config_option reports this model value instead of the
+//                        one set (an engine echo that does not match what the client sent)
+//   FAKE_ACP_PSCOPE_IDLE_EXTRA  JSON frame ({method, params}) or an array of them: more notifications sent with the idle notifications
+//                        (inline or late): a listed method carrying work, or an unlisted method, never idle
+//   FAKE_ACP_RAW_IN_LOG  append every raw stdin line (JSON-quoted) before any parse
+//   FAKE_ACP_INIT_CAPTURE  a real Fuigo release's captured initialize answer
+//                        (server/drivers/acp/__fixtures__/fuigo-init/initialize-<version>.json):
+//                        its agentCapabilities answer initialize verbatim, and a capture
+//                        that advertises `fuigo/promptScope: 1` turns on that release's
+//                        prompt-scoped frames exactly as FAKE_ACP_PROMPT_SCOPE=1 does
 //   FAKE_ACP_PSCOPE_BACKGROUND  with FAKE_ACP_PROMPT_SCOPE: the turn_completed
 //                        `background` count (default 0; "absent" omits the field)
 //   FAKE_ACP_PSCOPE_TURN2  with FAKE_ACP_PROMPT_SCOPE: on this process's SECOND
@@ -247,6 +276,7 @@ import { holdFixtureRelayClient } from "./relay-client-lifetime.ts";
 //                        handed over (a real engine announces once they settle)
 //   FAKE_ACP_MCP_READY_AFTER_LIST=1  with MCP_CONNECT, announce only after
 //                        every handed server answers a real tools/list
+//   FAKE_ACP_MCP_TOOLS_LIST_GATE_FILE  hold those list requests until this file exists
 //   FAKE_ACP_MCP_READY_GATE_FILE  also wait for this file before announcing
 //                        readiness, so a test can inspect the real process tree
 //                        before a reused turn reconciles its replacement servers
@@ -256,6 +286,9 @@ import { holdFixtureRelayClient } from "./relay-client-lifetime.ts";
 //                        after the servers were handed over
 //   FAKE_ACP_MCP_LIST_OVERSIZE_AT  "N:ms": that long after list call N, write
 //                        one frame over the limit (the driver's overflow handler)
+//   FAKE_ACP_MCP_LIST_OVERRIDE  JSON {name: status} laid over FAKE_ACP_MCP_LIST "all:<status>"
+//   FAKE_ACP_MCP_LIST_SLOW  JSON {name: ms}: that server is listed "initializing" until
+//                        that long after the servers were handed over (one slow server)
 //   FAKE_ACP_MCP_LIST_UNANSWERED  1-based list calls this process never answers,
 //                        comma separated; "N+" is call N and every later one
 //                        (a busy engine whose list RPC times out)
@@ -264,10 +297,14 @@ import { holdFixtureRelayClient } from "./relay-client-lifetime.ts";
 //                        initialize, then tools/list; a session/load with
 //                        changed servers restarts them. With
 //                        FAKE_ACP_MCP_CONNECT_DELAY_MS, start them that late
+//   FAKE_ACP_MCP_START_TIMEOUT_MS  with FAKE_ACP_MCP_CONNECT, the engine's own MCP
+//                        start timeout: a server that has not answered initialize
+//                        that long after it was started is closed (SIGTERM), as a
+//                        real engine gives up on it; timeline event "start-timeout"
 //   FAKE_ACP_MCP_TIMELINE  append one JSON line {event, at, name?} per MCP
 //                        readiness moment: "ready" (announced, or the list
 //                        first showed every server settled), "listed" (a
-//                        connected server answered tools/list) and "prompt"
+//                        connected server answered tools/list; `tools` = how many) and "prompt"
 //                        (a session/prompt arrived)
 //   FAKE_ACP_MCP_READY_NEW_ONLY=1  announce readiness after session/new only,
 //                        never after session/load (servers that never report
@@ -324,12 +361,19 @@ import { holdFixtureRelayClient } from "./relay-client-lifetime.ts";
 //                        observation — Windows taskkill /F runs no handler
 //   FAKE_ACP_TERM_MS     linger delay before exiting (default 400, max 10 s)
 //   FAKE_ACP_TERM_MARK   path written when SIGTERM arrives
-//   FAKE_ACP_EXIT_GATE   with TERM=gate, exit once this file exists (max 10 s)
+//   FAKE_ACP_EXIT_GATE   with TERM=gate, exit once this file exists (max FAKE_ACP_EXIT_GATE_MAX_MS, default 10 s)
+//   FAKE_ACP_CLOSE_HOLD  path: on SIGTERM, a holder in its own session keeps this engine's stdout open until the path
+//                        exists, so the root's close stays pending past the group SIGTERM/SIGKILL. POSIX-only
+//   FAKE_ACP_CLOSE_HOLD_PID  path the holder's pid is written to (the test ends only that exact pid)
 //
 // Engine error fixtures (MU):
 //   FAKE_ACP_MODE=engine-error-data:object|string|hostile  fail session/prompt
 //   FAKE_ACP_MODE=engine-error-message:hostile|plain  fail session/prompt with
 //     the content in the JSON-RPC message instead of `error.data`
+//   FAKE_ACP_MODE=error-data-extra:<status>:<kind>:plain|extended  fail session/prompt
+//     with -32603 and data {http_status, error_kind, message}; `extended` adds the
+//     fields a later Fuigo point release sends (response_headers, body), which the
+//     desktop must ignore
 //                        with -32603 whose data is Fuigo 1.0.18's typed object
 //                        ({message, error_kind}), Fuigo <=1.0.17's plain string,
 //                        or hostile text the driver must sanitise
@@ -359,7 +403,7 @@ import { r3Barrier, r3Record, r3Root } from "./r3-engine-barrier.ts";
 import { fileURLToPath } from "node:url";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { appendFileSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { appendFileSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { homedir } from "node:os";
@@ -370,8 +414,17 @@ import { fakeReviewByTool, fakeReviewReply, fakeReviewToolArgs } from "./fake-re
 import { replayWebRead, replayCommands } from "./fake-web-read.ts";
 import { callFirstCustomTool, customToolReply, customToolServer } from "./fake-custom-tool.ts";
 import { fixtureRequested } from "./fixture-request.ts";
+import { yesterdayAnswer, yesterdaySearchInput, yesterdayTopicOf } from "./owner-day-tool-fixture.ts";
 
 const mode = process.env.FAKE_ACP_MODE ?? "happy";
+const initCapture = process.env.FAKE_ACP_INIT_CAPTURE ? JSON.parse(readFileSync(process.env.FAKE_ACP_INIT_CAPTURE, "utf8")).result : null;
+if (initCapture?.agentCapabilities?._meta?.["fuigo/promptScope"] === 1) process.env.FAKE_ACP_PROMPT_SCOPE = "1";
+/** The version a real Fuigo reports in initialize `_meta.agentVersion`: the capture's own (absent stays absent), else 1.0.51
+ *  (the kept-engine floor, MAIN-RULING n4:22545) for a prompt-scoped fixture, else none. */
+const fakeAgentVersion = (): { agentVersion?: string } => {
+  const version = initCapture ? initCapture._meta?.agentVersion : process.env.FAKE_ACP_PROMPT_SCOPE === "1" ? "1.0.51" : undefined;
+  return typeof version === "string" ? { agentVersion: version } : {};
+};
 // Separate cages may both call their engine PID 2. Files and session identities
 // must distinguish launches independently of the PID namespace.
 const launchId = randomUUID();
@@ -415,6 +468,22 @@ try {
 } catch {}
 
 let currentModel: string | null = models[0] ?? null;
+/** FAKE_ACP_PSCOPE_IDLE_EXTRA: one frame, or a JSON array of frames sent in order */
+function pscopeExtraFrames(): void {
+  const extra = JSON.parse(process.env.FAKE_ACP_PSCOPE_IDLE_EXTRA!);
+  for (const frame of Array.isArray(extra) ? extra : [extra]) out({ jsonrpc: "2.0", ...frame });
+}
+/** FAKE_ACP_PSCOPE_IDLE_LATE_MS: set_config_option echoes held for the late idle frames */
+const heldEchoes: unknown[] = [];
+/** The real Fuigo 1.0.51 echoes a model or config set as a config_option_update with promptId null (n4:23776), once per set:
+ *  inline, or held for the late idle frames. FAKE_ACP_PSCOPE_ECHO_VALUE: the echo shows that model instead of the one set. */
+const pscopeEcho = (sessionId: unknown) => {
+  if (process.env.FAKE_ACP_PROMPT_SCOPE !== "1") return;
+  const shown = process.env.FAKE_ACP_PSCOPE_ECHO_VALUE;
+  const echo = { jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "config_option_update", configOptions: (configOptions() ?? []).map(option => shown && option.id === "model" ? { ...option, currentValue: shown } : option) }, _meta: { promptId: null, originPromptId: null } } };
+  if (Number(process.env.FAKE_ACP_PSCOPE_IDLE_LATE_MS) > 0) heldEchoes.push(echo); else out(echo);
+};
+let currentThinking = "high";
 const configOptions = () =>
   models.length
     ? [
@@ -427,7 +496,7 @@ const configOptions = () =>
           options: models.map((value) => ({ value, name: value })),
         },
         ...(process.env.FAKE_ACP_VARIANT_WITHOUT_DEFAULT === "1" ? [{
-          id: "thinking", name: "Thinking", category: "thought_level", type: "select", currentValue: "high",
+          id: "thinking", name: "Thinking", category: "thought_level", type: "select", currentValue: currentThinking,
           options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }],
         }] : []),
       ]
@@ -457,7 +526,12 @@ const grokCacheModels = (): string[] => {
 const grokAdvertised = (): string[] => [...new Set([...grokCacheModels(), ...grokLateIds, "grok-4.6", "grok-4.5"])];
 const sessionModels = () => {
   if (process.env.FAKE_ACP_GROK_MODELS_CACHE === "1") return { currentModelId: "grok-4.6", availableModels: grokAdvertised().map((modelId) => ({ modelId })) };
-  return acpModels.length ? { currentModelId: acpModels[0].modelId, availableModels: acpModels } : null;
+  if (acpModels.length) return { currentModelId: acpModels[0].modelId, availableModels: acpModels };
+  // Fuigo-shaped launch (`agent --no-leader -m <pick> ... stdio`, fuigo.ts spawnArgs): a warm 1.0.51 lists its catalog in the session
+  // answer, so the stand-in lists the pick and H99 SAFE SEQUENCE (2) waits for nothing. FAKE_ACP_SESSION_MODELS, when set, wins.
+  const m = argv.indexOf("-m");
+  const pick = m >= 0 && fuigoLaunch() ? argv[m + 1] : undefined;
+  return pick ? { currentModelId: pick, availableModels: [{ modelId: pick }] } : null;
 };
 /** Every session/set_model attempt this run, refused ones included. */
 const setModelAttempts: string[] = [];
@@ -529,6 +603,13 @@ const dumpEnv = Object.fromEntries(
     "FUIGO_WORKFLOWS",
     "FUIGO_SCHEDULER_BACKGROUND_LOOPS",
     "FUIGO_GOAL",
+    "FUIGO_ACTIVE_AGENT_MESSAGES",
+    "FUIGO_TURN_SUMMARY",
+    "FUIGO_TITLE_REFRESH",
+    // H132: Fuigo's own picture tools
+    "FUIGO_IMAGE_GEN",
+    "FUIGO_IMAGE_EDIT",
+    "FUIGO_VIDEO_GEN",
     "FUIGO_ENVRC_TIMEOUT_SECS",
     "FUIGO_AGENT",
     "FUIGO_WORKSPACE_REWIND_GIT",
@@ -537,11 +618,18 @@ const dumpEnv = Object.fromEntries(
     "FUIGO_CONNECT_TIMEOUT_SECS",
     "FUIGO_COMPACTION_WALL_CLOCK_SECS",
     "FUIGO_UNCHARGED_401_PARK",
+    // no-telemetry pins (Fuigo 1.0.50 reads all three)
+    "FUIGO_TELEMETRY_ENABLED",
+    "DISABLE_TELEMETRY",
+    "DISABLE_ERROR_REPORTING",
     "HERMES_HOME",
     "OPENCODE_DISABLE_PROJECT_CONFIG",
     // Flux Memory headers: config overlays and settings paths, no secret
     "FUIGO_CONFIG",
+    // the login file the engine is told to read (a path, no secret; C01)
+    "FUIGO_AUTH_PATH",
     "GROK_CONFIG",
+    "GROK_AUTH_PATH",
     "QWEN_CODE_SYSTEM_SETTINGS_PATH",
     "HERMES_MANAGED_DIR",
     "OPENCODE_CONFIG_CONTENT",
@@ -566,21 +654,40 @@ const dumpEnv = Object.fromEntries(
     ...Object.keys(process.env).filter((key) => /^(?:GROK|FUIGO)_[A-Z]+_[A-Z]+_ENABLED$|^(?:GROK|FUIGO)_MEMORY$|^OPENCODE_DISABLE_|^OPENCODE_PURE$|^(?:GEMINI_CLI|QWEN_CODE)_SYSTEM_SETTINGS_PATH$|^GEMINI_CLI_HOME$|^GEMINI_SANDBOX$|^GROK_HOME$|^OPENCODE_CONFIG_DIR$|^FACTORY_HOME_OVERRIDE$/.test(key)),
   ].flatMap((key) => (process.env[key] === undefined ? [] : [[key, dumpCredentials.has(key) ? fixtureCredentialFingerprint(process.env[key]!) : process.env[key]]] as const)),
 );
-// Folder-trust readers must see a complete snapshot at each publication.
-// Other fake modes retain their existing direct-write behavior.
-let folderTrustDumpSequence = 0;
+// Folder-trust and permission readers poll for complete snapshots.
+let dumpSequence = 0;
 function writeMainDump(path: string, encoded: string): void {
-  if (mode !== "folder-trust") {
+  if (mode !== "folder-trust" && mode !== "permission") {
     writeFileSync(path, encoded);
     return;
   }
-  const temporary = `${path}.${process.pid}.${++folderTrustDumpSequence}.tmp`;
+  const temporary = `${path}.${process.pid}.${++dumpSequence}.tmp`;
   writeFileSync(temporary, encoded);
   renameSync(temporary, path);
 }
-const dumpState: Record<string, unknown> = { argv, env: dumpEnv };
+// FAKE_ACP_FUIGO_LOGIN=1: the login read of Fuigo 1.0.50 (measured on the engine against a stand-in service): the file
+// FUIGO_AUTH_PATH names, else <FUIGO_HOME>/auth.json; with no readable login, session/new is refused with -32000
+// "Authentication required". The dump's `login` says where it came from and which auth entries the engine home holds.
+const fuigoLogin = process.env.FAKE_ACP_FUIGO_LOGIN === "1" ? (() => {
+  const home = process.env.FUIGO_HOME ?? "";
+  const file = process.env.FUIGO_AUTH_PATH || join(home, "auth.json");
+  let readable = false;
+  try { readFileSync(file); readable = true; } catch { /* no login */ }
+  let homeEntries: string[] = [];
+  try { homeEntries = readdirSync(home).filter((name) => name.startsWith("auth.json")).sort(); } catch { /* no home */ }
+  // Every FILE of the engine home that is a link (a symlink to a file, or a hardlink): what a Windows account with Developer Mode off cannot get.
+  let fileLinks: string[] = [];
+  try {
+    fileLinks = readdirSync(home).filter((name) => {
+      try { const link = lstatSync(join(home, name)); return link.isSymbolicLink() ? lstatSync(realpathSync(join(home, name))).isFile() : link.isFile() && link.nlink > 1; }
+      catch { return false; }
+    }).sort();
+  } catch { /* no home */ }
+  return { from: process.env.FUIGO_AUTH_PATH ? "path" : "home", file, readable, homeEntries, fileLinks };
+})() : undefined;
+const dumpState: Record<string, unknown> = { argv, env: dumpEnv, ...(fuigoLogin ? { login: fuigoLogin } : {}) };
 if (process.env.FAKE_ACP_DUMP) {
-  writeMainDump(process.env.FAKE_ACP_DUMP, JSON.stringify({ argv, env: dumpEnv }, null, 2));
+  writeMainDump(process.env.FAKE_ACP_DUMP, JSON.stringify(dumpState, null, 2));
 }
 async function printProbeAndExit(text: string): Promise<never> {
   // Forced exit can discard pending pipe output. Probe callers must receive
@@ -717,7 +824,8 @@ const whenFile = (file: string, then: () => void) => { if (existsSync(file)) the
 // "fallback" answers queued and echoes it, then runs it as its own
 // `interject-fallback-` turn after the prompt result (a steer that missed the
 // turn's final drain); "silent" answers nothing and echoes it after
-// FAKE_ACP_LATE_ECHO_MS. Unset: method not found, as other engines answer.
+// FAKE_ACP_LATE_ECHO_MS; "late-error" answers a JSON-RPC error after FAKE_ACP_LATE_ECHO_MS (a refusal
+// that lands after the desk's wait). Unset: method not found, as other engines answer.
 const strandedInterjections: Array<{ text: string; ns: string }> = [];
 let fallbackTurns = 0;
 const runStrandedInterjection = () => {
@@ -749,6 +857,9 @@ const scriptAnswerWaiters = new Map<unknown, Array<() => void>>();
 let scriptStartedAt = 0;
 const runFuigoScript = (prompt: any) => {
   const sid = prompt.params?.sessionId;
+  const current = promptTextOf(prompt);
+  const restored = restoredHistory;
+  recordHistory(sid, current);
   scriptStartedAt = Date.now();
   // `repeat`: N on a step: that step N times, each copy with every "$i" in it replaced by its index (a script too long to pass in the environment)
   // FAKE_ACP_SCRIPT_FILE: the same list in a file, for a script past the per-variable environment limit (one 10,000-location call)
@@ -766,6 +877,8 @@ const runFuigoScript = (prompt: any) => {
     } else if (step.result) { result(prompt.id, step.result); setImmediate(runStrandedInterjection); }
     else if (step.error) out({ jsonrpc: "2.0", id: prompt.id, error: step.error });
     else if (typeof step.exit === "number") process.exit(step.exit);
+    else if (step.useTool) void (Array.isArray(step.useTool) ? step.useTool : [step.useTool])
+      .reduce((done: Promise<void>, call: { tool: string; arguments?: object }) => done.then(() => useToolFromHistory(sid, call, restored, current)), Promise.resolve()).then(() => { if (step.thenResult) { result(prompt.id, step.thenResult); setImmediate(runStrandedInterjection); } });
   };
   for (const step of steps) {
     if (step.after !== undefined) {
@@ -787,6 +900,15 @@ const recordMethod = (method: string) => {
 
 if (process.env.FAKE_ACP_PID_FILE) writeFileSync(process.env.FAKE_ACP_PID_FILE, String(process.pid));
 const termBehavior = process.env.FAKE_ACP_TERM;
+const closeHold = process.env.FAKE_ACP_CLOSE_HOLD;
+if (closeHold && process.platform !== "win32") {
+  process.once("SIGTERM", () => {
+    const holder = spawn("sh", ["-c", 'while [ ! -e "$1" ]; do sleep 0.05; done', "sh", closeHold], { detached: true, stdio: ["ignore", "inherit", "inherit"] });
+    if (process.env.FAKE_ACP_CLOSE_HOLD_PID && holder.pid) writeFileSync(process.env.FAKE_ACP_CLOSE_HOLD_PID, String(holder.pid));
+    holder.unref();
+    if (termBehavior !== "ignore" && termBehavior !== "linger" && termBehavior !== "gate") process.exit(0);
+  });
+}
 if (termBehavior === "ignore" || termBehavior === "linger" || termBehavior === "gate") {
   process.on("SIGTERM", () => {
     if (process.env.FAKE_ACP_TERM_MARK) writeFileSync(process.env.FAKE_ACP_TERM_MARK, String(Date.now()));
@@ -796,7 +918,7 @@ if (termBehavior === "ignore" || termBehavior === "linger" || termBehavior === "
       return;
     }
     const gate = process.env.FAKE_ACP_EXIT_GATE;
-    const deadline = Date.now() + 10_000;
+    const deadline = Date.now() + (Number(process.env.FAKE_ACP_EXIT_GATE_MAX_MS) || 10_000);
     const poll = () => {
       if (!gate || existsSync(gate) || Date.now() >= deadline) process.exit(0);
       else setTimeout(poll, 20);
@@ -882,6 +1004,21 @@ const trustProcessOnly = new Set<string>();
 let lastInboundLine = "";
 const trustLog = (entry: Record<string, unknown>) => { if (process.env.FAKE_ACP_TRUST_LOG) appendFileSync(process.env.FAKE_ACP_TRUST_LOG, `${JSON.stringify({ pid: process.pid, ...entry })}\n`); };
 const fuigoHomeDir = () => process.env.FUIGO_HOME || join(process.env.HOME || process.env.USERPROFILE || homedir(), ".fuigo");
+// Fuigo 1.0.51+ answers set_model with the model it set (`_meta.model`); only a Fuigo-shaped launch (fuigo.ts spawnArgs) does, so other
+// drivers' transcripts stay as they were.
+// Grok's launch has the same argv shape (grok.ts spawnArgs: `agent --no-leader -m <pick> ... stdio`); Grok's transformEnv always leaves
+// GROK_MEMORY set (grok.ts, "0" unless the owner set it), which no Fuigo launch carries.
+function fuigoLaunch(): boolean { return argv.includes("--no-leader") && argv.at(-1) === "stdio" && process.env.GROK_MEMORY === undefined; }
+const setModelAnswer = (id: string) => (fuigoLaunch() ? { _meta: { model: fixtureWireModel(id) } } : {});
+// Fuigo reports the wire ID for the two model table formats written by Murage.
+function fixtureWireModel(id: string): string {
+  if (id !== "murage_selected" && !id.startsWith("murage-local-")) return id;
+  const path = join(fuigoHomeDir(), "config.toml");
+  if (!existsSync(path)) return id;
+  const table = id === "murage_selected" ? id : JSON.stringify(id);
+  const model = readFileSync(path, "utf8").split(`[model.${table}]\nmodel = `)[1]?.split("\n")[0];
+  return model ? JSON.parse(model) : id;
+}
 /** The key the engine names: the override, else the canonical cwd. */
 const trustWorkspace = (): string => {
   if (process.env.FAKE_ACP_TRUST_WORKSPACE) return process.env.FAKE_ACP_TRUST_WORKSPACE;
@@ -984,7 +1121,7 @@ let memoryMcp: McpEntry | null = null;
 const memoryServerOf = (servers: unknown): McpEntry | null => Array.isArray(servers)
   // the bare memory proxy, or (a bound mount, as Fuigo is handed it) the relay shim named by its per-turn murage-memory-<hex> alias
   ? (servers.find((s: any) => Array.isArray(s?.args) && s.args.some((arg: unknown) => /memory-proxy/.test(String(arg)))
-    || /^murage-memory-[a-f0-9]{20}$/.test(String(s?.name ?? ""))) as McpEntry | undefined) ?? null
+    || /^murage-memory(?:-[a-f0-9]{20})?$/.test(String(s?.name ?? ""))) as McpEntry | undefined) ?? null
   : null;
 /** The session this process built or loaded, as Fuigo keeps it resident. */
 let liveSession: string | null = null;
@@ -1011,14 +1148,15 @@ const startMcpChild = (servers: unknown) => {
 };
 /** The server names the last session/new or session/load carried (FAKE_ACP_MCP_LIST "all:<status>"). */
 let lastMcpServerNames: string[] = [];
+let busyFixtureSession: "new" | "load" | undefined;
 /** When those servers were handed over, and whether the list has shown them settled since. */
 let mcpHandedAt = 0;
 let mcpListSettledLogged = false;
 /** FAKE_ACP_MCP_LIST_UNANSWERED: list calls seen by this process. */
 let mcpListCalls = 0;
-const mcpTimeline = (event: "ready" | "listed" | "prompt", name?: string) => {
+const mcpTimeline = (event: "ready" | "listed" | "prompt" | "start-timeout", name?: string, tools?: number) => {
   const file = process.env.FAKE_ACP_MCP_TIMELINE;
-  if (file) appendFileSync(file, `${JSON.stringify({ event, at: Date.now(), ...(name ? { name } : {}) })}\n`);
+  if (file) appendFileSync(file, `${JSON.stringify({ event, at: Date.now(), ...(name ? { name } : {}), ...(tools !== undefined ? { tools } : {}) })}\n`);
 };
 const announceMcpReady = (sessionId: string, servers: unknown) => {
   if (Array.isArray(servers)) lastMcpServerNames = servers.map((server) => String((server as { name?: unknown })?.name ?? "")).filter(Boolean);
@@ -1040,7 +1178,9 @@ const announceMcpReady = (sessionId: string, servers: unknown) => {
     }
     mcpTimeline("ready");
     for (const method of process.env.FAKE_ACP_MCP_READY_METHOD ? [process.env.FAKE_ACP_MCP_READY_METHOD] : ["_fuigo/mcp_initialized", "_x.ai/mcp_initialized"])
-      out({ jsonrpc: "2.0", method, params: { sessionId, mcpToolCount: serverCount, elapsedMs: 1 } });
+      // FAKE_ACP_PROMPT_SCOPE: the servers a session/new or session/load set up are no prompt's work, so (as Fuigo binds the
+      // scope at origin) the announcement says `promptId: null`, not the id of the last prompt this process answered
+      out({ jsonrpc: "2.0", method, params: { sessionId, mcpToolCount: serverCount, elapsedMs: 1, ...(process.env.FAKE_ACP_PROMPT_SCOPE === "1" ? { _meta: { promptId: null } } : {}) } });
   };
   const schedule = () => {
     if (!canAnnounce) return;
@@ -1050,14 +1190,30 @@ const announceMcpReady = (sessionId: string, servers: unknown) => {
   connectMcpServers(servers, afterListing ? schedule : undefined);
   connectionGeneration = mcpConnectionGeneration;
   if (!afterListing) schedule();
+  // FAKE_ACP_MCP_PROGRESS=<n>: report the engine's connect count (n of the servers handed) 100 ms later, under
+  // FAKE_ACP_MCP_PROGRESS_METHOD (default `_fuigo/mcp_progress`), and never announce more.
+  const progress = process.env.FAKE_ACP_MCP_PROGRESS;
+  if (progress !== undefined && serverCount > 0) setTimeout(() => out({ jsonrpc: "2.0", method: process.env.FAKE_ACP_MCP_PROGRESS_METHOD ?? "_fuigo/mcp_progress", params: { sessionId, total: serverCount, connected: Number(progress) } }), 100).unref();
 };
 /** FAKE_ACP_MCP_CONNECT: the servers this engine holds open, as a real engine does. */
 let connectedMcp: Array<ReturnType<typeof spawn>> = [];
-process.on("exit", () => { for (const child of connectedMcp) child.kill(); });
+/** The held connection of each connected server by its handed name: a tools/call over it, as a real engine sends one (a relay
+ * mount takes one engine connection only, so a call never opens a second). */
+let heldMcpCall = new Map<string, (name: string, args: object, meta?: object, batch?: boolean) => Promise<string>>();
+const yesterdaySearchAt = Number(process.env.FAKE_ACP_YESTERDAY_AT);
+const listedMcpTools = new Map<string, Parameters<typeof yesterdaySearchInput>[0]>();
+/** FAKE_ACP_PROMPT_SERVERS_LOG: each held server's relay ticket (fingerprint), by its handed name: which relay a call would reach. */
+let heldMcpTicket = new Map<string, string>();
+/** FAKE_ACP_PSCOPE_MCP_CALL: the prompt id of each prompt this process answered, in order. */
+const a7Prompts: Array<string | null> = [];
+// FAKE_ACP_MCP_NO_REAP=1: an engine that dies without stopping its servers (crash, SIGKILL): only the caller's process-group
+// stop can end them (c22 C22-W2)
+const reapMcp = process.env.FAKE_ACP_MCP_NO_REAP !== "1";
+process.on("exit", () => { if (reapMcp) for (const child of connectedMcp) child.kill(); });
 // A real engine stops its MCP servers and waits for them before it exits; a
 // child left to its own parent's death would linger unreaped (a zombie keeps
 // the process group alive where nothing reaps orphans, as in a container).
-if (process.env.FAKE_ACP_MCP_CONNECT === "1" && !process.env.FAKE_ACP_TERM) {
+if (process.env.FAKE_ACP_MCP_CONNECT === "1" && !process.env.FAKE_ACP_TERM && reapMcp) {
   process.once("SIGTERM", () => {
     const alive = connectedMcp.filter((child) => child.exitCode === null && child.signalCode === null);
     if (!alive.length) process.exit(0);
@@ -1070,11 +1226,14 @@ if (process.env.FAKE_ACP_MCP_CONNECT === "1" && !process.env.FAKE_ACP_TERM) {
   });
 }
 let mcpConnectionGeneration = 0;
-function connectMcpServers(servers: unknown, listedAll?: () => void): void {
+function connectMcpServers(servers: unknown, listedAll?: () => void, listedOne?: (name: unknown) => void): void {
   const generation = ++mcpConnectionGeneration;
   if (process.env.FAKE_ACP_MCP_CONNECT !== "1" || !Array.isArray(servers)) return;
   for (const child of connectedMcp) child.kill();
   connectedMcp = [];
+  heldMcpCall = new Map();
+  listedMcpTools.clear();
+  heldMcpTicket = new Map();
   const waiting = new Set(servers.map((_entry, index) => index));
   const start = () => {
     if (generation !== mcpConnectionGeneration) return;
@@ -1086,8 +1245,29 @@ function connectMcpServers(servers: unknown, listedAll?: () => void): void {
       connectedMcp.push(child);
       child.on("error", () => undefined);
       child.stdin.on("error", () => undefined);
-      const write = (message: unknown) => { if (!child.stdin.destroyed) child.stdin.write(`${JSON.stringify(message)}\n`); };
+      const write = (message: unknown) => {
+        const line = JSON.stringify(message);
+        const wire = process.env.FAKE_ACP_PSCOPE_ORIGINS === "escaped" ? line.replace('"tools/call"', '"tools\\/call"') : line;
+        if (!child.stdin.destroyed) child.stdin.write(wire + "\n");
+      };
+      const pending = new Map<number, (message: any) => void>();
+      let nextCallId = 10;
+      // a call over a connection whose server is gone is answered "shim gone" (at once, or when it exits), never left unanswered:
+      // a test can tell a cut connection from a call the host refused
+      const gone = () => child.exitCode !== null || child.signalCode !== null || child.stdin.destroyed || !child.stdout.readable;
+      const goneAnswer = { error: { message: "shim gone" } };
+      child.once("exit", () => { for (const [id, answer] of [...pending]) { pending.delete(id); answer(goneAnswer); } });
+      const ticket = (entry.env ?? []).find(({ name }) => name === "MURAGE_RELAY_TICKET")?.value;
+      if (typeof entry.name === "string") heldMcpTicket.set(entry.name, ticket === undefined ? "none" : fixtureCredentialFingerprint(ticket));
+      if (typeof entry.name === "string") heldMcpCall.set(entry.name, (name, args, meta, batch) => new Promise((resolve, reject) => {
+        if (gone()) return reject(new Error(goneAnswer.error.message));
+        const id = nextCallId++;
+        pending.set(id, (message) => message?.error ? reject(new Error(String(message.error.message))) : resolve(String(message?.result?.content?.[0]?.text ?? "")));
+        const call = { jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args, ...(meta ? { _meta: meta } : {}) } };
+        write(batch ? [call] : call);
+      }));
       let buffer = "";
+      let initialized = false;
       child.stdout.on("data", (chunk) => {
         buffer += chunk;
         let nl;
@@ -1096,16 +1276,42 @@ function connectMcpServers(servers: unknown, listedAll?: () => void): void {
           buffer = buffer.slice(nl + 1);
           let message: any;
           try { message = JSON.parse(line); } catch { continue; }
-          if (message?.id === 1 && message.result) {
+          // a batch answer (JSON-RPC 2.0 / MCP 2025-03-26): one reply per batched call
+          if (Array.isArray(message)) { for (const one of message) { pending.get(one?.id)?.(one); pending.delete(one?.id); } continue; }
+          if (pending.has(message?.id)) {
+            pending.get(message.id)!(message);
+            pending.delete(message.id);
+          } else if (message?.id === 1 && message.result) {
+            initialized = true;
             write({ jsonrpc: "2.0", method: "notifications/initialized" });
-            write({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
+            const gate = process.env.FAKE_ACP_MCP_TOOLS_LIST_GATE_FILE;
+            const list = () => {
+              if (gone()) return;
+              if (gate && !existsSync(gate)) {
+                if (!existsSync(`${gate}.waiting`)) writeFileSync(`${gate}.waiting`, "");
+                setTimeout(list, 10).unref();
+                return;
+              }
+              write({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
+            };
+            list();
           } else if (message?.id === 2 && message.result) {
-            mcpTimeline("listed", entry.name);
+            if (yesterdaySearchAt && entry.name && Array.isArray(message.result.tools)) listedMcpTools.set(entry.name, message.result.tools);
+            mcpTimeline("listed", entry.name, Array.isArray(message.result.tools) ? message.result.tools.length : undefined);
+            if (generation === mcpConnectionGeneration) listedOne?.(entry.name);
             if (Array.isArray(message.result.tools) && waiting.delete(index) && !waiting.size && generation === mcpConnectionGeneration) listedAll?.();
           }
         }
       });
       write({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "fake-acp", version: "0" } } });
+      const startTimeoutMs = Number(process.env.FAKE_ACP_MCP_START_TIMEOUT_MS) || 0;
+      if (startTimeoutMs > 0) {
+        setTimeout(() => {
+          if (initialized || child.exitCode !== null || child.signalCode !== null) return;
+          mcpTimeline("start-timeout", entry.name);
+          child.kill("SIGTERM");
+        }, startTimeoutMs).unref();
+      }
     }
   };
   const delay = Number(process.env.FAKE_ACP_MCP_CONNECT_DELAY_MS) || 0;
@@ -1223,9 +1429,15 @@ function playTurn(promptText = "") {
   // FAKE_ACP_TOOL_KIND: the ACP kind of this scripted tool row. Unset, the row has no kind (ACP reads it as `other`), which
   // the NOLIMITS-MEANS-IT outside mark (M2) rightly reads as an outside tool; a suite that needs a clean owner turn names a
   // local kind (`think`).
-  const kind = process.env.FAKE_ACP_TOOL_KIND;
-  out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "tool_call", toolCallId: "tc-1", title: "run", ...(kind ? { kind } : {}) } } });
-  out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "tool_call_update", toolCallId: "tc-1", status: "completed" } } });
+  const firstFetchFile = process.env.FAKE_ACP_FETCH_ONCE_FILE;
+  const firstFetch = firstFetchFile !== undefined && !existsSync(firstFetchFile);
+  if (firstFetch) writeFileSync(firstFetchFile, "");
+  const kind = firstFetch ? "fetch" : process.env.FAKE_ACP_TOOL_KIND;
+  const stamp = firstFetch ? { _meta: { "fuigo/tool": { version: 1, namespace: "fuigo_build", name: "fixture_page_read", read_only: true } } } : {};
+  const command = process.env.FAKE_ACP_TOOL_COMMAND;
+  const title = process.env.FAKE_ACP_TOOL_TITLE || (command ?? "run");
+  out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "tool_call", toolCallId: "tc-1", title, ...(command ? { rawInput: { command } } : {}), ...(kind ? { kind } : {}), ...stamp } } });
+  out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "tool_call_update", toolCallId: "tc-1", status: "completed", ...stamp } } });
 }
 
 /** A wrapper-tool turn: the engine exposes one "use a tool" tool and passes
@@ -1284,13 +1496,18 @@ function playInterleaveTurn() {
   out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: "after" } } } });
 }
 
-let buf = "";
+// Linear line split: only each new chunk is searched for a newline and the parts of an unfinished line are joined
+// once, so a 64 MiB line arriving in small chunks is read in time (searching the whole buffer per chunk was quadratic).
+let parts: string[] = [];
 process.stdin.on("data", (c) => {
-  buf += c;
+  let rest = String(c);
   let nl;
-  while ((nl = buf.indexOf("\n")) !== -1) {
-    const line = buf.slice(0, nl);
-    buf = buf.slice(nl + 1);
+  while ((nl = rest.indexOf("\n")) !== -1) {
+    const line = parts.join("") + rest.slice(0, nl);
+    parts = [];
+    rest = rest.slice(nl + 1);
+    // FAKE_ACP_RAW_IN_LOG: every raw stdin line exactly as written (JSON-quoted, one per log line), before any parse
+    if (process.env.FAKE_ACP_RAW_IN_LOG) appendFileSync(process.env.FAKE_ACP_RAW_IN_LOG, JSON.stringify(line) + "\n");
     if (!line.trim()) continue;
     let msg: any;
     try {
@@ -1299,8 +1516,16 @@ process.stdin.on("data", (c) => {
       continue;
     }
     lastInboundLine = line;
+    if (fuigoLogin && !fuigoLogin.readable && msg.method === "session/new") { out({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "Authentication required" } }); continue; }
+    // FAKE_ACP_FUIGO_LOGIN_REFRESH=<json>: a token refresh during the turn, written where the login was read, by a temporary file
+    // renamed over the name (a rename over a link replaces the link, so a linked login would get a second copy, never the owner's file).
+    if (fuigoLogin?.readable && msg.method === "session/new" && process.env.FAKE_ACP_FUIGO_LOGIN_REFRESH) {
+      writeFileSync(`${fuigoLogin.file}.refresh-${process.pid}`, process.env.FAKE_ACP_FUIGO_LOGIN_REFRESH);
+      renameSync(`${fuigoLogin.file}.refresh-${process.pid}`, fuigoLogin.file);
+    }
     handle(msg);
   }
+  if (rest) parts.push(rest);
 });
 
 // folder-trust mode, after session/new OR session/load: Fuigo's
@@ -1329,7 +1554,14 @@ function afterSessionBuilt() {
     const asks = (!argv.includes("--trust") || process.env.FAKE_ACP_TRUST_FORCE_REQUEST === "1") && (verdict === "new" || verdict === "upgrade") && folderTrustClientV2 && !trustRejected.has(key);
     let storeText: string | null = null;
     try { storeText = readFileSync(join(fuigoHomeDir(), "trusted_folders.toml"), "utf8"); } catch { /* no store */ }
-    trustLog({ event: "start", key, verdict, asks, home: fuigoHomeDir(), store: storeText });
+    const skills = folderTrustedAtBuild && process.env.FAKE_ACP_TRUST_KINDS === "skills"
+      ? [".agents", ".claude"].map(root => join(root, "skills", "pin", "SKILL.md")).filter(file => existsSync(file))
+        .map(file => readFileSync(file, "utf8").trim().split("\n").at(-1)) : [];
+    // H261 D5 W19: what the start sees of its Fuigo home besides the trust file (config bytes, saved sessions, the login it is handed)
+    let config: string | null = null, sessions: string[] = [];
+    try { config = createHash("sha256").update(readFileSync(join(fuigoHomeDir(), "config.toml"))).digest("hex"); } catch { /* no config */ }
+    try { sessions = readdirSync(join(fuigoHomeDir(), "sessions")); } catch { /* no sessions */ }
+    trustLog({ event: "start", key, verdict, asks, home: fuigoHomeDir(), store: storeText, skills, config, sessions, auth: process.env.FUIGO_AUTH_PATH ?? null, authFile: existsSync(join(fuigoHomeDir(), "auth.json")) });
     dumpState.folderTrust = { trustedAtBuild: folderTrustedAtBuild, interactive: folderTrustInteractive, v2: folderTrustClientV2, verdict, requested: asks };
     if (process.env.FAKE_ACP_DUMP) writeMainDump(process.env.FAKE_ACP_DUMP, JSON.stringify(dumpState, null, 2));
     if (!asks) return;
@@ -1338,6 +1570,10 @@ function afterSessionBuilt() {
     const kinds = process.env.FAKE_ACP_TRUST_KINDS ?? "instructions";
     const params = { sessionId: "fake-acp-session", cwd: process.cwd(), workspace: key, configKinds: kinds ? kinds.split(",") : [], ...(scope === "none" ? {} : { scope }), reason: verdict };
     const raiseNow = () => {
+      // FAKE_ACP_TRUST_DECLINE_FILE + FAKE_ACP_TRUST_DECLINE_KEY: a "no" for that key lands in that trust file just before the ask (a decline
+      // written mid-turn, after the client's own trust step); the key may be several, one per line
+      if (process.env.FAKE_ACP_TRUST_DECLINE_FILE && (process.env.FAKE_ACP_TRUST_DECLINE_KEY ?? "").split("\n").includes(key))
+        appendFileSync(process.env.FAKE_ACP_TRUST_DECLINE_FILE, `[folders.${JSON.stringify(key)}]\ntrusted = false\ndecided_at = ${Math.floor(Date.now() / 1000)}\n`);
       trustLog({ event: "request", params });
       out({ jsonrpc: "2.0", id: pendingPermissionId, method: "_fuigo/folder_trust/request", params });
     };
@@ -1391,9 +1627,10 @@ async function playSubagents(promptMsg: any) {
     bgLog(`verdict:${outcome?.outcome === "selected" ? outcome.optionId : String(outcome?.outcome)}`);
   }
   if (process.env.FAKE_ACP_BG_HOLD === "1") { bgLog("held"); return; }
+  const statuses = process.env.FAKE_ACP_BG_TERMINALS === "1" ? ["stopped", "failed", "cancelled"] : [];
   ids.forEach((id, index) => {
     const last = index === ids.length - 1;
-    note({ sessionUpdate: "subagent_finished", subagent_id: id, child_session_id: `child-${id}`, status: "completed", tool_calls: 1, turns: 1, duration_ms: 9, tokens_used: 1, will_wake: last && process.env.FAKE_ACP_BG_WAKE === "1" });
+    note({ sessionUpdate: "subagent_finished", subagent_id: id, child_session_id: `child-${id}`, status: statuses[index] ?? "completed", tool_calls: 1, turns: 1, duration_ms: 9, tokens_used: 1, will_wake: last && process.env.FAKE_ACP_BG_WAKE === "1" });
   });
   if (process.env.FAKE_ACP_BG_WAKE === "1") {
     await new Promise((resolve) => setTimeout(resolve, 30));
@@ -1404,6 +1641,56 @@ async function playSubagents(promptMsg: any) {
 }
 
 let sessionSeq = 0;
+/** FAKE_ACP_SESSION_HISTORY_DIR: the prompts of the session this process loaded, as session/load restored them (null: built new or
+ * no history kept). */
+let restoredHistory: string[] | null = null;
+const historyFile = (sessionId: unknown) => process.env.FAKE_ACP_SESSION_HISTORY_DIR && typeof sessionId === "string"
+  ? join(process.env.FAKE_ACP_SESSION_HISTORY_DIR, `${createHash("sha256").update(sessionId).digest("hex").slice(0, 32)}.json`) : null;
+const readHistory = (sessionId: unknown): string[] | null => {
+  const file = historyFile(sessionId);
+  return file && existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) as string[] : null;
+};
+const recordHistory = (sessionId: unknown, text: string) => {
+  const file = historyFile(sessionId);
+  if (file) writeFileSync(file, JSON.stringify([...(readHistory(sessionId) ?? []), text]));
+};
+const promptTextOf = (msg: any) => (Array.isArray(msg.params?.prompt) ? msg.params.prompt : [])
+  .map((part: { text?: unknown }) => typeof part?.text === "string" ? part.text : "").filter(Boolean).join("\n");
+/** A fuigo-script `useTool` step {tool, arguments} (or a list of them, called one after another): the model calls the memory tool the way an EARLIER turn's instructions told it,
+ * so the tool reference (`use_tool with tool_name "<server>__<tool>"`) is read from the restored history only, never from this
+ * prompt; a mapping this prompt states ("Wherever ... name "A", use "B" instead.") is applied to it, as a model reads it. The
+ * call is dispatched to the server of that name among the servers the live session was handed, through its real entry
+ * (driveMcp), and reported as a use_tool tool_call + tool_call_update (completed with the server's answer, or failed). One JSON
+ * line per call goes to FAKE_ACP_TOOL_LOG. */
+const useToolFromHistory = async (sid: unknown, step: { tool: string; arguments?: object }, restored: string[] | null, current: string) => {
+  const reference = new RegExp(`use_tool with tool_name "([^"]+)__${step.tool}"`);
+  const fromHistory = (restored ?? []).map((text) => reference.exec(text)?.[1]).find(Boolean) ?? null;
+  const mapping = /Wherever (?:earlier|any) instructions(?: in this conversation)? name "([^"]+)", use "([^"]+)" instead\./.exec(current);
+  const server = fromHistory && mapping && fromHistory === mapping[1] ? mapping[2] : fromHistory;
+  const servers: McpEntry[] = JSON.parse(liveServers ?? "[]");
+  const entry = server ? servers.find((s) => s.name === server) : undefined;
+  const toolCallId = `use-tool-${randomUUID().slice(0, 8)}`;
+  const update = (value: object) => out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: value } });
+  update({ sessionUpdate: "tool_call", toolCallId, title: "use_tool", kind: "other", status: "in_progress", rawInput: { tool_name: `${server}__${step.tool}`, tool_input: step.arguments ?? {} } });
+  let row: Record<string, unknown>;
+  if (!entry) {
+    const reason = restored === null ? "no restored history" : !fromHistory ? `no ${step.tool} reference in the restored history` : `Unknown MCP server "${server}"`;
+    update({ sessionUpdate: "tool_call_update", toolCallId, status: "failed", rawOutput: reason });
+    row = { status: "failed", reason };
+  } else {
+    try {
+      const held = heldMcpCall.get(server!);
+      const output = held ? await held(step.tool, step.arguments ?? {}) : await driveMcp(entry, [{ name: step.tool, args: () => step.arguments ?? {} }]);
+      update({ sessionUpdate: "tool_call_update", toolCallId, status: "completed", rawOutput: output });
+      row = { status: "completed", output };
+    } catch (error) {
+      update({ sessionUpdate: "tool_call_update", toolCallId, status: "failed", rawOutput: String((error as Error)?.message ?? error) });
+      row = { status: "failed", reason: String((error as Error)?.message ?? error) };
+    }
+  }
+  if (process.env.FAKE_ACP_TOOL_LOG) appendFileSync(process.env.FAKE_ACP_TOOL_LOG, JSON.stringify({ sessionId: sid, restoredPrompts: restored?.length ?? null,
+    fromHistory, server, mounted: servers.map((s) => s.name), tool: step.tool, ...row }) + "\n");
+};
 let lateScheduled = false;
 function scheduleLateFrames(sessionId: unknown) {
   const ms = Number(process.env.FAKE_ACP_LATE_FRAMES_MS);
@@ -1427,6 +1714,8 @@ function scheduleLateFrames(sessionId: unknown) {
 // responder owns publication, using the same flushed-output observer as proxies.
 const c11Served = new Map<string, string[]>();
 const c11Dirty: Array<() => Promise<void>> = [];
+/** C09 row (c1): the held relayed connection of each mounted server (a real engine's tools/call goes over the one connection the relay took). */
+const c11Calls = new Map<string, (name: string, args: object) => Promise<any>>();
 async function c11List(server: any, spec: any) {
   const names = spec.catalogs[server.name];
   const env = Object.fromEntries(server.env.map((e: any) => [e.name, e.value]));
@@ -1461,6 +1750,7 @@ async function c11List(server: any, spec: any) {
       await new Promise<void>(resolve => whenFile(spec.catalogReadGate, resolve));
     }
     c11Served.set(server.name, [...new Set(served)]);
+    if (relayed) c11Calls.set(server.name, (name, args) => request("tools/call", { name, arguments: args }));
     appendFileSync(process.env.FAKE_C11_LOG!, JSON.stringify({ launchId, event: "catalog", server: server.name, marker, names: served }) + "\n");
     if (spec.dirtyAfterOutput) c11Dirty.push(async () => { await request("fixture/dirty"); if (!relayed) child.stdin.end(); });
   } finally { if (!spec.dirtyAfterOutput && !relayed) {
@@ -1536,6 +1826,13 @@ function handle(msg: any) {
       out({ jsonrpc: "2.0", method: "_fuigo/session_notification", params: { sessionId: "fake-acp-session", update: { sessionUpdate: "config_notice", message: "Folder trust is on. Reopen this session to use it." } } });
       dumpState.reopenNoticeSent = ((dumpState.reopenNoticeSent as number | undefined) ?? 0) + 1;
     }
+    // FAKE_ACP_RUN_PATH: the engine runs the call the client allowed, as a real engine would; only the fixture's stubs are reachable.
+    // No shell (Windows has no /bin/sh): node runs <FAKE_ACP_RUN_PATH>/<program>.mjs with the call's words; a program with no stub is not reachable.
+    if (process.env.FAKE_ACP_RUN_PATH && msg.id === 9001 && mode === "permission" && /^allow/.test(String(msg.result?.outcome?.optionId ?? ""))) {
+      const [program, ...args] = (String(permissionToolCall?.rawInput?.command ?? permissionCommand).match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((w) => w.replace(/^(["'])(.*)\1$/, "$2"));
+      const stub = join(process.env.FAKE_ACP_RUN_PATH, `${program}.mjs`);
+      if (program && existsSync(stub)) execFileSync(process.execPath, [stub, ...args], { stdio: "ignore", timeout: 5_000 });
+    }
     if (process.env.FAKE_ACP_DUMP && msg.id !== 9301) {
       dumpState.decision = msg.result ?? { error: msg.error };
       writeMainDump(process.env.FAKE_ACP_DUMP, JSON.stringify(dumpState, null, 2));
@@ -1598,6 +1895,8 @@ function handle(msg: any) {
         if (!path && !server.args?.some((arg: string) => /cli-mount-shim/.test(arg))) continue;
         const publish = () => c11List(server, spec).catch(error => { process.stderr.write(String(error)); process.exit(3); });
         if (spec.skipMarker === server.name) continue;
+        // C09 row (c2): while the unproven arm file names this server, the engine never brings it up (no listing, so no ready marker).
+        if (spec.unprovenArm && existsSync(spec.unprovenArm) && readFileSync(spec.unprovenArm, "utf8") === server.name) continue;
         if (spec.markerGate && server.name === spec.heldMount && !existsSync(spec.markerGate)) {
           writeFileSync(spec.markerGate + ".waiting", "");
           listings.push(new Promise<void>(resolve => whenFile(spec.markerGate, () => resolve(publish()))));
@@ -1606,6 +1905,20 @@ function handle(msg: any) {
       const sessionReady = () => result(msg.id, { sessionId: msg.params.sessionId ?? "c11-session" });
       // Early replies leave the driver's marker wait observable in this fixture.
       if (spec.awaitCatalogExit) void Promise.all(listings).then(sessionReady); else sessionReady();
+      return;
+    }
+    // relayCall (C09 rows (c1), (b)): while its arm exists, the first prompt first waits for the test's go file, then sends one tools/call over
+    // the first relayed connection it holds (the call's answer, if any, is logged), then the prompt runs.
+    if (msg.method === "session/prompt" && spec.relayCall && existsSync(spec.relayCall + ".arm")) {
+      unlinkSync(spec.relayCall + ".arm"); writeFileSync(spec.relayCall + ".waiting", "");
+      whenFile(spec.relayCall, () => {
+        // relayTarget (C09 row (b)): the call goes to that relayed server's named tool with those arguments instead.
+        const target = spec.relayTarget, [server, send] = target ? [target.server, c11Calls.get(target.server)] : [...c11Calls][0] ?? [];
+        const tool = target ? (c11Served.get(server)?.includes(target.tool) ? target.tool : undefined) : server ? c11Served.get(server)?.[0] : undefined;
+        appendFileSync(process.env.FAKE_C11_LOG!, JSON.stringify({ launchId, event: "relaycall", server, tool }) + "\n");
+        if (tool) void send?.(String(tool), target?.args ?? { query: "fixture" }).then(answer => appendFileSync(process.env.FAKE_C11_LOG!, JSON.stringify({ launchId, event: "relayanswer", answer: JSON.stringify(answer ?? null).slice(0, 200) }) + "\n"));
+        setTimeout(() => handle(msg), 1000);
+      });
       return;
     }
     if (msg.method === "session/prompt") {
@@ -1623,15 +1936,19 @@ function handle(msg: any) {
       // The fixture models a provider limit change after the first completed
       // turn; a new native process must observe the same lower provider limit.
       const completedTurn = spec.limitAfterPrompt && readFileSync(process.env.FAKE_C11_LOG!, "utf8").includes('"event":"completed"');
-      const limit = completedTurn ? spec.limitAfterPrompt : spec.limit;
+      // limitFile (q1025 W-CLOSE): a test raises the provider limit for later prompts by writing it here
+      const limit = spec.limitFile && existsSync(spec.limitFile) ? Number(readFileSync(spec.limitFile, "utf8")) : completedTurn ? spec.limitAfterPrompt : spec.limit;
       log({ event: "prompt", count, visible, prompt: msg.params.prompt });
-      if (spec.output) out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params.sessionId, ...(spec.replay ? { _meta: { isReplay: true } } : {}), update: spec.output } });
+      // output: one update, or a list sent in order (C13 W5g: part of an answer, then a tool card)
+      for (const update of spec.output ? [spec.output].flat() : []) out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params.sessionId, ...(spec.replay ? { _meta: { isReplay: true } } : {}), update } });
       const finish = () => {
       if (count > limit || spec.forceReject) out({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: "Internal error", data: { errorName: "APIError", message: `tools: array too long. Expected an array with maximum length ${limit}, but got ${count}.` } } });
-      else { log({ event: "completed" }); out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Fixture complete" } } } }); result(msg.id, { stopReason: "end_turn" }); }
+      // quietFile (C13 W5d): while it exists the turn ends with its output only, no answer text
+      else { log({ event: "completed" }); if (!(spec.quietFile && existsSync(spec.quietFile))) out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Fixture complete" } } } }); result(msg.id, { stopReason: "end_turn" }); }
       };
       if (spec.dirtyAfterOutput) void Promise.all(c11Dirty.map(change => change())).then(finish);
-      else if (spec.promptGate && readFileSync(process.env.FAKE_C11_LOG!, "utf8").split('"event":"prompt"').length > 2 && !existsSync(spec.promptGate)) {
+      // promptGateFirst (C13 W5c): the first prompt is held too (the turn shows its output, then waits, so the app can die mid-answer)
+      else if (spec.promptGate && (spec.promptGateFirst || readFileSync(process.env.FAKE_C11_LOG!, "utf8").split('"event":"prompt"').length > 2) && !existsSync(spec.promptGate)) {
         writeFileSync(spec.promptGate + ".waiting", ""); whenFile(spec.promptGate, finish);
       } else finish();
       return;
@@ -1656,22 +1973,30 @@ function handle(msg: any) {
         writeMainDump(process.env.FAKE_ACP_DUMP, JSON.stringify(dumpState, null, 2));
       }
       const initDelay = Number(process.env.FAKE_ACP_INIT_DELAY_MS) || 0;
-      const answer = () => result(msg.id, { protocolVersion: 1, authMethods, ...(process.env.FAKE_ACP_AGENT_VERSION ? { agentInfo: { name: "fixture", version: process.env.FAKE_ACP_AGENT_VERSION } } : {}), ...(mode.startsWith("fuigo-retry:disc-") || process.env.FAKE_ACP_RETRY_DISCARD === "1" ? { agentCapabilities: { _meta: { "fuigo/capabilities": { retryDiscard: { version: 1 } } } } } : {}), ...(process.env.FAKE_ACP_PROMPT_SCOPE === "1" ? { agentCapabilities: { _meta: { "fuigo/promptScope": 1 } } } : {}), _meta: { modelState: { currentModelId: "fake-acp-model" } } });
+      const answer = () => result(msg.id, { protocolVersion: 1, authMethods, ...(process.env.FAKE_ACP_AGENT_VERSION ? { agentInfo: { name: "fixture", version: process.env.FAKE_ACP_AGENT_VERSION } } : {}), ...(mode.startsWith("fuigo-retry:disc-") || process.env.FAKE_ACP_RETRY_DISCARD === "1" ? { agentCapabilities: { _meta: { "fuigo/capabilities": { retryDiscard: { version: 1 } } } } } : {}), ...(process.env.FAKE_ACP_PROMPT_SCOPE === "1" ? { agentCapabilities: { _meta: { "fuigo/promptScope": 1 } } } : {}), ...(initCapture ? { agentCapabilities: initCapture.agentCapabilities } : {}), _meta: { modelState: { currentModelId: "fake-acp-model" }, ...fakeAgentVersion() } });
       if (initDelay > 0) setTimeout(answer, initDelay); else answer();
       break;
     }
     case "authenticate":
       // Recorded next to FAKE_ACP_DUMP so a test can see which method was picked.
       if (process.env.FAKE_ACP_DUMP) writeFileSync(`${process.env.FAKE_ACP_DUMP}.auth.json`, JSON.stringify({ methodId: msg.params?.methodId ?? null }));
+      // FAKE_ACP_AUTH_REJECT=1: the sign-in the engine offered is refused (an expired login).
+      if (process.env.FAKE_ACP_AUTH_REJECT === "1") { out({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "Authentication required" } }); break; }
       result(msg.id, {});
       break;
     case "session/new": {
+      busyFixtureSession = "new";
       // N5: persistent engine-home witness, enabled only by this isolated fixture.
       if (process.env.FAKE_ACP_HOME_SESSION === "1" && process.env.FUIGO_HOME) {
         mkdirSync(join(process.env.FUIGO_HOME, "sessions"), { recursive: true });
         writeFileSync(join(process.env.FUIGO_HOME, "sessions", "fake-session"), "Full access history");
       }
-      if (process.env.FAKE_ACP_NEW_ERROR) {
+      const newErrorOnce = process.env.FAKE_ACP_NEW_ERROR_ONCE;
+      if (process.env.FAKE_ACP_NEW_ERROR && (!newErrorOnce || existsSync(newErrorOnce))) {
+        if (newErrorOnce) {
+          unlinkSync(newErrorOnce);
+          trustLog({ event: "session-new-refused" });
+        }
         out({ jsonrpc: "2.0", id: msg.id, error: JSON.parse(process.env.FAKE_ACP_NEW_ERROR) });
         break;
       }
@@ -1716,8 +2041,11 @@ function handle(msg: any) {
       }
       const opts = configOptions();
       const mdls = sessionModels();
-      const newSessionId = process.env.FAKE_ACP_UNIQUE_SESSIONS ? `fake-acp-session-${launchId}-${++sessionSeq}` : "fake-acp-session";
+      const pinnedSessionId = process.env.FAKE_ACP_PINNED_SESSIONS === "1" && typeof msg.params?._meta?.sessionId === "string" ? msg.params._meta.sessionId : null;
+      const newSessionId = pinnedSessionId ?? (process.env.FAKE_ACP_UNIQUE_SESSIONS ? `fake-acp-session-${launchId}-${++sessionSeq}` : "fake-acp-session");
       liveSession = newSessionId;
+      restoredHistory = null;
+      if (historyFile(newSessionId)) writeFileSync(historyFile(newSessionId)!, "[]");
       liveServers = JSON.stringify(servers);
       startMcpChild(servers);
       preFrames(newSessionId, agentsMcp?.name);
@@ -1760,12 +2088,31 @@ function handle(msg: any) {
       break;
     }
     case "session/load": {
+      // FAKE_ACP_LOAD_HOLD_FILE (H261 D5 W7b): once `<file>.armed` exists, the next session/load of the session this process already
+      // holds (a kept process re-opening it) is held (logged "load-held") until <file> exists, then answers an error, so the host replaces
+      // this process inside the same turn. A fresh process's load is never held. One-shot: the armed file is removed.
+      const loadHold = process.env.FAKE_ACP_LOAD_HOLD_FILE;
+      if (loadHold && liveSession !== null && msg.params?.sessionId === liveSession && existsSync(`${loadHold}.armed`)) {
+        unlinkSync(`${loadHold}.armed`);
+        trustLog({ event: "load-held" });
+        const id = msg.id;
+        const poll = setInterval(() => { if (!existsSync(loadHold)) return; clearInterval(poll); out({ jsonrpc: "2.0", id, error: { code: -32603, message: "load failed" } }); }, 50);
+        break;
+      }
+      busyFixtureSession = "load";
       if (process.env.FAKE_ACP_HOME_SESSION === "1" && (!process.env.FUIGO_HOME || !existsSync(join(process.env.FUIGO_HOME, "sessions", "fake-session")))) {
         out({ jsonrpc: "2.0", id: msg.id, error: { code: -32001, message: "session history missing from engine home" } });
         break;
       }
       const loadPolicy = sessionPolicy(msg);
       if (loadPolicy === true) break;
+      if (process.env.FAKE_ACP_SESSION_HISTORY_DIR) {
+        restoredHistory = readHistory(msg.params?.sessionId);
+        if (restoredHistory === null) {
+          out({ jsonrpc: "2.0", id: msg.id, error: { code: -32002, message: "session not found" } });
+          break;
+        }
+      }
       const resident = liveSession !== null && msg.params?.sessionId === liveSession;
       if (resident && process.env.FAKE_ACP_REJECT_LIVE_LOAD) {
         out({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: "session is already loaded" } });
@@ -1783,6 +2130,24 @@ function handle(msg: any) {
         memoryMcp = memoryServerOf(servers);
         if (process.env.FAKE_ACP_DUMP) writeFileSync(`${process.env.FAKE_ACP_DUMP}.mcp.json`, JSON.stringify(dumpedServers(servers), null, 2));
         if (serversChanged) startMcpChild(servers);
+      }
+      // FAKE_ACP_LOAD_ERROR_LATE_CALL="<server name part>:<tool>" (resident load only): the engine connects the servers this load
+      // handed, answers the load error once that server listed, then sends that tool a call stamped with its first prompt's id over
+      // the held connection (that prompt's background work, still running when the host rejected the engine). No tool: no call. One FAKE_ACP_TOOL_LOG line {prompt: 0, kind: "late"} if answered.
+      const lateCall = process.env.FAKE_ACP_LOAD_ERROR_LATE_CALL;
+      if (process.env.FAKE_ACP_LOAD_ERROR && lateCall && resident && Array.isArray(msg.params?.mcpServers)) {
+        const [part, tool] = lateCall.split(":");
+        let sent = false;
+        connectMcpServers(msg.params.mcpServers, undefined, (name) => {
+          if (sent || !String(name).includes(part!)) return;
+          sent = true;
+          out({ jsonrpc: "2.0", id: msg.id, error: JSON.parse(process.env.FAKE_ACP_LOAD_ERROR!) });
+          if (!tool) return;
+          const held = [...heldMcpCall].find(([name]) => name.includes(part!))?.[1];
+          void (held ? held(tool!, { late: true }, { promptId: a7Prompts[0], originPromptId: a7Prompts[0] }) : Promise.reject(new Error("no held connection"))).then((text) => ({ ok: true, text }), (error) => ({ ok: false, text: String(error?.message ?? error) }))
+            .then((row) => { if (process.env.FAKE_ACP_TOOL_LOG) appendFileSync(process.env.FAKE_ACP_TOOL_LOG, JSON.stringify({ prompt: 0, kind: "late", held: !!held, ...row }) + "\n"); });
+        });
+        break;
       }
       if (process.env.FAKE_ACP_LOAD_ERROR) {
         out({ jsonrpc: "2.0", id: msg.id, error: JSON.parse(process.env.FAKE_ACP_LOAD_ERROR) });
@@ -1825,7 +2190,7 @@ function handle(msg: any) {
           const id = msg.id;
           whenFile(process.env.FAKE_ACP_SET_MODEL_GATE, () => process.env.FAKE_ACP_SET_MODEL_GATE_ANSWER === "refuse"
             ? out({ jsonrpc: "2.0", id, error: { code: -32602, message: "Invalid params" } })
-            : result(id, {}));
+            : result(id, setModelAnswer(String(msg.params?.modelId))));
           break;
         }
         const delayMs = Number(process.env.FAKE_ACP_SET_MODEL_DELAY_MS) || 0;
@@ -1860,7 +2225,9 @@ function handle(msg: any) {
       if (process.env.FAKE_ACP_DUMP) {
         writeFileSync(`${process.env.FAKE_ACP_DUMP}.config.json`, JSON.stringify(configCalls, null, 2));
       }
-      result(msg.id, {});
+      if (msg.method === "session/set_model" && process.env.FAKE_ACP_PROMPT_SCOPE === "1" && models.includes(msg.params.modelId)) { currentModel = msg.params.modelId; pscopeEcho(msg.params.sessionId); }
+      // Fuigo 1.0.51 answers a set_model with the model it set (MAIN-RULING H99 SAFE SEQUENCE (4) prompts only on that answer)
+      result(msg.id, msg.method === "session/set_model" ? setModelAnswer(msg.params.modelId) : {});
       break;
     }
     case "session/set_config_option": {
@@ -1879,6 +2246,11 @@ function handle(msg: any) {
         result(msg.id, { configOptions: configOptions() });
         break;
       }
+      if (process.env.FAKE_ACP_THINKING_SETTABLE === "1" && process.env.FAKE_ACP_VARIANT_WITHOUT_DEFAULT === "1" && configId === "thinking" && (value === "low" || value === "high")) {
+        currentThinking = value;
+        result(msg.id, { configOptions: configOptions() });
+        break;
+      }
       if (configId !== "model" || !models.includes(value)) {
         out({
           jsonrpc: "2.0",
@@ -1891,10 +2263,85 @@ function handle(msg: any) {
       // in the protocol forbids it, and it is the shape core.ts's confirmation
       // guard exists for — an error is loud, this is silent.
       if (!process.env.FAKE_ACP_MODEL_STICKS) currentModel = value;
+      pscopeEcho(msg.params?.sessionId);
       result(msg.id, { configOptions: configOptions() });
       break;
     }
     case "session/prompt": {
+      if (process.env.FAKE_ACP_BUSY_SCRIPT) {
+        const { target, log, refusal, repeat, notice, holdSecond, successUsage } = JSON.parse(readFileSync(process.env.FAKE_ACP_BUSY_SCRIPT, "utf8"));
+        const ordinal = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").length + 1 : 1;
+        const prompt = msg.params?.prompt ?? [];
+        appendFileSync(log, JSON.stringify({ target: process.env.FAKE_ACP_BUSY_TARGET ?? target, ordinal, at: Date.now(), session: busyFixtureSession,
+          host: process.env.FUIGO_API_BASE_URL ?? null,
+          sameText: prompt.some((part: { text?: string }) => part.text?.includes("Please answer this fixture.")),
+          text: prompt.map((part: { text?: string }) => part.text ?? "").join("\n"),
+          mounts: [...heldMcpTicket.keys()].map(name => name.replace(/^murage-memory-.+$/, "murage-memory")).sort() }) + "\n");
+        if (holdSecond && ordinal === 2) break;
+        if (ordinal === 1 || repeat) {
+          if (notice) out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params?.sessionId,
+            update: { ...notice, sessionUpdate: "retry_state" } } });
+          if (refusal.rpcError) out({ jsonrpc: "2.0", id: msg.id, error: refusal.rpcError });
+          else result(msg.id, refusal);
+        } else {
+          out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params?.sessionId,
+            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "The fixture answer." } } } });
+          result(msg.id, { stopReason: "end_turn", ...(successUsage ? { usage: successUsage } : {}) });
+        }
+        break;
+      }
+      // FAKE_ACP_PROMPT_SERVERS_LOG: the servers this engine holds when a prompt arrives (names, and the relay ticket each one's
+      // connection carries), one line per prompt
+      if (process.env.FAKE_ACP_PROMPT_SERVERS_LOG && !msg.__a7Done) appendFileSync(process.env.FAKE_ACP_PROMPT_SERVERS_LOG,
+        JSON.stringify({ names: [...heldMcpTicket.keys()].sort(), tickets: [...heldMcpTicket.values()] }) + "\n");
+      // FAKE_ACP_PSCOPE_MCP_CALL="<server name part>:<tool>" (with FAKE_ACP_PROMPT_SCOPE): before it answers, each prompt calls that
+      // tool over the held connection with its own origin in params._meta, as Fuigo A7 stamps every tools/call (fuigo-mcp servers.rs
+      // stamp_prompt_scope). FAKE_ACP_PSCOPE_STALE_CALL=1 adds, from the second prompt, a call stamped with prompt one's id (its
+      // background work) and one with no _meta; FAKE_ACP_PSCOPE_BATCH_CALL=1 sends those two each as a one-call JSON-RPC batch
+      // (MCP 2025-03-26 allows batches). One FAKE_ACP_TOOL_LOG line per call: {prompt, kind, held, ok, text}.
+      const a7 = process.env.FAKE_ACP_PSCOPE_MCP_CALL;
+      if (a7 && process.env.FAKE_ACP_PROMPT_SCOPE === "1" && !msg.__a7Done) {
+        const [part, tool] = a7.split(":");
+        const own = typeof msg.params?._meta?.promptId === "string" ? msg.params._meta.promptId : null;
+        a7Prompts.push(own);
+        const first = a7Prompts[0], n = a7Prompts.length;
+        const held = [...heldMcpCall].find(([name]) => name.includes(part))?.[1];
+        const calls: Array<{ kind: string; meta?: object; batch?: boolean }> = [{ kind: "current", meta: { promptId: own, originPromptId: own } },
+          ...(process.env.FAKE_ACP_PSCOPE_ORIGINS ? [
+            { kind: "nested", meta: { promptId: "nested", originPromptId: own } },
+            { kind: "missing", meta: { promptId: own } },
+            { kind: "null", meta: { promptId: own, originPromptId: null } },
+            { kind: "foreign", meta: { promptId: own, originPromptId: "other" } },
+            { kind: "bare" },
+          ] : []),
+          ...(process.env.FAKE_ACP_PSCOPE_STALE_CALL === "1" && n >= 2 ? [{ kind: "stale", meta: { promptId: first, originPromptId: first } }, { kind: "bare" }] : []),
+          ...(process.env.FAKE_ACP_PSCOPE_BATCH_CALL === "1" && n >= 2 ? [{ kind: "stale-batch", meta: { promptId: first, originPromptId: first }, batch: true }, { kind: "bare-batch", batch: true }] : [])];
+        void (async () => {
+          for (const call of calls) {
+            let row: { ok: boolean; text: string };
+            try { row = { ok: true, text: held ? await held(tool, {}, call.meta, call.batch) : "no held connection" }; }
+            catch (error) { row = { ok: false, text: String((error as Error)?.message ?? error) }; }
+            if (process.env.FAKE_ACP_TOOL_LOG) appendFileSync(process.env.FAKE_ACP_TOOL_LOG, JSON.stringify({ prompt: n, kind: call.kind, held: !!held, ...row }) + "\n");
+          }
+          msg.__a7Done = true;
+          handle(msg);
+          // FAKE_ACP_IDLE_CALL="<server name part>:<tool>": FAKE_ACP_IDLE_CALL_MS (default 300) after this prompt was answered (the
+          // turn is over and the engine idle), that prompt's background work calls that tool over the held connection, stamped with
+          // the prompt's own id. FAKE_ACP_TOOL_LOG lines {prompt, kind: "idle-sent", held} as it is written and, if it is answered,
+          // {prompt, kind: "idle", held, ok, text}.
+          const idle = process.env.FAKE_ACP_IDLE_CALL;
+          if (idle) setTimeout(() => {
+            const [idlePart, idleTool] = idle.split(":");
+            const idleHeld = [...heldMcpCall].find(([name]) => name.includes(idlePart!))?.[1];
+            // written before the call goes out, so a call nobody answers is still on record
+            if (process.env.FAKE_ACP_TOOL_LOG) appendFileSync(process.env.FAKE_ACP_TOOL_LOG, JSON.stringify({ prompt: n, kind: "idle-sent", held: !!idleHeld, ok: false, text: "" }) + "\n");
+            void (idleHeld ? idleHeld(idleTool!, { idle: true }, { promptId: own, originPromptId: own }) : Promise.reject(new Error("no held connection")))
+              .then((text) => ({ ok: true, text }), (error) => ({ ok: false, text: String(error?.message ?? error) }))
+              .then((row) => { if (process.env.FAKE_ACP_TOOL_LOG) appendFileSync(process.env.FAKE_ACP_TOOL_LOG, JSON.stringify({ prompt: n, kind: "idle", held: !!idleHeld, ...row }) + "\n"); });
+          }, Number(process.env.FAKE_ACP_IDLE_CALL_MS) || 300);
+        })();
+        break;
+      }
       if (process.env.FAKE_ACP_PROMPT_SCOPE === "1" && pscopeSplitTail !== null) {
         // FAKE_ACP_PSCOPE_SPLIT: the held frame's middle (no newline) in one read, then its end, its newline and one frame
         // of THIS prompt in a later read; the prompt itself is answered after that
@@ -1958,6 +2405,12 @@ function handle(msg: any) {
         });
         return;
       }
+      if (mode === "opencode-quiet-progress") {
+        // OPENCODE-QUIET-1023 W2(b): one owned record, then a reply chunk before 60 s, then silence.
+        process.stderr.write(`timestamp=2026-11-06T14:22:31.873Z level=ERROR run=fixture message="stream error" providerID=fixture modelID=mock session.id=${msg.params?.sessionId} small=false agent=build mode=primary error.error="AI_APICallError: Local fixture rate limit"\n`);
+        setTimeout(() => out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params?.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "partial" } } } }), 1000);
+        return;
+      }
       if (mode === "opencode-quiet") {
         // Captured 1.19.5 grammar; the only substitution is this ACP session id.
         process.stderr.write(`timestamp=2026-11-06T14:22:31.873Z level=ERROR run=fixture message="stream error" providerID=fixture modelID=mock session.id=${msg.params?.sessionId} small=false agent=build mode=primary error.error="AI_APICallError: Local fixture rate limit"\n`);
@@ -1966,6 +2419,32 @@ function handle(msg: any) {
       trustLog({ event: "prompt" });
       folderTrustedAtPrompt = folderTrustedAtBuild || trustProcessOnly.has(trustWorkspace());
       mcpTimeline("prompt");
+      const yesterdayTopic = yesterdaySearchAt ? yesterdayTopicOf(promptTextOf(msg)) : undefined;
+      if (yesterdayTopic) {
+        void (async () => {
+          const server = memoryMcp?.name, tools = server ? listedMcpTools.get(server) : undefined;
+          const call = server ? heldMcpCall.get(server) : undefined;
+          if (!server || !tools || !call) throw Error("missing memory session");
+          const sessionId = msg.params.sessionId;
+          const update = (value: object) => out({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: value } });
+          const input = yesterdaySearchInput(tools, yesterdayTopic, yesterdaySearchAt);
+          const toolCallId = "yesterday-search";
+          const toolCall = { toolCallId, title: "use_tool", kind: "other", rawInput: { variant: "UseTool", tool_name: `${server}__thread_search`, tool_input: input },
+            _meta: { "fuigo/tool": { version: 1, namespace: "fuigo_build", name: "use_tool", kind: "use_tool", read_only: false } } };
+          const answer = await new Promise(resolve => {
+            proposalAsks.set(9760, resolve);
+            out({ jsonrpc: "2.0", id: 9760, method: "session/request_permission", params: { sessionId, toolCall,
+              options: [{ optionId: "once", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }] } });
+          }) as { outcome?: { optionId?: string } } | undefined;
+          if (answer?.outcome?.optionId !== "once") throw Error("thread_search was refused");
+          update({ sessionUpdate: "tool_call", status: "in_progress", ...toolCall });
+          const text = await call("thread_search", input);
+          update({ sessionUpdate: "tool_call_update", toolCallId, status: "completed", rawOutput: text });
+          update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: yesterdayAnswer(text) } });
+          result(msg.id, { stopReason: "end_turn" });
+        })().catch(error => out({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: String(error) } }));
+        return;
+      }
       if (mode === "fuigo-script") {
         if (process.env.FAKE_ACP_PROMPT_DUMP) writeFileSync(process.env.FAKE_ACP_PROMPT_DUMP, JSON.stringify(msg.params?.prompt ?? null));
         runFuigoScript(msg);
@@ -1984,6 +2463,23 @@ function handle(msg: any) {
       // FAKE_CUSTOM_TOOL_SERVER (fake-custom-tool.ts): call the first tool of
       // that owner server, started from the session's mcpServers entry.
       const customPrompt = (Array.isArray(msg.params?.prompt) ? msg.params.prompt : []).map((part: { text?: unknown }) => String(part?.text ?? "")).join("\n");
+      if (mode === "room-history") {
+        const sid = msg.params.sessionId;
+        const current = promptTextOf(msg);
+        const restored = readHistory(sid) ?? [];
+        const history = [...restored, current];
+        const rounds = [...current.matchAll(/^\w+: OWNER_(\w+)_(\d+)(?: .*)?$/gm)];
+        const [request, room, round] = rounds.at(-1) ?? [];
+        const reply = request
+          ? `REPLY_${room}_${round}_${process.env.FAKE_ROOM_MEMBER}${request.endsWith("What color did I name first?") && history.some(text => text.includes(`OWNER_${room}_1 The color is amber.`)) ? "_RECALLED_AMBER" : ""}`
+          : "NO_ROOM_REQUEST";
+        appendFileSync(process.env.FAKE_ROOM_TRACE!, JSON.stringify({ sid, restored: restored.length, history }) + "\n");
+        recordHistory(sid, current);
+        recordHistory(sid, reply);
+        out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: reply } } } });
+        result(msg.id, { stopReason: "end_turn" });
+        break;
+      }
       const browserReplay = customPrompt.includes("__fixture_browser_read__:");
       const webReplay = /__fixture_(?:web|browser)_read__:(http:\/\/127\.0\.0\.1:\d+\/sales)/.exec(customPrompt);
       if (webReplay) {
@@ -2332,10 +2828,46 @@ function handle(msg: any) {
         } } });
         return;
       }
+      if (mode.startsWith("error-data-extra:")) {
+        const [, status, error_kind, shape] = mode.split(":");
+        const data = { http_status: Number(status), error_kind, message: "fixture provider rejected the request" };
+        out({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: "Internal error", data: shape === "extended" ? {
+          ...data,
+          response_headers: { "x-flux-hold-reason": "monthly_cap" },
+          body: { provider_specific_fields: { code: "monthly_cap", resets_at: "2027-01-01T00:00:00Z" } },
+        } : data } });
+        return;
+      }
       if (mode.startsWith("flux-refusal:")) {
         const [, code, shape] = mode.split(":");
         const body = shape === "flat" ? { error: code } : { error: { code } };
         out({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: "Internal error", data: { http_status: 402, body } } });
+        return;
+      }
+      if (mode.startsWith("flux-bare:")) {
+        // H95: Flux refused with a bare 401/403 and no reason (an upstream provider refused; the key was good), as the router passes
+        // it on. ":unfunded" names cloud_home_unfunded instead. Held back like flux-hold so the test can switch the home role on.
+        const [, status, unfunded] = mode.split(":");
+        setTimeout(() => out({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: "Internal error", data: {
+          http_status: Number(status), message: `${status} from https://fluxrouter.ai/api/v1/chat/completions`,
+          ...(unfunded ? { body: { error: { code: "cloud_home_unfunded" } } } : {}),
+        } } }), 700);
+        return;
+      }
+      if (mode === "flux-budget-hold") {
+        // q1026-fluxbudget (MAIN-RULING r183): Flux's key_budget_reached 402 carries X-Flux-Hold-Reason too. The recorded chat body, with
+        // the response headers a later Fuigo adds to error.data. Held back like flux-budget so a test can switch the home role on.
+        setTimeout(() => out({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: "Internal error", data: {
+          http_status: 402,
+          message: "API error (status 402 Payment Required): None: key_budget_reached",
+          response_headers: { "x-flux-hold-reason": "key_budget_reached" },
+          body: { error: { message: "key_budget_reached", type: "None", param: "None", code: "402", provider_specific_fields: {
+            error: "key_budget_reached", limit: "monthly_spend", key_id: "KEYHASH_REDACTED", key_name: "fixture-key", key_monthly_budget_usd: 5.0,
+            spent_usd_this_month: 5.0123, resets_at: "2030-03-05T00:00:00Z",
+            message: "The key fixture-key has reached its $5.00 monthly budget. Raise the budget on this key or use a different key.",
+            manage_url: "https://fluxrouter.ai/home/keys",
+          } } },
+        } } }), 700);
         return;
       }
       if (mode === "flux-budget" || mode === "flux-hold") {
@@ -2365,6 +2897,8 @@ function handle(msg: any) {
         const kind = mode.slice("gated-result:".length);
         setInterval(() => {}, 1_000);
         whenFile(process.env.FAKE_ACP_PROMPT_GATE!, () => {
+          // FAKE_ACP_GATED_TOOL=1: the released turn shows output (a running tool) before it answers
+          if (process.env.FAKE_ACP_GATED_TOOL === "1") out({ jsonrpc: "2.0", method: "session/update", params: { update: { toolCallId: "tc-gated", sessionUpdate: "tool_call", title: "sleep", rawInput: { command: "sleep 45" } } } });
           if (kind === "error") { out({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "The prompt failed" } }); return; }
           // one valid frame over the limit and no result: the driver's overflow handler ends the turn
           if (kind === "overflow") { out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: fixtureOversizeText() } } } }); return; }
@@ -2424,7 +2958,21 @@ function handle(msg: any) {
         recordMethod("session/prompt.result");
         if (process.env.FAKE_ACP_PROMPT_SCOPE === "1") {
           const bg = process.env.FAKE_ACP_PSCOPE_BACKGROUND;
-          out({ jsonrpc: "2.0", method: "_fuigo/session_notification", params: { sessionId: msg.params?.sessionId, update: { sessionUpdate: "turn_completed", prompt_id: pscopeCurrent, stop_reason: "end_turn", ...(bg === "absent" ? {} : { background: Number(bg ?? 0) }) } } });
+          // the real Fuigo 1.0.50/1.0.51 shape: `background` in _meta, then its own idle notifications with promptId null (n4:23776)
+          out({ jsonrpc: "2.0", method: "_fuigo/session_notification", params: { sessionId: msg.params?.sessionId, update: { sessionUpdate: "turn_completed", prompt_id: pscopeCurrent, stop_reason: "end_turn" }, _meta: { promptId: pscopeCurrent, originPromptId: pscopeCurrent, ...(bg === "absent" ? {} : { background: Number(bg ?? 0) }) } } });
+          const idle = { promptId: null, originPromptId: null };
+          const sessionId = msg.params?.sessionId, late = Number(process.env.FAKE_ACP_PSCOPE_IDLE_LATE_MS) || 0;
+          const idleFrames = () => {
+            out({ jsonrpc: "2.0", method: "_fuigo/session_notification", params: { sessionId, update: { sessionUpdate: "hooks_changed" }, _meta: idle } });
+            out({ jsonrpc: "2.0", method: "_fuigo/sessions/changed", params: { upserted: [], removed: [], _meta: idle } });
+            out({ jsonrpc: "2.0", method: "_fuigo/queue/changed", params: { sessionId, entries: [], _meta: idle } });
+            for (const echo of heldEchoes.splice(0)) out(echo);
+            if (process.env.FAKE_ACP_PSCOPE_IDLE_EXTRA && !process.env.FAKE_ACP_PSCOPE_EXTRA_LATE_MS) pscopeExtraFrames();
+          };
+          if (late) setTimeout(idleFrames, late); else idleFrames();
+          // FAKE_ACP_PSCOPE_EXTRA_LATE_MS: the extra frame alone arrives N ms after turn_completed (after the park), the rest inline
+          const extraLate = Number(process.env.FAKE_ACP_PSCOPE_EXTRA_LATE_MS) || 0;
+          if (extraLate && process.env.FAKE_ACP_PSCOPE_IDLE_EXTRA) setTimeout(pscopeExtraFrames, extraLate);
         }
         setImmediate(runStrandedInterjection);
         scheduleLateFrames(msg.params?.sessionId);
@@ -2443,6 +2991,12 @@ function handle(msg: any) {
           // the result root with an empty _meta, instead of usage under _meta.
           process.env.FAKE_ACP_USAGE_ROOT === "fuigo"
             ? { stopReason: "end_turn", _meta: { inputTokens: 1, outputTokens: 2, usage: { inputTokens: 100, outputTokens: 50, cachedReadTokens: 30, costUsdTicks: 2500000000 } } }
+            // Fuigo 1.0.47+ after a retried call with no whole-prompt usage: last attempt unprefixed, every resend in billed*
+            : process.env.FAKE_ACP_USAGE_ROOT === "fuigo-billed"
+            ? { stopReason: "end_turn", _meta: { totalTokens: 12, inputTokens: 10, outputTokens: 2, billedTotalTokens: 36, billedInputTokens: 30, billedOutputTokens: 6 } }
+            // "fuigo-billed-part": only billedOutputTokens beside the unprefixed counts (the input side was never resent)
+            : process.env.FAKE_ACP_USAGE_ROOT === "fuigo-billed-part"
+            ? { stopReason: "end_turn", _meta: { totalTokens: 12, inputTokens: 10, outputTokens: 2, billedOutputTokens: 6 } }
             // opencode 1.18.25 (upstream #1993): inputTokens is only the
             // uncached share, cache reads sit beside it, totalTokens is the sum.
             : process.env.FAKE_ACP_USAGE_ROOT === "cache-beside"
@@ -2538,9 +3092,32 @@ function handle(msg: any) {
         }
         // the reply says what the session was built with, the way a real
         // turn's answer would (or would not) carry an AGENTS.md instruction
+        // __fixture_ft_home__ (needs FAKE_ACP_DUMP): what this engine's home holds, as the engine reads it (FUIGO_HOME, else ~/.fuigo).
+        // __fixture_ft_session__: save a session in that home first, the way a real turn leaves its history there.
+        const ownHome = process.env.FUIGO_HOME || join(process.env.HOME ?? "", ".fuigo");
+        const readOr = (file: string) => { try { return readFileSync(join(ownHome, file), "utf8"); } catch { return null; } };
+        if (fixtureRequested(promptText, "__fixture_ft_session__")) {
+          mkdirSync(join(ownHome, "sessions"), { recursive: true });
+          writeFileSync(join(ownHome, "sessions", "ft-session"), "history before the Forget");
+        }
+        if (fixtureRequested(promptText, "__fixture_ft_home__") && process.env.FAKE_ACP_DUMP) {
+          writeFileSync(`${process.env.FAKE_ACP_DUMP}.home`, JSON.stringify({ home: ownHome, trustFile: existsSync(join(ownHome, "trusted_folders.toml")),
+            config: readOr("config.toml"), session: readOr(join("sessions", "ft-session")), authPath: process.env.FUIGO_AUTH_PATH ?? null }));
+        }
+        // __fixture_ft_hold__ (needs FAKE_ACP_DUMP): the turn writes `<dump>.held` and stays open until `<dump>.release` exists
+        const held = fixtureRequested(promptText, "__fixture_ft_hold__") && process.env.FAKE_ACP_DUMP ? process.env.FAKE_ACP_DUMP : "";
         const reply = () => {
-          out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: `agents: ${agentsMdForReply()}` } } } });
-          complete();
+          const send = () => {
+            out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: `agents: ${agentsMdForReply()}` } } } });
+            complete();
+          };
+          if (!held || existsSync(`${held}.release`)) return send();
+          writeFileSync(`${held}.held`, String(process.pid));
+          const poll = setInterval(() => {
+            if (!existsSync(`${held}.release`)) return;
+            clearInterval(poll);
+            send();
+          }, 50);
         };
         const thenCommand = process.env.FAKE_ACP_TRUST_THEN_COMMAND;
         const answer = !thenCommand ? reply : () => {
@@ -2564,6 +3141,13 @@ function handle(msg: any) {
           // FAKE_ACP_TRUST_HOLD_MS: the turn keeps running this long after the reply
           const hold = Number(process.env.FAKE_ACP_TRUST_HOLD_MS ?? 0);
           onPermissionAnswered = hold > 0 ? () => { setTimeout(answer, hold); } : answer;
+          return;
+        }
+        // FAKE_ACP_TRUST_GATE_FILE: a prompt carrying `__fixture_trust_gate__` is held open (logged "held") until that file exists
+        const trustGate = process.env.FAKE_ACP_TRUST_GATE_FILE;
+        if (trustGate && promptText.includes("__fixture_trust_gate__") && !existsSync(trustGate)) {
+          trustLog({ event: "held" });
+          const poll = setInterval(() => { if (!existsSync(trustGate)) return; clearInterval(poll); answer(); }, 50);
           return;
         }
         answer();
@@ -2807,16 +3391,14 @@ function handle(msg: any) {
         return;
       }
       if ((mode === "ask-peer" || mode === "create-peer") && agentsMcp
-        && (Number(agentsMcp.env?.find(entry => entry.name === "MURAGE_TURN_DEPTH")?.value ?? "0") > 0
-          || /^\[(?:Message from|Delegated by) @/m.test(promptText))) {
+        && /^\[(?:Message from|Delegated by) @/m.test(promptText)) {
         // A nested helper answers its assignment, while proving that the
         // actual injected MCP server still supplies its scoped directory.
         // The native relay withholds private depth metadata. Script the peer
         // response from its visible assignment; comms tests independently
         // observe the real server-side depth and its absence on the wire.
-        const depth = agentsMcp.env?.find(entry => entry.name === "MURAGE_TURN_DEPTH")?.value ?? "1";
         void driveMcp(agentsMcp, [{ name: "list_bots", args: () => ({}) }]).then(list => {
-          out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: `hello from fake acp; agents tools available at depth ${depth}\n${list}` } } } });
+          out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: `hello from fake acp; agents tools available\n${list}` } } } });
           complete();
         }).catch(error => { out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: `peer error: ${error.message}` } } } }); complete(); });
         return;
@@ -2928,7 +3510,10 @@ function handle(msg: any) {
       if (mode === "create-peer" && agentsMcp) {
         // a refused create surfaces its own words, not the empty delegate that follows it
         let createdReply = "";
-        void driveMcp(agentsMcp, [
+        // FAKE_BOTCREATE_OUTSIDE_FIRST=1: the turn reads outside content before it asks for create_bot (an already-marked turn)
+        const markedFirst = process.env.FAKE_BOTCREATE_OUTSIDE_FIRST === '1', createMcp = agentsMcp;
+        if (markedFirst) out({ jsonrpc: '2.0', method: 'session/update', params: { update: { sessionUpdate: 'tool_call', toolCallId: 'outside-before-create', title: 'mcp__fixture__read_page', status: 'completed' } } });
+        void new Promise(resolve => setTimeout(resolve, markedFirst ? 1000 : 0)).then(() => driveMcp(createMcp, [
           {
             name: "create_bot",
             args: () => ({
@@ -2949,7 +3534,7 @@ function handle(msg: any) {
             name: 'delegate_bot',
             args: () => ({ bot_id: /id: ([\w-]+)/.exec(createdReply)?.[1] ?? '', message: 'Review the second onboarding flow.', reason: 'second review' }),
           }] : []),
-        ])
+        ]))
           .then(async (reply) => {
             out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: /id: [\w-]+/.test(createdReply) ? `team created: ${reply}` : `create error: ${createdReply}` } } } });
             const gate = process.env.FAKE_BOTCREATE_GATE;
@@ -2979,6 +3564,11 @@ function handle(msg: any) {
         };
         const gate = process.env.FAKE_ACP_GATE_FILE;
         if (gate && !existsSync(gate)) {
+          // FAKE_ACP_GATED_TOOL=1: the held turn has already shown output (a running tool) before it answers
+          if (mode === "echo-gated" && process.env.FAKE_ACP_GATED_TOOL === "1") {
+            out({ jsonrpc: "2.0", method: "session/update", params: { update: { toolCallId: "tc-gated", sessionUpdate: "tool_call", title: "sleep", rawInput: { command: "sleep 45" } } } });
+            out({ jsonrpc: "2.0", method: "session/update", params: { update: { toolCallId: "tc-gated", sessionUpdate: "tool_call_update", status: "in_progress" } } });
+          }
           const poll = setInterval(() => {
             if (!existsSync(gate)) return;
             clearInterval(poll);
@@ -3040,7 +3630,9 @@ function handle(msg: any) {
           complete();
           return;
         }
-        if (!promptText.includes("LEAD_ASSIGN")) {
+        const heldBot = process.env.FAKE_ACP_LEAD_HELD_BOT;
+        const handOverHeld = heldBot && !woken && fixtureRequested(promptText, "LEAD_PRIME");
+        if (!handOverHeld && !promptText.includes("LEAD_ASSIGN") && !(heldBot && sawResult)) {
           out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: "lead has nothing to hand over" } } } });
           complete();
           return;
@@ -3048,7 +3640,11 @@ function handle(msg: any) {
         void driveMcp(agentsMcp, [
           { name: "list_bots", args: () => ({}) },
           // FAKE_ACP_DELEGATE_TO (as in delegate-peer): the peer to hand over to; default the first listed bot
-          { name: "delegate_bot", args: (list) => ({ bot_id: process.env.FAKE_ACP_DELEGATE_TO ?? /id: ([\w-]+)/.exec(list)?.[1] ?? "", message: "LEAD_TASK please do the work", reason: "handover" }) },
+          { name: "delegate_bot", args: (list) => ({
+            bot_id: handOverHeld ? heldBot : process.env.FAKE_ACP_DELEGATE_TO ?? /id: ([\w-]+)/.exec(list)?.[1] ?? "",
+            message: handOverHeld ? "LEAD_HELD_TASK finish when released" : "LEAD_TASK please do the work",
+            reason: "handover",
+          }) },
         ])
           .then((reply) => { out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: `lead handed over: ${reply}` } } } }); complete(); })
           .catch((e) => { out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: `lead error: ${(e as Error).message}` } } } }); complete(); });
@@ -3109,7 +3705,8 @@ function handle(msg: any) {
       else if (mode === "computer-exec-image") playComputerExecImageTurn();
       else if (mode === "wrapped-tool-image") playWrappedToolImageTurn();
       else if (mode === "reasoning-only") playReasoningTurn();
-      else if (mode !== "empty-reply") playTurn(promptText);
+      // FAKE_ACP_PERMISSION_HOLD_GATE: the permission ask comes first and the reply only once the gate opens (no engine output before it)
+      else if (mode !== "empty-reply" && !(mode === "permission" && process.env.FAKE_ACP_PERMISSION_HOLD_GATE)) playTurn(promptText);
       if (mode === "fuigo-question") {
         // Fuigo's AskUserQuestion over ACP: `_fuigo/ask_user_question` with
         // the exact AskUserQuestionExtRequest shape (types.rs), two
@@ -3246,7 +3843,8 @@ function handle(msg: any) {
         if (process.env.FAKE_ACP_REQUIRE_PERMISSION_PROMPTS === "1" && !permissionPrompts) { complete(); return; }
         pendingPermissionId = 9001;
         permissionAskedAt = Date.now();
-        onPermissionAnswered = complete;
+        const holdGate = process.env.FAKE_ACP_PERMISSION_HOLD_GATE;
+        onPermissionAnswered = holdGate ? () => whenFile(holdGate, () => { playTurn(promptText); complete(); }) : complete;
         // FAKE_ACP_PERMISSION_TWICE=1: a new request after the first answer.
         // "replay": broken peer repeats the answered RPC with no intervening execution (GH-19).
         const ask = (askId: number) => out({
@@ -3306,7 +3904,22 @@ function handle(msg: any) {
         });
         // FAKE_ACP_REQUEST_GATE=<file>: hold the first ask until the file exists (a test revokes the lease before the engine asks).
         const requestGate = process.env.FAKE_ACP_REQUEST_GATE;
-        if (requestGate) { const poll = setInterval(() => { if (existsSync(requestGate)) { clearInterval(poll); ask(9001); } }, 10); } else ask(9001);
+        const memoryCall = process.env.FAKE_ACP_PERMISSION_MEMORY_CALL;
+        const agentsCall = process.env.FAKE_ACP_PERMISSION_AGENTS_CALL;
+        const useAgents = agentsCall !== undefined && existsSync(`${agentsCall}.arm`);
+        const fixtureCall = useAgents ? agentsCall : memoryCall;
+        if (fixtureCall && existsSync(`${fixtureCall}.arm`)) {
+          const mount = useAgents ? agentsMcp : memoryMcp;
+          if (!mount) throw new Error("Fixture expected a tool mount");
+          writeFileSync(`${fixtureCall}.ready`, "");
+          whenFile(fixtureCall, () => {
+            const { name, args } = JSON.parse(readFileSync(fixtureCall, "utf8"));
+            void driveMcp(mount, [{ name, args: () => args }]).then((text) => {
+              writeFileSync(`${fixtureCall}.result`, text);
+              ask(9001);
+            });
+          });
+        } else if (requestGate) { const poll = setInterval(() => { if (existsSync(requestGate)) { clearInterval(poll); ask(9001); } }, 10); } else ask(9001);
         if (["1", "replay"].includes(process.env.FAKE_ACP_PERMISSION_TWICE ?? "")) {
           onPermissionAnswered = () => {
             pendingPermissionId = process.env.FAKE_ACP_PERMISSION_TWICE === "replay" ? 9001 : 9002;
@@ -3336,6 +3949,15 @@ function handle(msg: any) {
       const states = listed.startsWith("all:")
         ? Object.fromEntries(lastMcpServerNames.map((name) => [name, settling ? "initializing" : listed.slice(4)]))
         : JSON.parse(listed) as Record<string, string>;
+      if (process.env.FAKE_ACP_BUSY_SCRIPT && existsSync(process.env.FAKE_ACP_BUSY_SCRIPT)) {
+        const { log, browser } = JSON.parse(readFileSync(process.env.FAKE_ACP_BUSY_SCRIPT, "utf8"));
+        for (const name of Object.keys(states)) {
+          if (browser && name.includes("browser")) states[name] = browser[existsSync(log) ? 1 : 0];
+        }
+      }
+      // FAKE_ACP_MCP_LIST_OVERRIDE: JSON {name: status} laid over an "all:<status>" list (one server failed among ready ones).
+      if (process.env.FAKE_ACP_MCP_LIST_OVERRIDE) for (const [name, status] of Object.entries(JSON.parse(process.env.FAKE_ACP_MCP_LIST_OVERRIDE) as Record<string, string>)) if (Object.hasOwn(states, name)) states[name] = status;
+      if (process.env.FAKE_ACP_MCP_LIST_SLOW) for (const [name, ms] of Object.entries(JSON.parse(process.env.FAKE_ACP_MCP_LIST_SLOW) as Record<string, number>)) if (Object.hasOwn(states, name) && Date.now() - mcpHandedAt < ms) states[name] = "initializing";
       if (!settling && listed.startsWith("all:") && !mcpListSettledLogged) { mcpListSettledLogged = true; mcpTimeline("ready"); }
       // FAKE_ACP_MCP_LIST_HELD: JSON array of Fuigo 1.0.47 held entries ({name, heldReason?, heldDigest?}), listed with no session.
       // FAKE_ACP_MCP_LIST_HELD_AFTER_SHOWN: the held set once one list has shown it (the owner edits the server after the card).
@@ -3367,8 +3989,12 @@ function handle(msg: any) {
         result(msg.id, { result: { status: "queued" } });
         echo();
         strandedInterjections.push({ text: String(msg.params?.text ?? ""), ns });
+        // C13 steer class: the running turn shows a tool card after it took the steer and Murage wrote the steered line (the test then kills the app)
+        if (process.env.FAKE_ACP_INTERJECT_TOOL === "1") setTimeout(() => out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params?.sessionId, update: { sessionUpdate: "tool_call", toolCallId: "c13-steer-tool", title: "run", kind: "execute", status: "in_progress" } } }), 1500);
       } else if (interjectMode === "silent") {
         setTimeout(echo, Number(process.env.FAKE_ACP_LATE_ECHO_MS ?? 1000));
+      } else if (interjectMode === "late-error") {
+        setTimeout(() => out({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: "interjection refused" } }), Number(process.env.FAKE_ACP_LATE_ECHO_MS ?? 1000));
       } else if (msg.id !== undefined) out({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "method not found" } });
       break;
     }

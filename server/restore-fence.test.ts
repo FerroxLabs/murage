@@ -29,10 +29,12 @@ import { createProjectGoal } from "./project-goals.ts";
 import { channelToProjectRows, setProjectRunState } from "./project-settings.ts";
 import { initializeProjectTables, prepareProjectTablesForRestore } from "./project-tables.ts";
 import { projectIsClosing, projectSettingsFor } from "./project-records.ts";
-import { resumeGoalCloseSummaries, resumeProjectCloses, startGoalCloseSummary, startProjectClose } from "./project-close.ts";
+import { resumeGoalCloseSummaries, resumeProjectCloses, startGoalCloseSummary } from "./project-close.ts";
+import { startProjectClose1025 } from "./testing/project-close-1025.ts";
 import { insertRoomRequest, markRequestDispatched, pruneTerminalRoomRequests } from "./room-requests.ts";
 import { PushStore } from "./mobile-push-store.ts";
 import { sweepRelayRemovals } from "./mobile-push-relay.ts";
+import { handleProjectRoute } from "./project-routes.ts";
 import { initializeOwnerSends, neutralizeRestoredSends, SendStore } from "./send-store.ts";
 import {
   fenceRestoredContinuations, fenceRestoredSql, isRestoreHeld, releaseHeldContinuation, RESTORE_FENCED_STORES, RESTORE_NOT_PENDING_WORK,
@@ -64,7 +66,7 @@ const count = (db: DatabaseSync, sql: string) => Number((db.prepare(sql).get() a
 describe("1 a restore during close processing is not completion", () => {
   it("the close summary is running at backup time: startup creates no lessons, no post, no dispatcher work", () => {
     const { db, deps } = projectFixture();
-    const started = startProjectClose(db, deps);
+    const started = startProjectClose1025(db, deps);
     markRequestDispatched(db, started.summaryRequestId!, { now: 11 });
     restore(db);
     expect(db.prepare("SELECT state FROM room_requests WHERE id=?").get(started.summaryRequestId!)).toMatchObject({ state: "expired" });
@@ -80,28 +82,45 @@ describe("1 a restore during close processing is not completion", () => {
   });
   it("the owner pressing Close again after the restore finishes the close", () => {
     const { db, deps, lines } = projectFixture();
-    const started = startProjectClose(db, deps);
+    const started = startProjectClose1025(db, deps);
     markRequestDispatched(db, started.summaryRequestId!, { now: 11 });
     restore(db);
     resumeProjectCloses(db, { ...deps, now: 60 });
     expect(lines.size).toBe(0);
-    startProjectClose(db, { ...deps, now: 70 });
+    startProjectClose1025(db, { ...deps, now: 70 });
     resumeProjectCloses(db, { ...deps, now: 70 });
     expect(count(db, "SELECT COUNT(*) AS n FROM room_requests WHERE admission_key LIKE 'close-lesson:%'")).toBe(2);
     expect(lines.size).toBe(1);
     expect(projectSettingsFor(db, "g")?.closedAt).not.toBeNull();
   });
+  // SR16 (1): the restore note says 'press Close again', but Close was offered only on a project that was not closing, so a held
+  // close had no button and stayed Closing forever. The project GET marks the held close (closeHeld); the client offers Close on it
+  // (GroupView onCloseProject -> projectCloseOffered, src/components/ProjectWorkSettings.test.ts), and the press above finishes it.
+  it("SR16 a held close is marked on the project GET; a running close is not, and a finished one is not", () => {
+    const { db, deps } = projectFixture();
+    const started = startProjectClose1025(db, deps);
+    markRequestDispatched(db, started.summaryRequestId!, { now: 11 });
+    const read = () => handleProjectRoute(db, { method: "GET", path: "/api/groups/g/project", query: new URLSearchParams(), body: {}, group: { id: "g", threadId: "room", memberIds: ["lead", "worker"] }, now: 60 })!.body as { closing?: boolean; closeHeld?: true; lifecycle?: string };
+    expect(read().closeHeld).toBeUndefined();   // control: a close still running keeps Close hidden
+    restore(db);
+    resumeProjectCloses(db, { ...deps, now: 60 });
+    expect(read()).toMatchObject({ closing: true, closeStep: 1, closeHeld: true });
+    startProjectClose1025(db, { ...deps, now: 70 });
+    resumeProjectCloses(db, { ...deps, now: 70 });
+    expect(read()).toMatchObject({ lifecycle: "closed" });
+    expect(read().closeHeld).toBeUndefined();
+  });
   it("a Close pressed from a conversation that is not the owner's releases nothing", () => {
     const { db, deps } = projectFixture();
-    startProjectClose(db, deps);
+    startProjectClose1025(db, deps);
     restore(db);
-    startProjectClose(db, { ...deps, now: 70, lineage: { ...lineage, notOwnerAudience: true } });
+    startProjectClose1025(db, { ...deps, now: 70, lineage: { ...lineage, notOwnerAudience: true } });
     resumeProjectCloses(db, { ...deps, now: 70 });
     expect(deps.post).not.toHaveBeenCalled();
   });
   it("the owner resuming the project abandons a held close and starts nothing", () => {
     const { db, deps } = projectFixture();
-    startProjectClose(db, deps);
+    startProjectClose1025(db, deps);
     restore(db);
     expect(projectIsClosing(db, "g")).toBe(true);
     expect(setProjectRunState(db, { groupId: "g", runState: "running", actor: "owner", now: 80 })).toMatchObject({ ok: true });
@@ -186,7 +205,7 @@ describe("3 one pending item of every kind: zero work starts at boot", () => {
     const { db, deps, lines } = projectFixture();
     for (const initialize of [initializeMessageTables, initializeOwnerSends, initializeMobilePush, initializeProjectCardDelivery]) initialize(db);
     // project close in progress and a goal sign-off in progress
-    const closing = startProjectClose(db, deps);
+    const closing = startProjectClose1025(db, deps);
     markRequestDispatched(db, closing.summaryRequestId!, { now: 11 });
     channelToProjectRows(db, { groupId: "g2", bulletin: "", leadBotId: "lead", now: 1 });
     const goal = createProjectGoal(db, { groupId: "g2", title: "Goal", now: 2 });
@@ -239,11 +258,14 @@ describe("3 one pending item of every kind: zero work starts at boot", () => {
   });
 });
 
-describe("2 a saved relay removal is held, not run, until the owner removes the device again", () => {
+describe("2 a saved relay removal whose binding is still here is held, not run, until the owner removes the device again", () => {
   const B = "3f6c1a52-8d1e-4b7a-9c2e-5a0d7e41b9f3", PT = "murage_pt_DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD";
   it("the sweep invokes nothing for a restored removal; the owner's own removal releases it", async () => {
     const db = new DatabaseSync(":memory:"); dbs.push(db); initializeMobilePush(db);
     const store = new PushStore(db);
+    // SR16 (MAIN-RULING :21285): only a removal whose binding is still here keeps the hold; one whose binding is gone is
+    // finished (sr16-restore-phone-removal-1026.test.ts), so this fixture keeps the binding row the owner can remove again.
+    store.putBinding({ bindingId: B, deviceId: "phone-1", publisherToken: PT, createdAt: 50 });
     store.enqueueRelayRemoval({ bindingId: B, publisherToken: PT }, 100);
     fenceRestoredSql(db, "gen-1");
     expect(count(db, "SELECT COUNT(*) AS n FROM push_relay_removals")).toBe(1); // kept, not dropped
@@ -252,7 +274,7 @@ describe("2 a saved relay removal is held, not run, until the owner removes the 
     expect(await sweepRelayRemovals(store, relay, 500)).toEqual({ removed: 0, retrying: 0, abandoned: 0 });
     expect(relay.remove).not.toHaveBeenCalled();
     expect(count(db, "SELECT COUNT(*) AS n FROM push_relay_removals")).toBe(1);
-    store.enqueueRelayRemoval({ bindingId: B, publisherToken: PT }, 600);   // the owner removed the device after the restore
+    store.removeBinding(B, { now: 600 });   // the owner removed the device after the restore
     expect(await sweepRelayRemovals(store, relay, 700)).toMatchObject({ removed: 1 });
     expect(relay.remove).toHaveBeenCalledTimes(1);
     expect(count(db, "SELECT COUNT(*) AS n FROM push_relay_removals")).toBe(0);

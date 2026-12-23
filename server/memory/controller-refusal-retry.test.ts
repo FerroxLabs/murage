@@ -1,25 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Witness owner: thrust-crashlock (1.0.19). Controller retry owner: scperf-p1 (worker-controller.ts).
 //
-// docs/designs/1019-roombase-pinned C4 + C6 (W13 restart stall). After a crash the start releases the dead process's leases
-// (C6). When the I/O budget refuses that release (BgDeferred), the controller used to log `next=later` and never try again, so
-// the dead lease held the thread's capture until its lease_until. C4: every refusal schedules exactly one retry at the budget's
-// named time. The refusals here are real: the BG ledger is full, so the instrumented connection refuses the memory writer.
-import { EventEmitter, once } from "node:events";
+// C4/C6: startup recovery retries live SQLite contention. 918340aea0 and b15fd9d34f retired the pacing and helper grant (MAIN :25558).
+import { EventEmitter } from "node:events";
 import { execFileSync, fork } from "node:child_process";
 import { mkdtempSync, rmSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { Worker } from "node:worker_threads";
+import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { checkpointLedger } from "../admission-shared.ts";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
 import { ioBudget } from "../io-budget.ts";
 import { forgetExclusionAddon } from "../engine-exclusion.ts";
 import { resetIoMeterForTest } from "../io-meter.ts";
 import { appendMessage } from "../message-db.ts";
-import { stopSearchIndex } from "../message-search-index.ts";
 import { stopWalMaintenance } from "../wal-maintenance.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { setMemoryMode } from "./repository.ts";
@@ -32,7 +27,7 @@ vi.mock("./jobs.ts", async original => {
 vi.mock("node:child_process", async original => ({ ...await original<typeof import("node:child_process")>(), fork: vi.fn() }));
 const root = mkdtempSync(join(tmpdir(), "controller-refusal-retry-"));
 const prior = process.env.MURAGE_ENGINE_EXCLUSION_PATH;
-let at = 0, controller: MemoryWorkerController;
+let at = 0, controller: MemoryWorkerController, writerLock: DatabaseSync | undefined;
 const realRead = Reflect.get(ioBudget, "read") as () => unknown;
 const realAdmissionRead = Reflect.get(ioBudget, "admissionRead") as () => unknown;
 class Child extends EventEmitter {
@@ -58,17 +53,25 @@ beforeAll(() => {
 });
 beforeEach(async () => {
   closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); setMemoryMode("capture");
-  await stopWalMaintenance(); await stopSearchIndex();
+  await stopWalMaintenance();
   // the ledger's clock is the fixture's: 54 s into minute 0, so the full-ledger fixture below is admitted
   at = 54_000; const read = () => ({ at, fsWriteBlocks: 0, cpuMicros: 0 });
   Reflect.set(ioBudget, "read", read); Reflect.set(ioBudget, "admissionRead", read); ioBudget.resetAdmissionForFixture(); ioBudget.setIsIdle(() => false);
   controller = new MemoryWorkerController({ startHoldMs: 0 }); const i = controller as unknown as Internals; i.child = new Child(); i.ready = true;
   vi.mocked(releaseDeadProcessLeases).mockClear(); vi.mocked(fork).mockClear();
 });
-afterEach(async () => { await controller.stop(); closeDatabase(); Reflect.set(ioBudget, "read", realRead); Reflect.set(ioBudget, "admissionRead", realAdmissionRead); ioBudget.setIsIdle(() => false); ioBudget.resetAdmissionForFixture(); });
+afterEach(async () => { releaseWriter(); await controller.stop(); closeDatabase(); Reflect.set(ioBudget, "read", realRead); Reflect.set(ioBudget, "admissionRead", realAdmissionRead); ioBudget.setIsIdle(() => false); ioBudget.resetAdmissionForFixture(); });
 afterAll(() => { if (prior === undefined) delete process.env.MURAGE_ENGINE_EXCLUSION_PATH; else process.env.MURAGE_ENGINE_EXCLUSION_PATH = prior; forgetExclusionAddon(); resetIoMeterForTest(); rmSync(root, { recursive: true, force: true }); });
 
-/** The minute's BG room is used up: every memory write is refused (BgDeferred) until the minute rolls. */
+function holdWriter() {
+  writerLock = new DatabaseSync(join(DATA_DIR, "messages.db"));
+  writerLock.exec("PRAGMA busy_timeout=0; BEGIN IMMEDIATE");
+}
+function releaseWriter() {
+  writerLock?.close();
+  writerLock = undefined;
+}
+/** Spend the old BG minute as a control for the current unpaced path. */
 function fill() { const t = ioBudget.admit("BG", 12 * 1024 * 1024)!; expect(t, "full-ledger fixture").not.toBeNull(); ioBudget.settle(t, t.bytes); }
 /** One owner ask with its capture job, leased by a process that is gone (this process's lease-owner record starts empty, as after a restart). */
 function deadLease() {
@@ -80,15 +83,15 @@ function deadLease() {
 const job = (id: string) => database().prepare("SELECT status,lease_owner,attempts FROM memory_jobs WHERE id=?").get(id) as { status: string; lease_owner: string | null; attempts: number };
 const settle = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
-it("C4+C6 a dead lease whose release is refused at start is released by one retry at the named time and is then claimed at once", async () => {
+it("C4+C6 a dead lease held by a busy writer at start is released by one retry and is then claimed", async () => {
   const id = deadLease();
-  fill(); at = 59_000; // one second before the roll: the budget names the roll as the retry time
+  holdWriter();
   controller.start();
-  // the start's release was really refused: the dead lease is still there, and one retry timer is armed
+  // SQLite cannot release the dead lease while the other connection holds the writer.
   expect(vi.mocked(releaseDeadProcessLeases)).toHaveBeenCalledTimes(1);
   expect(job(id)).toMatchObject({ status: "leased", lease_owner: "dead-worker" });
   expect((controller as unknown as Internals).bootRecoveryTimer, "a refused start release arms its retry").not.toBeNull();
-  at = 60_001; // the minute rolls (the dead lease's own lease_until is about a minute away and never reached here)
+  releaseWriter();
   await vi.waitFor(() => expect(job(id).lease_owner).not.toBe("dead-worker"), { timeout: 4_000, interval: 50 });
   expect(vi.mocked(releaseDeadProcessLeases)).toHaveBeenCalledTimes(2);
   // released, then claimed by this process at once: the job is in the helper's hands, attempts untouched
@@ -99,17 +102,19 @@ it("C4+C6 a dead lease whose release is refused at start is released by one retr
   expect((controller as unknown as Internals).bootRecoveryTimer).toBeNull();
 });
 
-it("fable-crashlock A1 a start redrive the budget refuses is retried once at the named time: a job the crashed run failed is not left failed for the whole run", async () => {
+it("A1 start redrives a failed job after the SQLite writer releases its lock", async () => {
   // a capture the previous run failed three times because its helper died (says nothing about the conversation): owed a redrive at start
   appendMessage("fixture-thread", { id: "fixture-message", at: 1, role: "user", kind: "text", text: "Remember the fixture preference." });
   const id = String((database().prepare("SELECT id FROM memory_jobs").get() as { id: string }).id);
   database().prepare("UPDATE memory_jobs SET status='failed',attempts=3,error='MEMORY_WORKER_EXITED' WHERE id=?").run(id);
-  fill(); at = 59_000;
+  holdWriter();
   controller.start();
-  // the start's redrive was really refused: the job is still failed, and one retry timer is armed
+  // The job is still failed and one retry is armed while the competing writer holds the lock.
   expect(job(id)).toMatchObject({ status: "failed", attempts: 3 });
   expect((controller as unknown as Internals).bootRecoveryTimer, "a refused start redrive arms its retry").not.toBeNull();
-  at = 60_001;
+  releaseWriter();
+  await vi.waitFor(() => expect((controller as unknown as Internals).bootRecoveryTimer).toBeNull(), { timeout: 4_000, interval: 25 });
+  expect(job(id).attempts).toBe(0);
   // redriven by the one retry (attempts given back), then claimed by this process at once
   await vi.waitFor(() => expect(job(id)).toMatchObject({ status: "leased", lease_owner: (controller as unknown as Internals).owner, attempts: 0 }), { timeout: 4_000, interval: 50 });
   expect(database().prepare("SELECT error FROM memory_jobs WHERE id=?").get(id)).toEqual({ error: "redriven:MEMORY_WORKER_EXITED" });
@@ -117,15 +122,15 @@ it("fable-crashlock A1 a start redrive the budget refuses is retried once at the
   expect((controller as unknown as Internals).bootRecoveryTimer).toBeNull();
 });
 
-it("C4 a second refusal replaces the retry timer instead of adding one; the release runs once it is admitted", async () => {
+it("C4 a second busy writer result replaces the retry; release runs once the lock is free", async () => {
   const id = deadLease();
-  fill(); at = 59_000;
+  holdWriter();
   controller.start();
   expect(vi.mocked(releaseDeadProcessLeases)).toHaveBeenCalledTimes(1);
-  at = 59_500; // the retry fires inside the same refused minute: refused again, one new timer at the roll
+  expect((controller as unknown as Internals).bootRecoveryTimer).not.toBeNull();
   await vi.waitFor(() => expect(vi.mocked(releaseDeadProcessLeases)).toHaveBeenCalledTimes(2), { timeout: 3_000, interval: 25 });
   expect(job(id).lease_owner).toBe("dead-worker");
-  at = 60_001;
+  releaseWriter();
   await vi.waitFor(() => expect(job(id).lease_owner).not.toBe("dead-worker"), { timeout: 3_000, interval: 25 });
   await settle(1_500);
   expect(vi.mocked(releaseDeadProcessLeases)).toHaveBeenCalledTimes(3);
@@ -149,22 +154,28 @@ it("W13 a restarted idle server releases a dead capture lease at its start, with
   expect(vi.mocked(releaseDeadProcessLeases)).toHaveBeenCalledTimes(1);
 });
 
-it("C4 a deferral the budget refuses (failWork) is retried once at the named time; the lease is not left until lease_until", async () => {
-  appendMessage("fixture-thread", { id: "fixture-message", at: 1, role: "user", kind: "text", text: "Remember the fixture preference." });
-  const i = controller as unknown as Internals;
-  const work = claimMemoryJob(i.owner)!; expect(work).toBeTruthy();
-  i.work = work;
-  fill(); at = 59_000;
-  i.failWork("MEMORY_WORKER_TIMEOUT");
-  expect(job(work.id)).toMatchObject({ status: "leased", lease_owner: i.owner });
-  expect(i.deferredFailure, "the refused deferral arms its retry").not.toBeNull();
-  at = 60_001;
-  await vi.waitFor(() => expect(job(work.id).status).not.toBe("leased"), { timeout: 4_000, interval: 50 });
-  expect(job(work.id).lease_owner).toBeNull();
-  expect(i.deferredFailure).toBeNull();
+it("C4 a timed-out capture defers immediately in a spent minute and releases the lease", async () => {
+  const helper = new Helper();
+  vi.mocked(fork).mockImplementation(() => {
+    setTimeout(() => helper.emit("message", { type: "ready" }), 0);
+    return helper as unknown as ReturnType<typeof fork>;
+  });
+  const i = controller as unknown as Internals; i.child = null; i.ready = false;
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  try {
+    appendMessage("fixture-thread", { id: "fixture-message", at: 1, role: "user", kind: "text", text: "Remember the fixture preference." });
+    controller.start();
+    await vi.waitFor(() => expect(helper.works).toHaveLength(1));
+    const id = helper.works[0]!.id;
+    expect(job(id)).toMatchObject({ status: "leased", lease_owner: i.owner });
+    fill(); at = 59_000;
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(job(id)).toMatchObject({ status: "deferred", lease_owner: null, attempts: 0 });
+    expect(i.deferredFailure).toBeNull();
+  } finally { vi.useRealTimers(); }
 });
 
-it("crashlockfix H2 (D5) a start step refused while a capture is in flight never paces the queue: after the arrival and the helper's crash the next job is claimed within 10 s, not at the roll 50 s away", async () => {
+it("crashlockfix H2 (D5) a busy recovery while a capture is in flight cannot pace the next job after the crash", async () => {
   // the real spawn path: the controller forks scripted helpers and claims for itself
   const helpers: Helper[] = [];
   vi.mocked(fork).mockImplementation(() => { const helper = new Helper(); helpers.push(helper); setTimeout(() => helper.emit("message", { type: "ready" }), 0); return helper as unknown as ReturnType<typeof fork>; });
@@ -178,14 +189,16 @@ it("crashlockfix H2 (D5) a start step refused while a capture is in flight never
   appendMessage("fixture-thread", { id: "fixture-message", at: 2, role: "user", kind: "text", text: "Remember the fixture preference." });
   const dead = String((database().prepare("SELECT id FROM memory_jobs WHERE id<>? AND status='pending'").get(inFlight) as { id: string }).id);
   database().prepare("UPDATE memory_jobs SET status='leased',lease_owner='dead-worker',lease_until=?,lease_generation=lease_generation+1 WHERE id=?").run(Date.now() + 120_000, dead);
-  // the server goes idle with the capture still in flight, and the owed release step runs (its retry timer firing): the idle rule
-  // refuses it and names the roll, 50 s away
+  // Recreate the failed recovery step while the helper is still in flight; the actual competing writer holds SQLite.
   at = 10_000; ioBudget.setIsIdle(() => true);
   const calls = vi.mocked(releaseDeadProcessLeases).mock.calls.length;
+  holdWriter();
   i.bootSteps.release = false; i.bootRecovery();
   expect(vi.mocked(releaseDeadProcessLeases).mock.calls.length).toBe(calls + 1);
   expect(job(dead)).toMatchObject({ status: "leased", lease_owner: "dead-worker" });
-  // the owner sends a message: the server is active, the arrival runs the owed release at once (wake() returns early: work in flight)
+  expect(i.bootRecoveryTimer).not.toBeNull();
+  releaseWriter();
+  // An ordinary new owner message wakes the owed release even though a capture is in flight.
   ioBudget.setIsIdle(() => false);
   appendMessage("fixture-thread", { id: "fixture-arrival", at: 3, role: "user", kind: "text", text: "And the second preference." });
   await vi.waitFor(() => expect(job(dead).lease_owner).not.toBe("dead-worker"), { timeout: 3_000, interval: 25 });
@@ -203,7 +216,7 @@ it("crashlockfix H2 (D5) a start step refused while a capture is in flight never
   expect(database().prepare("SELECT count(*) AS n FROM memory_jobs WHERE lease_owner='dead-worker'").get()).toEqual({ n: 0 });
 }, 30_000);
 
-it("crashlock H2 (D5) a failWork deferral refused while the server is idle never paces the queue: the owner's next message is claimed within seconds, not at the roll 50 s away", async () => {
+it("crashlock H2 (D5) an idle helper crash defers its job and the next owner capture is claimed before the old roll", async () => {
   // the real spawn path: the controller forks scripted helpers and claims for itself
   const helpers: Helper[] = [];
   vi.mocked(fork).mockImplementation(() => { const helper = new Helper(); helpers.push(helper); setTimeout(() => helper.emit("message", { type: "ready" }), 0); return helper as unknown as ReturnType<typeof fork>; });
@@ -213,13 +226,12 @@ it("crashlock H2 (D5) a failWork deferral refused while the server is idle never
   await vi.waitFor(() => expect(helpers[0]?.works.length).toBe(1), { timeout: 4_000, interval: 25 });
   const inFlight = helpers[0]!.works[0]!.id;
   expect(job(inFlight)).toMatchObject({ status: "leased", lease_owner: i.owner });
-  // the server goes idle with the capture still in flight (the owed capture drains while idle), and its helper dies: the deferral
-  // runs as memory-worker, so the idle rule refuses it and names the roll, 50 s away
+  // The helper dies with a live lease while the server is idle. Persist the deferral before the next owner message.
   at = 10_000; ioBudget.setIsIdle(() => true);
   helpers[0]!.crash(1);
-  expect(job(inFlight)).toMatchObject({ status: "leased", lease_owner: i.owner });
-  expect(i.deferredFailure, "the refused deferral arms its own retry").not.toBeNull();
-  // the owner sends a message: the server is active, the arrival moves the deferral's retry to now and the queue claims at once
+  expect(job(inFlight)).toMatchObject({ status: "deferred", lease_owner: null, attempts: 1 });
+  expect(i.deferredFailure).toBeNull();
+  // The owner's next message is processed by the ordinary claim path.
   ioBudget.setIsIdle(() => false);
   const sentAt = performance.now();
   appendMessage("fixture-thread", { id: "fixture-arrival", at: 2, role: "user", kind: "text", text: "And the second preference." });
@@ -229,36 +241,21 @@ it("crashlock H2 (D5) a failWork deferral refused while the server is idle never
   await vi.waitFor(() => expect(helpers.flatMap(h => h.works.map(w => w.id))).toContain(arrival), { timeout: 8_000, interval: 25 });
   expect(performance.now() - sentAt).toBeLessThan(8_000);
   expect(job(arrival)).toMatchObject({ status: "leased", lease_owner: i.owner });
-  expect(i.bgRetryAt, "a refused failWork deferral never paces the capture queue").toBe(0);
+  expect(i.bgRetryAt, "the helper crash never paces the capture queue").toBe(0);
 }, 30_000);
 
-// Row 56 (fix1022-row56-admlock, FABLE/ASTRA e3f963a337 High): the start's release step is an instrumented write under
-// withSource("memory-worker"). Refused only because a checkpointer held the admission ledger lock (BgDeferred 250 ms, reservationWait),
-// it is retried at that short step, not at the next minute 50 s away. A real thread holds the real ledger lock; the owner never arrives
-// (no wake), so only the step's own retry timer can release the dead lease.
-it("R56-BOOT a start release refused only by a held ledger lock is retried at the short step, not at the roll 50 s away", async () => {
+// Row 56 retains a real lock and the short retry after the lock is released, with no owner wake.
+it("R56-BOOT retries a held SQLite writer at the short step with no owner message", async () => {
   const id = deadLease();
-  at = 10_000; // the roll is 50 s away: a retry paced to the next minute cannot run inside this test
-  const buf = ioBudget.checkpointAdmissionBuffer();
-  const gate = new Int32Array(new SharedArrayBuffer(4));
-  const holder = new Worker(`const { parentPort, workerData, threadId } = require("node:worker_threads");
-    const ledger = (0, eval)("(" + workerData.src + ")")(workerData.buf, threadId);
-    ledger.lock(); parentPort.postMessage("held"); Atomics.wait(new Int32Array(workerData.gate), 0, 0, 20000); ledger.unlock();`,
-  { eval: true, workerData: { buf, src: checkpointLedger.toString(), gate: gate.buffer } });
-  const exited = new Promise<number>(resolve => holder.once("exit", resolve));
-  let released = false;
-  const release = async () => { if (released) return; released = true; Atomics.store(gate, 0, 1); Atomics.notify(gate, 0); expect(await exited).toBe(0); };
-  try {
-    await once(holder, "message");
-    controller.start();
-    // the start's release was really refused by the lock miss: the dead lease is still there and one retry timer is armed
-    expect(vi.mocked(releaseDeadProcessLeases)).toHaveBeenCalledTimes(1);
-    expect(job(id)).toMatchObject({ status: "leased", lease_owner: "dead-worker" });
-    expect((controller as unknown as Internals).bootRecoveryTimer, "a lock-missed start release arms its retry").not.toBeNull();
-    // the checkpointer lets go; the clock stays 50 s before the roll
-    const releasedAt = performance.now();
-    await release();
-    await vi.waitFor(() => expect(job(id).lease_owner, "R56-BOOT the lock-missed release is retried at the short step").not.toBe("dead-worker"), { timeout: 3_000, interval: 25 });
-    expect(performance.now() - releasedAt, "R56-BOOT retried within seconds, not at the roll").toBeLessThan(3_000);
-  } finally { await release(); }
+  at = 10_000; ioBudget.setIsIdle(() => true);
+  holdWriter();
+  controller.start();
+  expect(vi.mocked(releaseDeadProcessLeases)).toHaveBeenCalledTimes(1);
+  expect(job(id)).toMatchObject({ status: "leased", lease_owner: "dead-worker" });
+  expect((controller as unknown as Internals).bootRecoveryTimer).not.toBeNull();
+  const releasedAt = performance.now();
+  releaseWriter();
+  await vi.waitFor(() => expect(job(id).lease_owner, "the dead lease is retried without an arrival").not.toBe("dead-worker"), { timeout: 3_000, interval: 25 });
+  expect(performance.now() - releasedAt).toBeLessThan(3_000);
+  expect(ioBudget.admissionIdle()).toBe(true);
 }, 30_000);

@@ -8,12 +8,15 @@ import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { InboxItem, InboxPage, InboxQuery, InboxStateUpdate } from "../shared/inbox.ts";
 import { INBOX_DECISION_STATUSES, INBOX_RUN_ON_CARD_STATUSES, INBOX_TO_READ_STATUSES } from "../shared/inbox.ts";
-import { sanitizeDisplayTextUnit } from "./transcript-page.ts";
-import { redactSecretsInText } from "./redact.ts";
+import { sanitizeBotDisplayMessage, sanitizeDisplayTextUnit, senderWithheld, storedRowReadMetadata } from "./transcript-page.ts";
+import { redactOwnerHistory, redactSecretsInText } from "./redact.ts";
+import { replyHiddenFromBots } from "./memory/revoke-commit.ts";
 import { type RoutineRollup, type RoutineRunFact, connectionsToRestore, rollUpRoutineRuns } from "./inbox-rollup.ts";
 import { bumpMessagesVersion, messagesVersion } from "./inbox-version.ts";
 import { routineNumberKey, type OrderedRoutineFact } from "./inbox-routine-aggregate.ts";
 import { rowToMessage } from "./transcript-seq.ts";
+import { DatabaseShutdownError, sealedForShutdown, trackFileWorker } from "./shutdown-seal.ts";
+import { InstallationSnapshotError } from "./installation-snapshot-error.ts";
 
 /** The two status lists as SQL literals. Built from the shared constants so
  *  the query, the counts and the tabs cannot drift: a status added in one
@@ -54,12 +57,16 @@ export interface InboxAccess {
   routinePreparing?: boolean;
   owner: boolean;
   threads: readonly InboxThread[];
+  /** The reader's sender context (index.ts transcriptViewer): a command search never matches a row withheld from it (transcript-page.ts senderWithheld). */
+  viewer?: string;
   routineRuns?: readonly InboxRoutineRun[];
   /** An audience-specific aggregate maintained by source deltas. It already
    * includes card/record de-duplication, the two source caps and these thread
    * labels. Snapshot callers retain the reference path until their producer
    * supplies lifecycle notifications. Never share one across audiences. */
-  routineRollup?: { read(now: number): RoutineRollup[]; needsConnection(now: number): boolean };
+  routineRollup?: { read(now: number): RoutineRollup[]; needsConnection(now: number, after?: number): boolean };
+  /** SU04: false when a stored routine was deleted or switched off, so its last failure no longer asks for a reconnect. */
+  routineLive?: (routineId: string) => boolean;
 }
 export class InboxError extends Error {
   readonly status: number;
@@ -842,8 +849,9 @@ export function startInboxProjectionFill(db: DatabaseSync, options: { busy?: () 
   const drainDeferred = (priorityOnly: boolean): Promise<void> => new Promise<void>((done, fail) => {
     const file = (db.prepare("PRAGMA database_list").all() as Array<{ name: string; file: string }>).find(row => row.name === "main")?.file;
     if (!file) { try { drainInboxDeferredInline(db, { priorityOnly }); done(); } catch (error) { fail(error); } return; }
+    if (sealedForShutdown()) { fail(new DatabaseShutdownError()); return; } // the worker opens the file by name: not after the shutdown close
     const spawned = new Worker(SPAWNED_PROXIES.inboxFillWorker, { workerData: { kind: "inbox-fill", file, sql: INBOX_DEFERRED_SQL, priorityOnly, maxHoldMs: INBOX_FILL_MAX_HOLD_MS }, resourceLimits: { maxOldGenerationSizeMb: DEFERRED_WORKER_MEMORY_MB } });
-    worker = spawned;
+    worker = spawned; trackFileWorker(spawned);
     spawned.on("message", (message: { type: string; message?: string; ms?: number; size?: number; more?: number }) => {
       // one deferred row's write held the lock past INBOX_FILL_MAX_HOLD_MS (the worker reports at most one per INBOX_SLOW_ROW_REPORT_MS)
       if (message.type === "slow-row") { observeLine(`[inbox] fill slow-row ms=${Math.round(Number(message.ms) || 0)} size=${Math.round(Number(message.size) || 0)}${message.more ? ` more=${message.more}` : ""}`); return; }
@@ -905,11 +913,49 @@ export function startInboxProjectionFill(db: DatabaseSync, options: { busy?: () 
 /** A restored archive is untrusted input: its projection is dropped whole and
  *  rebuilt from its messages after the next start, never trusted blind. */
 export function discardInboxProjection(db: DatabaseSync): void {
-  dropInboxProjection(db);
+  // Only an ordinary table is dropped: dropping a virtual table runs its module (xDestroy) before anything is validated, so a
+  // projection name the copy holds as anything else is refused. Read from sqlite_schema, which connects no module and compiles no
+  // view (PRAGMA table_list does both); a virtual table is a table row with no root page, whatever its stored text says. SQLite
+  // matches names ignoring ASCII case, so the comparison does too.
+  for (const row of db.prepare("SELECT type,name,rootpage FROM main.sqlite_schema WHERE type IN ('table','view')").all() as { type: string; name: string; rootpage: number }[]) {
+    const name = row.name.toLowerCase();
+    if ((row.type !== "table" || !row.rootpage) && (PROJECTION_TABLES.includes(name) || RETIRED_TABLE.test(name))) {
+      throw new InstallationSnapshotError("DATABASE_SCHEMA_UNSUPPORTED", { object: { type: row.type === "table" ? "virtual" : row.type, name: row.name } });
+    }
+  }
+  // With foreign keys off a table drop deletes no row first, so no cascade, trigger or expression the copy's own projection index
+  // or table holds runs (H56 (2)); a table's own triggers go with it unfired. The pragma is a no-op inside a transaction: restore
+  // preparation (installation-restore-preparation.ts) and settleFtsCopy's beforeAny (settle-copy.ts) call this outside one; the
+  // later call in prepareRestoredDatabase (restore-prep-core.ts) runs inside BEGIN IMMEDIATE and is safe only because restore
+  // preparation already dropped the projection on the same handle.
+  const foreignKeys = (db.prepare("PRAGMA foreign_keys").get() as { foreign_keys: number }).foreign_keys;
+  db.exec("PRAGMA foreign_keys=OFF");
+  try { dropInboxProjection(db); }
+  finally { if (foreignKeys) db.exec("PRAGMA foreign_keys=ON"); }
 }
 
 /** The json of an item's message, for the rows actually returned (the read mark is a hash of it). */
-const ITEM_JSON = "(SELECT json FROM messages WHERE thread_id=inbox_items.thread_id AND id=inbox_items.message_id) AS json";
+const ITEM_JSON = "(SELECT json FROM messages WHERE thread_id=inbox_items.thread_id AND id=inbox_items.message_id)";
+const approvalSearchReady = new WeakSet<DatabaseSync>();
+
+function registerApprovalSearch(db: DatabaseSync) {
+  if (approvalSearchReady.has(db)) return;
+  db.function("inbox_approval_matches", { directOnly: true }, (json, threadId, messageId, needle, viewer) => {
+    if (typeof json !== "string" || typeof threadId !== "string" || typeof messageId !== "string" || typeof needle !== "string" || (viewer !== null && typeof viewer !== "string")) return 0;
+    try {
+      const row = rowToMessage({ json });
+      if (row.role !== "bot" || row.kind !== "options" || !row.card?.requestId || !row.card.subtitle || row.card.cardClass?.reason === "question") return 0;
+      // A command sent from another sender context than the reader's is not theirs to find.
+      if (senderWithheld(row, viewer ?? undefined)) return 0;
+      const shown = sanitizeBotDisplayMessage(row, storedRowReadMetadata(row, false, undefined, threadId)) as { card?: { subtitle?: unknown } };
+      const subtitle = shown.card?.subtitle;
+      // Apply the owner-history credential rules too, which also mask very short labelled values.
+      if (typeof subtitle !== "string" || !redactOwnerHistory(subtitle).replace(/\s+/g, " ").toLowerCase().includes(needle.replace(/\s+/g, " "))) return 0;
+      return replyHiddenFromBots(db, threadId, messageId) ? 0 : 1;
+    } catch { return 0; }
+  });
+  approvalSearchReady.add(db);
+}
 const SCOPE = "thread_id IN (SELECT value FROM json_each(?))";
 const NOT_SNOOZED = "(snoozed_until IS NULL OR snoozed_until<=?)";
 interface Row {
@@ -1275,9 +1321,11 @@ function inboxPage(db: DatabaseSync, query: InboxQuery, access: InboxAccess, now
     const searchTitle = `CASE WHEN (SELECT json_extract(json,'$.card.cardClass.reason') FROM messages
       WHERE thread_id=inbox_items.thread_id AND id=inbox_items.message_id)='question'
       THEN CASE WHEN expired=1 THEN 'Question expired' ELSE 'Question needs an answer' END ELSE title END`;
+    if (search) registerApprovalSearch(db);
     const filter = `${view === "questions" ? "1" : listed}${view === "approvals" ? " AND source_key NOT IN (SELECT value FROM json_each(?))" : ""}${corrected ? ` AND NOT ${RUN_ON_CARD()}` : ""} AND ${SCOPE}${includeSnoozed ? "" : ` AND ${NOT_SNOOZED}`}${search ? ` AND (instr(lower(${searchTitle} || ' ' || summary || ' ' || status),?)>0
+        OR CASE WHEN segment='approval' AND decision=1 AND expired=0 THEN inbox_approval_matches(${ITEM_JSON},thread_id,message_id,?,?) ELSE 0 END
         OR thread_id IN (SELECT json_extract(value,'$.threadId') FROM json_each(?) WHERE instr(lower(json_extract(value,'$.label')),?)>0))` : ""}`;
-    const filterParams = [...(view === "questions" || view === "approvals" ? [nativeKeys] : []), allowed, ...(includeSnoozed ? [] : [now]), ...(search ? [search, labels, search] : [])];
+    const filterParams = [...(view === "questions" || view === "approvals" ? [nativeKeys] : []), allowed, ...(includeSnoozed ? [] : [now]), ...(search ? [search, search, access.viewer ?? null, labels, search] : [])];
     const badges = BADGES();
     const kept = db.prepare(`SELECT SUM(${includeSnoozed ? "v" : "l"}_${ident(view)}) AS total, SUM(o_approvals) AS approvals, SUM(o_questions) AS questions,
       SUM(o_connections) AS connections, SUM(o_decisions) AS decisions, SUM(o_unread) AS to_read FROM inbox_counts WHERE ${SCOPE}`).get(allowed) as Record<string, number | null>;
@@ -1310,7 +1358,7 @@ function inboxPage(db: DatabaseSync, query: InboxQuery, access: InboxAccess, now
     // rows on this page: the read mark is a hash of the whole message. A
     // cursor continues from the last row of the page before, as an index seek.
     const order = "ORDER BY decision DESC,at DESC,source_key";
-    const select = (extra: string) => `SELECT inbox_items.*, ${ITEM_JSON} FROM ${source} WHERE ${filter}${extra} ${order} LIMIT ? OFFSET ?`;
+    const select = (extra: string) => `SELECT inbox_items.*, ${ITEM_JSON} AS json FROM ${source} WHERE ${filter}${extra} ${order} LIMIT ? OFFSET ?`;
     let rows: Row[];
     if (after) {
       rows = db.prepare(select(" AND decision=? AND at<=? AND NOT(at=? AND source_key<=?)")).all(...filterParams, after.decision, after.at, after.at, after.key, pageSize, 0) as unknown as Row[];
@@ -1340,7 +1388,8 @@ function inboxPage(db: DatabaseSync, query: InboxQuery, access: InboxAccess, now
       snoozedOwed: Math.max(0, less("decisions") - snoozedOnCard), snoozedApprovals: Math.max(0, less("approvals") - nativeSnoozed), snoozedQuestions: Math.max(0, less("questions") - snoozedOnCard + nativeSnoozed),
       snoozedConnections: Math.max(0, less("connections")), questionThreads, wakeAt: typeof wake === "number" ? wake : Infinity, filledAt: now };
   };
-  const data = cache ? cachedAnswer(db, JSON.stringify([view, page, pageSize, search, includeSnoozed, allowed, labels, query.after ?? ""]), now, load) : load();
+  // A redaction or reply hide can change which command matches without rewriting the message.
+  const data = cache && !search ? cachedAnswer(db, JSON.stringify([view, page, pageSize, includeSnoozed, allowed, query.after ?? ""]), now, load) : load();
   const { rows, total } = data;
   const approvalCount = data.approvals, questionCount = data.questions, questionThreads = decisions ? data.questionThreads : undefined;
   const connectionCount = data.connections, decisionCount = data.decisions, toReadCount = data.toRead;
@@ -1362,7 +1411,12 @@ function inboxPage(db: DatabaseSync, query: InboxQuery, access: InboxAccess, now
   // and `connections`, and those counts label every tab. Reading it on three
   // views only made the same Inbox say "Needs you (1)" on Results and "(2)" on
   // Needs you. The rows themselves are still listed only where they belong.
-  const badgeConnection = badge ? access.routineRollup?.needsConnection(now) : undefined;
+  // SU04: the row asks only for routines that still exist and are on, and not again after Got it until a newer
+  // failing run. The phone badge (the maintained aggregate) applies Got it; it still counts a switched-off or deleted routine (NEXT.md).
+  const restoreClearedAt = (db.prepare("SELECT cleared_at FROM inbox_item_state WHERE source_key=?").get(RESTORE_KEY) as { cleared_at: number | null } | undefined)?.cleared_at ?? 0;
+  const restoreAsks = (rollup: RoutineRollup) => rollup.lastAt > restoreClearedAt
+    && (!access.routineLive || !rollup.routineKey.startsWith("routine:") || access.routineLive(rollup.routineKey.slice("routine:".length)));
+  const badgeConnection = badge ? access.routineRollup?.needsConnection(now, restoreClearedAt) : undefined;
   const rollups = badgeConnection !== undefined ? [] : access.routineRollup?.read(now) ?? rollUpRoutineRuns(routineFacts(cache ? cachedRoutineRows(db, allowed, now) : routineRows(db, allowed, now), access.threads, now, access.routineRuns), now);
   const listsRestore = view === "routines" || view === "connections" || decisions;
   // AND IT ASKS ONLY WHEN NOBODY ELSE IS ASKING.
@@ -1380,7 +1434,7 @@ function inboxPage(db: DatabaseSync, query: InboxQuery, access: InboxAccess, now
   // towards asking once rather than twice.
   // A snoozed connection card is still that ask (UX L2B): it keeps the fallback row away, or one connection counts twice.
   const canRestore = connectionCount === 0 && !(data.snoozedConnections > 0);
-  const restore = canRestore ? connectionsToRestore(rollups) : [];
+  const restore = canRestore ? connectionsToRestore(rollups.filter(restoreAsks)) : [];
   const restoreCount = canRestore && badgeConnection !== undefined ? Number(badgeConnection) : restore.length;
   return { items: rows.map(row => item(row, access)), total, page, pageSize, ...(data.next ? { next: data.next } : {}),
     unread: rows.filter(row => row.read_version !== version(row.json)).length,
@@ -1406,6 +1460,24 @@ function inboxPage(db: DatabaseSync, query: InboxQuery, access: InboxAccess, now
     // would mean inventing all three. It is a purpose-built row, exactly like
     // the routine rows above it.
     ...(listsRestore && restore.length > 0 ? { restore } : {}) };
+}
+
+/** Count the live decisions, including snoozed ones, before the tray list is paginated. */
+export function inboxDecisionsByBot(db: DatabaseSync, access: InboxAccess): Map<string, number> {
+  const allowed = scope(access), threads = threadsById(access.threads);
+  const rows = db.prepare(`SELECT thread_id,
+    CASE kind WHEN 'options' THEN json_extract(${ITEM_JSON},'$.from.botId')
+      WHEN 'mcpSignIn' THEN COALESCE(json_extract(${ITEM_JSON},'$.mcpSignIn.botId'), json_extract(${ITEM_JSON},'$.from.botId'))
+    END AS author, COUNT(*) AS n
+    FROM inbox_items INDEXED BY ${listIndex("decisions", true)}
+    WHERE ${listWhere("decisions", true)} AND NOT ${RUN_ON_CARD()} AND ${SCOPE}
+    GROUP BY thread_id, author`).all(allowed) as Array<{ thread_id: string; author: string | null; n: number }>;
+  const counts = new Map<string, number>();
+  for (const { thread_id, author, n } of rows) {
+    const botId = author || threads.get(thread_id)?.botId;
+    if (botId) counts.set(botId, (counts.get(botId) ?? 0) + n);
+  }
+  return counts;
 }
 
 /** Every conversation holding something owed to the owner: an approval, a
@@ -1449,9 +1521,18 @@ export function inboxRequestSnoozed(db: DatabaseSync, threadId: string, messageI
   ) AND snoozed_until>?`).get(threadId, messageId, now));
 }
 
+/** SU04: the fixed key "Connections to restore" keeps its Got it under (the row has no message to clear). */
+export const RESTORE_KEY = "connection:restore";
 /** State updates cannot change source status, approve requests or run tools. */
 export function updateInboxState(db: DatabaseSync, update: InboxStateUpdate, access: InboxAccess, now = Date.now()) {
   const allowed = scope(access);
+  // SU04: Got it on Connections to restore. Owner only; it sets the row aside until a newer failing run.
+  if (update && update.id === RESTORE_KEY && update.cleared === true && Object.keys(update).every(key => key === "id" || key === "cleared")) {
+    if (!access.owner) throw new InboxError(404, "Inbox item is unavailable.");
+    db.prepare(`INSERT INTO inbox_item_state(source_key,cleared_at) VALUES(?,?) ON CONFLICT(source_key) DO UPDATE SET cleared_at=excluded.cleared_at`).run(RESTORE_KEY, now);
+    bumpMessagesVersion();
+    return { ok: true as const };
+  }
   if (!update || typeof update.id !== "string" || update.id.length > 8192 || typeof update.version !== "string"
     || !/^[a-f0-9]{64}$/.test(update.version) || Object.keys(update).some(key => !["id", "version", "read", "snoozedUntil", "cleared"].includes(key))
     || (update.cleared !== undefined && update.cleared !== true)
@@ -1459,7 +1540,7 @@ export function updateInboxState(db: DatabaseSync, update: InboxStateUpdate, acc
     || (update.snoozedUntil !== undefined && update.snoozedUntil !== null && (!Number.isSafeInteger(update.snoozedUntil) || update.snoozedUntil <= now || update.snoozedUntil > now + 30 * 24 * 60 * 60 * 1000))
     || (update.read === undefined && update.snoozedUntil === undefined && update.cleared === undefined)) reject(400, "Invalid Inbox update.");
   const sourceKey = Buffer.from(update.id, "base64url").toString("utf8");
-  const row = db.prepare(`SELECT inbox_items.*, ${ITEM_JSON} FROM inbox_items WHERE source_key=? AND ${SCOPE}`).get(sourceKey, allowed) as unknown as Row | undefined;
+  const row = db.prepare(`SELECT inbox_items.*, ${ITEM_JSON} AS json FROM inbox_items WHERE source_key=? AND ${SCOPE}`).get(sourceKey, allowed) as unknown as Row | undefined;
   if (!row) throw new InboxError(404, "Inbox item is unavailable.");
   if (version(row.json) !== update.version) reject(409, "This item changed. Refresh Inbox before updating it.");
   // Clearing is never answering: something still waiting on the owner is

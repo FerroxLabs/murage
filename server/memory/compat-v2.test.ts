@@ -15,14 +15,13 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
-import { closeDatabase, database } from "../database.ts";
+import { closeDatabase, database, databaseGeneration } from "../database.ts";
 import { activateInstallation, reviewInstallation } from "../installation-activation.ts";
 import { writeInstallationArchive } from "../installation-archive.ts";
 import { inspectInstallationDatabase, snapshotInstallationDatabase } from "../installation-database-snapshot.ts";
 import { isInboxProjectionObject } from "../inbox.ts";
 import { downgradeInstallationMemorySchema } from "../installation-memory-downgrade.ts";
 import { restoreInstallation } from "../installation-restore.ts";
-import { stopSearchIndex } from "../message-search-index.ts";
 import { stopWalMaintenance } from "../wal-maintenance.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { ownerMemoryTicket } from "./authority.ts";
@@ -30,7 +29,7 @@ import { forgetMemory } from "./forget.ts";
 import { migrationV2Progress, resetMigrationV2ForTests, runMigrationSlice } from "./migration-v2.ts";
 import { reconcileMemoryRoster } from "./policy.ts";
 import { validateMemorySchema } from "./schema.ts";
-import { runRevocationJobsNow } from "./memory-revocation.ts";
+import { runRevocationJobsNow, stopMemoryRevocation, wakeMemoryRevocation } from "./memory-revocation.ts";
 import { captureTurn, fixtureRoster, importNotebook, notebookLine, schemaRows } from "./testing/memv2-retention-fixture.ts";
 
 const DAY = 24 * 60 * 60 * 1000, T0 = Date.parse("2026-09-01T00:00:00Z");
@@ -67,7 +66,7 @@ it("G-COMPAT: V2 migration and retention leave sqlite_schema text-equal and the 
   // other object is text-equal, and the projection the source holds is not in the copy.
   const outsideProjection = JSON.stringify((JSON.parse(before) as Array<{ type: string; name: string; tbl_name: string }>).filter(row => !isInboxProjectionObject(row)));
   expect(outsideProjection).not.toBe(before);
-  closeDatabase(); resetMigrationV2ForTests();
+  await offline();
   const backup = join(DATA_DIR, "..", `compat-backup-${process.pid}.db`);
   await snapshotInstallationDatabase(DATA_DIR, backup);
   const restored = new DatabaseSync(backup);
@@ -89,10 +88,25 @@ const memorySchemaRows = (file: string | DatabaseSync) => {
 
 /** The installation offline as the entry points require it: workers joined, the log folded. */
 async function offline() {
+  // A queued revocation can reopen messages.db after closeDatabase().
+  stopMemoryRevocation();
+  resetMigrationV2ForTests();
   database().exec("PRAGMA wal_checkpoint(TRUNCATE)");
-  closeDatabase(); resetMigrationV2ForTests();
-  await stopSearchIndex(); await stopWalMaintenance();
+  closeDatabase();
+  expect(await stopWalMaintenance()).toBe(true);
 }
+
+it("G-COMPAT offline: a queued revocation does not reopen messages.db after the snapshot helper closes it", async () => {
+  importNotebook(4);
+  const source = String(database().prepare("SELECT id FROM memory_sources WHERE id LIKE 'legacy:%'").get()!.id);
+  wakeMemoryRevocation(database); // the runner as the start at listen leaves it, holding the database getter
+  forgetMemory(ownerMemoryTicket(), { kind: "source", id: source }); // the owner's Forget commits a job row, whose wake is queued
+  const open = databaseGeneration();
+  await offline();
+  await new Promise(resolve => setTimeout(resolve, 200));
+  try { expect(databaseGeneration()).toBe(open + 1); } // one close, no reopen
+  finally { stopMemoryRevocation(); closeDatabase(); }
+});
 
 it("G-COMPAT (3): the real backup archive, restore preparation, review/activation and installation downgrade entry points accept the V2 file", async () => {
   writeFileSync(join(DATA_DIR, "config.json"), '{"profile":{"name":"Fixture"}}');

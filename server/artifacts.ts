@@ -7,6 +7,7 @@ import { closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, mkdirS
 import { basename, dirname, extname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import type { DatabaseSync } from "node:sqlite";
+import { summaryLines } from "../shared/file-display.ts";
 import type { Artifact, ArtifactKind, ArtifactPage, ArtifactPreview, ArtifactQuery, ArtifactRegistration } from "../shared/artifacts.ts";
 import { isOutputProducer, type OutputProducer } from "../shared/output-publication.ts";
 import { sanitizeDisplayTextUnit } from "./transcript-page.ts";
@@ -344,6 +345,21 @@ export function retainedSourceRoots(db: DatabaseSync, botId: string, sourceRoot?
   return rows.map(row => String(row.source_root));
 }
 
+/** SU08: the owner removes one saved file. Its stored copy goes first, unless another saved file has the same content (copies are
+ * stored once by content), so a failed removal leaves the row and says so instead of leaving an unlisted copy on disk. */
+export function deleteArtifact(db: DatabaseSync, storageRoot: string, id: string, access: ArtifactAccess): void {
+  accessScopes(access); const row = db.prepare("SELECT * FROM artifacts WHERE id=?").get(id) as unknown as Row | undefined;
+  if (!row || !matching(row, access)) fail(404, "This saved file is unavailable.");
+  const shared = db.prepare("SELECT 1 FROM artifacts WHERE sha256=? AND extension=? AND id<>? LIMIT 1").get(row.sha256, row.extension, id);
+  if (!shared) {
+    // the storage folder must be a plain folder (as for reads), so a symlinked folder never sends the unlink somewhere else
+    const blob = join(resolve(storageRoot), blobName(row));
+    try { directory(storageRoot); if (!lstatSync(blob).isSymbolicLink()) unlinkSync(blob); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") fail(409, "The saved copy could not be removed. Check that Murage can write to its data folder, then try again."); }
+  }
+  db.prepare("DELETE FROM artifacts WHERE id=?").run(id);
+}
+
 export function readArtifact(db: DatabaseSync, storageRoot: string, id: string, access: ArtifactAccess) {
   accessScopes(access); const row = db.prepare("SELECT * FROM artifacts WHERE id=?").get(id) as unknown as Row | undefined;
   const scope = row && matching(row, access); if (!row || !scope) fail(404, "This saved file is unavailable.");
@@ -354,11 +370,12 @@ export function readArtifact(db: DatabaseSync, storageRoot: string, id: string, 
   } catch (error) { if (error instanceof ArtifactError) throw error; fail(410, "The saved copy is missing or unreadable. Register the original again if it is still available."); }
 }
 
-export function previewArtifact(db: DatabaseSync, storageRoot: string, id: string, access: ArtifactAccess): ArtifactPreview {
+export function previewArtifact(db: DatabaseSync, storageRoot: string, id: string, access: ArtifactAccess, head = false): ArtifactPreview {
   const { artifact, bytes } = readArtifact(db, storageRoot, id, access);
   if (bytes.length > ARTIFACT_PREVIEW_MAX_BYTES || artifact.kind === "other") return { artifact, mode: "download" };
   if (artifact.kind === "image") return { artifact, mode: "image", content: `data:${artifact.mime};base64,${bytes.toString("base64")}` };
   let content: string; try { content = new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { return { artifact, mode: "download" }; }
+  if (head && artifact.kind === "text") return { artifact, mode: "text", ...summaryLines(content) };
   return { artifact, mode: artifact.kind, content };
 }
 
@@ -374,9 +391,10 @@ export function artifactsRequest(db: DatabaseSync, storageRoot: string, request:
     }
     const metadata = /^\/api\/artifacts\/([a-f0-9-]{36})$/.exec(request.path);
     if (metadata && request.method === "GET") return { status: 200, body: { artifact: describeArtifact(db, storageRoot, metadata[1], access) } };
+    if (metadata && request.method === "DELETE") { deleteArtifact(db, storageRoot, metadata[1], access); return { status: 200, body: { deleted: true } }; }
     const match = /^\/api\/artifacts\/([a-f0-9-]{36})\/(preview|download)$/.exec(request.path);
     if (match && request.method === "GET") {
-      if (match[2] === "preview") return { status: 200, body: previewArtifact(db, storageRoot, match[1], access), headers: { "content-type": "application/json; charset=utf-8", "content-security-policy": "default-src 'none'; sandbox", "x-content-type-options": "nosniff", "cache-control": "no-store" } };
+      if (match[2] === "preview") return { status: 200, body: previewArtifact(db, storageRoot, match[1], access, request.query?.head), headers: { "content-type": "application/json; charset=utf-8", "content-security-policy": "default-src 'none'; sandbox", "x-content-type-options": "nosniff", "cache-control": "no-store" } };
       const { artifact, bytes } = readArtifact(db, storageRoot, match[1], access);
       return { status: 200, bytes, headers: { "content-type": "application/octet-stream", "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(artifact.filename).replace(/['()*]/g, char => '%' + char.charCodeAt(0).toString(16))}`, "x-content-type-options": "nosniff", "cache-control": "no-store" } };
     }

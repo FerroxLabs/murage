@@ -15,6 +15,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { raiseLevel } from "./testing/raise-level.ts";
 import { fixtureMessageEvidence } from "./testing/display-fixture.ts";
+import { openSse } from "./testing/sse.ts";
 
 const FAKE_ACP = join(dirname(fileURLToPath(import.meta.url)), "testing", "fake-acp-cli.ts");
 const PROMPT = "A red cube on a white table";
@@ -46,7 +47,8 @@ beforeAll(async () => {
     const originalFetch=globalThis.fetch;
     globalThis.fetch=(input,init)=>{ const url=String(input instanceof Request?input.url:input); if(url.startsWith('https://')){ fs.appendFileSync(path.join(process.env.MURAGE_DATA_DIR,'network.log'),url+'\\n'); return Promise.reject(new Error('External network is refused in this fixture')); } return originalFetch(input,init); };
     const file=path.join(process.env.MURAGE_DATA_DIR,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
-    cfg.instances.imager={driver:'grokAgent',displayName:'Image fixture',environment:{FAKE_ACP_MODE:'project-image',FAKE_ACP_MCP_TIMEOUT_MS:'4000'},config:{cli:${JSON.stringify(FAKE_ACP)},fullAuto:true}};
+    cfg.newBots={...cfg.newBots,permissionLevel:'ask'};
+    cfg.instances.imager={driver:'grokAgent',displayName:'Image fixture',environment:{FAKE_ACP_MODE:'project-image',FAKE_ACP_MCP_TIMEOUT_MS:'4000',FAKE_ACP_MCP_READY:'1',FAKE_ACP_MCP_LIST:'all:ready'},config:{cli:${JSON.stringify(FAKE_ACP)},fullAuto:true}};
     fs.writeFileSync(file,JSON.stringify(cfg));
   ` });
   const proof = await (await fetch(fixture.info.url + "/api/desktop-secret")).json() as { secret: string };
@@ -77,8 +79,10 @@ async function makeBot(name: string, patch: Record<string, unknown> = {}) {
   expect(set.status, JSON.stringify(set.body)).toBe(200);
   return bot as { id: string; threadId: string };
 }
+const displayedMessages = async (threadId: string) =>
+  (await api("GET", `/api/threads/${threadId}/messages`)).body.messages as any[];
 const messages = async (threadId: string) => {
-  const displayed=(await api("GET", `/api/threads/${threadId}/messages`)).body.messages as any[];
+  const displayed = await displayedMessages(threadId);
   // MAIN RULING 2026-11-14 INT-CONFLICT-DEFAULT a62419d6d5/3ad2b8f428:
   // preserve execution assertions and submit only a handle this HTTP view displayed.
   const evidence=fixtureMessageEvidence(join(fixture.info.dataDir,"messages.db"),displayed);
@@ -136,7 +140,9 @@ describe("images made without asking, on a real server", () => {
   it("keeps the card on Ask, and the record never appears", async () => {
     const bot = await makeBot("Ask level");
     expect((await ask(bot)).status).toBe(202);
-    await expect.poll(async () => (await card(bot.threadId))?.card?.requestId, { timeout: 30000 }).toMatch(/^image-/);
+    await expect.poll(async () => (await displayedMessages(bot.threadId)).some(row => row.card?.tool === "generate_image"),
+      { timeout: 30000 }).toBe(true);
+    expect((await card(bot.threadId))?.card?.requestId).toMatch(/^image-/);
     expect(await record(bot.threadId)).toBeUndefined();
     await closeCard(bot);
   }, 60000);
@@ -180,13 +186,24 @@ describe("images made without asking, on a real server", () => {
     await closeCard(bot);
   }, 60000);
 
-  it("words nobody proved are the owner's still get the card, even on Full access with the override on", async () => {
+  it("an unproven author cannot reach image tools even on Full access with the override on", async () => {
     const bot = await makeBot("Unproven words", { ...FULL, imageApproval: "allow" });
-    const sent = await ask(bot, {});
-    expect([200, 202], JSON.stringify(sent.body)).toContain(sent.status);
-    await expect.poll(async () => (await card(bot.threadId))?.card?.requestId, { timeout: 30000 }).toMatch(/^image-/);
-    expect(await record(bot.threadId)).toBeUndefined();
-    await closeCard(bot);
+    const before = imageRequests().length;
+    const events = await openSse(fixture.info.url + "/api/events");
+    try {
+      const sent = await ask(bot, {});
+      expect([200, 202], JSON.stringify(sent.body)).toContain(sent.status);
+      await events.until(frame => frame.kind === "runtime" &&
+        frame.event?.threadId === bot.threadId && frame.event.type === "turn.completed", 30_000);
+      // a5058e5e42 limits the agents mount to owner audience; this HTTP send has no owner proof.
+      const gate = readFileSync(fixture.info.logPath, "utf8").split("\n")
+        .find(line => line.startsWith(`acp mcp gate thread=${bot.threadId} `));
+      expect(gate).toBeDefined();
+      expect(gate).not.toContain("agents:");
+      expect(await card(bot.threadId)).toBeUndefined();
+      expect(await record(bot.threadId)).toBeUndefined();
+      expect(imageRequests()).toHaveLength(before);
+    } finally { events.close(); }
   }, 60000);
 });
 

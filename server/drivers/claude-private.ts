@@ -17,6 +17,7 @@ import { registerBusyloopPayloadSite } from "../../shared/flux-route.ts";
 //   from the manifest (sweepClaudePrivate, section 14.2 N2).
 // Nothing here logs a path's content.
 
+import { atProcessExit } from "../process-exit.ts";
 import { writeSync } from "../counted-fs.ts";
 import { closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmdirSync, unlinkSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
@@ -197,7 +198,7 @@ export class ClaudeOverlayStore {
       }
       if (!this.hooked) {
         this.hooked = true;
-        process.once("exit", () => { for (const name of [...this.listed]) this.remove(join(root, name)); });
+        atProcessExit(() => { for (const name of [...this.listed]) this.remove(join(root, name)); });
       }
     }
     this.held.set(path, count + 1);

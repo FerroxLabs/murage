@@ -117,11 +117,13 @@ describe("workflow action pins", () => {
 it('Windows jobs bootstrap Node, a writable pnpm store and pinned PowerShell before their first command', () => {
   for (const file of ['ci.yml', 'package-win.yml']) {
     const workflow = parse(readFileSync(join(root, '.github/workflows', file), 'utf8'));
-    for (const job of Object.values(workflow.jobs)) {
+    for (const [jobId, job] of Object.entries(workflow.jobs)) {
       const steps = job.steps ?? [];
-      if (!steps.some(step => step.uses?.startsWith('pnpm/action-setup@'))) continue;
+      if (!steps.some(step => step.uses === './.github/actions/setup-pnpm')) continue;
       const bootstrap = steps.findIndex(step => step.uses === './.github/actions/windows-ci-tools');
-      expect(bootstrap).toBeGreaterThanOrEqual(0);
+      // The standalone H100 downgrade job (MAIN :23771) runs only on Ubuntu.
+      if (bootstrap < 0 && /^ubuntu-[\w.-]+$/.test(job['runs-on'])) continue;
+      expect(bootstrap, `${file}: ${jobId} needs the Windows bootstrap`).toBeGreaterThanOrEqual(0);
       expect(bootstrap).toBeLessThan(steps.findIndex(step => step.run));
       expect(steps[bootstrap].if).toBe("runner.os == 'Windows'");
     }
@@ -180,5 +182,47 @@ describe('local action checkout and pinned download contracts', () => {
     expect(fixture.run).toContain('Git Bash is required');
     expect(fixture.run).not.toContain('fetch-build-input.mjs');
     expect(fixture.run).not.toContain('Expand-Archive');
+  });
+});
+
+// pnpm/action-setup self-updates a pnpm 11 bootstrap to packageManager and fetches the registry
+// signature again with no retry: one dropped connection ended macOS Vitest shard 8/10 before it ran.
+// Every job takes pnpm from corepack instead, pinned to exact bytes by the packageManager sha512.
+describe('pnpm comes from corepack, pinned by packageManager', () => {
+  const pnpmRun = run => /(^|[\s;&|(])pnpm(\s|$)/m.test(run ?? '');
+
+  it('package.json pins pnpm with its sha512', () => {
+    const { packageManager } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    expect(packageManager).toMatch(/^pnpm@\d+\.\d+\.\d+\+sha512\.[0-9a-f]{128}$/);
+  });
+
+  it.each(files)('%s never runs pnpm/action-setup', file => {
+    expect(readFileSync(join(root, file), 'utf8')).not.toMatch(/uses:\s*["']?pnpm\/action-setup@/);
+  });
+
+  it.each(workflows)('%s sets up corepack pnpm before any job runs pnpm or caches its store', file => {
+    const errors = [];
+    for (const [jobId, job] of Object.entries(readYaml(file).jobs)) {
+      const steps = expandSteps(job.steps ?? [], jobId).map(({ step }) => step);
+      const users = steps.flatMap((step, index) =>
+        pnpmRun(step.run) || step.with?.cache === 'pnpm' ? [index] : []);
+      // The offline self-hosted image builder brings its own pnpm and must not download one.
+      if (!users.length || (file === '.github/workflows/container-image.yml' && jobId === 'image')) continue;
+      const setup = steps.findIndex(step => step.uses === './.github/actions/setup-pnpm');
+      if (setup < 0 || setup > users[0]) errors.push(`${jobId}: pnpm used before ./.github/actions/setup-pnpm`);
+    }
+    expect(errors).toEqual([]);
+  });
+
+  it('the setup action keeps corepack verification on and checks the answering version', () => {
+    const text = readFileSync(join(root, '.github/actions/setup-pnpm/action.yml'), 'utf8');
+    const { runs } = readYaml('.github/actions/setup-pnpm/action.yml');
+    expect(runs.steps[0].uses).toMatch(/^actions\/setup-node@[a-f0-9]{40}$/);
+    expect(runs.steps[0].with['node-version']).toBe(24);
+    expect(runs.steps[1].run).toContain('corepack enable --install-directory "$bin" pnpm');
+    expect(runs.steps[1].run).toContain('test "$actual" = "$expected"');
+    for (const off of ['COREPACK_INTEGRITY_KEYS', 'COREPACK_ENABLE_STRICT', 'pmOnFail', 'npm_config_', 'COREPACK_NPM_REGISTRY']) {
+      expect(text).not.toContain(off);
+    }
   });
 });

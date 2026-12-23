@@ -117,8 +117,9 @@ describe("B5-4 marks-nlh0: the fixture, not the verdict, authorises a run at No 
     expect(provenInitiator({ fullAccessOrigin: "other" })).toBe(false);
     expect(provenInitiator({})).toBe(true); // the rows' own base context is the owner's
     expect(provenInitiator({}, {})).toBe(false); // no stored origin: unproven
-    expect(provenInitiator({ fullAccessOrigin: "owner", unattended: true })).toBe(false);
-    expect(provenInitiator({ fullAccessOrigin: "owner", automated: true })).toBe(false);
+    // q1026-nolimcard (Sean 2026-11-12, _small/SEAN-NOLIMITS-RULES.md:3-7): webhook/unattended turns on a bot at No limits are wipe-only
+    expect(provenInitiator({ fullAccessOrigin: "owner", unattended: true })).toBe(true);
+    expect(provenInitiator({ fullAccessOrigin: "owner", automated: true })).toBe(true);
     expect(provenInitiator({ fullAccessOrigin: "owner", channelOwner: true })).toBe(false);
     expect(provenInitiator({ fullAccessOrigin: "routine" })).toBe(false);
     expect(provenInitiator({ fullAccessOrigin: "routine", routineLevel: true })).toBe(true);

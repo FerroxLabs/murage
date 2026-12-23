@@ -177,7 +177,7 @@ describe("quietHoursActive", () => {
   });
 });
 
-it('X4 No limits bypasses rate caps and cooldown; owner calls-off remains honoured',async()=>{
+it('X4 No limits bypasses rate caps (the per-rule cooldown still holds, H25: bot-calls-cooldown-nolimits.test.ts); owner calls-off remains honoured',async()=>{
  const {bindServiceTurn}=await import('./service-no-limits.ts');
  bindServiceTurn('nolim-call','t1','scout',()=>true,()=>({ownerAudience:true,origin:'owner',noLimits:true}));
  const db=fresh();

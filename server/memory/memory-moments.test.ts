@@ -187,7 +187,10 @@ describe("the chip list", () => {
 });
 
 describe("extraction that finishes before the reply is stored", () => {
-  beforeEach(() => { message("u9", "user", 100, "My flight lands at nine"); });
+  beforeEach(() => {
+    db.exec("UPDATE memory_meta SET mode='active'");
+    message("u9", "user", 100, "My flight lands at nine");
+  });
   it("waits for the reply, then attaches the chip once, under that reply", () => {
     const id = activation({ n: 1, text: "Flight lands at nine", messageId: "u9" });
     expect(rememberedMomentsForJob(db, "job1", T0 - 1)).toEqual([]);

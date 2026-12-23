@@ -18,7 +18,7 @@ import { FluxEmailClient, type CredentialRef } from "./flux-email-client.ts";
 import { EmailSecretStore, emailCredentialProvider, emailOwnerRef } from "./email-secrets.ts";
 import { EmailStore, type SendRow } from "./email-store.ts";
 import { EmailBindingService, PROVE_RETRY_MS } from "./binding-service.ts";
-import { EmailSendService, FENCE_RETRY_MS } from "./send-service.ts";
+import { EmailSendService, ORIGIN_DIRECT, FENCE_RETRY_MS } from "./send-service.ts";
 import type { EmailDraft } from "./canonical.ts";
 import { FakeFlux, type FakeReply } from "../testing/fake-flux-email.ts";
 import { EMAIL_OWNER_COPY } from "../../shared/email-copy.ts";
@@ -61,10 +61,16 @@ function wire() {
     gate: ref => (ref.kind === "bot" && ref.charge === true && bindings.ownerProven(ref.botId) === false ? { kind: "local_refused", code: "owner_unproven" } as const : null),
   });
   bindings = new EmailBindingService({ store, client, secrets, installId: "inst", now: () => clock, newId: () => `op-new-${++n}`, withdrawUndispatched: botId => { send.withdrawUndispatchedForBot(botId, "account_off"); } });
-  send = new EmailSendService({ store, client, authorityFor: () => authority, installId: "inst", now: () => clock, newId: () => `send-${++n}`, fence: botId => bindings.holdsSends(botId), ownerRefFor: botId => bindings.ownerRefFor(botId) });
+  send = new EmailSendService({ botLevel: () => "auto" /* H34: a bot at Automatic */, store, client, authorityFor: () => authority, installId: "inst", now: () => clock, newId: () => `send-${++n}`, fence: botId => bindings.holdsSends(botId), ownerRefFor: botId => bindings.ownerRefFor(botId),
+    /* H82 rule W: the runtime installs a cold authority (runtime.ts:218); a row its own turn no longer holds is decided with it */
+    coldAuthority: async (_botId, _threadId, _sendId, run) => run(authority) });
 }
 const submit = async () => (await send.submit({ botId: "b1", generation: 1, threadId: "t1", draft: draft() })) as { status: string; row: SendRow };
 const posts = () => fake.calls("POST", /\/messages$/);
+/** H82 E6 (MAIN-RULING :20709): rows here use generation 1, never the fixture turn's generation, so no row has an owner-direct origin and each is
+ *  marked origin_other (a cold release asks); the held send these rows are about is the owner's own direct send, so it is marked origin_direct
+ *  (the mark submit() writes for one, send-service.ts:327; as send-service.test.ts F3 does). */
+const ownerDirect = (sendId: string) => { store.casSend(sendId, store.getSend(sendId)!.revision, { why: ORIGIN_DIRECT }, clock); };
 const record = () => JSON.parse(store.getCursor("inbox-owner:b1") ?? "null") as { ownerRef: string; inboxId: string } | null;
 
 beforeEach(async () => { authority = await legacyEmailDecisionFixture(); rig(); });
@@ -135,6 +141,7 @@ describe("17b to 17g", () => {
     secrets.setOwner({ token: "tok-owner-B2", keyId: "key_owner_B2" });
     const result = await submit();
     expect(store.getSend(result.row.sendId)!.state).toBe("prepared");
+    ownerDirect(result.row.sendId);
     fake.on("GET", /\/v1\/email\/inboxes\/ibx_1$/, okInbox).on("POST", /\/messages$/, sentOk());
     await bindings.proveOwners(true);
     expect(record()).toMatchObject({ ownerRef: "key_owner_B2", inboxId: "ibx_1" });
@@ -175,6 +182,7 @@ describe("17b to 17g", () => {
   it("17g upgrade: a pre-upgrade active row (no record), same account: zero sends before boot's #5; one #5 proves it; sends resume", async () => {
     const result = await submit();
     expect(store.getSend(result.row.sendId)!.state).toBe("prepared");
+    ownerDirect(result.row.sendId);
     expect(posts()).toHaveLength(0);
     fake.on("GET", /\/v1\/email\/inboxes\/ibx_1$/, okInbox).on("POST", /\/messages$/, sentOk());
     await bindings.reconcileBindings();

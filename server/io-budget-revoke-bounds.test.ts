@@ -230,10 +230,15 @@ describe.skipIf(process.platform === "win32")("r3.6: the pace on measured commit
     } finally { fx.close(); }
   });
 
-  it("H4 wiring: the runner's job-step and late-build branch is capped by revokePaceRows and charged by chargeRevokeRows", async () => {
+  // CHANGED-EXPECTATION (MAIN-RULING :22187 (1), q1026-revokestorm r27/r28): a runner job step takes the slice's rows and no pace (the
+  // pace starved queued jobs); it ends at the slice deadline, and a spent slice gives it one row. Its behaviour is witnessed by
+  // revokestorm-jobpace-1026.test.ts; this row keeps the late build's revokePaceRows cap and the charge on both branches.
+  it("H4 wiring: the runner's late-build branch is capped by revokePaceRows outside closing work, its job step takes the slice's rows, and both are charged by chargeRevokeRows", async () => {
     const source = (await import("node:fs")).readFileSync(new URL("./memory/memory-revocation.ts", import.meta.url), "utf8");
-    const tick = source.slice(source.indexOf("const cap = revokePaceRows(db);"), source.indexOf("memoryRevocationStats.maxWorkMs = Math.max"));
-    expect(tick).toContain("stepJobRow(db, row, Math.min(rowsPerSlice, cap), budget)");
+    const tick = source.slice(source.indexOf("const cap = closingNow || row ? rowsPerSlice : revokePaceRows(db);"), source.indexOf("memoryRevocationStats.maxWorkMs = Math.max"));
+    // q1026-revokestorm M06 (MAIN-RULING :20812): uncapped only while closing work stands; every other late build keeps revokePaceRows
+    expect(tick.length).toBeGreaterThan(0);
+    expect(tick).toContain("stepJobRow(db, row, left > 0 ? Math.min(rowsPerSlice, cap) : 1, left > 0 ? left : budget / 2)");
     expect(tick).toContain("lateBuildStep(db, Math.min(rowsPerSlice, cap))");
     expect(tick).toContain("finally { chargeRevokeRows(db, totalChanges(db) - before); }");
     expect(tick).toContain("if (cap === 0) { budgetWait = true; more = true; }");
@@ -609,10 +614,8 @@ describe("sweep-1021 B7: the os-unknown line names the cause that made the minut
     // rel/1023: the line is "os writes unknown (...)" when the os count was unreadable and "write coverage unknown (...)" when it was read (io-budget-idle-planned.test.ts)
     return lines.find(l => l.includes("os writes unknown") || l.includes("write coverage unknown")) ?? "";
   };
-  it("a meter that does not cover every writer is not blamed on the diskWritten reader", () => {
-    const line = unknownLine(() => ({ coverageKnown: false }));
-    expect(line).toContain("does not cover every writer");
-    expect(line).not.toContain("diskWritten");
+  it("a meter that does not cover every writer logs no unknown line (Sean log 12-09: no pacing, no warning)", () => {
+    expect(unknownLine(() => ({ coverageKnown: false }))).toBe("");
   });
   it("a restarted meter is not blamed on the diskWritten reader", () => {
     const line = unknownLine(k => ({ coverageKnown: true, sentinelGeneration: `gen-${k}` }));

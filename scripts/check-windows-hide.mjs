@@ -281,7 +281,13 @@ export function inspectSource(file, source) {
     const line = ast.getLineAndCharacterOfPosition(node.getStart(ast)).line + 1;
     calls.push({ file, line, kind, hidden: !!hidden, start: node.getStart(ast), optionsStart: options?.getStart(ast), optionsEnd: options?.end, index, end: node.end, argumentEnds: [...args].map(arg => arg.end), text: node.getText(ast) });
   }
-  const meterReferences = reviewedMeterReferences(file, ast);
+  // A reviewed reference is skipped only where the exact reviewed statement
+  // shape (windows-hide-meter-references.mjs) also allows it: the scoped match
+  // above does not read the forwarding trap, so it alone would bless a trap
+  // that rebuilds the caller's arguments, changes the receiver or calls the
+  // target directly.
+  const exactMeterStarts = inspectMeterReferences(file, ast).starts;
+  const meterReferences = new Set([...reviewedMeterReferences(file, ast)].filter(node => exactMeterStarts.has(node.getStart(ast))));
   // Fail closed on references that API discovery cannot prove are a direct
   // launch, a declaration alias, or a supported promisify adapter. In particular
   // .call/.apply/.bind and passing a module/function to unknown code are escapes.
@@ -371,6 +377,16 @@ export function inspectSource(file, source) {
         const parts = array.elements.map(part => staticText(part, next));
         if (parts.every(part => part !== undefined)) return parts.join(separator);
       }
+    }
+    // fn.toString() of a function declared in this file is repository source.
+    if (ts.isCallExpression(node) && !node.arguments.length && ts.isPropertyAccessExpression(node.expression)
+      && node.expression.name.text === "toString" && ts.isIdentifier(node.expression.expression)) {
+      const name = node.expression.expression.text;
+      const declaration = ast.statements.find(item => ts.isFunctionDeclaration(item) && item.name?.text === name && item.body);
+      // Only a name declared once in the file: a shadowing binding leaves the source unresolved (fail closed).
+      const bindings = nodes.filter(item => (ts.isVariableDeclaration(item) || ts.isParameter(item) || ts.isBindingElement(item)
+        || ts.isFunctionDeclaration(item) || ts.isClassDeclaration(item) || ts.isImportSpecifier(item)) && item.name?.getText?.(ast) === name);
+      if (declaration && bindings.length === 1) return declaration.getText(ast).replace(/^export\s+/, "");
     }
     return undefined;
   }

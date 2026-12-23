@@ -44,14 +44,15 @@ const PROXY_SOURCES: Record<Exclude<CloudMcpProxyKind, "url">, string> = {
  * (ELECTRON_RUN_AS_NODE comes from the launcher's template). Null when the server is
  * not one of the proxies, such as an owner's own stdio command, which a Cloud home
  * offers only as a remote server. */
-export function cloudMcpStanza(server: unknown, options: { ask?: boolean; mounted?: boolean } = {}): CloudMcpStanza | null {
+export function cloudMcpStanza(server: unknown, options: { ask?: boolean; askTools?: readonly string[]; mounted?: boolean } = {}): CloudMcpStanza | null {
   if (!server || typeof server !== "object") {
     if (options.mounted) throw new Error(cloudHomeCopy.memoryContextRevoked);
     return null;
   }
   const spec = server as { command?: unknown; args?: unknown; env?: unknown; url?: unknown; type?: unknown };
   if (options.mounted && (!Array.isArray(spec.args) || spec.args[0] !== SPAWNED_PROXIES.cliMountShim || spec.url !== undefined)) throw new Error(cloudHomeCopy.memoryContextRevoked);
-  const ask = options.ask ? { ask: true } : {};
+  // a server that asks for everything needs no per-tool asks
+  const ask = options.ask ? { ask: true } : options.askTools?.length ? { askTools: [...options.askTools] } : {};
   if (typeof spec.url === "string" && (spec.type === undefined || spec.type === "http") && spec.command === undefined) return { proxy: "url", url: spec.url, ...ask };
   const args = Array.isArray(spec.args) ? spec.args : [];
   const kind = (Object.keys(PROXY_SOURCES) as Array<Exclude<CloudMcpProxyKind, "url">>).find(name => args[0] === PROXY_SOURCES[name]);

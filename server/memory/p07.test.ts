@@ -104,15 +104,14 @@ it("rechecks source revisions at the final dispatch boundary",async()=>{
 it("hydrates optional search hits from authority with scoped evidence references",async()=>{
   const f=fixture(),scope=ensureScope("bot","bot");
   record("recall",scope,"Actual source-backed outcome",false,"observed-message");
+  let request: Parameters<MemorySearchBridge["search"]>[0] | undefined;
   const bridge:MemorySearchBridge={search:async input=>{
-    expect(input.scopeIds).toEqual([]);
-    expect(input.view).toEqual(f.access.view);
-    expect(input.reader).toMatchObject({botId:"bot",threadId:"private"});
-    const scopes = database().prepare("SELECT scope_id FROM memory_recall_view_scopes WHERE view_id=? AND generation=? AND lineage_only=0").all(input.view!.viewId,input.view!.generation).map(row=>String(row.scope_id));
-    if (!scopes.includes(scope)) throw new Error("MEMORY_SCOPE_DENIED");
+    request=input;
     return {hits:[{id:"recall",version:1,score:100}],vectorRows:0,degradedReason:"model-missing"};
   }};
   const bundle=await buildMemoryBundle("outcome",f.access,bridge, {allowance: LineageAllowance.tool()});
+  // bd84cb51eb: search sends the live scope set, and no longer publishes a view-scope table.
+  expect(request).toMatchObject({scopeIds:[],view:f.access.view,reader:{botId:"bot",threadId:"private"},scopeSet:{scopes:expect.arrayContaining([scope])}});
   expect(bundle.evidence[0]?.text).toBe("Actual source-backed outcome");
   expect(bundle.sourceVersions).toEqual([{id:"source-recall",revision:1}]);
   expect(bundle.evidence[0]?.assertion).toBe("owner-statement");
@@ -283,9 +282,11 @@ it("recalls a relevant room reply beside the room checkpoint for a room member",
   roomRecord("reply","source",replyText,false);
   storeLiveAnchor(database(),"room-thread","message-reply",replyText,"bot");
   const bridge:MemorySearchBridge={search:async()=>({hits:[{id:"reply",version:1,score:100}],vectorRows:0})};
+  // 5466e126a2 keeps matching unindexed records after ranked recall hits.
   const bundle=await buildMemoryBundle("Round 6: which date and budget are we planning for?",f.renew(),bridge,{ allowance: LineageAllowance.tool(),availableContextTokens:200000});
   expect(bundle.checkpoint.map(r=>r.id)).toEqual([checkpoint]);
-  expect(bundle.evidence.map(r=>r.id)).toEqual(["reply"]);
+  expect(bundle.evidence.map(r=>r.evidence.map(e=>e.sourceId))).toEqual([["source-reply"],["checkpoint-source"]]);
+  expect(bundle.evidence[0]?.id).toBe("reply");
 });
 
 // Adapter turns in this suite use an isolated durable store.

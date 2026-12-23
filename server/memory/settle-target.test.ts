@@ -103,14 +103,15 @@ describe("T2a bounded content verdict parity", () => {
 });
 
 describe("T2b C rows and raw limits", () => {
-  it.each(["forget", "hide", "edit", "delete", "branch-switch", "regenerate"] as const)("C12 accepts the production compact line root for %s", cause => {
+  // SIMPLE (DESIGN-REVOKE-SIMPLE-1026 P3, MAIN-RULING :18060 (3)): the commit of the production compact line root writes its job 'done',
+  // so there is nothing left for the settle path to take: the job is outside it by its state (base: an open job the settle accepted).
+  it.each(["forget", "hide", "edit", "delete", "branch-switch", "regenerate"] as const)("C12 the production compact line root for %s commits a done job the settle path never takes", cause => {
     const f = make().owner("U", "old", 1);
     f.db.exec("BEGIN");
     const id = commitRevoke(f.db, { kind: "line", threadId: "U", messageIds: ["old"], cause }, { inline: false });
     f.db.exec("COMMIT");
-    expect(target.validateSettleJob(f.db, id)).toBeNull();
-    expect(classify(f)).toEqual({ kind: "flows", threadId: "T", headLsn: 10, targets: [], flowIds: [id] });
-    expect(target.oldestSettleFlow(f.db)).toEqual({ revokeId: id, refusal: null });
+    expect(target.validateSettleJob(f.db, id)).toEqual({ kind: "outside", why: "job-state" });
+    expect(f.db.prepare("SELECT state FROM memory_revoke_jobs WHERE revoke_id=?").all(id)).toEqual([{ state: "done" }]);
   });
   it.each([undefined, null, -1, 1.5, "1", true, Number.MAX_SAFE_INTEGER + 1])("C12 rejects malformed compact line count %s even with messageIds", lines => {
     const f = job(make());

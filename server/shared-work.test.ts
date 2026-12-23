@@ -6,6 +6,7 @@ import { createRoomDispatcher } from "./room-dispatcher.ts";
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { beforeEach, expect, it, vi } from "vitest";
 import { DATA_DIR, saveConfig } from "./config.ts";
 import { closeDatabase, database } from "./database.ts";
@@ -16,7 +17,7 @@ import { configureHandoffDispatch } from "./handoff-dispatch.ts";
 import { fakeHost } from "./testing/handoff-turn.ts";
 import { enqueueSharedWork, isSharedWorkRow, sharedDispatchOrder, sharedCapacity, changeSharing, clearSharedFinishing, sharedRowAudience, configureSharedDrain, drainSharedWork, sharedRequestRoutineAuthority, sharedRequestEventId } from "./shared-work.ts";
 import { authorizeWork } from "./execution-audience.ts";
-import { roomRequest, insertRoomRequest, completeRequest, type RoomRequest } from "./room-requests.ts";
+import { roomRequest, insertRoomRequest, completeRequest, requeueStrandedRequests, type RoomRequest } from "./room-requests.ts";
 import { settleSharedWorkOwnerTurn, settleProjectUsage } from "./usage-ledger.ts";
 import { createSharedOwnerUsage, type SharedOwnerEvent } from "./shared-owner-usage.ts";
 import { requestPeerApproval, resolvePeerComms, type ApprovalBus } from "./peer-approval.ts";
@@ -97,6 +98,46 @@ it("only the shared drain starts shared requests, holds flag-off and resumes on 
  database().prepare("UPDATE room_requests SET verb='ask', parent_id=NULL WHERE id=?").run(first.request.id);
  saveConfig({features:{botsSharedAcrossTeams:false}});drainSharedWork(f.iris.id);expect(started).toEqual([]);expect(roomRequest(database(),first.request.id)?.refusal).toBe("shared_paused");
  saveConfig({features:{botsSharedAcrossTeams:true}});drainSharedWork(f.iris.id);expect(started).toEqual([first.request.id]);
+});
+// 1.0.25 q1025-releasebusy (unit, supporting; Opus precheck pass 2 High): the dispatch transaction meets another writer's lock (SQLITE_BUSY,
+// errcode 5) after admission claimed the slot. The claim goes back, so the drain run again after the lock (deferOnLock) starts the request.
+it("a shared dispatch that meets a held lock gives its claim back, and the drain run again after the lock starts the request",()=>{
+ const f=fixture(), first=f.enqueue();if(!first.ok)throw Error(first.code);
+ const started:string[]=[];
+ const admission=createWorkAdmission({restoreReview:()=>false,flags:()=>({autonomy:true,budgets:false}),threadRunning:()=>false,speakingInRoom:()=>false,directThreads:()=>0,maxThreads:3,installCardCap:3,rootCounters:()=>({wakes:0,workMs:0}),askWouldDeadlock:()=>false,reachable:()=>true,dependencyOpen:()=>false,claimWriterRoot:()=>()=>{},now:()=>10});
+ configureSharedDrain({admission,open:()=>true,now:()=>10,changed:()=>{},closed:()=>{},start:(row:RoomRequest)=>{started.push(row.id);}});
+ const db=database(), prepare=db.prepare.bind(db);let locks=1;
+ db.prepare=((sql:string)=>sql.includes("SET state='running', dispatched_at=")&&locks-->0?{run:()=>{throw Object.assign(new Error("database is locked"),{errcode:5});}}:prepare(sql)) as typeof db.prepare;
+ let threw:unknown=null;try{drainSharedWork(f.iris.id);}catch(error){threw=(error as Error).message;}
+ db.prepare=prepare;
+ const held=roomRequest(database(),first.request.id)?.state;
+ drainSharedWork(f.iris.id);
+ expect({threw,held,started,after:roomRequest(database(),first.request.id)?.state}).toEqual({threw:"database is locked",held:"queued",started:[first.request.id],after:"running"});
+});
+// 1.0.25 q1025-releasebusy (unit, supporting; ASTRA ce76dc2167 High shared-work.ts:526, MAIN-RULING :14656 backstop): the dispatch commits the row as
+// running, then its start and its failure settlement both meet a REAL write lock (BEGIN IMMEDIATE on a second connection): the row is left running with
+// its claim given back and no turn, and the drain only picks queued rows. The backstop (room-requests.ts requeueStrandedRequests, what the server
+// runs when the pump looks again and on the room sweep) puts it back to queued and the next drain starts it; a row whose claim is live, or whose
+// thread has a live turn, is never touched.
+it("W2 a shared request left running with no claim and no turn after its start and its failure settlement met a held lock is requeued by the backstop and started",()=>{
+ const f=fixture(), first=f.enqueue();if(!first.ok)throw Error(first.code);
+ const started:string[]=[];let fail=true,startBusy=false;const holder=new DatabaseSync(join(DATA_DIR,"messages.db"));
+ const admission=createWorkAdmission({restoreReview:()=>false,flags:()=>({autonomy:true,budgets:false}),threadRunning:()=>false,speakingInRoom:()=>false,directThreads:()=>0,maxThreads:3,installCardCap:3,rootCounters:()=>({wakes:0,workMs:0}),askWouldDeadlock:()=>false,reachable:()=>true,dependencyOpen:()=>false,claimWriterRoot:()=>()=>{},now:()=>10});
+ // another writer takes the lock right after the dispatch committed: the start's own write meets it (SQLITE_BUSY), then so does its failure settlement (completeRequest)
+ configureSharedDrain({admission,open:()=>true,now:()=>10,changed:()=>{},closed:()=>{},start:(row:RoomRequest)=>{if(fail){fail=false;holder.exec("BEGIN IMMEDIATE");try{database().prepare("UPDATE room_requests SET refusal=refusal WHERE id=?").run(row.id);}catch(error){startBusy=/locked/.test(String(error));throw error;}}started.push(row.id);}});
+ let threw:unknown=null;try{drainSharedWork(f.iris.id);}catch(error){threw=(error as Error).message;}
+ holder.exec("COMMIT");holder.close();
+ const claims=()=>new Set(admission.liveTurns({}).map(claim=>claim.requestId));
+ const stranded={state:roomRequest(database(),first.request.id)?.state,claimed:claims().has(first.request.id)};
+ // a live turn in the row's thread: never touched
+ const turnLive=requeueStrandedRequests(database(),[f.iris.id],()=>true).map(row=>row.id);
+ const moved=requeueStrandedRequests(database(),[f.iris.id],row=>claims().has(row.id)).map(row=>row.id);
+ const requeued=roomRequest(database(),first.request.id)?.state;
+ drainSharedWork(f.iris.id);
+ // running again with its new claim: the backstop leaves it
+ const again=requeueStrandedRequests(database(),[f.iris.id],row=>claims().has(row.id)).map(row=>row.id);
+ expect({threw:/locked/.test(String(threw)),startBusy,stranded,turnLive,moved,requeued,started,again,after:roomRequest(database(),first.request.id)?.state})
+  .toEqual({threw:true,startBusy:true,stranded:{state:"running",claimed:false},turnLive:[],moved:[first.request.id],requeued:"queued",started:[first.request.id],again:[],after:"running"});
 });
 it("a continuation wake retains the team's occupied slot and completes once",()=>{
  const f=fixture(),first=f.enqueue();if(!first.ok)throw Error(first.code);const db=database();

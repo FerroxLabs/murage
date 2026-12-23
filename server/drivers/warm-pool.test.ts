@@ -363,8 +363,9 @@ describe("activity-scaled warm pool", () => {
   });
 
   it("remembered spawn inputs drop the message, attachments and callbacks, are bounded, and live in memory only", () => {
-    const kept = spawnInputsOf({ threadId: "t", text: "secret words", cwd: "/w", images: [{ mimeType: "image/png", data: "AAAA" }], onToolSurface: () => {}, beforeSubmit: () => {}, prepareSubmit: () => {}, notWritten: () => {}, attemptWritten: () => {}, attemptUncertain: () => {}, attemptNotWritten: () => {}, attemptSettled: () => {}, prewarm: true } as never);
+    const kept = spawnInputsOf({ threadId: "t", text: "secret words", roomResumeText: "room words", cwd: "/w", images: [{ mimeType: "image/png", data: "AAAA" }], onToolSurface: () => {}, beforeSubmit: () => {}, prepareSubmit: () => {}, notWritten: () => {}, attemptWritten: () => {}, attemptUncertain: () => {}, attemptNotWritten: () => {}, attemptSettled: () => {}, prewarm: true } as never);
     expect(kept).toMatchObject({ threadId: "t", cwd: "/w", text: "" });
+    expect(kept.roomResumeText).toBeUndefined();
     expect(kept.images).toBeUndefined();
     expect(kept.onToolSurface).toBeUndefined();
     expect(kept.beforeSubmit).toBeUndefined();

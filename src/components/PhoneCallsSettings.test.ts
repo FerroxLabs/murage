@@ -32,13 +32,18 @@ it("renders the saved call settings without the settings-version counter", () =>
 
 // 1.0.21 polish (STANDING, Sean's live 1.0.20 walk): Calls and Connected apps both showed the same Vapi setup card for a
 // voice account nobody connected. The card is invisible unless the account is connected (its key is saved).
-it("shows the phone calls card only once a voice account is connected", () => {
+it("shows the phone calls card only once a voice account is connected or the owner still holds a call history", () => {
   const bridge = {} as Parameters<typeof phoneCallsCardShown>[1];
   const status = (keyPresent: boolean) => ({ supported: true, keyPresent, active: null, olderScheduled: [] });
   expect(phoneCallsCardShown({ kind: "loading" }, bridge)).toBe(false);
   expect(phoneCallsCardShown({ kind: "failed" }, bridge)).toBe(false);
   expect(phoneCallsCardShown({ kind: "ready", status: null }, bridge)).toBe(false);
   expect(phoneCallsCardShown({ kind: "ready", status: status(false) }, bridge)).toBe(false);
+  // 1.0.23 F4 (FABLE-DESIGN 2060 H1, W10): without a key the card shows only while the store holds calls (hasCalls)
+  expect(phoneCallsCardShown({ kind: "ready", status: { ...status(false), hasCalls: false } }, bridge)).toBe(false);
+  expect(phoneCallsCardShown({ kind: "ready", status: { ...status(false), hasCalls: true } }, bridge)).toBe(true);
+  expect(phoneCallsCardShown({ kind: "ready", status: { ...status(false), hasCalls: true, supported: false } }, bridge)).toBe(false);
+  expect(phoneCallsCardShown({ kind: "ready", status: { ...status(false), hasCalls: true } }, undefined)).toBe(false);
   expect(phoneCallsCardShown({ kind: "ready", status: { ...status(true), supported: false } }, bridge)).toBe(false);
   expect(phoneCallsCardShown({ kind: "ready", status: status(true) }, undefined)).toBe(false);
   expect(phoneCallsCardShown({ kind: "ready", status: status(true) }, bridge)).toBe(true);

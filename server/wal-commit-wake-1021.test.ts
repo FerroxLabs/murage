@@ -23,8 +23,9 @@ async function until(check: () => boolean, ms: number): Promise<boolean> {
 const counters = () => wal.walMaintenanceCounters() as (ReturnType<typeof wal.walMaintenanceCounters> & { polls?: number; eventDriven?: boolean }) | null;
 const idleCheck = (wal as unknown as { WAL_IDLE_CHECK?: { ms: number } }).WAL_IDLE_CHECK;
 const idleCheck0 = idleCheck?.ms;
+const quiet0 = wal.WAL_PACE.quietMs;
 
-afterEach(() => { closeDatabase(); if (idleCheck && idleCheck0 !== undefined) idleCheck.ms = idleCheck0; });
+afterEach(() => { closeDatabase(); wal.WAL_PACE.quietMs = quiet0; if (idleCheck && idleCheck0 !== undefined) idleCheck.ms = idleCheck0; });
 
 describe("W4 the checkpointer waits on commits, not on a 25 ms clock (lane D)", { timeout: 60_000 }, () => {
   async function opened(idleMs: number) {
@@ -37,6 +38,8 @@ describe("W4 the checkpointer waits on commits, not on a 25 ms clock (lane D)", 
     return db;
   }
   it("a 20 s idle check: one poll per observed commit, and a server commit gets a worker-timed pass within 500 ms", async () => {
+    // 4f2e60e54b added a 5 s quiet period; this W4 row isolates commit wake-up from that policy.
+    wal.WAL_PACE.quietMs = 0;
     const db = await opened(20_000); // neither the idle check nor its size look can stand in for the notice inside this test
     // the notice is lane W's (wake.ts); on a base without it no commit is counted (and the worker polls on its 25 ms clock there)
     const wake = await import("./memory/wake.ts").catch(() => null) as { commitNotice(): SharedArrayBuffer } | null;

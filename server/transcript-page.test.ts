@@ -203,6 +203,21 @@ it("historical.repeated-projection-preserves-permission-handle", () => {
   expect(original.card.requestId).toBe("raw-provider-id");
 });
 
+it("only repeated busy cards expose a short, scanned explanation", () => {
+  const display = (reason: string, shortReason: unknown, ownerOnly = false) => sanitizeBotDisplayMessage({
+    role: "bot", kind: "activity", tool: { busy: { engine: "Fuigo", reason, shortReason }, shortReason },
+  }, { authorship: "bot", ownerOnly }).tool;
+  const repeated = { engine: "Fuigo", reason: "repeated" };
+  expect(display("repeated", "capacity unavailable")).toEqual({ busy: { ...repeated, shortReason: "capacity unavailable" } });
+  const sensitive = "api_key=" + "x".repeat(19);
+  // RE-PINNED q1026-ownerverb r19 (MAIN-RULING 2026-12-17T15:39:49Z, owner chat verbatim): the owner-only read shows the reason as written (was: api_key=«redacted 19 chars»)
+  expect(display("repeated", sensitive, true)).toEqual({ busy: { ...repeated, shortReason: sensitive } });
+  expect(display("repeated", sensitive)).toEqual({ busy: { engine: "«redacted»", reason: "«redacted»", shortReason: "api_key=«redacted 19 chars»" } });
+  expect(display("repeated", { text: "private" })).toEqual({ busy: repeated });
+  expect(display("repeated", "x".repeat(181))).toEqual({ busy: repeated });
+  expect(display("busy", "private")).toEqual({ busy: { engine: "Fuigo", reason: "busy" } });
+});
+
 // Phone metadata producer and display consumer owner: p1-conn.
 it.each(["share", "ask-intent"])("stored phone %s text stays visible without owner exemption", via => {
   const row = { id: "phone-row", at: 1, role: "user", kind: "text", origin: "unproven", via, text: "shared ordinary text" };
@@ -259,8 +274,12 @@ it("an old marker keeps its field without blanking its owner-only row siblings",
   const credential = "fixture" + "PrivateValue123";
   const unsafe = { ...legacy, removedText: `password: ${credential}`, tool: { name: "A readable label." } };
   const guarded = wireThread(reader, bot.threadId, { message: unsafe }, { ownerOnly: true });
-  expect(guarded.message.tool?.name).toBe(marker);
-  expect(guarded.message.removedText).not.toContain(credential);
+  // q1024-s-display (1): the owner's read masks per field; the hit in removedText no longer blanks the tool's name
+  expect(guarded.message.tool?.name).toBe("A readable label.");
+  // RE-PINNED q1026-ownerverb r19 (MAIN-RULING 2026-12-17T15:39:49Z, owner chat verbatim): the owner's read shows the field as written (was: not.toContain(credential)); a shared
+  // read of the same row keeps it masked (next line)
+  expect(guarded.message.removedText).toBe(`password: ${credential}`);
+  expect(JSON.stringify(wireThread(reader, bot.threadId, { message: unsafe }))).not.toContain(credential);
 });
 
 // q1023-skillflake: the secret scan read some random host-minted ids (about 1 in 5,000 UUIDs, 1 in 50,000 digests) as secrets, and a hit masks every
@@ -275,10 +294,41 @@ describe("a skill switch card keeps its words when a host-minted id looks like a
     const shown = sanitizeBotDisplayMessage(cardRow(id, digest), { authorship: "bot" }) as any;
     expect(shown.card).toMatchObject({ title: 'Turn off skill "sample-skill"?', skillRequest: { action: "turn_off", name: "sample-skill", botId: id, threadId: id, sha256: digest, verdictHash: digest } });
   });
+  it("scans a legacy skill link belonging to another thread", () => {
+    const threadId = ["5555", "5555", "5555", "4444"].join("-");
+    const row = cardRow(flaggedIds[0], flaggedDigests[0], { threadId });
+    const shown = sanitizeBotDisplayMessage(row, { authorship: "bot", threadId: "another-thread" }) as any;
+    expect(shown.card.skillRequest.threadId).toBe("****-****-****-****");
+  });
   it("an id field that is not exactly an id is still scanned and still masks the card", () => {
     const credential = "sk-" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6";
     const shown = sanitizeBotDisplayMessage(cardRow(flaggedIds[0], flaggedDigests[0], { botId: credential }), { authorship: "bot" }) as any;
     expect(JSON.stringify(shown)).not.toContain(credential);
     expect(shown.card.skillRequest.name).toBe("«redacted»");
   });
+});
+
+it("W16 triage review displays its closed receipt without card execution identities", () => {
+  const proposalId = "tp-" + "c".repeat(32);
+  const row = { role: "bot", kind: "text", murageLine: true, text: "Review this suggestion", triage: {
+    proposalId, proposed: 1, note: "Fixture note", groups: [{ label: "Fixture group", n: 1, threadId: "private-thread" }],
+    closed: { reason: "applied", at: 123, counts: { approved: 1, requestId: "private-request" } },
+  } };
+  expect(sanitizeBotDisplayMessage(row, { authorship: "bot" }).triage).toEqual({
+    proposalId, proposed: 1, note: "Fixture note", groups: [{ label: "Fixture group", n: 1 }],
+    closed: { reason: "applied", at: 123, counts: { approved: 1 } },
+  });
+  expect(sanitizeBotDisplayMessage({ ...row, murageLine: false }, { authorship: "bot" }).triage).toBeUndefined();
+});
+
+it("only the owner's settled question exposes picked handles, never answer text or secret picks", () => {
+  const card = { requestId: "request", answerAsSend: true, answered: "answer",
+    questions: [{ id: "first", options: [{ label: "Blue" }, { label: "[forgotten]" }] }],
+    answers: [{ id: "first", selected: ["[forgotten]", "Blue"], other: "private note" }] };
+  const show = (value: object, ownerOnly = true) => (sanitizeBotDisplayMessage(
+    { id: "row", role: "bot", kind: "options", card: value }, { authorship: "bot", ownerOnly }).card as any).answers;
+  expect(show(card)).toEqual([{ questionHandle: "q.0", optionHandles: ["o.0.0"] }]);
+  expect(show(card, false)).toBeUndefined();
+  expect(show({ ...card, answered: "" })).toBeUndefined();
+  expect(show({ ...card, questions: [{ ...card.questions[0], secret: true }] })).toBeUndefined();
 });

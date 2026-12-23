@@ -6,6 +6,8 @@ import { launchVerificationServer, type VerificationServer } from "../scripts/co
 import { fixtureEvidenceStamp } from "./memory/testing/writetime-fixture.ts";
 
 const moduleUrl = (file: string) => pathToFileURL(join(process.cwd(), "server", file)).href;
+const instructionMarker = "Fixture instruction marker";
+const notebookMarker = "Fixture notebook marker";
 let fixtureLive = false;
 let server: VerificationServer, headers: Record<string, string>;
 let activeCase: { botId: string; threadId: string; groupId?: string } | undefined;
@@ -120,9 +122,11 @@ describe.skipIf(process.platform === "win32")("Area E actual direct/room admissi
         instance.adapter.sendTurn=async turn=>{
           const active=globalThis.__areaECurrent;
           if(!active||turn.threadId!==active.command.threadId)return send(turn);
-          const observation={prepared:1,secretCount:Number((String(turn.system ?? '')+' '+JSON.stringify(turn.memoryContext ?? null)+' '+turn.text).includes('SECRET')),payloadSecretCount:0,writes:0,refused:0,
+          const system=String(turn.system ?? '');
+          const observation={prepared:1,secretCount:Number((system+' '+JSON.stringify(turn.memoryContext ?? null)+' '+turn.text).includes('SECRET')),payloadSecretCount:0,writes:0,refused:0,
             setupRefusals:active.refusals,receiptCount:Number(Boolean(turn.memoryContext)),
-            transcriptCount:turn.transcript?.length ?? 0,systemChars:String(turn.system ?? '').length,
+            transcriptCount:turn.transcript?.length ?? 0,
+            instructionInSystem:system.includes(${JSON.stringify(instructionMarker)}), notebookInSystem:system.includes(${JSON.stringify(notebookMarker)}), secretInSystem:system.includes('SECRET'),
             mountCount:Object.keys(turn.integrations ?? {}).length,imageCount:turn.images?.length ?? 0,
             minimalInput:Number(turn.text.includes('fixture question') || turn.text.includes('Ask for a fresh message before continuing.'))};
           globalThis.__areaEObserve(observation);
@@ -177,8 +181,15 @@ describe.skipIf(process.platform === "win32")("Area E actual direct/room admissi
   });
   async function run(config: string, route: string, admission: string, flip: boolean, mutation = "line") {
     for (const name of ["e-release", "e-observation.json"]) rmSync(join(server.info.dataDir, name), { force: true });
-    const bot = (await api("POST", "/api/bots", { name: "E fixture", modelSelection: { instanceId: "areaE", model: "late-1" } })).bot;
+    // R15G (q1026-gg-server-am): memory on. Since memforget2 (dd86ed08aa, MAIN-RULING 2026-11-28T21:15:33Z, in 1.0.25) a turn with memory off
+    // mints no MemoryDispatchReceipt (index.ts memoryReceipt?.assertCurrent()), so the fixture's two forced refusals never fired and no
+    // last-resort row reached its recovery tier. This file predates memforget2 and relied on memory being on.
+    await api("POST", "/api/memory/action", { action: "configure", mode: "active" });
+    const bot = (await api("POST", "/api/bots", { name: "E fixture", description: instructionMarker, modelSelection: { instanceId: "areaE", model: "late-1" } })).bot;
     await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false });
+    const memoryPath = `/api/bots/${bot.id}/memory`;
+    const { revision: baseRevision } = await api("GET", memoryPath);
+    await api("PUT", memoryPath, { text: notebookMarker, baseRevision });
     const group = config.startsWith("R") ? (await api("POST", "/api/groups", { name: "E isolated room", memberIds: [bot.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } } })).group : undefined;
     const task = group ?? (await api("POST", `/api/bots/${bot.id}/tasks`, { title: "E isolated conversation" })).task;
     activeCase = { botId: bot.id, threadId: task.threadId, groupId: group?.id };
@@ -187,12 +198,15 @@ describe.skipIf(process.platform === "win32")("Area E actual direct/room admissi
     if (!result()?.prepared) console.error("Area E admission failed", JSON.stringify(result()));
     appendFileSync(`${server.info.logPath}.area-e.jsonl`, JSON.stringify({ phase: "prepared", config, route, admission, mutation, flip: Number(flip), ...result() }) + "\n");
     if (admission === "unadmitted") { expect(result()?.denied).toBe(1); expect(result()?.prepared).toBeUndefined(); return; }
-    // MAIN RULING INT-CONFLICT-DEFAULT fa4cb76449c: R7/R8 final recovery is
-    // message-only. Stored SECRET must be absent at preparation AND delivery;
-    // the positive wire write and real minimal input prevent a vacuous refusal.
-    expect(result()?.secretCount, "T-C prepared payload follows its recovery tier").toBe(route === "last-resort" ? 0 : 1);
+    // :25279 applies e7e671517c to typed turns and fa4cb76449c to turns
+    // without fresh human words. Only the typed last rebuild replays shown lines.
+    const typed = admission === "owner" || admission === "memoryRedispatch";
+    expect(result()?.secretCount, "T-C prepared payload follows its recovery tier").toBe(route === "last-resort" && !typed ? 0 : 1);
     if (route === "last-resort") {
-      expect(result()).toMatchObject({ setupRefusals: admission === "memoryRedispatch" ? 1 : 2, receiptCount: 0, transcriptCount: 0, systemChars: 0, mountCount: 0, imageCount: 0, minimalInput: 1 });
+      expect(result()).toMatchObject({ setupRefusals: admission === "memoryRedispatch" ? 1 : 2, receiptCount: 0, mountCount: 0, imageCount: 0, minimalInput: 1 });
+      expect(result()).toMatchObject({ instructionInSystem: true, notebookInSystem: false, secretInSystem: false });
+      if (typed) expect(result()?.transcriptCount).toBeGreaterThanOrEqual(1);
+      else expect(result()?.transcriptCount).toBe(0);
     }
     if (flip && mutation === "section") await api("PATCH", `/api/bots/${bot.id}`, { section: "E changed audience" });
     writeFileSync(join(server.info.dataDir, "e-release"), "");
@@ -200,21 +214,25 @@ describe.skipIf(process.platform === "win32")("Area E actual direct/room admissi
     appendFileSync(`${server.info.logPath}.area-e.jsonl`, JSON.stringify({ phase: "submitted", config, route, admission, mutation, flip: Number(flip), ...result() }) + "\n");
     expect(result()?.generationUnchanged).toBe(1);
     if (mutation === "section") expect(result()?.receiptRevokedCount, "the real section edit must flip the held disclosure").toBe(Number(flip));
-    if (route === "last-resort") {
-      // MAIN RULING INT-CONFLICT-DEFAULT fa4cb76449c: revoking omitted history
-      // cannot authorize its disclosure; the only delivered content is minimal.
+    if (route === "last-resort" && !typed) {
+      // :25279 keeps fa4cb76449c for message-only delivery. The e7e671517c
+      // typed replay uses the ordinary delivery matrix and checks the fence again.
       expect(result()?.writes).toBe(1); expect(result()?.refused).toBe(0); expect(result()?.payloadSecretCount).toBe(0);
     } else if (flip && config !== "D1" && config !== "R1") { expect(result()?.refused).toBe(1); expect(result()?.writes).toBe(0); expect(result()?.payloadSecretCount).toBe(0); }
     else { expect(result()?.writes).toBe(1); expect(result()?.refused).toBe(0); expect(result()?.payloadSecretCount).toBe(1); }
     await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).bots.find((b: any) => b.id === bot.id)?.busy === true, { timeout: 15000 }).toBe(false);
   }
+  const taskAdmissions = ["automationSource", "commsDepth", "memoryRedispatch"];
   for (const route of ["ordinary", "last-resort"]) {
+    // MAIN :26063. After two refusals the plain card cannot supply a task. The D3 flip's refusal is covered by the real
+    // answered-card row in browser-ext-h87-allow-api.test.ts. Its baseline delivery and both held-receipt rows require preparation.
+    const admissions = route === "ordinary" ? [...taskAdmissions, "cardContinuation"] : taskAdmissions;
     // control: T-C first proves delivery of SECRET without a revoke, on the
     // channel-person shape and real startTurn, independently of red cases.
-    it.each(["automationSource", "commsDepth", "cardContinuation", "memoryRedispatch"])(`T-C control D3 ${route} %s baseline delivery`, admission => run("D3", route, admission, false), 60000);
+    it.each(admissions)(`T-C control D3 ${route} %s baseline delivery`, admission => run("D3", route, admission, false), 60000);
     // historical-red (current BASE evidence recorded separately): actual D3 submission formerly reused content-only replay
     // or unchanged-generation prefix checks, releasing the prepared SECRET.
-    it.each(["automationSource", "commsDepth", "cardContinuation", "memoryRedispatch"])(`T-C D3 ${route} %s flip refuses with zero writes`, admission => run("D3", route, admission, true), 60000);
+    it.each(admissions)(`T-C D3 ${route} %s flip refuses with zero writes`, admission => run("D3", route, admission, true), 60000);
     // control: unadmitted D3 must never reach the adapter.
     it(`T-ADMISSION control D3 ${route} unadmitted`, () => run("D3", route, "unadmitted", false), 60000);
     // control: T-A OWN requires delivery, not merely absence of an exception.
@@ -229,7 +247,7 @@ describe.skipIf(process.platform === "win32")("Area E actual direct/room admissi
     // R2 audience mark at this actual room member's final submission.
     it(`T-R FLIP R2 ${route}`, () => run("R2", route, "room", true), 60000);
   }
-  for (const admission of ["automationSource", "commsDepth", "cardContinuation", "memoryRedispatch"]) {
+  for (const admission of taskAdmissions) {
     // control: T-C baseline delivery is established with the same real held
     // receipt/line linkage used by the section-edit regression, still valid.
     it(`T-C control held receipt ${admission}`, () => run("D3", "last-resort", admission, false, "section"), 60000);

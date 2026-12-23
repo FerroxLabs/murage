@@ -618,7 +618,7 @@ test("a valid capability is bound to its exact installation", async () => {
 
 test("invalid, unreadable, symlink and special lease records remain untouched", () => {
   const f = fixture();
-  for (const raw of ["secret-canary invalid json", "null", JSON.stringify({ ...record(process.pid), extra: "secret-canary" }), "x".repeat(4097)]) {
+  for (const raw of ["secret-canary invalid json", "null", JSON.stringify({ ...record(process.pid), host: "secret-canary\n" }), "x".repeat(4097)]) {
     writeFileSync(f.leasePath, raw, { mode: 0o600 });
     assert.throws(() => acquireDataDirLease(f.dataDir), (error) => {
       assert.equal(error.code, "LEASE_INVALID");
@@ -809,9 +809,11 @@ test("interrupted stale reapers are succeeded, with a bounded immutable chain", 
   const reaper = record(await deadPid(), { targetToken: owner.token });
   writeRecord(f.leasePath, owner);
   writeRecord(`${f.leasePath}.reap-${owner.token}`, reaper);
+  // The dead reaper's claim is immutable, so only its successor path could retire the owner; once the
+  // owner is retired both claims are over and deleted (H94: they used to stay for ever).
   const next = acquireDataDirLease(f.dataDir);
-  const digest = createHash("sha256").update(reaper.token).digest("hex").slice(0, 32);
-  assert.equal(JSON.parse(readFileSync(`${f.leasePath}.reap-${owner.token}-${digest}`, "utf8")).pid, process.pid);
+  assert.equal(JSON.parse(readFileSync(f.leasePath, "utf8")).pid, process.pid);
+  assert.deepEqual(reapLeftovers(f), []);
   next.release();
   const blocked = fixture("chain");
   const dead = await deadPid();
@@ -893,10 +895,11 @@ test("prior-boot primary and reaper with live reused PIDs recover via immutable 
   writeRecord(f.leasePath, stale);
   const reaperPath = `${f.leasePath}.reap-${stale.token}`;
   writeRecord(reaperPath, reaper);
+  // Recovered through the successor claim; both claims are then deleted (H94: they used to stay for ever).
   const lease = acquireDataDirLease(f.dataDir);
-  const digest = createHash("sha256").update(reaper.token).digest("hex").slice(0, 32);
-  assert.equal(JSON.parse(readFileSync(`${reaperPath}-${digest}`, "utf8")).boot, owner.boot);
-  assert.deepEqual(JSON.parse(readFileSync(reaperPath, "utf8")), reaper);
+  assert.equal(JSON.parse(readFileSync(f.leasePath, "utf8")).boot, owner.boot);
+  assert.notEqual(JSON.parse(readFileSync(f.leasePath, "utf8")).token, stale.token);
+  assert.deepEqual(reapLeftovers(f), []);
   lease.release();
 });
 
@@ -1794,4 +1797,167 @@ test("set-aside is offered only on a local volume (macOS mount table)", async ()
       assert.deepEqual(leaseFamily(f), before);
     }
   }
+});
+
+// ---- H94: recovery claims are deleted once their target is gone; a live or foreign one never is ----
+// Sean's Mac home held 93 .lease*.reap-* files: every recovery left its claim (and on a Mac its machine note) behind for ever.
+const reapLeftovers = (f) => readdirSync(dirname(f.leasePath)).filter((name) => name.startsWith(parse(f.leasePath).base) && name.includes(".reap-")).sort();
+
+test("H94: a lease left by a killed owner is recovered without leaving its recovery claim behind", async () => {
+  const f = fixture();
+  const first = worker(f);
+  assert.equal((await first.command("acquire")).event, "acquired");
+  const dead = JSON.parse(readFileSync(f.leasePath, "utf8"));
+  await stop(first); // SIGKILL: the owner never releases
+  const second = worker(f);
+  const outcome = await second.command("acquire");
+  assert.equal(outcome.event, "acquired", JSON.stringify(outcome) + second.stderr());
+  assert.notEqual(JSON.parse(readFileSync(f.leasePath, "utf8")).token, dead.token, "the killed owner was retired");
+  assert.deepEqual(reapLeftovers(f), [], "the claim that retired the killed owner is gone");
+});
+
+test("H94: on a Mac the recovery claim and its machine note both go", async () => {
+  const f = windowsFixture();
+  const dead = await macLeaseLeftUnclean(f);
+  const second = macWorker(f, { ioreg: MAC_UUID, ps: { self: START_B } }, { LEASE_TEST_BOOT: "boot-after-restart", LEASE_TEST_HOSTNAME: "new-network-name.local" });
+  const outcome = await second.command("acquire");
+  assert.equal(outcome.event, "acquired", JSON.stringify(outcome) + second.stderr());
+  assert.notEqual(JSON.parse(readFileSync(f.leasePath, "utf8")).token, dead.token);
+  assert.deepEqual(reapLeftovers(f), [], "neither the claim nor its .machine- note is left");
+});
+
+test("H94: a killed server child's recovery claim is deleted when the next child takes over", async () => {
+  const f = fixture();
+  const parent = worker(f);
+  assert.equal((await parent.command("acquire")).event, "acquired");
+  const { environment } = await parent.command("capability");
+  const child = worker(f, environment);
+  const first = await child.command("acquire");
+  assert.equal(first.delegated, true, JSON.stringify(first));
+  const dead = JSON.parse(readFileSync(f.childLeasePath, "utf8"));
+  await stop(child);
+  const next = worker(f, (await parent.command("capability")).environment);
+  const outcome = await next.command("acquire");
+  assert.equal(outcome.delegated, true, JSON.stringify(outcome) + next.stderr());
+  assert.notEqual(JSON.parse(readFileSync(f.childLeasePath, "utf8")).token, dead.token);
+  assert.deepEqual(reapLeftovers(f), [], "the child lease's .child.reap- claim is gone");
+});
+
+// A reaper killed while publishing (its .candidate- file written, not yet linked or removed) strands that candidate;
+// the next start deletes it with the claims (ASTRA :22587). Both crashes are real SIGKILLs at the real publication.
+const candidates = (f) => reapLeftovers(f).filter((name) => name.includes(".candidate-"));
+test("H94: a recovery killed while publishing its claim leaves no candidate file once the next start takes over", async () => {
+  const f = fixture();
+  const first = worker(f);
+  assert.equal((await first.command("acquire")).event, "acquired");
+  const dead = JSON.parse(readFileSync(f.leasePath, "utf8"));
+  await stop(first);
+  const reaper = worker(f);
+  const barrier = await reaper.pause("before-link", `${f.leasePath}.reap-${dead.token}`);
+  reaper.child.send({ command: "acquire" });
+  await barrier.reached();
+  await stop(reaper); // SIGKILL after the claim's candidate is written, before it is linked or removed
+  assert.equal(candidates(f).length, 1, "the killed reaper stranded its claim candidate");
+  const next = worker(f);
+  const outcome = await next.command("acquire");
+  assert.equal(outcome.event, "acquired", JSON.stringify(outcome) + next.stderr());
+  assert.deepEqual(reapLeftovers(f), [], "the stranded claim candidate is gone after the next start");
+});
+
+test("H94: on a Mac a recovery killed while publishing its machine note leaves no candidate file", async () => {
+  const f = windowsFixture();
+  const dead = await macLeaseLeftUnclean(f);
+  const answers = { ioreg: MAC_UUID, ps: { self: START_B } }, extra = { LEASE_TEST_BOOT: "boot-after-restart", LEASE_TEST_HOSTNAME: "new-network-name.local" };
+  const reaper = macWorker(f, answers, extra);
+  const barrier = await reaper.pause("before-link", `${f.leasePath}.reap-${dead.token}.machine-`, true);
+  reaper.child.send({ command: "acquire" });
+  await barrier.reached();
+  await stop(reaper); // SIGKILL after its claim is linked and its note's candidate written
+  assert.deepEqual(candidates(f).map((name) => name.includes(".machine-")), [true], "the killed reaper stranded its note candidate");
+  const next = macWorker(f, answers, extra);
+  const outcome = await next.command("acquire");
+  assert.equal(outcome.event, "acquired", JSON.stringify(outcome) + next.stderr());
+  assert.deepEqual(reapLeftovers(f), [], "the stranded note candidate and its dead claim are gone after the next start");
+});
+
+// Older versions kept every claim; the first start after an update sweeps them (Sean's 93 files), primary and child.
+// Each claim chain is 1-3 generations long and every claim has its machine note, as a Mac writes them.
+function leaveClaims(recordPath, count, dead) {
+  for (let index = 0; index < count; index++) {
+    const target = randomUUID();
+    let path = `${recordPath}.reap-${target}`;
+    for (let generation = 0; generation < (index % 3) + 1; generation++) {
+      const reaper = record(dead, { targetToken: target });
+      writeRecord(path, reaper);
+      writeRecord(machineOf(path, reaper), { version: 1, token: reaper.token, machine: machineHash(MAC_UUID) });
+      path = `${recordPath}.reap-${target}-${createHash("sha256").update(reaper.token).digest("hex").slice(0, 32)}`;
+    }
+  }
+}
+const childClaims = (f) => reapLeftovers(f).filter((name) => name.includes(".child.reap-"));
+for (const count of [1, 50]) {
+  test(`H94: ${count} leftover primary claims from older versions are swept at start, and the child's are left to the child`, async () => {
+    const f = fixture(`left-${count}`);
+    const dead = await deadPid();
+    leaveClaims(f.leasePath, count, dead);
+    leaveClaims(f.childLeasePath, count, dead);
+    // A note whose claim is already gone (a crash between the two deletes) is swept too.
+    const orphan = randomUUID();
+    writeRecord(`${f.leasePath}.reap-${randomUUID()}.machine-${orphan}`, { version: 1, token: orphan, machine: machineHash(MAC_UUID) });
+    const children = childClaims(f);
+    assert.ok(reapLeftovers(f).length > children.length + count * 2 && children.length >= count * 2);
+    const parent = worker(f);
+    assert.equal((await parent.command("acquire")).event, "acquired");
+    assert.deepEqual(reapLeftovers(f).filter((name) => !name.includes(".child.reap-")), [], `${count}: every leftover primary claim and note is gone after the start`);
+    assert.deepEqual(childClaims(f), children, "a primary start leaves the child lease's claims to the child");
+  });
+  test(`H94: ${count} leftover child claims from older versions are swept when the server child starts`, async () => {
+    const f = fixture(`left-child-${count}`);
+    leaveClaims(f.childLeasePath, count, await deadPid());
+    assert.ok(childClaims(f).length >= count * 2);
+    const parent = worker(f);
+    assert.equal((await parent.command("acquire")).event, "acquired");
+    const child = worker(f, (await parent.command("capability")).environment);
+    assert.equal((await child.command("acquire")).delegated, true);
+    assert.deepEqual(reapLeftovers(f), [], `${count}: the child start sweeps the child lease's claims and notes`);
+  });
+}
+
+test("H94: a claim whose reaper may be running, another computer's claim and an unreadable claim are never deleted", async () => {
+  const f = fixture();
+  const keep = new Map();
+  const leave = (path, text, row) => { writeFileSync(path, text, { mode: 0o600 }); keep.set(path, { text, row }); };
+  const live = record(LIVE_OTHER_PID, { targetToken: randomUUID() });
+  leave(`${f.leasePath}.reap-${live.targetToken}`, `${JSON.stringify(live)}\n`, "live reaper's claim");
+  leave(machineOf(`${f.leasePath}.reap-${live.targetToken}`, live), `${JSON.stringify({ version: 1, token: live.token, machine: machineHash(MAC_UUID) })}\n`, "live reaper's note");
+  const foreign = record(await deadPid(), { host: "foreign-host.invalid", targetToken: randomUUID() });
+  leave(`${f.leasePath}.reap-${foreign.targetToken}`, `${JSON.stringify(foreign)}\n`, "foreign claim");
+  leave(`${f.leasePath}.reap-${randomUUID()}`, "malformed claim", "malformed claim");
+  leave(`${f.leasePath}.reap-${randomUUID()}`, `${JSON.stringify(record(await deadPid(), { targetToken: randomUUID() }))}\n`, "claim naming another target");
+  // Candidates mid-publication (ASTRA :22587) follow the same rules: a live or foreign writer's, or a half-written one, stays.
+  const cand = (path, pid) => `${path}.candidate-${pid}-${randomUUID()}`;
+  leave(cand(`${f.leasePath}.reap-${live.targetToken}`, LIVE_OTHER_PID), `${JSON.stringify(live)}\n`, "live reaper's candidate");
+  leave(cand(machineOf(`${f.leasePath}.reap-${live.targetToken}`, live), LIVE_OTHER_PID), `${JSON.stringify({ version: 1, token: live.token, machine: machineHash(MAC_UUID) })}\n`, "live reaper's note candidate");
+  leave(cand(`${f.leasePath}.reap-${foreign.targetToken}`, foreign.pid), `${JSON.stringify(foreign)}\n`, "foreign candidate");
+  leave(cand(`${f.leasePath}.reap-${randomUUID()}`, await deadPid()), "{\"version\":1,", "half-written candidate");
+  // The same start does delete a dead reaper's claim and note beside them: the sweep ran, and kept only the rows above.
+  const finished = record(await deadPid(), { targetToken: randomUUID() });
+  writeRecord(`${f.leasePath}.reap-${finished.targetToken}`, finished);
+  writeRecord(machineOf(`${f.leasePath}.reap-${finished.targetToken}`, finished), { version: 1, token: finished.token, machine: machineHash(MAC_UUID) });
+  writeRecord(cand(`${f.leasePath}.reap-${finished.targetToken}`, finished.pid), finished);
+  writeRecord(cand(machineOf(`${f.leasePath}.reap-${finished.targetToken}`, finished), finished.pid), { version: 1, token: finished.token, machine: machineHash(MAC_UUID) });
+  const lease = acquireDataDirLease(f.dataDir);
+  assert.deepEqual(reapLeftovers(f).filter((name) => name.includes(finished.targetToken)), [], "the dead reaper's claim, note and their candidates are deleted");
+  for (const [path, { text, row }] of keep) assert.equal(existsSync(path) && readFileSync(path, "utf8"), text, `${row} is kept`);
+  lease.release();
+  // A live owner's lease is never touched, nor any claim beside it.
+  const owner = record(LIVE_OTHER_PID);
+  writeRecord(f.leasePath, owner);
+  const stale = record(await deadPid(), { targetToken: randomUUID() });
+  leave(`${f.leasePath}.reap-${stale.targetToken}`, `${JSON.stringify(stale)}\n`, "claim beside a live owner");
+  assert.throws(() => acquireDataDirLease(f.dataDir), errorCode("LEASE_BUSY"));
+  assert.deepEqual(JSON.parse(readFileSync(f.leasePath, "utf8")), owner);
+  for (const [path, { text, row }] of keep) assert.equal(existsSync(path) && readFileSync(path, "utf8"), text, `${row} is untouched`);
+  for (const path of keep.keys()) rmSync(path);
+  rmSync(f.leasePath); // the fixture cleanup refuses a folder whose lease names another live process
 });

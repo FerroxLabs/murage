@@ -33,7 +33,8 @@ it("reports active roles from authority fields and never infers leadership from 
 it("names the shapes section after the bot", () => {
   const shapes = BOT_SETTINGS_SECTIONS.find(section => section.id === "shapes")!;
   expect(botSettingsSectionLabel(shapes, "Moss")).toBe("What shapes Moss");
-  expect(botSettingsSectionLabel(BOT_SETTINGS_SECTIONS[0], "Moss")).toBe("Overview");
+  // 1.0.26 H18 (Sean 11-20 decision 1): the first section is What it can reach, not Overview.
+  expect(botSettingsSectionLabel(BOT_SETTINGS_SECTIONS[0], "Moss")).toBe("What it can reach");
 });
 it("finds Appearance and Avatar in Identity & instructions, not Overview", () => {
   for (const word of ["appearance", "avatar", "upload", "shape", "mascot", "generate"]) {
