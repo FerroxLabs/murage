@@ -25,6 +25,8 @@ import { WorkerText, type EgressOrigin, type ReleasedText } from "./released-tex
 import { releaseStoredResult } from "./result-egress.ts";
 import { roomRequest } from "./room-requests.ts";
 import { rateLimited } from "./observe.ts";
+import { holdsForgottenPhrase } from "./memory/forgotten-phrases.ts";
+import { outboundWords } from "./murage-status.ts";
 
 /** Where a note came from, as the activity row keeps it beside the note. */
 export interface NoteOrigin {
@@ -99,7 +101,12 @@ export function releaseNote(db: DatabaseSync, note: StoredNote | null | undefine
     // the note's own lineage first (write-time, r11c): withheld or still being checked means left out
     if (origin.lineage !== undefined && !noteLineageShown(db, origin.lineage)) return undefined;
     const released = releaseStoredResult({ requestId: origin.requestId, origin: rests }, origin.by, destination, { fromBotId: request.fromBotId ?? "" }, notOwnerAudience, note.text);
-    return released.kind === "text" ? released.text : undefined;
+    if (released.kind !== "text") return undefined;
+    // FORGET FENCE (REVIEW-FENCEG3-ASTRA-1216 High 1, MC63 cl-fencegate2): the note's words are kept in its activity row, apart from the chat
+    // lines a word Forget records, so a note can hold forgotten words its stored answer never held (a reviewer's tool verdict). A note whose
+    // words hold a phrase on its writer's forgotten list (an owner Forget lists every bot) is left out: held, so the reader asks again
+    if (holdsForgottenPhrase(db, origin.by, outboundWords(released.text))) return undefined;
+    return released.text;
   } catch { return undefined; }
 }
 

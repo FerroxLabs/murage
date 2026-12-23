@@ -18,7 +18,7 @@ const {registerHooks}=await import('node:module');
 registerHooks({load(url,context,next){
  if(!url.endsWith('/server/index.ts'))return next(url,context);
  let source=fs.readFileSync(new URL(url),'utf8');
- const anchor='function makeDecisionProvenance(botId: string, threadId: string, generation: string, initiator: Initiator, ownerAudience: boolean): TurnProvenance {';
+ const anchor='function makeDecisionProvenance(botId: string, threadId: string, generation: string, initiator: Initiator, ownerAudience: boolean, principal = threadHumanPrincipal(threadId)): TurnProvenance {'; // 6bae5116ac9 added principal
  if(!source.includes(anchor))throw Error('GNL fixture anchor moved');
  source=source.replace(anchor,anchor+"const stored=store.bot(botId);if(stored?.name==='GNL legacy'){stored.autoApprove=true;stored.fullAccess=true;stored.noLimits=true;delete stored.permissionExplicit;stored.permissionRev=0;}");
  return {format:'module-typescript',shortCircuit:true,source};
@@ -50,11 +50,13 @@ it.each(['explicit','inherited','legacy'] as const)('F3 real webhook %s uses the
  const run=(await api('GET','/api/routines')).body.runs.find((r:any)=>r.id===runId);
  try{
   const result=await api('POST','/api/internal/routine-requests',{fromBotId:bot.id,fromThreadId:run.threadId,action:'create',routine:{name:'GNL child '+state,instructions:'Fixture witness',schedule:{type:'interval',everyMinutes:60}}},{authorization:'Bearer '+dump.mcpConfig.mcpServers.agents.env.MURAGE_COMMS_TOKEN});
-  expect(result.status,JSON.stringify(result.body)).toBe(state==='legacy'?403:201);
-  if(state==='legacy')expect(result.body.error).toContain("only be set up in the owner's own conversation");
-  else expect(result.body.autoApproved).toBe(true);
+  // MAIN :32482 (q1026-faults2): Sean 2026-11-12 covers a webhook on a bot at No limits, so the legacy row (no receipt) runs. Who set
+  // it: a rev-0 No limits predates level revisions; its only writer then was the desktop-class PATCH /api/bots/:id (the owner), new
+  // bots and package imports store it off, and update_bot cannot change a level. This row pins that rule; it is not that proof.
+  expect(result.status,JSON.stringify(result.body)).toBe(201);
+  expect(result.body.autoApproved).toBe(true);
   const messages=(await api('GET',`/api/threads/${run.threadId}/messages?limit=100`)).body.messages;
   expect(messages.filter((m:any)=>m.card?.routineRequest)).toHaveLength(0);
-  expect((await api('GET','/api/routines')).body.routines.some((r:any)=>r.name==='GNL child '+state)).toBe(state!=='legacy');
+  expect((await api('GET','/api/routines')).body.routines.some((r:any)=>r.name==='GNL child '+state)).toBe(true);
  }finally{await api('POST',`/api/bots/${bot.id}/interrupt`,{threadId:run.threadId});}
 },90000);

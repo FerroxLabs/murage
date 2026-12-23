@@ -15,11 +15,11 @@ describe("Pi below the version Murage can run", () => {
     vi.stubGlobal("window", { muragebox: { platform: "linux" } });
     const reason = "Your Pi engine is version 0.73.1, and Murage needs 0.80.5 or newer.";
     const value: InstanceInfo = { ...instance({ state: "unavailable", version: "0.73.1", reason }),
-      driverKind: "piAgent", displayName: "Pi", install: { command: { linux: "npm install -g --force @earendil-works/pi-coding-agent" }, needsNode: true, platform: "linux" } };
+      driverKind: "piAgent", displayName: "Pi", install: { command: { linux: "curl -fsSL https://pi.dev/install.sh | sh" }, needsNode: true, nodeMinimum: "22.19", platform: "linux" } };
     const html = renderToStaticMarkup(createElement(EngineSetup, { instance: value }));
     expect(html).toContain("Update Pi");
     expect(html).toContain("Run this once, then check again.");
-    expect(html).toContain("npm install -g --force @earendil-works/pi-coding-agent");
+    expect(html).toContain("curl -fsSL https://pi.dev/install.sh | sh");
     expect(html).not.toContain("Install Pi");
   });
 });

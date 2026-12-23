@@ -23,6 +23,14 @@ export type CloudSettingsClass = "home" | "mixed" | "computer-only";
 export const CLOUD_SETTINGS_CLASS: Readonly<Record<AppSettingsSection, CloudSettingsClass>> = Object.freeze({
   // Startup (login item) and Set up again are this computer's; profile, appearance, language, notifications are not.
   general: "mixed",
+  // Settings v10 pages: the Overview, Bots, Rules and Tools pages keep the home's own state; Messaging is the old Messaging
+  // apps page (each computer action guarded in its own card); Providers is the first card of Models & engines.
+  overview: "home",
+  bots: "home",
+  rules: "home",
+  tools: "home",
+  messaging: "mixed",
+  providers: "mixed",
   // Calls moved off General's notifications card; it is the same card, so the same class (desktop-only content, renders its own stub).
   calls: "mixed",
   // The list of bots is the home's own; opening one is the bot window.
@@ -44,7 +52,9 @@ export const CLOUD_SETTINGS_CLASS: Readonly<Record<AppSettingsSection, CloudSett
   // The Apps card works; the local MCP servers button (mcp-servers:*) does not.
   connections: "mixed",
   computer: "computer-only",
-  channels: "mixed", // Legacy Apps > Messaging route; the tab guards each computer action.
+  // Legacy Apps > Messaging route; the tab guards each computer action. Mixed, not home: the Slack and Discord cards still hold
+  // this computer's credential-bridge path, while in the paired window they save their tokens to the home (lib/channel-credentials.ts).
+  channels: "mixed",
   companion: "computer-only",
   backups: "computer-only",
   // The free space and attachments of this computer's data folder (1.0.3).

@@ -1,6 +1,6 @@
 // Memory V2 migration runner (MEMORY-V2-DESIGN section 5, 3.5). Owner: lane I (runner, cursors, order, pace, M5, the retention lap).
-// Step owners: M2 lane C (revokeDrainMigrationStep, memory-revocation.ts), M3 and M4 lane A (recallJournalTrimStep,
-// recallDeadTermsStep, recall-view.ts), M6 lane H. M6 needs no call (CONTRACT-REQ I memv2-H): H's session-orphan lap is
+// Step owners: M2 lane C (revokeDrainMigrationStep, memory-revocation.ts), M3 and M4 done at once since 1.0.25 (no recall views),
+// M6 lane H. M6 needs no call (CONTRACT-REQ I memv2-H): H's session-orphan lap is
 // self-contained and writes its own marker `memory-v2:session-orphans`; this file only reads that marker for "finished".
 // There is no format step: the file stays schema v13 and every cursor is a marker row `memory-v2:<task>` in
 // `memory_scope_bindings` (subject `system`, subject id `memory-v2`, a NOISY system subject: a cursor write moves no epoch),
@@ -12,7 +12,6 @@ import type { DatabaseSync } from "node:sqlite";
 import { database, transaction } from "../database.ts";
 import { BACKGROUND_BUSY_MS, DatabaseBusyError } from "../db-busy.ts";
 import { revokeDrainMigrationStep } from "./memory-revocation.ts";
-import { recallDeadTermsStep, recallJournalTrimStep } from "./recall-view.ts";
 import { pruneDeadJobsPage, PAYLOAD_STUB_ENABLED, RETENTION_AGE_MS, stubPayloadsPage } from "./retention-v2.ts";
 import { armDeadline, disarmDeadline, onWake, onWakeInstall, raise, WAKE_PRIORITY } from "./wake.ts";
 
@@ -71,8 +70,11 @@ const isM5Cursor = (value: unknown): value is M5Cursor => typeof value === "obje
 const minDefined = (a?: number, b?: number) => a === undefined ? b : b === undefined ? a : Math.min(a, b);
 const maxJobRowid = (db: DatabaseSync) => Number(db.prepare("SELECT max(rowid) AS r FROM memory_jobs").get()?.r ?? 0);
 
+// M3 (journal trim below the views' watermarks) and M4 (dead view terms) had only the per-thread recall views to work on; 1.0.25 deleted
+// those (q1025-del-recallview), so both are done at once and keep their markers for a step back.
+export const noRecallViews: MigrationStep = (_db, cursor) => ({ cursor, done: true });
 const DEFAULT_STEPS: ReadonlyArray<[MigrationTask, MigrationStep]> = [
-  ["M2", revokeDrainMigrationStep], ["M3", recallJournalTrimStep], ["M4", recallDeadTermsStep], ["M5", m5Step],
+  ["M2", revokeDrainMigrationStep], ["M3", noRecallViews], ["M4", noRecallViews], ["M5", m5Step],
 ];
 for (const [task, step] of DEFAULT_STEPS) steps.set(task, step);
 

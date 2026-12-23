@@ -3,10 +3,10 @@ import { engineCloseGate } from "./testing/engine-close-gate.ts";
 import { ENGINE_CLOSED_LATE_NOTE } from "./direct-late-close.ts";
 import { fixturePlatformEnv, stopFixtureServer } from "./testing/platform-fixtures.ts";
 import { spawn, type ChildProcess } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { freePortBlock } from "./testing/ports.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
@@ -82,24 +82,10 @@ async function startFixture(signal: AbortSignal, env: Record<string, string>, ga
   for (const path of [data, project]) mkdirSync(path);
   const note = join(project, "notes.md"); writeFileSync(note, NOTE);
   const fakeCli = fileURLToPath(new URL("./testing/fake-claude-cli.ts", import.meta.url));
-  // holdProbe: the configured CLI is a test-side launcher for the same fake
-  // CLI. Its `--version` answer waits on the test, so a Stop can land while
-  // the turn is still in setup, before it has any engine process.
-  const probe = { hold: join(root, "probe-hold"), held: join(root, "probe-held"), release: join(root, "probe-release"), answered: join(root, "probe-answered") };
-  const heldCli = join(root, "held-probe-cli.mjs");
-  if (engine.holdProbe) {
-    writeFileSync(heldCli, `#!/usr/bin/env node
-import { appendFileSync, existsSync } from "node:fs";
-if (process.argv[2] === "--version" && existsSync(${JSON.stringify(probe.hold)})) {
-  appendFileSync(${JSON.stringify(probe.held)}, "held");
-  while (!existsSync(${JSON.stringify(probe.release)})) await new Promise(resolve => setTimeout(resolve, 10));
-  appendFileSync(${JSON.stringify(probe.answered)}, "answered");
-}
-await import(${JSON.stringify(pathToFileURL(fakeCli).href)});
-`);
-    chmodSync(heldCli, 0o755);
-  }
-  writeFileSync(join(data, "config.json"), JSON.stringify({ engineDiscovery: "explicit", instances: { fixture: { driver: "claudeAgent", config: { cli: engine.holdProbe ? heldCli : fakeCli } } } }));
+  const probeGate = join(root, "probe");
+  const probe = { hold: `${probeGate}-hold`, held: `${probeGate}-held`, release: `${probeGate}-release`, answered: `${probeGate}-answered` };
+  const environment = engine.holdProbe ? { FAKE_CLAUDE_VERSION_GATE: probeGate } : undefined;
+  writeFileSync(join(data, "config.json"), JSON.stringify({ engineDiscovery: "explicit", instances: { fixture: { driver: "claudeAgent", config: { cli: fakeCli }, environment } } }));
   const port = await freePortBlock([0, 1]), secret = "7".repeat(64);
   const desktop = { "x-murage-surface": "desktop", "x-murage-surface-secret": secret };
   const execution = stoppedTurnFixture(root, { legacyRequestedStop, stopInterrupt, holdSetup, unknownCloseKnowledge, ...engine });
@@ -440,7 +426,7 @@ for (const ending of ["finishes", "exits"] as const) for (const stopping of ["la
 // that reaches the turn in setup, before its engine exists. The engine's stop
 // MAIN Q1=B: the setup unwind proves nothing launched, so Stop confirms that
 // exact turn and its terminal event leaves the folder writable.
-delayedSigterm("a Stop that reaches the turn in setup, before its engine exists, does not hold the folder after the turn ends: Save then writes", async ({ signal }) => {
+it("a Stop that reaches the turn in setup, before its engine exists, does not hold the folder after the turn ends: Save then writes", async ({ signal }) => {
   let fixture: Fixture | undefined;
   let stop: Promise<Answer> | undefined;
   try {
@@ -476,7 +462,7 @@ delayedSigterm("a Stop that reaches the turn in setup, before its engine exists,
 // MurageCloud review of the trainred-stopwrite fix (MEDIUM): the folder an
 // unconfirmed Stop keeps is not held forever. The child's later confirmed
 // close (awaitTurnClose) releases it, and only then does Save write.
-delayedSigterm("shipped Stop with the engine close held: the child's later confirmed close frees the folder for Save", async ({ signal }) => {
+it("shipped Stop with the engine close held: the child's later confirmed close frees the folder for Save", async ({ signal }) => {
   let fixture: Fixture | undefined;
   let stop: Promise<Answer> | undefined;
   try {
@@ -619,8 +605,7 @@ it("a Stop whose interruptTurn rejects, on a turn that then ends normally, does 
 // through the same lease close as a confirmed stop. The version probe answers
 // only after the Stop (the race): the stopped setup must not spawn, so no
 // engine starts and nothing writes, and no lease or held turn is left behind.
-// The launcher is a POSIX script, as the delayed-SIGTERM fixture is.
-delayedSigterm("a Stop during the turn's setup, before it has any engine process, is confirmed: the probe answering afterwards spawns nothing and Save writes", async ({ signal }) => {
+it("a Stop during the turn's setup, before it has any engine process, is confirmed: the probe answering afterwards spawns nothing and Save writes", async ({ signal }) => {
   let fixture: Fixture | undefined;
   let stop: Promise<Answer> | undefined;
   try {

@@ -144,9 +144,119 @@ class MachineRequestHeader(unittest.TestCase):
         req = self.call(door=True, owner_factor=False)
         self.assertFalse(req.has_header("X-murage-owner-factor"))
 
+    def test_capabilities_header_reports_backup_now(self):
+        self.assertEqual(self.call().get_header("X-murage-capabilities").split(",")[0], "backup_now")
+
     def test_door_header_unchanged(self):
         self.assertTrue(self.call(door=True, owner_factor=True).has_header("X-murage-door"))
         self.assertFalse(self.call(door=False, owner_factor=True).has_header("X-murage-door"))
+
+
+class ResetPinCapability(MachineRequestHeader):
+    """ds-restore1 I1: X-Murage-Capabilities: reset_snapshot_pin needs a verified nightly with config or an accepted Undo,
+    only on a heartbeat; the value is what b3-control.ts parseCapabilities stores (comma tokens of [a-z0-9_]{1,48})."""
+    def config(self, present):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(folder, ignore_errors=True))
+        target = os.path.join(folder, "backup.json")
+        if present:
+            with open(target, "w") as handle:
+                handle.write('{"repository": "r", "passwordFile": "p"}')
+        patcher = unittest.mock.patch.object(mc, "BACKUP_CONFIG", target, create=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def setUp(self):
+        super().setUp()
+        folder = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(folder, ignore_errors=True))
+        self.last = os.path.join(folder, "backup-last")
+        patcher = unittest.mock.patch.object(mc, "BACKUP_LAST", self.last)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.verified({"at": 1, "snapshot": "ab" * 32, "rawCount": 0, "raw": []})
+        self.resets = os.path.join(folder, "resets")
+        patcher = unittest.mock.patch.object(mc, "RESETS", self.resets, create=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def verified(self, value):
+        target = self.last + "-verified"
+        if value is None:
+            if os.path.exists(target):
+                os.unlink(target)
+            return
+        with open(target, "w") as handle:
+            handle.write(value if isinstance(value, str) else json.dumps(value))
+
+    def test_no_pin_before_a_complete_nightly(self):
+        """restorehome2 (6): a new home with a backup config but no complete nightly read back yet (or one the repository no longer
+        lists, or a damaged record) never offers Reset."""
+        self.config(True)
+        for value in (None, {"at": 1, "snapshot": "ab" * 32, "gone": True}, {"at": 1}, "{", {"at": None, "snapshot": "ab" * 32}):
+            self.verified(value)
+            self.assertEqual(self.call().get_header("X-murage-capabilities").split(","), ["backup_now"], value)
+        self.verified({"at": 1, "snapshot": "ab" * 32, "rawCount": 0, "raw": []})
+        self.assertIn("reset_snapshot_pin", self.call().get_header("X-murage-capabilities").split(","))
+
+    def test_held_undo_snapshot_does_not_replace_a_complete_nightly(self):
+        """A kept pre-reset snapshot alone cannot enable the shared Reset and Undo pin."""
+        self.config(True)
+        self.verified({"at": 1, "snapshot": "ab" * 32, "gone": True})
+        os.makedirs(self.resets)
+        future = int(__import__("time").time() * 1000) + 86400000
+        for name, record in (("a.json", {"snapshotTag": "t", "keepUntil": future}), ("b.json", {"snapshotId": "cd" * 32, "keepUntil": 5}),
+                             (".tmp-x", {"snapshotId": "cd" * 32, "keepUntil": future})):
+            with open(os.path.join(self.resets, name), "w") as handle:
+                json.dump(record, handle)
+        self.assertEqual(self.call().get_header("X-murage-capabilities").split(","), ["backup_now"])
+        with open(os.path.join(self.resets, "c.json"), "w") as handle:
+            json.dump({"snapshotTag": "t", "snapshotId": "cd" * 32, "keepUntil": future}, handle)
+        self.assertEqual(self.call().get_header("X-murage-capabilities").split(","), ["backup_now"])
+        self.verified({"at": 2, "snapshot": "ab" * 32})
+        self.assertIn("reset_snapshot_pin", self.call().get_header("X-murage-capabilities").split(","))
+        self.config(False)
+        self.assertEqual(self.call().get_header("X-murage-capabilities").split(","), ["backup_now"])
+
+    def test_heartbeat_preserves_only_an_accepted_undoable_pin(self):
+        self.config(True)
+        self.verified(None)
+        os.mkdir(self.resets)
+        target = pathlib.Path(self.resets, "reset1.json")
+        held = {"snapshotTag": "murage-pre-reset-reset1", "snapshotId": "cd" * 32,
+                "keepUntil": 9000, "undoUntil": 7000}
+        def tokens():
+            return (self.call().get_header("X-murage-capabilities") or "").split(",")
+        with unittest.mock.patch.object(time, "time", return_value=5):
+            for bad in ({"undoUntil": True}, {"keepUntil": 1}, {"snapshotId": ""}, {"snapshotTag": "wrong"}):
+                target.write_text(json.dumps(dict(held, **bad)))
+                self.assertNotIn("reset_snapshot_pin", tokens())
+            target.write_text(json.dumps(held))
+            self.assertIn("reset_snapshot_pin", tokens())
+            self.config(False)
+            self.assertIn("reset_snapshot_pin", tokens())
+            target.unlink()
+            self.assertNotIn("reset_snapshot_pin", tokens())
+
+    def test_header_with_backup_config(self):
+        self.config(True)
+        req = self.call()
+        value = req.get_header("X-murage-capabilities")
+        tokens = value.split(",")
+        self.assertEqual(tokens, ["backup_now", "reset_snapshot_pin"])
+        self.assertTrue(len(value) <= 512 and len(tokens) <= 16 and all(__import__("re").fullmatch(r"[a-z0-9_]{1,48}", t) for t in tokens))
+        self.assertIn("reset_snapshot_pin", tokens)
+
+    def test_no_pin_without_backup_config(self):
+        self.config(False)
+        tokens = self.call().get_header("X-murage-capabilities").split(",")
+        self.assertNotIn("reset_snapshot_pin", tokens)
+        self.assertEqual(tokens, ["backup_now"])
+
+    def test_only_on_a_heartbeat(self):
+        self.config(True)
+        mc.machine_request({"adminUrl": "https://cp.example", "homeId": "home-1", "credential": "tok"}, "desired")
+        self.assertFalse(self.captured[-1].has_header("X-murage-capabilities"))
 
 
 class ValidateDesiredFluxRenewal(unittest.TestCase):

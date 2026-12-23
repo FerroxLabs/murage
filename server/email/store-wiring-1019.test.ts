@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { expect, it } from "vitest";
 import { launchVerificationServer } from "../../scripts/control-murage.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
@@ -52,12 +52,13 @@ it.each(["env-file", "inherited"])("standalone installer ignores the memory vari
       PATH: process.env.PATH, HOME: root, MURAGE_DATA_DIR: root, MURAGE_ENV_FILE: envFile,
       MURAGE_SERVER_ENTRY: fileURLToPath(new URL("../index.ts", import.meta.url)),
       MURAGE_ENGINE_EXCLUSION_PATH: fileURLToPath(new URL("../testing/engine-exclusion-stub.cjs", import.meta.url)),
-      NODE_OPTIONS: `--import=${preload}`, FIXTURE_EMAIL_EXIT: "1",
+      NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`, FIXTURE_EMAIL_EXIT: "1",
       ...(source === "inherited" ? { MURAGE_TEST_EMAIL_STORE: "memory" } : {}),
     };
     try {
       execFileSync(process.execPath, [fileURLToPath(new URL("../../installer/bin/murage.mjs", import.meta.url)), "start"], { env, timeout: 30_000, stdio: "pipe" });
     } catch (error) {
+      expect(String((error as { stderr?: Buffer }).stderr ?? ""), "the observer preload did not load").not.toMatch(/ERR_MODULE_NOT_FOUND|ERR_UNSUPPORTED_ESM_URL_SCHEME/);
       // The observer ends the server before the launcher's health check succeeds.
       if ((error as { signal?: string }).signal) throw error;
     }

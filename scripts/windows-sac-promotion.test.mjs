@@ -14,6 +14,7 @@ import { peSha256, windowsPeSourcePinId } from "./windows-pe-signing.mjs";
 import { windowsSigningReceipt } from "./windows-signing-receipt.mjs";
 import { verifyWindowsSacPromotion } from "./windows-sac-promotion.mjs";
 import { windowsExtractionFixture, windowsExtractionFixtureHelper } from "./fixtures/windows-extraction.mjs";
+import { custodyResponses, writeReceipts } from "./release-canary/receipts-fixture.mjs";
 const roots = [];
 afterEach(() => { for (const root of roots.splice(0)) removeTempDirSync(root); });
 async function fixture() {
@@ -113,25 +114,32 @@ function optionAGuard(command, { remoteMismatch = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "option-a-guard-")); roots.push(root);
   const scripts = path.join(root, "scripts"), bin = path.join(root, "bin"), assets = path.join(root, "assets");
   for (const dir of [scripts, bin, assets, path.join(root, "infra/windows-signing/qualsign"), path.join(root, "temp")]) fs.mkdirSync(dir, { recursive: true });
-  for (const name of ["release-guard.mjs", "qualsign-release-exclusion.mjs"]) fs.copyFileSync(fileURLToPath(new URL(`./${name}`, import.meta.url)), path.join(scripts, name));
+  for (const name of ["release-guard.mjs", "release-ci-gate.mjs", "qualsign-release-exclusion.mjs"]) fs.copyFileSync(fileURLToPath(new URL(`./${name}`, import.meta.url)), path.join(scripts, name));
   fs.copyFileSync(fileURLToPath(new URL("../infra/windows-signing/qualsign/refused-sha256.txt", import.meta.url)), path.join(root, "infra/windows-signing/qualsign/refused-sha256.txt"));
   fs.writeFileSync(path.join(scripts, "signal-release-prerequisites.mjs"), "export function assertSignalReleaseReady() {}\n");
   for (const name of ["windows-sac-promotion.mjs", "windows-sac-stage-gate.mjs"]) fs.writeFileSync(path.join(scripts, name), "throw Error('SAC_PROMOTION_LOADED');\n");
   fs.writeFileSync(path.join(assets, "Murage-1.0.19-x64-setup.exe"), "neutral installer"); fs.writeFileSync(path.join(assets, "latest.yml"), "neutral feed");
   fs.writeFileSync(path.join(root, "temp/release-notes.md"), "neutral notes\n");
+  // MAIN-RULING R13E (q1026-realengine): publish needs the five real-engine receipts for these exact bytes.
+  fs.mkdirSync(path.join(scripts, "release-canary"));
+  fs.copyFileSync(fileURLToPath(new URL("./release-canary/real-engine-receipts.mjs", import.meta.url)), path.join(scripts, "release-canary/real-engine-receipts.mjs"));
+  writeReceipts(path.join(root, "real-engine-receipts"), { sha: "a".repeat(40), packageName: "Murage-1.0.19-x64-setup.exe", packageBytes: "neutral installer" });
   const calls = path.join(root, "calls"), published = path.join(root, "published");
   fs.writeFileSync(path.join(bin, "gh"), `#!${process.execPath}
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');const args=process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(calls)},JSON.stringify(args)+'\\n');
+const ci = ${JSON.stringify(custodyResponses("fixture/release", "a".repeat(40)))};
+const endpoint = args.find(arg => arg in ci);
+if (endpoint) { console.log(ci[endpoint]); return; }
 if(args[0]==='run')process.exit(2);
-if(args[args.indexOf('--method')+1]==='PATCH'){fs.writeFileSync(${JSON.stringify(published)},'1');console.log('{}');return;}
+if(args[args.indexOf('--method')+1]==='PATCH'){fs.writeFileSync(${JSON.stringify(published)},args.includes('prerelease=true')?'prerelease':'1');console.log('{}');return;}
 const assets=fs.readdirSync('assets').map(name=>({name,state:'uploaded',digest:'sha256:'+crypto.createHash('sha256').update(fs.readFileSync(path.join('assets',name))).digest('hex')}));
 if(${remoteMismatch}) assets[0].digest='sha256:'+'0'.repeat(64);
-console.log('HTTP/2.0 200 OK\\n\\n'+JSON.stringify({id:7,tag_name:'v1.0.19',draft:!fs.existsSync(${JSON.stringify(published)}),immutable:false,assets}));
+console.log('HTTP/2.0 200 OK\\n\\n'+JSON.stringify({id:7,tag_name:'v1.0.19',draft:!fs.existsSync(${JSON.stringify(published)}),prerelease:fs.existsSync(${JSON.stringify(published)})&&fs.readFileSync(${JSON.stringify(published)},'utf8')==='prerelease',immutable:false,assets}));
 `, { mode: 0o755 });
   const args = command === "publish" ? ["1.0.19", "7", "assets"] : command === "upload" ? ["1.0.19", "assets", path.join(root, "temp/release-notes.md")] : [];
   const result = spawnSync(process.execPath, [path.join(scripts, "release-guard.mjs"), command, ...args], { cwd: root, encoding: "utf8", timeout: 30_000,
-    env: { PATH: bin, VERSION: "1.0.19", RELEASE_ID: "7", GITHUB_REPOSITORY: "fixture/release", GITHUB_RUN_ID: "123", GITHUB_RUN_ATTEMPT: "1", RUNNER_TEMP: path.join(root, "temp") } });
+    env: { PATH: bin, VERSION: "1.0.19", RELEASE_ID: "7", SHA: "a".repeat(40), GITHUB_REPOSITORY: "fixture/release", GITHUB_RUN_ID: "123", GITHUB_RUN_ATTEMPT: "1", RUNNER_TEMP: path.join(root, "temp") } });
   const seen = fs.existsSync(calls) ? fs.readFileSync(calls, "utf8").trim().split("\n").map(line => JSON.parse(line)) : [];
   return { result, seen, published: fs.existsSync(published) };
 }

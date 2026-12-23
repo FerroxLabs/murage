@@ -16,6 +16,7 @@ import { partitionOfScopeKey } from "../execution-audience.ts";
 import { redactSecretsInText } from "../redact.ts";
 import { readCorrectionTarget, recordForgotten, requireMemoryOwner, approveMemory, type CorrectionPinChoice } from "./authority.ts";
 import { recordLearningEvent } from "./learning-ledger.ts";
+import { notifyOwnerSave } from "./jobs.ts";
 import { ensureScope, type MemoryRoster } from "./policy.ts";
 import { PIP_ALL_KINDS_SQL, isPipKind } from "./pip-kinds.ts";
 import { revokeRecordDisclosures } from "./revocation.ts";
@@ -27,7 +28,7 @@ import { DENIED_SOURCE } from "./deny.ts";
 import { WAITING_REVIEW_INDEX } from "./schema.ts";
 import { optionalIndexReady } from "./optional-index.ts";
 import { inheritEdges } from "./revoke-commit.ts";
-import { insertMemoryRecord } from "./record-write.ts";
+import { closeKeptTwins, insertMemoryRecord, keptForGoodSql, unindexClosed } from "./record-write.ts";
 
 export const LATER_ROW = "memory-review-later";
 const LATER_CAP = 5000;
@@ -208,6 +209,13 @@ export function waitingSummary(roster: MemoryRoster, now = Date.now()): WaitingS
   if (cacheable) held.set(db, { key, at: now, value });
   return value;
 }
+/** The one-time pass after an upgrade (1.0.26): a proposal an earlier version left waiting although the same words, of the same kind, were
+ * already kept in the same place is closed as replaced, as a Keep now closes it. Runs once per start (recovery upkeep); after the first it finds none. */
+export function clearAnsweredProposals(db: DatabaseSync, now = Date.now()): number {
+  // one transaction: a start cut short never leaves a closed proposal's words in the index
+  return transaction(() => unindexClosed(db, db.prepare(`UPDATE memory_records AS r SET state='superseded',valid_to=?,text='' WHERE r.state='candidate' AND r.supersedes_id IS NULL AND r.kind NOT IN ${PIP_ALL_KINDS_SQL}
+    AND EXISTS (SELECT 1 FROM memory_records k WHERE k.scope_id=r.scope_id AND k.kind=r.kind AND k.text=r.text AND ${keptForGoodSql()}) RETURNING id,version`).all(now)));
+}
 export function resetWaitingSummaryCache(): void { /* the cache is per connection; a new connection starts empty */ }
 
 /** Cheap counts only (no eligibility): what the live event and the badge need. */
@@ -259,11 +267,9 @@ export function reviewSources(ticket: object, roster: MemoryRoster, input: { id:
     sources: rows.map(row => {
       let payload: { text?: string; occurredAt?: number } = {};
       try { payload = JSON.parse(String(row.payload)); } catch { /* an unreadable excerpt is shown as missing */ }
-      const original = payload.text ?? "";
-      const safe = redactSecretsInText(original);
-      // Evidence offsets address the original bytes. Once redaction changes
-      // them, show the safe whole unit instead of slicing past its label.
-      const bytes = (safe === original ? Buffer.from(original).subarray(Number(row.start_byte), Number(row.end_byte)).toString("utf8") : safe).trim();
+      // Evidence offsets address the original bytes: the memory's own span is sliced first and only that slice is redacted (as inspect
+      // does, settings.ts), never the whole message, which may hold another memory's (a forgotten one's) words (fd-forgetsimple4-ARB W4).
+      const bytes = redactSecretsInText(Buffer.from(payload.text ?? "").subarray(Number(row.start_byte), Number(row.end_byte)).toString("utf8")).trim();
       const thread = row.thread_id === null ? "" : String(row.thread_id);
       const botId = index.botThread.get(thread), groupId = index.groupThread.get(thread);
       const speaker = String(row.speaker);
@@ -309,7 +315,7 @@ function waitingBasis(db: DatabaseSync, row: Record<string, any>): string | unde
 /** Make a batch of waiting rows current. One data revision, one index nudge per row, ONE revocation call for the slice, and only for rows
  * something could have been derived from: a plain waiting row was never in a bundle, so there is nothing to end (AUDIT M3).
  * Returns why each row was waiting, by id: Keep writes over it, and Undo puts it back. */
-function activateSlice(db: DatabaseSync, rows: Array<Record<string, any>>): Map<string, string> {
+function activateSlice(db: DatabaseSync, rows: Array<Record<string, any>>, closed?: Set<string>): Map<string, string> {
   const touched: string[] = [];
   const held = new Map<string, string>();
   for (const row of rows) {
@@ -318,9 +324,15 @@ function activateSlice(db: DatabaseSync, rows: Array<Record<string, any>>): Map<
     const basis = waitingBasis(db, row);
     if (basis !== undefined) held.set(String(row.id), basis);
     const changed = db.prepare("UPDATE memory_records SET state='active',owner_pinned=0 WHERE id=? AND version=? AND state='candidate'").run(row.id, row.version).changes;
+    // a twin of a row kept earlier in this slice was closed with it (1.0.26): not a conflict, it is no longer waiting
+    if (changed !== 1 && closed && db.prepare("SELECT state FROM memory_records WHERE id=? AND version=?").get(row.id, row.version)?.state === "superseded") { closed.add(String(row.id)); continue; }
     if (changed !== 1) throw fail("MEMORY_VERSION_CONFLICT");
+    closeKeptTwins(db, String(row.id), Number(row.version));
     db.prepare("UPDATE memory_record_details SET confidence_basis='owner_confirmed' WHERE record_id=? AND record_version=? AND partition!='identity'").run(row.id, row.version);
     db.prepare("INSERT INTO memory_projection_receipts VALUES(?,?,0,'pending','pending',NULL) ON CONFLICT(record_id,record_version,index_generation) DO UPDATE SET lexical_status='pending',embedding_status='pending',error=NULL").run(row.id, row.version);
+    // q1024-memsearch-fable (MAIN-RULING memint-3 (3), OPUS n4:9283 HIGH-1): a Keep is the owner's own save, indexed at save time
+    // (the controller reads the pending receipt on a later turn of the loop, after this transaction: a rollback leaves nothing to send).
+    notifyOwnerSave(String(row.id), Number(row.version));
     if (db.prepare("SELECT 1 FROM memory_derivations WHERE parent_id=? LIMIT 1").get(row.id)) touched.push(String(row.id));
   }
   db.exec("UPDATE memory_meta SET data_revision=data_revision+1");
@@ -403,8 +415,10 @@ export function reviewKeepAll(ticket: object, roster: MemoryRoster, input: { act
         ready.push(row);
       }
       if (!ready.length) return;
-      const held = activateSlice(db, ready);
+      const closed = new Set<string>();
+      const held = activateSlice(db, ready, closed);
       for (const row of ready) {
+        if (closed.has(String(row.id))) { results.push({ id: String(row.id), version: Number(row.version), status: "gone" }); continue; }
         const result: ItemResult = { status: "kept", id: String(row.id), version: Number(row.version) };
         keepEvent(db, roster, row, { actionId: input.actionId, batchId: input.actionId, reviewedVersion: Number(row.version), heldBasis: held.get(String(row.id)), payload: hashOf({ a: "keep-all", id: row.id, version: row.version }), result });
         results.push(result);
@@ -433,6 +447,26 @@ export function reviewLater(ticket: object, roster: MemoryRoster, input: { actio
   return { result, summary: waitingSummary(roster) };
 }
 
+/** Drop closes the waiting version and erases its replaced drafts. */
+export function reviewDrop(ticket: object, roster: MemoryRoster, input: { id: string; version: number }) {
+  requireMemoryOwner(ticket);
+  transaction(db => {
+    // a second press (a double click, a second window): the proposal is already closed, so there is nothing left to do
+    if (db.prepare("SELECT state FROM memory_records WHERE id=? AND version=?").get(input.id, input.version)?.state === "superseded" && !recordForgotten(db, input.id)) return;
+    candidateRow(db, input.id, input.version);
+    db.prepare("UPDATE memory_records SET state='superseded',valid_to=?,text='' WHERE id=? AND version=? AND state='candidate'").run(Date.now(), input.id, input.version);
+    const replaced = db.prepare(`UPDATE memory_records AS r SET text='' WHERE id=? AND version<? AND state='superseded'
+      AND EXISTS (SELECT 1 FROM memory_record_details d WHERE d.record_id=r.id AND d.record_version=r.version AND d.claim_status='provisional')
+      RETURNING id,version`).all(input.id, input.version);
+    const closed = [input, ...replaced];
+    const clearEntities = db.prepare("UPDATE memory_record_details SET entities='[]' WHERE record_id=? AND record_version=? AND entities<>'[]'");
+    for (const row of closed) clearEntities.run(row.id as string, row.version as number);
+    unindexClosed(db, closed);
+    dropFromLater(db, [input.id]);
+  });
+  return { result: { status: "dropped" as const, id: input.id, version: input.version }, summary: waitingSummary(roster) };
+}
+
 export function reviewBack(ticket: object, roster: MemoryRoster, input: { id: string }) {
   requireMemoryOwner(ticket);
   transaction(db => dropFromLater(db, [input.id]));
@@ -445,7 +479,7 @@ function saveWaitingVersion(db: DatabaseSync, row: Record<string, any>, text: st
   if (Number(latest?.version) !== row.version) throw fail("MEMORY_VERSION_CONFLICT");
   const next = row.version + 1, now = Date.now();
   db.prepare("UPDATE memory_records SET state='superseded',valid_to=? WHERE id=? AND version=? AND state='candidate'").run(now, row.id, row.version);
-  insertMemoryRecord(db, { id: String(row.id), version: next, scopeId: String(row.scope_id), kind: String(row.kind), text, assertion: "owner-statement", state: "candidate", validFrom: now, supersedesId: row.supersedes_id == null ? null : String(row.supersedes_id), createdAt: Number(row.created_at) });
+  insertMemoryRecord(db, { id: String(row.id), version: next, scopeId: String(row.scope_id), kind: String(row.kind), text, assertion: "owner-statement", state: "candidate", validFrom: now, validTo: row.valid_to != null && Number(row.valid_to) > now ? Number(row.valid_to) : null, supersedesId: row.supersedes_id == null ? null : String(row.supersedes_id), createdAt: Number(row.created_at) });
   db.prepare("INSERT INTO memory_evidence SELECT record_id,?,source_id,source_revision,start_byte,end_byte FROM memory_evidence WHERE record_id=? AND record_version=?").run(next, row.id, row.version);
   db.prepare("INSERT INTO memory_derivations SELECT parent_id,parent_version,child_id,? FROM memory_derivations WHERE child_id=? AND child_version=?").run(next, row.id, row.version);
   db.prepare("INSERT INTO memory_derivations VALUES(?,?,?,?)").run(row.id, row.version, row.id, next);

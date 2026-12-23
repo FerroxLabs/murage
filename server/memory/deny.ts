@@ -23,11 +23,13 @@ export const BRANCH_CHANGE_PENDING = (s: string) =>
   `(EXISTS (SELECT 1 FROM branch_change) AND EXISTS (SELECT 1 FROM branch_change bc WHERE bc.thread_id=${s}.thread_id))`;
 /** The source alias `s` (a memory_sources row) is denied beyond its own state and tombstones: its place, or (a bring-in copy) an
  * origin named in its current payload is missing, deleted, tombstoned at the cited revision, or in a denied place. */
-export const DENIED_SOURCE = (s: string) => `(${DENIED_PLACE(s)} OR ${BRANCH_CHANGE_PENDING(s)} OR (${s}.kind='bring-in' AND EXISTS (
+export const DENIED_SOURCE = (s: string) => `(${DENIED_PLACE(s)} OR ${BRANCH_CHANGE_PENDING(s)} OR ${BROUGHT_FROM_GONE(s)})`;
+/** A bring-in copy (alias `s`) whose origin named in its current payload is missing, deleted, tombstoned at the cited revision, or in a denied place. */
+export const BROUGHT_FROM_GONE = (s: string) => `(${s}.kind='bring-in' AND EXISTS (
   SELECT 1 FROM memory_source_versions ov, json_each(ov.payload,'$.broughtFrom.sources') oj LEFT JOIN memory_sources o ON o.id=json_extract(oj.value,'$.id')
   WHERE ov.source_id=${s}.id AND ov.revision=${s}.revision AND (o.id IS NULL OR o.state='deleted'
     OR EXISTS (SELECT 1 FROM memory_tombstones ot WHERE ot.target_type='source' AND ot.target_id=o.id AND (ot.revision IS NULL OR ot.revision=json_extract(oj.value,'$.revision')))
-    OR ${DENIED_PLACE("o")}))))`;
+    OR ${DENIED_PLACE("o")})))`;
 /** A record alias `r` sits in a denied scope (one seek). */
 export const DENIED_RECORD_SCOPE = (r: string) => `(${ANY_DENY} AND EXISTS (SELECT 1 FROM memory_deny dn WHERE dn.kind='scope' AND dn.id=${r}.scope_id))`;
 

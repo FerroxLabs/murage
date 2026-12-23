@@ -160,7 +160,7 @@ export const CLAUDE_LAUNCH_FLAGS = [
   "--strict-mcp-config", "--mcp-config", "--settings", "--disallowedTools", "--allowedTools", "--tools", "--effort",
   "--append-system-prompt-file", "--include-partial-messages", "--no-session-persistence", "--add-dir",
   "--permission-mode", "--permission-prompt-tool", "--session-id", "--resume", "--model", "--output-format",
-  "--input-format", "--verbose",
+  "--input-format", "--verbose", "--no-chrome",
 ] as const;
 const LAUNCH_FLAG = new Set<string>(CLAUDE_LAUNCH_FLAGS);
 

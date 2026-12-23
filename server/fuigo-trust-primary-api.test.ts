@@ -10,6 +10,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import ts from 'typescript';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { FolderTrustStore } from './folder-trust.ts';
+import { folderTrustNoLimitsOwner, folderTrustOwner } from './decision/trust-origin.ts';
 import { productionAdmittedInstance } from './testing/admission-fence.ts';
 import { fakeEngineServerArgs } from './testing/fake-engine-server.ts';
 import { freePortBlock } from './testing/ports.ts';
@@ -295,10 +296,11 @@ it('a Trust mutation returns its saved result independently of a stale list curs
   const response = await request('POST', '/api/folder-trust?cursor=invalid', { bot: value.id, thread: value.threadId });
   expect(response.status).toBe(200);
   expect(response.body.record).toMatchObject({ key: key('unpicked'), decision: 'trust' });
-  // R2 (ruled D1): only a generation-2 card answer stamps consent 2; a Settings Trust never does
-  expect(response.body.record).not.toHaveProperty('consent');
-  expect(JSON.parse(records()).folders[key('unpicked')]).toMatchObject({ decision: 'trust' });
-  expect(JSON.parse(records()).folders[key('unpicked')]).not.toHaveProperty('consent');
+  // CHANGED-EXPECTATION 1.0.26 (MAIN 12-09 reported bug, q1026-foldertrust): was "R2 (ruled D1): a Settings Trust never stamps consent 2".
+  // An unstamped Trust is never read by a generation 2 reply, so the left-out notice's Trust this folder came back every turn. The
+  // click now stamps the card's consent (generation 2); Rule 3 still needs the engine's exact key, no unwritten no inside it and the level rule.
+  expect(response.body.record).toMatchObject({ consent: 2 });
+  expect(JSON.parse(records()).folders[key('unpicked')]).toMatchObject({ decision: 'trust', source: 'card', consent: 2 });
   expect(response.body.records).toHaveLength(50);
   expect(wire()).toHaveLength(before);
 });
@@ -309,7 +311,7 @@ it('the assembly source revision changes when an unknown upstream cache becomes 
   const snapshot = { revision: 'saved-revision', seedComplete: true, lookup: () => ({ picked: true }) };
   const upstream = { readable: false, declined: false, revision: 'same-file-identity' };
   const context = { createHash, folderTrust: { readable: true, snapshot: () => snapshot, decision: () => undefined }, fuigoHomeForTrust: () => null,
-    folderTrustKeyForTurn: () => '/fixture/workspace', upstreamTrustForTurn: () => upstream,
+    folderTrustKeyForTurn: () => '/fixture/workspace', upstreamTrustForTurn: () => upstream, upstreamTrustNow: () => upstream,
     scanFolderTrustSources: () => ({ key: '/fixture/workspace', folder: '/fixture/workspace', sources: [] }),
     isUnrecordableTrustRoot: () => false, noCardPickFields: () => ({}) };
   const gate = runInNewContext(ts.transpileModule(source.slice(start, end) + '; folderTrustForTurn({adapter:{capabilities:{folderTrust:true}}},"/fixture/workspace",false)', { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context);
@@ -329,7 +331,8 @@ it('the assembly authority consumes K15-0 eligibility and revokes on selected ac
   let eligible = true, account = 'first-account';
   const context = { createHash, trustOriginNow: () => ({ kind: eligible ? 'owner-direct' : 'ineligible', noLimits: eligible, authorityGeneration: 'generation', level: 'unlimited' }),
     store: { bot: () => ({ modelSelection: { instanceId: 'fixture', model: 'fixture-model' } }), taskByThread: () => ({ cwd: '/fixture/workspace', cwdOwnerSet: true }) },
-    folderTrust: { snapshot: () => ({ revision: 'saved-revision' }) }, cfg: {}, instanceConfigs: () => ({ fixture: { account } }) };
+    folderTrust: { snapshot: () => ({ revision: 'saved-revision' }) }, cfg: {}, instanceConfigs: () => ({ fixture: { account } }),
+    folderTrustNoLimitsOwner, folderTrustOwner }; // the real K15-0 predicates index.ts:737 imports
   const read = () => runInNewContext(ts.transpileModule(source.slice(start, end) + '; folderConfigurationAuthorityNow("thread","generation","bot")', { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context);
   const first = read(); expect(first.owner).toBe(true);
   account = 'second-account'; expect(read().revision).not.toBe(first.revision);

@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Ferrox Labs
+import { projectForgetCut } from "./project-forget.ts";
 import { ProjectLifecycleError } from "./project-close.ts";
 import { projectIsClosing } from "./project-records.ts";
 import { writeFileSync } from "./counted-fs.ts";
 import { constants, openSync, closeSync, fstatSync, lstatSync, realpathSync, unlinkSync } from "node:fs";
 import { join, dirname } from 'node:path';
-import type { DatabaseSync } from 'node:sqlite';
-import { currentProjectBrief, projectSettingsFor } from './project-records.ts';
+import type { DatabaseSync } from "node:sqlite";
+import { currentProjectBrief, LEGACY_PROJECT_TEXT_WITHHELD, projectSettingsFor } from './project-records.ts';
 import { directory } from './project-folder-leases.ts';
 export function exportProjectBrief(db:DatabaseSync, groupId:string, workRootIndex:number, hooks: {beforeOpen?():void; afterOpen?():void} = {}): string {
   const settings=projectSettingsFor(db,groupId);
@@ -22,6 +23,7 @@ export function exportProjectBrief(db:DatabaseSync, groupId:string, workRootInde
   if (held.canonicalPath!==root.path || held.dev!==root.dev || held.ino!==root.ino) throw new ProjectLifecycleError('not_allowed','The work folder changed. Choose it again.');
   const brief=currentProjectBrief(db,groupId);
   if (!brief) throw new ProjectLifecycleError('not_allowed','No project brief yet.');
+  if (brief.updatedAt <= projectForgetCut(db)) throw new ProjectLifecycleError('not_allowed', LEGACY_PROJECT_TEXT_WITHHELD);
   const path=join(root.path,`project-brief-${groupId}-v${brief.version}.md`);
   hooks.beforeOpen?.();
   let fd: number;
@@ -51,8 +53,13 @@ export function exportProjectBrief(db:DatabaseSync, groupId:string, workRootInde
     if (same(path)) { try { unlinkSync(path); } catch { /* already gone */ } }
     throw new ProjectLifecycleError('not_allowed','The work folder changed. Choose it again.');
   }
+  if (brief.updatedAt <= projectForgetCut(db)) {
+    closeSync(fd);
+    if (same(path)) { try { unlinkSync(path); } catch { /* already gone */ } }
+    throw new ProjectLifecycleError('not_allowed', LEGACY_PROJECT_TEXT_WITHHELD);
+  }
   try {
-    writeFileSync(fd,[`# ${brief.summary}`,'','## Done means',brief.doneMeans,'','## Rules',brief.rules,'','## Where the work is',...brief.whereWorkIs.map(note=>note.text),''].join('\n'));}
+    writeFileSync(fd,[`# ${brief.summary}`,'','## Done means',brief.doneMeans,'','## Rules',brief.rules,'','## Where the work is',...brief.whereWorkIs.filter(note=>!(note as {stale?:unknown}).stale).map(note=>note.text),''].join('\n'));}
   finally {closeSync(fd);}
   return path;
 }

@@ -98,7 +98,7 @@ it.each(["r14-H1", "r14-H1-psql", "r14-H2", "safe-r14-stack", "safe-r14-file"])(
  const {bot}=await api('POST','/api/bots',{name:'Wipe R14 '+variant,modelSelection:{instanceId:'r2',model:'late-1'}});
  await api('PATCH',`/api/bots/${bot.id}`,{computer:'off',browser:false,composio:false,autoReview:'off'});
  await api('PATCH',`/api/bots/${bot.id}/tasks/${bot.threadId}`,{noLimits:true,acknowledgeNoLimits:true});
- const stream=await openSse(fixture.info.url+'/api/events');
+ const stream=await openSse(fixture.info.url+'/api/events', headers);
  try{
   await stream.until(frame=>frame.kind==='hello');
   await api('POST',`/api/bots/${bot.id}/messages`,{text:variant,threadId:bot.threadId});

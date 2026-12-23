@@ -11,7 +11,6 @@ import { Store } from '../store.ts';
 import { teamIdFor } from '../team-identities.ts';
 import { removeTempDirSync } from '../testing/cleanup.ts';
 import { assertMemoryAccess, backgroundMemoryScopes, ensureScope, legacyRecallScopes, memoryAccess, persistMemoryRoster } from './policy.ts';
-import { prepareRecallContextSync } from './recall-view.ts';
 import { setMemoryMode } from './repository.ts';
 beforeEach(()=>{closeDatabase();removeTempDirSync(DATA_DIR);mkdirSync(DATA_DIR,{recursive:true});setMemoryMode('active');});
 afterEach(()=>{setExecutionStore(undefined as unknown as Store);closeDatabase();});
@@ -24,13 +23,29 @@ function world() {
   const issue=()=>memoryAccess(registry,registry.resolve(`Bearer ${token}`)!,()=>store);
   return {store,bot,task,room,issue};
 }
+
+it('large owner audiences retain their conversation scopes in direct and room reads', () => {
+  const { store, bot, task, room } = world();
+  const count = 150_000;
+  database().prepare(`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i+1<?)
+    INSERT INTO memory_scopes (id,kind,owner_key,audience,revision)
+    SELECT 'fixture-large-scope-'||i,'conversation','fixture-large-thread-'||i,'[]',0 FROM n`).run(count);
+  const reader = { ...bot, tasks: Array.from({ length: count }, (_, n) => ({ ...task, threadId: `fixture-large-thread-${n}` })) };
+  const roster = { bots: [reader], groups: store.groups };
+  for (const thread of [bot.threadId, room.threadId]) {
+    let scopes: readonly string[] = [];
+    expect(() => { scopes = backgroundMemoryScopes(bot.id, thread, roster); }, thread).not.toThrow();
+    expect(scopes.filter(scope => scope.startsWith('fixture-large-scope-'))).toHaveLength(count);
+  }
+});
+
 it.each(['journal','boot'] as const)('F1 %s: plain saves never re-admit a removed room, deleted task or transferred thread',mode=>{
   for(const cause of ['room','delete','transfer'] as const) {
     const {store,bot,task,room,issue}=world();
     const other=store.createBot({name:'Other'},{seedMessages:false});
     if(mode==='journal') {const id=teamIdFor('Fixture team');database().prepare("UPDATE team_identities SET op='rename',op_label='Renamed',op_phase=1 WHERE team_id=?").run(id);}
     else (store as unknown as {memoryReady:boolean}).memoryReady=false;
-    prepareRecallContextSync(bot.id,bot.threadId,store);const access=issue();
+    const access=issue();
     const scope=ensureScope(cause==='room'?'room':'conversation',cause==='room'?room.id:task.threadId);
     expect(access.scopeIds).toContain(scope);
     if(cause==='room') {room.memberIds=[];store.patchGroup(room.id,{name:'Changed'});}
@@ -38,17 +53,30 @@ it.each(['journal','boot'] as const)('F1 %s: plain saves never re-admit a remove
     if(cause==='transfer')store.patchBot(other.id,{tasks:[{...other.tasks![0],threadId:task.threadId}]});
     // Exercise byte-identical saves after the unreconciled plain write, including the former acknowledgement branch.
     const writer=store as unknown as {saveBots():void};writer.saveBots();writer.saveBots();
-    expect(()=>assertMemoryAccess(access,scope),cause).toThrow();expect(()=>issue(),cause).toThrow('MEMORY_RECALL_UNAVAILABLE');
+    expect(()=>assertMemoryAccess(access,scope),cause).toThrow();
+    // ONEINDEX (MAIN-RULING n4:7521, Sean: one shared index, visibility at query time; 699677b5ec1) issues a fresh access from the computed
+    // set without waiting for a reconcile, so it is no longer refused whole: it must hold exactly the legacy audience, never the revoked scope.
+    const fresh=issue();expect(fresh.scopeIds,cause).not.toContain(scope);
+    expect([...fresh.scopeIds].sort(),cause).toEqual([...new Set(legacyRecallScopes(bot.id,bot.threadId,store))].sort());
+    expect(()=>assertMemoryAccess(fresh,scope),cause).toThrow('MEMORY_SCOPE_DENIED');
     if(mode==='journal')database().exec('UPDATE team_identities SET op=NULL');
   }
 });
 it.each(['sharedWith','individual','chiefOfStaff','chiefScope'] as const)('F2 partition input %s cannot reuse an old acknowledged audience',field=>{
   const {store,bot,issue}=world();store.patchBot(bot.id,{partitionedAt:1,sharedWith:{mode:'all',teams:[]}});
-  prepareRecallContextSync(bot.id,bot.threadId,store);const access=issue();
+  const access=issue();
   const patch=field==='sharedWith'?{sharedWith:{mode:'none' as const,teams:[]}}:field==='chiefScope'?{chiefScope:'workspace' as const}:{[field]:true};
   store.patchBot(bot.id,patch);
-  expect(()=>assertMemoryAccess(access)).toThrow();
-  prepareRecallContextSync(bot.id,bot.threadId,store);
+  // MAIN-RULING n4:12371 option B (86fd66da142): an owner handle is not ended whole by an epoch move ("owner recall survives an unrelated
+  // epoch bump"); it reads exactly the issued scopes the current legacy audience still holds and is refused every other one.
+  const now=new Set(legacyRecallScopes(bot.id,bot.threadId,store)),readable=access.scopeIds.filter(scope=>{
+    try{assertMemoryAccess(access,scope);return true;}catch(error){expect((error as Error).message,scope).toMatch(/^MEMORY_(?:SCOPE_DENIED|CONTEXT_REVOKED)$/);return false;}
+  });
+  expect(access.scopeIds.length,'the held handle was checked on its issued scopes').toBeGreaterThan(0);
+  for(const scope of readable)expect(now.has(scope),`read outside the current audience: ${scope}`).toBe(true);
+  // sharedWith and chiefScope still end the held handle whole (the original assertion, unchanged); individual and chiefOfStaff keep it.
+  if(field==='sharedWith'||field==='chiefScope')expect(()=>assertMemoryAccess(access)).toThrow();
+  else expect(readable,'the held owner handle reads exactly its issued scopes the current audience holds').toEqual(access.scopeIds.filter(scope=>now.has(scope)));
   expect([...issue().scopeIds].sort()).toEqual([...new Set(legacyRecallScopes(bot.id,bot.threadId,store))].sort());
 });
 it('F3 a same-connection team retirement and project deletion invalidate background audience cache stamps',()=>{
@@ -63,13 +91,12 @@ it('F3 a same-connection team retirement and project deletion invalidate backgro
   expect([...roomScopes()].sort()).toEqual([...new Set(legacyRecallScopes(bot.id,room.threadId,store))].sort());
 });
 it('F4 dangling bot and room grants never enter membership',()=>{
-  const {store,bot,room,issue}=world(),db=database();
+  const {bot,room,issue}=world(),db=database();
   db.exec('PRAGMA foreign_keys=OFF');
   db.prepare("INSERT INTO memory_scope_bindings VALUES('dangling-bot','absent-bot-scope','bot',?,1,'granted','{}')").run(bot.id);
   db.prepare("INSERT INTO memory_scope_bindings VALUES('dangling-room','absent-room-scope','room',?,1,'granted','{}')").run(room.id);
   db.exec('PRAGMA foreign_keys=ON');
-  prepareRecallContextSync(bot.id,bot.threadId,store);expect(issue().scopeIds).not.toContain('absent-bot-scope');
-  prepareRecallContextSync(bot.id,room.threadId,store);
+  expect(issue().scopeIds).not.toContain('absent-bot-scope');
   const rows=db.prepare('SELECT scope_id FROM memory_recall_view_scopes').all();expect(rows.map(row=>row.scope_id)).not.toContain('absent-room-scope');
 });
 
@@ -84,7 +111,6 @@ it.each((['memory','plain'] as const).flatMap(mode=>(['member removal','thread t
       return memoryAccess(registry,registry.resolve(`Bearer ${token}`)!,()=>store);
     };
     if(mode==='plain')(store as unknown as {memoryReady:boolean}).memoryReady=false;
-    prepareRecallContextSync(bot.id,bot.threadId,store);
     const access=issue(),scope=ensureScope(cause==='member removal'?'room':cause==='bot delete'?'bot':'conversation',
       cause==='member removal'?room.id:cause==='bot delete'?bot.id:task.threadId);
     expect(()=>assertMemoryAccess(access,scope)).not.toThrow();
@@ -100,8 +126,8 @@ it.each((['memory','plain'] as const).flatMap(mode=>(['member removal','thread t
     expect(store.memoryRosterRevision).toBeGreaterThan(revision);
     const writer=store as unknown as {saveBots():void};writer.saveBots();writer.saveBots();
     expect(()=>assertMemoryAccess(access,scope)).toThrow();
-    if(mode==='memory'&&cause!=='bot delete'){
-      prepareRecallContextSync(bot.id,bot.threadId,store);
+    // ONEINDEX (MAIN-RULING n4:7521, 699677b5ec1): a plain save no longer refuses a fresh access whole; it is held to the same narrowing.
+    if(cause!=='bot delete'){
       const rebuilt=fresh();
       expect(rebuilt.scopeIds).not.toContain(scope);
       expect([...rebuilt.scopeIds].sort()).toEqual([...new Set(legacyRecallScopes(bot.id,bot.threadId,store))].sort());
@@ -175,15 +201,12 @@ it('F5 a departed project desk and delegated room reader retain the legacy narro
     return memoryAccess(registry,registry.resolve(`Bearer ${token}`)!,()=>store);
   };
   for(const flag of [false,true]){
-    prepareRecallContextSync(bot.id,room.threadId,store,flag);
     expect([...issue(room.threadId,flag).scopeIds].sort()).toEqual([...new Set(legacyRecallScopes(bot.id,room.threadId,store,flag))].sort());
   }
-  prepareRecallContextSync(bot.id,desk.threadId,store);
   const old=issue(desk.threadId),scope=ensureScope('conversation',room.threadId);
   expect(old.scopeIds).toContain(scope);
   store.patchGroup(room.id,{memberIds:[]});
   expect(()=>assertMemoryAccess(old,scope)).toThrow();
-  prepareRecallContextSync(bot.id,desk.threadId,store);
   const current=issue(desk.threadId);
   expect([...current.scopeIds].sort()).toEqual([...new Set(legacyRecallScopes(bot.id,desk.threadId,store))].sort());
   expect(current.scopeIds).not.toContain(scope);

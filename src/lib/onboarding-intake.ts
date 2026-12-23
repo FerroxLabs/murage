@@ -118,11 +118,7 @@ export function intakeTopicTokens(raw: string): string[] {
  *    "ferret keeps escaping the hutch"  -> Customer Success Org, on `keeps`
  *    "gutters need doing before winter" -> Validate Before Build, on `before`
  *
- *  and no threshold separates those from a real match, because `smart-trader`
- *  on `trading` scores the same single whole-word hit. The reason the entry
- *  alone was not enough is still true — Smart Trader's summary says "read
- *  their own charts", never "trading" — and the curated list is where that
- *  word is now written down on purpose rather than scavenged.
+ *  and a threshold alone cannot separate such one-word hits from a real match.
  *
  *  A SLUG WITH NO CURATED LIST still matches, on ITS OWN ENTRY TEXT ONLY —
  *  name, summary, category, outcome — with the generic words taken out.
@@ -358,7 +354,7 @@ export function chooseIntakeSkills(
 /** The id that names a skill inside `skills-library/`.
  *
  *  Catalogue entries declare repository paths
- *  ("teams/smart-trader/skills/chart-analysis/SKILL.md"); package manifests
+ *  ("teams/beacon/skills/beacon-channel-strategy/SKILL.md"); package manifests
  *  declare bare ids ("beacon-channel-strategy"). Both resolve to the same
  *  directory name, which is what the install route takes. */
 export function librarySkillId(declared: string): string {
@@ -417,7 +413,7 @@ export interface IntakeSkill {
   name: string;
   description: string;
   /** The skill manifest's own trigger terms. Not shown — they are what lets
-   *  the relevance gate know `chart-analysis` is about trading. */
+   *  the relevance gate use subject words missing from the catalog summary. */
   terms: string[];
 }
 
@@ -595,6 +591,10 @@ export function readIntakeCard(
   };
 }
 
+export function isOpenIntakeCard(message: { kind: string; card?: { intake?: unknown; answered?: string } }): boolean {
+  return message.kind === "options" && !message.card?.answered && Boolean(readIntakeCard(message.card));
+}
+
 /** The question currently on the table, or null.
  *
  *  THE LAST one, not the first: a thread that has been through both questions
@@ -610,10 +610,7 @@ export function openIntakeCard<
 >(messages: readonly M[]): M | null {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]!;
-    if (message.kind !== "options") continue;
-    if (message.card?.answered) continue;
-    if (!readIntakeCard(message.card)) continue;
-    return message;
+    if (isOpenIntakeCard(message)) return message;
   }
   return null;
 }

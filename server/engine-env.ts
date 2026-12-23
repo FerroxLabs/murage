@@ -59,7 +59,7 @@ export function envAsSpawned(env: Readonly<Record<string, string>>, platform: No
   return out;
 }
 /** win32: the value of `name` in any spelling, as the child would receive it. */
-function envValueOf(env: Readonly<Record<string, string>>, name: string, platform: NodeJS.Platform): string | undefined {
+export function envValueOf(env: Readonly<NodeJS.ProcessEnv>, name: string, platform: NodeJS.Platform = process.platform): string | undefined {
   if (platform !== "win32") return env[name];
   const upper = name.toUpperCase();
   const hit = Object.keys(env).sort().find(key => key.toUpperCase() === upper);

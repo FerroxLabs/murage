@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gitFixture } from "../../server/testing/git-fixture.mjs";
+import { privateContentRules } from '../check-repository-custody.mjs';
 import { sharedDirectory } from './check.mjs';
 
 const cli = fileURLToPath(new URL('./check.mjs', import.meta.url));
@@ -33,7 +34,6 @@ function run(dir, base, extra = [], overrides = {}) {
 }
 afterEach(() => { for (const dir of dirs.splice(0)) removeTempDirSync(dir); });
 
-// Positive fixture values are assembled only at runtime, never stored whole.
 const samples = [
   ["do-", "nyc3"].join(''),
   ["registry.dig", "italocean.com"].join(''),
@@ -66,7 +66,7 @@ const samples = [
   ["AMEND-b", "usyloop"].join(''),
   ["busyloo", "p-ruling"].join(''),
   ["Fable 5.2 mo", "del additions"].join(''),
-  ["tail0", "a48a4"].join(''),
+  'synthetic-shared-custody-fixture',
 ];
 
 describe('shared guard fixtures', () => {
@@ -81,14 +81,30 @@ describe('shared guard fixtures', () => {
   it('delegates every shared pattern to the shared script without disclosing fixture contents', () => {
     const patterns = readFileSync(join(sharedDirectory, 'public-leak-patterns.txt'), 'utf8').split(/\r?\n/).filter(s => s.trim() && !s.trim().startsWith('#'));
     expect(samples.length).toBe(patterns.length);
-    for (const [i, sample] of samples.entries()) {
-      const probe = spawnSync('grep', ['-Eq', patterns[i]], { input: sample, encoding: 'utf8' });
-      expect(probe.status, `sample for shared rule ${i + 1}`).toBe(0);
+    // The final historical custody entry is the independent literal probe for the final shared rule.
+    const { rules: custodyRules } = privateContentRules({
+      MURAGE_PRIVATE_STRINGS_FILE: join(sharedDirectory, 'repository-custody-rules.txt'),
+    });
+    const finalProbe = custodyRules.at(-1);
+    const syntheticSample = samples.at(-1);
+    const productionSamples = [...samples.slice(0, -1), finalProbe];
+    const shared = mkdtempSync(join(tmpdir(), 'murage-shared-patterns-')); dirs.push(shared);
+    const patternFile = join(shared, 'public-leak-patterns.txt');
+    const probeFile = join(shared, 'probe-pattern.txt');
+    writeFileSync(patternFile, [...patterns, syntheticSample].join('\n') + '\n');
+    // Keep the scanner body and redirect its canonical path only in this fixture.
+    const script = readFileSync(join(sharedDirectory, 'leak-guard.sh'), 'utf8');
+    writeFileSync(join(shared, 'leak-guard.sh'), script.replace(/\/(?:[\w.-]+\/)+public-leak-patterns\.txt/g, patternFile));
+    for (const [i, sample] of [...productionSamples, syntheticSample].entries()) {
+      const synthetic = i === productionSamples.length;
       const { dir, base } = fixture();
       writeFileSync(join(dir, 'fixture.txt'), `neutral\nprivate-fixture-sentinel ${sample}\n`);
       commit(dir);
-      const result = run(dir, base);
+      const result = run(dir, base, [], synthetic ? { PUBLIC_LEAK_GUARD_SHARED_DIR: shared } : {});
       expect(result.status, `shared rule ${i + 1}`).toBe(1);
+      writeFileSync(probeFile, (synthetic ? syntheticSample : patterns[i]) + '\n');
+      const probe = spawnSync('grep', ['-Eqf', probeFile], { input: sample, encoding: 'utf8' });
+      expect(probe.status, `sample for shared rule ${i + 1}`).toBe(0);
       expect(result.stdout).toBe('shared leak-guard: whole-tree 1 hit(s); added-lines 1 hit(s); exit 1\n');
       expect(result.stderr).toBe('');
       expect(result.stdout + result.stderr).not.toContain('private-fixture-sentinel');

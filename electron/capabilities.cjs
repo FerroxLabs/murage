@@ -124,6 +124,11 @@ function desktopCapabilities({
   };
   if (typeof localConnection?.message === "string") {
     localComputer.message = localConnection.message;
+  } else if (isMac && localConnection?.reasonCode === "driver-stuck" && typeof localConnection.reason === "string") {
+    localComputer.message = localConnection.reason;
+  }
+  if (isMac && localConnection?.reasonCode === "driver-stuck" && typeof localConnection.messageKey === "string") {
+    localComputer.messageKey = localConnection.messageKey;
   }
   if (typeof localConnection?.driver?.path === "string") {
     localComputer.driverPath = localConnection.driver.path;

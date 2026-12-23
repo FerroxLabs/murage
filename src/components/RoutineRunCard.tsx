@@ -13,7 +13,7 @@ import { cn } from "@/lib/cn";
 import { routineErrorText } from "@/lib/routine-error";
 import { CLOUD_ROUTINE_NOT_YET, CLOUD_ROUTINE_NOT_YET_EARLIER, PROJECT_CLOSED_COPY, type RoutineRunCardData } from "../../shared/routine-run";
 import type { Message } from "@/state/store";
-import { ArtifactCards } from "./ArtifactCards";
+import { ArtifactCards } from "./LazyChatCards";
 
 const DETAIL_LIMIT = 280;
 

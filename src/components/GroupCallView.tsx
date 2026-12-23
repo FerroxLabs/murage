@@ -6,6 +6,7 @@ import { isSkillSwitchAction } from "../../shared/skill-request";
 // explicitly queued so a fast second member never cuts off the first.
 import { CallEngineLimits } from "./EngineLimitRow";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { keepWordsAtCallSource } from "@/lib/drafts";
 import { createPortal } from "react-dom";
 import { Loader2, PhoneOff, X } from "lucide-react";
 
@@ -40,7 +41,7 @@ import { ReadAlong } from "./ReadAlong";
 import { botVoice } from "@/lib/audio-level";
 import { auraPhaseFor } from "@/lib/call-aura";
 import { useKeyboardHints } from "@/lib/use-keyboard-hints";
-import { isRoutineApproval, isSkillApproval, openQuestions, pendingApprovals, spokenApprovalPrompt, spokenQueueList, QUEUE_OFFER, QUEUE_ONE_AT_A_TIME, QUEUE_WHICH, type Pending } from "@/lib/pending-approval";
+import { isRoutineApproval, isSkillApproval, callQuestions, pendingApprovals, spokenApprovalPrompt, spokenQueueList, QUEUE_OFFER, QUEUE_ONE_AT_A_TIME, QUEUE_WHICH, type Pending } from "@/lib/pending-approval";
 import { followingRequest, nextSelection, queueCommand, reachesPastOneRequest, requestsWaiting, selectRequest, type QueueSelection } from "@/lib/approval-queue";
 import { holdForPlainWords, usePlainApprovalSettled } from "@/lib/plain-approval";
 
@@ -53,7 +54,7 @@ const NO = /^(no|nope|don'?t|do not|stop|deny|denied|cancel|never|skip it)\b/i;
 type Phase = "listening" | "sending" | "working" | "speaking";
 
 function questionIn(messages: Message[]): Message | undefined {
-  return openQuestions(messages)[0];
+  return callQuestions(messages)[0];
 }
 
 export function GroupCall({
@@ -468,7 +469,11 @@ export function GroupCall({
       const gate = new AckGate({ fire: (key) => cueRoom(key, cueMemberFor(text, membersRef.current, busyBotRef.current), turnId), last: lastAck.current, keys: ACK_KEYS });
       ackGate.current = gate;
       gate.start(sentAt);
-      dispatch({ type: "sendGroup", groupId: group.id, text, threadId: threadRef.current });
+      dispatch({
+        type: "sendGroup", groupId: group.id, text, threadId: threadRef.current,
+        keep: { draftId: `group:${group.id}:${threadRef.current ?? ""}`, text },
+        onError: (_error, undelivered) => { if (undelivered) keepWordsAtCallSource(undelivered); },
+      });
       scheduleListen(false, 600);
     },
     [cueRoom, dispatch, group.id, hush, move, scheduleListen],
@@ -554,11 +559,13 @@ export function GroupCall({
               sendId: handed.sendId,
               threadId: threadRef.current,
               responderId: member.id,
+              keep: { draftId: `group:${group.id}:${threadRef.current ?? ""}`, text: message.text, responderId: member.id },
               onReceipt: (receipt) => {
                 // keep the receipt on the record: the harness reconciles it
                 memory.updateHandDown(member.id, handed.id, { state: "accepted", queued: receipt.queued, ...(receipt.requestId ? { requestId: receipt.requestId } : {}) });
               },
-              onError: (error: unknown) => {
+              onError: (error, undelivered) => {
+                if (undelivered) keepWordsAtCallSource(undelivered);
                 const details = error instanceof Error ? error.message : String(error);
                 if (isBudgetFailure((error as { providerError?: unknown })?.providerError)) { stopForBudget(); return true; }
                 const reason = plainFailure(details);

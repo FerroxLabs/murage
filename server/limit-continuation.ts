@@ -1,4 +1,5 @@
-import { FLUX_REFUSAL_LINES } from "../shared/flux-refusal-copy.ts";
+import { fluxRefusalLine, NOT_ON_PLAN_LINE } from "../shared/flux-refusal-copy.ts";
+import { isCloudHome } from "./cloud-home/role.ts";
 import { PromptSM, isTerminal, REFUSAL_REASONS, type Decision, type Reason } from "../shared/flux-busyloop.ts";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
@@ -67,8 +68,16 @@ export interface LimitTurn {
   /** the HTTP status of that error, when the driver reported one structurally (providerError.httpStatus, Astra r4) */
   httpStatus?: number;
   errorResetsAt?: number;
+  errorEventId?: string;
+  multipleErrors?: boolean;
+  contraryUsage?: boolean;
+  /** Flux's own wait in seconds, only as its wire stated it (retry_after); never the classifier's synthetic default (gateway-busy-resend.ts) */
+  fluxWaitSeconds?: number;
   /** 1.0.9 X2: this turn minted a phone authority (set by markPhoneHeld right after the mint). */
   phoneHeld?: boolean;
+  /** Sean 12-12: this turn is the one automatic resend of a kept message after a busy refusal (gateway-busy-resend.ts): it never resends again. */
+  busyResent?: boolean;
+  busyOrigin?: { epoch: number; inputRevision?: number; generation: string; authority: string; source?: string; mounts?: string; driver?: string; credential?: string; sendSeq?: number; cancelled?: boolean };
 }
 
 const TEXT_CAP = 1001;
@@ -121,7 +130,7 @@ export class LimitTurns {
     return turn;
   }
   /** Fold one engine event into the thread's record. */
-  observe(event: { type: string; threadId: string; providerInstanceId?: string; turnId?: string; streamKind?: string; itemType?: string; itemId?: string; origin?: string; message?: string; errorKind?: unknown; engineCode?: unknown; gatewayCode?: unknown; fluxDecision?: Decision; httpStatus?: unknown; gatewayResetsAt?: unknown; providerError?: { httpStatus?: unknown } | null; limitResetsAt?: unknown; delta?: unknown; text?: unknown }, source?: object): void {
+  observe(event: { type: string; threadId: string; providerInstanceId?: string; turnId?: string; eventId?: string; streamKind?: string; itemType?: string; itemId?: string; origin?: string; message?: string; errorKind?: unknown; engineCode?: unknown; gatewayCode?: unknown; fluxDecision?: Decision; httpStatus?: unknown; gatewayResetsAt?: unknown; providerError?: { httpStatus?: unknown } | null; limitResetsAt?: unknown; fluxWaitSeconds?: unknown; delta?: unknown; text?: unknown; input?: unknown; output?: unknown; cachedInput?: unknown; usageAccounting?: { inputComplete: boolean; cacheComplete: boolean } }, source?: object): void {
     const turn = this.turns.get(event.threadId);
     if (!turn || turn.providerSource && source !== turn.providerSource || turn.providerInstanceId && event.providerInstanceId !== turn.providerInstanceId) return;
     if (event.type === "turn.started") { if (event.turnId && !turn.providerTurnId) turn.providerTurnId = event.turnId; return; }
@@ -135,7 +144,11 @@ export class LimitTurns {
     } else if (event.type === "content.delta" || (event.type === "item.started" && (event.itemType === "tool" || event.itemType === "reasoning") && event.origin !== "murage")
       || (event.type === "item.completed" && (event.itemType === "assistant_image" || event.itemType === "tool") && event.origin !== "murage" && !(event.itemId && turn.murageItems?.has(event.itemId)))) turn.activity = true;
     else if (event.type === "item.started" && event.origin === "murage" && event.itemId) (turn.murageItems ??= new Set()).add(event.itemId);
+    if (event.type === "thread.token-usage.updated" && (event.input !== 0 || event.output !== 0
+      || (event.cachedInput !== undefined && event.cachedInput !== 0) || event.usageAccounting?.inputComplete !== true || event.usageAccounting.cacheComplete !== true)) turn.contraryUsage = true;
     if (event.type === "runtime.error" && typeof event.message === "string") {
+      if (turn.errorText !== undefined) turn.multipleErrors = true;
+      turn.errorEventId = event.eventId;
       turn.errorText = event.message.slice(0, 2000);
       turn.fluxDecision = event.fluxDecision;
       if (event.fluxDecision) this.prompts.get(turn.threadId)?.respond("main", typeof event.httpStatus === "number" ? event.httpStatus : 0, event.fluxDecision);
@@ -148,6 +161,7 @@ export class LimitTurns {
       const status = event.httpStatus ?? event.providerError?.httpStatus;
       turn.httpStatus = typeof status === "number" && Number.isInteger(status) && status >= 100 && status < 600 ? status : undefined;
       turn.errorResetsAt = typeof event.limitResetsAt === "number" && Number.isFinite(event.limitResetsAt) ? event.limitResetsAt : undefined;
+      turn.fluxWaitSeconds = typeof event.fluxWaitSeconds === "number" && Number.isInteger(event.fluxWaitSeconds) && event.fluxWaitSeconds >= 0 && event.fluxWaitSeconds <= 7200 ? event.fluxWaitSeconds : undefined;
     }
   }
 }
@@ -165,7 +179,8 @@ export function limitOutcome(turn: LimitTurn, facts: {
 }): LimitOutcome {
   if (isTerminal(turn.fluxDecision)) return { kind: "none" };
   if (turn.routine || !turn.ownerDirect) return { kind: "none" };
-  if (turn.onFailover || facts.resentByFailover) return { kind: "plain" };
+  // MAIN ruling 2026-12-13 (f): the one automatic busy resend is the only automatic send of this message: no failover after it
+  if (turn.onFailover || facts.resentByFailover || turn.busyResent) return { kind: "plain" };
   if (facts.backup && facts.backupUsable) return { kind: "failover", to: facts.backup };
   return { kind: "card" };
 }
@@ -189,9 +204,11 @@ export function gatewayBusy(turn: Pick<LimitTurn, "driverKind" | "viaGateway" | 
   if (!isGatewayEngine(turn, facts.preset)) return null;
   if (turn.fluxDecision && REFUSAL_REASONS.has(turn.fluxDecision.reason)) return turn.fluxDecision.reason as GatewayBusyReason;
   // The structured code first: Flux puts it in error.state, a header or a Python repr the engine's sanitiser drops.
-  const coded = { free_cap_reached: "freeCap", credit_exhausted: "credit", credit_unresolved: "unresolved", hourly_burn_limit: "hourly", hold: "hold" } as const;
+  const coded = { premium_locked: "planLocked", free_cap_reached: "freeCap", credit_exhausted: "credit", credit_unresolved: "unresolved", hourly_burn_limit: "hourly", hold: "hold" } as const;
   if (turn.gatewayCode && Object.hasOwn(coded, turn.gatewayCode)) return coded[turn.gatewayCode];
   const text = turn.errorText ?? "";
+  // H145: Flux refused a model the plan does not include. One plain line, never a payment card.
+  if (/\bpremium_locked\b/.test(text) || text === NOT_ON_PLAN_LINE) return "planLocked";
   // The Flux router's rate limiter: a free key past this month's allowance (429, state free_cap_reached). Never retried.
   if (/\bfree_cap_reached\b|monthly free-tier token allowance/i.test(text)) return "freeCap";
   if (/\bcredit_exhausted\b/i.test(text)) return "credit";
@@ -207,8 +224,10 @@ export function gatewayBusy(turn: Pick<LimitTurn, "driverKind" | "viaGateway" | 
 export function isGatewayBusyRow(message: { role: string; turnId?: string; tool?: { name: string } }, providerTurnId?: string): boolean {
   return message.role === "bot" && message.tool?.name.startsWith("error:") === true && (!providerTurnId || message.turnId === providerTurnId);
 }
+/** H95: the home role the server already knows picks the no-reason line (a Cloud home names no key and no Flux page). */
 export function gatewayBusyLine(engine: string, reason?: GatewayBusyReason): string {
-  if (reason && reason !== "repeated" && FLUX_REFUSAL_LINES[reason]) return FLUX_REFUSAL_LINES[reason]!;
+  const fixed = reason && reason !== "repeated" ? fluxRefusalLine(reason, isCloudHome()) : undefined;
+  if (fixed) return fixed;
   const lines: Partial<Record<GatewayBusyReason, string>> = {
     freeCap: `You've used this month's included ${engine} allowance. Add credit to keep going. Your message is kept.`,
     credit: `Your Flux credit has run out. Add credit to keep using ${engine}. Your message is kept.`,
@@ -220,7 +239,11 @@ export function gatewayBusyLine(engine: string, reason?: GatewayBusyReason): str
   return (reason && lines[reason]) || `${engine} is busy right now. Your message is kept.`;
 }
 /** The one card's facts on the turn's error row: the engine, the reason and, for the hourly gate only, the reset Flux sent. */
-export interface GatewayBusyFacts { engine: string; reason: GatewayBusyReason; resetsAt?: number; waitSeconds?: number; shortReason?: string }
+export interface GatewayBusyFacts { engine: string; reason: GatewayBusyReason; resetsAt?: number; waitSeconds?: number; shortReason?: string;
+  /** Sean 12-12: the one automatic resend is due at this time (epoch ms): the row reads "Flux is busy, trying again…", not the card. */
+  retryAt?: number;
+  /** The server process that holds the resend's timer (gateway-busy-resend.ts BUSY_RESEND_RUN): another process's retryAt is not served. */
+  resendRun?: string }
 export function gatewayBusyFacts(turn: Pick<LimitTurn, "engineName" | "gatewayResetsAt" | "fluxDecision">, reason: GatewayBusyReason): GatewayBusyFacts {
   const engine = turn.engineName.slice(0, 80);
   return { engine, reason, ...(["hourly", "keyBudget", "keyTokens", "botBudget", "planAllowance"].includes(reason) && turn.gatewayResetsAt !== undefined ? { resetsAt: turn.gatewayResetsAt } : {}), ...(typeof turn.fluxDecision?.wait === "number" ? { waitSeconds: turn.fluxDecision.wait } : {}) };

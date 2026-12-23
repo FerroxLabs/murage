@@ -10,21 +10,21 @@ import { database, closeDatabase } from '../database.ts';
 import { removeTempDirSync } from '../testing/cleanup.ts';
 import { InternalCapabilities } from '../internal-capabilities.ts';
 import { ensureScope, reconcileMemoryRoster, memoryAccess, type MemoryRoster } from './policy.ts';
-import { prepareRecallContext, stopRecallViewMaintenance } from './recall-view.ts';
 import { buildMemoryBundle, assertMemoryBundle, assertMemoryPinsAtSubmission } from './bundle.ts';
+import { readsSettledView } from './lineage-types.ts';
 import { LineageAllowance } from './lineage-allowance.ts';
 import { OWNER_PIN } from './schema.ts';
 import { MemoryPinProjectionPending, MemoryPinSetTooLarge } from './recall-recovery.ts';
 import { sqlWork } from './testing/sql-work.ts';
 beforeEach(()=>{closeDatabase();removeTempDirSync(DATA_DIR);mkdirSync(DATA_DIR,{recursive:true});database().exec(OWNER_PIN.sql);});
-afterEach(()=>{stopRecallViewMaintenance();closeDatabase();});
+afterEach(()=>{closeDatabase();});
 const bridge={async search(){return {hits:[],vectorRows:0};}};
 async function fixture(room=false){
  const roster:MemoryRoster={memoryRosterRevision:1,bots:[{id:'reader',threadId:'direct'},{id:'other',threadId:'private'}],groups:room?[{id:'room',threadId:'room-thread',memberIds:['reader']}]:[]};
  reconcileMemoryRoster(roster);const thread=room?'room-thread':'direct',db=database(),scope=ensureScope('bot','reader'),privateScope=ensureScope('conversation','private');
  const put=(id:string,where=scope)=>db.prepare("INSERT INTO memory_records VALUES(?,1,?,'constraint','Fixture pinned rule','owner-statement','active',1,1,NULL,NULL,1)").run(id,where);
  put('fixture-rule');put('fixture-private',privateScope);
- await prepareRecallContext('reader',thread,roster);stopRecallViewMaintenance();
+ 
  const registry=new InternalCapabilities();registry.begin('reader',thread,'generation');const token=registry.mint({botId:'reader',threadId:thread,generation:'generation',depth:0,kind:'memory',skillAuthoring:false});
  const access=memoryAccess(registry,registry.resolve(`Bearer ${token}`)!,()=>roster);
  return {access,db,put,scope};
@@ -101,11 +101,17 @@ it('S2-T10: actual submission validator permits later writes after a new pin and
  const walk=(node:ts.Node)=>{if(ts.isVariableDeclaration(node)&&node.name.getText(ast)==='validateDirectSubmission')closure=node.initializer;ts.forEachChild(node,walk);};walk(ast);
  expect(closure).toBeDefined();
  const boundary=new TurnSubmissionBoundary();
- const env={validateOwnerLimitDispatch:()=>{},dispatchClaimId:'fixture-generation',memoryState:()=>({mode:'active'}),directStoredMemoryMode:'active',submissionBoundary:boundary,opts:{},
+ const env={validateOwnerLimitDispatch:()=>{},dispatchClaimId:'fixture-generation',memoryState:()=>({mode:'active'}),directStoredMemoryMode:'active',directMessageOnly:false,submissionBoundary:boundary,opts:{},
+  // the turn's fence reads a recall view, not the owner's settled one (index.ts readsSettledView), so the validator re-checks pins at submission
+  directFence:{reader:{audience:null}},readsSettledView,MemoryPinProjectionPending,
   directFencePreparing:false,directFencePreflight:false,recallReadiness:{},memoryReceipt:{bundle,accepted:()=>assertMemoryBundle(bundle,f.access)},assertMemoryPinsAtSubmission,
   limitTurns:{assertCanSubmit:()=>{}},assertCursorNotSealed:()=>{},store:{taskByThread:()=>({})},bot:{id:'reader'},threadId:'direct',instanceId:'fixture-engine',resumeCursor:undefined,
   packGuard:{assertCurrent:()=>{}},providerRouteIsCurrent:()=>true,providerRoute:undefined,assertBackupStillUsable:()=>{},turnSelection:{},trace:{mark:()=>{}}};
- const code=ts.transpileModule('return ('+closure!.getText(ast)+');',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ // the enclosing turn's memory-mode predicate as written (index.ts directMemoryModeMoved), over env's memoryState; a turn without the memory floor
+ const movedAt=source.indexOf('const directMemoryModeMoved = () =>'),moved=source.slice(movedAt,source.indexOf('\n',movedAt));expect(movedAt).toBeGreaterThan(0);
+ // ...and through index.ts assertMemoryPinsAtSubmissionOrRevoked, the production wrapper as written over the real assertMemoryPinsAtSubmission
+ const orRevoked=ast.statements.find((node):node is ts.FunctionDeclaration=>ts.isFunctionDeclaration(node)&&node.name?.text==='assertMemoryPinsAtSubmissionOrRevoked')!;expect(orRevoked).toBeDefined();
+ const code=ts.transpileModule(moved+'\n'+orRevoked.getText(ast)+'\nreturn ('+closure!.getText(ast)+');',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
  const validate=new Function(...Object.keys(env),code)(...Object.values(env));
  const requests:Array<{turn:number;system:string;integrations:string[];text:string}>=[];
  const write=()=>{boundary.beforeSubmit(validate);requests.push({turn:1,system:'Fixture persona',integrations:['agents'],text:bundle.text});boundary.noteEngineWrite();};

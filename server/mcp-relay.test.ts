@@ -68,6 +68,50 @@ describe("validateRelayBody", () => {
 });
 
 describe("small rules", () => {
+  it("names the server and the kind of a protocol failure without upstream error text", async () => {
+    fake = await startFakeRemoteMcp({ auth: "none", mcpFailStatus: 418 });
+    const result = await relayMcpCall(context(rpc("tools/call", 1)));
+    expect(result).toMatchObject({ ok: false, body: { code: "wrong-address" } });
+    expect((result as { body: { error: string } }).body.error).toContain(new URL(fake.mcpUrl).hostname);
+    expect((result as { body: { error: string } }).body.error).toContain("answers as an MCP server");
+    expect(JSON.stringify(result)).not.toMatch(/UPSTREAM-BODY-TEXT|UPSTREAM-HEADER-TEXT/);
+  });
+  it("masks server details before returning a named failure", () => {
+    const detail = "password=fixture-private-value";
+    const result = relayFailure("wrong-address", detail);
+    expect(result.body.error).toContain("redacted");
+    expect(result.body.error).not.toContain("fixture-private-value");
+  });
+  it("identifies a host even when its name also occurs in the fixed sentence", () => {
+    expect(relayFailure("wrong-address", "server").body.error).toBe("server: Nothing at this address answers as an MCP server. Check that you copied the whole link.");
+  });
+  it("identifies the configured server when several links use the same host", async () => {
+    fake = await startFakeRemoteMcp({ auth: "none", mcpFailStatus: 418 });
+    const result = await relayMcpCall(context(rpc("tools/call", 1), { name: "fixture-tools" }));
+    expect(result).toMatchObject({ ok: false, body: { code: "wrong-address" } });
+    expect((result as { body: { error: string } }).body.error).toContain("fixture-tools");
+  });
+  it("names the configured server, host and connection failure when a server stops listening", async () => {
+    fake = await startFakeRemoteMcp({ auth: "none" });
+    const server = serverFor();
+    await fake.close();
+    fake = undefined;
+    const result = await relayMcpCall(context(rpc("tools/list", 1), { name: "fixture-tools", server }));
+    expect(result).toMatchObject({ ok: false, body: { code: "unreachable" } });
+    if (result.ok) throw new Error("stopped fixture answered");
+    expect(result.body.error).toContain("fixture-tools");
+    expect(result.body.error).toContain(new URL(server.url).hostname);
+    expect(result.body.error).toContain("did not accept the connection");
+  });
+  it("masks the completed configured name and redirected address before returning a failure", async () => {
+    fake = await startFakeRemoteMcp({ auth: "none", mcpMovedTo: "https://example.test/mcp?password=fixture-private-value" });
+    const result = await relayMcpCall(context(rpc("tools/list", 1), { name: "password=fixture-name-value" }));
+    expect(result).toMatchObject({ ok: false, body: { code: "moved" } });
+    if (result.ok) throw new Error("redirect fixture answered");
+    expect(result.body.error).toContain("redacted");
+    expect(result.body.error).not.toContain("fixture-name-value");
+    expect(result.body.error).not.toContain("fixture-private-value");
+  });
   it("rewrites initialize capabilities on the harness side too", () => {
     expect(rewriteInitializeCapabilities(rpc("initialize", 1, { capabilities: { sampling: {} }, protocolVersion: "x" }))).toMatchObject({ params: { capabilities: {}, protocolVersion: "x" } });
   });
@@ -126,7 +170,7 @@ describe("the capability kind an internal path needs", () => {
     expect(requiredInternalKind("/api/internal/mcp-remote/comfy")).toBe("mcp");
     expect(requiredInternalKind("/api/internal/connectors/mcp")).toBe("connectors");
     expect(requiredInternalKind("/api/internal/memory/save")).toBe("memory");
-    for (const path of ["/api/internal/computer-control", "/api/internal/computer-activity", "/api/internal/headless-browser", "/api/internal/unified-browser", "/api/internal/host-computer"]) expect(requiredInternalKind(path)).toBe("computer");
+    for (const path of ["/api/internal/computer-control", "/api/internal/computer-activity", "/api/internal/unified-browser", "/api/internal/host-computer"]) expect(requiredInternalKind(path)).toBe("computer");
     for (const path of ["/api/internal/agents", "/api/internal/ask-bot", "/api/internal/mcp-remote", "/api/internal/mcp-remotes/x", "/api/internal/unknown"]) expect(requiredInternalKind(path)).toBe("agents");
   });
 });

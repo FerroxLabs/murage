@@ -37,85 +37,94 @@ const WORLD = 'murage-protected-document-v1';
 async function launch() {
   const profile = mkdtempSync(join(tmpdir(), 'mbe-floorfacts-'));
   const child = spawn(CHROME, ['--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--no-first-run', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { stdio: 'ignore' });
-  let wsUrl;
-  for (let i = 0; i < 200 && !wsUrl; i++) {
-    await new Promise(r => setTimeout(r, 100));
-    try {
-      const [port, path] = readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n');
-      wsUrl = `ws://127.0.0.1:${port}${path}`;
-    } catch { /* not yet */ }
-  }
-  assert.ok(wsUrl, 'Chrome did not publish its debugging port');
-  const ws = new WebSocket(wsUrl);
-  await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
-  let id = 0;
-  const pending = new Map();
-  const listeners = [];
-  ws.onmessage = event => {
-    const message = JSON.parse(String(event.data));
-    if (message.id && pending.has(message.id)) {
-      const { resolve, reject } = pending.get(message.id);
-      pending.delete(message.id);
-      if (message.error) reject(Object.assign(new Error(message.error.message), { code: message.error.code }));
-      else resolve(message.result);
-    } else if (message.method) for (const l of listeners) l(message);
-  };
-  const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
-    const n = ++id;
-    pending.set(n, { resolve, reject });
-    ws.send(JSON.stringify({ id: n, method, params, ...(sessionId ? { sessionId } : {}) }));
-  });
-  const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
-  const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
-  for (const domain of ['Page', 'DOM', 'Runtime', 'Accessibility']) await send(`${domain}.enable`, {}, sessionId);
-  const page = {
-    send: (method, params) => send(method, params, sessionId),
-    async goto(url) {
-      const loaded = new Promise(resolve => {
-        const l = message => { if (message.method === 'Page.loadEventFired' && message.sessionId === sessionId) { listeners.splice(listeners.indexOf(l), 1); resolve(); } };
-        listeners.push(l);
-      });
-      await send('Page.navigate', { url }, sessionId);
-      await loaded;
-    },
-    async evaluate(expression) {
-      const r = await send('Runtime.evaluate', { expression, returnByValue: true }, sessionId);
-      if (r.exceptionDetails) throw new Error(r.exceptionDetails.text);
-      return r.result.value;
-    },
-    /** The target as the executor holds it: a backendNodeId and a document. */
-    async target(selector) {
-      const { root } = await send('DOM.getDocument', { depth: 0 }, sessionId);
-      const { nodeId } = await send('DOM.querySelector', { nodeId: root.nodeId, selector }, sessionId);
-      assert.ok(nodeId, `no element for ${selector}`);
-      const { node } = await send('DOM.describeNode', { nodeId }, sessionId);
-      return { backendNodeId: node.backendNodeId, document: { tabId: 1, navigationEpoch: 1 } };
-    },
-    /** A target found by an expression (reaches into open shadow roots, which DOM.querySelector does not). */
-    async targetBy(expression) {
-      const r = await send('Runtime.evaluate', { expression }, sessionId);
-      assert.ok(r.result?.objectId, `no element for ${expression}`);
-      const { node } = await send('DOM.describeNode', { objectId: r.result.objectId }, sessionId);
-      return { backendNodeId: node.backendNodeId, document: { tabId: 1, navigationEpoch: 1 } };
-    },
-    /** The executor's own `send` and `world`, as T03 will pass them. */
-    io: {
-      send: (method, params) => send(method, params, sessionId),
-      async world() {
-        const tree = await send('Page.getFrameTree', {}, sessionId);
-        const world = await send('Page.createIsolatedWorld', { frameId: tree.frameTree.frame.id, worldName: WORLD }, sessionId);
-        return world.executionContextId;
-      },
-    },
-  };
+  // A Chrome that cannot start (not executable, exits at once) fails the launch at once, and a failed launch stops its own
+  // Chrome and wipes its profile: a leaked Chrome or fixture site keeps this file (and the extension gate) running forever.
+  let spawnError;
+  child.once('error', error => { spawnError = error; });
+  let ws;
   const close = async () => {
-    try { ws.close(); } catch { /* closing */ }
-    const exited = new Promise(resolve => child.once('exit', resolve));
-    child.kill('SIGKILL');
-    await exited;
+    try { ws?.close(); } catch { /* closing */ }
+    if (!spawnError && child.exitCode === null && child.signalCode === null) {
+      const exited = new Promise(resolve => child.once('exit', resolve));
+      child.kill('SIGKILL'); await exited;
+    }
     try { safeWipeSync(profile); } catch { /* the temp profile is disposable */ }
   };
-  return { page, close };
+  try {
+    let wsUrl;
+    for (let i = 0; i < 200 && !wsUrl && !spawnError && child.exitCode === null && child.signalCode === null; i++) {
+      await new Promise(r => setTimeout(r, 100));
+      try {
+        const [port, path] = readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n');
+        wsUrl = `ws://127.0.0.1:${port}${path}`;
+      } catch { /* not yet */ }
+    }
+    if (spawnError) throw spawnError;
+    assert.ok(wsUrl, 'Chrome did not publish its debugging port');
+    ws = new WebSocket(wsUrl);
+    await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
+    let id = 0;
+    const pending = new Map();
+    const listeners = [];
+    ws.onmessage = event => {
+      const message = JSON.parse(String(event.data));
+      if (message.id && pending.has(message.id)) {
+        const { resolve, reject } = pending.get(message.id);
+        pending.delete(message.id);
+        if (message.error) reject(Object.assign(new Error(message.error.message), { code: message.error.code }));
+        else resolve(message.result);
+      } else if (message.method) for (const l of listeners) l(message);
+    };
+    const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
+      const n = ++id;
+      pending.set(n, { resolve, reject });
+      ws.send(JSON.stringify({ id: n, method, params, ...(sessionId ? { sessionId } : {}) }));
+    });
+    const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
+    const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
+    for (const domain of ['Page', 'DOM', 'Runtime', 'Accessibility']) await send(`${domain}.enable`, {}, sessionId);
+    const page = {
+      send: (method, params) => send(method, params, sessionId),
+      async goto(url) {
+        const loaded = new Promise(resolve => {
+          const l = message => { if (message.method === 'Page.loadEventFired' && message.sessionId === sessionId) { listeners.splice(listeners.indexOf(l), 1); resolve(); } };
+          listeners.push(l);
+        });
+        await send('Page.navigate', { url }, sessionId);
+        await loaded;
+      },
+      async evaluate(expression) {
+        const r = await send('Runtime.evaluate', { expression, returnByValue: true }, sessionId);
+        if (r.exceptionDetails) throw new Error(r.exceptionDetails.text);
+        return r.result.value;
+      },
+      /** The target as the executor holds it: a backendNodeId and a document. */
+      async target(selector) {
+        const { root } = await send('DOM.getDocument', { depth: 0 }, sessionId);
+        const { nodeId } = await send('DOM.querySelector', { nodeId: root.nodeId, selector }, sessionId);
+        assert.ok(nodeId, `no element for ${selector}`);
+        const { node } = await send('DOM.describeNode', { nodeId }, sessionId);
+        return { backendNodeId: node.backendNodeId, document: { tabId: 1, navigationEpoch: 1 } };
+      },
+      /** A target found by an expression (reaches into open shadow roots, which DOM.querySelector does not). */
+      async targetBy(expression) {
+        const r = await send('Runtime.evaluate', { expression }, sessionId);
+        assert.ok(r.result?.objectId, `no element for ${expression}`);
+        const { node } = await send('DOM.describeNode', { objectId: r.result.objectId }, sessionId);
+        return { backendNodeId: node.backendNodeId, document: { tabId: 1, navigationEpoch: 1 } };
+      },
+      /** The executor's own `send` and `world`, as T03 will pass them. */
+      io: {
+        send: (method, params) => send(method, params, sessionId),
+        async world() {
+          const tree = await send('Page.getFrameTree', {}, sessionId);
+          const world = await send('Page.createIsolatedWorld', { frameId: tree.frameTree.frame.id, worldName: WORLD }, sessionId);
+          return world.executionContextId;
+        },
+      },
+    };
+    return { page, close };
+  } catch (error) { await close(); throw error; }
 }
 
 /** A tiny page of our own for a Stripe-style element, which the T15 fixture serves only as a cross-origin mock. */
@@ -244,8 +253,9 @@ const CASES = [
 test('floor facts on real pages classify as the spec expects', { skip, timeout: 240000 }, async () => {
   const site = await startFixtureSite();
   const stripe = await startStripeStyleSite();
-  const browser = await launch();
+  let browser;
   try {
+    browser = await launch();
     const { page } = browser;
     const failures = [];
     for (const [id, selector, operation, key, expected, label] of CASES) {
@@ -272,7 +282,7 @@ test('floor facts on real pages classify as the spec expects', { skip, timeout: 
 
     assert.deepEqual(failures, []);
   } finally {
-    await browser.close();
+    await browser?.close();
     await site.close();
     await stripe.close();
   }
@@ -280,8 +290,9 @@ test('floor facts on real pages classify as the spec expects', { skip, timeout: 
 
 test('effect target, form facts and visibility on a live page', { skip, timeout: 120000 }, async () => {
   const site = await startFixtureSite();
-  const browser = await launch();
+  let browser;
   try {
+    browser = await launch();
     const { page } = browser;
     await page.goto(site.url('h6-signin'));
     const enter = await collectFloorFacts(page.io, await page.target('#username'), 'press', { key: 'Enter' });
@@ -318,15 +329,16 @@ test('effect target, form facts and visibility on a live page', { skip, timeout:
     assert.ok(checkout.page?.frames?.some(f => f.path === '/widgets/pay-frame'), JSON.stringify(checkout.page?.frames));
     assert.equal(checkout.page?.hasCurrencyAmount, true);
   } finally {
-    await browser.close();
+    await browser?.close();
     await site.close();
   }
 });
 
 test('no field value ever appears in the facts', { skip, timeout: 120000 }, async () => {
   const site = await startFixtureSite();
-  const browser = await launch();
+  let browser;
   try {
+    browser = await launch();
     const { page } = browser;
     const password = 'Hunter2-SECRET-PW-731';
     const typed = 'typed-visible-VALUE-882';
@@ -354,15 +366,16 @@ test('no field value ever appears in the facts', { skip, timeout: 120000 }, asyn
     const named = await collectFloorFacts(page.io, await page.target('#username'), 'type', {});
     assert.equal(JSON.stringify(named).includes(typed), false, 'an accessible name equal to the value must be dropped');
   } finally {
-    await browser.close();
+    await browser?.close();
     await site.close();
   }
 });
 
 test('Opus gate H1/M1: no typed value reaches a name, description, snippet or cover', { skip, timeout: 180000 }, async () => {
   const site = await startInlineSite(GATE_PAGES);
-  const browser = await launch();
+  let browser;
   try {
+    browser = await launch();
     const { page } = browser;
     const leaks = [];
     const check = (facts, secrets, label) => {
@@ -409,7 +422,7 @@ test('Opus gate H1/M1: no typed value reaches a name, description, snippet or co
     if (!/^div#cover/.test(under.visibility.coveredBy ?? '')) leaks.push(`m1 overlay not reported: ${under.visibility.coveredBy}`);
     assert.deepEqual(leaks, []);
   } finally {
-    await browser.close();
+    await browser?.close();
     await site.close();
   }
 });
@@ -417,8 +430,9 @@ test('Opus gate H1/M1: no typed value reaches a name, description, snippet or co
 test('Opus gate M2/M3/M4/M6/L1/L4: floors the page cannot hide', { skip, timeout: 180000 }, async () => {
   const site = await startInlineSite(GATE_PAGES);
   const fixture = await startFixtureSite();
-  const browser = await launch();
+  let browser;
   try {
+    browser = await launch();
     const { page } = browser;
     const failures = [];
     const expect = async (label, target, operation, extra, floor, rule) => {
@@ -470,7 +484,7 @@ test('Opus gate M2/M3/M4/M6/L1/L4: floors the page cannot hide', { skip, timeout
 
     assert.deepEqual(failures, []);
   } finally {
-    await browser.close();
+    await browser?.close();
     await site.close();
     await fixture.close();
   }
@@ -478,8 +492,9 @@ test('Opus gate M2/M3/M4/M6/L1/L4: floors the page cannot hide', { skip, timeout
 
 test('Opus gate round 2: Enter spellings, chat boxes, shadow submits, closed roots, labelledby descendants, masking', { skip, timeout: 240000 }, async () => {
   const site = await startInlineSite(ROUND2_PAGES);
-  const browser = await launch();
+  let browser;
   try {
+    browser = await launch();
     const { page } = browser;
     const failures = [];
     const brief = facts => JSON.stringify({ failed: facts.factsFailed, tag: facts.tag, type: facts.type, name: facts.name, submits: facts.submits, form: facts.form, key: facts.key });
@@ -569,7 +584,7 @@ test('Opus gate round 2: Enter spellings, chat boxes, shadow submits, closed roo
 
     assert.deepEqual(failures, []);
   } finally {
-    await browser.close();
+    await browser?.close();
     await site.close();
   }
 });

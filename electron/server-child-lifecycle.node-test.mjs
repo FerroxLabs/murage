@@ -52,6 +52,102 @@ test("graceful stop kills a harness that does not close within the grace period"
   assert.ok(Date.now()-started>=15);
 });
 
+// H113b: a clean harness stop may take 8.5 s on paper (early file workers,
+// the helper wait, the WAL checkpointer). Every main.mjs site that stops the
+// owned harness (Quit, and desktop recovery before it runs) must let that
+// stop finish instead of killing it, must still see a harness that never
+// closes killed and gone, and must not wait longer for a harness that closes
+// at once. Each row runs the site's own statement from main.mjs on real
+// lifecycles around real child processes.
+test("W-H113b every harness stop site waits out a slow clean close, ends a stuck one, and is not slower for a quick one",{timeout:60_000},async(t)=>{
+  const { readFileSync } = await import("node:fs");
+  const { awaitOwnedWork, SERVER_CHILD_STOP_TIMEOUT_MS } = await import("./server-child-lifecycle.mjs");
+  const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+  const children=[];
+  t.after(async()=>{
+    for(const child of children) {
+      if(child.exitCode===null&&child.signalCode===null) {
+        const done=new Promise(resolve=>child.once("exit",resolve));
+        child.kill("SIGKILL");await done;
+      }
+    }
+  });
+  // Each row runs the whole main.mjs function that stops the owned harness, lifted as the other main.mjs tests lift it
+  // (cua-cleanup-race.node-test.mjs mainCleanup, installation-recovery-main.node-test.mjs fixture), with the real
+  // awaitOwnedWork and deadline; Electron itself does not run in this container.
+  const lift=(start,end,from=0)=>{const at=main.indexOf(start,from),to=main.indexOf(end,at);assert.ok(at>0&&to>at,start);return main.slice(at,to);};
+  // Every harness is registered the way main.mjs registers the real one: startServerOn's own registration statement,
+  // run through main.mjs's own trackOwnedServerChild, so its options (the grace) are main's and the stop sites see it.
+  const startServer=lift("async function startServerOn(","\n}\n");
+  const registrations=startServer.match(/const lifecycle = trackOwnedServerChild\(proc, [^;]*\);/g);
+  assert.equal(registrations?.length,1,"startServerOn registers the harness once");
+  const register=new Function("createServerChildLifecycle","ownedServerChildren","exitedServerChildren","proc",
+    `${lift("function trackOwnedServerChild(","\n}\n")}\n}\n${registrations[0]} return lifecycle;`);
+  // closeMs null = a harness that never closes by itself.
+  const harness=async(closeMs,owned)=>{
+    const child=spawn(process.execPath,["-e",`
+      process.on('message',message=>{
+        if(message&&message.type==='murage:close'&&${closeMs}!==null) setTimeout(()=>process.exit(0),${closeMs});
+      });
+      process.send('ready');
+    `],{windowsHide:true,stdio:["ignore","ignore","ignore","ipc"]});
+    children.push(child);
+    // A Node child takes send() where Electron's utilityProcess takes postMessage().
+    child.postMessage=message=>child.send(message);
+    const kill=child.kill.bind(child);const kills=[];
+    child.kill=signal=>{kills.push(signal??"default");return kill(signal);};
+    await new Promise((resolve,reject)=>{child.once("message",resolve);child.once("error",reject);});
+    return {child,kills,life:register(createServerChildLifecycle,owned,[],child)};
+  };
+  const done=()=>Promise.resolve();
+  const SITES={
+    quit:owned=>{
+      const deps={process:{platform:"linux"},backupScheduleHost:null,serverStopReason:{logOnce(){}},stopDeskPresence(){},sentinelHost:null,
+        stopAutomaticRemoteBackups(){},desktopShutdownStarted:false,localEngineLogin:{shutdown:done},modelSignIn:{dispose(){}},mcpServers:{dispose(){}},
+        notificationAuthorization:{invalidate(){}},showApprovalNotification:{dispose(){}},bannerNative:null,attentionMain:null,attentionSurfaces:null,
+        desktopBackupTool:{invalidate(){},settled:done},desktopResticTool:null,remoteBackupAttestation:{abort(){}},managedComposioShutdown:{abort(){}},
+        cuaCleanedUp:false,desktopCleanup:null,syncCompanionKeepAwake(){},androidDevice:{stop:done},nativeActions:{appleSpeech:false},stopRecorder:done,
+        browserSurface:null,desktopCleanupStage:"",ownedRelaunchHelpers:new Set(),awaitOwnedWork,ownedServerChildren:owned,SERVER_CHILD_STOP_TIMEOUT_MS,
+        desktopStartup:Promise.resolve(),backupToolCheck:Promise.resolve(),backupRemoteOperations:new Set(),credentialWrites:new Set(),companionStarts:new Set(),
+        stopDesktopCompanion:done,browserLifecycleCleanups:new Map(),browserHost:null,cuaReady:Promise.resolve(),CUA_STOP_TIMEOUT_MS:2500,
+        beginCuaShutdown(){},stopCua:done,desktopDataOwner:{release(){}},exitedServerChildren:new Set(),slog(){}};
+      const cleanup=new Function("deps",`with (deps) { ${lift("function cleanupDesktopForExit(","// Electron restarts a lost GPU")}; return cleanupDesktopForExit; }`)(deps);
+      return cleanup("user-stop");
+    },
+    recovery:owned=>{
+      const scope={desktopRecoveryMode:true,desktopShutdownStarted:false,desktopDataDir:"/owned/installation",
+        desktopDataOwner:{release(){},utilityServerLeaseEnvironment:()=>({})},canRestoreSeparateInstallation:()=>false,
+        desktopStartup:Promise.resolve(),ownedServerChildren:owned,credentialWrites:new Set(),companionStarts:new Set(),
+        browserLifecycleCleanups:new Map(),browserSurface:null,browserHost:null,cuaReady:Promise.resolve(),
+        awaitOwnedWork,SERVER_CHILD_STOP_TIMEOUT_MS,stopDesktopCompanion:done,stopCua:done,beginCuaShutdown(){},
+        process:{resourcesPath:"/package",env:{PATH:"/runtime"}},path:{join:(...parts)=>parts.join("/")},utilityProcess:{fork(){}},trackOwnedServerChild(){},
+        runInstallationRecoveryWorker:async()=>({ok:true})};
+      const run=new Function(...Object.keys(scope),"let serverProc = {}; "+lift("async function runDesktopRecovery(","function initializeBackgroundLifecycle()")+"; return runDesktopRecovery;")(...Object.values(scope));
+      return run("review",{});
+    },
+  };
+  const rows=await Promise.all(Object.entries(SITES).map(async([name,run])=>{
+    const owned=new Set();
+    const slow=await harness(8_500,owned),stuck=await harness(null,owned);
+    const outcome=await run(owned).then(()=>"stopped",error=>error.message);
+    return {name,outcome,slow,stuck};
+  }));
+  for(const {name,outcome,slow,stuck} of rows) {
+    // leg SLOW: the clean close takes 8.5 s and is not cut short.
+    assert.deepEqual({name,kills:slow.kills,code:slow.child.exitCode,signal:slow.child.signalCode},{name,kills:[],code:0,signal:null});
+    // leg STUCK: a harness that never closes is still killed, and the site sees it gone.
+    assert.deepEqual({name,outcome,killed:stuck.kills.length,exited:stuck.life.exited},{name,outcome:"stopped",killed:1,exited:true});
+  }
+  // leg QUICK: a harness that closes in 50 ms ends the Quit wait at once.
+  const quickOwned=new Set();
+  const quick=await harness(50,quickOwned);
+  const started=Date.now();
+  assert.equal(await SITES.quit(quickOwned).then(()=>"stopped",error=>error.message),"stopped");
+  const tookMs=Date.now()-started;
+  assert.deepEqual({kills:quick.kills,code:quick.child.exitCode},{kills:[],code:0});
+  assert.ok(tookMs<2_000,`a quick clean close took ${tookMs} ms`);
+});
+
 test("a harness that cannot be asked is killed at once; an explicit hard stop skips the ask",async()=>{
   const closed=new EventEmitter();const events=[];
   closed.postMessage=()=>{throw new Error("port closed");};
