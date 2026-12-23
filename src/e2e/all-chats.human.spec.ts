@@ -172,16 +172,31 @@ test("shortcuts, Expand, and the header button use the current bot", async ({ pa
   await page.keyboard.press("Control+j");
   await expect(page.getByRole("textbox", { name: "Search chats", exact: true })).toBeFocused();
   await expect(page.getByText("Chats with Chats fixture", { exact: false })).toBeVisible();
-  await page.getByRole("button", { name: "Expand to All chats", exact: true }).click();
+  // H45 (board :35052): wide chat lists dock before they can open the filtered All chats page.
+  if (!(await phoneLayout(page))) {
+    const dock = page.getByRole("button", { name: "Dock the chat list beside the chat", exact: true });
+    await expect(dock).toBeVisible();
+    await dock.click();
+    await expect(page.getByRole("complementary", { name: "Chats with Chats fixture", exact: true })).toBeVisible();
+  }
+  const expand = page.getByRole("button", { name: "Expand to All chats", exact: true });
+  await expect(expand).toBeVisible();
+  await expand.click();
   await expect(page.getByRole("combobox", { name: "Bot", exact: true })).toHaveValue(ids.bot);
   await page.keyboard.press("Control+Shift+K");
   await expect(page.getByRole("textbox", { name: "Search all chats", exact: true })).toHaveCount(0);
   await page.keyboard.press("Control+k");
-  await expect(page.getByRole("dialog")).toBeVisible();
+  const palette = page.getByRole("dialog");
+  await expect(palette).toBeVisible();
   await page.keyboard.press("Escape");
-  const created = page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith(`/api/bots/${ids.bot}/tasks`));
+  // The chat shortcut belongs to the chat, after the command palette gives up its modal layer.
+  await expect(palette).toHaveCount(0);
+  const statuses: number[] = [];
+  page.on("response", response => {
+    if (response.request().method() === "POST" && response.url().endsWith(`/api/bots/${ids.bot}/tasks`)) statuses.push(response.status());
+  });
   await page.keyboard.press("Control+Shift+N");
-  expect((await created).status()).toBe(201);
+  await expect.poll(() => statuses).toEqual([201]);
   // The fixture's only bot is the Chief with setup still open, so whenever a setup read lands after the new chat
   // opens, setup carries on in it and names it (server nameTheSetupTask); either title is that new chat, and the
   // count (122 + 1) proves it was added to the current bot.

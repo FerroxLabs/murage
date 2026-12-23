@@ -4,16 +4,31 @@
 //   SETTLING --close confirmed--> RELEASED
 //   SETTLING --deadline---------> RETAINED   (reportUnconfirmedDirectStop)
 //   RETAINED --confirmed close--> RELEASED_LATE
+// A turn that ended on its own is RETAINED silently at the deadline (the thread
+// stays busy, sends queue): a slow stop route (Cloud systemd polling) outlasts
+// the close deadline on a clean exit. Only the stuck timer (directEngineStuckMs)
+// or an owner Stop while it is held shows the card; the late note follows only a card.
 // The last edge is driven only by the engine's own confirmed close
 // (ChildTeardown.onClosed through the adapter's awaitTurnClose), never by a
 // timer: a child that never closes keeps the run retained.
 
-/** The activity line written when a retained run is released by its engine's later close. */
-export const ENGINE_CLOSED_LATE_NOTE = "Engine closed; you can continue this conversation.";
-/** The activity line written when a run is retained (reportUnconfirmedDirectStop). It agrees with
- * ENGINE_CLOSED_LATE_NOTE: the conversation carries on by itself once the engine exits, and a restart
- * is only the way out if it never does. */
-export const PROVIDER_STOP_UNCONFIRMED_LINE = "error: provider stop is unconfirmed; this conversation continues once the engine exits, or restart Murage if it stays stuck";
+export {
+  ENGINE_CLOSED_LATE_NOTE,
+  ENGINE_STOP_UNCONFIRMED_SENTENCE,
+  PROVIDER_STOP_UNCONFIRMED_LINE,
+  engineNotClosedSentence,
+  sendRefusedNotClosedSentence,
+} from "../shared/engine-close-copy.ts";
+
+/** How long a turn that ended on its own may stay retained before the card shows. */
+export const DIRECT_ENGINE_STUCK_MS = 45_000;
+/** Longer than any stop route (3 s grace, SIGKILL +1 s, up to 8 s of Cloud systemd polling). */
+export const DIRECT_ENGINE_STUCK_FLOOR_MS = 12_000;
+/** Read at call time so an isolated fixture can shorten it, never below the floor. */
+export function directEngineStuckMs(env: NodeJS.ProcessEnv = process.env): number {
+  const value = Number(env.MURAGE_ENGINE_STUCK_MS);
+  return Number.isFinite(value) && value > 0 ? Math.max(DIRECT_ENGINE_STUCK_FLOOR_MS, value) : DIRECT_ENGINE_STUCK_MS;
+}
 
 export interface LateCloseRelease {
   /** The exact turn's close, captured before the bounded wait began. */

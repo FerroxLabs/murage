@@ -10,7 +10,7 @@
 export type PublishStep = "uploading" | "checking" | "live" | "taken-down" | "failed";
 /** Why it failed, as a code the UI turns into one plain sentence and a next step. */
 export type PublishFailure = "reconnect" | "wait" | "too-big" | "name-taken" | "not-live" | "other";
-export interface PublishProgress { step: PublishStep; fileCount?: number; failure?: PublishFailure }
+export interface PublishProgress { step: PublishStep; fileCount?: number; failure?: PublishFailure; url?: string }
 
 /** The "Connect Netlify" card: shown when a bot needs Netlify and none is connected. */
 export interface PublishConnect { state: "needed" | "connected"; /** The bot that asked, so the paused task resumes in a group chat too. */ botId?: string }
@@ -75,6 +75,7 @@ export function readPublishCard(card: unknown): PublishCardData | null {
     if (!progress || typeof progress !== "object" || !STEPS.includes(progress.step)) return null;
     if (progress.fileCount !== undefined && !isCount(progress.fileCount)) return null;
     if (progress.failure !== undefined && !FAILURES.includes(progress.failure)) return null;
+    if (progress.url !== undefined && (progress.step !== "live" || !text(progress.url, 2048) || !/^https:\/\//.test(progress.url))) return null;
   }
   return data as PublishCardData;
 }

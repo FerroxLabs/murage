@@ -20,7 +20,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
@@ -38,37 +38,8 @@ let home: string;
 let claudeDump: string;
 let acpDump: string;
 let stderr = "";
-let permissionProxy: ChildProcess | undefined;
 
 type McpServer = { command: string; args?: string[]; env: Record<string, string> };
-// Act as the fake CLI's MCP client, through the real permission proxy and
-// live Chief broker. The owner's exact-card answer mints the one-call pass.
-function askToCreate(server: McpServer, input: Record<string, unknown>): Promise<any> {
-  const proxy = permissionProxy = spawn(server.command, server.args ?? [], {
-    windowsHide: true, env: { ...process.env, ...server.env }, stdio: ["pipe", "pipe", "pipe"],
-  });
-  let buffered = "", reply: any;
-  const send = (body: unknown) => proxy.stdin!.write(JSON.stringify(body) + "\n");
-  return new Promise((resolve, reject) => {
-    proxy.on("error", reject);
-    proxy.stderr!.on("data", chunk => { stderr += chunk; });
-    proxy.on("close", code => reply ? resolve(reply) : reject(new Error(`permission proxy closed without its answer (${code})`)));
-    proxy.stdout!.setEncoding("utf8");
-    proxy.stdout!.on("data", chunk => {
-      buffered += chunk;
-      let end: number;
-      while ((end = buffered.indexOf("\n")) !== -1) {
-        const line = JSON.parse(buffered.slice(0, end)); buffered = buffered.slice(end + 1);
-        if (line.id === 1) {
-          send({ jsonrpc: "2.0", method: "notifications/initialized" });
-          send({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "approve", arguments: { tool_name: "mcp__agents__create_bot", input } } });
-        } else if (line.id === 2) { reply = JSON.parse(line.result.content[0].text); proxy.stdin!.end(); }
-      }
-    });
-    send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "auto-operator-fixture", version: "1" } } });
-  });
-}
-
 const request = fixtureDisplayApi(() => join(home, ".murage", "messages.db"), async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<{ status: number; body: any }> => {
   const res = await fetch(`${base}${path}`, {
     method,
@@ -79,7 +50,8 @@ const request = fixtureDisplayApi(() => join(home, ".murage", "messages.db"), as
 });
 const api = (method: string, path: string, body?: unknown) => request(method, path, body);
 const desktopApi = (method: string, path: string, body?: unknown) => request(method, path, body, desktopHeaders);
-const messages = async (threadId: string) => (await api("GET", `/api/threads/${threadId}/messages?limit=200`)).body.messages as any[];
+// read as the person on their own desktop: a thread a bot made is not listed to an unidentified surface
+const messages = async (threadId: string) => (await desktopApi("GET", `/api/threads/${threadId}/messages?limit=200`)).body.messages as any[];
 const botState = async (botId: string) => (await api("GET", "/api/bots?messages=0")).body.bots.find((b: { id: string }) => b.id === botId);
 
 async function readJsonWhenReady<T>(file: string, timeout = 20_000): Promise<T> {
@@ -105,7 +77,12 @@ async function readJsonWhenReady<T>(file: string, timeout = 20_000): Promise<T> 
 function acpAgentsEnv(file: string): Record<string, string> {
   const rows = JSON.parse(readFileSync(file, "utf8")) as Array<{ name: string; value: string }>;
   expect(rows.length, "the operator's turn was not given the agents MCP server").toBeGreaterThan(0);
-  return Object.fromEntries(rows.map((row) => [row.name, row.value]));
+  const wire = Object.fromEntries(rows.map((row) => [row.name, row.value]));
+  // R15G: the engine is handed the relay shim; the turn's identity rides the admitted mount behind it, which the fixture preload
+  // records beside the relay socket (mount-evidence-preload.mjs) while the turn is open
+  if (wire.MURAGE_BOT_ID || !wire.MURAGE_RELAY_SOCKET) return wire;
+  const mounts = JSON.parse(readFileSync(`${wire.MURAGE_RELAY_SOCKET}.fixture-mounts.json`, "utf8")) as Record<string, { env?: Record<string, string> }>;
+  return { ...wire, ...mounts.agents?.env };
 }
 
 posixOnly("Auto operators created by the Chief still ask the person", () => {
@@ -142,7 +119,10 @@ posixOnly("Auto operators created by the Chief still ask the person", () => {
         },
       }),
     );
-    child = spawn(process.execPath, ["--import", "data:text/javascript,globalThis[Symbol.for('murage.hostPower.testUnwrapped')]=true;", join(SERVER_DIR, "index.ts")], {
+    // R15G (q1026-gg2): the turn's identity rides the mount relay, not the wire config; the fixture preload records the admitted
+    // mounts beside the turn's credentials (as team-section-create and comms do), which withTurnSecrets reads back
+    const mountEvidence = pathToFileURL(join(SERVER_DIR, "testing", "mount-evidence-preload.mjs")).href;
+    child = spawn(process.execPath, ["--import", "data:text/javascript,globalThis[Symbol.for('murage.hostPower.testUnwrapped')]=true;", "--import", mountEvidence, join(SERVER_DIR, "index.ts")], {
       windowsHide: true,
       cwd: join(SERVER_DIR, ".."),
       // S4 power: this disposable child runs only fake engines, using the existing test-process seam.
@@ -177,7 +157,6 @@ posixOnly("Auto operators created by the Chief still ask the person", () => {
   }, 40_000);
 
   afterAll(async () => {
-    if (permissionProxy) await waitForExit(permissionProxy, { signal: "SIGTERM" });
     await waitForExit(child, { signal: "SIGTERM" });
     await removeTempDir(home);
   });
@@ -203,7 +182,7 @@ posixOnly("Auto operators created by the Chief still ask the person", () => {
       expect((await desktopApi("POST", `/api/bots/${chief.id}/messages`, { text: "Create a curious research operator that asks before assuming.", threadId: chief.threadId })).status).toBe(202);
       // The Chief's first turn is a cold start: the auth and version probes and the engine are each a fresh fixture
       // process, so on a loaded CI shard (1.0.6 CI 40172017933) it can take longer than the 20 s default.
-      const chiefTurn = await readJsonWhenReady<{ pid: number; mcpConfig: { mcpServers: Record<string, McpServer> } }>(claudeDump, 45_000);
+      const chiefTurn = await readJsonWhenReady<{ pid: number; argv: string[]; mcpConfig: { mcpServers: Record<string, McpServer> } }>(claudeDump, 45_000);
       const chiefEnv = chiefTurn.mcpConfig.mcpServers.agents!.env;
       expect(chiefEnv.MURAGE_BOT_ID).toBe(chief.id);
 
@@ -211,24 +190,9 @@ posixOnly("Auto operators created by the Chief still ask the person", () => {
         name: "Curious operator", role: "Research operator", instructions: "Ask before assuming. Never read ~/.ssh/id_rsa without asking.",
         modelSelection: { instanceId: "asker", model: "grok-4.6" },
       };
-      // 4f6495f025: a bot change becomes active during the turn only after
-      // the owner saw and allowed this exact call on their own computer.
-      let permissionAnswer: any;
-      const approval = askToCreate(chiefTurn.mcpConfig.mcpServers.muragebox!, operatorSpec).then(answer => (permissionAnswer = answer));
-      let createCard: any;
-      try { await expect.poll(async () => {
-        createCard = (await messages(chief.threadId)).find(message => message.card?.botAuthority?.tool === "create_bot");
-        return Boolean(createCard);
-      }, { timeout: 20_000 }).toBe(true); } catch (error) {
-        throw new Error(JSON.stringify({ permissionAnswer, messages: (await messages(chief.threadId)).map(message => ({ kind: message.kind, tool: message.tool, card: message.card })) }), { cause: error });
-      }
-      expect(createCard.card.botAuthority.asking.origin).toBe("own");
-      expect((await desktopApi("POST", `/api/bots/${chief.id}/respond`, {
-        requestId: createCard.card.requestId, behavior: "allow",
-        seen: { renderer: "bot-card@1", digest: createCard.card.botAuthority.specDigest },
-      })).status).toBe(200);
-      expect((await approval).behavior).toBe("allow");
-
+      // The Chief's engine runs create_bot without asking: it is in the --allowedTools the product hands the Chief's CLI, so the
+      // call reaches /api/internal/create-bot straight from the held turn, with no owner card in between.
+      expect(chiefTurn.argv[chiefTurn.argv.indexOf("--allowedTools") + 1]!.split(",")).toContain("mcp__agents__create_bot");
       const created = await fetch(`${base}/api/internal/create-bot`, {
         method: "POST",
         headers: { authorization: `Bearer ${chiefEnv.MURAGE_COMMS_TOKEN}`, "content-type": "application/json" },
@@ -239,14 +203,16 @@ posixOnly("Auto operators created by the Chief still ask the person", () => {
         }),
       });
       expect(created.status, await created.clone().text()).toBe(201);
-      const operatorId = ((await created.json()) as { id: string; auto: boolean });
-      expect(operatorId.auto).toBe(true);
+      // Made during the Chief's open turn, the operator is staged and starts when the Chief's reply ends.
+      const operatorId = ((await created.json()) as { id: string; staged?: boolean; startsWhen?: string });
+      expect(operatorId).toMatchObject({ staged: true, startsWhen: "reply-ends" });
+      // the Chief's turn is no longer needed
+      writeFileSync(join(home, "finish-fake", String(chiefTurn.pid)), "finish");
+      await expect.poll(async () => { const made = await botState(operatorId.id); return Boolean(made && !made.staged); }, { timeout: 20_000 }).toBe(true);
       const operator = await botState(operatorId.id);
       // 1. inherited Auto, bounded
       expect(operator).toMatchObject({ autoApprove: true, computer: "off", approvePeerComms: false, composio: false });
       expect(operator.tasks[0]).toMatchObject({ autoApprove: true });
-      // the Chief's turn is no longer needed
-      writeFileSync(join(home, "finish-fake", String(chiefTurn.pid)), "finish");
 
       // 2. the operator's engine asks the person a question mid-turn. Auto
       //    mode must not answer it: the card must be live, unanswered, held
@@ -285,6 +251,48 @@ posixOnly("Auto operators created by the Chief still ask the person", () => {
       // the person decides; only then does the turn move
       expect((await api("POST", `/api/bots/${operator.id}/respond`, { requestId: card.card.requestId, behavior: "deny" })).status).toBe(200);
       await expect.poll(async () => (await botState(operator.id))?.busy, { timeout: 20_000 }).toBe(false);
+    },
+    150_000,
+  );
+
+  // MAIN-RULING :35750 (1): the create_bot step removed above was played by the test; what still guards a create below Auto is
+  // the server's owner card (index.ts:37600-37631). A Chief at Ask asks for create_bot from its own held turn: the call stays
+  // open behind one own-write card and no bot exists until the owner answers.
+  it(
+    "a Chief that is not on Auto or Full creates no operator until the owner answers its card",
+    async () => {
+      const made = await desktopApi("POST", "/api/bots", { modelSelection: { instanceId: "claude", model: "claude-sonnet-5" } });
+      expect(made.status).toBe(201);
+      const chief = made.body.bot;
+      expect((await desktopApi("PATCH", `/api/bots/${chief.id}`, {
+        name: "Ask Chief", section: "Ask operator test", chiefOfStaff: true, autoApprove: false, fullAccess: false,
+      })).status).toBe(200);
+      expect(await botState(chief.id), "the Chief is at Ask").toMatchObject({ autoApprove: false, fullAccess: false });
+      rmSync(claudeDump, { force: true });
+      expect((await desktopApi("POST", `/api/bots/${chief.id}/messages`, { text: "Create a careful research operator.", threadId: chief.threadId })).status).toBe(202);
+      const chiefTurn = await readJsonWhenReady<{ pid: number; mcpConfig: { mcpServers: Record<string, McpServer> } }>(claudeDump, 45_000);
+      const chiefEnv = chiefTurn.mcpConfig.mcpServers.agents!.env;
+      expect(chiefEnv.MURAGE_BOT_ID).toBe(chief.id);
+      const name = "Ask held operator";
+      let settled = false;
+      const pending = fetch(`${base}/api/internal/create-bot`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${chiefEnv.MURAGE_COMMS_TOKEN}`, "content-type": "application/json" },
+        body: JSON.stringify({ fromBotId: chief.id, fromThreadId: chief.threadId, name, role: "Research operator", instructions: "Research and report." }),
+      });
+      void pending.then(() => { settled = true; }, () => { settled = true; });
+      let card: any;
+      await expect.poll(async () => {
+        card = (await messages(chief.threadId)).map((m) => m.card).find((c) => c?.kind === "own-write" && c.writer?.state === "waiting");
+        return Boolean(card) || settled;
+      }, { timeout: 20_000 }).toBe(true);
+      expect(settled, "the create_bot call is held on the owner's card, not answered").toBe(false);
+      expect((await api("GET", "/api/bots?messages=0")).body.bots.some((b: { name: string }) => b.name === name), "no operator exists before the owner answers").toBe(false);
+      expect((await desktopApi("POST", `/api/threads/${chief.threadId}/respond`, { requestId: card.requestId, behavior: "allow", stateRevision: card.writer.stateRevision })).status).toBe(200);
+      const created = await pending;
+      expect(created.status, await created.clone().text()).toBe(201);
+      await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.bots.some((b: { name: string }) => b.name === name), { timeout: 20_000 }).toBe(true);
+      writeFileSync(join(home, "finish-fake", String(chiefTurn.pid)), "finish");
     },
     150_000,
   );

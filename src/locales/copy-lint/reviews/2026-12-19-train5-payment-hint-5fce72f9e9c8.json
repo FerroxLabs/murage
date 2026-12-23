@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "q1026-mergetrain4",
+    "account": "Train 5 copy review for the eight incoming payment hint strings"
+  },
+  "author": "q1026-port7-payhint",
+  "date": "2026-12-19",
+  "base": "28306ac256acda3a87d8e734106d8f954161ba28",
+  "scope": "MAIN :37362(d), :37681 and :37682. Approved English payment refusal and the seven supplied translations.",
+  "strings": {
+    "en:noLimits.v1.payNewChat": {
+      "text": "I couldn't verify owner authority for this payment. Nothing was paid. Ask again in a new chat.",
+      "en": "I couldn't verify owner authority for this payment. Nothing was paid. Ask again in a new chat.",
+      "verdict": "pass",
+      "note": "Matches the approved refusal and retry instruction in MAIN :37681."
+    },
+    "de:noLimits.v1.payNewChat": {
+      "text": "Ich konnte die Berechtigung des Besitzers für diese Zahlung nicht bestätigen. Es wurde nichts bezahlt. Frag in einem neuen Chat noch einmal.",
+      "en": "I couldn't verify owner authority for this payment. Nothing was paid. Ask again in a new chat.",
+      "verdict": "pass",
+      "note": "Keeps the authority refusal, states nothing was paid, and directs the owner to ask again in a new chat."
+    },
+    "es:noLimits.v1.payNewChat": {
+      "text": "No pude verificar la autorización del propietario para este pago. No se pagó nada. Vuelve a pedirlo en un chat nuevo.",
+      "en": "I couldn't verify owner authority for this payment. Nothing was paid. Ask again in a new chat.",
+      "verdict": "pass",
+      "note": "Keeps the authority refusal, states nothing was paid, and directs the owner to ask again in a new chat."
+    },
+    "fr:noLimits.v1.payNewChat": {
+      "text": "Je n'ai pas pu vérifier l'autorisation du propriétaire pour ce paiement. Rien n'a été payé. Redemande-le dans une nouvelle conversation.",
+      "en": "I couldn't verify owner authority for this payment. Nothing was paid. Ask again in a new chat.",
+      "verdict": "pass",
+      "note": "Keeps the authority refusal, states nothing was paid, and directs the owner to ask again in a new chat."
+    },
+    "hi:noLimits.v1.payNewChat": {
+      "text": "इस भुगतान के लिए मालिक की अनुमति की पुष्टि नहीं हो सकी। कोई भुगतान नहीं किया गया। नई चैट में फिर से पूछें।",
+      "en": "I couldn't verify owner authority for this payment. Nothing was paid. Ask again in a new chat.",
+      "verdict": "pass",
+      "note": "Keeps the authority refusal, states nothing was paid, and directs the owner to ask again in a new chat."
+    },
+    "ja:noLimits.v1.payNewChat": {
+      "text": "この支払いについてオーナーの権限を確認できませんでした。支払いは行われていません。新しいチャットでもう一度依頼してください。",
+      "en": "I couldn't verify owner authority for this payment. Nothing was paid. Ask again in a new chat.",
+      "verdict": "pass",
+      "note": "Keeps the authority refusal, states nothing was paid, and directs the owner to ask again in a new chat."
+    },
+    "pt-br:noLimits.v1.payNewChat": {
+      "text": "Não consegui verificar a autorização do proprietário para este pagamento. Nada foi pago. Peça de novo em uma nova conversa.",
+      "en": "I couldn't verify owner authority for this payment. Nothing was paid. Ask again in a new chat.",
+      "verdict": "pass",
+      "note": "Keeps the authority refusal, states nothing was paid, and directs the owner to ask again in a new chat."
+    },
+    "zh:noLimits.v1.payNewChat": {
+      "text": "无法验证此次付款的所有者授权。未进行任何付款。请在新对话中重新提出。",
+      "en": "I couldn't verify owner authority for this payment. Nothing was paid. Ask again in a new chat.",
+      "verdict": "pass",
+      "note": "Keeps the authority refusal, states nothing was paid, and directs the owner to ask again in a new chat."
+    }
+  },
+  "files": {}
+}

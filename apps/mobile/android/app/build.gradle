@@ -7,8 +7,8 @@ android {
         applicationId "com.murage.mobile"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 10009
-        versionName "1.0.9"
+        versionCode 10013
+        versionName "1.0.13"
         // Play Integrity's cloud project, read from google-services.json (never committed).
         def gs = file('google-services.json')
         def projectNumber = gs.exists() ? new groovy.json.JsonSlurper().parse(gs).project_info.project_number : "0"
@@ -20,6 +20,12 @@ android {
     }
     buildFeatures {
         buildConfig = true
+    }
+    // androidx.datastore (through Firebase) ships this library for its multi-process store, which this app never uses: R8 removes
+    // its only loader, so nothing can load it. It is built with an old NDK, and Play Console warns about it on 16 KB devices.
+    // scripts/check-android-native-libs.sh fails a bundle that has native code again.
+    packagingOptions {
+        jniLibs { excludes += ['**/libdatastore_shared_counter.so'] }
     }
     // Upload key for tester APKs and Play. Applies only when all three env vars
     // are set (android-hetzner.sh sets them on Hetzner); otherwise release stays
@@ -44,8 +50,8 @@ android {
             if (haveUploadKey) {
                 signingConfig signingConfigs.upload
             }
-            minifyEnabled false
-            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            minifyEnabled true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
 }
@@ -79,4 +85,12 @@ apply from: 'capacitor.build.gradle'
 // ~/.config/murage-mobile/. Without it the app builds with push off.
 if (file('google-services.json').exists()) {
     apply plugin: 'com.google.gms.google-services'
+}
+
+def apkName = android.buildTypes.release.signingConfig ? 'app-release.apk' : 'app-release-unsigned.apk'
+[bundleRelease: 'bundle/release/app-release.aab', assembleRelease: "apk/release/$apkName"].each { taskName, output ->
+    def check = tasks.register("check${taskName.capitalize()}NativeLibs", Exec) {
+        commandLine rootProject.file('../scripts/check-android-native-libs.sh'), layout.buildDirectory.file("outputs/$output").get().asFile
+    }
+    tasks.matching { it.name == taskName }.configureEach { finalizedBy check }
 }

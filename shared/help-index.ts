@@ -1164,6 +1164,195 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "text": "Murage shows an update banner when 1.0.22 is ready, or choose Check for updates in Settings.\n- What's new: https://murage.ai/blog/whats-new-in-murage-1-0-22\n- Download: https://murage.ai/download\n- Changelog: https://murage.ai/changelog"
   },
   {
+    "id": "changelog/v1-0-26#overview",
+    "title": "What changed in Murage 1.0.26",
+    "description": "Start a new chat from your project, get a next step when a reply can't start, and save routine schedules in your chosen time zone.",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "url": "https://murage.ai/docs/changelog/v1-0-26",
+    "text": "Merry Christmas. Your bots just got the biggest upgrade of their lives.\n\nMurage 1.0.26 gives you a next step when a reply can't start and uses your chosen time zone for schedules."
+  },
+  {
+    "id": "changelog/v1-0-26#projects",
+    "title": "What changed in Murage 1.0.26",
+    "description": "Start a new chat from your project, get a next step when a reply can't start, and save routine schedules in your chosen time zone.",
+    "heading": "Projects",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "url": "https://murage.ai/docs/changelog/v1-0-26#projects",
+    "text": "- Open a project on one page and choose New thread to start a new chat right from it.\n- Ask different bots by name in different threads, and they can work at the same time. The project's lead answers unless you name another bot, and a bot does one thing at a time, so a message for a busy bot waits its turn. Hand-offs between bots in a project run up to three at once, or the number you set under Threads at once, and up to four across Murage. The rest wait as Queued."
+  },
+  {
+    "id": "changelog/v1-0-26#find-your-way-in-a-project",
+    "title": "What changed in Murage 1.0.26",
+    "description": "Start a new chat from your project, get a next step when a reply can't start, and save routine schedules in your chosen time zone.",
+    "heading": "Find your way in a project",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "url": "https://murage.ai/docs/changelog/v1-0-26#find-your-way-in-a-project",
+    "text": "- Search this project, at the top of the page, finds its threads, messages, memories and file names.\n- Main is the chat where you talk to the project. It sits at the top of the thread list, and the project's lead bot answers there unless you name another member.\n- A project's other threads are grouped by status, with Waiting for you first, then Working, Queued, Idle and Done.\n- A project's Instructions, Sources, Memory and Files now sit together in the side panel, under Context.\n- In Sources, add links, connected apps, files and folders for the project's bots to use. A bot needs its own access to a connected app."
+  },
+  {
+    "id": "changelog/v1-0-26#project-files-approvals-and-goals",
+    "title": "What changed in Murage 1.0.26",
+    "description": "Start a new chat from your project, get a next step when a reply can't start, and save routine schedules in your chosen time zone.",
+    "heading": "Project files, approvals and goals",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "url": "https://murage.ai/docs/changelog/v1-0-26#project-files-approvals-and-goals",
+    "text": "- Drop files into a project's Files, Sources or Memory, and folders into its Files or Sources.\n- Turn off Ask before every change to let supported bots edit files in the project's trusted folders without asking each time. New projects start with it off. The update also turns it off in projects with no added work folders, and a line in the project's chat offers Keep asking.\n- Project goals from 1.0.25 don't run in 1.0.26. If the update paused your project, open its settings and press Resume, then ask for what you need in a thread."
+  },
+  {
+    "id": "changelog/v1-0-26#replies",
+    "title": "What changed in Murage 1.0.26",
+    "description": "Start a new chat from your project, get a next step when a reply can't start, and save routine schedules in your chosen time zone.",
+    "heading": "Replies",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "url": "https://murage.ai/docs/changelog/v1-0-26#replies",
+    "text": "- Turn on Suggest next steps for tappable next steps after a bot's reply."
+  },
+  {
+    "id": "changelog/v1-0-26#notify-me",
+    "title": "What changed in Murage 1.0.26",
+    "description": "Start a new chat from your project, get a next step when a reply can't start, and save routine schedules in your chosen time zone.",
+    "heading": "Notify me",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "url": "https://murage.ai/docs/changelog/v1-0-26#notify-me",
+    "text": "- In Settings, under Notify me, turn on what you want to see: the quick panel (Menu bar popover on Mac, Tray flyout on Windows, Tray popup on Linux), Notch pill on Mac, Pinned bot bubble or Edge dock.\n- When you can answer a request in the menu bar or tray panel, the bot bubble or the edge dock, its card has one orange Allow button, and Reply opens a field right in the card. Open is a plain link.\n- The menu bar or tray panel shows only what it has for you and sizes itself to fit.\n- The Dock, taskbar or launcher counts what needs you. To count unread conversations instead, choose that under More choices in Notify me."
+  },
+  {
+    "id": "changelog/v1-0-26#notch-pill-bot-bubble-and-edge-dock",
+    "title": "What changed in Murage 1.0.26",
+    "description": "Start a new chat from your project, get a next step when a reply can't start, and save routine schedules in your chosen time zone.",
+    "heading": "Notch pill, bot bubble and edge dock",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "url": "https://murage.ai/docs/changelog/v1-0-26#notch-pill-bot-bubble-and-edge-dock",
+    "text": "Turn these on in Settings, under Notify me.\n- The notch pill now also appears when a bot finishes a job or has a problem. With nothing to show it stays out of sight, unless Chief at the notch is on. That switch keeps your chief of staff there, with Dictate and Call, and starts on if you already use the pill.\n- With notification previews on, bot bubbles and the edge dock show each bot's face. A status ring shows when a bot is working, needs you or has a problem.\n- Cards from the bot bubble and the edge dock fit what they show. In the edge dock, a bot with nothing waiting gets a one-line message box, like the bubble.\n- Pick up to six bots for the edge dock in Settings, under Notify me."
+  },
+  {
+    "id": "changelog/v1-0-26#models-and-sidebar",
+    "title": "What changed in Murage 1.0.26",
+    "description": "Start a new chat from your project, get a next step when a reply can't start, and save routine schedules in your chosen time zone.",
+    "heading": "Models and sidebar",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "url": "https://murage.ai/docs/changelog/v1-0-26#models-and-sidebar",
+    "text": "- The model picker offers Claude Opus 5.6 and Sonnet 5.6, GPT-6.3 Astra, GPT-6.2 Sol, Gemini 4 Neon and MiniMax M4 when your engine supports them.\n- When the sidebar shows names, each project and room has its kind on the avatar, and the waiting and working marks sit in one place on every row."
+  },
+  {
+    "id": "changelog/v1-0-26#improvements",
+    "title": "What changed in Murage 1.0.26",
+    "description": "Start a new chat from your project, get a next step when a reply can't start, and save routine schedules in your chosen time zone.",
+    "heading": "Improvements",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "url": "https://murage.ai/docs/changelog/v1-0-26#improvements",
+    "text": "- In a new chat, a bot can build on what it told you in the last one.\n- When a reply can't start, the chat tells you why and offers Retry when you can try again.\n- If Murage's server stops, the notice shows where its log is on your computer and offers a button to open it.\n- If Murage can't start, the startup screen gives you a next step, such as freeing disk space or retrying startup.\n- When you're offline, Murage keeps your Cloud link and offers Try again."
+  },
+  {
+    "id": "changelog/v1-0-26#shortcut-browser-and-computers",
+    "title": "What changed in Murage 1.0.26",
+    "description": "Start a new chat from your project, get a next step when a reply can't start, and save routine schedules in your chosen time zone.",
+    "heading": "Shortcut, browser and computers",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "url": "https://murage.ai/docs/changelog/v1-0-26#shortcut-browser-and-computers",
+    "text": "- Record your global shortcut right in Settings, under Notify me, and turn it on. Press it from any app to open what needs you.\n- The Browser tab has a Browses with section, where one click changes how a bot browses.\n- At the computer limit, remove an old computer from the new one and carry on."
+  },
+  {
+    "id": "changelog/v1-0-26#rooms-and-engines",
+    "title": "What changed in Murage 1.0.26",
+    "description": "Start a new chat from your project, get a next step when a reply can't start, and save routine schedules in your chosen time zone.",
+    "heading": "Rooms and engines",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "url": "https://murage.ai/docs/changelog/v1-0-26#rooms-and-engines",
+    "text": "- In a room, a bot can ask another bot it has access to.\n- On Automatic access, a bot runs simple read-only checks, such as testing whether a file exists before reading it, without asking you first.\n- New bots default to Fuigo with metered FluxRouter when it is available. You can choose your signed-in subscription engine instead. On your computer, without a Flux key, a signed-in Claude or Codex subscription stays first. Existing bots keep their engine."
+  },
+  {
+    "id": "changelog/v1-0-26#projects-rooms-and-cloud",
+    "title": "What changed in Murage 1.0.26",
+    "description": "Start a new chat from your project, get a next step when a reply can't start, and save routine schedules in your chosen time zone.",
+    "heading": "Projects, rooms and Cloud",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "url": "https://murage.ai/docs/changelog/v1-0-26#projects-rooms-and-cloud",
+    "text": "- When Murage Cloud isn't connected, its page shows what Cloud does for you and how to connect.\n- In a room, the answer you share with a bot through its question card reaches it without a mistaken withholding mark. Updating clears those mistaken marks.\n- A fresh look for the sidebar and the top bar.\n- In a room, choose Add from a private chat in the paperclip menu to share parts of a private chat.\n- In a private chat, Murage turns down retries for a message 29 or more days old and sends nothing."
+  },
+  {
+    "id": "changelog/v1-0-26#engine-and-sign-in-updates",
+    "title": "What changed in Murage 1.0.26",
+    "description": "Start a new chat from your project, get a next step when a reply can't start, and save routine schedules in your chosen time zone.",
+    "heading": "Engine and sign-in updates",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "url": "https://murage.ai/docs/changelog/v1-0-26#engine-and-sign-in-updates",
+    "text": "- Comes with Fuigo 1.0.53.\n- When your own Flux key reaches its spending limit, the chat says so instead of saying Flux is on hold.\n- On a Cloud home, a Codex sign-in counts as done only when it really finished; your bot stays on Fuigo until then.\n- When Claude or another engine needs you to sign in again, Murage asks you to sign in.\n- Claude bots can edit files in a project's trusted folders without asking each time when Ask before every change is off.\n- On Mac and Linux, an active Claude chat can use the engine that's already running, so the next reply starts sooner.\n- When Claude's saved session is gone, the next message starts a fresh one and the chat carries on."
+  },
+  {
+    "id": "changelog/v1-0-26#phone-and-routine-schedules",
+    "title": "What changed in Murage 1.0.26",
+    "description": "Start a new chat from your project, get a next step when a reply can't start, and save routine schedules in your chosen time zone.",
+    "heading": "Phone and routine schedules",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "url": "https://murage.ai/docs/changelog/v1-0-26#phone-and-routine-schedules",
+    "text": "- Turn on phone access to connect to this computer from your phone.\n- Searches for yesterday or last week, voice calls and pinned notes use your chosen time zone.\n- The routine calendar saves schedules in your chosen time zone and shows them in your computer's time zone.\n- When your laptop sleeps during a routine, the time asleep doesn't count against the routine's time limit."
+  },
+  {
+    "id": "changelog/v1-0-26#windows-and-linux",
+    "title": "What changed in Murage 1.0.26",
+    "description": "Start a new chat from your project, get a next step when a reply can't start, and save routine schedules in your chosen time zone.",
+    "heading": "Windows and Linux",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "url": "https://murage.ai/docs/changelog/v1-0-26#windows-and-linux",
+    "text": "- Project folders on a network share get previews and working links.\n- On Windows, Murage starts the Local VM when a bot needs it after a restart.\n- On Linux, Sign in in terminal also opens Ptyxis and GNOME Console.\n- On Linux, reopen Murage after reconnecting your data drive. Scheduled backups can resume after Murage recognizes the reconnected data drive."
+  },
+  {
+    "id": "changelog/v1-0-26#chats-and-files",
+    "title": "What changed in Murage 1.0.26",
+    "description": "Start a new chat from your project, get a next step when a reply can't start, and save routine schedules in your chosen time zone.",
+    "heading": "Chats and files",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "url": "https://murage.ai/docs/changelog/v1-0-26#chats-and-files",
+    "text": "- On Mac and Linux, if Murage closes unexpectedly with a message waiting in a chat, restarting your computer can let that message go through. On Windows, that message still waits after a restart, as in 1.0.25.\n- Delete a file from Files and keep its conversation.\n- Clear a saved Telegram, Slack or Discord token or your ElevenLabs voice key in Settings.\n- Read your past chats even before you set up an engine.\n- Send again and Run again appear when you can retry. Murage can disable a retry to avoid duplicate work."
+  },
+  {
+    "id": "changelog/v1-0-26#remote-control-and-email",
+    "title": "What changed in Murage 1.0.26",
+    "description": "Start a new chat from your project, get a next step when a reply can't start, and save routine schedules in your chosen time zone.",
+    "heading": "Remote control and email",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "url": "https://murage.ai/docs/changelog/v1-0-26#remote-control-and-email",
+    "text": "- The remote control notice shows when it needs you, and you can dismiss it.\n- With email sending enabled, an eligible email you ask your bot to send directly can go to a new address without waiting for approval. After sending, Activity shows that the address was outside your trusted list. Below No limits, attachment, length and address checks still apply."
+  },
+  {
+    "id": "changelog/v1-0-26#settings-and-cloud",
+    "title": "What changed in Murage 1.0.26",
+    "description": "Start a new chat from your project, get a next step when a reply can't start, and save routine schedules in your chosen time zone.",
+    "heading": "Settings and Cloud",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "url": "https://murage.ai/docs/changelog/v1-0-26#settings-and-cloud",
+    "text": "- Settings tips for the data folder, phone tools and voice calls point to the controls you need.\n- A Cloud home key works even when your computer's clock is a few minutes off.\n- Removes provider keys that an earlier version could leave in its saved copy of your shell environment."
+  },
+  {
+    "id": "changelog/v1-0-26#how-to-update",
+    "title": "What changed in Murage 1.0.26",
+    "description": "Start a new chat from your project, get a next step when a reply can't start, and save routine schedules in your chosen time zone.",
+    "heading": "How to update",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "url": "https://murage.ai/docs/changelog/v1-0-26#how-to-update",
+    "text": "Murage shows an update banner when 1.0.26 is ready, or choose Check for updates in Settings.\n- Download: https://murage.ai/download\n- Changelog: https://murage.ai/changelog"
+  },
+  {
     "id": "changelog/v1-0-3#always-ask-in-1-0-3",
     "title": "What changed in Murage 1.0.3",
     "description": "Always ask reads commands before they run, apps get grants you control, approval cards reach your phone and calls, memory and rooms stay quick and private, and Murage comes with Fuigo 1.0.31.",
@@ -1321,7 +1510,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.3",
     "where": "Murage docs → Changelog → What changed in Murage 1.0.3",
     "url": "https://murage.ai/docs/changelog/v1-0-3#known-limits-in-1-0-3",
-    "text": "Always ask reads a command as it is written. It is a strong first line, and a few command shapes still get past it. A per-command sandbox, which stops the write itself, is the planned next step.\n- A folder named in a setting, a variable or another command's output is not followed, because Always ask reads only what the text spells out. Deleting or mirroring into a folder held in a variable still asks.\n- Routines keep their 1.0.2 behaviour for writes whose folder sits in a variable. On a scheduled or manual routine run, such a write runs without a card and the run history records a line for it. Owner turns, webhooks and every other rule are unchanged.…"
+    "text": "Always ask reads a command as it is written. It is a strong first line, and a few command shapes still get past it. A per-command block, which stops the write itself, is the planned next step.\n- A folder named in a setting, a variable or another command's output is not followed, because Always ask reads only what the text spells out. Deleting or mirroring into a folder held in a variable still asks.\n- Routines keep their 1.0.2 behaviour for writes whose folder sits in a variable. On a scheduled or manual routine run, such a write runs without a card and the run history records a line for it. Owner turns, webhooks and every other rule are unchanged.…"
   },
   {
     "id": "changelog/v1-0-3#delegate-follow-through",
@@ -1430,7 +1619,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.6",
     "where": "Murage docs → Changelog → What changed in Murage 1.0.6",
     "url": "https://murage.ai/docs/changelog/v1-0-6#memory-and-data-in-1-0-6",
-    "text": "- Forget means gone at once. Forget a memory and its words are gone the moment you click.\n- Memories in your own words. What your bots learn from you is anchored to what you actually said.\n- Past chats at hand. Bots look through your past chats without stopping to ask, and a line you forgot never turns up.\n- Quicker upkeep on long histories. Deleting conversations finishes faster, and Stop on a routine ends it cleanly.\n- More numbers masked. Account and card numbers you paste are masked in more formats, IBANs included.\n- Backups run straight through. Backups know every folder Murage keeps."
+    "text": "- Forget. Forget removes this memory. Your bots stop using it at once and it leaves their notebooks. Your chats are not changed: delete a chat to remove its messages.\n- Memories in your own words. What your bots learn from you is anchored to what you actually said.\n- Past chats at hand. Bots look through your past chats without stopping to ask, and a line you forgot never turns up.\n- Quicker upkeep on long histories. Deleting conversations finishes faster, and Stop on a routine ends it cleanly.\n- Backups run straight through. Backups know every folder Murage keeps."
   },
   {
     "id": "changelog/v1-0-6#everyday-use-in-1-0-6",
@@ -1510,7 +1699,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.8",
     "where": "Murage docs → Changelog → What changed in Murage 1.0.8",
     "url": "https://murage.ai/docs/changelog/v1-0-8#stop-in-1-0-8",
-    "text": "- Stop that lands cleanly. On Linux, Stop gives sandboxed engines a moment to finish up and tidy away their work, so the next turn picks up right where you left off."
+    "text": "- Stop that lands cleanly. On Linux, Stop gives engines running inside Murage's protections a moment to finish up and tidy away their work, so the next turn picks up right where you left off."
   },
   {
     "id": "changelog/v1-0-8#backups-in-1-0-8",
@@ -1570,7 +1759,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.9",
     "where": "Murage docs → Changelog → What changed in Murage 1.0.9",
     "url": "https://murage.ai/docs/changelog/v1-0-9#health-and-backups-in-1-0-9",
-    "text": "- Health checks. A Health card in the Inbox and in Settings shows what Murage's checks found, with one short daily summary when something changed. The checks read only health figures, never your conversations or memories.\n- Backups include your cards. Backups include your question and approval cards, along with everything else Murage keeps.\n- Forget means gone. Forget clears a memory's words from search as well, even across large deletions."
+    "text": "- Health checks. A Health card in the Inbox and in Settings shows what Murage's checks found, with one short daily summary when something changed. The checks read only health figures, never your conversations or memories.\n- Backups include your cards. Backups include your question and approval cards, along with everything else Murage keeps.\n- Forget. Forget clears a memory's words from search as well, even across large deletions."
   },
   {
     "id": "changelog/v1-0-9#full-access-and-no-limits-in-1-0-9",
@@ -1668,7 +1857,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Computers → This computer",
     "where": "Murage docs → Computers → This computer",
     "url": "https://murage.ai/docs/computers/local-computer#ubuntu",
-    "text": "Local control works on Ubuntu 24.04 GNOME with Xorg, as a Beta. Open the Computer panel, press Enable local control (Beta) and let the Cua Driver checks finish. At Ask, every local action asks you first; Auto, Full access and No limits act without asking, except destructive or sensitive actions, which still ask. On Wayland, local control stays off until its input protection is validated: sign out, choose Ubuntu on Xorg at the login screen, and This computer is ready to use. Chat, screen preview, Cloud and Local VM work on both."
+    "text": "Local control works on Ubuntu 24.04 GNOME with Xorg, as a Beta. Open the Computer panel, press Enable local control (Beta) and let the Cua Driver checks finish. At Ask first, every click, key press and other change asks you first, but looking at your screen doesn't; Automatic, Auto and No limits act without asking. Automatic and Auto still ask before destructive or sensitive actions; No limits asks only before a wipe Murage can recognize. On Wayland, local control stays off until its input protection is validated: sign out, choose Ubuntu on Xorg at the login screen, and This computer is ready to use. Chat, screen preview, Cloud and Local VM work on both."
   },
   {
     "id": "computers/local-computer#safety-model",
@@ -1678,7 +1867,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Computers → This computer",
     "where": "Murage docs → Computers → This computer",
     "url": "https://murage.ai/docs/computers/local-computer#safety-model",
-    "text": "- On macOS, a bot left on Auto can use this computer once local control is installed, but it asks you once before it first acts on your screen. Choose Allow for this bot and Murage remembers it for that bot. Choose Don't allow and Auto keeps that bot off your screen. To change your answer, open the bot's Computer panel and choose Ask again.\n- Bots that already used this computer before this check existed keep working without the question: bots with Auto mode on, and bots you had already approved on this computer.\n- A bot you set to This computer is never asked, because choosing it is your answer. Set a bot to Off if it should never touch your screen.…"
+    "text": "- On macOS, a bot left on Auto can use this computer once local control is installed, but it asks you once before it first acts on your screen, unless it is at No limits. Choose Allow for this bot and Murage remembers it for that bot. Choose Don't allow and Auto keeps that bot off your screen. To change your answer, open the bot's Computer panel and choose Ask again.\n- Bots that already used this computer before this check existed keep working without the question: bots with Auto mode on, and bots you had already approved on this computer.\n- A bot you set to This computer is never asked, because choosing it is your answer. Set a bot to Off if it should never touch your screen.…"
   },
   {
     "id": "computers/local-vm#overview",
@@ -1796,7 +1985,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Connected apps",
     "where": "Settings → Connected apps",
     "url": "https://murage.ai/docs/connected-apps#highlevel",
-    "text": "Connect HighLevel the same way as any other app: through Settings → Connected apps (Composio), or add your own HighLevel MCP server under Settings → Connected apps → Advanced → Connected tools details. Then turn on connected apps or that tool for each bot that should use it."
+    "text": "Connect HighLevel the same way as any other app: through Settings → Connected apps, or add your own HighLevel MCP server under Settings → Connected apps → Advanced → Connected tools details. Then turn on connected apps or that tool for each bot that should use it."
   },
   {
     "id": "connected-apps#disconnecting",
@@ -1904,7 +2093,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Devices → The Murage phone app",
     "where": "Murage docs → Devices → The Murage phone app",
     "url": "https://murage.ai/docs/devices/phone-app#phone-tools",
-    "text": "With phone tools, your bots can use your phone when you ask them to. They can check your calendar and add events, read and add reminders, set alarms and timers, find a contact to start a text or a call, and see roughly where you are for things nearby. A bot only uses phone tools when you ask it for something. Each request shows a card on the phone, and you approve it there. Reading calendar details, contacts and reminders always asks first."
+    "text": "With phone tools, your bots can use your phone when you ask them to. They can check your calendar and add events, read and add reminders, set alarms and timers, find a contact to start a text or a call, and see roughly where you are for things nearby. A bot only uses phone tools when you ask it for something. Each request shows a card on the phone, and you approve it there. Reading calendar details, contacts and reminders asks first too. A bot at No limits shows no card, and every phone tool your phone allows is open to it, your exact location included."
   },
   {
     "id": "devices/phone-app#share-to-murage-and-ask-murage",
@@ -1979,7 +2168,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
   {
     "id": "features/approvals-and-inspector#overview",
     "title": "Approvals and inspector",
-    "description": "How approval levels work (Ask, Auto, Full access, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
     "breadcrumb": "Murage docs → Features → Approvals and inspector",
     "where": "Murage docs → Features → Approvals and inspector",
     "url": "https://murage.ai/docs/features/approvals-and-inspector",
@@ -1988,7 +2177,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
   {
     "id": "features/approvals-and-inspector#approval-cards",
     "title": "Approvals and inspector",
-    "description": "How approval levels work (Ask, Auto, Full access, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
     "heading": "Approval cards",
     "breadcrumb": "Murage docs → Features → Approvals and inspector",
     "where": "Murage docs → Features → Approvals and inspector",
@@ -1996,49 +2185,159 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "text": "When a bot wants to do something that needs your permission, Murage shows an approval card in the conversation instead of hiding the request in terminal output. Read the requested action and where it applies before you answer. Deny sends control back to the bot so it can choose another way. Cancel turn stops the whole turn.\n\nThe same choices appear on the desktop, in the Inbox and on Telegram (where the first button reads Approve once). The Always allow buttons are offered in the desktop app only.\n\nA card waits for you on every engine, until you answer or the turn stops. A card that closes without your answer reads Not answered."
   },
   {
-    "id": "features/approvals-and-inspector#approval-levels-ask-auto-full-access-and-no-limits",
+    "id": "features/approvals-and-inspector#approval-levels-automatic-ask-first-auto-and-no-limits",
     "title": "Approvals and inspector",
-    "description": "How approval levels work (Ask, Auto, Full access, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
-    "heading": "Approval levels: Ask, Auto, Full access and No limits",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "heading": "Approval levels: Automatic, Ask first, Auto and No limits",
     "breadcrumb": "Murage docs → Features → Approvals and inspector",
     "where": "Bot settings → Permissions → Approvals",
-    "url": "https://murage.ai/docs/features/approvals-and-inspector#approval-levels-ask-auto-full-access-and-no-limits",
-    "text": "Choose how a conversation is approved from the permission chip beside the message box. It offers four levels:\n- Ask (Ask for approval): ask before actions that need your permission.\n- Auto (Auto mode): keep going automatically; destructive and sensitive actions still ask.\n- Full access: keeps going without asking, but stops before deleting outside its folder, paying, messaging someone new, or reading your keys.\n- No limits: in conversations you start, runs commands and tools without asking, including reading and sending your keys. It still asks before a wipe it can read and before a command it cannot read in full. A script file can still run unread.…"
+    "url": "https://murage.ai/docs/features/approvals-and-inspector#approval-levels-automatic-ask-first-auto-and-no-limits",
+    "text": "Choose how a conversation is approved from the permission chip beside the message box. New bots start on Automatic, and the chip switches a conversation between Automatic and Ask first. The arrow beside it also offers Auto and No limits:\n- Automatic (the default for new installs): the bot reads, writes and runs things in its own folders and on your computer without asking. It still asks before a wipe, such as deleting your home folder, and before paying, messaging someone new, and posting where other people will see it. A payment that a web page, email or file may have steered is refused. An email you ask for yourself has its own rule, under Email you ask for below.…"
   },
   {
     "id": "features/approvals-and-inspector#full-access-and-the-stop-line",
     "title": "Approvals and inspector",
-    "description": "How approval levels work (Ask, Auto, Full access, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
     "heading": "Full access and the stop line",
     "breadcrumb": "Murage docs → Features → Approvals and inspector",
     "where": "Murage docs → Features → Approvals and inspector",
     "url": "https://murage.ai/docs/features/approvals-and-inspector#full-access-and-the-stop-line",
-    "text": "Under Full access a bot runs commands, edits files and contacts other bots without asking. It still stops and asks at a few lines that matter:\n- deleting anything outside its own folder, including through code in the command itself;\n- paying for anything;\n- messaging someone new or posting in public, such as a first comment, issue or release on a GitHub repository;\n- reading your keys and passwords.\n\nMessages to you, your own linked accounts and the person a channel conversation is with never stop. Engines under Full access send their permission asks to Murage, so these checks hold for Claude Code, Codex, Pi and ACP engines alike.…"
+    "text": "Under Full access a bot runs commands, edits files and contacts other bots without asking. It still stops and asks at a few lines that matter:\n- deleting something online, or a delete outside its own folder that Murage cannot pin down;\n- paying for anything (after the bot read outside content, Murage refuses instead);\n- messaging someone new, except an email you ask for yourself (see Email you ask for below);\n- posting in public, such as a first comment, issue or release on a GitHub repository;\n- using or sending your keys and passwords, except in an email you ask for yourself."
+  },
+  {
+    "id": "features/approvals-and-inspector#what-full-access-lets-through",
+    "title": "Approvals and inspector",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "heading": "What Full access lets through",
+    "breadcrumb": "Murage docs → Features → Approvals and inspector",
+    "where": "Murage docs → Features → Approvals and inspector",
+    "url": "https://murage.ai/docs/features/approvals-and-inspector#what-full-access-lets-through",
+    "text": "In work you start and in your own routines, until the bot reads outside content such as a web page, it can delete files it names outside its folder, and read files that hold your keys, without asking."
+  },
+  {
+    "id": "features/approvals-and-inspector#who-and-what-the-stop-line-covers",
+    "title": "Approvals and inspector",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "heading": "Who and what the stop line covers",
+    "breadcrumb": "Murage docs → Features → Approvals and inspector",
+    "where": "Murage docs → Features → Approvals and inspector",
+    "url": "https://murage.ai/docs/features/approvals-and-inspector#who-and-what-the-stop-line-covers",
+    "text": "Messages to you, your own linked accounts and the person a channel conversation is with never stop. Engines under Full access send their permission asks to Murage, so these checks hold for Claude Code, Codex, Pi and ACP engines alike.\n\nSteps approved under Full access or No limits fold into one quiet line, \"Approved N steps\", that counts up and opens to list them."
+  },
+  {
+    "id": "features/approvals-and-inspector#email-you-ask-for",
+    "title": "Approvals and inspector",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "heading": "Email you ask for",
+    "breadcrumb": "Murage docs → Features → Approvals and inspector",
+    "where": "Murage docs → Features → Approvals and inspector",
+    "url": "https://murage.ai/docs/features/approvals-and-inspector#email-you-ask-for",
+    "text": "When a bot has its own email address and you ask it in your own message to send an email, that email can go to a new address without a card. At every level below No limits, it still waits for you when:\n- the address is on your Never email list;\n- it has an attachment or is longer than 8,000 characters, unless you approved the address before and chose \"People who've emailed it, after I approve once\" under Bot email;\n- it has more than three recipients, or names more than three email addresses."
+  },
+  {
+    "id": "features/approvals-and-inspector#when-the-bot-read-outside-content-first",
+    "title": "Approvals and inspector",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "heading": "When the bot read outside content first",
+    "breadcrumb": "Murage docs → Features → Approvals and inspector",
+    "where": "Murage docs → Features → Approvals and inspector",
+    "url": "https://murage.ai/docs/features/approvals-and-inspector#when-the-bot-read-outside-content-first",
+    "text": "If the bot read outside content, such as a web page or an email, during that turn, a new address waits for you too, except at No limits, where the bot can send without asking. An address you approved before can still get the email without a card, if your choice under Bot email allows it."
+  },
+  {
+    "id": "features/approvals-and-inspector#after-an-email-goes-to-a-new-address",
+    "title": "Approvals and inspector",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "heading": "After an email goes to a new address",
+    "breadcrumb": "Murage docs → Features → Approvals and inspector",
+    "where": "Murage docs → Features → Approvals and inspector",
+    "url": "https://murage.ai/docs/features/approvals-and-inspector#after-an-email-goes-to-a-new-address",
+    "text": "Activity shows that the address was outside your trusted list. Replies, and email from routines or other people's messages, follow the choice under Bot email at Automatic and Auto, and wait for you at Ask first."
+  },
+  {
+    "id": "features/approvals-and-inspector#email-at-no-limits",
+    "title": "Approvals and inspector",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "heading": "Email at No limits",
+    "breadcrumb": "Murage docs → Features → Approvals and inspector",
+    "where": "Murage docs → Features → Approvals and inspector",
+    "url": "https://murage.ai/docs/features/approvals-and-inspector#email-at-no-limits",
+    "text": "At No limits a bot's email can go out without a card, including to a new address, with an attachment or when it is long. This also holds for email from your routines, and from work another bot hands over in a conversation you started. A turn started by a webhook can't send email at any level."
   },
   {
     "id": "features/approvals-and-inspector#no-limits",
     "title": "Approvals and inspector",
-    "description": "How approval levels work (Ask, Auto, Full access, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
     "heading": "No limits",
     "breadcrumb": "Murage docs → Features → Approvals and inspector",
-    "where": "Bot settings → Permissions → Approvals",
+    "where": "Murage docs → Features → Approvals and inspector",
     "url": "https://murage.ai/docs/features/approvals-and-inspector#no-limits",
-    "text": "In conversations you start at the Murage app or your paired phone, No limits runs commands and tools without asking. That includes reading and sending your keys and passwords and deleting files outside its folder, so one of those could do anything, even wipe this computer. A page or message it reads can steer it.\n\nIt still asks before a wipe it can read, before it changes files Murage protects, and when a command is cut off or missing. After a chat reads outside content, it also asks before commands that can run code. A script file can still run unread. Publishing, browser payments and steps, and new email recipients keep their own approvals.…"
+    "text": "At No limits a bot runs commands and tools without asking. That includes reading and sending your keys and passwords, changing files Murage protects and deleting files outside its folder, so one of those could do anything, even wipe this computer. A page or message it reads can steer it."
+  },
+  {
+    "id": "features/approvals-and-inspector#what-still-stops-at-no-limits",
+    "title": "Approvals and inspector",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "heading": "What still stops at No limits",
+    "breadcrumb": "Murage docs → Features → Approvals and inspector",
+    "where": "Murage docs → Features → Approvals and inspector",
+    "url": "https://murage.ai/docs/features/approvals-and-inspector#what-still-stops-at-no-limits",
+    "text": "- A wipe Murage can recognize, such as deleting your home folder, asks first. A command Murage cannot read, or a script file, can still run unread.\n- In a project with Ask before every change on, each change asks first.\n- Questions your bot asks you still reach you.\n- After a chat reads outside content, Murage refuses a command it recognizes as a payment. In your Telegram, Slack and Discord chats it also refuses a message to someone new or a public post.\n- A saved Don't allow for this computer still holds.\n\nPublishing a site, browser steps and payments, images and email can all go ahead without a card."
+  },
+  {
+    "id": "features/approvals-and-inspector#who-no-limits-covers",
+    "title": "Approvals and inspector",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "heading": "Who No limits covers",
+    "breadcrumb": "Murage docs → Features → Approvals and inspector",
+    "where": "Murage docs → Features → Approvals and inspector",
+    "url": "https://murage.ai/docs/features/approvals-and-inspector#who-no-limits-covers",
+    "text": "- Conversations you start in the Murage app or on your paired phone, and your own Telegram, Slack and Discord messages unless you switch those off for the bot.\n- Routines that run at No limits.\n- Webhooks, and work another bot hands over, when the bot doing the work is at No limits.\n\nMessages from other people, and group chats in those apps, always run at Ask first."
+  },
+  {
+    "id": "features/approvals-and-inspector#routines-webhooks-and-hand-offs-at-no-limits",
+    "title": "Approvals and inspector",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "heading": "Routines, webhooks and hand-offs at No limits",
+    "breadcrumb": "Murage docs → Features → Approvals and inspector",
+    "where": "Murage docs → Features → Approvals and inspector",
+    "url": "https://murage.ai/docs/features/approvals-and-inspector#routines-webhooks-and-hand-offs-at-no-limits",
+    "text": "These run commands without a card too. Murage refuses a command it recognizes as a message to someone new or a public post. For webhooks and work another bot hands over, it also refuses a payment it recognizes, and asks before a delete it can see is outside the bot's folder."
+  },
+  {
+    "id": "features/approvals-and-inspector#turning-on-full-access-or-no-limits",
+    "title": "Approvals and inspector",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "heading": "Turning on Full access or No limits",
+    "breadcrumb": "Murage docs → Features → Approvals and inspector",
+    "where": "Bot settings → Permissions → Approvals",
+    "url": "https://murage.ai/docs/features/approvals-and-inspector#turning-on-full-access-or-no-limits",
+    "text": "If a bot of yours was at No limits before 1.0.13, you accept the new terms once in the desktop app, and it applies to every bot. Until you do, your bots keep asking as they did. A bot at No limits shows a Review button under Bot settings → Permissions → Approvals.\n\nFull access and No limits can be switched on only in the desktop app. The first time for each bot you confirm a one-time warning (\"Give @bot full access?\" or \"Give @bot no limits?\", with Turn on full access or Turn on no limits). Switch back to Auto or Ask at any time."
+  },
+  {
+    "id": "features/approvals-and-inspector#what-still-asks-under-full-access",
+    "title": "Approvals and inspector",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "heading": "What still asks under Full access",
+    "breadcrumb": "Murage docs → Features → Approvals and inspector",
+    "where": "Bot settings → Permissions → Approvals",
+    "url": "https://murage.ai/docs/features/approvals-and-inspector#what-still-asks-under-full-access",
+    "text": "- A turn started by a webhook asks as it would under Auto.\n- Setup requests, such as installing skills, proposing routines or trusting folders, ask unless you switch on that option under Bot settings → Permissions → Approvals.\n- Using or sending your keys asks, on your own Telegram, Slack and Discord messages too. An email you ask for yourself in the app is the exception.\n- Questions your bot asks you still reach you.\n\nRoutines run at their own level: see Routines."
   },
   {
     "id": "features/approvals-and-inspector#images",
     "title": "Approvals and inspector",
-    "description": "How approval levels work (Ask, Auto, Full access, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
     "heading": "Images",
     "breadcrumb": "Murage docs → Features → Approvals and inspector",
     "where": "Bot settings → Permissions → Images",
     "url": "https://murage.ai/docs/features/approvals-and-inspector#images",
-    "text": "Images follow the level: under Full access and No limits they are made without asking in your own conversations and routines, with a record of each, unless you change Bot settings → Permissions → Images. A webhook, a contact or anyone else still gets the card. Your own messages from Telegram, Slack or Discord always show the card for images."
+    "text": "Images follow the level: under Full access and No limits they are made without asking in your own conversations and routines, with a record of each. Your own Telegram, Slack and Discord messages follow the level too, unless you switch those off for the bot.\n\nBelow No limits you can change this under Bot settings → Permissions → Images, and a webhook still gets the card. At No limits there is no card for a webhook, or when Images is set to ask. A contact or anyone else always gets the card."
   },
   {
     "id": "features/approvals-and-inspector#allow-once-allow-for-this-task-always-allow",
     "title": "Approvals and inspector",
-    "description": "How approval levels work (Ask, Auto, Full access, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
     "heading": "Allow once, Allow for this task, Always allow",
     "breadcrumb": "Murage docs → Features → Approvals and inspector",
     "where": "Murage docs → Features → Approvals and inspector",
@@ -2048,7 +2347,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
   {
     "id": "features/approvals-and-inspector#always-allow-this-exact-command",
     "title": "Approvals and inspector",
-    "description": "How approval levels work (Ask, Auto, Full access, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
     "heading": "Always allow this exact command",
     "breadcrumb": "Murage docs → Features → Approvals and inspector",
     "where": "Murage docs → Features → Approvals and inspector",
@@ -2058,17 +2357,17 @@ export const HELP_INDEX: readonly HelpEntry[] = [
   {
     "id": "features/approvals-and-inspector#the-always-allowed-list",
     "title": "Approvals and inspector",
-    "description": "How approval levels work (Ask, Auto, Full access, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
     "heading": "The Always allowed list",
     "breadcrumb": "Murage docs → Features → Approvals and inspector",
     "where": "Bot settings → Permissions → Always allowed",
     "url": "https://murage.ai/docs/features/approvals-and-inspector#the-always-allowed-list",
-    "text": "Every Always allow a bot remembers is listed in Bot settings → Permissions → Always allowed. Exact-command grants show the command, the folder and the engine. Press Remove next to any item to take it back. The bot still asks before anything that looks destructive, reads your keys, deletes outside its folder, pays or messages someone new. The list, like granting one, is desktop only."
+    "text": "Every Always allow a bot remembers is listed in Bot settings → Permissions → Always allowed. Exact-command grants show the command, the folder and the engine. Press Remove next to any item to take it back. An Always allow covers only what it names. Everything else still follows the bot's approval level. The list, like granting one, is desktop only."
   },
   {
     "id": "features/approvals-and-inspector#engines-that-cannot-ask",
     "title": "Approvals and inspector",
-    "description": "How approval levels work (Ask, Auto, Full access, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
     "heading": "Engines that cannot ask",
     "breadcrumb": "Murage docs → Features → Approvals and inspector",
     "where": "Murage docs → Features → Approvals and inspector",
@@ -2078,7 +2377,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
   {
     "id": "features/approvals-and-inspector#pi-asks-first",
     "title": "Approvals and inspector",
-    "description": "How approval levels work (Ask, Auto, Full access, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
     "heading": "Pi asks first",
     "breadcrumb": "Murage docs → Features → Approvals and inspector",
     "where": "Murage docs → Features → Approvals and inspector",
@@ -2088,17 +2387,17 @@ export const HELP_INDEX: readonly HelpEntry[] = [
   {
     "id": "features/approvals-and-inspector#only-you-can-say-yes",
     "title": "Approvals and inspector",
-    "description": "How approval levels work (Ask, Auto, Full access, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
     "heading": "Only you can say yes",
     "breadcrumb": "Murage docs → Features → Approvals and inspector",
     "where": "Murage docs → Features → Approvals and inspector",
     "url": "https://murage.ai/docs/features/approvals-and-inspector#only-you-can-say-yes",
-    "text": "Only your own desktop app and paired devices can answer an approval card. A message whose sender Murage cannot confirm runs as an unattended turn, which asks the way a webhook turn does."
+    "text": "Only your own desktop app and paired devices can answer an approval card. A message whose sender Murage cannot confirm runs at Ask first, whatever the bot's level."
   },
   {
     "id": "features/approvals-and-inspector#fewer-false-stops",
     "title": "Approvals and inspector",
-    "description": "How approval levels work (Ask, Auto, Full access, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
     "heading": "Fewer false stops",
     "breadcrumb": "Murage docs → Features → Approvals and inspector",
     "where": "Murage docs → Features → Approvals and inspector",
@@ -2108,7 +2407,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
   {
     "id": "features/approvals-and-inspector#inspector",
     "title": "Approvals and inspector",
-    "description": "How approval levels work (Ask, Auto, Full access, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
     "heading": "Inspector",
     "breadcrumb": "Murage docs → Features → Approvals and inspector",
     "where": "Murage docs → Features → Approvals and inspector",
@@ -2118,7 +2417,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
   {
     "id": "features/approvals-and-inspector#when-a-run-disconnects",
     "title": "Approvals and inspector",
-    "description": "How approval levels work (Ask, Auto, Full access, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
     "heading": "When a run disconnects",
     "breadcrumb": "Murage docs → Features → Approvals and inspector",
     "where": "Murage docs → Features → Approvals and inspector",
@@ -2203,7 +2502,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Routines and webhooks",
     "where": "Advanced → Approvals for this routine",
     "url": "https://murage.ai/docs/features/automation#routine-approval-level",
-    "text": "Each routine runs at its own approval level: Ask, Auto, Full access or No limits. Set it in the routine editor under Advanced → Approvals for this routine, or from the permission chip in the routine's own conversation: choosing a level there sets it for the routine.\n\nA routine you have not set shows \"Same as (bot name)\" and follows its bot's level at the moment each run starts. So a bot on No limits no longer stops its own routines to ask. The routine's conversation, its editor and its approval cards all show the level that actually applies. Reading your keys always asks, at every level."
+    "text": "Each routine runs at its own approval level: Ask first, Automatic, Auto or No limits. Set it in the routine editor under Advanced → Approvals for this routine, or from the permission chip in the routine's own conversation: choosing a level there sets it for the routine.\n\nA routine you have not set shows \"Same as (bot name)\" and follows its bot's level at the moment each run starts. So a bot on No limits no longer stops its own routines to ask. The routine's conversation, its editor and its approval cards all show the level that actually applies. At Ask first and Auto, reading your keys always asks."
   },
   {
     "id": "features/automation#waiting-on-you",
@@ -2223,7 +2522,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Routines and webhooks",
     "where": "Murage docs → Features → Routines and webhooks",
     "url": "https://murage.ai/docs/features/automation#always-allow-for-this-routine",
-    "text": "An approval card raised by a routine run offers Always allow for this routine. It covers that same command or place for that routine only, and it holds across every later run, so the routine stops asking about it. Other routines and ordinary conversations with the same bot still ask.\n\nEverything a routine is always allowed to do is listed in its editor under Always allowed for this routine, each with Remove. Reading your keys still asks."
+    "text": "An approval card raised by a routine run offers Always allow for this routine. It covers that same command or place for that routine only, and it holds across every later run, so the routine stops asking about it. Other routines and ordinary conversations with the same bot still ask.\n\nEverything a routine is always allowed to do is listed in its editor under Always allowed for this routine, each with Remove. At Ask first and Auto, reading your keys still asks."
   },
   {
     "id": "features/automation#overlapping-runs",
@@ -2253,7 +2552,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Routines and webhooks",
     "where": "Murage docs → Features → Routines and webhooks",
     "url": "https://murage.ai/docs/features/automation#webhook-triggers",
-    "text": "A webhook is a trigger link: a private web address another app calls to start work for a bot. It runs the same kind of task as a routine, without a schedule. By default Murage listens for these calls only on this computer (127.0.0.1:8800). Work started by another app's trigger link asks for approvals the way Auto does, because someone other than you wrote what it says.\n\nThat listener answers only a status check and your private trigger links. Nothing else in Murage can be reached through it.\n\nFor developers: prefer sending the secret in a Bearer header, which keeps it out of web addresses and most logs. If the sending app cannot set headers, use the link with the secret inside it instead."
+    "text": "A webhook is a trigger link: a private web address another app calls to start work for a bot. It runs the same kind of task as a routine, without a schedule. By default Murage listens for these calls only on this computer (127.0.0.1:8800). Below No limits, work started by another app's trigger link asks for approvals the way Auto does, because someone other than you wrote what it says. If the bot is at No limits, that work runs commands without a card.\n\nThat listener answers only a status check and your private trigger links. Nothing else in Murage can be reached through it.\n\nFor developers: prefer sending the secret in a Bearer header, which keeps it out of web addresses and most logs.…"
   },
   {
     "id": "features/automation#reaching-a-local-webhook",
@@ -2313,7 +2612,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → What bots can do for themselves",
     "where": "Murage docs → Features → What bots can do for themselves",
     "url": "https://murage.ai/docs/features/bot-tools#managing-bots",
-    "text": "get_bot reads a bot's profile and role. update_bot changes the name, role, instructions or model of a bot under it. create_bot adds a new specialist to a team, and the Chief of Staff can start a new team. get_permission_status shows what a bot is waiting on you for. request_bot_access asks you to give a bot access to connected apps. Nothing is granted until you approve it."
+    "text": "get_bot reads a bot's profile and role. update_bot changes the name, role, instructions or model of a bot under it. create_bot adds a new specialist to a team, and the Chief of Staff can start a new team. get_permission_status shows what a bot is waiting on you for. request_bot_access asks you to give a bot access to connected apps. Nothing is granted until you approve it, except at No limits, where it is granted without a card."
   },
   {
     "id": "features/bot-tools#allowing-and-asking",
@@ -2323,7 +2622,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → What bots can do for themselves",
     "where": "Murage docs → Features → What bots can do for themselves",
     "url": "https://murage.ai/docs/features/bot-tools#allowing-and-asking",
-    "text": "allow_for_task records something you just told a bot it may do for the rest of the task, such as delete in a folder you named, message a person you named, or pay a payee you named. request_browser_connection asks if the bot may use your signed-in browser. request_credential asks you for a login or key it needs. add_mcp_server saves a connected tool server you asked for, switched off: you turn it on with one click and enter any key on a card of its own, which the bot never sees."
+    "text": "allow_for_task records something you just told a bot it may do for the rest of the task, such as delete in a folder you named, message a person you named, or pay a payee you named. request_credential asks you for a login or key it needs. add_mcp_server saves a connected tool server you asked for, switched off: you turn it on with one click and enter any key on a card of its own, which the bot never sees. When you ask in a new message, list_teammate_cards lists the approval cards your teammates have waiting, and propose_card_triage posts one suggestion that groups them for your review. The bot never approves anything: you answer every card yourself."
   },
   {
     "id": "features/bot-tools#asking-you",
@@ -2343,7 +2642,17 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → What bots can do for themselves",
     "where": "Murage docs → Features → What bots can do for themselves",
     "url": "https://murage.ai/docs/features/bot-tools#routines",
-    "text": "list_routines lists a bot's routines. propose_routine suggests a new routine for you to confirm. propose_routine_action suggests changing, pausing, resuming, running now or deleting one. A routine never starts until you confirm it."
+    "text": "list_routines lists a bot's routines. propose_routine suggests a new routine for you to confirm. propose_routine_action suggests changing, pausing, resuming, running now or deleting one. A new or changed routine waits until you confirm it, except at No limits, where it is applied without a card, or when you let Full access approve setup requests."
+  },
+  {
+    "id": "features/bot-tools#library",
+    "title": "What bots can do for themselves",
+    "description": "The tools every bot has inside Murage, in plain words, such as murage_help, list_bots, ask_bot, delegate_bot, routines, skills, images, voice notes and project tools.",
+    "heading": "Library",
+    "breadcrumb": "Murage docs → Features → What bots can do for themselves",
+    "where": "Murage docs → Features → What bots can do for themselves",
+    "url": "https://murage.ai/docs/features/bot-tools#library",
+    "text": "search_library searches the bot and team templates in the Murage Library. propose_library_add suggests adding one of them on a card in the conversation, with Add and Not now. Nothing is added until you press Add, except under No limits, where an official, signed Murage template with no Skill Guard warnings is added without a card."
   },
   {
     "id": "features/bot-tools#skills",
@@ -2353,7 +2662,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → What bots can do for themselves",
     "where": "Murage docs → Features → What bots can do for themselves",
     "url": "https://murage.ai/docs/features/bot-tools#skills",
-    "text": "skills_list lists the skills a bot has. skill_manage creates or updates a skill that the bot learned, where skill authoring is on. Skills a bot makes are checked before use."
+    "text": "skills_list lists the skills a bot has. skill_switch turns one of a bot's skills on or off, or deletes it from that bot. skill_manage creates or updates a skill that the bot learned, where skill authoring is on. Skills a bot makes are checked before use."
   },
   {
     "id": "features/bot-tools#files-images-and-voice",
@@ -2393,7 +2702,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → What bots can do for themselves",
     "where": "Murage docs → Features → What bots can do for themselves",
     "url": "https://murage.ai/docs/features/bot-tools#publishing-sites",
-    "text": "publish_site puts a site a bot built online on a hosting account you connected, after you approve it. take_down_site takes one of those sites down again. The Published sites list in a bot's settings shows them, and Publishing sites in Settings connects Netlify and other hosts."
+    "text": "publish_site puts a site a bot built online on a hosting account you connected, after you approve it. At No limits it goes online without a card. take_down_site takes one of those sites down again. The Published sites list in a bot's settings shows them, and Publishing sites in Settings connects Netlify and other hosts."
   },
   {
     "id": "features/bot-tools#bot-email",
@@ -2403,7 +2712,17 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → What bots can do for themselves",
     "where": "Settings → Connected apps → Bot email",
     "url": "https://murage.ai/docs/features/bot-tools#bot-email",
-    "text": "A bot can have its own email address through Flux Router. Open Settings → Connected apps → Bot email to give a bot an address, and sign in with Flux there if Murage asks. The section needs a Flux Router account with email on.\n\nYou choose who a bot can email without asking. With \"Nobody. I approve every email\", the bot writes each email and waits, and nothing goes out until you tap Send. With \"People who've emailed it, after I approve once\", you approve its first reply to someone new, and after that it can reply to that exact address on its own. Anything long, with attachments or with many addresses still waits for you.…"
+    "text": "A bot can have its own email address through Flux Router. Open Settings → Connected apps → Bot email to give a bot an address, and sign in with Flux there if Murage asks. The section needs a Flux Router account with email on.\n\nYou choose who a bot can email without asking. The choice is under Advanced. Your bot's level decides first. At Ask, email waits for you, except a new one you ask for yourself. At Automatic, this choice applies. With \"Nobody. I approve every email\", the bot writes each email and waits until you tap Send. An email you ask for yourself in chat can still go.…"
+  },
+  {
+    "id": "features/bot-tools#email-that-still-waits-for-you",
+    "title": "What bots can do for themselves",
+    "description": "The tools every bot has inside Murage, in plain words, such as murage_help, list_bots, ask_bot, delegate_bot, routines, skills, images, voice notes and project tools.",
+    "heading": "Email that still waits for you",
+    "breadcrumb": "Murage docs → Features → What bots can do for themselves",
+    "where": "Murage docs → Features → What bots can do for themselves",
+    "url": "https://murage.ai/docs/features/bot-tools#email-that-still-waits-for-you",
+    "text": "Below No limits, an email to more than three addresses waits for you. So does a long email or one with attachments, unless you asked for it yourself, approved the address before and chose \"People who've emailed it, after I approve once\". At No limits a bot's email can go out without a card.\n\nEvery bot has the same limits: no mass mail, a daily limit, an automatic pause if someone reports spam or mail bounces, a full activity list, and one tap to pause sending."
   },
   {
     "id": "features/bot-tools#marking-results",
@@ -2543,7 +2862,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Bots working together",
     "where": "Murage docs → Features → Bots working together",
     "url": "https://murage.ai/docs/features/bots-working-together#full-access-and-contacting-bots",
-    "text": "Under Full access or No limits, the card is skipped in conversations you start and in routines at that level, even if Ask me before contacting other bots is on. Work started by another app's trigger link still stops and asks. Switch the bot to Auto to be asked every time."
+    "text": "Under Full access or No limits, the card is skipped in conversations you start and in routines at that level, even if Ask me before contacting other bots is on. Under Full access, work started by another app's trigger link still stops and asks. At No limits it doesn't. On Auto with that setting on, you are asked, except for contacts you always allowed."
   },
   {
     "id": "features/bots-working-together#can-talk-to",
@@ -2622,7 +2941,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Murage for Chrome browser extension",
     "where": "Murage docs → Features → Murage for Chrome browser extension",
     "url": "https://murage.ai/docs/features/browser-extension#other-agents",
-    "text": "Settings > Computer & browser > Browser access for other agents is off by default. Enable it and pair a named client with a connected profile. Murage creates a dedicated conversation and a private pairing file. Copy the displayed MCP configuration into your client. It contains a path to the pairing file rather than Murage's master credential.\n\nMurage must remain running. Revoking a client or disabling external access invalidates its authority. Purchases and other changes still require Murage approval."
+    "text": "Settings > Computer & browser > Browser access for other agents is off by default. Enable it and pair a named client with a connected profile. Murage creates a dedicated conversation and a private pairing file. Copy the displayed MCP configuration into your client. It contains a path to the pairing file rather than Murage's master credential.\n\nMurage must remain running. Revoking a client or disabling external access invalidates its authority. Purchases are handed to you. Other changes follow how you chose the bot asks in your browser, under Use my Chrome setup below."
   },
   {
     "id": "features/browser-extension#qualification-so-far",
@@ -2752,7 +3071,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Engine \"/\" commands",
     "where": "Murage docs → Features → Engine \"/\" commands",
     "url": "https://murage.ai/docs/features/engine-commands#engine-commands",
-    "text": "Type / in the message box. The menu shows Murage's own commands first, then a group named after the bot's engine (Claude Code, Codex, Grok Build, Fuigo, OpenCode, or any other ACP engine under its own name) with the commands that engine offers, read live from the engine.\n\nPicking an engine command sends it straight to the bot's engine. A command that needs more input is put in the message box for you to finish. Codex's /review and /compact work, and Codex skills appear there too. If the group says \"Start a chat to load (engine) commands\", send the bot a message first.\n\nCommands never interrupt a turn that is already running."
+    "text": "Type / in the message box. The menu shows Murage's own commands first, then a group named after the bot's engine (Claude Code, Codex, Grok Build, Fuigo, OpenCode, or any other ACP engine under its own name) with the commands that engine offers, read live from the engine.\n\nPicking an engine command sends it straight to the bot's engine. A command that needs more input is put in the message box for you to finish. Codex's /review and /compact work, and Codex skills appear there too. If the group says \"Start a chat to load (engine) commands\", send the bot a message first.…"
   },
   {
     "id": "features/engine-commands#murage-s-own-commands",
@@ -2851,7 +3170,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Every setting",
     "where": "Settings → General → Notifications and sounds",
     "url": "https://murage.ai/docs/features/every-setting#general-notifications-and-sounds",
-    "text": "Settings → General → Notifications and sounds\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/general/notifications"
+    "text": "Settings → General → Notifications and sounds\n\nOn the page this is two cards. Notifications chooses which notifications you get, previews, quiet hours and sound. Notify me, right below it, chooses where Murage reaches you on this computer, and holds the global shortcut.\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/general/notifications"
   },
   {
     "id": "features/every-setting#general-advanced-start-at-login-and-run-in-the-background",
@@ -2904,6 +3223,16 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "text": "Settings → Calls → Phone calls\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/connections/phone-calls"
   },
   {
+    "id": "features/every-setting#how-every-bot-behaves-files-bots-make",
+    "title": "Every setting",
+    "description": "Every setting in Murage, where it is, and the link that opens it.",
+    "heading": "How every bot behaves: Files bots make",
+    "breadcrumb": "Murage docs → Features → Every setting",
+    "where": "Settings → How every bot behaves → Files bots make",
+    "url": "https://murage.ai/docs/features/every-setting#how-every-bot-behaves-files-bots-make",
+    "text": "Settings → How every bot behaves → Files bots make\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/botDefaults/file-display"
+  },
+  {
     "id": "features/every-setting#how-every-bot-behaves-advanced-show-tool-calls-in-the-conversation",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
@@ -2954,6 +3283,16 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "text": "Settings → How every bot behaves → Starter profiles\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/botDefaults/starter-profiles"
   },
   {
+    "id": "features/every-setting#how-every-bot-behaves-hidden-bots",
+    "title": "Every setting",
+    "description": "Every setting in Murage, where it is, and the link that opens it.",
+    "heading": "How every bot behaves: Hidden bots",
+    "breadcrumb": "Murage docs → Features → Every setting",
+    "where": "Settings → How every bot behaves → Hidden bots",
+    "url": "https://murage.ai/docs/features/every-setting#how-every-bot-behaves-hidden-bots",
+    "text": "Settings → How every bot behaves → Hidden bots\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/botDefaults/hidden-bots"
+  },
+  {
     "id": "features/every-setting#how-every-bot-behaves-house-rules",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
@@ -3002,6 +3341,16 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "where": "Settings → Memory → Memory and what it learned",
     "url": "https://murage.ai/docs/features/every-setting#memory-memory-and-what-it-learned",
     "text": "Settings → Memory → Memory and what it learned\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/memory/overview"
+  },
+  {
+    "id": "features/every-setting#memory-saved-notes",
+    "title": "Every setting",
+    "description": "Every setting in Murage, where it is, and the link that opens it.",
+    "heading": "Memory: Saved notes",
+    "breadcrumb": "Murage docs → Features → Every setting",
+    "where": "Settings → Memory → Saved notes",
+    "url": "https://murage.ai/docs/features/every-setting#memory-saved-notes",
+    "text": "Settings → Memory → Saved notes\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/memory/notes"
   },
   {
     "id": "features/every-setting#memory-open-memory",
@@ -3304,84 +3653,84 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "text": "Settings → Connected apps → Advanced → Claude Code setup\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/connections/claude-code"
   },
   {
-    "id": "features/every-setting#connected-apps-telegram",
+    "id": "features/every-setting#messaging-apps-telegram",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Connected apps: Telegram",
+    "heading": "Messaging apps: Telegram",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Connected apps → Telegram",
-    "url": "https://murage.ai/docs/features/every-setting#connected-apps-telegram",
-    "text": "Settings → Connected apps → Telegram\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/channels/telegram"
+    "where": "Settings → Messaging apps → Telegram",
+    "url": "https://murage.ai/docs/features/every-setting#messaging-apps-telegram",
+    "text": "Settings → Messaging apps → Telegram\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/channels/telegram"
   },
   {
-    "id": "features/every-setting#connected-apps-slack",
+    "id": "features/every-setting#messaging-apps-slack",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Connected apps: Slack",
+    "heading": "Messaging apps: Slack",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Connected apps → Slack",
-    "url": "https://murage.ai/docs/features/every-setting#connected-apps-slack",
-    "text": "Settings → Connected apps → Slack\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/channels/slack"
+    "where": "Settings → Messaging apps → Slack",
+    "url": "https://murage.ai/docs/features/every-setting#messaging-apps-slack",
+    "text": "Settings → Messaging apps → Slack\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/channels/slack"
   },
   {
-    "id": "features/every-setting#connected-apps-discord",
+    "id": "features/every-setting#messaging-apps-discord",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Connected apps: Discord",
+    "heading": "Messaging apps: Discord",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Connected apps → Discord",
-    "url": "https://murage.ai/docs/features/every-setting#connected-apps-discord",
-    "text": "Settings → Connected apps → Discord\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/channels/discord"
+    "where": "Settings → Messaging apps → Discord",
+    "url": "https://murage.ai/docs/features/every-setting#messaging-apps-discord",
+    "text": "Settings → Messaging apps → Discord\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/channels/discord"
   },
   {
-    "id": "features/every-setting#connected-apps-whatsapp",
+    "id": "features/every-setting#messaging-apps-whatsapp",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Connected apps: WhatsApp",
+    "heading": "Messaging apps: WhatsApp",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Connected apps → WhatsApp",
-    "url": "https://murage.ai/docs/features/every-setting#connected-apps-whatsapp",
-    "text": "Settings → Connected apps → WhatsApp\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/channels/whatsapp"
+    "where": "Settings → Messaging apps → WhatsApp",
+    "url": "https://murage.ai/docs/features/every-setting#messaging-apps-whatsapp",
+    "text": "Settings → Messaging apps → WhatsApp\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/channels/whatsapp"
   },
   {
-    "id": "features/every-setting#connected-apps-advanced-private-slack-app-setup",
+    "id": "features/every-setting#messaging-apps-advanced-private-slack-app-setup",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Connected apps, Advanced: Private Slack app setup",
+    "heading": "Messaging apps, Advanced: Private Slack app setup",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Connected apps → Advanced → Private Slack app setup",
-    "url": "https://murage.ai/docs/features/every-setting#connected-apps-advanced-private-slack-app-setup",
-    "text": "Settings → Connected apps → Advanced → Private Slack app setup\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/channels/slack-setup"
+    "where": "Settings → Messaging apps → Advanced → Private Slack app setup",
+    "url": "https://murage.ai/docs/features/every-setting#messaging-apps-advanced-private-slack-app-setup",
+    "text": "Settings → Messaging apps → Advanced → Private Slack app setup\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/channels/slack-setup"
   },
   {
-    "id": "features/every-setting#connected-apps-advanced-private-discord-app-setup",
+    "id": "features/every-setting#messaging-apps-advanced-private-discord-app-setup",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Connected apps, Advanced: Private Discord app setup",
+    "heading": "Messaging apps, Advanced: Private Discord app setup",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Connected apps → Advanced → Private Discord app setup",
-    "url": "https://murage.ai/docs/features/every-setting#connected-apps-advanced-private-discord-app-setup",
-    "text": "Settings → Connected apps → Advanced → Private Discord app setup\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/channels/discord-setup"
+    "where": "Settings → Messaging apps → Advanced → Private Discord app setup",
+    "url": "https://murage.ai/docs/features/every-setting#messaging-apps-advanced-private-discord-app-setup",
+    "text": "Settings → Messaging apps → Advanced → Private Discord app setup\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/channels/discord-setup"
   },
   {
-    "id": "features/every-setting#connected-apps-advanced-whatsapp-allowed-contacts",
+    "id": "features/every-setting#messaging-apps-advanced-whatsapp-allowed-contacts",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Connected apps, Advanced: WhatsApp allowed contacts",
+    "heading": "Messaging apps, Advanced: WhatsApp allowed contacts",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Connected apps → Advanced → WhatsApp allowed contacts",
-    "url": "https://murage.ai/docs/features/every-setting#connected-apps-advanced-whatsapp-allowed-contacts",
-    "text": "Settings → Connected apps → Advanced → WhatsApp allowed contacts\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/channels/allow-lists"
+    "where": "Settings → Messaging apps → Advanced → WhatsApp allowed contacts",
+    "url": "https://murage.ai/docs/features/every-setting#messaging-apps-advanced-whatsapp-allowed-contacts",
+    "text": "Settings → Messaging apps → Advanced → WhatsApp allowed contacts\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/channels/allow-lists"
   },
   {
-    "id": "features/every-setting#connected-apps-advanced-whatsapp-groups",
+    "id": "features/every-setting#messaging-apps-advanced-whatsapp-groups",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Connected apps, Advanced: WhatsApp groups",
+    "heading": "Messaging apps, Advanced: WhatsApp groups",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Settings → Connected apps → Advanced → WhatsApp groups",
-    "url": "https://murage.ai/docs/features/every-setting#connected-apps-advanced-whatsapp-groups",
-    "text": "Settings → Connected apps → Advanced → WhatsApp groups\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/channels/whatsapp-groups"
+    "where": "Settings → Messaging apps → Advanced → WhatsApp groups",
+    "url": "https://murage.ai/docs/features/every-setting#messaging-apps-advanced-whatsapp-groups",
+    "text": "Settings → Messaging apps → Advanced → WhatsApp groups\n\nOn the computer running Murage.\n\nAddress: murage://settings/app/channels/whatsapp-groups"
   },
   {
     "id": "features/every-setting#computer-browser-built-in-browser",
@@ -3634,6 +3983,16 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "text": "Bot settings → Overview → Role\n\nAddress: murage://settings/bot/overview/role"
   },
   {
+    "id": "features/every-setting#overview-files-bots-make",
+    "title": "Every setting",
+    "description": "Every setting in Murage, where it is, and the link that opens it.",
+    "heading": "Overview: Files bots make",
+    "breadcrumb": "Murage docs → Features → Every setting",
+    "where": "Bot settings → Overview → Files bots make",
+    "url": "https://murage.ai/docs/features/every-setting#overview-files-bots-make",
+    "text": "Bot settings → Overview → Files bots make\n\nAddress: murage://settings/bot/overview/file-display"
+  },
+  {
     "id": "features/every-setting#identity-instructions-appearance",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
@@ -3682,6 +4041,16 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "where": "Bot settings → Identity & instructions → Personality",
     "url": "https://murage.ai/docs/features/every-setting#identity-instructions-personality",
     "text": "Bot settings → Identity & instructions → Personality\n\nAddress: murage://settings/bot/identity/personality"
+  },
+  {
+    "id": "features/every-setting#identity-instructions-archive-or-delete",
+    "title": "Every setting",
+    "description": "Every setting in Murage, where it is, and the link that opens it.",
+    "heading": "Identity & instructions: Archive or delete",
+    "breadcrumb": "Murage docs → Features → Every setting",
+    "where": "Bot settings → Identity & instructions → Archive or delete",
+    "url": "https://murage.ai/docs/features/every-setting#identity-instructions-archive-or-delete",
+    "text": "Bot settings → Identity & instructions → Archive or delete\n\nAddress: murage://settings/bot/identity/archive"
   },
   {
     "id": "features/every-setting#what-shapes-this-bot-what-shapes-this-bot",
@@ -3764,94 +4133,94 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "text": "Bot settings → Teams → Teams\n\nOn the computer running Murage.\n\nAddress: murage://settings/bot/teams/teams"
   },
   {
-    "id": "features/every-setting#access-connected-apps",
+    "id": "features/every-setting#what-it-can-reach-connected-apps",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Access: Connected apps",
+    "heading": "What it can reach: Connected apps",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Bot settings → Access → Connected apps",
-    "url": "https://murage.ai/docs/features/every-setting#access-connected-apps",
-    "text": "Bot settings → Access → Connected apps\n\nAddress: murage://settings/bot/access/apps"
+    "where": "Bot settings → What it can reach → Connected apps",
+    "url": "https://murage.ai/docs/features/every-setting#what-it-can-reach-connected-apps",
+    "text": "Bot settings → What it can reach → Connected apps\n\nAddress: murage://settings/bot/access/apps"
   },
   {
-    "id": "features/every-setting#access-app-access-and-approvals",
+    "id": "features/every-setting#what-it-can-reach-app-access-and-approvals",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Access: App access and approvals",
+    "heading": "What it can reach: App access and approvals",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Bot settings → Access → App access and approvals",
-    "url": "https://murage.ai/docs/features/every-setting#access-app-access-and-approvals",
-    "text": "Bot settings → Access → App access and approvals\n\nAddress: murage://settings/bot/access/app-access"
+    "where": "Bot settings → What it can reach → App access and approvals",
+    "url": "https://murage.ai/docs/features/every-setting#what-it-can-reach-app-access-and-approvals",
+    "text": "Bot settings → What it can reach → App access and approvals\n\nAddress: murage://settings/bot/access/app-access"
   },
   {
-    "id": "features/every-setting#access-phone",
+    "id": "features/every-setting#what-it-can-reach-phone",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Access: Phone",
+    "heading": "What it can reach: Phone",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Bot settings → Access → Phone",
-    "url": "https://murage.ai/docs/features/every-setting#access-phone",
-    "text": "Bot settings → Access → Phone\n\nAddress: murage://settings/bot/access/phone"
+    "where": "Bot settings → What it can reach → Phone",
+    "url": "https://murage.ai/docs/features/every-setting#what-it-can-reach-phone",
+    "text": "Bot settings → What it can reach → Phone\n\nAddress: murage://settings/bot/access/phone"
   },
   {
-    "id": "features/every-setting#access-phone-for-your-bots",
+    "id": "features/every-setting#what-it-can-reach-phone-for-your-bots",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Access: Phone for your bots",
+    "heading": "What it can reach: Phone for your bots",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Bot settings → Access → Phone for your bots",
-    "url": "https://murage.ai/docs/features/every-setting#access-phone-for-your-bots",
-    "text": "Bot settings → Access → Phone for your bots\n\nAddress: murage://settings/bot/access/phone-for-bots"
+    "where": "Bot settings → What it can reach → Phone for your bots",
+    "url": "https://murage.ai/docs/features/every-setting#what-it-can-reach-phone-for-your-bots",
+    "text": "Bot settings → What it can reach → Phone for your bots\n\nAddress: murage://settings/bot/access/phone-for-bots"
   },
   {
-    "id": "features/every-setting#access-browser",
+    "id": "features/every-setting#what-it-can-reach-browser",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Access: Browser",
+    "heading": "What it can reach: Browser",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Bot settings → Access → Browser",
-    "url": "https://murage.ai/docs/features/every-setting#access-browser",
-    "text": "Bot settings → Access → Browser\n\nAddress: murage://settings/bot/access/browser"
+    "where": "Bot settings → What it can reach → Browser",
+    "url": "https://murage.ai/docs/features/every-setting#what-it-can-reach-browser",
+    "text": "Bot settings → What it can reach → Browser\n\nAddress: murage://settings/bot/access/browser"
   },
   {
-    "id": "features/every-setting#access-browser-choice",
+    "id": "features/every-setting#what-it-can-reach-browser-choice",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Access: Browser choice",
+    "heading": "What it can reach: Browser choice",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Bot settings → Access → Browser choice",
-    "url": "https://murage.ai/docs/features/every-setting#access-browser-choice",
-    "text": "Bot settings → Access → Browser choice\n\nAddress: murage://settings/bot/access/browser-choice"
+    "where": "Bot settings → What it can reach → Browser choice",
+    "url": "https://murage.ai/docs/features/every-setting#what-it-can-reach-browser-choice",
+    "text": "Bot settings → What it can reach → Browser choice\n\nAddress: murage://settings/bot/access/browser-choice"
   },
   {
-    "id": "features/every-setting#access-computer",
+    "id": "features/every-setting#what-it-can-reach-computer",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Access: Computer",
+    "heading": "What it can reach: Computer",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Bot settings → Access → Computer",
-    "url": "https://murage.ai/docs/features/every-setting#access-computer",
-    "text": "Bot settings → Access → Computer\n\nOn the computer running Murage.\n\nAddress: murage://settings/bot/access/computer"
+    "where": "Bot settings → What it can reach → Computer",
+    "url": "https://murage.ai/docs/features/every-setting#what-it-can-reach-computer",
+    "text": "Bot settings → What it can reach → Computer\n\nOn the computer running Murage.\n\nAddress: murage://settings/bot/access/computer"
   },
   {
-    "id": "features/every-setting#access-working-folder",
+    "id": "features/every-setting#what-it-can-reach-working-folder",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Access: Working folder",
+    "heading": "What it can reach: Working folder",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Bot settings → Access → Working folder",
-    "url": "https://murage.ai/docs/features/every-setting#access-working-folder",
-    "text": "Bot settings → Access → Working folder\n\nAddress: murage://settings/bot/access/folder"
+    "where": "Bot settings → What it can reach → Working folder",
+    "url": "https://murage.ai/docs/features/every-setting#what-it-can-reach-working-folder",
+    "text": "Bot settings → What it can reach → Working folder\n\nAddress: murage://settings/bot/access/folder"
   },
   {
-    "id": "features/every-setting#access-sites-this-bot-published",
+    "id": "features/every-setting#what-it-can-reach-sites-this-bot-published",
     "title": "Every setting",
     "description": "Every setting in Murage, where it is, and the link that opens it.",
-    "heading": "Access: Sites this bot published",
+    "heading": "What it can reach: Sites this bot published",
     "breadcrumb": "Murage docs → Features → Every setting",
-    "where": "Bot settings → Access → Sites this bot published",
-    "url": "https://murage.ai/docs/features/every-setting#access-sites-this-bot-published",
-    "text": "Bot settings → Access → Sites this bot published\n\nAddress: murage://settings/bot/access/sites"
+    "where": "Bot settings → What it can reach → Sites this bot published",
+    "url": "https://murage.ai/docs/features/every-setting#what-it-can-reach-sites-this-bot-published",
+    "text": "Bot settings → What it can reach → Sites this bot published\n\nAddress: murage://settings/bot/access/sites"
   },
   {
     "id": "features/every-setting#email-email",
@@ -3972,6 +4341,16 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "where": "Bot settings → Voice & alerts → Notifications",
     "url": "https://murage.ai/docs/features/every-setting#voice-alerts-notifications",
     "text": "Bot settings → Voice & alerts → Notifications\n\nAddress: murage://settings/bot/voice/notifications"
+  },
+  {
+    "id": "features/every-setting#voice-alerts-suggest-next-steps",
+    "title": "Every setting",
+    "description": "Every setting in Murage, where it is, and the link that opens it.",
+    "heading": "Voice & alerts: Suggest next steps",
+    "breadcrumb": "Murage docs → Features → Every setting",
+    "where": "Bot settings → Voice & alerts → Suggest next steps",
+    "url": "https://murage.ai/docs/features/every-setting#voice-alerts-suggest-next-steps",
+    "text": "Bot settings → Voice & alerts → Suggest next steps\n\nAddress: murage://settings/bot/voice/suggest-next-steps"
   },
   {
     "id": "features/every-setting#voice-alerts-calls",
@@ -4170,7 +4549,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Feature overview",
     "where": "Settings → Skills",
     "url": "https://murage.ai/docs/features#agents-and-conversations",
-    "text": "- A separate bot for each role, model, personality, and working folder\n- Streaming responses with live tool activity\n- Multiple tasks per bot, with searchable, persistent transcript history\n- Edit, branch, rewind, pin, react, export, and share conversation content\n- Rooms for multi-agent collaboration and explicit bot-to-bot delegation\n- Roles (Chief of Staff, team lead, member, individual assistant) and who can reach whom: see Bots working together\n- Projects with a goal, a lead, a Board of cards and a budget\n- Learning from your feedback, with a chip under each reply and a Learning screen per bot\n- Telegram, Slack and Discord messages to your Chief of Staff, and a phone app…"
+    "text": "- A separate bot for each role, model, personality, and working folder\n- Streaming responses with live tool activity\n- Multiple tasks per bot, with searchable, persistent transcript history\n- Edit, branch, rewind, pin, react, export, and share conversation content\n- Rooms for multi-agent collaboration and explicit bot-to-bot delegation\n- Roles (Chief of Staff, team lead, member, individual assistant) and who can reach whom: see Bots working together\n- Projects with a Main chat, threads, a lead, instructions, sources, files and memory\n- Learning from your feedback, with a chip under each reply and a Learning screen per bot…"
   },
   {
     "id": "features#computers-and-tools",
@@ -4190,7 +4569,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Feature overview",
     "where": "Murage docs → Feature overview",
     "url": "https://murage.ai/docs/features#automation",
-    "text": "- One-time and recurring routines, each with its own approval level\n- Approval levels Ask, Auto, Full access and No limits, with Always allow choices you can review and remove\n- An Inbox for everything that needs you, and approvals from the tray menu\n- Tasks another app can start with its own private trigger link\n- Fresh task context and durable run receipts for each automated run\n- Notifications for work that needs attention"
+    "text": "- One-time and recurring routines, each with its own approval level\n- Approval levels Ask first, Automatic, Auto and No limits, with Always allow choices you can review and remove\n- An Inbox for everything that needs you, and approvals from the tray menu\n- Tasks another app can start with its own private trigger link\n- Fresh task context and durable run receipts for each automated run\n- Notifications for work that needs attention"
   },
   {
     "id": "features#voice-and-access",
@@ -4232,6 +4611,16 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "text": "Press Add server and paste one of three things into the box, then press Continue.\n- A link. Most services give you one, for example https://cloud.comfy.org/mcp. Murage connects to it and works out what it needs.\n- Settings text. Paste the block of settings from the service's own instructions. Murage reads it and shows any secret it needs as a labelled field.\n- A command. Paste a command such as npx -y @scope/server. It runs on this computer.\n\nYou do not choose the type. Murage works it out from what you paste."
   },
   {
+    "id": "features/mcp-servers#it-checks-before-it-saves",
+    "title": "Connected tools (MCP servers)",
+    "description": "Give your bots more tools by pasting a link, a command or the settings text a service gives you. Sign in or add a key, and what each message from Test means.",
+    "heading": "It checks before it saves",
+    "breadcrumb": "Murage docs → Features → Connected tools (MCP servers)",
+    "where": "Murage docs → Features → Connected tools (MCP servers)",
+    "url": "https://murage.ai/docs/features/mcp-servers#it-checks-before-it-saves",
+    "text": "Pressing Continue only looks at what you pasted: Murage reads it and, for a link, tries it without any sign-in. Nothing is saved by this step, and it checks at most the first 5 links you paste (press Test on the others after you add them). If the paste cannot be used, you are told right away, for example \"Paste one command at a time.\"\n\nYou then see a card, \"Here is what we found\", with the name and the link or command. It asks for anything still needed: a sign-in, a key, a value, or a confirmation. Add and test saves the server turned off, then connects to it and lists its tools.…"
+  },
+  {
     "id": "features/mcp-servers#sign-in-or-use-a-key",
     "title": "Connected tools (MCP servers)",
     "description": "Give your bots more tools by pasting a link, a command or the settings text a service gives you. Sign in or add a key, and what each message from Test means.",
@@ -4269,7 +4658,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Connected tools (MCP servers)",
     "where": "Murage docs → Features → Connected tools (MCP servers)",
     "url": "https://murage.ai/docs/features/mcp-servers#turn-it-on-and-who-can-use-it",
-    "text": "When Test passes, press Turn on for my bots. Bots that can use your own connected tools get them in your own chats: Fuigo, Claude, Codex and the other engines that mount tools. Each call asks you first unless the bot is on Full access.\n\nOnly you can use them. People who message your bots on Telegram, Slack or Discord never get your connected tools.\n\nIf a sign-in ends while a bot is working, the chat shows a Sign in card. On the computer running Murage the button signs you in and the bot carries on. On your phone the card says to finish sign-in on the computer running Murage."
+    "text": "When Test passes, press Turn on for my bots. Bots that can use your own connected tools get them in your own chats: Fuigo, Claude, Codex and the other engines that mount tools. Each call asks you first unless the bot is on Full access or No limits.\n\nOnly you can use them. People who message your bots on Telegram, Slack or Discord never get your connected tools.\n\nIf a sign-in ends while a bot is working, the chat shows a Sign in card. On the computer running Murage the button signs you in and the bot carries on. On your phone the card says to finish sign-in on the computer running Murage."
   },
   {
     "id": "features/mcp-servers#secrets-in-a-command-server",
@@ -4527,9 +4916,9 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "Set up Telegram, Slack, Discord or WhatsApp to message your Chief of Staff from your phone, step by step, with pairing codes and what each one can do.",
     "heading": "Voice notes and Full access",
     "breadcrumb": "Murage docs → Features → Telegram, Slack, Discord and WhatsApp",
-    "where": "Murage docs → Features → Telegram, Slack, Discord and WhatsApp",
+    "where": "Bot settings → Permissions → Approvals",
     "url": "https://murage.ai/docs/features/messaging-apps#voice-notes-and-full-access",
-    "text": "A bot can send a voice note to these apps when you ask for one. Messages from these apps run at the bot's normal approval level. Full access applies to them only if you switch on the Full access option for channel messages."
+    "text": "A bot can send a voice note to these apps when you ask for one. Your own messages from these apps run at the bot's approval level, Full access and No limits included, unless you switch that off for the bot under Bot settings → Permissions → Approvals. Messages from other people always run at Ask first."
   },
   {
     "id": "features/new-bot-and-team#the-menu",
@@ -4539,7 +4928,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → New Bot and New Team",
     "where": "Murage docs → Features → New Bot and New Team",
     "url": "https://murage.ai/docs/features/new-bot-and-team#the-menu",
-    "text": "Press + at the top of the sidebar (New or share). It offers New Bot, New Team, New Channel (a chat with some bots), New Project (a piece of work with its own goal, files and chat; see Projects) and Export bots…."
+    "text": "Press + at the top of the sidebar (New or share). It offers New Bot, New Team, New Channel (a chat with some bots), New Project (a piece of work with its own chats, instructions and files; see Projects) and Export bots…."
   },
   {
     "id": "features/new-bot-and-team#new-bot-and-new-team-chooser",
@@ -4604,27 +4993,27 @@ export const HELP_INDEX: readonly HelpEntry[] = [
   {
     "id": "features/projects#what-a-project-is",
     "title": "Projects",
-    "description": "What a project is, how to create one, teams and projects, the lead, goals, cards on the Board, the Overview and closing a project.",
+    "description": "What a project is, how to create one, the Main chat and threads, searching a project, instructions, sources, memory and files, the lead, settings and archiving.",
     "heading": "What a project is",
     "breadcrumb": "Murage docs → Features → Projects",
     "where": "Murage docs → Features → Projects",
     "url": "https://murage.ai/docs/features/projects#what-a-project-is",
-    "text": "A project is a piece of work with its own chat, goal, files and memory. A channel is a place to talk. A project is a place to get something done. Several bots work on it together, and you can step in at any point."
+    "text": "A project is a piece of work with its own chats, instructions, sources, files and memory, all on one page. A channel is a place to talk. A project is a place to get something done. Several bots can work on it together, and you can step in at any point."
   },
   {
     "id": "features/projects#create-a-project",
     "title": "Projects",
-    "description": "What a project is, how to create one, teams and projects, the lead, goals, cards on the Board, the Overview and closing a project.",
+    "description": "What a project is, how to create one, the Main chat and threads, searching a project, instructions, sources, memory and files, the lead, settings and archiving.",
     "heading": "Create a project",
     "breadcrumb": "Murage docs → Features → Projects",
     "where": "Murage docs → Features → Projects",
     "url": "https://murage.ai/docs/features/projects#create-a-project",
-    "text": "Press + at the top of the sidebar and choose New Project. In the New project form:\n- Purpose: what the project is for, in a sentence or two.\n- How will you use this project?: Get something done, Chat room, Ongoing work, or A group of bots on a thing.\n- Members: the bots on it. Pick at least one.\n- Lead: one member who plans and hands out the work, or No lead.\n- Optional: a deadline, a work folder, a goal and a budget.\n\nIf you have a Chief of Staff, \"Ask (name) to propose\" has it draft the brief and budget for you to edit. Press Create project."
+    "text": "Press + at the top of the sidebar and choose New Project. Then:\n- What's it for?: say what the project is for in a few words. This becomes its instructions, and you can change them later.\n- Sources: in the desktop app, you can pick a folder. The project saves its work there. Bots can change files in it without asking you when their engine supports it.\n- Starts with: the bot that answers in the project. You can add more bots later.\n\nPress Create project."
   },
   {
     "id": "features/projects#teams-and-projects",
     "title": "Projects",
-    "description": "What a project is, how to create one, teams and projects, the lead, goals, cards on the Board, the Overview and closing a project.",
+    "description": "What a project is, how to create one, the Main chat and threads, searching a project, instructions, sources, memory and files, the lead, settings and archiving.",
     "heading": "Teams and projects",
     "breadcrumb": "Murage docs → Features → Projects",
     "where": "Murage docs → Features → Projects",
@@ -4632,79 +5021,99 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "text": "A project can belong to one of your existing teams, or to none. With no team it shows under Projects in the sidebar. With a team it shows under that team. A project never creates a new team."
   },
   {
-    "id": "features/projects#the-lead",
+    "id": "features/projects#main-and-threads",
     "title": "Projects",
-    "description": "What a project is, how to create one, teams and projects, the lead, goals, cards on the Board, the Overview and closing a project.",
-    "heading": "The lead",
+    "description": "What a project is, how to create one, the Main chat and threads, searching a project, instructions, sources, memory and files, the lead, settings and archiving.",
+    "heading": "Main and threads",
     "breadcrumb": "Murage docs → Features → Projects",
     "where": "Murage docs → Features → Projects",
-    "url": "https://murage.ai/docs/features/projects#the-lead",
-    "text": "The lead turns the goal into a plan, hands out cards to members and reports to you. Members do the work and can suggest who should take a card. You can always talk to any member directly in the project chat."
+    "url": "https://murage.ai/docs/features/projects#main-and-threads",
+    "text": "Main is the chat where you talk to the project. It sits at the top of the thread list. The project's lead answers in Main and in every other thread, unless you name another member.\n\nPress New thread for a separate chat in the same project. The Threads tab of the side panel groups the other threads by status, in this order: Waiting for you, Working, Queued, Idle and Done. A thread is under Waiting for you when a card in it needs your answer."
   },
   {
-    "id": "features/projects#goals",
+    "id": "features/projects#several-threads-at-once",
     "title": "Projects",
-    "description": "What a project is, how to create one, teams and projects, the lead, goals, cards on the Board, the Overview and closing a project.",
-    "heading": "Goals",
+    "description": "What a project is, how to create one, the Main chat and threads, searching a project, instructions, sources, memory and files, the lead, settings and archiving.",
+    "heading": "Several threads at once",
     "breadcrumb": "Murage docs → Features → Projects",
-    "where": "Murage docs → Features → Projects",
-    "url": "https://murage.ai/docs/features/projects#goals",
-    "text": "A goal is what the project should deliver. It has a title, a description and done criteria. A goal moves through these states: Not started, Planning, The plan needs your OK, Working, Ready for your sign-off, Paused, Done, Stopped. Start the goal when you are ready, or choose Start now when you create the project."
+    "where": "Project settings → Advanced → Threads at once",
+    "url": "https://murage.ai/docs/features/projects#several-threads-at-once",
+    "text": "Ask different bots by name in different threads, and they can work at the same time. The lead answers every thread where you name nobody, and a bot does one thing at a time. So if you write in three threads without naming a bot, the second and third wait for the lead.\n\nHand-offs between bots in a project run up to three at once. Change that under Project settings → Advanced → Threads at once, from 1 to 5. Across Murage, up to four hand-offs run at once. The rest wait as Queued."
   },
   {
-    "id": "features/projects#done-criteria-and-sign-off",
+    "id": "features/projects#search-this-project",
     "title": "Projects",
-    "description": "What a project is, how to create one, teams and projects, the lead, goals, cards on the Board, the Overview and closing a project.",
-    "heading": "Done criteria and sign-off",
+    "description": "What a project is, how to create one, the Main chat and threads, searching a project, instructions, sources, memory and files, the lead, settings and archiving.",
+    "heading": "Search this project",
     "breadcrumb": "Murage docs → Features → Projects",
     "where": "Murage docs → Features → Projects",
-    "url": "https://murage.ai/docs/features/projects#done-criteria-and-sign-off",
-    "text": "Done criteria are the checks a goal must meet. The lead can propose criteria, and you set or change them. When the work is finished the goal waits for your sign-off. You can Approve plan, Change plan, Sign off, Send back, Pause, Resume or Stop goal."
+    "url": "https://murage.ai/docs/features/projects#search-this-project",
+    "text": "Type in Search this project at the top of the page. It finds the project's threads by title, words in their messages, the project's memories, and files by name. It does not look inside files. Type at least three letters to search messages. Choosing a thread or a message opens that thread, a memory opens the project's Memory, and a file opens the Context tab, where Files is."
   },
   {
-    "id": "features/projects#cards-and-the-board",
+    "id": "features/projects#instructions-and-memory",
     "title": "Projects",
-    "description": "What a project is, how to create one, teams and projects, the lead, goals, cards on the Board, the Overview and closing a project.",
-    "heading": "Cards and the Board",
+    "description": "What a project is, how to create one, the Main chat and threads, searching a project, instructions, sources, memory and files, the lead, settings and archiving.",
+    "heading": "Instructions and memory",
     "breadcrumb": "Murage docs → Features → Projects",
     "where": "Murage docs → Features → Projects",
-    "url": "https://murage.ai/docs/features/projects#cards-and-the-board",
-    "text": "The work is split into cards. Each card has a title, an assignee, a state, a due date and a work folder. The Board tab shows cards in columns, and you can move them, add a card, edit the columns, filter by bot or by what needs you, and take over a card yourself. In the goal you can choose \"Another member reviews each card\" and \"Show me the plan first\"."
+    "url": "https://murage.ai/docs/features/projects#instructions-and-memory",
+    "text": "Open the Context tab of the side panel.\n- Instructions: what every bot in the project should follow. Press Edit to change them.\n- Memory: what this project remembers. Every thread recalls from it. Press Manage to search, add, edit or forget a memory."
   },
   {
-    "id": "features/projects#project-tabs",
+    "id": "features/projects#sources-and-files",
     "title": "Projects",
-    "description": "What a project is, how to create one, teams and projects, the lead, goals, cards on the Board, the Overview and closing a project.",
-    "heading": "Project tabs",
+    "description": "What a project is, how to create one, the Main chat and threads, searching a project, instructions, sources, memory and files, the lead, settings and archiving.",
+    "heading": "Sources and files",
     "breadcrumb": "Murage docs → Features → Projects",
     "where": "Murage docs → Features → Projects",
-    "url": "https://murage.ai/docs/features/projects#project-tabs",
-    "text": "A project has tabs: Chat, Board, Overview, Files, Memory and Activity. Overview shows what the project is for, how it is going and who is on it. Activity lists what happened and can post a daily digest in the chat and in your Inbox."
+    "url": "https://murage.ai/docs/features/projects#sources-and-files",
+    "text": "Both are in the Context tab of the side panel.\n- Sources: the project's folder comes first, marked Saves here. Press Add for a folder on this computer (desktop app), a connected app, files to upload or a link. A bot opens a connected app only through its own access to that app. A folder you add is worked on where it is; files are copied into the project's folder.\n- Files: what is in the project's folder. Upload files, or drop files and folders there to copy them in."
   },
   {
-    "id": "features/projects#limits-and-budgets",
+    "id": "features/projects#the-lead-and-members",
     "title": "Projects",
-    "description": "What a project is, how to create one, teams and projects, the lead, goals, cards on the Board, the Overview and closing a project.",
-    "heading": "Limits and budgets",
+    "description": "What a project is, how to create one, the Main chat and threads, searching a project, instructions, sources, memory and files, the lead, settings and archiving.",
+    "heading": "The lead and members",
     "breadcrumb": "Murage docs → Features → Projects",
-    "where": "Murage docs → Features → Projects",
-    "url": "https://murage.ai/docs/features/projects#limits-and-budgets",
-    "text": "In project settings you can set a work budget in minutes and tokens. Murage stops starting new work at your limit, and running turns finish. You can also choose how many cards run at once, and which work folders the project may change files in."
+    "where": "Project settings → Members",
+    "url": "https://murage.ai/docs/features/projects#the-lead-and-members",
+    "text": "The lead is the bot that answers in Main. Open Project settings → Members to add a bot, remove one or choose Make lead. Members of a project can ask each other for project work."
   },
   {
-    "id": "features/projects#closing-a-project",
+    "id": "features/projects#project-settings",
     "title": "Projects",
-    "description": "What a project is, how to create one, teams and projects, the lead, goals, cards on the Board, the Overview and closing a project.",
-    "heading": "Closing a project",
+    "description": "What a project is, how to create one, the Main chat and threads, searching a project, instructions, sources, memory and files, the lead, settings and archiving.",
+    "heading": "Project settings",
     "breadcrumb": "Murage docs → Features → Projects",
     "where": "Murage docs → Features → Projects",
-    "url": "https://murage.ai/docs/features/projects#closing-a-project",
-    "text": "Close project asks the lead to summarise the work, asks members to save what they learned, pauses the project's routines and cancels open cards. You can reopen it later. End project stops the goal, makes the board read-only and turns the room into a channel."
+    "url": "https://murage.ai/docs/features/projects#project-settings",
+    "text": "Press the settings button at the top of the project. Usage shows the tokens used this week by each bot. Advanced has:\n- Ask before every change: when it is on, bots ask before each file change or command in this project, whatever their own setting. When it is off, bots can change files in the project's folders without asking you when their engine supports it. New projects start with it off.\n- Pause the project: bots start nothing new, and your own messages still go through. Press Resume to continue.\n- Stop all running threads."
+  },
+  {
+    "id": "features/projects#goals-and-boards-from-1-0-25",
+    "title": "Projects",
+    "description": "What a project is, how to create one, the Main chat and threads, searching a project, instructions, sources, memory and files, the lead, settings and archiving.",
+    "heading": "Goals and Boards from 1.0.25",
+    "breadcrumb": "Murage docs → Features → Projects",
+    "where": "Murage docs → Features → Projects",
+    "url": "https://murage.ai/docs/features/projects#goals-and-boards-from-1-0-25",
+    "text": "Threads replaced Boards and goals in 1.0.26. A goal from 1.0.25 does not run, and Resume does not carry it on. If the update paused your project, open its settings, choose Advanced and press Resume, then ask for what you need in a thread. Work that was still queued when the update paused the project can start when you press Resume."
+  },
+  {
+    "id": "features/projects#archive-or-end-a-project",
+    "title": "Projects",
+    "description": "What a project is, how to create one, the Main chat and threads, searching a project, instructions, sources, memory and files, the lead, settings and archiving.",
+    "heading": "Archive or end a project",
+    "breadcrumb": "Murage docs → Features → Projects",
+    "where": "Murage docs → Features → Projects",
+    "url": "https://murage.ai/docs/features/projects#archive-or-end-a-project",
+    "text": "Archive, under General in the project's settings, interrupts running work, cancels open requests and pauses the project's routines. You can press Reopen on the project later. Routines stay paused until you resume each one. End project, under Advanced in the desktop app, turns the project into a channel. Its history stays readable."
   },
   {
     "id": "features/projects#projects-and-other-bots",
     "title": "Projects",
-    "description": "What a project is, how to create one, teams and projects, the lead, goals, cards on the Board, the Overview and closing a project.",
+    "description": "What a project is, how to create one, the Main chat and threads, searching a project, instructions, sources, memory and files, the lead, settings and archiving.",
     "heading": "Projects and other bots",
     "breadcrumb": "Murage docs → Features → Projects",
     "where": "Murage docs → Features → Projects",
@@ -4729,7 +5138,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Where to find things in Settings",
     "where": "Murage docs → Features → Where to find things in Settings",
     "url": "https://murage.ai/docs/features/settings-guide#app-settings-you-and-bots",
-    "text": "You: General (your profile, About me, and how the app looks and behaves) and Calls. All bots: How every bot behaves (including House rules), Skills (know-how your bots can use) and Memory (what your bots remember between conversations). Each bot opens settings for one bot."
+    "text": "You: General (your profile, About me, and how the app looks and behaves) and Calls. All bots: How every bot behaves (the Rules page, once called Bot defaults, including House rules), Skills (know-how your bots can use) and Memory (what your bots remember between conversations). Each bot opens settings for one bot."
   },
   {
     "id": "features/settings-guide#app-settings-models-and-tools",
@@ -4779,7 +5188,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Where to find things in Settings",
     "where": "Settings → Skills → Teach a skill",
     "url": "https://murage.ai/docs/features/settings-guide#teach-a-skill",
-    "text": "Teach a skill is on by default in the desktop app. Record a workflow, review the result and choose which bots can use it. Find its switch in Settings → Skills → Teach a skill, and open the recorder from your menu in the sidebar. A switch you turned off stays off. Recording is available on your computer; Cloud homes keep the skills library without the recorder."
+    "text": "Teach a skill is on by default in the Mac desktop app; its switch is in Settings → Skills → Teach a skill. A switch you turned off stays off. Press Teach in a chat's header, or type /teach in a chat, then Start; nothing is recorded until you press Start. On the review screen choose Who can use it: only that bot or all your bots; change it later in Taught by you. Cloud homes keep the skills library without the recorder."
   },
   {
     "id": "features/settings-guide#bot-settings",
@@ -4978,7 +5387,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Voice, calls, notifications and memory",
     "where": "Murage docs → Features → Voice, calls, notifications and memory",
     "url": "https://murage.ai/docs/features/voice-and-memory#calls",
-    "text": "A call starts speaking on the first sentence instead of waiting for the whole answer. A fast voice layer answers straight away, does quick lookups, and hands real work to the bot's own engine, with live status while the engine works.\n\nYou can talk over the bot on macOS, Windows and Linux; a spoken \"stop\" stops it at once. Mute mutes your microphone, and Hang up ends the call. Approvals are asked out loud in plain words: say yes, no, or \"yes for the rest of the call\", which covers ordinary requests until you hang up. Routines, skills and using the computer are still asked each time. A note of the call is left in the chat."
+    "text": "A call starts speaking on the first sentence instead of waiting for the whole answer. A fast voice layer answers straight away, does quick lookups, and hands real work to the bot's own engine, with live status while the engine works.\n\nYou can talk over the bot on macOS, Windows and Linux; a spoken \"stop\" stops it at once. Mute mutes your microphone, and Hang up ends the call. Approvals are asked out loud in plain words: say yes, no, or \"yes for the rest of the call\", which covers ordinary requests until you hang up. Routines, skills and using the computer are still asked each time, unless the bot is at No limits. A note of the call is left in the chat."
   },
   {
     "id": "features/voice-and-memory#voice-notes",
@@ -4991,14 +5400,34 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "text": "A bot can send an answer as a voice note in its own voice, in the chat and on Telegram, Slack and Discord. Ask it for a voice note or to hear something. If the turn ends while a voice note is being made, the voice note is dropped cleanly."
   },
   {
+    "id": "features/voice-and-memory#send-a-voice-note-to-a-bot",
+    "title": "Voice, calls, notifications and memory",
+    "description": "Pick a bot's voice with play buttons, call a bot, send voice notes, turn off notification sounds, and inspect what bots remember.",
+    "heading": "Send a voice note to a bot",
+    "breadcrumb": "Murage docs → Features → Voice, calls, notifications and memory",
+    "where": "Murage docs → Features → Voice, calls, notifications and memory",
+    "url": "https://murage.ai/docs/features/voice-and-memory#send-a-voice-note-to-a-bot",
+    "text": "On WhatsApp, send your bot a voice note. Murage turns it into text with its transcription (the same one as push-to-talk, with the same hourly limit) and the bot answers as if you had typed it. The recording is deleted afterwards. A clip can be up to 4 MB. If transcription is not turned on, the bot says so (once an hour per chat) and nothing starts; the Voice notes status in Settings shows what is set up. See messaging apps for the other details.\n\nIn the app's own chat, hold the talk button to dictate (a clip stops itself at two minutes) into the message box, or attach an audio file and choose Transcribe with Flux (it uses credits). In both cases you review the text before anything is sent."
+  },
+  {
     "id": "features/voice-and-memory#notification-sounds",
     "title": "Voice, calls, notifications and memory",
     "description": "Pick a bot's voice with play buttons, call a bot, send voice notes, turn off notification sounds, and inspect what bots remember.",
     "heading": "Notification sounds",
     "breadcrumb": "Murage docs → Features → Voice, calls, notifications and memory",
-    "where": "Settings → General → Notifications and sounds",
+    "where": "Settings → General",
     "url": "https://murage.ai/docs/features/voice-and-memory#notification-sounds",
-    "text": "To turn off notification sounds on this computer, open Settings → General → Notifications and sounds and switch off Play a sound. It applies to this computer only and changes right away, so you keep the banners without the sound, for example on a call. The same card chooses which notifications you get (Needs your attention, Task completed, Task failed) and quiet hours.\n\nEach bot also has Notifications under Bot settings → Voice & alerts."
+    "text": "To turn off notification sounds on this computer, open Settings → General, find the Notifications card and switch off Play a sound. In Settings search the card is called Notifications and sounds. The switch applies to this computer only and changes right away, so you keep the banners without the sound, for example on a call. The same card chooses which notifications you get (Needs your attention, Task completed, Task failed, Memories waiting for you), whether they show previews, and quiet hours. Press Save notifications after you change those."
+  },
+  {
+    "id": "features/voice-and-memory#where-murage-reaches-you",
+    "title": "Voice, calls, notifications and memory",
+    "description": "Pick a bot's voice with play buttons, call a bot, send voice notes, turn off notification sounds, and inspect what bots remember.",
+    "heading": "Where Murage reaches you",
+    "breadcrumb": "Murage docs → Features → Voice, calls, notifications and memory",
+    "where": "Settings → General",
+    "url": "https://murage.ai/docs/features/voice-and-memory#where-murage-reaches-you",
+    "text": "The Notify me card, right below Notifications in Settings → General, chooses where Murage reaches you on this computer: notifications, finished-job receipts, the menu bar or tray panel, the notch pill on a Mac, the count on the icon, the pinned bot bubble, the edge dock and a global shortcut.\n\nEach bot also has Notifications under Bot settings → Voice & alerts."
   },
   {
     "id": "features/voice-and-memory#dictation",
@@ -5053,17 +5482,17 @@ export const HELP_INDEX: readonly HelpEntry[] = [
   {
     "id": "features/whats-new-and-tray#what-s-new",
     "title": "What's new and the tray",
-    "description": "See what changed after an update, reopen What's new, and use the menu-bar or tray icon to answer approvals and message a bot.",
+    "description": "See what changed after an update, reopen What's new, and use the menu bar or tray icon, its quick panel and its menu to answer approvals and message a bot.",
     "heading": "What's new",
     "breadcrumb": "Murage docs → Features → What's new and the tray",
     "where": "Settings → About & help",
     "url": "https://murage.ai/docs/features/whats-new-and-tray#what-s-new",
-    "text": "After an update, Murage shows What's new once: a few cards about what changed. Click any card to try that feature right away. Next moves through the cards, and Read the full release notes opens the notes for the release.\n\nTo see it again later, open the menu under your name at the bottom of the sidebar and choose What's new, or open Settings → About & help. It is there in the desktop app whenever the current version has a What's new page."
+    "text": "After an update, Murage shows What's new once: a few cards about what changed. Use the button on a feature card to open that feature. The highlights list is for reading. Next moves through the cards, and Read the full release notes opens the notes for the release.\n\nTo see it again later, open the menu under your name at the bottom of the sidebar and choose What's new, or open Settings → About & help. It is there in the desktop app whenever the current version has a What's new page."
   },
   {
     "id": "features/whats-new-and-tray#announcements",
     "title": "What's new and the tray",
-    "description": "See what changed after an update, reopen What's new, and use the menu-bar or tray icon to answer approvals and message a bot.",
+    "description": "See what changed after an update, reopen What's new, and use the menu bar or tray icon, its quick panel and its menu to answer approvals and message a bot.",
     "heading": "Announcements",
     "breadcrumb": "Murage docs → Features → What's new and the tray",
     "where": "Settings → About & help → Advanced → News from us",
@@ -5073,12 +5502,52 @@ export const HELP_INDEX: readonly HelpEntry[] = [
   {
     "id": "features/whats-new-and-tray#tray-and-menu-bar",
     "title": "What's new and the tray",
-    "description": "See what changed after an update, reopen What's new, and use the menu-bar or tray icon to answer approvals and message a bot.",
+    "description": "See what changed after an update, reopen What's new, and use the menu bar or tray icon, its quick panel and its menu to answer approvals and message a bot.",
     "heading": "Tray and menu bar",
     "breadcrumb": "Murage docs → Features → What's new and the tray",
     "where": "Murage docs → Features → What's new and the tray",
     "url": "https://murage.ai/docs/features/whats-new-and-tray#tray-and-menu-bar",
-    "text": "The Murage icon in the menu bar (macOS) or system tray (Windows and Linux) shows what needs you. On macOS the count sits next to the icon; on Windows and Linux the icon changes to show that something is waiting.\n\nIts menu lists, from the top:\n- Needs you, with one row per approval or question. Ordinary approvals open a small menu with Open, Allow once and Deny, so you can answer right there. Sensitive ones open the full card in the app.\n- See all in Inbox.\n- Working now: what each bot is doing and for how long.\n- New message to…: pick a bot to message it.\n- Open Murage, Pause automations (or Resume automations), Check for updates and Quit Murage."
+    "text": "The Murage icon in the menu bar (macOS) or system tray (Windows and Linux) shows what needs you. On macOS the count sits next to the icon; on Windows and Linux the icon changes to show that something is waiting.\n\nThe icon has two parts: a quick panel and a menu."
+  },
+  {
+    "id": "features/whats-new-and-tray#turn-the-quick-panel-on-or-off",
+    "title": "What's new and the tray",
+    "description": "See what changed after an update, reopen What's new, and use the menu bar or tray icon, its quick panel and its menu to answer approvals and message a bot.",
+    "heading": "Turn the quick panel on or off",
+    "breadcrumb": "Murage docs → Features → What's new and the tray",
+    "where": "Settings → General",
+    "url": "https://murage.ai/docs/features/whats-new-and-tray#turn-the-quick-panel-on-or-off",
+    "text": "Turn the quick panel on or off under Notify me in Settings → General, on the computer running Murage. It is called Menu bar popover on macOS, Tray flyout on Windows and Tray popup on Linux. On a new install it starts on for Windows and Linux and off for macOS. If you updated from a version without this choice, it starts off."
+  },
+  {
+    "id": "features/whats-new-and-tray#what-a-click-on-the-icon-does",
+    "title": "What's new and the tray",
+    "description": "See what changed after an update, reopen What's new, and use the menu bar or tray icon, its quick panel and its menu to answer approvals and message a bot.",
+    "heading": "What a click on the icon does",
+    "breadcrumb": "Murage docs → Features → What's new and the tray",
+    "where": "Murage docs → Features → What's new and the tray",
+    "url": "https://murage.ai/docs/features/whats-new-and-tray#what-a-click-on-the-icon-does",
+    "text": "| | Quick panel on | Quick panel off |\n| --- | --- | --- |\n| macOS | Click the icon for the panel. Right-click for the menu. | Click the icon for the menu. |\n| Windows | Click the icon for the panel. Right-click for the menu. | Click the icon to open Murage. Right-click for the menu. |\n| Linux | Open the icon's menu and choose Open quick panel. On some desktops, clicking the icon opens the panel directly. | Open the icon's menu. |\n\nA Linux desktop without a system tray shows no icon. Use the Murage window there."
+  },
+  {
+    "id": "features/whats-new-and-tray#the-quick-panel",
+    "title": "What's new and the tray",
+    "description": "See what changed after an update, reopen What's new, and use the menu bar or tray icon, its quick panel and its menu to answer approvals and message a bot.",
+    "heading": "The quick panel",
+    "breadcrumb": "Murage docs → Features → What's new and the tray",
+    "where": "Murage docs → Features → What's new and the tray",
+    "url": "https://murage.ai/docs/features/whats-new-and-tray#the-quick-panel",
+    "text": "- Needs you shows the first waiting request. When you can answer it there, its card has Allow, Deny and Reply. Every card has Open, which opens the request in the app. With nothing waiting, the panel says so.\n- Running lists what your bots are doing now, and Latest receipts lists up to three finished jobs. Each shows only when there is something in it.\n- Talk to your Chief sends a message to your chief of staff, if you have one.\n- Open Murage and Pause automations are at the bottom."
+  },
+  {
+    "id": "features/whats-new-and-tray#the-menu",
+    "title": "What's new and the tray",
+    "description": "See what changed after an update, reopen What's new, and use the menu bar or tray icon, its quick panel and its menu to answer approvals and message a bot.",
+    "heading": "The menu",
+    "breadcrumb": "Murage docs → Features → What's new and the tray",
+    "where": "Murage docs → Features → What's new and the tray",
+    "url": "https://murage.ai/docs/features/whats-new-and-tray#the-menu",
+    "text": "The menu has the same items on macOS, Windows and Linux. On Linux, Open quick panel comes first when the panel is on.\n- Needs you, with up to five approvals or questions, when something is waiting. An ordinary approval opens a small submenu with Open, Allow once and Deny, so you can answer right there. Any other request opens in the app.\n- See all in Inbox.\n- Working now: what each bot is doing and for how long.\n- New message to…: pick a bot to message it.\n- Open Murage, Pause automations (or Resume automations), Check for updates and Quit Murage."
   },
   {
     "id": "getting-started/configuration#overview",
@@ -5345,7 +5814,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Agent engines",
     "where": "Murage docs → Agent engines",
     "url": "https://murage.ai/docs/providers#muse-code",
-    "text": "Muse Code is Meta's coding app. Install it from Meta, then sign in once in a terminal with muse login, or add your own Meta API key to the Muse Code engine. Meta bills your own Meta account or key, and Meta's terms apply. Muse Code talks only to Meta: it never goes through Flux Router.\n\nMurage always runs Muse Code on a regular model, Muse Spark 1.3 unless you pick another, and never on one of Meta's Contributor models. Contributor models are left out of the list, and if Muse won't take a regular model, Murage doesn't send your message. At Ask and Auto, Muse Code can read your files but can't write them; it writes files only at Full access.…"
+    "text": "Muse Code is Meta's coding app. Install it from Meta, then sign in once in a terminal with muse login, or add your own Meta API key to the Muse Code engine. Meta bills your own Meta account or key, and Meta's terms apply. Muse Code talks only to Meta: it never goes through Flux Router.\n\nMurage always runs Muse Code on a regular model, Muse Spark 1.3 unless you pick another, and never on one of Meta's Contributor models. Contributor models are left out of the list, and if Muse won't take a regular model, Murage doesn't send your message. At Ask first and Auto, Muse Code can read your files but can't write them; it writes files only at Automatic or No limits.…"
   },
   {
     "id": "providers#grok-and-the-model-you-picked",
@@ -5385,7 +5854,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Agent engines",
     "where": "Murage docs → Agent engines",
     "url": "https://murage.ai/docs/providers#model-selection",
-    "text": "The model picker groups models by the AI service they come from and marks the defaults. Engines that support it can refresh their list of models from the app. A new model choice applies to the next replies; earlier messages stay as they were.\n\nYour sign-in to the AI app, or your own key, decides what you can use and who bills you. Murage does not turn one subscription into access to another AI service."
+    "text": "The model picker groups models by the AI service they come from and marks the defaults. Engines that support it can refresh their list of models from the app. A new model choice applies to the next replies; earlier messages stay as they were.\n\nModels in a Flux account show by name, under the account's name, for example \"GPT-6.2 Sol\" rather than a long identifier. The name comes from the account when it sends a real one (not just the identifier). Otherwise Murage uses its own name for known models, and for any other it makes a readable name from the identifier. Flux Auto, Flux Reasoning, Flux Standard and Flux Fast keep their names.…"
   },
   {
     "id": "providers#default-models-and-saved-choices",
@@ -5395,7 +5864,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Agent engines",
     "where": "Murage docs → Agent engines",
     "url": "https://murage.ai/docs/providers#default-models-and-saved-choices",
-    "text": "For a new choice, Claude Code recommends Claude Sonnet 5.5. Codex's offline fallback recommends GPT-6.1 Sol, supported by the Codex 0.162.1 and Codex 0.167.0 catalogs; a live Codex catalog or a configured Codex default takes precedence. Update an older engine if it does not offer the model.\n\nSaved model choices stay as they are, including Claude Sonnet 5 and GPT-5.6 Sol. Changing a recommendation does not migrate bots or conversations. Desktop Murage bundles Fuigo; Claude Code and Codex are installed separately. Cloud home includes Claude Code and Codex. A model's availability still depends on your engine and account."
+    "text": "For a new choice, Claude Code recommends Claude Sonnet 5.5. Codex's offline fallback recommends GPT-6.2 Sol, supported from the Codex 0.169.1 catalog, and offers GPT-6.3 Astra from Codex 0.177.3; a live Codex catalog or a configured Codex default takes precedence. Update an older engine if it does not offer the model.\n\nSaved model choices stay as they are, including Claude Sonnet 5 and GPT-5.6 Sol. Changing a recommendation does not migrate bots or conversations. Desktop Murage bundles Fuigo; Claude Code and Codex are installed separately. Cloud home includes Claude Code and Codex. A model's availability still depends on your engine and account."
   },
   {
     "id": "providers/troubleshooting#cli-not-found",
@@ -5464,7 +5933,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Security model",
     "where": "Murage docs → Security model",
     "url": "https://murage.ai/docs/security#core-boundaries",
-    "text": "- Murage's background service runs the AI apps and only accepts connections from this computer.\n- The app's screens learn only whether a key is saved, never the key itself.\n- Each AI service's key goes only to the AI app that needs it.\n- Risky actions become approval cards rather than implicit permission.\n- Local computer control is a separate opt-in and per-bot selection.\n- A paired phone can use only a short list of allowed actions, and each device has its own private sign-in.\n- Cloud and VPS backends are validated before reuse."
+    "text": "- Murage's background service runs the AI apps and only accepts connections from this computer.\n- The app's screens learn only whether a key is saved, never the key itself.\n- Each AI service's key goes only to the AI app that needs it.\n- Risky actions become approval cards rather than implicit permission, unless the bot is at No limits.\n- Local computer control is a separate opt-in and per-bot selection.\n- A paired phone can use only a short list of allowed actions, and each device has its own private sign-in.\n- Cloud and VPS backends are validated before reuse."
   },
   {
     "id": "security#your-responsibility",
@@ -5780,6 +6249,16 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "where": "Murage docs → Troubleshooting → App startup",
     "url": "https://murage.ai/docs/troubleshooting/startup-and-ports#app-opens-but-never-becomes-ready",
     "text": "1. Quit every Murage window.\n2. Confirm no old Murage process remains.\n3. Start the app once and wait for the local harness.\n4. If it still fails, inspect the desktop log.\n\nOn macOS, packaged logs are under ~/Library/Logs/Murage. On Windows they are under the Murage log directory in %APPDATA%."
+  },
+  {
+    "id": "troubleshooting/startup-and-ports#the-start-screen-names-its-step",
+    "title": "App startup",
+    "description": "Diagnose launch failures and local server conflicts.",
+    "heading": "The start screen names its step",
+    "breadcrumb": "Murage docs → Troubleshooting → App startup",
+    "where": "Murage docs → Troubleshooting → App startup",
+    "url": "https://murage.ai/docs/troubleshooting/startup-and-ports#the-start-screen-names-its-step",
+    "text": "If opening takes more than a few seconds, the start screen adds a quiet line such as \"Step 37 · Opening your memory\". The words say what Murage is doing: finishing what was saved last time, opening your memory, updating your data for this version, opening your conversations, loading your teams, projects or routines, checking your messages or skills, or \"Getting things ready\" for anything else. A fast start shows no line. A long step is normal after an update or a large history; Murage keeps waiting while the step number keeps moving, up to a limit; if the step stops moving for 5 minutes the start is treated as failed. Note the step shown if you open an issue."
   },
   {
     "id": "troubleshooting/startup-and-ports#development-port-overrides",

@@ -5,9 +5,20 @@
 // helper read, ran or returned. One shape for the server (which writes it onto
 // the turn's closing message) and the client (which reads it back on load).
 
+import type { Subtask } from "../server/contracts.ts";
+
+/** Update in place in the display order, without mutating earlier snapshots. */
+export function patchSubtask(rows: Subtask[] | undefined, change: Subtask): Subtask[] {
+  const next = rows?.slice() ?? [];
+  const index = next.findIndex(row => row.id === change.id);
+  if (index < 0) next.push(change);
+  else next[index] = change;
+  return next;
+}
+
 export interface TurnHelper {
   label: string;
-  status: "done" | "failed";
+  status: "done" | "failed" | "stopped";
   durationMs: number;
   toolCount: number;
 }
@@ -32,7 +43,7 @@ export function settledTurnHelpers(rows: unknown, now = Date.now()): TurnHelper[
     else if (typeof row.startedAt === "number") durationMs = (typeof row.endedAt === "number" ? row.endedAt : now) - row.startedAt;
     else continue;
     if (!Number.isFinite(durationMs)) continue;
-    const status = row.status === "done" ? "done" : "failed";
+    const status = row.status === "done" || row.status === "stopped" ? row.status : "failed";
     out.push({ label: label || "Helper", status, durationMs: Math.max(0, Math.round(durationMs)), toolCount });
   }
   return out;

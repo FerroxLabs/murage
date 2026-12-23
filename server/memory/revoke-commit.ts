@@ -5,22 +5,23 @@
 // memory-revocation.ts (the runner) and revoke-marker.ts (the marker's phases).
 //
 // A commit is one owner action, inside the caller's transaction, O(targets): the direct marks it can name (deny_line and deny_range for
-// a named line, deny_memory for a forgotten object, deny_session, the thread or scope deny), the watermark keys, a memory_revoke_jobs row,
-// the root nodes in memory_revoke_frontier, the pending window (deny_pending('*', root_lsn), deny_pending_scope('*', since)) with the flow
-// seeds, and deny_generation += 1. The marker (revoke-marker.ts) starts in a microtask after the caller commits.
-import { anchorRevokesSql, evidenceRevokesSql, recordImpliedSql, sourceImpliedSql } from "./deny-rule.ts";
-import { createHash } from "node:crypto";
+// a named line, deny_memory for a forgotten object, deny_session, the thread or scope deny), the watermark keys, a memory_revoke_jobs row
+// written 'done', and deny_generation += 1 (DESIGN-REVOKE-SIMPLE-1026: no frontier node, pending window or flow seed; nothing walks it).
+// Only an open bulk (a U2 seed) holds a '*' window, until its activation; a fold bulk is still walked as before.
+import { anchorRevokesSql, evidenceRevokesSql, KEPT_LINE, recordImpliedSql, sourceImpliedSql } from "./deny-rule.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { LINEAGE_TURN } from "./schema.ts";
+import { revocationIndexReady } from "./revocation.ts";
 import { optionalIndexReady } from "./optional-index.ts";
 import { currentLsn, takeCommitLsn } from "./lineage-write.ts";
-import { CONSUMED_REF_KINDS, FIRST_LSN, lineChildRef, OBJECT_EDGE_LSN, objectCarryThread, objectFlowNode, PENDING_ALL_THREADS, scopeFlowNode, UNKNOWN_LSN, type FrontierNode, type LineageRef, type MemoryRef, type RevokeRoot, type SessionKey } from "./lineage-types.ts";
-import { ensureThreadNo, threadNo } from "./thread-no.ts";
+import { AUDIENCE_COALESCED, CONSUMED_REF_KINDS, decodeNode, FIRST_LSN, objectCarryThread, PENDING_ALL_THREADS, scopeFlowNode, UNKNOWN_LSN, type FrontierNode, type LineageRef, type MemoryRef, type RevokeRoot, type SessionKey } from "./lineage-types.ts";
+import { threadNo } from "./thread-no.ts";
+import { rowToMessage } from "../transcript-seq.ts";
 import { drainReceiptFlips, receiptStart } from "./receipt-outputs.ts";
-import { AUDIENCE_COALESCED } from "./lineage-types.ts";
-import { BOUNDED_RANGE, bumpDenyGeneration, enqueueNode, foldRefusesUndo, LATE_PREFIX, LATE_RESCAN, LATE_REVOKE, setLateRescan, hasWritetime, lineOf, markerSlice, markerWorkPending, markPending, totalChanges, PENDING_ALL_SCOPES, resolveRevoke, seedFlow, setFlipDrain, softVersion, st, writeLine, writeMemory, writeRange, writeSession } from "./revoke-marker.ts";
-import { INLINE_REVOCATION, wakeIfStarted } from "./memory-revocation.ts";
-import { budgetedMarkerSlice, chargeRevokeRows, revokeFlipCutoffRows, walIndexMark } from "./revoke-budget.ts";
+import { BOUNDED_RANGE, noteRevokeJobRowsGoing, bumpDenyGeneration, enqueueNode, foldRefusesUndo, LATE_PREFIX, LATE_RESCAN, LATE_REVOKE, setLateRescan, hasWritetime, lineOf, markPending, withReapplied, withWriteSlot, seedWriteSlot, PENDING_ALL_SCOPES, resolveRevoke, setFlipDrain, st, writeLine, writeMemory, writeRange, writeSession } from "./revoke-marker.ts";
+import { wakeIfStarted } from "./memory-revocation.ts";
+import { revokeFlipCutoffRows } from "./revoke-budget.ts";
+import { siblingKeeps } from "./forget-siblings.ts";
 import "./revoke-fold.ts"; // the revoke fold registers with the marker (revoke-marker.ts setFoldHooks), as the flip drain does below
 
 /** Memory roots that remove the object itself (deny_memory); the others (archive, correct, revise) withdraw what was shown from it, and
@@ -59,12 +60,14 @@ export interface RevokeOptions {
   readonly inline?: boolean;
   /** Add this root to an open bulk revoke (openBulkRevoke) instead of starting one of its own: the U2 seed of a 1.0.1 file. */
   readonly into?: number;
+  /** A receipt root notes its chat's first line here instead of seeking its copies (drainFlipsIntoBulk): the page seeks each chat's copies
+   * once, from its lowest first line (MAIN-RULING :21877 (3): one scan per chat per page, the same rows, not one per receipt). */
+  readonly copies?: Map<string, number>;
 }
 
 /** The U2 seed's bulk revoke (DESIGN-WRITETIME, U2: "every existing deny fact is a root of one bulk revoke"): one job, its roots added by
- * commitRevoke({ into }) over many slices, held 'seeding' (the marker leaves it alone, readers hold its window "checking" through its
- * pending rows) until activateBulkRevoke in the transaction that drains U2. A file with a million deny facts walks one revoke, not a
- * million (each with its own flow closure and '*' window). `audience`: its marks bind audience readers only (memory_revoke_audience). */
+ * commitRevoke({ into }) over many slices, held 'seeding' (readers hold its window "checking" through its pending rows) until
+ * activateBulkRevoke in the transaction that drains U2. `audience`: its marks bind audience readers only (memory_revoke_audience). */
 export function openBulkRevoke(tx: DatabaseSync, cause: string, audience: boolean): number {
   if (!hasWritetime(tx)) return 0;
   const now = takeCommitLsn(tx); // the bulk revoke's own slot: its cap (commitRevoke)
@@ -73,20 +76,30 @@ export function openBulkRevoke(tx: DatabaseSync, cause: string, audience: boolea
   if (audience) st(tx, "INSERT OR IGNORE INTO memory_revoke_audience(revoke_id) VALUES(?)").run(R);
   return R;
 }
-/** The bulk revoke's roots are all in: the marker walks it from its flow phase. Its cap (started_lsn) moves to a slot of its own taken
- * now, above every root's commit slot: while it seeded, its window held every line (deny-read.ts pendingWindows, no cap); from here a
- * prompt built after the activation has a head at or above the cap and reads outside the window, and the walk's ranges and session stage
- * cover every turn begun while the roots went in (revoke-marker.ts). A flip drain opens, fills and activates its bulk in one transaction
- * (drainFlipsIntoBulk), so no prompt is built in between. */
+/** The bulk revoke's roots are all in: every root wrote its rows at its commit, so the bulk ends 'done' and its window goes (a fold bulk is
+ * the exception: it is walked as before). Its cap (started_lsn) moves to a slot of its own taken now, above every root's commit slot. A flip
+ * drain opens, fills and activates its bulk in one transaction (drainFlipsIntoBulk), so no prompt is built in between. */
 export function activateBulkRevoke(tx: DatabaseSync, revokeId: number): void {
   if (!(revokeId > 0) || !hasWritetime(tx)) return;
   // MEMORY V2 V15 (F4): the generation moves only when this call changed what a reader can see. A job that is not seeding (already
   // activated, finished, or gone) is left as it is: no row is written, so no held fence is made to walk again.
   if (st(tx, "SELECT 1 AS x FROM memory_revoke_jobs WHERE revoke_id=? AND state='seeding'").get(revokeId)) {
-    st(tx, "UPDATE memory_revoke_jobs SET state='active',started_lsn=? WHERE revoke_id=?").run(takeCommitLsn(tx), revokeId);
+    // A fold bulk (revoke-fold.ts, cause 'fold') carries an older build's unfinished jobs (frontier nodes, hold and late keys), and a bulk
+    // still holding frontier rows was seeded by an older build whose receipt roots wrote no row (the open's settle drops them only after
+    // writing those rows, settleOlderBuildRevokes): both owe work, so they are walked as before (fail closed, ASTRA 694c840928 High 1)
+    if (st(tx, "SELECT 1 AS x FROM memory_revoke_jobs WHERE revoke_id=? AND json_extract(root,'$.cause')='fold'").get(revokeId) || st(tx, "SELECT 1 AS x FROM memory_revoke_frontier WHERE revoke_id=? LIMIT 1").get(revokeId)) {
+      st(tx, "UPDATE memory_revoke_jobs SET state='active',started_lsn=? WHERE revoke_id=?").run(takeCommitLsn(tx), revokeId);
+      bumpDenyGeneration(tx);
+      wakeIfStarted();
+      return;
+    }
+    // DESIGN-REVOKE-SIMPLE-1026 (RECEIPTS R-2, UPGRADE 6): every root wrote its rows at its commit, so the bulk ends here: 'done', its
+    // seeding window gone, nothing walks it
+    st(tx, "UPDATE memory_revoke_jobs SET state='done',phase='done',started_lsn=? WHERE revoke_id=?").run(takeCommitLsn(tx), revokeId);
+    st(tx, "DELETE FROM memory_deny_pending WHERE revoke_id=?").run(revokeId);
+    st(tx, "DELETE FROM memory_deny_pending_scope WHERE revoke_id=?").run(revokeId);
     bumpDenyGeneration(tx);
   }
-  wakeIfStarted();
 }
 
 /** The job row's root: the root without its id lists (they are frontier nodes), so the row stays under 1 KB. */
@@ -108,6 +121,32 @@ function compactRoot(root: RevokeRoot, until?: number): string {
 const FORGET_SEED_ROWS = 1024, BULK_FORGET_SEED_ROWS = 65_536;
 /** The most capture lines seeded at their own position; past it every capture thread is seeded from its first line, with no seek. */
 const FORGET_SEED_SEEKS = 256, BULK_FORGET_SEED_SEEKS = 4096;
+/** P1 (DESIGN-REVOKE-SIMPLE-1026 :21, "a copy ... rests DIRECTLY by a stored key"): a mirrored copy (Message.copyOf: the live writer carries
+ * its originals as line refs merged into one range carry per run of adjacent lines, lineage-write.ts resolveRefs; the backfill as points) of
+ * a line this commit hides, the named line or one of the lines its range row hides (from `from` to `until`, the range's own bound), takes a
+ * point row when any carry of it overlaps that span and names a hidden line among its originals (FABLE :21625: a copy of 2+ adjacent lines), so its delivery verdict and its own captured chunk go with the original as the replay
+ * already does (replay-lineage.ts retiredExclusions); no walk follows the carry any more. A copy written later inherits at its write
+ * (refRevokes). Only a child line whose copyOf names the original is a copy: the other point carries (root-set members) are derived
+ * content, which S1 does not chase. A copy takes the full mark (never the kept-line one: a sibling keeps the original's source, not the copy's).
+ * Cost: one range seek of the carry key (parent thread, to_lsn >= from) per hidden span, O(outgoing non-prefix line carries ending in or
+ * after it; none end after the commit, so an unbounded span reads only its own), one JSON read each, plus one lineage seek per original of
+ * a copy (at most COPY_ORIGINS); the rows written are P1 targets, one per copy. */
+function writeCopies(tx: DatabaseSync, R: number, threadId: string, from: number, until: number, reason: string): void {
+  // copies first: one row per overlapping line carry, read once; a prefix carry (from FIRST_LSN, a position no line has: a routine card, a
+  // hand-off) is never a copy's, so it is skipped by the key. A copy is hidden when one of its originals (at most COPY_ORIGINS) sits in the span,
+  // or the span's range hides it by its turn (deny-read.ts:418-420: a bounded forget's until is a turn + 1, a later reply of that turn sits past it)
+  const done = new Set<string>();
+  // a line past `until` whose turn began before it is under the range too: the carries are read up to the last such line (lines after until only)
+  const upper = Math.max(until, Number(st(tx, "SELECT coalesce(max(lsn),0) AS m FROM memory_line_lineage WHERE thread_no=(SELECT no FROM memory_thread_no WHERE thread_id=?) AND lsn>? AND turn_lsn<?").get(threadId, until, until)!.m));
+  for (const c of st(tx, "SELECT n.thread_id AS t,c.child_ref AS l,m.json AS j FROM memory_lineage_carry c JOIN memory_thread_no n ON n.no=c.child_thread_no JOIN memory_line_lineage cl ON cl.thread_no=c.child_thread_no AND cl.lsn=CAST(c.child_ref AS INTEGER) JOIN messages m ON m.thread_id=n.thread_id AND m.id=cl.message_id WHERE c.parent_thread_no=(SELECT no FROM memory_thread_no WHERE thread_id=?) AND c.to_lsn>=? AND c.from_lsn<=? AND c.from_lsn>? AND c.child_kind=0 AND c.child_thread_no<>0").all(threadId, from, upper, FIRST_LSN) as { t: string; l: string; j: string }[]) {
+    const key = `${c.t}\u0000${c.l}`;
+    if (done.has(key)) continue;
+    let copy: { threadId?: unknown; messageIds?: unknown } | undefined;
+    try { copy = (rowToMessage({ json: c.j }) as { copyOf?: { threadId?: unknown; messageIds?: unknown } }).copyOf; } catch { copy = undefined; }
+    if (copy?.threadId !== threadId || !Array.isArray(copy.messageIds)) continue;
+    if (copy.messageIds.some(id => { const line = typeof id === "string" ? lineOf(tx, threadId, id) : undefined; return !!line && Number(line.lsn) >= from && (Number(line.lsn) <= until || (!!line.generated && Number(line.turn_lsn ?? 0) < until)); })) { done.add(key); writeLine(tx, R, c.t, Number(c.l), reason); }
+  }
+}
 /** The flow seeds of a forgotten record's supporting sources (R1): every source's scope, and its capture thread from the capture line, under
  * the walker's own predicate (revoke-marker.ts sourceNode: a thread and a message, and a lineage row for the line; a source with no message
  * or no row is never entered by the walk and gets no thread seed). True when the read completed under its row bound. */
@@ -116,11 +155,15 @@ function seedForgetSupport(tx: DatabaseSync, id: string, version: number | undef
   const where = version && version > 0 ? "record_id=? AND record_version=?" : "record_id=?", args: unknown[] = version && version > 0 ? [id, version] : [id];
   // one bounded read: at most maxRows+1 evidence rows (one row each, the source joined by its primary key), so the row count is
   // the certification and the sources' scopes and capture lines are deduped from the same rows (a copy repeats its parent's rows)
-  const rows = st(tx, `SELECT s.scope_id AS scope,s.thread_id AS thread,s.message_id AS message FROM (SELECT source_id FROM memory_evidence WHERE ${where} LIMIT ?) e LEFT JOIN memory_sources s ON s.id=e.source_id`).all(...args as never[], maxRows + 1) as Array<{ scope: unknown; thread: unknown; message: unknown }>;
-  const scopes = new Set<string>(), lines = new Map<string, [string, string]>();
+  const rows = st(tx, `SELECT e.source_id AS source,s.scope_id AS scope,s.thread_id AS thread,s.message_id AS message FROM (SELECT source_id FROM memory_evidence WHERE ${where} LIMIT ?) e LEFT JOIN memory_sources s ON s.id=e.source_id`).all(...args as never[], maxRows + 1) as Array<{ source: unknown; scope: unknown; thread: unknown; message: unknown }>;
+  const scopes = new Set<string>(), lines = new Map<string, [string, string]>(), sources = new Map<string, Set<string>>();
   for (const row of rows) {
     if (typeof row.scope === "string") scopes.add(row.scope);
-    if (typeof row.thread === "string" && typeof row.message === "string") lines.set(`${row.thread}\u0000${row.message}`, [row.thread, row.message]);
+    if (typeof row.thread === "string" && typeof row.message === "string") {
+      const key = `${row.thread}\u0000${row.message}`;
+      lines.set(key, [row.thread, row.message]);
+      sources.set(key, (sources.get(key) ?? new Set()).add(String(row.source)));
+    }
   }
   for (const scope of scopes) seeds.push([scopeFlowNode(scope), FIRST_LSN]);
   // past maxSeeks the flow seeds are per thread from its first line (no seek for a seed); the durable rows below are still written per
@@ -137,7 +180,12 @@ function seedForgetSupport(tx: DatabaseSync, id: string, version: number | undef
     // commit writes, the same point and range rows under the same revoke id that the walk's sourceNode writes when it reaches the source
     // (and that a source forget writes at its commit, below in commitRevoke). So a reader of the last settled view (the owner's own
     // turn, lineage-types.ts LineageReader.settled) and the session rule (deny-read.ts heldSpanRevoked) do not wait for that walk.
-    if (mark) { writeLine(tx, mark.revokeId, thread, Number(line.lsn), mark.reason); writeRange(tx, mark.revokeId, thread, Number(line.lsn), mark.until, mark.reason); }
+    // memfinal (MAIN-RULING 2026-11-29T00:45Z (2), sibling-survives-forget): a line whose every source here is kept by a sibling memory
+    // (forget-siblings.ts) takes the kept-line mark (deny-rule.ts KEPT_LINE): the same full mark of the line for the door, the ranges, later
+    // turns and copies, except that it does not withhold the message's own source. The plain mark made every record resting on the message
+    // unreadable, the sibling included, though the walk (revoke-marker.ts recordNode) and the tombstones spare its source.
+    const lineOnly = [...sources.get(`${thread}\u0000${message}`)!].every(source => siblingKeeps(tx, id, version && version > 0 ? version : null, source));
+    if (mark) { writeLine(tx, mark.revokeId, thread, Number(line.lsn), lineOnly ? KEPT_LINE : mark.reason); writeCopies(tx, mark.revokeId, thread, Number(line.lsn), writeRange(tx, mark.revokeId, thread, Number(line.lsn), mark.until, mark.reason), mark.reason); }
   }
   return rows.length <= maxRows;
 }
@@ -186,7 +234,52 @@ export function replyHiddenFromBots(tx: DatabaseSync, threadId: string, messageI
   return Boolean(line && st(tx, "SELECT 1 AS x FROM memory_deny_point WHERE thread_id=? AND lsn=? AND reason='hide-reply' LIMIT 1").get(threadId, line.lsn));
 }
 
+/** MAIN-RULING :33101: an owner Forget of a source or record: a reply that cited it by its stored receipt (memory_disclosure_refs, still indexed at the
+ * Forget's commit; a version > 0 names that version only, as the 1.0.25 walk's citing step did) goes with it for every reader, under this
+ * content revoke: the receipt's session, its first output and the rest of that chat up to the commit, the rows a receipt root writes
+ * (RECEIPTS R-1). One hop by stored key, in the request; nothing carried further is chased (S1). */
+/** This Forget's two index reads once the refs are ready (v16): every receipt citing the id (live or revoked); every revoked receipt with a
+ * MALFORMED_REF row of the kind (X'FF', schema.ts MALFORMED_REF, written out here: schema.ts loads this module through revocation.ts, so a
+ * value imported from it is not initialised yet when this one loads first). Both reach their rows through the (kind, CAST(ref_id AS TEXT)) index (forget-refs-v16-1026.test.ts EQP). */
+export const CITING_REFS_SQL = "SELECT x.bundle_id AS b,x.ref_version AS v FROM memory_disclosure_refs x WHERE x.kind=? AND CAST(x.ref_id AS TEXT)=?";
+export const CITING_MALFORMED_SQL = `SELECT x.bundle_id AS b FROM memory_disclosure_refs x JOIN memory_disclosures d ON d.bundle_id=x.bundle_id AND d.state='revoked' WHERE x.kind=? AND CAST(x.ref_id AS TEXT)=CAST(X'FF' AS TEXT) AND typeof(x.ref_id)='blob'`;
+function writeCitingReplies(tx: DatabaseSync, R: number, kind: "record" | "source", id: string, version: number, now: number, reason: string): void {
+  const done = new Set<string>();
+  const cite = (b: string) => {
+    if (done.has(b)) return;
+    done.add(b);
+    const start = receiptStart(tx, b);
+    if (!start) return;
+    if (start.session) writeSession(tx, R, start.session.threadId, start.session.driverInstance, start.session.nativeSession);
+    writeLine(tx, R, start.threadId, start.firstLsn, reason);
+    writeCopies(tx, R, start.threadId, start.firstLsn, writeRange(tx, R, start.threadId, start.firstLsn, now, reason), reason);
+  };
+  // v16 (MAIN-RULING :33312 OPTION A): a receipt keeps its refs rows when it turns 'revoked' (memory switched off, a roster or settings change, an
+  // identity rewrite), whether its flip is still queued or drained, so once the index is ready every citing receipt, live or revoked, is found by
+  // the index: a live one by the version it names (a version > 0 names that version only), a revoked one at any version, and a revoked one
+  // whose list holds an entry that is not an object or has no text id (its MALFORMED_REF row) counts as citing it: withholds more, never less.
+  if (revocationIndexReady(tx)) {
+    // (the state is read only for a row the version would skip: a revoked receipt cites at any version; a source Forget never reads it)
+    for (const row of st(tx, CITING_REFS_SQL).all(kind, id)) {
+      if (version > 0 && Number(row.v) !== version && st(tx, "SELECT state FROM memory_disclosures WHERE bundle_id=?").get(row.b)?.state !== "revoked") continue;
+      cite(String(row.b));
+    }
+    for (const row of st(tx, CITING_MALFORMED_SQL).all(kind)) cite(String(row.b));
+    return;
+  }
+  // not ready (the background rebuild after the v16 upgrade, revocation-index.ts): the live receipts from the index as v15 kept it, and every
+  // revoked receipt from its own cited lists (any version; an entry with no string id counts as citing it), one SQL pass.
+  for (const row of st(tx, "SELECT x.bundle_id AS b,x.ref_version AS v FROM memory_disclosure_refs x WHERE x.kind=? AND CAST(x.ref_id AS TEXT)=?").all(kind, id)) {
+    if (version > 0 && Number(row.v) !== version) continue;
+    cite(String(row.b));
+  }
+  const list = kind === "record" ? "record_versions" : "source_versions";
+  for (const row of st(tx, `SELECT bundle_id AS b FROM memory_disclosures WHERE state='revoked' AND (json_valid(${list})=0 OR EXISTS(SELECT 1 FROM json_each(${list}) j WHERE CASE WHEN j.type!='object' THEN 1 WHEN json_type(j.value,'$.id') IS NOT 'text' THEN 1 ELSE json_extract(j.value,'$.id')=? END))`).all(id)) cite(String(row.b));
+}
 export function commitRevoke(tx: DatabaseSync, root: RevokeRoot, options: RevokeOptions = {}): number {
+  return withWriteSlot(tx, () => commitRevokeIn(tx, root, options));
+}
+function commitRevokeIn(tx: DatabaseSync, root: RevokeRoot, options: RevokeOptions): number {
   if (!hasWritetime(tx)) return 0;
   // the commit's own lsn: the cap of its ranges and of the walk's session stage is this slot, so a prompt built after the commit (head =
   // currentLsn - 1) is at or above it even when no line was written in between (a routine, a room member's turn, a late redispatch). A
@@ -194,6 +287,7 @@ export function commitRevoke(tx: DatabaseSync, root: RevokeRoot, options: Revoke
   // range's cap is that slot, not the bulk's open slot (a session begun on the root's line after the bulk opened held it; the walk keeps the
   // root's cap, revoke-marker.ts rangeNode).
   const now = root.kind === "policy" || root.kind === "epoch" ? currentLsn(tx) : takeCommitLsn(tx);
+  if (root.kind !== "policy" && root.kind !== "epoch") seedWriteSlot(tx, now); // WARM C-R1: the commit's seeds carry its own slot
   const until = root.kind === "line" && options.until !== undefined && Number.isSafeInteger(options.until) ? Math.min(options.until, now) : undefined;
   const bulk = options.into !== undefined && options.into > 0 ? options.into : undefined;
   const R = bulk ?? Number(st(tx, "SELECT coalesce(max(revoke_id),0)+1 AS r FROM memory_revoke_jobs").get()!.r);
@@ -202,12 +296,14 @@ export function commitRevoke(tx: DatabaseSync, root: RevokeRoot, options: Revoke
     setMeta(tx, root.kind === "policy" ? "policy_bump_lsn" : "epoch_bump_lsn", now);
     if (bulk) { bumpDenyGeneration(tx); return R; }
     st(tx, "INSERT INTO memory_revoke_jobs(revoke_id,kind,root,root_lsn,started_lsn,phase,cursor,state) VALUES(?,?,?,?,?,'done','','done')").run(R, root.kind, compactRoot(root), now, now);
+    noteRevokeJobRowsGoing(tx, "j.state IN ('done','undone') AND j.revoke_id<?", R);
     st(tx, "DELETE FROM memory_revoke_jobs WHERE state IN ('done','undone') AND revoke_id<?").run(R);
     bumpDenyGeneration(tx);
     return R;
   }
   if (!bulk) {
-    st(tx, "INSERT INTO memory_revoke_jobs(revoke_id,kind,root,root_lsn,started_lsn,phase,cursor,state) VALUES(?,?,?,?,?,'flow','','active')").run(R, root.kind, compactRoot(root, until), now, now);
+    // DESIGN-REVOKE-SIMPLE-1026: a single root writes its direct rows below and nothing is owed after the request (no walk, no pending)
+    st(tx, "INSERT INTO memory_revoke_jobs(revoke_id,kind,root,root_lsn,started_lsn,phase,cursor,state) VALUES(?,?,?,?,?,'done','','done')").run(R, root.kind, compactRoot(root, until), now, now);
     // a receipt whose state turned 'revoked': every mark of this revoke binds audience readers only (deny-read.ts AUDIENCE_ONLY)
     if (root.kind === "receipt" && root.cause === "receipt-revoked") st(tx, "INSERT OR IGNORE INTO memory_revoke_audience(revoke_id) VALUES(?)").run(R);
   } else if ((root.kind === "receipt" && root.cause === "receipt-revoked") !== Boolean(st(tx, "SELECT 1 AS x FROM memory_revoke_audience WHERE revoke_id=?").get(R))) {
@@ -215,28 +311,21 @@ export function commitRevoke(tx: DatabaseSync, root: RevokeRoot, options: Revoke
   }
   const reason = root.cause;
   let rootLsn = now, scopeSince = now;
-  const seeds: Array<[string, number | null]> = []; // flow seeds; null since = the root lsn
-  let certified = true; // READER-PRIVACY-104 R2: false once a forget's supporting-source read hit its cap
   switch (root.kind) {
     case "line": {
       for (const messageId of root.messageIds) {
         const line = lineOf(tx, root.threadId, messageId);
         if (line) {
           writeLine(tx, R, root.threadId, Number(line.lsn), reason);
-          writeRange(tx, R, root.threadId, Number(line.lsn), until ?? now, until === undefined ? reason : `${reason}${BOUNDED_RANGE}`);
-          enqueueNode(tx, R, { kind: "line", threadId: root.threadId, lsn: Number(line.lsn) });
+          writeCopies(tx, R, root.threadId, Number(line.lsn), writeRange(tx, R, root.threadId, Number(line.lsn), until ?? now, until === undefined ? reason : `${reason}${BOUNDED_RANGE}`), reason);
           rootLsn = Math.min(rootLsn, Number(line.lsn));
         } else {
           // a line with no lineage row yet (written before the upgrade reached it): its position is unknown, so the whole thread is
           // denied up to now (fail closed; the U2 seed and the ranges written here withhold more, never less)
-          writeRange(tx, R, root.threadId, FIRST_LSN, until ?? now, `${reason}-unplaced`);
-          enqueueNode(tx, R, { kind: "range", threadId: root.threadId, fromLsn: FIRST_LSN });
+          writeCopies(tx, R, root.threadId, FIRST_LSN, writeRange(tx, R, root.threadId, FIRST_LSN, until ?? now, `${reason}-unplaced`), reason);
           rootLsn = FIRST_LSN;
         }
-        const source = st(tx, "SELECT scope_id FROM memory_sources WHERE thread_id=? AND message_id=? LIMIT 1").get(root.threadId, messageId)?.scope_id;
-        if (typeof source === "string") seeds.push([scopeFlowNode(source), null]);
       }
-      seeds.push([root.threadId, null]);
       scopeSince = rootLsn;
       break;
     }
@@ -244,26 +333,20 @@ export function commitRevoke(tx: DatabaseSync, root: RevokeRoot, options: Revoke
       // a deleted conversation is denied as a direct fact whatever was captured from it (revbound r3 A1/F2)
       if (hasDenyTable(tx)) st(tx, "INSERT OR IGNORE INTO memory_deny(kind,id,epoch,created_at) VALUES('thread',?,?,?)").run(root.threadId, epochNow(tx), Date.now());
       rootLsn = firstLsn(tx, root.threadId, now);
-      writeRange(tx, R, root.threadId, FIRST_LSN, now, reason);
+      writeCopies(tx, R, root.threadId, FIRST_LSN, writeRange(tx, R, root.threadId, FIRST_LSN, now, reason), reason);
       // the deletion's durable receipt (DELETION-DRAIN-V2 2.5, capture.ts captureThreadDeletion): a line row at FIRST_LSN, a position no line
       // has, so no reader matches it (deny-read.ts reads the lines' own lsns, the backfill skips a row with no line, a carried range of the
       // thread is denied by the range row above either way); tidy and pruning keep marks, coalescing merges range rows only, and a restore
       // merges deny rows only, so it exists exactly when this revoke committed
       writeLine(tx, R, root.threadId, FIRST_LSN, reason);
-      enqueueNode(tx, R, { kind: "range", threadId: root.threadId, fromLsn: FIRST_LSN });
-      seeds.push([root.threadId, null]);
       scopeSince = rootLsn;
       break;
     }
     case "bot": {
       // Scope roots and their dependency closure carry this deletion; global policy watermarks belong to global changes.
-      const scopes = st(tx, "SELECT id FROM memory_scopes WHERE kind='bot' AND (owner_key=? OR substr(owner_key,1,?)=?)").all(root.botId, root.botId.length + 1, `${root.botId}#`).map(row => String(row.id));
       for (const threadId of root.threadIds) {
         writeRange(tx, R, threadId, FIRST_LSN, now, reason);
-        enqueueNode(tx, R, { kind: "range", threadId, fromLsn: FIRST_LSN });
-        seeds.push([threadId, FIRST_LSN]);
       }
-      for (const scopeId of scopes) { enqueueNode(tx, R, { kind: "scope", scopeId }); seeds.push([scopeFlowNode(scopeId), FIRST_LSN]); }
       rootLsn = FIRST_LSN; scopeSince = FIRST_LSN;
       break;
     }
@@ -272,15 +355,10 @@ export function commitRevoke(tx: DatabaseSync, root: RevokeRoot, options: Revoke
       if (BUMPING.has(root.cause)) { setMeta(tx, "epoch_bump_lsn", now); setMeta(tx, "policy_bump_lsn", now); }
       if (ref.kind === "record") {
         if (removing) writeMemory(tx, R, "record", ref.id, ref.version ?? 0);
-        enqueueNode(tx, R, { kind: "record", id: ref.id, version: removing ? ref.version ?? 0 : softVersion(ref.version ?? 0) });
-        const scope = st(tx, "SELECT scope_id FROM memory_records WHERE id=? LIMIT 1").get(ref.id)?.scope_id;
-        if (typeof scope === "string") seeds.push([scopeFlowNode(scope), FIRST_LSN]);
-        // a forgotten record's supporting sources go with it (revoke-marker.ts recordNode stage "ev", then sourceNode: the source, its
-        // capture line and the lines after it, the records citing it, its copies). Flow edges run forward only, so those sources' scopes
-        // and capture threads can sit outside the closure the record's own scope reaches; they are seeded here, with the walker's own
-        // predicate, so the closure the flow gate proves is whole (READER-PRIVACY-104 R1, R2). Over FORGET_SEED_ROWS the job stays
-        // uncertified and its late children are held to its tidy (R3).
-        if (removing && root.cause === "forget" && !st(tx, "SELECT 1 FROM memory_records WHERE id=? AND kind='checkpoint' LIMIT 1").get(ref.id)) certified = seedForgetSupport(tx, ref.id, ref.version, seeds, bulk !== undefined, { revokeId: R, until: now, reason });
+        // a forgotten record's supporting sources go with it: their capture lines and the lines after them take point and range rows in this
+        // commit (seedForgetSupport's `mark`; the flow seeds it still collects are unused since nothing walks, D-1 deletes them)
+        if (removing && root.cause === "forget" && !st(tx, "SELECT 1 FROM memory_records WHERE id=? AND kind='checkpoint' LIMIT 1").get(ref.id)) seedForgetSupport(tx, ref.id, ref.version, [], bulk !== undefined, { revokeId: R, until: now, reason });
+        if (root.cause === "forget") writeCitingReplies(tx, R, "record", ref.id, ref.version ?? 0, now, reason);
         // a forgotten record's supporting material is older than the record: everything resting on it may be (A2)
         rootLsn = removing ? FIRST_LSN : recordCreated(tx, ref.id, ref.version);
         scopeSince = removing ? FIRST_LSN : rootLsn;
@@ -292,13 +370,12 @@ export function commitRevoke(tx: DatabaseSync, root: RevokeRoot, options: Revoke
           const line = lineOf(tx, at.thread_id, at.message_id);
           if (line && removing) {
             writeLine(tx, R, at.thread_id, Number(line.lsn), reason);
-            writeRange(tx, R, at.thread_id, Number(line.lsn), now, reason);
+            // the copies follow the range's kept bound (a U2 line root of the same forget bounded it: a later turn's reply stays shown, so does its copy)
+            writeCopies(tx, R, at.thread_id, Number(line.lsn), writeRange(tx, R, at.thread_id, Number(line.lsn), now, reason), reason);
             rootLsn = Number(line.lsn);
           }
-          seeds.push([at.thread_id, null]);
         }
-        if (typeof at?.scope_id === "string") seeds.push([scopeFlowNode(at.scope_id), FIRST_LSN]);
-        enqueueNode(tx, R, { kind: "source", id: ref.id });
+        if (root.cause === "forget") writeCitingReplies(tx, R, "source", ref.id, 0, now, reason);
         scopeSince = FIRST_LSN;
       } else {
         // a lesson or a PIP claim: its mark is the whole of it (lessons.ts reads it; nothing is derived from one by lineage)
@@ -306,15 +383,13 @@ export function commitRevoke(tx: DatabaseSync, root: RevokeRoot, options: Revoke
         // what read it (a note, a card, a lesson...) rests on it: the replies and objects of its consumers
         // (what read it may be older than this action: nothing marks them until the walk reaches them, so the window opens at the start, and the
         // flow phase narrows it to the threads and scopes that read the object, from the first line that did)
-        if (CONSUMED_REF_KINDS.has(ref.kind)) { enqueueNode(tx, R, { kind: "object", objectKind: ref.kind, id: ref.id }); seeds.push([objectFlowNode(ref), FIRST_LSN]); rootLsn = FIRST_LSN; scopeSince = FIRST_LSN; }
+        if (CONSUMED_REF_KINDS.has(ref.kind)) { rootLsn = FIRST_LSN; scopeSince = FIRST_LSN; }
         else { rootLsn = now; scopeSince = now; }
       }
       break;
     }
     case "scope": {
       if (hasDenyTable(tx)) st(tx, "INSERT OR IGNORE INTO memory_deny(kind,id,epoch,created_at) VALUES('scope',?,?,?)").run(root.scopeId, epochNow(tx), Date.now());
-      enqueueNode(tx, R, { kind: "scope", scopeId: root.scopeId });
-      seeds.push([scopeFlowNode(root.scopeId), FIRST_LSN]);
       rootLsn = FIRST_LSN; scopeSince = FIRST_LSN;
       break;
     }
@@ -322,10 +397,14 @@ export function commitRevoke(tx: DatabaseSync, root: RevokeRoot, options: Revoke
       // the receipt range (receipt-outputs.ts): the window starts exactly at its first output; one with no output has nothing to hold
       const start = receiptStart(tx, root.bundleId);
       rootLsn = start ? start.firstLsn : now;
-      const thread = st(tx, "SELECT thread_id FROM memory_disclosures WHERE bundle_id=?").get(root.bundleId)?.thread_id;
-      if (typeof thread === "string") seeds.push([thread, null]);
-      enqueueNode(tx, R, { kind: "receipt", bundleId: root.bundleId });
-      if (root.cause === "receipt-revoked") holdRevokedReceipt(tx, root.bundleId, start);
+      // RECEIPTS R-1: the commit writes what the walk's receipt, line and range nodes wrote: its session, its first output and the rest
+      // of that chat up to this commit, under this revoke id (its class, audience or content, comes from the id as before)
+      if (start?.session) writeSession(tx, R, start.session.threadId, start.session.driverInstance, start.session.nativeSession);
+      if (start) {
+        writeLine(tx, R, start.threadId, start.firstLsn, reason); const kept = writeRange(tx, R, start.threadId, start.firstLsn, now, reason);
+        if (options.copies) options.copies.set(start.threadId, Math.min(options.copies.get(start.threadId) ?? start.firstLsn, start.firstLsn));
+        else writeCopies(tx, R, start.threadId, start.firstLsn, kept, reason);
+      }
       scopeSince = rootLsn;
       break;
     }
@@ -334,45 +413,21 @@ export function commitRevoke(tx: DatabaseSync, root: RevokeRoot, options: Revoke
       writeSession(tx, R, s.threadId, s.driverInstance, s.nativeSession);
       const first = st(tx, "SELECT first_lsn FROM memory_session_lineage WHERE thread_id=? AND driver_instance=? AND native_session=?").get(s.threadId, s.driverInstance, s.nativeSession)?.first_lsn;
       rootLsn = first === undefined || first === null ? FIRST_LSN : Number(first);
-      seeds.push([s.threadId, null]);
       scopeSince = rootLsn;
       break;
     }
   }
   st(tx, bulk ? "UPDATE memory_revoke_jobs SET root_lsn=min(root_lsn,?) WHERE revoke_id=?" : "UPDATE memory_revoke_jobs SET root_lsn=? WHERE revoke_id=?").run(rootLsn, R);
-  // the window: nothing derived is older than its root, so every generated line from root_lsn on, and every memory object made since
-  // scopeSince, reads "checking" until the marker has written its last mark (or the flow phase proves a narrower set)
-  markPending(tx, R, PENDING_ALL_THREADS, rootLsn);
-  st(tx, "INSERT OR IGNORE INTO memory_deny_pending_scope(scope_id,since_lsn,revoke_id) VALUES(?,?,?)").run(PENDING_ALL_SCOPES, scopeSince, R);
-  for (const [node, since] of seeds) seedFlow(tx, R, node, since ?? rootLsn);
-  // a single job whose closure is whole is certified (READER-PRIVACY-104 R3): a late memory child inherits its `*` window no more, only its
-  // parent's own scope window. A bulk, a job 1.0.3 committed, and an over-cap forget carry no flag and keep today's inheritance.
-  if (!bulk && certified) st(tx, "UPDATE memory_revoke_jobs SET root=json_set(root,'$.seeded',1) WHERE revoke_id=?").run(R);
+  if (bulk) {
+    // UPGRADE 6: an open bulk (a U2 seed, held 'seeding') reads "checking" until activateBulkRevoke ends its window; it is never walked
+    markPending(tx, R, PENDING_ALL_THREADS, rootLsn);
+    st(tx, "INSERT OR IGNORE INTO memory_deny_pending_scope(scope_id,since_lsn,revoke_id) VALUES(?,?,?)").run(PENDING_ALL_SCOPES, scopeSince, R);
+  }
   bumpDenyGeneration(tx);
-  if (bulk) return R; // held 'seeding' until activateBulkRevoke
-  // 1.0.21 cause5: a memory root (a changed record or source: a notebook re-import, a correction) may finish its walk under the inline
-  // floor when the marker's minute is spent, so a walk with nothing to mark leaves no all-threads window behind (revoke-budget.ts)
-  if (options.inline !== false) markInline(tx, R, root.kind === "memory");
-  wakeIfStarted();
   return R;
 }
 /** Most cited records and sources a revoked receipt hangs an edge on; a receipt citing more hangs on the wildcard of each kind. */
 const RECEIPT_HOLD_CAP = 2048;
-/** A receipt turned 'revoked' leaves memory_disclosure_refs (the v8 triggers), so a later forget of something it cites could no longer find
- * it, and a content reader (the owner's direct chat, rooms: a state flip binds audience readers only) would be shown its outputs again. The
- * receipt is held instead as a consumer of each record and source it cites: a carry from that item's interned node (lineage-write.ts
- * carryOnto does the same for objects) to the receipt's first output line, which the marker walks when the item is denied (revoke-marker.ts
- * objectNode: a denied source or record walks its consumers). A receipt citing more than RECEIPT_HOLD_CAP items, one whose lists do not
- * parse, or one whose per-item commit could cost more than a whole minute of the marker's write budget (revoke-budget.ts), hangs on the
- * kind's wildcard (every denial of the kind walks it: withholds more, never less). Astra audit, differential shape "records + hot pool". */
-function holdRevokedReceipt(tx: DatabaseSync, bundleId: string, start: ReturnType<typeof receiptStart>): void {
-  if (!start) return; // it produced nothing
-  const plan = receiptHoldPlan(tx, bundleId, start.threadId);
-  if (!plan) return;
-  const childNo = ensureThreadNo(tx, start.threadId), ref = lineChildRef(start.firstLsn);
-  for (const item of plan) st(tx, "INSERT OR IGNORE INTO memory_lineage_carry(parent_thread_no,to_lsn,from_lsn,child_kind,child_ref,child_thread_no) VALUES(?,?,?,0,?,?)")
-    .run(ensureThreadNo(tx, objectCarryThread(item)), OBJECT_EDGE_LSN, OBJECT_EDGE_LSN, ref, childNo);
-}
 type HoldItem = { kind: "record" | "source"; id: string };
 const HOLD_WILD: readonly HoldItem[] = [{ kind: "record", id: "*" }, { kind: "source", id: "*" }];
 /** The items a revoked receipt hangs a consumer edge on, in order (null: no receipt row). Lists that do not parse, or cite more than
@@ -410,8 +465,8 @@ function itemHoldPlan(tx: DatabaseSync, bundleId: string): HoldItem[] | null {
 }
 /** Most queued flips the import's shown-probe reads (revocation.ts importShownProbe); more, and it cannot tell. */
 const FLIP_CITED_LIMIT = 64;
-/** 1.0.21 mem-f3 c: the records and sources the queued receipt flips cite, from the receipts' own rows (a queued flip has left
- * memory_disclosure_refs and has no consumer edge yet: holdRevokedReceipt writes those when it drains, from these same lists). null: it
+/** 1.0.21 mem-f3 c: the records and sources the queued receipt flips cite, from the receipts' own rows (a queued flip's receipt is
+ * already revoked: v16 keeps its memory_disclosure_refs rows, but the live readers skip it, and it has no consumer edge until it drains). null: it
  * cannot tell, so the caller counts everything as shown: more than FLIP_CITED_LIMIT flips, a flip with no receipt row, lists that do not
  * parse, an entry with no string id, or more than RECEIPT_HOLD_CAP items (itemHoldPlan answers the wildcard pair for each of those). */
 export function queuedFlipCites(db: DatabaseSync): { records: Set<string>; sources: Set<string> } | null {
@@ -425,88 +480,9 @@ export function queuedFlipCites(db: DatabaseSync): { records: Set<string>; sourc
   }
   return { records, sources };
 }
-/** The marker inline, in the committing transaction (1.0.3 revoke storm, M3): the owner's own revoke only, under the marker's write budget
- * and within INLINE_REVOCATION.ms from here. It never walks another revoke (the runner carries that backlog). While receipt flips wait it
- * commits those first, inside the same budget and deadline (1.0.21 mem-f3 c, revoke-marker.ts MarkerSliceOptions.headFlips), and walks its
- * own revoke only once none is left; what it leaves is the runner's. */
-function markInline(tx: DatabaseSync, revokeId: number, floor = false): void {
-  if (!(INLINE_REVOCATION.ms > 0)) return;
-  const deadline = performance.now() + INLINE_REVOCATION.ms;
-  while (performance.now() < deadline && markerWorkPending(tx)) {
-    const moved = budgetedMarkerSlice(tx, INLINE_REVOCATION.rows, Math.max(0, deadline - performance.now()), null, { only: revokeId, floor });
-    if (!moved || moved === "budget") break;
-  }
-}
 /** Tests only (the oracle of the differential witnesses, as REVOKE_COVER): `inline` false leaves a fresh inherit job queued for the runner,
  * as before 1.0.21; `share` false gives every child its own job. */
 export const INHERIT_CLOSE = { inline: true, share: true };
-/** Rows an inline inherit close may change before it stops; the marker may run one step (MARKER_STEP_RESERVE) past it: 576 in all. */
-const INHERIT_CLOSE_CHANGES = 64;
-/** MEMORY V2 V3: an inherit job this write created is walked at once, in the writer's transaction, by the marker itself (markerSlice with
- * `only`: the same steps the runner would run later, mark, hold, tidy, and the same tidy that removes its pending rows; no other close).
- * Bounded by INLINE_REVOCATION (rows read, ms) and 576 changed rows, whatever the minute's ledger holds; what it changed is charged to
- * the ledger. A walk that does not fit, a queued receipt flip (no revoke advances before it: the runner drains it) or a step that throws
- * leaves the job queued with its window open, exactly as before; a throw is rolled back to the rows the writer wrote. */
-function closeInherit(tx: DatabaseSync, revokeId: number): boolean {
-  if (!INHERIT_CLOSE.inline || !(INLINE_REVOCATION.ms > 0)) return false;
-  const deadline = performance.now() + INLINE_REVOCATION.ms, start = totalChanges(tx);
-  tx.exec("SAVEPOINT memory_inherit_close");
-  try {
-    for (;;) {
-      const left = INHERIT_CLOSE_CHANGES - (totalChanges(tx) - start);
-      if (left <= 0 || performance.now() >= deadline) break;
-      if (markerSlice(tx, INLINE_REVOCATION.rows, Math.max(0, deadline - performance.now()), null, left, { only: revokeId }) !== true) break;
-    }
-    tx.exec("RELEASE memory_inherit_close");
-  } catch (error) {
-    // Only a marker step that failed inside the savepoint is absorbed (the job stays queued, window open). An error that ended the
-    // writer's WHOLE transaction (disk full, I/O, out of memory, interrupt: SQLite rolls everything back itself) took the child's own
-    // rows, mark and hold with it: it is the writer's to see, as it was when no walk ran here. Swallowing it would let the writer's
-    // next statements commit one by one with no hold behind them.
-    if ((tx as { isTransaction?: boolean }).isTransaction !== true) throw error;
-    try { tx.exec("ROLLBACK TO memory_inherit_close"); tx.exec("RELEASE memory_inherit_close"); } catch { throw error; }
-  } finally { chargeRevokeRows(tx, Math.max(0, totalChanges(tx) - start)); }
-  const state = st(tx, "SELECT state FROM memory_revoke_jobs WHERE revoke_id=?").get(revokeId)?.state;
-  return state === undefined || state === "done";
-}
-/** MEMORY V2 V3b: the inherit job each coalesced parent (revoke -1 or the audience row, per thread) got in the OPEN transaction. An entry
- * is used only while the WAL index header is the one read when the job was made: any commit, by this or another connection, moves it, so
- * a matching job row was written by the transaction still open and nothing is folded across transactions (N-8). No WAL, no header: no
- * entry, one job per child as before. */
-type SharedJob = { job: number; started: number; frames: number; salt: string };
-let sharedJobs = new WeakMap<DatabaseSync, Map<string, SharedJob>>();
-/** The entries also end with the synchronous run that made them: no turn begins (lineage-write.ts openTurnLineage) between two children
- * unless the writer itself begins it, so the first child's cap stands for the caps the later children would have taken. */
-let sharedRun = false;
-const sameRun = (): void => { if (sharedRun) return; sharedRun = true; queueMicrotask(() => { sharedRun = false; sharedJobs = new WeakMap(); }); };
-const shareKey = (child: InheritChild, R: number, ranges: readonly CarryRange[]): string | null => {
-  const thread = child.kind === "line" || child.kind === "turn" ? child.threadId : child.kind === "session" ? child.session.threadId : ranges.length === 1 ? ranges[0]!.threadId : null;
-  return thread === null ? null : `${R}\u0000${thread}`;
-};
-function sharedJob(tx: DatabaseSync, key: string | null, audience: boolean): number | undefined {
-  if (key === null || !INHERIT_CLOSE.share || (tx as { isTransaction?: boolean }).isTransaction !== true) return undefined;
-  const entry = sharedJobs.get(tx)?.get(key);
-  if (!entry) return undefined;
-  const now = walIndexMark(tx);
-  if (!now || now.mxFrame !== entry.frames || now.salt !== entry.salt) { sharedJobs.get(tx)!.delete(key); return undefined; }
-  const row = st(tx, "SELECT kind,state,started_lsn FROM memory_revoke_jobs WHERE revoke_id=?").get(entry.job);
-  if (!row || row.kind !== "inherit" || Number(row.started_lsn) !== entry.started || (row.state !== "active" && row.state !== "done")) { sharedJobs.get(tx)!.delete(key); return undefined; }
-  // A ROLLBACK moves neither the log header nor this map, and a job id is taken again after one (max+1): the row under the entry's id may
-  // then be another parent's job from the next transaction of the same run. Its marks bind the readers its audience row says, so a job is
-  // shared only when that row is what this parent's own job would have (content readers skip an audience-only revoke: never weaker).
-  if (Boolean(st(tx, "SELECT 1 AS x FROM memory_revoke_audience WHERE revoke_id=?").get(entry.job)) !== audience) { sharedJobs.get(tx)!.delete(key); return undefined; }
-  return entry.job;
-}
-function shareJob(tx: DatabaseSync, key: string | null, job: number, started: number): void {
-  if (key === null || !INHERIT_CLOSE.share || (tx as { isTransaction?: boolean }).isTransaction !== true) return;
-  const now = walIndexMark(tx);
-  if (!now) return;
-  sameRun();
-  let map = sharedJobs.get(tx);
-  if (!map) sharedJobs.set(tx, map = new Map());
-  if (map.size >= 64) map.clear();
-  map.set(key, { job, started, frames: now.mxFrame, salt: now.salt });
-}
 
 /** Undo (unhide, restore): the revoke stops and every mark, pending row and queue row with its id goes, through the `_revoke` indexes, as
  * a job of the same cost. A coalesced range (revoke -1) is not undone: it withholds more, never less. */
@@ -531,7 +507,10 @@ export interface CarryRange { readonly threadId: string; readonly from: number; 
 export type InheritChild =
   /** fromNow: refs added to a line already written (lineage-write.ts lineageRow): the hold and the walk start at a slot taken now, the mark
    * is the line's own. */
-  | { readonly kind: "line"; readonly threadId: string; readonly lsn: number; readonly fromNow?: boolean }
+  | { readonly kind: "line"; readonly threadId: string; readonly lsn: number; readonly fromNow?: boolean;
+    /** existing: refs attached in place to a line already written, without quotedNow (WARM C-R7 Writer 3): its hold rests at the line's
+     * OLD lsn and is a LATE-ATTACH row (written_lsn = origin_lsn = the inherit slot W, late_attach = 1). */
+    readonly existing?: boolean }
   /** holdFrom: the generated line whose write carried the turn (its own lsn, above the turn's head); unset for a row patched in place, whose
    * hold takes the inherit slot. line: that output line in either case (DELETION-DRAIN-V2 2.3: it takes its deny row at its write). */
   | { readonly kind: "turn"; readonly threadId: string; readonly lsn: number; readonly holdFrom?: number; readonly line?: number }
@@ -581,8 +560,11 @@ function rangeRevokes(tx: DatabaseSync, range: CarryRange, out: Found): void {
     if (run.whole) return { rows: run.rows.filter(line => line.lsn >= lo), whole: true };
     return lo <= run.rows[0]!.lsn ? run : read(lo);
   };
+  // DESIGN-S2REST-1026 FWD: a chat's content rows are no longer merged at 64, so it can hold more rows than one read takes. Past 256 every
+  // row read counts as denying (fail closed, as the line reader's RANGE_READ_LIMIT does): an unread row may be the one that denies the run.
+  const head = unknown || no === null ? [] : st(tx, "SELECT revoke_id,from_lsn,until_turn_lsn FROM memory_deny_range WHERE thread_id=? AND from_lsn<? LIMIT 257").all(T, to);
   const ranged = (unknown || no === null ? st(tx, "SELECT revoke_id FROM memory_deny_range WHERE thread_id=? LIMIT 256").all(T)
-    : st(tx, "SELECT revoke_id,from_lsn,until_turn_lsn FROM memory_deny_range WHERE thread_id=? AND from_lsn<? LIMIT 256").all(T, to).filter(denial => {
+    : head.length > 256 ? head : head.filter(denial => {
       // Bound examined lineage rows BEFORE residual position/turn predicates.
       // An outer denial-row LIMIT does not bound a correlated EXISTS scan.
       const start = Number(denial.from_lsn), until = Number(denial.until_turn_lsn);
@@ -722,14 +704,6 @@ function childNode(child: InheritChild): FrontierNode | null {
     case "record": return child.ref.kind === "record" ? { kind: "record", id: child.ref.id, version: child.ref.version ?? 0 } : child.ref.kind === "source" ? { kind: "source", id: child.ref.id } : null;
   }
 }
-/** The pending node that holds the child while a revoke it rests on is in flight (a scopeless object reads "checking" under any pending row). */
-function childPending(child: InheritChild): [string, number] | null {
-  switch (child.kind) {
-    case "line": case "turn": return [child.threadId, child.lsn];
-    case "session": return [child.session.threadId, child.lsn];
-    case "record": return child.ref.scopeId ? [scopeFlowNode(child.ref.scopeId), child.lsn] : null;
-  }
-}
 /** The child's mark under revoke R and its node in R's frontier (the writers' inherit, and the late rescan). */
 function markChild(tx: DatabaseSync, R: number, child: InheritChild, node: FrontierNode | null): void {
   if (child.kind === "turn") { const line = child.line ?? child.holdFrom; if (line !== undefined) writeLine(tx, R, child.threadId, line, "inherit"); }
@@ -741,33 +715,22 @@ function markChild(tx: DatabaseSync, R: number, child: InheritChild, node: Front
   }
 }
 interface LateNote { c: InheritChild; f?: number; r: readonly LineageRef[]; g: readonly CarryRange[]; e: boolean }
-/** D3: what a late child's lookup needs, ONE row per write however many revokes hold the child (LATE_REVOKE,
- * `late:<head lsn>:<count>:<hash>:<json>`, in write order). q1023-leftout (real copy fe46050e8c, 4474 revokes in flight): a row of its own under every revoke that held the child
- * was one b-tree leaf per revoke in the writer's transaction, 5-23 MiB for each appended line and the same again for the log copy
- * (78-110 MiB written in a turn minute). Each job reads this one list at its hold step instead (rescanLateChildren, its own cursor). */
-function lateNote(tx: DatabaseSync, child: InheritChild, from: number | undefined, refs: readonly LineageRef[], ranges: readonly CarryRange[], edge: boolean): void {
-  const note: LateNote = { c: child, ...(from !== undefined ? { f: from } : {}), r: refs, g: ranges, e: edge };
-  const text = JSON.stringify(note);
-  const hash = createHash("sha256").update(text).digest("hex").slice(0, 32);
-  // write order, never backwards (a job's cursor is a key): the store's lsn head now (a patched line's own lsn is older than notes already
-  // read), then a count under that head; the head outlives the notes, so a key is never reused after they are removed
-  const head = `${LATE_PREFIX}${String(Math.max(0, Number(st(tx, "SELECT next FROM memory_lsn WHERE id=1").get()?.next ?? 0))).padStart(16, "0")}:`;
-  const last = st(tx, "SELECT thread_id FROM memory_revoke_reached WHERE revoke_id=? AND thread_id>=? AND thread_id<? ORDER BY thread_id DESC LIMIT 1").get(LATE_REVOKE, head, `${head.slice(0, -1)};`)?.thread_id;
-  const seq = typeof last === "string" ? Number(last.slice(head.length, head.length + 8)) + 1 : 1;
-  st(tx, "INSERT INTO memory_revoke_reached(revoke_id,thread_id,from_lsn) VALUES(?,?,?)").run(LATE_REVOKE, `${head}${String(seq).padStart(8, "0")}:${hash}:${text}`, child.lsn);
-}
 /** Whether another revoke is still in flight (its walk may yet deny a noted child's parent, so the notes stay for it). */
 const otherRevokeInFlight = (tx: DatabaseSync, R: number): boolean => Boolean(st(tx, "SELECT 1 AS x FROM memory_revoke_jobs WHERE state IN ('active','seeding') AND revoke_id<>? LIMIT 1").get(R));
 /** D3 late-child rescan, run by the background job at its hold step with every mark of its walk written (revoke-marker.ts advance): up to
  * `limit` noted children past the job's cursor `after` are looked up again exactly as their writer looked (rangeRevokes, refRevokes). One
  * whose parent R now denies takes its mark and enters R's frontier; the others were rightly shown under R. The notes are shared by every
  * revoke in flight, so a read removes nothing: the job keeps its place (`after`, the last note read) in its cursor. Returns the rows spent. */
-function rescanLateChildren(tx: DatabaseSync, R: number, limit: number, after: string): { spent: number; after: string } {
+function rescanLateChildren(tx: DatabaseSync, R: number, limit: number, after: string, stop?: () => boolean): { spent: number; after: string } {
   const rows = st(tx, "SELECT thread_id FROM memory_revoke_reached WHERE revoke_id=? AND thread_id>? AND thread_id>=? AND thread_id<? ORDER BY thread_id LIMIT ?").all(LATE_REVOKE, after, LATE_PREFIX, "late;", Math.max(1, limit));
   // the last revoke in flight removes each note as it reads it (nobody else will), and its place starts over below
   const alone = !otherRevokeInFlight(tx, R);
-  let spent = rows.length, wrote = false;
+  let spent = 0, read = 0, wrote = false;
   for (const row of rows) {
+    // q1026-revokestorm M06 F1: a note's lookups are many small reads, and a page of them ran 12-56 ms past the slice's deadline on the owner's
+    // copy (seat r26 ev/f1-gaps.txt): the step ends at the deadline after its first note, its place kept in `after` (slice size, never a pace)
+    if (read > 0 && stop?.()) break;
+    read++; spent++;
     const key = String(row.thread_id), body = /^late:(?:\d{16}:\d{8}:)?[0-9a-f]{32}:([\s\S]*)$/.exec(key)?.[1];
     // a note that cannot be read cannot be judged: the job stays (never skipped silently, as an unreadable frontier node is not)
     if (body === undefined) throw new Error("MEMORY_REVOKE_LATE_NOTE_MISSING");
@@ -790,7 +753,8 @@ function rescanLateChildren(tx: DatabaseSync, R: number, limit: number, after: s
     after = key;
   }
   if (alone) {
-    // every note past its place is read: what is left lies at or before it (read by this revoke while others were in flight) and goes, a
+    // a short page (every note past its place read, or the step ended at the deadline): what lies at or before its place was read (now, or by
+    // this revoke while others were in flight) and goes, a
     // page a step. Its place then starts over: a note written after a removal may take a removed note's key again (the count under an lsn
     // head restarts), and a place kept past that key would remove it unread (Opus self-review of cbd526caf8). A note is never removed
     // while another revoke is in flight, so no other job's place is ever ahead of a later write.
@@ -805,110 +769,20 @@ setLateRescan(rescanLateChildren);
  * child enters that revoke's frontier (a finished revoke is reopened); when it is denied or pending, the child is held pending, so it reads
  * "checking" until the revoke's last mark. A parent under a coalesced range (revoke -1, no job) makes the child the root of a new revoke.
  * O(ranges + refs), flat in history. */
-export function inheritMarks(tx: DatabaseSync, child: InheritChild, refs: readonly LineageRef[], ranges: readonly CarryRange[] = [], edge = false): void {
+/** `reapplied` (WARM C-R3 SLOT IDEMPOTENCE, from carryOnto): every edge of this write was already present, so it is not newly recorded
+ * exposure: covering rows keep their slots and a Writer 3 hold is not re-raised as late. Marks and reopen run as before. */
+export function inheritMarks(tx: DatabaseSync, child: InheritChild, refs: readonly LineageRef[], ranges: readonly CarryRange[] = [], edge = false, reapplied = false): void {
+  withWriteSlot(tx, () => withReapplied(tx, reapplied, () => inheritMarksIn(tx, child, refs, ranges, edge, reapplied)));
+}
+function inheritMarksIn(tx: DatabaseSync, _child: InheritChild, refs: readonly LineageRef[], ranges: readonly CarryRange[], edge: boolean, _reapplied: boolean): void {
   if ((!refs.length && !ranges.length) || !hasWritetime(tx)) return;
+  // DESIGN-REVOKE-SIMPLE-1026 (INHERITANCE AT WRITE): a child written under a parent a revoke denies writes no mark, job or pending row.
+  // The child reads withheld through the parent at read (the deny rule); a prompt prepared before this write must still fail its send
+  // fence, and the fence looks only at the generation, so a denied parent moves it once.
   const found: Found = new Map();
   for (const range of ranges) rangeRevokes(tx, range, found);
   for (const ref of refs) refRevokes(tx, ref, found, edge);
-  // a late child of any parent (a memory object through refs, a stored line through ranges) under an active single forget this build did
-  // not certify and whose gate has passed (READER-PRIVACY-104 R3 c): its `*` windows are gone and its closure may miss the backward stage
-  // (a 1.0.3 commit in flight across the upgrade, one already past its gate, one made after a downgrade, an over-cap forget), so the
-  // child is held under it as a pending job until that job's tidy, the hold its `*` gave it before the gate. Active jobs only.
-  if (edge) addRows(found, st(tx, "SELECT revoke_id FROM memory_revoke_jobs WHERE state='active' AND kind='memory' AND phase IN ('mark','hold') AND json_extract(root,'$.cause')='forget' AND json_extract(root,'$.ref.kind')='record' AND json_extract(root,'$.seeded') IS NOT 1").all() as Array<Record<string, unknown>>, false);
-  if (!found.size) return;
-  // a revoke folded into a fold bulk is that bulk now (1.0.3 REVOKE-FOLD-DESIGN F1.6): every found id is resolved, one seek each, and the
-  // map merged by destination (denied = OR), so a child under marks of several folded ids is enqueued and held once
-  const byDest: Found = new Map();
-  for (const [R, denied] of found) { const to = R > 0 ? resolveRevoke(tx, R) : R; byDest.set(to, denied || (byDest.get(to) ?? false)); }
-  // a fresh inherit job's started_lsn (the cap of its walk) is a slot of its own, taken here after the child's lsn: a prompt built after
-  // this write has a head at or above it, so it is not taken for one that held the child (the same-head shape commitRevoke closes)
-  let started: number | undefined;
-  const startedLsn = () => started ??= takeCommitLsn(tx);
-  // a line given refs after it was written: its hold and walk start at the inherit slot (a prompt built before this write held none of
-  // them), so a routine card or notice patched now never holds an earlier prompt's prefix (1.0.3 lifecycle card)
-  const from = child.kind === "line" && child.fromNow ? startedLsn() : undefined;
-  const node: FrontierNode | null = from !== undefined && child.kind === "line" ? { kind: "line", threadId: child.threadId, lsn: child.lsn, from } : childNode(child);
-  const pendingAt = childPending(child);
-  // a session or turn child is written at the head its prompt was built on (writeSessionLineage at session.started, a turn's carry at its
-  // turn lsn): held there, the hold sat at the prompt's own head and the send fence refused the turn's own prompt (the late-handback engines,
-  // 1.0.2 Keep all P0). Its hold takes the inherit slot instead, above every prompt already built: those read it shown (they could not hold
-  // what was carried after them) and any prompt built later reads it checking. The walk still starts at the child (node), so nothing the
-  // child holds is left unmarked. A turn carried by a newly written line holds from that line (above the head, and the line itself is held);
-  // a line keeps its own lsn (fresh at write) unless it was patched (fromNow).
-  const fresh = child.kind === "session" ? startedLsn() : child.kind === "turn" ? (child.holdFrom !== undefined && child.holdFrom > child.lsn ? child.holdFrom : startedLsn()) : from;
-  const hold: [string, number] | null = fresh !== undefined && pendingAt ? [pendingAt[0], fresh] : pendingAt;
-  // the carried line itself takes its deny row at its write (DELETION-DRAIN-V2 2.3, the proven hole): a turn's output written after the
-  // denying job's cap, or a line child, was enqueued with no row and read "shown" once the job's walk skipped the node (its thread entered
-  // lower) or capped the turn's range below the output. The row denies exactly the line (nothing positional, so a member's turn begun
-  // between the turn's head and this output is untouched) and reads withheld from here on, whichever marker pops the node and however the
-  // job row ends (active, done, pruned). The node and the hold are enqueued as before.
-  // MEMAUDIT F4: deny_generation moves only when this write changed what a reader can see (a mark, a frontier node, a job row, a new or
-  // earlier hold). A carry that found windows and wrote nothing (the child already held, the window's job finished or being undone)
-  // used to bump it all the same, which sent every other turn's send fence off its unchanged path to look the same facts up again.
-  let wrote = false;
-  // V3: the inherit jobs this write made (closed inline below); queued: something is left for the runner
-  const made: number[] = [];
-  let queued = false;
-  const mark = (R: number) => { wrote = true; markChild(tx, R, child, node); };
-  // D3: the child is noted once (lateNote, one row) when an in-flight revoke only holds a parent of it so far
-  let late = false;
-  for (const [R, denied] of byDest) {
-    // a late edge's child (inheritEdge) under a revoke that has finished (its job row gone or done, or the coalesced audience row) takes the
-    // mark at its write and nothing else: a just-written child has no consumers, so there is nothing to walk and nothing to hold. Reopening
-    // the revoke, or opening a fresh inherit job with a new walk cap, re-walked the whole store from every memory-idle consolidation
-    // (1.0.3 drain reopen)
-    if (edge && denied && child.kind === "record" && R !== -1) {
-      const job = R === AUDIENCE_COALESCED ? undefined : st(tx, "SELECT state FROM memory_revoke_jobs WHERE revoke_id=?").get(R);
-      if (R === AUDIENCE_COALESCED || !job || job.state === "done") {
-        // (F4: a mark already there changes nothing a reader sees, so the generation stays)
-        const before = totalChanges(tx);
-        writeMemory(tx, R, child.ref.kind, child.ref.id, child.ref.version ?? 0);
-        if (totalChanges(tx) > before) wrote = true;
-        continue;
-      }
-    }
-    if (R === -1 || R === AUDIENCE_COALESCED) {
-      // V3b: a child written in the transaction that already made this parent's inherit job joins it (its node, its mark and its hold
-      // under that job, at that job's cap); a job closed inline meanwhile is reopened, as a finished revoke is below
-      const key = shareKey(child, R, ranges);
-      let fresh = sharedJob(tx, key, R === AUDIENCE_COALESCED);
-      if (fresh !== undefined) st(tx, "UPDATE memory_revoke_jobs SET phase='mark',cursor='',state='active' WHERE revoke_id=? AND (state='done' OR phase IN ('hold','tidy'))").run(fresh);
-      else {
-        fresh = Number(st(tx, "SELECT coalesce(max(revoke_id),0)+1 AS r FROM memory_revoke_jobs").get()!.r);
-        st(tx, "INSERT INTO memory_revoke_jobs(revoke_id,kind,root,root_lsn,started_lsn,phase,cursor,state) VALUES(?,'inherit',?,?,?,'mark','','active')").run(fresh, JSON.stringify({ kind: "inherit", cause: "inherit" }), child.lsn, startedLsn());
-        if (R === AUDIENCE_COALESCED) st(tx, "INSERT OR IGNORE INTO memory_revoke_audience(revoke_id) VALUES(?)").run(fresh);
-        shareJob(tx, key, fresh, startedLsn());
-      }
-      mark(fresh);
-      if (hold) markPending(tx, fresh, hold[0], hold[1]);
-      made.push(fresh);
-      continue; // (a job row and its mark: written)
-    }
-    const job = st(tx, "SELECT state,phase,kind FROM memory_revoke_jobs WHERE revoke_id=?").get(R);
-    if (job && (job.state === "undoing" || job.state === "undone")) continue;
-    if (denied) {
-      if (!job) { st(tx, "INSERT INTO memory_revoke_jobs(revoke_id,kind,root,root_lsn,started_lsn,phase,cursor,state) VALUES(?,'inherit',?,?,?,'mark','','active')").run(R, JSON.stringify({ kind: "inherit", cause: "inherit" }), child.lsn, startedLsn()); made.push(R); }
-      else if (job.state === "done" || job.phase === "hold" || job.phase === "tidy") {
-        st(tx, "UPDATE memory_revoke_jobs SET phase='mark',cursor='',state='active' WHERE revoke_id=?").run(R);
-        // V3: a finished inherit job reopened for this child holds this write's rows only (its frontier, visits and windows went at its
-        // tidy), as one made here does: it closes here too. A job of any other kind, or one still queued, stays the runner's.
-        if (job.state === "done" && job.kind === "inherit") made.push(R);
-      }
-      mark(R);
-    } else if (!job || job.state === "done") continue; // pending rows of a finished revoke are already gone: nothing holds the parent
-    // D3: the parent is only held so far (its mark, if the walk finds one, is not written yet): the job looks this child up again at its hold
-    // step, once its marks are in (a job at its hold or tidy with an empty frontier has written them all: nothing to note)
-    else if ((job.state === "active" || job.state === "seeding") && job.phase !== "tidy" && R > 0) {
-      if (!late) { lateNote(tx, child, from, refs, ranges, edge); late = true; }
-    }
-    if (hold && markPending(tx, R, hold[0], hold[1])) wrote = true;
-    if (!made.includes(R)) queued = true;
-  }
-  if (!wrote) return;
-  bumpDenyGeneration(tx);
-  // V3: each inherit job made here closes now, after every mark and hold of this write is in (the marker's own steps and tidy)
-  for (const R of made) if (!closeInherit(tx, R)) queued = true;
-  if (queued) wakeIfStarted();
+  if (found.size) bumpDenyGeneration(tx);
 }
 
 /** A late edge's parent: a memory object, or a stored line (a capture's message). */
@@ -950,8 +824,8 @@ export function inheritEdges(tx: DatabaseSync, child: { id: string; version: num
 
 /** Rows opening and activating a bulk writes (its job and audience rows, the generation). */
 const BULK_OPEN_COST = 8;
-/** Rows committing a receipt root writes before its hold: the commit slot, the job's root, the frontier node, pending and seed rows, the
- * generation and the flip row's delete. */
+/** Rows committing a receipt root writes: the commit slot, the job's root, its session, point and range rows (RECEIPTS R-1), the
+ * generation and the flip row's delete (an upper bound, kept from the walk's budget). */
 const RECEIPT_ROOT_COST = 16;
 /** The rows committing one receipt root writes (revoke-marker.ts write budget, M3), never fewer: RECEIPT_ROOT_COST, one consumer edge per
  * distinct item it hangs on (receiptHoldPlan), and one intern row per thread holdRevokedReceipt takes a number for that has none yet (the
@@ -981,12 +855,169 @@ function headFlipCommitCost(db: DatabaseSync): number {
  * Returns how many flips it committed. */
 export function drainFlipsIntoBulk(db: DatabaseSync, limit: number, fits: (cost: number, first: boolean) => boolean = () => true): number {
   let bulk = 0;
+  // the page's copies: one seek per chat from its lowest first line up to the page's last commit (no line is written between its commits)
+  const copies = new Map<string, number>();
   const done = drainReceiptFlips(db, bundleId => {
     if (!bulk) bulk = openBulkRevoke(db, "receipt-revoked", true);
-    commitRevoke(db, { kind: "receipt", bundleId, cause: "receipt-revoked" }, { inline: false, ...(bulk > 0 ? { into: bulk } : {}) });
+    commitRevoke(db, { kind: "receipt", bundleId, cause: "receipt-revoked" }, { inline: false, ...(bulk > 0 ? { into: bulk, copies } : {}) });
   }, limit, (bundleId, first) => fits(receiptCommitCost(db, bundleId) + (first ? BULK_OPEN_COST : 0), first));
-  if (bulk > 0) activateBulkRevoke(db, bulk);
+  if (bulk > 0) {
+    const until = currentLsn(db);
+    for (const [threadId, from] of copies) writeCopies(db, bulk, threadId, from, until, "receipt-revoked");
+    activateBulkRevoke(db, bulk);
+  }
   return done;
 }
 // receipts turned 'revoked' by any path are committed as roots of one audience bulk per drain by the marker (receipt-outputs.ts, the v10 flip trigger)
 setFlipDrain(drainFlipsIntoBulk, headFlipCommitCost);
+
+/** DESIGN-REVOKE-SIMPLE-1026 UPGRADE 0-6, at every writable open, one transaction: an older build's unfinished revokes are settled, so
+ * nothing walks them and no pending window stays. A file with nothing owed (every file this build wrote) reads three seeks and writes
+ * nothing; a second run changes 0 rows. Returns the rows it changed. */
+const RECEIPT_UPGRADE = "receipt-revoked-upgrade";
+/** The seed cursor key prefix of U2 step 0's second pass (the tombstones that are not source forgets, lineage-backfill.ts seedTombstones). */
+export const SEED_RECORD_PASS = "\u0001r:";
+/** ASTRA r67 pass 3 High: a U2 seed stopped inside step 0 before its record pass (an older build's one pass in tombstone id order could commit a
+ * forgotten record, and so its supporting source's range up to the commit, before that source's forget bounds it, revoke-marker.ts writeRange)
+ * holds ranges the source pass may still narrow, and a copy row written from the wider range would stay. Its cursor goes back to the start
+ * of step 0: the seed commits every root of the step again, each writing its copies under the bound its range keeps. True when set back. */
+function restartSeedStepZero(db: DatabaseSync): boolean {
+  let row: Record<string, unknown> | undefined;
+  try { row = st(db, "SELECT phase,cursor FROM memory_lineage_cert WHERE id=1").get(); } catch { return false; } // below v10
+  if (!row) return false;
+  let [phase, cursor] = [row.phase, row.cursor];
+  // an interrupted downgrade over the seed: the backfill resumes from its prev place (lineage-backfill.ts:179-186), so the open reads it too
+  if (phase === "down") { try { [phase, cursor] = JSON.parse(String(JSON.parse(String(cursor)).prev)) as [string, string]; } catch { return false; } }
+  if (phase !== "u2" || !cursor) return false;
+  let c: { seed?: [number, string]; seedCount?: unknown; seedRows?: unknown };
+  try { c = JSON.parse(String(cursor)); } catch { return false; } // the backfill reads the same cursor and stops on it
+  const [step, key] = c.seed ?? [0, ""];
+  if (step !== 0 || String(key).startsWith(SEED_RECORD_PASS)) return false;
+  c.seed = [0, ""]; delete c.seedCount; delete c.seedRows;
+  st(db, "UPDATE memory_lineage_cert SET phase='u2',cursor=? WHERE id=1").run(JSON.stringify(c));
+  return true;
+}
+/** Whether an older build left revokes for settleOlderBuildRevokes (a read; false on a file before writetime). M18d F1: a read-only start,
+ * which never settles, sets memory aside when this holds (database.ts). */
+export function olderBuildRevokesOwed(db: DatabaseSync): boolean {
+  if (!hasWritetime(db)) return false;
+  return !!st(db, `SELECT 1 AS x WHERE EXISTS(SELECT 1 FROM memory_revoke_jobs WHERE state IN ('active','quarantined','folded','undoing'))
+    OR EXISTS(SELECT 1 FROM memory_revoke_frontier f JOIN memory_revoke_jobs j ON j.revoke_id=f.revoke_id WHERE j.state='seeding' AND json_extract(j.root,'$.cause') IS NOT 'fold')
+    OR EXISTS(SELECT 1 FROM memory_deny_pending p WHERE p.revoke_id>0 AND NOT EXISTS(SELECT 1 FROM memory_revoke_jobs j WHERE j.revoke_id=p.revoke_id AND j.state='seeding'))
+    OR EXISTS(SELECT 1 FROM memory_deny_pending_scope p WHERE p.revoke_id>0 AND NOT EXISTS(SELECT 1 FROM memory_revoke_jobs j WHERE j.revoke_id=p.revoke_id AND j.state='seeding'))`).get();
+}
+/** Test hook (M18d T6b witnesses): a fault the settle meets inside its transaction, where it writes a holding job. */
+let settleFault: (() => void) | null = null;
+export function setSettleFaultForTest(fault: (() => void) | null): void { settleFault = fault; }
+export function settleOlderBuildRevokes(db: DatabaseSync): number {
+  if (!olderBuildRevokesOwed(db)) return 0;
+  const own = !db.isTransaction;
+  if (own) db.exec("BEGIN IMMEDIATE");
+  try {
+    const changed = withWriteSlot(db, () => settleIn(db));
+    if (own) db.exec("COMMIT");
+    return changed;
+  } catch (error) {
+    if (own) { try { db.exec("ROLLBACK"); } catch { /* the failed statement already rolled back */ } }
+    throw error;
+  }
+}
+function settleIn(db: DatabaseSync): number {
+  const c0 = Number(st(db, "SELECT total_changes() AS n").get()!.n);
+  const now = takeCommitLsn(db);
+  // a receipt's copies are sought once per chat of a revoke id, from its lowest first line (MAIN-RULING :21877 (3)), by `copiesOf` after its receipts
+  const copies = new Map<string, number>();
+  const rows = (R: number, bundleId: string, until: number, reason: string) => {
+    const start = receiptStart(db, bundleId);
+    if (start?.session) writeSession(db, R, start.session.threadId, start.session.driverInstance, start.session.nativeSession);
+    if (start) { writeLine(db, R, start.threadId, start.firstLsn, reason); writeRange(db, R, start.threadId, start.firstLsn, until, reason); copies.set(start.threadId, Math.min(copies.get(start.threadId) ?? start.firstLsn, start.firstLsn)); }
+  };
+  const copiesOf = (R: number, until: number, reason: string) => { for (const [threadId, from] of copies) writeCopies(db, R, threadId, from, until, reason); copies.clear(); };
+  // 5. FIRST: an undo under way finishes here: every row of its id goes (the runner's undoStep set), state 'undone'. Before step 0, whose
+  // writeRange can merge a chat's rows at 64 into the sticky coalesced id and so keep an undone range (ASTRA 151a6c843d High)
+  for (const job of st(db, "SELECT revoke_id AS r FROM memory_revoke_jobs WHERE state='undoing'").all()) {
+    const R = Number(job.r);
+    for (const table of ["memory_deny_point", "memory_deny_range", "memory_deny_session", "memory_deny_object", "memory_deny_pending", "memory_deny_pending_scope", "memory_revoke_frontier", "memory_revoke_reached"]) st(db, `DELETE FROM ${table} WHERE revoke_id=?`).run(R);
+    st(db, "UPDATE memory_revoke_jobs SET state='undone',phase='done' WHERE revoke_id=?").run(R);
+  }
+  // 0. a CONTENT-class unfinished job (a U2 seed's receipt-content roots, lineage-backfill.ts:895) and every seeding bulk (U2 makes a content
+  // and an audience seed, lineage-backfill.ts:754) keep their receipts' rows under their own id: a receipt node in the frontier, or a visited
+  // receipt 'b:' whose line node may be unwalked, gets the three rows of RECEIPTS R-1
+  const jobs = st(db, "SELECT revoke_id AS r,started_lsn AS s,state FROM memory_revoke_jobs WHERE state NOT IN ('done','undone','undoing') AND (state='seeding' OR revoke_id NOT IN (SELECT revoke_id FROM memory_revoke_audience))").all() as Array<{ r: number; s: number; state: string }>;
+  const seeded: number[] = []; // the non-fold seeding bulks whose older walk is dropped here
+  let reseed: boolean | undefined; // a U2 seed set back to the start of step 0: its roots write their own copies again (restartSeedStepZero)
+  const held = new Map<number, number>(); // a bulk set back to step 0 -> the holding id its copies are written under until its activation
+  for (const job of jobs) {
+    const R = Number(job.r), until = job.state === "seeding" ? now : Number(job.s);
+    const reason = st(db, "SELECT 1 AS x FROM memory_revoke_audience WHERE revoke_id=?").get(R) ? "receipt-revoked" : "receipt-content";
+    const bundles = new Set<string>();
+    for (const row of st(db, "SELECT node FROM memory_revoke_frontier WHERE revoke_id=? AND seq>=0").all(R)) {
+      const node = decodeNode(String(row.node));
+      if (node?.kind === "receipt") bundles.add(node.bundleId);
+    }
+    for (const row of st(db, "SELECT thread_id AS k FROM memory_revoke_reached WHERE revoke_id=? AND thread_id>='b:' AND thread_id<'b;'").all(R)) bundles.add(String(row.k).slice(2));
+    for (const b of bundles) rows(R, b, until, reason);
+    copiesOf(R, until, reason);
+    // a non-fold seeding bulk is never walked by this build: its older nodes go once its receipts and its hidden spans' copies hold rows (the
+    // copy step below), so its activation ends it 'done' and the next open finds nothing owed (a fold bulk keeps its nodes: it is walked as before)
+    if (job.state === "seeding" && !st(db, "SELECT 1 AS x FROM memory_revoke_jobs WHERE revoke_id=? AND json_extract(root,'$.cause')='fold'").get(R) && st(db, "SELECT 1 AS x FROM memory_revoke_frontier WHERE revoke_id=? LIMIT 1").get(R)) {
+      if (!(reseed ??= restartSeedStepZero(db))) seeded.push(R);
+      else {
+        // set back to step 0: until the reseed's roots write R's copies again, the owner's own turn (no window, deny-read.ts:390-391, :718-720)
+        // would read an unwalked copy's own source and record shown. The copy step below writes them under a 'done' holding id of R's reader
+        // class; the slice that activates the seed deletes them (lineage-backfill.ts activateSeeds), so a copy the bound frees is not kept
+        const H = Number(st(db, "SELECT coalesce(max(revoke_id),0)+1 AS r FROM memory_revoke_jobs").get()!.r);
+        settleFault?.();
+        st(db, "INSERT INTO memory_revoke_jobs(revoke_id,kind,root,root_lsn,started_lsn,phase,cursor,state) VALUES(?,'bulk',?,?,?,'done','','done')").run(H, JSON.stringify({ kind: "bulk", cause: "reseed-hold", of: R }), now, now);
+        if (st(db, "SELECT 1 AS x FROM memory_revoke_audience WHERE revoke_id=?").get(R)) st(db, "INSERT OR IGNORE INTO memory_revoke_audience(revoke_id) VALUES(?)").run(H);
+        // M18d H1 (DESIGN-M18d v5.2): R's point and object rows move under H too. A downgrade to 13 over this seed wrote a line mark for every
+        // generated line under R's still-unbounded range (deny-rule-migrate.ts lineFromRange) and the re-upgrade kept it; the reseed writes R's
+        // own rows again under the bound, and activation deletes H's, so a clean later line is shown again while every row keeps denying
+        // until then (new ids: no key clash)
+        for (const table of ["memory_deny_point", "memory_deny_object"]) st(db, `UPDATE ${table} SET revoke_id=? WHERE revoke_id=?`).run(H, R);
+        held.set(R, H);
+      }
+      st(db, "DELETE FROM memory_revoke_frontier WHERE revoke_id=?").run(R);
+    }
+  }
+  // 0 audience class (FABLE :13670 H1, :13828 F1, MAIN-RULING :13841): every 'revoked' receipt with an output gets the three rows under one
+  // new audience-only id, once (its point row carries RECEIPT_UPGRADE). An older row is not trusted: the walk wrote the first output's point
+  // and queued its range apart, and a fold may have copied that range node (ASTRA 694c840928 High 2). This covers an audience job's unwalked
+  // receipt nodes and 'b:' visits, and a receipt visited and then folded (no receipt node left, revoke-fold.ts:223-236)
+  let F = 0;
+  for (const row of st(db, "SELECT d.bundle_id AS b FROM memory_disclosures d JOIN memory_receipt_lines r ON r.bundle_id=d.bundle_id WHERE d.state='revoked'").all()) {
+    const start = receiptStart(db, String(row.b));
+    if (!start || st(db, "SELECT 1 AS x FROM memory_deny_point WHERE thread_id=? AND lsn=? AND reason=? LIMIT 1").get(start.threadId, start.firstLsn, RECEIPT_UPGRADE)) continue;
+    if (!F) {
+      F = Number(st(db, "SELECT coalesce(max(revoke_id),0)+1 AS r FROM memory_revoke_jobs").get()!.r);
+      st(db, "INSERT INTO memory_revoke_jobs(revoke_id,kind,root,root_lsn,started_lsn,phase,cursor,state) VALUES(?,'bulk',?,?,?,'done','','done')").run(F, JSON.stringify({ kind: "bulk", cause: "upgrade-receipts" }), now, now);
+      st(db, "INSERT OR IGNORE INTO memory_revoke_audience(revoke_id) VALUES(?)").run(F);
+    }
+    rows(F, String(row.b), now, RECEIPT_UPGRADE);
+  }
+  if (F) copiesOf(F, now, RECEIPT_UPGRADE);
+  // 0 copies (MAIN-RULING :21877 (1), ASTRA r63 precheck High, r63 BLOCK astra2.out:3683): an older build marked the lines it hid and left
+  // their mirrored copies to its walk, which ends here unwalked; every span an owed job or a seeding bulk whose walk step 0 dropped hid takes
+  // its copies' point rows, as at each commit site of this build. A range the 64-row merge took into the sticky coalesced row of its class
+  // (revoke-marker.ts coalesceRanges) keeps no trace of its job (a turn range has no point either), so every coalesced row (one per chat and
+  // class, a span hidden already) takes its copies' rows: the content row's under -1; the audience row's under an audience-only id, as the
+  // receipts' above, since a point under -2 is a content mark to the owner's reader (deny-read.ts:399, ASTRA r65 High)
+  const owedJob = "(j.state IN ('active','quarantined','folded') OR j.revoke_id IN (SELECT value FROM json_each(?)))", ids = JSON.stringify([...seeded, ...held.keys(), ...held.values()]);
+  if (held.size) st(db, "UPDATE memory_lineage_cert SET cursor=json_set(cursor,'$.hold',json(?)) WHERE id=1").run(JSON.stringify([...held.values()]));
+  for (const row of st(db, `SELECT r.revoke_id AS r,r.thread_id AS t,r.from_lsn AS f,r.until_turn_lsn AS u,r.reason AS why FROM memory_deny_range r JOIN memory_revoke_jobs j ON j.revoke_id=r.revoke_id WHERE ${owedJob} UNION ALL SELECT p.revoke_id,p.thread_id,p.lsn,p.lsn,p.reason FROM memory_deny_point p JOIN memory_revoke_jobs j ON j.revoke_id=p.revoke_id WHERE ${owedJob}
+    UNION ALL SELECT revoke_id,thread_id,from_lsn,until_turn_lsn,reason FROM memory_deny_range WHERE revoke_id IN (-1,${AUDIENCE_COALESCED})`).all(ids, ids)) {
+    const why = String(row.why);
+    if (Number(row.r) === AUDIENCE_COALESCED && !F) {
+      F = Number(st(db, "SELECT coalesce(max(revoke_id),0)+1 AS r FROM memory_revoke_jobs").get()!.r);
+      st(db, "INSERT INTO memory_revoke_jobs(revoke_id,kind,root,root_lsn,started_lsn,phase,cursor,state) VALUES(?,'bulk',?,?,?,'done','','done')").run(F, JSON.stringify({ kind: "bulk", cause: "upgrade-coalesced-audience" }), now, now);
+      st(db, "INSERT OR IGNORE INTO memory_revoke_audience(revoke_id) VALUES(?)").run(F);
+    }
+    writeCopies(db, Number(row.r) === AUDIENCE_COALESCED ? F : held.get(Number(row.r)) ?? Number(row.r), String(row.t), Number(row.f), Number(row.u), why.endsWith(BOUNDED_RANGE) ? why.slice(0, -BOUNDED_RANGE.length) : why);
+  }
+  // 1. owed jobs end 'done' (frontier and reached rows stay: dead, read by nothing, step 3)
+  st(db, "UPDATE memory_revoke_jobs SET state='done',phase='done' WHERE state IN ('active','quarantined','folded')").run();
+  // 2. every pending window goes, except a 'seeding' bulk's (step 6: its window ends at its activation) and the schema's own gate rows (<= 0)
+  for (const table of ["memory_deny_pending", "memory_deny_pending_scope"]) st(db, `DELETE FROM ${table} WHERE revoke_id>0 AND revoke_id NOT IN (SELECT revoke_id FROM memory_revoke_jobs WHERE state='seeding')`).run();
+  bumpDenyGeneration(db);
+  return Number(st(db, "SELECT total_changes() AS n").get()!.n) - c0;
+}

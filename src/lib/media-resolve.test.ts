@@ -300,6 +300,29 @@ describe("where a relative link in a reply points", () => {
     };
     expect(await conversationLinkPath(scope(), "reports/today.md", api)).toBe(`${windowsRoot}\\outputs\\reports\\today.md`);
   });
+
+  // SP08: a project on a network share (or a mapped drive, whose real path is
+  // the share) reports a \\host\share root; previews and relative links work there.
+  it("SP08 links a file in a project on a network share", async () => {
+    const shareRoot = "\\\\nas\\share\\proj";
+    const linkApi: MediaApi = async path => {
+      const params = new URL(path, "http://x").searchParams;
+      const scope = { botId: params.get("botId")!, threadId: params.get("threadId")! };
+      if (path.startsWith("/api/workspace-files/root")) return { scope, state: "ready", label: "Research", displayPath: shareRoot, managed: true };
+      const directory = params.get("directory");
+      return { scope, directory, directoryRevision: "d1.test", entries: directory === "outputs" ? [entry("report.docx")] : [], incomplete: false };
+    };
+    expect(await conversationLinkPath(scope(), "report.docx", linkApi)).toBe(`${shareRoot}\\outputs\\report.docx`);
+  });
+
+  it("SP08 previews a file in a project on a network share", async () => {
+    const shareRoot = "\\\\nas\\share\\proj";
+    const { api } = harness({ root: { scope: SCOPE, state: "ready", label: "Research", displayPath: shareRoot, managed: true } });
+    expect(await resolveLocalMedia({ scope: SCOPE, absolutePath: `${shareRoot}\\outputs\\take-2.wav` }, api)).toMatchObject({ state: "ready", relativePath: "outputs/take-2.wav" });
+    expect(workspaceRelativePath(shareRoot, "\\\\NAS\\Share\\proj\\outputs\\take-2.wav")).toBe("outputs/take-2.wav");
+    expect(workspaceRelativePath(shareRoot, "\\\\nas\\share\\other\\take-2.wav")).toBeNull();
+    expect(workspaceRelativePath("\\\\?\\C:\\proj", "\\\\?\\C:\\proj\\take-2.wav")).toBeNull();
+  });
 });
 
 describe("D-LOCAL-IMAGE typed discovery and shared recovery", () => {

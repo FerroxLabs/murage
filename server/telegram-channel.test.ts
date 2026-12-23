@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { TelegramChannel } from "./telegram-channel.ts";
 import { TelegramTransportError } from "./telegram-transport.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
+import { channelApprovalFixture } from "./testing/channel-approval-fixture.ts";
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) removeTempDirSync(root); });
 const message = (id: number, text: string, extra = {}) => ({ update_id: id, message: { message_id: id + 1, date: 1, from: { id: 7, is_bot: false }, chat: { id: 7, type: "private" }, text, ...extra } });
@@ -128,9 +129,11 @@ it("refuses corruption and different bot identity preserving bytes", () => {
 });
 
 it("a text reply the approvals manager captures as a question answer is never enqueued as a prompt (ASK3)", async () => {
-  const f = fixture(), channel = new TelegramChannel({ ...f.options, transport: { ...f.transport, answerCallbackQuery: vi.fn(async () => {}) },
+  const f = fixture();
+  const question = channelApprovalFixture({ id: "card", fingerprint: "fp", summary: "Ember has a question", questions: [{ id: "q1", question: "Which name?", options: [], multiSelect: false, allowOther: true }] });
+  const channel = new TelegramChannel({ ...f.options, transport: { ...f.transport, answerCallbackQuery: vi.fn(async () => {}) },
     approvals: {
-      pending: () => [{ id: "card", fingerprint: "fp", summary: "Ember has a question", questions: [{ id: "q1", question: "Which name?", options: [], multiSelect: false, allowOther: true }] }],
+      pending: () => [question],
       resolve: vi.fn(async () => true),
       answer: vi.fn(async () => ({ ok: true as const })),
     } });

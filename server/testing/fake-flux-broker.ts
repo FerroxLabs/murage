@@ -21,6 +21,10 @@ export interface FakeBrokerFixture {
   refuseAfterMs?: number;
   /** How long a status read takes before it answers. */
   statusAfterMs?: number;
+  /** How long the connected-apps list read takes before it answers. */
+  connectedAfterMs?: number;
+  /** Override the response to tools/call at the provider boundary. */
+  replyToMcpCall?: (id: unknown) => unknown;
 }
 
 function servicesFrom(accounts: FakeBrokerAccount[], only?: string[]) {
@@ -59,11 +63,15 @@ export async function handleFakeFluxBroker(req: IncomingMessage, res: ServerResp
   if (path === "/v1/catalog") return send(200, { items: [] });
   if (path === "/v1/mcp") {
     if (body.method === "tools/list") return send(200, { jsonrpc: "2.0", id: body.id, result: { tools: [] } });
-    return send(200, { jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: "{}" }] } });
+    const reply = body.method === "tools/call" ? fixture?.replyToMcpCall?.(body.id) : undefined;
+    return send(200, reply ?? { jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: "{}" }] } });
   }
   if (fixture) fixture.calls += 1;
   const accounts = fixture?.accounts ?? [];
-  if (path === "/v1/connectors/connected") return send(200, { services: servicesFrom(accounts) });
+  if (path === "/v1/connectors/connected") {
+    if (fixture?.connectedAfterMs) await new Promise((resolve) => setTimeout(resolve, fixture.connectedAfterMs));
+    return send(200, { services: servicesFrom(accounts) });
+  }
   if (path === "/v1/connectors") {
     if (fixture?.statusAfterMs) await new Promise((resolve) => setTimeout(resolve, fixture.statusAfterMs));
     const only = (url.searchParams.get("services") ?? "").split(",").filter(Boolean).map((slug) => slug.toLowerCase());

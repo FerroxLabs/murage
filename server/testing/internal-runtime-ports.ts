@@ -13,6 +13,7 @@ import { ProjectTurnLeases } from "../project-turn-leases.ts";
 import { BrowserLifecycleGate } from "../browser-lifecycle-gate.ts";
 import { AskTurnDevices } from "../ask-turn-device.ts";
 import { HeldDuringQuiet } from "../desktop-attention.ts";
+import { sendStore } from "../send-store.ts";
 import { SseReplay } from "../sse-buffer.ts";
 import type { StatePort } from "./source-extract.ts";
 import { registerPortConstructor } from "./port-integrity.ts";
@@ -79,6 +80,8 @@ export function runtimeFixturePorts(io: RuntimeFixtureIo = {}): StatePort[] {
     port("browserLifecycle", () => new BrowserLifecycleGate(),
       "Real per-case lifecycle/session gate; no browser service is started."),
     port("askTurnDevices", () => new AskTurnDevices(), "Real empty generation-scoped device registry."),
+    port("phoneSendDevices", () => new AskTurnDevices(), "Real empty send-row device registry; no phone sent a line in this case."),
+    port("sendSeqAtBoot", () => { try { return sendStore.lastSeq(); } catch { return Number.MAX_SAFE_INTEGER; } }, "Production's own boot read (index.ts sendSeqAtBoot): the newest send row of the isolated installation, or every row counts as earlier."),
     port("heldDuringQuiet", () => new HeldDuringQuiet(), "Real bounded quiet-hours queue.", value => value.ack()),
     port("replayBuffer", () => new SseReplay(), "Real bounded SSE replay state; no socket is created."),
   ];

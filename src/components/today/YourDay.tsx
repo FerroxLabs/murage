@@ -19,6 +19,8 @@ export interface YourDayProps {
   /** the Chief's name, for "Tell {chief} ..." (empty when there is no Chief) */
   chiefName: string;
   onOpenRoutines: () => void;
+  /** H105: the routines read has answered once; until then no empty-day line (absent = answered). */
+  loaded?: boolean;
 }
 
 export function emptyDayLine(timeline: DayTimeline, now: number, chiefName: string): string {
@@ -27,7 +29,7 @@ export function emptyDayLine(timeline: DayTimeline, now: number, chiefName: stri
   return t("ux.l2a.today.routinesEmpty");
 }
 
-export function YourDay({ timeline, now, botNames, chiefName, onOpenRoutines }: YourDayProps) {
+export function YourDay({ timeline, now, botNames, chiefName, onOpenRoutines, loaded = true }: YourDayProps) {
   return (
     <section aria-labelledby="today-day" className="rounded-xl border border-hairline/50 bg-panel p-4">
       <div className="flex items-center justify-between gap-2">
@@ -38,7 +40,7 @@ export function YourDay({ timeline, now, botNames, chiefName, onOpenRoutines }: 
         </button>
       </div>
       {timeline.rows.length === 0 ? (
-        <p className="px-2 py-2 text-[13px] text-ink-secondary">{emptyDayLine(timeline, now, chiefName)}</p>
+        loaded && <p className="px-2 py-2 text-[13px] text-ink-secondary">{emptyDayLine(timeline, now, chiefName)}</p>
       ) : (
         <>
           <p className={marker}>{t("ux.l2a.today.day.now")}</p>

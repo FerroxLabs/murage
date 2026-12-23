@@ -48,11 +48,16 @@ function world() {
   };
   return { db, f, check };
 }
+/** Every row revoke work (the settle's marker slices) would write: jobs, frontier and pending windows. */
+const revokeState = (db: ReturnType<typeof database>) => db.prepare(`SELECT (SELECT group_concat(revoke_id||':'||state||':'||phase||':'||cursor) FROM memory_revoke_jobs) AS jobs,
+  (SELECT count(*) FROM memory_revoke_frontier) AS frontier,(SELECT count(*) FROM memory_deny_pending) AS pending`).get();
 for (const kind of ['active', 'retained'] as const) {
-  it(`${kind}: finishes an unrelated revoke's pending proof before dropping the warm session`, () => {
+  // DESIGN-REVOKE-SIMPLE-1026 P2 / D-4 (MAIN-RULING :18060 (3)): the revoke commits 'done' in the request and writes no pending window,
+  // so a revoke in another chat leaves this session shown at once (there is no pending proof left to finish); the receipt stays delivered.
+  it(`${kind}: an unrelated revoke in another chat leaves the warm session shown (no pending proof)`, () => {
     const w = world();
     commitRevoke(w.db, { kind: 'line', threadId: 'other', messageIds: ['other-owner-line'], cause: 'edit' }, { inline: false });
-    expect(sessionLookup(w.db, key, CONTENT_SESSION_READER)).toMatchObject({ state: 'checking', reason: 'pending' });
+    expect(sessionLookup(w.db, key, CONTENT_SESSION_READER)).toEqual({ state: 'shown' });
     for (let n = 0; n < 10; n++) expect(w.check(kind)).toEqual({ invalid: false, reason: undefined });
     expect(sessionLookup(w.db, key, CONTENT_SESSION_READER)).toEqual({ state: 'shown' });
     expect(w.db.prepare("SELECT state FROM memory_disclosures WHERE bundle_id='fixture-receipt'").get()?.state).toBe('delivered');
@@ -110,11 +115,15 @@ for (const kind of ['active', 'retained'] as const) {
     expect(w.check(kind)).toEqual({ invalid: true, reason: 'checking:thread-not-ready' });
     expect(w.db.prepare('SELECT ready FROM memory_lineage_cert WHERE id=1').get()?.ready).toBe(0);
   });
+  // DESIGN-REVOKE-SIMPLE-1026 P2 / D-4 (MAIN-RULING :18060 (3)): an unrelated revoke leaves the session shown (no pending window); a spent
+  // allowance still fails closed and does no revoke work.
   it(`${kind}: preparation cannot do work after its allowance is spent`, () => {
     const w = world();
     commitRevoke(w.db, { kind: 'line', threadId: 'other', messageIds: ['other-owner-line'], cause: 'edit' }, { inline: false });
+    const before = revokeState(w.db);
     expect(w.check(kind, LineageAllowance.turn(0)).invalid).toBe(true);
-    expect(sessionLookup(w.db, key, CONTENT_SESSION_READER)).toMatchObject({ state: 'checking', reason: 'pending' });
+    expect(revokeState(w.db)).toEqual(before);
+    expect(sessionLookup(w.db, key, CONTENT_SESSION_READER)).toEqual({ state: 'shown' });
   });
   for (const [reason, change] of [
     ['thread-deny', (w: ReturnType<typeof world>) => w.f.deny('thread', key.threadId)],
@@ -152,12 +161,16 @@ for (const kind of ['active', 'retained'] as const) {
     try { expect(w.check(kind)).toEqual({ invalid: false, reason: undefined }); }
     finally { setIntegrityFlags(w.db, { pending: false }); }
   });
-  it(`${kind}: final submission stays read-only when a new revoke is pending`, () => {
+  // DESIGN-REVOKE-SIMPLE-1026 P2 / D-4 (MAIN-RULING :18060 (3)): a new revoke in another chat is not pending, so the final submission
+  // check passes (invalid:false) and stays read-only for revoke work. Not total_changes(): a passing active proof may write its own
+  // checkpoint (session-proof.ts memory_session_checks), which the old row never reached because it reset first.
+  it(`${kind}: final submission stays read-only and is not invalidated by a new revoke in another chat`, () => {
     const w = world();
     commitRevoke(w.db, { kind: 'line', threadId: 'other', messageIds: ['other-owner-line'], cause: 'edit' }, { inline: false });
-    const before = w.db.prepare('SELECT total_changes() AS n').get()!.n;
-    expect(w.check(kind, LineageAllowance.tool()).invalid).toBe(true);
-    expect(w.db.prepare('SELECT total_changes() AS n').get()!.n).toBe(before);
+    const before = revokeState(w.db);
+    expect(w.check(kind, LineageAllowance.tool())).toEqual({ invalid: false, reason: undefined });
+    expect(revokeState(w.db)).toEqual(before);
+    expect(w.db.prepare("SELECT state FROM memory_disclosures WHERE bundle_id='fixture-receipt'").get()?.state).toBe('delivered');
   });
 }
 

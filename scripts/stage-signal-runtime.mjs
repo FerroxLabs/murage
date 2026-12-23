@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { ROOT, PIN_PATH, TARGETS, json, digest, safePath, assertReleasePin, verifyLicenses, generateInventory, verifyInventory } from "./signal-inventory.mjs";
 
+import { downloadWithRetry, FinalDownloadError, requireOkResponse } from "./fetch-build-input.mjs";
 import { stageRuntimeLicenses } from "../server/channels/signal/runtime-licenses.mjs";
 import { verifyRuntimeTree } from "../server/channels/signal/runtime-integrity.mjs";
 
@@ -56,7 +57,7 @@ export async function stageRuntime({ input, target, destination, pin = json(PIN_
 
 /** Download only the reviewed immutable archive; local tests inject fetchInput. */
 export async function stageReleaseRuntime({ target, pin = json(PIN_PATH), host = releaseHost(),
-  fetchInput = fetch, run = spawnSync, temporaryRoot = tmpdir(), sourceRoot = ROOT,
+  fetchInput = fetch, sleep, log, run = spawnSync, temporaryRoot = tmpdir(), sourceRoot = ROOT,
   fixtureRoot = join(sourceRoot, SIGNAL_FIXTURE_SOURCE), ...options }) {
   assertReleasePin(pin, { fixtureRoot });
   if (!host.releaseRunner) throw Error("Signal inputs may only be fetched by the release runner");
@@ -67,10 +68,12 @@ export async function stageReleaseRuntime({ target, pin = json(PIN_PATH), host =
   try {
     if (new URL(inputPin.url).protocol !== "https:") throw Error("Signal release inputs require HTTPS");
     if (inputPin.layout !== "prelinked-jre") throw Error("Signal prelinked-jre layout required");
-    const response = await fetchInput(inputPin.url, { signal: AbortSignal.timeout(300_000), redirect: "follow" });
-    if (response.url && new URL(response.url).protocol !== "https:") throw Error("Signal release inputs redirect requires HTTPS");
-    if (!response.ok) throw Error("Signal release input download failed");
-    const bytes = Buffer.from(await response.arrayBuffer());
+    const bytes = await downloadWithRetry(`Signal runtime ${target}`, [inputPin.url], async url => {
+      const response = await fetchInput(url, { signal: AbortSignal.timeout(300_000), redirect: "follow" });
+      if (response.url && new URL(response.url).protocol !== "https:") throw new FinalDownloadError("Signal release inputs redirect requires HTTPS");
+      await requireOkResponse(response);
+      return Buffer.from(await response.arrayBuffer());
+    }, { sleep, log });
     if (digest(bytes) !== inputPin.sha256) throw Error("Signal release input archive hash mismatch");
     const archive = join(scratch, "inputs.tar.gz"), input = join(scratch, "input");
     writeFileSync(archive, bytes);

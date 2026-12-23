@@ -23,7 +23,7 @@ import { writetimeRecordRefusal } from "./readable.ts";
 import { LineageAllowance, recordSessionRoots } from "./replay-lineage.ts";
 import { resetRevokeWriteBudget, revokePaceTestHooks } from "./revoke-budget.ts";
 import { activateBulkRevoke, commitRevoke, openBulkRevoke } from "./revoke-commit.ts";
-import { markerSlice, setScopeFlowEdgesRecorded } from "./revoke-marker.ts";
+import { setScopeFlowEdgesRecorded } from "./revoke-marker.ts";
 import { sessionKeyOf } from "./session-incarnation.ts";
 import { noteSessionFrame } from "./session-proof-schema.ts";
 import { initializeFreshSessionProof } from "./session-proof.ts";
@@ -67,7 +67,6 @@ const windows = (db: ReturnType<typeof database>) => Number(db.prepare("SELECT (
 /** The owner turn's reader, written out (not imported) so this file loads on a tree without the constant and each row there fails at its
  * own assertion; W-OT-C pins the production constant to exactly this value. */
 const OWNER_TURN_READER = { audience: null, settled: true } as LineageReader;
-const PENDING = { state: "checking", reason: "pending" };
 const SHOWN = { state: "shown" };
 const REC: MemoryRef = { kind: "record", id: "rec", version: 1 };
 const SRC: MemoryRef = { kind: "source", id: "src", version: 1 };
@@ -92,36 +91,35 @@ const SITES: ReadonlyArray<readonly [site: string, read: (db: ReturnType<typeof 
 describe("W-OT the owner's own turn reads the last settled view: an unfinished revoke walk is no verdict for it", () => {
   it("W-OT-A the owner turn's continuation check keeps the session AND its memory under 300 unfinished revokes (not kept-without-memory)", () => {
     const w = world();
-    // the fixture is the real store's shape: unfinished jobs, open windows, and a content reader that is not the owner's turn held by them
-    expect(unfinished(w.db)).toBe(REVOKES);
-    expect(windows(w.db)).toBeGreaterThanOrEqual(REVOKES);
+    // SIMPLE (DESIGN-REVOKE-SIMPLE-1026 P2/P3, MAIN-RULING :18060 (3)): 300 revokes of lines in an unrelated chat leave no unfinished
+    // job and no pending window, so no reader of this chat reads "checking" (base: 300 unfinished jobs, every other reader pending)
+    expect({ unfinished: unfinished(w.db), windows: windows(w.db) }).toEqual({ unfinished: 0, windows: 0 });
     expect(ownerDirectChat("thread", w.access)).toBe(true);
-    expect(sessionLookup(w.db, key, CONTENT_SESSION_READER)).toMatchObject(PENDING);
-    // the probe (index.ts: the owner turn asks before its one real check) still counts the windows, so the turn still hurries the marker
-    expect(continuationPendingProbe(key.threadId, key.driverInstance, key.nativeSession, w.access)).toBe(true);
+    expect(sessionLookup(w.db, key, CONTENT_SESSION_READER)).toMatchObject(SHOWN);
+    expect(continuationPendingProbe(key.threadId, key.driverInstance, key.nativeSession, w.access)).toBe(false);
     // the real check, as the owner's turn calls it (keepPending): the session continues, and NOT as "kept" (kept = sent with nothing remembered)
     const why: { reason?: string; kept?: boolean } = {};
     expect(continuationMemoryRevoked(LineageAllowance.turn(), key.threadId, key.driverInstance, key.nativeSession, w.access, why, true)).toBe(false);
     expect(why).toEqual({});
-    // nothing was settled, closed or marked to get there: the walk is still the paced runner's
-    expect(unfinished(w.db)).toBe(REVOKES);
   });
-  it("W-OT-B the owner turn's check still does its bounded work first: a revoke it can finish is finished, and the window closes for every reader", () => {
+  // MAIN-RULING 2026-11-27T02:36:43Z REMOVAL (q1023-ownerfence, CHANGED-ASSERTIONS.md): the owner's own turn no longer does any revoke work
+  // (the bounded settle inside its check is deleted); it reads the durable rows once, and the walk is the background runner's.
+  it("W-OT-B the owner turn's check does no revoke work: it reads past the unfinished walk, and the window stays open for every other reader", () => {
     const w = world(false);
     commitRevoke(w.db, { kind: "line", threadId: "other", messageIds: ["line-0"], cause: "edit" }, { inline: false });
-    expect(sessionLookup(w.db, key, CONTENT_SESSION_READER)).toMatchObject(PENDING);
+    // SIMPLE P2: the revoke of a line in another chat opens no window, so a reader that is not the owner's turn reads shown (base: pending)
+    expect(sessionLookup(w.db, key, CONTENT_SESSION_READER)).toMatchObject(SHOWN);
     const why: { reason?: string; kept?: boolean } = {};
     expect(continuationMemoryRevoked(LineageAllowance.turn(), key.threadId, key.driverInstance, key.nativeSession, w.access, why, true)).toBe(false);
     expect(why).toEqual({});
-    // not merely read past: the turn's bounded settle walked that revoke, so a reader that is not the owner's turn is shown too
+    // and the owner turn's check wrote nothing that changes it
     expect(sessionLookup(w.db, key, CONTENT_SESSION_READER)).toMatchObject(SHOWN);
   });
-  it("G-OUTSIDE the same check NOT made for the owner's own turn (outside input in the owner's chat: a webhook, a hand-off) still resets on checking:pending", () => {
+  it("G-OUTSIDE the same check NOT made for the owner's own turn (outside input in the owner's chat: a webhook, a hand-off) keeps the session: revokes in another chat leave no checking:pending to reset on (SIMPLE P2)", () => {
     const w = world();
     expect(ownerDirectChat("thread", w.access)).toBe(true);
     const why: { reason?: string; kept?: boolean } = {};
-    expect(continuationMemoryRevoked(LineageAllowance.turn(), key.threadId, key.driverInstance, key.nativeSession, w.access, why)).toBe(true);
-    expect(why).toEqual({ reason: "checking:pending" });
+    expect({ revoked: continuationMemoryRevoked(LineageAllowance.turn(), key.threadId, key.driverInstance, key.nativeSession, w.access, why), why }).toEqual({ revoked: false, why: {} });
   });
   it("G-NOTOWNER an access that is not the owner's direct chat never reads the settled view, even when asked as an owner turn (the recall half: deny-owner-recall-1023.test.ts G-RC-NOTOWNER)", () => {
     const w = world();
@@ -132,20 +130,23 @@ describe("W-OT the owner's own turn reads the last settled view: an unfinished r
     expect(ownerDirectChat("thread", other)).toBe(false);
     void w;
     const why: { reason?: string; kept?: boolean } = {};
-    continuationMemoryRevoked(LineageAllowance.turn(), key.threadId, key.driverInstance, key.nativeSession, other, why, true);
-    expect(why.reason).toBe("checking:pending");
+    const revoked = continuationMemoryRevoked(LineageAllowance.turn(), key.threadId, key.driverInstance, key.nativeSession, other, why, true);
+    // SIMPLE P2: no pending window exists any more; the not-owner access still gets no settled shortcut and is reset fail-closed by the
+    // not-owner rule itself, never by "checking:pending" (base: checking:pending)
+    expect({ revoked, reason: why.reason }).toEqual({ revoked: true, reason: "cold-withhold-unproven" });
   });
-  for (const [site, read] of SITES) it(`W-OT-S ${site}: shown to the owner's turn, still checking for every other reader`, () => {
+  for (const [site, read] of SITES) it(`W-OT-S ${site}: shown to the owner's turn and, with no pending window (SIMPLE P2), to every other reader`, () => {
     const w = world();
     expect(read(w.db, OWNER_TURN_READER)).toMatchObject(SHOWN);
-    // G-OTHERS: the windows are all still there for a content reader that is not the owner's turn, an owner audience and a member audience
-    expect(read(w.db, { audience: null })).toMatchObject(PENDING);
+    // SIMPLE P2: 300 revokes in another chat leave nothing "checking" for a content reader, an owner audience or a member audience
+    // (base: every one read checking:pending here)
+    expect(read(w.db, { audience: null })).toMatchObject(SHOWN);
     if (!site.startsWith("lookupMemory") && !site.startsWith("refsLookup memory")) {
-      expect(read(w.db, OWNER)).toMatchObject({ state: "checking" });
-      expect(read(w.db, MEMBER)).toMatchObject({ state: "checking" });
+      expect(read(w.db, OWNER)).toMatchObject(SHOWN);
+      expect(read(w.db, MEMBER)).toMatchObject(SHOWN);
     }
   });
-  it("W-OT-R recall of a record (readable.ts writetimeRecordRefusal): no refusal for the owner's turn, the limit error for any other read", () => {
+  it("W-OT-R recall of a record (readable.ts writetimeRecordRefusal): no refusal for the owner's turn, and none for any other read (SIMPLE P2: no window to hit the limit on)", () => {
     const w = world();
     const evidence = [{ sourceId: "src", revision: 1, startByte: 0, endByte: 3 }] as unknown as Parameters<typeof writetimeRecordRefusal>[2];
     const refusal = (...reader: LineageReader[]): string => {
@@ -153,8 +154,7 @@ describe("W-OT the owner's own turn reads the last settled view: an unfinished r
       catch (error) { return error instanceof Error ? error.message : String(error); }
     };
     expect(refusal(OWNER_TURN_READER)).toBe("none");
-    expect(refusal()).toBe("MEMORY_REPLAY_LIMIT");
-    expect(refusal({ audience: null })).toBe("MEMORY_REPLAY_LIMIT");
+    expect([refusal(), refusal({ audience: null })]).toEqual(["none", "none"]);
   });
   it("W-OT-C the production constant is exactly the settled content reader, frozen, and no other exported reader carries the flag", () => {
     const types = lineageTypes as unknown as { OWNER_TURN_READER?: LineageReader; readsSettledView?: (reader: LineageReader) => boolean; strictReader?: (reader: LineageReader) => LineageReader };
@@ -195,12 +195,13 @@ describe("G a deny rule is one durable row checked at read: the owner's turn is 
     expect(why.kept).toBeUndefined();
     expect(why.reason).toBe("writetime-deny-session");
   });
-  it("W-FORGET a Forgotten record is honoured on the owner's turn at its commit, walk unfinished: the replies after its source's line are withheld and the session that held them resets", () => {
+  it("W-FORGET a Forgotten record is honoured on the owner's turn at its commit, which ends its own job (SIMPLE P3): the replies after its source's line are withheld and the session that held them resets", () => {
     const w = world();
     const rangesBefore = Number(w.db.prepare("SELECT count(*) AS n FROM memory_deny_range WHERE thread_id='thread'").get()!.n);
     // the forget's own commit (forget.ts forgetMemory commits exactly this root), its walk left to the paced runner
     const revoke = commitRevoke(w.db, { kind: "memory", ref: { kind: "record", id: "rec", version: 1 }, cause: "forget" }, { inline: false });
-    expect(Number(w.db.prepare("SELECT count(*) AS n FROM memory_revoke_jobs WHERE revoke_id=? AND state NOT IN ('done','undone','folded')").get(revoke)!.n)).toBe(1);
+    // SIMPLE P3: the job is written 'done' in the commit, no walk is left (base: 1 unfinished)
+    expect(w.db.prepare("SELECT state FROM memory_revoke_jobs WHERE revoke_id=?").all(revoke)).toEqual([{ state: "done" }]);
     // the durable rows of the supporting source's capture line ("said", lsn 20), written by the commit under the forget's own revoke id
     expect(Number(w.db.prepare("SELECT count(*) AS n FROM memory_deny_range WHERE thread_id='thread' AND from_lsn=20 AND revoke_id=?").get(revoke)!.n)).toBe(1);
     expect(Number(w.db.prepare("SELECT count(*) AS n FROM memory_deny_range WHERE thread_id='thread'").get()!.n)).toBe(rangesBefore + 1);
@@ -233,7 +234,7 @@ describe("G a deny rule is one durable row checked at read: the owner's turn is 
   // OPUS 60fe2e2655 HIGH-1: the commit's rows on both arms the first cut left out. Entry point: commitRevoke with forget.ts's own root
   // (and openBulkRevoke / activateBulkRevoke, the bulk's own writers), read by the owner turn's reader. RED on 60fe2e2655 ("shown") and on
   // d2c1083fbc ("checking") at the same assertion.
-  it("W-FORGET-257 a Forgotten record with more capture lines than the seed cap (257) is honoured on the owner's turn at its commit, on every capture line", () => {
+  it("W-FORGET-257 a Forgotten record with more capture lines than the seed cap (257) is honoured on the owner's turn at its commit, on every capture line, with no walk left", () => {
     const w = world(false);
     w.f.ready("cap", true);
     for (let k = 0; k < 256; k++) {
@@ -241,16 +242,16 @@ describe("G a deny rule is one durable row checked at read: the owner's turn is 
       w.db.prepare("INSERT INTO memory_evidence(record_id,record_version,source_id,source_revision,start_byte,end_byte) VALUES('rec',1,?,1,0,3)").run(`s-${k}`);
     }
     const revoke = commitRevoke(w.db, { kind: "memory", ref: { kind: "record", id: "rec", version: 1 }, cause: "forget" }, { inline: false });
-    expect(Number(w.db.prepare("SELECT count(*) AS n FROM memory_revoke_jobs WHERE revoke_id=? AND state NOT IN ('done','undone','folded')").get(revoke)!.n), "setup: the walk is unfinished").toBe(1);
+    expect(w.db.prepare("SELECT state FROM memory_revoke_jobs WHERE revoke_id=?").all(revoke), "SIMPLE P3: the commit ends its job").toEqual([{ state: "done" }]);
     for (const id of ["g-0", "g-128", "g-255"]) expect(denyLookup(w.db, { threadId: "cap", lines: [{ messageId: id, author: "generated" }] }, OWNER_TURN_READER).get(id), id).toMatchObject({ state: "withheld" });
     expect(denyLookup(w.db, { threadId: "thread", lines: [{ messageId: "gen", author: "generated" }] }, OWNER_TURN_READER).get("gen")).toMatchObject({ state: "withheld" });
   });
-  it("W-FORGET-BULK a record Forgotten inside a bulk revoke is honoured on the owner's turn at its commit, the bulk's walk unfinished", () => {
+  it("W-FORGET-BULK a record Forgotten inside a bulk revoke is honoured on the owner's turn at its commit, and the bulk ends at its activation (SIMPLE P3)", () => {
     const w = world(false);
     const bulk = openBulkRevoke(w.db, "forget", false);
     commitRevoke(w.db, { kind: "memory", ref: { kind: "record", id: "rec", version: 1 }, cause: "forget" }, { inline: false, into: bulk });
     activateBulkRevoke(w.db, bulk);
-    expect(Number(w.db.prepare("SELECT count(*) AS n FROM memory_revoke_jobs WHERE revoke_id=? AND state='active'").get(bulk)!.n), "setup: the bulk's walk is unfinished").toBe(1);
+    expect(w.db.prepare("SELECT state FROM memory_revoke_jobs WHERE revoke_id=?").all(bulk), "SIMPLE P3: the bulk is written done at its activation").toEqual([{ state: "done" }]);
     expect(denyLookup(w.db, { threadId: "thread", lines: [{ messageId: "gen", author: "generated" }] }, OWNER_TURN_READER).get("gen")).toMatchObject({ state: "withheld" });
   });
   // MAIN-RULING 2026-11-27T04:02:27Z FABLE-DESIGN (forget past the evidence cap; closes ASTRA/OPUS 067e8a15c9 and the width High on
@@ -261,7 +262,9 @@ describe("G a deny rule is one durable row checked at read: the owner's turn is 
   // runner), the production readers with the owner turn's reader, the runner's own step (markerSlice).
   // RED on d2c1083fbc at the record's own row (the owner's turn read "checking"); RED on 75fdd87f1b at the first unrelated read (the
   // fail-closed window: one over-cap forget put the owner's turn on "checking" in every conversation).
-  it.each([1026, 1100])("W-FORGET-OVERCAP-RULED a Forgotten record with %i evidence rows (over the commit's read): its own row is durable at the commit, the owner's turn reads no window anywhere, every other reader keeps it", rowsOfEvidence => {
+  // SIMPLE (DESIGN-REVOKE-SIMPLE-1026 TARGETS 'forget a record' LIMIT r2, P2/P3; MAIN-RULING :18060 (3)): the commit reads at most 1024
+  // evidence rows and ends its job; there is no window and no walk, so no reader reads "checking" and the lines past the read stay shown.
+  it.each([1026, 1100])("W-FORGET-OVERCAP-RULED a Forgotten record with %i evidence rows (over the commit's read): its own row is durable at the commit, no reader reads a window anywhere, no walk is left", rowsOfEvidence => {
     const w = world(false);
     // every capture line in a conversation of its own; the conversation "thread" (its reply, its session, its record "rec") is unrelated
     w.f.record("big", 1, SCOPE, []);
@@ -274,22 +277,13 @@ describe("G a deny rule is one durable row checked at read: the owner's turn is 
     const gen = (reader: LineageReader) => denyLookup(w.db, { threadId: "thread", lines: [{ messageId: "gen", author: "generated" }] }, reader).get("gen");
     const states = () => Array.from({ length: rowsOfEvidence }, (_, k) => denyLookup(w.db, { threadId: `cap-${k}`, lines: [{ messageId: `g-${k}`, author: "generated" }] }, OWNER_TURN_READER).get(`g-${k}`)?.state);
     const revoke = commitRevoke(w.db, { kind: "memory", ref: { kind: "record", id: "big", version: 1 }, cause: "forget" }, { inline: false });
-    expect(Number(w.db.prepare("SELECT count(*) AS n FROM memory_revoke_jobs WHERE revoke_id=? AND state NOT IN ('done','undone','folded')").get(revoke)!.n), "setup: the walk is unfinished").toBe(1);
-    expect(windows(w.db), "setup: the forget's windows are in flight").toBeGreaterThan(0);
+    expect({ jobs: w.db.prepare("SELECT state FROM memory_revoke_jobs WHERE revoke_id=?").all(revoke), windows: windows(w.db) }, "SIMPLE P2/P3: the commit ends its job and opens no window").toEqual({ jobs: [{ state: "done" }], windows: 0 });
     expect({ row: Number(w.db.prepare("SELECT count(*) AS n FROM memory_deny_object WHERE kind='record' AND id='big' AND revoke_id=?").get(revoke)!.n), read: memoryLookup(w.db, [BIG], OWNER_TURN_READER).get(memoryRefKey(BIG))?.state }, "the forgotten record's own durable row is written at the commit, and the owner's turn reads it withheld before any walk step").toEqual({ row: 1, read: "withheld" });
     expect(gen(OWNER_TURN_READER), "lookupPage: a reply in an unrelated conversation is shown to the owner's turn (no pending window)").toMatchObject(SHOWN);
     expect(sessionLookup(w.db, key, OWNER_TURN_READER), "sessionLookup: the unrelated conversation's session is kept on the owner's turn").toMatchObject(SHOWN);
     expect(refsLookup(w.db, [prefixHeld()], OWNER_TURN_READER), "prefixVerdict: the unrelated conversation's held prefix is shown to the owner's turn").toMatchObject(SHOWN);
     expect(memoryLookup(w.db, [REC], OWNER_TURN_READER).get(memoryRefKey(REC)), "lookupMemory: an unrelated record of the same scope is shown to the owner's turn").toMatchObject(SHOWN);
     expect(states().filter(state => state === "withheld").length, "the capture lines the commit did read are withheld by its own rows").toBeGreaterThanOrEqual(1000);
-    expect([gen({ audience: null }), gen(OWNER), gen(MEMBER)].map(verdict => verdict?.state), "every reader that is not the owner's own turn keeps the pending window").toEqual(["checking", "checking", "checking"]);
-    // the background walk, by the runner's own step, tidies the supporting lines past the read
-    const step = (rows: number) => { w.db.exec("BEGIN IMMEDIATE"); try { const more = markerSlice(w.db, rows, Number.POSITIVE_INFINITY, null); w.db.exec("COMMIT"); return more; } catch (error) { if (w.db.isTransaction) w.db.exec("ROLLBACK"); throw error; } };
-    for (let k = 0; ; k++) {
-      if (k > 200_000) throw new Error("the walk did not end");
-      if (!step(256)) break;
-    }
-    expect(states().filter(state => state !== "withheld"), "the walk ended: every reply of a forgotten capture line is withheld by its durable mark").toEqual([]);
-    expect(gen(OWNER_TURN_READER), "and the unrelated reply is still shown").toMatchObject(SHOWN);
+    expect([gen({ audience: null }), gen(OWNER), gen(MEMBER)].map(verdict => verdict?.state), "SIMPLE P2: every other reader reads the unrelated reply shown, no pending window").toEqual(["shown", "shown", "shown"]);
   }, 120000);
 });

@@ -397,6 +397,63 @@ witness("TABGONE-1021 W1: a bot action sent while the replacement is in flight w
   expect(engine.count("tab new")).toBe(1);
 }, 30_000);
 
+// LEDGER-1027 (MAIN-RULING q1026-ladderoff r2): the owner's Stop lands while the step's first page call is out, and that call then
+// meets the closed tab. The relay replaces a closed tab by itself; after Stop it must not, for the bot's own step or for the page
+// calls a mediated read makes for it (browser-control.ts dispatch hands both the step's authorization). W2 and the click rows above are the controls.
+for (const row of [{ name: "agent_browser_read", args: {}, held: "agent_browser_get_url", sent: "get url" }, { name: "agent_browser_click", args: { selector: "@e3" }, held: "agent_browser_click", sent: "click @e3" }]) witness(`TABGONE-1021 STOP ${row.name}: Stop while its first page call is out, then the closed tab: no replacement tab is opened`, async () => {
+  quiet();
+  const engine = await fixture();
+  const dir = mkdtempSync(join(tmpdir(), "murage-tabgone-state-")); scratch.push(dir);
+  const relay = engine.relay();
+  const controller = new UnifiedBrowserController({ stateFile: join(dir, "control.json"), createNative: () => ({ ...relay, protected: async () => false, pages: async () => [] }) });
+  controller.register("k", engine.spec);
+  let live = true;
+  engine.closeBoundTab();
+  engine.write({ ...engine.read(), holdReply: row.held });
+  const outcome = controller.dispatch("k", "tools/call", { name: row.name, arguments: row.args }, () => live, { readScope: "bot:thread" }).catch((error) => error);
+  for (let i = 0; i < 400 && engine.count(row.sent) === 0; i++) await new Promise((r) => setTimeout(r, 25));
+  expect(engine.count(row.sent), "setup: the step's first page call never reached the engine").toBe(1);
+  live = false; // the owner's Stop
+  engine.write({ ...engine.read(), holdReply: undefined });
+  await outcome;
+  expect(engine.count("tab new"), `a replacement tab was opened in the owner's Chrome after Stop (${row.name})`).toBe(0);
+}, 30_000);
+
+// LEDGER-1027, the one more try (stepEntry): no working tab is left and its wait is over, so the bot's next step opens a new tab
+// before it is sent. The owner's Stop lands while that step waits inside the relay (here: behind the owner's own replacement, which
+// fails and leaves the try due). After Stop the try must not open a tab in the owner's Chrome; without Stop it still does (control).
+for (const row of [{ name: "agent_browser_read", args: {} }, { name: "agent_browser_click", args: { selector: "@e3" } }]) for (const stop of [true, false]) witness(`TABGONE-1021 STOP-RETRY ${row.name} ${stop ? "Stop" : "control"}: the step waiting inside the relay when the try is due ${stop ? "opens no tab after Stop" : "makes its one more try"}`, async () => {
+  quiet();
+  const engine = await fixture();
+  const dir = mkdtempSync(join(tmpdir(), "murage-tabgone-state-")); scratch.push(dir);
+  const relay = engine.relay();
+  let entered = () => {};
+  const inside = new Promise<void>((resolve) => { entered = resolve; });
+  // Pass-through: only notes that the step reached the relay (beginStep for the read, request for the click), with every argument as given.
+  const createNative = () => ({ ...relay, protected: async () => false, pages: async () => [],
+    beginStep: (...args: Parameters<NonNullable<typeof relay.beginStep>>) => { entered(); return relay.beginStep!(...args); },
+    request: (...args: Parameters<typeof relay.request>) => { if (args[1]?.name === row.name) entered(); return relay.request(...args); } });
+  const controller = new UnifiedBrowserController({ stateFile: join(dir, "control.json"), createNative });
+  controller.register("k", engine.spec);
+  let live = true;
+  engine.closeBoundTab();
+  engine.write({ ...engine.read(), newTabFails: true, holdNewTab: true });
+  // The owner's command meets the closed tab; its replacement is in flight (held), and will fail.
+  const owner = relay.command(["get", "url"]).catch((error) => error);
+  for (let i = 0; i < 400 && engine.count("tab new") === 0; i++) await new Promise((r) => setTimeout(r, 25));
+  expect(engine.count("tab new"), "setup: the owner's replacement never started").toBe(1);
+  const outcome = controller.dispatch("k", "tools/call", { name: row.name, arguments: row.args }, () => live, { readScope: "bot:thread" }).catch((error) => error);
+  await inside;
+  if (stop) live = false; // the owner's Stop, while the step is inside the relay
+  engine.write({ ...engine.read(), holdNewTab: false });
+  await owner; await outcome;
+  expect(engine.count("tab new"), stop ? `a new tab was opened in the owner's Chrome after Stop (${row.name})` : `control: the one more try was not made (${row.name})`).toBe(stop ? 1 : 2);
+  if (!stop) return;
+  // The stopped step left the try due: the next turn's live step makes it.
+  await controller.dispatch("k", "tools/call", { name: row.name, arguments: row.args }, () => true, { readScope: "bot:thread" }).catch((error) => error);
+  expect(engine.count("tab new"), `the next live step did not make its one more try (${row.name})`).toBe(2);
+}, 30_000);
+
 witness("TABGONE-1021 W2: a mediated read whose first page call meets the closed tab is told in plain words, once", async () => {
   quiet();
   const engine = await fixture();

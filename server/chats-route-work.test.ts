@@ -3,7 +3,9 @@ import { expect, it } from "vitest";
 
 it("grouped route selects its ordered scope with linear work", () => {
   const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
-  const expression = source.match(/searchChatThreads\(q, limit, (.*), groupedFrom \?\? undefined, gen, filters, rendered\)/)![1];
+  const groupedCall = source.match(/searchChatThreads\(q, limit, (.*), groupedFrom \?\? undefined, gen, filters, rendered, ownerView\)/);
+  expect(groupedCall, "grouped search uses the owner-aware route").not.toBeNull();
+  const expression = groupedCall![1];
   const select = new Function("orderedScope", "scope", "threadId", `return (${expression})`);
   const rows = Array.from({ length: 10_000 }, (_, i) => ({ threadId: `thread-${i}` }));
   let reads = 0;

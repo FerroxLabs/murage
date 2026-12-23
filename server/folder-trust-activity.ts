@@ -1,7 +1,7 @@
 // Producer: FUIGO-TRUST-V2 store seat. Consumers: ACP driver (record), Settings/API (last), message-db (thread deletion).
 // Derived activity only: a row is a report of what a turn observed, never authority for a configuration grant.
 import { createHash } from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from "node:sqlite";
 import { database, transaction } from './database.ts';
 
 export const FOLDER_TRUST_ACTIVITY_KINDS = ['process-choice-sent', 'saved-choice-sent', 'configuration-withheld', 'unknown'] as const;

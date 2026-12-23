@@ -23,6 +23,8 @@ vi.mock("./counted-fs.ts", async original => {
     },
   };
 });
+// server/testing/setup.ts preloads this module (message-db/atomic -> store.ts -> bot-create-rollback.ts): reset the registry so it loads through the mocks above.
+vi.resetModules();
 const { RoutineRunsJournal, readRoutineRuns, routineRunsDir, routineRunsFileName } = await import("./routine-runs-journal.ts");
 const roots: string[] = [];
 function fixture() { const root = mkdtempSync(join(tmpdir(), "murage-journal-bound-")); roots.push(root); return root; }

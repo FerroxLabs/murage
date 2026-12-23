@@ -15,7 +15,8 @@
 //
 // Real server, the repository's fake Claude CLI (it dumps the --mcp-config
 // it was handed, every turn), the owner's proven sends and unproven ones,
-// and a routine run the owner made, which keeps everything.
+// and a routine run the owner made, which keeps its integrations except the
+// phone (PHONEAUD excludes routine ancestry).
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -97,6 +98,7 @@ posixOnly("the owner's integrations in a 1:1 turn", () => {
     vmBot = await make("Vm");
     expect((await api("PATCH", `/api/bots/${vmBot.id}`, { computer: "vm", browser: false, composio: false })).status).toBe(200);
     boxBot = await make("Boxed", "box", "claude-fable-5");
+    expect((await api("PATCH", `/api/bots/${boxBot.id}`, { computer: "cloud" })).status).toBe(200);
   }, 60000);
   afterAll(async () => { await fixture?.close(); });
 
@@ -146,23 +148,25 @@ posixOnly("the owner's integrations in a 1:1 turn", () => {
     // Words nobody proved: no computer at all, so the turn runs without one.
     const servers = await directTurnServers(vmBot, "unproven caller asks for the local vm", false);
     expect(servers).not.toContain("computer");
-    expect(servers).toContain("agents");
+    expect(servers).not.toContain("agents");
   }, 120000);
 
   it("refuses the Computer engine (the owner's cloud box) to words nobody proved", async () => {
     const refused = await api("POST", `/api/bots/${boxBot.id}/messages`, { text: "unproven caller asks the box", threadId: boxBot.threadId }, false);
     expect(refused.status).toBe(403);
     expect(JSON.stringify(await messages(boxBot.threadId))).not.toContain("unproven caller asks the box");
-    // The owner's own words still go to the box (it is not reachable here).
+    // The owner's own words reach the real setup path. The fixture has no box key.
     expect((await api("POST", `/api/bots/${boxBot.id}/messages`, { text: "owner asks the box", threadId: boxBot.threadId })).status).toBe(202);
+    await expect.poll(async () => (await messages(boxBot.threadId)).some(message => message.kind === "activity" && message.tool?.localFailure === "computer"), { timeout: 30000 }).toBe(true);
     await idle(boxBot);
   }, 60000);
 
-  it("still mounts the bot's own tools for words nobody proved", async () => {
-    expect(await directTurnServers(lead, "unproven caller asks a teammate", false)).toContain("agents");
+  it("mounts agents for the owner's words and withholds it for words nobody proved", async () => {
+    expect(await directTurnServers(lead, "owner asks a teammate", true)).toContain("agents");
+    expect(await directTurnServers(lead, "unproven caller asks a teammate", false)).not.toContain("agents");
   }, 60000);
 
-  it("keeps every owner integration on a routine run the owner made (no one present)", async () => {
+  it("keeps owner integrations apart from the phone on the owner's routine run", async () => {
     const created = await api("POST", "/api/routines", { botId: lead.id, name: "Morning sweep", prompt: "routine sweep: check my android and the connected apps", enabled: false,
       schedule: { type: "once", at: Date.now() + 3_600_000 } });
     expect(created.status, JSON.stringify(created.body)).toBe(201);
@@ -171,7 +175,8 @@ posixOnly("the owner's integrations in a 1:1 turn", () => {
     expect(started.status, JSON.stringify(started.body)).toBe(201);
     await expect.poll(() => dumpHas("routine sweep: check my android"), { timeout: 30000 }).toBe(true);
     const servers = Object.keys(readDump().mcpConfig?.mcpServers ?? {});
-    for (const name of ["owner-tools", "murage_connectors", "browser", "phone", "dweb", "agents"]) expect(servers).toContain(name);
+    for (const name of ["owner-tools", "murage_connectors", "browser", "dweb", "agents"]) expect(servers).toContain(name);
+    expect(servers).not.toContain("phone");
     await expect.poll(async () => (await api("GET", "/api/routines")).body.runs.find((run: any) => run.id === started.body.run.id)?.status, { timeout: 30000 })
       .toMatch(/completed|failed|cancelled/);
   }, 120000);

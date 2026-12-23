@@ -42,7 +42,7 @@ const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "murage-r5-")));
 afterAll(() => removeTempDirSync(scratch));
 const uuidName = (n: number) => `0b7c1f2e-2222-4333-8444-${String(n).padStart(12, "0")}.pdf`;
 
-it("r5 #2: a deferred attachment is decided when the index completes, with no restart; the shared file stays; the delete reports it pending", async () => {
+it("r5 #2: a deferred attachment is decided by the next start once the index is complete; the shared file stays; the delete reports it pending", async () => {
   const data = join(scratch, "data");
   mkdirSync(join(data, "attachments"), { recursive: true });
   const db = new DatabaseSync(join(data, "messages.db"));
@@ -62,13 +62,12 @@ it("r5 #2: a deferred attachment is decided when the index completes, with no re
   expect(report.leftovers.some((l) => /attachment/i.test(l.what))).toBe(true); // honest: not stated as cleanly done
   expect(deletions.pending()).toHaveLength(1);
   while ((backfill as { indexAttachmentNamesChunk?: (db: DatabaseSync) => boolean }).indexAttachmentNamesChunk?.(db)) { /* the index completes */ }
-  let settled: Promise<number> = Promise.resolve(0);
-  const off = backfill.onAttachmentIndexComplete(() => { settled = deletions.settleDeferred(() => false); });
-  backfill.notifyAttachmentIndexComplete();
-  off();
-  await settled;
+  // delsimple: nothing decides it in this process; the next start's pass does
+  const next = new ConversationDeletions({ dataDir: data, database: () => db });
+  await next.reconcile(() => false, () => {});
   expect(existsSync(join(data, "attachments", names[0]!))).toBe(false);
   expect(existsSync(join(data, "attachments", names[1]!))).toBe(true);
-  expect(deletions.pending()).toHaveLength(0);
+  expect(next.pending()).toHaveLength(0);
+  next.dispose();
   db.close();
 });

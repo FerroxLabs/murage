@@ -1,3 +1,4 @@
+import { brokerPathAccepted, brokerPathFromArgv } from "./permission-pipe.ts";
 import { LEDGER_REFUSAL_LINE } from "./ledger-refusal.ts";
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
 import { fixtureDisplayReply, fixtureMessageEvidence } from "./testing/browser-display-fixture.ts";
@@ -69,6 +70,9 @@ beforeAll(async () => {
         swap('awaitTurnTeardown: async (threadId, turnId) => {', 'awaitTurnTeardown: async (threadId, turnId) => { if (' + mark('teardown-hold') + ') return { closeConfirmed: false, reason: "timeout" };');
         swap('awaitTurnClose: (threadId, turnId) => {', 'awaitTurnClose: (threadId, turnId) => { if (' + mark('teardown-hold') + ') return new Promise(() => {});');
         swap('knowsTurnClose: (threadId, turnId) => {', 'knowsTurnClose: (threadId, turnId) => { if (' + mark('teardown-hold') + ') return ' + mark('engine-no-child') + ' ? false : true;');
+        // FPFIXA-R7: while a marker exists, the Stop's interrupt still closes the turn (its open question retires on the closing broker), then
+        // rejects (interrupt-reject) or answers an unconfirmed close (interrupt-unconfirmed).
+        swap('if (live) return stopProofs.get(live.turnId)?.promise ?? { closeConfirmed: false, reason: "stop-failed" };', 'if (live) { const proof = await (stopProofs.get(live.turnId)?.promise ?? { closeConfirmed: false, reason: "stop-failed" }); if (' + mark('interrupt-reject') + ') throw new Error("fixture interrupt rejected"); if (' + mark('interrupt-unconfirmed') + ') return { closeConfirmed: false, reason: "stop-failed" }; return proof; }');
         return { format: 'module-typescript', shortCircuit: true, source };
       }
       return next(url, context);
@@ -76,6 +80,9 @@ beforeAll(async () => {
   ` });
   headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": (await api("GET", "/api/desktop-secret")).body.secret };
   model = (await api("GET", "/api/instances")).body.instances.find((i: any) => i.instanceId === "verification").models.options[0].id;
+  // F33 (server/automatic-default.ts): a fresh install starts new bots at Full access, which runs the permission rows' in-project
+  // command with no card. These rows test the owner wait a card opens, so the fixture's bots start at Ask first.
+  expect((await api("PATCH", "/api/config", { newBots: { permissionLevel: "ask" } })).status).toBe(200);
 }, 120_000);
 afterAll(async () => {
   for (const socket of sockets) socket.destroy();
@@ -132,7 +139,9 @@ async function create(profile?: string) {
   return { bot, second };
 }
 async function question(dump: any, threadId: string, kind = "question") {
-  const socket = connect(dump.mcpConfig.mcpServers.muragebox.args.at(-1)); sockets.push(socket); await once(socket, "connect");
+  const broker = brokerPathFromArgv(dump.mcpConfig.mcpServers.muragebox.args[1]);
+  expect(brokerPathAccepted(broker)).toBe(true);
+  const socket = connect(broker); sockets.push(socket); await once(socket, "connect");
   socket.on("data", data => evidence.push({ broker: data.toString() }));
   socket.write(JSON.stringify({ t: "ask", kind, id: "owner-question", tool: kind === "question" ? "AskUserQuestion" : "Bash", input: kind === "permission" ? { command: "rm ./NEVER_EXECUTED_BROWSER_FIXTURE" } : { questions: [{ question: "Continue?", header: "Continue", options: [{ label: "Yes", description: "Continue" }, { label: "No", description: "Stop" }], multiSelect: false }] } }) + "\n");
   let card: any;
@@ -404,3 +413,68 @@ it("BROWSERQ-1020 API: an ended holder keeps the browser while its engine cannot
     for (const threadId of [bot.threadId, second]) await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId });
   }
 }, 120_000);
+
+it("FPFIXA-R6 Stop of a turn whose owner question is open answers once its interrupt closed the turn (the retired card's refusal does not hold it)", async () => {
+  const { bot, second } = await create();
+  try {
+    const first = await hold(bot.id, bot.threadId, "stop-open-question");
+    await question(first, bot.threadId);
+    const b = mount(await hold(bot.id, second, "stop-open-question-sibling"));
+    expect((await rpc(b)).status).toBe(200);
+    // The engine interrupt retires the open question on the closing broker; the Stop must still answer, well inside the test's own time.
+    const stop = api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId });
+    const answered = await Promise.race([stop, new Promise<"no answer">(resolve => setTimeout(() => resolve("no answer"), 20_000))]);
+    expect(answered, "Stop of a turn with an open owner question must answer").toMatchObject({ status: 200 });
+    await expect.poll(async () => (await messages(bot.threadId)).some(m => m.card?.requestId && !m.card.answered), { timeout: 10_000 }).toBe(false);
+  } finally {
+    // bounded: on a build where this Stop never answers, the clean-up must not turn the failed assertion into a test timeout
+    for (const threadId of [second, bot.threadId]) await Promise.race([api("POST", `/api/bots/${bot.id}/interrupt`, { threadId }), new Promise(resolve => setTimeout(resolve, 5_000))]);
+  }
+}, 60_000);
+
+it.each(["interrupt-reject", "interrupt-unconfirmed"])("FPFIXA-R7 Stop of a turn whose owner question is open answers 409 when its interrupt closed the turn but %s (the retired card's refusal does not hold it)", async marker => {
+  const { bot, second } = await create();
+  const file = join(fixture.info.dataDir, marker);
+  try {
+    const first = await hold(bot.id, bot.threadId, `stop-${marker}`);
+    await question(first, bot.threadId);
+    const b = mount(await hold(bot.id, second, `stop-${marker}-sibling`));
+    expect((await rpc(b)).status).toBe(200);
+    writeFileSync(file, "");
+    // The interrupt retires the open question on the closing broker and then fails or cannot confirm: the Stop answers, unconfirmed.
+    const stop = api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId });
+    const answered = await Promise.race([stop, new Promise<"no answer">(resolve => setTimeout(() => resolve("no answer"), 20_000))]);
+    expect(answered, `Stop whose interrupt ${marker} must answer`).toMatchObject({ status: 409, body: { code: "provider_stop_unconfirmed" } });
+    await expect.poll(async () => (await messages(bot.threadId)).some(m => m.card?.requestId && !m.card.answered), { timeout: 10_000 }).toBe(false);
+  } finally {
+    if (existsSync(file)) unlinkSync(file);
+    // bounded: on a build where this Stop never answers, the clean-up must not turn the failed assertion into a test timeout
+    for (const threadId of [second, bot.threadId]) await Promise.race([api("POST", `/api/bots/${bot.id}/interrupt`, { threadId }), new Promise(resolve => setTimeout(resolve, 5_000))]);
+  }
+}, 60_000);
+
+// M1b (index.ts interruptDirectThread refusedEarly): the engine dies with the owner question open and never confirms the close, so the run is
+// kept and the question's refused reply registers a turn refusal with no lease and no closer, outside any Stop. A Stop that joins that
+// refusal waits on a close nobody performs; its own interrupt is that close.
+it("FPFIXA-R8 M1b Stop of a kept turn whose open question was refused outside any Stop answers 409 (a refusal nobody closes does not hold it)", async () => {
+  const { bot, second } = await create();
+  const held = join(fixture.info.dataDir, "teardown-hold");
+  const refused = (from: number) => readFileSync(fixture.info.logPath, "utf8").slice(from).includes("native fence refusal engine=claudeAgent site=claude.broker.finish kind=turn");
+  try {
+    const first = await hold(bot.id, bot.threadId, "m1b-gone");
+    await question(first, bot.threadId);
+    writeFileSync(held, "");
+    const from = readFileSync(fixture.info.logPath, "utf8").length;
+    process.kill(first.pid, "SIGKILL"); // Only this fixture's fake provider.
+    await expect.poll(() => refused(from), { timeout: 10_000 }).toBe(true);
+    expect((await api("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === bot.id).tasks.find((t: any) => t.threadId === bot.threadId).busy).toBe(true);
+    const stop = api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId });
+    const answered = await Promise.race([stop, new Promise<"no answer">(resolve => setTimeout(() => resolve("no answer"), 20_000))]);
+    // the dead engine never confirms: the Stop answers unconfirmed and the run stays kept (JOINT RULING STOP-VS-REFUSAL, fail closed)
+    expect(answered, "Stop of a kept turn with a refusal nobody closes must answer").toMatchObject({ status: 409, body: { code: "provider_stop_unconfirmed" } });
+  } finally {
+    if (existsSync(held)) unlinkSync(held);
+    // bounded: on a build where this Stop never answers, the clean-up must not turn the failed assertion into a test timeout
+    for (const threadId of [second, bot.threadId]) await Promise.race([api("POST", `/api/bots/${bot.id}/interrupt`, { threadId }), new Promise(resolve => setTimeout(resolve, 5_000))]);
+  }
+}, 60_000);

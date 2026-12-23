@@ -462,7 +462,7 @@ describe("containerComputerStatus", () => {
       desktop_error: null,
       ready: true,
       problem: null,
-      driver_version: "0.20.0",
+      driver_version: "0.73.1",
     });
     expect(status.viewer_url).toContain("#autoconnect=true&resize=scale&password=secret123");
   });
@@ -614,12 +614,20 @@ describe("Cua integration", () => {
     expect(connection.env).toEqual({ ELECTRON_RUN_AS_NODE: "1" });
   });
 
-  it("builds an exact, checksum-verified Cua Driver 0.20.0 image", () => {
+  it("builds an exact, checksum-verified Cua Driver 0.73.1 image", () => {
     const dockerfile = managedImageDockerfile();
     expect(BASE_IMAGE).toMatch(/@sha256:[a-f0-9]{64}$/);
     expect(dockerfile).toContain(`FROM ${BASE_IMAGE}`);
-    expect(dockerfile).toContain("cua_driver-0.20.0-py3-none-manylinux_2_31_x86_64.whl");
-    expect(dockerfile).toContain("cua_driver-0.20.0-py3-none-manylinux_2_31_aarch64.whl");
+    expect(dockerfile.match(/wheel_url='[^']+'; wheel_sha='[^']+'; wheel_path='[^']+'/g)).toEqual([
+      "wheel_url='https://files.pythonhosted.org/packages/88/cd/4f170ae78347a24a6bd44f503c4f14155babf21c380153a34c5bf5bba5d0/" +
+        "cua_driver-0.73.1-py3-none-manylinux_2_31_x86_64.whl'; " +
+        "wheel_sha='9b3cc6f56c9fe8d87ce3d3ebb49f0a4993eb1cb622a5a25c18d2c2f6f29a79fa'; " +
+        "wheel_path='/tmp/cua_driver-0.73.1-py3-none-manylinux_2_31_x86_64.whl'",
+      "wheel_url='https://files.pythonhosted.org/packages/c6/c0/01a5fbd9699df4710cd476d105125bc82228dfa0dbca1cbb227df0e04b9d/" +
+        "cua_driver-0.73.1-py3-none-manylinux_2_31_aarch64.whl'; " +
+        "wheel_sha='c17c045487d673530cdec1c9d1b5768ab98e336f4f0618280a53689cf09b12ca'; " +
+        "wheel_path='/tmp/cua_driver-0.73.1-py3-none-manylinux_2_31_aarch64.whl'",
+    ]);
     expect(dockerfile).not.toContain("/tmp/cua-driver.whl");
     expect(dockerfile).toContain("sha256sum -c -");
     expect(dockerfile).toContain(`install -D -m 0755 "$driver_bin" ${CUA_EXECUTABLE}`);
@@ -632,7 +640,7 @@ describe("Cua integration", () => {
     expect(dockerfile).toContain("migrate_profile google-chrome");
     expect(dockerfile).toContain("migrate_profile chromium");
     expect(dockerfile).toContain("SingletonLock");
-    expect(dockerfile).toContain(`${IMAGE_LAYER_LABEL}="${IMAGE_LAYER_VERSION}"`);
+    expect(dockerfile).toContain(`${IMAGE_LAYER_LABEL}="7"`);
     expect(dockerfile).toContain("did not become ready within 45 seconds");
     expect(dockerfile).not.toContain("while ! DISPLAY=:1 xset q");
   });

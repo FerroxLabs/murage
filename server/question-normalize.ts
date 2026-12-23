@@ -9,8 +9,8 @@ import {
   QUESTION_LIMITS,
   answerComplete,
   answersAsMessage,
-  answersNeedJson,
   answerWords,
+  maskQuestionAnswer,
   type QuestionAnswer,
   type QuestionOption,
   type QuestionSpec,
@@ -261,23 +261,21 @@ export function toClaudeAnswers(
  * `ask_user` tool, and every driver that reads `decision.message`). */
 export function toMessageText(questions: readonly QuestionSpec[], answers: readonly QuestionAnswer[]): string {
   const byId = new Map(answers.map((answer) => [answer.id, answer]));
-  if (questions.length === 1) return answerWords(questions[0]!, byId.get(questions[0]!.id));
+  if (questions.length === 1) return answerWords(byId.get(questions[0]!.id));
   return questions
-    .map((question) => `${question.question}: ${answerWords(question, byId.get(question.id))}`)
+    .map((question) => `${question.question}: ${answerWords(byId.get(question.id))}`)
     .join("\n");
 }
 
 /** The words an answer to a question card is sent as when it is the owner's
- * next message (QW Q1): the answer text, or the JSON pairs when a line break
- * in a question or an answer could forge a "Q:" header. */
-export function answerSendText(questions: readonly QuestionSpec[], answers: readonly QuestionAnswer[]): string {
-  return answersNeedJson(questions, answers) ? answersAsMessage(questions, answers) : toMessageText(questions, answers);
-}
+ * next message (QW Q1): the one owner's line layout, shared/questions.ts answersAsMessage. */
+export const answerSendText = answersAsMessage;
 
 /** What the transcript may keep: a secret question's answer is dropped. */
-export function recordableAnswers(questions: readonly QuestionSpec[], answers: readonly QuestionAnswer[]): QuestionAnswer[] {
+export function recordableAnswers(questions: readonly QuestionSpec[], answers: readonly QuestionAnswer[], mask?: (text: string) => string): QuestionAnswer[] {
   const secret = new Set(questions.filter((question) => question.secret).map((question) => question.id));
-  return answers.filter((answer) => !secret.has(answer.id));
+  const visible = answers.filter((answer) => !secret.has(answer.id));
+  return mask ? visible.map(answer => maskQuestionAnswer(answer, mask)) : visible;
 }
 
 /** Honest non-answers, never presented as the owner's words. */

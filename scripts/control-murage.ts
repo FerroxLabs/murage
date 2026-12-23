@@ -5,7 +5,7 @@ import { withHideInherit } from '../shared/win-hide-child-process.mjs';
 // external clients. It deliberately owns no second API client or wait loop.
 import { spawn, type ChildProcess } from "node:child_process";
 import { request as httpRequest } from "node:http";
-import { closeSync, copyFileSync, existsSync, mkdirSync, readdirSync, mkdtempSync, openSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, mkdirSync, readdirSync, mkdtempSync, openSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -16,13 +16,14 @@ import { readMcpAccessKey } from "../server/mcp-access.ts";
 import { removeTempDir, removeTempDirSync } from "../server/testing/cleanup.ts";
 import { stopFixtureServer } from "../server/testing/platform-fixtures.ts";
 import { freePortBlock } from "../server/testing/ports.ts";
+import { endedByUs, portTaken } from "../server/testing/own-ports.ts";
 import { gitBashPath } from "../server/tool-discovery.ts";
 import { TERMS_VERSION } from "../shared/terms.ts";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const FAKE_CLI = join(ROOT, "server", "testing", "fake-claude-cli.ts");
 /** The executable launchVerificationServer names for the fake engine on POSIX (see there). */
-const FAKE_ENGINE_NAME = "fake-claude-engine";
+export const FAKE_ENGINE_NAME = "fake-claude-engine";
 const MUTATING = new Set(["new-bot", "new-channel", "send", "send-channel", "interrupt"]);
 
 /** Data folders of the verification servers this process launched, by origin,
@@ -313,8 +314,9 @@ export interface VerificationServer {
   /** Writing a file named after a held fake CLI's pid here lets that turn finish normally. */
   fixtureFinishGateDir: string;
   child: ChildProcess;
-  /** Stop the owned process and reload its same isolated profile without reseeding. */
-  restart(): Promise<void>;
+  /** Stop the owned process and reload its same isolated profile without reseeding; with a checkout path, start that build's server
+   *  on the same data folder instead (an upgrade or a rollback). */
+  restart(serverRoot?: string): Promise<void>;
   /** Stop the owned process and keep its data folder for inspection; close() still removes it. */
   stop(): Promise<void>;
   close(): Promise<void>;
@@ -355,25 +357,54 @@ export function verificationReadyTimeoutMs(options: { readyTimeoutMs?: number },
  * timer, and the caller's first request can land on it while it is closing
  * (read ECONNRESET). The server only answers after its listener is open, so
  * readiness itself is not declared early. */
-export function probeVerificationHealth(url: string, timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
+export async function probeVerificationHealth(url: string, timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
+  return (await verificationHealth(url, timeoutMs, signal))?.app === "murage";
+}
+
+function verificationHealth(url: string, timeoutMs: number, signal?: AbortSignal): Promise<{ app?: string; pid?: number } | null> {
   return new Promise((resolve) => {
     const req = httpRequest(`${url}/api/health`, { agent: false, headers: { connection: "close" }, timeout: timeoutMs, signal }, (res) => {
-      if (res.statusCode !== 200) { res.resume(); resolve(false); return; }
+      if (res.statusCode !== 200) { res.resume(); resolve(null); return; }
       const chunks: Buffer[] = [];
       res.on("data", (chunk: Buffer) => chunks.push(chunk));
       res.on("end", () => {
-        try { resolve((JSON.parse(Buffer.concat(chunks).toString("utf8")) as { app?: string }).app === "murage"); }
-        catch { resolve(false); }
+        try { resolve(JSON.parse(Buffer.concat(chunks).toString("utf8"))); }
+        catch { resolve(null); }
       });
-      res.on("error", () => resolve(false));
+      res.on("error", () => resolve(null));
     });
     req.on("timeout", () => req.destroy());
-    req.on("error", () => resolve(false));
+    req.on("error", () => resolve(null));
     req.end();
   });
 }
 
+/** The verification engine's config.json entry, as a fresh fixture's owner would add it (`freshInstall`). */
+export function verificationInstances(cli: string) {
+  return { verification: { driver: "claudeAgent", displayName: "Verification fixture", config: { cli } } };
+}
+
+/** A launch whose ports were not its own (see launchVerificationServer). */
+class VerificationPortTaken extends Error {}
+
+/** freePortBlock probes the pair and lets it go before the child binds it, so another suite's server can take either
+ *  port in that gap (H88): the child then dies with EADDRINUSE while /api/health answers for the other server, or it
+ *  serves without its webhook receiver and every credential URL it hands out points at the other server. A launch
+ *  whose ports are not its own is thrown away whole (its data folder too: instrumentation and seeds expect a fresh
+ *  one) and done again on a fresh pair, three times at most. Only a proven collision is done again (another pid answers,
+ *  or the child's log says EADDRINUSE on that very port); any other failure throws at once, never hidden by a retry. */
 export async function launchVerificationServer(
+  parentEnv: NodeJS.ProcessEnv = process.env,
+  signal?: AbortSignal,
+  options: Parameters<typeof launchVerificationServerOnce>[2] = {},
+): Promise<VerificationServer> {
+  for (let attempt = 1; ; attempt++) {
+    try { return await launchVerificationServerOnce(parentEnv, signal, options); }
+    catch (error) { if (!(error instanceof VerificationPortTaken) || attempt === 3 || signal?.aborted) throw error; }
+  }
+}
+
+async function launchVerificationServerOnce(
   parentEnv: NodeJS.ProcessEnv = process.env,
   signal?: AbortSignal,
   options: {
@@ -389,7 +420,7 @@ export async function launchVerificationServer(
      *  a companion launch proof for a test standing in for the phone's door, or
      *  the fake engine's scripted background-helper run (see __fixture_background__
      *  in server/testing/fake-claude-cli.ts), or an owned test native meter. */
-    env?: Partial<Record<"MURAGE_ANNOUNCEMENTS_URL" | "MURAGE_ANNOUNCEMENTS_TEST_KEY" | "MURAGE_COMPANION_TOKEN" | "FAKE_CLAUDE_BG_STAGGER_DIR" | "FAKE_CLAUDE_BG_TASKS" | "FAKE_CLAUDE_BG_ASKS" | "FAKE_CLAUDE_BG_LOG" | "NODE_ENV" | "MURAGE_ENGINE_EXCLUSION_PATH" | "FAKE_CLAUDE_PERM_INPUT", string>>;
+    env?: Partial<Record<"MURAGE_ANNOUNCEMENTS_URL" | "MURAGE_ANNOUNCEMENTS_TEST_KEY" | "MURAGE_COMPANION_TOKEN" | "FAKE_CLAUDE_BG_STAGGER_DIR" | "FAKE_CLAUDE_BG_TASKS" | "FAKE_CLAUDE_BG_ASKS" | "FAKE_CLAUDE_BG_LOG" | "NODE_ENV" | "MURAGE_ENGINE_EXCLUSION_PATH" | "MURAGE_MEMORY_MODEL_DIR" | "FAKE_CLAUDE_PERM_INPUT" | "FAKE_CLAUDE_NO_CACHE" | "MURAGE_TEST_WEB_READ" | "MURAGE_CREDENTIAL_STORE" | "MURAGE_CREDENTIAL_STORE_CAUSE" | "FAKE_CLAUDE_HOLD_MARKER" | "FAKE_CLAUDE_HOLD_GATE" | "MURAGE_TEST_ACCOUNT_RELOAD_FAIL" | "FAKE_CLAUDE_HOLD_SEEN" | "FAKE_CLAUDE_MODE" | "FAKE_CLAUDE_DUMP_EACH_TURN", string>>;
     /** Give the child a HOME outside its data folder, so everything at the
      * data folder's root is Murage's own (data-dir-inventory.test.ts). */
     separateHome?: boolean;
@@ -407,6 +438,15 @@ export async function launchVerificationServer(
     /** Keep every fake engine dump in order (`fixtureDumpLogPath`), not only the latest turn's file: a spec whose turns
      * overlap other bots' turns finds its own turn there. */
     dumpLog?: boolean;
+    /** Run another build's server (a checkout of an earlier release with the same lockfile) on this data folder; `restart(<this checkout>)` then
+     *  opens the same folder with this build, as an upgrade does. Only server/index.ts runs from there: the fake engine, the preload and the
+     *  fixture seeds stay this checkout's. Default: this checkout. */
+    serverRoot?: string;
+    /** Start as a brand-new install: no config.json before the first boot (F33 reads its absence), so the verification engine is
+     *  not configured yet. The fixture CLI is still written; `verificationInstanceConfig(fixture)` is the entry an owner adds later. */
+    freshInstall?: boolean;
+    /** Files written into the data folder before the first boot (relative name -> contents), e.g. an earlier version's bots.json. */
+    seedFiles?: Record<string, string>;
   } = {},
 ): Promise<VerificationServer> {
   const exclusionStub = join(ROOT, "server", "testing", "engine-exclusion-stub.cjs");
@@ -425,12 +465,14 @@ export async function launchVerificationServer(
   // under that, so neither fits there; a short private runtime folder gives the server the fallback a real Mac has.
   const runtimeRoot = process.platform !== "win32" && Buffer.byteLength(join(dataDir, "bx-run", "browser-0123456789abcdef.sock")) > 103
     ? mkdtempSync(join(realpathSync("/tmp"), "mbe-scratch-")) : undefined; // "scratch" admits it to removeTempDir outside tmpdir()
-  // Linux Full access binds a bus stub socket at $TMPDIR/murage-power-XXXXXX/bus.sock (host-power.ts). A fixture data
-  // folder under a long checkout path (a CI runner's /home/runner/work/<repo>/<repo>/server/...) puts that past the
-  // 108-byte socket limit, the bind fails and every engine launch is refused; a short private temp folder fits.
-  const shortTemp = process.platform === "linux" && Buffer.byteLength(join(fixtureTemp, "murage-power-XXXXXX", "bus.sock")) > 107
+  // The server binds two Unix sockets under its TMPDIR: the No limits delete guard's murage-exec-XXXXXX/wg-XXXXXX/s.sock
+  // (wipe-guard/server.ts refuses 104 bytes or more) and, for Linux Full access, murage-power-XXXXXX/bus.sock (host-power.ts,
+  // 108 bytes). A fixture data folder under macOS's per-user temp folder, or under a long checkout path (a CI runner's
+  // /home/runner/work/<repo>/<repo>/server/...), puts them past the limit and those turns are refused. An owner's TMPDIR
+  // (48 bytes on a Mac) fits both. So there the server gets a short link to the same folder; tests still read <data>/tmp.
+  const shortTemp = process.platform !== "win32" && Buffer.byteLength(join(fixtureTemp, "murage-exec-XXXXXX", "wg-XXXXXX", "s.sock")) > 103
     ? mkdtempSync(join(realpathSync("/tmp"), "mbt-scratch-")) : undefined;
-  const childTemp = shortTemp ?? fixtureTemp;
+  const childTemp = shortTemp ? join(shortTemp, "t") : fixtureTemp;
   const removeFixtureDirs = async () => {
     await removeTempDir(dataDir);
     if (home !== dataDir) await removeTempDir(home);
@@ -442,6 +484,7 @@ export async function launchVerificationServer(
   const fixtureDumpLogPath = join(dataDir, "fake-claude-dumps.jsonl");
   const fixtureFinishGateDir = join(dataDir, "finish-fake");
   mkdirSync(fixtureTemp, { recursive: true });
+  if (shortTemp) symlinkSync(fixtureTemp, childTemp);
   mkdirSync(fixtureFinishGateDir, { recursive: true });
   const evidenceDir = join(tmpdir(), "murage-verification-evidence");
   mkdirSync(evidenceDir, { recursive: true });
@@ -460,15 +503,8 @@ export async function launchVerificationServer(
     const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
     writeFileSync(fixtureCli, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(FAKE_CLI)} "$@"\n`, { mode: 0o755 });
   }
-  writeFileSync(join(dataDir, "config.json"), JSON.stringify({
-    instances: {
-      verification: {
-        driver: "claudeAgent",
-        displayName: "Verification fixture",
-        config: { cli: fixtureCli },
-      },
-    },
-  }, null, 2));
+  if (!options.freshInstall) writeFileSync(join(dataDir, "config.json"), JSON.stringify({ instances: verificationInstances(fixtureCli) }, null, 2));
+  for (const [name, contents] of Object.entries(options.seedFiles ?? {})) writeFileSync(join(dataDir, name), contents, { mode: 0o600 });
 
   let fixtureExclusion = parentEnv.MURAGE_ENGINE_EXCLUSION_PATH;
   if (parentEnv.NODE_ENV === "test" && parentEnv.MURAGE_TEST_DOOR_TOKEN) {
@@ -571,10 +607,11 @@ export async function launchVerificationServer(
     writeFileSync(bodyPath, fakeEnvironmentSource + "\n" + (options.instrumentationSource ?? ""), { mode: 0o600 });
     writeFileSync(instrumentationPath, `import { isMainThread } from "node:worker_threads";\nif (isMainThread) await import(${JSON.stringify(pathToFileURL(bodyPath).href)});\n`, { mode: 0o600 });
   }
-  function startChild() {
+  let serverRoot = options.serverRoot ?? ROOT;
+  function startChild(root = serverRoot) {
     const log = openSync(logPath, "a", 0o600);
-    try { const launched = spawn(process.execPath, ["--experimental-strip-types", "--import", pathToFileURL(instrumentationPath).href, join(ROOT, "server", "index.ts")], withHideInherit({
-    cwd: ROOT,
+    try { const launched = spawn(process.execPath, ["--experimental-strip-types", "--import", pathToFileURL(instrumentationPath).href, join(root, "server", "index.ts")], withHideInherit({
+    cwd: root,
     env: childEnv,
     // Cloud fixtures keep the private boot pipe at FD3 and satisfy the
     // supervisor's separate IPC contract at FD4; desktop has an IPC channel too, for graceful Windows shutdown.
@@ -585,14 +622,26 @@ export async function launchVerificationServer(
   }
   let child = startChild();
 
+  // Ready once the port answers for this very child and the child's own log says its webhook receiver took port+1
+  // (index.ts opens the receiver before the app listener, so the line is there when /api/health first answers).
   async function ready() {
   const deadline = Date.now() + (verificationReadyTimeoutMs(options, parentEnv));
     for (;;) {
       if (signal?.aborted) throw new ControlMurageError("verification launch cancelled");
       if (child.exitCode !== null || child.signalCode !== null) {
-        throw new Error(`verification server exited before it was ready; see ${logPath}`);
+        const taken = portTaken(readFileSync(logPath, "utf8"), port);
+        throw new (taken ? VerificationPortTaken : Error)(`verification server exited before it was ready; see ${logPath}`);
       }
-      if (await probeVerificationHealth(url, 1_000, signal)) break;
+      const health = await verificationHealth(url, 1_000, signal);
+      if (health?.app === "murage") {
+        if (child.exitCode !== null || child.signalCode !== null) continue; // a dead child is judged by its own log (above)
+        if (health.pid !== child.pid) throw new (Number.isSafeInteger(health.pid) && (health.pid ?? 0) > 0 ? VerificationPortTaken : Error)(`${url} answers for pid ${health.pid}, not the verification server's ${child.pid}`);
+        const log = readFileSync(logPath, "utf8");
+        if (!log.includes(`murage webhook receiver on http://127.0.0.1:${port + 1}`)) {
+          throw new (portTaken(log, port + 1) ? VerificationPortTaken : Error)(`verification server has no webhook receiver of its own on ${port + 1}; see ${logPath}`);
+        }
+        break;
+      }
       if (Date.now() >= deadline) throw new Error(`verification server did not become ready; see ${logPath}`);
       await new Promise((resolve) => setTimeout(resolve, 150));
     }
@@ -602,6 +651,10 @@ export async function launchVerificationServer(
   } catch (error) {
     await stopFixtureServer(child);
     await removeFixtureDirs();
+    // a child that ended on its own is judged only by its own listen error, whatever it answered before (own-ports.ts)
+    if (error instanceof VerificationPortTaken && !endedByUs(child) && !portTaken(readFileSync(logPath, "utf8"), port)) {
+      throw new Error(`verification server exited ${child.exitCode ?? child.signalCode} on its own before it was ready; see ${logPath}`);
+    }
     throw error;
   }
 
@@ -615,13 +668,14 @@ export async function launchVerificationServer(
     fixtureDumpLogPath,
     fixtureFinishGateDir,
     child,
-    async restart() {
+    async restart(nextServerRoot?: string) {
       if (closed || restarting) throw new ControlMurageError("verification fixture is closed or restarting");
       restarting = true;
       try {
         await stopFixtureServer(child);
+        serverRoot = nextServerRoot ?? serverRoot;
         logPath = join(evidenceDir, `server-${Date.now()}-${process.pid}.log`);
-        child = startChild();
+        child = startChild(serverRoot);
         fixture.child = child;
         fixture.info = { url, pid: child.pid!, dataDir, logPath };
         try { await ready(); }

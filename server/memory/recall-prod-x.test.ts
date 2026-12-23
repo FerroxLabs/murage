@@ -22,7 +22,8 @@ for (const idle of [false, true]) it(`publishes the current idle=${idle} verdict
   expect(Atomics.load(ledger.slots,7)).toBe(1n);
   assertWalWriteAdmission(file);
   expect(Atomics.load(ledger.slots,7)).toBe(idle?1n:0n);
-  const ticket=ledger.beginCopy(2*1024*1024,now);
+  // A copy the size of the idle bar (2dfc7a8840 raised it from 1 to 4 MiB) is refused on an idle minute and admitted on a busy one.
+  const ticket=ledger.beginCopy(4*1024*1024,now);
   if(idle)expect(ticket).toBeNull();
   else { expect(ticket).not.toBeNull(); if(ticket)ledger.endCopy(ticket,0); }
 });

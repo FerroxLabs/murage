@@ -33,13 +33,13 @@ for (const [name, input] of [
   const f=fixture();
   // MAIN RULING 2026-11-13 MM-2: wipe-only at No limits (Sean 11-12).
   // The budget applies to the display projection; the owner input remains complete.
+  // MAIN-RULING TOOLIDENT SPLIT :25632 (H220-a, 67dce76f35): No limits also reads the call input's own strings,
+  // so a wipe inside projected content gets the wipe check too; the harmless projection still runs (below).
   try {
     const outcome = d.decide(f.open('cut', input), baseRun);
-    if (name === 'content projection') expect(outcome.kind).toBe('run');
-    else {
-      await d.presentApproval(card(outcome), { title: 'Wipe check', subtitle: 'Complete native input' });
-      expect(d.readApproval(card(outcome).approvalId)?.why).toBe('wipe');
-    }
+    expect(outcome.kind).toBe('card');
+    await d.presentApproval(card(outcome), { title: 'Wipe check', subtitle: 'Complete native input' });
+    expect(d.readApproval(card(outcome).approvalId)?.why).toBe('wipe');
   }
   finally { f.dispose(); }
 });
@@ -47,6 +47,7 @@ for (const [name, input] of [
   ['command budget', { command: ' '.repeat(1_000_000) + '; printf x > ~/.ssh/config' }],
   ['aggregate budget', { padding: 'x'.repeat(999_900), command: ' '.repeat(200) + '; printf x > ~/.ssh/config' }],
   ['key budget', Object.fromEntries([...Array.from({length:10_001}, (_,i)=>['k'+i, 0]), ['command', 'printf x > ~/.ssh/config']])],
+  ['content projection', { text: ' '.repeat(70_000) + '; printf x > ~/.ssh/config' }],
 ] as const) it(`H2 runs authenticated owner non-wipe beyond ${name}`, () => {
   // MAIN RULING 2026-11-13 MM-2: wipe-only at No limits (Sean 11-12).
   const f = fixture();

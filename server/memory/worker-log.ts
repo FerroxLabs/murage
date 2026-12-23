@@ -7,7 +7,7 @@
 // line 3). Fixed words only: no job, source, scope or message content.
 import { observeLine } from "../observe.ts";
 
-export type WorkerSubsystem = "capture" | "index" | "learning" | "reflection" | "maintenance" | "recall";
+export type WorkerSubsystem = "capture" | "index" | "learning" | "reflection" | "maintenance" | "recall" | "notebook";
 const WINDOW_MS = 10 * 60_000;
 const MAX_ENTRIES = 256;
 interface Entry { since: number; reportedAt: number; count: number }
@@ -51,6 +51,12 @@ export function logSwallowed(subsystem: WorkerSubsystem, error: unknown, nextInM
   return true;
 }
 export function resetWorkerLog(): void { entries.clear(); }
+/** 1.0.22 revokehealth item 4: a pass of `subsystem` got through, so its failures so far are over: the next one is logged at once and its
+ * count and since start from it (a line never adds up failures across a success in between). */
+export function forgetSwallowed(subsystem: WorkerSubsystem): void {
+  const prefix = `${subsystem}\u0000`;
+  for (const key of [...entries.keys()]) if (key.startsWith(prefix)) entries.delete(key);
+}
 
 /** Child process stderr, line by line, at most `perMinute` lines a minute (S5). Text is cut and carries no paths. */
 export function makeStderrForwarder(perMinute = 6, now: () => number = Date.now): (chunk: string) => void {

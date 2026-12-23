@@ -1,0 +1,308 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "q1026fe5-copyrev",
+    "account": "claude opus 5.5 subagent, independent read-only copy review of the q1026-fix-errors5 strings in 8 languages (not their author)"
+  },
+  "author": "q1026-fix-errors5",
+  "date": "2026-12-10",
+  "base": "4f7ef3666e",
+  "scope": "q1026-fix-errors5 SWEEP-1210 SE28 SE29 SE30: Projects stale-write lines say the rows were reloaded, an expired bot call reads as missed, the no-voice line names real places; plus the q1026fe5-copyrev seat on the reviewers list",
+  "strings": {
+    "en:projects.common.goalChanged": {
+      "text": "This goal changed, so it was reloaded. Try again.",
+      "en": "This goal changed, so it was reloaded. Try again.",
+      "verdict": "pass",
+      "note": "Faithful, truthful (item was reloaded), uses the pack's goal term and register, clear next step."
+    },
+    "en:projects.activity.changed": {
+      "text": "The project changed, so it was reloaded. Try again.",
+      "en": "The project changed, so it was reloaded. Try again.",
+      "verdict": "pass",
+      "note": "Faithful and natural, matches the pack's project term and register, truthful about the reload, clear next step."
+    },
+    "en:projects.inbox.stepChanged": {
+      "text": "This step changed, so it was reloaded. Try again.",
+      "en": "This step changed, so it was reloaded. Try again.",
+      "verdict": "pass",
+      "note": "Faithful and natural, uses the pack's step term and register, truthful about the reload, clear next step."
+    },
+    "en:projects.client.changed": {
+      "text": "This changed while you were working on it. Open it again to see the latest, then try again.",
+      "en": "This changed while you were working on it. Open it again to see the latest, then try again.",
+      "verdict": "pass",
+      "note": "Faithful, does not claim a reload, tells the person to reopen then retry, in the pack's register."
+    },
+    "en:calls.botSettings.needsVoice": {
+      "text": "Calls need a voice. Connect Flux in Settings > Models & engines, or add a voice key in this bot's Voice settings.",
+      "en": "Calls need a voice. Connect Flux in Settings > Models & engines, or add a voice key in this bot's Voice settings.",
+      "verdict": "pass",
+      "note": "Settings > Models & engines path and Voice section match this pack's settings.title, settings.page.models and settings.section.voice; register and wording are natural."
+    },
+    "en:calls.missed": {
+      "text": "You missed this call.",
+      "en": "You missed this call.",
+      "verdict": "pass",
+      "note": "Faithful, natural, consistent with the pack's call term and register; fits next to the Call back button."
+    },
+    "de:projects.common.goalChanged": {
+      "text": "Dieses Ziel hat sich geändert und wurde neu geladen. Versuche es noch einmal.",
+      "en": "This goal changed, so it was reloaded. Try again.",
+      "verdict": "pass",
+      "note": "Faithful, truthful (item was reloaded), uses the pack's goal term and register, clear next step."
+    },
+    "de:projects.activity.changed": {
+      "text": "Das Projekt hat sich geändert und wurde neu geladen. Versuche es noch einmal.",
+      "en": "The project changed, so it was reloaded. Try again.",
+      "verdict": "pass",
+      "note": "Faithful and natural, matches the pack's project term and register, truthful about the reload, clear next step."
+    },
+    "de:projects.inbox.stepChanged": {
+      "text": "Dieser Schritt hat sich geändert und wurde neu geladen. Versuche es noch einmal.",
+      "en": "This step changed, so it was reloaded. Try again.",
+      "verdict": "pass",
+      "note": "Faithful and natural, uses the pack's step term and register, truthful about the reload, clear next step."
+    },
+    "de:projects.client.changed": {
+      "text": "Das hat sich geändert, während du daran gearbeitet hast. Öffne es noch einmal, um den neuesten Stand zu sehen, und versuche es dann erneut.",
+      "en": "This changed while you were working on it. Open it again to see the latest, then try again.",
+      "verdict": "pass",
+      "note": "Faithful, does not claim a reload, tells the person to reopen then retry, in the pack's register."
+    },
+    "de:calls.botSettings.needsVoice": {
+      "text": "Anrufe brauchen eine Stimme. Verbinde Flux unter Einstellungen > Modelle & Engines oder füge in den Stimme-Einstellungen dieses Bots einen Stimmschlüssel hinzu.",
+      "en": "Calls need a voice. Connect Flux in Settings > Models & engines, or add a voice key in this bot's Voice settings.",
+      "verdict": "pass",
+      "note": "Settings > Models & engines path and Voice section match this pack's settings.title, settings.page.models and settings.section.voice; register and wording are natural."
+    },
+    "de:calls.missed": {
+      "text": "Du hast diesen Anruf verpasst.",
+      "en": "You missed this call.",
+      "verdict": "pass",
+      "note": "Faithful, natural, consistent with the pack's call term and register; fits next to the Call back button."
+    },
+    "es:projects.common.goalChanged": {
+      "text": "Este objetivo cambió y se volvió a cargar. Inténtalo de nuevo.",
+      "en": "This goal changed, so it was reloaded. Try again.",
+      "verdict": "pass",
+      "note": "Faithful, truthful (item was reloaded), uses the pack's goal term and register, clear next step."
+    },
+    "es:projects.activity.changed": {
+      "text": "El proyecto cambió y se volvió a cargar. Inténtalo de nuevo.",
+      "en": "The project changed, so it was reloaded. Try again.",
+      "verdict": "pass",
+      "note": "Faithful and natural, matches the pack's project term and register, truthful about the reload, clear next step."
+    },
+    "es:projects.inbox.stepChanged": {
+      "text": "Este paso cambió y se volvió a cargar. Inténtalo de nuevo.",
+      "en": "This step changed, so it was reloaded. Try again.",
+      "verdict": "pass",
+      "note": "Faithful and natural, uses the pack's step term and register, truthful about the reload, clear next step."
+    },
+    "es:projects.client.changed": {
+      "text": "Esto cambió mientras trabajabas en ello. Ábrelo de nuevo para ver lo más reciente y vuelve a intentarlo.",
+      "en": "This changed while you were working on it. Open it again to see the latest, then try again.",
+      "verdict": "pass",
+      "note": "Faithful, does not claim a reload, tells the person to reopen then retry, in the pack's register."
+    },
+    "es:calls.botSettings.needsVoice": {
+      "text": "Las llamadas necesitan una voz. Conecta Flux en Ajustes > Modelos y motores, o añade una clave de voz en los ajustes de Voz de este bot.",
+      "en": "Calls need a voice. Connect Flux in Settings > Models & engines, or add a voice key in this bot's Voice settings.",
+      "verdict": "pass",
+      "note": "Settings > Models & engines path and Voice section match this pack's settings.title, settings.page.models and settings.section.voice; register and wording are natural."
+    },
+    "es:calls.missed": {
+      "text": "Te perdiste esta llamada.",
+      "en": "You missed this call.",
+      "verdict": "pass",
+      "note": "Faithful, natural, consistent with the pack's call term and register; fits next to the Call back button."
+    },
+    "fr:projects.common.goalChanged": {
+      "text": "Cet objectif a changé, il a donc été rechargé. Réessaie.",
+      "en": "This goal changed, so it was reloaded. Try again.",
+      "verdict": "pass",
+      "note": "Faithful, truthful (item was reloaded), uses the pack's goal term and register, clear next step."
+    },
+    "fr:projects.activity.changed": {
+      "text": "Le projet a changé, il a donc été rechargé. Réessaie.",
+      "en": "The project changed, so it was reloaded. Try again.",
+      "verdict": "pass",
+      "note": "Faithful and natural, matches the pack's project term and register, truthful about the reload, clear next step."
+    },
+    "fr:projects.inbox.stepChanged": {
+      "text": "Cette étape a changé, elle a donc été rechargée. Réessaie.",
+      "en": "This step changed, so it was reloaded. Try again.",
+      "verdict": "pass",
+      "note": "Faithful and natural, uses the pack's step term and register, truthful about the reload, clear next step."
+    },
+    "fr:projects.client.changed": {
+      "text": "Cela a changé pendant que tu travaillais dessus. Rouvre-le pour voir la dernière version, puis réessaie.",
+      "en": "This changed while you were working on it. Open it again to see the latest, then try again.",
+      "verdict": "pass",
+      "note": "Faithful, does not claim a reload, tells the person to reopen then retry, in the pack's register."
+    },
+    "fr:calls.botSettings.needsVoice": {
+      "text": "Les appels ont besoin d'une voix. Connecte Flux dans Réglages > Modèles et moteurs, ou ajoute une clé vocale dans les réglages Voix de ce bot.",
+      "en": "Calls need a voice. Connect Flux in Settings > Models & engines, or add a voice key in this bot's Voice settings.",
+      "verdict": "pass",
+      "note": "Settings > Models & engines path and Voice section match this pack's settings.title, settings.page.models and settings.section.voice; register and wording are natural."
+    },
+    "fr:calls.missed": {
+      "text": "Tu as manqué cet appel.",
+      "en": "You missed this call.",
+      "verdict": "pass",
+      "note": "Faithful, natural, consistent with the pack's call term and register; fits next to the Call back button."
+    },
+    "hi:projects.common.goalChanged": {
+      "text": "यह लक्ष्य बदल गया था, इसलिए इसे फिर से लोड किया गया। फिर से कोशिश करें।",
+      "en": "This goal changed, so it was reloaded. Try again.",
+      "verdict": "pass",
+      "note": "Faithful, truthful (item was reloaded), uses the pack's goal term and register, clear next step."
+    },
+    "hi:projects.activity.changed": {
+      "text": "प्रोजेक्ट बदल गया था, इसलिए इसे फिर से लोड किया गया। फिर से कोशिश करें।",
+      "en": "The project changed, so it was reloaded. Try again.",
+      "verdict": "pass",
+      "note": "Faithful and natural, matches the pack's project term and register, truthful about the reload, clear next step."
+    },
+    "hi:projects.inbox.stepChanged": {
+      "text": "यह चरण बदल गया था, इसलिए इसे फिर से लोड किया गया। फिर से कोशिश करें।",
+      "en": "This step changed, so it was reloaded. Try again.",
+      "verdict": "pass",
+      "note": "Faithful and natural, uses the pack's step term and register, truthful about the reload, clear next step."
+    },
+    "hi:projects.client.changed": {
+      "text": "जब आप इस पर काम कर रहे थे, यह बदल गया। नया रूप देखने के लिए इसे फिर से खोलें, फिर दोबारा कोशिश करें।",
+      "en": "This changed while you were working on it. Open it again to see the latest, then try again.",
+      "verdict": "pass",
+      "note": "Faithful, does not claim a reload, tells the person to reopen then retry, in the pack's register."
+    },
+    "hi:calls.botSettings.needsVoice": {
+      "text": "कॉल के लिए एक आवाज़ चाहिए। सेटिंग > मॉडल और इंजन में Flux कनेक्ट करें, या इस बॉट की आवाज़ सेटिंग में एक आवाज़ कुंजी जोड़ें।",
+      "en": "Calls need a voice. Connect Flux in Settings > Models & engines, or add a voice key in this bot's Voice settings.",
+      "verdict": "pass",
+      "note": "Settings > Models & engines path and Voice section match this pack's settings.title, settings.page.models and settings.section.voice; register and wording are natural."
+    },
+    "hi:calls.missed": {
+      "text": "आपसे यह कॉल छूट गई।",
+      "en": "You missed this call.",
+      "verdict": "pass",
+      "note": "Faithful, natural, consistent with the pack's call term and register; fits next to the Call back button."
+    },
+    "ja:projects.common.goalChanged": {
+      "text": "このゴールは変更されたため、再読み込みしました。もう一度お試しください。",
+      "en": "This goal changed, so it was reloaded. Try again.",
+      "verdict": "pass",
+      "note": "Now uses ゴール like the rest of the ja projects pack; faithful, polite register, truthful about the reload, clear next step."
+    },
+    "ja:projects.activity.changed": {
+      "text": "プロジェクトが変更されたため、再読み込みしました。もう一度お試しください。",
+      "en": "The project changed, so it was reloaded. Try again.",
+      "verdict": "pass",
+      "note": "Faithful and natural, matches the pack's project term and register, truthful about the reload, clear next step."
+    },
+    "ja:projects.inbox.stepChanged": {
+      "text": "このステップは変更されたため、再読み込みしました。もう一度お試しください。",
+      "en": "This step changed, so it was reloaded. Try again.",
+      "verdict": "pass",
+      "note": "Faithful and natural, uses the pack's step term and register, truthful about the reload, clear next step."
+    },
+    "ja:projects.client.changed": {
+      "text": "作業中に内容が変更されました。もう一度開いて最新の内容を確認してから、やり直してください。",
+      "en": "This changed while you were working on it. Open it again to see the latest, then try again.",
+      "verdict": "pass",
+      "note": "Faithful, does not claim a reload, tells the person to reopen then retry, in the pack's register."
+    },
+    "ja:calls.botSettings.needsVoice": {
+      "text": "通話には音声が必要です。「設定 > モデルとエンジン」で Flux を接続するか、このボットの音声設定で音声キーを追加してください。",
+      "en": "Calls need a voice. Connect Flux in Settings > Models & engines, or add a voice key in this bot's Voice settings.",
+      "verdict": "pass",
+      "note": "Settings > Models & engines path and Voice section match this pack's settings.title, settings.page.models and settings.section.voice; register and wording are natural."
+    },
+    "ja:calls.missed": {
+      "text": "この通話に出られませんでした。",
+      "en": "You missed this call.",
+      "verdict": "pass",
+      "note": "Faithful, natural, consistent with the pack's call term and register; fits next to the Call back button."
+    },
+    "pt-br:projects.common.goalChanged": {
+      "text": "Esta meta mudou, então foi recarregada. Tente de novo.",
+      "en": "This goal changed, so it was reloaded. Try again.",
+      "verdict": "pass",
+      "note": "Faithful, truthful (item was reloaded), uses the pack's goal term and register, clear next step."
+    },
+    "pt-br:projects.activity.changed": {
+      "text": "O projeto mudou, então foi recarregado. Tente de novo.",
+      "en": "The project changed, so it was reloaded. Try again.",
+      "verdict": "pass",
+      "note": "Faithful and natural, matches the pack's project term and register, truthful about the reload, clear next step."
+    },
+    "pt-br:projects.inbox.stepChanged": {
+      "text": "Esta etapa mudou, então foi recarregada. Tente de novo.",
+      "en": "This step changed, so it was reloaded. Try again.",
+      "verdict": "pass",
+      "note": "Faithful and natural, uses the pack's step term and register, truthful about the reload, clear next step."
+    },
+    "pt-br:projects.client.changed": {
+      "text": "Isso mudou enquanto você trabalhava. Abra de novo para ver a versão mais recente e tente outra vez.",
+      "en": "This changed while you were working on it. Open it again to see the latest, then try again.",
+      "verdict": "pass",
+      "note": "Natural and grammatical with você register; keeps the meaning, does not claim a reload, and tells the person to reopen and retry."
+    },
+    "pt-br:calls.botSettings.needsVoice": {
+      "text": "As ligações precisam de uma voz. Conecte o Flux em Configurações > Modelos e motores ou adicione uma chave de voz nas configurações de Voz deste bot.",
+      "en": "Calls need a voice. Connect Flux in Settings > Models & engines, or add a voice key in this bot's Voice settings.",
+      "verdict": "pass",
+      "note": "Settings > Models & engines path and Voice section match this pack's settings.title, settings.page.models and settings.section.voice; register and wording are natural."
+    },
+    "pt-br:calls.missed": {
+      "text": "Você perdeu esta ligação.",
+      "en": "You missed this call.",
+      "verdict": "pass",
+      "note": "Faithful, natural, consistent with the pack's call term and register; fits next to the Call back button."
+    },
+    "zh:projects.common.goalChanged": {
+      "text": "此目标已更改，已重新加载。请重试。",
+      "en": "This goal changed, so it was reloaded. Try again.",
+      "verdict": "pass",
+      "note": "Faithful, truthful (item was reloaded), uses the pack's goal term and register, clear next step."
+    },
+    "zh:projects.activity.changed": {
+      "text": "项目已更改，已重新加载。请重试。",
+      "en": "The project changed, so it was reloaded. Try again.",
+      "verdict": "pass",
+      "note": "Faithful and natural, matches the pack's project term and register, truthful about the reload, clear next step."
+    },
+    "zh:projects.inbox.stepChanged": {
+      "text": "此步骤已更改，已重新加载。请重试。",
+      "en": "This step changed, so it was reloaded. Try again.",
+      "verdict": "pass",
+      "note": "Faithful and natural, uses the pack's step term and register, truthful about the reload, clear next step."
+    },
+    "zh:projects.client.changed": {
+      "text": "你处理时内容已更改。请重新打开查看最新内容，然后重试。",
+      "en": "This changed while you were working on it. Open it again to see the latest, then try again.",
+      "verdict": "pass",
+      "note": "Faithful, does not claim a reload, tells the person to reopen then retry, in the pack's register."
+    },
+    "zh:calls.botSettings.needsVoice": {
+      "text": "通话需要语音。在“设置 > 模型与引擎”中连接 Flux，或在此机器人的语音设置中添加语音密钥。",
+      "en": "Calls need a voice. Connect Flux in Settings > Models & engines, or add a voice key in this bot's Voice settings.",
+      "verdict": "pass",
+      "note": "Settings > Models & engines path and Voice section match this pack's settings.title, settings.page.models and settings.section.voice; register and wording are natural."
+    },
+    "zh:calls.missed": {
+      "text": "你错过了这个通话。",
+      "en": "You missed this call.",
+      "verdict": "pass",
+      "note": "Faithful, natural, consistent with the pack's call term and register; fits next to the Call back button."
+    }
+  },
+  "files": {
+    "reviewers.json": {
+      "text": "{\n  \"version\": 1,\n  \"reviewers\": [\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol\",\n      \"account\": \"gpt-6.1-sol read-only, codex acct2 and acct6\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"claude-copyrev\",\n      \"account\": \"claude sonnet 5.5, copy-review seat for MurageMain\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"muragemain-copyrev\",\n      \"account\": \"claude opus 5.5, MurageMain copy review\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol-sc-issues-r3\",\n      \"account\": \"sc-issues-r3 independent review of inherited sc-issues copy\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol-copyrev-m5-followup\",\n      \"account\": \"Independent Sol review session for the copyrev-m5 replacement titles\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"g9-ux-fable\",\n      \"account\": \"Fable copy seat g9-ux-fable, read-only G9 Settings copy review\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"ctxstop-lease-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.20 A-2 refusal line\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"polish-1021-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.21 Settings polish strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"held1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 held rows 21 (Fuigo Trust) and 29 (Sentinel Health)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"held1022b2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 N5 command send notices\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1022n2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 integrator merge of the reviewers list (wave233)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"settingstruth-1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 row 22 settings-truth strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"settingstruth1022r2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 row 22 settings-truth r2 merge of the reviewers list\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"mcpconnect-1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 MCP Connect strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"botpages-copyrev\",\n      \"account\": \"claude subagent, independent read-only copy review of the bot pages Archive or delete strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"recallperf-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 recallperf Memory page capacity line\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"rel1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 integrator merge of the reviewers list and the phone removal outcome strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cr1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 CHROME-RESUME-FROM-APP strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1023n2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 integrator merge of dev/1022 into dev/1023 (union of the reviewers list)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"grantux1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 T6 grant fold lines\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1023n5-copyrev\",\n      \"account\": \"claude sonnet 5.5, integrator seat int-1023-n5: mechanical union of the dev/1023 and dev/1022 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cifix1024-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.24 cifix strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"memforget2-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1025-memforget2 paused Settings line (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"starask-1025-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1025-starask star ask strings in 8 languages (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025-remotedm-copyrev\",\n      \"account\": \"claude opus 5.5, independent copy review subagent for q1025-remotedm r4 (did not write the strings)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"delsimple1025-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 delsimple Health deletion strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"delsimple1025-union\",\n      \"account\": \"claude opus 5.5, builder seat q1024-delsimple-r8: mechanical union of the q1025-int and delsimple reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025gh17-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-gh17 route strings (did not write them, except that the shipped fr noApiKey text is its own correction, which it then re-reviewed)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"smallux1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-smallux OwnWriteCard effect sentence (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025-lateseal-copyrev\",\n      \"account\": \"claude opus 5.5 subagents, independent read-only copy review of the 1.0.25 q1025-lateseal sendNotice.savedForRestart strings in 8 languages (not their author; the shipped ja text is the first reviewer's correction, checked by a second independent reviewer)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025cloudcopy-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-cloudcopy Cloud home disk line in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025relprep-union\",\n      \"account\": \"builder seat q1025-relprep-r81: mechanical union of the v6b (q1025-lateseal) and q1025-cloudcopy reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025starmodal-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-starmodal Settings star note in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026basemerge-union\",\n      \"account\": \"builder seat q1026-basemerge: mechanical union of the dev/1026 (q1026-smallux) and v1.0.25 F5 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026fe5-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-fix-errors5 strings in 8 languages (not their author)\"\n    }\n  ]\n}\n",
+      "verdict": "pass"
+    }
+  }
+}

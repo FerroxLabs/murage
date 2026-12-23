@@ -6,7 +6,7 @@
 // SQLite stores). Each is the engine's removal body with every write replaced by a step; the keys, ownership checks and SQL
 // predicates are unchanged. No fs, no sqlite, no try: reads go through `pl.fs` only.
 import { claudeProjectKey, fuigoMemoryKey, fuigoSessionKey } from "./engine-keys.ts";
-import { ASIDE_SUFFIX, DEFAULT_PRAGMAS, pathApiFor, rolloutEvidence, sameFolder, slugsReferenced, type Planner, type SqlStatement } from "./engine-plan-core.ts";
+import { ASIDE_SUFFIX, asideName, asidePath, DEFAULT_PRAGMAS, transcriptName, pathApiFor, rolloutEvidence, sameFolder, slugsReferenced, type Planner, type SqlStatement } from "./engine-plan-core.ts";
 
 const ID = /^[\w-]+$/;
 const FIRST_LINE_BYTES = 1024 * 1024;
@@ -22,8 +22,9 @@ export function planFuigoSessions(pl: Planner, home: string, folders: string[], 
     const dir = api.join(sessions, fuigoSessionKey(folder));
     // The folder and its aside (a crash can leave one): every session id in either is an id this removal owes.
     const names = pl.namesWithAside(dir);
+    const places = pl.places(dir);
     for (const name of names) {
-      if (pl.fs.lstat(api.join(dir, name))?.isDirectory() || pl.fs.lstat(api.join(`${dir}${ASIDE_SUFFIX}`, name))?.isDirectory()) sessionIds.add(name);
+      if (places.some((place) => pl.fs.lstat(api.join(place, name))?.isDirectory())) sessionIds.add(name);
     }
     // Moved aside and listed again when it runs: a session that appeared since is a change, not a folder to delete unseen.
     pl.removeListed(sessions, dir, names);
@@ -35,18 +36,25 @@ export function planFuigoSessions(pl: Planner, home: string, folders: string[], 
   // is vacuumed for the copies Fuigo's own rewrites left in free pages.
   const index = api.join(sessions, "session_search.sqlite");
   const ids = [...sessionIds], cwds = [...new Set(folders)];
-  if (ids.length || cwds.length) {
+  // An index owed with no conversation named is the start pass over what earlier builds left (conversation-deletion.ts indexPass):
+  // nothing is deleted, the same merge, VACUUM and checkpoint run.
+  if (ids.length || cwds.length || pl.facts.get("dirtyDbs").has(index)) {
     pl.fs.withDb(index, (db) => {
       const tables = new Set(db.all("SELECT name FROM sqlite_master WHERE type IN ('table','view')").map((row) => String(row.name)));
       if (!tables.has("session_docs")) return;
-      const where = [ids.length ? `session_id IN (${marks(ids)})` : "", cwds.length ? `cwd IN (${marks(cwds)})` : ""].filter(Boolean).join(" OR ");
-      const params = [...ids, ...cwds];
-      const stmts: SqlStatement[] = [{ table: "session_docs", where, params }];
-      pl.sqlDelete(index, { stmts, changed: pl.count(db, "session_docs", where, params) });
+      if (ids.length || cwds.length) {
+        const where = [ids.length ? `session_id IN (${marks(ids)})` : "", cwds.length ? `cwd IN (${marks(cwds)})` : ""].filter(Boolean).join(" OR ");
+        const params = [...ids, ...cwds];
+        const stmts: SqlStatement[] = [{ table: "session_docs", where, params }];
+        pl.sqlDelete(index, { stmts, changed: pl.count(db, "session_docs", where, params) });
+      }
       // Every scrub merges the index, not only one that deleted rows: a conversation deleted before this fix left its terms in old segments.
+      // A delete owes the VACUUM even with no page free (the merges reuse pages with old text in them), and the checkpoint, which
+      // settles what is owed, comes last, so a VACUUM that fails keeps the delete owed (as for Hermes, engine-plan-acp.ts).
+      const cls = pl.facts.get("dirtyDbs").has(index) ? "content" : "hygiene";
       if (tables.has("session_docs_fts")) pl.push({ k: "ftsOptimize", cls: "hygiene", group: index, db: index });
-      pl.push({ k: "checkpoint", cls: pl.facts.get("dirtyDbs").has(index) ? "content" : "hygiene", group: index, db: index });
-      pl.push({ k: "vacuumIfFree", cls: "hygiene", group: index, db: index });
+      pl.push({ k: "vacuumIfFree", cls, group: index, db: index, ...(cls === "content" ? { always: true } : {}) });
+      pl.push({ k: "checkpoint", cls, group: index, db: index });
     });
   }
   if (sessionIds.size) {
@@ -82,25 +90,28 @@ export function planClaudeProjects(pl: Planner, home: string, folders: string[],
   const exact = new Set<string>();
   for (const folder of folders) {
     const key = claudeProjectKey(folder);
-    const names = "exact" in key ? [key.exact, `${key.exact}${ASIDE_SUFFIX}`] : pl.fs.readdir(projects).filter((name) => name.startsWith(key.prefix));
+    const names = "exact" in key ? [key.exact, asideName(key.exact)] : pl.fs.readdir(projects).filter((name) => name.startsWith(key.prefix));
     for (const name of names) {
       candidates.set(name, (candidates.get(name) ?? false) || "prefix" in key);
       if ("exact" in key) exact.add(name);
     }
   }
-  for (const base of projectNames) for (const name of [base, `${base}${ASIDE_SUFFIX}`]) if (!candidates.has(name)) candidates.set(name, false);
+  for (const base of projectNames) for (const name of [base, asideName(base)]) if (!candidates.has(name)) candidates.set(name, false);
   interface Found { name: string; dir: string; files: string[]; sessions: Array<{ file: string; id: string; cwds: string[]; slugs: string[]; fp: string }>; conflict: boolean }
   const byBase = new Map<string, Found[]>();
+  const asideOwner = new Map([...candidates.keys()].map((name) => [asideName(name), name])); // a shortened aside does not spell its folder's name
   for (const [name, mustName] of candidates) {
     const dir = api.join(projects, name);
     if (!pl.fs.lstat(dir)) continue;
-    const base = name.endsWith(ASIDE_SUFFIX) ? name.slice(0, -ASIDE_SUFFIX.length) : name;
+    const base = asideOwner.get(name) ?? (name.endsWith(ASIDE_SUFFIX) ? name.slice(0, -ASIDE_SUFFIX.length) : name);
     const files = pl.fs.readdir(dir);
     const sessions: Found["sessions"] = [];
     for (const file of files) {
       // Every physical transcript is read and judged on its own, the original and a copy of it a crash left aside alike: neither
       // stands in for the other, so what one names (a plan slug, another working folder) is never lost behind the other.
-      const plain = file.endsWith(ASIDE_SUFFIX) ? file.slice(0, -ASIDE_SUFFIX.length) : file;
+      // The copies a custom-endpoint resume keeps or leaves beside a transcript (transcriptName) are transcripts too: each is read and
+      // judged by what it names, so it goes with its session, also when the session file itself is already gone.
+      const plain = transcriptName(file);
       if (!plain.endsWith(".jsonl")) continue;
       const found = pl.associationsOf(api.join(dir, file), folders);
       sessions.push({ file, id: plain.slice(0, -".jsonl".length), ...found });
@@ -122,7 +133,8 @@ export function planClaudeProjects(pl: Planner, home: string, folders: string[],
       // else is ours; its transcript and its folder of subagent files go, and everything else stays.
       projectNames.delete(base);
       for (const item of dirs) {
-        if (exact.has(item.name) && !item.name.endsWith(ASIDE_SUFFIX) && item.conflict) pl.leftovers.push({ what: "Claude Code's history of this conversation", where: "Claude Code's project history, filed under a name another folder shares" });
+        // a cut name (over 200 characters) is only a prefix: the folder is told about when it holds a session of ours next to another's
+        if ((exact.has(item.name) || item.sessions.some((session) => session.cwds.some(ours))) && !item.name.endsWith(ASIDE_SUFFIX) && item.conflict) pl.leftovers.push({ what: "Claude Code's history of this conversation", where: "Claude Code's project history, filed under a name another folder shares" });
         const idDirs = new Set<string>();
         for (const session of item.sessions) {
           if (!session.cwds.length || !session.cwds.every(ours)) continue;
@@ -130,7 +142,7 @@ export function planClaudeProjects(pl: Planner, home: string, folders: string[],
           for (const slug of session.slugs) if (ID.test(slug)) slugs.add(slug);
           pl.removeExact(projects, api.join(item.dir, session.file), session.fp);
           removedTranscripts.add(api.join(item.dir, session.file));
-          if ((item.files.includes(session.id) || item.files.includes(`${session.id}${ASIDE_SUFFIX}`)) && !idDirs.has(session.id)) {
+          if ((item.files.includes(session.id) || item.files.includes(asideName(session.id))) && !idDirs.has(session.id)) {
             idDirs.add(session.id);
             pl.remove(projects, api.join(item.dir, session.id));
           }
@@ -176,7 +188,7 @@ export function planClaudeProjects(pl: Planner, home: string, folders: string[],
     if (remaining.includes(hash)) continue;
     const dir = api.join(home, "paste-cache");
     const file = api.join(dir, `${hash}.txt`);
-    if (pl.fs.lstat(file) === null && pl.fs.lstat(`${file}${ASIDE_SUFFIX}`) === null) continue;
+    if (pl.fs.lstat(file) === null && pl.fs.lstat(asidePath(file)) === null) continue;
     pl.push({ k: "removeUnlessReferenced", cls: "content", group: history, root: dir, target: file, refFile: history, needle: hash });
   }
   for (const id of sessionIds) {

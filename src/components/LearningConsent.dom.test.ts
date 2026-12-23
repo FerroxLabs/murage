@@ -4,7 +4,8 @@ import { createElement, act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import baseRequest from "./fixtures/learning-request.e2aa9ce.json";
+// the extraction request as q1026-extractcutoff 9acf339 left it: the pre-disclosure e2aa9ce request with only its instruction rewritten (capture-learning-request.mjs)
+import baseRequest from "./fixtures/learning-request.9acf339.json";
 
 // MAIN 11:35Z (ownerfb race bar): the learning disclosure is Settings toggle text only; no chat surface shows the in-chat notice.
 const oldNotice = "Murage learns from your chats using Flux.";

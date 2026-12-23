@@ -1,13 +1,13 @@
 /* Copyright 2026 Ferrox Labs
  * SPDX-License-Identifier: AGPL-3.0-or-later */
-.attention-panel { box-sizing: border-box; padding: 16px; color: var(--color-ink); background: var(--color-app); height: 100%; overflow-y: auto; overscroll-behavior: contain; font: 14px/1.5 var(--font-sans); overflow-wrap: anywhere; }
+.attention-panel { box-sizing: border-box; padding: 0; color: var(--color-ink); background: var(--color-app); height: 100%; overflow-y: auto; overscroll-behavior: contain; font: 14px/1.5 var(--font-sans); overflow-wrap: anywhere; }
 .attention-panel section, .attention-panel form, .attention-panel footer { margin-block: 0 18px; }
 .attention-panel h2 { font-size: 16px; font-weight: 650; margin-bottom: 8px; }
 .attention-panel h3 { font-size: 15px; font-weight: 600; }
 .attention-panel ul { list-style: none; padding: 0; }
 .attention-panel li + li { margin-top: 8px; }
 .attention-secondary { color: var(--color-ink-secondary); }
-.attention-card { background: var(--color-card); border: 1px solid var(--color-hairline); border-radius: var(--radius-lg); padding: 12px; }
+.attention-card { background: var(--color-card); border: 1px solid var(--color-hairline); border-radius: var(--radius-xl); padding: 12px; }
 .attention-detail { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; margin-block: 4px 12px; }
 .attention-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .attention-panel button { min-height: 44px; padding: 8px 12px; background: var(--color-control); border: 1px solid var(--color-hairline); border-radius: var(--radius-lg); color: var(--color-ink); cursor: pointer; }
@@ -16,3 +16,37 @@
 .attention-panel input, .attention-panel textarea { display: block; width: 100%; padding: 8px; min-height: 44px; background: var(--color-inset); color: var(--color-ink); border: 1px solid var(--color-hairline); border-radius: var(--radius-lg); margin-bottom: 8px; }
 .attention-panel :is(button,input,textarea):focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
 .attention-panel [role="alert"] { color: var(--color-danger); margin-top: 8px; }
+/* Notify v2 item 4: the window fits .attention-panel-body (main caps it at 560, then the panel scrolls). */
+.attention-panel-body { box-sizing: border-box; padding: 16px; }
+.attention-panel-body > :last-child { margin-bottom: 0; }
+.attention-panel-body > section:last-child p:last-child { margin-bottom: 0; }
+/* The menu bar popover (MAIN-RULING r195 (4)): at the window's cap the body stops growing and only its sections scroll; the form
+ * and buttons never leave the panel. */
+.attention-panel-split { display: flex; flex-direction: column; max-height: 100%; overflow-y: hidden; }
+.attention-panel-split > * { flex: none; }
+.attention-panel-split > .attention-panel-scroll { flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.attention-panel-scroll > div > :last-child { margin-bottom: 0; }
+.attention-panel-split > .attention-panel-scroll:not(:last-child) { margin-bottom: 18px; }
+.attention-panel .attention-primary { background: var(--color-accent); border-color: var(--color-accent-border); color: var(--color-accent-ink); font-weight: 600; }
+.attention-problem [role="alert"] { display: flex; align-items: flex-start; gap: 8px; margin: 0; color: var(--color-ink); }
+.attention-problem [role="alert"]::before { content: "!" / ""; flex: none; width: 20px; height: 20px; border-radius: 10px; background: var(--color-danger); color: var(--color-app); font-size: 13px; font-weight: 700; line-height: 20px; text-align: center; }
+.attention-all-clear h2::before { content: "\2713" / ""; color: var(--color-success); margin-inline-end: 8px; }
+/* Notify me v2 item 2: the request card (DESIGN.md "Request card", "Buttons", "Inline reply"). One look on the popover, pill, bubble and dock. */
+.attention-card .attention-bot { font-size: 13px; margin: 0 0 4px; }
+.attention-card h3 { font-size: 14px; font-weight: 650; margin: 0; }
+.attention-card .attention-detail { background: var(--color-inset); border-radius: var(--radius-lg); padding: 8px 10px; margin-block: 8px 0; font: 12px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+.attention-card .attention-actions { align-items: center; }
+/* 36 px drawn, 44 px to hit: the extra 4 px above and below sit inside the row gap. */
+.attention-card button { position: relative; min-height: 36px; padding: 6px 14px; font-weight: 600; }
+.attention-card button::before { content: ""; position: absolute; inset: -4px 0; }
+.attention-panel .attention-primary { background: var(--color-accent); border-color: var(--color-accent-border); color: var(--color-accent-ink); }
+.attention-panel .attention-link { background: none; border-color: transparent; color: var(--color-accent-text); margin-inline-start: auto; padding-inline: 4px; }
+.attention-panel .attention-link::after { content: "\203A" / ""; margin-inline-start: 4px; }
+/* The field takes its own line so the words get the full width; Send and Cancel sit under it like the button row. */
+.attention-reply-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+.attention-panel .attention-reply-row textarea { flex: 1 0 100%; min-width: 0; min-height: 36px; max-height: 120px; margin: 0; padding: 7px 10px; resize: none; field-sizing: content; font: inherit; }
+.attention-panel .attention-reply-row textarea:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 0; border-color: transparent; }
+.attention-reply-row button { flex: none; }
+.attention-card .attention-remaining { font-size: 12px; margin: 6px 0 0; }
+.attention-visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+.attention-card .attention-reply { margin: 0; }

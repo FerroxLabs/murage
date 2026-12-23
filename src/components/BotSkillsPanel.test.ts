@@ -10,6 +10,8 @@ import {
   skillRemoveWords,
   createSkillsStore,
   filterSkills,
+  indexTag,
+  orderByIndex,
   skillDescriptionLine,
   SkillsBody,
   SKILL_PAGE_SIZE,
@@ -19,11 +21,11 @@ import {
 } from "./BotSkillsPanel";
 
 const skill = (over: Partial<BotSkill> = {}): BotSkill => ({
-  name: "chart-analysis",
+  name: "fixture-analysis",
   description: "Read a price chart and name the setup.",
   enabled: true,
   editable: false,
-  source: "library:chart-analysis@1.0.0",
+  source: "library:fixture-analysis@1.0.0",
   sha256: "a".repeat(64),
   importedAt: "2026-08-01T00:00:00.000Z",
   warnings: [],
@@ -76,16 +78,16 @@ describe("what skills a bot has", () => {
     const markup = render({
       skills: [
         skill(),
-        skill({ name: "morning-prep", description: "Assemble the pre-open brief.", enabled: false }),
+        skill({ name: "fixture-prep", description: "Assemble the pre-open brief.", enabled: false }),
       ],
     });
 
-    expect(markup).toContain("chart-analysis");
+    expect(markup).toContain("fixture-analysis");
     expect(markup).toContain("Read a price chart and name the setup.");
-    expect(markup).toContain("morning-prep");
+    expect(markup).toContain("fixture-prep");
     expect(markup).toContain("Assemble the pre-open brief.");
     // the switch state is the readable answer to "is this one on?"
-    expect(markup).toContain('aria-label="Disable chart-analysis"');
+    expect(markup).toContain('aria-label="Disable fixture-analysis"');
     expect(markup).toContain("1 of 2 on");
   });
 
@@ -170,7 +172,7 @@ describe("what skills a bot has", () => {
   it("shows the SKILL.md text once a skill is opened", () => {
     const markup = render({
       skills: [skill()],
-      viewing: { name: "chart-analysis", text: "## When to use\n\nWhen a chart is attached.", error: "" },
+      viewing: { name: "fixture-analysis", text: "## When to use\n\nWhen a chart is attached.", error: "" },
     });
 
     expect(markup).toContain("When to use");
@@ -181,7 +183,7 @@ describe("what skills a bot has", () => {
   it("says what failed when SKILL.md will not open, and offers the read again", () => {
     const markup = render({
       skills: [skill()],
-      viewing: { name: "chart-analysis", text: null, error: "Could not read “chart-analysis”. no such skill" },
+      viewing: { name: "fixture-analysis", text: null, error: "Could not read “fixture-analysis”. no such skill" },
     });
 
     expect(markup).toContain('role="alert"');
@@ -204,11 +206,11 @@ describe("what skills a bot has", () => {
   it("filters on name and description together", () => {
     const skills = [
       skill(),
-      skill({ name: "morning-prep", description: "Assemble the pre-open brief." }),
+      skill({ name: "fixture-prep", description: "Assemble the pre-open brief." }),
     ];
-    expect(filterSkills(skills, "chart").map((entry) => entry.name)).toEqual(["chart-analysis"]);
-    expect(filterSkills(skills, "pre-open").map((entry) => entry.name)).toEqual(["morning-prep"]);
-    expect(filterSkills(skills, "  ").map((entry) => entry.name)).toEqual(["chart-analysis", "morning-prep"]);
+    expect(filterSkills(skills, "chart").map((entry) => entry.name)).toEqual(["fixture-analysis"]);
+    expect(filterSkills(skills, "pre-open").map((entry) => entry.name)).toEqual(["fixture-prep"]);
+    expect(filterSkills(skills, "  ").map((entry) => entry.name)).toEqual(["fixture-analysis", "fixture-prep"]);
   });
 });
 
@@ -229,26 +231,26 @@ describe("a list that will not load", () => {
   it("keeps the list it already had when a refresh fails, and still says so", () => {
     const markup = render({ phase: "failed", skills: [skill()], loadFailure: "network down" });
 
-    expect(markup).toContain("chart-analysis");
+    expect(markup).toContain("fixture-analysis");
     expect(markup).toContain("Could not load Ember&#x27;s skills. network down");
   });
 });
 
 describe("the control on a skill that is switched off", () => {
   it("is an honest button, not a switch that does nothing when activated", () => {
-    const markup = render({ skills: [skill({ name: "morning-prep", enabled: false })] });
+    const markup = render({ skills: [skill({ name: "fixture-prep", enabled: false })] });
 
     // enabling requires reading SKILL.md first, so this control opens that
     // view; announcing it as a switch promises a state change that never comes
-    expect(markup).toContain('aria-label="Review morning-prep to enable it"');
+    expect(markup).toContain('aria-label="Review fixture-prep to enable it"');
     expect(markup).toContain("Review to enable");
-    expect(markup).not.toContain('aria-label="Enable morning-prep"');
+    expect(markup).not.toContain('aria-label="Enable fixture-prep"');
   });
 
   it("hands focus to the view that replaced it", () => {
     const markup = render({
       skills: [skill({ enabled: false })],
-      viewing: { name: "chart-analysis", text: "# read me", error: "" },
+      viewing: { name: "fixture-analysis", text: "# read me", error: "" },
     });
 
     // the effect focuses this container on open; it has to be focusable at all
@@ -258,31 +260,31 @@ describe("the control on a skill that is switched off", () => {
   it("still lets an already-on skill be switched off when its SKILL.md will not load", () => {
     const stranded = {
       skills: [skill({ enabled: true })],
-      viewing: { name: "chart-analysis", text: null, error: "boom" } as const,
+      viewing: { name: "fixture-analysis", text: null, error: "boom" } as const,
     };
 
     // a failed read must not strand a skill in the on position
-    expect(render(stranded)).toContain('aria-label="Disable chart-analysis" type=');
+    expect(render(stranded)).toContain('aria-label="Disable fixture-analysis" type=');
     // and the control still greys out while its own PATCH is in flight
-    expect(render({ ...stranded, busy: new Set(["chart-analysis"]) })).toContain(
-      'aria-label="Disable chart-analysis" disabled=""',
+    expect(render({ ...stranded, busy: new Set(["fixture-analysis"]) })).toContain(
+      'aria-label="Disable fixture-analysis" disabled=""',
     );
   });
 
   it("will not let a skill be switched on before its SKILL.md has been read", () => {
     const markup = render({
       skills: [skill({ enabled: false })],
-      viewing: { name: "chart-analysis", text: null, error: "boom" },
+      viewing: { name: "fixture-analysis", text: null, error: "boom" },
     });
 
-    expect(markup).toContain('aria-label="Enable chart-analysis" disabled=""');
+    expect(markup).toContain('aria-label="Enable fixture-analysis" disabled=""');
   });
 });
 
 describe("a skill with no description of its own", () => {
   it("falls back to where it came from rather than an empty line", () => {
-    expect(skillDescriptionLine(skill({ description: "" }))).toBe("Library · chart-analysis@1.0.0");
-    expect(skillDescriptionLine(skill({ description: "   " }))).toBe("Library · chart-analysis@1.0.0");
+    expect(skillDescriptionLine(skill({ description: "" }))).toBe("Library · fixture-analysis@1.0.0");
+    expect(skillDescriptionLine(skill({ description: "   " }))).toBe("Library · fixture-analysis@1.0.0");
     expect(skillDescriptionLine(skill({ description: "", source: "" }))).toBe("No description");
     expect(skillDescriptionLine(skill())).toBe("Read a price chart and name the setup.");
   });
@@ -298,7 +300,7 @@ describe("an empty SKILL.md", () => {
   it("reads as empty, not as a file that must be removed and re-imported", () => {
     const markup = render({
       skills: [skill()],
-      viewing: { name: "chart-analysis", text: "", error: "" },
+      viewing: { name: "fixture-analysis", text: "", error: "" },
     });
 
     expect(markup).toContain("This skill&#x27;s SKILL.md is empty.");
@@ -326,19 +328,28 @@ describe("switching a skill on and off", () => {
 
     const result = await toggleSkillEnabled({
       botId: "bot-1",
-      name: "chart-analysis",
+      name: "fixture-analysis",
       enabled: true,
       apply: list.apply,
       request,
     });
 
     expect(result).toEqual({ ok: true });
-    expect(request).toHaveBeenCalledWith("/api/bots/bot-1/skills/chart-analysis", {
+    expect(request).toHaveBeenCalledWith("/api/bots/bot-1/skills/fixture-analysis", {
       method: "PATCH",
       body: JSON.stringify({ enabled: true }),
     });
     expect(list.current[0]!.enabled).toBe(true);
     expect(list.current[0]!.warnings).toEqual(["network access"]);
+  });
+
+  it("shows the 40-skill ceiling refusal in place, in the server's own words, and puts the row back", async () => {
+    const list = track([skill({ enabled: false })]);
+    const said = "This bot already has 40 skills on. Turn one off to add another.";
+    const request = vi.fn<SkillsRequest>(async () => { throw Object.assign(new Error(said), { status: 409, body: { code: "SKILL_CEILING", error: said } }); });
+    const result = await toggleSkillEnabled({ botId: "bot-1", name: "fixture-analysis", enabled: true, apply: list.apply, request });
+    expect(result).toEqual({ ok: false, error: said });
+    expect(list.current[0]!.enabled).toBe(false);
   });
 
   it("flips the row before the request answers", async () => {
@@ -347,7 +358,7 @@ describe("switching a skill on and off", () => {
 
     const settled = toggleSkillEnabled({
       botId: "bot-1",
-      name: "chart-analysis",
+      name: "fixture-analysis",
       enabled: true,
       apply: list.apply,
       request: () => pending.promise,
@@ -359,11 +370,11 @@ describe("switching a skill on and off", () => {
   });
 
   it("rolls the row back and says what failed when the PATCH is refused", async () => {
-    const list = track([skill({ enabled: false }), skill({ name: "morning-prep", enabled: false })]);
+    const list = track([skill({ enabled: false }), skill({ name: "fixture-prep", enabled: false })]);
 
     const result = await toggleSkillEnabled({
       botId: "bot-1",
-      name: "chart-analysis",
+      name: "fixture-analysis",
       enabled: true,
       apply: list.apply,
       request: async () => {
@@ -373,17 +384,17 @@ describe("switching a skill on and off", () => {
 
     expect(result).toEqual({
       ok: false,
-      error: "Could not enable “chart-analysis”. stored SKILL.md changed after review",
+      error: "Could not enable “fixture-analysis”. stored SKILL.md changed after review",
     });
     expect(list.current[0]!.enabled).toBe(false);
   });
 
   it("rolls back by the inverse edit, so a concurrent toggle survives the failure", async () => {
-    const list = track([skill({ enabled: false }), skill({ name: "morning-prep", enabled: false })]);
+    const list = track([skill({ enabled: false }), skill({ name: "fixture-prep", enabled: false })]);
 
     const failing = toggleSkillEnabled({
       botId: "bot-1",
-      name: "chart-analysis",
+      name: "fixture-analysis",
       enabled: true,
       apply: list.apply,
       request: async () => {
@@ -391,7 +402,7 @@ describe("switching a skill on and off", () => {
       },
     });
     // a second row is switched on while the first request is still in flight
-    list.apply((current) => applySkillEnabled(current, "morning-prep", true));
+    list.apply((current) => applySkillEnabled(current, "fixture-prep", true));
     await failing;
 
     expect(list.current.map((entry) => entry.enabled)).toEqual([false, true]);
@@ -405,12 +416,12 @@ describe("switching a skill on and off", () => {
 
   it("reports a skill that needs a look instead of an error, and switches it on with the owner's acknowledgement", async () => {
     const list = track([skill({ enabled: false })]);
-    const refused = await toggleSkillEnabled({ botId: "bot-1", name: "chart-analysis", enabled: true, apply: list.apply, request: async () => { throw refusal("needs-review"); } });
+    const refused = await toggleSkillEnabled({ botId: "bot-1", name: "fixture-analysis", enabled: true, apply: list.apply, request: async () => { throw refusal("needs-review"); } });
     expect(refused).toEqual({ ok: false, needsLook: { lines: ["Sends data to an outside website", "Contains text you cannot see"], contentHash: "c".repeat(64) } });
     expect(list.current[0]!.enabled).toBe(false);
     const request = vi.fn(async () => ({ skill: skill({ enabled: true }) }));
-    expect(await toggleSkillEnabled({ botId: "bot-1", name: "chart-analysis", enabled: true, apply: list.apply, request, acknowledged: "c".repeat(64) })).toEqual({ ok: true });
-    expect(request).toHaveBeenCalledWith("/api/bots/bot-1/skills/chart-analysis", { method: "PATCH", body: JSON.stringify({ enabled: true, acknowledged: "c".repeat(64) }) });
+    expect(await toggleSkillEnabled({ botId: "bot-1", name: "fixture-analysis", enabled: true, apply: list.apply, request, acknowledged: "c".repeat(64) })).toEqual({ ok: true });
+    expect(request).toHaveBeenCalledWith("/api/bots/bot-1/skills/fixture-analysis", { method: "PATCH", body: JSON.stringify({ enabled: true, acknowledged: "c".repeat(64) }) });
   });
 
   it("asks in place, with the findings, and only a yes sends the request", async () => {
@@ -425,7 +436,7 @@ describe("switching a skill on and off", () => {
     await store.load();
     await store.open(look);
     await store.toggle(look);
-    expect(store.getSnapshot().confirming).toEqual({ name: "chart-analysis", lines: ["Tells the bot to ignore its instructions"], contentHash: "d".repeat(64) });
+    expect(store.getSnapshot().confirming).toEqual({ name: "fixture-analysis", lines: ["Tells the bot to ignore its instructions"], contentHash: "d".repeat(64) });
     expect(calls).toEqual([]);
     await store.confirm(false);
     expect(store.getSnapshot().confirming).toBeNull();
@@ -437,8 +448,8 @@ describe("switching a skill on and off", () => {
 
   it("never asks about a Blocked skill: it stays off and says why", async () => {
     const list = track([skill({ enabled: false })]);
-    const result = await toggleSkillEnabled({ botId: "bot-1", name: "chart-analysis", enabled: true, apply: list.apply, request: async () => { throw refusal("blocked"); } });
-    expect(result).toEqual({ ok: false, error: "Could not enable \u201cchart-analysis\u201d. This skill was blocked by the skill check and can't be switched on." });
+    const result = await toggleSkillEnabled({ botId: "bot-1", name: "fixture-analysis", enabled: true, apply: list.apply, request: async () => { throw refusal("blocked"); } });
+    expect(result).toEqual({ ok: false, error: "Could not enable \u201cfixture-analysis\u201d. This skill was blocked by the skill check and can't be switched on." });
     expect(list.current[0]!.enabled).toBe(false);
   });
 });
@@ -450,7 +461,7 @@ describe("the panel's data layer", () => {
   });
 
   it("stores exactly the skills the GET returned", async () => {
-    const skills = [skill(), skill({ name: "morning-prep", enabled: false })];
+    const skills = [skill(), skill({ name: "fixture-prep", enabled: false })];
     const request = vi.fn<SkillsRequest>(async () => listing(skills, [{ id: "s1", name: "new-thing", gist: "does a thing" }]));
     const store = createSkillsStore({ botId: "bot-1", request });
 
@@ -458,7 +469,7 @@ describe("the panel's data layer", () => {
 
     expect(request).toHaveBeenCalledWith("/api/bots/bot-1/skills");
     expect(store.getSnapshot().phase).toBe("ready");
-    expect(store.getSnapshot().skills.map((entry) => entry.name)).toEqual(["chart-analysis", "morning-prep"]);
+    expect(store.getSnapshot().skills.map((entry) => entry.name)).toEqual(["fixture-analysis", "fixture-prep"]);
     expect(store.getSnapshot().skills[1]!.enabled).toBe(false);
     expect(store.getSnapshot().staged.map((entry) => entry.name)).toEqual(["new-thing"]);
   });
@@ -489,7 +500,7 @@ describe("the panel's data layer", () => {
     await store.load();
 
     expect(store.getSnapshot().phase).toBe("failed");
-    expect(store.getSnapshot().skills.map((entry) => entry.name)).toEqual(["chart-analysis"]);
+    expect(store.getSnapshot().skills.map((entry) => entry.name)).toEqual(["fixture-analysis"]);
   });
 
   it("recovers on a retry after a failed load", async () => {
@@ -520,12 +531,12 @@ describe("the panel's data layer", () => {
 
     const stale = store.load();
     const fresh = store.load();
-    second.resolve(listing([skill({ name: "morning-prep" })]));
+    second.resolve(listing([skill({ name: "fixture-prep" })]));
     await fresh;
-    first.resolve(listing([skill({ name: "chart-analysis" })]));
+    first.resolve(listing([skill({ name: "fixture-analysis" })]));
     await stale;
 
-    expect(store.getSnapshot().skills.map((entry) => entry.name)).toEqual(["morning-prep"]);
+    expect(store.getSnapshot().skills.map((entry) => entry.name)).toEqual(["fixture-prep"]);
   });
 
   it("asks for the bot it was built for, so switching bots reloads", async () => {
@@ -565,9 +576,9 @@ describe("the panel's data layer", () => {
 
     await store.open(skill());
 
-    expect(request).toHaveBeenCalledWith("/api/bots/bot-1/skills/chart-analysis");
+    expect(request).toHaveBeenCalledWith("/api/bots/bot-1/skills/fixture-analysis");
     expect(store.getSnapshot().viewing).toEqual({
-      name: "chart-analysis",
+      name: "fixture-analysis",
       text: "# Chart analysis\n\nRead the chart.",
       error: "",
     });
@@ -580,7 +591,7 @@ describe("the panel's data layer", () => {
 
     await store.open(skill());
 
-    expect(store.getSnapshot().viewing).toEqual({ name: "chart-analysis", text: "", error: "" });
+    expect(store.getSnapshot().viewing).toEqual({ name: "fixture-analysis", text: "", error: "" });
   });
 
   it("says the stored file is unavailable only when the response carries no text at all", async () => {
@@ -607,7 +618,7 @@ describe("the panel's data layer", () => {
 
     await store.remove(skill());
 
-    expect(request).toHaveBeenCalledWith("/api/bots/bot-1/skills/chart-analysis", { method: "DELETE" });
+    expect(request).toHaveBeenCalledWith("/api/bots/bot-1/skills/fixture-analysis", { method: "DELETE" });
     expect(store.getSnapshot().skills).toEqual([]);
     expect(store.getSnapshot().phase).toBe("ready");
   });
@@ -622,8 +633,8 @@ describe("the panel's data layer", () => {
 
     await store.remove(skill());
 
-    expect(store.getSnapshot().rowErrors.get("chart-analysis")).toBe(
-      "Could not remove “chart-analysis”. no such skill",
+    expect(store.getSnapshot().rowErrors.get("fixture-analysis")).toBe(
+      "Could not remove “fixture-analysis”. no such skill",
     );
     expect(store.getSnapshot().skills).toHaveLength(1);
   });
@@ -636,7 +647,7 @@ describe("the panel's data layer", () => {
     await store.toggle(skill({ enabled: false }));
 
     expect(request.mock.calls.every((call) => call[1]?.method !== "PATCH")).toBe(true);
-    expect(store.getSnapshot().viewing?.name).toBe("chart-analysis");
+    expect(store.getSnapshot().viewing?.name).toBe("fixture-analysis");
   });
 });
 
@@ -780,12 +791,41 @@ describe("safe per-bot removal", () => {
     expect(request.mock.calls.filter(call => call[1]?.method === "DELETE")).toHaveLength(0);
     await store.remove(learned);
     await store.confirm(true);
-    expect(request.mock.calls.filter(call => call[1]?.method === "DELETE")).toEqual([["/api/bots/fixture-bot/skills/chart-analysis", { method: "DELETE" }]]);
+    expect(request.mock.calls.filter(call => call[1]?.method === "DELETE")).toEqual([["/api/bots/fixture-bot/skills/fixture-analysis", { method: "DELETE" }]]);
   });
   it("takes a shared skill off with one per-bot DELETE", async () => {
     const request = vi.fn<SkillsRequest>(async () => ({ skills: [skill()] }));
     const store = createSkillsStore({ botId: "fixture-bot", request });
     await store.load(); await store.remove(skill());
-    expect(request.mock.calls.filter(call => call[1]?.method === "DELETE")).toEqual([["/api/bots/fixture-bot/skills/chart-analysis", { method: "DELETE" }]]);
+    expect(request.mock.calls.filter(call => call[1]?.method === "DELETE")).toEqual([["/api/bots/fixture-bot/skills/fixture-analysis", { method: "DELETE" }]]);
+  });
+});
+
+describe("Settings v10 B6: In every message rows lead", () => {
+  const index = { inEveryMessage: [{ name: "beta", bytes: 120 }, { name: "delta", bytes: 118 }], lookedUp: ["gamma"], omitted: 1, reason: "the cap" };
+  const skills = [skill({ name: "alpha", enabled: false }), skill({ name: "gamma" }), skill({ name: "beta" }), skill({ name: "delta" })];
+
+  it("orders the skills in every message first, then those looked up, then those off, keeping each group's own order", () => {
+    expect(orderByIndex(skills, index).map((entry) => entry.name)).toEqual(["beta", "delta", "gamma", "alpha"]);
+  });
+
+  it("tags only skills that are on: In every message or Looked up when needed", () => {
+    expect(indexTag(skills[2]!, index)).toBe("In every message");
+    expect(indexTag(skills[1]!, index)).toBe("Looked up when needed");
+    expect(indexTag(skills[0]!, index)).toBeNull();
+  });
+
+  it("with no preview (it did not load) keeps the order and claims nothing about any row", () => {
+    expect(orderByIndex(skills, null).map((entry) => entry.name)).toEqual(["alpha", "gamma", "beta", "delta"]);
+    expect(indexTag(skills[2]!, null)).toBeNull();
+    expect(render({ skills, index: null })).not.toContain("In every message");
+  });
+
+  it("draws the tag on the row, and the rows lead in the markup", () => {
+    const html = render({ skills, index });
+    expect(html.indexOf("Read beta")).toBeLessThan(html.indexOf("Read gamma"));
+    expect(html.indexOf("Read gamma")).toBeLessThan(html.indexOf("Read alpha"));
+    expect(html.match(/In every message/g)).toHaveLength(2);
+    expect(html.match(/Looked up when needed/g)).toHaveLength(1);
   });
 });

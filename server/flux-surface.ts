@@ -21,6 +21,7 @@ import type { DriverKind, ModelCatalog } from "./contracts.ts";
 import { fluxConfigured } from "./flux-config.ts";
 import { FLUX_SURFACE, type FluxSurfaceKind, fluxMechanismFor } from "./flux-routing.ts";
 import { openCodeFluxRouted } from "./opencode-config.ts";
+import { isRetiredFluxModel } from "../shared/flux-models.ts";
 
 /** Which Flux wire surface an engine speaks.
  *
@@ -191,7 +192,8 @@ export function mergeFluxCatalog(
 
   let nextDefault = catalog.default;
   // a Flux default whose row just went away would select nothing
-  if (isFluxModel(nextDefault) && !merged.some((option) => option.id === nextDefault)) nextDefault = "";
+  // (and a pin Flux is retiring is never an engine's own default, even when a live list or a config file names it)
+  if (isFluxModel(nextDefault) && (isRetiredFluxModel(nextDefault) || !merged.some((option) => option.id === nextDefault))) nextDefault = "";
   // an engine with no catalog of its own (qwen with no local host) would
   // otherwise have a default of "" while offering rows
   if (!nextDefault) nextDefault = merged[0]?.id ?? "";
@@ -202,7 +204,7 @@ export function mergeFluxCatalog(
  * Backstop for the catalog build. `registry.describe()` passes `models`
  * straight through and is the one choke point every catalog crosses on its way
  * to the UI, so a driver that forgets `mergeFluxCatalog` — or gains a Flux row
- * from a user's own config file — still cannot leak one.
+ * from a user's own config file — still cannot leak one. A pin Flux is retiring goes too, even when a live list still names it.
  */
 export function filterFluxRows(
   catalog: ModelCatalog,
@@ -211,7 +213,7 @@ export function filterFluxRows(
 ): ModelCatalog {
   const routable = routableEngine(driverKind, env);
   const options = catalog.options.filter(
-    (option) => !isFluxModel(option.id) || (routable && fluxIdIsRoutable(option.id, driverKind)),
+    (option) => !isFluxModel(option.id) || (routable && fluxIdIsRoutable(option.id, driverKind) && !isRetiredFluxModel(option.id)),
   );
   if (options.length === catalog.options.length) return catalog;
   const kept = options.some((option) => option.id === catalog.default);

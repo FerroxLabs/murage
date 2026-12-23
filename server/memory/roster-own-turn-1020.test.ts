@@ -24,13 +24,11 @@ import { recordMemorySettlement } from "./settlement.ts";
 import { continuationMemoryRevoked, filterDirectReplay, resetSessionHolds } from "./disclosures.ts";
 import { LineageAllowance } from "./lineage-allowance.ts";
 import { markSessionKnown } from "./testing/legacy-file-model.ts";
-import { authorityParts } from "./authority-epoch.ts";
-import { prepareRecallContextSync, maintainRecallViewSlice } from "./recall-view.ts";
+import { authorityParts, softChangedSince } from "./authority-epoch.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { resetDataRootsForTest } from "../data-roots.ts";
-import * as searchCompatibility from "../testing/search-index-compat.ts";
 
-beforeEach(async () => { closeDatabase(); await searchCompatibility.stopSearchIndex?.(); await stopWalMaintenance(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); resetDataRootsForTest(); thawRootSetWritesForTest(true); resetSessionHolds(); });
+beforeEach(async () => { closeDatabase(); await stopWalMaintenance(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); resetDataRootsForTest(); thawRootSetWritesForTest(true); resetSessionHolds(); });
 afterEach(() => { thawRootSetWritesForTest(false); vi.restoreAllMocks(); });
 
 function revokeLines() {
@@ -62,9 +60,7 @@ function world(engine = "claude") {
   const access = () => {
     const generation = registry.begin(lead.id, threadId);
     const token = registry.mint({ botId: lead.id, threadId, generation, depth: 0, kind: "memory", skillAuthoring: false });
-    prepareRecallContextSync(lead.id, threadId, store);
     const a = memoryAccess(registry, registry.resolve(`Bearer ${token}`)!, roster);
-    while (!maintainRecallViewSlice(a.view)) { /* fixture preparation */ }
     return a;
   };
   const session = "S-1";
@@ -113,15 +109,15 @@ it("W-A1: a lead turn that builds a new team of 3 bots (one elected its lead) mi
   const w = world(), lines = revokeLines();
   for (let n = 1; n <= 3; n++) await w.turn(n);
   const live = w.access();
-  const before = memoryState().policyRevision, stamp = authorityParts()?.hard;
+  const before = memoryState().policyRevision, stamp = authorityParts()!;
   const made = [w.leadCreates("Pitch Lead", "Pitch Team", true), w.leadCreates("Pitch Writer", "Pitch Team", false), w.leadCreates("Pitch Checker", "Pitch Team", false)];
   expect(made.map(bot => w.store.bot(bot.id)?.section)).toEqual(["Pitch Team", "Pitch Team", "Pitch Team"]);
   expect(w.store.bot(made[0].id)?.chiefOfStaff).toBe(true);
   expect(lines.filter(line => line.includes("scope=global"))).toEqual([]);
-  // the elected bot's own (empty) threads end alone
-  expect(lines.some(line => line.includes("scope=thread cause=roster-narrowed count=0"))).toBe(true);
+  // b9474936e9 silences empty revocations; the elected bot's own thread still gets a scoped authority change.
+  expect([...softChangedSince(stamp.seq)!].filter(id => id.startsWith("thread:"))).toEqual([`thread:${made[0].threadId}`]);
   expect(memoryState().policyRevision).toBe(before);
-  expect(authorityParts()?.hard).toBe(stamp);
+  expect(authorityParts()?.hard).toBe(stamp.hard);
   for (const id of w.receipts) expect(receiptState(id)).toBe("delivered");
   expect(() => assertMemoryAccess(ownTurnAccess(live))).not.toThrow();
   await w.turn(4);
@@ -153,9 +149,10 @@ it("W-A3b: moving a no-past bot to another team ends only its own threads; the l
   const live = w.access();
   const fresh = w.leadCreates("Pitch Writer", "Pitch Team", false);
   const before = memoryState().policyRevision;
+  const seq = authorityParts()!.seq;
   w.store.patchBot(fresh.id, { section: "Other Team" });
   expect(lines.filter(line => line.includes("scope=global"))).toEqual([]);
-  expect(lines.some(line => line.includes("scope=thread cause=roster-narrowed"))).toBe(true);
+  expect([...softChangedSince(seq)!].filter(id => id.startsWith("thread:"))).toEqual([`thread:${fresh.threadId}`]);
   expect(memoryState().policyRevision).toBe(before);
   for (const id of w.receipts) expect(receiptState(id)).toBe("delivered");
   // the lead's own session holds; see roster-library-create-1020.test.ts W1 for the open re-certification of a pre-move handle

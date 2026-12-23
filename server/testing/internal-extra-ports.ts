@@ -157,7 +157,6 @@ export function extraFixturePorts(context: InternalPortContext): StatePort[] {
       policy: { planFreshStart, applyFreshStartRows },
       bot: production<FreshStartOwnerDeps["bot"]>("freshStartOwner.bot"),
       schemaCompatible: production<FreshStartOwnerDeps["schemaCompatible"]>("freshStartOwner.schemaCompatible"),
-      storeRevision: production<FreshStartOwnerDeps["storeRevision"]>("freshStartOwner.storeRevision"),
       liveThreads: production<FreshStartOwnerDeps["liveThreads"]>("freshStartOwner.liveThreads"),
       botBusy: production<FreshStartOwnerDeps["botBusy"]>("freshStartOwner.botBusy"),
       ownerDirectThread: production<FreshStartOwnerDeps["ownerDirectThread"]>("freshStartOwner.ownerDirectThread"),

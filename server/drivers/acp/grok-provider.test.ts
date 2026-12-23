@@ -1,4 +1,5 @@
 // control: retain the isolated turn and mount admission used by server dispatch.
+import { fileURLToPath } from "node:url";
 import { bindFixtureAdapter } from "../../testing/mcp-admission-fixture.ts";
 import { useOutsideStoreFixture } from "../../testing/outside-store-fixture.ts";
 import { fixtureBotFolder } from "../../testing/bot-folder-fixture.ts";
@@ -86,7 +87,7 @@ it("uses arbitrary selected catalog models through actual fake ACP and loopback,
   try {
     let instance = await f.create();
     const first = await turn(instance, { threadId: f.threadId, text: "first", model: f.route.model, providerRoute: f.route,
-      integrations: { agents: { serverName: "fixture-tools", command: "node", args: [new URL("../../testing/fake-idle-mcp.mjs", import.meta.url).pathname, "fixture-tools"], env: {} } } });
+      integrations: { agents: { serverName: "fixture-tools", command: "node", args: [fileURLToPath(new URL("../../testing/fake-idle-mcp.mjs", import.meta.url)), "fixture-tools"], env: {} } } });
     expect(first.completed).toMatchObject({ ok: true }); const one = f.dump(), retained = one.grokHome;
     expect(one.calls.some((c: any) => c.method === "authenticate")).toBe(false); expect(one.nativeFallback).toBeNull();
     const slug = one.argv[one.argv.indexOf("-m") + 1]; expect(slug).toMatch(/^murage_/); expect(one.argv.indexOf("-m")).toBeGreaterThan(one.argv.indexOf("agent"));

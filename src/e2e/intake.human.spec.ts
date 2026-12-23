@@ -13,7 +13,7 @@
 //      the second without a reload.
 import { desktopHeaders, FIXTURES, HARNESS_URL } from "./rig";
 import { expect, openSidebar, test } from "./fixtures";
-import { expectChatHeader, openBotProfile } from "./chat-controls";
+import { expectChatHeader, openBotProfile, openSettingsSection } from "./chat-controls";
 import type { Page } from "@playwright/test";
 
 const api = async (method: string, path: string, body?: unknown) => {
@@ -152,11 +152,16 @@ const openBot = async (page: Page, name: string) => {
 
 const card = (page: Page) => page.getByTestId("bot-intake-card");
 
+async function openBotOverview(page: Page, name: string) {
+  await openBotProfile(page, name);
+  await openSettingsSection(page, "Overview");
+}
+
 /** Setup is deliberately opened from the profile, never inserted as a second
  * input in the chat composer. These tests exercise that approved entry point. */
 const openSetup = async (page: Page, name: string) => {
   await openBot(page, name);
-  await openBotProfile(page, name);
+  await openBotOverview(page, name);
   await page.getByRole("button", { name: "Set up", exact: true }).click();
   await expect(card(page)).toBeVisible();
 };
@@ -187,15 +192,6 @@ const fitsTheViewport = async (page: Page) => {
   // its way out is the dialog's close button. Was:
   //   await expect(page.getByRole("button", { name: "Collapse agent profile" })).toBeInViewport();
   await expect(page.getByRole("dialog", { name: "Bot settings" }).getByRole("button", { name: "Close bot settings", exact: true })).toBeInViewport();
-};
-
-/** Bot settings shows one section at a time: buttons on a wide screen, a
- *  "Section" select below 640px. */
-const openSettingsSection = async (page: Page, label: string) => {
-  const dialog = page.getByRole("dialog", { name: "Bot settings" });
-  const select = dialog.getByRole("combobox", { name: "Section", exact: true });
-  if (await select.isVisible()) await select.selectOption({ label });
-  else await dialog.getByRole("navigation", { name: "Bot settings sections" }).getByRole("button", { name: label, exact: true }).click();
 };
 
 test.describe("a brand new bot's deliberate profile setup", () => {
@@ -230,9 +226,9 @@ test.describe("a brand new bot's deliberate profile setup", () => {
   });
 
   test("a real answer names a profile, keeps the name, and still fits", async ({ app }) => {
-    await ask(app, "trading");
+    await ask(app, "runway");
     await fitsTheViewport(app);
-    await expect(card(app).getByText("Smart Trader").first()).toBeVisible();
+    await expect(card(app).getByText("Numbers").first()).toBeVisible();
     // H5: the rename is opt-in, never the default.
     const keep = card(app).getByRole("checkbox", { name: /^Keep the name / });
     await expect(keep).toBeChecked();
@@ -273,7 +269,7 @@ test.describe("a bot a person has already configured", () => {
   });
 
   test("a fully-skilled bot is not asked either", async ({ app }) => {
-    await openBot(app, FIXTURES.smartTrader.name);
+    await openBot(app, FIXTURES.configured.name);
     await expect(card(app)).toHaveCount(0);
     await expect(app.getByRole("textbox", { name: QUESTION })).toHaveCount(0);
   });
@@ -296,13 +292,13 @@ test.describe("setup is somewhere you go and ask for it", () => {
     await expect(menu).toHaveAttribute("aria-expanded", "true");
     await app.keyboard.press("Escape");
     await expect(menu).toHaveAttribute("aria-expanded", "false");
-    await openBotProfile(app, FIXTURES.blank.name);
+    await openBotOverview(app, FIXTURES.blank.name);
     await expect(app.getByRole("button", { name: "Set up", exact: true })).toBeVisible();
   });
 
   test("profile setup stays inside a shrinking visual viewport", async ({ app }) => {
     await openSetup(app, FIXTURES.blank.name);
-    await ask(app, "trading");
+    await ask(app, "help me build a pitch deck");
     await app.evaluate(() => {
       Object.defineProperty(window.visualViewport, "height", { configurable: true, get: () => 500 });
       window.visualViewport!.dispatchEvent(new Event("resize"));
@@ -333,7 +329,7 @@ test.describe("setup is somewhere you go and ask for it", () => {
     });
     try {
       await openBot(app, "E2E Loading Setup");
-      await openBotProfile(app, "E2E Loading Setup");
+      await openBotOverview(app, "E2E Loading Setup");
       await expect(app.getByRole("button", { name: "Checking setup…", exact: true })).toBeDisabled();
       await expect(app.getByText("E2E Loading Setup is already set up", { exact: true })).toHaveCount(0);
       release();
@@ -353,7 +349,7 @@ test.describe("setup is somewhere you go and ask for it", () => {
     ));
     try {
       await openBot(app, "E2E Retry Setup");
-      await openBotProfile(app, "E2E Retry Setup");
+      await openBotOverview(app, "E2E Retry Setup");
       await expect(app.getByRole("button", { name: "Retry skill check" })).toBeVisible();
       await expect(app.getByText("E2E Retry Setup is already set up", { exact: true })).toHaveCount(0);
       fail = false;
@@ -369,7 +365,7 @@ test.describe("setup is somewhere you go and ask for it", () => {
     // If it were not here, removing the chip would have rebuilt the one-way
     // door the whole feature exists to remove.
     await openBot(app, FIXTURES.titledNoSkills.name);
-    await openBotProfile(app, FIXTURES.titledNoSkills.name);
+    await openBotOverview(app, FIXTURES.titledNoSkills.name);
     await expect(app.getByText("What is this bot for?")).toBeVisible();
     await app.getByRole("button", { name: "Set up", exact: true }).click();
     // It has a title and a description, so it must say so before anything.
@@ -392,7 +388,7 @@ test.describe("setup is somewhere you go and ask for it", () => {
     const created = await api("POST", "/api/bots", { name: "E2E Intake Returns" });
     const botId: string = created.bot.id;
     try {
-      const added = await api("POST", `/api/bots/${botId}/skills/library`, { ids: ["chart-analysis"] });
+      const added = await api("POST", `/api/bots/${botId}/skills/library`, { ids: ["car-buying-guide"] });
       expect(added.installed.length).toBe(1);
       await openBot(app, "E2E Intake Returns");
       // One skill: nothing to ask.
@@ -401,14 +397,14 @@ test.describe("setup is somewhere you go and ask for it", () => {
       // Removed through the UI on purpose. That is the moment that has to
       // invalidate the renderer's cached count (M1); doing it over HTTP would
       // leave the cache untouched and prove nothing.
-      await openBotProfile(app, "E2E Intake Returns");
+      await openBotOverview(app, "E2E Intake Returns");
       await app.getByRole("button", { name: "Set up", exact: true }).click();
       await expect(app.getByText(/1 skill it already has/)).toBeVisible();
       await app.getByRole("button", { name: "Cancel", exact: true }).click();
       // Skills live in their own Bot settings section since the profile became
       // a sectioned dialog; the old side panel showed them under Set up.
       await openSettingsSection(app, "Skills");
-      const remove = app.getByRole("button", { name: "Remove chart-analysis" });
+      const remove = app.getByRole("button", { name: "Take off car-buying-guide", exact: true });
       await expect(remove).toBeVisible({ timeout: 15_000 });
       await remove.click();
       await expect(remove).toHaveCount(0, { timeout: 15_000 });
@@ -449,10 +445,43 @@ test.describe("the phone", () => {
     });
 
     await openSetup(app, FIXTURES.blank.name);
-    await ask(app, "trading");
+    await ask(app, "help me build a pitch deck");
     await fitsTheViewport(app);
     await expect(card(app).getByText("Add this on your desktop")).toBeVisible();
     await expect(card(app).getByRole("button", { name: /^Set up .* as / })).toHaveCount(0);
     expect(deniedWrites).toEqual([]);
   });
+});
+
+test("New Bot does not offer a withdrawn template", async ({ app }) => {
+  await expectChatHeader(app);
+  await openSidebar(app);
+  await app.getByRole("button", { name: "New or share", exact: true }).click();
+  const catalogReturned = app.waitForResponse(response =>
+    new URL(response.url()).pathname === "/api/team-library/catalog",
+  );
+  await app.getByRole("button", { name: "New Bot", exact: true }).click();
+  expect((await catalogReturned).status()).toBe(200);
+  const chooser = app.getByRole("dialog", { name: "New Bot", exact: true });
+  const search = chooser.getByLabel("What should it do?");
+  const find = async (query: string) => {
+    await search.fill("");
+    await expect(chooser.getByText("or browse:", { exact: true })).toBeVisible();
+    const searchReturned = app.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.pathname === "/api/library/search" && url.searchParams.get("q") === query;
+    });
+    await search.fill(query);
+    expect((await searchReturned).status()).toBe(200);
+    await expect(chooser.getByRole("heading", { name: "Best matches" })).toBeVisible();
+    await expect(chooser.getByText("Looking…", { exact: true })).toBeHidden();
+  };
+  await expect(chooser.getByText("Loading templates…", { exact: true })).toBeHidden();
+  await find("channels");
+  expect(await chooser.getByText("Channels", { exact: true }).count()).toBe(1);
+  const retiredName = "smart-trader".replace("-", " ");
+  await find(retiredName);
+  await expect(chooser.getByRole("alert")).toHaveCount(0);
+  expect(await chooser.getByRole("button", { name: retiredName }).count()).toBe(0);
+  await expect(chooser.getByRole("button", { name: "Start blank →", exact: true })).toBeVisible();
 });
