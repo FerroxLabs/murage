@@ -11,11 +11,12 @@
 // would see, not Playwright's round trips.
 import type { Page } from "@playwright/test";
 
-import { expect, test } from "./fixtures";
+import { dismissFirstRunWelcome, expect, test } from "./fixtures";
 import { HARNESS_URL, desktopHeaders } from "./rig";
 
 const HELD_MS = 2_500;
 const WITHIN_MS = 100;
+const SETUP_WRITE = /\/api\/(?:config|setup(?:\/[^?]*)?|owner\/first-run-jobs)(?:\?|$)/;
 
 async function harness(method: string, path: string, body?: unknown): Promise<any> {
   const response = await fetch(`${HARNESS_URL}${path}`, {
@@ -41,9 +42,12 @@ async function askForTheNameAgain(app: Page) {
   await harness("POST", "/api/setup/reopen", { step: "hello" });
   await expect.poll(async () => stepOf(await harness("GET", "/api/setup"), "hello").done).toBe(false);
   await app.reload();
+  const welcome = app.getByRole("dialog", { name: "Welcome to Murage", exact: true });
   const name = app.getByRole("textbox", { name: "Your name" });
   const log = app.getByTestId("chat-scroll");
   await expect(async () => {
+    // H05's welcome covers the first name card. Reopening the question can keep the earlier acknowledgement.
+    if (await welcome.isVisible()) await dismissFirstRunWelcome(app);
     await log.evaluate((el) => {
       el.dispatchEvent(new WheelEvent("wheel", { deltaY: -400, bubbles: true }));
       el.scrollTop = 0;
@@ -56,7 +60,7 @@ async function askForTheNameAgain(app: Page) {
 
 /** Hold every write the first run makes, the way a slow tunnel does. */
 async function holdTheNetwork(page: Page): Promise<void> {
-  await page.route(/\/api\/(config|setup\/answer|setup\/skip)(\?|$)/, async (route) => {
+  await page.route(SETUP_WRITE, async (route) => {
     if (route.request().method() === "GET") return route.continue();
     await new Promise((resolve) => setTimeout(resolve, HELD_MS));
     await route.continue();
@@ -69,7 +73,8 @@ async function holdTheNetwork(page: Page): Promise<void> {
  * request leaves the page.
  */
 async function watchForTheWorkingLine(page: Page): Promise<void> {
-  await page.evaluate(() => {
+  await page.evaluate((source) => {
+    const setupWrite = new RegExp(source);
     const record = window as unknown as { __press?: number; __seen?: number; __sent?: number; __fetch?: typeof fetch };
     record.__press = undefined;
     record.__seen = undefined;
@@ -78,7 +83,7 @@ async function watchForTheWorkingLine(page: Page): Promise<void> {
     window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
       const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
       const url = String(input instanceof Request ? input.url : input);
-      if (method !== "GET" && /\/api\/(config|setup\/)/.test(url)) record.__sent ??= performance.now();
+      if (record.__press !== undefined && method !== "GET" && setupWrite.test(url)) record.__sent ??= performance.now();
       return record.__fetch!(input, init);
     };
     document.addEventListener("click", () => { record.__press ??= performance.now(); }, { capture: true, once: true });
@@ -95,7 +100,7 @@ async function watchForTheWorkingLine(page: Page): Promise<void> {
       else requestAnimationFrame(frame);
     };
     requestAnimationFrame(frame);
-  });
+  }, SETUP_WRITE.source);
 }
 
 /** Press to painted working line, and proof the line was up before anything left. */
@@ -166,22 +171,26 @@ test("picking the morning brief shows the row picked and the Chief setting it up
     const view = await harness("GET", "/api/setup");
     if (!stepOf(view, step)?.done) await harness("POST", "/api/setup/skip", { step });
   }
+  for (const key of ["flux:notify", "chat:hire"]) await harness("POST", "/api/setup/card", { key, action: "settle" });
   // An earlier spec in the shared workspace may have chosen a job already.
   if (stepOf(await harness("GET", "/api/setup"), "chat").done) await harness("POST", "/api/setup/reopen", { step: "chat" });
   await expect.poll(async () => stepOf(await harness("GET", "/api/setup"), "chat").done, { message: "chat must be the open question" }).toBe(false);
   await app.reload();
-  const brief = app.getByRole("button", { name: /Brief me every morning/i });
+  const brief = app.getByRole("checkbox", { name: /Brief me every morning/i });
   await expect(brief, "the jobs list must arrive pressable").toBeEnabled();
+  await expect(brief).toBeChecked();
+  await app.getByRole("checkbox", { name: /Organise my day/i }).uncheck();
+  await app.getByRole("checkbox", { name: /Make sense of these notes/i }).uncheck();
   await holdTheNetwork(app);
   await watchForTheWorkingLine(app);
 
-  await brief.click();
+  await app.getByRole("button", { name: "Set up these 1", exact: true }).click();
 
   const took = await pressToWorkingMs(app);
   console.info(`[press-feedback] jobs card: working line ${Math.round(took)} ms after the press`);
   expect(took, "the working line must be on screen within 100 ms of the press").toBeLessThan(WITHIN_MS);
   await expect(app.getByTestId("first-run-working")).toContainText("Setting up your morning brief");
-  await expect(brief).toHaveAttribute("data-state", "picked");
+  await expect(app.locator("label").filter({ has: brief })).toHaveAttribute("data-state", "picked");
   await expect.poll(async () => stepOf(await harness("GET", "/api/setup"), "chat").done, { timeout: 20_000 }).toBe(true);
 });
 
@@ -190,12 +199,15 @@ test("with reduced motion asked for, the working line holds still and still says
   await harness("POST", "/api/setup/reopen", { step: "chat" });
   await expect.poll(async () => stepOf(await harness("GET", "/api/setup"), "chat").done).toBe(false);
   await app.reload();
-  const day = app.getByRole("button", { name: /Organise my day/i });
+  const day = app.getByRole("checkbox", { name: /Organise my day/i });
   await expect(day).toBeEnabled();
+  await expect(day).toBeChecked();
+  await app.getByRole("checkbox", { name: /Brief me every morning/i }).uncheck();
+  await app.getByRole("checkbox", { name: /Make sense of these notes/i }).uncheck();
   await holdTheNetwork(app);
   await watchForTheWorkingLine(app);
 
-  await day.click();
+  await app.getByRole("button", { name: "Set up these 1", exact: true }).click();
 
   expect(await pressToWorkingMs(app)).toBeLessThan(WITHIN_MS);
   const working = app.getByTestId("first-run-working");

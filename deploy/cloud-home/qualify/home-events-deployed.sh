@@ -21,6 +21,7 @@ QUAL=${J5B_QUAL_DIR:-/opt/j5b/qualify}
 ART=${J5B_ARTIFACTS:-/opt/j5b/artifacts}
 LIBEXEC=/usr/local/libexec
 CP_URL=${J5B_CP_URL:-http://127.0.0.1:8787}
+CP_STATE=/var/lib/j5b-cp
 
 wait_for_barrier() { "$LIBEXEC/j5b-wait" "$1" "$2" "${3:-60}"; }     # DIR NAME [LIMIT]
 fresh() { rm -f "$1"/barrier-* "$1"/release-*; }                    # the runner deletes stale barrier files before each trigger
@@ -28,16 +29,57 @@ release() { : > "$1/release-$2"; }
 hold() { : > "$1"; }
 unhold() { rm -f "$1"; }
 main_pid() { systemctl show "$1" -p MainPID --value; }
-cp_sql() { (cd "$ART/cp" && ./node_modules/.bin/wrangler d1 execute DB --local --persist-to /var/lib/j5b-cp --json --command "$1"); }
+cp_sql() { (cd "$ART/cp" && ./node_modules/.bin/wrangler d1 execute DB --local --persist-to "$CP_STATE" --json --command "$1"); }
 alert_count() { cp_sql "SELECT count(*) AS n FROM cloud_alerts WHERE home_id='home-test' AND resolved_at IS NULL" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)[0]["results"][0]["n"])'; }
-receipts() { cat /var/lib/j5b/receipts.jsonl 2>/dev/null || true; }   # the control harness request adapter counts receipts per key
+receipts() { cat "$CTL/receipts.jsonl" 2>/dev/null || true; }
 dropin() { # UNIT : every ExecStart drop-in begins with an empty ExecStart= (step 6)
   install -d "$UNITS/$1.d"; cat > "$UNITS/$1.d/j5b.conf"
+}
+
+seed_home_identity() {
+  local sql
+  sql=$(python3 -IB - "$QUAL/../murage-control" "$@" <<'PY'
+import hashlib, importlib.machinery, importlib.util, os, sys
+
+loader = importlib.machinery.SourceFileLoader("murage_control", sys.argv[1])
+control = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(control)
+binding = control.load_private_binding(*sys.argv[2:], expected_uid=os.getuid())
+if (binding["homeId"], binding["generation"]) != ("home-test", 1):
+    sys.exit("J5b requires the home-test binding at generation 1")
+credential_hash = hashlib.sha256(binding["credential"].encode()).hexdigest()
+
+def quote(value):
+    return "'" + value.replace("'", "''") + "'"
+
+print(f"""
+INSERT INTO cloud_homes (id, installation_id, owner_id, desired_state, observed_state, generation,
+                         image_digest, home_key, created_at, updated_at)
+VALUES ('home-test','fixture-install','fixture-owner','ready','ready',1,'sha256:' || printf('%064x',0),'fixture-home',0,0);
+INSERT INTO cloud_machines (id, home_id, generation, state, credential_hash, bound_ips, created_at, public_origin, admin_url)
+VALUES ('home-test','home-test',1,'active','{credential_hash}','["127.0.0.1"]',0,
+        {quote(binding["publicOrigin"])},{quote(binding["adminUrl"])});
+""")
+PY
+  ) && cp_sql "$sql" >/dev/null
+}
+
+cp_has_heartbeat() {
+  cp_sql "SELECT heartbeat_at FROM cloud_homes WHERE id='home-test' AND generation=1" |
+    python3 -I -c 'import json,sys; rows=json.load(sys.stdin)[0]["results"]; sys.exit(not (rows and rows[0]["heartbeat_at"]))'
+}
+
+require_authenticated_heartbeat() {
+  until_ge 150 cp_has_heartbeat || {
+    echo "J5b: no authenticated heartbeat for home-test in the local D1" >&2
+    return 1
+  }
 }
 
 install_rig() {
   # 1. artifacts from Hetzner arrive under $ART: built server, murage-clock, CP Worker with node_modules, wrangler 4.125.0, murage-control-20f95f742a
   install -d "$LIBEXEC" "$CTL" "$HOME_DIR" "$MINER_DIR" /var/lib/j5b
+  install -o root -g root -m 0755 "$ART/murage-clock" "$LIBEXEC/murage-clock"
   # 2. the r5 prerequisites
   getent group murage >/dev/null || groupadd --system murage
   id murage >/dev/null 2>&1 || useradd --system --gid murage --home-dir /var/lib/murage-home --shell /usr/sbin/nologin murage
@@ -45,12 +87,15 @@ install_rig() {
   install -d -o root -g root -m 0700 /var/lib/murage-home/credential.d
   head -c 32 /dev/urandom | base64 -w0 > /var/lib/murage-home/credential && chmod 0600 /var/lib/murage-home/credential && chown root:root /var/lib/murage-home/credential
   echo 1 > /var/lib/murage-home/generation
-  install -m 0644 "$ART/fixtures/home.env" /etc/murage-home/home.env
+  chmod 0600 /var/lib/murage-home/generation
+  install -m 0600 "$ART/fixtures/home.env" /etc/murage-home/home.env
   install -m 0644 "$ART/fixtures/control-plane-public-key.json" /etc/murage-home/control-plane-public-key.json   # the trust key
-  "$ART/fixtures/seed-home-identity.sh"                                                                          # seeded home identity
-  (cd "$ART/cp" && for f in migrations/*.sql; do ./node_modules/.bin/wrangler d1 execute DB --local --persist-to /var/lib/j5b-cp --file "$f"; done)   # ALL migrations through 0158
-  cp_sql "INSERT INTO cloud_homes (id) VALUES ('home-test')" >/dev/null 2>&1 || true                              # a seeded home row (column list per the CP schema at integration)
-  # the control harness `request` adapter forwards to the local CP at $CP_URL and appends one line per receipt (key) to /var/lib/j5b/receipts.jsonl
+  (cd "$ART/cp" && for f in migrations/*.sql; do ./node_modules/.bin/wrangler d1 execute DB --local --persist-to "$CP_STATE" --file "$f"; done)
+  seed_home_identity /var/lib/murage-home /etc/murage-home || {
+    echo "J5b: failed to seed both Home identity rows in the local D1" >&2
+    return 1
+  }
+  # The control harness records accepted heartbeat keys in its preserved runtime directory.
   # 3. the unit files are installed unedited from the image sources (copied by the caller into $ART/units); only drop-ins differ
   for u in data.mount murage-volume.service murage-egress.service murage-home.service murage-control.service murage-miner-watch.service; do
     install -m 0644 "$ART/units/$u" "$UNITS/$u"
@@ -72,11 +117,15 @@ ExecStartPost=
 ExecReload=
 UNIT
   # 6. every other ExecStart drop-in begins with an empty ExecStart=
+  local home_uid home_gid
+  home_uid=$(id -u murage)
+  home_gid=$(id -g murage)
   dropin murage-home.service <<UNIT
 [Service]
 ExecStart=
+ExecStartPre=/usr/bin/install -d -o $home_uid -g $home_gid -m 0700 /data/j5b-home-events
 ExecStart=/usr/bin/node $QUAL/home-harness-supervisor.mjs $ART/server/cloud-home/supervisor.js $QUAL/home-events-harness.mjs
-Environment=J5B_HOME_EVENTS_JS=$ART/server/home-events.js J5B_HOME_BARRIER_DIR=$HOME_DIR
+Environment=J5B_HOME_EVENTS_JS=$ART/server/home-events.js J5B_HOME_BARRIER_DIR=$HOME_DIR J5B_DROP_UID=$home_uid J5B_DROP_GID=$home_gid NODE_ENV=test MURAGE_TRUSTED_PROXY=1 MURAGE_HOME_EVENTS_OUTBOX=/data/j5b-home-events/home-events.outbox
 UNIT
   dropin murage-control.service <<UNIT
 [Service]
@@ -97,7 +146,7 @@ Description=J5b rig control plane (wrangler dev, local D1)
 Before=murage-home.service
 [Service]
 WorkingDirectory=$ART/cp
-ExecStart=$ART/cp/node_modules/.bin/wrangler dev --local --persist-to /var/lib/j5b-cp --ip 127.0.0.1
+ExecStart=$ART/cp/node_modules/.bin/wrangler dev --local --persist-to $CP_STATE --ip 127.0.0.1 --port 8787
 ExecStartPost=$LIBEXEC/j5b-cp-ready
 TimeoutStartSec=150
 Restart=on-failure
@@ -138,12 +187,12 @@ d3() { # MU-54 build: zero deliveries in (i). Hold intake; abort; NOTE after_out
   systemctl is-active --wait murage-control >/dev/null || true
   [ "$(main_pid murage-control)" != "$before" ]
   unhold "$CTL/hold-intake"
-  test "$(receipts | grep -c '"at":1800000000123')" = 1                    # reaches the CP once, at job.at
+  until_ge 150 receipt_count_is restore.aborted:1800000000123 1           # reaches the CP once, at job.at
   curl -fsS -X POST http://127.0.0.1:8830/rig/abort -d '{"job":{"id":"job-d3b","at":1800000000456}}' >/dev/null   # (ii) child only
   local pid; pid=$(main_pid murage-control)
   curl -fsS -X POST http://127.0.0.1:8830/rig/finish >/dev/null
   sleep 2; [ "$(main_pid murage-control)" = "$pid" ]                      # exit 75 restarts the child only
-  test "$(receipts | grep -c '"at":1800000000456')" = 1
+  until_ge 150 receipt_count_is restore.aborted:1800000000456 1
   ! strace -f -e trace=openat -p "$pid" -o /dev/null -c 2>&1 | grep -q /data/.murage-events   # no control open of a murage-owned path (strace sample, see the report)
 }
 d4() { # MU-68 build. Full control state (16 KB tmpfs .mount, ENOSPC confirmed in the namespace); overflow item not in acked, sent from memory.
@@ -172,28 +221,60 @@ until_ge() { # until_ge LIMIT_SECONDS COMMAND... : re-runs COMMAND once a second
   local end=$((SECONDS + $1)); shift; until "$@"; do [ "$SECONDS" -lt "$end" ] || return 1; sleep 1; done
 }
 receipt_count() { receipts | python3 -I -c 'import json,sys; k=sys.argv[1]; print(sum(1 for l in sys.stdin if l.strip() and json.loads(l).get("key")==k))' "$1"; }
-first_receipt_key() { receipts | python3 -I -c 'import json,sys; print(next((json.loads(l)["key"] for l in sys.stdin if l.strip()), ""))'; }
-d5() { # MU-40 build (r8 M5). Read-only control state, hold-ack so the app keeps offering K; control accepts K from memory and alert A opens. Then, in this order:
-  # (1) RESOLVE A and confirm it with a SELECT, (2) create hold-intake, (3) restart control (app alive), wait for the new MainPID and the ACK file's fresh control:1,
-  # (4) remove hold-intake and wait for the request adapter's receipt count for K to reach 2: the CP must answer duplicate and open no new alert row.
-  mount -o remount,ro /var/lib/murage-control || true
-  hold "$HOME_DIR/hold-ack"; fresh "$CTL"
-  curl -fsS -X POST http://127.0.0.1:8830/rig/abort >/dev/null
-  until_ge 60 test "$(alert_count)" = 1
-  local key; key=$(first_receipt_key); [ -n "$key" ]
-  cp_sql "UPDATE cloud_alerts SET resolved_at = CAST(strftime('%s','now') AS INTEGER) * 1000 WHERE home_id='home-test' AND resolved_at IS NULL" >/dev/null
-  [ "$(cp_sql "SELECT count(*) AS n FROM cloud_alerts WHERE home_id='home-test' AND resolved_at IS NOT NULL" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)[0]["results"][0]["n"])')" = 1 ]
-  hold "$CTL/hold-intake"
-  local before; before=$(main_pid murage-control)
-  systemctl restart murage-control
-  until_ge 60 test "$(main_pid murage-control)" != "$before"
-  until_ge 60 grep -q '"control":1' /run/murage-control/home-events-ack.json
-  unhold "$CTL/hold-intake"
-  until_ge 90 test "$(receipt_count "$key")" -ge 2
-  [ "$(alert_count)" = 0 ]
-  [ "$(cp_sql "SELECT count(*) AS n FROM cloud_alerts WHERE home_id='home-test'" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)[0]["results"][0]["n"])')" = 1 ]
-  unhold "$HOME_DIR/hold-ack"; mount -o remount,rw /var/lib/murage-control || true
+receipt_count_is() { [ "$(receipt_count "$1")" = "$2" ]; }
+d5_receipts_at_least() { [ "$(receipt_count "$1")" -ge "$2" ]; }
+d5_alert_count() { cp_sql "SELECT count(*) AS n FROM cloud_alerts WHERE $1 ${2:-}" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)[0]["results"][0]["n"])'; }
+d5_alert_states() {
+  cp_sql "SELECT id,kind,detail,resolved_at FROM cloud_alerts WHERE home_id='home-test' ORDER BY id" |
+    python3 -I -c 'import json,sys; print(json.dumps(json.load(sys.stdin)[0]["results"], sort_keys=True))'
 }
+d5_ack_from_new_control() {
+  local pid; pid=$(main_pid murage-control)
+  [[ "$pid" != 0 && "$pid" != "$1" ]] && grep -qx "$pid" "$CTL/ack-publisher"
+}
+d5_item_retired() {
+  curl -fsS --max-time 5 http://127.0.0.1:8830/api/health | python3 -I -c '
+import json, sys
+health = json.load(sys.stdin)
+h = health.get("homeEvents", {})
+items = h.get("items")
+sys.exit(not (health.get("j5bUid") == int(sys.argv[2]) and h.get("v") == 1
+              and h.get("outboxDegraded") == 0 and isinstance(items, list)
+              and not any(item["type"] == "restore.aborted" and item["at"] == int(sys.argv[1]) for item in items)))
+' "$1" "$(id -u murage)"
+}
+d5() ( # MU-40: control loses a memory-only receipt on restart and the replay must leave the resolved alert alone.
+  trap 'unhold "$CTL/hold-intake"; unhold "$CTL/ctl/fault-journal-erofs"; unhold "$HOME_DIR/hold-ack"' EXIT
+  local at key alert before resolved_alerts
+  at=$(date +%s%3N)
+  key="restore.aborted:$at"
+  alert="home_id='home-test' AND kind='restore.aborted' AND detail='reported by the home, event time $at'"
+  # D3's later event time can win the open-alert upsert even though D5 owns a new key.
+  cp_sql "UPDATE cloud_alerts SET resolved_at = CAST(strftime('%s','now') AS INTEGER) * 1000
+    WHERE home_id='home-test' AND kind='restore.aborted' AND resolved_at IS NULL
+      AND detail IN ('reported by the home, event time 1800000000123', 'reported by the home, event time 1800000000456')" >/dev/null
+  hold "$CTL/ctl/fault-journal-erofs"
+  hold "$HOME_DIR/hold-ack"
+  curl -fsS -X POST http://127.0.0.1:8830/rig/abort -d "{\"job\":{\"id\":\"job-d5-$at\",\"at\":$at}}" >/dev/null
+  until_ge 150 d5_receipts_at_least "$key" 1
+  [ "$(d5_alert_count "$alert" 'AND resolved_at IS NULL')" = 1 ]
+  cp_sql "UPDATE cloud_alerts SET resolved_at = CAST(strftime('%s','now') AS INTEGER) * 1000 WHERE $alert AND resolved_at IS NULL" >/dev/null
+  [ "$(d5_alert_count "$alert" 'AND resolved_at IS NOT NULL')" = 1 ]
+  resolved_alerts=$(d5_alert_states)
+  hold "$CTL/hold-intake"
+  before=$(main_pid murage-control)
+  systemctl restart murage-control
+  until_ge 60 d5_ack_from_new_control "$before"
+  [ "$(receipt_count "$key")" = 1 ]
+  unhold "$CTL/ctl/fault-journal-erofs"
+  unhold "$CTL/hold-intake"
+  until_ge 150 d5_receipts_at_least "$key" 2
+  [ "$(d5_alert_count "$alert" 'AND resolved_at IS NULL')" = 0 ]
+  [ "$(d5_alert_count "$alert")" = 1 ]
+  [ "$(d5_alert_states)" = "$resolved_alerts" ]
+  unhold "$HOME_DIR/hold-ack"
+  until_ge 30 d5_item_retired "$at"
+)
 d10_waiting_count() { curl -fsS http://127.0.0.1:8830/api/health | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("opsAlertsWaiting", 0))'; }
 d10_is_waiting() { [ "$(d10_waiting_count)" -ge 1 ]; }
 d10_recovered() { [ "$(d10_waiting_count)" = 0 ]; }
@@ -274,7 +355,7 @@ UNIT
 
 case "${1:-}" in
   install) install_rig ;;
-  d1|d2|d3|d4|d4b|d5|d6|d7|d8|d9|d10) "$1" ;;
-  all) for t in d1 d2 d3 d4 d4b d5 d6 d7 d8 d9 d10; do echo "== $t"; "$t"; done ;;
+  d1|d2|d3|d4|d4b|d5|d6|d7|d8|d9|d10) require_authenticated_heartbeat; "$1" ;;
+  all) require_authenticated_heartbeat; for t in d1 d2 d3 d4 d4b d5 d6 d7 d8 d9 d10; do echo "== $t"; "$t"; done ;;
   *) echo "usage: home-events-deployed.sh install | d1..d9 | d4b | all" >&2; exit 2 ;;
 esac

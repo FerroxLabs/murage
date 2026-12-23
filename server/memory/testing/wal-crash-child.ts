@@ -22,8 +22,14 @@ if (mode === 'reopen-failed-stop')
 walTestHooks.exit = code => pause({ exit: code, marker: sidecar(), walBytes: length() });
 const o = openIndexWal(path, { charge: async () => true });
 opened = o;
-if (o.verdict.state !== 'stopped')
-    o.verdict = await o.wal.openCheck();
+if (o.verdict.state !== 'stopped') {
+    try {
+        o.verdict = await o.wal.openCheck();
+    } catch (error) {
+        if (!(error instanceof WalStop) || !mode.startsWith('reopen')) throw error;
+        o.verdict = await o.wal.openCheck();
+    }
+}
 if (mode.startsWith('reopen')) {
     const result = { pid: process.pid, verdict: { ...o.verdict, fileId: String('fileId' in o.verdict ? o.verdict.fileId : '') }, checkpoints: walCheckpointModes(), marker: sidecar(), walBytes: length() };
     (o.wal as IndexWalWriter).closeForQuarantine();
@@ -85,7 +91,7 @@ else {
             o.wal.write('fill', MEMW_W_STEP_BYTES, () => rows(o.writable, 3 * MB));
             break;
         case '8i-breach-commit':
-            o.wal.write('fill', MEMW_W_STEP_BYTES, () => rows(o.writable, 6 * MB));
+            o.wal.write('fill', MEMW_W_STEP_BYTES, () => rows(o.writable, MEMW_C_BYTES + MB));
             break;
         case '8i-resolved-tail':
             await fill(3 * MB);
@@ -122,7 +128,7 @@ else {
         }
         case '8o-seal-commit':
         case 'S21d-seal-commit':
-            walTestHooks.sealBody = db => rows(db, cut === '8o-seal-commit' ? 200000 : 12000);
+            walTestHooks.sealBody = db => rows(db, MEMW_C_BYTES + MB);
             walTestHooks.point = name => {
                 if (name === 'after-commit')
                     ready();
@@ -130,11 +136,11 @@ else {
             await o.wal.sealAndTruncate();
             throw Error('missed commit cut');
         case 'S21d-group-commit':
-            o.wal.write('group', 64 * 1024, () => rows(o.writable, 200000));
+            o.wal.write('group', 64 * 1024, () => rows(o.writable, MEMW_C_BYTES + MB));
             break;
         case 'S21d-rollback-tail':
             failed();
-            spill(MEMW_W_STEP_BYTES + o.wal.pageSize + 24);
+            spill(MEMW_C_BYTES + MB);
             break;
         case 'S21e-marker-before-frame':
             writeSidecar(path, '-walattempt', { fileId: o.wal.fileId.toString(), seq: seq() + 1, kind: 'fill', reserve: MEMW_W_STEP_BYTES, state: 'in_flight', checkedEnd: 0 }, false);
@@ -156,13 +162,17 @@ else {
             break;
         case '8q-unchecked-rise': {
             const db = new DatabaseSync(path);
-            db.exec('PRAGMA wal_autocheckpoint=0');
-            rows(db, 6 * MB);
+            db.exec('PRAGMA wal_autocheckpoint=0; BEGIN IMMEDIATE');
+            rows(db, MEMW_C_BYTES + MB);
+            db.exec('COMMIT');
             break;
         }
         case 'S23-stopped':
             await assert.rejects(async () => {
-                o.wal.write('fill', MEMW_W_STEP_BYTES, () => rows(o.writable, 6 * MB));
+                o.wal.write('fill', MEMW_W_STEP_BYTES, () => rows(o.writable, MEMW_C_BYTES + MB));
+                const copied = o.writable.prepare('PRAGMA wal_checkpoint(PASSIVE)').get()!;
+                assert.ok(Number(copied.log) > 0);
+                assert.equal(copied.log, copied.checkpointed);
                 await o.wal.check();
             }, WalStop);
             break;
@@ -178,7 +188,7 @@ else {
             break;
         case 'S21b-stopped-tail':
             failed();
-            spill(20 * MB);
+            spill(MEMW_C_BYTES + MB);
             await assert.rejects(() => o.wal.check(), WalStop);
             break;
         case 'S-STOPDUR-after-walstop':

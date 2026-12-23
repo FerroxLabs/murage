@@ -85,7 +85,7 @@ const enrolBinding = async () => {
   }
   throw new Error("push tables never appeared");
 };
-const detail = (ref: string) => api("GET", `/api/mobile/push/${ref}`, undefined, { ...companion, "x-murage-push-device": DEVICE, "x-murage-push-binding": BINDING, "x-murage-push-scope": "detail" });
+const detail = (ref: string) => api("GET", `/api/mobile/push/${ref}`, undefined, { ...companion, "x-murage-paired-profile": DOOR, "x-murage-push-device": DEVICE, "x-murage-push-binding": BINDING, "x-murage-push-scope": "detail" });
 
 
 const readBots = (): any[] => { const j = JSON.parse(readFileSync(join(fixture.info.dataDir, "bots.json"), "utf8")); return Array.isArray(j) ? j : j.bots; };

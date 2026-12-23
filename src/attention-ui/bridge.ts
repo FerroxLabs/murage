@@ -18,10 +18,16 @@ export type AttentionItems = AttentionResult & {
   running: { botName: string; doing: string }[];
   receipts: { text: string }[];
   chief: { name: string } | null;
+  /** N04: panel kinds only: the Needs you count and a one-use capability that opens the Needs you page. */
+  needsYou?: { count: number; openToken: string };
+  /** Notify v2 item 4: tray panel kinds only: main could not read what needs you (no rows; openToken still opens the app). */
+  problem?: true;
   bots?: FloatBot[];
-  pill?: { state: "hidden" | "collapsed" | "expanded" | "stacked" | "finished"; count: number; toggleToken: string };
+  pill?: { state: "hidden" | "collapsed" | "expanded" | "stacked" | "finished" | "home"; count: number; toggleToken: string };
+  /** N12: the pill is the chief of staff's home: one-use Dictate and Call capabilities. */
+  home?: { dictateToken: string; callToken: string };
 };
-export type FloatBot = { key: string; name: string; state: "idle" | "working" | "needs-you"; openToken: string; item: AttentionItem | null };
+export type FloatBot = { key: string; name: string; state: "idle" | "working" | "needs-you"; openToken: string; dictateToken?: string; callToken?: string; item: AttentionItem | null };
 export interface AttentionWindowBridge {
   items(): Promise<AttentionItems | AttentionResult>;
   act(token: string, action: "allow" | "deny" | "reply", text?: string): Promise<AttentionResult>;
@@ -31,6 +37,8 @@ export interface AttentionWindowBridge {
   sendToPinned(text: string): Promise<AttentionResult>;
   hideForAnHour?(): Promise<AttentionResult>;
   setExpanded?(expanded: boolean): Promise<AttentionResult>;
+  /** Tray panel kinds only: the content height in CSS pixels; main fits the window to it (at most 560, then the page scrolls). */
+  fitHeight?(height: number): Promise<AttentionResult>;
   onChange(callback: () => void): () => void;
 }
 declare global {

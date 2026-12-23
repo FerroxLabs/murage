@@ -27,6 +27,9 @@ import { OPEN_TURNS_OF_THREAD_SQL, interruptOpenTurn, recordMemorySettlement, re
 import { setMemoryMode } from "./repository.ts";
 import { LISTING_SQL } from "./replay-lineage.ts";
 import { downgradeMemorySchema, LANE2_DERIVED_NAMES, MEMORY_SCHEMA, MEMORY_SCHEMA_V8, MEMORY_SCHEMA_VERSION, WRITETIME_TABLES, migrateMemorySchema, openTurnsDiffer, openTurnsReady, validateMemorySchema, WRITETIME_TRIGGERS } from "./schema.ts";
+import { checkpointSchemaObjects } from "./checkpoint-schema.ts";
+import { RECALL_DERIVED_TABLES, recallSchemaObjects } from "./recall-view-schema.ts";
+import { sessionProofSchemaObjects } from "./session-proof-schema.ts";
 
 // (msearch2: the owner-tail table, its build row and its triggers are derived and made at every open from v8 on: they are not part of this step)
 const ownerTailObjects = ["memory_owner_tail", "memory_owner_tail_build", "memory_owner_tail_insert", "memory_owner_tail_update", "memory_owner_tail_delete", "memory_records_owner_tail"];
@@ -83,15 +86,22 @@ it("the upgrade from v8 creates no index on a table that holds rows, and the tri
   const before = new Map((db.prepare("SELECT name,type,tbl_name,sql FROM sqlite_schema").all() as Array<{ name: string; type: string; tbl_name: string; sql: string | null }>).map(row => [row.name, row]));
   const rows = (name: string) => Number(db.prepare(`SELECT count(*) AS n FROM ${name}`).get()?.n);
   const sourcesBefore = rows("memory_sources");
+  const populated = new Set([...before.values()].filter(row => row.type === "table" &&
+    db.prepare(`SELECT 1 FROM "${row.name.replaceAll('"', '""')}" LIMIT 1`).get()).map(row => row.name));
   migrateMemorySchema(db);
   const after = db.prepare("SELECT name,type,tbl_name,sql FROM sqlite_schema").all() as Array<{ name: string; type: string; tbl_name: string; sql: string | null }>;
+  const newObjects = after.filter(row => !before.has(row.name));
+  for (const index of newObjects.filter(row => row.type === "index")) expect(populated.has(index.tbl_name), index.name).toBe(false);
+  // bd84cb51eb retired filling views while keeping their compatibility schema.
+  for (const table of RECALL_DERIVED_TABLES) expect(rows(table), table).toBe(0);
   // (revoke-bounded r3's late objects are made at every open from v9 on, beside the versioned text: schema.ts REVOKE_LATE_SQL)
   // (1.0.3 lane 2's derived objects, the age-key table and its company, are made empty at every v10 open too: schema.ts ensureRecordKeys)
   const revokeLate = new Set(["memory_capture_deferred", "memory_capture_deferred_order", ...ownerTailObjects, ...LANE2_DERIVED_NAMES, "memory_deny", "memory_revocation_targets", "memory_evidence_by_source", "memory_source_origins", "memory_late_build", "memory_revoke_fold", "memory_revoke_fold_bulk", "memory_evidence_by_source_insert", "memory_evidence_by_source_delete", "memory_source_origins_insert"]);
   // (v13's source stamps and last-flow stamps, two tables and their triggers on memory_source_versions and memory_thread_flow, are created
   // empty in the same step: schema.ts SOURCE_LSN_SCHEMA)
   const sourceLsn = new Set(["memory_source_lsn", "memory_source_lsn_insert", "memory_thread_flow_last", "memory_thread_flow_last_insert"]);
-  const added = after.filter(row => !before.has(row.name) && !revokeLate.has(row.name) && !sourceLsn.has(row.name) && !(WRITETIME_TRIGGERS as readonly string[]).includes(row.name));
+  const laterSchema = new Set([...recallSchemaObjects().keys(), ...sessionProofSchemaObjects().keys(), ...checkpointSchemaObjects().keys(), "transcript_index_state"]);
+  const added = newObjects.filter(row => !laterSchema.has(row.name) && !revokeLate.has(row.name) && !sourceLsn.has(row.name) && !(WRITETIME_TRIGGERS as readonly string[]).includes(row.name));
   // everything that appeared belongs to the new tables or to a trigger on the sources: no index on a table that already held rows
   const indexes = added.filter(row => row.type === "index");
   expect(indexes.length).toBeGreaterThan(0);

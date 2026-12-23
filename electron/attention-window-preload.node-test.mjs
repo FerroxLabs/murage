@@ -19,10 +19,10 @@ test("preload exposes only gated methods and a payload-less change subscription"
         removeListener: (channel, cb) => { removed = channel; assert.equal(cb, listener); } },
     };
   } });
-  assert.deepEqual(Object.keys(bridge).sort(), ["items", "act", "open", "sendToChief", "pauseAutomations", "sendToPinned", "hideForAnHour", "setExpanded", "onChange"].sort());
+  assert.deepEqual(Object.keys(bridge).sort(), ["items", "act", "open", "sendToChief", "pauseAutomations", "sendToPinned", "hideForAnHour", "setExpanded", "fitHeight", "onChange"].sort());
   await bridge.items(); await bridge.act("a".repeat(32), "allow"); await bridge.act("a".repeat(32), "reply", "hi");
   await bridge.open("a".repeat(32)); await bridge.sendToChief("hi"); await bridge.pauseAutomations(); await bridge.sendToPinned("hi");
-  await bridge.hideForAnHour(); await bridge.setExpanded(true);
+  await bridge.hideForAnHour(); await bridge.setExpanded(true); await bridge.fitHeight(240);
   for (const [channel, ...args] of calls) assert.equal(validateAttentionArgs(channel, args).ok, true);
   let received; const unsubscribe = bridge.onChange((...args) => { received = args; });
   listener({ sender: "private" }, "private"); assert.deepEqual(received, []);

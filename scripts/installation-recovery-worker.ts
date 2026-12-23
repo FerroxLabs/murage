@@ -2,6 +2,7 @@ import "../shared/win-hide-child-process.mjs";
 import { normalizeBackupAgeDiagnostic } from "../electron/backup-age-attestation.mjs";
 import { installationRecoveryCommand } from "../server/installation-recovery-command.ts";
 import { recoveryDesktopSummary } from "../electron/installation-recovery-protocol.mjs";
+import { workPendingReason } from "../electron/prepare-work-pending.mjs";
 import { randomUUID } from "node:crypto";
 import { captureFailurePath, describeCaptureError } from "../shared/backup-capture-failure.mjs";
 import { BACKUP_PROGRESS_MESSAGE, createBackupProgressReporter } from "../shared/backup-progress.mjs";
@@ -27,7 +28,8 @@ async function privateIdentity():Promise<string>{
 let reply: Record<string, unknown>;
 let exitCode = 0;
 try {
-  reply = recoveryDesktopSummary(await installationRecoveryCommand(process.argv.slice(2),parentPort?{readIdentity:privateIdentity,onProgress:createBackupProgressReporter(note=>parentPort.postMessage({type:BACKUP_PROGRESS_MESSAGE,...note}))}:{}));
+  // MURAGE_RECOVERY_FORGETS_CARRIED: set by runDesktopRecovery (electron/main.mjs) only after it carried a selected copy's Forgets into the original.
+  reply = recoveryDesktopSummary(await installationRecoveryCommand(process.argv.slice(2),parentPort?{readIdentity:privateIdentity,onProgress:createBackupProgressReporter(note=>parentPort.postMessage({type:BACKUP_PROGRESS_MESSAGE,...note})),...(process.env.MURAGE_RECOVERY_FORGETS_CARRIED==="1"?{forgetsCarried:true as const}:{})}:{}));
 } catch (error) {
   const candidate = error && typeof error === "object" && "code" in error ? error.code : undefined;
   const code = typeof candidate === "string" && /^[A-Z][A-Z0-9_]{0,100}$/.test(candidate) ? candidate : "RECOVERY_OPERATION_FAILED";
@@ -37,7 +39,9 @@ try {
   let cause;try{cause=describeCaptureError(error)??undefined;}catch{/* Keep the original failure. */}
   // The item inside the data folder the refusal is about, so the page can name it.
   let path;try{path=captureFailurePath(error&&typeof error==="object"&&"path" in error?error.path:undefined);}catch{/* Keep the original failure. */}
-  reply = { ok: false, error: code, ...(path?{path}:{}), ...(retainedDirectory?{retainedDirectory}:{}),...(backupAgeAttestation?{backupAgeAttestation}:{}),...(cause?{cause}:{}) };
+  // the work-pending reason picks the desktop's line (electron/prepare-work-pending.mjs); anything else is left out
+  const reason=code==="DOWNGRADE_WORK_PENDING"&&error&&typeof error==="object"&&"reason" in error?workPendingReason(error.reason):undefined;
+  reply = { ok: false, error: code, ...(reason?{reason}:{}), ...(path?{path}:{}), ...(retainedDirectory?{retainedDirectory}:{}),...(backupAgeAttestation?{backupAgeAttestation}:{}),...(cause?{cause}:{}) };
   exitCode = 1;
 }
 if (parentPort) {

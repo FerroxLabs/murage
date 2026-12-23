@@ -196,7 +196,8 @@ it("requests compact, complete JSON without raising the 2,000-token reservation"
   expect(JSON.parse(String(init.body))).toMatchObject({ model: "flux-fast", max_tokens: 2000, stream: false });
   const prompt = memoryExtractionMessages(source)[0].content;
   expect(prompt).toContain("compact JSON"); expect(prompt).toContain("at most 5");
-  expect(prompt).toContain("shortest exact quote"); expect(prompt).toContain("entire closed JSON array");
+  // H31: "shortest" quotes lost who/what a fact was about; the quote must support the assertion on its own.
+  expect(prompt).toContain("an exact quote that supports each assertion on its own"); expect(prompt).not.toMatch(/\bshortest\b/i); expect(prompt).toContain("entire closed JSON array");
   expect(prompt).toContain("Keep claimType and applicable subject and predicate keys");
   expect(prompt).toContain("omit only byte offsets and unnecessary optional extras");
 });

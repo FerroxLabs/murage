@@ -43,7 +43,8 @@ describe("2c: the integrity checks size their window to measured time", () => {
     const real = DatabaseSync.prototype.prepare;
     vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (this: DatabaseSync, sql: string) {
       const statement = real.call(this, sql);
-      if (!/FROM memory_scopes WHERE rowid>\? AND rowid<=\?/.test(sql)) return statement;
+      // the shape check names its table (SR07 q1026-memhold-build: FROM memory_scopes t WHERE t.rowid>? ...; its failing-rows walk shares the text)
+      if (!/FROM memory_scopes (?:t )?WHERE (?:t\.)?rowid>\? AND (?:t\.)?rowid<=\?/.test(sql) || /\bLIMIT \?/.test(sql)) return statement;
       const get = statement.get.bind(statement) as (...args: unknown[]) => unknown;
       (statement as unknown as { get: (...args: unknown[]) => unknown }).get = (...args) => { seen.push(Number(args[1]) - Number(args[0])); clock.t += costMs; return get(...args); };
       return statement;

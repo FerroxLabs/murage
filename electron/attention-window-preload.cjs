@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld("attentionWindow", {
   sendToPinned: text => ipcRenderer.invoke("attention-window:send-to-pinned", text),
   hideForAnHour: () => ipcRenderer.invoke("attention-window:hide-for-an-hour"),
   setExpanded: expanded => ipcRenderer.invoke("attention-window:set-expanded", expanded),
+  fitHeight: height => ipcRenderer.invoke("attention-window:fit-height", height),
   onChange: cb => {
     if (typeof cb !== "function") return () => {};
     const listener = () => cb();

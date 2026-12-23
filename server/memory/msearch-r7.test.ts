@@ -58,18 +58,21 @@ describe("P1: a half-finished revalidation keeps nothing it read before the loop
     readable("rec-a", scope); readable("rec-b", scope);
     (await world(["rec-a", "rec-b"].map(id => entry(id, scope, TEXT)))).close();
     setAuthorizeSliceMsForTest(0);
-    let stamps = 0, skew = 0, moved = false, started = false;
+    let skew = 0, moved = false;
     const originalNow = performance.now.bind(performance), originalImmediate = globalThis.setImmediate, db = database(), prepare = db.prepare.bind(db);
-    db.prepare = ((sql: string) => {
-      if (sql.includes("SELECT data_revision,policy_revision,deletion_epoch FROM memory_meta") && ++stamps === 2) {
-        prepare("UPDATE memory_meta SET data_revision=data_revision+1 WHERE id=1").run();
-        started = true;
-      }
-      return prepare(sql);
-    }) as typeof db.prepare;
-    // The first turn released after the revalidation began: the source of every accepted record moves, and the clock passes the limit.
+    // q1024-memsearch D: the search no longer reads a revision stamp to start a revalidation round (capture moves data_revision with every
+    // message); it reads what it answers once more, synchronously, just before answering. The change commits at the first loop release
+    // after an accepted record is in hand: the source of every accepted record moves, and the clock passes the limit.
+    // q1025-nightlyfix2 r6: search.ts releases a loop held since the search began before its first step reads anything, so "the first
+    // release" no longer means "a record accepted": the move waits until a record was read readable (seen on every allowance's timed read).
+    const accepted: string[] = [], timedProto = LineageAllowance.prototype, originalTimed = timedProto.timed;
+    timedProto.timed = function <T>(this: LineageAllowance, work: () => T): T {
+      const read = originalTimed.call(this, work) as unknown as { row?: { id?: unknown } };
+      if (typeof read === "object" && read?.row?.id !== undefined) accepted.push(String(read.row.id));
+      return read as unknown as T;
+    };
     (globalThis as { setImmediate: unknown }).setImmediate = ((fn: (...args: unknown[]) => void, ...args: unknown[]) => {
-      if (started && !moved) {
+      if (!moved && accepted.length) {
         moved = true; skew = 60_000;
         prepare("UPDATE memory_records SET state='deleted' WHERE id IN ('rec-a','rec-b')").run();
         prepare("UPDATE memory_meta SET data_revision=data_revision+1 WHERE id=1").run();
@@ -80,12 +83,47 @@ describe("P1: a half-finished revalidation keeps nothing it read before the loop
     try {
       const answer = await searchMemory(QUERY, accessOf(), emptyBridge, { allowance: LineageAllowance.tool(1_000_000_000), caller: "tool", limit: 20 });
       expect(moved).toBe(true);
+      expect(accepted.length).toBeGreaterThan(0);
       expect(answer.hits).toEqual([]);
       expect(answer.partial).toBe(true);
     } finally {
       (performance as { now: () => number }).now = originalNow;
       (globalThis as { setImmediate: unknown }).setImmediate = originalImmediate;
-      db.prepare = prepare as typeof db.prepare;
+      timedProto.timed = originalTimed;
+    }
+  }, 60_000);
+
+  it("the deadline passes while the loop is released before the first step: the step says partial before it settles anything", async () => {
+    const scope = ensureScope("bot", "a");
+    readable("rec-a", scope); readable("rec-b", scope);
+    (await world(["rec-a", "rec-b"].map(id => entry(id, scope, TEXT)))).close();
+    setAuthorizeSliceMsForTest(0);
+    let skew = 0, moved = false, readBeforeMove = false;
+    const originalNow = performance.now.bind(performance), originalImmediate = globalThis.setImmediate, db = database(), prepare = db.prepare.bind(db);
+    // q1025-nightlyfix2 r6: search.ts releases a loop held since the search began before a step reads anything, and only then judges the
+    // deadline. At the first release (before any record is read) both records leave and the clock passes the limit: the step's batched
+    // refusals would settle every candidate with no deadline check left, so the step must say partial before it settles anything.
+    const timedProto = LineageAllowance.prototype, originalTimed = timedProto.timed;
+    timedProto.timed = function <T>(this: LineageAllowance, work: () => T): T { if (!moved) readBeforeMove = true; return originalTimed.call(this, work) as T; };
+    (globalThis as { setImmediate: unknown }).setImmediate = ((fn: (...args: unknown[]) => void, ...args: unknown[]) => {
+      if (!moved) {
+        moved = true; skew = 60_000;
+        prepare("UPDATE memory_records SET state='deleted' WHERE id IN ('rec-a','rec-b')").run();
+        prepare("UPDATE memory_meta SET data_revision=data_revision+1 WHERE id=1").run();
+      }
+      return originalImmediate(fn, ...args);
+    }) as typeof setImmediate;
+    (performance as { now: () => number }).now = () => originalNow() + skew;
+    try {
+      const answer = await searchMemory(QUERY, accessOf(), emptyBridge, { allowance: LineageAllowance.tool(1_000_000_000), caller: "tool", limit: 20 });
+      expect(moved).toBe(true);
+      expect(readBeforeMove).toBe(false);
+      expect(answer.hits).toEqual([]);
+      expect(answer.partial).toBe(true);
+    } finally {
+      (performance as { now: () => number }).now = originalNow;
+      (globalThis as { setImmediate: unknown }).setImmediate = originalImmediate;
+      timedProto.timed = originalTimed;
     }
   }, 60_000);
 });

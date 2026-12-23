@@ -14,13 +14,15 @@ import { join } from "node:path";
 import { DATA_DIR } from "./config.ts";
 import { removeCopy, SettleCopySpaceError, settledCopyKept, settleFtsCopy } from "./settle-copy.ts";
 import { noteWrittenFile } from "./io-written.ts";
+import { sqliteFilePath } from "./sqlite-open.ts";
 import type { DatabaseSync } from "node:sqlite";
 
 import { database, transaction } from "./database.ts";
 import { DEFAULT_GOAL_REVIEW, DEFAULT_PROJECT_PARALLEL_CARDS, DEFAULT_PROJECT_PARTS } from "./project-defaults.ts";
 import { deleteProjectRows, validateProjectRows } from "./project-tables.ts";
 import { groupDeletionKey, ownerDeletedThread } from "./owner-deletions.ts";
-import { currentProjectBrief, insertProjectBriefVersion, noteProjectCloseRecords, projectSettingsFor, projectSettingsFromRow, activeProjectGoal } from "./project-records.ts";
+import { projectForgetCut } from "./project-forget.ts";
+import { currentReadableProjectBrief, insertProjectBriefVersion, noteProjectCloseRecords, projectSettingsFor, projectSettingsFromRow, activeProjectGoal } from "./project-records.ts";
 import type { GroupRecord, Store } from "./store.ts";
 
 const MIGRATED_GOAL_REASON = "From before the update: Start it to run it as a goal";
@@ -30,8 +32,9 @@ const MIGRATED_GOAL_REASON = "From before the update: Start it to run it as a go
  * placeholder (the block's schema needs at least one character). */
 function reconciledGoalText(db: DatabaseSync, groupId: string): string {
   const goal = activeProjectGoal(db, groupId);
-  if (goal) return goal.title.slice(0, 2000);
-  const brief = currentProjectBrief(db, groupId);
+  const cut = projectForgetCut(db);
+  if (goal && goal.createdAt > cut) return goal.title.slice(0, 2000);
+  const brief = currentReadableProjectBrief(db, groupId, cut);
   const summary = brief?.summary.trim();
   if (summary) return summary.slice(0, 2000);
   return "Project";
@@ -60,10 +63,11 @@ export function migrateChannelProjectGroup(
     options.migration ? (group.bulletin.trim() ? "both" : "channelProject") : null,
     done ? (project!.completedAt ?? now) : null, now,
   );
-  const bulletin = group.bulletin.slice(0, 12000);
+  const readable = !options.migration || (project?.startedAt ?? group.createdAt) > projectForgetCut(db);
+  const bulletin = readable ? group.bulletin.slice(0, 12000) : "";
   insertProjectBriefVersion(db, {
     groupId: group.id,
-    summary: (project?.goal.split("\n")[0]?.trim() || "Project").slice(0, 200),
+    summary: (readable && project?.goal.split("\n")[0]?.trim() || "Project").slice(0, 200),
     doneMeans: "",
     rules: bulletin,
     whereWorkIs: [],
@@ -81,10 +85,11 @@ export function migrateChannelProjectGroup(
       (id, group_id, title, description, criteria, state, state_reason, plan_first, review, replans, no_progress, lead_wakes, revision, created_at, started_at, finished_at, summary_message_id, deadline_at)
       VALUES (?,?,?,?,'[]',?,?,0,?,0,0,0,0,?,NULL,?,NULL,NULL)`).run(
       randomUUID(), group.id,
-      (project.goal.split("\n")[0]?.trim() || project.goal.trim() || "Migrated goal").slice(0, 200),
-      project.goal.slice(0, 2000),
+      (readable && (project.goal.split("\n")[0]?.trim() || project.goal.trim()) || "Migrated goal").slice(0, 200),
+      readable ? project.goal.slice(0, 2000) : "",
       state, state === "draft" ? MIGRATED_GOAL_REASON : null,
-      DEFAULT_GOAL_REVIEW ? 1 : 0, now, state === "done" ? (project.completedAt ?? now) : null,
+      // the same start the Forget check above reads; a stored block without one must not stop the boot
+      DEFAULT_GOAL_REVIEW ? 1 : 0, project.startedAt ?? group.createdAt ?? now, state === "done" ? (project.completedAt ?? now) : null,
     );
   }
   return true;
@@ -110,6 +115,8 @@ export function materializeProjectCreation(store: Store, groupId: string): void 
   const creation = projectCreationRecord(db,groupId);
   if (!creation) return;
   const group = store.materializeProjectGroup(creation);
+  // Links belong in the editable Sources list, not permanently in activity history.
+  if (creation.channelProject?.sources) db.prepare("UPDATE project_activity SET detail=json_remove(detail,'$.templateSources') WHERE group_id=? AND kind='settings' AND json_extract(detail,'$.creation')='pending'").run(groupId);
   db.prepare("INSERT INTO project_activity (id,group_id,at,kind,actor,detail) VALUES (?,?,?,'settings','server',?)")
     .run(randomUUID(),group.id,Date.now(),JSON.stringify({creation:'materialized'}));
   noteProjectCloseRecords(db);
@@ -130,7 +137,7 @@ export function snapshotProjectRows(db: DatabaseSync, now: number, dir: string =
       removeCopy(target);
     }
     removeCopy(partial);
-    db.prepare("VACUUM INTO ?").run(partial);
+    db.prepare("VACUUM INTO ?").run(sqliteFilePath(partial));
     noteWrittenFile("database-copy", partial); // its logical size: the only count of it on win32 (io-written.ts)
     try { chmodSync(partial, 0o600); } catch { /* platforms without POSIX modes */ }
     settleFtsCopy(partial, { check: false });
@@ -208,7 +215,7 @@ export function reconcileProjectRecords(store: Store): void {
       continue;
     }
     if (settings.endedAt !== null) {
-      if (group.channelProject) store.patchGroup(group.id, { channelProject: undefined, bulletin: currentProjectBrief(db, group.id)?.rules ?? group.bulletin });
+      if (group.channelProject) store.patchGroup(group.id, { channelProject: undefined, bulletin: currentReadableProjectBrief(db, group.id)?.rules ?? "" });
       store.setChannelProjectDeskArchived(group.id, settings.endedAt);
       continue;
     }

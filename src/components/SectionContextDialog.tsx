@@ -4,6 +4,7 @@
 // the same GET/PUT /api/section-context contract in both places.
 import { useFocusTrap } from "@/lib/focus-trap";
 import { LayerSurface } from "@/components/LayerSurface";
+import type { LoadedLayerProps } from "@/components/LazyOverlay";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BookOpen, Loader2, Save, X } from "lucide-react";
 
@@ -13,7 +14,7 @@ import { api } from "@/state/store";
 import { BOX_FRAME, BoxBody, BoxFoot, BoxHead } from "./ui/BoxShell";
 import { useBotSettingsDraft, useInBotSettings } from "./bot-settings-drafts";
 
-export function SectionContextDialog({ section, label, onClose }: { section: string; label: string; onClose: () => void }) {
+export function SectionContextDialog({ section, label, onClose, layerLifecycle }: { section: string; label: string; onClose: () => void; layerLifecycle?: LoadedLayerProps }) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const onCloseRef = useRef(onClose);
@@ -42,7 +43,7 @@ export function SectionContextDialog({ section, label, onClose }: { section: str
     onCloseRef.current();
   }, []);
 
-  const layer = useFocusTrap(dialogRef, true, { name: "section-context", kind: "dialog", initialFocus: null, onEscape: requestClose });
+  const layer = useFocusTrap(dialogRef, true, { name: "section-context", kind: "dialog", initialFocus: null, onEscape: requestClose, returnFocusTo: layerLifecycle?.opener, lease: layerLifecycle?.lease });
   const activeLayer = useRef(layer); activeLayer.current = layer;
   // BF-13: the textarea is the initial target, but it mounts only once loading is false. A timer set when the
   // text arrives can run before that commit and find no textarea, so the focus waits for the commit itself.

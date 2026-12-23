@@ -16,6 +16,9 @@ import { queueSteeredMessage, drainSteeredMessages, _resetQueuedStarts, queuedSt
 import { runQueuedStart } from "./ask-turn-device.ts";
 import { threadHumanPrincipal, isWorkspaceOwner } from "./human-principals.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
+import { forgetGateState, forgetGateWait } from "./memory/forget-one.ts";
+import { forgottenForEngine } from "./forget-refs.ts";
+import { TURN_INTERRUPTED_NOTE } from "./turn-outcome.ts";
 import { configureHandoffDispatch, dispatchHandoff } from "./handoff-dispatch.ts";
 import { fakeHost } from "./testing/handoff-turn.ts";
 import { promptCarriesOutside } from "./email/external-marks.ts";
@@ -25,6 +28,10 @@ import { readDelegationPack } from "./thread-recall.ts";
 import { botMessages } from "./bot-read.ts";
 import { forgottenMessageSources } from "./memory/replay-lineage.ts";
 import { useOutsideStoreFixture } from "./testing/outside-store-fixture.ts";
+import { isCanaryOwnerRow, isCanaryTestText } from "./canary-test.ts";
+import { isLockBusy } from "./database.ts";
+import { steerDoor, steerProofState, steerStateHolds } from "./memory/steer-door.ts";
+import { PendingUnreadSteers } from "./steer-confirmation.ts";
 
 vi.mock("./host-words.ts", async original => ({ ...await original<typeof import("./host-words.ts")>(), authorizeStatus: () => ({ ok: true }) }));
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
@@ -68,6 +75,14 @@ function world() {
     activeGroupTurnForBot: () => undefined, directThreadBusy: () => false, turnImages: { promote: () => [] },
     PHONE_IDLE_ENTRY: Symbol(), PHONE_TICKET: Symbol(), HL_OWNER_TICKET: Symbol(), phonesOfferedNow: () => false, phoneMintEligible: () => false,
     RECENT_SEND_ROWS: 10, queuedOwnerStartsPending: new Map(), ownerSendsStarting: new Map(), appClosing: false, murageLine: (row: unknown) => row, sendNoticeError: (message: string) => new Error(message),
+    // R15G (q1026-gg-server-am): names admitDirectSend/drainQueuedSends read since this harness was written, bound to the real imports and to
+    // the module state a fresh server starts with (index.ts failedSendSettles :5494, startsKeptAtClose :8158, pendingUnreadSteers :16767).
+    forgetGateState, forgetGateWait, isCanaryOwnerRow, isCanaryTestText, isLockBusy, steerDoor, steerProofState, steerStateHolds,
+    failedSendSettles: new Map(), startsKeptAtClose: new Set(), pendingUnreadSteers: new PendingUnreadSteers(),
+    // the drain waits on a Forget in progress (50c738b258) and reconciles an interrupted turn as a send lands (7a441d22cd); unbound, startTurn never ran
+    bootAt: Date.now(), TURN_INTERRUPTED_NOTE, directTurnLiveAtRecovery: () => false,
+    // the drain holds a line the Forget recorded before it starts (42b3c9f01b5 FORGET FENCE SENDS-2/3/5): the real record reader on the real db
+    database, forgottenForEngine,
   };
   const drain = fn("drainQueuedSends", env); env.drainQueuedSends = drain;
   const admit = fn("admitDirectSend", env);

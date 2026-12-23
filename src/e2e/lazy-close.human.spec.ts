@@ -20,6 +20,7 @@ const RETRY = "Couldn't open this. Tap to retry.";
 const BOT = {
   id: "lazy-bot", name: "Lazy fixture", color: "blue", threadId: "thread-a",
   modelSelection: { instanceId: "fixture", model: "fixture" }, tasks: [], messages: [], description: "", title: "",
+  autoApprove: false, computer: "off",
 };
 
 test.beforeAll(async () => {
@@ -104,7 +105,10 @@ async function mount(page: Page, component: string, abort: readonly string[] = [
     if (path === "/api/desktop-secret") return json({ secret: "fixture-proof" });
     if (path === "/api/events") return route.fulfill({ status: 204 });
     if (path === "/api/bots") return json({ bots: [BOT], groups: [] });
-    if (path === "/api/config") return json({ surface: "desktop", features: {}, rooms: { turnTimeoutMinutes: 5 } });
+    if (path === "/api/config") return json({
+      surface: "desktop", features: {}, rooms: { turnTimeoutMinutes: 5 }, composio: {},
+      profile: { subject: "00000000-0000-4000-8000-000000000001" },
+    });
     if (path === "/api/instances") return json({ instances: [{
       instanceId: "fixture", driverKind: "fixture", displayName: "Fixture",
       snapshot: { state: "available", authenticated: true },
@@ -115,6 +119,8 @@ async function mount(page: Page, component: string, abort: readonly string[] = [
     if (path === "/api/provider-connections") return json({ connections: [] });
     return json({});
   });
+  // The chunk request fails on purpose while the browser is online, including in an offline test container.
+  await page.addInitScript(() => Object.defineProperty(navigator, "onLine", { get: () => true }));
   await page.goto(`${origin}/__lazyclose?c=${component}`);
   await expect(page.locator("output")).toHaveText("ready");
 }
@@ -238,17 +244,21 @@ test.describe("the other inline Close owners", () => {
   });
 
   test("Composer level confirm: Close focuses the level chip, and picking Full access again shows the alert again", async ({ page }) => {
+    // The inline level chip is the desktop composer's (a phone's + menu opens PhoneLevelSheet instead, d9118971a8).
+    await page.setViewportSize({ width: 1280, height: 800 });
     await mount(page, "composer", ["src/components/approval/LevelConfirmCard.tsx"]);
     const levelChip = page.locator('[data-coach="level-chip"]');
+    // F33 switches directly from Ask first to Automatic and opens the first Full access confirmation.
+    await expect(levelChip).toHaveAttribute("data-level-toggle", "ask");
+    await expect(levelChip).toBeEnabled();
     await levelChip.click();
-    await page.locator('[data-level-option="full"]').click();
     const alert = page.getByRole("alert").filter({ hasText: RETRY });
     await expect(alert).toBeVisible();
     await closeButton(alert).click();
     await expect(alert).toHaveCount(0);
     await expect(levelChip).toBeFocused();
+    await expect(levelChip).toHaveAttribute("data-level-toggle", "ask");
     await levelChip.click();
-    await page.locator('[data-level-option="full"]').click();
     await expect(alert).toBeVisible();
   });
 });

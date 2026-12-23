@@ -38,14 +38,18 @@
 // the owner is told to update grok. Windows is scoped the same way: GROK_HOME is
 // the same lever there. Grok replaces auth.json by temporary file and rename
 // (xai-grok-login/src/storage.rs write_auth_json_atomic), which would separate a
-// hardlink, so where a symlink is not allowed the turn is rejected with guidance to
-// enable symlinks (Developer Mode); the login is never copied or reconciled
-// (shared-login-link.ts).
+// hardlink, and a standard Windows account (Developer Mode off) may not make a
+// symlink. So on Windows the login is never linked: every turn's environment
+// carries GROK_AUTH_PATH = the owner's own auth.json (storage.rs auth_json_path;
+// its lock is auth.json.lock beside that path, manager/lock.rs), with Developer
+// Mode on or off. One file, never a copy (_small DESIGN-SP01-1026, probe rows
+// G1-G5 on a standard Windows account). Mac and Linux keep the symlink.
+import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
 import { listDir, pathExists, readText } from "../isolation-cache.ts";
-import { currentScopeHome, engineUpdateRequired, registerScopeReconstructor, scopedCliHome, scopedCliHomeRoot, type ScopedCliHomeSpec } from "../scoped-cli-home.ts";
+import { currentScopeHome, engineFolderUnavailable, engineUpdateRequired, registerScopeReconstructor, scopedCliHome, scopedCliHomeRoot, scopeSourceOf, type ScopedCliHomeSpec } from "../scoped-cli-home.ts";
 
 /** Linked into a bot's scope, even when absent: the login and its lock. Everything else of ~/.grok (sessions, history, personal setup) is not shared; config.toml is a filtered copy. */
 export const GROK_LOGIN_ENTRIES = ["auth.json", "auth.json.lock"] as const;
@@ -276,6 +280,7 @@ function grokScopeSpec(realHome: string, botId: string | undefined, skillsHome: 
     botId,
     share: GROK_LOGIN_ENTRIES,
     locks: ["auth.json.lock"], // shared with the owner's own grok where the owner's exists; never reconciled as a login
+    loginsByPath: process.platform === "win32", // read at every turn: Windows names the owner's file in GROK_AUTH_PATH instead
     cache: ["logs"], // rig (grok 1.0.x, fake home): logs/unified.jsonl; sessions/ is the conversation and stays
     rebuildInputs: { skillsHome },
     generated: () => {
@@ -293,6 +298,27 @@ export function scopeGrokHome(env: Record<string, string | undefined>, cliVersio
   // A version that is unknown (the probe was retried) or older than the first proven one is rejected, not run unscoped.
   if (!atLeast(cliVersion, GROK_SCOPED_HOME_MIN)) throw engineUpdateRequired("Grok", cliVersion?.trim() || undefined, GROK_SCOPED_HOME_MIN);
   const realHome = realGrokHome(env);
-  if (realHome.startsWith(scopedCliHomeRoot("grok"))) { const current = currentScopeHome("grok", realHome); if (current) env.GROK_HOME = current; return; } // already scoped: its current login generation
+  if (realHome.startsWith(scopedCliHomeRoot("grok"))) {
+    const current = currentScopeHome("grok", realHome);
+    if (current) env.GROK_HOME = current; // already scoped: its current login generation
+    if (process.platform === "win32") {
+      // never started without the owner's login path: a scope with no recorded owner folder is not ready
+      const owner = scopeSourceOf(realHome);
+      if (!owner) throw engineFolderUnavailable("Grok");
+      grokAuthPath(env, owner);
+    }
+    return;
+  }
   env.GROK_HOME = scopedCliHome(grokScopeSpec(realHome, botId, env.HOME || env.USERPROFILE || homedir()));
+  if (process.platform === "win32") grokAuthPath(env, realHome);
+}
+
+/** Windows: the owner's auth.json by path (its real path when it exists, so a rename lands on the owner's file, not on a link the owner
+ *  made); a GROK_AUTH_PATH the owner set is where the owner keeps the login and is left alone. A missing file reads as signed out (probe G5). */
+function grokAuthPath(env: Record<string, string | undefined>, ownerHome: string): void {
+  if (env.GROK_AUTH_PATH) return;
+  const file = join(ownerHome, "auth.json");
+  let path = file;
+  try { path = realpathSync.native(file); } catch { /* not signed in yet: the plain path */ }
+  env.GROK_AUTH_PATH = path;
 }

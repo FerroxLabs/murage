@@ -1,8 +1,8 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// rc3f: an optional index is built off the main thread (a worker on its own connection), open makes none, readers see readiness as
-// "the index exists", validation accepts the file with or without it, and the downgrade for 1.0.1 drops every registered one.
+// A fresh file builds its two child-key indexes at migration. The live disclosures index is built off the main thread.
+// Validation accepts optional indexes by shape, and a downgrade drops every optional index registered after the target version.
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,13 +15,15 @@ import { removeTempDirSync } from "../testing/cleanup.ts";
 const dirs: string[] = [], dbs: DatabaseSync[] = [];
 afterEach(() => { for (const db of dbs.splice(0)) try { db.close(); } catch { /* closed */ } for (const dir of dirs.splice(0)) removeTempDirSync(dir); });
 
-it("open makes no optional index; the worker builds it on its own connection; downgrade drops all of them", async () => {
+it("fresh migration builds only the two foreign-key indexes; the worker builds the live index; downgrade drops all optional indexes", async () => {
   const dir = mkdtempSync(join(tmpdir(), "optidx-")); dirs.push(dir);
   const db = new DatabaseSync(join(dir, "messages.db")); dbs.push(db);
   db.exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON");
   migrateMemorySchema(db, "active");
   expect(OPTIONAL_INDEXES.length).toBeGreaterThan(0);
-  for (const index of OPTIONAL_INDEXES) expect(optionalIndexReady(db, index.name)).toBe(false);
+  // 7dacd3ef19: a new file builds its two child-key indexes at migrate; every other optional index waits for the worker.
+  const readyAtMigration = OPTIONAL_INDEXES.filter(index => optionalIndexReady(db, index.name)).map(index => index.name);
+  expect(readyAtMigration.sort()).toEqual(["memory_bindings_scope", "memory_sources_scope"]);
   db.prepare(`INSERT INTO memory_disclosures(bundle_id,thread_id,driver_instance,native_session,record_versions,source_versions,policy_revision,deletion_epoch,token_count,state,created_at)
     WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<5000) SELECT 'b'||i,'t','d',NULL,'[]','[]',0,0,0,'delivered',0 FROM n`).run();
   expect(await ensureDisclosuresLiveIndex(db)).toBe(true); // a file database: the worker builds it

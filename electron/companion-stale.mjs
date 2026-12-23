@@ -24,14 +24,75 @@
 // if it does not, the process the operating system reports listening on the
 // port, which must also be the pid the sidecar named, is stopped. The recorded
 // pid is never killed on its own say-so: a pid can be reused after a crash.
+//
+// Arbiter imgA F2/F3 (MC63 2026-12-13): the authoritative record is one file
+// per run, companion-sidecars/<runId>.bin, holding pid, process start mark,
+// run ID and recovery secret. Builds up to 1.0.25 never read that folder, so a
+// rolled-back build that deletes companion-sidecar.pid (still written as a
+// courtesy copy) loses nothing. A run removes only its own file, every write
+// and removal goes through one queue, and the reconciler removes a record only
+// on confirmed exact-pid exit.
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { secretWriteRefusal } from "./secret-storage-policy.mjs";
 
 export const SIDECAR_PID_FILE = "companion-sidecar.pid";
+/** One encrypted record per sidecar run, named <runId>.bin. */
+export const SIDECAR_RUNS_DIR = "companion-sidecars";
 
 const TOKEN_SHAPE = /^[A-Za-z0-9_-]{32,128}$/;
+const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const START_MARK = /^[0-9a-f-]{1,64}:\d{1,20}$/;
+/** At most this many orphan records are looked at per pass, so one pass stays bounded. */
+const MAX_RECORDS = 16;
+
+// Every record write and removal, in one order (F3).
+let recordQueue = Promise.resolve();
+function queued(work) {
+  const next = recordQueue.then(work, work);
+  recordQueue = next.then(() => {}, () => {});
+  return next;
+}
+
+const runFile = (dir, runId) => path.join(dir, SIDECAR_RUNS_DIR, `${runId}.bin`);
+
+/** The process start mark on Linux (boot id and start tick), which a reused
+ * pid does not share; null where the system cannot say. */
+export function processStartMark(pid, readFile = (file) => fs.readFileSync(file, "utf8"), platform = process.platform) {
+  if (platform !== "linux" || !Number.isSafeInteger(pid) || pid <= 1) return null;
+  try {
+    const bootId = readFile("/proc/sys/kernel/random/boot_id").trim().toLowerCase();
+    const stat = readFile(`/proc/${pid}/stat`);
+    // the command name may hold spaces and parentheses: fields restart after the last ")"
+    const ticks = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+    const mark = `${bootId}:${ticks}`;
+    return START_MARK.test(mark) ? mark : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Write bytes so a crash leaves either the old file or the whole new one. */
+function writeDurably(file, bytes, fsImpl) {
+  const temporary = `${file}.${process.pid}.tmp`;
+  const fd = fsImpl.openSync(temporary, "w", 0o600);
+  try {
+    fsImpl.writeFileSync(fd, bytes);
+    fsImpl.fsyncSync(fd);
+  } finally {
+    fsImpl.closeSync(fd);
+  }
+  fsImpl.chmodSync?.(temporary, 0o600);
+  fsImpl.renameSync(temporary, file);
+  if (process.platform !== "win32") {
+    try {
+      const dirFd = fsImpl.openSync(path.dirname(file), "r");
+      try { fsImpl.fsyncSync(dirFd); } finally { fsImpl.closeSync(dirFd); }
+    } catch { /* the rename itself is done */ }
+  }
+}
 
 /** The credential store, as this module uses it. `available` says whether a
  * record may be written: never with a plain-text fallback, whatever the
@@ -67,25 +128,35 @@ function removeRecord(file, fsImpl) {
 }
 
 /** Note the sidecar this desktop just started, and the token it answers to,
- * encrypted. Resolves "recorded", or "unsealed" when the credential store
- * cannot take it, in which case nothing is on disk. */
-export async function recordSidecar(dir, { pid, recoveryToken }, seal, fsImpl = fs) {
-  const file = path.join(dir, SIDECAR_PID_FILE);
-  if (!Number.isSafeInteger(pid) || pid <= 1 || !TOKEN_SHAPE.test(recoveryToken ?? "")) return "unsealed";
-  if (!(await sealAvailable(seal))) {
-    removeRecord(file, fsImpl);
-    return "unsealed";
-  }
-  try {
-    const sealed = await seal.encrypt(JSON.stringify({ pid, recoveryToken }));
-    fsImpl.mkdirSync(dir, { recursive: true });
-    fsImpl.writeFileSync(file, sealed, { mode: 0o600 });
-    fsImpl.chmodSync?.(file, 0o600);
+ * encrypted. The per-run record is written durably first; the legacy file is
+ * a best-effort copy for builds that only know it. Resolves "recorded", or
+ * "unsealed" when the credential store cannot take it, in which case nothing
+ * of this run is on disk. */
+export function recordSidecar(dir, { pid, recoveryToken, runId = randomUUID(), startMark = null }, seal, fsImpl = fs) {
+  // A caller without a run ID still gets a per-run record, under a fresh ID
+  // nothing else can forget: only the reconciler removes it, on confirmed exit.
+  return queued(async () => {
+    const file = path.join(dir, SIDECAR_PID_FILE);
+    if (!Number.isSafeInteger(pid) || pid <= 1 || !TOKEN_SHAPE.test(recoveryToken ?? "") || !RUN_ID.test(runId ?? "")) return "unsealed";
+    if (!(await sealAvailable(seal))) {
+      removeRecord(file, fsImpl);
+      return "unsealed";
+    }
+    const own = runFile(dir, runId);
+    try {
+      const mark = START_MARK.test(startMark ?? "") ? startMark : null;
+      const sealed = await seal.encrypt(JSON.stringify({ pid, startMark: mark, runId, recoveryToken }));
+      fsImpl.mkdirSync(path.dirname(own), { recursive: true, mode: 0o700 });
+      writeDurably(own, sealed, fsImpl);
+    } catch {
+      removeRecord(own, fsImpl);
+      return "unsealed";
+    }
+    try {
+      writeDurably(file, await seal.encrypt(JSON.stringify({ pid, recoveryToken })), fsImpl);
+    } catch { /* the courtesy copy carries nothing the per-run record lacks */ }
     return "recorded";
-  } catch {
-    removeRecord(file, fsImpl);
-    return "unsealed";
-  }
+  });
 }
 
 /** The decrypted record, null when there is none, or { invalid } when it
@@ -105,12 +176,12 @@ async function readRecord(file, seal, fsImpl) {
   return { invalid: true };
 }
 
-/** Forget the record, but only if it still names this pid (or cannot be read). */
-export async function forgetSidecar(dir, pid, seal, fsImpl = fs) {
-  const file = path.join(dir, SIDECAR_PID_FILE);
-  const record = await readRecord(file, seal, fsImpl);
-  if (!record || (!record.invalid && record.pid !== pid)) return;
-  removeRecord(file, fsImpl);
+/** Forget this run's own record after its exit was observed. Never a shared
+ * path, never "the pid still matches" (F3). */
+export function forgetSidecar(dir, runId, fsImpl = fs) {
+  return queued(async () => {
+    if (RUN_ID.test(runId ?? "")) removeRecord(runFile(dir, runId), fsImpl);
+  });
 }
 
 function processAlive(pid) {
@@ -225,6 +296,11 @@ async function askToStop(port, secret) {
  * Stop a sidecar a previous desktop launch started and left behind.
  * Resolves with what it found: "unsealed", "none", "not-ours",
  * "stopped-itself" or "stopped" (the fallback).
+ *
+ * This is the legacy-file algorithm of builds up to 1.0.25, kept unchanged
+ * because a rolled-back build runs exactly this on the courtesy copy. This
+ * build calls reconcileOrphanSidecars instead, which never drops a record it
+ * could not resolve.
  */
 export async function stopStaleSidecar({
   dir,
@@ -276,4 +352,131 @@ export async function stopStaleSidecar({
     for (let waited = 0; waited < 1_000 && isAlive(listener); waited += 100) await sleep(100);
   }
   return drop("stopped");
+}
+
+/** A per-run record, null when unreadable or not the shape this build writes. */
+async function readRunRecord(file, seal, fsImpl) {
+  try {
+    const parsed = JSON.parse(await seal.decrypt(fsImpl.readFileSync(file)));
+    if (Number.isSafeInteger(parsed?.pid) && parsed.pid > 1 && TOKEN_SHAPE.test(parsed?.recoveryToken ?? "") &&
+        RUN_ID.test(parsed?.runId ?? "") && (parsed.startMark === null || START_MARK.test(parsed.startMark ?? ""))) return parsed;
+  } catch { /* unreadable */ }
+  return null;
+}
+
+/**
+ * Stop-only reconciliation of every sidecar a previous launch recorded and
+ * this one does not own (`exclude` holds this launch's live run IDs). Runs on
+ * every boot whatever the remembered setting, and again before each start.
+ * A record is removed only when its exact process is confirmed gone: dead, or
+ * its pid now belongs to a process with another start mark. A failed
+ * inspection, an unreadable record, a probe that does not answer, a timeout or
+ * a kill that did not take all keep the record for the next pass. It never
+ * launches anything and never reads the credential document.
+ * Resolves { resolved, unresolved } as counts.
+ */
+export function reconcileOrphanSidecars({
+  dir,
+  controlPort,
+  seal,
+  exclude = new Set(),
+  fsImpl = fs,
+  probe = probeWithSecret,
+  requestStop = askToStop,
+  portOwner = (port) => listeningPid(port),
+  isAlive = processAlive,
+  startMarkOf = (pid) => processStartMark(pid),
+  kill = (pid, signal) => process.kill(pid, signal),
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  log,
+}) {
+  return queued(async () => {
+    const summary = { resolved: 0, unresolved: 0 };
+    let names = [];
+    try {
+      names = fsImpl.readdirSync(path.join(dir, SIDECAR_RUNS_DIR));
+    } catch { /* no folder: nothing was recorded per run */ }
+    const runs = names.filter((name) => RUN_ID.test(name.replace(/\.bin$/, "")) && name.endsWith(".bin"))
+      .map((name) => name.slice(0, -4)).filter((runId) => !exclude.has(runId));
+    const legacyFile = path.join(dir, SIDECAR_PID_FILE);
+    let legacyPresent = false;
+    try { legacyPresent = fsImpl.existsSync(legacyFile); } catch { /* unknown: leave it */ }
+    if (!runs.length && !legacyPresent) return summary;
+    if (!(await sealAvailable(seal))) {
+      summary.unresolved = runs.length;
+      return summary;
+    }
+
+    const gone = (record) => {
+      if (!isAlive(record.pid)) return true;
+      if (!record.startMark) return false;
+      const now = startMarkOf(record.pid);
+      return now !== null && now !== record.startMark;
+    };
+    const waitGone = async (record, ms) => {
+      for (let waited = 0; waited < ms; waited += 100) {
+        if (gone(record)) return true;
+        await sleep(100);
+      }
+      return gone(record);
+    };
+    // Confirmed exit of this exact process, or false to keep the record.
+    const resolve = async (record) => {
+      if (gone(record)) return true;
+      const answer = await probe(controlPort, record.recoveryToken);
+      if (!answer || answer.status !== 200 || answer.pid !== record.pid) return false;
+      if (await requestStop(controlPort, record.recoveryToken)) {
+        log?.(`companion: the sidecar a previous launch left running is stopping (pid ${record.pid})`);
+        if (await waitGone(record, 3_000)) return true;
+      }
+      const stillOwnsPort = async () => {
+        const listener = await portOwner(controlPort);
+        if (listener !== record.pid || listener === process.pid || gone(record)) return false;
+        const confirmed = await probe(controlPort, record.recoveryToken);
+        return confirmed?.status === 200 && confirmed.pid === record.pid && !gone(record);
+      };
+      if (!await stillOwnsPort()) return gone(record);
+      log?.(`companion: stopping the sidecar a previous launch left running (pid ${record.pid})`);
+      try { kill(record.pid, "SIGTERM"); } catch { /* checked below */ }
+      if (await waitGone(record, 3_000)) return true;
+      if (!await stillOwnsPort()) return gone(record);
+      try { kill(record.pid, "SIGKILL"); } catch { /* checked below */ }
+      return waitGone(record, 1_000);
+    };
+
+    const seen = new Set();
+    for (const runId of runs.slice(0, MAX_RECORDS)) {
+      const file = runFile(dir, runId);
+      const record = await readRunRecord(file, seal, fsImpl);
+      if (!record || record.runId !== runId) {
+        summary.unresolved++;
+        continue;
+      }
+      seen.add(`${record.pid}:${record.recoveryToken}`);
+      let done = false;
+      try { done = await resolve(record); } catch { done = false; }
+      if (done) {
+        removeRecord(file, fsImpl);
+        summary.resolved++;
+      } else {
+        summary.unresolved++;
+        log?.(`companion: a sidecar a previous launch recorded is not confirmed stopped (pid ${record.pid}); its record is kept`);
+      }
+    }
+    summary.unresolved += Math.max(0, runs.length - MAX_RECORDS);
+
+    // A legacy record from a build before per-run records: same rules, no start mark.
+    if (legacyPresent) {
+      const legacy = await readRecord(legacyFile, seal, fsImpl);
+      if (legacy && !legacy.invalid && !seen.has(`${legacy.pid}:${legacy.recoveryToken}`) && !exclude.size) {
+        let done = false;
+        try { done = await resolve({ ...legacy, startMark: null }); } catch { done = false; }
+        if (done) {
+          removeRecord(legacyFile, fsImpl);
+          summary.resolved++;
+        } else summary.unresolved++;
+      }
+    }
+    return summary;
+  });
 }

@@ -4,18 +4,22 @@ import { fileURLToPath } from "node:url";
 
 const PRELOAD = fileURLToPath(new URL("./attention-window-preload.cjs", import.meta.url));
 const clamp = (value, min, max) => Math.max(min, Math.min(value, max));
+const WIDTH = 380, MAX_HEIGHT = 560, MIN_HEIGHT = 120;
 
 /** User-invoked surface only. No presence callback ever opens this window.
  * loadUrlFor must be the SAME function supplied to createAttentionIpc.
  * attentionIpc.unregister should also invalidate the host's window tokens.
+ * fit(windowId, height): the page's content height (Notify v2 item 4). The window
+ * fits it, at least 120 and at most 560 (then the page scrolls) and never past the
+ * work area, keeping the edge it is anchored to. Until the page reports, 560.
  */
 export function createTrayPanel({ BrowserWindow, tray, screen, platform, attentionIpc, loadUrlFor, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, presence = () => ({}) }) {
   const kind = platform === "darwin" ? "popover" : platform === "win32" ? "flyout" : "popup";
-  let win = null, loaded = null, wanted = false, visible = false, destroyTimer = null, hideGeneration = 0;
+  let win = null, loaded = null, wanted = false, visible = false, destroyTimer = null, hideGeneration = 0, fitted = null, anchored;
   const cancelDestroy = () => { hideGeneration++; if (destroyTimer !== null) clearTimer(destroyTimer); destroyTimer = null; };
   const destroy = () => {
     cancelDestroy(); wanted = false; visible = false;
-    const old = win; win = null; loaded = null;
+    const old = win; win = null; loaded = null; fitted = null;
     if (old && !old.isDestroyed()) old.destroy();
   };
   const hide = () => {
@@ -31,9 +35,10 @@ export function createTrayPanel({ BrowserWindow, tray, screen, platform, attenti
     destroyTimer?.unref?.();
   };
   const position = bounds => {
+    anchored = bounds;
     const anchor = platform === "linux" ? null : bounds ?? tray.getBounds();
     const area = anchor ? screen.getDisplayNearestPoint({ x: Math.round(anchor.x + anchor.width / 2), y: Math.round(anchor.y + anchor.height / 2) }).workArea : screen.getPrimaryDisplay().workArea;
-    const width = Math.min(380, area.width), height = Math.min(560, area.height);
+    const width = Math.min(WIDTH, area.width), height = Math.min(fitted ?? MAX_HEIGHT, area.height);
     const x = anchor ? anchor.x + anchor.width / 2 - width / 2 : area.x + area.width - width;
     const below = anchor ? anchor.y + anchor.height : area.y;
     const y = anchor && below + height > area.y + area.height ? anchor.y - height : below;
@@ -43,7 +48,7 @@ export function createTrayPanel({ BrowserWindow, tray, screen, platform, attenti
     cancelDestroy(); wanted = true;
     const cached = win && !win.isDestroyed();
     if (!win || win.isDestroyed()) {
-      const created = new BrowserWindow({ width: 380, height: 560, frame: platform === "linux", skipTaskbar: true, show: false, resizable: false,
+      const created = new BrowserWindow({ width: WIDTH, height: MAX_HEIGHT, frame: platform === "linux", skipTaskbar: true, show: false, resizable: false,
         ...(platform === "darwin" ? { type: "panel" } : {}),
         webPreferences: { preload: PRELOAD, contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: false } });
       win = created;
@@ -54,7 +59,7 @@ export function createTrayPanel({ BrowserWindow, tray, screen, platform, attenti
       attentionIpc.register(id, kind);
       created.on("closed", () => {
         attentionIpc.unregister(id);
-        if (win === created) { cancelDestroy(); win = null; loaded = null; wanted = false; visible = false; }
+        if (win === created) { cancelDestroy(); win = null; loaded = null; wanted = false; visible = false; fitted = null; }
       });
       if (platform !== "linux") created.on("blur", hide);
       for (const event of ["will-navigate", "will-frame-navigate", "will-attach-webview"]) created.webContents.on(event, event => event.preventDefault());
@@ -67,5 +72,11 @@ export function createTrayPanel({ BrowserWindow, tray, screen, platform, attenti
     if (cached) current.webContents.send("attention-window:changed");
     visible = true; current.show(); current.focus();
   };
-  return { show, hide, destroy, isOpen: () => visible, toggle: bounds => wanted ? hide() : show(bounds) };
+  const fit = (windowId, height) => {
+    if (!win || win.isDestroyed() || win.webContents.id !== windowId || !Number.isFinite(height) || height <= 0) return false;
+    const next = clamp(Math.ceil(height), MIN_HEIGHT, MAX_HEIGHT);
+    if (next !== fitted) { fitted = next; position(anchored); }
+    return true;
+  };
+  return { show, hide, destroy, fit, isOpen: () => visible, toggle: bounds => wanted ? hide() : show(bounds) };
 }

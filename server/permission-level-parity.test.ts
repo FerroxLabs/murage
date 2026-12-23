@@ -27,10 +27,11 @@ it('R6 M30 X5 full 512-cell transition parity, including non-owner No-limits sol
  const frozen=JSON.parse(readFileSync(path,'utf8'));expect(frozen.rows).toHaveLength(512);expect(frozen.rows).toEqual(generated);
  for(const [index,c]of cases.entries()){
   const ctx=context(c.from,c.conv,c.count,c.owner);Store.prototype.setPermissionLevel.call(ctx as any,'b',{flags:flags(c.to),mirrorSoleTask:c.mirror});
-  const base=frozen.rows[index];const involves=c.from!==c.to&&(c.from==='unlimited'||c.to==='unlimited');
+  const base=frozen.rows[index];
   expect(ctx.bot().permissionExplicit).toBe(true);
-  if(c.mirror&&c.count===1&&!(c.owner&&involves))expect(ctx.bot().tasks[0].permissionExplicit).toBe(true);
-  if(c.owner&&involves)for(const task of ctx.bot().tasks)expect(permissionLevel(task)).toBe(c.to==='unlimited'?'no-limits':c.to);else expect(withoutInheritanceChoice(ctx.bot())).toEqual(base.bot);
+  if(c.mirror&&c.count===1)expect(ctx.bot().tasks[0].permissionExplicit).toBe(true);
+  // 069673f44c preserves stored choices across No limits moves as well. The frozen oracle already models the sole-mirror exception.
+  expect(withoutInheritanceChoice(ctx.bot()),JSON.stringify(c)).toEqual(base.bot);
   expect(ctx.events).toEqual(base.events);
  }
 },45000);

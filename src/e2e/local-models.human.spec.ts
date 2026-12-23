@@ -1,4 +1,4 @@
-// Settings → Models → Local models, the picker's Local rail and the Engines
+// Settings → Models & engines → Local models, the picker's Local rail and the Engines
 // line, in the real renderer against a real isolated server (0.1.52 LM2, spec
 // V1–V5, A1, A3, T1).
 //
@@ -15,7 +15,7 @@
 // something true to mark. The live proof against fixture-server's real llama.cpp is
 // docs/plans/0152-LOCAL-MODELS-PROOF.md; this spec is what keeps the screens
 // honest after that machine is switched off.
-import { test, expect, type Page } from "./page-error-guard";
+import { test, expect, type Locator, type Page } from "./page-error-guard";
 import { createServer, type ViteDevServer } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "./scoped-tailwind";
@@ -109,6 +109,8 @@ const widths = [390, 1440] as const;
 
 async function open(page: Page, skin: string, width: number) {
   await page.setViewportSize({ width, height: 960 });
+  // The verification server has an existing config. Start in Simple so each route must reveal the Advanced-only card.
+  await page.addInitScript(() => localStorage.setItem("murage.settings.mode", "simple"));
   await page.addInitScript((skin) => { localStorage.setItem("murage-skin", skin); localStorage.setItem("murage-email-gate", "skipped"); localStorage.setItem("murage-flux-invite-dismissed", "1"); localStorage.setItem("help.seen.chat.level-chip", "1"); }, skin);
   await page.goto(origin);
   await page.evaluate((skin) => { document.documentElement.dataset.skin = skin; }, skin);
@@ -143,30 +145,36 @@ async function tabTo(page: Page, name: string | RegExp, limit = 120) {
 
 const focusedText = (page: Page) => page.evaluate(() => { const el = document.activeElement as HTMLElement | null; return el ? (el.getAttribute("aria-label") || el.textContent || "").trim() : ""; });
 
-/** Open Settings on a section the way a person does: the modal first, then
- *  its own navigation. Models and Engines are desktop-only, so they are not
- *  there to jump to until the surface has been confirmed — the nav is. */
-async function openSettings(page: Page, section: "Models & engines") {
+async function openModels(page: Page) {
   await page.getByRole("button", { name: "Open settings", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Settings", exact: true }); await expect(dialog).toBeVisible();
-  const entry = dialog.getByRole("navigation").getByRole("button", { name: section, exact: true });
-  await entry.click();
-  await expect(entry).toHaveAttribute("aria-current", "page");
+  const nav = dialog.getByRole("navigation", { name: "Settings sections", exact: true });
+  await expect(nav).toBeVisible();
+  const select = nav.getByRole("combobox", { name: "Settings page", exact: true });
+  if (await select.isVisible()) {
+    await select.selectOption({ label: "Models & engines" });
+    await expect(select).toHaveValue("models");
+  } else {
+    const entry = nav.getByRole("button", { name: "Models & engines", exact: true });
+    await entry.click();
+    await expect(entry).toHaveAttribute("aria-current", "page");
+  }
   return dialog;
 }
 
-/** Local models lives under Models & engines → Advanced (1.0.3 Settings layout): open that part first. */
-async function openAdvanced(dialog: ReturnType<Page["getByRole"]>) {
-  const toggle = dialog.getByRole("button", { name: /^Advanced · / });
-  if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+const setInAdvanced = (dialog: Locator) =>
+  dialog.locator("[data-settings-page-body]").getByRole("button", { name: "Set in Advanced", exact: true });
+
+async function localModels(dialog: Locator) {
+  const section = dialog.getByRole("region", { name: "Local models", exact: true });
+  await expect(section.getByRole("heading", { name: "Local models", exact: true })).toBeVisible();
+  await expect(setInAdvanced(dialog)).toHaveCount(0);
+  return section;
 }
 
-async function removeEveryServer(page: Page) {
-  const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
-  const section = dialog.locator("#local-models");
+async function removeEveryServer(section: Locator) {
   for (;;) {
-    // The section mounts when Advanced opens and loads its servers after that: wait for it to settle before counting.
+    // The section loads its servers after mounting. Wait for it to settle before counting.
     await expect(section.getByRole("button", { name: /^Remove / }).first().or(section.getByText("No model server is running on this computer.", { exact: true }))).toBeVisible();
     const remove = section.getByRole("button", { name: /^Remove / }).first();
     if (!(await remove.count())) break;
@@ -178,10 +186,9 @@ async function removeEveryServer(page: Page) {
 
 for (const skin of skins) for (const width of widths) test(`Local models: found nothing → add by keyboard → test → use, at ${width}px ${skin}`, async ({ page }, testInfo) => {
   await open(page, skin, width);
-  const dialog = await openSettings(page, "Models & engines");
-  await openAdvanced(dialog);
-  const section = dialog.locator("#local-models");
-  await expect(section.getByRole("heading", { name: "Local models", exact: true })).toBeVisible();
+  const dialog = await openModels(page);
+  await setInAdvanced(dialog).click();
+  const section = await localModels(dialog);
 
   // V1 — the section is there with nothing detected, and it says where it looked.
   await expect(section.getByText("No model server is running on this computer.", { exact: true })).toBeVisible();
@@ -261,14 +268,12 @@ for (const skin of skins) for (const width of widths) test(`Local models: found 
 
 for (const skin of skins) for (const width of widths) test(`Picker: the Local rail names the server, marks a failed test, and has a row when nothing is there, at ${width}px ${skin}`, async ({ page }, testInfo) => {
   await open(page, skin, width);
-  // Models is a desktop-only section, so the modal only lets a jump land there
-  // once the surface has been confirmed; that is one round trip after load.
-  // Wait for it the way the app itself would show it: the Models entry exists.
-  {
-    const dialog = await openSettings(page, "Models & engines");
-    await dialog.getByRole("button", { name: "Close settings", exact: true }).click();
-    await expect(dialog).toHaveCount(0);
-  }
+  // Confirm the picker starts in Simple, with the local servers card hidden.
+  const dialog = await openModels(page);
+  await expect(setInAdvanced(dialog)).toBeVisible();
+  await expect(dialog.getByRole("region", { name: "Local models", exact: true })).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Close settings", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
   // Start from nothing: the rail's single row is the way in, and it lands on
   // the section with "Add a server" focused — not on the pane to hunt through.
   const picker = page.getByRole("dialog", { name: "Choose model", exact: true });
@@ -280,16 +285,13 @@ for (const skin of skins) for (const width of widths) test(`Picker: the Local ra
   await expect(picker.getByText("Local models", { exact: true })).toBeVisible();
   await shoot(page, picker, testInfo.outputPath(`picker-1-no-local-server-${width}-${skin}.png`));
   await emptyRow.focus(); await page.keyboard.press("Enter");
-  const dialog = page.getByRole("dialog", { name: "Settings", exact: true }); await expect(dialog).toBeVisible();
-  // The door opens Models & engines → Advanced itself and lands on the section, visible and in view.
-  await expect(dialog.getByRole("button", { name: /^Advanced · / })).toHaveAttribute("aria-expanded", "true");
-  await expect(dialog.locator("#local-models").getByRole("heading", { name: "Local models", exact: true })).toBeVisible();
-  await expect(dialog.locator("#local-models")).toBeInViewport();
-  await expect.poll(() => focusedText(page)).toBe("Add a server");
+  await expect(dialog).toBeVisible();
+  const section = await localModels(dialog);
+  await expect(section).toBeInViewport();
+  await expect(section.getByRole("button", { name: "Add a server", exact: true })).toBeFocused();
 
   // Add the fake server through the same route the form uses, test both
   // models, and the rail fills in.
-  const section = dialog.locator("#local-models");
   await section.getByRole("button", { name: "Add a server", exact: true }).click();
   await section.getByLabel("Server address", { exact: true }).fill(llamaAddress);
   await section.getByLabel("Server name (optional)", { exact: true }).fill(SERVER_NAME);
@@ -330,9 +332,9 @@ for (const skin of skins) for (const width of widths) test(`Picker: the Local ra
   // Take the server away with the pick still on it: the chip must say the
   // model and the fact, not a raw `srv_…::` id — the removal copy promised
   // the bot "will need another model", and this is how it says so.
-  await openAdvanced(await openSettings(page, "Models & engines"));
-  await removeEveryServer(page);
-  await page.getByRole("dialog", { name: "Settings", exact: true }).getByRole("button", { name: "Close settings", exact: true }).click();
+  await openModels(page);
+  await removeEveryServer(await localModels(dialog));
+  await dialog.getByRole("button", { name: "Close settings", exact: true }).click();
   await trigger.click();
   await expect(picker).toBeVisible();
   // A catalog refresh already in flight when the server was removed is
@@ -352,16 +354,15 @@ for (const skin of skins) for (const width of widths) test(`Picker: the Local ra
 
 for (const skin of skins) test(`Engines: each engine says where it stands on local models, at 1440px ${skin}`, async ({ page }, testInfo) => {
   await open(page, skin, 1440);
-  const dialog = await openSettings(page, "Models & engines");
+  const dialog = await openModels(page);
+  await expect(setInAdvanced(dialog)).toBeVisible();
   // V4 — the fixture's engine is a Claude-driver instance, a tools engine.
   const line = dialog.getByText("Works with local models. Manage them under Models → Local models", { exact: false }).first();
   await expect(line).toBeVisible();
   await shoot(page, dialog, testInfo.outputPath(`engines-local-line-1440-${skin}.png`));
   // and the link on it is the same door the picker's empty row uses
   await line.getByRole("button", { name: "Open Local models", exact: true }).click();
-  // The door opens Models & engines → Advanced itself and lands on the section, visible and in view.
-  await expect(dialog.getByRole("button", { name: /^Advanced · / })).toHaveAttribute("aria-expanded", "true");
-  await expect(dialog.locator("#local-models").getByRole("heading", { name: "Local models", exact: true })).toBeVisible();
-  await expect(dialog.locator("#local-models")).toBeInViewport();
-  await expect.poll(() => focusedText(page)).toBe("Add a server");
+  const section = await localModels(dialog);
+  await expect(section).toBeInViewport();
+  await expect(section.getByRole("button", { name: "Add a server", exact: true })).toBeFocused();
 });

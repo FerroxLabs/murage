@@ -20,7 +20,8 @@ import { setMemoryMode } from "./repository.ts";
 import { readMemoryLearning, updateMemoryLearning } from "./learning-policy.ts";
 import { writeBotIdentity, deletePipRecord } from "./identity.ts";
 import { forgetMemory } from "./forget.ts";
-import { endSourceWork } from "./memory-revocation.ts";
+import { drainRevokeMarker, endSourceWork, INLINE_REVOCATION, stopMemoryRevocation } from "./memory-revocation.ts";
+import { markerWorkPending } from "./revoke-marker.ts";
 import { applyMemoryTombstones } from "./restore.ts";
 import { memoryOwnerRoute } from "./settings.ts";
 import { listEpisodes } from "./pip-episodes.ts";
@@ -217,9 +218,22 @@ describe("T3: a writer between two pages of the attempt's snapshot: nothing affe
 
   it("forgetMemory on a copied source", async () => {
     const [first] = seedConversation(); const r = rig();
-    const hook = during("pending", () => { forgetMemory(ticket, { kind: "source", id: first }); });
+    const hook = during("pending", () => {
+      const inlineMs = INLINE_REVOCATION.ms;
+      try {
+        INLINE_REVOCATION.ms = 0;
+        forgetMemory(ticket, { kind: "source", id: first });
+      } finally {
+        INLINE_REVOCATION.ms = inlineMs;
+        stopMemoryRevocation();
+      }
+    });
     await moved(r, await run(r)); expect(hook.fired()).toBe(true);
     pipReadHooks.between = undefined;
+    // H145 A11 re-pinned to v16 (DESIGN-REVOKE-SIMPLE-1026 r2 P1/P3 and TARGETS: a forgotten source is hidden by id inside the
+    // request, its job row is written 'done', and revoke code writes nothing after the request): no marker work is owed here
+    expect(markerWorkPending(database())).toBe(false);
+    expect(drainRevokeMarker(database()).pending).toBe(false);
     await run(r);
     expect(r.calls.length).toBeGreaterThan(0);
     expect(sentTexts(r)).not.toContain(TEXTS[0]);

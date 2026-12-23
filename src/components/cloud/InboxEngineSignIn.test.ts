@@ -36,7 +36,7 @@ describe("the Inbox row on a Cloud home", () => {
     expect(opencode).not.toContain("<button");
     expect(opencode).not.toMatch(BANNED);
     const agy = view({ id: "agy", name: "Antigravity", driverKind: "antigravityAgent" }, browser);
-    expect(agy).toContain("<button");
+    expect(agy).toBe("");
     expect(agy).not.toContain("sign in there");
     // the Cloud window can sign OpenCode in through its bridge
     expect(cloudSignInPlan({ id: "opencode", name: "OpenCode", driverKind: "opencodeGo" }, window_)).toEqual({ kind: "button" });

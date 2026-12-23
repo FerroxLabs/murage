@@ -132,7 +132,11 @@ it.each(["eof","invalid-ipc","unmetered-eof"])("T12 owned proxy %s seals release
  const result=JSON.parse(execFileSync(process.execPath,["--experimental-strip-types","--input-type=module","-e",code],{encoding:"utf8",timeout:15_000,env:{...process.env,NODE_ENV:"test",MURAGE_ENGINE_EXCLUSION_PATH:binary}}).trim());
  expect(result.terminal?.frame.error.data).toEqual({code:"MEMORY_CONTEXT_REVOKED",terminal:true});
  if(mode==="eof"){
-  expect(result.status,result.error).toEqual({code:0,signal:null});expect(result.error).not.toMatch(/Error/);
+  expect(result.status,result.error).toEqual({code:0,signal:null});
+  // since sealcause (96693b67a12) the refusing EOF names its cause on stderr, once per site (consuming-error-log.ts); any other Error still fails
+  const cause=(line:string)=>line.startsWith("[consuming] swallowed error ");
+  expect(result.error.split("\n").filter(cause).map((line:string)=>/ site=(\S+) n=1 class=Error code=- fence=- message="([A-Z_]+)" at=/.exec(line)?.slice(1).join(" "))).toEqual(["proxy.lost:stdin-end TRANSPORT_LOST","proxy.refuse PROXY_RELEASE_REFUSED"]);
+  expect(result.error.split("\n").filter((line:string)=>!cause(line)).join("\n")).not.toMatch(/Error/);
   expect(result.final?.final,"EOF must retain IPC until its sealed receipt is acknowledged").toBe(true);expect(result.known).toBe(true);
  }else{expect(result.status.code).toBe(1);expect(result.known).toBe(mode==='unmetered-eof');if(mode==='unmetered-eof')expect(result.final).toBeUndefined();}
 });

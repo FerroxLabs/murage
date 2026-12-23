@@ -165,8 +165,8 @@ describe("E3b: a proven person reads what rests only on that person's memory (re
     const bystander = w.store.createBot({ name: "New sub-bot", section: "Front" }, { seedMessages: false });
     const reply = w.answer([w.scope.work]);
     expect(w.gate(reply.id).kind).toBe("text");
-    // the policy bump: a bot moving to another team (an audience change); adding one withdraws nothing
-    w.store.patchBot(bystander.id, { section: "Back office" });
+    // A workspace Chief change moves the global watermark; a section move is scoped (388fe0d5654).
+    w.store.setChiefOfStaff(bystander.id, undefined, "workspace");
     expect(w.gate(reply.id).kind).toBe("withheld");
   });
   it("row 7: the receipt flipped (settings, restore, roster), drain not yet run -> checking, never words", () => {
@@ -236,7 +236,7 @@ describe("E3b: a proven person reads what rests only on that person's memory (re
     const reply = w.answer([]);
     expect(w.gate(reply.id).kind).toBe("text");
     // the policy bump: a bot moving to another team (an audience change); adding one withdraws nothing
-    w.store.patchBot(bystander.id, { section: "Back office" });
+    w.store.setChiefOfStaff(bystander.id, undefined, "workspace");
     expect(w.gate(reply.id).kind).toBe("withheld");
     const folded = world();
     const stale = folded.answer([], folded.work, folded.dm, STALE_MEM_LSN);

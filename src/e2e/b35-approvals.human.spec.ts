@@ -11,7 +11,7 @@ interface VerificationServer { info: { url: string; dataDir: string }; close(): 
 type LaunchVerificationServer = (environment: NodeJS.ProcessEnv, signal?: AbortSignal, options?: { instrumentationSource?: string }) => Promise<VerificationServer>;
 async function openNeedsRow(page: Page, id?: string) { // UX L2B: a Needs you row is one line; Open expands its card in place
   const button = page.locator(id ? `[data-needs-open="${id}"]` : "[data-needs-open]").first();
-  await button.waitFor();
+  await expect(button).toBeVisible();
   if ((await button.getAttribute("aria-expanded")) !== "true") await button.click();
 }
 test.describe.configure({ mode: "serial" });
@@ -109,6 +109,10 @@ test("B35 canonical offscreen approval survives reload and outage, opens exact t
   let sidebar = await openSidebar(page);
   const needsYouRow = sidebar.locator("[data-sidebar-needs-you]");
   await expect(needsYouRow).toContainText("1");
+  // Check the reloaded Inbox before the outage so the fixture measures its data refresh after the page has loaded.
+  await needsYouRow.click();
+  await expect(page.locator(`[data-needs-open="${pending.id}"]`)).toBeVisible();
+  await sidebar.getByRole("button", { name: "Today", exact: true }).click();
   // The row re-reads on a change notice, on focus or reconnect, and on a
   // slow (60 s) safety-net timer (1f6b8996e). Coming back to the window is
   // the read a person causes, so the outage is observed through that.
@@ -136,12 +140,23 @@ test("B35 canonical offscreen approval survives reload and outage, opens exact t
   await expect(inboxCard.getByText("Which sections should it include?")).toBeVisible();
   await inboxCard.getByRole("radio", { name: /Summary/ }).click();
   await inboxCard.getByRole("checkbox", { name: /Intro/ }).click();
+  const answered = page.waitForResponse(response => response.request().method() === "POST"
+    && new URL(response.url()).pathname === `/api/threads/${oldThread}/respond`);
   await inboxCard.getByRole("button", { name: "Send answer" }).click();
+  const outcome = await answered;
+  expect(outcome.ok()).toBe(true);
+  expect(await outcome.json()).toMatchObject({ outcome: "answered" });
   await expect.poll(async () => (await api("/api/inbox?view=questions")).total, { timeout: 20000 }).toBe(0);
-  const thread = await api(`/api/threads/${oldThread}/messages`);
-  const card = thread.messages.find((message: any) => message.id === pending.link.messageId).card;
-  expect(card.answered).toBeTruthy();
-  expect(card.answers.map((answer: any) => answer.selected).flat()).toContain("Summary");
+  const threadPath = `/api/threads/${oldThread}/messages`;
+  const thread = await api(threadPath);
+  const card = thread.messages.find((message: any) => message.id === pending.link.messageId)?.card;
+  expect(card).toMatchObject({ answered: "answer" });
+  // H103/H125: the display transcript keeps raw native answers off the wire.
+  expect(card?.answers).toBeUndefined();
+  await expect.poll(async () => {
+    const { messages } = await api(threadPath);
+    return messages.find((message: any) => message.role === "bot" && message.text?.startsWith("AskUserQuestion result:"))?.text;
+  }).toContain('"Which format should the report use?"="Summary", "Which sections should it include?"="Intro"');
   sidebar = await openSidebar(page);
   await expect(sidebar.locator("[data-needs-you-count]")).toHaveText("0", { timeout: 12000 });
 });

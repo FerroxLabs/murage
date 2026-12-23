@@ -41,10 +41,11 @@ import { brotliDecompressSync } from "node:zlib";
 // filed under the wrong target because a second copy of the header parser
 // drifted.
 import { executableTarget, verifySha256 } from "./prepare-cloudflared.mjs";
+import { assertFuigoAsksFolderTrust } from "./fuigo-folder-trust-gate.mjs";
 import { FUIGO_EXECUTABLE_NAMES } from "../electron/harness-resources.mjs";
 import { safeWipeSync } from "../server/testing/safe-wipe.mjs";
 
-export const FUIGO_VERSION = "1.0.43";
+export const FUIGO_VERSION = "1.0.53";
 export const FUIGO_REGISTRY = "https://registry.npmjs.org";
 
 // Pinned to an exact version — never a floating range for a shipped binary.
@@ -53,39 +54,39 @@ export const FUIGO_REGISTRY = "https://registry.npmjs.org";
 //
 // Pin preparation uses a sentinel that is deliberately not a digest:
 // packaging fails closed until scripts/fill-fuigo-pin.sh verifies the release.
-// Source marker for fuigo-bump.mjs: report gitHead 48d6f8e3c862c1a63043b44eb83a3615f0c3b8b8.
-// See fuigo-1.0.43-provenance.json; older release receipts remain historical.
+// Source marker for fuigo-bump.mjs: report gitHead 11822fa75290805ea09b5399e87f5a6b2984d712.
+// See fuigo-1.0.53-provenance.json; older release receipts remain historical.
 export const FUIGO_ASSETS = Object.freeze({
   "darwin-arm64": Object.freeze({
     package: "@fuigo/darwin-arm64",
-    tarballSha256: "820b41761792ecd4e706318339fc756ba11c0b9827c29a6839a662d39211b480",
-    binarySha256: "b5ea4aecd27b0e913026086e5ab5cac103c8fbfbb9ca26c24ce6117e19620091",
+    tarballSha256: "93897c2ea5057ee03f4c00156ee812c9eeb40d8d08dcb47f751c1dd8ae3af4d7",
+    binarySha256: "804a4a84784663a69d8a5b4a3c9e6b074c4256786375d9c712d480bc39997b47",
   }),
   "darwin-x64": Object.freeze({
     package: "@fuigo/darwin-x64",
-    tarballSha256: "f6542623d00d16fd0800abba7a5e70a2e924f69a8008bfa558257c0ef8ff6f85",
-    binarySha256: "3dbdcd2d99a65889524b6b77295b4f2a87d9cfd5db50b66fd421fa4f5cc80e4a",
+    tarballSha256: "eb363804a19a8d2696f051ef0737a7099c9164cab492784de5caba0c470e29b1",
+    binarySha256: "423aa5d90cb21f598ab363706987b93f3d20c5bacdcd984a0d729c050a660ee7",
   }),
   "linux-arm64": Object.freeze({
     package: "@fuigo/linux-arm64",
-    tarballSha256: "fb28ae482cb11b0899d8200a7133857526473d583a24d79e96443099ef901139",
-    binarySha256: "1f83ffb549ab08e9668841e3d1aec0a70335187a6340687a2a3872353cffafae",
+    tarballSha256: "216700bc71f6eba32a1d626be54c7d03bd4e613e3a8b362369f1280330f8edc7",
+    binarySha256: "43fa5949bc6a4b9c7a99231f977e65d6db131f879d9266b5e46329316f9b2407",
   }),
   "linux-x64": Object.freeze({
     package: "@fuigo/linux-x64",
-    tarballSha256: "3d0d0932ed82e9ca497fb504f2aa87f2a9caa08f387277257d27772064497eb5",
-    binarySha256: "d62ea93bc75ed09693e1b085b320c5656bd96429511d5d2f494886ca909861a1",
+    tarballSha256: "19dd0be734c54f064d03cf5f7a4d33c9e3083028bdc475ecca04430dab580942",
+    binarySha256: "a267a5060a58cee8fb8fec6f932727072050b750f1d1316258dab5f38d3e9ae4",
   }),
   // Retained for the upstream package inventory; see UNSTAGEABLE_TARGETS.
   "win32-arm64": Object.freeze({
     package: "@fuigo/win32-arm64",
-    tarballSha256: "01883dbb7a504ecf268746a6651f6b0c62294d61123627486b2dadc7611000ea",
-    binarySha256: "9e01826db39082ee3d9dccd024563beef49eaaff0663ff288be6053de28dfc0e",
+    tarballSha256: "4951e759c22d1a8f6409febbb476e044a57ba561c070a33d7898da8e5da2dfa4",
+    binarySha256: "df4d9aee335a166378f529f3f4c0918afed93b383e3eb307905aaff0b32c976b",
   }),
   "win32-x64": Object.freeze({
     package: "@fuigo/win32-x64",
-    tarballSha256: "329627e2f0503a09dd661b66de189dc805c45409d5f2cc3b70aee1d1b21272f0",
-    binarySha256: "f837e817a71acce83d17542a84ad9e9fc5d8215e995ff45ae9c0ccd0b215bfdd",
+    tarballSha256: "0ba4972678e96ca21a70cf09c67a2714ed9c7059934068a6c1bf5b24ff72b42b",
+    binarySha256: "a23517c7858aa7f7e271e08860fa4a1f89f38d62135b5c604fbb48490b4850fa",
   }),
 });
 
@@ -245,15 +246,16 @@ export function assertFuigoPinReady(target) {
   }
 }
 
-function targetRunsOnHost(target, platform = process.platform, arch = process.arch) {
-  return target === `${platform}-${arch}`;
+// Apple silicon runs the Intel engine through Rosetta: the release packages the x64 Mac app on its arm64 runner (release.yml
+// installs Rosetta before packaging), so that engine gets the same --version and folder-trust checks. No Rosetta = refused.
+export function targetRunsOnHost(target, platform = process.platform, arch = process.arch) {
+  return target === `${platform}-${arch}` || (target === "darwin-x64" && platform === "darwin" && arch === "arm64");
 }
 
 function executableHasPinnedVersion(binary, target) {
-  // A dual-architecture macOS package is prepared in one invocation, and a
-  // cross-build stages targets this host cannot execute at all. Those still
-  // have pinned bytes and a checked Mach-O/ELF/PE header; only the runnable
-  // one is actually executed.
+  // An Intel Mac prepares the arm64 engine it cannot run, and a cross-build
+  // stages targets this host cannot execute at all. Those still have pinned
+  // bytes and a checked Mach-O/ELF/PE header; only runnable ones are executed.
   if (!targetRunsOnHost(target)) return true;
   const result = spawnSync(binary, ["--version"], {
     encoding: "utf8",
@@ -268,6 +270,8 @@ export function verifyFuigoExecutable(binary, target) {
   if (!executableHasPinnedVersion(binary, target)) {
     throw new Error(`${target} executable did not identify as fuigo ${FUIGO_VERSION}`);
   }
+  // H124: pinned bytes only prove the pin; a build without the release stamp trusts every folder behind the same --version.
+  if (targetRunsOnHost(target)) assertFuigoAsksFolderTrust(binary);
 }
 
 export function expectedManifest(target) {

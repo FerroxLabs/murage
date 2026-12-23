@@ -23,6 +23,9 @@ test.beforeEach(async ({ page }, testInfo) => {
   fixture = new PullbackFixture(); await fixture.start();
   // Refuse every non-fixture request, including analytics and remote catalogs.
   await page.route('**/*', route => new URL(route.request().url()).origin === fixture.origin ? route.continue() : route.abort());
+  // The rejection cases exercise online Retry on a loopback-only runner.
+  await page.context().setOffline(true);
+  await page.context().setOffline(false);
   coldSettings = undefined;
   // Bot Settings now prefetches the shared Settings shell on desktop idle.
   // Install cold-chunk holds before navigation so prefetch cannot warm it.
@@ -248,6 +251,12 @@ for (const kind of ['bots', 'channels'] as const) test(`B9: actual archived ${ki
   await page.keyboard.press('Escape'); await expect.poll(() => names(page)).toEqual(['settings']);
 });
 
+test('R22-DRAFT-OWNER: a fixture send reaches the owner send route', async ({ page }) => {
+  const sendId = await page.evaluate(() => window.pullback.beginSend().catch(() => null));
+  expect(sendId).toEqual(expect.any(String));
+  await expect.poll(() => fixture.status).toBe('running');
+});
+
 async function startSend(page: Page) {
   const sendId = await page.evaluate(() => window.pullback.beginSend());
   await expect.poll(() => fixture.status).toBe('running');
@@ -337,6 +346,7 @@ test('BF-23 / H1 / D2: full App app-to-bot-to-app Settings remount retains the o
     await returnTarget.evaluate(node => { node.setAttribute('data-focus-count', '0'); if (!node.hasAttribute('data-focus-watch')) { node.setAttribute('data-focus-watch', ''); node.addEventListener('focus', () => node.setAttribute('data-focus-count', String(Number(node.getAttribute('data-focus-count')) + 1))); } });
     await dispatch(page, { type: 'toggleSettings', open: true, botId: BOT });
     await expect.poll(() => names(page)).toEqual(['bot-settings']);
+    await expect(page.getByRole('dialog', { name: 'Bot settings: Pullback bot' }).getByText('No pending approvals', { exact: true })).toBeVisible();
     await expect.poll(async () => (await layers(page))[0].focused).toBe(true);
     await expect(returnTarget, temperature).toHaveAttribute('data-focus-count', '0');
     await dispatch(page, { type: 'toggleAppSettings', open: true });
@@ -569,30 +579,44 @@ for (const name of ['export', 'shortcuts', 'close-project', 'end-project', 'bund
   }
 }
 
-// Where the last Escape leaves focus. PULLBACK-LAYERS-1018.md rule 5 returns focus to the opener, and says nothing about a page whose
-// dismissal lands on the chat view. All chats and Routines close onto the open chat (closeAllChats, closeCalendar), and that view's
-// composer takes focus when it mounts (Composer.tsx, "focus the draft when a thread opens", 2cd0f35a1), after the layer's release. Team
-// map and Skill recorder close onto Today, which has no autofocus, so the opener keeps it.
-// Touch devices deliberately skip composer autofocus to avoid opening the keyboard.
+// On phones the drawer closes when a page opens, so focus returns to the
+// destination header's bot-list button. On desktop returning to chat can focus the composer.
 type FocusAfter = 'opener' | 'composer';
-const appOwners: Array<{ name: string; file: string; action: Action; kind: 'page' | 'window'; focusAfter: FocusAfter }> = [
-  { name: 'page-all-chats', file: 'AllChatsPage.tsx', action: { type: 'showAllChats' }, kind: 'page', focusAfter: 'composer' },
-  { name: 'page-team-map', file: 'TeamMapPage.tsx', action: { type: 'showTeamMap' }, kind: 'page', focusAfter: 'opener' },
-  { name: 'page-routines', file: 'RoutinesPage.tsx', action: { type: 'showRoutines' }, kind: 'page', focusAfter: 'composer' },
-  { name: 'page-skill-recorder', file: 'SkillRecorderPage.tsx', action: { type: 'showSkillRecorder' }, kind: 'page', focusAfter: 'opener' },
+async function openPhonePage(page: Page, entry: string) {
+  await settingsReturnTarget(page).tap();
+  const drawer = page.getByRole('complementary', { name: 'Bots and navigation', exact: true });
+  if (entry === 'Chats' || entry === 'Routines') {
+    await drawer.getByRole('button', { name: entry, exact: true }).tap();
+  } else {
+    await drawer.locator('[data-sidebar-you-trigger]').tap();
+    await drawer.getByRole('menuitem', { name: entry, exact: true }).tap();
+  }
+  await expect(page.locator('[data-phone-drawer-open]')).toHaveCount(0);
+}
+async function expectPhoneFocusReturn(page: Page) {
+  const button = settingsReturnTarget(page);
+  await expect(button).toBeVisible();
+  expect(await button.evaluate(node => node === document.activeElement), 'focus returned to the visible bot-list button').toBe(true);
+}
+const appOwners: Array<{ name: string; file: string; action: Action; kind: 'page' | 'window'; focusAfter: FocusAfter; phoneEntry?: string }> = [
+  { name: 'page-all-chats', file: 'AllChatsPage.tsx', action: { type: 'showAllChats' }, kind: 'page', focusAfter: 'composer', phoneEntry: 'Chats' },
+  { name: 'page-team-map', file: 'TeamMapPage.tsx', action: { type: 'showTeamMap' }, kind: 'page', focusAfter: 'opener', phoneEntry: 'Team map' },
+  { name: 'page-routines', file: 'RoutinesPage.tsx', action: { type: 'showRoutines' }, kind: 'page', focusAfter: 'composer', phoneEntry: 'Routines' },
+  { name: 'page-skill-recorder', file: 'SkillRecorderPage.tsx', action: { type: 'showSkillRecorder', via: 'entry' }, kind: 'page', focusAfter: 'opener', phoneEntry: 'Teach a skill' },
   { name: 'computer', file: 'ComputerPanel.tsx', action: { type: 'toggleComputer', open: true }, kind: 'window', focusAfter: 'opener' },
   { name: 'inspector', file: 'InspectorPanel.tsx', action: { type: 'toggleInspector', open: true }, kind: 'window', focusAfter: 'opener' },
 ];
 for (const row of appOwners) test(`R22-OWNERS: actual App ${row.name} cover activation, focus, upper owner and dismissal`, async ({ page }) => {
   await dispatch(page, { type: 'select', id: BOT });
-  // A page replaces the chat header (including its phone drawer button). Help
-  // stays mounted outside that slot, so it is a usable opener after dismissal.
   const touch = await page.evaluate(() => matchMedia('(pointer: coarse)').matches);
-  const opener = touch && row.kind === 'page' ? page.locator('[data-help-launcher]') : settingsReturnTarget(page);
+  const phoneEntry = await phoneLayout(page) ? row.phoneEntry : undefined;
+  const opener = settingsReturnTarget(page);
   await opener.focus(); await expect(opener).toBeFocused();
   const release = await hold(page, row.file);
   try {
-    await dispatch(page, row.action); await expect.poll(() => names(page)).toEqual([row.name]);
+    if (phoneEntry) await openPhonePage(page, phoneEntry);
+    else await dispatch(page, row.action);
+    await expect.poll(() => names(page)).toEqual([row.name]);
     const before = (await layers(page))[0]; expect(before.kind).toBe(row.kind);
     await expect(page.locator('[data-lazy-overlay]').getByRole('button', { name: 'Close', exact: true })).toBeFocused();
     await palette(page); await paint(page, 'palette');
@@ -600,12 +624,16 @@ for (const row of appOwners) test(`R22-OWNERS: actual App ${row.name} cover acti
     expect((await layers(page))[0].id).toBe(before.id); await expect(page.locator('[data-lazy-overlay]').getByRole('button', { name: 'Close', exact: true })).toBeFocused();
     await page.keyboard.press('Escape'); await expect.poll(() => names(page)).toEqual([]);
     const composer = page.locator('textarea[aria-label^="Message "]');
-    if (row.focusAfter === 'composer' && !touch) await expect(composer).toBeFocused();
+    if (phoneEntry) {
+      await expectPhoneFocusReturn(page);
+      if (row.focusAfter === 'composer') await expect(composer).not.toBeFocused();
+    } else if (row.focusAfter === 'composer' && !touch) await expect(composer).toBeFocused();
     else {
       await expect(opener).toBeFocused();
       if (row.focusAfter === 'composer') await expect(composer).not.toBeFocused();
     }
     await release(); await expect(page.locator('[data-layer-surface]')).toHaveCount(0);
+
   } finally { await release(); }
 });
 
@@ -627,6 +655,19 @@ test('R24 phone geometry: actual template sheet tracks visual viewport and recei
   }
   await page.keyboard.press('Escape'); await expect(sheet).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'New or share', exact: true })).toBeFocused();
+});
+
+test.describe('phone Chats dismissal', () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+  test('R22-OWNERS: the Chats Close button returns focus to the phone header', async ({ page }) => {
+    await dispatch(page, { type: 'select', id: BOT });
+    await openPhonePage(page, 'Chats');
+    const allChats = page.getByRole('main', { name: /^All chats\b/ });
+    await allChats.getByRole('button', { name: 'Close', exact: true }).tap();
+    await expect(page.getByRole('log', { name: 'Conversation with Pullback bot', exact: true })).toBeVisible();
+    await expectPhoneFocusReturn(page);
+    await expect(page.locator('textarea[aria-label^="Message "]')).not.toBeFocused();
+  });
 });
 
 test('R22-OWNERS: actual Plugins cold/warm activation, upper palette, and opener return', async ({ page }) => {
@@ -697,7 +738,7 @@ for (const group of [false, true]) test(`R22-OWNERS: actual ${group ? 'group' : 
 for (const kind of ['browser', 'vm'] as const) test(`R22-OWNERS: actual App ${kind} workspace cover follows its dismissal callback`, async ({ page }) => {
   await dispatch(page, { type: 'select', id: BOT });
   const touch = await page.evaluate(() => matchMedia('(pointer: coarse)').matches);
-  const opener = touch ? page.locator('[data-help-launcher]') : settingsReturnTarget(page);
+  const opener = settingsReturnTarget(page);
   await opener.focus(); await expect(opener).toBeFocused();
   const release = await hold(page, kind === 'browser' ? 'BrowserWorkspace.tsx' : 'LocalVmWorkspace.tsx');
   const releaseComputer = await hold(page, 'ComputerPanel.tsx');
@@ -714,7 +755,7 @@ for (const kind of ['browser', 'vm'] as const) test(`R22-OWNERS: actual App ${ki
       await expect(page.locator('[data-lazy-overlay]').getByRole('button', { name: 'Close', exact: true })).toBeFocused();
       await page.keyboard.press('Escape');
     } else if (touch) {
-      await expect(opener).toBeFocused();
+      await expectPhoneFocusReturn(page);
       await expect(page.locator('textarea[aria-label^="Message "]')).not.toBeFocused();
     } else await expect(page.locator('textarea[aria-label^="Message "]')).toBeFocused(); // desktop VM dismissal returns to the composer's autofocus
     await expect.poll(() => names(page)).toEqual([]);

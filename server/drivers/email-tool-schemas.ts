@@ -60,7 +60,7 @@ export const EMAIL_TOOLS = [
       text: { type: "string", minLength: 1, maxLength: 100000 },
       cc: { type: "array", maxItems: 10, items: ADDRESS },
       attachments: { type: "array", maxItems: 10, items: { type: "string", maxLength: 2048 }, description: "Workspace-relative file paths." },
-      reply_all: { type: "boolean", description: "Not available yet." },
+      reply_all: { type: "boolean", description: "Also answer everyone else on the email, as cc. It waits for the owner unless every one of them is approved." },
     } },
   },
   {

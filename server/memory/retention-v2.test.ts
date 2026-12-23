@@ -1,7 +1,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Owner: lane I (memory V2 retention, MEMORY-V2-DESIGN 4.10 and section 5 M5). Gate rows: G-BOUNDED (memory_jobs and the recall
-// journal bound over a real ready view; lane A owns the trim it holds; the revoke rows are printed, lane C's), RET-W parts 2 and 3.
+// Owner: lane I (memory V2 retention, MEMORY-V2-DESIGN 4.10 and section 5 M5). Gate rows: G-BOUNDED for memory_jobs, RET-W parts 2 and 3.
+// MAIN :25310 moved the former view-specific journal bound to the retirement and disk tests in retention-v2-journal-bound.test.ts.
 // RED on f6ae52c670: nothing ever deletes a terminal memory_jobs row (the retention module does not exist), so a simulated
 // day leaves every dead job in place for ever.
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -23,8 +23,7 @@ import { captureSource } from "./capture.ts";
 import { bringInToProject } from "./bring-in.ts";
 import { storeAnchorMessage } from "./testing/anchor-message.ts";
 import { captureTurn, FIXTURE_BOT, fixtureRoster, importNotebook, notebookLine, protectedDigest } from "./testing/memv2-retention-fixture.ts";
-import { viewRoster } from "./testing/memv2-psuite-kill.ts";
-import { prepareRecallContextSync, RECALL_FLUSH_ROWS } from "./recall-view.ts";
+import { RECALL_DERIVED_TABLES } from "./recall-view-schema.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
 // Each test starts 30 days after the last one: import previews are process state and expire 10 minutes after they are made.
@@ -61,11 +60,8 @@ it("G-BOUNDED (memory_jobs): a simulated day of notebook appends and turns leave
   // A second day of turns that stays younger than 7 days at the check.
   vi.setSystemTime(T0 + 7 * DAY); for (let n = 0; n < 20; n++) captureTurn(100_000 + n);
   const now = T0 + 8 * DAY + 1; vi.setSystemTime(now);
-  // (KILLSUITE R-bounded, FABLE d070b56610 H3) a real ready recall context over the day's journal, built by the real recall path after
-  // the day (no build in flight at the run: the 4,096 bound with no build allowance). Its watermark is the journal's newest row.
-  reconcileMemoryRoster(viewRoster); prepareRecallContextSync(FIXTURE_BOT, "thread-a", viewRoster);
-  // ten rows written after the view was prepared: above its watermark, not applied by it, so no trim may take them (Opus r10 H1: without
-  // them the watermark is the newest row and the "unapplied kept" check holds whatever the trim does with the watermark)
+  // MAIN :25310, bd84cb51eb: M3/M4 only retire their markers. The live journal rows no longer belong to a view.
+  reconcileMemoryRoster(fixtureRoster);
   database().exec("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10) INSERT INTO memory_recall_changes(kind,object_id,version) SELECT 'record','unapplied-'||i,1 FROM n");
   const db = database(), before = protectedDigest(db), jobsBefore = count("SELECT count(*) AS n FROM memory_jobs");
   // The oracle is per row and by construction, not the retention rule again: the fixture publishes no record, so after the run exactly
@@ -75,30 +71,23 @@ it("G-BOUNDED (memory_jobs): a simulated day of notebook appends and turns leave
   const keep = db.prepare(`SELECT ${jobKey} AS k FROM memory_jobs j WHERE source_id LIKE 'turn-source-1000%'
     OR source_revision=(SELECT revision FROM memory_sources s WHERE s.id=j.source_id) ORDER BY 1`).all().map(row => String(row.k));
   const deadBefore = jobsBefore - keep.length;
-  const journal = count("SELECT count(*) AS n FROM memory_recall_changes"), newest = count("SELECT max(sequence) AS n FROM memory_recall_changes");
-  const low = count(`SELECT min(v.watermark) AS n FROM memory_recall_views v JOIN memory_recall_epoch e ON e.id=1 WHERE v.state='ready' AND v.watermark>=e.projection_floor`);
-  const unapplied = () => db.prepare("SELECT sequence,object_id FROM memory_recall_changes WHERE sequence>? ORDER BY sequence").all(low).map(r => `${r.sequence}:${r.object_id}`);
+  const unapplied = () => db.prepare("SELECT sequence,object_id FROM memory_recall_changes WHERE object_id LIKE 'unapplied-%' ORDER BY sequence").all();
   const unappliedBefore = unapplied();
-  expect([journal > 2 * RECALL_FLUSH_ROWS, low > 0, unappliedBefore.length, newest > low], "the day's journal is long, a ready view stands over it, ten rows above it").toEqual([true, true, 10, true]);
+  expect(unappliedBefore).toHaveLength(10);
   const revoke = count("SELECT count(*) AS n FROM memory_revoke_jobs");
   expect(deadBefore).toBeGreaterThan(TURNS - 1); // every settled turn left its draft revision's cancelled job behind
   const slices = runToEnd(now);
   const jobsAfter = count("SELECT count(*) AS n FROM memory_jobs");
   const payloadBytes = count("SELECT coalesce(sum(octet_length(payload)),0) AS n FROM memory_source_versions WHERE source_id>='legacy:' AND source_id<'legacy;'");
-  const journalAfter = count("SELECT count(*) AS n FROM memory_recall_changes");
   console.log(`GATE-MEASURE G-BOUNDED memory_jobs before=${jobsBefore} after=${jobsAfter} dead ${deadBefore} -> ${jobsAfter - keep.length} bound=0 slices=${slices}`);
-  console.log(`GATE-MEASURE G-BOUNDED memory_recall_changes ${journal} -> ${journalAfter} bound=${RECALL_FLUSH_ROWS} (no build in flight) memory_revoke_jobs=${revoke} (lane C) notebook_payload_bytes=${payloadBytes} (stub off: named not bounded)`);
+  console.log(`GATE-MEASURE G-BOUNDED memory_revoke_jobs=${revoke} (lane C) notebook_payload_bytes=${payloadBytes} (stub off: named not bounded)`);
   expect(db.prepare(`SELECT ${jobKey} AS k FROM memory_jobs ORDER BY 1`).all().map(row => String(row.k))).toEqual(keep);
   expect(count("SELECT count(*) AS n FROM memory_jobs WHERE source_id LIKE 'turn-source-1000%'")).toBe(40);
   expect(protectedDigest(db)).toEqual(before);
   expect(readMarker(db, "M5")).toMatchObject({ done: true });
-  // The journal bound (KILLSUITE R-bounded): at most 4,096 rows with no build in flight, its newest row kept, and no row a ready view
-  // has not applied lost (every row above the lowest ready watermark is still there, gap-free up to the newest)
-  // (the ten unapplied rows exactly, then M5's own job-delete rows after them)
-  expect({ bounded: journalAfter <= RECALL_FLUSH_ROWS, newestKept: count("SELECT count(*) AS n FROM memory_recall_changes WHERE sequence=?", newest),
-    unappliedKept: unapplied().slice(0, unappliedBefore.length).join(" ") === unappliedBefore.join(" "),
-    floorAtOrBelowLow: count("SELECT projection_floor AS n FROM memory_recall_epoch WHERE id=1") <= low }, `journal ${journal} -> ${journalAfter}`)
-    .toEqual({ bounded: true, newestKept: 1, unappliedKept: true, floorAtOrBelowLow: true });
+  expect([readMarker(db, "M3")?.done, readMarker(db, "M4")?.done]).toEqual([true, true]);
+  expect(unapplied()).toEqual(unappliedBefore);
+  expect(RECALL_DERIVED_TABLES.map(table => count(`SELECT count(*) AS n FROM ${table}`))).toEqual(RECALL_DERIVED_TABLES.map(() => 0));
 }, 1_200_000);
 
 it("I5: a finished M5 run again changes 0 rows and opens no transaction", () => {

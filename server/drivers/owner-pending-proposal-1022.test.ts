@@ -172,7 +172,10 @@ it("USERBUG-SEALED-G6 scope guard: a consuming emission that is not the tool exc
  * driven under a check that never settles on the owner's turn. Rows 1-3 are the routes line H added (the phone tool's two calls, the skill switch): they answer a
  * bundled tool, so their reply is released; the proxy's heartbeat is not the tool exchange and keeps the refusal. */
 for (const [method, path, released] of [["POST", "/api/internal/phone/phone_call_place", true], ["POST", "/api/internal/phone/phone_call_result", true],
-  ["POST", "/api/internal/skills/switch", true], ["POST", "/api/internal/computer-activity", false]] as const) {
+  ["POST", "/api/internal/skills/switch", true], ["POST", "/api/internal/computer-activity", false],
+  // H127: routes added after the allowlist that answer a bundled tool; on base the owner's turn refused each reply while a check was pending
+  ["POST", "/api/internal/library/search", true], ["POST", "/api/internal/library-proposals", true], ["POST", "/api/internal/memory/forget", true],
+  ["POST", "/api/internal/list-teammate-cards", true], ["POST", "/api/internal/propose-card-triage", true], ["GET", "/api/internal/tool-switches", true]] as const) {
   it(`USERBUG-SEALED-G9 dispatch ${method} ${path}: ${released ? "a bundled tool's reply is released on the owner's turn" : "proxy control keeps the refusal"}`, async () => {
     const { consumingHttpWriter, ownerToolExchangeRoute, stageConsumingResponse } = await import("../consuming-turn-response.ts");
     const { consumingResponseRecorder } = await import("../testing/consuming-fixture.ts");
@@ -265,8 +268,7 @@ it("USERBUG-SEALED-G8 scope guard: only a route that answers a bundled tool take
   const { ownerToolExchangeRoute = () => false } = await import("../consuming-turn-response.ts") as { ownerToolExchangeRoute?: (method: string, path: string) => boolean };
   // proxy control or publication, never a tool's answer (SITES.md): GROK-HOLD Q-G3 on whether any of them should take the rule
   const control = ["POST /api/internal/computer-activity", "GET /api/internal/computer-control", "POST /api/internal/computer-control",
-    "DELETE /api/internal/computer-control", "GET /api/internal/headless-browser", "POST /api/internal/headless-browser",
-    "DELETE /api/internal/headless-browser", "POST /api/internal/tool-result", "POST /api/internal/mcp-catalog/00000000-0000-4000-8000-000000000000",
+    "DELETE /api/internal/computer-control", "POST /api/internal/tool-result", "POST /api/internal/mcp-catalog/00000000-0000-4000-8000-000000000000",
     "POST /api/internal/mcp-remote/fixture/wipe-metadata", "POST /api/internal/box/v1/boxes/box/resume", "GET /api/internal/box/v1/boxes/box"];
   const routes = [...INTERNAL_HTTP_ROUTES.map(route => `${route.method} ${route.path}`),
     ...PROJECT_ROUTE_NAMES.map(name => `POST /api/internal/project/${name}`), ...EMAIL_ROUTE_NAMES.map(name => `POST /api/internal/email/${name}`),

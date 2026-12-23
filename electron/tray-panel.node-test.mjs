@@ -108,3 +108,47 @@ for (const platform of ["win32", "darwin", "linux"]) {
     f.panel.destroy();
   });
 }
+// Notify v2 item 4 (MAIN-RULING r196): the page reports its content height over the gated fit-height channel; main fits the
+// window to it (120..560, never past the work area) and keeps the anchored edge (below the menu bar, above a bottom taskbar).
+for (const [platform, kind] of [["win32", "flyout"], ["darwin", "popover"], ["linux", "popup"]]) {
+  test(`${platform}: the ${kind} window fits its content height through the gated channel`, async () => {
+    const f = fixture(platform), handlers = new Map();
+    const host = createAttentionWindowHost({ actions: { invalidateSurface() {} }, surfaceFor: () => "flyout", readItems: async () => ({}),
+      openTarget: () => {}, panelFit: (windowId, height) => f.panel.fit(windowId, height) });
+    f.gate.install({ handle: (channel, fn) => handlers.set(channel, fn) }, host);
+    await f.panel.show(); const w = f.windows[0];
+    const event = { sender: { id: w.webContents.id }, senderFrame: { url: w.url, parent: null } };
+    const fitTo = height => handlers.get("attention-window:fit-height")?.(event, height) ?? { ok: false, reason: "no channel" };
+    const before = w.bounds; assert.equal(before.height, 560);
+    assert.deepEqual(await fitTo(300), { ok: true });
+    assert.equal(w.bounds.height, 300); assert.equal(w.bounds.width, before.width); assert.equal(w.bounds.x, before.x);
+    // Anchored edge: the win32 tray sits at the bottom (y 590): the flyout grows up from it; Linux keeps the work area's top.
+    if (platform === "linux") assert.equal(w.bounds.y, f.area.y);
+    else assert.equal(w.bounds.y + w.bounds.height, before.y + before.height);
+    await fitTo(9000); assert.equal(w.bounds.height, 560);
+    await fitTo(40); assert.equal(w.bounds.height, 120);
+    assert.deepEqual(await fitTo(Number.NaN), { ok: false, reason: "refused" });
+    // A hide and cached re-show keeps the fitted height; a new window starts at 560 until its page reports.
+    await fitTo(300); f.panel.hide(); await f.panel.show(); assert.equal(w.bounds.height, 300);
+    f.panel.destroy(); await f.panel.show(); assert.equal(f.windows[1].bounds.height, 560);
+    // Another window's id never resizes this one, and only the tray panel kinds hold the channel.
+    assert.equal(f.panel.fit(w.webContents.id, 200), false); assert.equal(f.windows[1].bounds.height, 560);
+    f.gate.register(99, "bubble");
+    assert.equal(f.gate.authorize({ sender: { id: 99 }, senderFrame: { url: "file:///fixture/bubble.html", parent: null } }, "attention-window:fit-height").reason, "channel");
+    f.panel.destroy();
+  });
+}
+test("a tray panel read that fails is a problem with only the app Open; other kinds still refuse", async () => {
+  const opened = [];
+  const host = createAttentionWindowHost({ actions: { invalidateSurface() {} }, surfaceFor: () => "flyout",
+    readItems: async () => { throw new Error("engine restarting"); }, openTarget: target => { opened.push(target); } });
+  for (const kind of ["popover", "flyout", "popup"]) {
+    const info = { windowId: 7, kind }, data = await host.items(info).catch(error => ({ ok: false, thrown: error.message }));
+    assert.equal(data.ok, true); assert.equal(data.problem, true);
+    assert.deepEqual([data.items, data.running, data.receipts, data.chief, data.needsYou], [[], [], [], null, undefined]);
+    assert.deepEqual(await host.open(info, data.openToken), { ok: true });
+    host.invalidateWindow(7);
+  }
+  assert.deepEqual(opened, [{ kind: "app" }, { kind: "app" }, { kind: "app" }]);
+  await assert.rejects(host.items({ windowId: 8, kind: "pill" }), /engine restarting/);
+});

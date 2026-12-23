@@ -16,7 +16,6 @@ async function pending() {
   const waiting = new Promise<void>(resolve => { entered = resolve; });
   const held = new Promise<void>(resolve => { release = resolve; });
   const wait = vi.spyOn(relay, "relayHoldReleased").mockImplementation(() => { entered(); return held; });
-  const available = vi.spyOn(relay, "assertRelayAvailable").mockImplementation(() => { throw new Error("MOUNT_RELAY_STOP_UNCONFIRMED"); });
   const spawn = vi.spyOn(procs, "spawnCli");
   const cli = fileURLToPath(new URL("../../testing/fake-acp-cli.ts", import.meta.url));
   const driver = createAcpDriver({ driverKind: "quarantine-fixture", fluxReach: () => "elsewhere", displayName: "Fixture", defaultCli: cli,
@@ -29,7 +28,7 @@ async function pending() {
   const sent = instance.adapter.sendTurn(input());
   void sent.catch(() => {});
   await waiting;
-  return { sent, wait, available, spawn, records, input };
+  return { sent, wait, spawn, records, input };
 }
 for (const action of ["interrupt", "reset", "stopAll", "dispose"] as const) {
   it(`Stop during relay quarantine settles promptly: ${action}`, async () => {
@@ -43,25 +42,23 @@ for (const action of ["interrupt", "reset", "stopAll", "dispose"] as const) {
       new Promise<null>(resolve => setTimeout(() => resolve(null), 500))]);
     expect(outcome).not.toBeNull();
     expect(f.spawn).not.toHaveBeenCalled();
-    expect(f.available).not.toHaveBeenCalled();
     if (action !== "dispose") {
       expect(f.records.events.map(e => e.type)).toEqual(["turn.started", "turn.completed"]);
       expect(f.records.events.at(-1)).toMatchObject({ stopReason: "cancelled" });
+      // q1024-relayquar (MAIN: a held mount never blocks a turn): the next send is no longer refused by the hold; it runs.
       f.wait.mockReturnValue(null);
-      await expect(instance!.adapter.sendTurn(f.input())).rejects.toThrow("MOUNT_RELAY_STOP_UNCONFIRMED");
+      await expect(instance!.adapter.sendTurn(f.input())).resolves.toMatchObject({ turnId: expect.any(String) });
     }
   });
 }
-it("the next mounted send stays pending until teardown is confirmed, then checks quarantine", async () => {
+it("the next mounted send stays pending until teardown is confirmed, then runs (q1024-relayquar: never refused)", async () => {
   const f = await pending();
   let settled = false;
   void f.sent.then(() => { settled = true; }, () => { settled = true; });
   await new Promise(resolve => setTimeout(resolve, 30));
   expect(settled).toBe(false);
-  expect(f.available).not.toHaveBeenCalled();
   expect(f.spawn).not.toHaveBeenCalled();
   release!();
-  await expect(f.sent).rejects.toThrow("MOUNT_RELAY_STOP_UNCONFIRMED");
-  expect(f.available).toHaveBeenCalledOnce();
-  expect(f.spawn).not.toHaveBeenCalled();
+  await expect(f.sent).resolves.toMatchObject({ turnId: expect.any(String) });
+  expect(f.spawn).toHaveBeenCalled();
 });
