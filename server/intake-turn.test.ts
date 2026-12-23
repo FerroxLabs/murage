@@ -59,11 +59,11 @@ describe("intake chip order", () => {
 
   it("orders narrow-pick chips as choices[0] then choices[1]", () => {
     const a = candidate("coin", "Numbers");
-    const b = candidate("chart", "Smart Trader");
+    const b = candidate("chart", "Market Fixture");
     expect(
       intakeNarrowPickChips(a, b),
       "The narrow-pick chips must be in the same order as IntakeCardData.choices. The renderer answers with the chip's index, so a mismatch hands the person the profile they did not point at.",
-    ).toEqual(["Numbers", "Smart Trader"]);
+    ).toEqual(["Numbers", "Market Fixture"]);
   });
 
   it("reads a pressed chip back by position, off the card's own options", () => {

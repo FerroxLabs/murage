@@ -1893,14 +1893,6 @@
     {
       "tag": "P2",
       "file": "server/drivers/claude.ts",
-      "line": 3779,
-      "source": "          type: \"request.opened\",",
-      "hash": "7bb16e80148ead3976a88cc2888bbd7c06d419f6faf23db446a272fb504be24f",
-      "disposition": "S1 ACP ask evidence; S5 migrates remaining native emitters/consumers; question-only emitters carry no permission identity."
-    },
-    {
-      "tag": "P2",
-      "file": "server/drivers/claude.ts",
       "line": 3850,
       "source": "        type: \"request.opened\",",
       "hash": "b7a1188adb22c23c9e35f45dd3a29ac49529badc69db43e1f8f44776074c79e7",
@@ -2165,14 +2157,6 @@
     {
       "tag": "P4",
       "file": "server/drivers/pi.ts",
-      "line": 710,
-      "source": "    return { tool: name, summary: phoneAskLine(name, input) ?? `${mcpTool.slice(0, 300)}${note}`, ...(boundedToolInput(input) ? { toolInput: boundedToolInput(input) } : {}), toolCall: { name, ",
-      "hash": "8dc734f2c4da10a8c9c98b345292e130dfc63a08a91785e77061723f7609a770",
-      "disposition": "S1 ACP ask evidence; S5 migrates remaining native emitters/consumers; question-only emitters carry no permission identity."
-    },
-    {
-      "tag": "P4",
-      "file": "server/drivers/pi.ts",
       "line": 1307,
       "source": "              toolIdentity: { name: evt.toolName },",
       "hash": "0facae0544ade41fe2d6845033727958925750ec2c52a8998d756e0015fea1ee",
@@ -2288,14 +2272,6 @@
       "line": 354,
       "source": "  const resolved = resolveCall(call);",
       "hash": "eaf7fbe1d84a1c3fe11ba2cba3ac68edf2700af54e2d150ce18c04be07181a76",
-      "disposition": "S5 policy migration: parsed identity and executable payload; unrelated call lifecycle methods retain their existing role."
-    },
-    {
-      "tag": "P6",
-      "file": "server/stop-line.ts",
-      "line": 1884,
-      "source": "  if (!requiredFields(ask.engine, resolveCall(ask), ask).ok) return { kind: \"delete\", what: \"Murage could not read this call whole, so it is waiting for you.\" };",
-      "hash": "b04e81a229ca6f119aafb48e3d4eb1028f04a224ea7410913baf2ab7caa2b921",
       "disposition": "S5 policy migration: parsed identity and executable payload; unrelated call lifecycle methods retain their existing role."
     },
     {
@@ -2853,14 +2829,6 @@
     {
       "tag": "P10",
       "file": "server/drivers/phone-tool-schemas.ts",
-      "line": 87,
-      "source": "    if (stamp.name === \"use_tool\" && typeof raw?.tool_name === \"string\") return phoneAskLine(raw.tool_name, innerInput(raw));",
-      "hash": "263e8f64af3efb8f38773aed3dcb9c9cf2d8fb2a056e01196859504d7f076e6d",
-      "disposition": "Allowlist: display, transcript extraction, schema or redaction; does not prove approval identity."
-    },
-    {
-      "tag": "P10",
-      "file": "server/drivers/phone-tool-schemas.ts",
       "line": 92,
       "source": "  const inner = raw?.tool_name ?? raw?.toolName;",
       "hash": "04383c3afdff2d55b1833e71759124f6f142c69f6e1a4bccb12adef369ce47b7",
@@ -3117,38 +3085,6 @@
     {
       "tag": "P10",
       "file": "server/drivers/codex-hook.ts",
-      "line": 981,
-      "source": "    toolCall: { name, ...(delivery.tool_input === undefined ? {} : { input: delivery.tool_input }) },",
-      "hash": "e2487834bf38e508e9f13423f179a3861da770e3c4018379a88871693a073c92",
-      "disposition": "S5 migration: native engine envelope or policy routing; route identity through the shared constructor; arguments remain payload."
-    },
-    {
-      "tag": "P10",
-      "file": "server/drivers/codex-hook.ts",
-      "line": 982,
-      "source": "    ...(delivery.tool_input === undefined ? { toolInputMissing: \"tool_input\" } : {}) };",
-      "hash": "367a80d3a6f5ea1695d73e1e9af65d3897fd3df6bb6f6238b4dd3bc86ae4f3cd",
-      "disposition": "S5 migration: native engine envelope or policy routing; route identity through the shared constructor; arguments remain payload."
-    },
-    {
-      "tag": "P10",
-      "file": "server/drivers/codex-hook.ts",
-      "line": 995,
-      "source": "    const patch = typeof delivery.tool_input === \"string\" ? delivery.tool_input : str(input?.input) ?? str(input?.patch) ?? str(input?.command);",
-      "hash": "59e8354dfe91f66e86a7889d2fb471eb53c7a92ca0ffdfa04c9fc86476c8a858",
-      "disposition": "S5 migration: native engine envelope or policy routing; route identity through the shared constructor; arguments remain payload."
-    },
-    {
-      "tag": "P10",
-      "file": "server/drivers/codex-hook.ts",
-      "line": 1017,
-      "source": "    const ask = (asName = name): HookRoute => ({ route: \"ask\", tool: tool || name, summary: phoneAskLine(name, input) ?? (tool || name), toolCall: { name: asName, ...(delivery.tool_i",
-      "hash": "09e0ae8b077877e26d4d41ef27b0643bdc074fae8baf68b8744fe6210ec825d4",
-      "disposition": "S5 migration: native engine envelope or policy routing; route identity through the shared constructor; arguments remain payload."
-    },
-    {
-      "tag": "P10",
-      "file": "server/drivers/codex-hook.ts",
       "line": 1018,
       "source": "      ...(delivery.tool_input === undefined ? { toolInputMissing: \"tool_input\" } : {}) });",
       "hash": "c1afd13b1859a9bf1cb328c3fe20e645168650e1de1a16cb36c10f42a415d95f",
@@ -3236,22 +3172,6 @@
     },
     {
       "tag": "P10",
-      "file": "server/permission-proxy.ts",
-      "line": 157,
-      "source": "          : { t: \"ask\", id: askId, tool: args.tool_name, input: args.input };",
-      "hash": "cb0d34f44dfb15392bd6cc2052917ddd98313dee7d1ce94a4b71830fa5099406",
-      "disposition": "S5 migration: native engine envelope or policy routing; route identity through the shared constructor; arguments remain payload."
-    },
-    {
-      "tag": "P10",
-      "file": "server/message-db.ts",
-      "line": 1163,
-      "source": "      const before = searchableText({ kind: prior.kind, text: prior.text, tool: { name: prior.tool_name } });",
-      "hash": "800fc4886327fab9d79c28bcc96ced2d5b1b34010dbd04646270fff62dba7276",
-      "disposition": "Allowlist: display, transcript extraction, schema or redaction; does not prove approval identity."
-    },
-    {
-      "tag": "P10",
       "file": "server/message-db.ts",
       "line": 1796,
       "source": "    const haystack = row.kind === \"activity\" ? (row.tool_name ?? \"\") : (row.text ?? \"\");",
@@ -3320,30 +3240,6 @@
       "line": 963,
       "source": "  const inner = executable?safe(() => commandArgument(call?.toolCall?.input)):undefined;",
       "hash": "9ef38b20ccfded0cba24b04e148472aee32a2fe2e766fd884b78a8f27e7692ce",
-      "disposition": "S5 policy migration: parsed identity and executable payload; unrelated call lifecycle methods retain their existing role."
-    },
-    {
-      "tag": "P11",
-      "file": "server/auto-approve.ts",
-      "line": 1126,
-      "source": "      const innerCommand = commandArgument(resolvedCall.kind === \"engine\" || resolvedCall.kind === \"mcp\" ? resolvedCall.input : context?.call?.toolCall?.input);",
-      "hash": "edcc45786e3f0fa209fdb1dcd22ecb02e1f35ba938f118c5abae0368a713598d",
-      "disposition": "S5 policy migration: parsed identity and executable payload; unrelated call lifecycle methods retain their existing role."
-    },
-    {
-      "tag": "P11",
-      "file": "server/auto-approve.ts",
-      "line": 1189,
-      "source": "      const innerCommand = commandArgument(resolvedCall.kind === \"engine\" || resolvedCall.kind === \"mcp\" ? resolvedCall.input : context?.call?.toolCall?.input);",
-      "hash": "edcc45786e3f0fa209fdb1dcd22ecb02e1f35ba938f118c5abae0368a713598d",
-      "disposition": "S5 policy migration: parsed identity and executable payload; unrelated call lifecycle methods retain their existing role."
-    },
-    {
-      "tag": "P11",
-      "file": "server/auto-approve.ts",
-      "line": 1378,
-      "source": "  const inner = commandArgument(resolved.kind === \"engine\" || resolved.kind === \"mcp\" ? resolved.input : context?.call?.toolCall?.input);",
-      "hash": "912c22fc898a9b5aed87ed7eba823c09eb6b1677841ee8044cd6b3df78dad2de",
       "disposition": "S5 policy migration: parsed identity and executable payload; unrelated call lifecycle methods retain their existing role."
     },
     {
@@ -3492,26 +3388,10 @@
     },
     {
       "tag": "P15",
-      "file": "server/drivers/acp/custom-model-catalog.ts",
-      "line": 208,
-      "source": "            : await request(\"session/set_model\", { sessionId, modelId: model.id });",
-      "hash": "0d3d36debe98e5556b391f66970606f08e10464941f24603918bcddeb8704a87",
-      "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
-    },
-    {
-      "tag": "P15",
       "file": "server/drivers/acp/session-model-controls.ts",
       "line": 8,
       "source": "  /** Accept ACP's legacy models state and session/set_model when no model config option exists. */",
       "hash": "0c268fb54c5be6fa7c493f83becde232170e3693d22f835d217bf3160ceeea84",
-      "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
-    },
-    {
-      "tag": "P15",
-      "file": "server/drivers/acp/session-model-controls.ts",
-      "line": 100,
-      "source": "      await request(\"session/set_model\", { sessionId, modelId: wanted }, timeoutMs, (response) => {",
-      "hash": "7363eb3a75475d3edd391968436e1f64735e241b3b7caedba2fccc19ea8c68c1",
       "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
     },
     {
@@ -3605,25 +3485,9 @@
     {
       "tag": "P15",
       "file": "server/drivers/acp/core.ts",
-      "line": 4106,
-      "source": "                    await request(\"session/set_mode\", { sessionId: id, modeId: mode.readOnly }, SESSION_CONFIG_TIMEOUT);",
-      "hash": "56d93b3d8d5edd3f7f947ea5e20a4972d232abc165f0f32a64e0c929c46927fc",
-      "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
-    },
-    {
-      "tag": "P15",
-      "file": "server/drivers/acp/core.ts",
       "line": 4108,
       "source": "                  } else if (appliedPosture === true || askStopModeSessions.has(id) || postureModes?.currentModeId === mode.readOnly) {",
       "hash": "e90258b13ce8d4ef1d47f6383b423df20ff356caced1018f1b3e58732cfc52a4",
-      "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
-    },
-    {
-      "tag": "P15",
-      "file": "server/drivers/acp/core.ts",
-      "line": 4109,
-      "source": "                    await request(\"session/set_mode\", { sessionId: id, modeId: mode.normal }, SESSION_CONFIG_TIMEOUT);",
-      "hash": "d2a29a7ea70e4a698567c3fcd9a9586452b4f0b02b99dfcc672831fd50d80fd9",
       "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
     },
     {
@@ -3640,14 +3504,6 @@
       "line": 4117,
       "source": "                if (mode) recordPostureAck(DRIVER_KIND, instanceId, threadId, turnId, appliedPermission, 'session/set_mode');",
       "hash": "7c7537c35179fffd12094295ba0744494ecac8807912f8fcc2f1657ac9416e68",
-      "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
-    },
-    {
-      "tag": "P15",
-      "file": "server/drivers/acp/core.ts",
-      "line": 6554,
-      "source": "                  recordModelPin: (fields) => lifecycle.record(\"model_pin\", { method: \"session/set_model\", ...fields }),",
-      "hash": "667378433a46aa3fc9b4a5e796dfed3f19583460c9da743e4c050fd4d5e51535",
       "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
     },
     {
@@ -3867,14 +3723,6 @@
       "disposition": "S1 ACP ask evidence; S5 migrates remaining native emitters/consumers; question-only emitters carry no permission identity."
     },
     {
-      "tag": "P16",
-      "file": "server/permission-proxy.ts",
-      "line": 157,
-      "source": "          : { t: \"ask\", id: askId, tool: args.tool_name, input: args.input };",
-      "hash": "3301c568f4bfc478e3b62f6b3a0bf8fc4d7ef89b353900ba1d1c72b4d532bd54",
-      "disposition": "S1 ACP ask evidence; S5 migrates remaining native emitters/consumers; question-only emitters carry no permission identity."
-    },
-    {
       "tag": "P6",
       "file": "server/auto-approve.ts",
       "line": 1110,
@@ -3957,9 +3805,9 @@
     {
       "tag": "P10",
       "file": "server/drivers/stop-gate.rules.config.ts",
-      "line": 425,
-      "source": "    { key: \"claude>create>dispatchTurn>handleLine\", kind: \"close\", reason: \"live-turn stdout line handler\", detached: [[1, \"session.childBaseline = childPid ? descendantBa",
-      "hash": "7648383d6d5aebff8116fc1a6c212efdfd46608f3a645f86091ec79a656758a0",
+      "line": 455,
+      "source": "    { key: \"claude>create>dispatchTurn>handleLine\", kind: \"close\", reason: \"live-turn stdout line handler\", chains: [[1, \"descendantBaseline(childPid, initAt).catch(() => ",
+      "hash": "027ea1c625677b7b1ae0b8cdfa124a8ccf12b4b896d921c1b83208f03863c9b1",
       "disposition": "S6: structural wrapper metadata for the stdout handler; the quoted tool field is not an execution identity read."
     },
     {
@@ -3977,6 +3825,342 @@
       "source": "export function noLimitsWipe(text: string, options: WipeContext & { unread?: boolean; unseen?: UnseenOptions; scriptDepth?: number; writtenScripts?: ReadonlySet<string> } = {}) {",
       "hash": "d758468676208b5dd4f6eff21ef65c84ae9d4bad564f8335b21defef8ecac094",
       "disposition": "S4: the shared parsed-effect wipe entry point, with bounded unseen-target options; callers retain their owner context."
+    },
+    {
+      "tag": "P6",
+      "file": "server/auto-approve.ts",
+      "line": 1102,
+      "source": "  if (call && (resolveCall(call).kind === \"unproven\" || !(call.toolKind === \"execute\" || isCommandTool(call.toolCall?.name ?? \"\")))) return false;",
+      "hash": "e0be84cba537ae960f36133bab05c92abe44eebf87b48177b9b0f3cf88199968",
+      "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): Full-access \"unreadable runs\" lift refuses when resolveCall is unproven or the tool isn't a proven command tool. Only narrows (returns false, so the card stays). The lift also needs fullAccessCovers(bot, fullAccessOriginOf(context)) and a stored origin (auto-approve.ts:1104-1105)"
+    },
+    {
+      "tag": "P7",
+      "file": "server/auto-approve.ts",
+      "line": 1062,
+      "source": "   if(typeof code==='string'){const found=noLimitsWipe(code,{...wipeContext,lang:/node|javascript/i.test(tool)?'js':'py'});if(found)return {approve:null,source:'always-ask',rule:found.rule,",
+      "hash": "d8378b5f15ea631d934c831e32d9df07d61436e9648f9256c037341b3dca14c7",
+      "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): No limits wipe check on execute_code/python/node code/script. Adds an always-ask card only. Reached only after G-NL (auto-approve.ts:1243/1254, finalizeNoLimits 2649)"
+    },
+    {
+      "tag": "P7",
+      "file": "server/auto-approve.ts",
+      "line": 1073,
+      "source": "    const wipe = noLimitsWipe(text, wipeContext);",
+      "hash": "6221719f61ca51529f5b44f579dc110fd0287c5f23288ad7784bf0e7d0b8987a",
+      "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): No limits wipe check over command/inner/argv/summary texts. Card-only. G-NL at auto-approve.ts:1243"
+    },
+    {
+      "tag": "P11",
+      "file": "server/auto-approve.ts",
+      "line": 1374,
+      "source": "    const innerCommand = commandArgument(resolvedCall.kind === \"engine\" || resolvedCall.kind === \"mcp\" ? resolvedCall.input : context?.call?.toolCall?.input);",
+      "hash": "a21de3daf998ecd50bcb24c2348b99c28884cefb468b8af58962c936075e392e",
+      "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): reads the inner command of a wrapper/MCP call for the always-ask reader. Can only replace a null/unseen/unreadable hit with an inner hit (catastrophe = inner), never clear one"
+    },
+    {
+      "tag": "P7",
+      "file": "server/decision/action.ts",
+      "line": 107,
+      "source": "  const wipe=noLimitsWipe(text,{...wipeContext,lang})??(withArgs===undefined?null:noLimitsWipe(withArgs,{...wipeContext,lang}))??(argv===undefined?null:noLimitsWipe(argv,{...wipeContext,l",
+      "hash": "96782c53862433c6178567eda192c20520617da0b5e925058b3ff41961a8cec2",
+      "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): owner No limits evidence: wipe check on text, command+args, quoted argv. Only pushes deletes (wipe card). describeOwnerNoLimits is used after ownerEligible (implementation.ts:1596)"
+    },
+    {
+      "tag": "P7",
+      "file": "server/decision/action.ts",
+      "line": 130,
+      "source": "   const wipe=noLimitsWipe(shown,wipeContext);",
+      "hash": "fc8471aad6c6729d3621ed08c488b58b2aaf2089e47aba0544190bcae5843b07",
+      "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): wipe check over summary/input strings when there is no readable command. Card-only (deletes.push), same gate as #5"
+    },
+    {
+      "tag": "P7",
+      "file": "server/decision/implementation.ts",
+      "line": 258,
+      "source": "    :noLimitsWipe(operation.text,{...ctx,...(operation.kind==='code'?{lang:operation.lang}:{dialect:operation.dialect})});}",
+      "hash": "0ee8d179be77380c13a6d0e176a62c411cae42f98a7ee19874861c5b0a77832f",
+      "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): wipe check on the exact visible operation (code/exec). Only adds deletes to inspected (implementation.ts:260-262). Owner gate implementation.ts:1596"
+    },
+    {
+      "tag": "P10",
+      "file": "server/decision/implementation.ts",
+      "line": 1557,
+      "source": "  const rewritten=e.registration.snapshot?.event.toolInput&&e.releaseUpdatedInput?boundedToolInput(answer.updatedInput):undefined;",
+      "hash": "d68736da0c3756c9895ddde527befcd3273cde1a3eca563c596b852e39cd035b",
+      "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): subtitle of a renewed (superseded) card shows the release's rewritten input. A changed input is a new operation: it is re-extracted and re-inspected (implementation.ts:1510), the old card is superseded and a new actionHash/requestId epoch is minted (1542-1546, 1559). Display-only line. Minor: if a later renewal's answer has no updatedInput, the subtitle falls back to the original view while :655 still delivers releaseUpdatedInput. That is owner-facing display drift, not a borrow"
+    },
+    {
+      "tag": "P15",
+      "file": "server/drivers/acp/command-code.ts",
+      "line": 116,
+      "source": "      await NotModelRequest(\"ACP session configuration sets the permission mode on an existing session; no session/prompt is submitted\", request(\"session/set_mode\", { sessionId,",
+      "hash": "c68418164384604244b2654f0ebc12c18b451e44a4f8dbc5ea40e4cd35ad66b6",
+      "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): sets Command Code session to permission mode default (asks). Not an approval identity. It pins the asking mode (COMMAND_CODE_MODE=\"default\", command-code.ts:34)"
+    },
+    {
+      "tag": "P2",
+      "file": "server/drivers/acp/core.ts",
+      "line": 7799,
+      "source": "            emit({ ...base(threadId, turnId), type: \"request.opened\", requestId, requestType: \"question\", tool: \"mcp_approval\", ambient: true,",
+      "hash": "e836fd347295042a5961ea6471e5c74b7830a5fc5e5d78f8ed5fbc40f75c8b2a",
+      "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): emits the Fuigo \"MCP server changed: Approve\" question card, now ambient. Approve only on source===\"user\" with \"Approve\" selected (core.ts:7772). The toggle is bound to the shown digest (7776-7779). Answering needs G-ANS (mayApprove index.ts:12911; channel channelHumanIsOwner 23704). ambient only skips the human-wait hold"
+    },
+    {
+      "tag": "P15",
+      "file": "server/drivers/acp/core.ts",
+      "line": 721,
+      "source": " *  session/set_model for option `model`, the Fuigo row's own model pin). */",
+      "hash": "0a234076104c2f9c3b8776ba8185d1e087abb78c9d4682e402ec493e9f9120e5",
+      "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): doc comment: set_model counts as Murage's own config echo. Comment only"
+    },
+    {
+      "tag": "P15",
+      "file": "server/drivers/acp/core.ts",
+      "line": 2833,
+      "source": "         *  session/set_model as option `model`: the Fuigo row pins its model with set_model, fuigo.ts configureSession) */",
+      "hash": "3be00ccc9bf358373e02bde7357ec2cdf8614700f94aae093e94d0275bc02bd5",
+      "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): doc comment on configSent. Comment only"
+    },
+    {
+      "tag": "P15",
+      "file": "server/drivers/acp/core.ts",
+      "line": 2963,
+      "source": "          : out?.method === \"session/set_model\" ? { configId: \"model\", value: out.params?.modelId, rpcId: out.id } : null;",
+      "hash": "e443f5fba2f7b285360ff8835ca28799ebb4c41acd8ffefab8a52c2d55f68d9e",
+      "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): records Murage's own outgoing set_model as a config set (for echo classification). Only prompt-scope classification of a promptless config_option_update as status. Built from Murage's outgoing frame, not from engine text. No approval path"
+    },
+    {
+      "tag": "P15",
+      "file": "server/drivers/acp/core.ts",
+      "line": 5331,
+      "source": "                    await NotModelRequest(\"ACP session mode selection changes tool posture before requests resume.\", request(\"session/set_mode\", { sessionId: id, modeId: mode.readOnly ",
+      "hash": "04d874372943cbeefce192443cb54b7c957b433a3063fd4945dfeec34efdafbc",
+      "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): set_mode to read-only on ask-stop posture. Posture tightening, no approval identity"
+    },
+    {
+      "tag": "P15",
+      "file": "server/drivers/acp/core.ts",
+      "line": 5334,
+      "source": "                    await NotModelRequest(\"ACP session mode selection changes tool posture before requests resume.\", request(\"session/set_mode\", { sessionId: id, modeId: mode.normal },",
+      "hash": "5e037f3a7d356837813f07894779fe3c9aeabf7cd9a489addab9540579e5a7e6",
+      "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): set_mode back to normal when ask-stop lifts. Normal = engine asks again. No approval identity"
+    },
+    {
+      "tag": "P15",
+      "file": "server/drivers/acp/core.ts",
+      "line": 6371,
+      "source": "          if (updateKind === \"current_mode_update\" && p._meta?.isReplay !== true && !(loadIssued && !loadAnswered) && sessionId && p.sessionId === sessionId && typeof p.update?.current",
+      "hash": "0d07b521baaff24fd418dccd62a1622d95c8333e31d68f291a812f987f9107da",
+      "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): accepts the engine's live current_mode_update (also after load reply). A forged mode can only trigger failPosture (6374) or a set_mode→normal (5333). It cannot approve a call"
+    },
+    {
+      "tag": "P15",
+      "file": "server/drivers/acp/core.ts",
+      "line": 6372,
+      "source": "            postureModes = { ...postureModes, currentModeId: p.update.currentModeId };",
+      "hash": "35032bf88318fa04162f5920857d169fe8fe74648769414d5d8a4502b272e810",
+      "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): tracks engine-reported current mode. Same as #16"
+    },
+    {
+      "tag": "P15",
+      "file": "server/drivers/acp/core.ts",
+      "line": 6374,
+      "source": "            if (readOnly && askStop() && askStopModeSessions.has(sessionId) && p.update.currentModeId !== readOnly) failPosture(\"acp-mode-changed\");",
+      "hash": "4cb1159ba4e6aaa682a4ea8e0f126b9747c38fc5256716fbb7e9376751d17cd9",
+      "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): read-only turn whose engine left read-only fails the posture. Fail-closed check"
+    },
+    {
+      "tag": "P15",
+      "file": "server/drivers/acp/core.ts",
+      "line": 8288,
+      "source": "                recordModelPin: (fields) => lifecycle.record(\"model_pin\", { method: \"session/set_model\", ...fields }),",
+      "hash": "0a2cdad8ce39ab667c6f35dfbbc034491875ca0e0fe245cdba80bd75c00800df",
+      "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): lifecycle log of the model pin. Logging only"
+    },
+    {
+      "tag": "P15",
+      "file": "server/drivers/acp/core.ts",
+      "line": 8394,
+      "source": "                      pick && method === \"session/set_model\" ? () => { changeAtReply = pick.modelChange; } : undefined)),",
+      "hash": "732455074f1bf1c9a2130efa78af2b8584d51418641ed1b3059ca3027ff7489f",
+      "disposition": "Borrow audit q1026-gg3 (no non-owner use of an owner approval): notes the picked model change when its own set_model is answered (dd37217e7a5). Model selection, no tool identity or approval"
+    },
+    {
+      "tag": "P15",
+      "file": "server/drivers/acp/custom-model-catalog.ts",
+      "line": 214,
+      "source": "            : await NotModelRequest(\"ACP catalog sidecar sends initialization, rejected permission replies and model catalog control only.\", request(\"session/set_model\",",
+      "hash": "32797950cbc2bb8eaf84ad28593e8d790e293267d3358a40f0f0c57dd0eafe15",
+      "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): catalog sidecar set_model. Model selection, no tool identity"
+    },
+    {
+      "tag": "P15",
+      "file": "server/drivers/acp/session-model-controls.ts",
+      "line": 106,
+      "source": "      await NotModelRequest(\"ACP selects a model or model configuration using session control RPC.\", request(\"session/set_model\", { sessionId, modelId: wanted }, timeo",
+      "hash": "3264a17f57f0fcd42bd08e5b6629825f05eef762a692b9c6daeb10ab8d73684e",
+      "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): session set_model. Model selection"
+    },
+    {
+      "tag": "P10",
+      "file": "server/drivers/codex-hook.ts",
+      "line": 1107,
+      "source": "    ? parseApplyPatch(typeof delivery.tool_input === \"string\" ? delivery.tool_input : str(input?.input) ?? str(input?.patch) ?? str(input?.command))",
+      "hash": "785341725d76d57108cf28e28254fd9f6397f60022ef0f6a40220e8f5fe11c4b",
+      "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): parses apply_patch from the Codex hook delivery, now before the No limits branch. On a No limits turn it only adds placed filePaths to an **ask** route (1110-1114). ctx.noLimits is the owner-gated turn policy (codex.ts:2072 → implementation.ts:978 ownerEligible). Other turns keep the old in-workspace/ask routing"
+    },
+    {
+      "tag": "P10",
+      "file": "server/drivers/codex-hook.ts",
+      "line": 1113,
+      "source": "      toolCall: { name, ...(delivery.tool_input === undefined ? {} : { input: delivery.tool_input }) },",
+      "hash": "9ef4dacfed20996096ddc1128bd93b89073632736971ef08879acfffffc8c253",
+      "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): No limits route: raw name + input as the ask's toolCall. Route is ask → verdict applies G-NL again (auto-approve.ts:1243)"
+    },
+    {
+      "tag": "P10",
+      "file": "server/drivers/codex-hook.ts",
+      "line": 1114,
+      "source": "      ...(delivery.tool_input === undefined ? { toolInputMissing: \"tool_input\" } : {}),",
+      "hash": "e0dce3bb4d3b7ee7baa5a3a60bde1bed03e5de6a4772bb5a8c52427a3ce23b4c",
+      "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): marks missing tool_input on that ask. Missing input only holds (toolInputMissing)"
+    },
+    {
+      "tag": "P10",
+      "file": "server/drivers/codex-hook.ts",
+      "line": 1148,
+      "source": "    const ask = (asName = name): HookRoute => ({ route: \"ask\", tool: tool || name, summary: phoneAskLine(name, input, ctx.phoneTurn) ?? (tool || name), toolCall: { name: asName, ...(",
+      "hash": "053db3425841f19aa43e6380df98508a717cb942c2472671df74e13cb3fa178e",
+      "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): MCP ask builder: summary from phoneAskLine(..., ctx.phoneTurn). Summary/display only. Identity is still toolCall.name (own mount proof 1137-1157)"
+    },
+    {
+      "tag": "P16",
+      "file": "server/drivers/codex.ts",
+      "line": 2591,
+      "source": "              const sandboxSetup = item.type === \"commandExecution\" && item.status === \"failed\" ? windowsSandboxSetupFailure(item.aggregatedOutput) : null;",
+      "hash": "e873c8269c1a7559b993bf496079c028e5e27c685dc88761c00626f9b5ac3ddf",
+      "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): names a failed Windows sandbox setup on a failed commandExecution. Error notice only, after the command ran/failed. No approval"
+    },
+    {
+      "tag": "P10",
+      "file": "server/drivers/phone-tool-schemas.ts",
+      "line": 94,
+      "source": "    if (stamp.name === \"use_tool\" && typeof raw?.tool_name === \"string\") return phoneAskLine(raw.tool_name, innerInput(raw), turn);",
+      "hash": "88809ac3186c78fcd9408120ebfaf4bb92cf645e434063d52fb2363916aea305",
+      "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): ACP phone-call card line for a stamped use_tool wrapper. Display line only. The phone service rechecks key, owner audience and settings revision at call time (file header lines 6-7)"
+    },
+    {
+      "tag": "P7",
+      "file": "server/drivers/pi-permission-gate.ts",
+      "line": 1318,
+      "source": "      const hit=typeof text==='string'?noLimitsWipe(text,context)??(quoted===undefined?null:noLimitsWipe(quoted,context)):unread?noLimitsWipe(unread,context)??noLimitsWipe(unr",
+      "hash": "b0c7fae2a1a98991ba8d887ffbabe042d4a410430153802d28dcc2e5aa462f58",
+      "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): Pi gate local wipe-only fallback (broker UI missing or decide threw) on No limits. Gate noLimits comes only from MURAGE_PI_NO_LIMITS, set when the turn policy says noLimits (pi.ts:1092 → implementation.ts:978 ownerEligible). Non-owner turns get block(PI_GATE_UNCHECKED) (1329/1491). The site only adds blocks"
+    },
+    {
+      "tag": "P4",
+      "file": "server/drivers/pi.ts",
+      "line": 727,
+      "source": "    return { tool: name, summary: phoneAskLine(name, input, phoneTurn) ?? `${mcpTool.slice(0, 300)}${note}`, ...(boundedToolInput(input) ? { toolInput: boundedToolInput(input) } : {}), toolCal",
+      "hash": "b9c2bc43fe01192c5982a07ae69dbdff3dec54b9fdbecc01286c0918cb69af41",
+      "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): Pi gate ask for a mounted MCP tool: identity mcp/<mount>__<tool>. The mount must match exactly one F4 record by exact engineName (pi.ts:719-721), else unproven. The diff only adds phoneTurn to the summary"
+    },
+    {
+      "tag": "P10",
+      "file": "server/permission-proxy.ts",
+      "line": 232,
+      "source": "        : { t: \"ask\", id: askId, tool: args.tool_name, input: args.input, ...(typeof args.tool_use_id === \"string\" && args.tool_use_id ? { callId: args.tool_use_id } : {}) };",
+      "hash": "de74b1b06d6b760965991c3f7244557ff470574f86d84fbab770a989dbb76f3e",
+      "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): Claude permission ask carries tool_use_id as callId. callId only selects the outside-mark exemption for the call that itself brought content in (outside-wire.ts:991-995). It is CLI-written, not model text, and unique per call. No allow is keyed on it"
+    },
+    {
+      "tag": "P16",
+      "file": "server/permission-proxy.ts",
+      "line": 232,
+      "source": "        : { t: \"ask\", id: askId, tool: args.tool_name, input: args.input, ...(typeof args.tool_use_id === \"string\" && args.tool_use_id ? { callId: args.tool_use_id } : {}) };",
+      "hash": "74c49a194299a9ecec89a8c61dca94a5222f0ec13c15cfd135f15341b9675b56",
+      "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): same line, native identity producer args.tool_name. Same as #30. tool_name/input unchanged from registry line 157"
+    },
+    {
+      "tag": "P2",
+      "file": "server/request-wait.ts",
+      "line": 9,
+      "source": "export function requestHoldsHumanWait(event: Extract<RuntimeEvent, { type: \"request.opened\" }>): boolean {",
+      "hash": "fb623d6cb08d4f5cae35f3894bc2b13b351074d94bc784f7d34ffe51151d6ee1",
+      "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): whether a request.opened holds the human-wait timer (ambient !== true). Timer only (index.ts:14056, 3479). No answer/approval path"
+    },
+    {
+      "tag": "P6",
+      "file": "server/stop-line.ts",
+      "line": 2112,
+      "source": "  if (!requiredFields(ask.engine, resolveCall(ask), ask).ok) return { kind: \"delete\", unread: true, what: \"Murage could not read this call whole, so it is waiting for you.\" };",
+      "hash": "a2605cbea19f9f30d1e44ed3cf37d3a49c319099ddeeef6a0c4ad99322ae0046",
+      "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): unreadable-contract stop now flagged unread: true. Still a stop (hold). unread only changes card wording (approval-card-why.ts:90)"
+    },
+    {
+      "tag": "P7",
+      "file": "server/wipe/cut-input.ts",
+      "line": 39,
+      "source": "    const read = cut ? noLimitsWipe(strings.join(\"\\n\"), context) ?? noLimitsWipe(joined, context) : null;",
+      "hash": "fe7a0f1d473b7229265657c45b9bdabf0bf771f88e90c185ea63e7fa88235909",
+      "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): wipe check over a cut input's joined strings. Card-only. Callers are behind G-NL (auto-approve.ts:1081, action.ts:134)"
+    },
+    {
+      "tag": "P7",
+      "file": "server/wipe/cut-input.ts",
+      "line": 45,
+      "source": "    for (const text of distinct) { const own = noLimitsWipe(text, context); if (own && own.rule !== wipeCheckFault().rule) return own; }",
+      "hash": "e65ba66f8f610b720060739bfad044f679a18e7a4e19352286820d47f5ba4d7b",
+      "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): per-string wipe check over a cut/uncut input. Card-only. Gated as #34"
+    },
+    {
+      "tag": "P4",
+      "file": "shared/connected-app-aliases.ts",
+      "line": 144,
+      "source": "  const resolved = resolveCall({ toolCall: event.toolCall, toolIdentity: event.toolIdentity as GrantCall[\"toolIdentity\"], toolKind: event.toolKind, mcpMounts: event.mcpMounts, engin",
+      "hash": "970dbf627dfe1d42cf837ac79fc8729264791b930f1c3ffb16cb6a6621fab78b",
+      "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): card-side alias rewrite resolves the ask's identity. Rewrite only when resolved.kind===\"mcp\" && resolved.own (mount proven, 145). The same pure aliasCall drives dispatch (connector-proxy.ts:857), so the card/grant identity equals what runs. Account overrides are refused (aliasCall 87-89). Who may use an owner allow on this turn is decided downstream (actor/ownerEligible), same as the raw execute call"
+    },
+    {
+      "tag": "P6",
+      "file": "shared/connected-app-aliases.ts",
+      "line": 144,
+      "source": "  const resolved = resolveCall({ toolCall: event.toolCall, toolIdentity: event.toolIdentity as GrantCall[\"toolIdentity\"], toolKind: event.toolKind, mcpMounts: event.mcpMounts, engin",
+      "hash": "81f297b08a88e75ff281ba5cbdbfd95f1468c673832f186998f7afd4ac268e8a",
+      "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): same line (resolveCall caller). Same as #36"
+    },
+    {
+      "tag": "P10",
+      "file": "shared/connected-app-aliases.ts",
+      "line": 160,
+      "source": "  if (text !== undefined) patch.toolInput = text;",
+      "hash": "7855e700558aa8bdafb88679641baf531c8ff896fb7219fdb041d944351fe9da",
+      "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): sets the card's toolInput preview to the canonical execute body. Display preview of called.body, the exact body the bridge dispatches"
+    },
+    {
+      "tag": "P6",
+      "file": "server/stop-line.ts",
+      "line": 2081,
+      "source": "  const resolved = resolveCall(ask);",
+      "hash": "a6233656a951f87ce835c483a90375c7718b6de91bdec4dcddb7f09ed15291cd",
+      "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): unprovenOwnAlias reads the identity of an own-prefixed plain app name (F11-V3, 70e422410f7). Only adds a stop: its one caller classifyAsk returns a hold when no own-mount record proves the alias (stop-line.ts:2113); it never clears a stop or approves a call. Same source text as the classifyAskRows line, so it shares that hash."
+    },
+    {
+      "tag": "P6",
+      "file": "server/project-work-profile.ts",
+      "line": 61,
+      "source": "    const resolved = resolveCall(call);",
+      "hash": "d54b11682a938427e781af30c3a4da9338edf873ab92b079aaeb53beda58ef2a",
+      "disposition": "Read q1026-linuxnew4 (57d578ddeb8, project folder approvals on ACP drivers): projectFileApproval resolves which tool a Copilot, Cursor, Cline, Droid or Kiro ask runs. Only narrows: every outcome of this check returns false (the file asks as before) or falls through to the folder checks below it, and a turn that is not the owner's returned false before it (project-work-profile.ts:59)."
+    },
+    {
+      "tag": "P11",
+      "file": "server/project-work-profile.ts",
+      "line": 62,
+      "source": "    if (call?.engine !== \"acp\" || resolved.kind !== \"engine\" || !resolved.byKind || commandArgument(resolved.input) !== undefined) return false;",
+      "hash": "6c4097458cc377a5657dd684a4a46b5f16ffa5f6e42709c47b24cecf18a0e3ba",
+      "disposition": "Read q1026-linuxnew4 (57d578ddeb8, project folder approvals on ACP drivers): projectFileApproval refuses the project folder allow when the ask is not a plain ACP file tool or carries a command. Only narrows: every outcome of this check returns false (the file asks as before) or falls through to the folder checks below it, and a turn that is not the owner's returned false before it (project-work-profile.ts:59)."
     }
   ]
 }

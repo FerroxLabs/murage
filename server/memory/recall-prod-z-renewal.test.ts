@@ -19,7 +19,10 @@ it.each(sites)("%s keeps the spent allowance across setup", async (name, start, 
   const until = source.indexOf(end, at);
   expect(at).toBeGreaterThan(0);
   expect(until).toBeGreaterThan(at);
-  const body = source.slice(at, until) + (name === "room reset helper" ? "await resetRoomMemberSession();" : "");
+  // the enclosing turn's memory-mode predicate, as written (index.ts directMemoryModeMoved / roomMemoryModeMoved), over this context's memoryState
+  const moved = (decl: string) => { const i = source.indexOf(decl); expect(i).toBeGreaterThan(0); return source.slice(i, source.indexOf("\n", i)); };
+  const body = moved("const directMemoryModeMoved = () =>") + "\n" + moved("const roomMemoryModeMoved = () =>") + "\n"
+    + source.slice(at, until) + (name === "room reset helper" ? "await resetRoomMemberSession();" : "");
   for (const boundary of ["current", "stopped", "mode-changed"] as const) {
     const allowance = name === "room reset helper" ? LineageAllowance.room(10) : LineageAllowance.turn(10);
     allowance.spendNodes("", 7);
@@ -42,6 +45,8 @@ it.each(sites)("%s keeps the spent allowance across setup", async (name, start, 
       reuseStats: { reset() {} }, pre: { async: (_name: string, work: () => Promise<void>) => work() },
       directTurnClaimIsCurrent: () => current, DirectTurnSetupCancelled: Error,
       memoryState: () => ({ mode }), directStoredMemoryMode: "active", roomStoredMemoryMode: "active",
+      // a turn without the memory floor (index.ts directMessageOnly = opts?.memoryFloor === true) and not a room last-resort turn
+      directMessageOnly: false, roomLastResort: false,
       assertMemoryAccess() {}, access: {}, internalCapabilities: { activeGeneration: () => current ? "generation" : undefined },
       roomRetainedMemory: new Map(), roomRetainedKey: "thread:engine", roomRetainedSession: () => "session",
       database: () => ({}), sessionKeyOf: () => ({}), deleteSessionChecks: deleted, shellSessions: { retire },

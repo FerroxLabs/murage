@@ -43,7 +43,7 @@ async function run(changed: boolean, level: 'full' | 'unlimited' = 'unlimited', 
   if(detail.multiInode){
     // MAIN RULING INT-CONFLICT-DEFAULT 252e89d8a12 / e7f3da9ccf2: verify the exact disposable worker home before creating the inode control.
     const fixtureRoot=process.env.MURAGE_FIXTURE_IMPORT_ROOT;
-    expect(fixtureRoot).toMatch(/[\\/]murage-worker-[^\\/]+$/);
+    expect(fixtureRoot).toMatch(/[\\/](?:murage-worker|mw)-[^\\/]+$/);
     expect(homedir()).toBe(join(fixtureRoot!,'home'));
     writeFileSync(inodeTarget,'ordinary fixture bytes');writeFileSync(named,'separate fixture inode');
     onTestFinished(()=>unlinkSync(named));

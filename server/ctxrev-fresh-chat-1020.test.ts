@@ -4,6 +4,7 @@
 // 1.0.20 ctxrev: an upgraded file carries a backlog of active revoke jobs whose runner is deferred (memory-worker "BG_DEFERRED"), so the
 // jobs never drain. Every revoke leaves a `*` pending row, capped at its commit. A fresh chat with a new bot, begun long after every one of
 // those commits, rests on none of them and must answer. The mounted Fuigo MCP slow start below reproduces the field refusal.
+import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -11,7 +12,7 @@ import { expect, it } from "vitest";
 import { launchVerificationServer, runControlMurage } from "../scripts/control-murage.ts";
 import type { Message } from "./store.ts";
 
-const acpCli = new URL("./testing/fake-acp-cli.ts", import.meta.url).pathname;
+const acpCli = fileURLToPath(new URL("./testing/fake-acp-cli.ts", import.meta.url));
 const acpReply = "hello from fake acp";
 const freshQuestion = "Fixture question";
 const freshReply = "Fixture answer to the newcomer.";

@@ -7,6 +7,7 @@ import { expect, it } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { RuntimeErrorCard } from "./RuntimeErrorCard";
+import { engineAccountLabel } from "../../shared/engine-account";
 const source = readFileSync(new URL("../../server/index.ts", import.meta.url), "utf8");
 it("the refused-turn card retains the resolved engine name through rendering", () => {
   // Exercise the server's exact copy without importing its database/worker
@@ -17,12 +18,12 @@ it("the refused-turn card retains the resolved engine name through rendering", (
   expect(copy).toBeDefined();
   const turnRefusedLine = new Function(ts.transpile(copy!.getText(ast).replace(/^export /, ""), { target: ts.ScriptTarget.ES2022 }) + ";return turnRefusedLine;")();
   const declaration = source.split("\n").find(line => line.startsWith("const engineNameOf = "))!;
-  const nameOf = new Function(ts.transpile(declaration, { target: ts.ScriptTarget.ES2022 }) + ";return engineNameOf;")();
+  const nameOf = new Function("engineAccountLabel", ts.transpile(declaration, { target: ts.ScriptTarget.ES2022 }) + ";return engineNameOf;")(engineAccountLabel);
   const resolved = { displayName: "Claude", driverKind: "claude" };
   // The card is made from the same instance dispatch uses, even when a bot's
   // saved selection points elsewhere. Both direct/room call sites use it.
   expect(source).toContain("lateMemoryRefusalLine(engineNameOf(instance))");
-  expect(source).toContain("lateMemoryRefusalLine(engineNameOf(instance ?? { driverKind: bot.modelSelection.instanceId }))");
+  expect(source).toContain("lateMemoryRefusalLine(engineNameOf(instance ?? { driverKind: bot.modelSelection.instanceId }), roomOutsideInput)");
   const markup = renderToStaticMarkup(createElement(RuntimeErrorCard, {
     message: turnRefusedLine(nameOf(resolved), "not-started"), botName: "Fixture", onOpenProviderSettings() {},
   })).split("<details")[0];

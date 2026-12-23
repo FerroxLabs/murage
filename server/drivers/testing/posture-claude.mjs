@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // Add recorded set_permission_mode replies to the repository's offline Claude.
+import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { appendFileSync } from 'node:fs';
-const child = spawn(process.execPath, [new URL('../../testing/fake-claude-cli.ts', import.meta.url).pathname, ...process.argv.slice(2)], { stdio: ['pipe','pipe','inherit'] });
+const child = spawn(process.execPath, [fileURLToPath(new URL('../../testing/fake-claude-cli.ts', import.meta.url)), ...process.argv.slice(2)], { stdio: ['pipe','pipe','inherit'] });
 child.stdout.pipe(process.stdout);
 child.on('exit', code => process.exit(code ?? 1));
 createInterface({ input: process.stdin }).on('line', line => {

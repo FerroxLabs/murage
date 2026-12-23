@@ -26,7 +26,7 @@ export function permissionAnswerBody(
   const held = card && "requestHandle" in card ? (card as { requestHandle?: unknown }).requestHandle : undefined;
   const requestHandle = typeof held === "string" ? held : requestId;
   if (PERMISSION_HANDLE.test(requestHandle) && behavior !== "answer") return { requestHandle, action: behavior, ...(extra.allowForTask ? { allowForTask: true } : {}) };
-  // A host card the server keeps a real request id on (an image, high-level or limit service record): the plain answer.
+  // A host card the server keeps a real request id on (an image or high-level service record): the plain answer.
   return {
     requestId,
     behavior,

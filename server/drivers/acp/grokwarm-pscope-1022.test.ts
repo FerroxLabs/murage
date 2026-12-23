@@ -25,7 +25,7 @@ import { fixtureBotFolder } from "../../testing/bot-folder-fixture.ts";
 import { createAcpDriver, resetAcpMcpReadinessForTests, type AcpSupport } from "./core.ts";
 const s2rFlagPath = "../warm-s2r-flag.ts", reuseFlagPath = "../warm-acp-reuse-flag.ts";
 const s2rFlag = existsSync(new URL(s2rFlagPath, import.meta.url)) ? await import(s2rFlagPath) as { setWarmS2rSource(f: () => unknown): void } : null;
-const reuseFlag = existsSync(new URL(reuseFlagPath, import.meta.url)) ? await import(reuseFlagPath) as { setWarmAcpReuseSource(f: () => unknown): void; warmAcpReuseOn(): boolean } : null;
+const reuseFlag = existsSync(new URL(reuseFlagPath, import.meta.url)) ? await import(reuseFlagPath) as { setWarmAcpReuseSource(f: () => unknown): void; warmAcpReuseOn(driverKind?: string): boolean } : null;
 
 const IDLE_MCP = fixtureFilePath(new URL("../../testing/fake-idle-mcp.mjs", import.meta.url));
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "testing", "fake-acp-cli.ts");
@@ -243,15 +243,16 @@ describe.skipIf(process.platform === "win32")("grokwarm prompt-scoped ACP reuse 
 
   // Guard WM-B0 (GREEN on dev/1022, design C4; flag OFF, the default): a prompt-scoped engine whose turn reports no background count is pooled exactly as today.
   // Mutant MB-0 (`warm.acpReuse` default ON): B4b applies, the process is not parked, RED at the "reused" assertion.
-  it("guard WM-B0 with no setting written the flag reads OFF and the pool is unchanged", async () => {
+  // P15 (MAIN-RULING :35008) made an unwritten setting read ON for Fuigo on Mac and Linux, so this guard holds the written OFF.
+  it("guard WM-B0 with the setting written false the flag reads OFF and the pool is unchanged", async () => {
     process.env.FAKE_ACP_PROMPT_SCOPE = "1";
     process.env.FAKE_ACP_PSCOPE_BACKGROUND = "absent";
-    flags(undefined);
+    flags(false);
     await create();
     await turn({ text: "one" });
     await turn({ text: "two", resumeCursor: SESSION });
     expect(spawns().length, "WM-B0 reused").toBe(1);
-    expect(reuseFlag?.warmAcpReuseOn() ?? false).toBe(false);
+    expect(reuseFlag?.warmAcpReuseOn("fuigoAgent") ?? false).toBe(false);
     expect(staleLines()).toEqual([]);
   });
 

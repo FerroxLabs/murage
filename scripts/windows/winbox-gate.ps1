@@ -64,7 +64,7 @@ if($WorkerRequest) {
       if($provenance.commit -cne $request.commit){throw 'Installed build provenance differs from requested commit'}
       $status.installed=@{version='1.0.19';sha256=$request.installerSha256;commit=$request.commit;executable=$request.executable;manifest=$manifest}
       Save-Json (Join-Path $request.output 'installed.json') $status.installed
-      $words=@('--experimental-strip-types',(Join-Path $PSScriptRoot 'winbox-driver.mjs'),'--run',$WorkerRequest)
+      $words=@('--experimental-strip-types',(Join-Path $PSScriptRoot 'winbox-packaged.mjs'),'--run',$WorkerRequest)
       $args=($words | ForEach-Object {ConvertTo-WindowsArgument $_}) -join ' '
       $driver=[MurageGateProcess]::RunInBackground($request.node,$args,$PSScriptRoot,$request.timeoutSeconds,$false)
       while(-not $driver.IsCompleted){Invoke-NativeBrokerRequest $env:MURAGE_GATE_NATIVE_BROKER;Start-Sleep -Milliseconds 25}
@@ -118,8 +118,11 @@ try {
   $observer.windowsBuild=[int](Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuildNumber
   if($observer.windowsBuild -lt 22000){throw 'Windows 11 runner required'}
   $observer.terminalRegistry=Get-TerminalDefault;$observer.terminalDefault=$true
-  Add-Type -AssemblyName System.Management,System.Web.Extensions,System.Drawing,System.Windows.Forms
-  Add-Type -Path (Join-Path $PSScriptRoot 'winbox-sampler.cs') -ReferencedAssemblies System,System.Core,System.Management,System.Web.Extensions
+  Add-Type -AssemblyName System.Management
+  Add-Type -AssemblyName System.Web.Extensions
+  Add-Type -AssemblyName System.Drawing
+  Add-Type -AssemblyName System.Windows.Forms
+  Initialize-WindowSampler
   [WinboxSampler]::RequireDesktop();$observer.desktopVerified=$true
   $savedFixture=Set-FixtureEnvironment $fixture
   $env:MURAGE_GATE_RUN_PREFIX=$prefix;$env:MURAGE_GATE_JOB_NAME='Local\'+$prefix

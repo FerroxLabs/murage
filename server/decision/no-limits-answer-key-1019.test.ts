@@ -50,3 +50,23 @@ it('KEY-9 refreshed service display handle releases its own immutable presentati
  expect(JSON.parse(r.freshPost.bytes)).toEqual({requestHandle:`p.${r.replacement.id}`,action:'allow'});expect(outcome(r.freshPost)).toBe('allowed-once');
  expect(r.serviceDeliveries).toBe(1);expect(r.referentsUnchanged).toBe(true);
 });
+
+it.each(['normal','service'])('KEY-10 %s renewal shows the new destination on the pending card',key=>{
+ const {original,replacement,newTarget,afterReplay,afterDeny}=evidence.rows[key];
+ expect(replacement.id).not.toBe(original.id);
+ expect(afterReplay.open).toHaveLength(1);
+ expect(afterReplay.open[0].chatMessageId).toBe(replacement.id);
+ expect(replacement.card.held.split('\n'),key).toContain(`New target: ${newTarget}`);
+ for(const {cards} of [afterReplay,afterDeny]){
+  const pending=cards.find((m:any)=>m.id===replacement.id&&!m.card?.answered);
+  expect(pending?.card.held,key).toBe(replacement.card.held);
+ }
+});
+
+it.each(['normal','service'])('KEY-11 %s first answer that renews the card reports no delivery failure',key=>{
+ const {first,delivered,afterReplay}=evidence.rows[key];
+ expect(delivered).toBe(0);
+ expect(afterReplay.answers).toHaveLength(0);
+ expect(first.status,key).toBe(200);
+ expect(first.result).toEqual({ok:true,outcome:'unavailable'});
+});

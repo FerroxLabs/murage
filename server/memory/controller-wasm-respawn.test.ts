@@ -28,9 +28,16 @@ class Helper extends EventEmitter {
     if (message.type === "init") setTimeout(() => this.emit("message", { type: "initialised", wasm: this.wasm }), 0);
     if (message.type === "warm") setTimeout(() => this.emit("message", { type: "model-ready" }), 0);
     if (message.type === "query") setTimeout(() => this.emit("message", { type: "query-result", requestId: message.requestId, result: { hits: [], vectorRows: 0, unvectored: [] } }), 0);
-    if (message.type === "idle-exit" || message.type === "reset-exit") setTimeout(() => this.emit("exit", 0), this.exitAfterMs);
+    if (message.type === "idle-exit" || message.type === "reset-exit") setTimeout(() => this.leaveFinal(), this.exitAfterMs);
     return true;
   });
+  /** idle-receipt-design-1123 rule 9 (as idle-relaunch.test.ts leaveFinal): a helper that leaves on the controller's ask leaves as the real
+   *  one does, its FINAL receipt first; an exit with no final receipt is no planned end and backs the next start off. */
+  leaveFinal() {
+    const generation = (Reflect.get(controller, "childIo") as { receipts: { generation: string } } | null)?.receipts.generation;
+    this.emit("message", { type: "io", ioProtocol: 1, generation, sequence: 1_000_000, fsWriteBlocks: 0, ioBytes: 0, known: true, final: true });
+    this.emit("exit", 0);
+  }
   kill = vi.fn(() => { this.emit("exit", 0); return true; });
   disconnect() { this.emit("exit", 0); }
 }
@@ -143,7 +150,9 @@ it("a turn that starts after the helper left asks the next helper to load and wa
   release();
 });
 
-it("the owner's first key or window focus warms a live WebAssembly helper whose model is not loaded; a native helper is never asked", async () => {
+// q1024-memspeed (MAIN-RULING memint-5 H4): a native helper is asked too. It loads its model lazily inside the owner's first query, which then
+// missed the 1 s tool cutoff (keyword answer, full answer 5-9 s later on the owner's real store); the second half below used to assert no warm.
+it("the owner's first key or window focus warms a live helper whose model is not loaded, WebAssembly or native", async () => {
   controller.start();
   const first = search();
   await settle();
@@ -161,7 +170,7 @@ it("the owner's first key or window focus warms a live WebAssembly helper whose 
   await settle();
   await second;
   controller.warmForIntent();
-  expect(helpers[0].sent.some(m => m.type === "warm")).toBe(false);
+  expect(helpers[0].sent.filter(m => m.type === "warm")).toHaveLength(1);
 });
 
 it("a search that arrives before the model is warm is sent at once (the helper answers from words past the cutoff); it does not wait for the warm-up", async () => {

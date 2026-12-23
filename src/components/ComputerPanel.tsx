@@ -53,10 +53,11 @@ import { LocalComputerAutoWarning } from "./LocalComputerAutoWarning";
 import { Switch } from "./SettingsPrimitives";
 import {
   autoMountsThisComputer,
+  autoRunsOnSentence,
   autoSelectsLocalComputer,
+  computerScreenOwnerLabel,
   computerSwitchNeedsLocalAutoWarning,
   instanceSupportsLocalComputer,
-  autoRunsOnSentence,
   windowsThisComputerText,
   localAutoHostPlatform,
   localComputerDisabledReason,
@@ -124,7 +125,6 @@ export function ComputerDestinationGrid({ value, unavailable, onSelect }: {
       ["cloud", "Cloud", "Hosted desktop", Cloud],
       ["vm", "Local VM", "Separate local desktop", Box],
       ["local", "This computer", "Your screen and apps", Monitor],
-      ["browser", "Browser", "Web pages only", Globe],
       ["off", "Off", "No desktop access", Power],
     ] as const).map(([choice, label, description, Icon]) => <button key={choice} type="button"
       aria-label={label} aria-pressed={value === choice} disabled={Boolean(unavailable[choice])}
@@ -165,6 +165,11 @@ type Phase =
   | "windows-computer"
   | "off"
   | "error";
+
+/** The phases whose screen is the owner's own computer, not the bot's. */
+export function screenIsThisComputer(phase: string): boolean {
+  return phase === "local" || phase === "local-unavailable" || phase === "windows-computer";
+}
 
 interface LocalVmStatus {
   mode: "shared" | "per-bot";
@@ -398,8 +403,9 @@ export function ComputerPanel({
   const { capabilities, ready: capabilitiesReady } = useDesktopCapabilities();
   const localAvailable = capabilities.localComputer.available;
   const isLinux = capabilities.host.platform === "linux";
-  // Auto mounts this computer on macOS only (autoSelectsLocalComputer, DESIGN 1022-cua-windows P1).
-  const isMac = capabilities.host.platform === "darwin";
+  const hostPlatform = localAutoHostPlatform(capabilities, { harness: state.config?.harness });
+  // Where Auto hands a bot this computer (macOS, Linux, Windows: MAIN-RULING n4:13486 B), the same rule as the harness.
+  const autoReachesHost = autoMountsThisComputer({ platform: hostPlatform, computer: undefined });
   const providerSupportsLocal = instanceSupportsLocalComputer(state.instances, bot);
   const localSelectable = localComputerSelectable({ capabilities, providerSupportsLocal });
   const [localAutoWarning, setLocalAutoWarning] = useState(false);
@@ -507,7 +513,7 @@ export function ComputerPanel({
           ? null
           : phase === "ready"
             ? cloudBackend === "vps" ? "the self-hosted VPS selected by Auto" : "the cloud box selected by Auto"
-            : "this computer selected by Auto";
+            : autoMountsThisComputer({ platform: hostPlatform, computer: undefined }) ? "this computer selected by Auto" : "the cloud computer Auto picks when one is set up";
 
   // resolve the mode on open; box endpoints are only ever hit on the
   // cloud path, so local/off can never render a JSON error as an image
@@ -599,7 +605,7 @@ export function ComputerPanel({
     if (bot.computer !== "cloud" && !capabilitiesReady) return;
     if (cloudBackend === "vps") {
       const autoLocal =
-        isMac && bot.computer !== "cloud" && capabilitiesReady && localSelectable;
+        autoReachesHost && bot.computer !== "cloud" && capabilitiesReady && localSelectable;
       if (!vpsSupported) {
         if (autoLocal) setPhase("local");
         else {
@@ -909,7 +915,6 @@ export function ComputerPanel({
   // ── stopping a bot that is driving THIS screen ──────────────────────────
   // The harness platform decides, not the browser's: the same announcement
   // `planComputerDestinationChange` consults, for the same reason.
-  const hostPlatform = localAutoHostPlatform(capabilities, { harness: state.config?.harness });
   // Auto is the default and on macOS it mounts this very desktop, so "is this
   // bot on my screen" is not the same question as `bot.computer === "local"`.
   const usingThisScreen = Boolean(bot.busy) && autoMountsThisComputer({ platform: hostPlatform, computer: bot.computer });
@@ -1215,7 +1220,7 @@ export function ComputerPanel({
           <ScreenStreamNotice message={liveNotice} />
           {/* Screen preview */}
           <div className="mb-1.5 mt-2 flex items-center justify-between text-[13px] text-ink-secondary">
-            <span>{bot.name}'s screen</span>
+            <span>{computerScreenOwnerLabel({ onThisComputer: screenIsThisComputer(phase), botName: bot.name })}</span>
             {phase === "local" && <span className="text-[11px]">this computer</span>}
             {phase === "vm" && <span className="text-[11px]">Local VM</span>}
             {cloudBackend === "vps" && (phase === "ready" || phase === "starting") && <span className="text-[11px]">self-hosted VPS</span>}
@@ -1232,7 +1237,7 @@ export function ComputerPanel({
             >
               <img
                 src={frameSrc}
-                alt={`${bot.name}'s screen`}
+                alt={computerScreenOwnerLabel({ onThisComputer: screenIsThisComputer(phase), botName: bot.name })}
                 className="h-full w-full object-contain transition group-hover:brightness-75 group-focus-visible:brightness-75"
               />
               <span className="pointer-events-none absolute right-2 top-2 flex items-center gap-1 rounded-md bg-black/70 px-2 py-1 text-[11px] font-medium text-white opacity-80 shadow-sm transition group-hover:opacity-100 group-focus-visible:opacity-100">
@@ -1243,7 +1248,7 @@ export function ComputerPanel({
           ) : frameSrc ? (
             <img
               src={frameSrc}
-              alt={`${bot.name}'s screen`}
+              alt={computerScreenOwnerLabel({ onThisComputer: screenIsThisComputer(phase), botName: bot.name })}
               className="h-full w-full object-contain"
               title={phase === "vm" ? "Watch-only preview" : undefined}
             />
@@ -1540,7 +1545,7 @@ export function ComputerPanel({
               void revokeThisScreen();
             }
           }} />
-          {!bot.computer && isMac && localSelectable && (
+          {!bot.computer && autoReachesHost && localSelectable && (
             <div className="mt-3 flex items-center justify-between gap-4 rounded-lg bg-inset px-3 py-2.5">
               <div className="min-w-0">
                 <div className="text-[13px] text-ink">Using this computer on Auto</div>
@@ -1552,15 +1557,27 @@ export function ComputerPanel({
                       : "Asks you the first time this bot would use your screen."}
                 </div>
               </div>
-              {(bot.hostComputerConsent === "allowed" || bot.hostComputerConsent === "declined") && (
-                <button
-                  type="button"
-                  onClick={() => dispatch({ type: "updateBot", botId: bot.id, patch: { hostComputerConsent: "ask" } })}
-                  className="shrink-0 rounded-full border border-hairline/50 px-3 py-1 text-[12px] text-ink hover:bg-control"
-                >
-                  Ask again
-                </button>
-              )}
+              <div className="flex shrink-0 items-center gap-2">
+                {/* MAIN-RULING n4:13841 M1: one click to Allow from here, never a dead end (No limits never shows the card itself). */}
+                {bot.hostComputerConsent !== "allowed" && (
+                  <button
+                    type="button"
+                    onClick={() => dispatch({ type: "updateBot", botId: bot.id, patch: { hostComputerConsent: "allowed" } })}
+                    className="shrink-0 rounded-full border border-hairline/50 px-3 py-1 text-[12px] text-ink hover:bg-control"
+                  >
+                    Allow
+                  </button>
+                )}
+                {(bot.hostComputerConsent === "allowed" || bot.hostComputerConsent === "declined") && (
+                  <button
+                    type="button"
+                    onClick={() => dispatch({ type: "updateBot", botId: bot.id, patch: { hostComputerConsent: "ask" } })}
+                    className="shrink-0 rounded-full border border-hairline/50 px-3 py-1 text-[12px] text-ink hover:bg-control"
+                  >
+                    Ask again
+                  </button>
+                )}
+              </div>
             </div>
           )}
           {bot.computer === "browser" && <p role="status" className="mt-3 text-[12px] text-ink-secondary">

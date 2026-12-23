@@ -486,9 +486,11 @@ describe("NL-SELFGUARD: the owner's clean No limits turn", () => {
       // RULING-R3 R2: the cut-display cases retain the complete command, as the server does.
       const base = { ...OWNER, commandText: summary, call: { toolCall: { name: tool, input } } } as AutoContext;
       // marked turns: outsideRead absent, and a web read
-      // Every gate row follows the owner-runs policy; unproven or conflicting stored origins still card.
+      // Every gate row follows the owner-runs policy; another origin or a conflicting stored origin (owner + channelOwner) still cards.
+      // q1026-nolimcard (113ce9407c, auto-approve.ts noLimitsInitiator; Sean 2026-11-12, _small/SEAN-NOLIMITS-RULES.md:3-7, MAIN :33043):
+      // the owner's stored turn marked unattended or automated is wipe-only at No limits, so these non-wipe gate writes run there.
       const cards = (patch: Partial<AutoContext>): boolean =>
-        patch.fullAccessOrigin === "other" || patch.unattended === true || patch.automated === true || patch.channelOwner === true;
+        patch.fullAccessOrigin === "other" || patch.channelOwner === true;
       const { outsideRead: _absent, ...unmarked } = base;
       expect(autoVerdict(unlimited, tool, summary, unmarked).approve === null, summary).toBe(false);
       expect(autoVerdict(unlimited, tool, summary, { ...base, outsideRead: ["web page" as const] }).approve === null, summary).toBe(false);
@@ -502,6 +504,11 @@ describe("NL-SELFGUARD: the owner's clean No limits turn", () => {
       expect(autoVerdict(full, tool, summary, base), summary).toMatchObject({ approve: null, source: "sensitive-guard" });
       // A cut input with a complete command still runs for a proven initiator.
       expect(autoVerdict(unlimited, tool, summary, { ...base, call: { toolCall: { name: tool, input }, inputMissing: "cut" } as AutoContext["call"] }).approve === null, summary).toBe(false);
+    }
+    // wipe-only, not card-free: the same unattended or automated owner turn still cards a wipe at No limits
+    for (const patch of [{ unattended: true }, { automated: true }] as Partial<AutoContext>[]) {
+      const wipe = "rm -rf ~";
+      expect(autoVerdict(unlimited, "run_command", wipe, { ...OWNER, ...patch, commandText: wipe, call: { toolCall: { name: "run_command", input: { command: wipe } } } } as AutoContext).approve, `wipe ${JSON.stringify(patch)}`).toBeNull();
     }
     // A Windows shell gate-file call runs for the owner at No limits.
     const win = "cmd /c copy x .agents\\hooks.json";

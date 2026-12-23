@@ -4,8 +4,9 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import { instrumentDatabase, IoBudget, ioBudget } from "../io-budget.ts";
 import { closeDatabase, database } from "../database.ts";
-import { assertMemoryAccess, inMemoryAccessPass } from "./policy.ts";
-import { accessFor, freshDataDir, ROSTER } from "./testing/recall-fixture.ts";
+import { assertMemoryAccess, inMemoryAccessPass, memoryAccess } from "./policy.ts";
+import { accessFor, freshDataDir, ROSTER, THREAD } from "./testing/recall-fixture.ts";
+import { InternalCapabilities } from "../internal-capabilities.ts";
 import { denyReadMeter, memoryLookup, memoryLookupEachSource, resetDenyReadMeter } from "./deny-read.ts";
 import { inEligibilityPass } from "./eligibility-pass.ts";
 import { CONTENT, WritetimeFixture } from "./testing/writetime-fixture.ts";
@@ -25,6 +26,8 @@ const lookup = (db: DatabaseSync) => memoryLookup(db, refs, CONTENT);
 
 it("a pass reads each record, source, anchor and shared window once across repeated lookups and read snapshots", () => {
   const { db } = fixture();
+  // The first lookup installs the V2 window memo's TEMP triggers, which move the write stamp.
+  expect([...lookup(db).values()]).toEqual([{ state: "shown" }, { state: "shown" }]);
   inEligibilityPass(db, () => {
     expect([...lookup(db).values()]).toEqual([{ state: "shown" }, { state: "shown" }]);
     resetDenyReadMeter();
@@ -47,7 +50,7 @@ it.each([
   ["record tombstone", "INSERT INTO memory_tombstones(id,target_type,target_id,revision,epoch,reason,created_at) VALUES('tomb','record','record',1,0,'owner-forget',0)"],
   ["source deletion", "UPDATE memory_sources SET state='deleted' WHERE id='source'"],
   ["anchor change", "UPDATE messages SET json='{invalid' WHERE id='message'"],
-  ["pending window", "INSERT INTO memory_deny_pending_scope VALUES('s-room',0,1)"],
+  ["pending window", "INSERT INTO memory_deny_pending_scope(scope_id,since_lsn,revoke_id) VALUES('s-room',0,1)"],
 ])("%s invalidates the facts immediately, and rollback restores them", (_name, sql) => {
   const { db } = fixture();
   inEligibilityPass(db, () => {
@@ -80,8 +83,17 @@ function accessFixture() {
   cleanups.push(closeDatabase);
   return accessFor();
 }
+// MAIN-RULING n4:12371 (option B): an owner-audience access no longer compares the authority epoch, so the live-change rows below hold a
+// not-owner-audience access, the audience the epoch compare still guards.
+function guestAccessFixture() {
+  freshDataDir("active");
+  cleanups.push(closeDatabase);
+  const registry = new InternalCapabilities(), generation = registry.begin("bot", THREAD);
+  const token = registry.mint({ botId: "bot", threadId: THREAD, generation, depth: 0, kind: "memory", skillAuthoring: false, notOwnerAudience: true });
+  return { access: memoryAccess(registry, registry.resolve(`Bearer ${token}`)!, () => ROSTER), registry };
+}
 
-it("repeated access checks poll foreign commits without repeating view and scope seeks", () => {
+it("repeated access checks poll foreign commits without repeating roster scope seeks", () => {
   const { access } = accessFixture(), scope = access.scopeIds[0]!;
   inMemoryAccessPass(() => {
     assertMemoryAccess(access, scope);
@@ -92,14 +104,13 @@ it("repeated access checks poll foreign commits without repeating view and scope
   });
 });
 
+// MAIN :25558, bd84cb51eb: view state, digest and scope rows retired. Green in recallview-deleted-1025.test.ts: W-NEWTHREAD:128, W-SCALE:132,
+// W-RESTART:136, W-ROOM:147, W-BOOT:366, W-ROUTINE:373. H131 roomrecall-h131-api.test.ts at efa0bc0ab2 is reviewed and awaits fold.
 it.each([
   "UPDATE memory_recall_epoch SET epoch=epoch+1 WHERE id=1",
   "UPDATE memory_scope_bindings SET state='pending' WHERE id='memory-roster-policy'",
-  "UPDATE memory_recall_views SET state='building'",
-  "UPDATE memory_recall_views SET digest='changed'",
-  "UPDATE memory_recall_views SET state='building'; DELETE FROM memory_recall_view_scopes; UPDATE memory_recall_views SET state='ready'",
 ])("cached access refuses a live change and sees its rollback: %s", sql => {
-  const { access } = accessFixture(), db = database(), scope = access.scopeIds[0]!;
+  const { access } = guestAccessFixture(), db = database(), scope = access.scopeIds[0]!;
   inMemoryAccessPass(() => {
     expect(() => assertMemoryAccess(access, scope)).not.toThrow();
     db.exec("BEGIN"); db.exec(sql);
@@ -132,11 +143,15 @@ it("foreign policy withdrawal ends cached access in the same pass", () => {
 it("a roster revision invalidates cached access without any database write", () => {
   freshDataDir("active"); cleanups.push(closeDatabase);
   const roster = { ...ROSTER }, { access } = accessFor(roster);
+  // ONEINDEX (n4:7524) computes an access's scopes from the roster's content, so a revision bump over identical content has nothing to
+  // refuse. A roster change is content plus its revision (the Store moves both): the bot's seat on this thread leaves the in-memory
+  // roster before any save. The pass memo is keyed by roster and revision (policy.ts:851-852); once cleared, the live seat check
+  // (policy.ts:428 rosterSeats, RecallViewLost = MEMORY_SCOPE_DENIED) refuses the cached access.
   inMemoryAccessPass(() => {
     assertMemoryAccess(access);
-    roster.memoryRosterRevision++;
+    roster.bots = [{ id: "bot", threadId: "another-thread" }]; roster.memoryRosterRevision++;
     expect(() => assertMemoryAccess(access)).toThrow("MEMORY_SCOPE_DENIED");
-    roster.memoryRosterRevision--;
+    roster.bots = ROSTER.bots; roster.memoryRosterRevision--;
     expect(() => assertMemoryAccess(access)).not.toThrow();
   });
 });

@@ -121,12 +121,12 @@ export const historicalSinkWitnesses: Record<string, () => unknown> = {
         }
     },
     "server/memory/outcomes.ts": async () => {
-        const { MEMORY_SCHEMA } = await import("../memory/schema.ts");
+        const { MEMORY_SCHEMA, MEMORY_SCHEMA_VERSION } = await import("../memory/schema.ts");
         const { markOutcome, captureApprovalDecision } = await import("../memory/outcomes.ts");
         const db = new DatabaseSync(":memory:");
         try {
             db.exec(MEMORY_SCHEMA);
-            db.exec("INSERT INTO memory_meta(id,schema_version,installation_id,mode) VALUES(1,13,'test','active')");
+            db.prepare("INSERT INTO memory_meta(id,schema_version,installation_id,mode) VALUES(1,?,'test','active')").run(MEMORY_SCHEMA_VERSION);
             db.exec("CREATE TABLE messages(thread_id TEXT,id TEXT,at INTEGER,role TEXT,kind TEXT,text TEXT,json TEXT,PRIMARY KEY(thread_id,id))");
             db.prepare("INSERT INTO messages VALUES('thread','message',1,'bot','text','answer',?)").run(JSON.stringify({ id: "message", role: "bot", kind: "text", text: "answer", at: 1 }));
             noSecrets(markOutcome(db, { botId: "bot", threadId: "thread", messageId: "message", kind: "won", reason: existing, now: 2 }));

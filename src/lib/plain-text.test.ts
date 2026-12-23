@@ -3,10 +3,9 @@ import { describe, expect, it } from "vitest";
 import { plainText, plainTextClamped } from "./plain-text";
 
 describe("plainText", () => {
-  it("unwraps the emphasis a bot package actually shipped", () => {
-    // The real one, from bot-library/builtins/smart-trader.json.
-    expect(plainText("You are **Smart Trader**. You help someone read their own charts")).toBe(
-      "You are Smart Trader. You help someone read their own charts",
+  it("unwraps emphasis in a bot package description", () => {
+    expect(plainText("You are **a researcher**. You help someone find sources")).toBe(
+      "You are a researcher. You help someone find sources",
     );
   });
 

@@ -19,6 +19,10 @@ export async function awaitClaudeS2Barrier(
   request: (id: string, body: Request, remainingMs: number) => Promise<Answer>,
   timeoutMs: number,
   supported = true,
+  /** r3.5 R1 (S04): the mounts holding a relay connection authenticated with THIS generation's ticket. Absent = nothing is proven. */
+  authenticated?: () => ReadonlySet<string>,
+  /** r3.5 R2 (S04 item 5): one OS listing proves every mount's shim is this generation's own direct child of the CLI. Absent = nothing is proven. */
+  processWitness?: () => Promise<boolean>,
 ): Promise<boolean> {
   if (!supported || gate.barrier !== "open" || gate.failure) return false;
   const deadline = Date.now() + timeoutMs;
@@ -38,7 +42,12 @@ export async function awaitClaudeS2Barrier(
     const status = await ask({ subtype: "mcp_status" });
     if (gate.failure || status?.subtype !== "success") return false;
     const states = parseMcpStatus(status.response);
-    return Date.now() < deadline && !!states && names.every(name => states.get(name) === "connected");
+    if (Date.now() >= deadline || !states || !names.every(name => states.get(name) === "connected")) return false;
+    // A CLI that answers "connected" while its client still holds the old connection is not reused: every mount must have
+    // authenticated with the current generation's ticket (old tickets are blanked at retirement, cli-mount-relay.ts).
+    const authed = authenticated?.();
+    if (!authed || !names.every(name => authed.has(name)) || !processWitness) return false;
+    return (await processWitness()) && !gate.failure && Date.now() < deadline;
   };
   try {
     const passed = await Promise.race([run(), expired, gate.failed.then(() => false)]);

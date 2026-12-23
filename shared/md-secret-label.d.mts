@@ -2,7 +2,6 @@ export interface SecretLabel { readonly sepEnd: number; readonly wrapped: boolea
 export interface LabelStream { len: number; d: number; lead: boolean; win: string; prevAlnum: boolean; pendU: number; open: boolean; units: number; turn?: boolean; }
 export const MD_STREAM_CAP: number;
 export const SECRET_SCAN_BUDGET: number;
-export const SECRET_PROVIDER_PATTERN: RegExp;
 export const SECRET_TYPE_WORDS: readonly string[];
 export interface SecretCandidate extends SecretLabel { readonly start: number; readonly name: string; readonly separator: string; }
 export interface ScanResult { readonly text: string; readonly detected: boolean; readonly exhausted: boolean; }

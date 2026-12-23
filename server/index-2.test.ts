@@ -306,19 +306,23 @@ describe("harness HTTP API", () => {
       expect(importOptions.body.scan.blocked).toBe(false);
       writeFileSync(supporting, "Changed supporting instructions.");
       expect((await desktopApi("POST", "/api/packages/export", { ...download, acknowledgeWarnings: true })).status).toBe(409);
+      // 1.0.26 q1026-exportsecrets (MAIN-RULING :15309): a secret is removed from what is exported, never offered as review-and-export-anyway.
       writeFileSync(supporting, "Bearer fake_secret_canary_1234567890");
-      const blocked = await desktopApi("POST", "/api/packages/export", { ...request, action: "preview" });
-      expect(blocked.status).toBe(200);
-      expect(blocked.body.scan.blocked).toBe(true);
-      expect(JSON.stringify(blocked.body)).not.toContain("fake_secret_canary");
-      expect((await desktopApi("POST", "/api/packages/export", { ...download, previewHash: blocked.body.previewHash, acknowledgeWarnings: true })).status).toBe(422);
+      const redacted = await desktopApi("POST", "/api/packages/export", { ...request, action: "preview" });
+      expect(redacted.status).toBe(200);
+      expect(redacted.body.scan.blocked).toBe(false);
+      expect(JSON.stringify(redacted.body)).not.toContain("fake_secret_canary");
+      const cleaned = await fetch(`${BASE}/api/packages/export`, { method: "POST", headers: { ...DESKTOP_HEADERS, "Content-Type": "application/json" }, body: JSON.stringify({ ...download, previewHash: redacted.body.previewHash, acknowledgeWarnings: true }) });
+      expect(cleaned.status).toBe(200);
+      expect(Buffer.from(await cleaned.arrayBuffer()).toString("latin1")).not.toContain("fake_secret_canary");
     } finally {
       await desktopApi("DELETE", `/api/bots/${bot.id}`);
       removeTempDirSync(root);
     }
   });
 
-  it("selective package export blocks embedded credentials without returning preview markdown", async () => {
+  // 1.0.26 q1026-exportsecrets (MAIN-RULING :15309): a secret is removed from what is exported, never offered as review-and-export-anyway.
+  it("selective package export removes embedded credentials from preview, download and the legacy manifest", async () => {
     const bot = (await desktopApi("POST", "/api/bots", { name: "Credential scanner fixture", modelSelection: STATE_ONLY_SELECTION })).body.bot;
     const fakeToken = "sk-" + "FixtureOnlyNotARealCredential".repeat(2);
     try {
@@ -326,24 +330,23 @@ describe("harness HTTP API", () => {
       const request = { format: "package", name: "Scanner fixture", selection: { botIds: [bot.id], playbookKeys: [], routineIds: [] } };
       const preview = await desktopApi("POST", "/api/teams/export", { ...request, action: "preview" });
       expect(preview.status).toBe(200);
-      expect(preview.body.scan.blocked).toBe(true);
-      expect(preview.body.markdown).toBeUndefined();
+      expect(preview.body.scan.blocked).toBe(false);
+      expect(preview.body.markdown).toContain("Do not share this fake token:");
       expect(JSON.stringify(preview.body)).not.toContain(fakeToken);
       const download = await desktopApi("POST", "/api/teams/export", { ...request, action: "download", previewHash: preview.body.previewHash, acknowledgeWarnings: true });
-      expect(download.status).toBe(422);
-      expect(download.body.markdown).toBeUndefined();
+      expect(download.status).toBe(200);
       expect(JSON.stringify(download.body)).not.toContain(fakeToken);
       const legacy = await desktopApi("POST", "/api/teams/export", { name: "Legacy credential fixture" });
-      expect(legacy.status).toBe(422);
-      expect(legacy.body.team).toBeUndefined();
+      expect(legacy.status).toBe(200);
       expect(JSON.stringify(legacy.body)).not.toContain(fakeToken);
     } finally { await desktopApi("DELETE", `/api/bots/${bot.id}`); }
   });
 
+  // 1.0.26 q1026-exportsecrets: a folder on this computer is now removed at export, so an environment lookup carries the review warning.
   it("selective package export requires desktop authority and explicit acknowledgement of ambiguous warnings", async () => {
     const bot = (await desktopApi("POST", "/api/bots", { name: "Warning scanner fixture", modelSelection: STATE_ONLY_SELECTION })).body.bot;
     try {
-      expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { description: "Example source location: /Users/fixture/private-source" })).status).toBe(200);
+      expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { description: "Reads process.env.REPORT_DIR for its output." })).status).toBe(200);
       const request = { format: "package", name: "Warning fixture", selection: { botIds: [bot.id], playbookKeys: [], routineIds: [] } };
       for (const action of ["options", "preview", "download"]) {
         const denied = await api("POST", "/api/teams/export", { ...request, action });
@@ -358,7 +361,7 @@ describe("harness HTTP API", () => {
       expect((await desktopApi("POST", "/api/teams/export", download)).status).toBe(409);
       const acknowledged = await desktopApi("POST", "/api/teams/export", { ...download, acknowledgeWarnings: true });
       expect(acknowledged.status).toBe(200);
-      expect(acknowledged.body.markdown).toContain("/Users/fixture/private-source");
+      expect(acknowledged.body.markdown).toContain("process.env.REPORT_DIR");
       const legacy = await desktopApi("POST", "/api/teams/export", { name: "Legacy warning fixture" });
       expect(legacy.status).toBe(422);
       expect(legacy.body.team).toBeUndefined();
@@ -495,7 +498,8 @@ describe("harness HTTP API", () => {
         requiredApps: [{ slug: "reddit", label: "Reddit", reason: "Read approved communities." }],
       },
     });
-    expect(scout).not.toHaveProperty("autoApprove");
+    // F33 (5c72f8ce8ec): every creation route other than the owner's own starts at Ask on a fresh install, stored as autoApprove false
+    expect(scout.autoApprove).toBe(false);
     expect(editor.playbooks).toBeUndefined();
     expect(scout.section).toBe(editor.section);
     expect(installed.body.groups[0]).toMatchObject({
@@ -592,102 +596,11 @@ describe("harness HTTP API", () => {
   // the only election it could ever replay was a tier-less one — which the
   // chart reads as a section lead — and the workspace Chief came back from
   // Undo one rung down with nothing said.
-  it("restores the workspace Chief to the workspace chair, and refuses to seat a second one", async () => {
-    const chief = (await desktopApi("POST", "/api/bots", { name: "Undo Chief" })).body.bot;
-    const promoted = await desktopApi("PATCH", `/api/bots/${chief.id}`, {
-      chiefOfStaff: true,
-      chiefScope: "workspace",
-    });
-    expect(promoted.status).toBe(200);
-    expect(promoted.body.bot).toMatchObject({ chiefOfStaff: true, chiefScope: "workspace" });
-
-    const exported = await desktopApi("POST", "/api/teams/export", { name: "Undo Team" });
-    const beforeReplace = (await api("GET", "/api/bots")).body.bots.filter(
-      (bot: { hidden?: boolean }) => !bot.hidden,
-    );
-    const replaced = await desktopApi("POST", "/api/teams/import?mode=replace", exported.body);
-    expect(replaced.status).toBe(201);
-    try {
-      // the record the undo works from now carries the TIER, not just the role
-      const archivedChief = replaced.body.archived.find((bot: { id: string }) => bot.id === chief.id);
-      expect(archivedChief).toMatchObject({ chiefOfStaff: true, chiefTier: "workspace" });
-      // every entry answers the tier question, one way or the other: a bot
-      // that led nothing says so, rather than leaving the undo to guess
-      for (const entry of replaced.body.archived) {
-        expect(entry.chiefOfStaff ? ["workspace", "section"] : [null]).toContain(entry.chiefTier);
-      }
-
-      const workspaceChiefIds = async (): Promise<string[]> =>
-        (await api("GET", "/api/bots")).body.bots
-          .filter(
-            (bot: { chiefOfStaff?: boolean; chiefScope?: string; hidden?: boolean }) =>
-              !bot.hidden && bot.chiefOfStaff && bot.chiefScope === "workspace",
-          )
-          .map((bot: { id: string }) => bot.id);
-
-      // The body the SHIPPED undo sends names no tier at all. It lands her
-      // back in the workspace chair anyway, because archiving strips the
-      // role and leaves the tier on the record for exactly this.
-      const bare = await desktopApi("PATCH", `/api/bots/${chief.id}`, { hidden: false, chiefOfStaff: true });
-      expect(bare.status).toBe(200);
-      expect(bare.body.bot).toMatchObject({ hidden: false, chiefOfStaff: true, chiefScope: "workspace" });
-      expect(await workspaceChiefIds()).toEqual([chief.id]);
-
-      // Put her away again exactly as the import does, and let a DIFFERENT
-      // bot take the chair in the meantime.
-      expect(
-        (await desktopApi("PATCH", `/api/bots/${chief.id}`, { hidden: true, chiefOfStaff: false })).status,
-      ).toBe(200);
-      const usurper = replaced.body.bots[0];
-      expect(
-        (await desktopApi("PATCH", `/api/bots/${usurper.id}`, { chiefOfStaff: true, chiefScope: "workspace" })).status,
-      ).toBe(200);
-
-      // Now the undo is refused outright rather than seating two Chiefs or
-      // quietly filing her as a section lead. 409 because the request is
-      // well-formed and the workspace is simply in a state that will not
-      // accept it — and the message names who has to stand down.
-      const refused = await desktopApi("PATCH", `/api/bots/${chief.id}`, {
-        ...archivedChief.chiefTier ? { chiefScope: archivedChief.chiefTier } : {},
-        hidden: false,
-        chiefOfStaff: true,
-      });
-      expect(refused.status).toBe(409);
-      expect(refused.body.error).toContain(usurper.name);
-      expect(await workspaceChiefIds()).toEqual([usurper.id]);
-
-      // Stand the incumbent down and the same request lands.
-      expect((await desktopApi("PATCH", `/api/bots/${usurper.id}`, { chiefOfStaff: false })).status).toBe(200);
-      const restored = await desktopApi("PATCH", `/api/bots/${chief.id}`, {
-        ...archivedChief.chiefTier ? { chiefScope: archivedChief.chiefTier } : {},
-        hidden: false,
-        chiefOfStaff: true,
-      });
-      expect(restored.status).toBe(200);
-      expect(restored.body.bot).toMatchObject({ hidden: false, chiefOfStaff: true, chiefScope: "workspace" });
-      expect(await workspaceChiefIds()).toEqual([chief.id]);
-    } finally {
-      // put the shared harness back: the imported team goes, everything the
-      // replace archived comes back with the role it went away with
-      for (const bot of replaced.body.bots) await desktopApi("DELETE", `/api/bots/${bot.id}`);
-      for (const entry of replaced.body.archived) {
-        if (entry.id === chief.id) continue;
-        await desktopApi("PATCH", `/api/bots/${entry.id}`, {
-          hidden: false,
-          ...(entry.chiefOfStaff ? { chiefOfStaff: true } : {}),
-        });
-      }
-      await desktopApi("PATCH", `/api/bots/${chief.id}`, { chiefOfStaff: false });
-      await desktopApi("DELETE", `/api/bots/${chief.id}`);
-      const after = (await api("GET", "/api/bots")).body.bots.filter((bot: { hidden?: boolean }) => !bot.hidden);
-      expect(after.map((bot: { id: string }) => bot.id).sort()).toEqual(
-        beforeReplace
-          .map((bot: { id: string }) => bot.id)
-          .filter((id: string) => id !== chief.id)
-          .sort(),
-      );
-    }
-  });
+  // CHIEF-TRANSFER-1023 D1 retired the test that stood here ("restores the workspace Chief to the workspace chair, and refuses to seat a
+  // second one"): it archived the workspace Chief through a replace import and then undid it. A replace import now never archives the
+  // workspace Chief (server/index.ts, the team import's archive set), a direct election while a Chief exists is a 409, and the Chief can only
+  // change through the transfer sheet. The replacement coverage is in server/chief-transfer-api.test.ts (W19, W2, W3) and is listed in
+  // CHANGED-EXPECTATIONS.md.
 
   // Three gates can drop the user's connected apps and every one of them
   // used to end in the same silence, which is how an assistant came to deny
@@ -997,7 +910,7 @@ describe("harness HTTP API", () => {
     expect(impostor.threadId).not.toBe(trusted.threadId);
     expect(impostor.name).toBe(`${trustedName} 2`);
     // EVERY privilege-bearing field lands at its safe default
-    expect(impostor.autoApprove).toBeUndefined();
+    expect(impostor.autoApprove).toBe(false); // F33 (5c72f8ce8ec): the smuggled true is dropped; an import starts at Ask
     expect(impostor.autoReview).toBeUndefined();
     expect(impostor.alwaysAllow).toBeUndefined();
     expect(impostor.chiefOfStaff).toBeUndefined();
@@ -1161,7 +1074,7 @@ describe("harness HTTP API", () => {
 
       // the error row the chat already renders stays exactly as it was
       await expect.poll(async () => {
-        const current = (await api("GET", "/api/bots?messages=20")).body.bots
+        const current = (await desktopApi("GET", "/api/bots?messages=20")).body.bots
           .find((candidate: { id: string }) => candidate.id === bot.id);
         return Boolean(current?.messages.at(-1)?.tool?.name?.startsWith("error: "));
       }, { timeout: 5_000 }).toBe(true);
@@ -1337,9 +1250,9 @@ describe("harness HTTP API", () => {
       })).status).toBe(200);
 
       await expect.poll(async () => {
-        const current = (await api("GET", "/api/bots?messages=20")).body.bots
+        const current = (await desktopApi("GET", "/api/bots?messages=20")).body.bots
           .find((candidate: { id: string }) => candidate.id === bot.id);
-        return current?.messages.find((message: { id: string }) => message.id === messageId)?.secret?.error;
+        return current?.messages.find((message: { id: string }) => message.id === messageId)?.secret?.error ?? "";
       }, { timeout: 10_000 }).toMatch(/box|cloud/i);
       canaryId = await buzzBarrier(stream);
       expect(
@@ -1381,11 +1294,11 @@ describe("harness HTTP API", () => {
       // why, from backupRefusalMessage, which passes only the gate's own line).
       const definition = [...before.matchAll(new RegExp(`const ${body} = ([^;]+);`, "g"))].at(-1)?.[1] ?? "";
       expect([
-        "(kind === \"not-started\" ? backupRefusalMessage(submissionBoundary.refusedWith) : undefined) ?? turnRefusedLine(engineNameOf(instance), kind)",
+        "(kind === \"not-started\" ? backupRefusalMessage(submissionBoundary.refusedWith) : undefined) ?? turnRefusedLine(engineNameOf(instance), kind, isOutsideInputSource(opts?.automationSource))",
         "lateMemoryRefusalLine(engine)",
         // refusalKind() answers one of the fixed TurnRefusedKind words, so no engine text reaches the line (the early-refusal path always has a kind).
-        "turnRefusedLine(engineNameOf(instance), refusalKind())",
-        "submissionBoundary.hasReleasedSubmission ? turnRefusedLine(engine, refusalKind()) : lateMemoryRefusalLine(engine)",
+        "turnRefusedLine(engineNameOf(instance), refusalKind(), isOutsideInputSource(opts?.automationSource))",
+        "isOutsideInputSource(opts?.automationSource) ? OUTSIDE_INPUT_REFUSED_LINE : submissionBoundary.hasReleasedSubmission ? turnRefusedLine(engine, refusalKind()) : lateMemoryRefusalLine(engine)",
       ], `turn-failed banner body ${body}`).toContain(definition);
     }
     expect(backupRefusalMessage(new Error("engine refused: Authorization: Bearer sk-live-raw"))).toBeUndefined();
@@ -1558,7 +1471,7 @@ describe("harness HTTP API", () => {
       const rejected = await held.finish();
       expect(rejected.status).toBe(409);
       expect(rejected.body.error).toMatch(/working/i);
-      const current = (await api("GET", "/api/bots")).body.bots.find(
+      const current = (await desktopApi("GET", "/api/bots")).body.bots.find(
         (candidate: { id: string }) => candidate.id === bot.id,
       );
       expect(current.threadId).toBe(before.threadId);
@@ -1599,8 +1512,13 @@ describe("harness HTTP API", () => {
       // task created inside that window refuses the sibling turn at
       // acceptance and it settles. The task record's lastInstanceId is
       // written only after acceptance: wait for it before admitting the task.
+      // f0fcf15cfff: markTaskDispatched writes the task's bounded delta (bot-turn-state.ts writeTask), and bots.json takes it only at
+      // the next roster checkpoint, so the delta is read first.
       await expect.poll(() => {
         try {
+          const delta = join(home, ".murage", "bot-task-state", createHash("sha256").update(JSON.stringify([bot.id, before.threadId])).digest("hex") + ".json");
+          const fromDelta = existsSync(delta) ? (JSON.parse(readFileSync(delta, "utf8")) as { state?: { lastInstanceId?: string } }).state?.lastInstanceId : undefined;
+          if (fromDelta) return fromDelta;
           const bots = JSON.parse(readFileSync(join(home, ".murage", "bots.json"), "utf8")) as Array<{ id: string; tasks?: Array<{ threadId: string; lastInstanceId?: string }> }>;
           return bots.find((candidate) => candidate.id === bot.id)?.tasks?.find((task) => task.threadId === before.threadId)?.lastInstanceId;
         } catch { return undefined; }
@@ -1615,7 +1533,8 @@ describe("harness HTTP API", () => {
       expect(current.tasks).toHaveLength(before.tasks.length + 1);
       expect(current.tasks.find((task: { threadId: string }) => task.threadId === before.threadId)).toMatchObject({ busy: true });
       expect(current.busy).toBe(true);
-      const running = (await api("GET", `/api/threads/${before.threadId}/messages?limit=100`)).body.messages;
+      // 36abb7ade4: the unsigned door withholds the desktop-signed turn, so the running thread is read as the owner's desktop
+      const running = (await desktopApi("GET", `/api/threads/${before.threadId}/messages?limit=100`)).body.messages;
       expect(running.some((message: { text?: string }) => message.text === "keep running")).toBe(true);
     } finally {
       held.close();
@@ -1624,7 +1543,9 @@ describe("harness HTTP API", () => {
     }
   });
 
-  it.each(["POST", "PATCH"])("rechecks room state after a delayed body for %s tasks", async (method) => {
+  // 1.0.26 P01bs (Sean :33223, superseding MAIN :31999): a new task (POST) no longer waits for the room, so only a rename of the
+  // working thread itself is rechecked after its body arrives; project-lanes-1026 W-STORED-OFF-GATE new proves POST goes through.
+  it.each(["PATCH"])("rechecks room state after a delayed body for %s tasks", async (method) => {
     const instance = (await api("GET", "/api/instances")).body.instances.find(
       (candidate: { instanceId: string }) => candidate.instanceId === "claude",
     );
@@ -1967,8 +1888,10 @@ describe("harness HTTP API", () => {
     try {
       expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { computer: "browser", autoApprove: true })).status).toBe(200);
       const blind = await desktopApi("PATCH", `/api/bots/${bot.id}`, { computer: null });
-      expect(blind.status).toBe(process.platform === "darwin" ? 400 : 200);
-      if (process.platform === "darwin") {
+      // MAIN-RULING n4:13486 B: Auto reaches this computer on macOS, Linux and Windows, so the warning is owed on all three.
+      const autoReachesHost = ["darwin", "linux", "win32"].includes(process.platform);
+      expect(blind.status).toBe(autoReachesHost ? 400 : 200);
+      if (autoReachesHost) {
         expect(blind.body.error).toContain("acknowledgeLocalAuto");
         const unchanged = (await api("GET", "/api/bots?messages=0")).body.bots.find((entry: { id: string }) => entry.id === bot.id);
         expect(unchanged.computer).toBe("browser");
@@ -1991,17 +1914,26 @@ describe("harness HTTP API", () => {
     // curling loopback) could put a fresh Mac bot in Auto on the person's
     // own desktop with no warning at all. One rule now, on the RESOLVED
     // destination, for every path to Auto.
-    const created = (await desktopApi("POST", "/api/bots")).body.bot;
-    // SETTINGS-LOCKED-1019 3.13 gives new bots an explicit app default. Exercise the retained unassigned-bot path.
-    const bot = (await desktopApi("PATCH", `/api/bots/${created.id}`, { computer: null })).body.bot;
+    // Merge c3f5de95b06 stacked both parents' setup (39c936528bd PATCHed {computer:null} at creation, 1501f51ffc7 asserted "local" and then
+    // PATCHed); this is their union, run once.
+    const bot = (await desktopApi("POST", "/api/bots")).body.bot;
     try {
-      // A new bot starts on "this computer" now (Default computer for new bots, a9e405c19 / d07962ed6): to have one that never chose, put it
-      // back on the automatic choice, which is what the fresh bot of the old behaviour was.
-      expect(bot.computer).toBe("local");
+      // A new bot starts on an explicit computer now (Default computer for new bots, a9e405c19 / d07962ed6; SETTINGS-LOCKED-1019 3.13 explicit
+      // app default): with local control off, as in this harness, that is "off" (default-computer.ts newBotComputerChoice, 8993ecd0f2c
+      // "new-bot computer default matches the machine"). To have one that never chose, put it back on the automatic choice (the retained
+      // unassigned-bot path).
+      expect(bot.computer).toBe("off");
+      // 47b11c8c003: a new owner bot starts Full access (Auto on). This case is a bot that turns Auto on later, so it is put on Ask first,
+      // while it has no computer (no warning applies there); the rule below is then reached exactly as before.
+      expect(bot.autoApprove).toBeTruthy();
+      expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { autoApprove: false })).status).toBe(200);
       expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { computer: null })).status).toBe(200);
-      expect(((await api("GET", "/api/bots?messages=0")).body.bots.find((entry: { id: string }) => entry.id === bot.id) as { computer?: string }).computer).toBeUndefined();
-      expect(bot.autoApprove).toBeFalsy();
-      const mountsThisComputer = process.platform === "darwin";
+      const neverChose = (await api("GET", "/api/bots?messages=0")).body.bots.find((entry: { id: string }) => entry.id === bot.id) as { computer?: string; autoApprove?: boolean };
+      expect(neverChose.computer).toBeUndefined();
+      expect(neverChose.autoApprove).toBeFalsy();
+      // F32 rung 3 (098c6fecba, MAIN-RULING n4:13486 B; server/local-routing.ts:11-13): the default destination mounts this
+      // computer on macOS, Linux and Windows alike, behind the same acknowledgeLocalAuto warning on all three.
+      const mountsThisComputer = process.platform === "darwin" || process.platform === "linux" || process.platform === "win32";
       // FOLLOW5: the rule below runs on THIS process's platform, and the
       // renderer's copy must run on the same one rather than on the
       // browser's UA (a Linux tab through the browser door on a Mac harness
@@ -2051,7 +1983,8 @@ describe("harness HTTP API", () => {
       // grant above never mounted a computer, so naming "local" is a new
       // local grant that asks; on Windows "local" mounts nothing, so there
       // is nothing to warn about.
-      const localMountsHere = process.platform === "darwin" || process.platform === "linux";
+      // F32 rung 3: an explicit "local" mounts it on Windows too (server/local-routing.ts:13).
+      const localMountsHere = process.platform === "darwin" || process.platform === "linux" || process.platform === "win32";
       const explicit = await desktopApi("PATCH", `/api/bots/${bot.id}`, { computer: "local" });
       const explicitAsks = localMountsHere && !mountsThisComputer;
       expect(explicit.status).toBe(explicitAsks ? 400 : 200);
@@ -2187,8 +2120,10 @@ describe("harness HTTP API", () => {
       requestId: "gone",
       behavior: "allow",
     });
-    expect(unavailable.status).toBe(200);
-    expect(unavailable.body).toEqual({ ok: true, outcome: "unavailable" });
+    // 069673f44cd + 48511bd2c8f: an answer that reaches no open card confirms nothing (503) and says so with its delivery code (same pin as
+    // conversation-gate-matrix.test.ts:135)
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.body).toEqual({ ok: false, code: "delivery_retry", outcome: "unavailable", error: "That answer could not be delivered. Nothing was confirmed. Please try again." });
 
     const reread = (await api("GET", "/api/bots")).body.bots.find((candidate: { id: string }) => candidate.id === bot.id);
     expect(reread.messages.at(-1).tool).toMatchObject({ ok: false });
@@ -2199,19 +2134,23 @@ describe("harness HTTP API", () => {
     // busyBotId lives in memory only, so a card that outlives its turn (or the
     // process) has no speaker. The room must still be answerable: a pending
     // approval takes over the composer, so a dead end locks the room for good.
+    // The owner answers the card the desktop shows, through its displayed handle (l5a-1019 DESIGN-r2.md:243), so the room is read
+    // first, as the renderer does; whether an earlier case in this file already showed it no longer changes the answer's route.
+    await desktopApi("GET", "/api/bots");
     const answered = await desktopApi("POST", "/api/threads/test-stranded-room-thread/respond", {
       requestId: "stranded-request",
       behavior: "allow",
     });
-    expect(answered.status).toBe(200);
-    expect(answered.body).toEqual({ ok: true, outcome: "unavailable" });
+    // ee7826ac02 ("Lazy historical imports are non-actionable before the INSERT seam") closes this imported card at import, so the
+    // answer reaches a closed card: a resolved handle is non-executable, 409 request_unavailable, nothing forwarded
+    // (DESIGN-r2.md:243). The room is not stranded: its one card stays closed.
+    expect(answered).toMatchObject({ status: 409, body: { error: "request_unavailable" } });
 
     const room = (await api("GET", "/api/bots")).body.groups.find(
       (group: { id: string }) => group.id === "test-stranded-room",
     );
     const card = room.messages.find((message: { id: string }) => message.id === "stranded-card").card;
-    expect(card.dismissed).toBe(true);
-    expect(card.answered).toBe("unavailable");
+    expect(card).toMatchObject({ orphaned: true, answered: "Expired (upgrade)" });
 
     // a room with nothing pending still reports that plainly
     const nothing = await desktopApi("POST", "/api/threads/test-pinned-room-thread/respond", {
@@ -2221,19 +2160,25 @@ describe("harness HTTP API", () => {
     expect(nothing.status).toBe(404);
   });
 
-  it("closes the approvals a cancelled turn can no longer answer", async () => {
-    // "Cancel turn" is a button ON the approval card, and a pending approval
-    // owns the composer. Stopping the turn without closing its card leaves the
-    // room blocked by a question whose asker is already gone.
+  it("keeps an imported room approval expired before and after Stop", async () => {
+    // ee7826ac02: "Lazy historical imports are non-actionable before the INSERT seam."
+    const readCard = async () => {
+      const room = (await api("GET", "/api/bots")).body.groups.find(
+        (group: { id: string }) => group.id === "test-cancel-room",
+      );
+      return room.messages.find((message: { id: string }) => message.id === "cancel-card").card;
+    };
+    const expired = { orphaned: true, answered: "Expired (upgrade)" };
+    expect(await readCard()).toMatchObject(expired);
+
     const stopped = await api("POST", "/api/groups/test-cancel-room/interrupt");
     expect(stopped.status).toBe(200);
-
-    const room = (await api("GET", "/api/bots")).body.groups.find(
-      (group: { id: string }) => group.id === "test-cancel-room",
-    );
-    const card = room.messages.find((message: { id: string }) => message.id === "cancel-card").card;
-    expect(card.dismissed).toBe(true);
-    expect(card.answered).toBe("unavailable");
+    expect(await readCard()).toMatchObject(expired);
+    const answered = await desktopApi("POST", "/api/threads/test-cancel-room-thread/respond", {
+      requestId: "cancel-request",
+      behavior: "allow",
+    });
+    expect(answered.status).toBe(409);
   });
 
   it("rejects an empty message and explains an unavailable provider", async () => {

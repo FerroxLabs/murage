@@ -4,7 +4,6 @@
 // Connected apps (SETTINGS-LOCKED-1019.md 3.11): the apps you connect once and the tools your bots can use. Simple shows
 // the apps card and the tools (MCP) card; Advanced adds bot email and Claude Code import. One list of cards, filtered by
 // the shell (PageCards). Remote surfaces retain app/email readouts and stub computer-only actions.
-import { useEffect, useId, useState } from "react";
 import { cloudCardHidden } from "@/lib/cloud-settings";
 import { t } from "@/lib/i18n";
 import type { SettingsPageCard, SettingsPageProps } from "@/lib/settings-page-contract";
@@ -18,9 +17,8 @@ import { PageCards } from "../PageCards";
 import { PluginsPanel } from "../../PluginsPanel";
 import { ReconnectAppsNeedsYou } from "../../ReconnectAppsBanner";
 import { McpServersPanel } from "../../McpServersPanel";
-import { ChannelsPageBody, channelsCards } from "./ChannelsPage";
+import { RemoteControlNotice } from "../../RemoteControlNotice";
 import { BotEmailReadout } from "./BotEmailReadout";
-import { settingsTabKeys } from "./settings-tab-keys";
 
 const linkButton = "rounded px-0.5 font-medium text-accent-text underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus";
 /** One catalog/account component owns both views, including authorization and its retained drafts. */
@@ -40,6 +38,9 @@ export function ConnectedAppsCard({ readOnly = false }: { readOnly?: boolean }) 
         </div>
       </Card>
       {readOnly && <ComputerOnlyStub anchor="connections-heading" />}
+      {/* 1.0.26 H85: the remote-control section's always-there home (last used, Show all, Pause per app); Needs you shows it only for new DM runs.
+          Every surface, as the 1.0.25 Needs you mount was: a Cloud or browser window can pause too, and after Got it this is where it does. */}
+      <RemoteControlNotice place="settings" />
       {/* 0.1.62 only: image generation, web search and transcription keys used to sit on this page, and an old notice or habit still lands here looking for them. */}
       <p className="px-1 text-[12.5px] leading-relaxed text-ink-secondary">
         {t("settings.connections.moved")}{" "}
@@ -85,31 +86,6 @@ export function connectionsCards({ desktop, cloud }: Pick<SettingsPageProps, "de
   ];
 }
 
-export default function ConnectionsPage({ mode, desktop, cloud, anchor }: SettingsPageProps) {
-  const messagingAnchor = channelsCards({ desktop }).some((card) => card.anchor === anchor);
-  const [tab, setTab] = useState<"apps" | "messaging">(messagingAnchor ? "messaging" : "apps");
-  const [messagingOpened, setMessagingOpened] = useState(messagingAnchor);
-  const tabsId = useId();
-  useEffect(() => {
-    if (!anchor) return;
-    setTab(messagingAnchor ? "messaging" : "apps");
-    if (messagingAnchor) setMessagingOpened(true);
-  }, [anchor, messagingAnchor]);
-  return <>
-    <div role="tablist" aria-label={t("settings.section.connections")} className="flex flex-wrap gap-2">
-      {(["apps", "messaging"] as const).map((item) => <button key={item} type="button" role="tab"
-        id={`${tabsId}-${item}`} aria-controls={`${tabsId}-panel-${item}`} aria-selected={tab === item}
-        tabIndex={tab === item ? 0 : -1} onKeyDown={settingsTabKeys}
-        onClick={() => { setTab(item); if (item === "messaging") setMessagingOpened(true); }}
-        className={`min-h-11 rounded-lg px-3 text-[13px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${tab === item ? "bg-control text-ink" : "text-ink-secondary"}`}>
-        {t(item === "apps" ? "nav.apps" : "settings.section.channels")}
-      </button>)}
-    </div>
-    <div role="tabpanel" id={`${tabsId}-panel-apps`} aria-labelledby={`${tabsId}-apps`} hidden={tab !== "apps"}>
-      <div className="space-y-4"><PageCards cards={connectionsCards({ desktop, cloud })} mode={mode} /></div>
-    </div>
-    <div role="tabpanel" id={`${tabsId}-panel-messaging`} aria-labelledby={`${tabsId}-messaging`} hidden={tab !== "messaging"}>
-      {messagingOpened && <div className="space-y-4"><ChannelsPageBody mode={mode} desktop={cloud ? false : desktop} cloud={cloud} anchor={anchor} /></div>}
-    </div>
-  </>;
+export default function ConnectionsPage({ mode, desktop, cloud }: SettingsPageProps) {
+  return <div className="space-y-4"><PageCards cards={connectionsCards({ desktop, cloud })} mode={mode} /></div>;
 }

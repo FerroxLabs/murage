@@ -137,16 +137,18 @@ describe("a routine that asks a team-shared bot (through POST /api/internal/ask-
     expect(Number(seen.row.unattended)).toBe(0);
     expect(seen.ceiling, "the routine's ceiling must be recorded for the shared request").toMatchObject({ permissionMode: "ask" });
     // browser setup is an approval card at the ceiling: the route only posts it, and the bot cannot answer it itself
-    expect(seen.browserSetupStatus).toBe(201);
-    expect(seen.browserSetupBody?.pending).toBe(true);
-    expect(seen.selfAnswerStatus).toBe(403);
+    // W3 (DESIGN-JOURNEY-1024 section 6): the bot setup route is retired. It still probes attendance (the audience fence answers
+    // 403 first for an unattended turn); an attended turn now gets 410, and no card exists for the bot's token to answer.
+    expect(seen.browserSetupStatus).toBe(410);
+    expect(seen.selfAnswerStatus).toBeUndefined();
   }, 120_000);
 
   it("a project (room-goal) routine's ask is ceiling-bounded too", async () => {
     const { asker, target } = await pair("E", "F", "room");
     const room = (await api("POST", "/api/groups", { name: "Routine room", memberIds: [asker.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: asker.id } } })).body.group;
-    const created = await api("POST", "/api/routines", { name: "Room sweep", prompt: "HOLDE room sweep", target: "room-goal", groupId: room.id, botId: asker.id, runOn: "ember", schedule: { type: "once", at: Date.now() + 60_000 }, durationMinutes: 30 });
+    const created = await api("POST", "/api/routines", { name: "Room sweep", prompt: "HOLDE room sweep", target: "room-goal", groupId: room.id, botId: asker.id, runOn: "ember", permissionMode: "ask", schedule: { type: "once", at: Date.now() + 60_000 }, durationMinutes: 30 });
     expect(created.status, JSON.stringify(created.body)).toBe(201);
+    expect(created.body.routine).toMatchObject({ permissionMode: "ask", permissionExplicit: true });
     const started = await api("POST", `/api/routines/${created.body.routine.id}/run`);
     expect(started.status).toBe(201);
     // the calendar read is what moves a room-goal run on to its turn
@@ -156,8 +158,9 @@ describe("a routine that asks a team-shared bot (through POST /api/internal/ask-
     expect(Number(seen.row.unattended)).toBe(0);
     expect(seen.ceiling, "the routine's ceiling must be recorded for the shared request").toMatchObject({ permissionMode: "ask" });
     // browser setup is an approval card at the ceiling: the route only posts it, and the bot cannot answer it itself
-    expect(seen.browserSetupStatus).toBe(201);
-    expect(seen.browserSetupBody?.pending).toBe(true);
-    expect(seen.selfAnswerStatus).toBe(403);
+    // W3 (DESIGN-JOURNEY-1024 section 6): the bot setup route is retired. It still probes attendance (the audience fence answers
+    // 403 first for an unattended turn); an attended turn now gets 410, and no card exists for the bot's token to answer.
+    expect(seen.browserSetupStatus).toBe(410);
+    expect(seen.selfAnswerStatus).toBeUndefined();
   }, 120_000);
 });

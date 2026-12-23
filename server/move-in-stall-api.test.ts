@@ -50,13 +50,15 @@ async function expectResponsive() {
   return terms.body;
 }
 
-beforeAll(async () => {
+async function launch() {
   fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: HOLD, terms: "pending", separateHome: true });
   desktop = {};
   const proof = await call("GET", "/api/desktop-secret", undefined, 30_000);
   expect(proof.status).toBe(200);
   desktop = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.body.secret };
-}, 180_000);
+}
+
+beforeAll(launch, 180_000);
 
 afterAll(async () => { await fixture?.close(); });
 
@@ -120,10 +122,20 @@ describe("a first start whose Downloads question is still unanswered", () => {
     await expectResponsive();
     expect(holds()).toEqual(["worker"]);
   }, 90_000);
+});
+
+describe("a first start whose Downloads question is still unanswered", () => {
+  beforeAll(async () => {
+    await fixture.close();
+    await launch();
+    const { version } = (await call("GET", "/api/terms")).body;
+    expect((await call("POST", "/api/terms/accept", { version, ageConfirmed: true })).body.accepted).toBe(true);
+  }, 180_000);
 
   it("still offers the Grok bots when discovery finishes after Hello", async () => {
     const opened = await call("GET", "/api/setup");
     expect(opened.status).toBe(200);
+    await vi.waitFor(() => expect(holds()).toEqual(["worker"]), { timeout: 5000 });
     const chiefId = opened.body.chiefBotId;
     expect(chiefId).toBeTruthy();
     const cards = async (): Promise<string[]> => {

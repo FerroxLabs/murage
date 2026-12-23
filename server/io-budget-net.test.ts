@@ -136,6 +136,7 @@ describe("io-budget: wiring", () => {
   const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
   it("every response and every broadcast is metered", () => {
     expect(source).toMatch(/const server = createServer\(\(req, res\) => \{\s*const source = routeSource\(req\.method, req\.url\);\s*routeNames\.set\(res, source\);\s*meterResponse\(req, res\);/);
-    expect(source).toMatch(/function broadcast\([\s\S]{0,3000}netMeter\.noteFrame\(kind, sent\);/);
+    const broadcast = /^function broadcast\([\s\S]*?^\}/m.exec(source)?.[0] ?? "";
+    expect(broadcast).toContain("netMeter.noteFrame(kind, sent);");
   });
 });
