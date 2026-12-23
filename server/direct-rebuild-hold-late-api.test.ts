@@ -6,7 +6,7 @@
 // engine interrupt (the held turn has no provider turn, and an interrupt names only the thread). A turn refused at a LATE write (the
 // engine handed its id back before the prompt was written, as ACP and Codex do) keeps its thread the same way: a redelivered terminal event
 // rebuilds it once, a rebuild refused before its admission frees the thread quietly, and a send in the wait queues behind it. Same fixture
-// as direct-rebuild-hold-api.test.ts: 122 legacy audience jobs stay pending. Explicit recovery gates keep the tested boundary
+// as direct-rebuild-hold-api.test.ts: 122 seeding audience bulks whose windows stand across starts. Explicit recovery gates keep the tested boundary
 // observable even when settle returns early because its write budget is spent.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -14,11 +14,12 @@ import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
+import { OUTSIDE_INPUT_REFUSED_LINE } from "../shared/resend-offer.ts";
 
 const LEGACY_JOBS = 122;
 const FIRST_LEGACY_ID = 720001;
 const HELD = ["rbroutine"] as const;
-const LATE = ["lbtwice", "lbrefuse", "lbqueue", "rblrej", "rblstop", "rblreport"] as const;
+const LATE = ["lbtwice", "lbrefuse", "lbqueue", "rblrej", "rblstop", "rblreport", "lbowner"] as const;
 let fixture: VerificationServer, headers: Record<string, string>;
 const raw = async (method: string, path: string, body?: unknown) => {
   const response = await fetch(`${fixture.info.url}${path}`, { method, headers: { "content-type": "application/json", ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -44,6 +45,7 @@ const dataFile = (name: string) => join(fixture.info.dataDir, name);
 const linesOf = (name: string) => existsSync(dataFile(name)) ? readFileSync(dataFile(name), "utf8").trim().split("\n").filter(Boolean) : [];
 /** The engine's sendTurn calls on the thread (a dump row without `prompt`), the refused ones included. */
 const sends = (instance: string, threadId: string) => linesOf(`${instance}-dump`).map(line => JSON.parse(line)).filter(row => row.threadId === threadId && !row.prompt).length;
+const writes = (instance: string, threadId: string) => linesOf(`${instance}-dump`).map(line => JSON.parse(line)).filter(row => row.threadId === threadId && row.prompt).length;
 /** Every engine interrupt the instance was asked for on the thread. */
 const interrupts = (instance: string, threadId: string) => linesOf(`${instance}-interrupts`).filter(line => line === threadId).length;
 /** Every rebuild the server started on the thread: one per refusal it logged, at a send or at a late write. */
@@ -110,22 +112,21 @@ const asGate = (late: ReturnType<typeof lateGates>): Gate => ({ pass: botId => l
 
 const pendingLegacy = () => {
   const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { readOnly: true });
-  try { return Number((db.prepare(`SELECT count(*) AS n FROM memory_revoke_jobs WHERE revoke_id BETWEEN ? AND ? AND (state='active' OR (state='folded' AND revoke_id IN
-    (SELECT f.old_id FROM memory_revoke_fold f JOIN memory_revoke_jobs b ON b.revoke_id=f.bulk_id WHERE b.state IN ('active','seeding'))))`).get(FIRST_LEGACY_ID, FIRST_LEGACY_ID + LEGACY_JOBS - 1) as { n: number }).n); }
+  try { return Number((db.prepare(`SELECT count(*) AS n FROM memory_revoke_jobs j WHERE j.revoke_id BETWEEN ? AND ? AND j.state='seeding'
+    AND EXISTS(SELECT 1 FROM memory_deny_pending p WHERE p.revoke_id=j.revoke_id AND p.thread_id='*')`).get(FIRST_LEGACY_ID, FIRST_LEGACY_ID + LEGACY_JOBS - 1) as { n: number }).n); }
   finally { db.close(); }
 };
-/** What 1.0.2 left for 122 receipt flips: audience-only jobs no walk can finish (as direct-rebuild-hold-api.test.ts leaves them). */
+/** 122 audience bulks of an upgrade seed still seeding, whose `*` windows stand across starts (as direct-rebuild-hold-api.test.ts leaves them). */
 const ensureLegacyJobs = async () => {
   if (pendingLegacy() < LEGACY_JOBS) {
     const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"));
     db.exec("PRAGMA busy_timeout=10000");
-    const root = JSON.stringify({ kind: "receipt", bundleId: "legacy-receipt", cause: "receipt-revoked" });
-    const job = db.prepare("INSERT OR IGNORE INTO memory_revoke_jobs(revoke_id,kind,root,root_lsn,started_lsn,phase,cursor,state) VALUES(?,'receipt',?,1,1,'mark','','active')");
+    const root = JSON.stringify({ kind: "bulk", cause: "upgrade-seed" });
+    const job = db.prepare("INSERT OR IGNORE INTO memory_revoke_jobs(revoke_id,kind,root,root_lsn,started_lsn,phase,cursor,state) VALUES(?,'bulk',?,1,1,'flow','','seeding')");
     const audience = db.prepare("INSERT OR IGNORE INTO memory_revoke_audience(revoke_id) VALUES(?)");
     const pending = db.prepare("INSERT OR IGNORE INTO memory_deny_pending(thread_id,since_lsn,revoke_id) VALUES('*',1,?)");
-    const frontier = db.prepare("INSERT OR IGNORE INTO memory_revoke_frontier(revoke_id,seq,node) VALUES(?,1,'{unreadable')");
     db.exec("BEGIN");
-    for (let n = 0; n < LEGACY_JOBS; n++) { const id = FIRST_LEGACY_ID + n; job.run(id, root); audience.run(id); pending.run(id); frontier.run(id); }
+    for (let n = 0; n < LEGACY_JOBS; n++) { const id = FIRST_LEGACY_ID + n; job.run(id, root); audience.run(id); pending.run(id); }
     db.exec("COMMIT");
     db.close();
     await fixture.restart();
@@ -139,12 +140,22 @@ const newBot = async (name: string, instanceId: string) => {
   await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false });
   return bot;
 };
-/** A turn refused at its late write: resolved once the server logged its first rebuild and the refused turn waits to be rebuilt. */
-const refuseLateAndWait = async (instance: string, gate: ReturnType<typeof lateGates>, botId: string, threadId: string, text: string) => {
-  const warned = count(log(), `context revoked at a late submission on thread ${threadId}; re-preparing (1 of 2)`);
-  await api("POST", `/api/bots/${botId}/messages`, { threadId, text });
+const runById = async (id: string) => (await api("GET", "/api/routines")).runs.find((run: any) => run.id === id);
+const startWebhook = async (botId: string, prompt: string) => {
+  const { webhook } = await api("POST", "/api/webhooks", { name: "Fixture hook", botId, prompt, runOn: "ember" });
+  const { runId } = await api("POST", `/api/webhooks/${webhook.id}/test`, {});
+  await expect.poll(async () => Boolean((await runById(runId))?.threadId), { timeout: 30000 }).toBe(true);
+  return { runId, threadId: (await runById(runId)).threadId as string };
+};
+/** Outside-input runs go through the same direct writer but retain its live audience check. */
+const refuseLateAndWait = async (instance: string, gate: ReturnType<typeof lateGates>, botId: string, text: string, arm: (threadId: string) => void = () => {}) => {
+  const { threadId } = await startWebhook(botId, text);
+  arm(threadId);
   await gate.pass(botId, `Revoke before the ${instance} write`);
-  await expect.poll(() => count(log(), `context revoked at a late submission on thread ${threadId}; re-preparing (1 of 2)`), { timeout: 30000 }).toBe(warned + 1);
+  const refusals = () => count(log(), `context revoked at a late submission on thread ${threadId}; re-preparing (1 of 2)`);
+  await expect.poll(() => refusals() + writes(instance, threadId), { timeout: 30000 }).toBeGreaterThan(0);
+  expect({ refused: refusals(), writes: writes(instance, threadId) }).toEqual({ refused: 1, writes: 0 });
+  return threadId;
 };
 
 describe.skipIf(process.platform === "win32")("DELETION-DRAIN-V2: a routine's refused turn and a turn refused at its late write keep their thread", () => {
@@ -189,13 +200,9 @@ describe.skipIf(process.platform === "win32")("DELETION-DRAIN-V2: a routine's re
         source=source.replace(/opts\\?\\.onDispatchError\\?\\.\\(("turn stopped before dispatch",[^;\\n]+)\\);/g,'(globalThis.__rebuildLog({kind:"dispatch-stopped",threadId}), opts?.onDispatchError?.($1));');
         source=source.replace('  directConversationGenerations.set(conversation, token.generation);','  globalThis.__rebuildLog({kind:"admitted",threadId:run.threadId,generation:run.generation});\\n  directConversationGenerations.set(conversation, token.generation);');
         // A real Stop can land after the helper classified a rejection but before its caller resumes. Hold that promise boundary too.
-        if(source.includes('.then(outcome => {')) {
-          source=source.replace('.then(outcome => {','.then(async outcome => { await globalThis.__rebuildLateReport(threadId);');
-        } else {
-          const lateError='}, error => {\\n                  // a re-dispatch that could not even start';
-          if(!source.includes(lateError))throw Error('late rejection fixture anchor moved');
-          source=source.replace(lateError,'}, async error => { await globalThis.__rebuildLateReport(threadId);\\n                  // a re-dispatch that could not even start');
-        }
+        const report='.then(outcome => {\\n                  if (outcome.kind === "started") return;';
+        if(!source.includes(report))throw Error('late rejection fixture anchor moved');
+        source=source.replace(report,report.replace('.then(outcome => {','.then(async outcome => {')+'\\n                  await globalThis.__rebuildLateReport(threadId);');
         return {format:'module-typescript',shortCircuit:true,source};
       }});
 
@@ -223,7 +230,7 @@ describe.skipIf(process.platform === "win32")("DELETION-DRAIN-V2: a routine's re
         // INTERRUPTS: every engine interrupt the instance is asked for, by thread
         if(env.INTERRUPTS){const interrupt=instance.adapter.interruptTurn.bind(instance.adapter);instance.adapter.interruptTurn=async threadId=>{fs.appendFileSync(env.INTERRUPTS,threadId+'\\n');return interrupt(threadId);};}
         // REDELIVER_REFUSED: a refused write's terminal event reaches every listener twice, as a redelivery does
-        if(env.REDELIVER_REFUSED==='1'){const on=instance.adapter.onEvent.bind(instance.adapter);instance.adapter.onEvent=listener=>on(event=>{listener(event);if(event.type==='turn.completed'&&event.stopReason==='submission_refused'){fs.appendFileSync(path.join(dir,input.instanceId+'-redelivered'),event.turnId+'\\n');listener(event);}});}
+        if(env.REDELIVER_REFUSED==='1'){const on=instance.adapter.onEvent.bind(instance.adapter);instance.adapter.onEvent=listener=>on((event,source)=>{listener(event,source);if(event.type==='turn.completed'&&event.stopReason==='submission_refused'){fs.appendFileSync(path.join(dir,input.instanceId+'-redelivered'),event.turnId+'\\n');listener(event,source);}});}
         // HOLD_PREFIX: every sendTurn waits, after its prompt was built and before the engine submits it, for <prefix><n>
         if(env.HOLD_PREFIX){
           const send=instance.adapter.sendTurn.bind(instance.adapter); let n=0;
@@ -240,12 +247,14 @@ describe.skipIf(process.platform === "win32")("DELETION-DRAIN-V2: a routine's re
       const file=path.join(dir,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
       // These lifecycle fixtures need no computer, including during creation: switching the default host off is itself an interrupt.
       cfg.computer={...cfg.computer,defaultForNewBots:'off'};
-      for(const name of ${JSON.stringify(HELD)})cfg.instances[name]={driver:'fakeLateTerminal',environment:{HOLD_PREFIX:name+'-hold-',INTERRUPTS:path.join(dir,name+'-interrupts'),FAKE_LATE_PLAIN_SESSION:'1',FAKE_LATE_MEMORY_MCP:'1',FAKE_LATE_DUMP:path.join(dir,name+'-dump')}};
-      for(const name of ${JSON.stringify(LATE)})cfg.instances[name]={driver:'fakeLateTerminal',environment:{FAKE_LATE_HANDBACK:'1',FAKE_LATE_GATE_EACH:'1',FAKE_LATE_SESSION_GATE:path.join(dir,name+'-gate'),INTERRUPTS:path.join(dir,name+'-interrupts'),FAKE_LATE_DUMP:path.join(dir,name+'-dump'),...(name==='lbtwice'?{REDELIVER_REFUSED:'1'}:{})}};
+      // Fenced writes, as in direct-rebuild-hold-api: an unfenced invocation is never replayed (turn-dispatch-guard.ts, 1f30ce22a7), so without them every refusal here is carded, never rebuilt.
+      for(const name of ${JSON.stringify(HELD)})cfg.instances[name]={driver:'fakeLateTerminal',environment:{FAKE_LATE_FENCED_WRITES:'1',HOLD_PREFIX:name+'-hold-',INTERRUPTS:path.join(dir,name+'-interrupts'),FAKE_LATE_PLAIN_SESSION:'1',FAKE_LATE_MEMORY_MCP:'1',FAKE_LATE_DUMP:path.join(dir,name+'-dump'),FAKE_LATE_DUMP_FRAME:'1'}};
+      for(const name of ${JSON.stringify(LATE)})cfg.instances[name]={driver:'fakeLateTerminal',environment:{FAKE_LATE_FENCED_WRITES:'1',FAKE_LATE_HANDBACK:'1',FAKE_LATE_GATE_EACH:'1',FAKE_LATE_SESSION_GATE:path.join(dir,name+'-gate'),INTERRUPTS:path.join(dir,name+'-interrupts'),FAKE_LATE_DUMP:path.join(dir,name+'-dump'),...(name==='lbtwice'?{REDELIVER_REFUSED:'1'}:{})}};
       fs.writeFileSync(file,JSON.stringify(cfg));
     ` });
     await login();
     await ensureLegacyJobs();
+    await api("POST", "/api/memory/action", { action: "configure", mode: "active" });
   }, 120000);
   afterAll(async () => {
     try {
@@ -264,13 +273,12 @@ describe.skipIf(process.platform === "win32")("DELETION-DRAIN-V2: a routine's re
 
   it("a late-refused turn whose rebuild is refused before admission shows the card once, then frees the thread", async () => {
     const gate = lateGates("rblrej");
-    const bot = await newBot("Late rebuild refused", "rblrej"), threadId = bot.threadId;
-    // Arm the next boundary before releasing the original engine submission.
-    armRefusal(threadId);
-    await refuseLateAndWait("rblrej", gate, bot.id, threadId, "late refusal before rejected rebuild");
+    const bot = await newBot("Late rebuild refused", "rblrej");
+    const threadId = await refuseLateAndWait("rblrej", gate, bot.id, "late refusal before rejected rebuild", armRefusal);
     await expect.poll(async () => await taskBusy(bot.id, threadId), { timeout: 30000 }).toBe(false);
     const errors = (await messages(threadId)).filter(message => String(message.tool?.name ?? "").startsWith("error:"));
     expect(errors).toHaveLength(1);
+    expect(errors[0].tool.name).toBe(`error: ${OUTSIDE_INPUT_REFUSED_LINE}`);
     expect(errors[0].tool.errorDetails).toContain("MEMORY_CONTEXT_REVOKED (submission_refused)");
     expect(count(log(), `late re-dispatch failed on thread ${threadId}`)).toBe(1);
     expect(sends("rblrej", threadId)).toBe(1);
@@ -280,9 +288,8 @@ describe.skipIf(process.platform === "win32")("DELETION-DRAIN-V2: a routine's re
 
   it("a Stop while a late rebuild is refused before admission adds no card", async () => {
     const gate = lateGates("rblstop");
-    const bot = await newBot("Late rebuild stopped", "rblstop"), threadId = bot.threadId;
-    armRefusal(threadId, true);
-    await refuseLateAndWait("rblstop", gate, bot.id, threadId, "late refusal before Stop");
+    const bot = await newBot("Late rebuild stopped", "rblstop");
+    const threadId = await refuseLateAndWait("rblstop", gate, bot.id, "late refusal before Stop", id => armRefusal(id, true));
     await expect.poll(() => existsSync(refusalFile(threadId) + ".waiting"), { timeout: 30000 }).toBe(true);
     const before = errorLines(await messages(threadId));
     await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId });
@@ -300,11 +307,12 @@ describe.skipIf(process.platform === "win32")("DELETION-DRAIN-V2: a routine's re
 
   it("a Stop after a late rebuild rejects but before its report adds no card", async () => {
     const gate = lateGates("rblreport");
-    const bot = await newBot("Stop before late report", "rblreport"), threadId = bot.threadId;
+    const bot = await newBot("Stop before late report", "rblreport");
+    const threadId = await refuseLateAndWait("rblreport", gate, bot.id, "late rejection before report Stop", id => {
+      writeFileSync(dataFile("late-report-" + id), "");
+      armRefusal(id);
+    });
     const flag = dataFile("late-report-" + threadId);
-    writeFileSync(flag, "");
-    armRefusal(threadId);
-    await refuseLateAndWait("rblreport", gate, bot.id, threadId, "late rejection before report Stop");
     await expect.poll(() => existsSync(flag + ".waiting"), { timeout: 30000 }).toBe(true);
     const before = errorLines(await messages(threadId));
     await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId });
@@ -326,33 +334,28 @@ describe.skipIf(process.platform === "win32")("DELETION-DRAIN-V2: a routine's re
   it("routine: a Stop of a routine turn waiting to be rebuilt frees the thread at once, starts nothing and asks the engine for no interrupt", async () => {
     const hold = holds("rbroutine");
     const bot = await newBot("Routine stopped in the wait", "rbroutine");
-    const routine = (await api("POST", "/api/routines", { botId: bot.id, name: "Held routine", prompt: "Please answer briefly.", schedule: { type: "once", at: Date.now() + 3_600_000 } })).routine as { id: string };
-    const runsOf = async () => ((await api("GET", "/api/routines")).runs as Array<{ id: string; routineId: string; threadId?: string; status: string }>).filter(run => run.routineId === routine.id);
-    // the first run answers in the routine's own conversation
-    await api("POST", `/api/routines/${routine.id}/run`, {});
-    await expect.poll(async () => (await runsOf()).some(run => Boolean(run.threadId)), { timeout: 30000 }).toBe(true);
-    const threadId = (await runsOf()).find(run => run.threadId)!.threadId!;
-    await passUntilReply(hold, bot.id, threadId, 1);
-    await expect.poll(async () => (await runsOf()).every(run => run.status === "completed"), { timeout: 30000 }).toBe(true);
-    await expect.poll(async () => await taskBusy(bot.id, threadId), { timeout: 15000 }).toBe(false);
-    // the second run, in the same conversation, is refused at its send and waits to be rebuilt
-    const warned = count(log(), `context revoked during dispatch on thread ${threadId}; re-preparing (1 of 2)`);
+    const first = await startWebhook(bot.id, "Please answer briefly.");
+    await passUntilReply(hold, bot.id, first.threadId, 1);
+    await expect.poll(async () => (await runById(first.runId)).status, { timeout: 30000 }).toBe("completed");
+    // External deliveries have separate tasks (routines.ts tick); Stop must release the second run's own task.
+    const { runId, threadId } = await startWebhook(bot.id, "Please answer this delivery.");
+    expect(threadId).not.toBe(first.threadId);
     holdRebuild(threadId);
-    await api("POST", `/api/routines/${routine.id}/run`, {});
     await hold.pass(bot.id, threadId, "Revoke before the routine submission");
-    await expect.poll(() => count(log(), `context revoked during dispatch on thread ${threadId}; re-preparing (1 of 2)`), { timeout: 30000 }).toBe(warned + 1);
+    const refusals = () => count(log(), `context revoked during dispatch on thread ${threadId}; re-preparing (1 of 2)`);
+    await expect.poll(() => refusals() + writes("rbroutine", threadId), { timeout: 30000 }).toBeGreaterThan(0);
+    expect({ refused: refusals(), writes: writes("rbroutine", threadId) }).toEqual({ refused: 1, writes: 0 });
     const sent = sends("rbroutine", threadId), asked = interrupts("rbroutine", threadId);
     await sleep(500);
     expect(await taskBusy(bot.id, threadId)).toBe(true);
-    const live = (await runsOf()).find(run => run.status === "running");
-    expect(live?.threadId).toBe(threadId);
+    expect(await runById(runId)).toMatchObject({ status: "running", threadId });
     // the Stop the conversation's own button sends: the routine branch of the thread interrupt
     const stoppedAt = Date.now();
     await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId });
     // idle at once, well inside the fixture recovery pause the refused turn still waits for
     await expect.poll(async () => await taskBusy(bot.id, threadId), { timeout: 1500, interval: 100 }).toBe(false);
     expect(Date.now() - stoppedAt).toBeLessThan(2500);
-    expect((await runsOf()).find(run => run.id === live!.id)?.status).toBe("cancelled");
+    expect((await runById(runId)).status).toBe("cancelled");
     await releaseRebuild(threadId);
     // past the fixture recovery pause: the rebuild never reached the engine, and the engine was never asked to stop this thread
     await sleep(7000);
@@ -360,7 +363,8 @@ describe.skipIf(process.platform === "win32")("DELETION-DRAIN-V2: a routine's re
     expect(sends("rbroutine", threadId)).toBe(sent);
     expect(interrupts("rbroutine", threadId)).toBe(asked);
     const all = await messages(threadId);
-    expect(all.filter(isReply)).toHaveLength(1);
+    expect(all.filter(isReply)).toHaveLength(0);
+    expect(await replies(first.threadId)).toBe(1);
     expect(errorLines(all)).toEqual([]);
     expect(await taskBusy(bot.id, threadId)).toBe(false);
   }, 180000);
@@ -370,11 +374,11 @@ describe.skipIf(process.platform === "win32")("DELETION-DRAIN-V2: a routine's re
   it("late write: a redelivered terminal event of the refused write rebuilds it once, replies once and shows no card", async () => {
     const gate = lateGates("lbtwice");
     const bot = await newBot("Refused late, delivered twice", "lbtwice");
-    const threadId = bot.threadId;
-    // a new bot defaults to this computer (a9e405c19) and newBot switches it off, which interrupts the idle thread once: that one is the baseline
-    const setupInterrupts = interrupts("lbtwice", threadId);
-    holdRebuild(threadId);
-    await refuseLateAndWait("lbtwice", gate, bot.id, threadId, "the question refused at its late write");
+    let setupInterrupts = 0;
+    const threadId = await refuseLateAndWait("lbtwice", gate, bot.id, "the question refused at its late write", thread => {
+      setupInterrupts = interrupts("lbtwice", thread);
+      holdRebuild(thread);
+    });
     await expect.poll(() => linesOf("lbtwice-redelivered").length, { timeout: 10000 }).toBeGreaterThanOrEqual(1);
     // the redelivery released nothing: the thread still reads as working, and nothing new reached the engine in the wait
     await sleep(1000);
@@ -398,9 +402,7 @@ describe.skipIf(process.platform === "win32")("DELETION-DRAIN-V2: a routine's re
   it("late write: a rebuild refused before its admission frees the thread quietly, and the send queued behind it then runs", async () => {
     const gate = lateGates("lbrefuse");
     const bot = await newBot("Refused late, rebuild refused", "lbrefuse");
-    const threadId = bot.threadId;
-    holdRebuild(threadId);
-    await refuseLateAndWait("lbrefuse", gate, bot.id, threadId, "the question whose rebuild is refused");
+    const threadId = await refuseLateAndWait("lbrefuse", gate, bot.id, "the question whose rebuild is refused", holdRebuild);
     writeFileSync(dataFile("refuse-rebuild-start"), threadId);
     await sleep(500);
     expect(await taskBusy(bot.id, threadId)).toBe(true);
@@ -431,9 +433,7 @@ describe.skipIf(process.platform === "win32")("DELETION-DRAIN-V2: a routine's re
   it("late write: a send in the wait stays queued behind the refused turn, which is rebuilt and answered first", async () => {
     const gate = lateGates("lbqueue");
     const bot = await newBot("Refused late, second send", "lbqueue");
-    const threadId = bot.threadId;
-    holdRebuild(threadId);
-    await refuseLateAndWait("lbqueue", gate, bot.id, threadId, "the question refused first");
+    const threadId = await refuseLateAndWait("lbqueue", gate, bot.id, "the question refused first", holdRebuild);
     const second = await api("POST", `/api/bots/${bot.id}/messages`, { threadId, text: "a second question" });
     expect(second.queued).toBe(true);
     // nothing reached the engine for the second send while the first waits, and the thread reads as working throughout
@@ -444,7 +444,8 @@ describe.skipIf(process.platform === "win32")("DELETION-DRAIN-V2: a routine's re
     // the rebuild answers the first question before the queued one starts
     await passUntilReply(asGate(gate), bot.id, threadId, 1);
     const first = await messages(threadId);
-    const firstAt = first.findIndex(message => message.role === "user" && message.text === "the question refused first");
+    const firstAt = first.findIndex(message => message.role === "user" && message.automation?.kind === "webhook" &&
+      message.text?.includes("[USER-CONFIGURED WEBHOOK INSTRUCTIONS]\nthe question refused first\n[/USER-CONFIGURED WEBHOOK INSTRUCTIONS]"));
     expect(firstAt).toBeGreaterThanOrEqual(0);
     expect(first.slice(firstAt + 1).some(isReply)).toBe(true);
     // then the queued send, which keeps the thread working until it is answered
@@ -453,4 +454,19 @@ describe.skipIf(process.platform === "win32")("DELETION-DRAIN-V2: a routine's re
     expect(sends("lbqueue", threadId)).toBe(2 + rebuildsLogged(threadId));
     expect(errorLines(await messages(threadId))).toEqual([]);
   }, 180000);
+  it("the owner's direct turn is written once after the same section edit and creates no refusal card", async () => {
+    const gate = lateGates("lbowner");
+    const { id, threadId } = await newBot("Owner write", "lbowner");
+    await api("POST", `/api/bots/${id}/messages`, { threadId, text: "The owner's question" });
+    await gate.pass(id, "Revoke before the owner write");
+    await expect.poll(() => writes("lbowner", threadId) + rebuildsLogged(threadId), { timeout: 15000 }).toBeGreaterThan(0);
+    expect(writes("lbowner", threadId)).toBe(1);
+    await expect.poll(async () => taskBusy(id, threadId), { timeout: 15000 }).toBe(false);
+    expect(sends("lbowner", threadId)).toBe(1);
+    const all = await messages(threadId);
+    expect(all.filter(isReply)).toHaveLength(1);
+    expect(errorLines(all)).toEqual([]);
+    expect(rebuildsLogged(threadId)).toBe(0);
+  }, 90000);
+
 });

@@ -258,7 +258,7 @@ describe("MARKS independent guard witnesses", () => {
     forgetOutsideState();
     expect(wireOutsideStore({ openTurn() {}, seal() {}, load: () => ({ opens: [], marks: [], sessions: [], markedTurns: [], outsideSince: 1 }), loadRegistry: () => [], writeRegistry() {}, setMark() {}, clearMark() {}, setSession() {}, addSessionEdits() {}, addMarkedTurn() {}, setOutsideSince() {} })).toBe(true);
     beginOutsideTurn("t", "i", "turn", false);
-    markCallOutside("t", "interpreter", { callKey: "k", lateFrame: true });
+    markCallOutside("t", "interpreter", { callKey: "k", callId: "k", lateFrame: true });
     expect(turnOutsideExempt("t", "k")).toBe(false);
     expect(turnOutsideMark("t")?.provenance).toEqual({ callKey: "k", late: true });
     forgetOutsideState();
@@ -328,10 +328,12 @@ describe("MARKS r12 mutation witnesses", () => {
   it("M-X1-exec tar -I runs a program", () => expect(reason("tar -I zstd -xf a.tar")).toBe("tokenizer"));
   it("M-X1-climb touch ../etc/passwd doubts in the walk", () => expect(walks("touch ../etc/passwd")).toThrow("value-path"));
   it("M-R7-climb tar -C through a system folder doubts in the walk", () => expect(walks("tar -C /w/../etc/../w/x -xf blob")).toThrow("value-path"));
-  // MAIN RULING 2026-11-13 wipe-only: owner metadata contradicted by automation
-  // does not authenticate a routine; its effective level is Ask.
-  it("M-R7-level an unproven routine turn stays Ask (touch out, no fixed folder)", () =>
-    expect(verdict("touch out", undefined, { automated: true, routineLevel: true, workFolder: undefined } as Partial<AutoContext>)).toEqual({ approve: null, source: "no-grant" }));
+  // q1026-nolimcard (MAIN-RULING 2026-12-16 :32903; Sean 2026-11-12, _small/SEAN-NOLIMITS-RULES.md:3-7): "Webhook/unattended turns on a
+  // bot at No limits (explicit or inherited) are wipe-only", so the owner's stored turn marked automated runs a non-wipe write.
+  it("M-R7-level the owner's automated turn at No limits runs (touch out, no fixed folder)", () =>
+    expect(verdict("touch out", undefined, { automated: true, routineLevel: true, workFolder: undefined } as Partial<AutoContext>)).toEqual({ approve: "auto-approved Bash (no limits)", source: "no-limits" }));
+  it("M-R7-level another person's automated turn stays Ask (touch out, no fixed folder)", () =>
+    expect(verdict("touch out", undefined, { fullAccessOrigin: "other", automated: true, routineLevel: true, workFolder: undefined } as Partial<AutoContext>)).toMatchObject({ approve: null }));
   it("M-R7-level a routine No limits run keeps the strict read (touch out, no fixed folder)", () =>
     // MAIN RULING 2026-11-13 wipe-only: a proven owner routine at No limits runs an ordinary write even without a fixed folder.
     expect(verdict("touch out", undefined, { fullAccessOrigin: "routine", automated: true, routineLevel: true, workFolder: undefined } as Partial<AutoContext>)).toEqual({ approve: "auto-approved Bash (no limits)", source: "no-limits" }));

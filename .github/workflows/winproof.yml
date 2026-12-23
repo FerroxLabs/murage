@@ -1,0 +1,743 @@
+name: Windows proof rehearsal
+# Throwaway: exists only on the 1.0.26 Windows proof rehearsal branch and is never merged.
+on:
+  push:
+    branches: ["ci/try-winproof-*"]
+
+permissions:
+  contents: read
+
+jobs:
+  wipe-proof:
+    name: wipe proof (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    # Same trust boundary and JSON-label convention as quality's Windows gate.
+    # Trusted runs use the dedicated native gate pools. Fork/PR code stays on
+    # hosted machines. Runner identities and installation paths stay in infra.
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/windows-ci-tools
+        if: runner.os == 'Windows'
+      - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3 # v6.0.10
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Assert fixture root guard and run real Linux POSIX proof
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          # Native temp block metadata needs mknod; all disk backends are inert.
+          sudo -E "$(command -v node)" ci/wipe-proof.mjs posix "$RUNNER_TEMP/wipe-proof"
+      - name: Protected folder reached by a second mount spelling still asks (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        # PC05: a bind mount is the Linux form of a Git Bash mount such as /tmp for %TEMP%; private namespace, temp fixtures.
+        run: sudo -E unshare -m --propagation private "$(command -v node)" server/wipe-proof/posix/alias-proof.mjs
+      - name: Assert fixture root guard and run real macOS shell proof
+        if: runner.os == 'macOS'
+        shell: bash
+        run: node ci/wipe-proof.mjs posix "$RUNNER_TEMP/wipe-proof"
+      - uses: ./.github/actions/windows-engine-exclusion
+        if: runner.os == 'Windows'
+      - name: Assert fixture root guard and run real Git Bash proof
+        if: runner.os == 'Windows'
+        shell: bash
+        run: node ci/wipe-proof.mjs posix "$RUNNER_TEMP/wipe-proof"
+      - name: Windows plain forms in Windows PowerShell 5.1
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ". '{0}'"
+        run: |
+          node ci/wipe-proof.mjs windows-text "$env:RUNNER_TEMP/wipe-proof" powershell
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Windows plain forms in PowerShell 7
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ". '{0}'"
+        run: |
+          node ci/wipe-proof.mjs windows-text "$env:RUNNER_TEMP/wipe-proof" pwsh
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Retain native wipe proof logs and JSON even on failure
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: wipe-proof-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/wipe-proof/PROOF-*
+          if-no-files-found: error
+          retention-days: 14
+
+  # 2026-10-25: Linux runners are pinned to ubuntu-24.04. ubuntu-latest moved to 26.04, which stays pinned out until
+  # Playwright supports chromium there and the electron no-desktop-session backup test passes on it (1.0.7 follow-up).
+
+  quality:
+    if: ${{ !inputs.human_files }}
+    name: quality gates (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # The harness and pure desktop capabilities stay portable across all
+        # supported host platforms. POSIX-only process tests self-skip.
+        os: [ubuntu-24.04, windows-latest]
+    # MURAGE_WIN_RUNNER (repository variable) is a JSON label array for the self-hosted Windows runner, for example
+    # ["self-hosted","Windows","X64"]. Unset or empty = GitHub-hosted windows-latest (the fallback). pull_request runs (forks
+    # included) never use it.
+    runs-on: ${{ matrix.os }}
+    # Ubuntu also runs the complete desktop/mobile human suite after runtime
+    # checks; the recorded 16-minute prelude left too little of the old 20m cap.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 40 || matrix.os == 'ubuntu-24.04' && 75 || 20 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/windows-ci-tools
+        if: runner.os == 'Windows'
+      - name: Reject private operational records in Git
+        shell: bash
+        env:
+          CUSTODY_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          CUSTODY_DEFAULT_REF: origin/${{ github.event.repository.default_branch }}
+        run: |
+          base="$CUSTODY_BASE"
+          if [[ -z "$base" || "$base" =~ ^0+$ ]]; then
+            base="$CUSTODY_DEFAULT_REF"
+            if [[ "$(git rev-parse --verify "$base^{commit}")" == "$(git rev-parse HEAD)" ]]; then
+              base=HEAD^
+            fi
+          fi
+          node scripts/check-repository-custody.mjs --windows-private --added-since "$base"
+      - name: Every module the packaged main process imports is packaged
+        # Node built-ins only, so it runs before install and fails in seconds. 1.0.20 rehearsal: shared/data-version-marker.mjs
+        # was imported by electron/main.mjs but missing from electron-builder.yml, and the packaged app died on launch.
+        run: node scripts/check-packaged-shared-imports.mjs
+      - name: Validate scoped CI confirmation input
+        shell: bash
+        env:
+          VITEST_FILE: ${{ inputs.vitest_file }}
+        run: node scripts/ci-validate-scoped-input.mjs
+      - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3 # v6.0.10
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Wipe proof safety regressions on Linux
+        # These fixtures require /bin/sh and case-sensitive sibling directories.
+        # Native shell/text proofs above still run on every supported host.
+        if: runner.os == 'Linux'
+        run: node --test server/wipe-proof/regression.test.mjs server/wipe-proof/process.node-test.mjs
+      - name: WAL transform node:test adapter witnesses on Linux
+        # The witness compares the production WAL files with their git HEAD bytes (WAL_PROD_HEAD_DIR), made here.
+        if: runner.os == 'Linux'
+        env:
+          WAL_PROD_HEAD_DIR: ${{ runner.temp }}/wal-head
+        run: |
+          mkdir -p "$WAL_PROD_HEAD_DIR/server"
+          git show HEAD:server/wal-maintenance.ts > "$WAL_PROD_HEAD_DIR/server/wal-maintenance.ts"
+          git show HEAD:server/io-budget.ts > "$WAL_PROD_HEAD_DIR/server/io-budget.ts"
+          git show HEAD:server/admission-shared.ts > "$WAL_PROD_HEAD_DIR/server/admission-shared.ts"
+          node --import ./server/testing/wal-transform-preload.mjs --test server/wal-transform.node-test.mjs
+      - name: PowerShell prefix regressions
+        run: node --test server/wipe-guard/pwsh/tests/prefix.test.mjs
+      - name: Validate locale catalogs
+        if: matrix.os == 'ubuntu-24.04'
+        run: pnpm i18n:check
+      - name: Every Vitest file is classified and every Node test is wired
+        # A new test file must be added to ci/gate-tests.txt (with its OSes and the user failure it prevents) or
+        # to ci/extended-tests.txt; docs/testing.md has the rule.
+        if: matrix.os == 'ubuntu-24.04'
+        run: node scripts/ci-test-tiers.mjs check
+      - name: Validate delegation pack surface inventory
+        if: matrix.os == 'ubuntu-24.04'
+        run: node scripts/delegation-pack-inventory.mjs --check
+      - name: Validate the bundled model metadata snapshot
+        # Offline on purpose: this compares the committed snapshot against what
+        # scripts/build-model-metadata.mjs renders from it, and checks its
+        # digest. models.dev being down must never redden CI — refreshing the
+        # snapshot is the only step that touches the network, and a person runs
+        # that deliberately with `pnpm models:build`.
+        if: matrix.os == 'ubuntu-24.04'
+        run: pnpm models:check
+      - name: Check Signal surface declarations
+        run: node scripts/signal-inventory.mjs --check-surfaces
+      - name: Report Signal activation evidence
+        # Pending G0 blocks Signal activation and release, not unrelated quality gates.
+        run: node scripts/signal-inventory.mjs --pin-status
+      - name: Prepare Electron test runtime
+        # Electron 43 lazily downloads its runtime on first import. Resolve it
+        # before Vitest starts so a cold download cannot consume the fixture
+        # timeout.
+        run: node --input-type=commonjs -e "require('electron')"
+      - name: Link removal under the app's Electron runtime
+        # murage#16: plain Node removes a Windows junction as a link, but the
+        # app's runtime (ELECTRON_RUN_AS_NODE=1 electron) throws on rmSync and
+        # its recursive rmSync deletes what the junction points to. Vitest runs
+        # on plain Node, so this file runs link-removal.ts inside Electron
+        # itself. Required here: a missing Electron binary fails the step.
+        if: matrix.os == 'windows-latest'
+        env:
+          MURAGE_REQUIRE_ELECTRON_LINK_TEST: "1"
+        run: pnpm exec vitest run server/link-removal.electron.test.ts
+      - name: Typecheck
+        # Full test types run on the 16 GB Linux runner. Other platforms check
+        # production programs within the 7 GB macOS memory envelope.
+        env:
+          MURAGE_TYPECHECK_MODE: ${{ matrix.os == 'ubuntu-24.04' && 'full' || 'production' }}
+          NODE_OPTIONS: ${{ matrix.os == 'ubuntu-24.04' && '--max-old-space-size=8192' || '--max-old-space-size=4300' }}
+        run: pnpm typecheck
+      - name: Keep Windows child processes windowless
+        run: node scripts/check-windows-hide.mjs
+      - name: Windows child entry ordering
+        run: node scripts/check-windows-hide-entries.mjs
+      - name: Windows child runtime defaults
+        run: node --test shared/win-hide-child-process.node-test.mjs shared/win-hide-overloads.node-test.mjs scripts/windows-hide-posix.node-test.mjs
+      - name: Windows hide generated and preload regressions
+        if: matrix.os == 'ubuntu-latest'
+        run: node --test shared/win-hide-generated.node-test.mjs shared/win-hide-inheritance.node-test.mjs shared/win-hide-preload-order.node-test.mjs shared/win-hide-mutants.node-test.mjs scripts/windows-hide-checker-generated.node-test.mjs scripts/windows-hide-references.node-test.mjs electron/os-shell.node-test.mjs scripts/windows-hide-gate.node-test.mjs scripts/windows-hide-package-manifest.node-test.mjs
+      - name: Windows desktop gate fail-closed checks and parsing
+        if: matrix.os == 'ubuntu-latest'
+        shell: pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ". '{0}'"
+        run: ./scripts/windows-hide-gate-checks.test.ps1
+      - run: pnpm lint
+      - name: Typecheck the Composio broker Worker
+        # `pnpm test` runs the Worker's Vitest suite, but the suite does not
+        # compile the Worker: wrangler types + tsc catch a binding or
+        # Env-shape regression the tests never touch. Same job, same Node.
+        run: pnpm broker:check
+      - run: pnpm check:contrast
+      - uses: ./.github/actions/linux-cage
+        if: runner.os == 'Linux'
+      - run: pnpm broker:test
+      - name: Check the local catalog is not stale
+        # library/catalog.json bakes profileReviewHash at build time and the
+        # server 409s on a mismatch, so editing a built-in profile or its skill
+        # without rebuilding makes that profile impossible to apply. Nothing in
+        # the vitest chain caught it: a stale catalog reached the 0.1.55
+        # candidate before the release verification pass found it.
+        run: pnpm catalog:check
+      - name: Prepare pinned historical restore and downgrade inspectors
+        shell: bash
+        run: node scripts/prepare-historical-test-fixtures.mjs --allow-fetch
+      - name: Stage pinned backup test fixtures
+        # Test-only: hash-pinned upstream age/restic bytes that backup tests read
+        # or execute, plus this host's age tools for MURAGE_BACKUP_TEST_AGE_DIR
+        # where a pin exists. Packaging stages its own copies.
+        shell: bash
+        run: node scripts/prepare-backup-test-fixtures.mjs --tool-directory "$RUNNER_TEMP/backup-test-age" >> "$GITHUB_ENV"
+      - name: Build the server bundle that packaged-layout tests import
+        run: pnpm build:server
+      # test:electron boots the real server and starts turns on fake engines. On Windows a turn is refused without the
+      # engine-exclusion addon, and private browser and Claude files fail closed without the ACL helper, so both are built
+      # here as the Vitest job does (.github/actions/vitest-runtime).
+      - uses: ./.github/actions/windows-engine-exclusion
+        if: matrix.os == 'windows-latest'
+      - name: Build the Windows browser helper
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: pnpm build:browser-extension-windows
+      # A self-hosted Windows runner has no python on PATH; scripts/nolim-replay/python.node-test.mjs runs it.
+      # The portable package is only unpacked: setup-python can run the machine-wide installer, and that runner's
+      # user is not an administrator. 3.12.4 or later makes mkdir(0o700) a real owner-only folder on Windows.
+      - name: Pinned Python for the replay contract tests
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $directory = Join-Path $env:RUNNER_TEMP 'python-3.13.15'
+          $archive = "$directory.zip"
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -LiteralPath $directory, $archive
+          node scripts/fetch-build-input.mjs D120 $archive
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned Python download failed' }
+          Expand-Archive -LiteralPath $archive -DestinationPath $directory
+          $actual = & "$directory/tools/python.exe" -c 'import ctypes, sqlite3, sys; print(sys.version.split()[0])'
+          if ($LASTEXITCODE -ne 0 -or $actual -ne '3.13.15') { throw 'Pinned Python did not answer' }
+          "$directory/tools" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Prepare script-test archives and Chromium
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          pnpm exec playwright install --with-deps chromium
+          node --input-type=module <<'EOF'
+          import { writeFileSync, appendFileSync } from 'node:fs';
+          import { createHash } from 'node:crypto';
+          import { join } from 'node:path';
+          import { chromium } from '@playwright/test';
+          import { BACKUP_AGE_PINS } from './shared/backup-age-pins.mjs';
+          import { RESTIC_ARCHIVE_URL, RESTIC_ARCHIVE_SHA256 } from './shared/backup-restic-pin.mjs';
+          const pin = BACKUP_AGE_PINS['linux-x64'];
+          for (const [key, name, url, sha] of [
+            ['MURAGE_BACKUP_LINUX_TEST_ARCHIVE', 'age.tar.gz', pin.url, pin.archiveSha256],
+            ['MURAGE_RESTIC_TEST_ARCHIVE', 'restic.bz2', RESTIC_ARCHIVE_URL, RESTIC_ARCHIVE_SHA256],
+          ]) {
+            const response = await fetch(url, { signal: AbortSignal.timeout(120000) });
+            if (!response.ok) throw new Error(`${url}: ${response.status}`);
+            const bytes = Buffer.from(await response.arrayBuffer());
+            if (createHash('sha256').update(bytes).digest('hex') !== sha) throw new Error(`${name}: digest mismatch`);
+            const path = join(process.env.RUNNER_TEMP, name);
+            writeFileSync(path, bytes);
+            appendFileSync(process.env.GITHUB_ENV, `${key}=${path}\n`);
+          }
+          for (const key of ['MURAGE_CFT_CHROME', 'CFT_PATH']) appendFileSync(process.env.GITHUB_ENV, `${key}=${chromium.executablePath()}\n`);
+          EOF
+      - name: Restore archived qualification inputs for Node tests
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          archive=$(node scripts/prepare-evidence-test-inputs.mjs --allow-fetch)
+          echo "MURAGE_EVIDENCE_ARCHIVE=$archive" >> "$GITHUB_ENV"
+      - name: Script and native protocol Node tests
+        if: runner.os == 'Linux'
+        env:
+          CHROME_NO_SANDBOX: "1"
+          T30A_OUT: ${{ runner.temp }}/presence-variants
+        run: pnpm test:scripts
+      - name: macOS backup and offline deliverable Node tests
+        # The readers use textutil/sips and the generated-code boundary uses Seatbelt.
+        if: runner.os == 'macOS'
+        run: pnpm test:scripts:mac
+      - run: pnpm test:electron
+      - name: Smoothness rig launcher and prebuild regressions
+        if: matrix.os == 'ubuntu-24.04'
+        run: pnpm test:smoothness-rig
+      - name: Privileged fixture cleanup regressions with fake Docker
+        if: matrix.os == 'ubuntu-24.04'
+        shell: bash
+        run: sudo -E "$(command -v node)" --test scripts/smoothness/g8-host.node-test.mjs
+      - name: Provision pinned No limits egress image
+        if: matrix.os == 'ubuntu-24.04'
+        shell: bash
+        run: |
+          if ! command -v docker > /dev/null || ! docker info > /dev/null 2>&1; then
+            echo "Docker is required for the No limits egress self-test." >&2
+            exit 1
+          fi
+          docker pull node:24-bookworm@sha256:64af3819f9275802414d7cdc38c27e9d82bd564dec4d4da87d008255d36c63b4
+      - name: No limits host egress self-test
+        # Linux Docker namespaces are the containment fixture; action-policy tests stay all-OS.
+        if: matrix.os == 'ubuntu-24.04'
+        run: node scripts/no-limits-live/egress/self-test.mjs --out "${{ runner.temp }}/nolim-host-egress"
+      # Murage for Chrome build and registration scripts. Windows registration
+      # has its own tests in electron/browser-extension-windows.node-test.mjs.
+      - name: Murage for Chrome script tests
+        if: matrix.os != 'windows-latest'
+        run: npm run test:browser-extension-scripts
+      # installer/test/*.test.mjs (the installer's bind, pairing, systemd and
+      # sidecar rules) ran in no job before; a failure here fails the run the
+      # release-ci-gate reads. Ubuntu only: several files are about Linux hosts.
+      - name: Installer tests
+        if: matrix.os == 'ubuntu-24.04'
+        run: pnpm test:installer
+      - run: pnpm test:packaged-server
+      - name: Probe upstream Electron Windows sandbox regression
+        if: matrix.os == 'windows-latest'
+        continue-on-error: true
+        env:
+          # Keep the canary honest: no --no-sandbox or sandbox-disabling flags.
+          # The production Windows gate in browser-platform.cjs is gone (Electron
+          # 43.7.7 no longer crashes). This stays continue-on-error until it has
+          # proven stable on hosted runners; making it blocking is the follow-up.
+          MURAGE_SKIP_REAL_ELECTRON_BROWSER_FIXTURE: "0"
+        run: pnpm exec vitest run electron/browser-closed-shadow.electron.test.mjs
+      - run: pnpm check:electron
+      - name: Verify app permissions and guarded display capture
+        # Disposable profile, fake microphone, captures only its own page.
+        if: matrix.os == 'macos-latest'
+        run: node scripts/smoke-app-permissions.mjs
+
+  # The Signal B3 qualification creates a local account, so it needs an elevated session. The quality job can run on the
+  # self-hosted Windows runner (MURAGE_WIN_RUNNER), whose service user is not an administrator ("#Requires
+  # -RunAsAdministrator" failed there). This job always uses the GitHub-hosted windows-latest image, which
+  # runs elevated, and never reads MURAGE_WIN_RUNNER.
+
+  electron-windows:
+    name: electron gate alone (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/windows-ci-tools
+        if: runner.os == 'Windows'
+      - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3 # v6.0.10
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Prepare Electron test runtime
+        run: node --input-type=commonjs -e "require('electron')"
+      - name: Prepare pinned historical restore and downgrade inspectors
+        shell: bash
+        run: node scripts/prepare-historical-test-fixtures.mjs --allow-fetch
+      - name: Stage pinned backup test fixtures
+        shell: bash
+        run: node scripts/prepare-backup-test-fixtures.mjs --tool-directory "$RUNNER_TEMP/backup-test-age" >> "$GITHUB_ENV"
+      - name: Build the server bundle that packaged-layout tests import
+        run: pnpm build:server
+      - uses: ./.github/actions/windows-engine-exclusion
+      - name: Build the Windows browser helper
+        shell: bash
+        run: pnpm build:browser-extension-windows
+      - name: Pinned Python for the replay contract tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $directory = Join-Path $env:RUNNER_TEMP 'python-3.13.15'
+          $archive = "$directory.zip"
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -LiteralPath $directory, $archive
+          node scripts/fetch-build-input.mjs D120 $archive
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned Python download failed' }
+          Expand-Archive -LiteralPath $archive -DestinationPath $directory
+          $actual = & "$directory/tools/python.exe" -c 'import ctypes, sqlite3, sys; print(sys.version.split()[0])'
+          if ($LASTEXITCODE -ne 0 -or $actual -ne '3.13.15') { throw 'Pinned Python did not answer' }
+          "$directory/tools" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Updater request c4b8430386 (six files)
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/winproof"
+          node --import ./server/testing/safe-wipe-preload.mjs --test electron/updater-rings.node-test.mjs electron/updater-download-progress.node-test.mjs electron/updater-launch.node-test.mjs electron/update-launch-pause.node-test.mjs electron/sr18-linux-quit-1026.node-test.mjs electron/cua-cleanup-race.node-test.mjs 2>&1 | tee "$RUNNER_TEMP/winproof/updater.log"
+      - name: Electron gate
+        if: ${{ !cancelled() }}
+        run: pnpm test:electron
+      - name: Keep the updater log
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: winproof-updater
+          path: ${{ runner.temp }}/winproof
+          retention-days: 14
+
+  signal-windows-qualification:
+    if: ${{ !inputs.human_files }}
+    name: Signal Windows storage qualification (elevated)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/windows-ci-tools
+        if: runner.os == 'Windows'
+      - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3 # v6.0.10
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Qualify Signal Windows storage ownership
+        shell: pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ". '{0}'"
+        run: |
+          ./scripts/ci-signal-windows.test.ps1
+          ./scripts/ci-signal-windows.ps1
+
+  vitest:
+    if: ${{ !inputs.human_files }}
+    name: Vitest shard ${{ matrix.vitest_shard }}/24 (${{ matrix.os }})
+    # No needs: quality. The shards run beside it, so a red quality step can never hide them (rehearsal 51165613511
+    # ran 0/32); the required job still needs both. The scoped input is validated here as well, before anything reads it.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest]
+        # Scoped dispatch keeps its existing single selected-file confirmation;
+        # ordinary CI uses ten bounded shards: 1.0.0's suite outgrew three
+        # (every 20-minute shard was cancelled mid-run, CI 37727970532) and
+        # 1.0.2's outgrew six (CI 38854980345: Windows 1, 3, 5, 6, macOS 6 and
+        # ubuntu 1 cancelled at the cap; about 324 shard-minutes on Windows,
+        # 205 on macOS and ubuntu). Tests over 60 s and wall-clock budget
+        # tests are tagged out of these shards and run in nightly.yml. Windows
+        # takes twelve: at ten, 1.0.3's slowest Windows shards ran close to the
+        # 60-minute cap (CI 39372090335). macOS and ubuntu stay at ten.
+        vitest_shard: [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24]
+    # MURAGE_WIN_RUNNER (repository variable) is a JSON label array for the self-hosted Windows runner, for example
+    # ["self-hosted","Windows","X64"]. Unset or empty = GitHub-hosted windows-latest (the fallback). pull_request runs (forks
+    # included) never use it.
+    runs-on: ${{ matrix.os }}
+    # Windows runners are the slowest per shard: a 20-minute cap cancelled
+    # shard 3 mid-run (CI 36317693740) before any failure text was printed.
+    # 1.0.2 outgrew 30/45 too (CI 38718877034 and its base 38682984430: 16 of
+    # 18 shards cut off before Vitest printed its failure summary). A cap
+    # that cancels a shard hides every failure in it, so it sits well above
+    # the slowest measured shard. With ten shards and the nightly/perf-budget
+    # tags out, the expected slowest shard is about 30 min on Windows, 22 on
+    # macOS and 20 on ubuntu (setup included); each cap is about twice that.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 60 || matrix.os == 'macos-latest' && 45 || 90 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/windows-ci-tools
+        if: runner.os == 'Windows'
+      - name: Validate scoped CI confirmation input
+        shell: bash
+        env:
+          VITEST_FILE: ${{ inputs.vitest_file }}
+        run: node scripts/ci-validate-scoped-input.mjs
+      - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3 # v6.0.10
+      - name: Stage the shipped 1.0.25 test tree
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          r25=ffc62f8bb92da768cc1da8b4727a16497d9ccfa8
+          git fetch --no-tags --no-write-fetch-head --depth=1 origin "$r25"
+          mkdir -p .r25
+          git archive "$r25" | tar -x -C .r25
+          echo '/.r25/' >> .git/info/exclude
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            .r25/pnpm-lock.yaml
+      - shell: bash
+        run: |
+          pnpm install --frozen-lockfile
+          if [ -f .r25/pnpm-lock.yaml ]; then
+            pnpm --dir .r25 install --frozen-lockfile
+          fi
+      # The model, Electron, backup fixtures, server bundle and native helpers
+      # every Vitest run needs; nightly.yml runs the same steps.
+      - uses: ./.github/actions/vitest-runtime
+      - name: Put pinned restic 0.16.4 on PATH (Linux)
+        # The restic cases in server/cloud-home/backup-excludes.test.ts run restic from PATH and skip without it.
+        # MURAGE_TEST_REQUIRE_RESTIC=1 makes them fail instead. The pin is the v0.16.4 SHA256SUMS line for this
+        # asset; that file's signature (SHA256SUMS.asc) verifies against the restic release key
+        # CF8F 18F2 8445 7597 3F79  D4E1 91A6 868B D3F7 A907.
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          dir="$RUNNER_TEMP/restic-bin"; archive="$RUNNER_TEMP/restic-path_0.16.4_linux_amd64.bz2"
+          mkdir -p "$dir"
+          curl -fsSL --retry 3 "https://github.com/restic/restic/releases/download/v0.16.4/restic_0.16.4_linux_amd64.bz2" -o "$archive"
+          echo "3d4d43c169a9e28ea76303b1e8b810f0dcede7478555fdaa8959971ad499e324  $archive" | sha256sum -c -
+          bunzip2 -c "$archive" > "$dir/restic"
+          chmod +x "$dir/restic"
+          echo "$dir" >> "$GITHUB_PATH"
+          { echo "MURAGE_TEST_REQUIRE_RESTIC=1"; echo "MURAGE_TEST_RESTIC_VERSION=0.16.4"; } >> "$GITHUB_ENV"
+      - name: Install zsh for the smoothness keeper test
+        # scripts/smoothness/keeper.test.mjs runs the hz launcher under /usr/bin/zsh on Linux.
+        if: matrix.os == 'ubuntu-24.04'
+        run: sudo apt-get install -y zsh >/dev/null
+      - name: Give the checkout the parents a Cloud home has
+        # The Cloud launcher (deploy/cloud-home/murage-turn-launch.py immutable_path) refuses an engine, and the node its
+        # MCP proxies run on (/usr/local/bin/node, followed to its real file), when any other user could write into its
+        # path; its tests (server/cloud-home/engine-*.test.ts) run real paths under the checkout and that node. A hosted
+        # runner keeps node under /opt (mode 775), which no Cloud home has, so those parents lose the write bit for group
+        # and others here, as the Linux package job does for /opt.
+        if: matrix.os == 'ubuntu-24.04'
+        shell: bash
+        run: |
+          for start in "$GITHUB_WORKSPACE" "$(readlink -f /usr/local/bin/node)"; do
+            d="$start"
+            while [ "$d" != "/" ]; do
+              if [ ! -L "$d" ] && [ $(( 8#$(stat -c %a "$d") & 8#022 )) -ne 0 ]; then
+                echo "tightening $d ($(stat -c '%U:%G %a' "$d"))"; sudo chmod go-w "$d"
+              fi
+              d=$(dirname "$d")
+            done
+          done
+      # Every test makes its home and data folders under os.tmpdir(). On the hosted Windows image that is on C:, where one
+      # SQLite commit with synchronous=FULL (the app's setting) measured p50 3.2 ms / p99 7.3 ms, against 0.13 / 0.23 ms on the
+      # runner's work disk D: (CI 39355463118). nightly.yml does the same; the tests still flush every commit.
+      - name: Keep the Windows test folders on the runner's work disk
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          dir="$RUNNER_TEMP/murage-test-tmp"; mkdir -p "$dir"; win=$(cygpath -w "$dir")
+          { echo "TEMP=$win"; echo "TMP=$win"; } >> "$GITHUB_ENV"
+      - name: Provision required Windows command fixtures
+        if: matrix.os == 'windows-latest'
+        shell: powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ". '{0}'"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { throw 'Windows PowerShell 5.1 is required' }
+          $fixtureVersion = '7.4.13'
+          # Reuse the hash-verified installation from windows-ci-tools. The
+          # pinned downloader creates its archive exclusively (flag: wx).
+          $fixturePowerShell = Join-Path $env:RUNNER_TEMP "pwsh-$fixtureVersion"
+          $actual = & "$fixturePowerShell/pwsh.exe" -NoProfile -NonInteractive -Command '$PSVersionTable.PSVersion.ToString()'
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $fixtureVersion) { throw 'Required pwsh version did not answer' }
+          $fixtureBash = Join-Path $env:ProgramFiles 'Git/bin'
+          & "$fixtureBash/bash.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw 'Git Bash is required' }
+          $fixturePowerShell | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $fixtureBash | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Stage the real Windows backup helper and pinned age.exe
+        # server/installation-windows-backup-roundtrip.test.ts takes a real encrypted backup on Windows through
+        # the product resolver, the native helper and the hash-pinned age.exe. Only the Authenticode check is
+        # replaced (a runner has no signed install). MURAGE_TEST_REQUIRE_WIN_BACKUP_RT makes the test fail, not skip,
+        # if this step's output is missing.
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          node scripts/prepare-windows-backup-tools.mjs
+          node scripts/build-backup-helper.mjs
+          tools="$(cygpath -w "$PWD/dist-native/backup-tools/win32-x64")"
+          for f in murage-backup-age.exe age.exe age-keygen.exe LICENSE; do test -s "dist-native/backup-tools/win32-x64/$f"; done
+          { echo "MURAGE_TEST_WIN_BACKUP_TOOLS=$tools"; echo "MURAGE_TEST_REQUIRE_WIN_BACKUP_RT=1"; } >> "$GITHUB_ENV"
+      - name: Run Vitest shard
+        if: inputs.vitest_file == ''
+        shell: bash
+        # Only GATE files block (ci/gate-tests.txt, rule in docs/testing.md), and each only on the OSes where its
+        # behaviour exists: Cloud home is Linux server code, so its tests run on ubuntu alone. The EXTENDED files run
+        # in the non-blocking "extended" job below. nightly and perf-budget tests are not skipped: nightly.yml runs
+        # them, and the release gate needs its latest run green (vite.config.ts tags). Vitest is started with node,
+        # not pnpm's Windows .cmd shim, so a shard's file list is not cut by cmd.exe's 8191-character limit.
+        env:
+          MURAGE_SKIP_REAL_ELECTRON_BROWSER_FIXTURE: ${{ matrix.os == 'windows-latest' && '1' || '0' }}
+          RUNNER_OS_NAME: ${{ matrix.os }}
+          SHARD: ${{ matrix.vitest_shard }}/${{ 24 }}
+        run: |
+          case "$RUNNER_OS_NAME" in ubuntu-*) os=linux ;; macos-*) os=mac ;; windows-*) os=windows ;; *) exit 1 ;; esac
+          # The real Windows backup round trip runs as a standard user in its own step below, never in an elevated shard.
+          node scripts/ci-test-tiers.mjs list --tier gate --os "$os" --shard "$SHARD" \
+            --skip server/installation-windows-backup-roundtrip.test.ts --skip server/cloud-home/placeholder-launcher-root.test.ts > "$RUNNER_TEMP/vitest-args.txt"
+          args=(); while IFS= read -r arg; do args+=("${arg%$'\r'}"); done < "$RUNNER_TEMP/vitest-args.txt"
+          test "${#args[@]}" -gt 0 || { echo "::error::no GATE files selected for $os shard $SHARD"; exit 1; }
+          echo "GATE files for $os, shard $SHARD: ${#args[@]} arguments"
+          node node_modules/vitest/vitest.mjs run --tags-filter='!nightly && !perf-budget' --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$RUNNER_TEMP/vitest-gate.json" "${args[@]}"
+      - name: Run the root-only placeholder-launcher test as root
+        # server/cloud-home/placeholder-launcher-root.test.ts is left out of the shard run above and runs here as root: the launcher
+        # makes .agents a 0555 directory and then creates the mask targets inside it, which only root (the Cloud home launcher's
+        # user) can do, so its tests (the .agents placeholder and the freeze that lasts for the turn only) fail loudly for any other
+        # user. The rest of the launcher tests are in server/cloud-home/placeholder-launcher.test.ts, which runs in the shards as the
+        # runner user: as root the launcher refuses the runner-owned checkout as a root-owned executable path, and nothing about
+        # that check is weakened. Nothing skips either file. One shard carries this step; sudo -E keeps the environment and PATH is passed through.
+        if: ${{ !cancelled() && inputs.vitest_file == '' && matrix.os == 'ubuntu-24.04' && matrix.vitest_shard == 1 }}
+        shell: bash
+        run: sudo -E env "PATH=$PATH" "$(command -v node)" node_modules/vitest/vitest.mjs run --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$RUNNER_TEMP/vitest-gate-root.json" server/cloud-home/placeholder-launcher-root.test.ts
+      - name: Run the GATE files that have their own Vitest config
+        # A file a root vitest.*.config.ts names (the WAL suites: their test-only source transform, forked workers and
+        # untransformed production worker) runs only through that config, never in a plain shard above. The WAL witnesses
+        # compare the production files with their git HEAD bytes (WAL_PROD_HEAD_DIR), made here. One shard per OS carries it.
+        if: ${{ !cancelled() && inputs.vitest_file == '' && matrix.vitest_shard == 1 }}
+        shell: bash
+        env:
+          MURAGE_SKIP_REAL_ELECTRON_BROWSER_FIXTURE: ${{ matrix.os == 'windows-latest' && '1' || '0' }}
+          RUNNER_OS_NAME: ${{ matrix.os }}
+          WAL_PROD_HEAD_DIR: ${{ runner.temp }}/wal-head
+        run: |
+          case "$RUNNER_OS_NAME" in ubuntu-*) os=linux ;; macos-*) os=mac ;; windows-*) os=windows ;; *) exit 1 ;; esac
+          mkdir -p "$WAL_PROD_HEAD_DIR/server"
+          for f in server/wal-maintenance.ts server/io-budget.ts server/admission-shared.ts; do git show "HEAD:$f" > "$WAL_PROD_HEAD_DIR/$f"; done
+          for config in vitest.wal.config.ts vitest.walguard.config.ts vitest.walprod.config.ts vitest.walrecovery.config.ts; do
+            node scripts/ci-test-tiers.mjs list --tier gate --os "$os" --config $config > "$RUNNER_TEMP/vitest-config-args.txt"
+            args=(); while IFS= read -r arg; do args+=("${arg%$'\r'}"); done < "$RUNNER_TEMP/vitest-config-args.txt"
+            if [ "${#args[@]}" -eq 0 ]; then echo "no GATE files for $os in $config"; continue; fi
+            echo "GATE files for $os through $config: ${#args[@]} arguments"
+            # Only a config built on vite.config.ts has the nightly and perf-budget tags; Vitest refuses a tag filter for a config without tags.
+            filter=(); if grep -q 'from "./vite.config.ts"' "$config"; then filter=(--tags-filter='!nightly && !perf-budget'); fi
+            node node_modules/vitest/vitest.mjs run --config $config "${filter[@]}" --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$RUNNER_TEMP/vitest-gate-$config.json" "${args[@]}"
+          done
+      - name: Scoped Vitest confirmation
+        if: inputs.vitest_file != ''
+        shell: bash
+        env:
+          VITEST_FILE: ${{ inputs.vitest_file }}
+          MURAGE_SKIP_REAL_ELECTRON_BROWSER_FIXTURE: ${{ matrix.os == 'windows-latest' && '1' || '0' }}
+        run: |
+          echo "Scoped Vitest confirmation only: $VITEST_FILE"
+          # The real Windows backup round trip runs only in the standard-user step below (vite.config.ts does not collect
+          # it here either); a scoped dispatch that names it still runs it there.
+          test_paths=(); while IFS= read -r test_path; do
+            test_path="${test_path%$'\r'}"
+            case "$test_path" in server/installation-windows-backup-roundtrip.test.ts|./server/installation-windows-backup-roundtrip.test.ts) continue ;; esac
+            test_paths+=("$test_path")
+          done <<< "$VITEST_FILE"
+          if [ "${#test_paths[@]}" -eq 0 ]; then echo "scoped selection runs only in the standard-user step"; exit 0; fi
+          pnpm exec vitest run "${test_paths[@]}"
+      - name: Round trip as a standard Windows user
+        # server/installation-windows-backup-roundtrip.test.ts, and only that file. The backup helper refuses an elevated
+        # token (native/backup-age/transport.cpp:134, exit 72), as it does for a person who starts Murage with Run as
+        # administrator, and this runner's account is an elevated administrator. So the step makes a local standard
+        # user, runs the file as that user with Start-Process -Credential and fails with the test's own exit code. The
+        # password is random, made here, held only in a SecureString, never printed and never in a command line; the
+        # user is removed at the end. The file asserts the token is not elevated before anything else. Throwaway mutant
+        # branches set MURAGE_TEST_RT_MUTANT on this step (see the file's header); the workflow never does.
+        if: ${{ !cancelled() && matrix.os == 'windows-latest' && matrix.vitest_shard == 1 }}
+        shell: powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ". '{0}'"
+        timeout-minutes: 30
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $user = 'murage-rt'
+          $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+          $bytes = New-Object byte[] 30
+          $rng.GetBytes($bytes)
+          $secret = New-Object System.Security.SecureString
+          foreach ($c in ('Rt7!' + [Convert]::ToBase64String($bytes)).ToCharArray()) { $secret.AppendChar($c) }
+          [Array]::Clear($bytes, 0, $bytes.Length)
+          $secret.MakeReadOnly()
+          New-LocalUser -Name $user -Password $secret -AccountNeverExpires -PasswordNeverExpires -Description 'CI standard user, Windows backup round trip' | Out-Null
+          $code = $null
+          try {
+            if (-not (Get-LocalGroupMember -SID 'S-1-5-32-545' | Where-Object { $_.Name -like "*\$user" })) { Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $user }
+            if (Get-LocalGroupMember -SID 'S-1-5-32-544' | Where-Object { $_.Name -like "*\$user" }) { throw "$user must not be an administrator" }
+            Write-Output "$user is a member of Users and not of Administrators"
+            if ((Get-Service seclogon).StartType -eq 'Disabled') { Set-Service seclogon -StartupType Manual }
+            Start-Service seclogon
+            $out = Join-Path $env:RUNNER_TEMP 'winrt'
+            New-Item -ItemType Directory -Force -Path $out | Out-Null
+            foreach ($dir in @($env:GITHUB_WORKSPACE, $env:TEMP, $out)) {
+              & icacls.exe $dir /grant "${user}:(OI)(CI)M" /C /Q | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw "could not give $user access to $dir" }
+            }
+            $settings = Join-Path $out 'settings.json'
+            [ordered]@{
+              NODE = (Get-Command node.exe).Source; WORKSPACE = $env:GITHUB_WORKSPACE; TEMP = $env:TEMP; TMP = $env:TMP; CI = 'true'
+              MURAGE_TEST_WIN_BACKUP_TOOLS = $env:MURAGE_TEST_WIN_BACKUP_TOOLS; MURAGE_TEST_REQUIRE_WIN_BACKUP_RT = '1'; MURAGE_TEST_RT_MUTANT = [string]$env:MURAGE_TEST_RT_MUTANT
+              REPORT = Join-Path $out 'vitest-gate-standard-user.json'
+            } | ConvertTo-Json | Set-Content -Encoding UTF8 -LiteralPath $settings
+            $credential = New-Object System.Management.Automation.PSCredential ($user, $secret)
+            $stdout = Join-Path $out 'vitest.out'
+            $stderr = Join-Path $out 'vitest.err'
+            $launcher = Join-Path $env:GITHUB_WORKSPACE 'scripts\ci-windows-standard-user.ps1'
+            $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+            $child = Start-Process -FilePath $shell -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "`"$launcher`"", '-Settings', "`"$settings`"") `
+              -Credential $credential -LoadUserProfile -WorkingDirectory $env:GITHUB_WORKSPACE -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
+            $handle = $child.Handle
+            $child.WaitForExit()
+            $code = $child.ExitCode
+            Get-Content -LiteralPath $stdout
+            Get-Content -LiteralPath $stderr
+          } finally {
+            # The exit code is printed before the cleanup, so a cleanup failure never hides it (0xC0000142 is a child
+            # that could not start on this window station).
+            if ($null -ne $code) { Write-Output ("Standard-user round trip exit code: $code (0x{0:X8})" -f $code) } else { Write-Output 'Standard-user round trip exit code: none' }
+            Remove-LocalUser -Name $user -ErrorAction Stop
+            $remaining = @(Get-LocalUser -ErrorAction Stop | Where-Object { $_.Name -eq $user })
+            if ($remaining.Count -ne 0) { throw "Account cleanup failed: $user remains" }
+            Write-Output "$user removed"
+          }
+          if ($null -eq $code) { throw 'the standard-user run gave no exit code' }
+          exit $code
+
+      - name: List GATE files whose tests all skipped
+        # A gate file whose every test reported skipped passed this OS's shard with nothing tested. The tier check reads
+        # platform guards from source; this reads the shard's own report. Warnings only until MAIN makes it an error after
+        # one full run per OS (ledger SC11b: add --error, drop continue-on-error); ci/skip-by-design.txt names the files
+        # that skip on purpose. It reads every gate run's report: the shard, and on shard 1 the root-only, own-config and
+        # standard-user Windows runs.
+        if: ${{ !cancelled() && inputs.vitest_file == '' }}
+        continue-on-error: true
+        shell: bash
+        env:
+          RUNNER_OS_NAME: ${{ matrix.os }}
+        run: |
+          case "$RUNNER_OS_NAME" in ubuntu-*) os=linux ;; macos-*) os=mac ;; windows-*) os=windows ;; *) exit 1 ;; esac
+          reports=(); for report in "$RUNNER_TEMP"/vitest-gate*.json "$RUNNER_TEMP"/winrt/vitest-gate*.json; do if [ -e "$report" ]; then reports+=(--report "$report"); fi; done
+          node scripts/ci-test-tiers.mjs skipped --os "$os" "${reports[@]}"
+      - name: Keep the per-file times of this rehearsal shard
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: winproof-vitest-${{ matrix.vitest_shard }}
+          path: |
+            ${{ runner.temp }}/vitest-gate*.json
+            ${{ runner.temp }}/winrt/vitest-gate*.json
+          if-no-files-found: warn
+          retention-days: 14

@@ -116,3 +116,20 @@ it.each(['busy', 'older'] as const)('a %s refusal cannot retry the wrong turn', 
   expect(app.container.querySelector('[data-gateway-send-again]')).toBeNull();
   expect(app.container.querySelector('[data-gateway-choose-ai]')).not.toBeNull();
 });
+
+it.each([false, true])('H145 H1: lapsed Standard shows one plain line (completion patch: %s)', async patched => {
+  bot.modelSelection.model = 'flux-standard';
+  bot.messages[1]!.tool = {
+    name: "error: That model isn't on your plan",
+    ok: false,
+    ...(patched ? { busy: { engine: 'Flux', reason: 'planLocked' } } : {}),
+  };
+  const app = mount(h(ChatView, { bot }));
+  await settle();
+  const planLine = [...app.container.querySelectorAll('[role="status"]')]
+    .filter(node => node.textContent === "That model isn't on your plan");
+  expect(planLine).toHaveLength(1);
+  expect(app.container.querySelector('[data-gateway-busy], [data-gateway-send-again], [role="alert"]')).toBeNull();
+  expect(app.container.textContent).toContain('Keep these exact words');
+  expect(fixture.dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'editMessage' }));
+});

@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { safeWipeSync } from "../server/testing/safe-wipe.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -37,7 +38,7 @@ test("age staging: a wrong archive is still rejected after a successful retry do
   globalThis.fetch = async () => (++calls === 1 ? res(504) : res(200, "not the pinned archive"));
   const realSetTimeout = globalThis.setTimeout; globalThis.setTimeout = (fn, ms, ...a) => realSetTimeout(fn, 0, ...a);
   try {
-    await assert.rejects(stageBackupAge({ root: path.resolve(new URL("../", import.meta.url).pathname), target: "linux-x64" }), /BACKUP_AGE_(ARCHIVE_MISMATCH|DOWNLOAD_FAILED)/);
+    await assert.rejects(stageBackupAge({ root: path.resolve(fileURLToPath(new URL("../", import.meta.url))), target: "linux-x64" }), /BACKUP_AGE_(ARCHIVE_MISMATCH|DOWNLOAD_FAILED)/);
     assert.equal(calls, 3); // 504, then wrong bytes from upstream and from the mirror
   } finally { globalThis.fetch = real; globalThis.setTimeout = realSetTimeout; safeWipeSync(root); }
 });
@@ -94,7 +95,7 @@ test("age staging: bytes served by the mirror are still held to the pinned sha25
   globalThis.fetch = async u => { seen.push(String(u)); return String(u).includes("build-mirror") ? res(200, "tampered mirror bytes") : res(504); };
   const realSetTimeout = globalThis.setTimeout; globalThis.setTimeout = (fn, ms, ...a) => realSetTimeout(fn, 0, ...a);
   try {
-    await assert.rejects(stageBackupAge({ root: path.resolve(new URL("../", import.meta.url).pathname), target: "linux-x64" }), /BACKUP_AGE_(ARCHIVE_MISMATCH|DOWNLOAD_FAILED)/);
+    await assert.rejects(stageBackupAge({ root: path.resolve(fileURLToPath(new URL("../", import.meta.url))), target: "linux-x64" }), /BACKUP_AGE_(ARCHIVE_MISMATCH|DOWNLOAD_FAILED)/);
     assert.ok(seen.some(u => u.includes("build-mirror")));
   } finally { globalThis.fetch = real; globalThis.setTimeout = realSetTimeout; }
 });
@@ -102,7 +103,7 @@ test("CUA linux: falls back to the mirror and still rejects tampered bytes", asy
   const root = mkdtempSync(path.join(tmpdir(), "retry-cua-m-")); const seen = [];
   const fetchImpl = async u => { seen.push(u); return u.includes("build-mirror") ? res(200, "tampered") : res(504); };
   await assert.rejects(stageLinuxCua({ rootDirectory: root, platform: "linux", arch: "x64", fetchImpl, downloadAttempts: 2, downloadRetryDelayMs: 1, sleep: async () => {} }), /size does not match|checksum mismatch/);
-  assert.equal(seen.length, 3); assert.ok(seen[2].includes("build-mirror-1/cua-driver-rs-0.55.0-linux-x86_64-binary.tar.gz"));
+  assert.equal(seen.length, 3); assert.ok(seen[2].includes("build-mirror-1/cua-driver-rs-0.73.7-linux-x86_64-binary.tar.gz"));
   safeWipeSync(root);
 });
 

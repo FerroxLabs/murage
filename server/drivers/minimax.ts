@@ -17,12 +17,31 @@ const MODELS: ModelCatalog = {
   default: "MiniMax-M3",
   options: [
     // https://platform.minimax.io/docs/api-reference/text-openai-api
+    { id: "MiniMax-M4", label: "MiniMax M4", contextWindow: 1_000_000 },
+    { id: "MiniMax-M4-Highspeed", label: "MiniMax M4 Highspeed", contextWindow: 1_000_000 },
     { id: "MiniMax-M3.1-Flash", label: "MiniMax M3.1 Flash", contextWindow: 1_000_000 },
     { id: "MiniMax-M3", label: "MiniMax M3", contextWindow: 1_000_000 },
     { id: "MiniMax-M2.7", label: "MiniMax M2.7", contextWindow: 204_800 },
     { id: "MiniMax-M2.7-highspeed", label: "MiniMax M2.7 Highspeed", contextWindow: 204_800 },
   ],
 };
+
+// M4 and M4 Highspeed cost more than the shipped default (M3). An mmx-cli default naming them
+// is not followed: it would raise the price of bots that never chose them in Murage (MAIN r685,
+// no default with an increased owner price). Owners still pick them in the model picker.
+const PRICIER_THAN_DEFAULT = new Set(["MiniMax-M4", "MiniMax-M4-Highspeed"]);
+// MiniMax bills that pair at higher US partner rates on this address, and the picker prices a
+// row by model id at the global rate. Until a row can carry its endpoint's rate, an instance
+// whose effective address is the US one does not offer them (MAIN hb r693).
+const US_HOST = "api-us.minimax.io";
+
+function isUsAddress(url: string): boolean {
+  try {
+    return new URL(url).hostname === US_HOST;
+  } catch {
+    return false;
+  }
+}
 
 export interface MinimaxConfig {
   url: string;
@@ -84,6 +103,7 @@ export const MinimaxDriver: ProviderDriver<MinimaxConfig> = {
     },
     signInCommand: "mmx auth login --api-key YOUR_MINIMAX_API_KEY",
     needsNode: true,
+    nodeMinimum: "18",
   },
   decodeConfig: decodeMinimaxConfig,
   defaultConfig: () => decodeMinimaxConfig({}),
@@ -97,9 +117,12 @@ export const MinimaxDriver: ProviderDriver<MinimaxConfig> = {
     const apiUrl = input.config.url === DEFAULT_URL && local.url !== DEFAULT_URL
       ? local.url
       : input.config.url;
-    const models = local.defaultModel && MODELS.options.some((model) => model.id === local.defaultModel)
-      ? { ...MODELS, default: local.defaultModel }
+    const offered = isUsAddress(apiUrl)
+      ? { ...MODELS, options: MODELS.options.filter((model) => !PRICIER_THAN_DEFAULT.has(model.id)) }
       : MODELS;
+    const models = local.defaultModel && !PRICIER_THAN_DEFAULT.has(local.defaultModel) && offered.options.some((model) => model.id === local.defaultModel)
+      ? { ...offered, default: local.defaultModel }
+      : offered;
 
     return createOpenAIChatRuntime({
       input,

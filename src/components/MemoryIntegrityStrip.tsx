@@ -7,8 +7,13 @@
 // (at most every ten seconds), except a hold, which is spoken at once. Not dismissible while it matters, and silent when there is nothing to say.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
-import { useMemoryIntegrity } from "@/lib/memory-integrity-feed";
+import { requestSetAside, useMemoryIntegrity } from "@/lib/memory-integrity-feed";
 import { createAnnouncer, type StripView } from "@/lib/memory-integrity-view";
+import { t } from "@/lib/i18n";
+
+export function MemorySetAsideButton() {
+  return <button type="button" className="shrink-0 rounded border border-current px-2 py-1 hover:underline" onClick={requestSetAside}>{t("memoryStrip.setAside.button")}</button>;
+}
 
 /** The sentence a screen reader is told for the view on screen: the view's own text at most every ten seconds, at once when its kind changes. */
 export function useThrottledAnnouncement(view: StripView | null): string {
@@ -35,15 +40,18 @@ export function MemoryIntegrityStripView({ view, announced }: { view: StripView 
   const spoken = announced ?? view.text;
   return (
     <div
-      role={alert ? "alert" : undefined}
       data-testid="memory-strip"
       data-kind={view.kind}
-      className={`flex items-center justify-center gap-2 px-4 py-2 text-[13px] ${alert ? "bg-danger text-white font-medium" : "bg-raised text-ink"}`}
+      className={`flex flex-wrap items-center justify-center gap-2 px-4 py-2 text-[13px] ${alert ? "bg-danger text-white font-medium" : "bg-raised text-ink"}`}
     >
       {view.kind === "working" && <Loader2 size={14} className="shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />}
-      {/* the visible sentence changes with every reading, so it is not the live region */}
-      <span aria-hidden={alert ? undefined : true}>{view.text}</span>
-      {!alert && <span className="sr-only" role="status" aria-live="polite">{spoken}</span>}
+      {/* the visible sentence changes with every reading, so it is not the live region once the spoken line lags behind it; while both say
+          the same words (the first reading) one element carries them, so the sentence is on the page once, not twice */}
+      {alert || spoken !== view.text
+        ? <span role={alert ? "alert" : undefined} aria-hidden={alert ? undefined : true}>{view.text}</span>
+        : <span role="status" aria-live="polite">{view.text}</span>}
+      {!alert && spoken !== view.text && <span className="sr-only" role="status" aria-live="polite">{spoken}</span>}
+      {view.setAside === "available" && <MemorySetAsideButton />}
     </div>
   );
 }

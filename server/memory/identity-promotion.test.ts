@@ -103,9 +103,21 @@ it("a read through the indexes costs the same rows with 10 and with 100,000 reco
 // Guard: every statement that can PROMOTE a record into the identity set (set kind, or set partition on the details) is one the identity read
 // sees by reading the identity rows afresh, so nothing here depends on the paths; but a new such path should still be a conscious one.
 // This lists the files that do it today, so adding another fails here and prompts a look at the identity checks.
+// Only an assignment counts: kind or partition right after SET or after a comma of the SET list. A WHERE that filters on kind promotes
+// nothing (memory-revocation.ts blanks text WHERE kind='source', which the earlier pattern took for a write).
+// Comments are taken out before the match (a block comment may hold an asterisk, a semicolon or a quote; Astra da5b6dd8bd High), and the
+// text as written is matched too, so a comment mark inside other code cannot hide a statement.
+const PROMOTION_ASSIGNMENT = /UPDATE\s+memory_records\s+SET\b(?:[^;`"]*?,)?\s*(kind|partition)\s*=/i;
+const RECORD_PROMOTION = { test: (text: string) => PROMOTION_ASSIGNMENT.test(text) || PROMOTION_ASSIGNMENT.test(text.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/--[^\n]*/g, " ")) };
+it("the promotion pattern takes an assignment for a write, also after a subquery's WHERE, and a filter for none", () => {
+  for (const write of ["UPDATE memory_records SET kind=? WHERE id=?", "UPDATE memory_records SET state='active',kind=? WHERE id=?", "UPDATE memory_records\n  SET text=(SELECT x FROM y WHERE z=1), partition = ? WHERE id=?",
+    "UPDATE memory_records SET /* reason */ kind=? WHERE id=?", "UPDATE memory_records SET state='active', -- why\n kind=? WHERE id=?",
+    "UPDATE memory_records SET /* a * b */ kind=? WHERE id=?", "UPDATE memory_records SET state='active', /* why; \"so\" ** */ /* and */ partition=? WHERE id=?"]) expect(RECORD_PROMOTION.test(write), write).toBe(true);
+  for (const filter of ["UPDATE memory_records SET text='' WHERE kind='source' AND text<>''", "UPDATE memory_records SET text='' WHERE id=? AND partition=?"]) expect(RECORD_PROMOTION.test(filter), filter).toBe(false);
+});
 it("the files that write partition or kind on memory records are the known ones", () => {
   const root = fileURLToPath(new URL("..", import.meta.url)), found = new Set<string>();
-  const walk = (dir: string) => { for (const name of readdirSync(dir)) { const path = join(dir, name); const s = statSync(path); if (s.isDirectory()) { if (name !== "node_modules" && name !== "testdata" && name !== "testing") walk(path); } else if (/\.ts$/.test(name) && !/\.test\.ts$/.test(name)) { const text = readFileSync(path, "utf8"); if (/UPDATE\s+memory_records\s+SET[^;`"]*\b(kind|partition)\s*=/i.test(text) || /UPDATE\s+memory_record_details\s+SET[^;`"]*\bpartition\s*=/i.test(text)) found.add(relative(root, path).replace(/\\/g, "/")); } } };
+  const walk = (dir: string) => { for (const name of readdirSync(dir)) { const path = join(dir, name); const s = statSync(path); if (s.isDirectory()) { if (name !== "node_modules" && name !== "testdata" && name !== "testing") walk(path); } else if (/\.ts$/.test(name) && !/\.test\.ts$/.test(name)) { const text = readFileSync(path, "utf8"); if (RECORD_PROMOTION.test(text) || /UPDATE\s+memory_record_details\s+SET[^;`"]*\bpartition\s*=/i.test(text)) found.add(relative(root, path).replace(/\\/g, "/")); } } };
   walk(root);
   expect([...found].sort()).toEqual(["memory/automatic-learning.ts", "memory/identity.ts", "memory/pip-episodes.ts", "memory/pip-lived.ts", "memory/pip-stance.ts", "memory/reveal-capture.ts"]);
 });

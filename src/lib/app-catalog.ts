@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // What the connected-apps panel says about the catalog, as pure functions:
-// the live count ("1,500+ apps"), why it is showing featured apps only, and
+// the live count ("2,000+ apps"), why it is showing featured apps only, and
 // a card for every connection whether or not the loaded list carries it.
 // server/app-catalog.ts holds the catalog itself.
 
@@ -31,7 +31,7 @@ export type CatalogFallbackReason =
   | "bad-response" | "incomplete" | "identity" | "cancelled" | "loading";
 
 /** The whole catalog's size as people read it, rounded down so it stays
- * true for a while: 1,634 is "1,600+ apps". Null until the service said. */
+ * true for a while: 2,034 is "2,000+ apps". Null until the service said. */
 export function appCountLabel(total: number | null | undefined): string | null {
   const parts = appCountParts(total);
   return parts ? t(`plugins.appCount.${parts.form}` as LocaleKey, { count: parts.count }) : null;

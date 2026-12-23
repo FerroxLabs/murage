@@ -40,6 +40,33 @@ describe("helpers line", () => {
 });
 
 describe("live events", () => {
+  it("patches one helper by id after a snapshot and only a snapshot removes helpers", () => {
+    const a = row("a", "running"), b = row("b", "started");
+    const change = (worker: Subtask) => ({ ...ev("turn.subtask", "t1", [worker]), subtaskChange: true });
+    const initial = helpersAfterEvent(EMPTY_HELPERS, ev("turn.subtask", "t1", [a, b]));
+    const advanced = row("b", "running", { toolCount: 6 });
+    let state = helpersAfterEvent(initial, change(advanced));
+    expect(state.live.t1).toEqual([a, advanced]);
+    expect(initial.live.t1).toEqual([a, b]);
+    const c = row("c", "started");
+    state = helpersAfterEvent(state, change(c));
+    expect(state.live.t1).toEqual([a, advanced, c]);
+    expect(helpersAfterEvent(state, change({} as Subtask))).toBe(state);
+    state = helpersAfterEvent(state, ev("turn.subtask", "t1", [advanced]));
+    expect(state.live.t1).toEqual([advanced]);
+    expect(helpersAfterEvent(state, ev("turn.subtask", "t1", [])).live.t1).toEqual([]);
+  });
+  it("keeps a stopped helper visible while its sibling progresses and after settlement", () => {
+    const stopped = row("a", "stopped", { endedAt: 3_000 });
+    let state = helpersAfterEvent(EMPTY_HELPERS, ev("turn.subtask", "t1", [row("a", "running"), row("b", "started")]));
+    for (const worker of [stopped, row("b", "running", { toolCount: 4 })]) {
+      state = helpersAfterEvent(state, { ...ev("turn.subtask", "t1", [worker]), subtaskChange: true });
+    }
+    expect(helperLine(state.live.t1)).toBe("1 helper working");
+    expect(state.live.t1[0]).toEqual(stopped);
+    expect(html(createElement(HelperRows, { helpers: state.live.t1 }))).toContain(">stopped<");
+    expect(helpersAfterEvent(state, ev("turn.completed", "t1")).runs.t1[0][0]).toEqual(stopped);
+  });
   it("replaces the whole list on each turn.subtask and ticks a row to done", () => {
     let state = helpersAfterEvent(EMPTY_HELPERS, ev("turn.subtask", "t1", [row("a", "started"), row("b", "started")]));
     expect(helperLine(state.live.t1)).toBe("2 helpers working");
@@ -74,12 +101,13 @@ describe("reconnect", () => {
   it("rebuilds from the task snapshot when no live event arrived", () => {
     expect(pickSubtasks(undefined, [row("a", "running"), row("b", "done", { endedAt: 9 })])).toHaveLength(2);
   });
-  it("prefers whichever side is further along", () => {
+  it("uses the current helper list regardless of stale roster count or status", () => {
     const live = [row("a", "running")];
     const snap = [row("a", "done", { endedAt: 4_000, toolCount: 3 })];
-    expect(pickSubtasks(live, snap)[0].status).toBe("done");
-    expect(pickSubtasks(snap, live)[0].status).toBe("done");
-    expect(pickSubtasks(live, [row("a", "running"), row("b", "started")])).toHaveLength(2);
+    expect(pickSubtasks(live, snap)).toEqual(live);
+    expect(pickSubtasks(snap, live)).toEqual(snap);
+    expect(pickSubtasks(live, [row("a", "running"), row("b", "started")])).toEqual(live);
+    expect(pickSubtasks([], snap)).toEqual([]);
   });
   it("is empty with no helpers anywhere", () => {
     expect(pickSubtasks(undefined, undefined)).toEqual([]);

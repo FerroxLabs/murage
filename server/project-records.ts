@@ -9,6 +9,7 @@ import type { ExecutionAudience } from "./work-admission.ts";
 // version insert.
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { projectForgetCut } from "./project-forget.ts";
 
 // ── records ─────────────────────────────────────────────────────────────────
 
@@ -330,10 +331,18 @@ export function projectLifecycle(settings: ProjectSettings): ProjectLifecycle {
   return "open";
 }
 
+/** Marks the owner's start or resume made by 1.0.26 or later (project-goals.ts), the step that begins a goal's live run. */
+export const LIVE_IN_1026 = "1.0.26";
+/** Design r4 8.2: a paused goal that 1.0.26 never started or resumed (the update paused it, or it was paused before) is retired, and so is
+ *  one 1.0.25 left waiting for sign-off (MAIN :32087), unchanged. It stays readable but is never the project's active goal, Resume, Pause and
+ *  Stop all leave it alone, its rows take no edit, the Inbox shows no sign-off card for it and its queued work never runs.
+ *  SQL over the goal row aliased `g`. */
+export const RETIRED_GOAL = `(g.state IN ('paused','awaiting_signoff') AND NOT EXISTS (SELECT 1 FROM project_activity a WHERE a.goal_id=g.id AND a.kind='goal_state' AND json_valid(a.detail) AND json_extract(a.detail,'$.app')='${LIVE_IN_1026}'))`;
+
 /** Goal mode is derived, never stored (AMB-1): a project is in goal mode
  * while a goal row is in an active state. */
 export function activeProjectGoal(db: DatabaseSync, groupId: string): ProjectGoal | null {
-  const row = db.prepare("SELECT * FROM project_goals WHERE group_id=? AND state IN ('planning','awaiting_plan_ok','working','awaiting_signoff','paused') ORDER BY created_at DESC LIMIT 1").get(groupId);
+  const row = db.prepare(`SELECT * FROM project_goals g WHERE group_id=? AND state IN ('planning','awaiting_plan_ok','working','awaiting_signoff','paused') AND NOT ${RETIRED_GOAL} ORDER BY created_at DESC LIMIT 1`).get(groupId);
   return row ? projectGoalFromRow(row as Record<string, unknown>) : null;
 }
 
@@ -371,6 +380,17 @@ export function currentProjectBrief(db: DatabaseSync, groupId: string): ProjectB
 export function projectBriefVersion(db: DatabaseSync, groupId: string, version: number): ProjectBrief | null {
   const row = db.prepare("SELECT * FROM project_briefs WHERE group_id=? AND version=?").get(groupId, version);
   return row ? projectBriefFromRow(row as Record<string, unknown>) : null;
+}
+
+export const LEGACY_PROJECT_TEXT_WITHHELD = "This may quote something you asked Murage to forget, so it is not shown.";
+
+export function currentReadableProjectBrief(db: DatabaseSync, groupId: string, cut = projectForgetCut(db)): ProjectBrief | null {
+  const brief = currentProjectBrief(db, groupId);
+  return brief && brief.updatedAt > cut ? projectBriefForRead(brief) : null;
+}
+
+export function projectBriefForRead(brief: ProjectBrief): ProjectBrief {
+  return { ...brief, whereWorkIs: brief.whereWorkIs.filter(note => !note.stale), decisions: brief.decisions.filter(decision => !decision.stale) };
 }
 
 // ── writes ──────────────────────────────────────────────────────────────────
@@ -414,18 +434,28 @@ export function listProjectActivity(db: DatabaseSync, groupId: string, opts: { b
   const values: (string | number)[] = [groupId];
   if (opts.cardId !== undefined) { where.push("work_item_id=?"); values.push(opts.cardId); }
   if (opts.before !== undefined) { where.push("at<?"); values.push(opts.before); }
-  const rows = db.prepare(`SELECT * FROM project_activity WHERE ${where.join(" AND ")} ORDER BY at DESC, id DESC LIMIT ?`).all(...values, limit) as Array<Record<string, unknown>>;
-  const stored: ProjectActivity[] = rows.map(row => ({
-    id: String(row.id), groupId: String(row.group_id), at: Number(row.at),
-    kind: row.kind as ProjectActivityKind, actor: String(row.actor),
-    workItemId: row.work_item_id as string | null, goalId: row.goal_id as string | null, requestId: row.request_id as string | null,
-    detail: JSON.parse(String(row.detail)) as Record<string, unknown>,
-  }));
+  const rows = db.prepare(`SELECT a.*, EXISTS(SELECT 1 FROM project_work_items w WHERE w.id=a.work_item_id AND w.stale=1) AS stale_card
+    FROM project_activity a WHERE ${where.join(" AND ")} ORDER BY at DESC, id DESC LIMIT ?`).all(...values, limit) as Array<Record<string, unknown>>;
+  const cut = projectForgetCut(db);
+  const stored: ProjectActivity[] = rows.map(row => {
+    const detail = JSON.parse(String(row.detail)) as Record<string, unknown>;
+    if (row.stale_card || Number(row.at) <= cut) {
+      for (const key of ["note", "notes", "reason", "noteOrigin", "notesOrigin"]) delete detail[key];
+    }
+    return {
+      id: String(row.id), groupId: String(row.group_id), at: Number(row.at),
+      kind: row.kind as ProjectActivityKind, actor: String(row.actor),
+      workItemId: row.work_item_id as string | null, goalId: row.goal_id as string | null, requestId: row.request_id as string | null,
+      detail,
+    };
+  });
   if (opts.cardId !== undefined) return stored;
   // A teammate's hand-off in this project: one line per hand-off, read from its request (who handed to whom, and where it stands). The
   // detail is ids and a state name only, like every activity row.
+  // In-project hand-offs run as room turns, so their canonical key carries the identity without a pending-delegation row.
   const handoffs = (db.prepare(`SELECT id, created_at, from_bot_id, to_bot_id, state, project_goal_id AS goal_id FROM room_requests
-    WHERE group_id=? AND handoff=1 AND from_kind='bot' AND from_bot_id IS NOT NULL AND to_bot_id IS NOT NULL${opts.before !== undefined ? " AND created_at<?" : ""} ORDER BY created_at DESC, id DESC LIMIT ?`)
+    WHERE group_id=? AND (handoff=1 OR (verb='room_turn' AND admission_key='project-handoff:' || id))
+    AND from_kind='bot' AND from_bot_id IS NOT NULL AND to_bot_id IS NOT NULL${opts.before !== undefined ? " AND created_at<?" : ""} ORDER BY created_at DESC, id DESC LIMIT ?`)
     .all(...(opts.before !== undefined ? [groupId, opts.before, limit] : [groupId, limit])) as Array<Record<string, unknown>>)
     .map((row): ProjectActivity => ({
       id: `handoff:${String(row.id)}`, groupId, at: Number(row.created_at), kind: "handoff", actor: String(row.from_bot_id),

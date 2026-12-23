@@ -439,7 +439,7 @@ describe("the gate as each driver actually builds its catalog", () => {
       "flux::flux-standard",
       "flux::flux-fast",
     ]);
-    expect(withKey.default).toBe("gpt-6.1-sol");
+    expect(withKey.default).toBe("gpt-6.2-sol");
   });
 
   it("codex keeps the gate on the no-config.toml path too", async () => {

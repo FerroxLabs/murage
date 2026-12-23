@@ -14,7 +14,7 @@ export type EmailTurnKind =
   | { kind: "delegated"; handoffId: string; rootThreadId: string; attended: boolean };
 /** `send`: every tool; `delegated`: send/reply/list/read, never trust_offer; `read`: list/read only (3.2). */
 export type EmailToolMode = "send" | "read" | "delegated";
-export type EmailTurnRecord = { botId: string; threadId: string; mode: EmailToolMode } & EmailTurnKind;
+export type EmailTurnRecord = { botId: string; threadId: string; mode: EmailToolMode; mailboxId?: string } & EmailTurnKind;
 
 /** The email-mount records by capability generation. Deleted when the generation's claims are revoked (internal-capabilities.ts). */
 export const emailTurns = new Map<string, EmailTurnRecord>();

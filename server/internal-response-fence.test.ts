@@ -599,12 +599,25 @@ async function internalDispatchFixture(catchErrors = false) {
 // red-at-8d3290c81 A3-8: valid capabilities reach each concrete producer.
 // The fixture table is intentionally separate from the inventory: adding a
 // route requires a reviewed request and a route-specific response assertion.
+// MAIN-RULING :34002: bc7b00fec61 ('Retire stale project operations and cancel new legacy card work') retires these
+// project tools; the live dispatch boundary (index.ts, cd584a25a25) answers 409 "Boards were replaced by threads"
+// before any handler runs. card-manage stays live only for action "cancel", and this matrix sends no action.
+// RETIRED: refused with 409, zero delegated effect, no engine call (no card, request or activity row).
+// LIVE: every other project route keeps 'must reach its actual delegated effect' unchanged.
+const RETIRED_PROJECT_ROUTES: readonly string[] = ["assign", "review-assign", "card-manage"];
+const LIVE_PROJECT_ROUTES: readonly string[] = ["accept", "brief-update", "summary-update", "criteria", "done", "blocked", "card-update", "bring-in", "suggest", "review-result", "read-messages"];
+// The rows a project tool's effect writes, and the room request any engine turn it started would need.
+function projectEffectRows(db: { prepare(sql: string): { all(): unknown[] } }): string {
+  return JSON.stringify(["project_work_items", "room_requests", "project_activity"].map(table => db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()));
+}
 it.each([0, 1])("T-ALL-RETURNS valid-capability concrete local and delegated producers (shard %s)", async shard => {
   const dispatch = await internalDispatchFixture(true);
   const { CHANNEL_PERSON_INTERNAL_REFUSAL } = await import("./internal-route-authority.ts");
   const { MCP_REMOTE_OWNER_ONLY } = await import("./mcp-relay.ts");
 
   const { INTERNAL_HTTP_ROUTES, PROJECT_ROUTE_NAMES, EMAIL_ROUTE_NAMES } = await import("./consuming-sink-inventory.ts");
+  const { BOARDS_REPLACED } = await import("./project-cards.ts");
+  expect([...PROJECT_ROUTE_NAMES].filter(name => !RETIRED_PROJECT_ROUTES.includes(name)).sort()).toEqual([...LIVE_PROJECT_ROUTES].sort());
   const { requiredInternalKind, InternalCapabilities } = await import("./internal-capabilities.ts");
 
   const { threadRecallRoute } = await import("./thread-recall.ts");
@@ -670,15 +683,12 @@ it.each([0, 1])("T-ALL-RETURNS valid-capability concrete local and delegated pro
     "POST generate-image": { status: 409, contains: "Choose an image connection", body: { requestId: "fixture" } },
     // settings-truth: the shared cfg turns web search Off, which also turns page reading off before any read.
     "POST web-read": { status: 409, contains: "Web page reading is off in Settings.", body: { input: {} } },
-    "POST web-search": { status: 409, contains: "Native web search is disabled" },
+    "POST web-search": { status: 409, contains: "Web search is switched off" },
     // MAIN RULING: "keep only the wipe check, everything else is NO LIMITS".
     // BASE and HEAD return the disabled phone service's explicit off envelope, not a permission card.
     "POST device/call": { status: 200, contains: '"code":"off"' },
     "POST host-computer": { status: 403, contains: "computer turn is no longer authorized" },
     "POST unified-browser": { status: 403, contains: "browser turn is no longer authorized" },
-    "POST headless-browser": { status: 405, contains: "method not allowed" },
-    "GET headless-browser": { status: 403, contains: "no authorized headless browser session" },
-    "DELETE headless-browser": { status: 200, contains: '"closed":true' },
     "POST tool-result": { status: 400, contains: "Expected bounded text" },
     "GET tool-result": { status: 400, contains: "Expected a saved result id" },
     // MAIN RULING 1115-SKILLS-GROK b: metadata-only owner listing.
@@ -687,10 +697,18 @@ it.each([0, 1])("T-ALL-RETURNS valid-capability concrete local and delegated pro
     "POST skills/stage": { status: 403, contains: "skill authoring is not enabled" },
     "GET agents": { status: 200, contains: '"bots":[]' },
     "GET routines": { status: 200, contains: '"routines":[]' },
+    "GET tool-switches": { status: 200, contains: "\"toolsOff\"" },
     "POST outcome-proposals": { status: 200, contains: "learning is off" },
     "POST routine-requests": { status: 400, contains: "invalid routine proposal" },
     "POST access-request": { status: 404, contains: "Bot not found" },
     "POST permission-status": { status: 404, contains: "Bot not found" },
+    "POST list-teammate-cards": { status: 403, contains: "not_chief" },
+    "POST propose-card-triage": { status: 403, contains: "not_chief" },
+    // the Library routes the product added (library-propose-1023): an empty body is refused by each route's own argument check (index.ts library/search, library-proposals)
+    "POST library/search": { status: 400, contains: "Enter a Library search of 1 to 200 characters" },
+    "POST library-proposals": { status: 400, contains: "Provide the Library slug and revision" },
+    // memory/forget (DESIGN-FORGETONE2-1026 step 0, memory/routes.ts): only the owner's own typed turn in their own chat may forget; this fixture turn is not
+    "POST memory/forget": { status: 403, contains: "MEMORY_FORGET_OWNER_ONLY" },
     "POST create-bot": { status: 403, contains: "Chief of Staff can create" },
     "POST request-browser-connection": { status: 403, contains: "owner conversation" },
     "POST mcp-servers": { status: 409, contains: "already being updated" },
@@ -710,8 +728,8 @@ it.each([0, 1])("T-ALL-RETURNS valid-capability concrete local and delegated pro
     "POST resolve-image-reference": { status: 400, contains: "invalid-request" },
     ...Object.fromEntries(["thread-search", "thread-read", "thread-list"].map(name => [`POST memory/${name}`, { status: 400, contains: "Thread request rejected", body: { unexpected: true } }])),
     ...Object.fromEntries(PROJECT_ROUTE_NAMES.map(name => [`POST project/${name}`, {
-      status: name === "review-result" ? 409 : 400,
-      contains: name === "review-result" ? '"ok":false' : "error",
+      status: name === "review-result" || RETIRED_PROJECT_ROUTES.includes(name) ? 409 : 400,
+      contains: RETIRED_PROJECT_ROUTES.includes(name) ? BOARDS_REPLACED : name === "review-result" ? '"ok":false' : "error",
       body: { cardId: "fixture-card", unexpected: true },
     }])),
     ...Object.fromEntries(EMAIL_ROUTE_NAMES.map(name => [`POST email/${name}`, { status: 403, contains: "Email is not available" }])),
@@ -836,6 +854,7 @@ it.each([0, 1])("T-ALL-RETURNS valid-capability concrete local and delegated pro
       expect([...realProjectHandlers.keys()].sort()).toEqual([...PROJECT_ROUTE_NAMES].sort());
       expect(authorizeProjectTool(f.f.db, { name: projectName!, botId: "B", request, body: recipe.body!, memberIds: ["B"], ownerAudience: true })).toMatchObject({ ok: true });
     }
+    const effectRowsBefore = isProjectHandler ? projectEffectRows(f.f.db) : "";
     let restricted: object | undefined;
     const { mkdtempSync, rmSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
@@ -928,7 +947,12 @@ it.each([0, 1])("T-ALL-RETURNS valid-capability concrete local and delegated pro
     restricted = dispatchWriters.get(scope) as typeof restricted;
     expect(restricted).not.toBe(sink.raw); expect(Object.getPrototypeOf(restricted)).toBe(null); expect(Object.isFrozen(restricted)).toBe(true);
     if(isProjectHandler&&projectObservation)handlerCalls=projectObservation.spy(`projectToolHandlers.${projectName}`).mock.calls.length;
-    if (isProjectHandler) expect(handlerCalls, `${projectName} must reach its actual delegated effect after authorization`).toBe(1);
+    if (isProjectHandler && RETIRED_PROJECT_ROUTES.includes(projectName!)) {
+      // MAIN-RULING :34002 (bc7b00fec61): refused with 409, zero delegated effect, no engine call.
+      expect(handlerCalls, `${projectName} is retired and must reach no delegated effect`).toBe(0);
+      expect(projectEffectRows(f.f.db), `${projectName} is retired and must write no card, request or activity row`).toBe(effectRowsBefore);
+      if (!revoked) expect(JSON.parse(sink.output.at(-1)!.body!)).toEqual({ error: "not_allowed", reason: BOARDS_REPLACED });
+    } else if (isProjectHandler) expect(handlerCalls, `${projectName} must reach its actual delegated effect after authorization`).toBe(1);
     if (authorizedBox) expect(boxFetch, `${route.method} ${route.path} must pass relay authorization and call its external port`).toHaveBeenCalledTimes(1);
     if (authorizedEmail) expect(emailHandler, `${route.path} must pass email authorization and reach the real tool handler`).toHaveBeenCalledTimes(1);
     if (authorizedProposal) expect(validateProposal).toHaveBeenCalledTimes(1);
@@ -962,6 +986,8 @@ it.each([0, 1, 2, 3])("SC-SAFETY added assertions: T-ALL-RETURNS valid-capabilit
   const { MCP_REMOTE_OWNER_ONLY } = await import("./mcp-relay.ts");
 
   const { INTERNAL_HTTP_ROUTES, PROJECT_ROUTE_NAMES, EMAIL_ROUTE_NAMES } = await import("./consuming-sink-inventory.ts");
+  const { BOARDS_REPLACED } = await import("./project-cards.ts");
+  expect([...PROJECT_ROUTE_NAMES].filter(name => !RETIRED_PROJECT_ROUTES.includes(name)).sort()).toEqual([...LIVE_PROJECT_ROUTES].sort());
   const { requiredInternalKind, InternalCapabilities } = await import("./internal-capabilities.ts");
 
   const { threadRecallRoute } = await import("./thread-recall.ts");
@@ -1027,15 +1053,12 @@ it.each([0, 1, 2, 3])("SC-SAFETY added assertions: T-ALL-RETURNS valid-capabilit
     "POST generate-image": { status: 409, contains: "Choose an image connection", body: { requestId: "fixture" } },
     // settings-truth: the shared cfg turns web search Off, which also turns page reading off before any read.
     "POST web-read": { status: 409, contains: "Web page reading is off in Settings.", body: { input: {} } },
-    "POST web-search": { status: 409, contains: "Native web search is disabled" },
+    "POST web-search": { status: 409, contains: "Web search is switched off" },
     // MAIN RULING: "keep only the wipe check, everything else is NO LIMITS".
     // BASE and HEAD return the disabled phone service's explicit off envelope, not a permission card.
     "POST device/call": { status: 200, contains: '"code":"off"' },
     "POST host-computer": { status: 403, contains: "computer turn is no longer authorized" },
     "POST unified-browser": { status: 403, contains: "browser turn is no longer authorized" },
-    "POST headless-browser": { status: 405, contains: "method not allowed" },
-    "GET headless-browser": { status: 403, contains: "no authorized headless browser session" },
-    "DELETE headless-browser": { status: 200, contains: '"closed":true' },
     "POST tool-result": { status: 400, contains: "Expected bounded text" },
     "GET tool-result": { status: 400, contains: "Expected a saved result id" },
     // MAIN RULING 1115-SKILLS-GROK b: metadata-only owner listing.
@@ -1044,10 +1067,18 @@ it.each([0, 1, 2, 3])("SC-SAFETY added assertions: T-ALL-RETURNS valid-capabilit
     "POST skills/stage": { status: 403, contains: "skill authoring is not enabled" },
     "GET agents": { status: 200, contains: '"bots":[]' },
     "GET routines": { status: 200, contains: '"routines":[]' },
+    "GET tool-switches": { status: 200, contains: "\"toolsOff\"" },
     "POST outcome-proposals": { status: 200, contains: "learning is off" },
     "POST routine-requests": { status: 400, contains: "invalid routine proposal" },
     "POST access-request": { status: 404, contains: "Bot not found" },
     "POST permission-status": { status: 404, contains: "Bot not found" },
+    "POST list-teammate-cards": { status: 403, contains: "not_chief" },
+    "POST propose-card-triage": { status: 403, contains: "not_chief" },
+    // the Library routes the product added (library-propose-1023): an empty body is refused by each route's own argument check (index.ts library/search, library-proposals)
+    "POST library/search": { status: 400, contains: "Enter a Library search of 1 to 200 characters" },
+    "POST library-proposals": { status: 400, contains: "Provide the Library slug and revision" },
+    // memory/forget (DESIGN-FORGETONE2-1026 step 0, memory/routes.ts): only the owner's own typed turn in their own chat may forget; this fixture turn is not
+    "POST memory/forget": { status: 403, contains: "MEMORY_FORGET_OWNER_ONLY" },
     "POST create-bot": { status: 403, contains: "Chief of Staff can create" },
     "POST request-browser-connection": { status: 403, contains: "owner conversation" },
     "POST mcp-servers": { status: 409, contains: "already being updated" },
@@ -1067,8 +1098,8 @@ it.each([0, 1, 2, 3])("SC-SAFETY added assertions: T-ALL-RETURNS valid-capabilit
     "POST resolve-image-reference": { status: 400, contains: "invalid-request" },
     ...Object.fromEntries(["thread-search", "thread-read", "thread-list"].map(name => [`POST memory/${name}`, { status: 400, contains: "Thread request rejected", body: { unexpected: true } }])),
     ...Object.fromEntries(PROJECT_ROUTE_NAMES.map(name => [`POST project/${name}`, {
-      status: name === "review-result" ? 409 : 400,
-      contains: name === "review-result" ? '"ok":false' : "error",
+      status: name === "review-result" || RETIRED_PROJECT_ROUTES.includes(name) ? 409 : 400,
+      contains: RETIRED_PROJECT_ROUTES.includes(name) ? BOARDS_REPLACED : name === "review-result" ? '"ok":false' : "error",
       body: { cardId: "fixture-card", unexpected: true },
     }])),
     ...Object.fromEntries(EMAIL_ROUTE_NAMES.map(name => [`POST email/${name}`, { status: 403, contains: "Email is not available" }])),
@@ -1098,7 +1129,7 @@ it.each([0, 1, 2, 3])("SC-SAFETY added assertions: T-ALL-RETURNS valid-capabilit
   let cell = 0;
   // The matrix grew past one test timeout (220 cells at ~0.2 s each, no waiting): split it like the sibling matrix, every route stays covered by exactly one shard.
   const routes = inline.filter((_, index) => index % 4 === shard);
-  for (const route of routes) for (const authorizedDelegate of /^\/api\/internal\/(?:(?:box|email|mcp-remote|delegations)\/|skills(?:\/stage)?$|project\/propose$|connectors\/(?:request|mcp)$|access-request$|permission-status$|outcome-proposals$|routine-requests$|bot-management$)/.test(route.path) ? [false, true] : [false]) for (const delegatedStage of authorizedDelegate && route.path.endsWith("/skills/stage") ? [false, true] : [false]) for (const revoked of [false, true]) {
+  for (const route of routes) for (const authorizedDelegate of /^\/api\/internal\/(?:(?:box|email|mcp-remote|delegations)\/|skills(?:\/stage)?$|project\/propose$|connectors\/(?:request|mcp)$|access-request$|permission-status$|outcome-proposals$|routine-requests$|bot-management$)/.test(route.path) ? [false, true] : [false]) for (const delegatedStage of authorizedDelegate && route.path.endsWith("/skills/stage") ? [false, true] : [false]) for (const guestSkills of authorizedDelegate && route.method === "GET" && route.path === "/api/internal/skills" ? [false, true] : [false]) for (const revoked of [false, true]) {
     cell++;
     let closeChannelDatabase: (() => void) | undefined;
     try {
@@ -1115,7 +1146,8 @@ it.each([0, 1, 2, 3])("SC-SAFETY added assertions: T-ALL-RETURNS valid-capabilit
     const authorizedRoutine = authorizedDelegate && route.path.endsWith("/routine-requests");
     const authorizedDelegation = authorizedDelegate && route.path.includes("/delegations/");
     const authorizedManagement = authorizedDelegate && route.path.endsWith("/bot-management");
-    const recipe = delegatedStage ? { status: 422, contains: "SKILL.md has no YAML frontmatter", body: { action: "create", skill_md: "Fixture without frontmatter", source: "conversation" } }
+    const recipe = guestSkills ? { status: 403, contains: "Only the owner can list skills.", body: {} }
+      : delegatedStage ? { status: 422, contains: "SKILL.md has no YAML frontmatter", body: { action: "create", skill_md: "Fixture without frontmatter", source: "conversation" } }
       : authorizedEmail ? { status: 200, contains: "takes only", body: { unexpected: true } }
       : authorizedBox ? { status: 200, contains: "fixture upstream", body: { command: "fixture command" } }
       : authorizedSkills ? { status: route.method === "GET" ? 200 : 400, contains: route.method === "GET" ? '"skills":' : "action must be", body: {} }
@@ -1136,7 +1168,7 @@ it.each([0, 1, 2, 3])("SC-SAFETY added assertions: T-ALL-RETURNS valid-capabilit
     const f = fixture(false, threadId), sink = consumingResponseRecorder();
     if (channelPerson) closeChannelDatabase = await bindMatrixChannelPerson(f);
     const capabilities = new InternalCapabilities(); capabilities.begin("B", threadId, f.turn.turnId, fixtureThreadHumanPrincipal(threadId,f.f.db));
-    const token = capabilities.mint({ botId: "B", threadId, generation: f.turn.turnId, kind: requiredInternalKind(route.path), depth: 0, humanPrincipal: fixtureThreadHumanPrincipal(threadId,f.f.db), skillAuthoring: authorizedSkills, ...(/\/(?:publish-site|take-down-site)$/.test(route.path) ? { notOwnerAudience: true as const } : {}) });
+    const token = capabilities.mint({ botId: "B", threadId, generation: f.turn.turnId, kind: requiredInternalKind(route.path), depth: 0, humanPrincipal: fixtureThreadHumanPrincipal(threadId,f.f.db), skillAuthoring: authorizedSkills, ...(guestSkills || /\/(?:publish-site|take-down-site)$/.test(route.path) ? { notOwnerAudience: true as const } : {}) });
     const claim = capabilities.resolve(`Bearer ${token}`)!;
     // MAIN RULING 1114-SC-SAFETY-REAL-PRODUCERS: preserve exact claim equality for the real audience thread.
     expect(claim).toMatchObject({ botId: "B", threadId, generation: f.turn.turnId });
@@ -1193,6 +1225,7 @@ it.each([0, 1, 2, 3])("SC-SAFETY added assertions: T-ALL-RETURNS valid-capabilit
       expect([...realProjectHandlers.keys()].sort()).toEqual([...PROJECT_ROUTE_NAMES].sort());
       expect(authorizeProjectTool(f.f.db, { name: projectName!, botId: "B", request, body: recipe.body!, memberIds: ["B"], ownerAudience: true })).toMatchObject({ ok: true });
     }
+    const effectRowsBefore = isProjectHandler ? projectEffectRows(f.f.db) : "";
     let restricted: object | undefined;
     const { mkdtempSync, rmSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
@@ -1274,25 +1307,30 @@ it.each([0, 1, 2, 3])("SC-SAFETY added assertions: T-ALL-RETURNS valid-capabilit
       expect(sink.output[0]?.status, `route=${inline.indexOf(route)} cell=${cell} frames=${sink.output.length}`).toBe(recipe.status);
       expect(sink.output.at(-1)?.body, route.path).toContain(recipe.contains);
       // MAIN RULING 1115-SKILLS-GROK b: reject every body/evidence field.
-      if (route.method === "GET" && route.path === "/api/internal/skills") {
+      if (!guestSkills && route.method === "GET" && route.path === "/api/internal/skills") {
         const result = JSON.parse(sink.output.at(-1)!.body!);
         expect(Object.keys(result).sort()).toEqual(["skills", "staged"]);
         for (const row of [...result.skills, ...result.staged])
           expect(Object.keys(row).sort()).toEqual(["action", "name", "scope", "sha256"]);
       }
-      if (channelPerson || !authorizedDelegate && route.path.startsWith("/api/internal/mcp-remote/")) {
+      if (guestSkills || channelPerson || !authorizedDelegate && route.path.startsWith("/api/internal/mcp-remote/")) {
         // MAIN RULING 1114-SC-SAFETY-REAL-PRODUCERS: exact production audience denial, beyond the original reachability check.
         expect(JSON.parse(sink.output.at(-1)!.body!)).toEqual({ error: recipe.contains });
       }
       expect(f.refusals).toBe(0);
       if (route.path === "/api/internal/device/call") expect(JSON.parse(sink.output.at(-1)!.body!)).toEqual({
-        ok: false, code: "off", text: "Phone tools are off. Turn them on in Settings → Feature previews → Phone tools.",
+        ok: false, code: "off", text: "Phone tools are off. Turn them on in Settings → Phone and other devices → Preview → Phone tools (preview).",
       });
     }
     restricted = dispatchWriters.get(scope) as typeof restricted;
     expect(restricted).not.toBe(sink.raw); expect(Object.getPrototypeOf(restricted)).toBe(null); expect(Object.isFrozen(restricted)).toBe(true);
     if(isProjectHandler&&projectObservation)handlerCalls=projectObservation.spy(`projectToolHandlers.${projectName}`).mock.calls.length;
-    if (isProjectHandler) expect(handlerCalls, `${projectName} must reach its actual delegated effect after authorization`).toBe(1);
+    if (isProjectHandler && RETIRED_PROJECT_ROUTES.includes(projectName!)) {
+      // MAIN-RULING :34002 (bc7b00fec61): refused with 409, zero delegated effect, no engine call.
+      expect(handlerCalls, `${projectName} is retired and must reach no delegated effect`).toBe(0);
+      expect(projectEffectRows(f.f.db), `${projectName} is retired and must write no card, request or activity row`).toBe(effectRowsBefore);
+      if (!revoked) expect(JSON.parse(sink.output.at(-1)!.body!)).toEqual({ error: "not_allowed", reason: BOARDS_REPLACED });
+    } else if (isProjectHandler) expect(handlerCalls, `${projectName} must reach its actual delegated effect after authorization`).toBe(1);
     if (authorizedBox) expect(boxFetch, `${route.method} ${route.path} must pass relay authorization and call its external port`).toHaveBeenCalledTimes(1);
     if (authorizedEmail) expect(emailHandler, `${route.path} must pass email authorization and reach the real tool handler`).toHaveBeenCalledTimes(1);
     else if (emailRoute) expect(emailHandler, `${route.path} without a turn mount must stop before the tool handler`).not.toHaveBeenCalled();
@@ -1304,7 +1342,8 @@ it.each([0, 1, 2, 3])("SC-SAFETY added assertions: T-ALL-RETURNS valid-capabilit
     if (authorizedManagement) expect(managementHandler).toHaveBeenCalledTimes(1);
     // MAIN RULING 1114-SC-SAFETY-REAL-PRODUCERS: retain the exact owner positive-delegate call arguments.
     if (authorizedConnectorRequest) expect(connectorRequestParser).toHaveBeenCalledExactlyOnceWith({ ...recipe.body, botId: "B", threadId: "T" });
-    if (authorizedSkills && route.method === "GET") expect(skillListHandler).toHaveBeenCalledTimes(1);
+    if (guestSkills) expect(skillListHandler).not.toHaveBeenCalled();
+    else if (authorizedSkills && route.method === "GET") expect(skillListHandler).toHaveBeenCalledTimes(1);
     if (route.path === "/api/internal/agents") expect(rosterHandler).toHaveBeenCalledTimes(1);
     if (delegatedStage) expect(skillStageHandler).toHaveBeenCalledExactlyOnceWith("B", expect.objectContaining({ action: "create", source: "learn:conversation", threadId: "T" }));
     if (route.path.startsWith("/api/internal/memory/")) {
@@ -1682,6 +1721,8 @@ it("T-ALL-RETURNS inventory artifact, allowance and browser-setup delegates afte
   const { registerArtifact } = await import("./artifacts.ts");
   const { chatAllowance } = await import("./stop-line-state.ts");
     const { isOwnerOrigin } = await import("./store.ts");
+  const { serviceQueue } = await import("./narrow-denials.ts");
+  const setupRequests = () => serviceQueue("browser").pendingApprovals().filter(item => item.call.tool === "request_browser_connection").length;
 
   const { join } = await import("node:path");
   const { mkdtempSync, rmSync } = await import("node:fs");
@@ -1698,7 +1739,7 @@ it("T-ALL-RETURNS inventory artifact, allowance and browser-setup delegates afte
 
     const bot={id:"B",threadId:"T",name:"Fixture",tasks:[{threadId:"T",title:"Fixture",createdAt:1,resumeCursors:{},cwd:home}]};
     const store=await fixtureRoster([bot]);
-    const observations=fixtureObservers(["store.appendMessage","browserSetup.request"]);
+    const observations=fixtureObservers(["store.appendMessage"]);
     const ids=vi.spyOn(await import("./contracts.ts"),"newId").mockReturnValue("setup-card" as ReturnType<typeof import("./contracts.ts").newId>);
     fixtureCleanup.push(()=>ids.mockRestore());
     const artifact = vi.fn(registerArtifact), allowance = vi.fn(chatAllowance);
@@ -1711,19 +1752,24 @@ it("T-ALL-RETURNS inventory artifact, allowance and browser-setup delegates afte
       consumingHttpWriter,
 
     };
+    const setupRequestsBefore = setupRequests();
     if (revoked) await settleRevokedDispatch(dispatch, scope);
     else await dispatch(scope);
     ids.mockRestore();
-    const request=browser?observations.spy("browserSetup.request"):undefined,append=observations.spy("store.appendMessage");
-    expect(browser ? request : file ? artifact : allowance).toHaveBeenCalledTimes(1);
-    expect(append).toHaveBeenCalledTimes(browser ? 1 : 0);
+    const append=observations.spy("store.appendMessage");
+    // W3 (DESIGN-JOURNEY-1024 section 6): the bot browser-setup route is retired after its fences: it queues no setup request and
+    // it posts nothing (was: one browserSetup.request + one card message). BrowserExtensionSetup.request() itself was deleted
+    // (1f83e4a72c, MAIN-RULING :20076 (b)), so the real browser approval queue it opened is what is read here
+    if (browser) expect(setupRequests()).toBe(setupRequestsBefore);
+    else expect(file ? artifact : allowance).toHaveBeenCalledTimes(1);
+    expect(append).toHaveBeenCalledTimes(0);
     if (revoked) {
       expect(f.verdicts).toEqual([{ state: "withheld", reason: "deny-line" }]);
       expect(sink.output).toEqual([{ status: 409 }, { status: 409, body: LEDGER_REFUSAL_LINE }]);
       expect(f.refusals).toBe(1);
     } else {
-      expect(sink.output[0]?.status).toBe(browser ? 201 : 400);
-      expect(sink.output.at(-1)?.body).toContain(browser ? '"messageId":"setup-card"' : file ? "Use a relative file path inside this task's workspace." : "Give the folder as a full path or starting with ~/.");
+      expect(sink.output[0]?.status).toBe(browser ? 410 : 400);
+      expect(sink.output.at(-1)?.body).toContain(browser ? "Bots no longer ask for browser setup." : file ? "Use a relative file path inside this task's workspace." : "Give the folder as a full path or starting with ~/.");
       expect(f.refusals).toBe(0);
     }
   }
@@ -2332,12 +2378,14 @@ it("T-ALL-RETURNS inventory connector relay after authorization", async () => {
   const dispatch = await internalDispatchFixture();
   const routes = INTERNAL_HTTP_ROUTES.filter(route => route.path === "/api/internal/connectors/mcp");
   expect(routes).toHaveLength(1);
-  let onReply = () => {}, calls = 0;
+  let onReply = () => {}, calls = 0, inventoryReads = 0;
   const broker = createServer((req, res) => {
     let raw = ""; req.on("data", chunk => { raw += chunk; });
     req.on("end", () => {
       res.setHeader("content-type", "application/json");
       if (req.url?.endsWith("/health")) return res.end('{"service":"flux-composio","ready":true,"claims":true}');
+      // The relay checks the bot's account against the connected-app inventory first: a GET, not a JSON-RPC call.
+      if (req.method === "GET" && req.url?.endsWith("/v1/connectors/connected")) { inventoryReads++; return res.end('{"services":{},"complete":true}'); }
       const rpc = JSON.parse(raw); calls++; onReply();
       res.end(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { fixture: "authorized relay" } }));
     });
@@ -2350,7 +2398,7 @@ it("T-ALL-RETURNS inventory connector relay after authorization", async () => {
       composio.applyManagedBrokerMessage({ type: "murage:managed-composio", access: null, fluxBrokerUrl: base,
         fluxAccess: { url: base, token: "b".repeat(64) }, legacyUntil: "", legacyClaim: { state: "claimed" }, accountKind: null, tokenError: null });
       await composio.primeBrokerReadiness();
-      const f = fixture(), sink = consumingResponseRecorder(), before = calls;
+      const f = fixture(), sink = consumingResponseRecorder(), before = calls, readsBefore = inventoryReads;
       onReply = () => { if (revoke) f.flip(); };
       const admitted = await validDispatchScope(f, route.path, route.method);
       const scope = { ...admitted, res: sink.raw,
@@ -2368,6 +2416,7 @@ it("T-ALL-RETURNS inventory connector relay after authorization", async () => {
         expect(JSON.parse(sink.output.at(-1)!.body!)).toEqual({ jsonrpc: "2.0", id: 1, result: { fixture: "authorized relay" } });
       }
       expect(calls - before).toBe(1);
+      expect(inventoryReads - readsBefore).toBe(1);
     }
   } finally { composio.resetManagedBrokerState(); broker.closeAllConnections(); await new Promise<void>(resolve => broker.close(() => resolve())); }
 });
@@ -2389,6 +2438,10 @@ it("T-ALL-RETURNS inventory connector request after authorization", async () => 
     req.resume(); req.on("end", () => {
       res.setHeader("content-type", "application/json");
       if (req.url?.endsWith("/health")) return res.end('{"service":"flux-composio","ready":true,"claims":true}');
+      // The workspace has Gmail connected: since q1026-connectors (c07fd967ba) the route refuses a request for an app the connected-app
+      // inventory does not list (connected-highlevel.ts connectorRequestHighLevelRefusal), so the inventory GET answers Gmail connected
+      if (req.method === "GET" && req.url?.endsWith("/v1/connectors/connected"))
+        return res.end('{"services":{"gmail":{"connected":true,"accounts":[{"id":"fixture-gmail","status":"ACTIVE"}]}},"complete":true}');
       requested.push(req.url!); onStatus(); res.end('{"services":{}}');
     });
   });
@@ -2667,13 +2720,14 @@ it("T-ALL-RETURNS inventory computer delegates after authorization", async () =>
   const { join } = await import("node:path");
   const { tmpdir } = await import("node:os");
 
-  const routes = INTERNAL_HTTP_ROUTES.filter(route => ["/api/internal/host-computer", "/api/internal/unified-browser", "/api/internal/headless-browser"].includes(route.path));
-  expect(routes).toHaveLength(5);
+  const routes = INTERNAL_HTTP_ROUTES.filter(route => ["/api/internal/host-computer", "/api/internal/unified-browser"].includes(route.path));
+  expect(routes).toHaveLength(2);
   for (const route of routes) for (const revoke of [false, true]) {
     const f = fixture(), sink = consumingResponseRecorder();
     const dir = mkdtempSync(join(tmpdir(), "murage-dispatch-browser-"));
     fixtureCleanup.push(() => rmSync(dir, { recursive: true, force: true }));
-    const external = vi.fn(async (method: string) => method === "tools/list" ? { tools: [{ name: "agent_browser_snapshot" }] } : {});
+    // :19484 keeps screen and web tools on their own delegates, even when a fixture transport offers both.
+    const external = vi.fn(async (method: string) => method === "tools/list" ? { tools: [{ name: "list_windows" }, { name: "agent_browser_snapshot" }] } : {});
     const host = new HostComputerBroker(() => ({ request: external, notify: async () => {}, close: async () => {} }) as import("./drivers/headless-browser-proxy.ts").EngineClient);
     const browser = new UnifiedBrowserController({ stateFile: join(dir, "state.json"), createNative: () => ({
       request: external, protected: async () => false, command: async () => ({}), connect: async () => "fixture-stream",
@@ -2682,27 +2736,55 @@ it("T-ALL-RETURNS inventory computer delegates after authorization", async () =>
     const spec = { command: "fixture", args: [], env: {} };
     browser.register("fixture-profile", spec);
 
-    const setup=await validDispatchScope(f, route.path, route.method, {revoke,
-      config:{features:{browser:true}},computer:{hostComputer:host,unifiedBrowser:browser,connection:spec,mode:route.path.endsWith("host-computer")?"host":route.path.endsWith("headless-browser")?"legacy":"browser",io:{agentBrowserIntegration:()=>spec,settledBrowserEngineStatus:engineStatus,verifyAgentBrowserBinary:verifyBinary}}});
-    const release=vi.fn(await indexCallbackFixture("releaseBrowserCapabilityForThread",setup));
-    const scope = { ...setup,res:sink.raw,readBody:async()=>({method:"tools/list"}),releaseBrowserCapabilityForThread:release,consumingHttpWriter };
-    if (revoke) {
-      await expect(dispatch(scope)).rejects.toThrow("MEMORY_CONTEXT_REVOKED");
-      expect(sink.output).toEqual([{ status: 409 }, { status: 409, body: LEDGER_REFUSAL_LINE }]);
-    } else {
-      await dispatch(scope);
-      expect(sink.output[0]?.status).toBe(route.path.endsWith("headless-browser") && route.method === "POST" ? 405 : 200);
-      if (!route.path.endsWith("headless-browser")) {
+    const admission=validDispatchScope(f, route.path, route.method, {revoke,
+      config:{features:{browser:true}},computer:{hostComputer:host,unifiedBrowser:browser,connection:spec,mode:route.path.endsWith("host-computer")?"host":"browser",io:{agentBrowserIntegration:()=>spec,settledBrowserEngineStatus:engineStatus,verifyAgentBrowserBinary:verifyBinary}}});
+    try {
+      await expect(admission, "fixture admits the constructor defaults").resolves.toMatchObject({ path: route.path, method: route.method });
+      const setup = await admission;
+      const release=vi.fn(await indexCallbackFixture("releaseBrowserCapabilityForThread",setup));
+      const scope = { ...setup,res:sink.raw,readBody:async()=>({method:"tools/list"}),releaseBrowserCapabilityForThread:release,consumingHttpWriter };
+      if (revoke) {
+        await expect(dispatch(scope)).rejects.toThrow("MEMORY_CONTEXT_REVOKED");
+        expect(sink.output).toEqual([{ status: 409 }, { status: 409, body: LEDGER_REFUSAL_LINE }]);
+      } else {
+        await dispatch(scope);
+        expect(sink.output[0]?.status).toBe(200);
         const result = JSON.parse(sink.output.at(-1)!.body!);
-        expect(result.tools).toHaveLength(1);
-        expect(result.tools[0].name).toBe("agent_browser_snapshot");
+        expect(result.tools, route.path).toHaveLength(1);
+        expect(result.tools[0].name).toBe(route.path.endsWith("host-computer") ? "list_windows" : "agent_browser_snapshot");
         if (route.path.endsWith("unified-browser")) expect(result.tools[0].inputSchema).toMatchObject({ type: "object", additionalProperties: false });
       }
-    }
-    if (!route.path.endsWith("headless-browser")) expect(external.mock.calls.map(([method]) => method)).toContain("tools/list");
-    if (route.method === "DELETE") expect(release).toHaveBeenCalledExactlyOnceWith("T", f.turn.turnId);
-    await host.drain();await browser.close();
+      expect(external.mock.calls.map(([method]) => method)).toContain("tools/list");
+    } finally { await host.drain(); await browser.close(); }
   }
+});
+
+// The fixture admits the browser controller's own stopDaemon, permit and onConnected defaults; a supplied callback is refused, even one that
+// reports the default's source as its own.
+it.each(["permit", "stopDaemon", "onConnected"] as const)("T-ALL-RETURNS computer delegate refuses supplied browser callback %s", async key => {
+  await internalDispatchFixture();
+  const { INTERNAL_HTTP_ROUTES } = await import("./consuming-sink-inventory.ts");
+  const { HostComputerBroker } = await import("./host-computer-broker.ts");
+  const { UnifiedBrowserController } = await import("./browser-control.ts");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const [route] = INTERNAL_HTTP_ROUTES.filter(route => route.path === "/api/internal/host-computer");
+  const dir = mkdtempSync(join(tmpdir(), "murage-dispatch-browser-"));
+  fixtureCleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const own = Reflect.get(new UnifiedBrowserController({ stateFile: join(dir, "absent.json") }), key);
+  const seen: string[] = [];
+  const supplied = Object.assign({ permit: () => false, stopDaemon: () => {}, onConnected: (connected: string) => { seen.push(connected); } }[key],
+    { toString: () => Function.prototype.toString.call(own) });
+  const browser = new UnifiedBrowserController({ stateFile: join(dir, "state.json"), [key]: supplied });
+  const host = new HostComputerBroker(() => ({ request: async () => ({}), notify: async () => {}, close: async () => {} }) as import("./drivers/headless-browser-proxy.ts").EngineClient);
+  const spec = { command: "fixture", args: [], env: {} };
+  // Host mode still admits the supplied controller, without an installed browser binary becoming a second refusal.
+  try {
+    await expect(validDispatchScope(fixture(), route.path, route.method, { config: { features: { browser: true } },
+      computer: { hostComputer: host, unifiedBrowser: browser, connection: spec, mode: "host" } }).then(() => true))
+      .rejects.toThrow(`FIXTURE_OVERRIDE_REFUSED unifiedBrowser.${key}`);
+  } finally { await host.drain(); await browser.close(); }
 });
 
 // red-at-4df086541: the delegated phone RPC must retain the HTTP release
@@ -2760,6 +2842,27 @@ it("T-ALL-RETURNS inventory phone delegate opens an authorized job", async () =>
     await device;
     expect(job).toHaveBeenCalledOnce(); expect(mark).toHaveBeenCalledExactlyOnceWith("B", "T");
   }
+});
+
+// The fixture admits PhoneJobs' own createApprovalSource; a substituted factory that reports the constructor's source as its own is refused.
+it("T-ALL-RETURNS phone delegate refuses a substituted approval factory", async () => {
+  await internalDispatchFixture();
+  const { INTERNAL_HTTP_ROUTES } = await import("./consuming-sink-inventory.ts");
+  const {PhoneJobs}=await import("./phones/jobs.ts");
+  const {producerAuthorityFor}=await import("./decision/index.ts");
+  const { PhoneAuthorities } = await import("./phones/authority.ts");
+  const { PhoneRegistry, initializePhones } = await import("./phones/registry.ts");
+  const f = fixture();
+  initializePhones(f.f.db);
+  const phoneRegistryOnce = new PhoneRegistry(f.f.db, Date.now), phoneAuthorities = new PhoneAuthorities();
+  const jobs=new PhoneJobs({authorityFor:producerAuthorityFor,now:Date.now,ids:()=>crypto.randomUUID(),leaseToken:()=>crypto.randomUUID(),
+    setTimer:()=>()=>{},push:{park:()=>{},withdraw:()=>{}}});
+  fixtureCleanup.push(()=>jobs.shutdown());
+  const own=Reflect.get(jobs,"createApprovalSource");
+  Reflect.set(jobs,"createApprovalSource",Object.assign(()=>own(),{toString:()=>String(own)}));
+  const [route]=INTERNAL_HTTP_ROUTES.filter(route => route.path === "/api/internal/device/call");
+  await expect(validDispatchScope(f,route.path,route.method,{phone:{ phoneRegistryOnce, phoneAuthorities, phoneJobs: jobs }}).then(() => true))
+    .rejects.toThrow("FIXTURE_OVERRIDE_REFUSED phoneJobs.createApprovalSource");
 });
 
 // red-at-8d3290c81 A3-4: production project callbacks looked up mutable thread

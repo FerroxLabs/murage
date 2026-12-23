@@ -65,6 +65,9 @@ export function bindHomeVolume(dataDir: string, machineId: string, uid: number, 
   // (the machine marker, engine homes, browser, proxy); others keep traversal.
   chownSync(dataDir, 0, gid);
   chmodSync(dataDir, 0o1771);
+  // The reset staging folder, root 0700 before the home user ever runs (the same rule as murage-home-launch.py bind_home_volume). One that is
+  // already there is left as it is for murage-commands reset_dir_checked.
+  try { mkdirSync(join(dataDir, ".murage-reset"), 0o700); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
   for (const [name, owner, group, mode] of [
     ["home", uid, gid, 0o700], ["home/secrets", uid, gid, 0o700], ["server-home", uid, gid, 0o700],
     ["proxy", uid, proxyGid, 0o2750], ["caddy", proxyUid, proxyGid, 0o700], ["browser", 0, 0, 0o711],

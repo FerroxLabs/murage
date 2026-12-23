@@ -28,13 +28,18 @@ import { drainRevokeMarkerBounded, INLINE_REVOCATION, revokeDrainMigrationStep, 
 import { LAP_DELAY_MS, M6_MARKER_ID, MIGRATION_TASKS, MIGRATION_TOPIC, STALL_MAX_MS, type MigrationTask, migrationV2Finished, openRetentionLap, readMarker, RETENTION_LAP_TOPIC, registerMigrationStep, resetMigrationV2ForTests, retentionLapDue, runMigrationSlice, startMigrationV2 } from "./migration-v2.ts";
 import { deadlineOf, raise, setWakeCommitTapForTest } from "./wake.ts";
 import { reconcileMemoryRoster } from "./policy.ts";
-import { prepareRecallContextSync, RECALL_DEAD_TERMS_ROWS, RECALL_FLUSH_ROWS } from "./recall-view.ts";
+// the legacy fixture sizes of the deleted recall-view steps (1.0.24 RECALL_FLUSH_ROWS, RECALL_DEAD_TERMS_ROWS)
+const RECALL_FLUSH_ROWS = 4096, RECALL_DEAD_TERMS_ROWS = 2048;
 import { setRetentionPageForTests } from "./retention-v2.ts";
 import { collectSessionChecksSlice } from "./session-proof-schema.ts";
 import { forcedCuts } from "./testing/killsuite-plan.ts";
 import { type ChildReport, type ChildSpec, contentOf, type ForcedKind, IDS, markersOf, OPENED, PARKED, useIdStream } from "./testing/memv2-kill-ids.ts";
-import { judge, resetPreviewClock, viewRoster } from "./testing/memv2-psuite-kill.ts";
-import { captureTurn, FIXTURE_BOT, fixtureRoster, importNotebookText } from "./testing/memv2-retention-fixture.ts";
+import { judge, resetPreviewClock, shownReceipt, viewRoster } from "./testing/memv2-psuite-kill.ts";
+import { appendMessage } from "../message-db.ts";
+import { linkMemoryDisclosureOutput } from "./disclosures.ts";
+import { markerWorkPending } from "./revoke-marker.ts";
+import { memoryOwnerRoute } from "./settings.ts";
+import { captureTurn, fixtureRoster, importNotebookText } from "./testing/memv2-retention-fixture.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
 let T0 = Date.parse("2027-03-01T00:00:00Z");
@@ -42,7 +47,7 @@ const FORCED = forcedCuts();
 let forgotten: { id: string; version: number };
 
 /** The kill fixture in small, deterministic per seed (the id stream makes the killed leg and its reference compare exactly). */
-function buildFixture(seed: number): void {
+async function buildFixture(seed: number): Promise<void> {
   resetPreviewClock(); IDS.seed = seed; IDS.n = 0; IDS.inProbe = false; IDS.trace = [];
   T0 += 30 * DAY; vi.setSystemTime(T0);
   closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true });
@@ -54,16 +59,31 @@ function buildFixture(seed: number): void {
     INSERT INTO memory_recall_changes(kind,object_id,version) SELECT 'record','legacy-journal-'||i,1 FROM n`).run(2 * RECALL_FLUSH_ROWS + 1 + seed);
   const text = (edit: string) => Array.from({ length: 5 }, (_, i) => `Fixture note ${i} kept ${edit}: ${"durable fixture words ".repeat(46)}`);
   importNotebookText(text("as first written")); importNotebookText(text("after the owner edited it"));
-  reconcileMemoryRoster(viewRoster); prepareRecallContextSync(FIXTURE_BOT, "thread-a", viewRoster);
-  // M2: the owner forgets a live record; its revoke is left standing for lane C's own runner (the harness drives it, below)
-  const live = db.prepare("SELECT id,version FROM memory_records WHERE state='active' ORDER BY rowid").get()!;
+  reconcileMemoryRoster(viewRoster); 
+  // M2: the owner forgets a live record; its revoke is left standing for lane C's own runner (the harness drives it, below). Since
+  // REWRITE-THIN (RULING-22476, DESIGN-REVOKE-SIMPLE-1026 D-2) a forget writes its marks in its commit, so what stands is the receipt work:
+  // a turn was shown the record first (the real recall frame, delivered, and the memory tool's lookup), and the forget's revoke of those
+  // receipts queues their flips for lane C's runner, the M2 work every M2 cut below lands in
+  const live = db.prepare("SELECT id,version,text FROM memory_records WHERE state='active' ORDER BY rowid").get()!;
   forgotten = { id: String(live.id), version: Number(live.version) };
+  const shown = await shownReceipt(String(live.text).split(":")[0]!, forgotten), receipts = [shown.bundleId, `${shown.bundleId}:lookup`];
+  // the turn's reply, written and linked to both receipts as a dispatch does (disclosures.ts linkMemoryDisclosureOutput: the receipt lines)
+  appendMessage("thread-a", { id: "shown-reply", role: "bot", kind: "text", text: "the reply the shown turn made", at: Date.now() });
+  for (const bundleId of receipts) linkMemoryDisclosureOutput(bundleId, "shown-reply");
   const inline = INLINE_REVOCATION.ms; INLINE_REVOCATION.ms = 0;
   try { forgetMemory(ownerMemoryTicket(), { kind: "record", id: forgotten.id }); } finally { INLINE_REVOCATION.ms = inline; }
+  // then the owner saves the memory settings (the owner route's configure action; an excluded-chats list, here empty, is a narrowing change):
+  // settings.ts:792 moves both revisions and revokes every receipt (revokeAllDisclosures "memory-settings"); the shown turn's receipts have
+  // an output line, so each revoke queues its flip (schema.ts memory_receipt_flip) for lane C's runner: the M2 work every M2 cut below lands
+  // in (a forget alone leaves none since SIMPLE writes its marks in its commit, REWRITE-THIN RULING-22476)
+  await memoryOwnerRoute("/api/memory/action", { action: "configure", excludedThreadIds: [] }, ownerMemoryTicket(), viewRoster);
+  expect([db.prepare("SELECT state FROM memory_disclosures WHERE bundle_id IN (?,?) ORDER BY 1").all(...receipts).map(row => String(row.state)), markerWorkPending(db)],
+    "fixture: the settings change revoked the shown turn's receipts and left their flips for lane C's runner").toEqual([["revoked", "revoked"], true]);
   // lane C's runner (woken by the forget) is driven only by the harness, as in migration-v2-kill.test.ts (row 4b)
   stopMemoryRevocation();
-  prepareRecallContextSync(FIXTURE_BOT, "thread-a", viewRoster);
-  // M4: dead versions' terms, more than two batches on the first one
+  // M4: dead versions' terms, more than two batches on the first one. No 1.0.25 code builds a recall view (del-recallview bd84cb51eb), so the
+  // 1.0.24 file this upgrade starts from is given its ready view row here, as prepareRecallContextSync left it
+  db.prepare("INSERT OR IGNORE INTO memory_recall_views(view_id,generation,authority_epoch,roster_revision,state,scope_count,digest,room_reader,watermark) VALUES('fixture-view','fixture-g1',0,1,'ready',0,'fixture',0,0)").run();
   const view = db.prepare("SELECT view_id,generation FROM memory_recall_views WHERE state='ready' LIMIT 1").get()!;
   const dead = db.prepare("SELECT id,version FROM memory_records WHERE state NOT IN ('active','candidate') ORDER BY rowid").all();
   dead.forEach((row, k) => db.prepare(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?)
@@ -79,6 +99,17 @@ function others(outcome: { more: boolean; stalled?: string }): boolean {
   if (outcome.stalled === "M2") { if (++m2Waits % 4 === 0) runRevocationJobsNow(db); else drainRevokeMarkerBounded(db, { rows: 1, ms: Number.POSITIVE_INFINITY }); }
   collectSessionChecksSlice(db, Date.now());
   return outcome.more || outcome.stalled !== undefined || !db.prepare("SELECT 1 FROM memory_scope_bindings WHERE id=?").get(M6_MARKER_ID);
+}
+/** The end state a 1.0.25 file settles in (A' re-baseline, MAIN-RULING n4:12387 and :12399): 1.0.25 builds no recall view and its M3/M4
+ *  steps are done at once (migration-v2.ts noRecallViews), so the 1.0.24 view row this fixture seeds and its dead terms go only by the
+ *  leftover-view purge every writable open runs (recall-view-schema.ts dropLeftoverRecallViews). A killed leg reopens the file at its cut
+ *  and an uninterrupted run does not, so both legs are read after one more writable open, as the next start leaves them; every other part
+ *  of the end state is compared exactly as before. */
+function settledEndState() {
+  closeDatabase();
+  const state = endState(database());
+  expect({ views: state.views, terms: state.terms }, "the next open purged the 1.0.24 view and its terms").toEqual({ views: [], terms: 0 });
+  return state;
 }
 const upcoming = () => MIGRATION_TASKS.find(task => !readMarker(database(), task)?.done);
 const m2Drained = () => revokeDrainMigrationStep(database(), null, 0).done;
@@ -154,15 +185,15 @@ const BATCH_CUTS = [...FORCED.keys()].filter(cut => cut.startsWith("M")).sort(),
 it.each(BATCH_CUTS)("forced child kill at %s: the recovered file holds the row's invariant and the real runner start resumes it", async cut => {
   const [task, kind] = cut.split(":") as [MigrationTask, ForcedKind], seed = seedOf(cut), row = FORCED.get(cut)![0]!;
   // the reference: the same fixture, run to the end without a kill
-  buildFixture(seed);
+  await buildFixture(seed);
   expect(m2Drained(), "M2 has real work (a standing revoke)").toBe(false);
   for (let i = 0; others(runMigrationSlice({ budgetMs: 0 })); i++) if (i > 5000) throw new Error("reference: no end");
-  const expected = endState(database());
+  const expected = settledEndState();
   expect(expected.finished).toBe(true);
 
   // the killed leg: the same driver up to the row's task. M2's batch commits only once the revoke is drained (precommit, publish); a
   // begin or rollback cut is at M2's first batch, the revoke standing.
-  buildFixture(seed); m2Waits = 0;
+  await buildFixture(seed); m2Waits = 0;
   const atCut = () => upcoming() === task && (task !== "M2" || (kind === "precommit" || kind === "publish") === m2Drained());
   for (let i = 0; !atCut(); i++) {
     if (i > 5000) throw new Error(`killed leg: ${cut} never reached`);
@@ -219,7 +250,7 @@ it.each(BATCH_CUTS)("forced child kill at %s: the recovered file holds the row's
   expect(markersOf(database()) !== resumeFrom, `the real runner start ran the next batch on the new handle ${at} (${resumeFrom})`).toBe(true);
   // and the run ends where the uninterrupted run ends
   for (let i = 0; others(runMigrationSlice({ budgetMs: 0 })); i++) if (i > 5000) throw new Error("killed leg: no end");
-  expect(endState(database()), `end state ${at}`).toEqual(expected);
+  expect(settledEndState(), `end state ${at}`).toEqual(expected);
 }, 240_000);
 
 // (KILLSUITE R-lap-begin, R-lap-open, R-lap-commit) The steady-state retention lap: after the migration finished, fake time passes the
@@ -236,13 +267,13 @@ const lapDue = () => {
 };
 it.each(LAP_CUTS)("forced child kill at %s: the retention lap's own transaction, then the real runner start discovers the lap", async cut => {
   const kind: ForcedKind = ({ "lap:begin": "begin", "lap:precommit": "precommit", "lap:commit": "publish" } as Record<string, ForcedKind>)[cut]!, seed = 200 + seedOf(cut), row = FORCED.get(cut)![0]!;
-  buildFixture(seed); lapDue();
+  await buildFixture(seed); lapDue();
   expect(openRetentionLap(Date.now()), "the lap opens").toBe(true);
   for (let i = 0; others(runMigrationSlice({ budgetMs: 0 })); i++) if (i > 5000) throw new Error("reference lap: no end");
-  const expected = endState(database());
+  const expected = settledEndState();
 
   // R-lap-begin is cut BEFORE the lap is due (its row: "before due the finished marker is unchanged and no work starts"); the others after
-  buildFixture(seed); m2Waits = 0;
+  await buildFixture(seed); m2Waits = 0;
   let due = 0;
   if (kind === "begin") {
     for (let i = 0; others(runMigrationSlice({ budgetMs: 0 })); i++) if (i > 5000) throw new Error("no end");
@@ -291,7 +322,7 @@ it.each(LAP_CUTS)("forced child kill at %s: the retention lap's own transaction,
   } finally { resetMigrationV2ForTests(); }
   expect(JSON.stringify(readMarker(database(), "M5")) !== resumeFrom, `the real runner start ran the lap on the new handle ${at} (${resumeFrom})`).toBe(true);
   for (let i = 0; others(runMigrationSlice({ budgetMs: 0 })); i++) if (i > 5000) throw new Error("killed lap: no end");
-  expect(endState(database()), `lap end state ${at}`).toEqual(expected);
+  expect(settledEndState(), `lap end state ${at}`).toEqual(expected);
 }, 240_000);
 
 // (KILLSUITE R-lap-due) After the migration's pass, a settled turn's capture commits new jobs in a child that is killed by PID at once
@@ -301,7 +332,7 @@ it.each(LAP_CUTS)("forced child kill at %s: the retention lap's own transaction,
 it("forced child kill at lap:due: a post-pass job write's lap deadline survives the restart unchanged", async () => {
   const seed = 300, row = FORCED.get("lap:due")![0]!;
   // (the pass runs when every fixture job is past the 7-day age, so the post-pass write rule, not the age rule, sets the deadline)
-  buildFixture(seed); vi.setSystemTime(T0 + 30 * DAY);
+  await buildFixture(seed); vi.setSystemTime(T0 + 30 * DAY);
   for (let i = 0; others(runMigrationSlice({ budgetMs: 0 })); i++) if (i > 5000) throw new Error("no end");
   const cursor = readMarker(database(), "M5")?.cursor as { at?: number; young?: number; seen?: number } | undefined;
   expect([readMarker(database(), "M5")?.done, typeof cursor?.at, typeof cursor?.seen], "M5's pass finished with its inputs").toEqual([true, "number", "number"]);
@@ -327,7 +358,7 @@ it("forced child kill at lap:due: a post-pass job write's lap deadline survives 
 // handle with no harness slice.
 it("in-process forced case O07: a reopened writable handle re-raises the migration runner when its pending wake was dropped", async () => {
   const seed = 400, row = FORCED.get("open:reopen")![0]!;
-  buildFixture(seed);
+  await buildFixture(seed);
   expect(m2Drained(), "M2 has real work (a standing revoke)").toBe(false);
   let m2Calls = 0;
   resetMigrationV2ForTests();
@@ -355,7 +386,7 @@ it("in-process forced case O07: a reopened writable handle re-raises the migrati
 // once fake time reaches the retry the runner wakes again by itself and finishes M2; M3 never ran before M2 (strict order).
 it("in-process forced case O09: a stalled batch arms a bounded retry that runs M2 once its hold clears", async () => {
   const seed = 410, row = FORCED.get("run:stall")![0]!;
-  buildFixture(seed);
+  await buildFixture(seed);
   expect(m2Drained(), "M2 has real work (a standing revoke)").toBe(false);
   let m2Calls = 0;
   // (ASTRA 4383c77075) the commit receipt of each M2 batch: commits made by the runner (a migration-v2.ts frame) are counted against the
@@ -421,7 +452,7 @@ it("in-process forced case O09: a stalled batch arms a bounded retry that runs M
 // an owner turn live admits nothing (M5 waits while a turn is live) and arms its live retry; when the turn ends and the retry comes, M5 runs.
 it("in-process forced case O10: M5 is not admitted while an owner turn is live, and runs once it ends", async () => {
   const seed = 420, row = FORCED.get("run:admission")![0]!;
-  buildFixture(seed);
+  await buildFixture(seed);
   for (let i = 0; upcoming() !== "M5"; i++) { if (i > 5000) throw new Error("M5 never reached"); others(runMigrationSlice({ budgetMs: 0 })); }
   const m5 = JSON.stringify(readMarker(database(), "M5") ?? null);
   let live = true;
@@ -442,7 +473,7 @@ it("in-process forced case O10: M5 is not admitted while an owner turn is live, 
 // the durable post-pass time, through the real "jobs" wake, with no harness call of armLap.
 it("in-process forced case R-lap-subscribe: a committed jobs wake arms a finite lap, a rolled-back job write does not", async () => {
   const seed = 430, row = FORCED.get("run:jobs")![0]!;
-  buildFixture(seed); vi.setSystemTime(T0 + 30 * DAY);
+  await buildFixture(seed); vi.setSystemTime(T0 + 30 * DAY);
   for (let i = 0; others(runMigrationSlice({ budgetMs: 0 })); i++) if (i > 5000) throw new Error("no end");
   const at = (readMarker(database(), "M5")?.cursor as { at?: number } | undefined)?.at;
   const jobsTop = () => Number(database().prepare("SELECT max(rowid) AS m FROM memory_jobs").get()!.m);
@@ -471,7 +502,7 @@ it("in-process forced case R-lap-subscribe: a committed jobs wake arms a finite 
 it("forced child kill in M5 with the payload stub off: no payload byte changes across the crash, the restart and the end", async () => {
   const seed = 440, row = "R-stub-off (extra check, not credited)";
   // (30 days on: the notebook's superseded first versions are past the 7-day age, so a stub pass that ran would rewrite them)
-  buildFixture(seed); vi.setSystemTime(T0 + 30 * DAY);
+  await buildFixture(seed); vi.setSystemTime(T0 + 30 * DAY);
   const payloads = () => database().prepare("SELECT rowid AS r,hex(payload) AS p,content_hash AS h FROM memory_source_versions ORDER BY rowid").all().map(r => JSON.stringify(r));
   const before = payloads(), old = Number(database().prepare("SELECT count(*) AS n FROM memory_source_versions WHERE created_at<?").get(Date.now() - 7 * DAY)?.n ?? 0);
   for (let i = 0; upcoming() !== "M5"; i++) { if (i > 5000) throw new Error("M5 never reached"); others(runMigrationSlice({ budgetMs: 0 })); }
@@ -496,11 +527,11 @@ it("forced child kill in M5 with the payload stub off: no payload byte changes a
 // ticks between slices change WHEN the walk lands, never where the migration ends.
 it("lane C's real revoke runner and the real migration runner overlapping on the wake bus end where the harness-driven run ends", async () => {
   const seed = 101;
-  buildFixture(seed);
+  await buildFixture(seed);
   for (let i = 0; others(runMigrationSlice({ budgetMs: 0 })); i++) if (i > 5000) throw new Error("reference: no end");
-  const expected = endState(database());
+  const expected = settledEndState();
 
-  buildFixture(seed);
+  await buildFixture(seed);
   expect(m2Drained(), "M2 has real work (a standing revoke)").toBe(false);
   const log: string[] = [];
   resetMigrationV2ForTests();
@@ -513,8 +544,12 @@ it("lane C's real revoke runner and the real migration runner overlapping on the
   });
   let reached = false;
   try {
-    wakeMemoryRevocation(() => database());
+    // in the app's order: the migration runner first (index.ts:46430), lane C's runner once the keep-all repair has ended (index.ts:46492),
+    // here once M2 was admitted and waited. (The forget's walk used to take C several ticks; the settings change's flips are one drain, so a
+    // C runner ticking first ends them before M2 is admitted and no overlap is left to witness: the pool's loaded run did that, ev/f-tip.log)
     startMigrationV2();
+    for (let i = 0; i < 4000 && !log.includes("M2-wait"); i++) { vi.setSystemTime(Date.now() + 250); await new Promise(resolve => setTimeout(resolve, 2)); }
+    wakeMemoryRevocation(() => database());
     for (let i = 0; i < 4000 && !(reached = MIGRATION_TASKS.every(task => readMarker(database(), task)?.done)); i++) {
       vi.setSystemTime(Date.now() + 250);
       await new Promise(resolve => setTimeout(resolve, 2));
@@ -527,35 +562,22 @@ it("lane C's real revoke runner and the real migration runner overlapping on the
   expect(judge(forgotten), "P1-W after the overlap").toBe("MEMORY_RECORD_UNAVAILABLE");
   // lane H's lap (not part of either runner) as the driver runs it, then the end state is the reference's
   for (let i = 0; !database().prepare("SELECT 1 FROM memory_scope_bindings WHERE id=?").get(M6_MARKER_ID); i++) { if (i > 5000) throw new Error("M6: no end"); collectSessionChecksSlice(database(), Date.now()); }
-  // The overlap may end with a LONGER kept journal prefix than the reference (observed: one row, the M3 cursor and projection_floor one
-  // lower): M3's last batch trims only up to the lowest ready watermark and never the newest row (recall-view.ts trimRecallJournalPage),
-  // and when lane C's runner lands its last journal row relative to that batch is wall-clock timing. Keeping a row is never loss, so it
-  // is not a finding (evidence plan row 4 decision rule); losing one is. Held exactly: every reference row is kept unchanged, the extra
-  // rows are only below the reference's first row, the floor is just below each run's first kept row, nothing a ready view has not
-  // applied is gone, and every other part of the end state (views, jobs, terms, revokes, the other markers, finished) is equal.
-  const ended = endState(database()), rowsOf = (state: typeof ended) => state.journal.map(r => JSON.stringify(r));
+  // A' re-baseline (MAIN-RULING n4:12387/:12399). 1.0.25's M3 trims nothing (migration-v2.ts noRecallViews; the next open purged the
+  // 1.0.24 view, so no ready watermark is left to trim below), so both runs keep the whole journal from sequence 1. Where lane C's runner
+  // lands its journal rows relative to the migration's own is wall-clock timing (observed: two M5 job rows before C's last record and
+  // receipts rows instead of after them), so the timing shows as the interleave of the two writers, not as a longer prefix as it did while
+  // M3 trimmed. Held exactly: the same rows (none lost, none added), sequence gap-free from the floor to the same newest row, each writer's
+  // own rows in the reference's order (the migration's job rows, and lane C's record/receipts rows), and every other part of the end state
+  // (views, jobs, terms, revokes, every marker including M3 and M4, finished) equal.
+  const ended = settledEndState(), rowsOf = (state: typeof ended) => state.journal.map(r => JSON.stringify({ ...r, sequence: undefined }));
   const seq = (state: typeof ended) => state.journal.map(r => Number(r.sequence));
-  const extra = ended.journal.filter(r => !rowsOf(expected).includes(JSON.stringify(r))).map(r => Number(r.sequence));
+  const writer = (state: typeof ended, job: boolean) => state.journal.filter(r => (r.kind === "job") === job).map(r => JSON.stringify({ ...r, sequence: undefined }));
   const floorOf = (state: typeof ended) => Number((state.floor[0] as { projection_floor: number }).projection_floor);
-  expect({ kept: rowsOf(expected).filter(r => !rowsOf(ended).includes(r)), extraAtMostOne: extra.length <= 1, extraBelow: extra.every(n => n < Math.min(...seq(expected))),
-    floorBelowFirst: [floorOf(ended) === Math.min(...seq(ended)) - 1, floorOf(expected) === Math.min(...seq(expected)) - 1] },
-    `overlap journal: the reference rows all kept, extra rows ${JSON.stringify(extra)} only a longer prefix`).toEqual({ kept: [], extraAtMostOne: true, extraBelow: true, floorBelowFirst: [true, true] });
-  // nothing a ready view has not applied is gone (the kill suite's journalHeld): above the lowest ready watermark the journal is gap-free
-  // up to its newest row
-  const newest = Math.max(...seq(ended)), low = Number(database().prepare(`SELECT min(v.watermark) AS w FROM memory_recall_views v JOIN memory_recall_epoch e ON e.id=1
-    WHERE v.state='ready' AND v.watermark>=e.projection_floor`).get()?.w ?? 0);
-  expect(seq(ended).filter(n => n > Math.min(low, newest)).length, `overlap journal holds every row a ready view has not applied (low ${low})`).toBe(newest - Math.min(low, newest));
-  expect(newest, "overlap journal keeps the newest row").toBe(Math.max(...seq(expected)));
-  // the M3 marker is held too: with no extra row it is exactly the reference's; with the one tolerated row only its trim cursor may differ,
-  // and only by standing lower (it kept more), never higher; every other field (done included) is equal
-  const m3 = (state: typeof ended) => state.markers.find(m => m.startsWith("memory-v2:M3 ")) ?? "";
-  const m3Json = (marker: string) => JSON.parse(marker.slice(marker.indexOf(" ") + 1)) as { cursor: { deleted: number } | null; done: boolean };
-  const m3Rest = (marker: string) => ({ ...m3Json(marker), cursor: undefined });
-  const m3Deleted = (marker: string) => Number(m3Json(marker).cursor?.deleted ?? NaN);
-  // with the one tolerated row the trim cursor stands exactly that many rows lower (it deleted exactly the rows it kept less)
-  expect([m3Rest(m3(ended)), m3Deleted(m3(expected)) - m3Deleted(m3(ended))],
-    `overlap M3 marker (extra rows ${extra.length}): ${m3(ended)} vs ${m3(expected)}`).toEqual([m3Rest(m3(expected)), extra.length]);
-  const rest = (state: typeof ended) => ({ ...state, journal: undefined, floor: undefined, markers: state.markers.filter(m => !m.startsWith("memory-v2:M3 ")) });
-  expect(rest(ended), "overlap end state apart from the journal prefix and the M3 marker held above").toEqual(rest(expected));
-  console.log(`OVERLAP-MEASURE seed=${seed} log=${log.length} cBetween=${cBetween} extraPrefixRows=${extra.length}`);
+  expect({ rows: [...rowsOf(ended)].sort(), floor: floorOf(ended), gapFree: seq(ended).every((n, i) => n === floorOf(ended) + 1 + i), newest: Math.max(...seq(ended)),
+    migrationOrder: writer(ended, true), laneCOrder: writer(ended, false) }, "overlap journal: the reference's rows, gap-free, each writer in its order")
+    .toEqual({ rows: [...rowsOf(expected)].sort(), floor: floorOf(expected), gapFree: true, newest: Math.max(...seq(expected)),
+      migrationOrder: writer(expected, true), laneCOrder: writer(expected, false) });
+  const rest = (state: typeof ended) => ({ ...state, journal: undefined });
+  expect(rest(ended), "overlap end state apart from the journal's interleave held above").toEqual(rest(expected));
+  console.log(`OVERLAP-MEASURE seed=${seed} log=${log.length} cBetween=${cBetween} interleaved=${ended.journal.filter((r, i) => JSON.stringify(r) !== JSON.stringify(expected.journal[i])).length}`);
 }, 240_000);

@@ -12,7 +12,10 @@ import { chiefFor } from "@/lib/help-ask-chief";
 import { notifySurfacesBridge, type NotifyCapabilities, type NotifySurfaces } from "@/lib/notify-surfaces";
 import { chooserRows, surfacesOnCount } from "@/lib/notify-chooser";
 import { resolveNotificationPreferences } from "../../shared/notification-preferences";
+import { MAX_DOCK_BOTS, suggestedShortcut } from "../../shared/notify-surfaces.mjs";
+import { ShortcutRecorder, type ShortcutRecordResult } from "./ShortcutRecorder";
 
+const REFUSAL = { taken: "notifyMe.shortcut.taken", invalid: "notifyMe.shortcut.invalid", unsupported: "notifyMe.shortcut.unsupported" } as const;
 const focus = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus";
 type FlagKey = "notifyActions" | "quietSummary" | "hideFullscreen" | "respectFocus";
 const FLAGS: readonly { key: FlagKey; label: Parameters<typeof t>[0]; help: Parameters<typeof t>[0] }[] = [
@@ -48,10 +51,32 @@ export function NotifyMeSettings() {
   }, []);
   if (!bridge || !surfaces || !caps) return error ? <p role="alert" className="text-[12px] text-danger">{error}</p> : null;
 
-  const change = async (action: () => Promise<NotifySurfaces>) => {
+  // Turning the shortcut on can be refused by main (another app took the key since it was recorded): show why, keep the state.
+  const change = async (action: () => Promise<NotifySurfaces | { ok: false; reason?: string }>) => {
     if (busy) return;
     setBusy(true); setError("");
-    try { setSurfaces(await action()); } catch { setError(t("notifyMe.errorSave")); } finally { setBusy(false); }
+    try {
+      const result = await action();
+      if ("ok" in result && result.ok === false) setError(t(REFUSAL[result.reason as keyof typeof REFUSAL] ?? "notifyMe.shortcut.errorSave"));
+      else setSurfaces(result as NotifySurfaces);
+    } catch { setError(t("notifyMe.errorSave")); } finally { setBusy(false); }
+  };
+  // MAIN-RULING r195 (1): the key is recorded here (main checks it is free before saving); the switch stays off until the owner
+  // flips it, and cannot be flipped before a key is saved.
+  const recordShortcut = async (accelerator: string | null): Promise<ShortcutRecordResult> => {
+    const result = await bridge.set("shortcut", accelerator);
+    if ("ok" in result && result.ok === false) return result;
+    setSurfaces(result as NotifySurfaces);
+    return { ok: true };
+  };
+  // Clearing the key also turns the shortcut off, so a later key is never active before the owner turns it on again.
+  const clearShortcut = async (): Promise<ShortcutRecordResult> => {
+    if (surfaces.surfaces.shortcut === true) {
+      const off = await bridge.set("surfaces.shortcut", false);
+      if ("ok" in off && off.ok === false) return off;
+      setSurfaces(off as NotifySurfaces);
+    }
+    return recordShortcut(null);
   };
   const rows = chooserRows(caps, { includePill: true });
   const { on, of } = surfacesOnCount(surfaces, caps);
@@ -71,10 +96,13 @@ export function NotifyMeSettings() {
             <span id={id}>{t(row.label)}
               <span className="mt-0.5 block text-[11px] leading-relaxed text-ink-secondary">
                 {hidden ? t("notifyMe.finishedOff") : t(row.note)}
+                {row.id === "bubble" && <span className="block">{t("notifyMe.bubbleYields")}</span>}
                 {row.reason ? <span className="block">{t("notifyChooser.notHere")} {t(row.reason)}</span> : null}
-                {row.needsSettings && surfaces.shortcut ? <span className="block">{t("notifyMe.shortcutSet", { key: surfaces.shortcut })}</span> : null}
               </span>
             </span>
+            {row.needsSettings && row.available &&
+              <ShortcutRecorder value={surfaces.shortcut} platform={caps.platform} onRecord={recordShortcut} onClear={clearShortcut} disabled={busy}
+                suggested={suggestedShortcut(caps.platform)} />}
             {row.id === "tray" && surfaces.surfaces.tray && caps.trayHidden &&
               <p role="status" className="mt-1 text-[12px] text-ink-secondary">{t("notifyMe.trayHidden")}</p>}
             {row.id === "bubble" && row.available && surfaces.surfaces.bubble && !bots.some(bot => bot.id === surfaces.pinnedBotId) &&
@@ -89,6 +117,20 @@ export function NotifyMeSettings() {
                 <button type="button" disabled={busy || !pinChoice} onClick={() => void change(() => bridge.set("pinnedBotId", pinChoice))}
                   className={"min-h-11 rounded-lg border border-hairline/50 bg-control px-3 text-[13px] disabled:opacity-50 " + focus}>{t("float.pin")}</button>
               </div>}
+            {row.id === "dock" && row.available && surfaces.surfaces.dock &&
+              <fieldset className="mt-2" disabled={busy}>
+                <legend className="text-[12px] text-ink">{t("notifyMe.dockBots")}</legend>
+                <span className="block text-[11px] text-ink-secondary">{t("notifyMe.dockBotsNote", { max: MAX_DOCK_BOTS })}</span>
+                {bots.map(bot => {
+                  // Only picks still listed count: a removed or hidden bot's pick never blocks a new one.
+                  const picked = (surfaces.dockBots ?? []).filter(id => bots.some(row => row.id === id)), checked = picked.includes(bot.id);
+                  return <label key={bot.id} className="mt-1 flex min-h-11 items-center gap-2 text-[13px]">
+                    <input type="checkbox" checked={checked} disabled={!checked && picked.length >= MAX_DOCK_BOTS} className={focus}
+                      onChange={() => void change(() => bridge.set("dockBots", checked ? picked.filter(id => id !== bot.id) : [...picked, bot.id]))} />
+                    {bot.name}
+                  </label>;
+                })}
+              </fieldset>}
           </div>
           <Switch aria-labelledby={id} checked={surfaces.surfaces[row.id] === true} disabled={busy || !row.available || hidden || (row.needsSettings && !surfaces.shortcut)}
             onClick={() => void change(() => bridge.set(`surfaces.${row.id}`, surfaces.surfaces[row.id] !== true))} className={focus} />
@@ -104,6 +146,12 @@ export function NotifyMeSettings() {
           <Switch aria-labelledby={id} checked={surfaces[flag.key] === true} disabled={busy} onClick={() => void change(() => bridge.set(flag.key, surfaces[flag.key] !== true))} className={focus} />
         </div>;
       })}
+      {caps.surfaces.pill?.available === true &&
+        <div className="flex min-h-11 items-start justify-between gap-3 py-1.5 text-[13px] text-ink">
+          <span id="notify-me-flag-chiefHome">{t("notifyMe.chiefHome")}<span className="mt-0.5 block text-[11px] leading-relaxed text-ink-secondary">{t("notifyMe.chiefHome.help")}</span></span>
+          <Switch aria-labelledby="notify-me-flag-chiefHome" checked={surfaces.chiefHome === true} disabled={busy || surfaces.surfaces.pill !== true}
+            onClick={() => void change(() => bridge.set("chiefHome", surfaces.chiefHome !== true))} className={focus} />
+        </div>}
       <label className="mt-2 block text-[12px] text-ink">{t("notifyMe.receiptMin")}
         <select value={surfaces.receiptMinMinutes} disabled={busy} onChange={event => void change(() => bridge.set("receiptMinMinutes", Number(event.target.value)))}
           className={"mt-1 block min-h-11 w-full rounded-lg border border-hairline/50 bg-control px-2 text-[13px] " + focus}>

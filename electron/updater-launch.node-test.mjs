@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { spawnSync } from 'node:child_process';
 import Module, { createRequire } from 'node:module';
 import test from 'node:test';
 import { join } from 'node:path';
+import { spawnNodeFreshRealm } from '../server/testing/win-hide-fresh-realm.mjs';
 import { createUpdaterCoordinator } from './updater-coordinator.mjs';
 
 const MESSAGE = "Couldn't start the update installer. Murage stays on the current version.";
@@ -114,19 +114,25 @@ test('explicit elevation failure also reports the safe message and keeps the cur
 
 // Isolate process.platform and the native boundary in a disposable child. This
 // executes the real spawnLog and windowsHide preload, without launching an exe.
+// The fake is the native handle under ChildProcess.spawn: on Windows the child inherits the hide preload, which has
+// already wrapped ChildProcess.prototype.spawn, so a fake put there would sit above the guard and never see its work.
 test('real NSIS spawnLog reaches the native boundary hidden and fails closed on ENOENT', () => {
   const helper = new URL('../shared/win-hide-child-process.mjs', import.meta.url).href;
   const vendor = new URL('./vendor/electron-updater.cjs', import.meta.url).href;
-  const run = spawnSync(process.execPath, ['--input-type=module', '-e', `
+  const run = spawnNodeFreshRealm(['--input-type=module', '-e', `
     import assert from 'node:assert/strict';
-    import cp from 'node:child_process';
+    import { getSystemErrorMap } from 'node:util';
+    const UV_ENOENT = [...getSystemErrorMap()].find(([, [name]]) => name === 'ENOENT')[0];
     Object.defineProperty(process, 'platform', {value:'win32'});
     let calls = 0;
-    cp.ChildProcess.prototype.spawn = function(options) {
+    const { Process, constants } = process.binding('process_wrap');
+    // Node 24 releases differ: the handle takes one options object, or positional arguments with the hide flag in a bit field.
+    Process.prototype.spawn = function(first, ...rest) {
+      const native = typeof first === 'object' ? first : { file: first, windowsHide: Boolean(rest[4] & constants.kProcessFlagWindowsHide) };
       calls++;
-      assert.equal(options.windowsHide, true);
-      assert.equal(options.file, 'C:/murage-ci/update.exe');
-      throw Object.assign(new Error('spawn ENOENT'), {code:'ENOENT'});
+      assert.equal(native.windowsHide, true);
+      assert.equal(native.file, 'C:/murage-ci/update.exe');
+      return UV_ENOENT;
     };
     await import(${JSON.stringify(helper)});
     const {NsisUpdater} = (await import(${JSON.stringify(vendor)})).default;
@@ -144,7 +150,7 @@ test('real NSIS spawnLog reaches the native boundary hidden and fails closed on 
     assert.equal(updater.quitAndInstallCalled,false);
     assert.equal(updater.currentVersion.version,'1.0.18');
     console.log('hidden-native-ENOENT-refused');
-  `], { encoding:'utf8', windowsHide:true, timeout:15000 });
+  `], { timeout:15000 });
   assert.equal(run.status, 0, run.stdout + run.stderr);
   assert.match(run.stdout, /hidden-native-ENOENT-refused/);
 });

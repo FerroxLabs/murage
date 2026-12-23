@@ -157,17 +157,17 @@ describe("chiefOfStaffSystemPrompt — individual assistants", () => {
     { id: "ember", name: "Ember", title: "Chief of Staff", chiefOfStaff: true, chiefScope: "workspace" as const },
     { id: "rex", name: "Rex", title: "Head of Sales", section: "Sales", chiefOfStaff: true },
     { id: "sdr", name: "Dash", title: "SDR", section: "Sales" },
-    { id: "bruce", name: "Bruce", title: "Trading assistant", description: "Runs the book", section: "Smart Trader", individual: true },
+    { id: "wren", name: "Wren", title: "Travel planner", description: "Plans the trips", section: "Travel Fixture", individual: true },
   ];
 
   it("gives individual assistants their own group, never the team-leader line", () => {
     const prompt = renderMurageTools(chiefOfStaffSystemPrompt("ember", workspace, true), CODEX_TOOL_SURFACE, {agents:"agents"});
 
     expect(prompt).toContain("Individual assistants (they lead no team and report to you directly):");
-    expect(prompt).toContain("- @Bruce (Trading assistant, available): Runs the book");
-    // the one thing that must not happen: Bruce rendered as a team
-    expect(prompt).not.toContain("Smart Trader, led by @Bruce");
-    expect(prompt).not.toContain("Smart Trader: no leader yet");
+    expect(prompt).toContain("- @Wren (Travel planner, available): Plans the trips");
+    // the one thing that must not happen: Wren rendered as a team
+    expect(prompt).not.toContain("Travel Fixture, led by @Wren");
+    expect(prompt).not.toContain("Travel Fixture: no leader yet");
     expect(prompt).toContain("An individual assistant is not a team leader");
   });
 
@@ -175,7 +175,7 @@ describe("chiefOfStaffSystemPrompt — individual assistants", () => {
     const prompt = renderMurageTools(chiefOfStaffSystemPrompt("ember", workspace, true), CODEX_TOOL_SURFACE, {agents:"agents"});
     const teams = prompt.slice(prompt.indexOf("Team leaders:"), prompt.indexOf("Individual assistants"));
     expect(teams).toContain("Sales, led by @Rex");
-    expect(teams).not.toContain("Smart Trader");
+    expect(teams).not.toContain("Travel Fixture");
   });
 
   it("does not treat a team leader or a plain member as individual", () => {
@@ -209,11 +209,11 @@ describe("chiefOfStaffSystemPrompt — individual assistants", () => {
 });
 
 describe("individualAssistantSystemPrompt", () => {
-  const bruce = { id: "bruce", name: "Bruce", title: "Trading assistant", section: "Smart Trader", individual: true };
+  const wren = { id: "wren", name: "Wren", title: "Travel planner", section: "Travel Fixture", individual: true };
   const ember = { id: "ember", name: "Ember", title: "Chief of Staff", chiefOfStaff: true, chiefScope: "workspace" as const };
 
   it("names the Chief as the one bot it reports to", () => {
-    const prompt = renderMurageTools(individualAssistantSystemPrompt("bruce", [bruce, ember], true), CODEX_TOOL_SURFACE, {agents:"agents"});
+    const prompt = renderMurageTools(individualAssistantSystemPrompt("wren", [wren, ember], true), CODEX_TOOL_SURFACE, {agents:"agents"});
     expect(prompt).toContain("You are an individual assistant");
     expect(prompt).toContain("@Ember is the workspace Chief of Staff and you report to them directly");
     expect(prompt).toContain("Use mcp__agents__list_bots");
@@ -221,7 +221,7 @@ describe("individualAssistantSystemPrompt", () => {
   });
 
   it("says plainly that nobody is reachable when no Chief has been elected", () => {
-    const prompt = renderMurageTools(individualAssistantSystemPrompt("bruce", [bruce, { id: "rex", name: "Rex", section: "Sales", chiefOfStaff: true }], true), CODEX_TOOL_SURFACE, {agents:"agents"});
+    const prompt = renderMurageTools(individualAssistantSystemPrompt("wren", [wren, { id: "rex", name: "Rex", section: "Sales", chiefOfStaff: true }], true), CODEX_TOOL_SURFACE, {agents:"agents"});
     expect(prompt).toContain("no Chief of Staff");
     expect(prompt).toContain("Say so rather than inventing a teammate");
     expect(prompt).not.toContain("Rex");
@@ -229,17 +229,17 @@ describe("individualAssistantSystemPrompt", () => {
 
   it("never contradicts canReach when the individual shares a group", () => {
     const prompt = renderMurageTools(individualAssistantSystemPrompt(
-      "bruce",
-      [bruce, ember, { id: "quant", name: "Quant", title: "Analyst", section: "Smart Trader" }],
+      "wren",
+      [wren, ember, { id: "scout", name: "Scout", title: "Researcher", section: "Travel Fixture" }],
       true,
     ), CODEX_TOOL_SURFACE, {agents:"agents"});
     expect(prompt).toContain("Bots filed alongside you");
-    expect(prompt).toContain("- Quant (Analyst, available)");
+    expect(prompt).toContain("- Scout (Researcher, available)");
     expect(prompt).not.toContain("no other bot you can reach");
   });
 
   it("promises no tools the engine cannot mount", () => {
-    const prompt = renderMurageTools(individualAssistantSystemPrompt("bruce", [bruce, ember], false), CODEX_TOOL_SURFACE, {agents:"agents"});
+    const prompt = renderMurageTools(individualAssistantSystemPrompt("wren", [wren, ember], false), CODEX_TOOL_SURFACE, {agents:"agents"});
     expect(prompt).not.toContain("delegate_bot");
     expect(prompt).not.toContain("list_bots");
   });

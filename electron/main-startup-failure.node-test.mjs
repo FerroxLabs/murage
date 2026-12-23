@@ -4,6 +4,7 @@
 // never served. Runs the real startServerPackaged text from main.mjs (the pattern of startup-slow.test.mjs); only the child itself is a stub.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -11,6 +12,7 @@ import { fileURLToPath } from "node:url";
 const text = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "main.mjs"), "utf8");
 const start = text.indexOf("async function startServerPackaged()");
 const source = text.slice(start, text.indexOf("function syncManagedComposioCredentials()", start));
+const { wireHostDesktop } = createRequire(import.meta.url)("./cua-windows-runtime.cjs");
 const GUARD = 50; // a runaway loop fails here, by assertion, instead of hanging the run
 
 function run(reasonFor, { onSpawn = () => {} } = {}) {
@@ -28,7 +30,7 @@ function run(reasonFor, { onSpawn = () => {} } = {}) {
     mcpServers: { resume: async () => {} }, slog: () => {},
     setTimeout: (done, ms) => { pauses.push(ms); done(); return 0; },
   };
-  const body = `let memoryUpgradeBlocked=null, serverStartSlow=false, serverStartConflictOnly=false, serverProc=null, SERVER_PORT=0;
+  const body = `let memoryUpgradeBlocked=null, serverStartSlow=false, serverStartLowDisk=false, serverStartConflictOnly=false, serverProc=null, SERVER_PORT=0;
     ${source}
     return startServerPackaged().then((ready) => ({ ready, serverStartSlow, serverStartConflictOnly, serverProc, SERVER_PORT }));`;
   return new Function(...Object.keys(scope), body)(...Object.values(scope)).then((result) => ({ ...result, spawned, supervised, pauses }));
@@ -53,21 +55,29 @@ test("no spawn follows the failure state", async () => {
   assert.equal(result.spawned.length, settled);
 });
 
-test("a child that does serve on a later try is supervised exactly once", async () => {
-  const spawned = [], supervised = [];
+// The served child gets the computer-use port on every platform and, on win32, the desktop-lock wire (the real one, over a recording lock).
+for (const platform of [process.platform, ...["win32", "linux"].filter((name) => name !== process.platform)]) test(`a child that does serve on a later try is supervised exactly once (${platform})`, async () => {
+  const spawned = [], supervised = [], harnessPorts = [], states = [];
+  const child = { pid: 1, postMessage: (message) => { states.push(message); } };
   const scope = {
     assertDesktopStartupActive: () => {},
-    startServerOn: async (port) => { spawned.push(port); return spawned.length === 4 ? { proc: { pid: 1 }, lifecycle: {} } : { proc: null, reason: "exited" }; },
+    process: Object.create(process, { platform: { value: platform } }),
+    setCuaHarnessPort: (port) => { harnessPorts.push(port); }, onCuaHarnessExit() {}, wireHostDesktop,
+    hostDesktopLock: { state: () => "unlocked", onChange: () => () => {}, refresh() {} },
+    startServerOn: async (port) => { spawned.push(port); return spawned.length === 4 ? { proc: child, lifecycle: {}, bootNonce: "fourth" } : { proc: null, reason: "exited" }; },
     superviseServerChild: (...args) => { supervised.push(args); },
     attentionWiring: null, attentionMain: null, attentionSurfaces: null,
     mcpServers: { resume: async () => {} }, slog: () => {},
     setTimeout: (done) => { done(); return 0; },
   };
-  const body = `let memoryUpgradeBlocked=null, serverStartSlow=false, serverStartConflictOnly=false, serverProc=null, SERVER_PORT=0;
+  const body = `let hostDesktopWire=null, memoryUpgradeBlocked=null, serverStartSlow=false, serverStartLowDisk=false, serverStartConflictOnly=false, serverProc=null, SERVER_PORT=0;
     ${source}
-    return startServerPackaged().then((ready) => ({ ready, SERVER_PORT }));`;
+    let serverBootNonce, serverLaunchId;
+    return startServerPackaged().then((ready) => ({ ready, SERVER_PORT, serverBootNonce }));`;
   const result = await new Function(...Object.keys(scope), body)(...Object.values(scope));
-  assert.deepEqual(result, { ready: true, SERVER_PORT: 8799 });
+  assert.deepEqual(result, { ready: true, SERVER_PORT: 8799, serverBootNonce: "fourth" });
   assert.equal(supervised.length, 1);
   assert.equal(spawned.length, 4);
+  assert.deepEqual(harnessPorts, [child], "the served child is the computer-use harness port");
+  assert.equal(states.length, platform === "win32" ? 1 : 0, "the desktop-lock wire sends its first state on win32 only");
 });

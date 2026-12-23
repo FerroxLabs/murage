@@ -161,7 +161,7 @@ export function mcpCredentialCards(name: string, server: AnyStoredMcpServer, rev
   return mcpPendingKeys(server).map((key) => ({ target: mcpCredentialId(name, key, rev), ...mcpCredentialCardText(name, key), helpUrl: "" }));
 }
 
-/** The minimal database surface (node:sqlite's DatabaseSync fits). */
+/** The minimal database surface (Node's SQLite DatabaseSync fits). */
 export interface McpCardDatabase {
   prepare(sql: string): { all(...params: Array<string | number | null>): unknown[] };
 }

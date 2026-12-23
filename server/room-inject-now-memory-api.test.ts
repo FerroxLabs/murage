@@ -14,13 +14,11 @@
 // setup ends quietly (Stop) or as the host-stopped notice (revocation).
 //
 // Real server, memory active, the repository's fake Claude CLI. The drained
-// member is held inside its memory preparation by a fixture hold on the
-// engine's session reset (buildMemoryBundleAfterReset awaits it between two
-// authority checks).
+// member is held before recall uses the authority captured for that turn.
 import { DatabaseSync } from "node:sqlite";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { hostStoppedReason } from "../shared/host-stop.ts";
@@ -61,8 +59,8 @@ const heldRoomWithQueuedFollowUp = async (label: string) => {
   };
   const release = (pid: number) => writeFileSync(join(fixture.info.dataDir, "finish-fake", String(pid)), "");
   const idle = async () => { const state = await groupState(room.id); return !state.working && !state.busyBotId; };
-  const resetHold = join(fixture.info.dataDir, "reset-hold");
-  for (const suffix of ["", ".armed", ".waiting"]) rmSync(resetHold + suffix, { force: true });
+  const recallHold = join(fixture.info.dataDir, "recall-hold");
+  for (const suffix of ["", ".armed", ".waiting"]) rmSync(recallHold + suffix, { force: true });
 
   // An earlier completed turn, so the lead's engine holds a retained session.
   expect((await api("POST", `/api/groups/${room.id}/messages`, { text: `${label} warm up` })).status).toBe(202);
@@ -82,12 +80,12 @@ const heldRoomWithQueuedFollowUp = async (label: string) => {
   const queueId = queued.body.queueId as string;
 
   // The composer's inject: stop the held turn for exactly this queued send.
-  writeFileSync(resetHold + ".armed", "");
+  writeFileSync(recallHold + ".armed", room.threadId);
   expect((await api("POST", `/api/groups/${room.id}/interrupt`, { queueIds: [queueId] })).status).toBe(200);
-  await expect.poll(() => existsSync(resetHold + ".waiting"), { timeout: 20000 }).toBe(true);
+  await expect.poll(() => existsSync(recallHold + ".waiting"), { timeout: 20000 }).toBe(true);
   const drained = (await messages(room.threadId)).find(message => message.role === "user" && message.text === followUp);
   expect(drained?.queueId).toBe(queueId);
-  return { lead, room, followUp, queueId, drainedId: drained!.id as string, prompted, release, idle, releasePreparation: () => writeFileSync(resetHold, "") };
+  return { lead, room, followUp, queueId, drainedId: drained!.id as string, prompted, release, idle, releasePreparation: () => writeFileSync(recallHold, "") };
 };
 
 /** A room stop records a memory settlement keyed by the thread's active leaf. */
@@ -110,24 +108,21 @@ posixOnly("channel inject-now with memory active", () => {
       cfg.instances.hold={driver:'claudeAgent',displayName:'Hold fixture',config:{cli:${JSON.stringify(join(SERVER_DIR, "testing", "fake-claude-cli.ts"))}},
         environment:{FAKE_CLAUDE_MODE:'hang',FAKE_CLAUDE_DUMP_EACH_TURN:'1',FAKE_CLAUDE_SIGTERM_DELAY_MS:'1000'}};
       fs.writeFileSync(file,JSON.stringify(cfg));
-      // Fixture hold inside the drained member's memory preparation: the
-      // engine's session reset, one-shot while <reset-hold>.armed exists,
-      // released by <reset-hold>.
-      const { ClaudeDriver } = await import(${JSON.stringify(pathToFileURL(join(SERVER_DIR, "drivers", "claude.ts")).href)});
-      const resetHold=path.join(dataDir,'reset-hold');
-      const create=ClaudeDriver.create;
-      ClaudeDriver.create=async function(input){
-        const instance=await create.call(this,input);
-        const reset=instance.adapter.resetSession.bind(instance.adapter);
-        instance.adapter.resetSession=async threadId=>{
-          if(fs.existsSync(resetHold+'.armed')){
-            fs.rmSync(resetHold+'.armed',{force:true});fs.writeFileSync(resetHold+'.waiting',threadId);
-            await new Promise(resolve=>{const poll=setInterval(()=>{if(!fs.existsSync(resetHold))return;clearInterval(poll);resolve();},20);});
-          }
-          return reset(threadId);
-        };
-        return instance;
+      const { registerHooks } = await import('node:module');
+      const hold=path.join(dataDir,'recall-hold');
+      globalThis.holdFixtureRoomRecall=async threadId=>{
+        if(!fs.existsSync(hold+'.armed')||fs.readFileSync(hold+'.armed','utf8')!==threadId)return;
+        fs.rmSync(hold+'.armed',{force:true});fs.writeFileSync(hold+'.waiting',threadId);
+        await new Promise(resolve=>{const poll=setInterval(()=>{if(!fs.existsSync(hold))return;clearInterval(poll);resolve();},20);});
       };
+      registerHooks({load(url,context,next){
+        const out=next(url,context);
+        if(!url.endsWith('/server/index.ts'))return out;
+        const source=String(out.source);
+        const anchor='const bundle=await buildMemoryBundleAfterReset(query,access,memoryWorker,undefined';
+        if(source.split(anchor).length!==2)throw new Error('Room recall fixture anchor changed');
+        return {...out,source:source.replace(anchor,'await globalThis.holdFixtureRoomRecall(threadId); '+anchor)};
+      }});
     ` });
     const proof = await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string };
     headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };

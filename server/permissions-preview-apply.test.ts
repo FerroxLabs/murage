@@ -7,7 +7,7 @@
 // Undo restores only what it changed, and a failed write leaves the old level.
 import { chmodSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { DATA_DIR } from "./config.ts";
 import * as atomic from "./atomic.ts";
 import { commitLevelChange, levelChange, LEVEL_SAVE_FAILED } from "./level-change.ts";
@@ -16,15 +16,23 @@ import { permissionLevelPatch } from "./thread-permissions-refresh.ts";
 import { api, desktopApi, home, STATE_ONLY_SELECTION } from "./testing/index-harness.ts";
 import { raiseLevel } from "./testing/raise-level.ts";
 
+beforeAll(async () => {
+  // 1f8fe17552 makes owner-created bots Full access by default. These cases exercise a raise starting at Ask.
+  expect((await desktopApi("PATCH", "/api/config", { newBots: { permissionLevel: "ask" } })).status).toBe(200);
+});
 afterEach(() => vi.restoreAllMocks());
 
 const FULL = { fullAccess: true, acknowledgeFullAccess: true };
 const LOWER_TO_ASK = { settingsScope: "defaults", autoApprove: false };
 const LOWER_TO_AUTO = { settingsScope: "defaults", autoApprove: true, fullAccess: false };
 
+/** The fixture bot starts at Ask explicitly: the owner chose Ask for new bots (a bot the owner creates with no new-bot level starts at
+ *  Full access, MAIN-RULING 2026-12-15 new-bot default), so every raise below is a real raise from Ask. */
 async function makeBot(name = "Nova") {
+  expect((await desktopApi("PATCH", "/api/config", { newBots: { permissionLevel: "ask" } })).status).toBe(200);
   const created = await desktopApi("POST", "/api/bots", { name, modelSelection: STATE_ONLY_SELECTION });
   expect(created.status).toBe(201);
+  expect(created.body.bot.autoApprove === true || created.body.bot.fullAccess === true, "the fixture bot starts at Ask").toBe(false);
   const bot = created.body.bot as { id: string; threadId: string };
   expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
   return bot;

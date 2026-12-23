@@ -6,6 +6,7 @@
 // this run's nonce, and the lead's decision wake. Without it the reviewer cannot give a verdict and the lead cannot decide.
 // Deterministic: the fixture engine holds every attempt before its write and reports two known unwritten context refusals, then accepts.
 // The server owns both rebuilds. The fixture records passing frames and each refusal separately; it never fabricates a verdict or nonce.
+import { CARD_1025_INSTRUMENTATION } from "./testing/project-legacy-1025.ts";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
@@ -15,6 +16,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
+const HOUSE_RULE = "Use plain words in the pricing discussion.";
+const FALLBACK_FRAME = /^<house-rules>\nUse plain words in the pricing discussion\.\n<\/house-rules>[\s\S]*?\nnull\n/;
+// Stored memory reaches the engine as text in front of the request (memory-adapter.ts:73, shared/memory.ts:46), never in the frame's
+// memory slot, so the withheld check reads the text: no remembered-context block and no "Current request:" seam.
+const MEMORY_IN_TEXT = /<remembered-context|\n\nCurrent request:\n/;
 let fixture: VerificationServer, proof: string, fixtureRoot: string;
 const api = async (method: string, path: string, body?: unknown) => {
   const response = await fetch(`${fixture.info.url}${path}`, { method, headers: { "content-type": "application/json", "x-murage-surface": "desktop", "x-murage-surface-secret": proof }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -45,7 +51,7 @@ beforeEach(async () => {
   stopDrain.value = false;
   fixtureRoot = realpathSync.native(mkdtempSync(join(tmpdir(), "recovery-frame-")));
   vi.stubEnv("TMPDIR", fixtureRoot);
-  fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
+  fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `${CARD_1025_INSTRUMENTATION}
     process.env.NODE_ENV='test';globalThis[Symbol.for('murage.hostPower.testUnwrapped')]=true;
     const fs=await import('node:fs');const path=await import('node:path');
     const {BUILT_IN_DRIVERS}=await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/drivers/builtIn.ts")).href)});
@@ -98,6 +104,7 @@ beforeEach(async () => {
     fs.writeFileSync(file,JSON.stringify(cfg));
   ` });
   proof = (await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string }).secret;
+  expect((await api("PUT", "/api/house-rules", { text: HOUSE_RULE, enabled: true })).status).toBe(200);
 }, 60000);
 afterEach(async () => { stopDrain.value = true; await fixture?.close(); if (fixtureRoot) removeTempDirSync(fixtureRoot); vi.unstubAllEnvs(); });
 
@@ -134,7 +141,7 @@ async function startReview() {
 
 describe.skipIf(process.platform === "win32")("a card run keeps its server-authored instruction through the last memory rebuild", () => {
   it("the review ask and the lead's decision wake reach the engine with card id, result, nonce and the instruction, and no stored line", async () => {
-    const { group, card } = await startReview();
+    const { group, card, lead, reviewer } = await startReview();
     void drain("rev-hold-");
 
     // the reviewer's review ask and, once it gave no verdict, the lead's decision wake each pass only on the last rebuild
@@ -154,9 +161,13 @@ describe.skipIf(process.platform === "win32")("a card run keeps its server-autho
     expect(review).toContain(`card_id "${card.id}"`);
     const decision = frames("lead").find(frame => frame.includes("you decide now"))!;
     expect(decision).toContain(`ended without a verdict, so you decide now (card_id "${card.id}")`);
-    // recovery withholds memory and the system layers: the frame is `system \n memory context \n text`, empty and null in front of the text
-    for (const frame of [review, decision]) {
-      expect(frame.startsWith("\nnull\n")).toBe(true);
+    // Sable b30f004463 (board :661, :705, :437, :442): the last rebuild keeps House Rules at the start of system and withholds memory.
+    // e7e671517c keeps the bot's instructions on the last rebuild while withholding stored memory.
+    for (const [frame, name] of [[review, reviewer.name], [decision, lead.name]] as const) {
+      expect(frame).toMatch(FALLBACK_FRAME);
+      expect(frame).not.toMatch(MEMORY_IN_TEXT);
+      expect(frame).toContain("\nnull\n");
+      expect(frame.split("\nnull\n", 1)[0]).toContain(name);
       expect(frame).not.toContain("STORED_GOAL_CRITERION");
     }
     // the nonce the reviewer was asked to answer under is the one the server reads the verdict by: never invented, one per run
@@ -196,7 +207,10 @@ describe.skipIf(process.platform === "win32")("a card run keeps its server-autho
     expect(cardWakes()[0]!.target_thread_id).not.toBe(lead.threadId);
     expect(dumpRows("asker").filter(row => row.refused).length).toBeGreaterThanOrEqual(4);
     const frame = continued()!;
-    expect(frame.startsWith("\nnull\n")).toBe(true);
+    expect(frame).toMatch(FALLBACK_FRAME);
+    expect(frame).not.toMatch(MEMORY_IN_TEXT);
+    expect(frame).toContain("\nnull\n");
+    expect(frame.split("\nnull\n", 1)[0]).toContain(lead.name);
     // the other card is still open on the board, and the lead's last rebuild names no card but its own
     expect(await cardOf(group.id, other.id)).toMatchObject({ title: "OTHER_OPEN_CARD_TITLE" });
     expect((await cardOf(group.id, other.id)).state).not.toBe("done");

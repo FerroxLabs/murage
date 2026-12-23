@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
-import { inspectMeterReferences } from "./windows-hide-meter-references.mjs";
+import { inspectMeterReferences, isReviewedMeterStatement } from "./windows-hide-meter-references.mjs";
 import { windowsHidePrelude } from "../shared/win-hide-child-process.mjs";
 
 const launchNames = new Set(["spawn", "spawnSync", "execFile", "execFileSync", "exec", "execSync", "fork"]);
@@ -46,6 +46,8 @@ function reviewedMeterReferences(file, ast) {
   const child = node => ts.isIdentifier(node) && declaration(node) === imported.importClause;
   const global = (node, name) => ts.isIdentifier(node) && node.text === name && !declaration(node);
   for (const statement of install.body.statements) {
+    // MAIN RULING 1115-IOMETER: the forwarding trap must stay exact as well.
+    if (!isReviewedMeterStatement(statement.getText(ast))) continue;
     if (ts.isVariableStatement(statement)) {
       for (const binding of statement.declarationList.declarations) {
         const value = unwrap(binding.initializer);
@@ -371,6 +373,16 @@ export function inspectSource(file, source) {
         const parts = array.elements.map(part => staticText(part, next));
         if (parts.every(part => part !== undefined)) return parts.join(separator);
       }
+    }
+    // fn.toString() of a function declared in this file is repository source.
+    if (ts.isCallExpression(node) && !node.arguments.length && ts.isPropertyAccessExpression(node.expression)
+      && node.expression.name.text === "toString" && ts.isIdentifier(node.expression.expression)) {
+      const name = node.expression.expression.text;
+      const declaration = ast.statements.find(item => ts.isFunctionDeclaration(item) && item.name?.text === name && item.body);
+      // Only a name declared once in the file: a shadowing binding leaves the source unresolved (fail closed).
+      const bindings = nodes.filter(item => (ts.isVariableDeclaration(item) || ts.isParameter(item) || ts.isBindingElement(item)
+        || ts.isFunctionDeclaration(item) || ts.isClassDeclaration(item) || ts.isImportSpecifier(item)) && item.name?.getText?.(ast) === name);
+      if (declaration && bindings.length === 1) return declaration.getText(ast).replace(/^export\s+/, "");
     }
     return undefined;
   }

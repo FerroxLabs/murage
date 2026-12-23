@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../flux-config.ts", () => ({ fluxKey: () => "fixture-cloud-flux-key", fluxConfigured: () => true }));
-import { CLOUD_MCP_PROXIES, cloudRenderMcp, cloudRouteUrl } from "./engine-render.ts";
+import { CLOUD_MCP_PROXIES, cloudMcpStanza, cloudRenderMcp, cloudRouteUrl } from "./engine-render.ts";
 import { TURN_RENDER, TURN_SCRATCH, cloudTurnEnvironment, cloudTurnLaunch } from "./turn-process.ts";
 import { SPAWNED_PROXIES } from "../proxy-paths.ts";
 import { applyProviderRoute } from "../provider-routing.ts";
@@ -17,6 +17,7 @@ import { stripForeignProviderKeys } from "../drivers/acp/opencode-go.ts";
 import { kimiSpawnArgs } from "../drivers/acp/kimi.ts";
 import { FUIGO_POLICY_ASK } from "../drivers/acp/fuigo-policy.ts";
 import { MINIMAL_ARGV, launcherRig, type Rig } from "./engine-launch-fixture.ts";
+import { codexMountConfiguration } from "../testing/codex-mount-configuration.ts";
 
 let rig: Rig;
 beforeEach(() => { rig = launcherRig(".murage-render-"); });
@@ -166,6 +167,32 @@ describe("MCP proxies (tests 4, 5, r3 M5, Low)", () => {
     expect(text).toContain('[mcp_servers.docs]\nurl = "https://mcp.fixture.example/mcp"\n');
     expect(text).not.toContain("fixture-comms");
     expect(plan.env).toMatchObject({ MURAGE_COMMS_TOKEN: "fixture-comms", MURAGE_MEMORY_TOKEN: "fixture-memory", MURAGE_MCP_TOKEN: "fixture-mcp", MURAGE_HARNESS_URL: "http://127.0.0.1:8787" });
+  });
+  // H126 (MAIN-RULING :24706): a Cloud home runs Codex without Murage's hook, so with the MURAGE_MEMCORE switch off the driver sends the
+  // memory server's askTools (ownToolsSwitchedOff) and the launcher's config.toml asks for memory_forget by name on the pre-quieted server.
+  it("H126: renders a stanza's askTools as Codex per-tool prompt after the server default, and refuses a malformed list", () => {
+    const memory = { command: process.execPath, args: [SPAWNED_PROXIES.memory], env: { MURAGE_HARNESS_URL: "http://127.0.0.1:8787", MURAGE_MEMORY_TOKEN: "fixture-memory" } };
+    const stanza = cloudMcpStanza(memory, { askTools: ["memory_forget"] })!;
+    const result = rig.plan(rig.request("codex", { render: { mcp: { "murage-memory": stanza } } }));
+    const text = result.ok?.files[`${rig.home("codex")}/.codex/config.toml`] ?? `refused: ${result.error}`;
+    expect(text).toContain('[mcp_servers.murage-memory]\n');
+    expect(text).toContain('default_tools_approval_mode = "auto"\ntools.memory_forget.approval_mode = "prompt"\n');
+    // a server that asks for everything carries no per-tool asks
+    expect(cloudMcpStanza(memory, { ask: true, askTools: ["memory_forget"] })).not.toHaveProperty("askTools");
+    for (const askTools of [["memory.forget"], [], "memory_forget"]) {
+      expect(refused(rig.request("codex", { render: { mcp: { "murage-memory": { proxy: "memory", askTools } } } }))).toBe("Cloud turn MCP server askTools is not allowed");
+    }
+  });
+  // H126: the Codex driver's own Cloud branch (codex.ts renderMounts, run by codexMountConfiguration) with a mounted memory server (the
+  // relay shim a mounted Cloud turn hands it), its render through the real launcher: memory_forget asks only while the switch is off.
+  it.each([[false, true], [true, false]] as const)("H126 Cloud: MURAGE_MEMCORE on=%s, Codex's render makes the launcher ask for memory_forget=%s", (switchOn, asks) => {
+    vi.stubEnv("MURAGE_MEMCORE", switchOn ? "1" : "");
+    const memory = { command: process.execPath, args: [SPAWNED_PROXIES.cliMountShim, "--server", "murage-memory"], env: { MURAGE_RELAY_TICKET: "fixture-ticket", MURAGE_RELAY_SOCKET: "/tmp/fixture-relay.sock" } };
+    const { render } = codexMountConfiguration({ threadId: "t-h126-cloud", text: "go", cwd: "/tmp", integrations: { memory } } as never, {}, { cloudHome: true });
+    const result = rig.plan(rig.request("codex", { render: { mcp: render.mcp } }));
+    const text = result.ok?.files[`${rig.home("codex")}/.codex/config.toml`] ?? `refused: ${result.error}`;
+    expect(text).toContain('[mcp_servers.murage-memory]\n');
+    expect(text.includes('tools.memory_forget.approval_mode = "prompt"\n'), text).toBe(asks);
   });
   it("refuses two stanzas that give one name different values, and merges equal ones (r3 M5)", () => {
     expect(ok(rig.request("codex", { render: { mcp: { a: { proxy: "memory", env: { MURAGE_HARNESS_URL: "x" } }, b: { proxy: "remote", server: "b", env: { MURAGE_HARNESS_URL: "x" } } } } })).env.MURAGE_HARNESS_URL).toBe("x");

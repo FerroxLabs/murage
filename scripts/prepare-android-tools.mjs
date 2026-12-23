@@ -25,7 +25,7 @@ try {
     }
     cpSync(override, staged, { recursive: true });
   } else {
-    // Platform Tools 37.0.1, including Google's "win" archive spelling.
+    // Platform Tools 37.0.3, including Google's "win" archive spelling.
     const pin = BUILD_INPUTS[{ darwin: "D074", linux: "D075", win32: "D076" }[process.platform]];
     const url = pin.urls[0];
     const response = await fetchBuildInput(url, pin);

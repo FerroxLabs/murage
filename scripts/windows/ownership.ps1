@@ -38,12 +38,12 @@ function Remove-OwnedSentinelTask($Item,[scriptblock]$Disable,[scriptblock]$Runn
     $service=New-Object -ComObject 'Schedule.Service';$service.Connect()
     $task=$service.GetFolder('\').GetTask($Item.id)
   }
-  $busy={if($Running){[bool](Invoke-LinuxFixtureCallback -Callback $Running -Arguments @($Item))}else{$task.GetInstances(0).Count -gt 0}}
+  function Test-OwnedTaskBusy {if($Running){[bool](Invoke-LinuxFixtureCallback -Callback $Running -Arguments @($Item))}else{$task.GetInstances(0).Count -gt 0}}
   $deadline=(Get-WrapperNow $Now).AddSeconds(20)
   if($Disable){Invoke-LinuxFixtureCallback -Callback $Disable -Arguments @($Item)}else{$task.Enabled=$false}
-  if(& $busy) {
+  if(Test-OwnedTaskBusy) {
     if($End){Invoke-LinuxFixtureCallback -Callback $End -Arguments @($Item)}else{$task.Stop(0)}
-    while(& $busy) {
+    while(Test-OwnedTaskBusy) {
       if((Get-WrapperNow $Now) -ge $deadline){throw ('Owned Sentinel task still running after Scheduler End; preserved: '+$Item.id)}
       if($Sleep){Invoke-LinuxFixtureCallback -Callback $Sleep -Arguments @(250)}else{Start-Sleep -Milliseconds 250}
     }

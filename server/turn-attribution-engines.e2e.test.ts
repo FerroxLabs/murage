@@ -83,12 +83,12 @@ describe.skipIf(process.platform === "win32")("dispatchedIn on every engine", ()
 });
 
 describe("dispatchedIn exposure", () => {
-  it("rides a page row wherever the row's turnId already does, and never reaches an engine's replay", () => {
+  it("rides an owner's legacy page row wherever the row's turnId already does, and never reaches an engine's replay", () => {
     const user = { id: "u", at: 1, role: "user", kind: "text", text: "hi", dispatchedIn: "T1" } as Message;
     const reply = { id: "b", at: 2, role: "bot", kind: "text", text: "hello", turnId: "T1" } as Message;
     const legacy = { threadNumbered: () => false, newestSeq: () => undefined, messageSeq: () => null };
-    expect(wireThread(legacy, "t", { message: user }).message).toMatchObject({ dispatchedIn: "T1" });
-    expect(wireThread(legacy, "t", { message: reply }).message).toMatchObject({ turnId: "T1" });
+    expect(wireThread(legacy, "t", { message: user }, { ownerOnly: true }).message).toMatchObject({ dispatchedIn: "T1" });
+    expect(wireThread(legacy, "t", { message: reply }, { ownerOnly: true }).message).toMatchObject({ turnId: "T1" });
     const replay = transcriptForDriver([{ ...user, role: "user" } as any, { ...reply, role: "assistant" } as any]);
     for (const entry of replay) {
       expect(entry).not.toHaveProperty("dispatchedIn");

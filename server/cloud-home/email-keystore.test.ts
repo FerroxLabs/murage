@@ -280,7 +280,7 @@ describe("the record never leaves the sealed path; the boot field is checked", (
     expect(store.owner()?.keyId).toBe("key_owner");
     expect(store.fingerprints().sort()).toEqual([TOKEN_BOT, TOKEN_OWNER, "bot-token-CANARY-3333"].map(credentialFingerprint).sort());
     const index = readFileSync(new URL("../index.ts", import.meta.url), "utf8");
-    expect(index).toMatch(/if \(cloudEmailStore\) \{[^}]*delete process\.env\[EMAIL_SECRETS_ENV\][^}]*\} else emailRuntime\.secrets\.loadFromEnv\(\)/s);
+    expect(index).toMatch(/if \(cloudEmailStore\) \{[^}]*delete process\.env\[EMAIL_SECRETS_ENV\][^}]*\} else emailRuntime\.secrets\.loadFromEnv\(credentialEnv\)/s); // H110: the desktop reads the held map (workspace-secrets.ts)
   });
   it("a malformed emailSecrets drops the email fields only and the home still boots; a field without emailStore: 1 is dropped", () => {
     const base = { version: 1, bootstrapSecret: "b".repeat(40), credentials: { fluxApiKey: "k" } };

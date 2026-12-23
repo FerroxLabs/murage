@@ -123,6 +123,15 @@ afterAll(async () => {
 });
 
 describe("browser MCP proxy", () => {
+  it("echoes the negotiated protocol and replies to an unknown tool locally", async () => {
+    hits.length = 0;
+    const initialized = await rpc("initialize", { protocolVersion: "2025-03-26" });
+    expect(initialized.result).toEqual({ protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "murage-browser", version: "1" } });
+    const unknown = await callTool("browser_unknown", {});
+    expect(unknown.error).toEqual({ code: -32602, message: "Unknown tool: browser_unknown" });
+    expect(hits).toEqual([]);
+  });
+
   it("advertises the browser tool surface", async () => {
     const list = await rpc("tools/list");
     expect(list.result.tools.map((tool: { name: string }) => tool.name)).toEqual([

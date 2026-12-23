@@ -10,16 +10,22 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import { simulatePosixAccountOnWindows } from "../server/testing/posix-host.mjs";
 import { createUpdaterCoordinator } from "./updater-coordinator.mjs";
 import { createUpdateLaunchPause } from "./update-launch-pause.mjs";
 import { safeWipeSync } from "../server/testing/safe-wipe.mjs";
 
 const LABEL = `com.murage.backup.${"a".repeat(64)}`;
 const TASK = `\\FerroxLabs\\Murage\\Sentinel\\${"b".repeat(32)}`;
+// The macOS rows run the real owner and mode checks; a Windows runner has neither and answers as an ordinary account.
+simulatePosixAccountOnWindows();
 // The pause refuses uid 0 (Murage never runs as root on a Mac); as root, the
 // fixture files belong to an ordinary account instead.
-const uid = process.getuid() === 0 ? 501 : process.getuid();
-const own = file => { if (process.getuid() === 0) chownSync(file, uid, uid); };
+const uid = process.getuid?.() || 501;
+const own = file => { if (process.getuid?.() === 0) chownSync(file, uid, uid); };
+// The pause takes a LaunchAgent only from a POSIX account id and that account's file owner and mode (macJobs, ownedFile).
+// Windows has neither, so these scenarios cannot exist there; "no POSIX account id" below holds that guard on every host.
+const launchd = { skip: !process.getuid && "LaunchAgent ownership needs POSIX file owners and modes" };
 
 function macHome(t) {
   const home = mkdtempSync(path.join(tmpdir(), "launch-pause-"));
@@ -57,7 +63,7 @@ function macFallback(stallMs) {
 }
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-test("macOS: the closed-app backup job is booted out before quitAndInstall, and only that job", async t => {
+test("macOS: the closed-app backup job is booted out before quitAndInstall, and only that job", launchd, async t => {
   const mac = macHome(t), os = recorder();
   const launchPause = createUpdateLaunchPause({ platform: "darwin", uid, home: mac.home, markerPath: mac.markerPath, run: os.run });
   const h = harness({ launchPause, installerFallback: macFallback(10_000).options, beforeInstall: () => {} });
@@ -71,7 +77,7 @@ test("macOS: the closed-app backup job is booted out before quitAndInstall, and 
   assert.ok(existsSync(mac.plist), "the plist stays: the next sign-in loads it again on its own");
 });
 
-test("macOS: a stalled install puts the job back and clears the marker", async t => {
+test("macOS: a stalled install puts the job back and clears the marker", launchd, async t => {
   const mac = macHome(t), os = recorder(), fallback = macFallback(20);
   const launchPause = createUpdateLaunchPause({ platform: "darwin", uid, home: mac.home, markerPath: mac.markerPath, run: os.run });
   const h = harness({ launchPause, installerFallback: fallback.options, beforeInstall: () => {} });
@@ -84,7 +90,7 @@ test("macOS: a stalled install puts the job back and clears the marker", async t
   assert.equal(existsSync(mac.markerPath), false);
 });
 
-test("macOS: an install error after quitAndInstall puts the job back", async t => {
+test("macOS: an install error after quitAndInstall puts the job back", launchd, async t => {
   const mac = macHome(t), os = recorder();
   const launchPause = createUpdateLaunchPause({ platform: "darwin", uid, home: mac.home, markerPath: mac.markerPath, run: os.run });
   const h = harness({ launchPause, installerFallback: macFallback(10_000).options, beforeInstall: () => {} });
@@ -96,7 +102,7 @@ test("macOS: an install error after quitAndInstall puts the job back", async t =
   assert.equal(existsSync(mac.markerPath), false);
 });
 
-test("macOS: the next start (a fresh process) puts back what the install paused", async t => {
+test("macOS: the next start (a fresh process) puts back what the install paused", launchd, async t => {
   const mac = macHome(t), first = recorder();
   createUpdateLaunchPause({ platform: "darwin", uid, home: mac.home, markerPath: mac.markerPath, run: first.run }).pause();
   assert.ok(existsSync(mac.markerPath));
@@ -109,7 +115,7 @@ test("macOS: the next start (a fresh process) puts back what the install paused"
   assert.deepEqual(again.calls, [], "resumed once, never twice");
 });
 
-test("macOS: a job that was not loaded (turned off) is not loaded by the resume", async t => {
+test("macOS: a job that was not loaded (turned off) is not loaded by the resume", launchd, async t => {
   const mac = macHome(t), os = recorder({ bootout: 3 });
   const pause = createUpdateLaunchPause({ platform: "darwin", uid, home: mac.home, markerPath: mac.markerPath, run: os.run });
   assert.deepEqual(pause.pause(), []);
@@ -126,6 +132,22 @@ test("macOS: a marker naming a plist outside LaunchAgents is never bootstrapped"
   writeFileSync(mac.markerPath, JSON.stringify({ version: 1, jobs: [{ kind: "launchd", label: LABEL, plist: foreign }] }));
   createUpdateLaunchPause({ platform: "darwin", uid, home: mac.home, markerPath: mac.markerPath, run: os.run }).resume();
   assert.deepEqual(os.calls, []);
+});
+
+test("no POSIX account id: the macOS pause and resume touch no job, and the install still runs", async t => {
+  const mac = macHome(t), os = recorder(), getuid = process.getuid;
+  process.getuid = undefined; // as on Windows; main.mjs passes no uid, so the pause reads it here
+  t.after(() => { process.getuid = getuid; });
+  const launchPause = createUpdateLaunchPause({ platform: "darwin", home: mac.home, markerPath: mac.markerPath, run: os.run });
+  const h = harness({ launchPause, installerFallback: macFallback(10_000).options, beforeInstall: () => {} });
+  let installs = 0;
+  h.updater.quitAndInstall = () => { installs++; };
+  await downloaded(h);
+  await h.coordinator.install();
+  launchPause.resume();
+  assert.equal(installs, 1);
+  assert.deepEqual(os.calls, []);
+  assert.equal(existsSync(mac.markerPath), false);
 });
 
 test("Windows: the Sentinel task is disabled and ended before quitAndInstall and enabled again on failure", async t => {

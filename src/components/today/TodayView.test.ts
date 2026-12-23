@@ -168,7 +168,8 @@ describe("the Tell box", () => {
     // the composer's one send: to the bot's current conversation
     expect(composer).toContain('const threadId = group?.threadId ?? bot?.threadId ?? "";');
     // VENUE-POST adds the Post in… pick between replyToId and threadId (empty when nothing is picked)
-    expect(composer).toMatch(/type: "send",\s+botId: bot\.id,\s+text: requestText,\s+sendId,\s+outboxDraft,\s+replyToId,\s+(?:\.\.\.pickFields,\s+)?threadId,/);
+    // d8b941ae61 binds a composer send to the subject that wrote the draft (draftOwner), right after the outbox draft
+    expect(composer).toMatch(/type: "send",\s+botId: bot\.id,\s+text: requestText,\s+sendId,\s+\.\.\.\(teachCard \? \{ teachCard: true as const \} : \{\}\),\s+outboxDraft,\s+draftOwner,\s+replyToId,\s+(?:\.\.\.pickFields,\s+)?threadId,/);
   });
 
   it("says Sent only after the server acknowledged the send", () => {

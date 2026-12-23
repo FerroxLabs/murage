@@ -50,7 +50,7 @@ export function prepareRestoredEmail(db: DatabaseSync, now: number = Date.now())
   const moved = Number(db.prepare("UPDATE email_bindings SET state='restored_unverified', step='restored', revision=revision+1 WHERE state NOT IN ('removal_parked','restored_unverified')").run().changes);
   db.prepare("UPDATE email_bindings SET step='restored' WHERE state='restored_unverified' AND (step IS NULL OR step<>'restored')").run();
   // the long-poll cursor belonged to the old install's session; install-id and ever-enabled stay
-  if (hasTable(db, "email_event_cursor")) db.prepare("DELETE FROM email_event_cursor WHERE scope NOT IN ('install-id','ever-enabled') AND scope NOT LIKE 'keptkey:%' AND scope NOT LIKE 'keepguard:%' AND scope NOT LIKE 'restore-result:%'").run(); // kept keys, keep guards and committed restore outcomes survive preparation (MAIN RULING: /fixture/jobs/_small/RULING-RESTORE-S1.md).
+  if (hasTable(db, "email_event_cursor")) db.prepare("DELETE FROM email_event_cursor WHERE scope NOT IN ('install-id','ever-enabled') AND scope NOT LIKE 'keptkey:%' AND scope NOT LIKE 'keepguard:%' AND scope NOT LIKE 'restore-result:%' AND scope NOT LIKE 'daily-cap:%'").run(); // kept keys, keep guards, committed restore outcomes and the owner's daily rule (H69) survive preparation (MAIN RULING: /fixture/jobs/_small/RULING-RESTORE-S1.md).
   // a restore_pending marker (Cloud reset, Batch C) is consumed by this preparation
   if (hasTable(db, "restore_pending")) db.exec("DROP TABLE restore_pending");
   return moved;

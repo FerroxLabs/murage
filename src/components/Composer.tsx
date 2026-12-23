@@ -1,15 +1,20 @@
+import { heldForgetStamp } from "@/lib/forget-stamp";
 import { BotReviewSheet } from './BotReviewSheet';
 import { useSlashSkills } from "@/lib/use-slash-skills";
 import { CallMeWhenDone } from "./CallMeWhenDone";
 import { closedComposerLine } from "@/lib/shared-teams";
 import { FOCUS_COMPOSER_EVENT } from "./useTrayIntents";
+import { takeDictationRequest, useDictationRequest } from "@/lib/composer-focus";
+import { APPEND_COMPOSER_EVENT, appendToDraft } from "../lib/composer-focus";
 import { useDesktopSurface } from "@/lib/use-surface";
 import { Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type SetStateAction } from "react";
-import { ArrowUp, BookOpen, Clock, ListChecks, Megaphone, Mic, Paperclip, Sparkles, Square, Target, Terminal, Users, X } from "lucide-react";
+import { ArrowUp, BookOpen, ChevronDown, Clock, ListChecks, Megaphone, Mic, Paperclip, Sparkles, Square, Target, Terminal, Users, X } from "lucide-react";
 import { POST_IN_LABEL, postInOffered, postInTooltip, postPickFields, type VenuePickState } from "@/lib/venue-post-pick";
 import { useWarmIntent } from "@/hooks/use-warm-intent";
-import { api, olderOpenCards, useStore, visibleMessages, type Bot, type Group, type Message } from "@/state/store";
+import { SuggestedNext, useSuggestedNext } from "./SuggestedNext";
+import { api, olderOpenCards, openIntakeQuestion, useStore, visibleMessages, type Bot, type Group, type Message } from "@/state/store";
 import { cn } from "@/lib/cn";
+import { ComposerAttachMenu } from "./ComposerAttachMenu";
 import { ComposerMenuRow } from "./ComposerMenuRow";
 import { mentionRowDescription } from "@/lib/mentions";
 import { compactPlaceholder } from "@/lib/composer-placeholder";
@@ -17,7 +22,7 @@ import { enterSends, imeComposing } from "@/lib/composer-enter";
 import { currentSendKey, isMacPlatform, sendKeyName, subscribeSendKey } from "@/lib/send-key";
 import { COARSE_POINTER_QUERY, useCoarsePointer, useNarrowViewport } from "@/lib/media-query";
 import { newSendId } from "@/lib/send-id";
-import { openIntakeCard, replyAlongside } from "@/lib/onboarding-intake";
+import { replyAlongside } from "@/lib/onboarding-intake";
 import { surface } from "@/lib/surface";
 
 /** Shown when a sent message could not also be recorded as the answer to the open setup question. */
@@ -25,10 +30,17 @@ export const INTAKE_NOT_RECORDED = "Your message was sent. It could not be added
 import {
   appendComposerDraftAttachments,
   beginDraftSend,
+  currentDraft,
+  draftJournal,
+  draftKey,
+  useDraftStatus,
+  useOlderDrafts,
   forgetFailedComposerSend,
   isDraftHeld,
+  keptOwnerAccount,
+  keptSendAllowed,
+  beginCommandDraft,
   readComposerDraft,
-  rememberFailedComposerSend,
   releaseRecoveredSend,
   subscribeDraftHeld,
   useComposerDraft,
@@ -45,6 +57,7 @@ import { QueuedComposerMessages } from "./ComposerQueuedMessages";
 import { skillRecorderEnabled } from "@/lib/feature-flags";
 import {
   composerSlashTrigger,
+  botCommandFromComposer,
   goalTextFromComposer,
   replaceComposerSlashTrigger,
   type ComposerSlashCommand,
@@ -53,6 +66,7 @@ import {
   slashSkillMatches,
 } from "@/lib/composer-commands";
 import { openFirstRun } from "@/lib/first-run";
+import { requestBotCommand } from "@/lib/bot-command-request";
 import { engineCommandPick, engineCommandsNote, matchEngineCommands, selectedCommandSend, commandLabel, type DisplayCommand, type DisplayCommandsView } from "@/lib/engine-commands-menu";
 import { LocalComputerAutoWarning } from "./LocalComputerAutoWarning";
 import { FullAccessWarning } from "./FullAccessWarning";
@@ -83,7 +97,7 @@ import { composerUploadsPending, subscribeComposerUploads } from "@/lib/composer
 import { composerSendGate } from "@/lib/composer-send-gate";
 import { normalizeState } from "@/lib/mascot";
 import { goalCoordinatorForComposer, groupComposerHint, roomRespondersForComposer } from "@/lib/group-routing";
-import { pendingApprovals, type Pending } from "@/lib/pending-approval";
+import { openQuestions, pendingApprovals, type Pending } from "@/lib/pending-approval";
 import { useDesktopCapabilities } from "./DesktopCapabilities";
 import { autoMountsThisComputer, autoNeedsLocalComputerWarning, localAutoHostPlatform } from "@/lib/local-computer";
 import { LazyBoundary, retryableLazy } from "@/components/LazyBoundary";
@@ -91,8 +105,11 @@ import { inPhoneSheet } from "@/components/phone/sheet-layer";
 import { ComposerReplyStrip } from "./ReplyQuote";
 import { escapeCancelsReply } from "@/lib/replies";
 import { t } from "@/lib/i18n";
+import { fileUploadErrorCopy } from "@/lib/attachment-upload-copy";
+import { fileAttachmentFromFile } from "@/lib/composer-file-upload";
 import { ComposerInjectNow, composerCanInjectNow } from "./ComposerInjectNow";
 import { ComposerPlusMenu } from "./ComposerPlusMenu";
+import { AutomaticModeNotice } from "./AutomaticModeNotice";
 import { hasNativeUserAgent } from "@/lib/native-shell";
 import { PushToTalk, browserPushToTalkFacts } from "./PushToTalk";
 import {
@@ -125,6 +142,9 @@ import { isMessageSizeRefusal, messageIsTooLarge, messageTextBytes } from "../..
 import { isFuigoPendingRefusal } from "../../shared/fuigo-pending";
 import { RoutineSavedNotice } from "./RoutineGrantParts";
 import { clearRoutineSaved, useRoutineSaved } from "@/lib/routine-grant-saved";
+import { teachIntent, teachTaskPrefill, type TeachIntent } from "../../shared/teach-intent";
+import { findTask } from "@/lib/task-window";
+import { addProjectFolders } from "@/lib/project-drop";
 
 /** The active @mention query at the caret: the text between an `@` that
  * starts a word and the caret. null = no mention being typed. */
@@ -159,6 +179,25 @@ const LEARN_COMMAND: ComposerSlashCommand = {
   description: "Teach a reusable workflow from this conversation",
 };
 
+/** TEACH-ENTRY D9.3: listed only in a direct bot chat where the recorder is available. */
+const teachCommand = (botName: string): ComposerSlashCommand => ({
+  id: "teach",
+  label: "/teach",
+  description: `Show ${botName} a task on your screen`,
+});
+
+/** TEACH-ENTRY D9.3: only ChatView passes this. Without it the composer never swallows /teach, never flags a send and never
+ *  draws a card (rooms, Today). `onOffer` draws the card and answers whether it did. */
+export interface ComposerTeachOffer {
+  botName: string;
+  available: boolean;
+  onOffer: (task: string, via: "slash" | "phrase", sendId?: string) => boolean;
+}
+
+/** Direct bot chats only: it acts on this bot like its sidebar menu does (Delete asks for the name). Archive is never a slash
+ *  command: it has no confirm, so it stays in the sidebar menu only. */
+const DELETE_COMMAND: ComposerSlashCommand = { id: "delete", label: "/delete", description: "Delete this bot, after you confirm its name" };
+
 // The guided first run, reachable from every composer. It is always offered:
 // on a finished workspace the same list comes back with its ticks already in
 // place and every finished step offering Change, so there is no state in
@@ -169,13 +208,16 @@ const SETUP_COMMAND: ComposerSlashCommand = {
   description: "Walk through setting up your bots, and pick up where you left off",
 };
 
+/** F33: the two names a fresh install's chip uses, the same as the bot settings' two choices (BotPermissionDefault.tsx). */
+const automaticLevelName = (mode: "full" | "ask"): string => mode === "full" ? "Automatic" : "Ask first";
+
 /** Composer chip for the approval level: Ask, Auto, Full access or No
  * limits. The same `autoApprove` bit as the profile switch, plus
  * `fullAccess` and `noLimits` above it. The
  * chip only changes its name, not its color. */
 function PermissionModeSelector({ bot, onSetMode, routine }: {
   bot: Bot;
-  onSetMode: (mode: PermissionMode) => void;
+  onSetMode: (mode: PermissionMode, confirmed?: boolean, oneClick?: boolean) => void;
   /** This is a routine's own conversation: the chip shows, and sets, the
    * level that routine's runs are judged at. */
   routine?: { name: string; mode: PermissionMode };
@@ -202,9 +244,40 @@ function PermissionModeSelector({ bot, onSetMode, routine }: {
     return () => document.removeEventListener("keydown", closeOnEscape);
   }, [open]);
 
+  // F33 (MAIN RULINGS, Sean 11-27): a conversation at Automatic (Full access) or Ask first shows that name, and one click switches
+  // between the two (a switch up to Automatic shows the confirm card only for a first acknowledgement or a bot on this computer);
+  // the arrow opens every level.
+  // A routine's own conversation, Auto and No limits keep the menu chip.
+  const toggle = !routine && (current === "full" || current === "ask") ? (current === "full" ? "ask" : "full") : null;
+  const chipClass = "relative flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full border border-hairline/20 bg-transparent px-3 text-[13px] text-ink-secondary after:absolute after:-inset-1.5 after:content-[''] hover:bg-raised hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent";
+
   return (
     <div className="relative flex items-center" ref={wrapperRef}>
-      <button
+      {toggle ? <>
+        <button
+          type="button"
+          aria-label={`${automaticLevelName(current as "full" | "ask")}. Switch to ${automaticLevelName(toggle)}`}
+          data-level-toggle={current}
+          data-coach="level-chip"
+          disabled={bot.busy}
+          onClick={() => { setOpen(false); onSetMode(toggle, false, true); }}
+          className={cn(chipClass, "rounded-r-none border-r-0 pr-2")}
+        >
+          <PermissionModeIcon mode={current} size={14} className="opacity-70" />
+          {automaticLevelName(current as "full" | "ask")}
+        </button>
+        <button
+          type="button"
+          aria-haspopup="menu"
+          aria-expanded={open}
+          aria-label="Every approval level"
+          disabled={bot.busy}
+          onClick={() => setOpen((value) => !value)}
+          className={cn(chipClass, "rounded-l-none px-1.5")}
+        >
+          <ChevronDown size={13} aria-hidden="true" />
+        </button>
+      </> : <button
         type="button"
         aria-haspopup="menu"
         aria-expanded={open}
@@ -214,11 +287,11 @@ function PermissionModeSelector({ bot, onSetMode, routine }: {
         data-coach="level-chip"
         disabled={bot.busy}
         onClick={() => setOpen((value) => !value)}
-        className="relative flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full border border-hairline/20 bg-transparent px-3 text-[13px] text-ink-secondary after:absolute after:-inset-1.5 after:content-[''] hover:bg-raised hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+        className={chipClass}
       >
         <PermissionModeIcon mode={current} size={14} className="opacity-70" />
         {currentEntry.chip}
-      </button>
+      </button>}
 
       {open && (
         <PermissionLevelMenu
@@ -308,7 +381,12 @@ function levelChipNear(from: HTMLElement | null): HTMLElement | null {
   return null;
 }
 
-export function Composer({
+export function Composer(props: Parameters<typeof AccountComposer>[0]) {
+  const subject = useStore().state.config?.profile?.subject;
+  return <AccountComposer key={subject} {...props} />;
+}
+
+function AccountComposer({
   bot,
   group,
   members,
@@ -319,7 +397,13 @@ export function Composer({
   locked: setupLocked = false,
   compact,
   onSent,
+  teachOffer,
+  onAddFromPrivateChat,
 }: {
+  /** UI-SIDEBAR-PILLS-1222 4.4: set only where a room offers private excerpts; the paperclip then opens Add a file / Add from a private chat. */
+  onAddFromPrivateChat?: () => void;
+  /** TEACH-ENTRY D9.3: the direct bot chat's Teach card hook (ChatView only). */
+  teachOffer?: ComposerTeachOffer;
   /** Today's Tell box (1.0.18): the same composer and send, drawn small. Its placeholder is the one given here;
    *  no toolbar, no attaching, and no slash menu (so none of the menu's reads). */
   compact?: { placeholder: string; sendLabel: string };
@@ -340,6 +424,12 @@ export function Composer({
   const closedWork = !group && bot ? closedComposerLine(bot) : null;
   const locked = setupLocked || Boolean(bot?.awaitingThreadSnapshot) || closedWork !== null;
   const { state, dispatch, refreshAfterKey } = useStore();
+  // TEACH-ENTRY D9.1: with no task in the words, the chat's own task title (never the default "New chat"), else empty.
+  const teachTaskFromChat = (task: string): string => {
+    if (task) return task;
+    const title = bot ? findTask(bot, bot.threadId)?.title?.trim() ?? "" : "";
+    return title && title !== "New chat" ? teachTaskPrefill(title) : "";
+  };
   // The words stay in the box until the server acknowledges the send (they are the
   // person's, and a failed admission must never erase them). While one is out, the box is
   // read-only and a second press cannot start another.
@@ -347,12 +437,16 @@ export function Composer({
   const sendingRef = useRef<string | null>(null);
   // A send out of this draft holds it in its record (lib/drafts.ts), so every tab, a composer mounted
   // mid-send (a thread switch and back) and a reload are read-only too, until the send settles.
-  const draftId0 = group
+  const logicalDraft = group
     ? `group:${group.id}:${group.threadId}`
     : `bot:${bot?.id ?? ""}:${bot?.threadId ?? ""}`;
+  const profile = state.config?.profile;
+  const draftId = draftKey(logicalDraft, profile?.subject ?? "");
+  const draftStatus = useDraftStatus(draftId);
+  const older = useOlderDrafts();
   // Held also covers this tab's press from the click until it is refused or its journal is written (lib/drafts.ts
   // reservation): typing, attachments, reply and mode are blocked, so what is sent is what was shown.
-  const draftHeld = useSyncExternalStore(subscribeDraftHeld, () => isDraftHeld(draftId0), () => false);
+  const draftHeld = useSyncExternalStore(subscribeDraftHeld, () => isDraftHeld(draftId), () => false);
   const [commandSending, setCommandSending] = useState(false);
   const sendPending = sendingId !== null || draftHeld || commandSending;
   const { capabilities } = useDesktopCapabilities();
@@ -366,7 +460,7 @@ export function Composer({
   const [postMenuOpen, setPostMenuOpen] = useState(false);
   const postPickRef = useRef<VenuePickState | null>(null);
   postPickRef.current = postPick;
-  useEffect(() => { setPostPick(null); setPostMenuOpen(false); }, [draftId0]);
+  useEffect(() => { setPostPick(null); setPostMenuOpen(false); }, [draftId]);
   const closePostMenu = useCallback(() => setPostMenuOpen(false), []);
   // an engine with a live session takes a message INTO the running turn;
   // for those the composer never locks — the server steers instead of 409
@@ -374,15 +468,30 @@ export function Composer({
     !group && Boolean(bot) && state.instances.find((i) => i.instanceId === bot!.modelSelection.instanceId)?.capabilities?.queueing === true;
   // a pending approval blocks the prompt until it is answered
   const threadId = group?.threadId ?? bot?.threadId ?? "";
+  // 1.0.26 D9: the newest row the server reads its next steps from (the owner's message, or a text reply), and who wrote it.
+  const visible = group ? group.messages : bot ? visibleMessages(bot) : [];
+  let newestRow: Message | undefined;
+  for (let i = visible.length - 1; i >= 0; i--) {
+    const row = visible[i]!;
+    if (row.role === "user" || row.kind === "text") { newestRow = row; break; }
+  }
+  const speaker = group ? newestRow?.from : bot;
+  const speakerSetting = state.bots.find(candidate => candidate.id === (group ? newestRow?.from?.botId : bot?.id))?.suggestNextSteps;
+  const replyId = !compact && speaker?.name && newestRow?.role === "bot" && newestRow.turnTerminal ? newestRow.id : undefined;
+  const nextSteps = useSuggestedNext(threadId, replyId, busy, draftStatus === "waiting" ? false : speakerSetting);
+  const pickedStep = useRef<string | null>(null);
   // AMEND-13 Rule 82d: "Saved for [Routine name]" after the server saved it
   const routineSaved = useRoutineSaved(threadId);
   // the VISIBLE branch only — an approval left on a branch you edited away
   // from must not keep blocking the composer. Cards older than the held page
   // ride beside it (openCards) and count while that branch reaches them.
-  const approvals = pendingApprovals(group ? olderOpenCards(group, group.messages) : bot ? olderOpenCards(bot, visibleMessages(bot)) : []);
+  const approvals = pendingApprovals(olderOpenCards(group ?? bot ?? {}, visible));
   // Rule 83: every one of them is listed and answerable, not only the oldest.
   // Compact (Today's Tell box): the approval takeover stays in the chat; the Tell box is never blocked by it.
   const approval = compact ? undefined : approvals[0];
+  // H209: a setup question (I7) and an engine question (the server answers it with the next message) take the message box's text as their
+  // answer, so while one is open /delete is text, never the delete window. Question cards are not in `approvals`: the box stays on screen.
+  const questionOpen = Boolean(bot && !group && (openIntakeQuestion(bot) || openQuestions(olderOpenCards(bot, visibleMessages(bot))).length));
   // Rule 83b: who asked comes from the card's own sender, never the member that happens to be busy.
   const approvalBotFor = (pending: Pending): Bot | undefined =>
     group ? members?.find((member) => member.id === pending.message.from?.botId) : bot;
@@ -403,19 +512,16 @@ export function Composer({
   const sendKeyLabel = sendKeyName(sendKey, isMacPlatform());
   // Per-thread draft: switching bots unmounts this component, so both the
   // text and its attachment chips have to outlive it (see lib/drafts).
-  const draftId = draftId0;
-  const [text, setText, attachments, setAttachments] = useComposerDraft(
-    draftId,
-    !group && bot ? `bot:${bot.id}` : undefined,
-  );
+  const [text, setText, attachments, setAttachments] = useComposerDraft(draftId);
   // F5-T4: while this conversation's composer is open, "Use as reference"
   // on one of its images adds the image to this draft (never another's).
   const referenceBotId = group ? undefined : bot?.id;
   useEffect(
-    () => (threadId ? registerComposerReferenceTarget({ threadId, draftId, ...(referenceBotId ? { botId: referenceBotId } : {}) }) : undefined),
-    [threadId, draftId, referenceBotId],
+    () => (threadId && draftStatus !== "waiting" ? registerComposerReferenceTarget({ threadId, draftId, ...(referenceBotId ? { botId: referenceBotId } : {}) }) : undefined),
+    [threadId, draftId, referenceBotId, draftStatus],
   );
-  const failedSends = useFailedComposerSends(draftId);
+  const account = keptOwnerAccount(profile);
+  const failedSends = useFailedComposerSends(logicalDraft, account, profile?.email);
   // Goal mode is opt-in and one-shot so the next ordinary channel message
   // cannot accidentally start another multi-turn team run.
   const [channelMode, setChannelMode] = useComposerChannelMode(draftId);
@@ -464,13 +570,13 @@ export function Composer({
     [editAttachments],
   );
   // Captured draft identity also handles uploads finishing after navigation.
-  const addUploadedAttachments = useCallback((next: Attachment[]) => {
+  const addUploadedAttachments = useCallback((next: Attachment[], at: number) => {
     // While a send is out these join the next draft (the record's `later`); true only once they are stored.
     // keepInTab: storage refusing the write keeps the chips in this tab's draft, as typed words are (1.0.4 kept them too).
-    void appendComposerDraftAttachments(draftId, next, { keepInTab: true }).then((stored) => {
-      if (!stored) dispatch({ type: "error", message: t("imageReference.notSaved") });
+    void appendComposerDraftAttachments(draftId, next, { keepInTab: true, at }).then((stored) => {
+      if (!stored && currentDraft(profile?.subject, at)) dispatch({ type: "error", message: t("imageReference.notSaved") });
     });
-  }, [draftId, dispatch]);
+  }, [draftId, dispatch, profile?.subject]);
   const removeAttachment = useCallback(
     (id: string) => editAttachments((prev) => prev.filter((a) => a.id !== id)),
     [editAttachments],
@@ -531,6 +637,17 @@ export function Composer({
     window.addEventListener(FOCUS_COMPOSER_EVENT, focus);
     return () => window.removeEventListener(FOCUS_COMPOSER_EVENT, focus);
   }, [bot, editText]);
+  // 7A-DF D2: "Send again" fills this draft (empty: the text; typed words: after them); the owner presses Send.
+  useEffect(() => {
+    const append = (event: Event) => {
+      const detail = (event as CustomEvent<{ botId?: string; text?: string }>).detail;
+      if (!detail?.text || (detail.botId && bot && bot.id !== detail.botId)) return;
+      editText(appendToDraft(text, detail.text));
+      inputRef.current?.focus();
+    };
+    window.addEventListener(APPEND_COMPOSER_EVENT, append);
+    return () => window.removeEventListener(APPEND_COMPOSER_EVENT, append);
+  }, [bot, editText, text]);
   /** Returns keyboard focus to the draft, keeping the caret where it was. */
   const refocusInput = useCallback(() => {
     requestAnimationFrame(() => {
@@ -643,15 +760,13 @@ export function Composer({
     ) {
       available.push(LEARN_COMMAND);
     }
+    if (teachOffer?.available && !group) available.push(teachCommand(teachOffer.botName));
+    if (bot && !group && !questionOpen) available.push(DELETE_COMMAND);
     available.push(SETUP_COMMAND);
+    // Murage's own rows match on the command name only: a description word must never make Enter pick another command.
     const query = slash.query.toLowerCase();
-    return available.filter(
-      (command) =>
-        !query ||
-        command.id.startsWith(query) ||
-        command.description.toLowerCase().includes(query),
-    );
-  }, [slash, dismissedSlashAt, group, members, bot, state.config, state.instances]);
+    return available.filter((command) => !query || command.id.startsWith(query));
+  }, [slash, dismissedSlashAt, group, members, bot, state.config, state.instances, teachOffer?.available, teachOffer?.botName, questionOpen]);
   // The addressed bot's engine commands, read from the harness each time the
   // menu opens (it caches what the engine last reported). One-to-one chats
   // only: in a room the message can go to several bots on different engines.
@@ -779,8 +894,11 @@ export function Composer({
     // /setup is not a message at all. It takes them to their chief of staff,
     // where the first run lives, and shows the progress rail beside it. The
     // draft is left empty, so nothing is ever sent to a bot.
+    // /teach is not a message either: the draft clears and the Teach card appears at the end of the chat (D9.3).
     const replacement = command.id === "learn" ? "/learn " : "";
+    if (command.id === "delete" && bot) requestBotCommand({ command: "delete", botId: bot.id });
     if (command.id === "setup") openFirstRun();
+    if (command.id === "teach") teachOffer?.onOffer(teachTaskFromChat(""), "slash");
     const next = replaceComposerSlashTrigger(text, slash, replacement);
     editText(next.text);
     setCaret(next.caret);
@@ -799,11 +917,13 @@ export function Composer({
     const held = commandSendId.current;
     if (held?.handle === body.commandHandle && held.args === body.args) body.sendId = held.sendId;
     else commandSendId.current = { handle: body.commandHandle, args: body.args, sendId: body.sendId };
+    const clearCommand = beginCommandDraft(draftId, body.sendId, draft);
     setCommandSending(true);
     dispatch({ type: "sendEngineCommand", botId: bot.id, threadId, ...body, text: draft,
       onSent: () => {
         setCommandSending(false); setSelectedEngineCommand(null); commandSendId.current = null;
-        editText(""); setCaret(0); setDismissedSlashAt(null); onSent?.();
+        if (!clearCommand()) return;
+        setCaret(0); setDismissedSlashAt(null); onSent?.();
       },
       onError: (error) => {
         setCommandSending(false);
@@ -865,13 +985,15 @@ export function Composer({
   const canInject = composerCanInjectNow(busy, locked, pendingCount);
   const interruptTurn = () => {
     if (group) dispatch({ type: "interruptGroup", groupId: group.id });
-    else if (bot) dispatch({ type: "interrupt", botId: bot.id,threadId });
+    else if (bot) dispatch({ type: "interrupt", botId: bot.id, threadId, queueIds: [] });
   };
   // Inject names the queued sends it is for, so a repeated click that lands
   // after they started cannot stop the turn now answering them.
   const injectQueued = () => {
-    if (group) dispatch({ type: "interruptGroup", groupId: group.id, queueIds: queuedMessages.map((entry) => entry.queueId) });
-    else interruptTurn();
+    const queueIds = queuedMessages.map((entry) => entry.queueId);
+    if (!queueIds.length) return;
+    if (group) dispatch({ type: "interruptGroup", groupId: group.id, queueIds });
+    else if (bot) dispatch({ type: "interrupt", botId: bot.id, threadId, queueIds });
   };
   // Remove: the same cancel for a 1:1 chat and a room.
   const cancelQueued = (queueId: string) => {
@@ -908,19 +1030,27 @@ export function Composer({
   // Tracked for its whole length, append included: an Enter that lands while
   // this is running must be held, or the image it is fetching is attached to
   // the draft AFTER this one.
-  const pickFiles = (picked: FileList | null) => composerFileIntake({
-    threadId,
-    files: picked ? Array.from(picked) : [],
-    allowImages: engineSupportsImages,
-    getPath: pathForFile,
-    uploadImage: file => imageAttachmentFromFile(file, threadId),
-    queueAudio: queueAudioFile,
-    onAdd: addUploadedAttachments,
-    // Keep file-specific failures beside the attachments. A successful
-    // overlapping intake must not erase an earlier failure before it is read.
-    onNotice: setAttachmentNotice,
-  });
-  const setMode = (mode: PermissionMode, confirmed = false) => {
+  const pickFiles = (picked: FileList | null) => {
+    if (sendPending) return Promise.resolve();
+    const at = Date.now();
+    return composerFileIntake({
+      threadId,
+      files: picked ? Array.from(picked) : [],
+      allowImages: engineSupportsImages,
+      getPath: pathForFile,
+      uploadImage: file => imageAttachmentFromFile(file, threadId),
+      queueAudio: queueAudioFile,
+      fileError: fileUploadErrorCopy,
+      uploadFile: fileAttachmentFromFile,
+      onAdd: next => addUploadedAttachments(next, at),
+      // Keep file-specific failures beside the attachments. A successful
+      // overlapping intake must not erase an earlier failure before it is read.
+      onNotice: setAttachmentNotice,
+    });
+  };
+  /** `oneClick`: the chip's Ask first -> Automatic switch (F33). It skips the confirm card only when that card would warn about
+   *  nothing new: the bot already acknowledged Full access and does not drive this computer. Otherwise the card shows as before. */
+  const setMode = (mode: PermissionMode, confirmed = false, oneClick = false) => {
     if (!autoBot) return;
     const platform = localAutoHostPlatform(capabilities, { harness: state.config?.harness });
     // UX-TRUST-MOMENTS-1012 3.3: a higher pick to Full access or No limits is
@@ -933,7 +1063,9 @@ export function Composer({
       setFullWarn({ onThisComputer: autoMountsThisComputer({ platform, computer: autoBot.computer }), level: "unlimited" });
       return;
     }
-    if (!confirmed && (mode === "full" || mode === "unlimited") && needsLevelConfirm(current, mode)) {
+    const acknowledged = oneClick && mode === "full" && !conversationRoutine && autoBot.fullAccessAcknowledgedAt !== undefined
+      && !autoNeedsLocalComputerWarning({ platform, computer: autoBot.computer, autoApprove: autoBot.autoApprove });
+    if (!confirmed && !acknowledged && (mode === "full" || mode === "unlimited") && needsLevelConfirm(current, mode)) {
       setLevelConfirm({ mode, keep: current, routine: conversationRoutine?.name, onThisComputer: autoMountsThisComputer({ platform, computer: autoBot.computer }) });
       return;
     }
@@ -970,36 +1102,35 @@ export function Composer({
 
   const hasContent = Boolean(effectiveText.trim()) || attachments.length > 0;
   const retryFailedSend = (failed: FailedComposerSend) => {
+    if (!keptSendAllowed(failed.account, failed.at ?? 0)) return;
     const failedMode = failed.channelMode ?? "chat";
     if (failed.requestText.includes("<attached-image ") && !imageTargetsSupport(failed.requestText, failedMode)) {
       dispatch({ type: "error", message: "The selected responder does not support image attachments." });
       return;
     }
-    forgetFailedComposerSend(draftId, failed.id);
     const retry = {
       sendId: failed.sendId,
       text: failed.requestText,
       replyToId: failed.replyToId,
       threadId: failed.threadId,
-      onError: () => {
-        rememberFailedComposerSend(draftId, {
-          sendId: failed.sendId,
-          text: failed.text,
-          requestText: failed.requestText,
-          replyToId: failed.replyToId,
-          threadId: failed.threadId,
-          channelMode: failed.channelMode,
-        });
-      },
+      keep: { draftId: logicalDraft, text: failed.text, channelMode: failed.channelMode, responderId: failed.responderId, lineAccount: failed.account },
     };
     if (group) {
-      dispatch({ type: "sendGroup", groupId: group.id, mode: failedMode, ...retry });
+      dispatch({ type: "sendGroup", groupId: group.id, mode: failedMode, responderId: failed.responderId, ...retry });
     } else if (bot) {
       dispatch({ type: "send", botId: bot.id, ...retry });
     }
   };
   const send = () => {
     if (locked || sendingRef.current || isDraftHeld(draftId) || commandSending) return;
+    // A typed "/delete" is the same request as picking it from the menu, never a message to the bot.
+    const botCommand = bot && !group && !compact && !questionOpen ? botCommandFromComposer(text) : null;
+    if (bot && botCommand) {
+      requestBotCommand({ command: botCommand, botId: bot.id });
+      editText("");
+      setCaret(0);
+      return;
+    }
     if (selectedEngineCommand && selectedCommandSend(selectedEngineCommand.command, text, "")) {
       if (selectedEngineCommand.threadId !== threadId || selectedEngineCommand.botId !== bot?.id || selectedEngineCommand.instanceId !== engineInstanceId) {
         dispatch({ type: "error", message: "Choose the command again for this conversation." });
@@ -1056,6 +1187,17 @@ export function Composer({
     }
     const t = composeMessage(effectiveText, attachments);
     if (!t) return;
+    // TEACH-ENTRY D9.1-D9.3: one pure read of the message being sent (never the history). A detector failure is no card.
+    let teach: TeachIntent | null = null;
+    if (teachOffer && bot && !group) {
+      try { teach = teachIntent(effectiveText, teachOffer.botName); } catch { teach = null; }
+    }
+    if (teach?.via === "slash" && teachOffer?.available) {
+      // Not sent to the bot (like /setup): the draft clears and the card appears.
+      editText("");
+      teachOffer.onOffer(teachTaskFromChat(teach.task), "slash");
+      return;
+    }
     // Checked here, before any request and before the draft is cleared. An
     // over-limit message used to leave the renderer, come back as a 413 the
     // store showed for six seconds, and land in the box again with nothing
@@ -1077,6 +1219,9 @@ export function Composer({
     };
     // Nothing is cleared here, and nothing ever needs restoring: the words stay in the box (its record) until the
     // server acknowledges THIS send. W1 writes the journal before any POST; if it cannot be written, nothing is sent.
+    if (!profile?.subject) return;
+    const draftOwner = { account: profile.subject, at: Date.now() };
+    const current = () => currentDraft(draftOwner.account, draftOwner.at);
     const shown = { text, att: [...attachments], mode: channelMode };
     const requestText = t;
     const groupMode = effectiveChannelMode;
@@ -1086,6 +1231,7 @@ export function Composer({
     setSendingId(sendId);
     // UI only: the record is the state. Settled once, however the attempt ends (here, another tab, a reload).
     watchDraftSend(draftId, sendId, attemptId, (outcome) => {
+      if (!current()) return;
       if (sendingRef.current === sendId) { sendingRef.current = null; setSendingId(null); }
       if (outcome === "acked" && pickFields.postTo) setPostPick((current) => (current?.venueId === pickFields.postTo?.venueId ? null : current));
       if (outcome === "acked") onSent?.();
@@ -1119,7 +1265,7 @@ export function Composer({
         groupId: group.id,
         text: requestText,
         sendId,
-        outboxDraft,
+        outboxDraft, draftOwner,
         replyToId,
         threadId,
         mode: groupMode,
@@ -1158,25 +1304,35 @@ export function Composer({
       // an error on a message that did. Through the browser door there is no
       // alongside answer at all (PHONE-INTAKE-NOTICE, replyAlongside): the
       // door refuses the intake POST, so it could only fail.
-      const question = openIntakeCard(visibleMessages(bot));
+      const question = openIntakeQuestion(bot);
+      // The card is drawn under this message only on the Mac desktop app; the flag says so, and only when it was drawn.
+      const teachCard = teach?.via === "phrase" && teachOffer?.available === true && teachOffer.onOffer(teachTaskFromChat(teach.task), "phrase", sendId);
       dispatch({
         type: "send",
         botId: bot.id,
         text: requestText,
         sendId,
-        outboxDraft,
+        ...(teachCard ? { teachCard: true as const } : {}),
+        outboxDraft, draftOwner,
         replyToId,
         ...pickFields,
         threadId,
         onError: failedSend,
       });
-      if (question)
-        void replyAlongside(bot.id, question, requestText, api, surface).then((outcome) => {
+      if (question) {
+        const active = () => current() && draftJournal.holds({
+          kind: "bot", botId: bot.id, threadId, sendId, text: requestText, ...draftOwner, attempts: 0, draft: outboxDraft,
+        });
+        void replyAlongside(bot.id, question, requestText, (path, init) => api(path, init, undefined, undefined, active), surface).then((outcome) => {
+          if (!current()) return;
           if (outcome === "recorded") setIntakeNotice(null);
           else if (outcome === "refused") setIntakeNotice(INTAKE_NOT_RECORDED);
         });
+      }
     }
     };
+    // H211 (b2) C2: the Forget stamp held at this press, taken now, before the draft record's lock and lookup waits
+    const pressStamp = heldForgetStamp();
     void beginDraftSend(draftId, shown, (sendId, content): DraftOutboxEntry => ({
       sendId,
       ...(group ? { kind: "group" as const, groupId: group.id, mode: groupMode } : { kind: "bot" as const, botId: bot?.id ?? "" }),
@@ -1186,7 +1342,8 @@ export function Composer({
       ...pickFields,
       at: Date.now(),
       attempts: 0,
-    })).then((begun) => {
+    }), pressStamp).then((begun) => {
+      if (!current()) return;
       if (!begun.ok) {
         if (begun.reason === "notSaved") setSendNotice({ kind: "not-saved" });
         else if (begun.reason === "earlierArrived") setSendNotice({ kind: "earlier-arrived" });
@@ -1197,6 +1354,7 @@ export function Composer({
       }
       dispatchSend(begun.sendId, begun.attemptId, begun.content.reply);
     }, () => {
+      if (!current()) return;
       // Nothing was posted: the words stay in the box and the composer takes the next press.
       setSendNotice({ kind: "not-saved" });
     });
@@ -1213,6 +1371,14 @@ export function Composer({
   const ownsDictation = dictation.state.owner === draftId;
   const editTextRef = useRef(editText);
   editTextRef.current = editText;
+  // A tapped next step goes out through send() like typed words, once they are in the box (and only by that tap).
+  const sendRef = useRef(send);
+  sendRef.current = send;
+  useEffect(() => {
+    if (pickedStep.current === null || pickedStep.current !== text) return;
+    pickedStep.current = null;
+    sendRef.current();
+  }, [text]);
   const draftIdRef = useRef(draftId);
   draftIdRef.current = draftId;
   const targetRef = useRef({ botId: bot?.id, groupId: group?.id });
@@ -1253,7 +1419,7 @@ export function Composer({
         available: dictationAvailable,
       })
     : null;
-  const startEligible = dictationStartEligible({
+  const startEligible = !sendPending && dictationStartEligible({
     kind: dictationKind,
     available: dictationAvailable,
     locked,
@@ -1313,6 +1479,11 @@ export function Composer({
     setShowCleanupNotice(false);
     dictationPress(draftId, text.trim());
   };
+  // N12/N13: Dictate from the pill, the edge dock or the bubble presses this mic once it can start.
+  const dictationRequest = useDictationRequest();
+  useEffect(() => {
+    if (!group && !compact && bot && dictationRequest === bot.id && startEligible && takeDictationRequest(bot.id)) toggleMic();
+  });
 
   if (bot?.staged) return bot.staged.reason === 'turn-open'
     ? <p className="p-4 text-sm text-ink-secondary">{bot.name} starts when this reply finishes.</p>
@@ -1322,6 +1493,10 @@ export function Composer({
       {bot && <div className="pointer-events-auto mb-2 empty:hidden"><LazyBoundary inline onRetry={SpendPauseChunk.retry}><Suspense fallback={null}><SpendPauseChunk.Component model={bot.modelSelection.model} connectionId={bot.modelSelection.connectionId} onOpenUsage={() => dispatch({ type: "toggleAppSettings", open: true, section: "usage" })} /></Suspense></LazyBoundary></div>}
       {/* No fill or hairline on this wrapper — those were the black frame
           in the pill's top corners. The dock overlays the transcript. */}
+      {speaker && !approval && !postPick && !selectedEngineCommand && channelMode === "chat" && !text.trim() && !attachments.length && (
+        <SuggestedNext botName={speaker.name} steps={nextSteps} disabled={locked || sendPending}
+          onPick={(step) => { pickedStep.current = step; editText(step); }} />
+      )}
       {showCleanupNotice && (
         <p ref={cleanupNoticeRef} data-cleanup-notice role="status" className="pointer-events-auto mb-2 text-[12px] text-ink-secondary">
           {CLEANUP_NOTICE}
@@ -1360,6 +1535,9 @@ export function Composer({
           className="pointer-events-auto mb-2 w-full"
         />
       )}
+      {/* F33 (MAIN RULINGS, Sean 11-27): a fresh install's one Automatic notice, inline directly above the message box; an
+          upgraded install never has the mark. Today's small Tell box does not carry it. */}
+      {!compact && <AutomaticModeNotice />}
       <div className="pointer-events-auto relative w-full">
         {failedSends.map((failed) => (
           <div
@@ -1378,7 +1556,7 @@ export function Composer({
             </button>
             <button
               type="button"
-              onClick={() => forgetFailedComposerSend(draftId, failed.id)}
+              onClick={() => void forgetFailedComposerSend(logicalDraft, failed.id, account, profile?.email)}
               aria-label="Dismiss failed message"
               title="Dismiss"
               className="flex size-5 shrink-0 items-center justify-center rounded hover:bg-danger/10"
@@ -1387,6 +1565,9 @@ export function Composer({
             </button>
           </div>
         ))}
+        {older && <p role="status" className="text-[13px] text-ink-secondary">{t(older === "older" ? "composer.olderDrafts" : "composer.olderDraftsError")}</p>}
+        {draftStatus === "waiting" && <p role="status" className="text-[13px] text-ink-secondary">{t("composer.draftWaiting")}</p>}
+        {draftStatus === "dirty" && <p role="alert" className="text-[13px] text-danger">{t("composer.draftUnsaved")}</p>}
         <ComposerSendNotice id={sendNoticeId} notice={sendNotice} onDismiss={() => setSendNotice(null)} />
         <ComposerImagesOverLimit attachments={attachments} />
         {commandPickerOpen && (
@@ -1530,6 +1711,10 @@ export function Composer({
           onAudioFile={queueAudioFile}
           frozen={sendPending}
           intake={!compact}
+          onFolders={group?.channelProject ? async (folders) => {
+            await addProjectFolders(group.id, folders.map((folder) => folder.path));
+            return folders.map((folder) => pasteAttachment(`📁 ${folder.name} · added as a source`));
+          } : undefined}
         />}
         {audioFile && <AudioAttachmentIntake file={audioFile} configured={Boolean(state.config?.flux?.configured)}
           onAddTranscript={transcript => addAttachments([pasteAttachment(transcript)])} onRemove={removeAudioFile}
@@ -1576,11 +1761,12 @@ export function Composer({
             onResend={state.config?.sendActionContract === 1 ? (item) => {
               const again = state.pendingQueued[threadId]?.find(entry => entry.queueId === item.queueId);
               const target = again?.refused;
-              if (!again?.sendId || !target) return;
+              // a chip a Forget holds runs nothing (DESIGN-FENCEPOST-1216 C), whichever button or stale render pressed it
+              if (!again?.sendId || !target || target.notice === "forgotten") return;
               if (!target.attemptId || typeof target.receiptRevision !== "number" || typeof target.bindingEpoch !== "number") {
                 // A chip saved before receipt activation retains its legacy action.
                 const sendId = again.sendId;
-                releaseRecoveredSend(sendId, { includeFrozen: true });
+                releaseRecoveredSend(sendId, { includeFrozen: true, account, legacyAccount: profile?.email });
                 const press = { resend: true as const, actionId: crypto.randomUUID(), ...(target.restoreGen ? { restoreGen: target.restoreGen } : {}), ...(target.stopGen ? { stopGen: target.stopGen } : {}) };
                 if (group) dispatch({ type: "sendGroup", groupId: group.id, text: again.text, sendId, ...press, threadId, mode: target.mode ?? "chat", ...(target.replyToId ? { replyToId: target.replyToId } : {}), ...(target.responderId ? { responderId: target.responderId } : {}) });
                 else if (bot) dispatch({ type: "send", botId: bot.id, text: again.text, sendId, ...press, threadId, ...(target.replyToId ? { replyToId: target.replyToId } : {}) });
@@ -1620,6 +1806,8 @@ export function Composer({
             setDismissedSlashAt(null);
           }}
           onPaste={(e) => {
+            if (sendPending) { e.preventDefault(); return; }
+            const at = Date.now();
             // Compact attaches nothing: a paste is the browser's own (text in, an image ignored).
             if (compact) return;
             // an image from the clipboard becomes an uploaded attachment —
@@ -1641,7 +1829,7 @@ export function Composer({
                 threadId,
                 files: imageFiles,
                 uploadImage: file => imageAttachmentFromFile(file, threadId),
-                onAdd: addUploadedAttachments,
+                onAdd: next => addUploadedAttachments(next, at),
                 // A full disk goes to the attachment notice, which offers Manage storage.
                 onError: (message) => noticeOffersStorage(message) ? setAttachmentNotice(message) : dispatch({ type: "error", message }),
               });
@@ -1757,15 +1945,18 @@ export function Composer({
           aria-label={`Message ${group ? group.name : (bot?.name ?? "")}`}
           aria-invalid={sendNotice ? true : undefined}
           aria-describedby={sendNotice ? sendNoticeId : undefined}
-            className={cn(compact ? "max-h-24" : "max-h-[9rem]", "min-h-6 w-full resize-none overflow-y-auto bg-transparent px-2 pb-0.5 pt-1 text-[15px] leading-6 text-ink placeholder:text-ink-secondary focus:outline-none", phoneComposer && "w-auto min-w-0 flex-1 basis-[8rem]", approval && "hidden", phoneComposer && !compact && "keep-font-size min-h-11 max-h-[calc(9rem+20px)] self-center py-[10px] text-[16px]")}
+            className={cn(compact ? "max-h-24" : "max-h-[9rem]", "min-h-6 w-full resize-none overflow-y-auto bg-transparent px-2 pb-0.5 pt-1 text-[15px] leading-6 text-ink placeholder:text-ink-secondary focus:outline-none", phoneComposer && "w-auto min-w-0 flex-1 basis-[8rem]", approval && "hidden", phoneComposer && !compact && "keep-font-size min-h-11 max-h-[calc(9rem+20px)] self-center py-[10px] text-[16px]", phoneComposer && compact && "min-h-11 self-center py-[10px]")}
           />
           {/* One controls row: chips on the left, send and dictation on the
               right, sharing a baseline at every composer height. */}
-          <div data-composer-controls className={cn("flex items-center gap-1", phoneComposer && "contents", approval && "hidden", compact && "max-[760px]:[&_button:not([data-tell-send])]:size-11")}>
+          <div data-composer-controls className={cn("flex items-center gap-1", phoneComposer && "contents", phoneComposer && !compact && "[&_button:not([role=alert]_button)]:mb-1.5", approval && "hidden", compact && "max-[760px]:[&_button:not([data-tell-send])]:size-11")}>
           {/* Compact (Today's Tell box): no toolbar. */}
           {!compact && <>
           {!locked && !phoneComposer && (
             <div className="flex items-center gap-1">
+              {onAddFromPrivateChat ? (
+                <ComposerAttachMenu disabled={sendPending} onFile={() => fileInput.current?.click()} onPrivateChat={onAddFromPrivateChat} />
+              ) : (
               <button
                 type="button"
                 onClick={() => fileInput.current?.click()}
@@ -1776,6 +1967,7 @@ export function Composer({
               >
                 <Paperclip size={17} />
               </button>
+              )}
               {postInOffered({ bot: Boolean(bot), group: Boolean(group), locked }) && bot && (
                 <div className="relative flex items-center">
                   {postPick ? (
@@ -1837,13 +2029,11 @@ export function Composer({
           )}
           </>}
           <div className="ml-auto flex items-center gap-1">
-          {/* Inject is stop-then-steer made visible. The square stop would
-              drain the same queue, so it yields while a send is waiting.
-              Cancelling the queued composer card brings Stop back. */}
+          {/* In a direct chat, Stop holds the queue and Inject runs the named sends. */}
           {canInject && <ComposerInjectNow onInject={injectQueued} />}
           {/* Bot calls 1.0.9: "Call me when this finishes" on a running turn in a direct conversation (turn-end) */}
           {busy && !locked && !canInject && bot && !group && threadId && <CallMeWhenDone threadId={threadId} botName={bot.name} />}
-          {busy && !locked && !canInject && (
+          {busy && !locked && (!group || !canInject) && (
           <button
             onClick={interruptTurn}
             aria-label="Stop this turn"
