@@ -16,8 +16,8 @@ import { launchVerificationServer, type VerificationServer } from "../scripts/co
 import { MEMORY_REPAIRS_FILE } from "./memory/keepall-unwedge.ts";
 
 let fixture: VerificationServer, dump: string, headers: Record<string, string>;
-const api = async (method: string, path: string, body?: unknown) => {
-  const response = await fetch(`${fixture.info.url}${path}`, { method, headers: { "content-type": "application/json", ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
+const api = async (method: string, path: string, body?: unknown, proof = headers) => {
+  const response = await fetch(`${fixture.info.url}${path}`, { method, headers: { "content-type": "application/json", ...proof }, body: body === undefined ? undefined : JSON.stringify(body) });
   expect(response.ok).toBe(true);
   return await response.json() as any;
 };
@@ -31,9 +31,9 @@ const count = (text: string, needle: string) => text.split(needle).length - 1;
 const messages = async (threadId: string) => (await api("GET", `/api/threads/${threadId}/messages?limit=200`)).messages as any[];
 const replies = async (threadId: string) => (await messages(threadId)).filter(message => message.role === "bot" && message.kind === "text" && message.text === "Hello from late").length;
 /** One owner turn, answered: the reply lands and the bot is idle again. */
-const turn = async (botId: string, threadId: string, text: string) => {
+const turn = async (botId: string, threadId: string, text: string, proof = headers) => {
   const before = await replies(threadId);
-  await api("POST", `/api/bots/${botId}/messages`, { threadId, text });
+  await api("POST", `/api/bots/${botId}/messages`, { threadId, text }, proof);
   await expect.poll(async () => await replies(threadId), { timeout: 30000 }).toBe(before + 1);
   await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).bots.find((bot: any) => bot.id === botId)?.busy === true, { timeout: 15000 }).toBe(false);
 };
@@ -83,26 +83,43 @@ describe.skipIf(process.platform === "win32")("Keep all, then an install-wide re
 
   it("a data dir 1.0.2 left wedged is repaired once at start, and its first turn runs", async () => {
     expect(threadId).not.toBe("");
+    const unsigned = (await api("POST", `/api/bots/${botId}/tasks`, { title: "Unsigned cursor" })).task;
+    const token = process.env.MURAGE_TEST_DOOR_TOKEN!;
+    await turn(botId, unsigned.threadId, "unsigned question", {
+      "x-murage-companion": "1", "x-murage-companion-token": token, "x-murage-door-token": token,
+    });
     // 1.0.2's marks on the owner's current session: an audience-only revoke's deny_session (a receipt flip's walk), as on the rig
     const file = join(fixture.info.dataDir, "messages.db");
     const db = new DatabaseSync(file);
     db.exec("PRAGMA busy_timeout=10000");
-    const session = db.prepare("SELECT driver_instance AS d,native_session AS s FROM memory_session_lineage WHERE thread_id=? ORDER BY last_lsn DESC LIMIT 1").get(threadId) as { d: string; s: string };
-    expect(session).toBeDefined();
-    const revoke = 900001;
-    db.prepare("INSERT OR IGNORE INTO memory_revoke_audience(revoke_id) VALUES(?)").run(revoke);
-    db.prepare("INSERT OR IGNORE INTO memory_deny_session(thread_id,driver_instance,native_session,revoke_id) VALUES(?,?,?,?)").run(threadId, session.d, session.s, revoke);
-    db.close();
+    const revoke = 900001, unsignedRevoke = 900002;
+    try {
+      const sessionFor = db.prepare("SELECT driver_instance AS d,native_session AS s FROM memory_session_lineage WHERE thread_id=? ORDER BY last_lsn DESC LIMIT 1");
+      const audienceMark = db.prepare("INSERT INTO memory_revoke_audience(revoke_id) VALUES(?)");
+      const denySession = db.prepare("INSERT INTO memory_deny_session(thread_id,driver_instance,native_session,revoke_id) VALUES(?,?,?,?)");
+      for (const [id, mark] of [[threadId, revoke], [unsigned.threadId, unsignedRevoke]] as const) {
+        const session = sessionFor.get(id) as { d: string; s: string };
+        expect(session).toBeDefined();
+        audienceMark.run(mark);
+        denySession.run(id, session.d, session.s, mark);
+      }
+    } finally { db.close(); }
     // an install upgraded from 1.0.2 has never run the repair
     rmSync(join(fixture.info.dataDir, MEMORY_REPAIRS_FILE), { force: true });
     await fixture.restart();
     await login();
-    await expect.poll(() => /\[memory\] keep-all repair: owner-chat session marks removed=1 /.test(log()), { timeout: 30000 }).toBe(true);
-    const repairs = JSON.parse(readFileSync(join(fixture.info.dataDir, MEMORY_REPAIRS_FILE), "utf8"));
+    const repairsFile = join(fixture.info.dataDir, MEMORY_REPAIRS_FILE);
+    await expect.poll(() => existsSync(repairsFile) && log().includes("[memory] keep-all repair: owner-chat session marks removed="), { timeout: 30000 }).toBe(true);
+    const repairs = JSON.parse(readFileSync(repairsFile, "utf8"));
     expect(repairs.keepallUnwedge103?.installationId).toMatch(/^[a-f0-9-]{36}$/);
     const check = new DatabaseSync(file, { readOnly: true });
-    expect(Number((check.prepare("SELECT count(*) AS n FROM memory_deny_session WHERE revoke_id=?").get(revoke) as { n: number }).n)).toBe(0);
-    check.close();
+    try {
+      const marks = check.prepare("SELECT count(*) AS n FROM memory_deny_session WHERE revoke_id=?");
+      expect(Number(marks.get(revoke)?.n)).toBe(0);
+      expect(Number(marks.get(unsignedRevoke)?.n), "the unsigned cursor retains its audience revoke").toBe(1);
+    } finally { check.close(); }
+    const removalCounts = [...log().matchAll(/\[memory\] keep-all repair: owner-chat session marks removed=(\d+) /g)];
+    expect(removalCounts.map(match => match[1])).toEqual(["1"]);
     const resets = count(log(), `memory continuation reset thread=${threadId}`);
     await turn(botId, threadId, "first question after the restart");
     expect(count(log(), `memory continuation reset thread=${threadId}`) - resets).toBeLessThanOrEqual(1);

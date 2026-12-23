@@ -6563,42 +6563,6 @@
       }
     },
     {
-      "slug": "smart-trader",
-      "name": "Smart Trader",
-      "summary": "Reads your own TradingView charts and gives you a pre-open watchlist brief. It never places a trade.",
-      "category": "Markets",
-      "outcome": "TVControl set up and proven to be answering, not just installed",
-      "setupMinutes": 15,
-      "manifest": "teams/smart-trader/smart-trader.emberteam.json",
-      "readme": "teams/smart-trader/README.md",
-      "members": 1,
-      "skills": [
-        "teams/smart-trader/skills/chart-analysis/SKILL.md",
-        "teams/smart-trader/skills/morning-prep/SKILL.md",
-        "teams/smart-trader/skills/multi-symbol-scan/SKILL.md",
-        "teams/smart-trader/skills/multi-pane-analysis/SKILL.md",
-        "teams/smart-trader/skills/learn-from-losses/SKILL.md",
-        "teams/smart-trader/skills/replay-practice/SKILL.md",
-        "teams/smart-trader/skills/strategy-ab-test/SKILL.md",
-        "teams/smart-trader/skills/strategy-report/SKILL.md",
-        "teams/smart-trader/skills/pine-develop/SKILL.md",
-        "teams/smart-trader/skills/porting-pine-versions/SKILL.md",
-        "teams/smart-trader/skills/rebuild-from-screenshot/SKILL.md"
-      ],
-      "playbooks": [
-        {
-          "key": "smart-trader",
-          "name": "Smart Trader",
-          "summary": "Reads your own charts and runs a pre-open watchlist brief, never trades"
-        }
-      ],
-      "adaptable": true,
-      "profileReviewHash": "ab15b91dc4742f9d26a8d310b7113f77ef20472d742ac513870a11ef6ff98a70",
-      "requires": {
-        "apps": []
-      }
-    },
-    {
       "slug": "social-scheduler",
       "name": "Social Scheduler",
       "summary": "Buzz prepares a seven-day post plan with proposed times from the material you supply.",

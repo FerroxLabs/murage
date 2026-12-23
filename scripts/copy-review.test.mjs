@@ -185,6 +185,11 @@ function locales() {
 }
 
 describe("copy-review CLI (propose, record)", () => {
+  it("recognizes the file display reviewer but refuses self-review", () => {
+    const reviewer = "q1026-copyfix";
+    expect(() => record({ reviewer, bundle: { version: 1, author: reviewer } })).toThrow(/the reviewer is the author/);
+  });
+
   it("propose lists every unreviewed string and pinned file, and refuses a string that fails a rule", () => {
     const dir = locales();
     const { bundle, refused } = propose({ dir, base: "abc123", author: "lcf-translator" });
@@ -283,9 +288,14 @@ describe("pending review list", () => {
     ["aa124e02ef", "de es fr ja pt-br zh", ["memoryWords.scaleFreezeBody"]],
     ["f2d348b402", "en", ["memoryWords.scaleFreezeTitle", "memoryWords.scaleFreezeBody"]],
     ["7ed777368b", "hi", ["memoryWords.scaleFreezeBody"]],
-    ["61813d3480", allLocales, ["ux.l1.level.other.other-channel-or-webhook", "ux.l1.level.other.guest-channel", "ux.l1.level.termsNote"]],
-    ["7ff2de72e3", allLocales, ["ux.l1.level.unlimitedSummary", "ux.l1.level.channelNoLimits", "ux.l1.level.setupNoLimits"]],
+    ["61813d3480", allLocales, ["ux.l1.level.other.guest-channel", "ux.l1.level.termsNote"]],
+    ["7ff2de72e3", allLocales, ["ux.l1.level.channelNoLimits", "ux.l1.level.setupNoLimits"]],
     ["fb1d9ab0d7", allLocales, ["ux.l1.level.setupIncluded", "ux.l1.level.cell.channel-enabled"]],
+    // MAIN-RULING :35287 (5) changed these two strings and required a fresh review for each changed translation.
+    ["q1026-gg4", allLocales, ["ux.l1.level.other.other-channel-or-webhook"]],
+    ["q1026-gg4", "en ja", ["ux.l1.level.unlimitedSummary"]],
+    ["q1026-gg4-copyrev", "es fr pt-br zh", ["ux.l1.level.unlimitedSummary"]],
+    ["q1026-gg4-copyrev2", "de hi", ["ux.l1.level.unlimitedSummary"]],
   ])("attributes the reviewed strings to %s (%s)", (author, locales, keys) => {
     const dir = fileURLToPath(new URL("../src/locales", import.meta.url));
     const inputs = readReviewInputs(dir);
@@ -294,7 +304,7 @@ describe("pending review list", () => {
       const id = `${locale}:${key}`;
       expect(ledger.strings[id], id).toBeDefined();
       const review = JSON.parse(inputs.records[ledger.strings[id].review]);
-      expect(review.author.slice(0, 10), id).toBe(author);
+      expect(/^[0-9a-f]{10}$/.test(author) ? review.author.slice(0, 10) : review.author, id).toBe(author);
       expect(review.reviewer.name, id).not.toBe(review.author);
     }
   });

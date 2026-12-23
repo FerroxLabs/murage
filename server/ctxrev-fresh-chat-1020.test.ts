@@ -4,6 +4,7 @@
 // 1.0.20 ctxrev: an upgraded file carries a backlog of active revoke jobs whose runner is deferred (memory-worker "BG_DEFERRED"), so the
 // jobs never drain. Every revoke leaves a `*` pending row, capped at its commit. A fresh chat with a new bot, begun long after every one of
 // those commits, rests on none of them and must answer. The mounted Fuigo MCP slow start below reproduces the field refusal.
+import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -11,7 +12,7 @@ import { expect, it } from "vitest";
 import { launchVerificationServer, runControlMurage } from "../scripts/control-murage.ts";
 import type { Message } from "./store.ts";
 
-const acpCli = new URL("./testing/fake-acp-cli.ts", import.meta.url).pathname;
+const acpCli = fileURLToPath(new URL("./testing/fake-acp-cli.ts", import.meta.url));
 const acpReply = "hello from fake acp";
 const freshQuestion = "Fixture question";
 const freshReply = "Fixture answer to the newcomer.";
@@ -65,14 +66,17 @@ for (const [route, jobs] of [["acp", 400], ["acp-text", 400], ["acp", 0]] as con
     expect(r.ok, `${method} ${path}: ${r.status}`).toBe(true); return r.json() as Promise<any>;
   };
   const newBot = async (name: string) => (await api("POST", "/api/bots", { name, modelSelection: { instanceId: "acp", model: "agent-default" } })).bot;
+  // The owner's own line, with this computer's proof. The control script's `send` carries none, so it counts as somebody else's words,
+  // and a custom engine does not answer other people (drivers/outsider-turn.ts).
+  const ownerSends = (bot: { id: string; threadId: string }, text: string) => api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text });
   try {
     // an earlier bot with a conversation, so the file is past first-run setup like the field's
     const first = await newBot("Fixture elder");
-    await run(["send", "--bot", first.id, "--text", "Fixture warmup"]);
+    await ownerSends(first, "Fixture warmup");
     await run(["wait", "--bot", first.id, "--timeout", "30"]);
     if (jobs) seedBacklog(fixture.info.dataDir, jobs);
     const bot = await newBot("Fixture newcomer");
-    await run(["send", "--bot", bot.id, "--text", freshQuestion]);
+    await ownerSends(bot, freshQuestion);
     await run(["wait", "--bot", bot.id, "--timeout", "40"]);
     const transcript = await run(["messages", "--bot", bot.id, "--limit", "30"]);
     const rows = JSON.stringify(transcript);
@@ -131,10 +135,12 @@ for (const [engine, jobs, files, tools] of [["fuigo", 400, 17, true], ["fuigo", 
 
 // The field's lease.ledger checking:not-built: the engine's MCP list reports Murage's servers still starting at its first read,
 // with or without a parked backlog. v1.0.20 acp/core.ts refused at that first read (refuseDirect, driverRaised)
-// and the owner was told the turn's context is no longer available. A server that becomes ready inside the turn's window answers; one that
-// never does keeps the fail-closed refusal (the mounted gate's contract is unchanged).
-for (const [shape, readyAfterMs, jobs, answers] of [
-  ["slow start", 4_000, 0, true], ["slow start with backlog", 4_000, 400, true], ["never ready", 600_000, 0, false],
+// and the owner was told the turn's context is no longer available. A server that becomes ready inside the turn's window answers. For one that
+// never does, the owner's own turn runs without it and one line names what the reply ran without (core.ts ownerTakesReady, 1.0.24 winfirst;
+// MAIN-RULING n4:10560 Q1); a turn that is not the owner's keeps the fail-closed refusal, with the same checks as before.
+for (const [shape, readyAfterMs, jobs, answers, owner] of [
+  ["slow start", 4_000, 0, true, true], ["slow start with backlog", 4_000, 400, true, true],
+  ["never ready", 600_000, 0, true, true], ["never ready, not the owner's turn", 600_000, 0, false, false],
 ] as const)
 it(`[mcp-initializing fuigo ${shape}] a fresh chat with a new bot and ${jobs} older revoke jobs ${answers ? "answers" : "stays refused"} while the engine lists its servers as starting`, async () => {
   const { proofWorld } = await import("./session-proof-world.ts");
@@ -144,7 +150,9 @@ it(`[mcp-initializing fuigo ${shape}] a fresh chat with a new bot and ${jobs} ol
     const bot = await world.bot();
     const start = world.log().length;
     const question = freshQuestion;
-    await world.api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: question });
+    if (owner) await world.api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: question });
+    // words nobody proved: a loopback caller without the desktop secret
+    else expect((await fetch(`${world.fixture.info.url}/api/bots/${bot.id}/messages`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ threadId: bot.threadId, text: question }) })).status).toBe(202);
     await expect.poll(async () => (await world.api("GET", "/api/bots?messages=0")).bots.find((b: any) => b.id === bot.id)?.busy, { timeout: 120_000, interval: 1000 }).not.toBe(true);
     await new Promise(resolve => setTimeout(resolve, 1500));
     const { messages } = await world.api("GET", `/api/threads/${bot.threadId}/messages?limit=100`);
@@ -157,6 +165,8 @@ it(`[mcp-initializing fuigo ${shape}] a fresh chat with a new bot and ${jobs} ol
       expect(rows).not.toContain("some of its context is no longer available");
       expect(rows).not.toContain("MEMORY_CONTEXT_REVOKED");
       expect(log).not.toContain("ledger refusal");
+      const told = messages.map((m: Message) => m.tool?.name ?? "").filter((name: string) => name.startsWith("Murage couldn't use"));
+      expect(told, "the line naming what the reply ran without").toEqual(readyAfterMs === 600_000 ? ["Murage couldn't use the messaging other bots and memory for this reply."] : []);
     } else {
       expect(log).toContain("ledger refusal cause=checking:not-built");
       expect(messages.some((m: Message) => m.role === "bot" && m.kind === "text" && !m.murageLine)).toBe(false);

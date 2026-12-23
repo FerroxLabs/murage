@@ -7,8 +7,12 @@
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { SERVER_DIR, api, desktopApi, fakeClaudeDump, readJsonFileWhenReady } from "./testing/index-harness.ts";
+import { PROPOSAL_1025_PRELOAD } from "./testing/project-legacy-1025.ts";
+import { SERVER_DIR, fixturePreloads, api, desktopApi, fakeClaudeDump, readJsonFileWhenReady } from "./testing/index-harness.ts";
 import { loadLocalTeam } from "./team-library.ts";
+
+fixturePreloads.push(PROPOSAL_1025_PRELOAD);
+
 // The owner-facing lines, written out so the test runs its real assertions on a tree without server/draft-only.ts.
 const DRAFT_ONLY_SETTINGS_REFUSAL = "This bot drafts replies for you to send, so it stays at Ask and works without the browser or a computer.";
 

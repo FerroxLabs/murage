@@ -42,8 +42,9 @@ describe("phone key boot and shell push", () => {
 
   it("the server boot reads the phone env beside the MCP secrets and handles the shell push", () => {
     const index = fs.readFileSync(path.join(import.meta.dirname, "..", "index.ts"), "utf8");
-    const mcp = index.indexOf("\nloadMcpSecretsFromEnv();");
-    const phone = index.indexOf("\nloadPhoneSecretsFromEnv();");
+    // both read the credential env handed over the parent port (00a34f81ad), never process.env directly
+    const mcp = index.indexOf("\nloadMcpSecretsFromEnv(credentialEnv);");
+    const phone = index.indexOf("\nloadPhoneSecretsFromEnv(credentialEnv);");
     expect(mcp).toBeGreaterThan(0);
     expect(phone).toBeGreaterThan(mcp);
     expect(phone - mcp).toBeLessThan(400);

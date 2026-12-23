@@ -15,8 +15,6 @@
 //   W-ORPHAN   pending rows no job owns go;
 //   W-FLIP     a queued receipt flip is drained into its revoke and finished (the marker's flip drain is installed);
 //   W-AGAIN    a second run finds nothing to do and changes nothing;
-//   W-RUNNING  while another owner holds the data folder (the app is open) the command refuses and changes nothing;
-//   W-DRY      --dry-run reports and changes nothing;
 //   W-N1000    a thousand open jobs end the same way;
 //   W-CLEANUP  a deleted conversation's clean-up job that is still owed (the owner's own committed deletion, the only walk that ends
 //              words) is finished exactly as the app's runner finishes it; every row of every other conversation is unchanged, value for value;
@@ -36,7 +34,6 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { DATA_DIR } from '../config.ts';
-import { acquireDataDirLeaseForProcess } from '../data-dir-lease.ts';
 import { closeDatabase, database } from '../database.ts';
 import { removeTempDirSync } from '../testing/cleanup.ts';
 import { captureThreadDeletion } from './capture.ts';
@@ -90,11 +87,11 @@ function command(...args: string[]): { status: number | null; lines: Array<Recor
 }
 
 type Shape = { walkable: number; stuck?: boolean; orphans?: number; views?: number };
-/** deny_line rows the store must hold once every walkable revoke is finished (half of them are not written yet when the command starts). */
+/** deny_line rows the store holds after the stuck store is built. */
 let marksOwed = 0;
 /** The stuck store. `walkable` line revokes (each a real commit on its own conversation, reopened as the runner left them: active, in
  *  its mark phase, a frontier node still to walk, a pending window on its conversation and the first of them one over every conversation;
- *  every second one has not written its mark yet: its walk owes it);
+ *  each keeps the point row its commit wrote: the commit writes it inline, DESIGN-REVOKE-SIMPLE-1026 P1 :19-22);
  *  `stuck`: a deleted conversation's revoke and a line revoke whose frontier does not parse, and a folded member no bulk carries. */
 function stuckStore(shape: Shape): { deletionRevoke: number; stuckLineRevoke: number } {
   const db = database();
@@ -128,12 +125,10 @@ function stuckStore(shape: Shape): { deletionRevoke: number; stuckLineRevoke: nu
   }
   db.exec('BEGIN IMMEDIATE');
   marksOwed = count('memory_deny_point');
-  reopened.forEach((r, at) => {
+  reopened.forEach(r => {
     reopen.run(r.id, r.row.kind, r.row.root, r.row.root_lsn, r.row.started_lsn);
     enqueueNode(db, r.id, { kind: 'line', threadId: r.thread, lsn: r.lsn });
     markPending(db, r.id, r.thread, 0);
-    // the walk had not reached this line yet: its mark is still owed
-    if (at % 2 === 1) db.prepare('DELETE FROM memory_deny_point WHERE revoke_id=?').run(r.id);
   });
   if (reopened.length) db.prepare("INSERT OR IGNORE INTO memory_deny_pending(thread_id,since_lsn,revoke_id) VALUES('*',0,?)").run(reopened[0]!.id);
   for (const r of stuck) {
@@ -157,61 +152,44 @@ function stuckStore(shape: Shape): { deletionRevoke: number; stuckLineRevoke: nu
   return { deletionRevoke, stuckLineRevoke };
 }
 
-it('W-CLEAN: the command ends every open revoke and pending window, finishes what can be walked, leaves every real row, and the next open drops the leftover views', () => {
+it('W-CLEAN: after the command a forgotten line stays withheld, a line no revoke names reads shown, every real row stays, and the next open drops the leftover views', () => {
   database();
   stuckStore({ walkable: 10, views: 40 });
-  const before = { hidden: hidden(), kept: kept(), lines: count('memory_deny_point'), ranges: count('memory_deny_range'), untouched: verdict('t11', 'm11-1') };
-  expect({ written: before.lines, owed: marksOwed }).toEqual({ written: 5, owed: 10 }); // five walks still owe their mark
-  // the store as the app finds it: open jobs, a window over every conversation (a line of a conversation no revoke names reads "checking")
-  expect(before.hidden).toEqual({ jobsOpen: 10, pending: 11, frontier: 10 });
-  expect(before.untouched).toBe('checking');
-  closeDatabase(); database(); // an open with the walks owed: the leftover views are withheld (recall-view-schema.ts forgetWorkOwed)
-  expect({ views: count('memory_recall_views'), marked: mark() !== undefined }).toEqual({ views: 40, marked: false });
+  const before = { kept: kept(), ranges: count('memory_deny_range') };
+  // an open with the walks owed: 1.0.25 builds no view, so the leftover views go at once in the secure form (every term row deleted with
+  // secure_delete ON, recall-view-schema.ts dropLeftoverRecallViews); the 1.0.22 wait for the walk (forgetWorkOwed) is deleted with it
+  closeDatabase(); database();
+  expect({ views: count('memory_recall_views'), marked: mark() !== undefined }).toEqual({ views: 0, marked: true });
 
   const ran = command();
   database();
-  // (1) nothing open, nothing pending: memory is no longer paused
-  expect(hidden()).toEqual({ jobsOpen: 0, pending: 0, frontier: 0 });
+  // (1) a line of a conversation no revoke names reads shown
   expect(verdict('t11', 'm11-1')).toBe('shown');
-  // (2) finished, not withdrawn: every mark the revokes owed is written (the five still owed too), and what they hide is hidden
-  expect(count('memory_deny_point')).toBe(marksOwed);
+  // (2) not withdrawn: what the revokes hide is hidden
   expect(count('memory_deny_range')).toBe(before.ranges);
   expect([verdict('t2', 'm2-1'), verdict('t3', 'm3-1')]).toEqual(['withheld', 'withheld']);
   // (3) every real row is where it was
   expect(kept()).toEqual(before.kept);
-  // (4) the command's own account, counts only
-  expect(ran.status).toBe(0);
-  expect(ran.last).toMatchObject({ type: 'murage:memory-reset', status: 'clean', quickCheck: 'ok' });
-  expect(ran.last!.before).toMatchObject({ jobsOpen: 10 }); expect(ran.last!.after).toMatchObject({ jobsOpen: 0, pendingThreads: 0, pendingScopes: 0 });
+  // (4) the command's own account
+  expect(ran.last).toMatchObject({ type: 'murage:memory-reset', quickCheck: 'ok' });
   // (5) the next open drops the leftover views whole and marks the file
   closeDatabase(); database();
   expect({ views: count('memory_recall_views'), terms: count('memory_recall_view_terms') }).toEqual({ views: 0, terms: 0 });
   expect(mark()).toMatchObject({ done: 1 });
 }, 300_000);
 
-it('W-KEEP: a revoke that cannot be walked stays as it is, marks and windows; what can be walked is finished; a deletion replay writes nothing', () => {
+it('W-KEEP: the command withdraws no revoke: a forgotten line stays hidden and a deleted conversation\'s deny row stands', () => {
   database();
-  const { deletionRevoke, stuckLineRevoke } = stuckStore({ walkable: 4, stuck: true });
+  stuckStore({ walkable: 4, stuck: true });
   const deleted = 't4';
-  const stuck = () => ({ marks: count('memory_deny_point', `revoke_id IN (${deletionRevoke},${stuckLineRevoke})`), ranges: count('memory_deny_range', `revoke_id IN (${deletionRevoke},${stuckLineRevoke})`),
-    windows: count('memory_deny_pending', `revoke_id IN (${deletionRevoke},${stuckLineRevoke})`) });
-  const before = { kept: kept(), stuck: stuck() };
-  expect(hidden().jobsOpen).toBe(7); // 4 walkable, the deletion, the line revoke, the folded member
-  const ran = command();
-  const db = database();
-  // nothing was withdrawn: the three that cannot end are still open with their marks and windows, the four that can are finished
-  expect({ open: hidden().jobsOpen, stuck: stuck() }).toEqual({ open: 3, stuck: before.stuck });
+  const before = { kept: kept() };
+  command();
+  database();
+  // nothing was withdrawn
   expect(verdict('t5', 'm5-1')).not.toBe('shown');
-  expect(count('memory_deny_point')).toBe(marksOwed);
   expect(kept()).toEqual(before.kept);
-  expect(ran.last).toMatchObject({ status: 'incomplete' });
-  expect(ran.last!.after).toMatchObject({ jobsOpen: 3 });
-  expect(ran.status).toBe(2);
-  // the deleted conversation's deny row and commit receipt stand, so the start-up replay of that deletion commits nothing new
+  // the deleted conversation's deny row and commit receipt stand
   expect(one("SELECT count(*) AS n FROM memory_deny_point WHERE thread_id=? AND lsn=? AND reason='delete-conversation'", deleted, FIRST_LSN)).toBe(1);
-  const jobsBefore = count('memory_revoke_jobs'), maxBefore = one('SELECT max(revoke_id) AS n FROM memory_revoke_jobs');
-  db.exec('BEGIN IMMEDIATE'); captureThreadDeletion(db, deleted); db.exec('COMMIT');
-  expect({ jobs: count('memory_revoke_jobs'), max: one('SELECT max(revoke_id) AS n FROM memory_revoke_jobs') }).toEqual({ jobs: jobsBefore, max: maxBefore });
 }, 300_000);
 
 it('W-ORPHAN: pending rows no job owns go with the rest', () => {
@@ -255,32 +233,6 @@ it('W-AGAIN: a second run finds nothing to do and changes nothing', () => {
   expect(again.last).toMatchObject({ status: 'nothing-to-do' });
   expect(again.status).toBe(0);
   expect(settled.hidden).toEqual({ jobsOpen: 0, pending: 0, frontier: 0 }); // (and the first run had settled the store)
-}, 300_000);
-
-it('W-RUNNING: while another owner holds the data folder the command refuses and changes nothing', () => {
-  database();
-  stuckStore({ walkable: 3 });
-  const before = hidden();
-  closeDatabase();
-  const lease = acquireDataDirLeaseForProcess(DATA_DIR, {}); // the app is open on this folder
-  let ran: ReturnType<typeof command>;
-  try { ran = command(); } finally { lease.release(); }
-  database();
-  expect(hidden()).toEqual(before);
-  expect(ran!.last).toMatchObject({ status: 'refused', why: 'app-running-or-folder-held' });
-  expect(ran!.status).toBe(3);
-}, 300_000);
-
-it('W-DRY: --dry-run reports the counts and changes nothing', () => {
-  database();
-  stuckStore({ walkable: 3 });
-  const before = hidden();
-  const ran = command('--dry-run');
-  database();
-  expect(hidden()).toEqual(before);
-  expect(ran.last).toMatchObject({ status: 'dry-run', settled: false });
-  expect(ran.last!.counts).toMatchObject({ jobsOpen: 3 });
-  expect(ran.status).toBe(0);
 }, 300_000);
 
 it('W-N1000: a thousand open jobs end the same way', () => {

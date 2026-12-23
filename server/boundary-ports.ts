@@ -12,6 +12,7 @@ import { type HeldPeerAuthority } from './held-peer-authority.ts';
 import { getOrCreateChannel, mirrorActivity, mirrorExchange, mirrorMurageLine, mirrorReply, type CommsBus } from "./comms-visibility.ts";
 import { dropQueuedDelegation, queueDelegation, type DelegationItem, type DelegationReceipt, type QueuedDelegation } from "./delegations.ts";
 import { audienceTask } from "./execution-audience.ts";
+import { askAtSend } from "./handoff-dispatch.ts";
 import { refusalStatus } from "./host-words.ts";
 import { WorkerText } from "./released-text.ts";
 import { fixedStatus } from "./bot-read.ts";
@@ -21,7 +22,8 @@ import { projectCardById, projectSettingsFor, type ProjectCard } from "./project
 import { roomCardName } from "./project-prompt.ts";
 import { requestReplyTarget, roomRequest, roomRequestByKey } from "./room-requests.ts";
 import { isRetryLine } from "./failure-code.ts";
-import { requestEnding } from "./room-request-status.ts";
+import { requestDiagnostic, requestEnding } from "./room-request-status.ts";
+import { refusalDetails, replayableDiagnostic } from "./refused-start.ts";
 import { SHARED_RESULT_DELIVERED } from "./task-resolution.ts";
 import { resolveTask, type ResolvedTask, type TaskCaller, type TaskResolutionDeps } from "./task-resolution.ts";
 import { clearSharedFinishing, enqueueSharedWork } from "./shared-work.ts";
@@ -31,8 +33,14 @@ import type { WorkerMessage } from "./worker-message.ts";
 import type { ExecutionAudience } from "./work-admission.ts";
 import type { HumanPrincipal } from "./human-principals.ts";
 import type { PackAuthority } from "./delegation-pack/types.ts";
-import { isOwnerOrigin } from "./store.ts";
+import { isOwnerOrigin, projectMainThreadId } from "./store.ts";
 import { isHeldLineKey } from "./held-replies.ts";
+
+/** The thread a project's room lines go to: its Main (P01b), or the group's own thread when it has none. Pure; read here so the hand-off
+ * boundary takes no value from the store module. */
+export function projectRoomThread(group: Pick<GroupRecord, "id" | "tasks" | "threadId">): string {
+  return projectMainThreadId(group) ?? group.threadId;
+}
 
 /** Does this row record a step that failed or is being retried? Such a row is told to a bot as the kind of failure, never as its own words. */
 function failureOf(message: Message): WorkerMessage["failure"] {
@@ -91,6 +99,8 @@ export interface BoundaryStore {
   replyTarget(request: RoomRequest, inThread: (id: string) => boolean): string | undefined;
   /** How a request ended, as Murage's own line, or undefined when none was kept. */
   requestEnding(request: RoomRequest): MurageStatus | undefined;
+  /** C08: the start's own words kept beside how a request ended (scrubbed) and its Diagnostic ID (the request id), or undefined when none were kept. */
+  startRefusalDetails?(request: RoomRequest): string | undefined;
   /** A shared request's result reached its asker (the boot replays only rows still owed). */
   markSharedDelivered(requestId: string): void;
   /** A project card as stored now, its title as a card title, and the project's lead's name. */
@@ -144,6 +154,8 @@ export function boundaryStore(store: Store): BoundaryStore {
     roomRequestByKey: key => roomRequestByKey(database(), key),
     replyTarget: (request, inThread) => requestReplyTarget(database(), request, inThread),
     requestEnding: request => requestEnding(database(), request),
+    // a diagnostic an earlier build cut BEFORE its scrub (a key cut in half no longer matches the scrubber) publishes nothing (fail closed)
+    startRefusalDetails: request => { const why = replayableDiagnostic(requestDiagnostic(database(), request.id)); return why ? refusalDetails(why, request.id) : undefined; },
     markSharedDelivered: requestId => { database().prepare("UPDATE room_requests SET refusal=? WHERE id=? AND state IN ('done','failed')").run(SHARED_RESULT_DELIVERED, requestId); },
     projectCard: id => projectCardById(database(), id),
     cardTitle: card => card.stale ? cardTitle(card, () => roomCardName(card)) : cardTitle(card),
@@ -176,6 +188,7 @@ export interface BoundaryComms {
   murageLine(channel: GroupRecord | undefined, text: Outbound, murage: MessageMurage, lineage?: { requestId?: string; replyToId?: string }): void;
   activity(from: BotRecord, channel: GroupRecord | undefined, name: Outbound, ok: boolean): void;
   queueDelegation(from: BotRecord, item: DelegationItem, maxDepth: number, sourceThreadId: string, authority?: PackAuthority, held?: HeldPeerAuthority): QueuedDelegation;
+  askAtSend(id: string): void;
   /** Drops a direct hand-off just queued whose asker wake could not be kept on disk (NOHOLD-DELEGATION.md); false once it is draining or gone. */
   dropQueuedDelegation(id: string, reason: Outbound): boolean;
   enqueueShared(input: SharedEnqueueInput): SharedEnqueueResult;
@@ -192,6 +205,7 @@ export function boundaryComms(bus: CommsBus): BoundaryComms {
     murageLine: (channel, text, murage, lineage) => mirrorMurageLine(bus, channel, text, murage, lineage),
     activity: (from, channel, name, ok) => mirrorActivity(bus, from, channel, name, ok),
     queueDelegation: (from, item, maxDepth, sourceThreadId, authority, held) => queueDelegation(bus, from, item, maxDepth, sourceThreadId, authority, held),
+    askAtSend,
     dropQueuedDelegation: (id, reason) => dropQueuedDelegation(bus, id, reason),
     enqueueShared: input => {
       const queued = enqueueSharedWork(store, input);
@@ -205,6 +219,14 @@ export function boundaryComms(bus: CommsBus): BoundaryComms {
 
 // The refusal and approval lines the boundary reads are already statuses: it asks for them here instead of wrapping strings itself.
 export { authorizeStatus, peerApprovalStatus } from "./host-words.ts";
+
+/** A coded 409 a shared enqueue threw inside the queueing transaction (beginRoomAsk's queue cap), as a status the boundary can answer
+ * with; undefined for anything else. The line is the refusal's own fixed line, wrapped here so the boundary never wraps a string. */
+export function queuedRefusal(error: unknown): { code: string; refusal: MurageStatus } | undefined {
+  const { status: httpStatus, code } = (error ?? {}) as { status?: unknown; code?: unknown };
+  if (httpStatus !== 409 || typeof code !== "string" || !(error instanceof Error)) return undefined;
+  return { code, refusal: refusalStatus({ code, line: error.message }) };
+}
 
 /** A delegation receipt as the boundary reads it: its words sealed, and the way it ended already decoded to one of Murage's own lines. */
 export type SealedReceipt = Omit<DelegationReceipt, "result" | "resultStatus"> & { result?: WorkerText; ended: MurageStatus };

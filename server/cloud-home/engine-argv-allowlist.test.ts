@@ -19,7 +19,7 @@ const plugins = 'plugins={ "browser@openai-bundled" = { enabled = false }, "comp
 const FULL: Record<string, { args: string[]; render?: Record<string, unknown> }> = {
   claudeAgent: { args: [...CLAUDE_BASE, "--add-dir", "@WS@", "--tools", "Bash,Read,Edit", "--disallowedTools", "ListAgents,SendMessage", "--model", "claude-sonnet-5", "--effort", "high",
     "--permission-prompt-tool", "mcp__muragebox__approve", "--mcp-config", CLOUD_RENDER_MCP, "--allowedTools", "mcp__composio,mcp__murage-memory,mcp__muragebox",
-    "--append-system-prompt-file", CLOUD_RENDER_SYSTEM_PROMPT, "--strict-mcp-config", "--resume", SESSION],
+    "--system-prompt-snapshot", "off", "--append-system-prompt-file", CLOUD_RENDER_SYSTEM_PROMPT, "--strict-mcp-config", "--resume", SESSION],
     render: { mcp: { muragebox: { proxy: "permission", socket: "/data/broker/perm-abcd1234.sock" } }, systemPrompt: "You are a bot.\n" } },
   codex: { args: ["app-server", "-c", "model_context_window=129024", "-c", "features.browser_use=false", "-c", "features.browser_use_external=false", "-c", "features.computer_use=false",
     "-c", plugins, "-c", "features.memories=false", "-c", "features.shell_tool=false", "-c", "features.apps=false", "-c", 'web_search="disabled"', "-c", "features.code_mode.default_exec_yield_time_ms=1728000000"] },

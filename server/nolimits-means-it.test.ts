@@ -348,13 +348,21 @@ describe("ownerNoLimits reads stored fields, each condition alone", () => {
   ])("%s keeps the card", (_name, bot, context) => {
     expect(ownerNoLimits(bot, context)).toBe(false);
     // NOLIM 1.0.19: the finalizer reads the STORED origin, not ownerStarted: a stored owner origin (no flag, flag false, routine level) at No limits
-    // runs the key read, while the wipe proxy keeps the rm; every other row here (no stored origin, other, channel, unattended, automated)
+    // runs the key read, while the wipe proxy keeps the rm; every other row here (no stored origin, other, channel)
     // is unproven or not the owner's and keeps the card, as do Full access and Auto
-    const provenOwner = bot.noLimits === true && (context as { fullAccessOrigin?: string }).fullAccessOrigin === "owner" && (context as { unattended?: boolean }).unattended !== true && (context as { automated?: boolean }).automated !== true;
+    // q1026-nolimcard (MAIN-RULING 2026-12-16 :32903; Sean 2026-11-12, _small/SEAN-NOLIMITS-RULES.md:3-7): the owner's stored turn marked
+    // unattended or automated at No limits is wipe-only too, so it runs both, as the owner's own turn does (siblings re-pinned in 4c32b86fd2)
+    const provenOwner = bot.noLimits === true && (context as { fullAccessOrigin?: string }).fullAccessOrigin === "owner";
     for (const cmd of ['rm -rf "$X"', "cat ~/.aws/credentials"]) {
       const verdict = autoVerdict(bot, "Bash", cmd, { stopLine: null, ...context, commandText: cmd });
-      if (provenOwner) expect(verdict.approve, `${_name}: ${cmd}`).toBeTruthy(); else expect(verdict.approve, `${_name}: ${cmd}`).toBeNull();
+      // OVERREACH #6 (MAIN 2026-11-26): the owner's own Full access turn runs the unknown delete target; the key read keeps its card
+      if (_name === "Full access" && cmd === 'rm -rf "$X"') expect(verdict.approve, `${_name}: ${cmd}`).toBeTruthy();
+      else if (provenOwner) expect(verdict.approve, `${_name}: ${cmd}`).toBeTruthy(); else expect(verdict.approve, `${_name}: ${cmd}`).toBeNull();
     }
+  });
+  // MAIN-RULING :34049(4): wipe-only still means the wipe check, so a real wipe on the owner's automated or unattended turn keeps its card
+  it.each([["unattended", { ...OWNER, unattended: true }], ["automated", { ...OWNER, automated: true }]] as const)("%s: a real wipe still gets its card", (_name, context) => {
+    for (const cmd of ["rm -rf ~", "rm -rf /"]) expect(autoVerdict(NO_LIMITS, "Bash", cmd, { ...context, commandText: cmd }), `${_name}: ${cmd}`).toMatchObject({ approve: null, source: "always-ask" });
   });
   it("all true is true", () => expect(ownerNoLimits(NO_LIMITS, OWNER)).toBe(true));
 });
@@ -475,6 +483,18 @@ describe("X3 data-folder files", () => {
   });
   it.each(["attachments/file.txt", "artifact-files/file.txt", "skills/help.md", "recordings/one.mp4", "connector-tools-cache/one.json", "events/one.ndjson", "native/trace.ndjson", "native/fuigo-turn-logs/one.json"])("%s runs", path => {
     expect(shell("cat $MURAGE_DATA_DIR/" + path).approve).not.toBeNull();
+  });
+  // MC63 12-13 R2 item 1: the per-run sidecar records (arbiter imgA F2) and the
+  // temporary files their durable writes leave are data-folder credentials too.
+  it.each(["companion-sidecars/0123abcd-0123-4abc-8def-0123456789ab.bin", "companion-sidecars/0123abcd-0123-4abc-8def-0123456789ab.bin.4242.tmp", "companion-sidecar.pid.4242.tmp"])("%s is a credential path, and the generated Pi guard carries the same list", async path => {
+    expect(gateRow(["$MURAGE_DATA_DIR/" + path])).toBe("murage-data-credentials");
+    const { DATA_CREDENTIAL_ENTRIES } = await import("../shared/data-credential-paths.ts");
+    const { readFileSync } = await import("node:fs");
+    const generated = readFileSync(new URL("./drivers/pi-wipe-check.generated.mjs", import.meta.url), "utf8");
+    const block = generated.slice(generated.indexOf("var DATA_CREDENTIAL_ENTRIES = ["));
+    const carried = JSON.parse(block.slice(block.indexOf("["), block.indexOf("];") + 1).replace(/,\s*\]$/, "]")) as string[];
+    expect(carried).toEqual([...DATA_CREDENTIAL_ENTRIES]);
+    expect(shell("cat $MURAGE_DATA_DIR/" + path)).toMatchObject({ approve: expect.any(String), source: "no-limits" });
   });
   it("Hermes conversation history runs", () => {
     expect(shell('sqlite3 "$MURAGE_DATA_DIR/flux-hermes-home/state.db" ".dump"').approve).not.toBeNull();

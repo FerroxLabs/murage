@@ -46,6 +46,11 @@ describe("host computer proxy", () => {
         received += 1;
         const request = JSON.parse(body);
         if (request.params?.name === "disconnect") { res.destroy(); return; }
+        if (request.params?.name === "withdrawn") {
+          res.writeHead(409, { "content-type": "application/json" });
+          res.end(JSON.stringify({ code: "host-off", cause: request.params.arguments.cause, sent: true }));
+          return;
+        }
         const timer = setTimeout(() => {
           res.writeHead(200, { "content-type": "application/json" });
           res.end(JSON.stringify(listReply ?? { content: [{ type: "text", text: `done ${request.method}` }] }));
@@ -114,6 +119,20 @@ describe("host computer proxy", () => {
     expect(res.result).toEqual({ content: [{ type: "text", text: "done tools/call" }] });
     child.stdin!.end();
     await exited(child);
+  }, 20_000);
+
+  it.each(["disable", "restart", "integrity", "quit", "update"])("warns about a sent action after %s", async cause => {
+    const { child, results, rpc } = await start();
+    try {
+      rpc({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "withdrawn", arguments: { cause } } });
+      const { result } = await waitFor(results, 1);
+      expect(result, `sent action after ${cause}`).toEqual({
+        isError: true, content: [{ type: "text", text: expect.stringContaining("may still have taken effect") }],
+      });
+    } finally {
+      child.stdin!.end();
+      await exited(child);
+    }
   }, 20_000);
 
   it("MCP cancel withdraws the action at once and answers nothing", async () => {

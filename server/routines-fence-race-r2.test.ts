@@ -41,7 +41,7 @@ type R2 = RoutineManager & {
 const r2 = (m: RoutineManager) => m as R2;
 
 /** `awaiting` is index.ts's awaitingHandback (threadId -> token); channelStartOwner reads it, never a direct run's phase (3.2 r4). */
-function build(owed: (turnId: string, runId: string) => boolean = () => false) {
+function build(owed: (turnId: string, runId: string) => boolean = () => false, extra: { now?: () => number } = {}) {
   const awaiting = new Map<string, Token>();
   const emitted: string[] = [];
   const startTurn = vi.fn<StartTurn>(async () => {});
@@ -51,6 +51,7 @@ function build(owed: (turnId: string, runId: string) => boolean = () => false) {
     startTurn, interruptTurn: async () => {}, isChannelCurrent: () => true, emit: (...a: unknown[]) => { emitted.push(JSON.stringify(a)); },
     memoryRebuildOwed: owed,
     channelStartOwner: (event: { threadId: string }) => awaiting.get(event.threadId),
+    ...extra,
   } as unknown as ConstructorParameters<typeof RoutineManager>[0]);
   return { manager, startTurn, awaiting, emitted };
 }
@@ -118,6 +119,18 @@ describe("3.1 / 3.2 binding is the acceptance", () => {
     accept(h, { runId: a.runId, seq: seq2 }, "t3");
     await settled(h.manager, a.runId);
     expect(run(h.manager, a.runId)?.output).toBe("second");
+  });
+  it("3.1 a BUSY retry whose timer fires before the manager's clock reaches the delay it set still dispatches the next run", async () => {
+    // routines.ts retrySoon sets busyUntil = now() + wait and arms setTimeout(tick, wait); the timer runs on the event loop's clock, so it
+    // can fire a millisecond before now() reaches busyUntil, and that tick met its own delay and dispatched nothing until the 10 s tick
+    // (the "3.1 the new dispatch clears the binding" row above waited 5 s: 1 run in 10 on base). Here the lag is 50 ms, on every run.
+    let lag = 0;
+    const h = build(undefined, { now: () => Date.now() - lag });
+    const a = await start(h, "b4w");
+    accept(h, a.token, "t1");
+    a.onError("database is locked");
+    lag = 50;
+    await vi.waitFor(() => expect(h.startTurn.mock.calls.length).toBe(2), { timeout: 5_000 });
   });
   it("3.1 / H3b an owner's desktop turn starting while the run is unbound is never bound (its buffer is dropped at acceptance)", async () => {
     const h = build(); const { runId, token } = await start(h, "b5");

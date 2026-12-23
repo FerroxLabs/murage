@@ -13,9 +13,10 @@ import { assertFileWriteAdmission, isReadOnly } from "./read-only-start.ts";
 //
 // It lives in its own small file beside messages.db so the transcript
 // database and its backup shape are untouched.
+import { DEFAULT_BUSY_MS } from "./db-busy.ts";
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { DatabaseSync } from "./sqlite-open.ts";
+import { type DatabaseSync, openSqlite } from "./sqlite-open.ts";
 import type { ConnectedAppRequirement } from "../shared/connected-app-calls.ts";
 import { InstallationSnapshotError } from "./installation-snapshot-error.ts";
 
@@ -88,7 +89,7 @@ export class SqliteOperationJournal implements OperationJournal {
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
     closeSync(openSync(this.file, "a", 0o600));
     try { chmodSync(this.file, 0o600); } catch { /* platform without modes */ }
-    const db = new DatabaseSync(this.file);
+    const db = openSqlite(this.file);
     try {
       db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=1000;");
       db.exec(`CREATE TABLE IF NOT EXISTS connected_app_ops (
@@ -179,9 +180,9 @@ export class SqliteReceiptStore {
       closeSync(openSync(this.file, "a", 0o600));
       try { chmodSync(this.file, 0o600); } catch { /* platform without modes */ }
     }
-    const db = new DatabaseSync(this.file, { readOnly });
+    const db = openSqlite(this.file, { readOnly });
     try {
-      db.exec("PRAGMA busy_timeout=1000;");
+      db.exec(`PRAGMA busy_timeout=${DEFAULT_BUSY_MS};`);
       if (!readOnly) {
         db.exec(`CREATE TABLE IF NOT EXISTS connected_app_receipts (
           id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id TEXT NOT NULL, bot_id TEXT NOT NULL, generation TEXT NOT NULL, classes TEXT NOT NULL, at INTEGER NOT NULL)`);
@@ -237,7 +238,7 @@ export function readJournalFile(file: string): JournalRecord[] {
   if (!existsSync(file)) return [];
   const stat = lstatSync(file);
   if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) throw new Error("UNSAFE_CONNECTED_APP_LEDGER");
-  const db = new DatabaseSync(file, { readOnly: true, timeout: 1000 });
+  const db = openSqlite(file, { readOnly: true, timeout: 1000 });
   try {
     if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='connected_app_ops'").get()) return [];
     const rows = db.prepare("SELECT * FROM connected_app_ops ORDER BY started_at").all() as unknown as Row[];
@@ -248,6 +249,24 @@ export function readJournalFile(file: string): JournalRecord[] {
 /** Whether a record still guards against repeating its action. */
 const unresolved = (record: JournalRecord) => record.state === "pending" || record.state === "unknown";
 
+/** The records of `theirs` that `mine` must take: one it lacks, or an unresolved one where it holds the same action resolved. */
+function recordsToCarry(theirs: JournalRecord[], mine: JournalRecord[]): JournalRecord[] {
+  const held = new Map(mine.map((record) => [record.handle, record]));
+  const put: JournalRecord[] = [];
+  for (const record of theirs) {
+    const kept = held.get(record.handle);
+    if (kept && (unresolved(kept) || !unresolved(record))) continue;
+    put.push(record.state === "pending" ? { ...record, state: "unknown", cause: "interrupted" } : record);
+  }
+  return put;
+}
+
+/** How many records mergeDestinationConnectedLedger(destination, candidate) would write, both ledgers read only (the Undo of a restore
+ * writes the original only when it lacks one). Throws like the merge when either ledger cannot be read. */
+export function missingConnectedLedgerRecords(destination: string, candidate: string): number {
+  return recordsToCarry(readJournalFile(join(destination, "connected-app-ledger.db")), readJournalFile(join(candidate, "connected-app-ledger.db"))).length;
+}
+
 /**
  * Restoring over an installation that already has a ledger: bring that
  * installation's records into the restored one, so no unresolved action is
@@ -255,7 +274,7 @@ const unresolved = (record: JournalRecord) => record.state === "pending" || reco
  * the computer stopped). When both sides hold the same handle the unresolved
  * one wins; the restored side wins a tie. Returns how many records were added.
  */
-export function mergeDestinationConnectedLedger(destination: string, candidate: string): { merged: number; history: "backup-only" | "destination-ledger-preserved" } {
+export function mergeDestinationConnectedLedger(destination: string, candidate: string, options: { anyAccount?: boolean } = {}): { merged: number; history: "backup-only" | "destination-ledger-preserved" } {
   let theirs: JournalRecord[];
   // A ledger that cannot be read cannot be carried over, and replacing the installation without
   // its records would drop the guards against repeating an unresolved action: the restore stops
@@ -265,13 +284,9 @@ export function mergeDestinationConnectedLedger(destination: string, candidate: 
   if (!theirs.length) return { merged: 0, history: "backup-only" };
   const target = new SqliteOperationJournal(join(candidate, "connected-app-ledger.db"));
   try {
-    const mine = new Map(target.load().map((record) => [record.handle, record]));
-    const put: JournalRecord[] = [];
-    for (const record of theirs) {
-      const held = mine.get(record.handle);
-      if (held && (unresolved(held) || !unresolved(record))) continue;
-      put.push(record.state === "pending" ? { ...record, state: "unknown", cause: "interrupted" } : record);
-    }
+    // `anyAccount` (the Undo of a restore, MC63 notes round 2 task 1): the records come from an installation whose credentials the
+    // candidate never had, so each is bound to its bot alone, as detachRestoredLedgerAccounts binds a restored copy's records
+    const put = recordsToCarry(theirs, target.load()).map((record) => options.anyAccount ? { ...record, scope: anyAccountScope(record.scope) } : record);
     target.apply({ put, remove: [] });
     return { merged: put.length, history: "destination-ledger-preserved" };
   } finally { target.close(); }
@@ -284,6 +299,12 @@ export function mergeDestinationConnectedLedger(destination: string, candidate: 
  * same app action with the same arguments for whichever account is connected, until it is
  * resolved or ages out.
  */
+/** `scope` bound to its bot alone: it matches any account of that bot (scopeMatches). A scope without an owner part stays as it is. */
+function anyAccountScope(scope: string): string {
+  const cut = scope.lastIndexOf("|");
+  return cut < 0 ? scope : `${scope.slice(0, cut)}|${RESTORED_ACCOUNT_OWNER}`;
+}
+
 export function detachRestoredLedgerAccounts(candidate: string): number {
   const file = join(candidate, "connected-app-ledger.db");
   if (!existsSync(file)) return 0;
@@ -291,9 +312,8 @@ export function detachRestoredLedgerAccounts(candidate: string): number {
   try {
     const put: JournalRecord[] = [];
     for (const record of journal.load()) {
-      const cut = record.scope.lastIndexOf("|");
-      if (cut < 0 || record.scope.slice(cut + 1) === RESTORED_ACCOUNT_OWNER) continue;
-      put.push({ ...record, scope: `${record.scope.slice(0, cut)}|${RESTORED_ACCOUNT_OWNER}` });
+      const scope = anyAccountScope(record.scope);
+      if (scope !== record.scope) put.push({ ...record, scope });
     }
     journal.apply({ put, remove: [] });
     return put.length;

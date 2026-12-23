@@ -1,4 +1,5 @@
 import { maskVendorLast, tracked, runStages, replaceTracked, type CarryStage } from "../shared/basic-auth-mask.ts";
+import { configuredValueRanges } from "../shared/configured-value-redaction.cjs";
 import { fluxRouteFor, registerBusyloopPayloadSite } from "../shared/flux-route.ts";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
@@ -94,15 +95,20 @@ async function readJson(req: IncomingMessage): Promise<Json | null> {
 /** Remove anything token shaped before a vendor message reaches an engine. */
 export function gatewaySecretStages(secrets:readonly string[]):CarryStage[] {
   return [
-    ...secrets.filter(Boolean).map(secret=>tracked((text,edits)=>{
-      const parts:string[]=[];let pos=0;
-      for(let at=text.indexOf(secret);at>=0;at=text.indexOf(secret,pos)){
-        parts.push(text.slice(pos,at),"[redacted]");
-        edits?.({start:at,end:at+secret.length,length:"[redacted]".length});
-        pos=at+secret.length;
+    tracked((text, edits) => {
+      const ranges = configuredValueRanges(text, secrets);
+      if (!ranges.length) return text;
+      const marker = "[redacted]";
+      const parts: string[] = [];
+      let cursor = 0;
+      for (const [start, end] of ranges) {
+        parts.push(text.slice(cursor, start), marker);
+        edits?.({ start, end, length: marker.length });
+        cursor = end;
       }
-      parts.push(text.slice(pos));return parts.join("");
-    })),
+      parts.push(text.slice(cursor));
+      return parts.join("");
+    }),
     tracked((text,edits)=>replaceTracked(text,/Bearer\s+[A-Za-z0-9._~+/=-]{8,}/gi,()=>"Bearer [redacted]",edits)),
     tracked((text,edits)=>replaceTracked(text,/eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}/g,()=>"[redacted]",edits)),
   ];

@@ -15,6 +15,8 @@ import { fixtureBotFolder } from "../testing/bot-folder-fixture.ts";
 // The fake CLI is a shebang script Windows cannot exec directly; spawnCli
 // resolves it to `node <script>`, so these run everywhere.
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,7 +28,8 @@ import { registeredWipeProjects } from "../wipe/registry.ts";
 import { ensureDirs, NATIVE_DIR } from "../config.ts";
 import { newId, type ProviderInstance } from "../contracts.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
-import { encodeInjectId, localHost } from "./local-inject.ts";
+import { clearLocalContextCacheForTests, encodeInjectId, localHost } from "./local-inject.ts";
+import { configureLocalServerStore, writeLocalServers } from "../local-servers.ts";
 import { execChecks, resetExecChecks } from "../testing/exec-check-spy.ts";
 import { approveStartupWrite } from "../testing/startup-write.ts";
 import { ProviderStopUnconfirmedError } from "./child-teardown.ts";
@@ -305,15 +308,16 @@ describe("PiDriver config + install", () => {
     expect(() => PiDriver.decodeConfig({ fullAuto: "yes" })).toThrow(/boolean/);
   });
 
-  it("publishes the npm installer on every platform and points docs at pi.dev", () => {
+  it("publishes the Pi installer with the Windows npm fallback and points docs at pi.dev", () => {
     expect(PiDriver.install).toMatchObject({
       command: {
-        darwin: "npm install -g --force @earendil-works/pi-coding-agent",
-        linux: "npm install -g --force @earendil-works/pi-coding-agent",
+        darwin: "curl -fsSL https://pi.dev/install.sh | sh",
+        linux: "curl -fsSL https://pi.dev/install.sh | sh",
         win32: "npm install -g --force @earendil-works/pi-coding-agent",
       },
       docsUrl: "https://pi.dev",
       needsNode: true,
+      nodeMinimum: "22.19",
     });
     expect(PiDriver.metadata).toMatchObject({ displayName: "pi", access: "custom" });
   });
@@ -734,6 +738,22 @@ describe("PiDriver turns (fake CLI)", () => {
     const commands = outboundCommands(threadId);
     expect(commands.filter((command) => command === "new_session")).toHaveLength(4);
     expect(commands).not.toContain("switch_session");
+  });
+
+  it("M304 Pi sends only unseen room rows after switching to the requested file", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-room-"));
+    const log = join(dir, "commands.jsonl");
+    try {
+      await create(undefined, { FAKE_PI_COMMAND_LOG: log });
+      const { turnId } = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-room", roomMember: true,
+        resumeCursor: "/fake/room.json", text: "earlier row\npeer reply", roomResumeText: "peer reply" });
+      expect(await recorder.until(e => e.type === "turn.completed" && e.turnId === turnId)).toMatchObject({ ok: true });
+      const commands = readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line));
+      expect(commands.find(row => row.type === "switch_session")).toMatchObject({ sessionPath: "/fake/room.json" });
+      const prompt = commands.find(row => row.type === "prompt").message;
+      expect(prompt).not.toContain("earlier row");
+      expect(prompt).toContain("peer reply");
+    } finally { removeTempDirSync(dir); }
   });
 
   it("fails instead of silently dropping history when a saved session cannot be resumed", async () => {
@@ -1195,6 +1215,20 @@ describe("PiDriver turns (fake CLI)", () => {
     expect(recorder.events.filter((e) => e.type === "runtime.error")).toEqual([]);
   });
 
+  // memred1: a room's cancelled dispatch asks for the exact turn's close after the handback (index.ts acceptedRoomCleanupFailed). A turn
+  // the Stop ended while starting spawned nothing, so that close is confirmed, not "restart Murage before continuing".
+  it.each(["Stop", "Stop All"] as const)("memred1: after a %s while starting, the exact turn's stop and teardown are confirmed (no child)", async (kind) => {
+    await create();
+    const threadId = `t-early-exact-${kind === "Stop" ? "one" : "all"}`;
+    const sent = instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, text: "go" });
+    void (kind === "Stop" ? instance.adapter.interruptTurn(threadId) : instance.adapter.stopAll!()).catch(() => {});
+    const { turnId } = await sent;
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
+    await expect(instance.adapter.interruptTurn(threadId, turnId)).resolves.toMatchObject({ closeConfirmed: true });
+    expect(await instance.adapter.awaitTurnTeardown!(threadId, turnId)).toMatchObject({ closeConfirmed: true });
+    await expect(instance.adapter.awaitTurnClose!(threadId, turnId)).resolves.toBeUndefined();
+  });
+
   // STOP-NONACP: interruptTurn records a Stop for a thread that is still starting (earlyStops); stopAll did not.
   it("STOP-NONACP: a Stop All that lands while the turn is still starting ends it as the stopped pair before its prompt", async () => {
     await create();
@@ -1525,6 +1559,87 @@ describe("PiDriver turns (fake CLI)", () => {
     };
     expect(written.providers.omlx.baseUrl).toBe("http://127.0.0.1:8080/v1");
     expect(written.providers.omlx.models.some((m) => m.id === "MiniMax-M3-4bit")).toBe(true);
+  });
+
+  // q1026-pimaxtok: pi sends a row's maxTokens as max_tokens on every request, so the row
+  // carries the model's own reply limit (the window a local server reports), never a Murage cap.
+  it.each([
+    { name: "a new row on a 64k server", nCtx: 65_536, row: undefined, expected: 65_536 },
+    { name: "a row an older Murage capped at 16384", nCtx: 65_536, row: { contextWindow: 65_536, maxTokens: 16_384 }, expected: 65_536 },
+    { name: "a row the user sized", nCtx: 65_536, row: { contextWindow: 65_536, maxTokens: 8_000 }, expected: 8_000 },
+    { name: "a server that reports no window", nCtx: undefined, row: undefined, expected: 16_384 },
+    // A server restarted with a smaller window: a Murage row follows it, so pi never asks
+    // the server for more than it can hold; a row the user sized stays as they set it.
+    { name: "a Murage row after the window shrank", nCtx: 32_768, row: { contextWindow: 65_536, maxTokens: 65_536 }, expected: 32_768 },
+    { name: "an older Murage row after the window shrank", nCtx: 32_768, row: { contextWindow: 65_536, maxTokens: 16_384 }, expected: 32_768 },
+    { name: "a row the user sized after the window shrank", nCtx: 32_768, row: { contextWindow: 65_536, maxTokens: 8_000 }, window: 65_536, expected: 8_000 },
+  ])("PIMAXTOK a Pi turn on a local model writes its reply limit: $name", async ({ nCtx, row, window, expected }) => {
+    const home = mkdtempSync(join(tmpdir(), "murage-pi-maxtok-"));
+    const server = createServer((req, res) => {
+      res.writeHead(req.url === "/props" && nCtx ? 200 : 404, { "content-type": "application/json" });
+      res.end(JSON.stringify(req.url === "/props" && nCtx ? { default_generation_settings: { n_ctx: nCtx } } : { error: "not found" }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const id = "srv_abcdef012345";
+    const model = "fixture-model-27b";
+    try {
+      configureLocalServerStore(join(home, "data"));
+      writeLocalServers([{ id, name: "Fixture host", kind: "llamacpp", apiBase: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, createdAt: 1, updatedAt: 1 }]);
+      if (row) {
+        mkdirSync(join(home, ".pi", "agent"), { recursive: true });
+        writeFileSync(join(home, ".pi", "agent", "models.json"), JSON.stringify({ providers: { [id]: { models: [{ id: model, name: model, ...row }] } } }));
+      }
+      await create(undefined, { HOME: home, USERPROFILE: home, MURAGE_PROBE_LOCAL_INJECT: "1" });
+      const { turnId } = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: `t-maxtok-${newId()}`, text: "hi", model: encodeInjectId(id, model) });
+      await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
+      const written = JSON.parse(readFileSync(join(home, ".pi", "agent", "models.json"), "utf8")) as {
+        providers: Record<string, { models: Array<{ id: string; contextWindow: number; maxTokens: number }> }>;
+      };
+      const entry = written.providers[id]!.models.find((m) => m.id === model);
+      expect({ contextWindow: entry?.contextWindow, maxTokens: entry?.maxTokens }).toEqual({ contextWindow: window ?? nCtx ?? 131_072, maxTokens: expected }); // PIMAXTOK-row
+    } finally {
+      configureLocalServerStore(null);
+      clearLocalContextCacheForTests();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      removeTempDirSync(home);
+    }
+  });
+
+  // A server restarted with a smaller window while Murage keeps running: the next turn
+  // reads the window again, so pi never asks for more than the server now holds.
+  it("PIMAXTOK a Pi turn after the server restarted with a smaller window writes the new window", async () => {
+    const home = mkdtempSync(join(tmpdir(), "murage-pi-maxtok-"));
+    let nCtx = 65_536;
+    const server = createServer((req, res) => {
+      res.writeHead(req.url === "/props" ? 200 : 404, { "content-type": "application/json" });
+      res.end(JSON.stringify(req.url === "/props" ? { default_generation_settings: { n_ctx: nCtx } } : { error: "not found" }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const id = "srv_abcdef012345";
+    const model = "fixture-model-27b";
+    const row = () => {
+      const written = JSON.parse(readFileSync(join(home, ".pi", "agent", "models.json"), "utf8")) as {
+        providers: Record<string, { models: Array<{ id: string; contextWindow: number; maxTokens: number }> }>;
+      };
+      const entry = written.providers[id]!.models.find((m) => m.id === model);
+      return { contextWindow: entry?.contextWindow, maxTokens: entry?.maxTokens };
+    };
+    try {
+      configureLocalServerStore(join(home, "data"));
+      writeLocalServers([{ id, name: "Fixture host", kind: "llamacpp", apiBase: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, createdAt: 1, updatedAt: 1 }]);
+      await create(undefined, { HOME: home, USERPROFILE: home, MURAGE_PROBE_LOCAL_INJECT: "1" });
+      const first = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: `t-maxtok-${newId()}`, text: "hi", model: encodeInjectId(id, model) });
+      await recorder.until((e) => e.type === "turn.completed" && e.turnId === first.turnId);
+      nCtx = 32_768;
+      const second = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: `t-maxtok-${newId()}`, text: "hi", model: encodeInjectId(id, model) });
+      await recorder.until((e) => e.type === "turn.completed" && e.turnId === second.turnId);
+      expect(row()).toEqual({ contextWindow: 32_768, maxTokens: 32_768 }); // PIMAXTOK-restart
+    } finally {
+      configureLocalServerStore(null);
+      clearLocalContextCacheForTests();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      removeTempDirSync(home);
+    }
   });
 });
 
@@ -1918,6 +2033,21 @@ describe("PiDriver approvals gate (fake CLI)", () => {
     await recorder!.until(e => e.type === "turn.completed" && e.turnId === turnId);
     const replies = readFileSync(dump, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)).filter(r => r.uiResponse);
     expect(replies).toEqual([{ uiResponse: { type: "extension_ui_response", id: "ask-host", value: JSON.stringify({ code }) } }]);
+  });
+
+  // 1.0.25 core (q1025-memcore r17): the driver hands the gate the MURAGE_MEMCORE switch as MURAGE_PI_MEMCORE, and nothing when it is off.
+  it.each([["1", "1"], [undefined, null], ["0", null]] as const)("W-FORGET-NOCARD-PI-ENV with MURAGE_MEMCORE %s the engine is launched with MURAGE_PI_MEMCORE %s", async (set, handed) => {
+    const before = process.env.MURAGE_MEMCORE;
+    if (set === undefined) delete process.env.MURAGE_MEMCORE; else process.env.MURAGE_MEMCORE = set;
+    try {
+      const dump = await create(false, { MURAGE_PI_GATE_MODE: "open" });
+      const threadId = `t-memcore-${newId()}`;
+      const { turnId } = await instance!.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, text: "check" });
+      await recorder!.until(e => e.type === "request.opened" && e.turnId === turnId);
+      expect([argvOf(dump).gate?.mode, (argvOf(dump).gate as any)?.memcore]).toEqual(["bound", handed]);
+      await instance!.adapter.respondToRequest(threadId, "ask-host", { behavior: "allow" });
+      await recorder!.until(e => e.type === "turn.completed" && e.turnId === turnId);
+    } finally { if (before === undefined) delete process.env.MURAGE_MEMCORE; else process.env.MURAGE_MEMCORE = before; }
   });
 
   // Section (d) of APP-GRANT-FIXPLAN-r6 (Rules 74a, 74d): F12 is computed per ask when its card opens, in the generation

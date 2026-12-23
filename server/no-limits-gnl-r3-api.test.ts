@@ -24,7 +24,7 @@ beforeAll(async () => {
     registerHooks({load(url,context,next){
       if(!url.endsWith('/server/index.ts'))return next(url,context);
       const source=fs.readFileSync(new URL(url),'utf8');
-      const anchor='const { gate: folderTrustGate, onFolderPolicyApplied } =';
+      const anchor='const { folderTrust, onFolderPolicyApplied } = pre.sync("folder-trust",';
       if(!source.includes(anchor))throw Error('D1 service observer anchor moved');
       return {format:'module-typescript',shortCircuit:true,source:source.replace(anchor,"store.appendMessage(threadId,{role:'bot',kind:'text',text:'service-no-limits:'+servicePermissions.serviceNoLimits(run.generation,threadId,bot.id)});store.appendMessage(threadId,{role:'bot',kind:'text',text:'decision-level:'+readTurnPolicy({threadId,generation:run.generation})?.level});"+anchor)};
     }});
@@ -45,7 +45,7 @@ it.each([false, true])('D1 lower bot with owner task No limits=%s preserves task
   const { bot } = await api('POST', '/api/bots', { name: 'D1 owner task ' + explicitTask, modelSelection: { instanceId: 'verification', model } });
   await api('PATCH', `/api/bots/${bot.id}`, { autoApprove: false, fullAccess: false, noLimits: false, computer: 'off', browser: false, composio: false, autoReview: 'off' });
   if (explicitTask) await api('PATCH', `/api/bots/${bot.id}/tasks/${bot.threadId}`, { noLimits: true, acknowledgeNoLimits: true });
-  const stream = await openSse(fixture.info.url + '/api/events');
+  const stream = await openSse(fixture.info.url + '/api/events', headers);
   try {
     await stream.until(frame => frame.kind === 'hello');
     await api('POST', `/api/bots/${bot.id}/messages`, { text: '__fixture_permission_tool__ D1 protected write fixture', threadId: bot.threadId });

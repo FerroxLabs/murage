@@ -12,7 +12,8 @@
 // decides is cached across turns (rule 19).
 import { emailDerivedText } from "./email/external-marks.ts";
 import type { DatabaseSync } from "node:sqlite";
-import type { Message } from "./store.ts";
+import type { Message, Store } from "./store.ts";
+import { senderWithheld } from "./transcript-page.ts";
 import { isMurageVoice } from "./murage-voice.ts";
 import { BOT_VISIBLE_STATUS, MurageStatus, statusFromStored } from "./murage-status.ts";
 import { copyChainCheck, transcriptRowCheck } from "./partition-sources.ts";
@@ -21,11 +22,25 @@ import { lineAuthor } from "./message-db.ts";
 import { rowToMessage } from "./transcript-seq.ts";
 import { withheldRoomLine } from "./room-context.ts";
 import { denyLookup, lineageLive } from "./memory/deny-read.ts";
+import { forgottenForEngine, type ForgottenForEngine } from "./forget-refs.ts";
 import { verdictShows, type LineageAudience, type LineageReader, type LineageVerdict } from "./memory/lineage-types.ts";
 import type { LineVerdictState } from "./result-egress.ts";
 
 /** Who reads. Only the owner's HTTP and UI routes pass the human viewer (a structural test holds the allowlist). */
 export type Viewer = { readonly kind: "human" } | { readonly kind: "bot"; readonly botId: string };
+
+/** Routing and visibility checks need only the sender, including the unsigned context "". */
+export function storedSender(store: Pick<Store, "messageById">, threadId: string, id: string | undefined): string | undefined {
+  return id ? store.messageById(threadId, id)?.senderSubject : undefined;
+}
+
+/** Keep the queue key even when the member may not read the words. */
+export function queuedRoomSource(db: DatabaseSync, store: Pick<Store, "messageById">, botId: string, threadId: string, id: string, sender: string | undefined) {
+  const row = store.messageById(threadId, id);
+  if (!row) return undefined;
+  const text = senderWithheld(row, sender) ? undefined : botMessages(db, botViewer(botId), threadId, [row])[0]?.text;
+  return { id: row.id, text };
+}
 
 declare const BOT_ROW: unique symbol;
 /** A row as a reader may render it: minted only here. */
@@ -120,6 +135,9 @@ export interface BotRowsOptions {
   /** Filled by `admit` with why each judged row was or was not shown (REPLY-WITHHELD-CONTRACT R1): "shown", "withheld" (a mark, a failed
    * chain or row check, a classified row) or "checking" (a lineage verdict that could not be reached, a row that could not be judged). */
   readonly states?: Map<string, LineVerdictState>;
+  /** The result gate's release walk (doorEgress) only: a line a word Forget recorded is still judged as stored. Every engine and bot reader
+   * leaves such a line out (forget-refs.ts); the walk of a result already written must not withhold a running owner turn's answer. */
+  readonly keepForgotten?: boolean;
 }
 
 /** The bot viewer for a reading bot. */
@@ -230,12 +248,13 @@ export function chainJudge(db: DatabaseSync, threadId: string, audience: Lineage
 
 /** One operation's row check and chain judge, sharing one copy chain check (its memo stamp is read once per operation) and one read of
  * whether line lineage is live. */
-type DoorJudges = { check: (row: Message) => boolean; chain: ChainJudge; live: boolean };
+type DoorJudges = { check: (row: Message) => boolean; chain: ChainJudge; live: boolean; forgotten?: ForgottenForEngine };
 type DoorShared = { present: ReturnType<typeof copyChainCheck>; live: boolean };
 const doorShared = (db: DatabaseSync): DoorShared => ({ present: copyChainCheck(db), live: lineageLive(db) });
 function doorJudges(db: DatabaseSync, botId: string, threadId: string, options: BotRowsOptions, shared = doorShared(db)): DoorJudges {
   const { present, live } = shared;
-  return { check: transcriptRowCheck(db, botId, threadId, present), chain: chainJudge(db, threadId, options.audience ?? null, options.ownerOwnChat === true, present, live), live };
+  return { check: transcriptRowCheck(db, botId, threadId, present), chain: chainJudge(db, threadId, options.audience ?? null, options.ownerOwnChat === true, present, live), live,
+    forgotten: options.keepForgotten ? undefined : forgottenForEngine(db, threadId) };
 }
 
 /** The door's judgment of one page: classify, project, validate copy and hand-off chains (rule 9), row check, then the lineage verdicts under
@@ -243,7 +262,7 @@ function doorJudges(db: DatabaseSync, botId: string, threadId: string, options: 
  * is written on this file (lineageLive false), the lineage step reads nothing and the readers' own read-time judge stays (rule 29 keeps
  * those bypasses). */
 function admit(db: DatabaseSync, botId: string, threadId: string, rows: readonly Message[], options: BotRowsOptions, judges = doorJudges(db, botId, threadId, options)): Admitted[] {
-  const { check, chain, live } = judges;
+  const { check, chain, live, forgotten } = judges;
   const candidates: Admitted[] = [];
   // copies whose chain failed only on a check still open: judged under the door's reader with the page, so a mark of their own outranks it
   const unsettled: Message[] = [];
@@ -251,10 +270,19 @@ function admit(db: DatabaseSync, botId: string, threadId: string, rows: readonly
   for (const row of rows) {
     try {
       if (options.standIns?.has(row.id)) { candidates.push({ row }); states?.set(row.id, "shown"); continue; }
+      // a row a word Forget recorded (forget-refs.ts, the one engine-input filter) is left out whole, for every bot reader
+      if (forgotten?.any && (forgotten.message(row.id) || forgotten.card(row.id))) { states?.set(row.id, "withheld"); continue; }
       if (isMurageVoice(row)) {
         const projection = fixedCopy(row);
         if (projection !== undefined) candidates.push({ row, projection });
         states?.set(row.id, "withheld"); // a classified row is never read as stored
+        continue;
+      }
+      // q1026-ownerholdfix (MAIN-RULING :32118, Sean :19287(3)): a reply the owner's own chat stored under the owner mask keeps the owner's
+      // words; a not-owner audience never reads them, only the withheld line (its shared projection is not kept on the row)
+      if (row.ownerMasked === true && options.audience?.owner === false) {
+        candidates.push({ row, projection: withheldRoomLine(row, false, false) });
+        states?.set(row.id, "withheld");
         continue;
       }
       if ((row.copyOf !== undefined || row.handoffOf !== undefined) && !chain(row)) {
@@ -307,7 +335,7 @@ export function storedRowsShown(db: DatabaseSync, viewer: Viewer, threadId: stri
 /** The same question with its three answers (REPLY-WITHHELD-CONTRACT R1): "shown" when every row reads as stored; "withheld" when a row is
  * missing, unreadable, classified or fails a mark, a chain or the row check; "checking" when a row's verdict could not be reached (a pending
  * window, lineage not ready, a row held "checking", a judgement that threw). withheld wins over checking. */
-export function storedRowsVerdict(db: DatabaseSync, viewer: Viewer, threadId: string, ids: readonly string[], options: BotRowsOptions = {}): LineVerdictState {
+export function storedRowsVerdict(db: DatabaseSync, viewer: Viewer, threadId: string, ids: readonly string[], options: BotRowsOptions & { filter?: (row: Message) => boolean } = {}): LineVerdictState {
   if (viewer.kind === "human" || !ids.length) return "shown";
   try {
     const read = db.prepare("SELECT json FROM messages WHERE thread_id=? AND id=?");
@@ -317,7 +345,9 @@ export function storedRowsVerdict(db: DatabaseSync, viewer: Viewer, threadId: st
       if (!stored) return "withheld";
       const json: unknown = rowToMessage({ json: String(stored.json) });
       if (!plainObject(json)) return "withheld";
-      rows.push({ threadId, row: { ...json, id } as unknown as Message });
+      const row = { ...json, id } as unknown as Message;
+      if (options.filter && !options.filter(row)) return "withheld";
+      rows.push({ threadId, row });
     }
     const states = new Map<string, LineVerdictState>();
     const shown = rowsShown(db, viewer, rows, { ...options, states });
@@ -358,9 +388,9 @@ export function rowsShown(db: DatabaseSync, viewer: Viewer, held: ReadonlyArray<
 /** `scopeIds` (SL-E r3 W9): a proven person reader's S(P): the same door, for the audience `{ owner: false, scopeIds }`. Absent: today's rule. */
 export function doorEgress(db: () => DatabaseSync, ownerConversation?: (threadId: string) => boolean): (readerBotId: string, threadId: string, messageIds: readonly string[], notOwnerAudience: boolean, scopeIds?: readonly string[]) => LineVerdictState {
   return (readerBotId, threadId, messageIds, notOwnerAudience, scopeIds) => storedRowsVerdict(db(), botViewer(readerBotId), threadId, messageIds,
-    notOwnerAudience && scopeIds !== undefined ? { audience: { owner: false, scopeIds: [...scopeIds] }, ownerOwnChat: false }
-    : !notOwnerAudience && ownerConversation?.(threadId) === true ? { audience: null }
-      : { audience: { owner: !notOwnerAudience, scopeIds: [] }, ownerOwnChat: !notOwnerAudience });
+    notOwnerAudience && scopeIds !== undefined ? { audience: { owner: false, scopeIds: [...scopeIds] }, ownerOwnChat: false, keepForgotten: true }
+    : !notOwnerAudience && ownerConversation?.(threadId) === true ? { audience: null, keepForgotten: true }
+      : { audience: { owner: !notOwnerAudience, scopeIds: [] }, ownerOwnChat: !notOwnerAudience, keepForgotten: true });
 }
 
 /** A projection as a row a renderer can carry: its fixed words and who it is, no other stored field. */

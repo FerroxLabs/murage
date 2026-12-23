@@ -14,6 +14,7 @@ export const QUEUE_REF_PATHS = Object.freeze({
   'host-computer': '$.card.requestId', peer: '$.card.requestId', 'event-limit': '$.card.requestId',
   image: '$.card.requestId', 'bot-access': '$.card.requestId', phone: '$.card.requestId',
   'room-share': '$.card.requestId', memory: '$.card.requestId', 'folder-trust': '$.card.requestId',
+  library: '$.card.libraryAdd.id',
 } as const);
 /** The hash excludes mutable presentation fields and itself. Unknown fields
  * remain action-bearing. Canonical serialization and hashing belong to S1. */

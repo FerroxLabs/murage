@@ -21,10 +21,12 @@ const context = (command: string, patch = {}) => ({ commandText: command, comman
   unseen: { platform: "posix", fs: { realpath: (path: string) => path, stat: () => ({ isFile: () => true, isDirectory: () => false }) } },
   sessionFile: () => "unavailable", ...patch }) as unknown as AutoContext;
 
-// NOLIM 1.0.19 (N1, N2.4): the No limits bot runs this unknown-target row for work whose stored origin is the owner's; an unattended,
-// automated or channel-owner turn is "unproven" and keeps the card. Every other level keeps the card everywhere.
-const noLimitsRuns = (bot: { noLimits?: boolean }, patch: { unattended?: boolean; automated?: boolean; channelOwner?: boolean }) =>
-  bot.noLimits === true && patch.unattended !== true && patch.automated !== true && patch.channelOwner !== true;
+// NOLIM 1.0.19 (N1, N2.4): the No limits bot runs this unknown-target row for work whose stored origin is the owner's; a channel-owner
+// turn is "unproven" and keeps the card. Every other level keeps the card everywhere.
+// q1026-nolimcard (Sean 2026-11-12, MAIN-RULING ADMIT :32903/:33043, auto-approve.ts:2639-2640): at No limits the owner's stored turn marked
+// unattended or automated is the owner's work and is wipe-only, so it runs too; a wipe still cards (the N4 wipe row below).
+const noLimitsRuns = (bot: { noLimits?: boolean }, patch: { channelOwner?: boolean }) =>
+  bot.noLimits === true && patch.channelOwner !== true;
 
 describe("MARKS merge: an invalid command folder never auto-approves", () => {
   for (const [label, folder] of [["empty cwd plus the flag", { commandCwd: "", commandCwdInvalid: true }], ["the flag beside a valid-looking cwd", { commandCwd: "/w", commandCwdInvalid: true }]] as const) {
@@ -52,6 +54,13 @@ describe("MARKS N4: an invalid command folder is never run silently (4 levels x 
         if (noLimitsRuns(bot, patch)) expectNoLimitsOwnerOutcome(verdict, command, "unknown-target", label);
         else expect(verdict, label).toMatchObject({ approve: null, source: "always-ask", classification: "deny", rule: "unknown-target" });
       }
+    }
+  });
+  // q1026-nolimcard: the owner's unattended or automated No limits work in an invalid folder is wipe-only, never silent on a wipe
+  it.each([{ unattended: true }, { automated: true }, { routineLevel: true, routineCarveOut: true, automated: true }])("a wipe in an invalid folder still cards at No limits on %o", (patch) => {
+    for (const folder of [{ commandCwd: "", commandCwdInvalid: true }, { commandCwd: "/w", commandCwdInvalid: true }]) {
+      expect(autoVerdict(levels[3]!, "Bash", "rm -rf ~", context("rm -rf ~", { ...patch, ...folder })), JSON.stringify(folder))
+        .toMatchObject({ approve: null, source: "always-ask" });
     }
   });
   it("a remembered grant (per-program and exact) answers a valid folder but never an invalid one", () => {

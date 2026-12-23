@@ -39,18 +39,23 @@ import { spawnSync } from "node:child_process";
 
 /** The job that proves a run tested everything. ci.yml skips it on a scoped dispatch. */
 export const REQUIRED_JOB = "required CI completion";
+const CUSTODY_JOB = "repository custody";
 
-/** ci.yml's Vitest shards per OS. release-ci-gate-full-run.test.mjs holds these lists to ci.yml itself. */
-export const VITEST_SHARDS = { "macos-latest": 10, "ubuntu-24.04": 10, "windows-latest": 12 };
+/** ci.yml's Vitest shards per OS (macOS: the Mac-specific set, MAIN-RULING r202; the full Mac Vitest gate is mac-full.yml, counted by MAIN on the
+ * release candidate). release-ci-gate-full-run.test.mjs holds these lists to ci.yml itself. */
+export const VITEST_SHARDS = { "macos-latest": 2, "ubuntu-24.04": 10, "windows-latest": 60 };
 
 // Logical matrix names match required.needs inventory; Actions reports one job
 // per OS. Aggregate all members so none can be absent, skipped or red.
 const MATRIX_JOBS = {
   "wipe proof (${{ matrix.os }})": Object.keys(VITEST_SHARDS).map(os => `wipe proof (${os})`),
+  // H05: the first run at the reported Mac window and the default one
+  "first-run layout ${{ matrix.viewport }} (Ubuntu)": ["1288x810", "1440x900"].map(size => `first-run layout ${size} (Ubuntu)`),
 };
 
 /** Every job (or complete matrix) REQUIRED_JOB needs must be green. */
 export const FULL_RUN_JOBS = [
+  CUSTODY_JOB,
   ...Object.keys(VITEST_SHARDS).map(os => `quality gates (${os})`),
   ...Object.entries(VITEST_SHARDS).flatMap(([os, shards]) => Array.from({ length: shards }, (_, i) => `Vitest shard ${i + 1}/${shards} (${os})`)),
   ...Array.from({ length: 6 }, (_, i) => `human specs ${i + 1}/6 (Ubuntu)`),
@@ -60,7 +65,8 @@ export const FULL_RUN_JOBS = [
   "push-relay tests (isolated SQLite fixtures)",
   "phone app shell contracts (Ubuntu)",
   "package + smoke (Ubuntu 24.04 x64)",
-  "OpenCode 1.19.5 engine gate (Ubuntu)",
+  "OpenCode 1.19.6 engine gate (Ubuntu)",
+  "H100 downgrade gate v1.0.25 (Ubuntu)",
   ...Object.keys(MATRIX_JOBS),
 ];
 
@@ -70,6 +76,11 @@ function looksScoped(list) {
   if (list.some(job => job?.name === "Scoped Ubuntu human confirmation" && job.conclusion !== "skipped")) return true;
   const quality = list.map(job => /^quality gates \((.+)\)$/.exec(String(job?.name))?.[1]).filter(os => os in VITEST_SHARDS);
   return quality.length === 1 && quality[0] === "windows-latest"; // windows_only
+}
+
+function custodyPassed(jobs) {
+  const custody = jobs.filter(job => job?.name === CUSTODY_JOB);
+  return custody.length === 1 && custody[0].conclusion === "success";
 }
 
 /**
@@ -88,6 +99,7 @@ export function judgeRun(jobs) {
     if (looksScoped(list)) return { proof: "scoped", reason: `its "${REQUIRED_JOB}" job was skipped, so it was a scoped run` };
     return { proof: "incomplete", reason: `its "${REQUIRED_JOB}" job was skipped and it does not show a scoped dispatch` };
   }
+  if (!custodyPassed(list)) return { proof: "incomplete", reason: `its "${CUSTODY_JOB}" job did not pass` };
   const conclusionOf = name => {
     const direct = list.find(job => job?.name === name);
     if (direct) return direct.conclusion;
@@ -144,19 +156,20 @@ export function ciVerdict(runs, sha, { jobsFor } = {}) {
 
 /** Exact-SHA engine evidence is independent of the ancestor-compatible slow nightly. */
 export const REAL_ENGINES = ["claude", "codex", "gemini", "fuigo", "opencode"];
-export function realEngineVerdict(runs, sha, { jobsFor, now = Date.now(), explicitWaiver = "", eventName = "" } = {}) {
-  if (explicitWaiver) {
-    const prefix = `${sha}: `;
-    if (eventName !== "workflow_dispatch" || !explicitWaiver.startsWith(prefix) || !explicitWaiver.slice(prefix.length).trim() || /[\r\n]/.test(explicitWaiver))
-      return { state: "fail", reason: "REAL_ENGINE_EXPLICIT_WAIVER requires workflow_dispatch and '<RC SHA>: <reviewed reason>'" };
-    return { state: "waived", reason: `REAL-ENGINE EXPLICIT WAIVER: ${explicitWaiver}` };
-  }
+// MAIN-RULING R13E: no typed waiver. A stage-only run (publish=false) may build the RC with no runner verdict: its staged
+// packages are what the canaries test, and publishing needs their five receipts (release-canary/real-engine-receipts.mjs).
+export function realEngineVerdict(runs, sha, { jobsFor, now = Date.now(), publish = true } = {}) {
   const mine = runsNewestFirst(runs, sha);
+  const stageOnly = publish === false;
+  const deferred = { state: "deferred", reason: `REAL-ENGINE: NOT-RUN on a runner for RC ${sha}; stage-only, so publishing needs the five canary receipts on its staged packages` };
+  if (!mine.length && stageOnly) return deferred;
   if (!mine.length) return { state: "none", reason: `REAL-ENGINE: NOT-RUN (no verdict for RC ${sha})` };
   if (mine.some(run => run.status !== "completed")) return { state: "wait", reason: `real-engine nightly for ${sha} is still running` };
-  const run = mine[0], jobs = jobsFor?.(run) ?? [];
+  const run = mine[0], jobs = jobsFor?.(run);
+  if (stageOnly && Array.isArray(jobs) &&
+      jobs.every(job => !job.name.startsWith("real-engine (") || job.conclusion === "skipped")) return deferred;
   for (const engine of REAL_ENGINES) {
-    const job = jobs.find(job => job.name === `real-engine (${engine})`);
+    const job = jobs?.find(job => job.name === `real-engine (${engine})`);
     const age = now - Date.parse(job?.completed_at);
     if (job?.conclusion !== "success" || !job.steps?.some(step => step.name === "Real-engine verdict" && step.conclusion === "success"))
       return { state: "fail", run, reason: `REAL-ENGINE: NOT-PASSED (${engine}: ${job?.conclusion ?? "NOT-RUN"}; explicit verdict required)` };
@@ -292,6 +305,7 @@ export function failedTestsInLog(log) {
  * install or setup failure, a cancel, a timeout) or on a test no class names refuses the waiver.
  */
 export function failuresVerdict({ waiver, jobs, aggregateJob = REQUIRED_JOB }) {
+  if (!custodyPassed(jobs ?? [])) return { ok: false, reason: `the "${CUSTODY_JOB}" job did not pass` };
   const waived = new Set(waiver.tests ?? []);
   const outside = [];
   for (const job of jobs ?? []) {
@@ -344,18 +358,35 @@ export function waiverVerdict({ eventName, waiverPath, waiverText, sha, runs, jo
   };
 }
 
-function listRuns({ repository, workflow, sha }) {
-  const result = spawnSync("gh", ["api", `repos/${repository}/actions/workflows/${workflow}/runs?head_sha=${sha}&per_page=50`, "--jq", ".workflow_runs"], { encoding: "utf8" });
+function listRuns({ repository, workflow, sha }, run = spawnSync) {
+  const result = run("gh", ["api", `repos/${repository}/actions/workflows/${workflow}/runs?head_sha=${sha}&per_page=50`, "--jq", ".workflow_runs"], { encoding: "utf8" });
   if (result.status !== 0) throw new Error(`gh api failed: ${(result.stderr || result.stdout).trim()}`);
   return JSON.parse(result.stdout || "[]");
 }
 
 /** The jobs of a run's newest attempt. A rerun of failed jobs lists every job here, the ones it left alone included. */
-function listAttemptJobs({ repository, run }) {
+function listAttemptJobs({ repository, run }, execute = spawnSync) {
   const attempt = Number(run.run_attempt) > 0 ? Number(run.run_attempt) : 1;
-  const result = spawnSync("gh", ["api", "--paginate", `repos/${repository}/actions/runs/${run.id}/attempts/${attempt}/jobs?per_page=100`, "--jq", ".jobs[]"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  const result = execute("gh", ["api", "--paginate", `repos/${repository}/actions/runs/${run.id}/attempts/${attempt}/jobs?per_page=100`, "--jq", ".jobs[]"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   if (result.status !== 0) throw new Error(`gh api failed: ${(result.stderr || result.stdout).trim()}`);
   return String(result.stdout).split("\n").filter(Boolean).map(line => JSON.parse(line));
+}
+
+/** Use the same exact-commit CI evidence that qualifies staging, including a run eligible for a test waiver. */
+export function requireRepositoryCustody({ repository, sha }, run) {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repository ?? "") || !/^[a-f0-9]{40}$/.test(sha ?? "")) {
+    throw new Error("repository custody requires the source repository and full release commit SHA");
+  }
+  let verdict;
+  try {
+    const runs = listRuns({ repository, workflow: "ci.yml", sha }, run);
+    verdict = ciVerdict(runs, sha, { jobsFor: candidate => listAttemptJobs({ repository, run: candidate }, run) });
+  } catch {
+    throw new Error("could not verify repository custody for the release commit; refusing to publish");
+  }
+  if (verdict.state !== "pass" && !verdict.waivable) {
+    throw new Error("repository custody requires a successful job in the deciding CI run for the release commit; refusing to publish");
+  }
 }
 
 /** The jobs of a run's newest attempt, each with the failing test files its log names (logs only for jobs that did not succeed). */
@@ -434,15 +465,15 @@ async function main() {
   const judgeRealEngines = () => realEngineVerdict(
     listNightlyRuns({ repository, workflow: nightlyWorkflow, sha }), sha, {
       jobsFor: run => listAttemptJobs({ repository, run }),
-      explicitWaiver: process.env.REAL_ENGINE_EXPLICIT_WAIVER ?? "", eventName,
+      publish: process.env.PUBLISH !== "false",
     });
   const requireRealEngines = () => {
     const real = judgeRealEngines();
-    if (!["pass", "waived"].includes(real.state)) {
+    if (!["pass", "deferred"].includes(real.state)) {
       console.error(`::error::${real.reason}; refusing release`); process.exit(1);
     }
-    console.log(`${real.state === "waived" ? "::warning::" : ""}${real.reason}`);
-    record([real.reason], { real_engine_waived: String(real.state === "waived") });
+    console.log(`${real.state === "deferred" ? "::warning::" : ""}${real.reason}`);
+    record([real.reason], { real_engine_deferred: String(real.state === "deferred") });
   };
   // Judged again right before the gate passes: CI may have taken hours, and a
   // nightly that was fresh and green at the start can have aged out or been
@@ -475,7 +506,7 @@ async function main() {
   }
   for (;;) {
     const real = judgeRealEngines();
-    if (["pass", "waived"].includes(real.state)) { requireRealEngines(); break; }
+    if (["pass", "deferred"].includes(real.state)) { requireRealEngines(); break; }
     if (real.state === "fail" || Date.now() - started >= waitMs) {
       console.error(`::error::${real.reason}; refusing release`); process.exit(1);
     }

@@ -6,6 +6,8 @@
 // of the store so they run under node. The server owns every rule; these only
 // shape requests and put its refusals into plain sentences.
 
+import { NOT_ON_PLAN_LINE } from "../../shared/flux-refusal-copy.ts";
+
 export type ContinuityKind = "continuity-brief" | "relation" | "commitment" | "self-trait";
 
 export interface ContinuityRecord {
@@ -221,6 +223,9 @@ const REFUSAL_LINES: Record<string, string> = {
   "refused:cap:budget-exhausted": "Paused: a learning limit stopped this run",
   "refused:cap": "Stopped: daily limit reached",
   "refused:off": "Stopped: reflection was switched off",
+  // H145: Flux refused the saved model for this plan (server/drivers/headless-text-only.ts "plan").
+  "refused:unsupported:plan:planLocked": NOT_ON_PLAN_LINE,
+  "refused:unsupported:auth:modelRetired": "Flux no longer offers this model. Pick a different model for this bot.",
   "refused:unsupported": "Held: this engine cannot answer using only text",
   "refused:transient": "Paused: the engine did not answer in time",
   "refused:unstable": "Stopped: this run did not finish",
@@ -244,4 +249,5 @@ export function reflectedLine(lastRunAt: number | null | undefined, now: number)
 }
 export const dailyRunsLine = (status: Pick<ReflectionStatus, "dailyRuns" | "dailyCap">): string => `${status.dailyRuns} of ${status.dailyCap} reflections today`;
 export const canRetryReflection = (status: ReflectionStatus | null | undefined): boolean =>
-  !!status && (status.support.status === "unsupported" || status.support.status === "transient" || status.refusals.length > 0);
+  !!status && status.support.reason !== "plan" && (status.support.status === "unsupported" || status.support.status === "transient"
+    || status.refusals.some(item => refusalLine(item.state, item.reason) !== NOT_ON_PLAN_LINE));

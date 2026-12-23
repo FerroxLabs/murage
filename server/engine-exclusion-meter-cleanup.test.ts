@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // 1.0.19: the meter's private murage-meter-* addon copy is removed at exit and, at startup, when its process is dead. Each guard has its own witness.
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import Module from "node:module";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { ADDON_VERSION, HANDLE_FUNCTIONS, WINDOWS_NATIVE_FUNCTIONS, loadIoMeterAddon } from "./engine-exclusion.ts";
+import { ADDON_VERSION, HANDLE_FUNCTIONS, WINDOWS_NATIVE_FUNCTIONS } from "./engine-exclusion.ts";
 import { METER_COPY_FILE, METER_COPY_MARKER, ownerIsDead, realCleanupHost, removeOwnCopyDir, sweepStaleMeterCopies, writeCopyMarker, type CleanupHost } from "./meter-copy-cleanup.ts";
 import { safeWipeSync } from "./testing/safe-wipe.mjs";
 
@@ -48,18 +48,28 @@ const host = (over: Partial<CleanupHost> = {}): CleanupHost => ({ ...realCleanup
 const startOfLive = (pid: number): string | null => realCleanupHost().startOf(pid);
 
 it("own copy: the exit hook removes this process's murage-meter-* folder", () => {
-  const before = new Set(process.listeners("exit"));
-  process.env.MURAGE_ENGINE_EXCLUSION_PATH = src;
-  const loaded = loadIoMeterAddon()!;
-  expect(loaded).not.toBeNull();
-  const dir = dirname(loaded.path); toWipe.push(dir);
-  expect(existsSync(dir)).toBe(true);
-  expect(JSON.parse(readFileSync(join(dir, METER_COPY_MARKER), "utf8")).pid).toBe(process.pid);
-  const added = process.listeners("exit").filter(l => !before.has(l));
-  expect(added.length, "one exit hook registered for the copy").toBe(1);
-  (added[0] as () => void)();
-  for (const l of added) process.off("exit", l as () => void);
-  expect(existsSync(dir), "the folder is gone after the hook").toBe(false);
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import assert from "node:assert/strict";
+    import { existsSync, readFileSync } from "node:fs";
+    import Module from "node:module";
+    import { dirname, join } from "node:path";
+    import { loadIoMeterAddon } from ${JSON.stringify(new URL("./engine-exclusion.ts", import.meta.url).href)};
+    import { atProcessExit } from ${JSON.stringify(new URL("./process-exit.ts", import.meta.url).href)};
+    Module._extensions[".node"] = (m, f) => m._compile(readFileSync(f, "utf8"), f);
+    const listeners = process.listenerCount("exit");
+    atProcessExit(() => {});
+    const loaded = loadIoMeterAddon();
+    assert.ok(loaded);
+    const dir = dirname(loaded.path);
+    assert.ok(existsSync(dir));
+    assert.equal(JSON.parse(readFileSync(join(dir, ${JSON.stringify(METER_COPY_MARKER)}), "utf8")).pid, process.pid);
+    console.log(JSON.stringify({ dir, listeners: process.listenerCount("exit") - listeners }));
+  `], { encoding: "utf8", env: { ...process.env, MURAGE_ENGINE_EXCLUSION_PATH: src } });
+  expect(child.status, child.stderr).toBe(0);
+  const { dir, listeners } = JSON.parse(child.stdout.trim());
+  toWipe.push(dir);
+  expect(listeners, "the meter shares the process exit hook").toBe(1);
+  expect(existsSync(dir), "the folder is gone after process exit").toBe(false);
 });
 it("startup: a dead process's folder in the temp directory is removed by the first load; live, wrong-prefix and linked ones stay", async () => {
   const dead = await deadPid(), live = sleeper().pid!;

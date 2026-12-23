@@ -154,7 +154,7 @@ describe("r15.1 shared connection: post-reply writers commit on the shared conne
   it("no post-reply writer opens its own DatabaseSync or calls foreignLineageWrite", () => {
     for (const rel of WRITERS) {
       const text = read(rel);
-      expect(text, `${rel}: own connection`).not.toMatch(/\bnew DatabaseSync\(/);
+      expect(text, `${rel}: own connection`).not.toMatch(/\bnew DatabaseSync\(|\bopenSqlite\((?!phoneDbPath\))/); // the shared opener too; index.ts's phone-calls file is not messages.db
       expect(text, `${rel}: foreign lineage write`).not.toMatch(/\bforeignLineageWrite\(/);
     }
   });

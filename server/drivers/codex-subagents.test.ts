@@ -22,7 +22,7 @@ import { beginOutsideTurn, restartOutsideForTests, turnOutsideRead, wireOutsideS
 import { fileOutsideStore } from "../outside-store.ts";
 
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "fake-codex-app-server.ts");
-const ENV = ["FAKE_CODEX_BOTCREATE", "FAKE_CODEX_BG_LOG", "FAKE_CODEX_BG_ASKS", "FAKE_CODEX_BG_HOLD", "FAKE_CODEX_BG_WAKE", "FAKE_CODEX_BG_STOP_GATE", "MURAGE_BACKGROUND_CAP_MIN_MS", "MURAGE_BACKGROUND_CAP_MS", "MURAGE_CODEX_WAKE_GRACE_MS"];
+const ENV = ["FAKE_CODEX_BOTCREATE", "FAKE_CODEX_BG_LOG", "FAKE_CODEX_BG_ASKS", "FAKE_CODEX_BG_HOLD", "FAKE_CODEX_BG_WAKE", "FAKE_CODEX_BG_STOP_GATE", "FAKE_CODEX_BG_TERMINALS", "MURAGE_BACKGROUND_CAP_MIN_MS", "MURAGE_BACKGROUND_CAP_MS", "MURAGE_CODEX_WAKE_GRACE_MS"];
 
 describe("CodexDriver sub agents (fake app-server)", () => {
   let instance: ProviderInstance;
@@ -118,6 +118,16 @@ describe("CodexDriver sub agents (fake app-server)", () => {
     expect(reply).toBeLessThan(recorder.events.findIndex((e) => e.type === "turn.completed"));
   });
 
+  it.each(["terminal", "shutdown"])("keeps the woken parent reply when helpers end by %s first", async ending => {
+    process.env.FAKE_CODEX_BG_WAKE = ending;
+    process.env.FAKE_CODEX_BG_ASKS = "0";
+    const { turnId } = await send("t-cx-wake");
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
+    const reply = recorder.events.findIndex((e) => e.type === "item.completed" && e.itemType === "assistant_text" && e.text === "All helpers reported.");
+    expect(reply).toBeGreaterThan(-1);
+    expect(reply).toBeLessThan(recorder.events.findIndex((e) => e.type === "turn.completed"));
+  });
+
   it("still asks the owner when the bot's mode asks: nothing is auto answered or refused", async () => {
     process.env.FAKE_CODEX_BG_ASKS = "1";
     const { turnId } = await send("t-cx-ask");
@@ -137,12 +147,23 @@ describe("CodexDriver sub agents (fake app-server)", () => {
     await recorder.until((e) => e.type === "turn.subtask" && (e as any).subtask.id === "child-3");
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(recorder.events.some((e) => e.type === "turn.completed")).toBe(false);
-    await instance.adapter.interruptTurn("t-cx-stop", turnId);
+    expect(await instance.adapter.interruptTurn("t-cx-stop", turnId)).toMatchObject({ closeConfirmed: true });
     const done = (await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId)) as any;
     expect(done).toMatchObject({ ok: true, stopReason: "cancelled" });
     const last = (recorder.events.filter((e) => e.type === "turn.subtask").at(-1) as any).subtasks;
-    expect(last.every((s: any) => s.status === "failed")).toBe(true);
+    expect(last).toMatchObject(Array(3).fill({ status: "stopped", endedAt: expect.any(Number) }));
     expect(recorder.events.some((e) => e.type === "runtime.error")).toBe(false);
+  });
+
+  it("distinguishes native Codex helper stops from a failure", async () => {
+    process.env.FAKE_CODEX_BG_ASKS = "0";
+    process.env.FAKE_CODEX_BG_TERMINALS = "1";
+    const { turnId } = await send("t-cx-terminals");
+    const terminal = await recorder.until(e => e.type === "turn.subtask" && e.subtask?.id === "child-3" && e.subtask.endedAt !== undefined);
+    expect(terminal).toMatchObject({ subtasks: [
+      { id: "child-1", status: "stopped" }, { id: "child-2", status: "failed" }, { id: "child-3", status: "stopped" },
+    ] });
+    await recorder.until(e => e.type === "turn.completed" && e.turnId === turnId);
   });
 
   // STOP1: a Stop on a held turn (the parent ended, its helpers run) ends as that Stop whichever path then settles it. The kill

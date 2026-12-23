@@ -4,6 +4,7 @@
 // touches the harness except the offered() question the caller supplies.
 import { createPublicKey, verify } from "node:crypto";
 import { bearerToken } from "./devices.ts";
+import { pairedProfileHeaders } from "./routes.ts";
 import type { HarnessCall, HarnessStreamCall } from "./push-door.ts";
 import { approvalKeyId, PHONE_TOKEN, phoneJobsMessage } from "./phone-jobs-shape.ts";
 import { PHONE_ASK_TOKEN, phoneAskMessage } from "./phone-ask-shape.ts";
@@ -89,7 +90,7 @@ export interface PhoneDoorDevices {
   clearPhoneJobsToken?(deviceId: string, onlyToken?: string): boolean;
   /** S26: the same four questions for the share-and-ask bearer. Null from issue means no token (unknown device, or switched off). */
   issuePhoneAskToken?(deviceId: string): { token: string; generation: number } | null;
-  authenticatePhoneAsk?(token: string | undefined): { deviceId: string; generation: number } | null;
+  authenticatePhoneAsk?(token: string | undefined): { deviceId: string; generation: number; demo?: true } | null;
   /** Drops only the ask token (no generation spent), and only while the device still holds `onlyToken` when given. */
   clearPhoneAskToken?(deviceId: string, onlyToken?: string): boolean;
 }
@@ -346,9 +347,12 @@ export function phoneAskExempt(method: string, path: string, authorization: stri
   return phoneAskRoute(method, path) !== null && token !== undefined && PHONE_ASK_TOKEN.test(token);
 }
 
-/** The only identity the harness gets for an ask route: what the second authentication proved. */
-export function phoneAskHeaders(deviceId: string, generation: number, doorToken: string): Record<string, string> {
-  return { "x-murage-door-token": doorToken, "x-murage-phone-device": deviceId, "x-murage-phone-scope": "ask", "x-murage-phone-ask-gen": String(generation), accept: "application/json" };
+/** The only identity the harness gets for an ask route: what the second authentication proved. A share or an ask from an owner-paired
+ * device (not a demo pairing) also carries the paired-profile proof, so its line is written as the owner's context (q1026-h122-transcript
+ * M4, MAIN-RULING :28421); without it the harness refuses the line. A targets read carries the same proof to project task titles. */
+export function phoneAskHeaders(deviceId: string, generation: number, doorToken: string, ownerPaired = false): Record<string, string> {
+  return { "x-murage-door-token": doorToken, "x-murage-phone-device": deviceId, "x-murage-phone-scope": "ask", "x-murage-phone-ask-gen": String(generation), accept: "application/json",
+    ...(ownerPaired ? pairedProfileHeaders("POST", "", doorToken) : {}) };
 }
 
 /** The ask forwards running right now, per device, so a revoke can abort them (S28 calls abortAll). */
@@ -416,7 +420,7 @@ export async function revokeShareAsk(
 }
 
 export interface PhoneAskDoor {
-  devices: { authenticatePhoneAsk(token: string | undefined): { deviceId: string; generation: number } | null };
+  devices: { authenticatePhoneAsk(token: string | undefined): { deviceId: string; generation: number; demo?: true } | null };
   harness: HarnessCall;
   stream: HarnessStreamCall;
   doorToken: string | undefined;
@@ -516,11 +520,11 @@ export async function handlePhoneAsk(
     clearTimeout(idle);
     // Second authentication, against the live registry, after the body is in. A token that no longer
     // resolves, or resolves to another device or generation, forwards nothing.
-    let second: { deviceId: string; generation: number } | null = null;
+    let second: { deviceId: string; generation: number; demo?: true } | null = null;
     try { second = o.devices.authenticatePhoneAsk(token); } catch { second = null; }
     if (!second || second.deviceId !== first.deviceId || second.generation !== first.generation) return REVOKED;
     if (stop()) return REVOKED;
-    const headers = phoneAskHeaders(second.deviceId, second.generation, o.doorToken);
+    const headers = phoneAskHeaders(second.deviceId, second.generation, o.doorToken, second.demo !== true);
     if (kind === "share") {
       return await o.stream({ method: req.method, path: req.path, headers: req.contentType && /^[\x20-\x7e]{1,256}$/.test(req.contentType) ? { ...headers, "content-type": req.contentType } : headers, file: file as string, bytes, signal });
     }

@@ -5,8 +5,10 @@
 // then rebuilt (index.ts rebuildRefusedDirectTurn). Through that wait the refused turn keeps the thread ("rebuilding"), so the thread reads
 // as working: a conversation delete and a bot delete are refused as for any working turn, a Stop ends it with nothing started, a second send
 // queues behind it, and a restart in the wait leaves the thread free. These run the real server with the fixture engine
-// (server/testing/fake-late-terminal-driver.ts) over a data dir holding 122 legacy audience jobs that stay pending (their frontier node does
-// not parse), so every settle before a rebuild waits its full REDISPATCH_SETTLE_MS: the window each test acts in.
+// (server/testing/fake-late-terminal-driver.ts) over a data dir holding 122 audience bulks of an unfinished upgrade seed ('seeding', never
+// activated here) whose pending windows stand across every start (the open's settle keeps a seeding bulk's window, revoke-commit.ts
+// settleIn step 2; it ends an older build's 'active' job, so that fixture no longer holds a window), so every settle before a rebuild
+// waits its full REDISPATCH_SETTLE_MS: the window each test acts in.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -18,12 +20,12 @@ const LEGACY_JOBS = 122;
 const FIRST_LEGACY_ID = 710001;
 const INSTANCES = ["rbdel", "rbbot", "rbstop", "rbsend", "rbcrash", "rbrej", "rbrejq", "rbrejstop", "rbrun", "rbrejcb", "rbcleanup", "rbpublish", "rbroutine"] as const;
 let fixture: VerificationServer, headers: Record<string, string>;
-const raw = async (method: string, path: string, body?: unknown) => {
-  const response = await fetch(`${fixture.info.url}${path}`, { method, headers: { "content-type": "application/json", ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
+const raw = async (method: string, path: string, body?: unknown, proven = true) => {
+  const response = await fetch(`${fixture.info.url}${path}`, { method, headers: { "content-type": "application/json", ...(proven ? headers : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
   return { status: response.status, body: await response.json().catch(() => ({})) as any };
 };
-const api = async (method: string, path: string, body?: unknown) => {
-  const response = await raw(method, path, body);
+const api = async (method: string, path: string, body?: unknown, proven = true) => {
+  const response = await raw(method, path, body, proven);
   expect(response.status, JSON.stringify(response.body)).toBeLessThan(300);
   return response.body;
 };
@@ -78,21 +80,20 @@ const holds = (instance: string) => {
 
 const pendingLegacy = () => {
   const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { readOnly: true });
-  try { return Number((db.prepare(`SELECT count(*) AS n FROM memory_revoke_jobs WHERE revoke_id BETWEEN ? AND ? AND (state='active' OR (state='folded' AND revoke_id IN
-    (SELECT f.old_id FROM memory_revoke_fold f JOIN memory_revoke_jobs b ON b.revoke_id=f.bulk_id WHERE b.state IN ('active','seeding'))))`).get(FIRST_LEGACY_ID, FIRST_LEGACY_ID + LEGACY_JOBS - 1) as { n: number }).n); }
+  try { return Number((db.prepare(`SELECT count(*) AS n FROM memory_revoke_jobs j WHERE j.revoke_id BETWEEN ? AND ? AND j.state='seeding'
+    AND EXISTS(SELECT 1 FROM memory_deny_pending p WHERE p.revoke_id=j.revoke_id AND p.thread_id='*')`).get(FIRST_LEGACY_ID, FIRST_LEGACY_ID + LEGACY_JOBS - 1) as { n: number }).n); }
   finally { db.close(); }
 };
-/** What 1.0.2 left for 122 receipt flips (as memory-revoke-storm-api.test.ts leaves them): audience-only jobs no walk can finish. */
+/** 122 audience bulks of an upgrade seed still seeding (lineage-backfill.ts openBulkRevoke "upgrade-seed"): their `*` windows stand until activation. */
 const leaveLegacyJobs = async () => {
   const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"));
   db.exec("PRAGMA busy_timeout=10000");
-  const root = JSON.stringify({ kind: "receipt", bundleId: "legacy-receipt", cause: "receipt-revoked" });
-  const job = db.prepare("INSERT OR IGNORE INTO memory_revoke_jobs(revoke_id,kind,root,root_lsn,started_lsn,phase,cursor,state) VALUES(?,'receipt',?,1,1,'mark','','active')");
+  const root = JSON.stringify({ kind: "bulk", cause: "upgrade-seed" });
+  const job = db.prepare("INSERT OR IGNORE INTO memory_revoke_jobs(revoke_id,kind,root,root_lsn,started_lsn,phase,cursor,state) VALUES(?,'bulk',?,1,1,'flow','','seeding')");
   const audience = db.prepare("INSERT OR IGNORE INTO memory_revoke_audience(revoke_id) VALUES(?)");
   const pending = db.prepare("INSERT OR IGNORE INTO memory_deny_pending(thread_id,since_lsn,revoke_id) VALUES('*',1,?)");
-  const frontier = db.prepare("INSERT OR IGNORE INTO memory_revoke_frontier(revoke_id,seq,node) VALUES(?,1,'{unreadable')");
   db.exec("BEGIN");
-  for (let n = 0; n < LEGACY_JOBS; n++) { const id = FIRST_LEGACY_ID + n; job.run(id, root); audience.run(id); pending.run(id); frontier.run(id); }
+  for (let n = 0; n < LEGACY_JOBS; n++) { const id = FIRST_LEGACY_ID + n; job.run(id, root); audience.run(id); pending.run(id); }
   db.exec("COMMIT");
   db.close();
   await fixture.restart();
@@ -128,13 +129,17 @@ const refuseAndWait = async (instance: string, hold: ReturnType<typeof holds>, b
   await api("POST", `/api/bots/${botId}/messages`, { threadId, text: "an earlier question" });
   await passUntilReply(hold, botId, threadId, 1);
   await expect.poll(async () => await taskBusy(botId, threadId), { timeout: 15000 }).toBe(false);
-  await api("POST", `/api/bots/${botId}/messages`, { threadId, text: "the question refused at its send", sendId });
+  // The owner's own send is judged when built (db432d6b74); a non-owner send is still judged by the disclosure check
+  // (memory/disclosures.ts assertMemoryDisclosureCurrent), which both the send fence and the dispatch writer run.
+  await api("POST", `/api/bots/${botId}/messages`, { threadId, text: "the question refused at its send", sendId }, false);
   await hold.pass(botId, threadId, `Revoke before the ${instance} submission`);
   // the revoked send was refused before the engine took it; its rebuild is held at the test's rebuild gate, or else is the one send now
   // waiting at the engine's hold point. Either way it re-prepared once and cites nothing revoked.
   const gate = join(fixture.info.dataDir, `rebuild-wait-${threadId}`);
+  const rebuilding = () => existsSync(gate) ? existsSync(gate + ".waiting") : !hold.idle();
+  await expect.poll(async () => rebuilding() || await replies(threadId) > 1, { timeout: 30000 }).toBe(true);
+  expect(await replies(threadId)).toBe(1);
   if (existsSync(gate)) {
-    await expect.poll(() => existsSync(gate + ".waiting"), { timeout: 30000 }).toBe(true);
     expect(hold.idle()).toBe(true);
   } else await hold.rebuilt(threadId);
   expect(count(log(), `context revoked during dispatch on thread ${threadId} after`)).toBe(0);
@@ -212,6 +217,7 @@ describe.skipIf(process.platform === "win32")("DELETION-DRAIN-V2: a refused dire
       fs.writeFileSync(file,JSON.stringify(cfg));
     ` });
     await login();
+    await api("POST", "/api/memory/action", { action: "configure", mode: "active" });
     await ensureLegacyJobs();
   }, 120000);
   afterAll(async () => {
@@ -336,20 +342,23 @@ describe.skipIf(process.platform === "win32")("DELETION-DRAIN-V2: a refused dire
   it("writes exactly one Stop line for a cancelled routine's held rebuild", async () => {
     const hold = holds("rbroutine");
     const bot = await newBot("Routine rebuild Stop", "rbroutine");
-    const { routine } = await api("POST", "/api/routines", {
-      botId: bot.id, name: "Routine rebuild", prompt: "Run the routine", schedule: { type: "once", at: Date.now() + 3_600_000 },
+    const { credential } = await api("POST", "/api/webhooks", {
+      botId: bot.id, name: "Routine rebuild", prompt: "Run the routine", runOn: "ember",
     });
-    const { run } = await api("POST", `/api/routines/${routine.id}/run`);
-    const runThread = async () => (await api("GET", "/api/routines")).runs.find((candidate: any) => candidate.id === run.id)?.threadId;
+    const delivered = await fetch(credential.url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ event: "fixture" }) });
+    expect(delivered.status).toBe(202);
+    const { runId } = await delivered.json() as { runId: string };
+    const runThread = async () => (await api("GET", "/api/routines")).runs.find((candidate: any) => candidate.id === runId)?.threadId;
     await expect.poll(runThread, { timeout: 30_000 }).toEqual(expect.any(String));
     const threadId = await runThread();
     const gate = join(fixture.info.dataDir, `rebuild-wait-${threadId}`);
     writeFileSync(gate, "");
     try {
       await hold.pass(bot.id, threadId, "Revoke before routine submission");
-      await expect.poll(() => existsSync(gate + ".waiting"), { timeout: 30_000 }).toBe(true);
+      await expect.poll(async () => existsSync(gate + ".waiting") || await replies(threadId) > 0, { timeout: 30_000 }).toBe(true);
+      expect(await replies(threadId)).toBe(0);
       await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId });
-      expect((await api("GET", "/api/routines")).runs.find((candidate: any) => candidate.id === run.id)?.status).toBe("cancelled");
+      expect((await api("GET", "/api/routines")).runs.find((candidate: any) => candidate.id === runId)?.status).toBe("cancelled");
       expect((await messages(threadId)).filter(line => line.tool?.name === "Stopped by you")).toHaveLength(1);
       expect(errorLines(await messages(threadId))).toEqual([]);
     } finally {

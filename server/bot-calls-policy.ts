@@ -88,8 +88,8 @@ export function evaluate(db: DatabaseSync, intent: CallIntent, entry: DecideEntr
   // 3. live: a ring holds the slot, or any session is live (the sweep runs first, 5.7)
   if (callIsLive(db, now)) return text([...steps, { check: "live", result: "on_call" }]);
   const noLimits=world.noLimits?.(intent)??serviceThreadNoLimits(intent.threadId,intent.botId);
-  // 4. cooldown (other intents of this rule)
-  if (!noLimits && (count(db, "SELECT COUNT(*) AS n FROM (SELECT 1 FROM bot_calls WHERE rule_id=? AND id<>? AND rang_at > ? LIMIT 1)", intent.ruleId, intent.id, now - CALL_COOLDOWN.rangMs) > 0
+  // 4. cooldown (other intents of this rule); it holds at No limits too (Sean 12-09 audit H25: "keep the cooldown")
+  if ((count(db, "SELECT COUNT(*) AS n FROM (SELECT 1 FROM bot_calls WHERE rule_id=? AND id<>? AND rang_at > ? LIMIT 1)", intent.ruleId, intent.id, now - CALL_COOLDOWN.rangMs) > 0
     || count(db, `SELECT COUNT(*) AS n FROM (SELECT 1 FROM bot_calls WHERE rule_id=? AND id<>? AND created_at > ? AND outcome IN ('declined','text_instead') AND ended_at > ? LIMIT 1)`,
       intent.ruleId, intent.id, now - CALL_COOLDOWN.declinedMs - 2 * HOUR, now - CALL_COOLDOWN.declinedMs) > 0))
     return text([...steps, { check: "cooldown", result: "cooling" }]);

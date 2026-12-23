@@ -16,6 +16,7 @@
 // the same pattern). Another connection's commits are covered by
 // `data_version`. If any trigger cannot be installed the stamp falls back to
 // "every write", which is slower and never wrong.
+import { copyOrWithheldChanged } from "../message-copy-fields.ts";
 import { withoutDroppedTableTriggers } from "./read-time-retired.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { ancestryUnrepaired, connectionId, database, isDatabaseBusy } from "../database.ts";
@@ -108,11 +109,11 @@ const TRIGGERS: string[] = [
   ...writes("memory_root_sets", ["DELETE"]),
   ...writes("memory_lineage_meta", ["UPDATE", "DELETE"]),
   trigger("meta_u", "UPDATE", "memory_meta", "OLD.policy_revision IS NOT NEW.policy_revision OR OLD.deletion_epoch IS NOT NEW.deletion_epoch OR OLD.mode IS NOT NEW.mode"),
-  trigger("messages_u", "UPDATE", "messages", "OLD.json IS NOT NEW.json AND (instr(OLD.json,'copyOf')>0 OR instr(NEW.json,'copyOf')>0)"),
+  trigger("messages_u", "UPDATE", "messages", copyOrWithheldChanged("OLD.json", "NEW.json")),
   trigger("messages_d", "DELETE", "messages", undefined, `${SOFT_BUMP}; ${softLog("'thread:'||OLD.thread_id")}`),
   // INSERT OR REPLACE (writeMessage) deletes and re-inserts without firing the UPDATE or DELETE triggers (recursive triggers are off):
   // the row being replaced is looked at before it goes, with the condition of messages_u.
-  `CREATE TEMP TRIGGER IF NOT EXISTS authority_messages_r BEFORE INSERT ON main.messages WHEN EXISTS (SELECT 1 FROM main.messages o WHERE o.thread_id=NEW.thread_id AND o.id=NEW.id AND o.json IS NOT NEW.json AND (instr(o.json,'copyOf')>0 OR instr(NEW.json,'copyOf')>0)) BEGIN ${BUMP}; END;`,
+  `CREATE TEMP TRIGGER IF NOT EXISTS authority_messages_r BEFORE INSERT ON main.messages WHEN EXISTS (SELECT 1 FROM main.messages o WHERE o.thread_id=NEW.thread_id AND o.id=NEW.id AND ${copyOrWithheldChanged("o.json", "NEW.json")}) BEGIN ${BUMP}; END;`,
 ];
 
 /** A second counter for one question the turn asks every time and the index cannot answer: which records does the owner pin. It moves when a

@@ -112,15 +112,17 @@ describe("who gets which headers", () => {
   });
 
   it("settings come from the environment and from the override", () => {
-    expect(fluxMemorySettings({})).toEqual({ ...BASE, external: true });
+    expect(fluxMemorySettings({})).toEqual({ ...BASE, external: false });
     expect(fluxMemorySettings({ MURAGE_FLUX_MEMORY: "off" }).killSwitch).toBe(true);
     expect(fluxMemorySettings({ MURAGE_FLUX_MEMORY_INJECT: "false" }).inject).toBe("off");
     expect(fluxMemorySettings({ MURAGE_FLUX_MEMORY_OWNER: "0" }).ownerMemory).toBe("off");
     expect(fluxMemorySettings({ MURAGE_FLUX_MEMORY_SPACES: "1" }).spaces).toBe(true);
     setFluxMemorySettings({ killSwitch: true });
     expect(fluxMemorySettings({}).killSwitch).toBe(true);
-    // "Use Flux memory" (lane 2.2): the saved switch, and the override above it
+    // "Use Flux memory" (lane 2.2): off until saved on (H06, Sean 12-01), the saved switch, and the override above it
     try {
+      setFluxExternalMemory(true);
+      expect(fluxMemorySettings({}).external).toBe(true);
       setFluxExternalMemory(false);
       expect(fluxMemorySettings({}).external).toBe(false);
       setFluxMemorySettings({ external: true });
@@ -130,15 +132,15 @@ describe("who gets which headers", () => {
 
   it("saved config sets the switches, env overrides config, the test override beats both, defaults unchanged", () => {
     try {
-      expect(fluxMemorySettings({})).toEqual({ ...BASE, external: true });
+      expect(fluxMemorySettings({})).toEqual({ ...BASE, external: false });
       setFluxMemoryConfig({ enabled: false, inject: false, owner: false, spaces: true });
-      expect(fluxMemorySettings({})).toEqual({ killSwitch: true, inject: "off", ownerMemory: "off", spaces: true, external: true });
+      expect(fluxMemorySettings({})).toEqual({ killSwitch: true, inject: "off", ownerMemory: "off", spaces: true, external: false });
       // env wins over config, key by key
       expect(fluxMemorySettings({ MURAGE_FLUX_MEMORY: "on", MURAGE_FLUX_MEMORY_SPACES: "0" })).toMatchObject({ killSwitch: false, spaces: false, inject: "off" });
       // an unrecognised env value falls back to config, not to a surprise
       expect(fluxMemorySettings({ MURAGE_FLUX_MEMORY_INJECT: "maybe" }).inject).toBe("off");
       setFluxMemoryConfig({ spaces: false });
-      expect(fluxMemorySettings({})).toEqual({ ...BASE, external: true });
+      expect(fluxMemorySettings({})).toEqual({ ...BASE, external: false });
       setFluxMemoryConfig({ inject: true });
       setFluxMemorySettings({ inject: "off" });
       expect(fluxMemorySettings({}).inject).toBe("off");

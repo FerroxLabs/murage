@@ -4,7 +4,7 @@
 // lease's retry flag (index.ts admitLedgerLease); the ledger lease lifecycle (ledger-refusal.ts) and the submission boundary
 // (turn-dispatch-guard.ts sealFencedUnwritten) are unchanged and owned by their modules.
 // The live shape (owner chat on a Fuigo-style engine): session/new answered, the first session/prompt held on MCP readiness,
-// a roster change revokes every receipt, the ledger lease refuses the turn (site lease.ledger, generation null) and the
+// a memory settings change revokes every receipt, the ledger lease refuses the turn (site lease.ledger, generation null) and the
 // owner saw "<engine> could not start this reply" with the engine stopped and no prompt ever written.
 // Real server, real dispatch, real fake ACP process; the only fixture hook holds the engine's readiness announcement.
 import { spawn, type ChildProcess } from "node:child_process";
@@ -55,11 +55,11 @@ describe("A-1 an accepted, unwritten direct owner turn refused by the ledger lea
     home = makeTestHome("murage-lease-unwritten-");
     expect(() => assertSafeToWipe(home)).not.toThrow();
     mkdirSync(join(home, ".murage"), { recursive: true });
-    const engine = (name: string) => ({ driver: "grokAgent", config: { cli: FAKE_CLI, fullAuto: false }, environment: {
+    const engine = { driver: "grokAgent", config: { cli: FAKE_CLI, fullAuto: false }, environment: {
+      FAKE_ACP_MCP_CONNECT: "1", FAKE_ACP_MCP_READY_AFTER_LIST: "1",
       FAKE_ACP_MCP_READY: "1", FAKE_ACP_MCP_READY_METHOD: "_x.ai/mcp_initialized", FAKE_ACP_TOOL_KIND: "think",
-      FAKE_ACP_MCP_READY_GATE_FILE: join(home, `${name}-ready`), FAKE_ACP_PROMPT_DUMP: join(home, `${name}.prompt`) } });
-    writeFileSync(join(home, ".murage", "config.json"), JSON.stringify({ instances: { held: engine("held"), other: engine("other") } }));
-    writeFileSync(join(home, "other-ready"), "");
+      FAKE_ACP_MCP_TOOLS_LIST_GATE_FILE: join(home, "held-ready"), FAKE_ACP_PROMPT_DUMP: join(home, "held.prompt") } };
+    writeFileSync(join(home, ".murage", "config.json"), JSON.stringify({ instances: { held: engine } }));
     child = spawn(process.execPath, ["--import", new URL("./testing/recall-ready-preload.mjs", import.meta.url).href, "--import", IDLE_LOAD_PRELOAD,
       "--import", "data:text/javascript," + encodeURIComponent("globalThis[Symbol.for('murage.hostPower.testUnwrapped')]=true;"), join(SERVER_DIR, "index.ts")], {
       windowsHide: true, cwd: join(SERVER_DIR, ".."),
@@ -80,8 +80,9 @@ describe("A-1 an accepted, unwritten direct owner turn refused by the ledger lea
   }, 45_000);
   afterAll(async () => { await stopFixtureServer(child); await removeTempDir(home); });
 
-  it("A-1 roster revoke after session/new and before session/prompt: one rebuilt prompt, a reply, no refusal row", async () => {
-    const bot = await makeBot("Held reply", "held"), bystander = await makeBot("Roster bystander", "other");
+  it("A-1 memory revoke after session/new and before session/prompt: one rebuilt prompt, a reply, no refusal row", async () => {
+    const bot = await makeBot("Held reply", "held");
+    expect((await api("GET", "/api/memory/status")).body.mode).toBe("active");
     const gate = join(home, "held-ready");
     // the bot's seeded intro rows are not this turn's reply
     const seeded = new Set((await threadMessages(bot.threadId)).map(m => m.id));
@@ -92,10 +93,10 @@ describe("A-1 an accepted, unwritten direct owner turn refused by the ledger lea
     expect(await poll(async () => existsSync(`${gate}.waiting`) || null), stderr.slice(-2000)).toBe(true);
     expect(promptDump("held")).toBe("");
     const before = stderr.length;
-    // an audience change of another bot: the roster revokes every receipt on the machine (the live global revoke)
-    expect((await api("PATCH", `/api/bots/${bystander.id}`, { section: "Moved while the reply waited" })).status).toBe(200);
-    expect(await poll(async () => /ledger refusal|lease\.ledger|context revoked/.test(stderr.slice(before)) || null, 15_000), stderr.slice(before).slice(-3000)).toBe(true);
+    // MAIN :32681 keeps the owner's direct turn on a section move. Turning memory off withdraws the prepared context.
+    expect((await api("POST", "/api/memory/action", { action: "configure", mode: "off" })).status).toBe(200);
     writeFileSync(gate, "");
+    expect(await poll(async () => /ledger refusal|lease\.ledger|context revoked/.test(stderr.slice(before)) || null, 15_000), stderr.slice(before).slice(-3000)).toBe(true);
     expect(await poll(async () => replies(await fresh()).length > 0 || null, 60_000),
       `no reply; rows: ${JSON.stringify((await fresh()).map(m => [m.role, m.kind, m.text ?? m.tool?.name]))}\n${stderr.slice(before).slice(-4000)}`).toBe(true);
     const rows = await fresh();

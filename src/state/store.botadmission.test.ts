@@ -601,11 +601,18 @@ describe("P13 (client half): the DELETE effect's classes", () => {
       return { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value); }, removeItem: (key: string) => { values.delete(key); }, clear: () => values.clear(), key: (i: number) => [...values.keys()][i] ?? null, get length() { return values.size; } };
     }
     const DRAFTS = JSON.stringify({ "bot:x:x-A": "unsent words", "bot:y:y-A": "another bot" });
-    const drafts = () => JSON.parse(localStorage.getItem("murage-drafts") ?? "{}") as Record<string, string>;
+    const drafts = () => {
+      expect(localStorage.getItem("murage-drafts")).toBe(DRAFTS);
+      return Object.fromEntries(Object.keys(JSON.parse(DRAFTS)).flatMap(id => {
+        const raw = localStorage.getItem("murage-dr2:owner:" + id);
+        return raw ? [[id, JSON.parse(raw).text]] : [];
+      }));
+    };
 
     it("a refused (409) archived Delete keeps the bot's unsent drafts", async () => {
       vi.stubGlobal("localStorage", memoryStorage());
       localStorage.setItem("murage-drafts", DRAFTS);
+      for (const [id, text] of Object.entries(JSON.parse(DRAFTS))) localStorage.setItem("murage-dr2:owner:" + id, JSON.stringify({ v: 3, n: 0, text, att: [], mode: "chat" }));
       const { settled } = await deleteWith(json(409, { error: "This bot is no longer archived." }));
       expect(settled).toEqual({ outcome: "refused", error: "This bot is no longer archived." });
       expect(drafts()).toEqual({ "bot:x:x-A": "unsent words", "bot:y:y-A": "another bot" });
@@ -614,6 +621,7 @@ describe("P13 (client half): the DELETE effect's classes", () => {
     it("a given-up archived Delete keeps them too", async () => {
       vi.stubGlobal("localStorage", memoryStorage());
       localStorage.setItem("murage-drafts", DRAFTS);
+      for (const [id, text] of Object.entries(JSON.parse(DRAFTS))) localStorage.setItem("murage-dr2:owner:" + id, JSON.stringify({ v: 3, n: 0, text, att: [], mode: "chat" }));
       const { settled } = await deleteWith(() => Promise.resolve(new Response("<html>bad gateway</html>", { status: 502 })));
       expect(settled).toMatchObject({ outcome: "gaveUp" });
       expect(drafts()["bot:x:x-A"]).toBe("unsent words");
@@ -622,6 +630,7 @@ describe("P13 (client half): the DELETE effect's classes", () => {
     it("a confirmed archived Delete (alreadyDeleted included) removes only that bot's drafts", async () => {
       vi.stubGlobal("localStorage", memoryStorage());
       localStorage.setItem("murage-drafts", DRAFTS);
+      for (const [id, text] of Object.entries(JSON.parse(DRAFTS))) localStorage.setItem("murage-dr2:owner:" + id, JSON.stringify({ v: 3, n: 0, text, att: [], mode: "chat" }));
       const { settled } = await deleteWith(json(200, { ok: true, alreadyDeleted: true, tasksSeq: 5, tasksEpoch: E1 }));
       expect(settled).toEqual({ outcome: "deleted" });
       expect(drafts()).toEqual({ "bot:y:y-A": "another bot" });

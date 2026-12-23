@@ -1,0 +1,111 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "q1026-p09copyrev",
+    "account": "claude opus 5.5, fresh read-only copy seat for q1026-p09copyrev: the 16 P09 step-up labels (projectDuplicate, projectExport) in eight languages and hi memoryReview.statePast; wrote and proposed none of them"
+  },
+  "author": "q1026-red10",
+  "date": "2026-12-19",
+  "base": "9fae78c1abca27bb63d0fbc9e25eb2fc3a652b97",
+  "scope": "SEAN-YES :37127 project duplicate and export native confirmations in eight languages",
+  "strings": {
+    "stepup/en:label.projectDuplicate": {
+      "text": "Duplicate a project as a template",
+      "en": "Duplicate a project as a template",
+      "verdict": "pass",
+      "note": "Sean-approved English (12-19); verb phrase like the other step-up labels; matches the menu term Duplicate as template."
+    },
+    "stepup/en:label.projectExport": {
+      "text": "Export a project's chats and memory to a folder",
+      "en": "Export a project's chats and memory to a folder",
+      "verdict": "pass",
+      "note": "Sean-approved English (12-19); names both chats and memory and the folder target."
+    },
+    "stepup/de:label.projectDuplicate": {
+      "text": "Ein Projekt als Vorlage duplizieren",
+      "en": "Duplicate a project as a template",
+      "verdict": "pass",
+      "note": "Same meaning; Vorlage and duplizieren as on the project page (Als Vorlage duplizieren); infinitive like Die Einstellungen eines Projekts ändern."
+    },
+    "stepup/de:label.projectExport": {
+      "text": "Chats und Erinnerungen eines Projekts in einen Ordner exportieren",
+      "en": "Export a project's chats and memory to a folder",
+      "verdict": "pass",
+      "note": "Same meaning, names both and the folder (Ordner as in projectWorkRoots); Chats und Erinnerungen is the pair this pack already uses (prepare.voiceFinishingDetail). Style note: label.memory and the page hint say Gedächtnis; both read correctly here."
+    },
+    "stepup/es:label.projectDuplicate": {
+      "text": "Duplicar un proyecto como plantilla",
+      "en": "Duplicate a project as a template",
+      "verdict": "pass",
+      "note": "Same meaning; plantilla and duplicar as on the page (Duplicar como plantilla); infinitive like Cambiar los ajustes de un proyecto."
+    },
+    "stepup/es:label.projectExport": {
+      "text": "Exportar los chats y la memoria de un proyecto a una carpeta",
+      "en": "Export a project's chats and memory to a folder",
+      "verdict": "pass",
+      "note": "Same meaning, names both; chats, la memoria (label.memory) and carpeta as the pack uses them; correct articles."
+    },
+    "stepup/fr:label.projectDuplicate": {
+      "text": "Dupliquer un projet comme modèle",
+      "en": "Duplicate a project as a template",
+      "verdict": "pass",
+      "note": "Same meaning; modèle and dupliquer as on the page (Dupliquer comme modèle); infinitive like Modifier les réglages d'un projet."
+    },
+    "stepup/fr:label.projectExport": {
+      "text": "Exporter les conversations et la mémoire d'un projet dans un dossier",
+      "en": "Export a project's chats and memory to a folder",
+      "verdict": "pass",
+      "note": "Same meaning, names both; conversations (taskPermissionsRefresh), la mémoire (label.memory), dossier as the pack uses them; d'un projet elided correctly."
+    },
+    "stepup/hi:label.projectDuplicate": {
+      "text": "प्रोजेक्ट को टेम्पलेट के रूप में कॉपी करना",
+      "en": "Duplicate a project as a template",
+      "verdict": "pass",
+      "note": "Same meaning; टेम्पलेट के रूप में कॉपी as on the page (टेम्पलेट के रूप में कॉपी करें); infinitive करना like प्रोजेक्ट की सेटिंग बदलना."
+    },
+    "stepup/hi:label.projectExport": {
+      "text": "प्रोजेक्ट की चैट और मेमोरी को एक फ़ोल्डर में एक्सपोर्ट करना",
+      "en": "Export a project's chats and memory to a folder",
+      "verdict": "pass",
+      "note": "Same meaning, names both; चैट, मेमोरी (label.memory), फ़ोल्डर and एक्सपोर्ट करना as the pack uses them; की agrees with feminine चैट/मेमोरी."
+    },
+    "stepup/ja:label.projectDuplicate": {
+      "text": "プロジェクトをテンプレートとして複製する",
+      "en": "Duplicate a project as a template",
+      "verdict": "pass",
+      "note": "Same meaning; テンプレートとして複製 as on the page; dictionary form する like プロジェクトの設定を変更する."
+    },
+    "stepup/ja:label.projectExport": {
+      "text": "プロジェクトのチャットとメモリをフォルダーにエクスポートする",
+      "en": "Export a project's chats and memory to a folder",
+      "verdict": "pass",
+      "note": "Same meaning, names both; チャットとメモリ is this pack's pair (prepare.voiceFinishingDetail), フォルダー as in the other step-up labels."
+    },
+    "stepup/pt-br:label.projectDuplicate": {
+      "text": "Duplicar um projeto como modelo",
+      "en": "Duplicate a project as a template",
+      "verdict": "pass",
+      "note": "Same meaning; modelo and duplicar as on the page (Duplicar como modelo); infinitive like Alterar as configurações de um projeto."
+    },
+    "stepup/pt-br:label.projectExport": {
+      "text": "Exportar as conversas e a memória de um projeto para uma pasta",
+      "en": "Export a project's chats and memory to a folder",
+      "verdict": "pass",
+      "note": "Same meaning, names both; conversas (pack chat term), a memória (label.memory), pasta; correct articles and para uma pasta."
+    },
+    "stepup/zh:label.projectDuplicate": {
+      "text": "将项目复制为模板",
+      "en": "Duplicate a project as a template",
+      "verdict": "pass",
+      "note": "Same meaning; 复制为模板 as on the page; 将...复制为 is natural and matches the pack's verb-first labels."
+    },
+    "stepup/zh:label.projectExport": {
+      "text": "将项目的聊天和记忆导出到文件夹",
+      "en": "Export a project's chats and memory to a folder",
+      "verdict": "pass",
+      "note": "Same meaning, names both; 聊天和记忆 is this pack's pair (prepare.voiceFinishingDetail), 文件夹 as in the pack; 导出到 is natural."
+    }
+  },
+  "files": {}
+}

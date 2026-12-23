@@ -50,7 +50,8 @@ it("image and publish cards both wait through the one service waiting function a
   const at = index.indexOf("function attentionWait(");
   expect(at).toBeGreaterThan(0);
   const flag = index.slice(at, index.indexOf("\n}", at));
-  expect(flag).toMatch(/setWaitingOnHuman\(threadId, waiting, requestId, generation\)/);
+  // q1026-browserbatch: an open request holds the timers only; the browser leg follows the owner being asked (asked: attentionAsked).
+  expect(flag).toMatch(/setWaitingOnHuman\(threadId, waiting, requestId, generation, !waiting\)/);
   expect(flag).toMatch(/noteHumanWait\(threadId, requestId, waiting, generation\)/);
-  expect(index).toContain("wait: attentionWait,");
+  expect(index).toContain("wait: attentionWait,\n  asked: attentionAsked,");
 });

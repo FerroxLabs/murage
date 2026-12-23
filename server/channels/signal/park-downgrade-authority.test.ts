@@ -20,9 +20,25 @@ vi.mock('node:fs', async importOriginal => {
  }) as typeof real.readFileSync };
 });
 
+// A51 real-append fixture: the next journal write stops after `tear.bytes` bytes with ENOSPC, the way a full disk tears an append.
+const tear = vi.hoisted(() => ({ bytes: -1 }));
+vi.mock('../../counted-fs.ts', async importOriginal => {
+ const real = await importOriginal<typeof import('../../counted-fs.ts')>();
+ const { writeJournalPrefix } = await import('../../testing/journal-write-fixture.ts');
+ return { ...real, writeSync: ((...args: unknown[]) => {
+  if (tear.bytes < 0) return (real.writeSync as (...values: unknown[]) => number)(...args);
+  const limit = tear.bytes; tear.bytes = -1;
+  writeJournalPrefix(real.writeSync, args, limit);
+  throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+ }) as typeof real.writeSync };
+});
+// The setup file has already loaded the journal with the real writer; a fresh instance picks up the mock (as routine-journal-crash.test.ts does).
+vi.resetModules();
+const { RoutineRunsJournal } = await import('../../routine-runs-journal.ts');
+
 const roots: string[] = [];
 const fence = { lease: () => 'fixture-lease', discover: () => true, host: () => 'fixture', boot: () => 'boot', uptime: () => 1 };
-afterEach(() => { readFault.file = ''; readFault.secondReads = 0; vi.restoreAllMocks(); roots.splice(0).forEach(root => removeTempDirSync(root)); });
+afterEach(() => { tear.bytes = -1; readFault.file = ''; readFault.secondReads = 0; vi.restoreAllMocks(); roots.splice(0).forEach(root => removeTempDirSync(root)); });
 function put(file: string, value: unknown) {
  parkFixtureMkdir(dirname(file), { recursive: true, mode: 0o700 });
  parkFixtureWrite(file, typeof value === 'string' ? value : JSON.stringify(value), { mode: 0o600 });
@@ -68,8 +84,28 @@ test('R3 RED journal beyond spread and run-count limits refuses instead of silen
  for (let i = 0; i < 200_001; i++) lines.push(JSON.stringify(run('cancelled', `run-${i}`)));
  refused(fixture(lines.join('\n') + '\n'), 'bound');
 }, process.platform === 'win32' ? Math.max(30_000, 150_000) : 30_000);
-test('R3 RED corrupt journal line refuses and preserves credentials', () => {
- refused(fixture(JSON.stringify(run()) + '\n{torn\n'), 'unsafe');
+// q1026-smallux A51 (SIGPARK D-1, DESIGN-1019-SIGPARK-BUILD-r2.md:73,80): a non-JSON (torn) line carries no authority. Parsing goes on with
+// the next line, exactly as the runtime reader does, so an unrelated torn line no longer blocks the park; a valid-JSON line of unknown shape still refuses.
+function parks(f: ReturnType<typeof fixture>) {
+ let parked: unknown, caught: unknown;
+ try { parked = preserveSignalForDowngrade(f.root, { ...parkProtocolOptions, fence }); } catch (error) { caught = error; }
+ expect(caught, 'an unrelated torn line must not block the park').toBeUndefined();
+ expect(parked).toHaveProperty('signalKept');
+ expect(fs.existsSync(f.p.signal)).toBe(false); expect(fs.existsSync(f.p.channel)).toBe(false);
+ expect(fs.readFileSync(join(f.p.bundles, `${f.freshId}.g1/signal/auth/key`), 'utf8')).toBe('FAKE-LIVE-CREDENTIAL');
+}
+const torn = JSON.stringify(run('cancelled', 'torn-run')).slice(0, 37);
+test('A51 W1 torn line between completed runs parks', () => {
+ parks(fixture([JSON.stringify(run()), torn, JSON.stringify(run('cancelled', 'later-run'))].join('\n') + '\n'));
+});
+test('A51 W2 a queued Signal run after the torn line still refuses', () => {
+ refused(fixture([JSON.stringify(run()), torn, JSON.stringify(run('queued', 'later-run'))].join('\n') + '\n'), 'conflict');
+});
+for (const line of ['{"$c":"x"}', '{"foo":1}']) test(`A51 W3 valid JSON of unknown shape ${line} still refuses`, () => {
+ refused(fixture(JSON.stringify(run()) + '\n' + line + '\n'), 'unsafe');
+});
+test('A51 W4 torn final fragment with no trailing newline parks', () => {
+ parks(fixture(JSON.stringify(run()) + '\n' + torn));
 });
 for (const operation of ['read', 'list'] as const) test(`R3 journal ${operation} failure refuses without credential movement`, () => {
  const f = fixture(JSON.stringify(run()) + '\n'), original = ParkFs.prototype[operation];
@@ -100,4 +136,27 @@ test('R3 RUN journal above call-stack spread limit but within count limit parks 
 test('R3 existing lenient reader continues to skip corrupt lines for other callers', () => {
  const f = fixture(JSON.stringify(run()) + '\n{torn\n');
  expect(readRoutineRuns(f.root)).toEqual([run()]);
+});
+// A51 SIGPARK item 3 (DESIGN-1019-SIGPARK-BUILD-r2.md:78-83): the torn journal is written by the runtime append path itself.
+// One append tears after 37 bytes; the next append starts a fresh line, leaving the fragment between two complete lines.
+function tornByAppend(later?: ReturnType<typeof run>) {
+ const f = fixture(''), journal = new RoutineRunsJournal(f.root);
+ journal.append({ runs: [run()], routines: [], removed: [] });
+ tear.bytes = 37;
+ expect(() => journal.append({ runs: [run('cancelled', 'torn-run')], routines: [], removed: [] })).toThrow();
+ if (later) journal.append({ runs: [later], routines: [], removed: [] });
+ const lines = fs.readFileSync(f.file, 'utf8').split('\n');
+ expect(lines[0]).toBe(JSON.stringify(run()));
+ expect(lines[1], 'the fixture carries the torn fragment the runtime wrote').toBe(JSON.stringify(run('cancelled', 'torn-run')).slice(0, 37));
+ if (later) expect(lines.slice(2)).toEqual([JSON.stringify(later), '']); else expect(lines).toHaveLength(2);
+ return f;
+}
+test('A51 W1R a torn append followed by a completed run parks', () => {
+ parks(tornByAppend(run('cancelled', 'later-run')));
+});
+test('A51 W2R a torn append followed by a queued Signal run still refuses', () => {
+ refused(tornByAppend(run('queued', 'later-run')), 'conflict');
+});
+test('A51 W4R a torn final append with no later append parks', () => {
+ parks(tornByAppend());
 });

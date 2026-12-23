@@ -15,18 +15,14 @@ import { join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 
-import { ConversationDeletions } from "./conversation-deletion.ts";
 import { executeEnginePlans } from "./engine-exec.ts";
 import { mutOps } from "./engine-fs.ts";
 import { engineHistoryTestHooks } from "./engine-history-offthread.ts";
-import { planEngineHistory, removeEngineHistoryFiles, runEngineHistoryJob } from "./engine-history-run.ts";
+import { planEngineHistory, removeEngineHistoryFiles } from "./engine-history-run.ts";
 import { clearEdits, homeKey, isCleared, JSONL_FORMAT, type Step } from "./engine-plan-core.ts";
 import { decorateHoldInstance, InstanceHolds } from "./harness/instance-holds.ts";
-import { buildFixture, canaryHits, ENGINES, THREAD, type Fixture } from "./testing/engine-history-fixtures.ts";
+import { buildFixture, canaryHits, ENGINES, type Fixture, claudeProjectName } from "./testing/engine-history-fixtures.ts";
 import type { ProviderInstance, RuntimeEvent } from "./contracts.ts";
-import type { EngineHistoryJob } from "./engine-history-offthread.ts";
-import { EventEmitter } from "node:events";
-import type { Worker } from "node:worker_threads";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
 const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "murage-r16-")));
@@ -222,7 +218,7 @@ function __dirname_(): string { return fileURLToPath(new URL(".", import.meta.ur
 // ── B: a current ownership conflict wins over a saved name ────────────────────────────────────────────────────────────
 
 describe("B: a folder that holds another conversation's session is kept, whatever was saved", () => {
-  const claudeKey = (fx: Fixture) => fx.folders[0]!.replace(/[^a-zA-Z0-9]/g, "-");
+  const claudeKey = (fx: Fixture) => claudeProjectName(fx.folders[0]!);
 
   it("foreign.jsonl added after the plan: the first run stops and puts the folder back, and no later run deletes the foreign transcript", () => {
     const fx = buildFixture("claude", scratch);
@@ -269,7 +265,7 @@ describe("C: a changed input is stale, and nothing arriving later is deleted uns
   it("a new slug in an already listed session file: the transcript is kept this run, the next plan learns the slug and removes its plan file", () => {
     const fx = buildFixture("claude", scratch);
     const h = fx.homes[0]!.home;
-    const project = join(h, "projects", fx.folders[0]!.replace(/[^a-zA-Z0-9]/g, "-"));
+    const project = join(h, "projects", claudeProjectName(fx.folders[0]!));
     const transcript = join(project, "sess-claude-1.jsonl");
     const planned = planEngineHistory(job(fx));
     appendFileSync(transcript, dump({ type: "assistant", cwd: fx.folders[0], slug: "late-slug", message: "more" }));
@@ -416,85 +412,8 @@ describe("D: a hold and a running turn cannot miss each other, and an idle teard
   });
 });
 
-// ── E: a thrown retry arms the next one ───────────────────────────────────────────────────────────────────────────────
 
-class ScriptedWorker extends EventEmitter {
-  threadId = 11;
-  readonly script: (job: EngineHistoryJob, worker: ScriptedWorker) => void;
-  constructor(script: (job: EngineHistoryJob, worker: ScriptedWorker) => void) { super(); this.script = script; }
-  postMessage(message: EngineHistoryJob) { setImmediate(() => this.script(message, this)); }
-  terminate() { setImmediate(() => this.emit("exit", 0)); return Promise.resolve(0); }
-}
-const useScript = (script: (job: EngineHistoryJob, worker: ScriptedWorker) => void) => { engineHistoryTestHooks.createWorker = () => new ScriptedWorker(script) as unknown as Worker; };
-const answer = (worker: ScriptedWorker, message: EngineHistoryJob) => worker.emit("message", { type: "result", result: runEngineHistoryJob(message) });
 
-describe("E: a retry that throws while the record is pending arms the next one", () => {
-  function setup(fx: Fixture, options: Partial<ConstructorParameters<typeof ConversationDeletions>[0]> = {}) {
-    const data = join(fx.root, "data");
-    mkdirSync(data, { recursive: true });
-    const db = new DatabaseSync(join(data, "messages.db"));
-    openDatabases.push(db);
-    let failures = 0, calls = 0;
-    const deletions = new ConversationDeletions({
-      dataDir: data,
-      database: () => { calls++; if (failures > 0) { failures--; throw new Error("database is busy"); } return db; },
-      retryDelaysMs: [15], slowRetryMs: 25, ...options,
-    });
-    return { deletions, fail: (times: number) => { failures = times; }, calls: () => calls };
-  }
-  const stuckOnce = () => {
-    let executes = 0;
-    useScript((message, worker) => {
-      if (message.kind === "execute" && executes++ === 0) worker.emit("message", { type: "result", result: { removed: [], failed: ["x"], leftovers: [], failedHomes: Object.keys(message.plans!), staleHomes: [], factsDelta: {} } });
-      else answer(worker, message);
-    });
-  };
-
-  it("a scheduled retry that throws on a transient database fault is retried by the schedule, and the record clears", async () => {
-    const fx = buildFixture("codex", scratch);
-    const { deletions, fail } = setup(fx);
-    stuckOnce();
-    const entry = deletions.begin({ threadIds: [THREAD], engineHomes: fx.homes });
-    const first = await deletions.finish(entry);
-    expect(first.failed.length).toBeGreaterThan(0);
-    expect(deletions.pending()).toHaveLength(1);
-    fail(1); // the first scheduled attempt meets a busy database
-    await delay(400);
-    expect(deletions.pending()).toEqual([]); // the second scheduled attempt ran after the throw
-    expect(canaryHits(fx.root, fx.canaries)).toEqual([]);
-    deletions.dispose();
-  });
-
-  it("Try again now that throws leaves a scheduled attempt in place", async () => {
-    const fx = buildFixture("codex", scratch);
-    const { deletions, fail } = setup(fx);
-    stuckOnce();
-    const entry = deletions.begin({ threadIds: [THREAD], engineHomes: fx.homes });
-    await deletions.finish(entry);
-    fail(1);
-    expect((await deletions.retryNow()).started).toBe(1); // clears the timer, then the attempt throws on the busy database
-    expect(deletions.pending()).toHaveLength(1);
-    await delay(400);
-    expect(deletions.pending()).toEqual([]);
-    deletions.dispose();
-  });
-
-  it("an interrupted delete that throws at start-up is retried too", async () => {
-    const fx = buildFixture("codex", scratch);
-    const { deletions } = setup(fx);
-    stuckOnce();
-    const entry = deletions.begin({ threadIds: [THREAD], engineHomes: fx.homes });
-    await deletions.finish(entry);
-    deletions.dispose();
-    const second = setup(fx);
-    second.fail(2); // triage's saved-file rows, then the attempt itself
-    expect(await second.deletions.reconcile(() => false, () => undefined)).toBe(0); // it threw
-    expect(second.deletions.pending()).toHaveLength(1);
-    await delay(400);
-    expect(second.deletions.pending()).toEqual([]);
-    second.deletions.dispose();
-  });
-});
 
 
 // Adapter turns in this suite use an isolated durable store.

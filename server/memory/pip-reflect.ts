@@ -7,12 +7,13 @@
 //
 // State lives in `memory_scope_bindings` id `pip-reflect:<botId>`. Every mutation is a read-modify-write inside
 // one SQLite transaction, so a restart never sees half a transition.
+import { ownerLocaleText } from "../channels/reply-text.ts";
 import { registerBusyloopPayloadSite } from "../../shared/flux-route.ts";
+import { NOT_ON_PLAN_LINE } from "../../shared/flux-refusal-copy.ts";
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { connectionId, database, transaction } from "../database.ts";
 import { BgDeferred, isBgDeferred } from "../bg-admission.ts";
-import { ioBudget } from "../io-budget.ts";
 import { reconcilePipStances } from "./pip-stance.ts";
 import { sanitizeDisplayTextUnit } from "../transcript-page.ts";
 import { ensureScope } from "./policy.ts";
@@ -29,6 +30,8 @@ import { HELD_PLUGIN_COPY, LOGIN_ROUTE_COPY, MAX_OUTPUT_BYTES, emptyMissHistory,
 import type { ProviderTurnRoute } from "../provider-routing.ts";
 import type { ContinuityOptions } from "./pip-types.ts";
 import { maskFinancialIdentifiers } from "../../shared/financial-ids.ts";
+import { maskStoredAttachmentTags } from "./stored-attachment-mask.ts";
+import { memcoreOn } from "../memcore/door.ts";
 
 export { admissibleActionSources, admissibleOwnerSources } from "./pip-admission.ts";
 
@@ -63,6 +66,13 @@ function paidCallsOf(s: ReflectState, r: RunRecord, f: FamilyRecord): number {
   const probes = Object.values(s.support).filter(e => e.probe?.verdict.state === "validated" && e.probe.at >= r.createdAt).length;
   const derived = Math.max(0, f.attempt - 1) + probes;
   return Math.max(f.paidCalls ?? Math.max(1, f.attempt), derived);
+}
+/** A run cleared before any of its families made a paid call (probes included) gives back the daily run its admission counted: a start
+ *  that sent nothing costs no DAILY_RUN_CAP slot (MAIN :24548 (4)). The thread's lastRunAt stays, so MIN_RUN_INTERVAL_MS still spaces it.
+ *  (No new admission, and so no day reset, can happen while the run exists: the count is still the admitting day's.) */
+function releaseUnsentRun(s: ReflectState, r: RunRecord): void {
+  if (Object.values(r.families).some(f => paidCallsOf(s, r, f) > 0)) return;
+  s.dailyRuns.count = Math.max(0, s.dailyRuns.count - 1);
 }
 export type Family = typeof FAMILIES[number];
 export const reflectBindingId = (botId: string) => "pip-reflect:" + botId;
@@ -120,6 +130,10 @@ const FAILED_RUN_STATES: readonly string[] = ["refused:unstable", "refused:bad-o
 /** A given-up thread whose newest text turn is no newer than the run that gave it up is not a candidate. */
 const givenUp = (cursor: ThreadCursor | undefined, newestAt: number | undefined): boolean => cursor?.gaveUpAt !== undefined && (newestAt ?? 0) <= cursor.gaveUpAt;
 export interface SupportEntry { probe?: { at: number; verdict: Verdict }; status: "ok" | "unsupported" | "transient"; reason: string; at: number; retryAt?: number; failures?: number; history?: MissHistory;
+  planRefusedAt?: number;
+  /** H145 I1: the refused route (Flux connection, key revision, model; flux-model-access.ts fluxAccessScope). Only a success on this
+   *  route that started after planRefusedAt releases the hold, never the thread's current pick or another connection's answer. */
+  planScope?: string;
   /** 1.0.22 idle: rechecks that found the route still unsupported (the wait doubles from SUPPORT_RECHECK_MS to SUPPORT_RECHECK_MAX_MS), and
    *  the thread it was resolved for, so the next recheck resolves the route before any thread is read. */
   rechecks?: number; thread?: string;
@@ -208,7 +222,7 @@ function leaveReflectEdit(db: DatabaseSync, botId: string, fromText: string, toT
   for (const name of names) {
     // each cursor as a reader of the written text would parse it (a value the text cannot hold is not kept as the writer held it)
     const written = Object.hasOwn(state.threads, name) ? JSON.stringify(state.threads[name]) : undefined;
-    const cursor = written === undefined ? undefined : JSON.parse(written) as ThreadCursor | null;
+    const cursor = written === undefined ? undefined : registerBusyloopPayloadSite("read", JSON.parse(written)) as ThreadCursor | null;
     // a state holds what was written under a name: anything that is not a cursor object is compared whole
     if (cursor !== undefined && (cursor === null || typeof cursor !== "object")) return;
     cursors.set(name, cursor ?? undefined);
@@ -216,7 +230,7 @@ function leaveReflectEdit(db: DatabaseSync, botId: string, fromText: string, toT
   if (cursors.size > REFLECT_EDIT_MAX_CURSORS) return;
   // the rest of the state, likewise as its text reads (reflectStateOf)
   const { threads: _cursors, ...others } = state;
-  const { threads: _none, ...rest } = { ...fresh(), ...JSON.parse(JSON.stringify(others)) as Omit<ReflectState, "threads"> };
+  const { threads: _none, ...rest } = { ...fresh(), ...registerBusyloopPayloadSite("read", JSON.parse(JSON.stringify(others))) as Omit<ReflectState, "threads"> };
   if (!Array.isArray(rest.excludedThreads)) return;
   if (!edits) reflectEdits.set(db, edits = new Map());
   edits.set(botId, { from: earlier && earlier.to === from ? earlier.from : from, to, cursors, rest });
@@ -241,6 +255,17 @@ export function mutateReflect<T>(botId: string, fn: (state: ReflectState, db: Da
   for (const key of settled) owedRefunds.delete(key);
   return result;
 }
+/** 1.0.22 revokehealth item 6: turning reflection on (off -> on) starts it from now. Each of the bot's threads gets a cursor at `now`, so the
+ *  history from before the switch is never read into a reflection run (a backfill nobody was shown an estimate for); a turn after it is.
+ *  A cursor already past `now` is left alone. The bot PATCH route (index.ts) calls this before it commits the switch. */
+export function startReflectFromNow(botId: string, threadIds: readonly string[], now = Date.now()): void {
+  mutateReflect(botId, s => {
+    for (const threadId of threadIds) {
+      const t = s.threads[threadId] ?? { cursorMessageId: null, cursorAt: 0, lastRunAt: 0, surprise: 0, unreflected: [] };
+      if (t.cursorAt < now) s.threads[threadId] = { ...t, cursorMessageId: null, cursorAt: now };
+    }
+  });
+}
 const dayOf = continuityDay;
 const digest = (v: unknown) => createHash("sha256").update(JSON.stringify(v)).digest("hex");
 
@@ -251,7 +276,7 @@ export interface ReflectBot { id: string; name?: string; threadIds: readonly str
    *  route's doubled recheck gates: a changed choice waits SUPPORT_RECHECK_MS, never the doubled wait */
   routeStamp?: () => string }
 export interface ResolvedRoute {
-  fingerprint: string; engine: string; kind: "cli" | "http"; model: string; providerRoute?: ProviderTurnRoute;
+  fingerprint: string; engine: string; driverKind?: string; kind: "cli" | "http"; model: string; providerRoute?: ProviderTurnRoute;
   probeRequired?: boolean;
   textOnlyTurn?: (input: TextOnlyTurnInput) => Promise<TextOnlyTurnResult>;
   /** The route cannot reflect (no capability, preflight refused). */
@@ -263,6 +288,12 @@ export interface ReflectDeps {
   tmpBase: string;
   bots(): ReflectBot[];
   resolveRoute(bot: ReflectBot, threadId: string): Promise<ResolvedRoute>;
+  /** H145 I1: a success on the held route `scope` started after `refusedAt` (any turn kind, durable across restarts). */
+  planAccessRestored?(scope: string, refusedAt: number): boolean;
+  /** The Flux route a reflection on `route` dispatches to, as a plan-hold scope; undefined off Flux. */
+  planScope?(route: ResolvedRoute): string | undefined;
+  /** A reflection on `scope` that started at `startedAt` answered. */
+  notePlanAccess?(scope: string, startedAt: number): void;
   memoryMode(): string;
   titleOf?(threadId: string): string;
   reaper?: ReaperDeps;
@@ -457,8 +488,9 @@ interface CurrentRow { id: string; version: number; kind: string; text: string; 
 export function currentLivedRows(db: DatabaseSync, botId: string, excluded: readonly string[] = []): CurrentRow[] {
   const scopeId = ensureScope("bot", botId);
   return db.prepare("SELECT id,version,kind,text FROM memory_records WHERE scope_id=? AND kind IN ('commitment','self-trait') AND state='active' ORDER BY created_at DESC,id LIMIT 24").all(scopeId)
-    // masked like every other read a model sees (bundle.ts hydrateInPass)
-    .map(r => ({ id: String(r.id), version: Number(r.version), kind: String(r.kind), text: maskFinancialIdentifiers(String(r.text)), digest: digestOf(String(r.text)) }))
+    // masked like every other read a model sees (bundle.ts hydrateInPass), a stored attachment tag included (suitefix-a S3 W8 sweep: a
+    // `current` row stays in the request when older sources are dropped for budget, fitSnapshot); the digest stays on the stored bytes
+    .map(r => ({ id: String(r.id), version: Number(r.version), kind: String(r.kind), text: maskStoredAttachmentTags(maskFinancialIdentifiers(String(r.text))), digest: digestOf(String(r.text)) }))
     .filter(r => livedRowAdmissible(db, botId, r.id, r.version, excluded));
 }
 
@@ -634,15 +666,28 @@ export const SUPPORT_RECHECK_MAX_MS = 24 * 3_600_000;
 export const supportRecheckMs = (entry: SupportEntry): number => Math.min(SUPPORT_RECHECK_MS * 2 ** Math.min(entry.rechecks ?? 0, 20), SUPPORT_RECHECK_MAX_MS);
 /** What a doubled recheck wait is bound to: the bot's thread list and its route choice (an owner who moves the bot to another engine). */
 export const threadsKey = (bot: Pick<ReflectBot, "threadIds" | "routeStamp">): string => bot.threadIds.join("\n") + "\n#" + (bot.routeStamp?.() ?? "");
-export function routeBlocked(state: ReflectState, fingerprint: string | undefined, now: number, scheduling = false, threads?: () => string): string | null {
+export function routeBlocked(state: ReflectState, fingerprint: string | undefined, now: number, scheduling = false, threads?: () => string, planRestored?: (entry: SupportEntry) => boolean): string | null {
   const entry = fingerprint ? state.support[fingerprint] : undefined;
   if (!entry) return null;
   if (entry.status === "unsupported") {
+    if (entry.reason === "plan" && planRestored?.(entry)) return null;
     const wait = threads !== undefined && entry.threads !== undefined && entry.threads !== threads() ? SUPPORT_RECHECK_MS : supportRecheckMs(entry);
     return scheduling && now - entry.at >= wait ? null : "unsupported";
   }
   if (entry.status === "transient" && (entry.retryAt ?? 0) > now) return "transient";
   return null;
+}
+
+function planAccessRestored(deps: ReflectDeps, bot: ReflectBot, entry: SupportEntry): boolean {
+  const thread = entry.thread ?? bot.threadIds[0];
+  return Boolean(thread && bot.threadIds.includes(thread) && entry.planScope && deps.planAccessRestored?.(entry.planScope, entry.planRefusedAt ?? entry.at));
+}
+
+function restoredPlanThread(deps: ReflectDeps, bot: ReflectBot, state: ReflectState): string | undefined {
+  const entry = state.lastFingerprint ? state.support[state.lastFingerprint] : undefined;
+  if (entry?.status === "unsupported" && entry.reason === "plan" && planAccessRestored(deps, bot, entry)) {
+    return entry.thread ?? bot.threadIds[0];
+  }
 }
 
 /** The bot-level part of §3.2 (toggle, memory mode, no run, cooldown, route, daily cap): false when no thread of the bot can be reflectable. */
@@ -651,7 +696,7 @@ function reflectGateOpen(deps: ReflectDeps, bot: ReflectBot, state: ReflectState
   if (!["capture", "active"].includes(deps.memoryMode())) return false;
   if (state.run) return false;
   if (now < state.cooldownUntil) return false;
-  if (routeBlocked(state, state.lastFingerprint, now, true, () => threadsKey(bot))) return false;
+  if (routeBlocked(state, state.lastFingerprint, now, true, () => threadsKey(bot), entry => planAccessRestored(deps, bot, entry))) return false;
   const today = dayOf(now);
   return !(state.dailyRuns.day === today && state.dailyRuns.count >= DAILY_RUN_CAP);
 }
@@ -932,10 +977,11 @@ async function pendingFromMemory(db: DatabaseSync, memory: PendingMemory, m: Bot
  *  between pages of one thread's walk. True when some thread has something to reflect. */
 async function anyThreadPendingSliced(db: DatabaseSync, deps: ReflectDeps, bot: ReflectBot, state: ReflectState, now: number, between: () => Promise<void>, signal?: AbortSignal): Promise<boolean> {
   if (!reflectGateOpen(deps, bot, state, now)) return false;
+  const restored = restoredPlanThread(deps, bot, state);
   for (const threadId of bot.threadIds) {
     if (state.excludedThreads.includes(threadId)) continue;
     const cursor = state.threads[threadId];
-    if (spacedOut(cursor, now)) continue;
+    if (threadId !== restored && spacedOut(cursor, now)) continue;
     pipPendingScanStats.threadWalks++;
     await between();
     if (signal?.aborted) return false;
@@ -953,19 +999,13 @@ export const PIP_PENDING_SLICE_MS = 10;
 
 /** §3.2: toggle on, memory capture or active, own direct thread, settled reply, a new admissible turn, spacing, caps. */
 export function reflectableThreads(db: DatabaseSync, deps: ReflectDeps, bot: ReflectBot, state: ReflectState, now: number, pendingOnly = false): Candidate[] {
-  if (!bot.continuity || !bot.options?.reflect) return [];
-  if (!["capture", "active"].includes(deps.memoryMode())) return [];
-  if (state.run) return [];
-  if (now < state.cooldownUntil) return [];
-  // A held route does not spin the idle lane: its support entry gates it until the fingerprint changes or the owner retries.
-  if (routeBlocked(state, state.lastFingerprint, now, true, () => threadsKey(bot))) return [];
-  const today = dayOf(now);
-  if (state.dailyRuns.day === today && state.dailyRuns.count >= DAILY_RUN_CAP) return [];
+  if (!reflectGateOpen(deps, bot, state, now)) return [];
+  const restored = restoredPlanThread(deps, bot, state);
   const out: Candidate[] = [];
   for (const threadId of bot.threadIds) {
     if (state.excludedThreads.includes(threadId)) continue;
     const cursor = state.threads[threadId];
-    if (spacedOut(cursor, now)) continue;
+    if (threadId !== restored && spacedOut(cursor, now)) continue;
     const seen: { at?: number } = {};
     if (!newestIsSettledBotReply(db, threadId, now, seen) || givenUp(cursor, seen.at)) continue;
     const q = { threadId, afterAt: cursor?.cursorAt, afterMessageId: cursor?.cursorMessageId ?? null, excludedThreads: state.excludedThreads };
@@ -988,11 +1028,12 @@ export function reflectableThreads(db: DatabaseSync, deps: ReflectDeps, bot: Ref
  *  run, server3.log:31: a 2292 ms stall, ten whole-thread source reads of about 103 ms each under no name). Each page runs as `memory.pip.threads`. */
 export async function reflectableThreadsSliced(db: DatabaseSync, deps: ReflectDeps, bot: ReflectBot, state: ReflectState, now: number, between: () => Promise<void>, signal?: AbortSignal): Promise<Candidate[]> {
   if (!reflectGateOpen(deps, bot, state, now)) return [];
+  const restored = restoredPlanThread(deps, bot, state);
   const out: Candidate[] = [];
   for (const threadId of bot.threadIds) {
     if (state.excludedThreads.includes(threadId)) continue;
     const cursor = state.threads[threadId];
-    if (spacedOut(cursor, now)) continue;
+    if (threadId !== restored && spacedOut(cursor, now)) continue;
     await between();
     // a stop ends the choice at the next page: no candidate comes from a partial read
     if (signal?.aborted) return [];
@@ -1053,7 +1094,7 @@ function pipReflectPendingUnnamed(deps: ReflectDeps): string | undefined {
     // r2 M1: the full admission vector (global, data_version and every thread's epoch), never an aggregate of it
     const vector = revision === null ? null : admissionVector(db, bot.threadIds);
     const key = vector === null ? null : `${revision}|${vector}|${Math.floor(now / PENDING_SCAN_BUCKET_MS)}|${deps.memoryMode()}|${bot.settingsGeneration ?? ""}|${JSON.stringify(bot.options ?? null)}|${bot.threadIds.join(",")}|${String(row?.intent ?? "")}`;
-    const memo = key === null ? undefined : pendingScans.get(bot.id);
+    const memo = key === null || state.support[state.lastFingerprint ?? ""]?.reason === "plan" ? undefined : pendingScans.get(bot.id);
     let pending: boolean;
     if (memo && memo.key === key) { pending = memo.pending; pipPendingScanStats.memoHits++; }
     else {
@@ -1073,6 +1114,8 @@ const RUN_UNSETTLED = ["requested", "uncertain-transport", "validated", "pending
  *  changed reads the feed's mark and each bot's reflect binding, and no thread. `memoHits` counts the bots answered with no thread read,
  *  `scans` the others. With no change feed (pendingMemory null) it is the per-bot memo of pipReflectPending and a read of every thread. */
 export async function pipReflectPendingSliced(deps: ReflectDeps, sliceMs = PIP_PENDING_SLICE_MS, signal?: AbortSignal): Promise<string | undefined> {
+  // D4 (lane q1025-memraw-cutover): with the 1.0.25 core switched on no reflection writes episodes, proposals or stances into the old store
+  if (memcoreOn()) return undefined;
   const between = sliceBetween(sliceMs);
   const db = database(), now = nowOf(deps);
   let revision: string | null | undefined;
@@ -1093,7 +1136,10 @@ export async function pipReflectPendingSliced(deps: ReflectDeps, sliceMs = PIP_P
       const state = known && known.intent === intent ? known.state : known && takeReflectEdit(db, bot.id, known, intent) || reflectStateOf(row);
       if (state.run && Object.values(state.run.families).some(f => RUN_UNSETTLED.includes(f.state))) return bot.id;
       const walks = pipPendingScanStats.threadWalks;
-      const pending = reflectGateOpen(deps, bot, state, now) ? await pendingFromMemory(db, memory, botPendingMemory(memory, bot, state, intent), bot, now, between, signal) : false;
+      const pending = !reflectGateOpen(deps, bot, state, now) ? false
+        : restoredPlanThread(deps, bot, state)
+          ? await anyThreadPendingSliced(db, deps, bot, state, now, between, signal)
+          : await pendingFromMemory(db, memory, botPendingMemory(memory, bot, state, intent), bot, now, between, signal);
       if (pending === undefined || signal?.aborted) return undefined;
       if (pending === "again") continue;
       if (pipPendingScanStats.threadWalks === walks) pipPendingScanStats.memoHits++; else pipPendingScanStats.scans++;
@@ -1112,7 +1158,7 @@ export async function pipReflectPendingSliced(deps: ReflectDeps, sliceMs = PIP_P
     // r2 M1: the full admission vector (global, data_version and every thread's epoch), never an aggregate of it
     const vector = revision === null ? null : admissionVector(db, bot.threadIds);
     const key = vector === null ? null : `${revision}|${vector}|${Math.floor(now / PENDING_SCAN_BUCKET_MS)}|${deps.memoryMode()}|${bot.settingsGeneration ?? ""}|${JSON.stringify(bot.options ?? null)}|${bot.threadIds.join(",")}|${String(row?.intent ?? "")}`;
-    const memo = key === null ? undefined : pendingScans.get(bot.id);
+    const memo = key === null || state.support[state.lastFingerprint ?? ""]?.reason === "plan" ? undefined : pendingScans.get(bot.id);
     let pending: boolean;
     if (memo && memo.key === key) { pending = memo.pending; pipPendingScanStats.memoHits++; }
     else {
@@ -1132,7 +1178,12 @@ export async function pipReflectPendingSliced(deps: ReflectDeps, sliceMs = PIP_P
 export function supportCopy(entry: SupportEntry | undefined, engine?: string): string | null {
   if (!entry || entry.status === "ok") return null;
   if (entry.reason === "login-route") return LOGIN_ROUTE_COPY;
+  // H145: Flux refused the saved model for this plan. The one plain line; the bot keeps its pick and nothing is retried.
+  if (entry.reason === "plan") return NOT_ON_PLAN_LINE;
   const [safeReason, safeEngine] = sanitizeDisplayTextUnit([entry.reason, engine ?? "this engine"]);
+  const plainManaged = entry.reason.startsWith("managed-config:") && !entry.reason.startsWith("managed-config:inspection-failed:");
+  const heldPlugins = /(?:^managed-config:|[/\\])(?:plugins?|installed-plugins)(?:, |$)/i.test(entry.reason);
+  if (plainManaged && !heldPlugins) return ownerLocaleText("reflection.managedSettings", { engine: safeEngine });
   const detail = /inspection-failed|plugins?|leftover process/i.test(entry.reason) ? " Details: " + safeReason.replace(/\u2014/g, "-").slice(0, 400) : "";
   if (/plugins?/i.test(entry.reason)) return HELD_PLUGIN_COPY + detail;
   return `Reflection needs ${safeEngine} to answer a text-only request; this bot keeps its record and brief, and will reflect when its engine can.` + detail;
@@ -1196,8 +1247,7 @@ function refusedPassKey(db: DatabaseSync, deps: ReflectDeps, bots: readonly Refl
 /** Runs `pass` unless the same pass was refused by the write gate and would be again (see the section note). A refusal is thrown on, as
  *  the pass itself throws it, so the caller's retry timer is the one it already has. */
 async function unlessRefused<T>(db: DatabaseSync, deps: ReflectDeps, name: string, bots: readonly ReflectBot[], pass: () => Promise<T>): Promise<T> {
-  // (bgstarve: a pass the relief dispatcher gave this minute's grant to is run, whatever an earlier refusal left here)
-  const held = ioBudget.bgReliefGrantRoom() > 0 ? undefined : refusedPasses.get(db)?.get(name);
+  const held = refusedPasses.get(db)?.get(name);
   if (held) {
     const now = nowOf(deps), key = refusedPassKey(db, deps, bots);
     if (key !== null && key === held.key && now < held.until) { pipRefusedPassStats.held++; throw new BgDeferred(Math.max(1, held.until - now)); }
@@ -1226,6 +1276,7 @@ async function unlessRefused<T>(db: DatabaseSync, deps: ReflectDeps, name: strin
 
 /** Pick one thread (unease first once P3 lands, then surprise, then oldest cursor) and run it to a terminal state. */
 export async function runPipReflect(deps: ReflectDeps, botIdHint: string | undefined, signal: AbortSignal): Promise<ReflectOutcome> {
+  if (memcoreOn()) return { status: "idle" };
   const db = database(), now0 = nowOf(deps);
   await reconcilePipRuns(deps, { signal });
   if (signal.aborted) return { status: "idle" };
@@ -1292,11 +1343,17 @@ async function startRun(deps: ReflectDeps, bot: ReflectBot, candidate: Candidate
   if (!await threadStillSettled(db, candidate.threadId, nowOf(deps), signal, check)) return { status: "idle", reason: "unsettled" };
   mutateReflect(bot.id, (s) => { s.lastFingerprint = route.fingerprint; s.lastEngine = route.engine; });
   const pre = readReflectState(db, bot.id);
-  const blocked = routeBlocked(pre, route.fingerprint, now);
+  const blocked = routeBlocked(pre, route.fingerprint, now, false, undefined, entry => planAccessRestored(deps, bot, entry));
   if (blocked) {
     // Still held: re-arm the recheck timer so the idle lane does not spin on an unchanged fingerprint. The wait doubles only in
     // stillUnsupported (every thread on this route): a bot with another thread on a supported route keeps the 5 min recheck.
-    mutateReflect(bot.id, (s) => { const e = s.support[route.fingerprint]; if (e && e.status === "unsupported") { e.at = now; e.thread = candidate.threadId; } });
+    mutateReflect(bot.id, (s) => {
+      const e = s.support[route.fingerprint];
+      if (e?.status !== "unsupported") return;
+      if (e.reason === "plan") e.planRefusedAt ??= e.at;
+      e.at = now;
+      e.thread = candidate.threadId;
+    });
     return { status: "idle", reason: blocked };
   }
   if (route.unsupported || !route.textOnlyTurn) {
@@ -1475,6 +1532,11 @@ async function attemptFamily(deps: ReflectDeps, bot: ReflectBot, runId: string, 
     const released = gate.released;
     try {
       const got = await route.textOnlyTurn!(call);
+      // Only an unbilled terminal refusal refunds its dispatch. Earlier schema-miss usage still counts.
+      if (got.fluxDecision?.reason === "planLocked") {
+        if (got.unbilledPlanRefusal && got.isolation.exited && turnCharges.made > turnCharges.refunded) refund();
+        return got;
+      }
       if (!charged) chargePaidCall(bot.id, runId, family, attempt, true);
       return got;
     } finally {
@@ -1690,12 +1752,21 @@ function conclude(deps: ReflectDeps, bot: ReflectBot, runId: string, family: Fam
         f.state = "validated"; f.resultDigest = digest(parsed);
         if (admission === "none") { f.result = parsed; f.resultAdmitted = true; } else held.result = parsed;
         noteSupport(s, route.fingerprint, now, "ok", "", s.support[route.fingerprint]?.history);
+        // H145 I1: an answered reflection is success evidence for its route, like any conversation turn (the run began before it dispatched).
+        const planScope = deps.planScope?.(route);
+        if (planScope) deps.notePlanAccess?.(planScope, r.createdAt);
         return { status: "idle", runId, botId: bot.id };
       }
       case "unsupported":
         // Not counted toward the three attempts: the route cannot reflect (tools, managed-config, transport...).
         f.state = "refused:unsupported"; f.reason = verdict.reason + (verdict.detail ? `:${verdict.detail}` : "");
         noteSupport(s, route.fingerprint, now, "unsupported", verdict.reason === "login-route" ? "login-route" : /plugin/i.test(verdict.detail ?? "") ? "plugins" : verdict.reason, s.support[route.fingerprint]?.history);
+        if (verdict.reason === "plan") {
+          s.support[route.fingerprint]!.thread = r.threadId;
+          s.support[route.fingerprint]!.planRefusedAt = now;
+          const planScope = deps.planScope?.(route);
+          if (planScope) s.support[route.fingerprint]!.planScope = planScope;
+        }
         noteRefusal(s, now, runId, "refused:unsupported", f.reason);
         return { status: "refused", reason: "unsupported", runId, botId: bot.id };
       case "uncertain-transport":
@@ -1931,6 +2002,7 @@ export function settleRun(deps: ReflectDeps, botId: string) {
     }
     // Terminal refusals clear the run but leave the cursor; the cooldown and the support entry gate the next try.
     if (fams.every(f => f.state.startsWith("refused:") || f.state === "off" || f.state === "applied")) {
+      releaseUnsentRun(s, r);
       if (fams.some(f => f.state === "refused:off")) { s.run = undefined; return; }
       // a family refused only because its reads moved takes no cooldown (READ_MOVE_BUDGET, or the run bound with no paid call)
       const readMoved = (f: { state: string; reason?: string }) => f.state === "refused:unstable" && (f.reason === "read-moved" || f.reason === MOVED_ONLY_RUN_BOUND);
@@ -2075,7 +2147,8 @@ async function reconcilePipRunsOnce(deps: ReflectDeps, options: ReconcileOptions
 export async function maybeTraceEpisodeSliced(deps: ReflectDeps, bot: ReflectBot, between: () => Promise<void>, signal?: AbortSignal): Promise<boolean> {
   const now = nowOf(deps), today = new Date(now); today.setHours(0, 0, 0, 0);
   const db = database();
-  if (!bot.continuity || !["capture", "active"].includes(deps.memoryMode())) return false;
+  // D4 (lane q1025-memraw-cutover): with the 1.0.25 core switched on maintenance writes no trace episode into the old store (Astra r4 pass 1)
+  if (!bot.continuity || !["capture", "active"].includes(deps.memoryMode()) || memcoreOn()) return false;
   const state = readReflectState(db, bot.id);
   const stamp = admissionStamp(db, deps, bot.id, bot.threadIds);
   const check = () => stampMoved(db, deps, bot.id, stamp);
@@ -2171,6 +2244,7 @@ export async function maintainPip(deps: ReflectDeps, options: { startup?: boolea
     heldStep("memory.pip.stances", () => transaction(db => reconcilePipStances(db, bot.id)));
     if (signal?.aborted) return;
     heldStep("memory.pip.proposals", () => expireProposals(bot.id, nowOf(deps)));
+    if (options.startup) continue; // q1024-bootload: the trace walks the whole history (no time index); never on the start's own pass
     for (let i = 0; i < 7; i++) {
       if (signal?.aborted) return;
       const before = readReflectState(database(), bot.id).lastTraceDay;

@@ -234,7 +234,7 @@ for (const width of [390, 820, 1440]) test(`card controls refetch a changed revi
   await picker.getByLabel("Assign to", { exact: true }).selectOption(ids.bot);
   expect(calls.filter(call => call.path.endsWith("/board"))).toHaveLength(1);
   await picker.getByRole("button", { name: "Reassign card", exact: true }).click();
-  await expect(page.getByText("This changed. Refresh and try again.")).toBeVisible();
+  await expect(page.getByText("This changed while you were working on it. Open it again to see the latest, then try again.")).toBeVisible();
   await expect(picker.getByRole("button", { name: "Reassign card", exact: true })).toBeDisabled();
   await expect.poll(() => calls.filter(call => call.path.endsWith("/board")).length).toBe(2);
   await picker.getByLabel("Card", { exact: true }).selectOption("card-one");

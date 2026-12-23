@@ -3,8 +3,8 @@
 //   1. a Flux key save leaves no stale copy in any store (encrypted document,
 //      config.json, the connection bank, the server env and memory);
 //   2. a restart with a stale shell FLUX_API_KEY uses the saved key;
-//   3. the server says a restart is needed after a key change, and not after
-//      a first connect.
+//   3. no restart is asked for after a key change (H76: engines are retired and
+//      the next request uses the new key, server/flux-key-hotswap-1026.http.test.ts).
 // The Electron half runs in-process: the real mutateFluxCredentials over the
 // real secure credential state, posting to the real commit-token routes.
 import { afterEach, expect, it } from "vitest";
@@ -99,16 +99,16 @@ function desktop(server: Server, initial: Record<string, string>) {
   };
 }
 
-it("a desktop save leaves no stale copy in the store, config.json, the bank or the server, and asks for a restart", async () => {
+it("a desktop save leaves no stale copy in the store, config.json, the bank or the server, and asks for no restart", async () => {
   // Every old copy holds the SAME old key, so the replace is not conflict-refused.
   const bank = JSON.stringify([OLD_FLUX_ROW, OTHER_ROW]);
   const server = await launch({ flux: { apiKey: OLD } }, { FLUX_API_KEY: OLD, MURAGE_MODEL_PROVIDER_CONNECTIONS: bank });
   const shell = desktop(server, { unrelated: "PRESERVE", fluxApiKey: OLD, modelProviderConnections: bank });
   const before = await api(server, "GET", "/api/flux-connection");
-  expect(before.body).toMatchObject({ configured: true, conflict: false, restartRequired: false });
+  expect(before.body).toMatchObject({ configured: true, conflict: false });
 
   const status = await shell.mutate({ action: "replace", revision: before.body.revision, key: NEXT }) as any;
-  expect(status.restartRequired).toBe(true);
+  expect(status).not.toHaveProperty("restartRequired");
   expect(JSON.stringify(status)).not.toContain("FAKE");
 
   // The encrypted document: the new key, managed, no flux row in the bank, the old row only as a keyless alias.
@@ -136,21 +136,21 @@ it("a desktop save leaves no stale copy in the store, config.json, the bank or t
   expect(bearers.length).toBeGreaterThan(0);
   expect(new Set(bearers)).toEqual(new Set([NEXT]));
   // The prompt survives a Settings reload.
-  expect((await api(server, "GET", "/api/flux-connection")).body.restartRequired).toBe(true);
+  expect((await api(server, "GET", "/api/flux-connection")).body).not.toHaveProperty("restartRequired");
 }, 120_000);
 
-it("a config-only save rewrites config.json; a first connect needs no restart, a replace does", async () => {
+it("a config-only save rewrites config.json; neither a first connect nor a replace asks for a restart", async () => {
   const server = await launch({}, { FLUX_API_KEY: null });
   const empty = await api(server, "GET", "/api/flux-connection");
-  expect(empty.body).toMatchObject({ configured: false, restartRequired: false });
+  expect(empty.body).toMatchObject({ configured: false });
   const connected = await api(server, "POST", "/api/flux-connection/mutate", { action: "connect", revision: empty.body.revision, key: OLD });
   expect(connected.status).toBe(200);
-  expect(connected.body.restartRequired).toBe(false);
+  expect(connected.body).not.toHaveProperty("restartRequired");
   expect(savedConfig(server).flux.apiKey).toBe(OLD);
 
   const replaced = await api(server, "POST", "/api/flux-connection/mutate", { action: "replace", revision: connected.body.revision, key: NEXT });
   expect(replaced.status).toBe(200);
-  expect(replaced.body.restartRequired).toBe(true);
+  expect(replaced.body).not.toHaveProperty("restartRequired");
   const config = savedConfig(server);
   expect(config.flux.apiKey).toBe(NEXT);
   expect(JSON.stringify(config)).not.toContain(OLD);
@@ -178,29 +178,28 @@ it("a restart with a stale shell FLUX_API_KEY uses the saved key", async () => {
   expect(inServer.effective).toBe(NEXT);
   expect(JSON.stringify(inServer)).not.toContain(SHELL);
   const status = await api(server, "GET", "/api/flux-connection");
-  expect(status.body).toMatchObject({ configured: true, conflict: false, restartRequired: false });
+  expect(status.body).toMatchObject({ configured: true, conflict: false });
   const { bearers } = await testBearers(server);
   expect(new Set(bearers)).toEqual(new Set([NEXT]));
-  // A commit the desktop then rolls back (its document write failed) asks for no restart.
+  // A commit the desktop then rolls back (its document write failed) is restored the same way.
   const reserved = await api(server, "POST", "/api/flux-connection/replace", { phase: "begin", input: { action: "replace", revision: status.body.revision, key: OLD } }, true);
   expect(reserved.status).toBe(200);
   const committed = await api(server, "POST", "/api/flux-connection/replace", { phase: "commit", lease: reserved.body.lease }, true);
-  expect(committed.body.restartRequired).toBe(true);
+  expect(committed.body).not.toHaveProperty("restartRequired");
   expect((await api(server, "POST", "/api/flux-connection/replace", { phase: "rollback", lease: reserved.body.lease }, true)).status).toBe(200);
   expect((await api(server, "POST", "/api/flux-connection/replace", { phase: "finish", lease: reserved.body.lease }, true)).status).toBe(200);
-  expect((await api(server, "GET", "/api/flux-connection")).body.restartRequired).toBe(false);
+  expect((await api(server, "GET", "/api/flux-connection")).body).not.toHaveProperty("restartRequired");
   expect((await held(server, NEXT)).effective).toBe(NEXT);
 }, 120_000);
 
-it("removing a key that lived only in an enabled bank row asks for a restart; a disabled row does not", async () => {
-  for (const [enabled, expected] of [[true, true], [false, false]] as const) {
+it("removing a key that lived only in a bank row leaves no copy, enabled or not", async () => {
+  for (const enabled of [true, false]) {
     const bank = JSON.stringify([{ ...OLD_FLUX_ROW, enabled }, OTHER_ROW]);
     const server = await launch({}, { FLUX_API_KEY: null, MURAGE_MODEL_PROVIDER_CONNECTIONS: bank });
     const status = await api(server, "GET", "/api/flux-connection");
-    expect(status.body.restartRequired).toBe(false);
     const removed = await api(server, "POST", "/api/flux-connection/mutate", { action: "disconnect", revision: status.body.revision });
     expect(removed.status).toBe(200);
-    expect(removed.body).toMatchObject({ configured: false, restartRequired: expected });
+    expect(removed.body).toMatchObject({ configured: false });
     expect(JSON.stringify(savedConfig(server))).not.toContain(OLD);
     await new Promise(resolve => setTimeout(resolve, 400)); // past the next dump of the server's state
     expect(JSON.stringify(await held(server, ""))).not.toContain(OLD);
