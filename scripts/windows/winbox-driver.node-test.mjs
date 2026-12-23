@@ -1,5 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {existsSync,mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {runNodeFixture} from './native-launcher.mjs';
 import {judgeWindows, verdict, driveWorkflow, waitUntil, phases} from './winbox-driver.mjs';
 import { safeWipeSync } from '../../server/testing/safe-wipe.mjs';
 const executable='C:\\murage-ci\\results\\run\\fixture\\app\\Murage.exe';
@@ -119,15 +123,12 @@ test('wait timeout is bounded and callback errors are not swallowed',async()=>{
 });
 
 test('CLI emits JSON verdict and separate offending-owner list with failure exit status',async()=>{
-  const {mkdtempSync,writeFileSync,readFileSync}=await import('node:fs');
-  const {tmpdir}=await import('node:os');const {join}=await import('node:path');
-  const {spawnSync}=await import('node:child_process');
   const dir=mkdtempSync(join(tmpdir(),'winbox-cli-'));
   try {
     const input=healthy({selfTest:true,samples:samples([window(40,'ConsoleWindowClass')]),metadata:[{...proc(40),commandLine:'cmd.exe /c start deliberate'}]});
     const samplesFile=join(dir,'windows.jsonl');writeFileSync(samplesFile,input.samples.map(s=>JSON.stringify(s)).join('\n')+'\n');
     const request=join(dir,'verdict-input.json');writeFileSync(request,'\uFEFF'+JSON.stringify({...input,samples:undefined,samplesFile}));
-    const result=spawnSync(process.execPath,['scripts/windows/winbox-driver.mjs','--verdict',request],{encoding:'utf8'});
+    const result=runNodeFixture(['scripts/windows/winbox-driver.mjs','--verdict',request],{encoding:'utf8'});
     assert.equal(result.status,1,result.stderr);
     const r=JSON.parse(readFileSync(join(dir,'verdict.json'),'utf8'));assert.equal(r.verdict,'FAIL');assert.equal(r.selfTestPassed,true);
     const offenders=JSON.parse(readFileSync(join(dir,'offending-windows.json'),'utf8'));assert.equal(offenders[0].commandLine,'cmd.exe /c start deliberate');
@@ -136,16 +137,13 @@ test('CLI emits JSON verdict and separate offending-owner list with failure exit
 });
 
 test('BLOCK 2 CLI: invalid later sample retains the offending-window artifact',async()=>{
-  const {mkdtempSync,writeFileSync,readFileSync}=await import('node:fs');
-  const {tmpdir}=await import('node:os');const {join}=await import('node:path');
-  const {spawnSync}=await import('node:child_process');
   const dir=mkdtempSync(join(tmpdir(),'winbox-invalid-'));
   try {
     const s=samples();s[1].windows=[window(40)];delete s[3].processes;
     const input=healthy({samples:s,metadata:[{...proc(40),commandLine:'cmd.exe /c start deliberate'}]});
     const samplesFile=join(dir,'windows.jsonl');writeFileSync(samplesFile,s.map(row=>JSON.stringify(row)).join('\n'));
     const request=join(dir,'verdict-input.json');writeFileSync(request,JSON.stringify({...input,samples:undefined,samplesFile}));
-    const result=spawnSync(process.execPath,['scripts/windows/winbox-driver.mjs','--verdict',request],{encoding:'utf8'});
+    const result=runNodeFixture(['scripts/windows/winbox-driver.mjs','--verdict',request],{encoding:'utf8'});
     assert.equal(result.status,1,result.stderr);
     const output=JSON.parse(readFileSync(join(dir,'verdict.json'),'utf8'));
     const offenders=JSON.parse(readFileSync(join(dir,'offending-windows.json'),'utf8'));
@@ -169,16 +167,13 @@ test('ROUND 3: malformed sample rows fail with counts and retain earlier and lat
 });
 
 test('ROUND 3 CLI: later null JSONL row retains console metadata in both FAIL artifacts',async()=>{
-  const {mkdtempSync,writeFileSync,readFileSync,existsSync}=await import('node:fs');
-  const {tmpdir}=await import('node:os');const {join}=await import('node:path');
-  const {spawnSync}=await import('node:child_process');
   const dir=mkdtempSync(join(tmpdir(),'winbox-null-'));
   try {
     const s=samples();s[1].windows=[window(40)];s[3]=null;
     const input=healthy({samples:s,metadata:[{...proc(40),commandLine:'cmd.exe /c start deliberate'}]});
     const samplesFile=join(dir,'windows.jsonl');writeFileSync(samplesFile,s.map(row=>JSON.stringify(row)).join('\n'));
     const request=join(dir,'verdict-input.json');writeFileSync(request,JSON.stringify({...input,samples:undefined,samplesFile}));
-    const result=spawnSync(process.execPath,['scripts/windows/winbox-driver.mjs','--verdict',request],{encoding:'utf8'});
+    const result=runNodeFixture(['scripts/windows/winbox-driver.mjs','--verdict',request],{encoding:'utf8'});
     assert.equal(result.status,1,result.stderr);
     for(const file of ['verdict.json','offending-windows.json'])assert(existsSync(join(dir,file)),`${file} must survive a later null sample: ${result.stderr}`);
     const output=JSON.parse(readFileSync(join(dir,'verdict.json'),'utf8'));

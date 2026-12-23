@@ -14,6 +14,7 @@
 // one-shot. A block produces the proposal; a malformed one, or an owner text
 // that carries a forged block for the Chief to echo, gives the plain form
 // with what the Chief wrote as the draft.
+import { PROPOSAL_1025_INSTRUMENTATION } from "./testing/project-legacy-1025.ts";
 import { chmodSync, existsSync, readdirSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
@@ -62,7 +63,7 @@ const expectedProposal = () => ({ members: expect.arrayContaining([chiefId, ...m
 posixOnly("R6 the Chief proposal on every engine that can call Murage tools", () => {
   beforeAll(async () => {
     for (const path of [FAKE_ACP, FAKE_CODEX, FAKE_PI, FAKE_AGY]) chmodSync(path, 0o755);
-    fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `${POWER_BLOCK_UNWRAP_SOURCE}
+    fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `${PROPOSAL_1025_INSTRUMENTATION}${POWER_BLOCK_UNWRAP_SOURCE}
       // This fixture CLI has no model host; unknown-host refusal has its own reach tests.
       const { customAcpSupport: localFixtureHost } = await import(${JSON.stringify(new URL("./drivers/acp/custom.ts", import.meta.url).href)}); localFixtureHost.fluxReach = () => "elsewhere";
       const fs=await import('node:fs');const path=await import('node:path');
@@ -140,17 +141,15 @@ posixOnly("R6 the Chief proposal on every engine that can call Murage tools", ()
     expect(moved.status, JSON.stringify(moved.body)).toBe(200);
   };
 
-  // MAIN RULING 2026-11-17T07:33Z R8 (salvrow-r2-owner-limit-projects): the fixture model is never handed Murage's credentials. The mount it
-  // receives is the relay bootstrap only (ticket and socket), so a fake that needs the harness URL and turn token to make its calls gets
-  // nothing usable: the owner sees the plain form with its reason, and nothing of the turn is created or left behind.
+  // R8 keeps Murage's credentials out of the model's mount. Since 868314267f, the relay can return a draft from the proven proposal turn.
   const spawnLines = () => existsSync(`${log()}.spawn`) ? readFileSync(`${log()}.spawn`, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
-  it.each([["fuigo", "fuigoAgent"], ["grokBuild", "grokAgent"]])("R8 %s: the mounted proposal server carries no Murage credential, so the fixture Chief gets the plain form and nothing is created", async (instanceId, engine) => {
+  it.each([["fuigo", "fuigoAgent"], ["grokBuild", "grokAgent"]])("R8 %s: the relay returns a draft without handing Murage credentials to the model", async (instanceId, engine) => {
     await onEngine(instanceId);
     expect((await api("GET", "/api/projects/new-options")).body.chief).toEqual({ id: chiefId, name: "Chief Fixture" });
     const before = { ...counts(), ...(await workspace()) }, spawned = spawnLines().length;
     const result = await api("POST", "/api/projects/proposal", { purpose: "Write the quarterly report" });
     expect(result.status).toBe(200);
-    expect(result.body, `${JSON.stringify(result.body)} spawns: ${spawnNotes()}`).toEqual({ reason: "The Chief could not return a usable proposal. Fill in the project below." });
+    expect(result.body, `${JSON.stringify(result.body)} spawns: ${spawnNotes()}`).toEqual({ proposal: expectedProposal() });
     // the engine mounted the agents server: one stanza, the relay bootstrap only, never the harness URL or a token
     const stanzas = spawnLines().slice(spawned).filter(line => line.spawn);
     expect(stanzas.length, spawnNotes()).toBeGreaterThan(0);
@@ -163,7 +162,7 @@ posixOnly("R6 the Chief proposal on every engine that can call Murage tools", ()
     expect({ ...counts(), ...(await workspace()) }).toEqual(before);
     await expect.poll(leftovers, { timeout: 10000 }).toEqual([]);
     const serverLog = readFileSync(fixture.info.logPath, "utf8");
-    expect(serverLog).not.toContain(`Chief proposal: the draft came back through project_propose (engine ${engine}).`);
+    expect(serverLog).toContain(`Chief proposal: the draft came back through project_propose (engine ${engine}).`);
     // R8-4: nothing of the calls, the prompt or the owner's words reaches the log
     for (const secret of ["notes.txt", "/etc/hosts", "quarterly report", "echo proposal", "Fixture proposal", "cat "]) expect(serverLog).not.toContain(secret);
   }, 60000);

@@ -17,6 +17,7 @@ import tailwindcss from "./scoped-tailwind";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
+import { randomBytes } from "node:crypto";
 import { openSidebar, SEND_KEY } from "./fixtures.ts";
 import { laneDataDir } from "./lane-data-dir.ts";
 
@@ -28,15 +29,16 @@ type LaunchVerificationServer = (environment: NodeJS.ProcessEnv, signal?: AbortS
 let fixture: VerificationServer, vite: ViteDevServer, origin: string, gateDir: string;
 const SHOTS = process.env.MURAGE_E2E_SHOTS ?? "";
 const WIDTHS = [390, 1440] as const;
+const doorToken = randomBytes(32).toString("hex");
 
 test.beforeAll(async () => {
   const { launchVerificationServer } = await import(new URL("../../scripts/control-murage.ts", import.meta.url).href) as
     { launchVerificationServer: LaunchVerificationServer };
   gateDir = join(laneDataDir("helpers-ui gates"), "helpers-gates");
   mkdirSync(gateDir, { recursive: true });
-  const names = WIDTHS.flatMap((w) => [`Scout ${w}`, `Roomie ${w}`]);
+  const names = [...WIDTHS.flatMap((w) => [`Scout ${w}`, `Roomie ${w}`]), "Stop Scout", "Private Scout"];
   fixture = await launchVerificationServer(process.env, undefined, {
-    env: { FAKE_CLAUDE_BG_STAGGER_DIR: gateDir },
+    env: { FAKE_CLAUDE_BG_STAGGER_DIR: gateDir, MURAGE_COMPANION_TOKEN: doorToken },
     instrumentationSource: `
       const {Store}=await import(${JSON.stringify(new URL("../../server/store.ts", import.meta.url).href)});
       const store=new Store(()=>({instanceId:'verification',model:'sonnet'}));
@@ -118,6 +120,19 @@ for (const width of WIDTHS) {
       // finish one at a time
       release(1);
       await expect(line).toContainText("2 helpers working");
+      if (kind === "room" && width === 1440) {
+        await page.reload();
+        await openEntry(page, entry);
+        await expect(line).toContainText("2 helpers working");
+        await line.getByRole("button").click();
+        await expect(page.getByTestId("helper-row")).toHaveCount(3);
+        await expect(page.getByTestId("helper-row").and(page.locator('[data-status="done"]'))).toHaveCount(1);
+        const scopedRoster = await page.request.get(`${fixture.info.url}/api/bots?view=sidebar`, { headers: { "x-murage-door-token": doorToken } });
+        expect(scopedRoster.ok()).toBe(true);
+        const room = (await scopedRoster.json()).groups.find((group: { name: string }) => group.name === entry);
+        expect(room?.tasks.length).toBeGreaterThan(0);
+        expect(room.tasks.some((task: { subtasks?: unknown }) => task.subtasks !== undefined)).toBe(false);
+      }
       await page.waitForTimeout(1200);
       release(2);
       await expect(line).toContainText("1 helper working");
@@ -153,3 +168,83 @@ for (const width of WIDTHS) {
     });
   }
 }
+
+test("owner Stop preserves the stopped status of all three running helpers", async ({ page }) => {
+  await open(page, 1440, "Stop Scout");
+  await page.getByRole("textbox").last().fill("go __fixture_background__");
+  await page.keyboard.press(SEND_KEY);
+  await page.getByTestId("helpers-line").getByRole("button").click();
+  await expect(page.getByTestId("helper-rows")).toContainText("Compare the pricing pages");
+  await page.getByTitle("Stop this turn", { exact: true }).click();
+  const worked = page.getByRole("button", { name: /^Worked/ }).first();
+  await worked.click();
+  await expect(page.getByTestId("helper-row")).toHaveCount(3);
+  await expect(page.getByTestId("helper-row").and(page.locator('[data-status="stopped"]'))).toHaveCount(3);
+
+  await page.reload();
+  await openEntry(page, "Stop Scout");
+  await page.getByRole("button", { name: /^Worked/ }).first().click();
+  await expect(page.getByTestId("helper-row")).toHaveCount(3);
+  await expect(page.getByTestId("helper-row").and(page.locator('[data-status="stopped"]'))).toHaveCount(3);
+});
+
+import { openSse } from "../../server/testing/sse";
+
+test("script access keeps every owner helper label private", async ({ page }) => {
+  const desktop = await page.request.get(`${fixture.info.url}/api/desktop-secret`);
+  expect(desktop.ok()).toBe(true);
+  const headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": (await desktop.json()).secret };
+  const path = `${fixture.info.url}/api/bots?view=sidebar`;
+  const roster = async (proof: Record<string, string>, url = path) => {
+    const response = await page.request.get(url, { headers: proof });
+    expect(response.ok()).toBe(true);
+    return (await response.json()).bots.find((bot: { name: string }) => bot.name === "Private Scout");
+  };
+  const bot = await roster(headers);
+  const made = await page.request.post(`${fixture.info.url}/api/mcp-grants`, { headers, data: { botId: bot.id } });
+  expect(made.status()).toBe(201);
+  const grant = { authorization: `Bearer ${(await made.json()).token}` };
+  const live = (snapshot: { tasks: { threadId: string; subtasks?: { label: string }[] }[] }) =>
+    snapshot.tasks.find(task => task.threadId === bot.threadId)?.subtasks;
+  const events = `${fixture.info.url}/api/events`;
+  const scopedHeaders = { "x-murage-door-token": doorToken };
+  const scopedStream = await openSse(events, scopedHeaders);
+  const hello = await scopedStream.until(frame => frame.kind === "hello");
+  const isLiveHelper = (frame: any) => frame.kind === "runtime" && frame.event.type === "turn.subtask" && frame.event.threadId === bot.threadId;
+  const sent = await page.request.post(`${fixture.info.url}/api/bots/${bot.id}/messages`, {
+    headers, data: { threadId: bot.threadId, text: "go __fixture_background__" },
+  });
+  expect(sent.ok()).toBe(true);
+  try {
+    await expect.poll(async () => live(await roster(headers))?.length ?? 0).toBeGreaterThan(0);
+    for (const url of [path, `${fixture.info.url}/api/bots?messages=0`, `${fixture.info.url}/api/bots`]) {
+      const scoped = await roster(grant, url);
+      expect(scoped.id).toBe(bot.id);
+      expect.soft(live(scoped)).toBeUndefined();
+    }
+    [1, 2, 3].forEach(release);
+    const transcript = `${fixture.info.url}/api/threads/${bot.threadId}/messages?limit=20`;
+    const saved = async (proof: Record<string, string>) => {
+      const response = await page.request.get(transcript, { headers: proof });
+      expect(response.ok()).toBe(true);
+      return (await response.json()).messages.find((row: { turnTerminal?: boolean }) => row.turnTerminal);
+    };
+    await expect.poll(async () => Boolean(await saved(headers))).toBe(true);
+    const marker = "Private Scout checked";
+    const renamed = await page.request.patch(`${fixture.info.url}/api/bots/${bot.id}`, { headers, data: { name: marker } });
+    expect(renamed.ok()).toBe(true);
+    const checked = (frame: any) => frame.kind === "bot" && frame.bot?.id === bot.id && frame.bot.name === marker;
+    await scopedStream.until(checked);
+    expect.soft(scopedStream.frames.some(isLiveHelper)).toBe(false);
+    const replay = await openSse(events, { ...scopedHeaders, "last-event-id": hello.cursor });
+    try {
+      expect((await replay.until(frame => frame.kind === "hello")).resumed).toBe(true);
+      await replay.until(checked);
+      expect.soft(replay.frames.some(isLiveHelper)).toBe(false);
+    } finally { replay.close(); }
+    expect.soft((await saved(grant))?.turnHelpers).toBeUndefined();
+    expect((await saved(headers))?.turnHelpers?.map((row: { label: string }) => row.label)).toEqual([
+      "Check the billing logs", "Read the onboarding docs", "Compare the pricing pages",
+    ]);
+  } finally { scopedStream.close(); [1, 2, 3].forEach(release); }
+});

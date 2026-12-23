@@ -9,6 +9,7 @@
 // committed, to the untouched one), done cached iff the guards are installed, 0 statements over 200 idle ticks on a guarded connection, and
 // the main schema and binding ids unchanged (C1).
 import { spawnSync } from 'node:child_process';
+import { withHideInherit } from '../../shared/win-hide-child-process.mjs';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,9 +17,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { removeTempDirSync } from '../testing/cleanup.ts';
 import { DATA_DIR } from '../config.ts';
 import { closeDatabase, database } from '../database.ts';
-import { stopRecallViewMaintenance } from './recall-view.ts';
 import { collectSessionChecksSlice, sessionCollector, setSessionCollectorInstallFaultForTest } from './session-proof-schema.ts';
-import { DatabaseSync } from '../sqlite-open.ts';
+import { type DatabaseSync, openSqlite } from "../sqlite-open.ts";
 import { GUARDS, InjectedBusy, PATHS, PATH_NOTES, SLICES, STEP, T0, X, buildFixture, clock, dump, hasCheck, instrument, orphanRows, runScenario, settleSlices,
   type Guard, type Path } from './session-collector-harness.ts';
 
@@ -33,7 +33,7 @@ const stageOf = (path: Path) => (PATHS.indexOf(path) % 3) as 0 | 1 | 2; // as th
 function reset(): void { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); }
 /** One file holds everything: the log is folded into it first, so a copy never depends on a -wal or -shm file that a closing handle removes. */
 function snapshot(): Template {
-  const fold = new DatabaseSync(file());
+  const fold = openSqlite(file());
   try { fold.exec('PRAGMA busy_timeout=10000'); fold.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } finally { fold.close(); }
   return [['messages.db', readFileSync(file())]];
 }
@@ -47,7 +47,7 @@ function bindingIds(db: DatabaseSync): string[] {
 function child(path: Path, guard: Guard, kill: number) {
   closeDatabase();
   const run = spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', CHILD, path, guard, String(kill)],
-    { encoding: 'utf8', timeout: 120_000, env: { ...process.env, MURAGE_DATA_DIR: DATA_DIR } });
+    withHideInherit({ encoding: 'utf8', timeout: 120_000, windowsHide: true, env: { ...process.env, MURAGE_DATA_DIR: DATA_DIR } }));
   expect(run.error, run.stderr).toBeUndefined();
   return run;
 }
@@ -173,7 +173,7 @@ function failRow(path: Path, guard: Guard, made: Plan, k: number): void {
 }
 function hooks(): void {
   beforeEach(() => { vi.spyOn(Date, 'now').mockImplementation(() => clock.now); clock.now = T0; reset(); });
-  afterEach(() => { stopRecallViewMaintenance(); closeDatabase(); setSessionCollectorInstallFaultForTest(0); vi.restoreAllMocks(); });
+  afterEach(() => { closeDatabase(); setSessionCollectorInstallFaultForTest(0); vi.restoreAllMocks(); });
 }
 
 /** The whole matrix of one guard state: every k of every path, both modes. */

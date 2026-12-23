@@ -13,9 +13,11 @@ import { buildSchema, readLedger } from "./channels/delivery-ledger-v1.ts";
 import { channelLedgerStores, LEDGER_INVALID, LedgerStore } from "./channels/delivery-ledger-store.ts";
 import { DurableDelivery } from "./channels/durable-delivery.ts";
 import { downgradeInstallationMemorySchema } from "./installation-memory-downgrade.ts";
+import { stopWalMaintenance } from "./wal-maintenance.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
-beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); database(); closeDatabase(); });
+// closeDatabase stops the checkpointer without waiting (wal3): its late close removes the SQLite side files a case lists (MAIN-RULING :30759)
+beforeEach(async () => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); database(); closeDatabase(); await stopWalMaintenance(); });
 afterEach(() => { vi.restoreAllMocks(); closeDatabase(); });
 
 const NOW = 1_700_000_000_000;

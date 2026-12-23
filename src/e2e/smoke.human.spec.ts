@@ -27,7 +27,7 @@ test("the seeded workspace is on screen", async ({ app }, testInfo) => {
 
   const sidebar = await openSidebar(app);
 
-  for (const name of [FIXTURES.blank.name, FIXTURES.titledNoSkills.name, FIXTURES.smartTrader.name]) {
+  for (const name of [FIXTURES.blank.name, FIXTURES.titledNoSkills.name, FIXTURES.configured.name]) {
     await expect(sidebar.getByText(name, { exact: true })).toBeVisible();
   }
 

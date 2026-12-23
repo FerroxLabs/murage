@@ -65,9 +65,9 @@ describe("W-COMMIT: the static list of every transaction-ending call site, and a
     const committing = sites.filter(site => site.kind !== "rollback");
     const known = new Set(sites.map(siteId));
     expect({ twice }).toEqual({ twice: [] });
-    expect({ missing: committing.map(siteId).filter(id => !drivers.has(id)) }).toEqual({ missing: [] });
-    expect({ unknown: [...drivers.keys()].filter(id => !known.has(id)) }).toEqual({ unknown: [] });
-    expect({ rollbackDriven: [...drivers.keys()].filter(id => sites.find(site => siteId(site) === id)?.kind === "rollback") }).toEqual({ rollbackDriven: [] });
+    expect({ missing: committing.map(siteId).filter(id => !drivers.has(id) || drivers.get(id)?.driver.sharedEnd) }).toEqual({ missing: [] });
+    expect({ unknown: [...drivers].filter(([id, { driver }]) => !known.has(driver.sharedEnd ?? id)).map(([id]) => id) }).toEqual({ unknown: [] });
+    expect({ rollbackDriven: [...drivers].filter(([id, { driver }]) => sites.find(site => siteId(site) === (driver.sharedEnd ?? id))?.kind === "rollback").map(([id]) => id) }).toEqual({ rollbackDriven: [] });
     // a site in embedded worker text never runs on the main handle; any other site runs where its entry puts it, stated by the driver
     expect({ embeddedAsMain: committing.filter(site => site.embedded && drivers.get(siteId(site))?.driver.conn === "main").map(siteId) }).toEqual({ embeddedAsMain: [] });
     // each group's drivers are run by its own test file

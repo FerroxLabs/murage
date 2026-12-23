@@ -9,6 +9,7 @@ import { api } from "@/state/store";
 import { t } from "@/lib/i18n";
 import { useMemoryDetail, useUpgradeContext } from "@/lib/memory-integrity-feed";
 import type { StripView } from "@/lib/memory-integrity-view";
+import { MemorySetAsideButton } from "./MemoryIntegrityStrip";
 
 export interface LineageStorage { state: "idle" | "converting" | "reclaim-available" | "waiting-for-disk" | "waiting"; reason?: "checking" | "marker" | "vacuum-idle"; freeBytes?: number; legacyIndexPending?: boolean; message?: string }
 
@@ -22,6 +23,12 @@ export function spaceLabel(bytes: number): string {
 }
 
 export function MemoryUpgradeDetailView({ view }: { view: StripView | null }) {
+  if (view?.setAside) return (
+    <div className={`space-y-2 text-[13px] ${view.kind === "hold" ? "text-danger" : "text-ink-secondary"}`} data-testid="memory-upgrade-detail">
+      <p role={view.role}>{view.text}</p>
+      {view.setAside === "available" && <MemorySetAsideButton />}
+    </div>
+  );
   if (!view || view.kind === "done") return null;
   if (view.kind === "hold") return <p role="alert" className="text-[13px] text-danger" data-testid="memory-upgrade-detail">{view.text}</p>;
   const progress = view.phaseLabel && view.percent !== null ? t("memoryStrip.detail.progress", { phase: view.phaseLabel, percent: view.percent }) : view.phaseLabel;

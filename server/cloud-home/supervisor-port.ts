@@ -178,14 +178,14 @@ export function createSupervisorPort(options: {
   const connectedAppsBrokerUrl = () => options.connectedAppsBrokerUrl ?? fluxComposioBrokerUrl(process.env, { packaged: true });
   let lastForcedRemint = Number.NEGATIVE_INFINITY;
   const durableCurrent = () => {
-    if (!options.store.readBack || !options.store.patchDurable) throw new Error("credential_recovery_failed");
+    if (!options.store.readBack || !options.store.patchDurable) throw new Error(cloudHomeCopy.credentialRecoveryFailed);
     return options.store.readBack();
   };
   const commitConnectedApps = (patch: Record<string, string>) => {
-    if (disposed || !options.store.patchDurable || !options.store.readBack) throw new Error("credential_recovery_failed");
-    if (!options.store.patchDurable(patch).durable) throw new Error("credential_recovery_failed");
+    if (disposed || !options.store.patchDurable || !options.store.readBack) throw new Error(cloudHomeCopy.credentialRecoveryFailed);
+    if (!options.store.patchDurable(patch).durable) throw new Error(cloudHomeCopy.credentialRecoveryFailed);
     const confirmed = options.store.readBack();
-    if (Object.entries(patch).some(([key, value]) => confirmed[key] !== value)) throw new Error("credential_recovery_failed");
+    if (Object.entries(patch).some(([key, value]) => confirmed[key] !== value)) throw new Error(cloudHomeCopy.credentialRecoveryFailed);
   };
   const saveProtectedCleanup: NonNullable<Parameters<typeof createComposioLifecycle>[0]["savePendingRevocations"]> = async (entries, delta) => {
     const current = durableCurrent();

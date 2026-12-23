@@ -20,6 +20,7 @@ process.env.HOME = "/home/tester";
 process.env.USERPROFILE = "/home/tester";
 vi.resetModules();
 const { alwaysAskCommand } = await import("./always-ask.ts");
+const { withoutDoubts } = await import("./shell/marks.ts");
 
 type Row = { id: string; cmd: string; rule: string | null };
 
@@ -122,16 +123,13 @@ describe("false alarms closed by class", () => {
     const ids = [...ORDINARY, ...HELD].map((row) => row.id);
     expect(new Set(ids).size).toBe(ids.length);
   });
-  // MARKS r9 C1/C4: probe python3 -c "import os; os.remove('build/out.txt')" -> unreadable (tokenizer) at cwd /work/project, /w and no cwd
-  // (inline code is an unseen script on No limits); probe node -e "console.log(...homedir())" -> unreadable (tokenizer);
-  // probe python3 -c "import os; print(os.path.join('/', 'tmp'))" -> unreadable (value-path); probe ./run.sh && make && npm run build -> unreadable (command);
-  // probe mkdir -p /dev/shm -> protected-path (value-path/device-folder card). The cwd does not clear these.
-  const R9_NOW: Record<string, string> = {
-    "DEV-O4": "unreadable", "DEV-O7": "protected-path", "RUN-O2": "unreadable", "RUN-O6": "unreadable", "CAT-O1": "unreadable",
-    "CAT-O3": "unreadable", "CAT-O4": "unreadable", "HOME-O1": "unreadable",
-  };
-  it.each(ORDINARY)("$id is ordinary", ({ id, cmd }) => {
-    expect(alwaysAskCommand(cmd, "/work/project")?.rule ?? null).toBe(R9_NOW[id] ?? null);
+  // 1.0.25 S10 (SIMPLIFY row 25): the eight MARKS r9 rows (R9_NOW) were pinned as cards of the strict read, which decides no
+  // shell command: autoVerdict sends an eligible No limits call to noLimitsOnlyVerdict and downgrades any other No limits bot
+  // before autoVerdictOf, where every other level reads with the doubts off (auto-approve.ts `lax`); the owner's own No limits
+  // turn there reads again with them off before it cards on a doubt alone (`ask`). So an ordinary row is null in that read. DEV-O7 (`mkdir -p /dev/shm`) carded there too, as a system-folder write;
+  // a stream family under /dev is not one (always-ask.ts deviceStreamFolder). End to end: approvals-false-alarms-1025.test.ts.
+  it.each(ORDINARY)("$id is ordinary", ({ cmd }) => {
+    expect(withoutDoubts(() => alwaysAskCommand(cmd, "/work/project"))?.rule ?? null).toBe(null);
   });
   it.each(HELD)("$id still asks ($rule)", ({ cmd, rule }) => {
     expect(alwaysAskCommand(cmd, "/work/project")?.rule ?? null).toBe(rule);

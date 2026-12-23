@@ -6,7 +6,7 @@ const read = name => readFileSync(name.startsWith('evidence/') ? archivedEvidenc
 
 // This conservative inventory includes every quoted source fragment, including
 // technical tokens, so prompts/diagnostics/fixture text cannot silently escape.
-const sources = ['winbox-driver.mjs','winbox-driver.node-test.mjs','winbox-gate.ps1','winbox-sampler.cs','winbox-shell-mcp.mjs','winbox-proof-audit.node-test.mjs'];
+const sources = ['winbox-driver.mjs','winbox-driver.node-test.mjs','winbox-packaged.mjs','winbox-gate.ps1','winbox-sampler.cs','winbox-shell-mcp.mjs','winbox-shell-proof.mjs','winbox-proof-audit.node-test.mjs'];
 export function stringInventory() {
   return sources.map(file=>({file,strings:read(file).split('\n').flatMap((line,index)=>{
     if (/^\s*(\/\/|#)/.test(line)) return [];

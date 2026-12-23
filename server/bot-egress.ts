@@ -159,6 +159,6 @@ function keptStatus(murage: Message["murage"], line: Outbound, kind: "status" | 
 }
 
 /** An activity row whose name is Murage's own line. */
-export function writeActivityRow(sink: RowSink, threadId: string, extra: RowExtras, name: Outbound, ok?: boolean, id?: string): Message {
-  return appendRow(sink, threadId, murageLine({ ...extra, role: "bot", kind: "activity", tool: { name: outboundWords(name), ...(ok === undefined ? {} : { ok }) }, ...keptStatus(extra.murage, name, ok === false ? "failure" : "status") } as Omit<Message, "id" | "at">), id);
+export function writeActivityRow(sink: RowSink, threadId: string, extra: RowExtras, name: Outbound, ok?: boolean, id?: string, errorDetails?: string): Message {
+  return appendRow(sink, threadId, murageLine({ ...extra, role: "bot", kind: "activity", tool: { name: outboundWords(name), ...(ok === undefined ? {} : { ok }), ...(errorDetails ? { errorDetails } : {}) }, ...keptStatus(extra.murage, name, ok === false ? "failure" : "status") } as Omit<Message, "id" | "at">), id);
 }

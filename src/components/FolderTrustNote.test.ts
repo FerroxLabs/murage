@@ -13,8 +13,9 @@ import { describe, expect, it } from "vitest";
 
 import { FolderTrustRow } from "./FolderTrustRow";
 import { folderTrustLabel, folderTrustNotice } from "@/lib/folder-trust";
-import { FOLDER_TRUST_STORED_NO_LINE, FOLDER_TRUST_STORED_NO_NAME, folderTrustDisplayName, folderTrustPassedName } from "../../shared/folder-trust";
+import { FOLDER_TRUST_STORED_NO_LINE, FOLDER_TRUST_STORED_NO_NAME, folderTrustDisplayName, folderTrustPassedName, folderTrustWithheldName } from "../../shared/folder-trust";
 import { FolderTrustNoteView, folderTrustStatusKind, folderTrustStatusLabel, folderTrustVerdicts, type FolderTrustResult, type FolderTrustStatus } from "./FolderTrustNote";
+import { settingsPanelSource } from "../../server/testing/settings-panel-source.ts";
 
 const read = (file: string) => readFileSync(fileURLToPath(new URL(file, import.meta.url)), "utf8");
 
@@ -26,6 +27,26 @@ describe("a stored no in Fuigo's own store", () => {
     const html = renderToStaticMarkup(createElement(FolderTrustRow, { kind: "storedNo", sources: "", botId: "b", threadId: "t", phone: false }));
     expect(html).toContain("left out because you said no");
     expect(html).not.toContain("folder-trust-row-trust");
+  });
+});
+
+describe("a saved Trust held back at the access level (MAIN :31774 item 2)", () => {
+  it("the chat row and the one-line label name the access level, offer no Trust button, and an untrusted folder keeps today's text", () => {
+    const heldName = "level-held folder: MCP servers (.mcp.json)"; // the chip the driver writes (folder-trust-v2-seeds.test.ts owner Ask row)
+    const row = (name: string) => {
+      const notice = folderTrustNotice(name); // as ChatView reads an activity name before rendering the row
+      return renderToStaticMarkup(createElement(FolderTrustRow, { kind: notice?.kind ?? "withheld", sources: notice?.sources ?? "", botId: "b", threadId: "t", phone: false }));
+    };
+    expect(folderTrustNotice(heldName), "the level chip is a folder-trust notice of its own kind").toEqual({ kind: "level", sources: "MCP servers (.mcp.json)" });
+    const held = row(heldName);
+    expect(held).toContain("Left out at this access level: MCP servers (.mcp.json)");
+    expect(held).not.toContain("Folder not trusted");
+    expect(held).not.toContain("folder-trust-row-trust");
+    expect(folderTrustLabel(heldName)).toBe("Left out at this access level: MCP servers (.mcp.json)");
+    const untrusted = row(folderTrustWithheldName(["MCP servers (.mcp.json)"]));
+    expect(untrusted).toContain("Folder not trusted: MCP servers (.mcp.json) left out");
+    expect(untrusted).toContain("folder-trust-row-trust");
+    expect(folderTrustLabel(folderTrustWithheldName(["MCP servers (.mcp.json)"]))).toBe("Folder not trusted: MCP servers (.mcp.json) left out");
   });
 });
 
@@ -136,7 +157,7 @@ describe("folderTrustVerdicts", () => {
 
 describe("where it is rendered", () => {
   const group = read("./GroupView.tsx");
-  const settings = read("./SettingsPanel.tsx");
+  const settings = settingsPanelSource();
   const note = read("./FolderTrustNote.tsx");
 
   it("a room passes its Fuigo members, chosen by the engine their selection runs on; a bot's settings pass the bot", () => {

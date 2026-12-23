@@ -1,56 +1,76 @@
 ---
 title: Projects
-description: What a project is, how to create one, teams and projects, the lead, goals, cards on the Board, the Overview and closing a project.
+description: What a project is, how to create one, the Main chat and threads, searching a project, instructions, sources, memory and files, the lead, settings and archiving.
 icon: FolderKanban
 ---
 
 ## What a project is
 
-A project is a piece of work with its own chat, goal, files and memory. A channel is a place to talk. A project is a place to get something done. Several bots work on it together, and you can step in at any point.
+A project is a piece of work with its own chats, instructions, sources, files and memory, all on one page. A channel is a place to talk. A project is a place to get something done. Several bots can work on it together, and you can step in at any point.
 
 ## Create a project
 
-Press **+** at the top of the sidebar and choose New Project. In the New project form:
+Press **+** at the top of the sidebar and choose New Project. Then:
 
-- **Purpose**: what the project is for, in a sentence or two.
-- **How will you use this project?**: Get something done, Chat room, Ongoing work, or A group of bots on a thing.
-- **Members**: the bots on it. Pick at least one.
-- **Lead**: one member who plans and hands out the work, or No lead.
-- Optional: a deadline, a work folder, a goal and a budget.
+- **What's it for?**: say what the project is for in a few words. This becomes its instructions, and you can change them later.
+- **Sources**: in the desktop app, you can pick a folder. The project saves its work there. Bots can change files in it without asking you when their engine supports it.
+- **Starts with**: the bot that answers in the project. You can add more bots later.
 
-If you have a Chief of Staff, "Ask (name) to propose" has it draft the brief and budget for you to edit. Press Create project.
+Press Create project.
 
 ## Teams and projects
 
 A project can belong to one of your existing teams, or to none. With no team it shows under **Projects** in the sidebar. With a team it shows under that team. A project never creates a new team.
 
-## The lead
+## Main and threads
 
-The lead turns the goal into a plan, hands out cards to members and reports to you. Members do the work and can suggest who should take a card. You can always talk to any member directly in the project chat.
+**Main** is the chat where you talk to the project. It sits at the top of the thread list. The project's lead answers in Main and in every other thread, unless you name another member.
 
-## Goals
+Press **New thread** for a separate chat in the same project. The **Threads** tab of the side panel groups the other threads by status, in this order: Waiting for you, Working, Queued, Idle and Done. A thread is under Waiting for you when a card in it needs your answer.
 
-A goal is what the project should deliver. It has a title, a description and done criteria. A goal moves through these states: Not started, Planning, The plan needs your OK, Working, Ready for your sign-off, Paused, Done, Stopped. Start the goal when you are ready, or choose Start now when you create the project.
+## Several threads at once
 
-## Done criteria and sign-off
+Ask different bots by name in different threads, and they can work at the same time. The lead answers every thread where you name nobody, and a bot does one thing at a time. So if you write in three threads without naming a bot, the second and third wait for the lead.
 
-Done criteria are the checks a goal must meet. The lead can propose criteria, and you set or change them. When the work is finished the goal waits for your sign-off. You can Approve plan, Change plan, Sign off, Send back, Pause, Resume or Stop goal.
+Hand-offs between bots in a project run up to three at once. Change that under **Project settings → Advanced → Threads at once**, from 1 to 5. Across Murage, up to four hand-offs run at once. The rest wait as Queued.
 
-## Cards and the Board
+## Search this project
 
-The work is split into cards. Each card has a title, an assignee, a state, a due date and a work folder. The **Board** tab shows cards in columns, and you can move them, add a card, edit the columns, filter by bot or by what needs you, and take over a card yourself. In the goal you can choose "Another member reviews each card" and "Show me the plan first".
+Type in **Search this project** at the top of the page. It finds the project's threads by title, words in their messages, the project's memories, and files by name. It does not look inside files. Type at least three letters to search messages. Choosing a thread or a message opens that thread, a memory opens the project's Memory, and a file opens the Context tab, where Files is.
 
-## Project tabs
+## Instructions and memory
 
-A project has tabs: Chat, Board, Overview, Files, Memory and Activity. Overview shows what the project is for, how it is going and who is on it. Activity lists what happened and can post a daily digest in the chat and in your Inbox.
+Open the **Context** tab of the side panel.
 
-## Limits and budgets
+- **Instructions**: what every bot in the project should follow. Press Edit to change them.
+- **Memory**: what this project remembers. Every thread recalls from it. Press Manage to search, add, edit or forget a memory.
 
-In project settings you can set a work budget in minutes and tokens. Murage stops starting new work at your limit, and running turns finish. You can also choose how many cards run at once, and which work folders the project may change files in.
+## Sources and files
 
-## Closing a project
+Both are in the **Context** tab of the side panel.
 
-Close project asks the lead to summarise the work, asks members to save what they learned, pauses the project's routines and cancels open cards. You can reopen it later. End project stops the goal, makes the board read-only and turns the room into a channel.
+- **Sources**: the project's folder comes first, marked Saves here. Press Add for a folder on this computer (desktop app), a connected app, files to upload or a link. A bot opens a connected app only through its own access to that app. A folder you add is worked on where it is; files are copied into the project's folder.
+- **Files**: what is in the project's folder. Upload files, or drop files and folders there to copy them in.
+
+## The lead and members
+
+The lead is the bot that answers in Main. Open **Project settings → Members** to add a bot, remove one or choose Make lead. Members of a project can ask each other for project work.
+
+## Project settings
+
+Press the settings button at the top of the project. **Usage** shows the tokens used this week by each bot. **Advanced** has:
+
+- **Ask before every change**: when it is on, bots ask before each file change or command in this project, whatever their own setting. When it is off, bots can change files in the project's folders without asking you when their engine supports it. New projects start with it off.
+- **Pause the project**: bots start nothing new, and your own messages still go through. Press Resume to continue.
+- **Stop all running threads**.
+
+## Goals and Boards from 1.0.25
+
+Threads replaced Boards and goals in 1.0.26. A goal from 1.0.25 does not run, and Resume does not carry it on. If the update paused your project, open its settings, choose Advanced and press Resume, then ask for what you need in a thread. Work that was still queued when the update paused the project can start when you press Resume.
+
+## Archive or end a project
+
+**Archive**, under General in the project's settings, interrupts running work, cancels open requests and pauses the project's routines. You can press Reopen on the project later. Routines stay paused until you resume each one. **End project**, under Advanced in the desktop app, turns the project into a channel. Its history stays readable.
 
 ## Projects and other bots
 

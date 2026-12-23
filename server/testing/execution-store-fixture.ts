@@ -21,6 +21,8 @@ export function executionStoreFixture(roster?: { bots: BotRecord[]; groups: Grou
     createSharedWorkTask: store.createSharedWorkTask.bind(store), ensureProjectDesk: store.ensureProjectDesk.bind(store),
     projectBotForTask: store.projectBotForTask.bind(store), activeTextLines: store.activeTextLines.bind(store),
     releaseTaskProcedures: store.releaseTaskProcedures.bind(store), releaseGroupProcedures: store.releaseGroupProcedures.bind(store),
+    forgetPhraseInChats: store.forgetPhraseInChats.bind(store),
+    forgetWordsInChats: store.forgetWordsInChats.bind(store),
   } satisfies ExecutionStorePort;
   Object.freeze(fixture);
   fixtures.add(fixture);

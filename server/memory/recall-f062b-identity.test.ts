@@ -12,14 +12,13 @@ import { buildMemoryBundle } from './bundle.ts';
 import { writeBotIdentity } from './identity.ts';
 import { LineageAllowance } from './lineage-allowance.ts';
 import { memoryAccess, reconcileMemoryRoster } from './policy.ts';
-import { prepareRecallContext, stopRecallViewMaintenance } from './recall-view.ts';
 import { OWNER_PIN } from './schema.ts';
 
 beforeEach(() => {
   closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true });
   database().exec(OWNER_PIN.sql);
 });
-afterEach(() => { stopRecallViewMaintenance(); closeDatabase(); });
+afterEach(() => { closeDatabase(); });
 
 it('an owner edit reaches the next identity frame before projection maintenance, without another bot\'s private rows', async () => {
   const roster = { memoryRosterRevision: 1, bots: [{ id: 'reader', threadId: 'direct' }, { id: 'other', threadId: 'private' }], groups: [] };
@@ -31,8 +30,6 @@ it('an owner edit reaches the next identity frame before projection maintenance,
   }, roster);
   const first = write('reader', 'Send the fixture summary on Monday.');
   write('other', 'Keep the private fixture schedule on Friday.');
-  await prepareRecallContext('reader', 'direct', roster);
-  stopRecallViewMaintenance();
   const registry = new InternalCapabilities(), generation = registry.begin('reader', 'direct');
   const token = registry.mint({ botId: 'reader', threadId: 'direct', generation, kind: 'memory', depth: 0, skillAuthoring: false });
   const access = memoryAccess(registry, registry.resolve(`Bearer ${token}`)!, () => roster);

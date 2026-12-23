@@ -1,6 +1,14 @@
 {
  "sinks": [
   {
+   "file": "server/boot-writer-wait.ts",
+   "fn": "lowDiskStartExit",
+   "anchor": "writeSync(2,`${inspect(error)}\\n${line}\\n`)",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Fixed low-disk start diagnostic to stderr (fd 2) right before process.exit(74); the error's inspect text and a fixed line; no engine input."
+  },
+  {
    "file": "server/sentinel/io-meter.ts",
    "fn": "writeFileSync",
    "anchor": "fs.writeFileSync(file,data,options)",
@@ -537,14 +545,6 @@
    "note": "Exclusive private guard configuration contains socket, token, thread ID, root paths and fixed client/tool paths; no prompt, message or learning content."
   },
   {
-   "file": "server/wipe-guard/server.ts",
-   "fn": "secureWindowsGuardPipe",
-   "anchor": "execFileSync(win32.join(root,'System32','WindowsPowerShell','v1.0','powershell.exe'),['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(WINDOWS_PIPE_",
-   "kind": "spawn",
-   "reason": "not-learning",
-   "note": "Fixed encoded ACL restriction program receives only the named-pipe path; no prompt, message or learning content."
-  },
-  {
    "file": "server/decision-log.ts",
    "fn": "writeDecision",
    "anchor": "appendFile(file,encoded,{mode:0o600})",
@@ -674,14 +674,6 @@
   },
   {
    "file": "server/proxy-turn-release.ts",
-   "fn": "verdict",
-   "anchor": "fetch(newURL(TURN_RELEASE_VERDICT_PATH,base),{method:\"POST\",redirect:\"error\",signal,headers:{authorization:`Bearer${token}`,\"content-type\":\"application/json\"},b",
-   "kind": "fetch",
-   "reason": "not-learning",
-   "review": "Proxy verdict/upstream/envelope transport for tool results; consuming response authority is separate from learning prompt admission."
-  },
-  {
-   "file": "server/proxy-turn-release.ts",
    "fn": "envelope",
    "anchor": "process.stdout.write(serialized,error=>{if(error)lost(\"stdout-write\");})",
    "kind": "stream-write",
@@ -692,14 +684,6 @@
    "file": "server/proxy-turn-release.ts",
    "fn": "proxyFetch",
    "anchor": "fetch(input,init)",
-   "kind": "fetch",
-   "reason": "not-learning",
-   "review": "Proxy verdict/upstream/envelope transport for tool results; consuming response authority is separate from learning prompt admission."
-  },
-  {
-   "file": "server/proxy-turn-release.ts",
-   "fn": "reserveProxyUpstream",
-   "anchor": "fetch(newURL(TURN_RELEASE_VERDICT_PATH,base),{method:\"POST\",redirect:\"error\",signal:AbortSignal.timeout(5000),headers:{authorization:`Bearer${token}`,\"content-t",
    "kind": "fetch",
    "reason": "not-learning",
    "review": "Proxy verdict/upstream/envelope transport for tool results; consuming response authority is separate from learning prompt admission."
@@ -755,13 +739,6 @@
   },
   {
    "file": "server/drivers/process-tree.ts",
-   "fn": "identityListing",
-   "anchor": "execFile(\"ps\",[...PS_ID_ARGS],withHideInherit({timeout:5_000,killSignal:\"SIGKILL\",maxBuffer:4*1024*1024,env:PS_ENV}),(error,stdout)=>{if(error)returnresolve(nul",
-   "kind": "spawn",
-   "reason": "not-learning"
-  },
-  {
-   "file": "server/drivers/process-tree.ts",
    "fn": "processTreeWalk",
    "anchor": "execFile(\"ps\",[...(stopAt?PS_SETTLE_ARGS:PS_ARGS)],withHideInherit({timeout:5_000,maxBuffer:4*1024*1024,env:PS_LOOKUP_ENV}),(error,stdout)=>{if(error)returnreso",
    "kind": "spawn",
@@ -780,22 +757,6 @@
    "anchor": "execFile(\"ps\",[\"-o\",\"comm=\",\"-p\",list.join(\",\")],withHideInherit({timeout:2_000,killSignal:\"SIGKILL\",env:PS_LOOKUP_ENV}),(error,stdout)=>{if(error&&!stdout)retu",
    "kind": "spawn",
    "reason": "not-learning"
-  },
-  {
-   "reason": "not-learning",
-   "review": "MCP tool child launch or exact cancellation frame, not the hidden learning prompt.",
-   "file": "server/drivers/chat-mcp-client.ts",
-   "fn": "defaultSpawn",
-   "anchor": "spawnCli(command,args,{cwd,windowsHide:true,stdio:[\"pipe\",\"pipe\",\"pipe\"],env},engineJob())",
-   "kind": "spawn"
-  },
-  {
-   "reason": "not-learning",
-   "review": "MCP tool child launch or exact cancellation frame, not the hidden learning prompt.",
-   "file": "server/drivers/chat-mcp-client.ts",
-   "fn": "defaultSpawn",
-   "anchor": "spawnCli(command,args,{cwd,windowsHide:true,stdio:[\"pipe\",\"pipe\",\"pipe\",\"ipc\"],env},engineJob())",
-   "kind": "spawn"
   },
   {
    "file": "server/drivers/chat-mcp-client.ts",
@@ -840,22 +801,6 @@
    "fn": "build",
    "anchor": "socket.write(frame)",
    "kind": "stream-write",
-   "reason": "not-learning",
-   "review": "MCP mount request/reply transport owns ingress or teardown EOF; hidden learning prompts use driver stdin."
-  },
-  {
-   "file": "server/drivers/cli-mount-relay.ts",
-   "fn": "stopGeneration",
-   "anchor": "transport.child.stdin?.end()",
-   "kind": "stdin",
-   "reason": "not-learning",
-   "review": "MCP mount request/reply transport owns ingress or teardown EOF; hidden learning prompts use driver stdin."
-  },
-  {
-   "file": "server/drivers/cli-mount-relay.ts",
-   "fn": "settle",
-   "anchor": "transport.child.stdin?.end()",
-   "kind": "stdin",
    "reason": "not-learning",
    "review": "MCP mount request/reply transport owns ingress or teardown EOF; hidden learning prompts use driver stdin."
   },
@@ -1002,7 +947,7 @@
   {
    "file": "server/memory/pip-transport.ts",
    "fn": "pinReflectionFuigoConfig",
-   "anchor": "writeFileSync(path,`${sep}${REFLECTION_FUIGO_PLUGIN_PIN}${REFLECTION_FUIGO_SKILLS_PIN}`,{flag:\"a\",mode:0o600})",
+   "anchor": "writeFileSync(path,`${sep}${REFLECTION_FUIGO_PLUGIN_PIN}${REFLECTION_FUIGO_SKILLS_PIN}${titled?\"\":REFLECTION_FUIGO_TITLE_PIN}`,{flag:\"a\",mode:0o600})",
    "kind": "fs-write",
    "reason": "not-learning"
   },
@@ -1065,6 +1010,14 @@
    "anchor": "writeSync(fd,bytes,at)",
    "kind": "fs-write",
    "reason": "not-learning"
+  },
+  {
+   "file": "server/folder-trust-seed.ts",
+   "fn": "fillForgottenTrustHome",
+   "anchor": "copyFileSync(source,target)",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Creates an isolated Fuigo launch home while excluding the trust and auth files. This is a local copy, outside the learning transports."
   },
   {
    "file": "server/mcp-listed.ts",
@@ -1165,13 +1118,6 @@
    "file": "server/drivers/acp/core.ts",
    "fn": "closeProcess",
    "anchor": "appendNative(threadId,{dir:\"out\",source:SOURCE,msg:{acpPool:\"close\",reason:why}})",
-   "kind": "native-log",
-   "reason": "log-excluded"
-  },
-  {
-   "file": "server/drivers/acp/core.ts",
-   "fn": "onOverflow",
-   "anchor": "appendNative(proc.owner.threadId,{dir:\"in\",source:SOURCE,msg:{frameOverflow:overflow}})",
    "kind": "native-log",
    "reason": "log-excluded"
   },
@@ -1282,13 +1228,6 @@
   },
   {
    "file": "server/drivers/acp/core.ts",
-   "fn": "handleOverflow",
-   "anchor": "appendNative(threadId,{dir:\"in\",source:SOURCE,msg:{frameOverflow:overflow}})",
-   "kind": "native-log",
-   "reason": "log-excluded"
-  },
-  {
-   "file": "server/drivers/acp/core.ts",
    "fn": "handleStdoutLine",
    "anchor": "appendNative(threadId,{dir:\"in\",source:SOURCE,msg:logged},logged===msg?{rawChars}:undefined)",
    "kind": "native-log",
@@ -1342,14 +1281,6 @@
    "anchor": "appendNative(threadId,{dir:\"out\",source:SOURCE,msg:{mcpGate:line}})",
    "kind": "native-log",
    "reason": "log-excluded"
-  },
-  {
-   "file": "server/memory/upstream-reader.ts",
-   "fn": "accountedFetch",
-   "anchor": "fetch(input,init)",
-   "kind": "fetch",
-   "reason": "not-learning",
-   "review": "Accounted connector HTTP helper, used by composio.ts; learning HTTP transports own gate.send at their own request boundary."
   },
   {
    "file": "server/box-relay.ts",
@@ -2279,27 +2210,6 @@
    "review": "Tool bridge child setup or fixed diagnostic count, no learning prompt."
   },
   {
-   "file": "server/drivers/headless-target-guard.ts",
-   "fn": "cdpUrlFromCli",
-   "anchor": "spawnCli(spec.command,[\"--session\",spec.env.AGENT_BROWSER_SESSION??\"\",\"get\",\"cdp-url\"],{cwd:probeFolder(),env:spec.env,shell:false,stdio:[\"ignore\",\"pipe\",\"ignor",
-   "kind": "spawn",
-   "reason": "not-learning"
-  },
-  {
-   "file": "server/drivers/headless-browser-proxy.ts",
-   "fn": "createHeadlessAuthorityReader",
-   "anchor": "fetch",
-   "kind": "fetch",
-   "reason": "not-learning"
-  },
-  {
-   "file": "server/drivers/headless-browser-proxy.ts",
-   "fn": "closeHeadlessAuthority",
-   "anchor": "fetch",
-   "kind": "fetch",
-   "reason": "not-learning"
-  },
-  {
    "file": "server/drivers/headless-browser-proxy.ts",
    "fn": "startHeadlessEngine",
    "anchor": "spawn(spec.command,[...spec.args],withHideInherit({env:spec.env,shell:false,stdio:[\"pipe\",\"pipe\",\"pipe\"],windowsHide:true}))",
@@ -2312,14 +2222,6 @@
    "anchor": "child.stdin.end()",
    "kind": "stdin",
    "reason": "not-learning"
-  },
-  {
-   "file": "server/drivers/headless-browser-proxy.ts",
-   "fn": "<module>",
-   "anchor": "process.stderr.write(\"proxycleanupfailures=1\\n\")",
-   "kind": "stream-write",
-   "reason": "not-learning",
-   "review": "Fixed cleanup failure count."
   },
   {
    "file": "server/browser-native-relay.ts",
@@ -2457,7 +2359,7 @@
   {
    "file": "server/browser-open-chrome.ts",
    "fn": "openOwnerChrome",
-   "anchor": "spawn(command,[...args],withHideInherit({detached:true,stdio:'ignore',windowsHide:true}))",
+   "anchor": "spawn(command,[...args,...(page?[page]:[])],withHideInherit({detached:true,stdio:'ignore',windowsHide:true}))",
    "kind": "spawn",
    "reason": "not-learning"
   },
@@ -2584,13 +2486,6 @@
    "file": "server/checkpoints.ts",
    "fn": "gitAvailable",
    "anchor": "execFile(\"git\",[\"--version\"],{windowsHide:true},(err)=>resolveProbe(!err))",
-   "kind": "spawn",
-   "reason": "not-learning"
-  },
-  {
-   "file": "server/checkpoints.ts",
-   "fn": "runGit",
-   "anchor": "execFile(\"git\",[...args],withHideInherit({cwd,env,windowsHide:true,encoding:\"utf8\",timeout:120_000,maxBuffer:16*1024*1024}),(err,stdout,stderr)=>{if(err)rejectP",
    "kind": "spawn",
    "reason": "not-learning"
   },
@@ -2986,14 +2881,6 @@
    "reason": "not-learning"
   },
   {
-   "file": "server/io-child-meter.ts",
-   "fn": "reportChildIoCensus",
-   "anchor": "writeSync(2,\"[io-census]\"+JSON.stringify(childIoCensusSnapshot())+\"\\n\")",
-   "kind": "fs-write",
-   "reason": "not-learning",
-   "review": "Fixed io-census diagnostic to stderr; no engine input. Diagnostic stderr census of owned child metadata only."
-  },
-  {
    "file": "server/telegram-transport.ts",
    "fn": "<module>",
    "anchor": "fetch",
@@ -3164,13 +3051,6 @@
    "file": "server/drivers/claude.ts",
    "fn": "handleLine",
    "anchor": "appendNative(threadId,{dir:\"in\",source:\"claude.sdk.message\",msg:o},{rawChars:line.length})",
-   "kind": "native-log",
-   "reason": "log-excluded"
-  },
-  {
-   "file": "server/drivers/claude.ts",
-   "fn": "onOverflow",
-   "anchor": "appendNative(threadId,{dir:\"in\",source:\"claude.sdk.message\",msg:{frameOverflow:overflow}})",
    "kind": "native-log",
    "reason": "log-excluded"
   },
@@ -3383,13 +3263,6 @@
    "reason": "not-learning"
   },
   {
-   "file": "server/memory/worker-controller.ts",
-   "fn": "spawn",
-   "anchor": "fork(SPAWNED_PROXIES.memoryWorker,[],withHideInherit({execArgv:[\"--experimental-strip-types\"],stdio:[\"ignore\",\"ignore\",\"pipe\",\"ipc\"],env:{ELECTRON_RUN_AS_NODE:\"",
-   "kind": "spawn",
-   "reason": "not-learning"
-  },
-  {
    "file": "server/mcp-access.ts",
    "fn": "readOrCreateMcpAccessKey",
    "anchor": "writeFileSync(file,`${created}\\n`,{mode:0o600})",
@@ -3430,6 +3303,14 @@
    "anchor": "speechFetch(fetch,policy)",
    "kind": "fetch",
    "reason": "not-learning"
+  },
+  {
+   "file": "server/tts/elevenlabs.ts",
+   "fn": "transcribe",
+   "anchor": "fetch",
+   "kind": "fetch",
+   "reason": "not-learning",
+   "review": "Producer owner: L5 voice; classification owner: learning-send-boundary. Owner-requested bounded audio only, using the server-side owner ElevenLabs key in xi-api-key. Exact https://api.elevenlabs.io/v1/speech-to-text recipient (HTTP loopback harness fixture allowed), redirects refused, 60s timeout. Multipart fields are file with a neutral container filename and allowlisted MIME, fixed scribe_v2 model_id, fixed false tag_audio_events and optional 2-3 letter language_code. No prompt, memory-derived content, chat text, local paths, caller endpoint or arbitrary metadata. Contract: server/tts/elevenlabs-upstream.test.ts; isolated upload: server/tts/elevenlabs-route.test.ts."
   },
   {
    "file": "server/tts/xai-speech.ts",
@@ -3535,13 +3416,6 @@
    "file": "server/memory/keepall-unwedge.ts",
    "fn": "markUnwedged",
    "anchor": "writeFileSync(tmp,JSON.stringify(next))",
-   "kind": "fs-write",
-   "reason": "not-learning"
-  },
-  {
-   "file": "server/project-export.ts",
-   "fn": "exportProjectBrief",
-   "anchor": "writeFileSync(fd,[`#${brief.summary}`,'','##Donemeans',brief.doneMeans,'','##Rules',brief.rules,'','##Wheretheworkis',...brief.whereWorkIs.map(note=>note.text),",
    "kind": "fs-write",
    "reason": "not-learning"
   },
@@ -3688,14 +3562,6 @@
   },
   {
    "file": "server/drivers/antigravity.ts",
-   "fn": "startTurn",
-   "anchor": "spawnCli(config.cli,args,{cwd,env:turnEnv,stdio:[\"pipe\",\"pipe\",\"pipe\"],},engineJob({noLimits:noLimits(),powerSession}),undefined,threadId)",
-   "kind": "spawn",
-   "reason": "not-learning",
-   "note": "Launch arguments select stream-json mode, working folder, model and permission relay. The power-session option adds no learning payload; prompt submission remains on the existing fenced write."
-  },
-  {
-   "file": "server/drivers/antigravity.ts",
    "fn": "handleLine",
    "anchor": "appendNative(threadId,{dir:\"in\",source:\"agy.stream\",msg:o},{rawChars:line.length})",
    "kind": "native-log",
@@ -3836,13 +3702,6 @@
   },
   {
    "file": "server/drivers/codex.ts",
-   "fn": "conn.onOverflow",
-   "anchor": "appendNative(threadId,{dir:\"in\",source:\"codex.app-server\",msg:{frameOverflow:overflow}})",
-   "kind": "native-log",
-   "reason": "log-excluded"
-  },
-  {
-   "file": "server/drivers/codex.ts",
    "fn": "handleStdoutLine",
    "anchor": "appendNative(threadId,{dir:\"in\",source:\"codex.app-server\",msg:loggedMessage},loggedMessage===msg?{rawChars:line.length}:undefined)",
    "kind": "native-log",
@@ -3877,20 +3736,6 @@
    "anchor": "appendNative(threadId,{dir:\"out\",source:options.nativeLog.source,msg:null},{rawChars:floor})",
    "kind": "native-log",
    "reason": "log-excluded"
-  },
-  {
-   "file": "server/drivers/acp/fuigo.ts",
-   "fn": "ensureFuigoLocalModel",
-   "anchor": "writeFileSync(path,`${prefix}${block}`,{mode:0o600})",
-   "kind": "fs-write",
-   "reason": "not-learning"
-  },
-  {
-   "file": "server/drivers/acp/fuigo.ts",
-   "fn": "removeFuigoLocalHost",
-   "anchor": "writeFileSync(path,next,{mode:0o600})",
-   "kind": "fs-write",
-   "reason": "not-learning"
   },
   {
    "file": "server/drivers/acp/droid.ts",
@@ -3978,14 +3823,6 @@
    "kind": "stdin",
    "reason": "adapter-write",
    "admittedBy": "server/drivers/muse-code.ts p.beforeSubmit?.()"
-  },
-  {
-   "file": "server/drivers/muse-code.ts",
-   "fn": "startHost",
-   "anchor": "spawnCli(config.cli,args,{cwd,env:turnEnv??childEnv(),stdio:[\"pipe\",\"pipe\",\"pipe\"]},museJob(noLimits))",
-   "kind": "spawn",
-   "reason": "not-learning",
-   "note": "Fixed serve/model-list host launch; the turn environment additionally carries private wipe-guard configuration, without a prompt payload. Learning messages use the unchanged separately fenced request path."
   },
   {
    "file": "server/drivers/muse-code.ts",
@@ -4152,13 +3989,6 @@
   },
   {
    "file": "server/drivers/pi.ts",
-   "fn": "onOverflow",
-   "anchor": "appendNative(threadId,{dir:\"in\",source:\"pi.rpc\",msg:{frameOverflow:overflow}})",
-   "kind": "native-log",
-   "reason": "log-excluded"
-  },
-  {
-   "file": "server/drivers/pi.ts",
    "fn": "probePi",
    "anchor": "spawnCli(config.cli,[\"--version\"],{cwd:probeFolder(),stdio:[\"ignore\",\"pipe\",\"pipe\"],env:piProbeEnv(),})",
    "kind": "spawn",
@@ -4260,13 +4090,6 @@
    "fn": "appendDeciderLog",
    "anchor": "appendFile(file,`${JSON.stringify(row)}\\n`,{mode:0o600})",
    "kind": "fs-write",
-   "reason": "not-learning"
-  },
-  {
-   "file": "server/decider/index.ts",
-   "fn": "createDecider",
-   "anchor": "fetch(...args)",
-   "kind": "fetch",
    "reason": "not-learning"
   },
   {
@@ -4675,6 +4498,14 @@
    "note": "Local downgrade preservation copies durable queue payloads and restore archives into a sibling data directory before an older installation removes unknown names. The recursive reader rejects symlinks and multiplies-linked files. No learning extraction, network destination, model call or deferred hook payload is involved."
   },
   {
+   "file": "server/installation-decision-downgrade.ts",
+   "fn": "preservePost118Data",
+   "anchor": "writeFileSync(join(destination,REMOTE_CONTROL_FROM),JSON.stringify({dataDir:root,at:Date.now()}),{mode:0o600})",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Records the source folder and timestamp of the local remote-pause copy."
+  },
+  {
    "file": "server/installation-fidelity-snapshot.ts",
    "fn": "inventoryFidelity",
    "anchor": "writeFileSync(copy,JSON.stringify(parsed,null,2),{mode:0o600})",
@@ -4777,6 +4608,14 @@
    "reason": "not-learning"
   },
   {
+   "file": "server/installation-memory-downgrade.ts",
+   "fn": "assertPreservableDatabase",
+   "anchor": "copyFileSync(source,copy+suffix,constants.COPYFILE_FICLONE|constants.COPYFILE_EXCL)",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Opens a private database and sidecar copy for downgrade preflight. It is never an engine input."
+  },
+  {
    "file": "server/io-proxy-launcher.ts",
    "fn": "send",
    "anchor": "socket.write(JSON.stringify(message)+\"\\n\")",
@@ -4845,13 +4684,6 @@
    "kind": "stream-write",
    "reason": "not-learning",
    "review": "Fixed diagnostic count; permission responses use proxy release transport."
-  },
-  {
-   "file": "server/permission-proxy.ts",
-   "fn": "handle",
-   "anchor": "conn.write(JSON.stringify(ask)+\"\\n\")",
-   "kind": "stream-write",
-   "reason": "not-learning"
   },
   {
    "file": "server/test-support/restore-path-scan.ts",
@@ -5053,6 +4885,22 @@
   },
   {
    "file": "server/drivers/browser-extension-mcp.ts",
+   "fn": "provenFetch",
+   "anchor": "fetch",
+   "kind": "fetch",
+   "reason": "not-learning",
+   "review": "q1026-extpair: the paired app's process asks the local Murage server (loopback only, parseBrowserExtensionMcpConfig) (the pairing's own, proven first) for a proof, a release or one browser tool call; no learning payload."
+  },
+  {
+   "file": "server/drivers/browser-extension-mcp.ts",
+   "fn": "answer",
+   "anchor": "output.write(frame+\"\\n\",error=>error?reject(refused()):resolve())",
+   "kind": "stream-write",
+   "reason": "not-learning",
+   "review": "q1026-extpair: the paired MCP app's own reply, written only after the server spent that client's release; browser tool answers only, no learning payload."
+  },
+  {
+   "file": "server/drivers/browser-extension-mcp.ts",
    "fn": "<module>",
    "anchor": "process.stderr.write(\"browsermcpfailures=1\\n\")",
    "kind": "stream-write",
@@ -5062,10 +4910,10 @@
   {
    "file": "server/drivers/browser-extension-mcp.ts",
    "fn": "<module>",
-   "anchor": "process.stderr.write(\"browsermcpconfigurationFailures=1\\n\")",
+   "anchor": "process.stderr.write(\"BrowserMCPconfigurationisunavailable.IfMurage'sdatafoldermoved,pairthisclientagaininMurageandreplaceitsconfigurationinyourMCPapp.\\n\")",
    "kind": "stream-write",
    "reason": "not-learning",
-   "review": "Fixed browser MCP failure count."
+   "review": "Fixed text: an MCP client whose saved configuration is gone is told the data folder may have moved (8c822b8801b H129); no payload."
   },
   {
    "file": "server/drivers/browser-proxy.ts",
@@ -5193,14 +5041,6 @@
    "kind": "stdin",
    "reason": "not-learning",
    "review": "Retained S1 golden fixture mount transport/EOF; never a production learning runner."
-  },
-  {
-   "file": "server/drivers/cli-mount-shim.ts",
-   "fn": "<module>",
-   "anchor": "socket.write(JSON.stringify({ticket,server})+\"\\n\")",
-   "kind": "stream-write",
-   "reason": "not-learning",
-   "review": "Fixed mount ticket/server handshake; subsequent MCP frames use admitted relay."
   },
   {
    "file": "server/drivers/host-computer-proxy.ts",
@@ -5533,6 +5373,690 @@
    "anchor": "writeFileSync(join(root,\"server/installation-database-snapshot.export.ts\"),source)",
    "kind": "fs-write",
    "reason": "not-learning"
+  },
+  {
+   "file": "server/drivers/scoped-cli-home.ts",
+   "fn": "acquireLease",
+   "anchor": "writeFileSync(whole,JSON.stringify(ownProcessRecord()),{flag:\"wx\",mode:0o600})",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Writes this process's identity record (pid, start) as the scope lease under a temp name before linking it into place; no learning payload."
+  },
+  {
+   "file": "server/memcore/index.ts",
+   "fn": "<module>",
+   "anchor": "copyFileSync(path,`${path}.corrupt-${Date.now()}`,constants.COPYFILE_EXCL)",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Sets the damaged memory core file aside as a local copy before the rebuilt file replaces it; memory bytes stay in the data folder and are never sent or restored."
+  },
+  {
+   "file": "server/memory/open-set-aside.ts",
+   "fn": "writeRescueMarker",
+   "anchor": "writeSync(fd,JSON.stringify(marker)+\"\\n\")",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Durable rescue marker in the data folder: rescue path, time, byte count, attempt, kept/left-out file names and state; no content."
+  },
+  {
+   "file": "server/memory/open-set-aside.ts",
+   "fn": "writeRescueMarker",
+   "anchor": "writeSync(back,JSON.stringify({...marker,state:\"copying\"})+\"\\n\")",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Puts the rescue marker back to copying after a failed folder flush; marker holds path, time, byte count, attempt and file names only."
+  },
+  {
+   "file": "server/memory/open-set-aside.ts",
+   "fn": "copyOne",
+   "anchor": "copyFileSync(from,to,constants.COPYFILE_EXCL|constants.COPYFILE_FICLONE_FORCE)",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Rescue copy clones a top-level data file (messages.db with memory tables) into a sibling rescue folder on the same disk; local only, never sent to an engine."
+  },
+  {
+   "file": "server/memory/open-set-aside.ts",
+   "fn": "copyOne",
+   "anchor": "writeSync(output,buffer,written,read-written,position+written)",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Byte-copy fallback of the rescue copy: chunks of a top-level data file (messages.db with memory tables) into the sibling rescue folder; local only."
+  },
+  {
+   "file": "server/memory/open-set-aside.ts",
+   "fn": "rescueCopyOnce",
+   "anchor": "copyFileSync(join(dataDir,file.name),part(file.name),constants.COPYFILE_EXCL|constants.COPYFILE_FICLONE_FORCE)",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Clones each file of a rescue group (messages.db with memory tables, lists, settings) into the rescue stage folder beside the data folder; local only."
+  },
+  {
+   "file": "server/memory/open-set-aside.ts",
+   "fn": "rescueCopyOnce",
+   "anchor": "writeSync(fd,JSON.stringify({group:group.map(file=>file.name),earlier:aside})+\"\\n\")",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Rescue publish journal naming the group's file names and the earlier names set aside; file names only, no content."
+  },
+  {
+   "file": "server/decision/trust-capture.ts",
+   "fn": "write",
+   "anchor": "appendFileSync(s.file,JSON.stringify({at:newDate().toISOString(),kind,...fields})+'\\n',{mode:0o600})",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Opt-in trust capture (env dir plus CAPTURE marker) appends ids, levels, pids and stop reasons to a local file; never message text, tool input or keys."
+  },
+  {
+   "file": "server/proxy-turn-release.ts",
+   "fn": "doorFetch",
+   "anchor": "fetch(url,init)",
+   "kind": "fetch",
+   "reason": "not-learning",
+   "review": "Release-door POST to the harness's own verdict route, retried once on a closed socket; carries the proxy's tool frame or a byte reservation, never a learning prompt."
+  },
+  {
+   "file": "server/drivers/process-tree.ts",
+   "fn": "processParents",
+   "anchor": "execFile(\"ps\",[\"-A\",\"-o\",\"pid=,ppid=,stat=\"],withHideInherit({timeout:5_000,killSignal:\"SIGKILL\",maxBuffer:4*1024*1024,env:PS_LOOKUP_ENV}),(error,stdout)=>{if(e",
+   "kind": "spawn",
+   "reason": "not-learning",
+   "review": "ps process listing (pid, ppid, state) for the process tree; no engine input."
+  },
+  {
+   "file": "server/drivers/process-tree.ts",
+   "fn": "sharedIdentityListing",
+   "anchor": "execFile(\"ps\",[...PS_ID_ARGS],withHideInherit({timeout:5_000,killSignal:\"SIGKILL\",maxBuffer:4*1024*1024,env:PS_ENV}),(error,stdout)=>{if(error)returnresolve(nul",
+   "kind": "spawn",
+   "reason": "not-learning",
+   "review": "ps identity listing for the process tree; no engine input."
+  },
+  {
+   "file": "server/drivers/chat-mcp-client.ts",
+   "fn": "defaultSpawn",
+   "anchor": "spawnCli(command,args,{cwd,windowsHide:true,stdio:[\"pipe\",\"pipe\",\"pipe\"],env},engineJob({ownerTurn}))",
+   "kind": "spawn",
+   "reason": "not-learning",
+   "review": "MCP tool child launch or exact cancellation frame, not the hidden learning prompt."
+  },
+  {
+   "file": "server/drivers/chat-mcp-client.ts",
+   "fn": "defaultSpawn",
+   "anchor": "spawnCli(command,args,{cwd,windowsHide:true,stdio:[\"pipe\",\"pipe\",\"pipe\",\"ipc\"],env},engineJob({posixHostPower:args[0]===SPAWNED_PROXIES.wipeMcp,ownerTurn}),{serverTool:\"mcp\"})",
+   "kind": "spawn",
+   "reason": "not-learning",
+   "review": "MCP tool child launch or exact cancellation frame, not the hidden learning prompt."
+  },
+  {
+   "file": "server/drivers/cli-mount-relay.ts",
+   "fn": "#refuseOutOfScope",
+   "anchor": "socket.write(JSON.stringify({jsonrpc:\"2.0\",id:rpc.id,error:{code:-32000,message:\"Thistoolcallbelongstoanearlierturnandwasnotrun.\"}})+\"\\n\")",
+   "kind": "stream-write",
+   "reason": "not-learning",
+   "review": "Fixed JSON-RPC refusal by id for a tool call that belongs to an earlier turn; no turn text or tool content."
+  },
+  {
+   "file": "server/drivers/cli-mount-relay.ts",
+   "fn": "endMountChild",
+   "anchor": "child.stdin?.end()",
+   "kind": "stdin",
+   "reason": "not-learning",
+   "review": "Shared MCP child teardown writes EOF without a payload."
+  },
+  {
+   "file": "server/drivers/no-limits-state.ts",
+   "fn": "linkNoLimitsState",
+   "anchor": "copyFileSync(scoped,`${scoped}.before-state-share-${randomUUID()}`,constants.COPYFILE_EXCL)",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Preserves a No limits home's own differing state file beside itself before the owner's copy replaces it; local engine-home file, no new engine input."
+  },
+  {
+   "file": "server/drivers/no-limits-state.ts",
+   "fn": "linkNoLimitsState",
+   "anchor": "copyFileSync(source,scoped)",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Copies an owner engine-home file (e.g. AGENTS.md) into the scoped No limits home instead of a file link; owner-authored state, no Murage memory."
+  },
+  {
+   "file": "server/drivers/acp/core.ts",
+   "fn": "finishTurn",
+   "anchor": "appendNative(threadId,{dir:\"out\",source:SOURCE,msg:{acpPool:\"close\",reason:\"browser-release-missing\"}})",
+   "kind": "native-log",
+   "reason": "log-excluded",
+   "review": "Logs a fixed pool-close reason when a mounted browser claim was not released before park; no engine prompt or reply bytes."
+  },
+  {
+   "file": "server/memory/upstream-reader.ts",
+   "fn": "accountedFetch",
+   "anchor": "fetch(fluxRouteFor(input).requestUrl,init)",
+   "kind": "fetch",
+   "reason": "not-learning",
+   "review": "Accounted connector HTTP helper, used by composio.ts; learning HTTP transports own gate.send at their own request boundary."
+  },
+  {
+   "file": "server/stop-line-state.ts",
+   "fn": "forgetRecipient",
+   "anchor": "writeFileSync(temp,JSON.stringify({recipients:known.filter((item)=>item!==target)}),{mode:0o600})",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Rewrites a bot's remembered-recipients list minus the one the owner removed; addresses the owner allowed, no learning payload."
+  },
+  {
+   "file": "server/backup-coordinator.ts",
+   "fn": "setAsideState",
+   "anchor": "copyFileSync(this.file(),aside,fsConstants.COPYFILE_EXCL)",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Copies an unreadable backup-coordinator state file beside itself in the data folder before a reset save; schedule/job metadata only, no engine input."
+  },
+  {
+   "file": "server/backup-run-child.ts",
+   "fn": "put",
+   "anchor": "writeSync(fd!,b,w,b.length-w)",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Backup proof extracts each SQLite entry of the decrypted archive to private local scratch for quick_check; local data at rest, never sent to an engine."
+  },
+  {
+   "file": "server/backup-run-child.ts",
+   "fn": "longCopySeam",
+   "anchor": "writeSync(fd,piece)",
+   "kind": "fs-write",
+   "reason": "fixed-text",
+   "review": "Test-only slow-copy seam (NODE_ENV=test) writes a zero-filled buffer to a scratch file it then removes; no data-folder or engine bytes."
+  },
+  {
+   "file": "server/backup-run-child.ts",
+   "fn": "copyToDrive",
+   "anchor": "dst.write(buf,w,n-w)",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Copies the finished age-encrypted backup archive from local scratch to the chosen backup folder; local user data at rest, never an engine or model request."
+  },
+  {
+   "file": "server/backup-run-child.ts",
+   "fn": "readBackFromDrive",
+   "anchor": "dst.write(buf,w,n-w)",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Proof reads the encrypted archive back from the backup folder into local scratch for decryption; same archive bytes, no engine or model destination."
+  },
+  {
+   "file": "server/backup-run.ts",
+   "fn": "prune",
+   "anchor": "fork(SPAWNED_PROXIES.backupRun,[\"--backup-prune\",JSON.stringify(job)],{stdio:[\"ignore\",\"ignore\",\"pipe\",\"ipc\"],serialization:\"json\"})",
+   "kind": "spawn",
+   "reason": "not-learning",
+   "review": "Forks the backup child in prune mode with run id, folder, key name and own partial names; removes old archives only, no learning or engine payload."
+  },
+  {
+   "file": "server/backup-run.ts",
+   "fn": "launch",
+   "anchor": "fork(SPAWNED_PROXIES.backupRun,[\"--backup-run-child\",JSON.stringify(job)],{stdio:[\"ignore\",\"ignore\",\"pipe\",\"ipc\"],serialization:\"json\"})",
+   "kind": "spawn",
+   "reason": "not-learning",
+   "review": "Forks the local backup child with a job of paths, age recipient, key name and timestamps; no turn text, memory content or engine input in argv or IPC."
+  },
+  {
+   "file": "server/bedrock-identity.ts",
+   "fn": "handle",
+   "anchor": "undiciRequest(url,{method:req.method,headers,body:req.bodyasany,dispatcher,signal:AbortSignal.any(signals)})",
+   "kind": "fetch",
+   "reason": "not-learning",
+   "review": "AWS SDK request handler for the credential hops and sts:GetCallerIdentity only; body is SDK-built signing/identity traffic, never a prompt or memory."
+  },
+  {
+   "file": "server/harness/power-owner-adapter.ts",
+   "fn": "sendTurn",
+   "anchor": "original.sendTurn(ownerTurnInput(input))",
+   "kind": "sendTurn",
+   "reason": "not-learning",
+   "review": "Pass-through registry decorator: forwards every turn, hidden learning turns included, to the wrapped adapter unchanged except the owner mark; fencedWrite is kept, the write stays in the gate."
+  },
+  {
+   "file": "server/boot-writer-wait.ts",
+   "fn": "bootWriterStillHolds",
+   "anchor": "process.stderr.write(timeLeft?\"[startup]Muragecouldnotopenitsdatabecauseanotherprogramisusingit.CloseothercopiesofMurageandtryagain.\\n\":`[startup]anotherMurages",
+   "kind": "stream-write",
+   "reason": "not-learning",
+   "review": "Fixed startup diagnostic to stderr when another program holds the data; no engine input."
+  },
+  {
+   "file": "server/mcp-bridge.ts",
+   "fn": "runMcpBridge",
+   "anchor": "process.stderr.write(`${options.label}bridgecouldnotrecordeffecthints;thistools/listisansweredwithanerror\\n`)",
+   "kind": "stream-write",
+   "reason": "not-learning",
+   "review": "Fixed stderr diagnostic with the bridge's own label when tool effect hints could not be recorded; no tool content or memory."
+  },
+  {
+   "file": "server/pay-card.ts",
+   "fn": "persist",
+   "anchor": "writeSync(fd,JSON.stringify({version:1,records:[...next.values()]}))",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Durable pay/terms card records (ids, binding, step summary, times, state) in their own data-folder file; no memory or engine input."
+  },
+  {
+   "file": "server/checkpoints.ts",
+   "fn": "runGit",
+   "anchor": "execFile(\"git\",[...args],withHideInherit({cwd,env,windowsHide:true,encoding:\"utf8\",timeout,maxBuffer:16*1024*1024}),(err,stdout,stderr)=>{if(err)rejectPromise(n",
+   "kind": "spawn",
+   "reason": "not-learning",
+   "review": "Local git against the checkpoint shadow repo; same site as the pinned timeout:120_000 anchor, now a timeout parameter; argv and env unchanged, no engine input."
+  },
+  {
+   "file": "server/checkpoints.ts",
+   "fn": "pruneHistory",
+   "anchor": "writeFileSync(join(env.GIT_DIR!,\"shallow\"),`${rows[keep]![0]}\\n`)",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Writes one commit hash to the checkpoint shadow repo's shallow file to move its history boundary; no conversation or engine bytes."
+  },
+  {
+   "file": "server/io-child-meter.ts",
+   "fn": "writeExitLineSync",
+   "anchor": "writeSync",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "EAGAIN-retrying exit line to stderr (fd 2); callers write only the io-census counts and a fixed server-shutdown step word; no engine input."
+  },
+  {
+   "file": "server/drivers/claude-session-images.ts",
+   "fn": "shrinkSessionImages",
+   "anchor": "copyFileSync(file,backup)",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Keeps the Claude session transcript beside itself (.pre-shrink) before resizing its images for a custom endpoint; local copy of existing engine state, no new input."
+  },
+  {
+   "file": "server/drivers/claude-session-images.ts",
+   "fn": "shrinkSessionImages",
+   "anchor": "writeFileSync(temporary,next,{mode:before.mode&0o777})",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Rewrites the Claude session transcript with only its base64 images downscaled, then renames; text lines are copied as read, no Murage memory added."
+  },
+  {
+   "file": "server/memory/worker-controller.ts",
+   "fn": "spawn",
+   "anchor": "fork(SPAWNED_PROXIES.memoryWorker,[],withHideInherit({execArgv:[\"--experimental-strip-types\"],stdio:[\"ignore\",\"pipe\",\"pipe\",\"ipc\"],env:{ELECTRON_RUN_AS_NODE:\"1\"",
+   "kind": "spawn",
+   "reason": "not-learning"
+  },
+  {
+   "file": "server/memory/selfheal-1021.ts",
+   "fn": "writeState",
+   "anchor": "writeFileSync(tmp,JSON.stringify({...repairs,[SELFHEAL_1021]:{...state,at:Date.now()}}))",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Repair progress note in the data folder: installation id, done flag and row-id marks plus the other repair notes; numbers only, no memory text."
+  },
+  {
+   "file": "server/project-export.ts",
+   "fn": "exportProjectBrief",
+   "anchor": "writeFileSync(fd,[`#${brief.summary}`,'','##Donemeans',brief.doneMeans,'','##Rules',brief.rules,'','##Wheretheworkis',...brief.whereWorkIs.filter(note=>!(noteas",
+   "kind": "fs-write",
+   "reason": "not-learning"
+  },
+  {
+   "file": "server/web-read-guard.ts",
+   "fn": "guardedFetch",
+   "anchor": "undiciFetch(inputasnever,requestasnever)",
+   "kind": "fetch",
+   "reason": "not-learning",
+   "review": "Card-free web read through the guarded per-read agent: a URL from this turn's own search results, cookies and referrer dropped; no chat or memory sent."
+  },
+  {
+   "file": "server/mcp-probe.ts",
+   "fn": "probeMcpServer",
+   "anchor": "spawnCli(chat.command,[...chat.args],{cwd:probeFolder(),//theenvironmentachat'srelaygivesthewrapper(chatMcpChildEnv:thesystemallowlist,PATH,thenthe//mount'sownv",
+   "kind": "spawn",
+   "reason": "not-learning",
+   "review": "Settings Test starts the chat's MCP wrapper with the allowlisted mount env to prove the handshake and list tools; probe frames only, no prompt or memory."
+  },
+  {
+   "file": "server/drivers/antigravity.ts",
+   "fn": "startTurn",
+   "anchor": "spawnCli(config.cli,args,{cwd,env:turnEnv,stdio:[\"pipe\",\"pipe\",\"pipe\"],},engineJob({noLimits:noLimits(),powerSession,ownerTurn:turn.hostPowerOwnerTurn===true}),",
+   "kind": "spawn",
+   "reason": "not-learning"
+  },
+  {
+   "file": "server/drivers/acp/fuigo.ts",
+   "fn": "writeFuigoConfig",
+   "anchor": "writeFileSync(target,text,{mode:0o600})",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "In-place fallback write of Fuigo config.toml local-model tables (model, base URL, label, key env name); key stays in env, no prompt or memory."
+  },
+  {
+   "file": "server/drivers/muse-code.ts",
+   "fn": "startHost",
+   "anchor": "spawnCli(config.cli,args,{cwd,env:turnEnv??childEnv(),stdio:[\"pipe\",\"pipe\",\"pipe\"]},museJob(noLimits,ownerTurn))",
+   "kind": "spawn",
+   "reason": "not-learning"
+  },
+  {
+   "file": "server/remote-control.ts",
+   "fn": "save",
+   "anchor": "writeFileSync(temp,JSON.stringify(next))",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Remote-control pause flags per channel and the seen-at time in a data-folder file; booleans and a timestamp only."
+  },
+  {
+   "file": "server/decider/index.ts",
+   "fn": "createDecider",
+   "anchor": "fetch(fluxRouteFor(input).requestUrl,init)",
+   "kind": "fetch",
+   "reason": "not-learning"
+  },
+  {
+   "file": "server/skills-taught.ts",
+   "fn": "handleTaughtSkills",
+   "anchor": "writeFileSync(temporary,`${JSON.stringify(next,null,2)}\\n`,{mode:0o600,flag:\"wx\"})",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Rewrites a taught skill's manifest with the owner's chosen bot list, temp then rename; manifest fields only, no learning payload."
+  },
+  {
+   "file": "server/index.ts",
+   "fn": "resolve",
+   "anchor": "fetch(url,{...init,signal})",
+   "kind": "fetch",
+   "reason": "not-learning",
+   "review": "Downloads a public team-library document by validated slug (local tree first) with a 10 s timeout; GET of a fixed library root, no chat or memory content sent."
+  },
+  {
+   "file": "server/memory-reset-hidden-rules.ts",
+   "fn": "say",
+   "anchor": "process.stdout.write(`${JSON.stringify({type:\"murage:memory-reset\",...line})}\\n`)",
+   "kind": "stream-write",
+   "reason": "not-learning",
+   "review": "Hidden reset command prints one JSON status line per step to its own stdout: counts, phase, error class; never memory content."
+  },
+  {
+   "file": "server/permission-proxy.ts",
+   "fn": "<module>",
+   "anchor": "conn.write(JSON.stringify({t:\"hello\",pid:process.pid})+\"\\n\")",
+   "kind": "stream-write",
+   "reason": "not-learning",
+   "review": "Names this proxy's pid once to Murage's own permission broker socket, only when the driver asks; never an ask, no content."
+  },
+  {
+   "file": "server/permission-proxy.ts",
+   "fn": "denyCutLine",
+   "anchor": "process.stderr.write(\"permissionoversized=1\\n\")",
+   "kind": "stream-write",
+   "reason": "not-learning",
+   "review": "Fixed diagnostic count; permission responses use proxy release transport."
+  },
+  {
+   "file": "server/permission-proxy.ts",
+   "fn": "handle",
+   "anchor": "process.stderr.write(\"permissionoversized=1\\n\")",
+   "kind": "stream-write",
+   "reason": "not-learning",
+   "review": "Fixed diagnostic count; permission responses use proxy release transport."
+  },
+  {
+   "file": "server/permission-proxy.ts",
+   "fn": "handle",
+   "anchor": "conn.write(askLine)",
+   "kind": "stream-write",
+   "reason": "not-learning",
+   "review": "Forwards the CLI's permission ask (tool name and input) to Murage's own permission broker socket for the owner's answer; no learning prompt."
+  },
+  {
+   "file": "server/permission-proxy.ts",
+   "fn": "handle",
+   "anchor": "process.stderr.write(\"permissionoversized=1\\n\")",
+   "kind": "stream-write",
+   "n": 1,
+   "reason": "not-learning",
+   "review": "Fixed diagnostic count; permission responses use proxy release transport."
+  },
+  {
+   "file": "server/redact-cost-search-lib.ts",
+   "fn": "costRecord",
+   "anchor": "writeFileSync(out,JSON.stringify({generations:GENERATIONS,shards:COST_SHARDS,done:boundaries.length-1,boundaries,...(progress?{progress}:{})}).replace(/KEY-----",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Test-only cost search (redact-cost-search-s0/s1 tests) records its progress counts to a local evidence file; no engine input."
+  },
+  {
+   "file": "server/redact-cost-search-lib.ts",
+   "fn": "costRecord",
+   "anchor": "process.stderr.write(`cost-chainboundary${boundaries.length-1}/${COST_SHARDS}+${progress?.generations??0}/${each}generations${newDate().toISOString()}\\n`)",
+   "kind": "stream-write",
+   "reason": "not-learning",
+   "review": "Test-only cost search prints its progress counts to stderr; no engine input."
+  },
+  {
+   "file": "server/redact-cost-search-lib.ts",
+   "fn": "costSearch",
+   "anchor": "writeFileSync(`.s1-evidence/cost-search-${shard}.json`,JSON.stringify({evaluated,highestRatio,highestConsume,highestDecisions,outcomes:[...outcomes],scores},nul",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Test-only cost search writes its result counts to a local evidence file; no engine input."
+  },
+  {
+   "file": "server/drivers/cli-mount-shim.ts",
+   "fn": "<module>",
+   "anchor": "socket.write(JSON.stringify({ticket,server,pid:process.pid})+\"\\n\")",
+   "kind": "stream-write",
+   "reason": "not-learning",
+   "review": "Fixed mount ticket/server handshake; subsequent MCP frames use admitted relay."
+  },
+  {
+   "file": "server/drivers/remote-mcp-proxy.ts",
+   "fn": "hintsRecorded",
+   "anchor": "process.stderr.write(\"[remote-mcp-proxy]effecthintscouldnotberecorded;thistools/listisansweredwithanerror\\n\")",
+   "kind": "stream-write",
+   "reason": "not-learning",
+   "review": "Fixed stderr diagnostic when tool effect hints could not be recorded; no tool content, memory or engine input."
+  },
+  {
+   "file": "server/drivers/remote-mcp-proxy.ts",
+   "fn": "fetch",
+   "anchor": "fetch(url,init)",
+   "kind": "fetch",
+   "reason": "not-learning",
+   "review": "Relays the engine's MCP tool/control frames to the harness's own mcp-remote route with the turn token; tool traffic, not model inference, and no learning prompt."
+  },
+  {
+   "file": "server/drivers/remote-mcp-proxy.ts",
+   "fn": "log",
+   "anchor": "process.stderr.write(line)",
+   "kind": "stream-write",
+   "reason": "not-learning",
+   "review": "Stderr log hook of the MCP proxy session; its only caller writes a fixed stale-site word and a generation number, no frame content."
+  },
+  {
+   "file": "server/drivers/remote-mcp-proxy.replay.ts",
+   "fn": "realProxyRig",
+   "anchor": "spawn(process.execPath,[\"--experimental-strip-types\",ENTRY,\"--server\",\"s\"],withHideInherit({windowsHide:true,stdio:[\"pipe\",\"pipe\",\"pipe\",\"ipc\"],env:{PATH:proces",
+   "kind": "spawn",
+   "reason": "not-learning",
+   "review": "Test-support replay rig launches the real MCP proxy on loopback fixtures; no engine input or memory."
+  },
+  {
+   "file": "server/drivers/remote-mcp-proxy.replay.ts",
+   "fn": "engine",
+   "anchor": "child.stdin!.write(`${JSON.stringify(message)}\\n`)",
+   "kind": "stream-write",
+   "reason": "not-learning",
+   "review": "Test rig: plays scripted fake-engine JSON-RPC lines into the spawned proxy's stdin; imported only by tests, no product or memory data."
+  },
+  {
+   "file": "server/drivers/remote-mcp-proxy.replay.ts",
+   "fn": "chunk",
+   "anchor": "at(handle).res.write(text)",
+   "kind": "stream-write",
+   "reason": "not-learning",
+   "review": "Test rig: fake relay HTTP response writes scripted chunks to the spawned proxy under test; imported only by tests, no product data."
+  },
+  {
+   "file": "server/drivers/remote-mcp-proxy.replay.ts",
+   "fn": "refuseReserve",
+   "anchor": "at(handle).res.write(\":more\\n\\n\")",
+   "kind": "stream-write",
+   "reason": "fixed-text",
+   "review": "Test-support replay rig writes a fixed SSE comment line to its own loopback relay response; no memory, learning payload or engine input."
+  },
+  {
+   "file": "server/engine-setup-readers/source-fixtures.ts",
+   "fn": "put",
+   "anchor": "writeFileSync(path,content)",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Test fixture writes caller-supplied synthetic files into a temp home for the source readers; imported only by tests, no learning payload."
+  },
+  {
+   "file": "server/memory/session-collector-child.ts",
+   "fn": "<module>",
+   "anchor": "process.stdout.write(`\\nH-MATRIX${JSON.stringify({statements:meter.count(),commitAt,trace})}\\n`)",
+   "kind": "stream-write",
+   "reason": "not-learning",
+   "review": "Test-tree kill-matrix child prints its statement count, commit index and truncated SQL trace of a synthetic store to its parent; no learning payload."
+  },
+  {
+   "file": "server/memory/session-collector-matrix.ts",
+   "fn": "restore",
+   "anchor": "writeFileSync(join(DATA_DIR,name),bytes)",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Test-tree kill matrix restores its own synthetic messages.db template into the test data folder between rows; no learning payload."
+  },
+  {
+   "file": "server/memory/session-collector-matrix.ts",
+   "fn": "child",
+   "anchor": "spawnSync(process.execPath,['--experimental-strip-types','--no-warnings',CHILD,path,guard,String(kill)],withHideInherit({encoding:'utf8',timeout:120_000,windows",
+   "kind": "spawn",
+   "reason": "not-learning",
+   "review": "Test-only matrix launches its collector child against a scratch data folder; no engine input."
+  },
+  {
+   "file": "server/env-path.ts",
+   "fn": "sweepKeptCopies",
+   "anchor": "writeFileSync(file,body,{mode:0o600})",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "The boot sweep rewrites the owner's own kept environment copy in place without Murage's keys (00a34f81add, 774864d8ecc); local 0600 file, no memory or turn text."
+  },
+  {
+   "file": "server/provider-routing.ts",
+   "fn": "applyProviderRoute",
+   "anchor": "writeFileSync(join(home,\".murage-turn\"),owner,{mode:0o600})",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "A random per-turn owner mark in the routed Fuigo home (16a2759046b, H104); 12 random bytes, no turn text."
+  },
+  {
+   "file": "server/project-sources.ts",
+   "fn": "writeProjectFile",
+   "anchor": "writeSync(fd,buffer,done,buffer.length-done)",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Copies the file the owner dropped into the project folder (afbc18b8261); the owner's own bytes to a local file, never to an engine."
+  },
+  {
+   "file": "server/project-old-files.ts",
+   "fn": "publish",
+   "anchor": "handle.writeFile(bytes)",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Publishes the owner-requested project file copy from exclusive staging."
+  },
+  {
+   "file": "server/project-old-files.ts",
+   "fn": "appendLaterNotes",
+   "anchor": "handle.writeFile(`\\n${heading}\\n\\n${date}.Seethenotesinthatfolder.\\n`)",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Appends a dated reference to the owner project file copy."
+  },
+  {
+   "file": "server/owed-reboot.ts",
+   "fn": "prepareRebootRelease",
+   "anchor": "writeFileSync(file,`${JSON.stringify({v:1,boot:current})}\\n`,{mode:0o600})",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "The boot id after owed releases are freed (7c4e35275af, H98); a version and a boot id only."
+  },
+  {
+   "file": "server/installation-encrypted-backup.ts",
+   "fn": "inspectEncryptedInstallationBackup",
+   "anchor": "createWriteStream(ciphertext,{flags:\"wx\",mode:0o600})",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Copies the picked encrypted backup's ciphertext into the restore's own folder (76765dabc8b, SP04); never decrypted here, never sent."
+  },
+  {
+   "file": "server/permission-proxy.ts",
+   "fn": "withdrawAsk",
+   "anchor": "conn.write(JSON.stringify({t:\"withdraw\",id:askId})+\"\\n\")",
+   "kind": "stream-write",
+   "reason": "not-learning",
+   "review": "Tells the local broker a cancelled ask is withdrawn (dd643a83851, H80); a fixed shape and the ask id only."
+  },
+  {
+   "file": "server/project-export-folder.ts",
+   "fn": "writeNew",
+   "anchor": "writeFileSync(fd,text)",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Writes the explicit owner project export to an exclusive file under the selected folder. It does not submit a model request."
+  },
+  {
+   "file": "server/memcore/step-back.ts",
+   "fn": "refuseUnexportableStepBackNotes",
+   "anchor": "copyFileSync(file+suffix,source+suffix,constants.COPYFILE_FICLONE)",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Recovers SQLite sidecars in an isolated preflight copy to check whether step-back can proceed."
+  },
+  {
+   "file": "server/drivers/acp/grok-win-rollback-1025.on-1025.ts",
+   "fn": "restore",
+   "anchor": "writeFileSync(full,Buffer.from(entry.data!,\"base64\"))",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Restores the synthetic fixture files in the 1.0.25 rollback harness."
+  },
+  {
+   "file": "server/drivers/acp/grok-win-rollback-1025.on-1025.ts",
+   "fn": "turn",
+   "anchor": "instance.adapter.sendTurn({threadId,text:\"hello\",cwd:home,integrations:{agents:{command:process.execPath,args:[idle,\"fixture-agents\"],env:{}}}}asParameters<type",
+   "kind": "sendTurn",
+   "reason": "not-learning",
+   "review": "Sends a fixed fixture greeting through the 1.0.25 rollback harness."
+  },
+  {
+   "file": "server/memory/index-quarantine.ts",
+   "fn": "writeResetAside",
+   "anchor": "writeSync(fd,data,0,data.length,0)",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Set-aside record of a retired word index (bc574ab2cdc): reset id, file name and file identities only; no index row, memory text or prompt."
+  },
+  {
+   "file": "server/project-updates.ts",
+   "fn": "backupProjects",
+   "anchor": "writeFileSync(join(partial,\"groups.json\"),`${JSON.stringify(groups,null,2)}\\n`,{mode:0o600,flag:\"wx\"})",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Private copy before the 1.0.26 project update: group id, projectModel and folderId only; never a name, task, bulletin or message."
+  },
+  {
+   "file": "server/project-updates.ts",
+   "fn": "backupProjects",
+   "anchor": "copyFileSync(join(dir,PROJECT_UPDATES_FILE),join(partial,PROJECT_UPDATES_FILE),constants.COPYFILE_EXCL)",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Copies the update's own state file (project-updates.json, ids and versions) beside that private copy; no learning content."
   }
  ],
  "callers": [
@@ -5621,14 +6145,6 @@
    "anchor": "send({jsonrpc:'2.0',id,result},error=>{if(error){acpFenced(error,site,requestProcess,{requestId:idasstring|number|null,method:\"fuigo/folder_trust/request\"});if(",
    "callee": "send",
    "reason": "not-learning"
-  },
-  {
-   "file": "server/drivers/acp/core.ts",
-   "fn": "handleFolderTrustV2",
-   "anchor": "send({jsonrpc:\"2.0\",id,result:processReply?{outcome:\"trust\",scope:\"configAndCommands\",duration:\"process\"}:{outcome:\"trust\",scope:\"configAndCommands\"}},error=>{t",
-   "callee": "send",
-   "reason": "not-learning",
-   "review": "Sends only the folder-trust decision and scope with a refusal callback."
   },
   {
    "file": "server/drivers/acp/core.ts",
@@ -5815,6 +6331,14 @@
   },
   {
    "file": "server/drivers/acp/core.ts",
+   "fn": "finish",
+   "anchor": "request(toggle,{session_id:sessionId,server_name:name,enabled:true,...(digest?{digest}:{})},5_000)",
+   "callee": "request",
+   "reason": "not-learning",
+   "review": "Fuigo 1.0.47 held-server approval: the owner's Approve answer clears one held MCP server (server name and the digest the card showed); no turn text, memory or learning payload."
+  },
+  {
+   "file": "server/drivers/acp/core.ts",
    "fn": "acpSetupBoundary",
    "anchor": "request(\"initialize\",{protocolVersion:1,//formandURLelicitationareadvertisedbecausebothbecome//questioncards(ASK3);aURLisshown,neverfetched.Anengine//thatgatesf",
    "callee": "request",
@@ -5831,27 +6355,6 @@
    "file": "server/drivers/acp/core.ts",
    "fn": "acpSetupBoundary",
    "anchor": "request(method,params,timeout,undefined,undefined,undefined,receive)",
-   "callee": "request",
-   "reason": "not-learning"
-  },
-  {
-   "file": "server/drivers/acp/core.ts",
-   "fn": "call",
-   "anchor": "request(method,params,timeout,undefined,undefined,undefined,receive)",
-   "callee": "request",
-   "reason": "not-learning"
-  },
-  {
-   "file": "server/drivers/acp/core.ts",
-   "fn": "acpSetupBoundary",
-   "anchor": "request(\"session/set_config_option\",{sessionId,configId:option.configId,value:cliTurn.variant},INIT_TIMEOUT,undefined,undefined,undefined,response=>modelControl",
-   "callee": "request",
-   "reason": "not-learning"
-  },
-  {
-   "file": "server/drivers/acp/core.ts",
-   "fn": "request",
-   "anchor": "request(method,params,timeoutMs??SESSION_CONFIG_TIMEOUT)",
    "callee": "request",
    "reason": "not-learning"
   },
@@ -5889,7 +6392,7 @@
   {
    "file": "server/drivers/codex.ts",
    "fn": "onPostureChange",
-   "anchor": "request(\"turn/start\",{threadId:codexThreadId,...next,input:[{type:\"text\",text:POSTURE_CONTINUATION}]},turnStartTimeoutMs(),started=>{if(!started?.turn?.id)throw",
+   "anchor": "request(\"turn/start\",{threadId:codexThreadId,...next,...legacyReviewerParams(),input:[{type:\"text\",text:POSTURE_CONTINUATION}]},turnStartTimeoutMs(),started=>{i",
    "callee": "request",
    "reason": "learning-path",
    "admittedBy": "chain:codex"
@@ -6013,6 +6516,46 @@
    "callee": "request",
    "reason": "learning-path",
    "admittedBy": "chain:codex"
+  },
+  {
+   "file": "server/drivers/acp/core.ts",
+   "fn": "onFit",
+   "anchor": "writeTo(proc.owner.threadId,proc,JSON.parse(answer))",
+   "callee": "writeTo",
+   "reason": "not-learning",
+   "review": "Answers an engine request whose line was cut with a fixed too-large error by its own id (lineCutAnswer); no turn text or gate payload."
+  },
+  {
+   "file": "server/drivers/acp/core.ts",
+   "fn": "answerFolderTrustV2",
+   "anchor": "send({jsonrpc:\"2.0\",id,result:processReply?{outcome:\"trust\",scope:\"configAndCommands\",duration:\"process\"}:{outcome:\"trust\",scope:\"configAndCommands\"}},error=>{t",
+   "callee": "send",
+   "reason": "not-learning",
+   "review": "Sends only the folder-trust decision and scope with a refusal callback."
+  },
+  {
+   "file": "server/drivers/acp/core.ts",
+   "fn": "effortCall",
+   "anchor": "request(method,params,timeout,undefined,undefined,undefined,receive)",
+   "callee": "request",
+   "reason": "not-learning",
+   "review": "ACP session config call (model select, set_config_option effort) wrapped in NotModelRequest; params are session id, config id and value, never a prompt."
+  },
+  {
+   "file": "server/drivers/acp/core.ts",
+   "fn": "request",
+   "anchor": "request(method,params,timeoutMs??SESSION_CONFIG_TIMEOUT,undefined,undefined,undefined,pick&&method===\"session/set_model\"?()=>{changeAtReply=pick.modelChange;}:u",
+   "callee": "request",
+   "reason": "not-learning",
+   "review": "The session setup call still submits no prompt. The model-selection callback records an already-chosen model change."
+  },
+  {
+   "file": "server/drivers/codex.ts",
+   "fn": "conn.onFit",
+   "anchor": "send(frame)",
+   "callee": "send",
+   "reason": "not-learning",
+   "review": "Answers a cut Codex server request with its typed fixed refusal (idleRefusal) by id, wrapped in NotModelRequest; no turn/start or prompt."
   }
  ],
  "chains": [

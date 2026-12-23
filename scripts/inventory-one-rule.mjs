@@ -7,8 +7,41 @@ import ts from 'typescript';
 import {readdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {resolve,relative} from 'node:path';
 import {pathToFileURL} from 'node:url';
-const gateNames=new Set(['finalDecision','approvalDecision','finalizeNoLimits','autoVerdict','routineTurnApproval','commandFolderVerdict','noLimitsSend','applyRequestedMemory']);
-export function inventory(root) {
+// The decision core: waitForProducerApproval (narrow-denials.ts) opens every producer wait through ProducerApprovalQueue.open
+// -> decide(), so No limits runs the owner's request with no card. Six of the 27 R15G edges wait behind it, each one line:
+//   browser-extension-approvals.ts ask: the browser step wait follows waitForProducerApproval at :174.
+//   host-computer-consent.ts <callback>: the host computer consent wait follows waitForProducerApproval at :135.
+//   image-operations.ts <callback> (this.waiting, :554): the image operation's waiting mark follows waitForProducerApproval at :540.
+//   image-operations.ts <callback> (routineCard.opened, :555): the routine card's opened mark follows the same :540 wait.
+//   peer-approval.ts <callback>: the peer approval wait follows waitForProducerApproval at :153.
+//   publish/publish-ops.ts <callback>: the publish approval wait follows waitForProducerApproval at :348.
+// Reviewed edges (MAIN-RULING GG-GUARD G4 (a), R15G): each decided before the site by a name this scan does not know, or not
+// a permission ask. One reason per site, keyed file|function|kind|callee#ordinal; a key that no longer matches fails as stale.
+const REVIEWED_EDGES=new Map([
+ ["server/browser-turn-execution.ts|suspend|wait|this.waiting#1","Hands the browser back for a card already shown: only reached from waitForProducerApproval's presented hook (onBrowserOwnerWait -> approvalWaiting -> suspend)."],
+ ["server/email/cards.ts|<callback>|card|host.appendCard#1","Archived-bot fence wrapper: it can only drop a card (returns \"\"); email cards are opened by the producer queue (open -> decide)."],
+ ["server/email/send-service.ts|acceptApproval|queue|this.move#1","Runs only when the queue delivers the answer to an existing card (bindAcceptance); asks nothing new."],
+ ["server/email/send-service.ts|decide|queue|this.move#1","Restart sync: aligns the row with a card decideWith already opened through ProducerApprovalQueue.open -> decide."],
+ ["server/email/send-service.ts|decideWith|queue|this.move#1","Reached only when approvals.open did not run the send; decide() runs an owner No Limits send (NO_LIMITS_OWN_TURN), so no card."],
+ ["server/email/send-service.ts|landRefused|queue|this.move#1","Nothing was sent; only a row the owner clicked Send on (ownerSent) goes back to awaiting_owner, a No Limits row retries as prepared."],
+ ["server/index.ts|attentionAsked|wait|browserExecutions.waiting#1","Called by approvalAttention.ask for a card already presented; frees this turn's browser while the owner is asked, shows nothing."],
+ ["server/index.ts|<callback>|card|store.appendMessage#1","Own-write card: drawn only from a hold ownWriteHolds.create makes when noLimitsAppliesTo(origin, bot) is false (no-limits-origin.ts)."],
+ ["server/index.ts|serveVenuePost|queue|holdVenuePost#1","Held venue row written before the decision; a card only when indexService (queue.open -> decide) answers card or question."],
+ ["server/memory/authority.ts|<callback>|queue|holdMemoryCandidate#1","Learning hold (external-mail): writes a review reason on the record, no card or wait; kept under No Limits by 5adbba43c."],
+ ["server/memory/authority.ts|<callback>|queue|holdMemoryCandidate#2","Learning hold (correction-review) on a candidate that replaces a memory: a review reason, not a permission card (5adbba43c)."],
+ ["server/memory/authority.ts|<callback>|queue|holdMemoryCandidate#3","Learning hold when a cited source is not learnable or an owner invitation is invalid: a review reason, not a card (5adbba43c)."],
+ ["server/memory/authority.ts|<callback>|queue|holdMemoryCandidate#4","Learning hold (project-budget-reached): the project's grounding budget is used up; a budget hold, not an owner ask."],
+ ["server/memory/automatic-learning.ts|activateGroundedMemory|queue|holdMemoryCandidate#1","Background learning hold (correction-review) on an unapproved replacement: a review reason, kept under No Limits by 5adbba43c."],
+ ["server/memory/automatic-learning.ts|activateGroundedMemory|queue|holdMemoryCandidate#2","Learning hold (external-mail): 5adbba43c removed the No Limits bypass here on purpose; a review reason, not a card."],
+ ["server/memory/automatic-learning.ts|activateGroundedMemory|queue|holdMemoryCandidate#3","Learning hold when ownerLearningRefusal or invitedCanonRefusal says the source is not learnable: a review reason, not a card."],
+ ["server/memory/automatic-learning.ts|activateGroundedMemory|queue|holdMemoryCandidate#4","Learning hold when learningWriteDecision is not auto (5adbba43c dropped the No Limits bypass): a review reason, not a card."],
+ ["server/memory/automatic-learning.ts|activateGroundedMemory|queue|holdMemoryCandidate#5","Learning hold from the owner's own learning settings (review mode, automatic off, default review): not a permission ask."],
+ ["server/memory/routes.ts|<callback>|queue|holdMemoryCandidate#1","Learning hold on a correction proposal; the No Limits request already returned earlier through openMemoryRequest -> decide."],
+ ["server/phones/jobs.ts|request|wait|new Promise<approval>#1","The job's result promise waiting for the phone to report back; the permission decision is approvals.open (decide)."],
+ ["server/room-shares.ts|askOwnerToShare|queue|db.prepare(\"INSERT INTO room_shares(id,b#1","Draft row inserted after queue.open -> decide(); on run the share runs with no card, presentNow only when the outcome is not run."],
+]);
+const gateNames=new Set(['finalDecision','approvalDecision','finalizeNoLimits','autoVerdict','routineTurnApproval','commandFolderVerdict','noLimitsSend','applyRequestedMemory','waitForProducerApproval']);
+export function inventory(root,reviewed=REVIEWED_EDGES) {
  const sites=[],errors=[],functions=[];
  const walkFiles=(dir)=>readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walkFiles(resolve(dir,e.name)):/\.(ts|tsx|mjs|js)$/.test(e.name)&&!/(?:\.test\.|\.spec\.)/.test(e.name)?[resolve(dir,e.name)]:[]);
  const files=['server','shared'].flatMap(dir=>walkFiles(resolve(root,dir))).filter(file=>!file.includes('/testing/'));
@@ -104,13 +137,20 @@ export function inventory(root) {
   const callers=incoming.get(scope.file+':'+scope.name)??[];
   return callers.length>0 && callers.every(({fn,call})=>gated(fn,call.getStart(),seen)) ? yes() : false;
  }
+ const ordinals=new Map(),seenReviews=new Set();
  const rows=sites.map(site=>{
   const terminal=functions.filter(fn=>fn.name===site.callee && fn.name==='holdMemoryCandidate');
   const gate=gated(site.scope,site.node.getStart()) || terminal.length===1 && gated(terminal[0],Infinity);
   const row={file:site.file,line:site.line,function:site.scope?.name??'<module>',kind:site.kind,callee:site.callee,gated:gate};
-  if(!gate)errors.push(`${row.file}:${row.line} ${row.function}: ungated ${row.kind}`);
+  const stem=`${row.file}|${row.function}|${row.kind}|${row.callee.slice(0,40)}`;
+  ordinals.set(stem,(ordinals.get(stem)??0)+1);
+  const key=`${stem}#${ordinals.get(stem)}`;
+  if(!gate&&reviewed.has(key)) {row.reviewed=reviewed.get(key);seenReviews.add(key);}
+  else if(!gate)errors.push(`${row.file}:${row.line} ${row.function}: ungated ${row.kind} [${key}]`);
   return row;
  });
+ const scanned=new Set(files.map(file=>relative(root,file)));
+ for(const key of reviewed.keys())if(scanned.has(key.split('|')[0])&&!seenReviews.has(key))errors.push(`stale reviewed edge: ${key}`);
  return {files:files.length,sites:rows,errors};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href) {

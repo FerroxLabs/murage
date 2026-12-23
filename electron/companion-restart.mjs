@@ -12,6 +12,8 @@ import { createServerSupervisor } from "./server-supervisor.mjs";
 
 /** Gaps before each retry of the launch start. */
 export const COMPANION_LAUNCH_RETRY_DELAYS_MS = Object.freeze([5_000, 15_000, 30_000]);
+/** The gap that repeats after the listed ones, for as long as the phone is on. */
+export const COMPANION_LAUNCH_STEADY_DELAY_MS = 60_000;
 
 function startFailed(state) {
   return !state || state.enabled === false || Boolean(state.error);
@@ -34,6 +36,7 @@ function superseded(state) {
  *   schedule?: (fn: () => void, ms: number) => unknown,
  *   log?: (line: string) => void,
  *   launchDelaysMs?: readonly number[],
+ *   steadyDelayMs?: number,
  * }} options
  *
  * `wanted` reads the saved phone-on flag. `generation` reads the launch
@@ -49,6 +52,7 @@ export function createCompanionRestarter({
   schedule = setTimeout,
   log = () => {},
   launchDelaysMs = COMPANION_LAUNCH_RETRY_DELAYS_MS,
+  steadyDelayMs = COMPANION_LAUNCH_STEADY_DELAY_MS,
 }) {
   let pending = false;
   // Bumped to cancel a launch retry run; onExit takes over by bumping it.
@@ -75,8 +79,9 @@ export function createCompanionRestarter({
     /** The start at launch, retried after each gap while the phone is still
      * on, nobody else started or stopped the companion, no exit restart is
      * pending and the app is not quitting. A thrown start (a policy refusal or
-     * a cancelled startup) is never retried. Never rejects; resolves with the
-     * last state, or null after a throw. */
+     * a cancelled startup) is never retried. Never gives up while the phone is
+     * wanted; never rejects. Resolves with the state when it comes up or is no
+     * longer wanted here, or null after a throw. */
     async launchStart() {
       const run = ++launchRun;
       const owned = () => run === launchRun && !pending && !shuttingDown() && wanted();
@@ -88,14 +93,19 @@ export function createCompanionRestarter({
       let result;
       try {
         result = await attempt();
-        for (const [index, delay] of launchDelaysMs.entries()) {
+        // After the listed gaps the last-resort gap repeats for as long as the
+        // phone is wanted: a companion that is slow to start is waited for,
+        // never abandoned until the app restarts. A truly dead one keeps
+        // reporting its real reason on every try.
+        for (let index = 0; ; index++) {
           if (!startFailed(result.state)) return result.state;
           if (!result.ours || !owned()) {
             log("companion start retry skipped: the companion is no longer wanted here");
             return result.state;
           }
+          const delay = launchDelaysMs[index] ?? steadyDelayMs;
           const reason = result.state?.error ?? "not running";
-          log(`companion start failed: ${reason}; trying again in ${Math.round(delay / 1000)}s (${index + 1} of ${launchDelaysMs.length})`);
+          log(`companion start failed: ${reason}; trying again in ${Math.round(delay / 1000)}s (try ${index + 2})`);
           const settled = generation();
           await new Promise((resolve) => schedule(resolve, delay));
           if (!owned() || generation() !== settled) {
@@ -108,10 +118,6 @@ export function createCompanionRestarter({
         log(`companion launch start not retried: ${error?.message ?? error}`);
         return null;
       }
-      if (startFailed(result.state)) {
-        log(`companion start failed: ${result.state?.error ?? "not running"}; giving up until the app restarts`);
-      }
-      return result.state;
     },
 
     /** Call from the lifecycle listener. `wasEnabled` is whether the owner had

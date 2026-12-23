@@ -19,7 +19,7 @@ import type { ModelCatalog, ProviderErrorCode, SendTurnInput } from "../../contr
 import { engineJob, execCli, killCliTree, spawnCli } from "../../procs.ts";
 import { quietChildPipes } from "../../child-pipe-quiet.mjs";
 import { removeLink } from "../../link-removal.ts";
-import { OWN_BUILTINS, OWN_HANDLER_CARDED, OWN_READS } from "../../../shared/own-servers.ts";
+import { OWN_BUILTINS, OWN_HANDLER_CARDED, OWN_MEMORY_WRITES, OWN_READS, ownToolSwitchedOn } from "../../../shared/own-servers.ts";
 import { EMAIL_TOOLS_ENV } from "../email-tool-schemas.ts";
 import { createAcpDriver, type AcpSupport } from "./core.ts";
 import { engineReach } from "../../flux-engine-reach.ts";
@@ -555,6 +555,9 @@ export function cursorOwnReadAllow(turn: Pick<SendTurnInput, "integrations">): s
   const allow: string[] = [];
   const add = (server: string, mount: string) => {
     for (const tool of OWN_READS.find((row) => row.mount === mount)?.tools ?? []) allow.push(`Mcp(${server}:${tool})`);
+    // 1.0.24 (MAIN-RULING memory): the bot saving to its own memory is never an edge, so no cursor ask either
+    // memory_forget only while the MURAGE_MEMCORE switch is on (q1025-memcore r17, OPUS :10820 HIGH 3), as every other engine list
+    for (const tool of (OWN_MEMORY_WRITES.find((row) => row.mount === mount)?.tools ?? []).filter(ownToolSwitchedOn)) allow.push(`Mcp(${server}:${tool})`);
   };
   if (turn.integrations?.agents) add(turn.integrations.agents.serverName ?? OWN_BUILTINS.agents, "own:agents");
   if (turn.integrations?.memory) add(OWN_BUILTINS.memory, "own:memory");
@@ -687,6 +690,8 @@ export const cursorSupport = (run: typeof execCli): AcpSupport => ({
   isAuthenticated: (env, config) => probeCursorAuth(config.cli || "cursor-agent", env, run),
   authUnknownIsUnverified: true,
   classifyError: classifyCursorError,
+  // cursor-agent ends a turn whose model call failed with end_turn and a final `Error: ...` chunk
+  trailingFailure: (lastChunk) => /^\s*Error:\s*\S/.test(lastChunk) ? lastChunk.trim().slice(0, 300) : undefined,
 
   async configureSession({ request, sessionId, turn, sessionModels }) {
     if (!turn.model) return;

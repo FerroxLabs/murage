@@ -1,8 +1,8 @@
 import { CONNECTOR_SAFE_READS } from "../../shared/connector-safe-reads";
-import { cachedConnectedAppsAdmission, rememberConnectedAppsAdmission, subscribeConnectedAppsAdmission, type ConnectedAppsAdmission, cachedConnectorStatus, cachedConnectorStatusAuthoritative, inventoryApps, preloadConnectedApps, pendingConnectedApps, isCredentialStoreUnreadable, rememberConnectedApps, type ConnectorStatus } from "@/lib/connected-apps-preload";
+import { cachedConnectedAppsAdmission, rememberConnectedAppsAdmission, subscribeConnectedAppsAdmission, type ConnectedAppsAdmission, cachedConnectorStatus, inventoryApps, preloadConnectedApps, pendingConnectedApps, isCredentialStoreUnreadable, credentialStoreCause, credentialStoreCauseAdvice, isRememberedUnconfirmed, rememberConnectedApps, type ConnectorStatus } from "@/lib/connected-apps-preload";
 export { preloadConnectedApps, pendingConnectedApps, isCredentialStoreUnreadable, type ConnectorStatus, type ConnectorInventory } from "@/lib/connected-apps-preload";
 // Connected apps marketplace, backed by Composio Sessions. The catalog is
-// 1,500+ apps (server/app-catalog.ts): first paint is the featured apps
+// 2,000+ apps (server/app-catalog.ts): first paint is the featured apps
 // from the copy on disk, typing searches the whole catalog, and "All apps"
 // is a windowed, paged list. Icons resolve logo → favicon → monogram.
 import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
@@ -10,7 +10,7 @@ import { ArrowLeft, Check, Loader2, RefreshCw, Search, TriangleAlert, X } from "
 import { api, useStore } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { BOX_FRAME, BoxBody, BoxHead } from "./ui/BoxShell";
-import { opensPurchasePages } from "@/lib/native-shell";
+import { openPurchasePage, opensPurchasePages } from "@/lib/native-shell";
 import { readCachedInventory, writeCachedInventory } from "@/lib/connected-apps-cache";
 // The MCP servers tab is desktop-only and heavy (the paste parser rides with it),
 // so it loads when the tab is opened, not with the first paint.
@@ -670,8 +670,10 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
     () => cachedConnectorStatus ?? readCachedInventory()?.services ?? {},
   );
   /** true when what is on screen is remembered rather than confirmed */
+  // Whatever is painted before this mount's first answer is remembered, never confirmed: the owner may have changed in
+  // this process since the module list was fetched, and only the server's scope can say.
   const [stale, setStale] = useState(
-    cachedConnectorStatus !== null && !cachedConnectorStatusAuthoritative,
+    () => cachedConnectorStatus !== null || isRememberedUnconfirmed(),
   );
   const [pendingUrls, setPendingUrls] = useState<Record<string, string>>({});
   /** the open label form, and the account a Reconnect replaces while it is open */
@@ -712,7 +714,8 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
         if (r.credentialStore === "unavailable") {
           setStale(true);
           setInventoryPhase("error");
-          throw new Error("Connection status could not be checked because the credential store is unavailable. Showing the previous account status.");
+          const advice = credentialStoreCauseAdvice(typeof r.credentialStoreCause === "string" ? r.credentialStoreCause : "");
+          throw new Error(`Connection status could not be checked because the credential store is unavailable. ${advice ? `${advice} ` : ""}Showing the previous account status.`);
         }
         const services = onlyLatestConnectorResponses(
           r.services ?? {},
@@ -746,12 +749,12 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
   }, []);
 
   const backendWait = useRef<{ tries: number; timer?: ReturnType<typeof setTimeout> }>({ tries: 0 });
-  const refreshConnectedStatusRef = useRef<((force?: boolean, serverForce?: boolean) => Promise<Record<string, ConnectorStatus>>) | null>(null);
+  const refreshConnectedStatusRef = useRef<((force?: boolean, serverForce?: boolean, ownerClick?: boolean) => Promise<Record<string, ConnectorStatus>>) | null>(null);
   useEffect(() => () => clearTimeout(backendWait.current.timer), []);
-  const refreshConnectedStatus = useCallback((force = false, serverForce = force): Promise<Record<string, ConnectorStatus>> => {
+  const refreshConnectedStatus = useCallback((force = false, serverForce = force, ownerClick = false): Promise<Record<string, ConnectorStatus>> => {
     const requestGenerations = new Map(statusGenerations.current);
     setRefreshing(true);
-    return preloadConnectedApps(force, serverForce)
+    return preloadConnectedApps(force, serverForce, ownerClick)
       .then(({ services, authoritative, backendReady, apps, revalidating: stillRefreshing }) => {
         if (apps) setKnownApps((current) => ({ ...current, ...apps }));
         clearTimeout(backendWait.current.timer);
@@ -805,11 +808,11 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
 
   refreshConnectedStatusRef.current = refreshConnectedStatus;
 
-  const loadConnectionInventory = useCallback((force = false) => {
+  const loadConnectionInventory = useCallback((force = false, ownerClick = false) => {
     const hadCachedInventory = cachedConnectorStatus !== null;
     if (!hadCachedInventory) setInventoryPhase("loading");
     setError(null);
-    return refreshConnectedStatus(force)
+    return refreshConnectedStatus(force, force, ownerClick)
       .catch((cause) => {
         if (!hadCachedInventory) setInventoryPhase("error");
         setError(cause instanceof Error ? cause.message : String(cause));
@@ -868,7 +871,7 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
     if (action === "billing") {
       // the system browser on desktop, Cloud and phone (a blank tab opened first in a plain browser, no opener): the billing page
       // goes through Flux sign-in (shared/flux-links.ts), and a raw window.open answered nothing on Cloud and phone.
-      void openExternalPage(FLUXROUTER_BILLING_URL, t("modelSignIn.error.browser"))
+      void openPurchasePage(() => openExternalPage(FLUXROUTER_BILLING_URL, t("modelSignIn.error.browser")))
         .catch(() => setError(t("modelSignIn.error.browser")));
       return;
     }
@@ -1379,7 +1382,7 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
           <div className="flex items-center gap-1">
             {surface === "apps" && lockState === "unlocked" && (
               <button
-                onClick={() => void loadConnectionInventory(true)}
+                onClick={() => void loadConnectionInventory(true, true)}
                 disabled={refreshing}
                 className="rounded-lg p-2 text-ink-secondary hover:bg-control hover:text-ink disabled:opacity-50"
                 title="Refresh connection status"
@@ -1455,6 +1458,7 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
             <span>
               Showing the previous account inventory; connection status could not be checked just now.
               Refresh connection status before adding another account.
+              {isCredentialStoreUnreadable() && credentialStoreCauseAdvice(credentialStoreCause()) ? ` ${credentialStoreCauseAdvice(credentialStoreCause())}` : ""}
             </span>
           </div>
         )}
@@ -1503,7 +1507,7 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
             />
           </label>
           {embedded && <button type="button" data-setting-control="connections-heading"
-            disabled={refreshing || lockState !== "unlocked"} onClick={() => void loadConnectionInventory(true)}
+            disabled={refreshing || lockState !== "unlocked"} onClick={() => void loadConnectionInventory(true, true)}
             className="min-h-11 w-fit rounded-lg px-3 text-[13px] text-ink-secondary hover:bg-control hover:text-ink disabled:opacity-50">
             {t("imageSettings.refresh")}
           </button>}
@@ -1680,7 +1684,7 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
                 <button
                   type="button"
                   disabled={refreshing}
-                  onClick={() => void loadConnectionInventory(true)}
+                  onClick={() => void loadConnectionInventory(true, true)}
                   className={`mt-4 flex items-center gap-1.5 rounded-lg ${ON_CARD.button} px-3 py-2 text-[12.5px] text-ink transition-colors ${ON_CARD.buttonHover} disabled:opacity-50`}
                 >
                   <RefreshCw size={13} className={cn(refreshing && "animate-spin")} />

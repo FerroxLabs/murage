@@ -51,6 +51,7 @@ export const WORKSPACE_PATH_SEGMENT_MAX_LENGTH = 255;
 export const WORKSPACE_TEXT_MAX_BYTES = 2 * 1024 * 1024;
 
 export interface WorkspaceScopeRef { botId: string; threadId: string }
+export type WorkspaceNativeScope = WorkspaceScopeRef | { projectId: string };
 
 declare const fileRevisionBrand: unique symbol;
 /** Opaque server-issued identity of one observed file state. Clients only
@@ -223,6 +224,7 @@ export const WORKSPACE_FILE_ERROR_STATUS = {
   "too-large": 413,
   "unsupported-encoding": 415,
   "revision-conflict": 409,
+  "workspace-read-only": 409,
   "already-exists": 409,
   "bot-writing": 423,
   /** STOPRESTORE2: the only holder of the workspace is a turn the user already

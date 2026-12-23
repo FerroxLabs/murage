@@ -1,5 +1,6 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { atProcessExit } from '../../process-exit.ts';
 import { Worker } from 'node:worker_threads';
 import { windowsHidePrelude } from '../../../shared/win-hide-child-process.mjs';
 import type { SecurityRunOptions } from './windows-security-runner.ts';
@@ -189,4 +190,4 @@ export function closeWindowsSecuritySession():boolean {
   native=undefined;nativeCommand=undefined;return true;
 }
 export function windowsSecuritySessionDebug(){return {...nativeTotals};}
-process.once('exit',()=>closeWindowsSecuritySession());
+atProcessExit(()=>closeWindowsSecuritySession());

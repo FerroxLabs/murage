@@ -9,8 +9,6 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
 import { walMaintenanceReady } from "../wal-maintenance.ts";
-import { stopSearchIndex } from "../message-search-index.ts";
-import { stopRecallViewMaintenance } from "../memory/recall-view.ts";
 import { Store } from "../store.ts";
 import { PublishOperations, expectedFingerprint, publishAnswerAllowed, siteSlug } from "./publish-ops.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
@@ -110,7 +108,6 @@ it("a card nobody answers stays open past a day and sends nothing until the owne
   // the owner's clock after this setup and sees the full unanswered day.
   database();
   await vi.waitFor(() => expect(walMaintenanceReady()).toBe(true));
-  expect(await stopSearchIndex()).toBe(true);
   vi.useFakeTimers();
   try {
     const f = await fixture();
@@ -119,7 +116,6 @@ it("a card nobody answers stays open past a day and sends nothing until the owne
     const message = await f.card();
     // The roster's queued setup has run; keep its unrelated 50 ms upkeep
     // out of the day-long wait without touching the service's expiry timers.
-    stopRecallViewMaintenance();
     await vi.advanceTimersByTimeAsync(15 * 60_000 + 1);
     await vi.advanceTimersByTimeAsync(24 * 60 * 60_000);
     expect(f.store.messageById(f.actor.threadId, message.id)!.card!.answered).toBeUndefined();
@@ -366,25 +362,28 @@ it("the card moves through uploading, checking and live, in that order", async (
   expect(steps).toEqual(["uploading", "checking", "live"]);
 });
 
-it("says what went wrong in one plain code and keeps the card as the record", async () => {
-  for (const [deploy, failure] of [[json(401, {}), "reconnect"], [json(429, {}), "wait"], [json(500, {}), "wait"]] as const) {
+it("says what went wrong on the approval the owner already answered", async () => {
+  for (const [deploy, reason] of [
+    [json(401, {}), "Netlify is off. Turn it on in Settings > Connections > Connected tools."],
+    [json(429, {}), "Netlify is limiting how often I can publish. Please try again in a minute."],
+    [json(500, {}), "Netlify had a problem on its side. Nothing was changed. Please try again in a minute."],
+  ] as const) {
     const f = await fixture({ net: netlify({ deploy }) });
     const { message } = await publishAndAllow(f, { folder: "site", name: "shop" });
-    expect(progressOf(f, message.id)).toEqual({ step: "failed", failure });
+    expect(f.store.messageById(f.bot.threadId, message.id)?.card?.detail).toBe(reason);
   }
   const g = await fixture({ net: netlify({ live: new Response("nope", { status: 404 }) }) });
   const { message } = await publishAndAllow(g, { folder: "site", name: "shop" });
-  expect(progressOf(g, message.id)).toEqual({ step: "failed", failure: "not-live" });
+  expect(g.store.messageById(g.bot.threadId, message.id)?.card?.detail).toBe("It did not go live: it answered with 404. Nothing was published.");
 });
 
-it("a site that is too big gets a failure card the owner sees, with no buttons waiting on them", async () => {
+it("a site that is too big gives one failure notice without an approval", async () => {
   const f = await fixture();
   for (let i = 0; i < 501; i++) writeFileSync(join(workspace, "site", `f${i}.txt`), "x");
   await expect(f.operations.publish(f.actor, { folder: "site", name: "shop" })).rejects.toMatchObject({ code: "too-many-files" });
-  const card = f.store.messagesFor(f.bot.threadId).find(m => m.card?.kind === "publish")!.card!;
-  expect(card.publish).toMatchObject({ action: "publish", progress: { step: "failed", failure: "too-big" } });
-  expect(card.requestId).toBeUndefined();
-  expect(card.answered).toBeTruthy();
+  const rows = f.store.messagesFor(f.bot.threadId);
+  expect(rows.filter(row => row.kind === "text" && row.text === "This folder has more than 500 files, which is more than a small site needs. Trim it to 500 or fewer.")).toHaveLength(1);
+  expect(rows.filter(row => row.card?.kind === "publish")).toEqual([]);
   expect(f.waiting).not.toHaveBeenCalled();
 });
 
@@ -410,9 +409,9 @@ it("a rejected token closes the existing approval and reports off without a conn
   expect(result).toMatchObject({ code: "reconnect", message: "Netlify is off. Turn it on in Settings > Connections > Connected tools." });
   expect(f.store.messageById(f.bot.threadId, message.id)!.card!.answered).toBeTruthy();
   const rows = f.store.messagesFor(f.bot.threadId);
-  expect(rows.some(row => row.kind === "activity" && row.tool?.name === "failed" && row.tool.ok === false)).toBe(true);
+  expect(rows.filter(row => row.card?.detail === "Netlify is off. Turn it on in Settings > Connections > Connected tools.").map(row => row.id)).toEqual([message.id]);
   expect(rows.filter(row => row.card?.publish?.action === "connect")).toEqual([]);
-  expect(rows.filter(row => row.text === "Netlify is off. Turn it on in Settings > Connections > Connected tools.")).toHaveLength(1);
+  expect(rows.filter(row => row.text === "Netlify is off. Turn it on in Settings > Connections > Connected tools.")).toHaveLength(0);
 });
 
 it("a restored connect card can settle, but an off attempt never creates another", async () => {
@@ -546,7 +545,7 @@ it("when a new site was created and publishing fails, the new site is deleted an
 it("when that delete fails too, the site is listed as needing attention so it is never public and untracked", async () => {
   const net = netlifyWhereDeleteFails(); const f = await fixture({ net });
   const { message } = await publishAndAllow(f, { folder: "site", name: "shop" });
-  expect(progressOf(f, message.id)).toMatchObject({ step: "failed" });
+  expect(f.store.messageById(f.bot.threadId, message.id)?.card?.detail).toContain("could not be removed yet");
   expect(f.operations.sitesFor(f.bot.id)).toEqual([expect.objectContaining({ siteId: "site-9", url: "https://shop.netlify.app", origin: "created", needsAttention: true })]);
 });
 
@@ -595,7 +594,7 @@ it("when saving the site record fails after a new site went live, the new site i
   const { message } = await publishAndAllow(f, { folder: "site", name: "shop" });
   patch.mockRestore();
   expect(net.calls).toContain("DELETE https://api.netlify.com/api/v1/sites/site-1");
-  expect(progressOf(f, message.id)).toMatchObject({ step: "failed" });
+  expect(f.store.messageById(f.bot.threadId, message.id)?.card?.detail).toBe("This did not finish.");
 });
 
 it("a bot whose site list is full is refused before a new site is made", async () => {
