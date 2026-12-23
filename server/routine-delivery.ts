@@ -54,6 +54,15 @@ export interface RoutineDeliveryDeps {
   runFiles(input: { botId: string; threadId: string; from: number; to: number; limit: number }): string[];
   /** Writes the chosen chat on the run (routines.ts recordRunDelivery) before the card is first written there. */
   recordDelivery(runId: string, threadId: string): void;
+  /** The chat may carry the run's report (index.ts routineFullReport), read at every write. False: the status line and the link only. */
+  fullReport(run: RoutineRun, threadId: string): boolean;
+}
+
+/** MAIN-RULING :35078 Q1 (H53c): an owner bot run's card in a chat other people can read keeps the status line and the link; its report
+ * (summary, error) stays on the owner's own surfaces. */
+export function statusOnlyCard(card: RoutineRunCardData): RoutineRunCardData {
+  const { summary: _summary, error: _error, ...status } = card;
+  return status;
 }
 
 /** The plain line the card's text falls back to (a client that cannot draw the card, a bot reading the chat). */
@@ -127,11 +136,12 @@ export function deliverRoutineRun(run: RoutineRun, deps: RoutineDeliveryDeps, fi
   const target = routineDeliveryTarget(run, deps, final);
   if (!target) return null;
   if (run.delivery.threadId?.trim() !== target.threadId) deps.recordDelivery(run.id, target.threadId);
-  const card: RoutineRunCardData = routineRunCard(run);
+  const full = deps.fullReport(run, target.threadId);
+  const card: RoutineRunCardData = full ? routineRunCard(run) : statusOnlyCard(routineRunCard(run));
   const nextStep = final ? routineNextStep(run) : undefined;
   if (nextStep) card.nextStep = nextStep;
   const end = (run.finishedAt ?? run.startedAt ?? 0) + ROUTINE_RESULT_FILES_AFTER_MS;
-  const files = final && run.status === "completed" && run.threadId && run.startedAt !== undefined
+  const files = full && final && run.status === "completed" && run.threadId && run.startedAt !== undefined
     ? deps.runFiles({ botId: run.botId, threadId: run.threadId, from: run.startedAt, to: Math.min(end, filesUntil ?? end), limit: ROUTINE_RESULT_FILES_MAX + 1 })
     : [];
   if (files.length > ROUTINE_RESULT_FILES_MAX) card.moreFiles = true;
@@ -143,7 +153,8 @@ export function deliverRoutineRun(run: RoutineRun, deps: RoutineDeliveryDeps, fi
   // for good (routine-run-card.ts says the same for the source-chat card).
   if (existing?.routineRun?.status !== run.status && UNREAD.has(run.status)) deps.markUnread(target);
   if (existing) {
-    deps.patchMessage(target.threadId, id, { text, routineRun: card, ...(artifactIds.length ? { artifactIds } : {}) });
+    // status-only clears the files a card written earlier carried (the spread below keeps them when the field is left out)
+    deps.patchMessage(target.threadId, id, { text, routineRun: card, ...(artifactIds.length || !full ? { artifactIds } : {}) });
   } else {
     const message: Omit<Message, "id" | "at"> = { role: "bot", kind: "routine.run", text, routineRun: card, ...(artifactIds.length ? { artifactIds } : {}) };
     // in a room the card says which bot it is from

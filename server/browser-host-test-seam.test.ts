@@ -36,11 +36,11 @@ it.each([
 ] as const)("the fake browser host is unreachable in %s", (_name, env) => {
   const result = probe(env);
   expect(result.calls).toBe(0);
-  if (browserEngineRefusesHost) expect(result.error).toBe("The browser engine requires a sandbox-capable non-container host");
+  if (browserEngineRefusesHost) expect(result.error).toBe("The bot browser can't start here: it needs a computer of its own, not a container.");
 });
 
 it("an ordinary test process still enforces the real container-host rejection", () => {
   const result = probe({ NODE_ENV: "test" }, false);
   expect(result.calls).toBe(0);
-  if (browserEngineRefusesHost) expect(result.error).toBe("The browser engine requires a sandbox-capable non-container host");
+  if (browserEngineRefusesHost) expect(result.error).toBe("The bot browser can't start here: it needs a computer of its own, not a container.");
 });

@@ -18,7 +18,7 @@ export function skillSwitchIngressFixtureSource(url: string, source: string): st
   }
   if (!url.endsWith('/server/index.ts')) return source;
   source="import {fixtureSkillRetired} from './testing/skill-switch-counts-fixture.mjs';\n"+source;
-  source=source.replace('  } finally { decisionProvenance.delete(generation); }','  } finally { fixtureSkillRetired(decisionProvenance.get(generation)?.botId);decisionProvenance.delete(generation); }');
+  source=source.replace('  } finally { decisionProvenance.delete(generation);','  } finally { fixtureSkillRetired(decisionProvenance.get(generation)?.botId);decisionProvenance.delete(generation);');
   source=source.replace('      if (!request || !isSkillSwitchAction(request.action)',`      if(url.searchParams.get('fixtureReplay')==='1'&&record){
         const saved=JSON.parse(readFileSync(join(DATA_DIR,'decision-queues','skill.json'),'utf8'));
         let entry=saved.entries.find(row=>row.item.approvalId===record.ref.approvalId);

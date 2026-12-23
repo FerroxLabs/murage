@@ -109,24 +109,29 @@ it("removes a failed launch's provider binding before a retry can reuse the desk
   expect(pending.size).toBe(0); expect(turns.size).toBe(0); expect(bindings.size).toBe(0);
 });
 
-it("the budget stops card work only, in its own scope, once each", () => {
+it("the budget stops bot-started work, never the owner's own turn, in its own scope (a goal's also covers work with no goal), once each", () => {
   expect(budgetStopsRun({ verb: "assign" } as RoomRequest)).toBe(true);
   expect(budgetStopsRun({ verb: "review" } as RoomRequest)).toBe(true);
   expect(budgetStopsRun({ verb: "wake", workItemId: "card-3" } as RoomRequest)).toBe(true);
-  expect(budgetStopsRun({ verb: "wake" } as RoomRequest)).toBe(false);
-  // a room reply stops only for silence or Stop
-  expect(budgetStopsRun({ verb: "room_turn" } as RoomRequest)).toBe(false);
+  // MAIN-RULING :23911 (4), ASTRA :24269 (2): every other bot-started run stops too (was false for a plain wake, r38)
+  for (const verb of ["wake", "routine", "ask", "message"] as const) expect(budgetStopsRun({ verb, fromKind: "bot", priority: "work" } as RoomRequest)).toBe(true);
+  expect(budgetStopsRun({ verb: "room_turn", fromKind: "bot", priority: "coordinator" } as RoomRequest)).toBe(true);
+  // the owner's own turn: what admission step 14 exempts (an owner reply, or owner priority on a room turn)
+  expect(budgetStopsRun({ verb: "room_turn", fromKind: "owner", priority: "coordinator" } as RoomRequest)).toBe(false);
+  expect(budgetStopsRun({ verb: "owner_send", fromKind: "owner", priority: "owner" } as RoomRequest)).toBe(false);
   const run = (id: string, groupId: string, projectGoalId: string | null, verb = "assign", extra: Partial<ProjectUsageRun> = {}) =>
-    ({ request: { id, groupId, projectGoalId, verb } as RoomRequest, generation: id, botId: id, engine: "fake", stop: vi.fn(), ...extra }) as ProjectUsageRun;
+    ({ request: { id, groupId, projectGoalId, verb, fromKind: verb === "room_turn" ? "owner" : "bot", priority: verb === "room_turn" ? "owner" : "work" } as RoomRequest, generation: id, botId: id, engine: "fake", stop: vi.fn(), ...extra }) as ProjectUsageRun;
   const goalA = run("a", "g", "goal-1"), goalB = run("b", "g", "goal-2"), noGoal = run("c", "g", null), other = run("d", "other", "goal-1");
   const room = run("e", "g", "goal-1", "room_turn"), done = run("f", "g", "goal-1", "assign", { settled: true });
   const all = [goalA, goalB, noGoal, other, room, done, goalA];
-  expect(stopRunsOverBudget(all, "g", "goal-1")).toBe(1);
+  // MAIN-RULING :23911 (4) (P10d, r38): an open goal's budget also stops the project's card work with no goal; another goal's work runs on
+  expect(stopRunsOverBudget(all, "g", "goal-1")).toBe(2);
   // the card and the thread say the budget stopped it, not "Stopped by you"
   expect(goalA.stop).toHaveBeenCalledExactlyOnceWith(BUDGET_STOP);
-  for (const r of [goalB, noGoal, other, room, done]) expect(r.stop).not.toHaveBeenCalled();
+  expect(noGoal.stop).toHaveBeenCalledExactlyOnceWith(BUDGET_STOP);
+  for (const r of [goalB, other, room, done]) expect(r.stop).not.toHaveBeenCalled();
   // a period budget covers the whole project; nothing is stopped twice
-  expect(stopRunsOverBudget(all, "g", null)).toBe(2);
+  expect(stopRunsOverBudget(all, "g", null)).toBe(1);
   expect(goalA.stop).toHaveBeenCalledTimes(1);
   expect(goalB.stop).toHaveBeenCalledTimes(1);
   expect(noGoal.stop).toHaveBeenCalledTimes(1);

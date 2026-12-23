@@ -35,9 +35,9 @@ function channelApprovalActions(store: object, askMessageByRequest: Map<string, 
   const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
   const declaration = source.indexOf("const channelApprovalActions:");
   const start = source.indexOf("= (targetBotId,bindingId) =>", declaration);
-  const end = source.indexOf("\nconst telegram =", start);
+  const end = source.indexOf("\n  };", start);
   expect(declaration).toBeGreaterThan(0); expect(start).toBeGreaterThan(declaration); expect(end).toBeGreaterThan(start);
-  const expression = stripTypeScriptTypes(`(${source.slice(start + 2, end).trim().replace(/;$/, "")})`);
+  const expression = stripTypeScriptTypes(`(${source.slice(start + 2, end + "\n  }".length)})`);
   const owner = { personId: "workspace-owner", bindingId: "owner", revision: 1 };
   const resolveHumanBinding = (id: string) => { if (id !== "owner") throw new Error("HUMAN_LINK_REQUIRED"); return owner; };
   const channelHumanIsOwner = (id: string | undefined) => id === "owner";

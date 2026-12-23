@@ -174,6 +174,10 @@ posixOnly("mid-turn steering e2e", () => {
         const gate = input.environment.FIXTURE_STEER_ACK_GATE;
         if (!gate) return instance;
         const steer = instance.adapter.steer.bind(instance.adapter);
+        // The acknowledgement is held until the test opens the gate: the desk's 4 s ready bound (project-card-executor.ts steerBusyDesk) must
+        // not elapse first, or the route answers "uncertain" (202) before the bot is deleted. Under suite load the first turn's settle alone
+        // took longer than 4 s, which is the race this case lost (fencebuild1b suite: expected 202 to be 404).
+        instance.adapter.steerReadyWaitMs = 120000;
         instance.adapter.steer = async (...args) => {
           const accepted = await steer(...args);
           if (!accepted) return accepted;

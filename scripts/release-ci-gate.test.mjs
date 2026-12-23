@@ -113,7 +113,7 @@ describe("release.yml wiring", () => {
   const on = release.on ?? release[true];
   it("ci_waiver is an optional dispatch input only", () => {
     expect(on.workflow_dispatch.inputs.ci_waiver).toMatchObject({ required: false, type: "string" });
-    expect(on.push.inputs).toBeUndefined();
+    expect(on.push).toBeUndefined();
   });
   it("the gate receives the waiver only on workflow_dispatch and exposes its outputs", () => {
     const step = release.jobs["ci-gate"].steps.find(s => s.id === "gate");
@@ -210,12 +210,14 @@ describe("release.yml: builds run beside CI, the draft waits for the gate", () =
     expect(needs("linux")).toEqual(["prepare", "preflight"]);
     expect(needs("mac-x64")).toEqual(["prepare", "preflight", "mac"]);
   });
-  it("only assemble holds the release token and waits for verified stage", () => {
+  it("only assemble and the approval-gated publish job hold the release token and wait for verified stage", () => {
     expect(needs("assemble")).toEqual(["prepare"]);
+    expect(needs("publish")).toEqual(["prepare", "assemble"]);
+    expect(release.jobs.publish.environment).toBe("publish");
     expect(needs("stage")).toEqual(expect.arrayContaining(["prepare", "ci-gate", "mac", "mac-x64", "windows", "linux"]));
     expect(release.jobs.assemble.steps.some(s => s.run === "node scripts/release-guard.mjs wait-stage")).toBe(true);
     const writers = Object.entries(release.jobs).filter(([, job]) => JSON.stringify(job).includes("RELEASES_PAT")).map(([name]) => name);
-    expect(writers).toEqual(["assemble"]);
+    expect(writers).toEqual(["assemble", "publish"]);
     expect(release.jobs.assemble.if).not.toMatch(/always\(\)/);
   });
   it("the gate can wait out a 4 h CI", () => {
@@ -264,6 +266,7 @@ describe("the Windows ACL tests (native-addon-msvc) are required", () => {
 });
 
 describe("a waiver covers only the tests its classes name", () => {
+  const custody = { name: "repository custody", conclusion: "success" };
   const LOG = [
     "2026-10-23T13:01:02.1234567Z \x1b[41m\x1b[1m FAIL \x1b[22m\x1b[49m server/slow.test.ts\x1b[2m > \x1b[22mtimes out",
     "2026-10-23T13:01:02.1234567Z  FAIL  server/slow.test.ts > another case",
@@ -276,24 +279,39 @@ describe("a waiver covers only the tests its classes name", () => {
   });
   it("passes when every red is a named test, ignoring non-blocking and the aggregate job", () => {
     const jobs = [
-      { name: "Vitest shard 4/12 (windows-latest)", conclusion: "failure", failedTests: failedTestsInLog(LOG) },
+      custody,
+      { name: "Vitest shard 4/60 (windows-latest)", conclusion: "failure", failedTests: failedTestsInLog(LOG) },
       { name: "extended (non-blocking) 1/5 (Ubuntu)", conclusion: "failure", failedTests: ["server/flaky.test.ts"] },
       { name: "required CI completion", conclusion: "failure", failedTests: [] },
-      { name: "Vitest shard 1/12 (windows-latest)", conclusion: "success", failedTests: [] },
+      { name: "Vitest shard 1/60 (windows-latest)", conclusion: "success", failedTests: [] },
     ];
     expect(failuresVerdict({ waiver: parsed(), jobs }).ok).toBe(true);
   });
+  it.each(["neutral", "skipped", "missing", "failure", "success"])("requires custody success before waiving a named failure (%s)", conclusion => {
+    const jobs = fullJobs().filter(job => job.name !== custody.name);
+    const shard = jobs.find(job => job.name === "Vitest shard 4/60 (windows-latest)");
+    Object.assign(shard, { conclusion: "failure", failedTests: failedTestsInLog(LOG) });
+    if (conclusion !== "missing") jobs.push({ ...custody, conclusion, failedTests: failedTestsInLog(LOG) });
+    const ok = conclusion === "success";
+    const options = dispatch({ jobsFor: () => jobs });
+    const verdict = ciVerdict(options.runs, SHA, options);
+    expect(verdict.state).toBe("fail");
+    expect(Boolean(verdict.waivable)).toBe(ok);
+    expect(waiverVerdict(options).ok).toBe(ok);
+    expect(failuresVerdict({ waiver: parsed(), jobs }).ok).toBe(ok);
+  });
   it("refuses a red outside the named classes (the 1.0.3.1 attempt-1 flakes)", () => {
     const jobs = [
-      { name: "Vitest shard 4/12 (windows-latest)", conclusion: "failure", failedTests: ["server/slow.test.ts", "server/b11-destination-api.test.ts"] },
+      custody,
+      { name: "Vitest shard 4/60 (windows-latest)", conclusion: "failure", failedTests: ["server/slow.test.ts", "server/b11-destination-api.test.ts"] },
     ];
     const result = failuresVerdict({ waiver: parsed(), jobs });
     expect(result.ok).toBe(false);
-    expect(result.reason).toContain("server/b11-destination-api.test.ts (Vitest shard 4/12 (windows-latest))");
+    expect(result.reason).toContain("server/b11-destination-api.test.ts (Vitest shard 4/60 (windows-latest))");
   });
   it("refuses a blocking job that failed, timed out or was cancelled without naming a test", () => {
     for (const conclusion of ["failure", "cancelled", "timed_out"]) {
-      const result = failuresVerdict({ waiver: parsed(), jobs: [{ name: "Typecheck", conclusion, failedTests: [] }] });
+      const result = failuresVerdict({ waiver: parsed(), jobs: [custody, { name: "Typecheck", conclusion, failedTests: [] }] });
       expect(result.ok).toBe(false);
       expect(result.reason).toContain('job "Typecheck"');
     }
@@ -346,14 +364,61 @@ describe("real engines are required on the exact RC within 72 hours", () => {
     const newer = { ...green(), id: 2, created_at: new Date(now).toISOString() };
     expect(judge([green(), newer], { jobsFor: r => r.id === 2 ? [] : jobs() }).state).toBe("fail");
   });
-  it("the explicit waiver is off by default, dispatch-only, SHA-bound and records a reason", () => {
-    expect(judge([]).state).toBe("none");
+  // MAIN-RULING R13E: it must not be possible to pass by typing a sentence.
+  it("a typed waiver sentence never passes a publishing run", () => {
     const explicitWaiver = `${SHA}: runner unavailable; reviewed by release owner`;
-    expect(judge([], { explicitWaiver, eventName: "workflow_dispatch" })).toMatchObject({ state: "waived" });
-    for (const options of [{ explicitWaiver }, { explicitWaiver, eventName: "push" },
-      { explicitWaiver: "true", eventName: "workflow_dispatch" },
-      { explicitWaiver: `${OTHER}: runner unavailable`, eventName: "workflow_dispatch" },
-      { explicitWaiver: `${SHA}: `, eventName: "workflow_dispatch" }]) expect(judge([], options).state).toBe("fail");
+    expect(judge([], { explicitWaiver, eventName: "workflow_dispatch" }).state).toBe("none");
+  });
+  it("a stage-only run with no runner verdict defers to the canary receipts; a publishing run does not", () => {
+    expect(judge([], { publish: false }).state).toBe("deferred");
+    expect(judge([], { publish: true }).state).toBe("none");
+    expect(judge([]).state).toBe("none");
+  });
+  const skippedMatrix = [
+    { name: "nightly-scale (ubuntu-24.04)", conclusion: "success" },
+    { name: "package for real engines (RC SHA)", conclusion: "skipped" },
+    { name: 'real-engine (${{ matrix.engine }})', conclusion: "skipped" },
+    { name: "nightly", conclusion: "success" },
+  ];
+  const skippedEngines = () => jobs().map(job => ({ ...job, conclusion: "skipped", steps: [] }));
+  it.each([
+    ["the nightly job shape of rehearsal 50781342422", skippedMatrix],
+    ["a nightly without real-engine jobs", skippedMatrix.filter(job => !job.name.startsWith("real-engine ("))],
+    ["an expanded matrix of skipped jobs", skippedEngines()],
+  ])("defers stage-only for %s", (_label, list) => {
+    const verdict = judge(undefined, { publish: false, jobsFor: () => list });
+    expect(verdict).toEqual(judge([], { publish: false }));
+  });
+  it("a publishing run refuses the skipped rehearsal matrix", () => {
+    expect(judge(undefined, { publish: true, jobsFor: () => skippedMatrix }).state).toBe("fail");
+    expect(judge(undefined, { jobsFor: () => skippedMatrix }).state).toBe("fail");
+  });
+  it("stage-only fails closed if the attempt's jobs were not read", () => {
+    expect(judge(undefined, { publish: false, jobsFor: undefined }).state).toBe("fail");
+  });
+  it.each(["failure", "cancelled"])("stage-only refuses a %s engine job among skipped jobs", conclusion => {
+    const list = skippedEngines();
+    list[0].conclusion = conclusion;
+    expect(judge(undefined, { publish: false, jobsFor: () => list }).state).toBe("fail");
+  });
+  it("stage-only still expires ran engine verdicts and accepts five fresh passes", () => {
+    const list = jobs();
+    list[0].completed_at = new Date(now - 72 * 3_600_000 - 1).toISOString();
+    expect(judge(undefined, { publish: false, jobsFor: () => list }).reason).toContain("older than 72 h");
+    expect(judge(undefined, { publish: false }).state).toBe("pass");
+  });
+  it("a stage-only run still refuses a failed runner verdict", () => {
+    const list = jobs(); list[1].conclusion = "failure";
+    expect(judge(undefined, { publish: false, jobsFor: () => list }).state).toBe("fail");
+  });
+});
+
+describe("release.yml lets only a publish=false dispatch defer the real-engine verdict", () => {
+  const release = parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", ".github", "workflows", "release.yml"), "utf8"));
+  it("sets PUBLISH false only for workflow_dispatch with publish false and never sets a real-engine waiver", () => {
+    const gate = release.jobs["ci-gate"].steps.find(step => step.run === "node scripts/release-ci-gate.mjs");
+    expect(gate.env.PUBLISH).toBe("${{ github.event_name == 'workflow_dispatch' && inputs.publish == false && 'false' || 'true' }}");
+    expect(JSON.stringify(release)).not.toContain("REAL_ENGINE_EXPLICIT_WAIVER");
   });
 });
 
@@ -386,8 +451,10 @@ describe("real-engine nightly wiring", () => {
     const build = nightly.jobs['real-engine-package'].steps.find(step => step.name === 'Build the exact RC package');
     expect(build.env.SOURCE_SHA).toBe('${{ github.sha }}');
     expect(build.run).toContain('--config.extraMetadata.murageSourceSha=$SOURCE_SHA');
-    // MAIN RULING INT-CONFLICT-DEFAULT 619386c4b7 60a100f02b: retain both slow and cloud-portal gates; real engines and whole-file scale are separately required.
-    expect(nightly.jobs.nightly.needs).toEqual(['slow', 'nightly-scale', 'cloud-portal', 'real-engine-package', 'real-engine']);
+    // MAIN RULING INT-CONFLICT-DEFAULT 619386c4b7 60a100f02b: retain the slow gate; real engines and whole-file scale are separately required.
+    // The cloud-portal gate left nightly by MAIN-RULING q1025-nightlyfix :13903 (dead code, parked under fix/portal-buy-r1).
+    // lock-stress joined it by MAIN-RULING q1025-dbgate (b) (ff09fe82ba).
+    expect(nightly.jobs.nightly.needs).toEqual(['slow', 'nightly-scale', 'lock-stress', 'real-engine-package', 'real-engine']);
   });
 });
 

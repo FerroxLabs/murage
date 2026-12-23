@@ -13,16 +13,17 @@
 // wrote about-me.md, and every backup after it stopped with
 // BACKUP_UNCLASSIFIED_COMPONENT (Mac customer re-test 2, 2026-09-26).
 // Synthetic fixture text only; loopback server, no network or credentials.
-import { mkdtempSync, readFileSync, readdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { once } from "node:events";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ZipFile } from "yazl";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { dataDirWriteRecorder, unclassifiedDataDirNames } from "./testing/data-dir-guard.ts";
 import { withOfflineInstallation } from "./installation-database-snapshot.ts";
 import { inventoryFidelity } from "./installation-fidelity-snapshot.ts";
-import { stageInstallationStateWhileOwned } from "./installation-state-snapshot.ts";
+import { stageInstallationState, stageInstallationStateWhileOwned } from "./installation-state-snapshot.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
 const posixOnly = describe.skipIf(process.platform === "win32");
@@ -30,7 +31,7 @@ const posixOnly = describe.skipIf(process.platform === "win32");
 const HARNESS = new Set(["fake-claude-dump.json", "fake-claude-engine", "finish-fake", ".verification-instrumentation.mjs", ".verification-instrumentation.body.mjs"]);
 
 
-let fixture: VerificationServer, headers: Record<string, string>, logDir: string, log: string;
+let fixture: VerificationServer, headers: Record<string, string>, logDir: string, log: string, crashArm: string;
 let sequence = 0;
 const call = async (method: string, path: string, body?: unknown) => {
   const response = await fetch(`${fixture.info.url}${path}`, { method, headers: { "content-type": "application/json", ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
@@ -60,13 +61,27 @@ async function skillZip(): Promise<string> {
 }
 
 posixOnly("a real server's data folder stays backup-classified", () => {
-  beforeAll(async () => {
+  beforeEach(async () => {
     logDir = mkdtempSync(join(tmpdir(), "murage-data-dir-writes-"));
     log = join(logDir, "created.txt");
-    fixture = await launchVerificationServer(process.env, undefined, { whatsNew: "pending", separateHome: true, instrumentationSource: `process.env.FAKE_CLAUDE_DUMP_EACH_TURN = "1";\n${dataDirWriteRecorder(log)}` });
+    crashArm = join(logDir, "crash-after-roster-rename");
+    fixture = await launchVerificationServer(process.env, undefined, { whatsNew: "pending", separateHome: true, instrumentationSource: `
+process.env.FAKE_CLAUDE_DUMP_EACH_TURN = "1";
+${dataDirWriteRecorder(log)}
+const crashArm = ${JSON.stringify(crashArm)};
+const renameRoster = fs.renameSync;
+fs.renameSync = function (from, to) {
+  renameRoster.call(this, from, to);
+  if (to === process.env.MURAGE_DATA_DIR + "/bots.json" && fs.existsSync(crashArm)) {
+    fs.unlinkSync(crashArm);
+    process.kill(process.pid, "SIGKILL");
+  }
+};
+syncBuiltinESMExports();
+` });
     headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": (await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string }).secret };
   }, 60000);
-  afterAll(async () => {
+  afterEach(async () => {
     await fixture?.close();
     if (logDir) removeTempDirSync(logDir);
   });
@@ -118,6 +133,39 @@ posixOnly("a real server's data folder stays backup-classified", () => {
         for (const name of ["about-me.md", "house-rules.md", "whats-new.json", "bots.json"]) expect(stage.manifest.files.map(file => file.path), name).toContain(name);
         expect(stage.manifest.files.some(file => file.path.split(/[\\/]/)[0] === "skill-collection")).toBe(true);
       });
+    } finally { removeTempDirSync(parent); }
+  }, 180000);
+
+  it("refuses an offline backup of a crashed bot create and succeeds after startup recovery", async () => {
+    const model = (await api("GET", "/api/instances")).instances.find((engine: any) => engine.instanceId === "verification").models.options[0].id;
+    const ids = () => api("GET", "/api/bots?messages=0").then(body => body.bots.map((bot: { id: string }) => bot.id));
+    const before = await ids();
+    const data = fixture.info.dataDir;
+    const journals = () => readdirSync(data).filter(name => /^\.bot-create-[a-f0-9-]{36}\.json$/.test(name));
+    const roster = join(data, "bots.json");
+    const parent = mkdtempSync(join(tmpdir(), "murage-create-crash-stage-"));
+    try {
+      writeFileSync(crashArm, "armed");
+      const died = once(fixture.child, "exit", { signal: AbortSignal.timeout(20_000) });
+      const create = call("POST", "/api/bots", { name: "Tentative", modelSelection: { instanceId: "verification", model } }).catch(() => undefined);
+      expect(await died).toEqual([null, "SIGKILL"]);
+      expect(await create).toBeUndefined();
+      expect(readFileSync(roster, "utf8")).toContain("Tentative");
+      const pending = journals();
+      expect(pending).toHaveLength(1);
+      const attempt = await stageInstallationState(data, parent).then(() => ({ staged: true }), (error: unknown) => error);
+      expect(attempt).toMatchObject({ code: "BACKUP_UNCLASSIFIED_COMPONENT", path: pending[0] });
+      expect(readdirSync(parent)).toEqual([]);
+      expect(journals()).toEqual(pending);
+
+      await fixture.restart();
+      headers["x-murage-surface-secret"] = (await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string }).secret;
+      expect(await ids()).toEqual(before);
+      expect(journals()).toEqual([]);
+      await fixture.stop();
+      const { directory, manifest } = await stageInstallationState(data, parent);
+      expect(manifest.files.map(file => file.path)).toContain("bots.json");
+      expect(readFileSync(join(directory, "state", "bots.json"), "utf8")).not.toContain("Tentative");
     } finally { removeTempDirSync(parent); }
   }, 180000);
 });

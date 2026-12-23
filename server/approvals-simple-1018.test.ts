@@ -84,7 +84,7 @@ describe("section 4: the open-time hard read for an unreadable card", () => {
     expect(withoutDoubts(() => alwaysAskUnreadableReason(PETRA, CWD))).toBe("opaque: a script file the reader does not see");
     expect(alwaysAskUnreadableReason(PETRA, CWD)).toMatch(/^opaque: (?:Doubt\(value-path\)|a script file the reader does not see)$/);
     expect(unreadableHardRead(PETRA)).toBeNull();
-    expect(verdict("Full access", PETRA).approve).toBeFalsy();
+    expect(verdict("Full access", PETRA).approve).toBeTruthy(); // OVERREACH #6: the owner's own Full access turn runs it too
     expect(verdict("No limits", PETRA).approve).toBeTruthy(); // NOLIM 1.0.19: the owner's No limits turn runs it
   });
   it.each([
@@ -189,7 +189,10 @@ describe("section 1: the card's `wants`, the bot's own one line", () => {
   });
   it("the server writes it on both card paths, approvals only, and the stamp gives each row its plain kind", () => {
     const src = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
-    expect(src.match(/wants: cardWants\(event\)/g)?.length).toBe(2);
+    // The two inline card builders left index.ts in the 1.0.19 ask-cards merges (1f6267ee88, 36d63813e1); every engine approval card is now
+    // built by the one builder the decision layer calls (decisionEngineApprovalAction, installed by installEngineApprovalBuilder).
+    expect(src.match(/wants: cardWants\(event\)/g)?.length).toBe(1);
+    expect(src).toContain("installEngineApprovalBuilder(decisionEngineApprovalAction);");
     expect(src).toContain("...(permission && cardWants(event) ? { wants: cardWants(event) } : {}),");
     expect(src).toContain("toolKind: bulkKindKey(card.tool)");
     expect(src).toContain("messageId: item.link.messageId");

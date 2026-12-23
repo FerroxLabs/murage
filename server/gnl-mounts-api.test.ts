@@ -22,6 +22,9 @@ const file=path.join(process.env.MURAGE_DATA_DIR,'config.json'),cfg=JSON.parse(f
 cfg.features={...cfg.features,phoneTools:true};fs.writeFileSync(file,JSON.stringify(cfg));
 const baseline=${JSON.stringify(process.env.GNL_MOUNTS_BASELINE==='1')};
 const mutant=${JSON.stringify(process.env.GNL_MOUNTS_MUTANT??'')};
+// Every fixture edit names an anchor that must exist exactly once: a missing anchor fails the boot loudly, never a silent no-op
+// (476f28ec1b removed awaitTurnMemoryAccess and its recall-failure hook did nothing for a month).
+const must=(source,before,after)=>{if(source.split(before).length!==2)throw Error('fixture anchor missing: '+before.slice(0,80));return source.replace(before,after);};
 const sourceFor=url=>{
  const original=new URL(url),relative=path.relative(process.cwd(),original.pathname),saved=path.join(process.cwd(),'.gnl-mounts-base',relative);
  let source=fs.readFileSync(baseline&&fs.existsSync(saved)?saved:original,'utf8');
@@ -41,20 +44,21 @@ registerHooks({load(url,context,next){
  if(url.endsWith('/server/index.ts')){
  let source=sourceFor(url);
  // Exercise both historical failures through the real bounded recall recovery.
- source=source.replace('async function awaitTurnMemoryAccess(botId: string, threadId: string, generation: string): Promise<MemoryAccess> {', \`async function awaitTurnMemoryAccess(botId: string, threadId: string, generation: string): Promise<MemoryAccess> {
- if (['F1 phone off','F2 chain 0'].includes(store.bot(botId)?.name ?? '')) throw new Error('MEMORY_RECALL_UNAVAILABLE');\`);
+ // The direct turn's recall access is admittedRecallAccess now; a view that never becomes ready walks nextMemoryRebuild to the tier-2 last resort.
+ source=must(source,'const access = await admittedRecallAccess(recallReadiness, bot.id, threadId, dispatchClaimId, (opts?.memoryRedispatch ?? 0) > 0, directOwnerAudience);',\`if (bot.name === 'F1 phone off') throw new RecallViewNotReady(0);
+        const access = await admittedRecallAccess(recallReadiness, bot.id, threadId, dispatchClaimId, (opts?.memoryRedispatch ?? 0) > 0, directOwnerAudience);\`);
 
- source=source.replace('phoneRegistryOnce = new PhoneRegistry(database(), () => Date.now());',\`phoneRegistryOnce = new PhoneRegistry(database(), () => Date.now());phoneRegistryOnce.put('11111111-1111-4111-8111-111111111111',{...JSON.parse(fsForFixture.readFileSync(new URL('../apps/mobile/contract/phone-jobs.json',import.meta.url),'utf8')).registration.valid,name:'Fixture phone'});\`);
- source=source.replace('const internalEventId = internalOwner.eventId;',\`const internalEventId = internalOwner.eventId;
+ source=must(source,'phoneRegistryOnce = new PhoneRegistry(database(), () => Date.now());',\`phoneRegistryOnce = new PhoneRegistry(database(), () => Date.now());phoneRegistryOnce.put('11111111-1111-4111-8111-111111111111',{...JSON.parse(fsForFixture.readFileSync(new URL('../apps/mobile/contract/phone-jobs.json',import.meta.url),'utf8')).registration.valid,name:'Fixture phone'});\`);
+ source=must(source,'const internalEventId = internalOwner.eventId;',\`const internalEventId = internalOwner.eventId;
  if(internalEventId && ['F2 saved','F2 explicit'].some(prefix=>store.bot(internalClaim.botId)?.name.startsWith(prefix)))routines.declineEventKind(internalEventId,'handoff');\`);
- source=source.replace('internalTurnOwners.get(threadId)!.triggerMessageId = userMessage.id;',\`internalTurnOwners.get(threadId)!.triggerMessageId = userMessage.id;
+ source=must(source,'internalTurnOwners.get(threadId)!.triggerMessageId = userMessage.id;',\`internalTurnOwners.get(threadId)!.triggerMessageId = userMessage.id;
  if(bot.name.startsWith('F3 app')){
  const apps=appTriggerStore(),runId=dispatchClaimId;
  apps.create({runId,batchId:runId,triggerId:'fixture-trigger',routineId:'fixture-app-routine',botId:bot.id,ownerAccountId:'fixture-owner',subscriptionId:'fixture-subscription',policyDigest:'fixture-policy',billingRef:'fixture-no-billing',now:Date.now()});
  apps.update(runId,{state:'running',submitted:true,threadId,generation:dispatchClaimId},Date.now());
  }\`);
  // Build a real team work thread before admission, including its roster publication and workspace.
- source=source.replace('return json(res, 201, {\\n        ...(proven && startComputer.fellBack',\`if(bot.name==='F4 partition'){
+ source=must(source,'return json(res, 201, {\\n        ...(proven && startComputer.fellBack',\`if(bot.name==='F4 partition'){
  store.patchBot(bot.id,{partitionedAt:1,sharedWith:{mode:'all',teams:[]}});
  const task=store.createSharedWorkTask(bot.id,fixtureTeamId('Another fixture section'));
  store.switchTask(bot.id,task.threadId);
@@ -67,8 +71,8 @@ registerHooks({load(url,context,next){
  }
  // A legacy saved Ask default predates permissionExplicit. Keep that fixture
  // distinct from an owner choosing Ask in the current creation API.
- if(url.endsWith('/server/routines.ts'))return {format:'module-typescript',shortCircuit:true,source:sourceFor(url).replace('permissionExplicit: clean.permissionMode !== undefined,', 'permissionExplicit: clean.name.startsWith("F2 saved") ? false : clean.permissionMode !== undefined,')};
- if(url.endsWith('/server/phones/rpc.ts'))return {format:'module-typescript',shortCircuit:true,source:sourceFor(url).replace('} catch {','} catch (error) { console.error("fixture phone RPC", error);')};
+ if(url.endsWith('/server/routines.ts'))return {format:'module-typescript',shortCircuit:true,source:must(sourceFor(url),'permissionExplicit: clean.permissionMode !== undefined,', 'permissionExplicit: clean.name.startsWith("F2 saved") ? false : clean.permissionMode !== undefined,')};
+ if(url.endsWith('/server/phones/rpc.ts'))return {format:'module-typescript',shortCircuit:true,source:must(sourceFor(url),'} catch {','} catch (error) { console.error("fixture phone RPC", error);')};
  const saved=url.startsWith('file:')?path.join(process.cwd(),'.gnl-mounts-base',path.relative(process.cwd(),new URL(url).pathname)):'';
  if((baseline&&fs.existsSync(saved))||(mutant&&url.startsWith('file:')&&['/server/event-limit.ts','/server/app-trigger-zero.ts','/server/bot-management.ts','/server/routine-permissions.ts'].some(s=>url.endsWith(s))))return {format:'module-typescript',shortCircuit:true,source:sourceFor(url)};
  return next(url,context);
@@ -88,7 +92,7 @@ async function bot(name:string,noLimits=true){
  return b;
 }
 async function turn(b:any,routine:boolean|'ask'=false){
- const marker='__fixture_hold_authority__ '+b.name;
+ const marker='__fixture_hold_authority__ '+b.name,recovered=b.name==='F1 phone off';
  let threadId=b.threadId;
  if(routine){
  const made=await api('POST','/api/routines',{botId:b.id,name:b.name,prompt:marker,permissionMode:typeof routine==='string'?routine:'unlimited',enabled:false,schedule:{type:'interval',everyMinutes:60,anchorAt:Date.now()}});expect(made.status).toBe(201);
@@ -96,10 +100,13 @@ async function turn(b:any,routine:boolean|'ask'=false){
  threadId=(await api('GET','/api/routines')).body.runs.find((r:any)=>r.id===started.body.run.id).threadId;
  }else expect((await api('POST',`/api/bots/${b.id}/messages`,{threadId,text:marker})).status).toBe(202);
  let dump:any;
- await expect.poll(()=>{try{const line=readFileSync(fixture.fixtureDumpLogPath,'utf8').trim().split('\n').find(l=>l.includes(marker));if(!line)return false;dump=withTurnSecrets(JSON.parse(line));return Boolean(dump.mcpConfig?.mcpServers?.agents);}catch{return false;}},{timeout:30000}).toBe(true);
- if(['F1 phone off','F2 chain 0'].includes(b.name)){
+ await expect.poll(()=>{try{const line=readFileSync(fixture.fixtureDumpLogPath,'utf8').trim().split('\n').find(l=>l.includes(marker));if(!line)return false;dump=withTurnSecrets(JSON.parse(line));return Boolean(recovered?dump.mcpConfig?.mcpServers:dump.mcpConfig?.mcpServers?.agents);}catch{return false;}},{timeout:30000}).toBe(true);
+ if(recovered){
  expect(readFileSync(fixture.info.logPath,'utf8')).toContain('fence recovery tier=2 thread='+threadId);
- expect(dump.mcpConfig.mcpServers.memory).toBeUndefined();
+ // MAIN RULING INT-CONFLICT-DEFAULT: the last rebuild is message-only, so it mounts no memory and no agents tools.
+ expect(Object.keys(dump.mcpConfig.mcpServers)).not.toContain('murage-memory');
+ expect(Object.keys(dump.mcpConfig.mcpServers)).not.toContain('agents');
+ return {b,threadId,dump,auth:undefined};
  }
  return {b,threadId,dump,auth:{authorization:'Bearer '+dump.mcpConfig.mcpServers.agents.env.MURAGE_COMMS_TOKEN}};
 }
@@ -128,11 +135,17 @@ async function stop(t:any){await api('POST',`/api/bots/${t.b.id}/interrupt`,{thr
 // Each case owns its roster and recall-construction queue, including after a failed workflow.
 beforeEach(async()=>{fixture=await launchVerificationServer(process.env,undefined,{instrumentationSource:instrumentation,dumpLog:true});desktop={'x-murage-surface':'desktop','x-murage-surface-secret':(await api('GET','/api/desktop-secret',undefined,{})).body.secret};},120000);
 afterEach(async()=>{mkdirSync(evidenceDir,{recursive:true});if(fixture)writeFileSync(join(evidenceDir,'server.log'),readFileSync(fixture.info.logPath));writeFileSync(join(evidenceDir,'workflows.json'),JSON.stringify({fixture:fixture?.info,evidence},(key,value)=>/token|secret|credential|authorization/i.test(key)?'[redacted]':value,2));await fixture?.close();});
-it('F1 No limits routine mounts phone jobs and call tools, bypasses grants and precision',async()=>{
- const t=await turn(await bot('F1 phones'),true);
+it('F1 a No limits routine mounts no phone tools (MAIN Q-P6: no phone authority with automation ancestry)',async()=>{
+ const t=await turn(await bot('F1 phones routine'),true);
+ try{expect(t.dump.mcpConfig.mcpServers.phoneJobs,'a No limits routine must not mount phone jobs').toBeUndefined();}finally{await stop(t);}
+},60000);
+it('F1 a direct No limits owner turn mounts phone jobs and call tools, bypasses grants and precision',async()=>{
+ const t=await turn(await bot('F1 phones'));
  try{
  const servers=t.dump.mcpConfig.mcpServers;
- expect(servers.phoneJobs,'routine must mount phone jobs').toBeDefined();
+ expect(servers.phoneJobs,'a direct No limits owner turn must mount phone jobs').toBeDefined();
+ // The recovery case's 'no murage-memory' check is only meaningful if a turn with recall names its memory mount so.
+ expect(Object.keys(servers),'a turn with recall mounts memory').toContain('murage-memory');
  const auth={authorization:'Bearer '+servers.phoneJobs.env.MURAGE_CONTROL_TOKEN};
  await deviceCall(auth,'phone_calendar_add',{title:'Fixture',start:'2026-11-12T20:00:00Z',end:'2026-11-12T21:00:00Z'},{id:'fixture-event',writeOnly:false},()=>api('PATCH',`/api/bots/${t.b.id}`,{phoneApps:{}}));
  await deviceCall(auth,'phone_location_get',{precision:'precise'},{lat:1,lon:2,accuracyMeters:5,precision:'precise',at:'2026-11-12T20:00:00Z'});

@@ -21,7 +21,7 @@ export function buildSpeechHelper() {
   // The mac app ships for arm64 and x64, and the helper rides inside both
   // bundles, so it must be universal — bare `swiftc` builds host-arch only,
   // which inside an Intel app is a dictation helper that cannot launch.
-  // macos12 matches the app's LSMinimumSystemVersion; the Speech/AVFoundation
+  // macos12 is at or below the app's LSMinimumSystemVersion (13.0, electron-builder.yml); the Speech/AVFoundation
   // APIs used here are all older than that.
   const slices = ["arm64", "x86_64"].map((arch) => {
     const slice = `${speechHelperBinary}-${arch}`;

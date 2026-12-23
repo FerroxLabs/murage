@@ -35,7 +35,7 @@ it('the start contains a recovery refusal before listen and reports it in health
   const block = source.slice(source.lastIndexOf('decisionRecoveryOpen = true;', at), source.indexOf('const cardSweepHigh ='));
   expect(block).toContain('phoneJobs.approvalQueue();');
   expect(block).toContain('routineRequests.approvalQueue();');
-  expect(block).toMatch(/try \{\s*\/\/[^\n]*\n\s*botAccessApprovalQueue\(store\);[\s\S]*roomShareApprovalQueue\(database\(\)\);[\s\S]*producerQueue\(kind\)[\s\S]*await recover\(\);\s*\}\s*catch \(error\) \{\s*bootCaught\("decisions\.recover", error\);[^\n]*\n\s*decisionRecoveryFailed = decisionRecoveryFailure\(error\)/);
+  expect(block).toMatch(/try \{\s*\/\/[^\n]*\n\s*botAccessApprovalQueue\(store\);[\s\S]*roomShareApprovalQueue\(database\(\)\);[\s\S]*producerQueue\(kind\)[\s\S]*if \(isReadOnly\(\)\) await recover\(\);\s*else await libraryProposals\(\)\.startup\(recover\);\s*\}\s*catch \(error\) \{\s*bootCaught\("decisions\.recover", error\);[^\n]*\n\s*decisionRecoveryFailed = decisionRecoveryFailure\(error\)/);
   expect(block).toMatch(/finally \{ decisionRecoveryOpen = false;/); // the clears are witnessed on a real start in boot-recovery-api.test.ts
   expect(source).toMatch(/unresolvedFrameDrops,\s*\/\/[^\n]*\n\s*decisionRecoveryFailed,/);
 });

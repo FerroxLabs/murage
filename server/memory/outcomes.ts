@@ -20,6 +20,7 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { memoryGate } from "./memory-gate.ts";
+import { memoryCaptures } from "./capture-gate.ts";
 import { redactSecretsInText } from "../redact.ts";
 import { isOutcomeKind, type OutcomeKind, type OutcomeState, type OutcomeView } from "../../shared/outcome-choices.ts";
 export type { OutcomeState, OutcomeView };
@@ -325,7 +326,8 @@ export function signalClass(row: { target_action: string | null; correction: str
 
 function passiveAllowed(db: DatabaseSync, bot: LearningBotLike | null | undefined, threadId: string): boolean {
   if (!bot || !readBotLearning(bot).enabled) return false;
-  if (db.prepare("SELECT mode FROM memory_meta WHERE id=1").get()?.mode === "off" || memoryGate(db, "feedback-write") !== "ok") return false;
+  // paused and off record no passive signal (GAPCHECK row 10)
+  if (!memoryCaptures(db.prepare("SELECT mode FROM memory_meta WHERE id=1").get()?.mode as string | undefined, null) || memoryGate(db, "feedback-write") !== "ok") return false;
   return !db.prepare("SELECT 1 FROM memory_scope_bindings b,json_each(b.intent,'$.excludedThreadIds') e WHERE b.id='memory-owner-settings' AND e.value=? LIMIT 1").get(threadId);
 }
 function insertFeedback(db: DatabaseSync, row: { turnId?: string | null; id: string; botId: string; threadId: string; targetMessageId?: string | null; action: string; polarity: "+" | "-"; strength: 1 | 2 | 3; correction?: string | null; confidence: number; messageId?: string | null; now: number }): boolean {
@@ -454,11 +456,13 @@ let editLessonSink: EditLessonSink | null = null;
 /** wireBotLearning plugs the lesson sink in; null removes it. */
 export function setEditLessonSink(next: EditLessonSink | null): void { editLessonSink = next; }
 
-type HistoryMessage = { id: string; role?: string; kind?: string; text?: string; queued?: boolean; turnTerminal?: boolean; automation?: unknown };
+type HistoryMessage = { id: string; role?: string; kind?: string; text?: string; queued?: boolean; turnTerminal?: boolean; automation?: unknown; memoryOff?: true };
 /** Beside the capture of an owner's new message: a re-ask, or an edited copy
  * of the bot's draft. The owner only (not a routine, a webhook or a customer). */
 export function observeOwnerMessage(db: DatabaseSync, bot: LearningBotLike | null | undefined, threadId: string, message: HistoryMessage & { at?: number }, history: HistoryMessage[], now = message.at ?? Date.now()): void {
   if (!bot || message.role !== "user" || message.kind !== "text" || message.queued || message.automation || !message.text) return;
+  // a line stored memory-off (a canary test line: E11 (2)/M09, message-db.ts writeMessage) is no re-ask and no edit either (ASTRA r5 :20137)
+  if (message.memoryOff) return;
   if (!passiveAllowed(db, bot, threadId)) return;
   const recent = history.slice(-40);
   const userTexts = recent.filter(item => item.role === "user" && item.kind === "text" && !item.queued && !item.automation && item.text).map(item => item.text!).reverse();

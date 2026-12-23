@@ -1,0 +1,98 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "q1026-fpfixA-copyrev",
+    "account": "claude opus 5.5 subagent, fresh read-only copy seat for the q1026-fpfixA r4 copy bundles (the Drop pair in seven languages and the 66 inherited fold strings) and this reviewers list; wrote, proposed and reviewed none of them"
+  },
+  "author": "q1026-fpfixA",
+  "date": "2026-12-16",
+  "base": "e7fd53a63d5528221579e02fad0188bcf11aef24",
+  "scope": "the Drop pair in seven languages (translations of Sean's English)",
+  "strings": {
+    "de:memoryNeeds.drop": {
+      "text": "Verwerfen",
+      "en": "Drop",
+      "verdict": "pass",
+      "note": "Clear opposite of Behalten; not Vergessen/Löschen."
+    },
+    "de:memoryNeeds.dropped": {
+      "text": "Verworfen. Es wird nicht gemerkt.",
+      "en": "Dropped. It won't be remembered.",
+      "verdict": "fail",
+      "note": "Passive 'wird nicht gemerkt' reads as 'won't be noticed' (merken without sich = notice); unnatural. Propose: 'Verworfen. Es wird nicht behalten.' (mirrors keptOther 'behalten')."
+    },
+    "es:memoryNeeds.drop": {
+      "text": "Descartar",
+      "en": "Drop",
+      "verdict": "pass",
+      "note": "Opposite of Conservar; distinct from Olvidar/Eliminar."
+    },
+    "es:memoryNeeds.dropped": {
+      "text": "Descartada. No se recordará.",
+      "en": "Dropped. It won't be remembered.",
+      "verdict": "pass",
+      "note": "Feminine agrees with Conservada/Movida."
+    },
+    "fr:memoryNeeds.drop": {
+      "text": "Écarter",
+      "en": "Drop",
+      "verdict": "pass",
+      "note": "Reads as dismiss vs Garder; distinct from Oublier/Supprimer. 'Rejeter' would be slightly less close to 'set aside' (Pas maintenant), optional."
+    },
+    "fr:memoryNeeds.dropped": {
+      "text": "Écarté. Il ne sera pas mémorisé.",
+      "en": "Dropped. It won't be remembered.",
+      "verdict": "pass",
+      "note": "Masculine agrees with souvenir neighbours (Conservé, Déplacé... Il y reste)."
+    },
+    "hi:memoryNeeds.drop": {
+      "text": "छोड़ें",
+      "en": "Drop",
+      "verdict": "fail",
+      "note": "'छोड़ें' is the conventional Hindi UI word for Skip, so beside 'अभी नहीं' it reads as skip-for-now; Drop has no undo. Propose: 'खारिज करें' (not हटाएँ, which is Delete)."
+    },
+    "hi:memoryNeeds.dropped": {
+      "text": "छोड़ दिया गया। इसे याद नहीं रखा जाएगा।",
+      "en": "Dropped. It won't be remembered.",
+      "verdict": "pass",
+      "note": "Clear on its own. If drop becomes 'खारिज करें', align to 'खारिज कर दिया गया। इसे याद नहीं रखा जाएगा।'"
+    },
+    "ja:memoryNeeds.drop": {
+      "text": "破棄する",
+      "en": "Drop",
+      "verdict": "pass",
+      "note": "Matches 保持する form; distinct from 忘れる/削除."
+    },
+    "ja:memoryNeeds.dropped": {
+      "text": "破棄しました。記憶されません。",
+      "en": "Dropped. It won't be remembered.",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNeeds.drop": {
+      "text": "Descartar",
+      "en": "Drop",
+      "verdict": "pass",
+      "note": "Opposite of Manter; distinct from Esquecer/Excluir."
+    },
+    "pt-br:memoryNeeds.dropped": {
+      "text": "Descartada. Não será lembrada.",
+      "en": "Dropped. It won't be remembered.",
+      "verdict": "pass",
+      "note": "Feminine agrees with Mantida/Movida."
+    },
+    "zh:memoryNeeds.drop": {
+      "text": "丢弃",
+      "en": "Drop",
+      "verdict": "pass",
+      "note": "Opposite of 保留; distinct from 忘记/删除."
+    },
+    "zh:memoryNeeds.dropped": {
+      "text": "已丢弃。不会被记住。",
+      "en": "Dropped. It won't be remembered.",
+      "verdict": "pass",
+      "note": "Optional: '已丢弃。不会记住它。' is a touch less translated-sounding."
+    }
+  },
+  "files": {}
+}

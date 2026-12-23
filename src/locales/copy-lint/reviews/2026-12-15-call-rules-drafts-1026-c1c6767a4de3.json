@@ -1,0 +1,535 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "claude-copyrev",
+    "account": "claude sonnet 5.5, copy-review seat for MurageMain"
+  },
+  "author": "ci",
+  "date": "2026-12-15",
+  "base": "30f8cb7cde0130139f8ea7bbb8fe8446df26a07d",
+  "scope": "Call-rule and draft text in all eight shipped languages",
+  "strings": {
+    "en:ux.callscards.emergency.heading": {
+      "text": "Emergency",
+      "en": "Emergency",
+      "verdict": "pass"
+    },
+    "en:ux.callscards.emergency.help": {
+      "text": "An Emergency rule can ring during quiet hours and busy time.",
+      "en": "An Emergency rule can ring during quiet hours and busy time.",
+      "verdict": "pass"
+    },
+    "en:ux.callscards.emergency.switch": {
+      "text": "Emergency: {rule} can ring during quiet hours and busy time",
+      "en": "Emergency: {rule} can ring during quiet hours and busy time",
+      "verdict": "pass"
+    },
+    "en:ux.callscards.kind.timed": {
+      "text": "A call at a time you set",
+      "en": "A call at a time you set",
+      "verdict": "pass"
+    },
+    "en:ux.callscards.kind.watch": {
+      "text": "A watch you set",
+      "en": "A watch you set",
+      "verdict": "pass"
+    },
+    "en:ux.callscards.kind.webhook": {
+      "text": "A webhook you set",
+      "en": "A webhook you set",
+      "verdict": "pass"
+    },
+    "en:ux.callscards.kind.sender": {
+      "text": "A message from someone you chose",
+      "en": "A message from someone you chose",
+      "verdict": "pass"
+    },
+    "en:ux.callscards.kind.turn_end": {
+      "text": "When a task finishes",
+      "en": "When a task finishes",
+      "verdict": "pass"
+    },
+    "en:composer.olderDrafts": {
+      "text": "Older drafts stay on this device. We can’t tell who wrote them. If your draft is still open, copy your words before closing the old tab. Check the chat before sending again.",
+      "en": "Older drafts stay on this device. We can’t tell who wrote them. If your draft is still open, copy your words before closing the old tab. Check the chat before sending again.",
+      "verdict": "pass"
+    },
+    "en:composer.olderDraftsError": {
+      "text": "We couldn’t check for older drafts on this device.",
+      "en": "We couldn’t check for older drafts on this device.",
+      "verdict": "pass"
+    },
+    "en:composer.draftWaiting": {
+      "text": "Waiting for your account and saved draft. If this continues, reconnect or check access to device storage.",
+      "en": "Waiting for your account and saved draft. If this continues, reconnect or check access to device storage.",
+      "verdict": "pass"
+    },
+    "en:composer.draftUnsaved": {
+      "text": "Draft not saved. Copy your words before leaving this chat.",
+      "en": "Draft not saved. Copy your words before leaving this chat.",
+      "verdict": "pass"
+    },
+    "en:settings.remoteSignOut.drafts": {
+      "text": "Signing out deletes this account's drafts and unsent messages from this device. Older drafts without an account stay here.",
+      "en": "Signing out deletes this account's drafts and unsent messages from this device. Older drafts without an account stay here.",
+      "verdict": "pass"
+    },
+    "de:composer.olderDrafts": {
+      "text": "Ältere Entwürfe bleiben auf diesem Gerät. Wir können nicht erkennen, wer sie geschrieben hat. Wenn dein Entwurf noch offen ist, kopiere deinen Text, bevor du den alten Tab schließt. Prüfe den Chat, bevor du erneut sendest.",
+      "en": "Older drafts stay on this device. We can’t tell who wrote them. If your draft is still open, copy your words before closing the old tab. Check the chat before sending again.",
+      "verdict": "pass"
+    },
+    "de:composer.olderDraftsError": {
+      "text": "Wir konnten nicht prüfen, ob auf diesem Gerät ältere Entwürfe vorhanden sind.",
+      "en": "We couldn’t check for older drafts on this device.",
+      "verdict": "pass"
+    },
+    "de:composer.draftWaiting": {
+      "text": "Wir warten auf dein Konto und deinen gespeicherten Entwurf. Wenn das länger dauert, verbinde dich erneut oder prüfe den Zugriff auf den Gerätespeicher.",
+      "en": "Waiting for your account and saved draft. If this continues, reconnect or check access to device storage.",
+      "verdict": "pass"
+    },
+    "de:composer.draftUnsaved": {
+      "text": "Entwurf nicht gespeichert. Kopiere deinen Text, bevor du diesen Chat verlässt.",
+      "en": "Draft not saved. Copy your words before leaving this chat.",
+      "verdict": "pass"
+    },
+    "de:settings.remoteSignOut.drafts": {
+      "text": "Beim Abmelden werden die Entwürfe und ungesendeten Nachrichten dieses Kontos von diesem Gerät gelöscht. Ältere Entwürfe ohne Konto bleiben hier.",
+      "en": "Signing out deletes this account's drafts and unsent messages from this device. Older drafts without an account stay here.",
+      "verdict": "pass"
+    },
+    "de:ux.callscards.emergency.heading": {
+      "text": "Notfall",
+      "en": "Emergency",
+      "verdict": "pass"
+    },
+    "de:ux.callscards.emergency.help": {
+      "text": "Eine Notfallregel kann auch während der Ruhezeiten und wenn du beschäftigt bist klingeln.",
+      "en": "An Emergency rule can ring during quiet hours and busy time.",
+      "verdict": "pass"
+    },
+    "de:ux.callscards.emergency.switch": {
+      "text": "Notfall: {rule} kann auch während der Ruhezeiten und wenn du beschäftigt bist klingeln",
+      "en": "Emergency: {rule} can ring during quiet hours and busy time",
+      "verdict": "pass"
+    },
+    "de:ux.callscards.kind.timed": {
+      "text": "Ein Anruf zu einer von dir festgelegten Zeit",
+      "en": "A call at a time you set",
+      "verdict": "pass"
+    },
+    "de:ux.callscards.kind.watch": {
+      "text": "Eine von dir eingerichtete Überwachung",
+      "en": "A watch you set",
+      "verdict": "pass"
+    },
+    "de:ux.callscards.kind.webhook": {
+      "text": "Ein von dir eingerichteter Webhook",
+      "en": "A webhook you set",
+      "verdict": "pass"
+    },
+    "de:ux.callscards.kind.sender": {
+      "text": "Eine Nachricht von einer Person, die du ausgewählt hast",
+      "en": "A message from someone you chose",
+      "verdict": "pass"
+    },
+    "de:ux.callscards.kind.turn_end": {
+      "text": "Wenn eine Aufgabe abgeschlossen ist",
+      "en": "When a task finishes",
+      "verdict": "pass"
+    },
+    "es:composer.olderDrafts": {
+      "text": "Los borradores antiguos se quedan en este dispositivo. No podemos saber quién los escribió. Si tu borrador sigue abierto, copia el texto antes de cerrar la pestaña antigua. Revisa el chat antes de volver a enviar.",
+      "en": "Older drafts stay on this device. We can’t tell who wrote them. If your draft is still open, copy your words before closing the old tab. Check the chat before sending again.",
+      "verdict": "pass"
+    },
+    "es:composer.olderDraftsError": {
+      "text": "No pudimos comprobar si hay borradores antiguos en este dispositivo.",
+      "en": "We couldn’t check for older drafts on this device.",
+      "verdict": "pass"
+    },
+    "es:composer.draftWaiting": {
+      "text": "Estamos esperando tu cuenta y tu borrador guardado. Si la espera continúa, vuelve a conectarte o comprueba el acceso al almacenamiento del dispositivo.",
+      "en": "Waiting for your account and saved draft. If this continues, reconnect or check access to device storage.",
+      "verdict": "pass"
+    },
+    "es:composer.draftUnsaved": {
+      "text": "No se guardó el borrador. Copia el texto antes de salir de este chat.",
+      "en": "Draft not saved. Copy your words before leaving this chat.",
+      "verdict": "pass"
+    },
+    "es:settings.remoteSignOut.drafts": {
+      "text": "Al cerrar sesión se borran de este dispositivo los borradores y los mensajes sin enviar de esta cuenta. Los borradores antiguos sin cuenta se quedan aquí.",
+      "en": "Signing out deletes this account's drafts and unsent messages from this device. Older drafts without an account stay here.",
+      "verdict": "pass"
+    },
+    "es:ux.callscards.emergency.heading": {
+      "text": "Emergencia",
+      "en": "Emergency",
+      "verdict": "pass"
+    },
+    "es:ux.callscards.emergency.help": {
+      "text": "Una regla de emergencia puede hacer sonar una llamada durante las horas de silencio o cuando estás ocupado.",
+      "en": "An Emergency rule can ring during quiet hours and busy time.",
+      "verdict": "pass"
+    },
+    "es:ux.callscards.emergency.switch": {
+      "text": "Emergencia: {rule} puede hacer sonar una llamada durante las horas de silencio o cuando estás ocupado",
+      "en": "Emergency: {rule} can ring during quiet hours and busy time",
+      "verdict": "pass"
+    },
+    "es:ux.callscards.kind.timed": {
+      "text": "Una llamada a la hora que elijas",
+      "en": "A call at a time you set",
+      "verdict": "pass"
+    },
+    "es:ux.callscards.kind.watch": {
+      "text": "Un seguimiento que configuraste",
+      "en": "A watch you set",
+      "verdict": "pass"
+    },
+    "es:ux.callscards.kind.webhook": {
+      "text": "Un webhook que configuraste",
+      "en": "A webhook you set",
+      "verdict": "pass"
+    },
+    "es:ux.callscards.kind.sender": {
+      "text": "Un mensaje de alguien que elegiste",
+      "en": "A message from someone you chose",
+      "verdict": "pass"
+    },
+    "es:ux.callscards.kind.turn_end": {
+      "text": "Cuando termina una tarea",
+      "en": "When a task finishes",
+      "verdict": "pass"
+    },
+    "fr:composer.olderDrafts": {
+      "text": "Les anciens brouillons restent sur cet appareil. Nous ne savons pas qui les a écrits. Si votre brouillon est toujours ouvert, copiez votre texte avant de fermer l’ancien onglet. Vérifiez la conversation avant de renvoyer le message.",
+      "en": "Older drafts stay on this device. We can’t tell who wrote them. If your draft is still open, copy your words before closing the old tab. Check the chat before sending again.",
+      "verdict": "pass"
+    },
+    "fr:composer.olderDraftsError": {
+      "text": "Nous n’avons pas pu vérifier si cet appareil contient d’anciens brouillons.",
+      "en": "We couldn’t check for older drafts on this device.",
+      "verdict": "pass"
+    },
+    "fr:composer.draftWaiting": {
+      "text": "En attente de votre compte et de votre brouillon enregistré. Si l’attente continue, reconnectez-vous ou vérifiez l’accès au stockage de l’appareil.",
+      "en": "Waiting for your account and saved draft. If this continues, reconnect or check access to device storage.",
+      "verdict": "pass"
+    },
+    "fr:composer.draftUnsaved": {
+      "text": "Brouillon non enregistré. Copiez votre texte avant de quitter cette conversation.",
+      "en": "Draft not saved. Copy your words before leaving this chat.",
+      "verdict": "pass"
+    },
+    "fr:settings.remoteSignOut.drafts": {
+      "text": "La déconnexion supprime de cet appareil les brouillons et les messages non envoyés de ce compte. Les anciens brouillons sans compte restent ici.",
+      "en": "Signing out deletes this account's drafts and unsent messages from this device. Older drafts without an account stay here.",
+      "verdict": "pass"
+    },
+    "fr:ux.callscards.emergency.heading": {
+      "text": "Urgence",
+      "en": "Emergency",
+      "verdict": "pass"
+    },
+    "fr:ux.callscards.emergency.help": {
+      "text": "Une règle d’urgence peut faire sonner un appel pendant la plage de silence ou lorsque vous êtes occupé.",
+      "en": "An Emergency rule can ring during quiet hours and busy time.",
+      "verdict": "pass"
+    },
+    "fr:ux.callscards.emergency.switch": {
+      "text": "Urgence : {rule} peut faire sonner un appel pendant la plage de silence ou lorsque vous êtes occupé",
+      "en": "Emergency: {rule} can ring during quiet hours and busy time",
+      "verdict": "pass"
+    },
+    "fr:ux.callscards.kind.timed": {
+      "text": "Un appel à l’heure que vous avez choisie",
+      "en": "A call at a time you set",
+      "verdict": "pass"
+    },
+    "fr:ux.callscards.kind.watch": {
+      "text": "Une surveillance que vous avez configurée",
+      "en": "A watch you set",
+      "verdict": "pass"
+    },
+    "fr:ux.callscards.kind.webhook": {
+      "text": "Un webhook que vous avez configuré",
+      "en": "A webhook you set",
+      "verdict": "pass"
+    },
+    "fr:ux.callscards.kind.sender": {
+      "text": "Un message d’une personne que vous avez choisie",
+      "en": "A message from someone you chose",
+      "verdict": "pass"
+    },
+    "fr:ux.callscards.kind.turn_end": {
+      "text": "À la fin d’une tâche",
+      "en": "When a task finishes",
+      "verdict": "pass"
+    },
+    "hi:composer.olderDrafts": {
+      "text": "पुराने ड्राफ़्ट इस डिवाइस पर रहते हैं। हम नहीं बता सकते कि उन्हें किसने लिखा। अगर आपका ड्राफ़्ट अभी भी खुला है, तो पुराना टैब बंद करने से पहले अपना टेक्स्ट कॉपी करें। फिर से भेजने से पहले चैट जाँचें।",
+      "en": "Older drafts stay on this device. We can’t tell who wrote them. If your draft is still open, copy your words before closing the old tab. Check the chat before sending again.",
+      "verdict": "pass"
+    },
+    "hi:composer.olderDraftsError": {
+      "text": "हम यह नहीं जाँच पाए कि इस डिवाइस पर पुराने ड्राफ़्ट हैं या नहीं।",
+      "en": "We couldn’t check for older drafts on this device.",
+      "verdict": "pass"
+    },
+    "hi:composer.draftWaiting": {
+      "text": "आपके खाते और सेव किए गए ड्राफ़्ट का इंतज़ार है। अगर इंतज़ार जारी रहे, तो दोबारा कनेक्ट करें या डिवाइस के स्टोरेज का ऐक्सेस जाँचें।",
+      "en": "Waiting for your account and saved draft. If this continues, reconnect or check access to device storage.",
+      "verdict": "pass"
+    },
+    "hi:composer.draftUnsaved": {
+      "text": "ड्राफ़्ट सेव नहीं हुआ। इस चैट को छोड़ने से पहले अपना टेक्स्ट कॉपी करें।",
+      "en": "Draft not saved. Copy your words before leaving this chat.",
+      "verdict": "pass"
+    },
+    "hi:settings.remoteSignOut.drafts": {
+      "text": "साइन आउट करने पर इस खाते के ड्राफ़्ट और न भेजे गए संदेश इस डिवाइस से मिट जाते हैं। किसी खाते से जुड़े न होने वाले पुराने ड्राफ़्ट यहीं रहते हैं।",
+      "en": "Signing out deletes this account's drafts and unsent messages from this device. Older drafts without an account stay here.",
+      "verdict": "pass"
+    },
+    "hi:ux.callscards.emergency.heading": {
+      "text": "आपात स्थिति",
+      "en": "Emergency",
+      "verdict": "pass"
+    },
+    "hi:ux.callscards.emergency.help": {
+      "text": "आपात स्थिति वाला नियम शांत घंटों में या आपके व्यस्त होने पर भी कॉल की घंटी बजा सकता है।",
+      "en": "An Emergency rule can ring during quiet hours and busy time.",
+      "verdict": "pass"
+    },
+    "hi:ux.callscards.emergency.switch": {
+      "text": "आपात स्थिति: {rule} शांत घंटों में या आपके व्यस्त होने पर भी कॉल की घंटी बजा सकता है",
+      "en": "Emergency: {rule} can ring during quiet hours and busy time",
+      "verdict": "pass"
+    },
+    "hi:ux.callscards.kind.timed": {
+      "text": "आपके तय किए गए समय पर कॉल",
+      "en": "A call at a time you set",
+      "verdict": "pass"
+    },
+    "hi:ux.callscards.kind.watch": {
+      "text": "आपकी सेट की हुई निगरानी",
+      "en": "A watch you set",
+      "verdict": "pass"
+    },
+    "hi:ux.callscards.kind.webhook": {
+      "text": "आपका सेट किया हुआ वेबहुक",
+      "en": "A webhook you set",
+      "verdict": "pass"
+    },
+    "hi:ux.callscards.kind.sender": {
+      "text": "आपके चुने हुए व्यक्ति का संदेश",
+      "en": "A message from someone you chose",
+      "verdict": "pass"
+    },
+    "hi:ux.callscards.kind.turn_end": {
+      "text": "कोई काम पूरा होने पर",
+      "en": "When a task finishes",
+      "verdict": "pass"
+    },
+    "ja:composer.olderDrafts": {
+      "text": "以前の下書きはこのデバイスに残ります。誰が書いたかはわかりません。下書きがまだ開いている場合は、古いタブを閉じる前に本文をコピーしてください。再送信する前にチャットを確認してください。",
+      "en": "Older drafts stay on this device. We can’t tell who wrote them. If your draft is still open, copy your words before closing the old tab. Check the chat before sending again.",
+      "verdict": "pass"
+    },
+    "ja:composer.olderDraftsError": {
+      "text": "このデバイスに以前の下書きがあるか確認できませんでした。",
+      "en": "We couldn’t check for older drafts on this device.",
+      "verdict": "pass"
+    },
+    "ja:composer.draftWaiting": {
+      "text": "アカウントと保存済みの下書きを待っています。この状態が続く場合は、再接続するか、デバイスのストレージにアクセスできるか確認してください。",
+      "en": "Waiting for your account and saved draft. If this continues, reconnect or check access to device storage.",
+      "verdict": "pass"
+    },
+    "ja:composer.draftUnsaved": {
+      "text": "下書きは保存されていません。このチャットを離れる前に本文をコピーしてください。",
+      "en": "Draft not saved. Copy your words before leaving this chat.",
+      "verdict": "pass"
+    },
+    "ja:settings.remoteSignOut.drafts": {
+      "text": "サインアウトすると、このアカウントの下書きと未送信のメッセージがこのデバイスから削除されます。アカウントに関連付けられていない以前の下書きはここに残ります。",
+      "en": "Signing out deletes this account's drafts and unsent messages from this device. Older drafts without an account stay here.",
+      "verdict": "pass"
+    },
+    "ja:ux.callscards.emergency.heading": {
+      "text": "緊急",
+      "en": "Emergency",
+      "verdict": "pass"
+    },
+    "ja:ux.callscards.emergency.help": {
+      "text": "緊急ルールは、静かな時間帯や取り込み中でも着信音を鳴らすことができます。",
+      "en": "An Emergency rule can ring during quiet hours and busy time.",
+      "verdict": "pass"
+    },
+    "ja:ux.callscards.emergency.switch": {
+      "text": "緊急：{rule} は静かな時間帯や取り込み中でも着信音を鳴らすことができます",
+      "en": "Emergency: {rule} can ring during quiet hours and busy time",
+      "verdict": "pass"
+    },
+    "ja:ux.callscards.kind.timed": {
+      "text": "設定した時刻の着信",
+      "en": "A call at a time you set",
+      "verdict": "pass"
+    },
+    "ja:ux.callscards.kind.watch": {
+      "text": "設定した監視",
+      "en": "A watch you set",
+      "verdict": "pass"
+    },
+    "ja:ux.callscards.kind.webhook": {
+      "text": "設定した Webhook",
+      "en": "A webhook you set",
+      "verdict": "pass"
+    },
+    "ja:ux.callscards.kind.sender": {
+      "text": "選んだ相手からのメッセージ",
+      "en": "A message from someone you chose",
+      "verdict": "pass"
+    },
+    "ja:ux.callscards.kind.turn_end": {
+      "text": "タスクが完了したとき",
+      "en": "When a task finishes",
+      "verdict": "pass"
+    },
+    "pt-br:composer.olderDrafts": {
+      "text": "Os rascunhos antigos ficam neste dispositivo. Não sabemos quem os escreveu. Se o seu rascunho ainda estiver aberto, copie o texto antes de fechar a aba antiga. Confira a conversa antes de enviar de novo.",
+      "en": "Older drafts stay on this device. We can’t tell who wrote them. If your draft is still open, copy your words before closing the old tab. Check the chat before sending again.",
+      "verdict": "pass"
+    },
+    "pt-br:composer.olderDraftsError": {
+      "text": "Não conseguimos verificar se há rascunhos antigos neste dispositivo.",
+      "en": "We couldn’t check for older drafts on this device.",
+      "verdict": "pass"
+    },
+    "pt-br:composer.draftWaiting": {
+      "text": "Aguardando sua conta e o rascunho salvo. Se a espera continuar, conecte-se de novo ou verifique o acesso ao armazenamento do dispositivo.",
+      "en": "Waiting for your account and saved draft. If this continues, reconnect or check access to device storage.",
+      "verdict": "pass"
+    },
+    "pt-br:composer.draftUnsaved": {
+      "text": "Rascunho não salvo. Copie o texto antes de sair desta conversa.",
+      "en": "Draft not saved. Copy your words before leaving this chat.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.remoteSignOut.drafts": {
+      "text": "Ao sair da conta, os rascunhos e as mensagens não enviadas desta conta são apagados deste dispositivo. Os rascunhos antigos sem conta ficam aqui.",
+      "en": "Signing out deletes this account's drafts and unsent messages from this device. Older drafts without an account stay here.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.callscards.emergency.heading": {
+      "text": "Emergência",
+      "en": "Emergency",
+      "verdict": "pass"
+    },
+    "pt-br:ux.callscards.emergency.help": {
+      "text": "Uma regra de emergência pode tocar mesmo no horário de silêncio ou quando você está ocupado.",
+      "en": "An Emergency rule can ring during quiet hours and busy time.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.callscards.emergency.switch": {
+      "text": "Emergência: {rule} pode tocar mesmo no horário de silêncio ou quando você está ocupado",
+      "en": "Emergency: {rule} can ring during quiet hours and busy time",
+      "verdict": "pass"
+    },
+    "pt-br:ux.callscards.kind.timed": {
+      "text": "Uma chamada no horário que você definiu",
+      "en": "A call at a time you set",
+      "verdict": "pass"
+    },
+    "pt-br:ux.callscards.kind.watch": {
+      "text": "Um monitoramento que você configurou",
+      "en": "A watch you set",
+      "verdict": "pass"
+    },
+    "pt-br:ux.callscards.kind.webhook": {
+      "text": "Um webhook que você configurou",
+      "en": "A webhook you set",
+      "verdict": "pass"
+    },
+    "pt-br:ux.callscards.kind.sender": {
+      "text": "Uma mensagem de alguém que você escolheu",
+      "en": "A message from someone you chose",
+      "verdict": "pass"
+    },
+    "pt-br:ux.callscards.kind.turn_end": {
+      "text": "Quando uma tarefa termina",
+      "en": "When a task finishes",
+      "verdict": "pass"
+    },
+    "zh:composer.olderDrafts": {
+      "text": "旧草稿会留在此设备上。我们无法判断是谁写的。如果草稿仍打开，请在关闭旧标签页前复制文本。重新发送前请先查看聊天。",
+      "en": "Older drafts stay on this device. We can’t tell who wrote them. If your draft is still open, copy your words before closing the old tab. Check the chat before sending again.",
+      "verdict": "pass"
+    },
+    "zh:composer.olderDraftsError": {
+      "text": "无法检查此设备上是否有旧草稿。",
+      "en": "We couldn’t check for older drafts on this device.",
+      "verdict": "pass"
+    },
+    "zh:composer.draftWaiting": {
+      "text": "正在等待你的账户和已保存的草稿。如果长时间没有恢复，请重新连接或检查能否访问设备存储。",
+      "en": "Waiting for your account and saved draft. If this continues, reconnect or check access to device storage.",
+      "verdict": "pass"
+    },
+    "zh:composer.draftUnsaved": {
+      "text": "草稿未保存。离开此聊天前，请先复制文本。",
+      "en": "Draft not saved. Copy your words before leaving this chat.",
+      "verdict": "pass"
+    },
+    "zh:settings.remoteSignOut.drafts": {
+      "text": "退出登录会删除此设备上属于该账户的草稿和未发送的消息。未关联账户的旧草稿仍会留在此设备上。",
+      "en": "Signing out deletes this account's drafts and unsent messages from this device. Older drafts without an account stay here.",
+      "verdict": "pass"
+    },
+    "zh:ux.callscards.emergency.heading": {
+      "text": "紧急",
+      "en": "Emergency",
+      "verdict": "pass"
+    },
+    "zh:ux.callscards.emergency.help": {
+      "text": "紧急规则可在免打扰时段或你忙碌时响铃。",
+      "en": "An Emergency rule can ring during quiet hours and busy time.",
+      "verdict": "pass"
+    },
+    "zh:ux.callscards.emergency.switch": {
+      "text": "紧急：{rule} 可在免打扰时段或你忙碌时响铃",
+      "en": "Emergency: {rule} can ring during quiet hours and busy time",
+      "verdict": "pass"
+    },
+    "zh:ux.callscards.kind.timed": {
+      "text": "在你设定的时间来电",
+      "en": "A call at a time you set",
+      "verdict": "pass"
+    },
+    "zh:ux.callscards.kind.watch": {
+      "text": "你设置的监测",
+      "en": "A watch you set",
+      "verdict": "pass"
+    },
+    "zh:ux.callscards.kind.webhook": {
+      "text": "你设置的 Webhook",
+      "en": "A webhook you set",
+      "verdict": "pass"
+    },
+    "zh:ux.callscards.kind.sender": {
+      "text": "你选定的人发来的消息",
+      "en": "A message from someone you chose",
+      "verdict": "pass"
+    },
+    "zh:ux.callscards.kind.turn_end": {
+      "text": "任务完成时",
+      "en": "When a task finishes",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

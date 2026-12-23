@@ -21,10 +21,10 @@ function fixture() {
   channelToProjectRows(db, { groupId: "g", bulletin: "Rules", leadBotId: "ember", now: 1 });
   const group = { id: "g", memberIds: ["ember", "canvas", "byline"], threadId: "room", dm: false };
   const read = (query = "") => handleProjectRoute(db, { method: "GET", path: "/api/groups/g/activity", query: new URLSearchParams(query), body: {}, group, now: 1000 });
-  const request = (id: string, input: { at: number; to: string; state: string; handoff?: 0 | 1; from?: string; fromKind?: string; group?: string }) => db.prepare(`INSERT INTO room_requests
+  const request = (id: string, input: { at: number; to: string; state: string; handoff?: 0 | 1 | null; from?: string; fromKind?: string; group?: string; verb?: "ask" | "room_turn"; key?: string }) => db.prepare(`INSERT INTO room_requests
     (id, root_id, group_id, target_thread_id, verb, from_kind, from_bot_id, to_bot_id, origin, root_thread_id, audience_fingerprint, not_owner_audience, unattended, admission_key, state, created_at, handoff)
-    VALUES (?, ?, ?, 'desk', 'ask', ?, ?, ?, 'desktop', 'room', 'owner', 0, 0, ?, ?, ?, ?)`)
-    .run(id, id, input.group ?? "g", input.fromKind ?? "bot", input.from ?? "ember", input.to, `ask:delegation:${id}`, input.state, input.at, input.handoff ?? 1);
+    VALUES (?, ?, ?, 'desk', ?, ?, ?, ?, 'desktop', 'room', 'owner', 0, 0, ?, ?, ?, ?)`)
+    .run(id, id, input.group ?? "g", input.verb ?? "ask", input.fromKind ?? "bot", input.from ?? "ember", input.to, input.key ?? `ask:delegation:${id}`, input.state, input.at, input.handoff === undefined ? 1 : input.handoff);
   return { db, read, request };
 }
 const items = (result: ReturnType<ReturnType<typeof fixture>["read"]>) => (result!.body as { items: Array<{ id: string; kind: string; at: number; actor: string; requestId: string | null; detail: Record<string, unknown> }> }).items;
@@ -39,11 +39,16 @@ describe("project Activity shows the hand-offs", () => {
       request("not-a-handoff", { at: 50, to: "canvas", state: "done", handoff: 0 });
       request("owner-send", { at: 60, to: "ember", state: "done", fromKind: "owner", from: "" });
       request("elsewhere", { at: 70, to: "canvas", state: "done", group: "other" });
+      request("h-project", { at: 35, to: "canvas", state: "running", verb: "room_turn", key: "project-handoff:h-project", handoff: null });
+      request("room-turn", { at: 80, to: "canvas", state: "done", verb: "room_turn", key: "room-turn", handoff: null });
+      request("other-project", { at: 90, to: "canvas", state: "done", verb: "room_turn", key: "project-handoff:other-project", handoff: null, group: "other" });
+      request("wrong-id", { at: 95, to: "canvas", state: "done", verb: "room_turn", key: "project-handoff:different-id", handoff: null });
       const list = items(read());
       // (the project's own "settings" line from its creation sorts last)
-      expect(list.map((row) => [row.kind, row.at])).toEqual([["handoff", 40], ["budget_raised", 30], ["handoff", 20], ["settings", 1]]);
+      expect(list.map((row) => [row.kind, row.at])).toEqual([["handoff", 40], ["handoff", 35], ["budget_raised", 30], ["handoff", 20], ["settings", 1]]);
       expect(list[0]).toMatchObject({ id: "handoff:h-canvas", actor: "ember", requestId: "h-canvas", detail: { toBotId: "canvas", state: "failed" } });
-      expect(list[2]).toMatchObject({ id: "handoff:h-byline", actor: "ember", detail: { toBotId: "byline", state: "done" } });
+      expect(list[1]).toMatchObject({ id: "handoff:h-project", actor: "ember", requestId: "h-project", detail: { toBotId: "canvas", state: "running" } });
+      expect(list[3]).toMatchObject({ id: "handoff:h-byline", actor: "ember", detail: { toBotId: "byline", state: "done" } });
     } finally { db.close(); }
   });
 

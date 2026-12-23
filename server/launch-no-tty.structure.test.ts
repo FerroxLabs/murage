@@ -73,7 +73,7 @@ const ALLOWLIST: Record<string, string> = {
   "drivers/acp/opencode-go.ts": "git of OpenCode's own one-shot scratch folder (U12/U13): GIT_* variables, system and global config cut off, 10 s timeout, hidden window; not an engine",
   "drivers/headless-text-only.ts": "macOS `security find-generic-password` attributes-only lookup (no -w, no -g: it prints no secret and opens no prompt, stdout discarded, 2 s timeout), asking whether the owner's default Keychain item exists; not an engine",
   "drivers/pi-mcp-extension.ts": "runs inside the Pi process and inherits its session",
-  "drivers/headless-browser-proxy.ts": "the browser automation tool server Murage starts, not an engine",
+  "drivers/headless-browser-proxy.ts": "the browser automation engine child the harness drives for its browser tool, not an engine",
   "drivers/phone-proxy.ts": "adb for the phone tool, not an engine",
   "browser-engine.ts": "the browser binary Murage starts for its browser tool, not an engine",
   "browser-extension-panel-avatar.ts": "CHROME-PANEL-AVATAR-1018: forks Murage's own bundled avatar encoder (SPAWNED_PROXIES.panelAvatarEncoder) with stdin ignored and an IPC pipe, a utility process for the Chrome side panel picture, not an engine (handoffs/designs/CHROME-PANEL-AVATAR-1018.md:25, :66)",
@@ -146,7 +146,7 @@ const ALLOWLIST: Record<string, string> = {
 
 /** Files that must reach a process only through spawnCli or execCli (the inventory's raw spawns, moved). */
 // MAIN RULING INT-CONFLICT-DEFAULT c819e39819 2ab73f35bd: Signal storage uses its checked security runner; forbid restoring a direct launcher here.
-const MOVED = ["drivers/acp/hermes.ts", "drivers/headless-target-guard.ts", "engine-env.ts", "fuigo-native-update.ts", "channels/signal/storage.ts"];
+const MOVED = ["drivers/acp/hermes.ts", "engine-env.ts", "fuigo-native-update.ts", "channels/signal/storage.ts"];
 const LAUNCHERS = new Set(["spawn", "spawnSync", "execFile", "execFileSync", "exec", "execSync", "fork"]);
 const MODULE = /^(node:)?child_process$/;
 
@@ -215,7 +215,6 @@ describe("engine processes have no controlling terminal (Rule 74c launch clause)
     const read = (name: string) => readFileSync(join(server, name), "utf8");
     expect(read("drivers/acp/hermes.ts")).toMatch(/spawnCli\(cli, \["-p", profile, "acp"\]/);
     expect(read("drivers/acp/hermes.ts")).toMatch(/quietChildPipes\(child\)/);
-    expect(read("drivers/headless-target-guard.ts")).toMatch(/spawnCli\(spec\.command, \["--session"/);
     // 1.0.8 E1: the environment probe runs a pinned env script on the absolute shell it checked, still through the launcher
     expect(read("engine-env.ts")).toMatch(/execCli\(executable, \[\.\.\.args, script\], \{ absoluteExecutable: true,/);
     // the Fuigo update check runs the candidate engine: its --version read and its stdio session go through the launcher

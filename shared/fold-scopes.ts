@@ -125,6 +125,7 @@ export const REASON_FOLD: Readonly<Record<CardReason, "none" | "class">> = {
   "own-files": "none",
   "own-tool-results": "none",
   "project-work-roots": "none",
+  "project-ask": "none",
   "own-unasked": "none",
   "stop-line": "class",
   "task-allowance": "none",

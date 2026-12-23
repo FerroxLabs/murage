@@ -361,6 +361,17 @@ export function setNeedsOwnerNowRule(db: DatabaseSync, botId: string, on: boolea
   });
 }
 
+/** The per-rule Emergency switch (design 4.6, Sean 12-09 audit H24): only that rule's emergency column is written, for a
+ * Tier A rule of this bot; anything else is refused and nothing is written. */
+export function setRuleEmergency(db: DatabaseSync, botId: string, ruleId: unknown, on: unknown, now: number): void {
+  if (typeof ruleId !== "string" || !ruleId) return refuse("bad_rule", "ruleId is required");
+  if (typeof on !== "boolean") return refuse("bad_rule", "emergency must be a boolean");
+  const row = db.prepare("SELECT tier FROM bot_call_rules WHERE id=? AND bot_id=?").get(ruleId, botId) as { tier: string } | undefined;
+  if (!row) return refuse("no_rule", "no such rule");
+  if (row.tier !== "A") return refuse("emergency_tier_b", "Emergency is for Tier A rules only");
+  db.prepare("UPDATE bot_call_rules SET emergency=?, updated_at=? WHERE id=? AND bot_id=?").run(on ? 1 : 0, now, ruleId, botId);
+}
+
 /** PUT /api/bots/:id/calls/rules: an upsert by id in ONE transaction; a rule left out is deleted. The hold columns of an
  * existing row are never written; a new row goes through insertCallRule. Everything is validated before anything is written. */
 export function putCallRules(db: DatabaseSync, botId: string, list: readonly CallRuleInput[], now: number): CallRuleRow[] {

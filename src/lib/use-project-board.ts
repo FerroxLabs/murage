@@ -21,8 +21,15 @@ export function useProjectBoard(groupId: string, archived: boolean, enabled: boo
   const announce = useCallback((line: string, error = false) => { setNotice(line); setRefusal(error ? line : ""); }, []);
   const loadRequests = useCallback(async () => {
     const visit = generation.current, serial = ++requestRead.current;
-    const result = await projectClient.requests(groupId, { open: true, limit: 100 });
-    if (alive.current && visit === generation.current && serial === requestRead.current && view.current.groupId === groupId && view.current.enabled && result.ok) setRequests(result.data.requests);
+    const current = () => alive.current && visit === generation.current && serial === requestRead.current && view.current.groupId === groupId && view.current.enabled;
+    const read = () => projectClient.requests(groupId, { open: true, limit: 100 });
+    let result = await read();
+    if (current() && !result.ok && result.unavailable && result.status === undefined) {
+      await new Promise(resolve => setTimeout(resolve, 250));
+      if (!current()) return;
+      result = await read();
+    }
+    if (current() && result.ok) setRequests(result.data.requests);
   }, [groupId]);
   const load = useCallback((): Promise<boolean> => {
     if (view.current.groupId !== groupId || view.current.archived !== archived || !view.current.enabled) return Promise.resolve(false);

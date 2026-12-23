@@ -113,13 +113,13 @@ it("marks replay delivery from hello high-water without dropping any data frame"
   stream.message({ kind: "message", seq: 9 }, "server:9");
   stream.message({ kind: "notify", seq: 10, replayed: true }, "server:10");
   expect(onFrame.mock.calls).toEqual([
-    [{ kind: "notify", seq: 5 }, { replayed: true }],
-    [{ kind: "message", seq: 9 }, { replayed: true }],
-    [{ kind: "notify", seq: 10, replayed: true }, { replayed: false }],
+    [{ kind: "notify", seq: 5 }, { replayed: true, position: { stream: "server", seq: 5 } }],
+    [{ kind: "message", seq: 9 }, { replayed: true, position: { stream: "server", seq: 9 } }],
+    [{ kind: "notify", seq: 10, replayed: true }, { replayed: false, position: { stream: "server", seq: 10 } }],
   ]);
   stream.message({ kind: "hello", cursor: "new-server:2", resumed: false });
   stream.message({ kind: "message", seq: 3 }, "new-server:3");
-  expect(onFrame).toHaveBeenLastCalledWith({ kind: "message", seq: 3 }, { replayed: false });
+  expect(onFrame).toHaveBeenLastCalledWith({ kind: "message", seq: 3 }, { replayed: false, position: { stream: "new-server", seq: 3 } });
   stop();
 });
 afterEach(() => vi.useRealTimers());
@@ -258,7 +258,7 @@ describe("live events supervisor", () => {
     test.sources[1].message({ kind: "message", value: "current" }, "new:1");
 
     expect(onFrame).toHaveBeenCalledOnce();
-    expect(onFrame).toHaveBeenCalledWith({ kind: "message", value: "current" }, { replayed: false });
+    expect(onFrame).toHaveBeenCalledWith({ kind: "message", value: "current" }, { replayed: false, position: { stream: "new", seq: 1 } });
     stop();
   });
 
@@ -890,6 +890,6 @@ it("D24 starts listening only after both hydration and the bound catch-up marker
 it("D24 a resumed stream with filtered final replay rows still has an explicit catch-up boundary", () => {
   const f = harness(), caughtUp = vi.fn(), onFrame = vi.fn(); const stop = openLiveEvents({ onFrame, onCaughtUp: caughtUp, onSnapshotRequired: async () => true }, f.platform);
   const stream = f.sources[0]; stream.message({ kind: "hello", connectionId: "connection", bootId: "boot", cursor: "run:10", resumed: true });
-  stream.message({ kind: "speech.ready", messageId: "old" }, "run:8"); expect(onFrame).toHaveBeenLastCalledWith(expect.objectContaining({ messageId: "old" }), { replayed: true }); expect(caughtUp).not.toHaveBeenCalled();
+  stream.message({ kind: "speech.ready", messageId: "old" }, "run:8"); expect(onFrame).toHaveBeenLastCalledWith(expect.objectContaining({ messageId: "old" }), { replayed: true, position: { stream: "run", seq: 8 } }); expect(caughtUp).not.toHaveBeenCalled();
   stream.message({ kind: "caught-up", connectionId: "connection" }); expect(caughtUp).toHaveBeenCalledOnce(); stop();
 });

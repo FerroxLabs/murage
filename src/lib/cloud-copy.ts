@@ -7,8 +7,23 @@ export const cloudCopy = {
   /** The Cloud window's banner (B3 WP4). Plain: what is wrong, and what happens to changes. */
   homeUnreachable: "Your Cloud home isn't reachable",
   homeUnreachableDetail: "Settings changes won't save until it's back. Anything you type in chat is kept.",
+  /** clouddiskdesk P1 (placeholder, RED-WAITING-SEAN): where a silent home's owner can see what is going on. Equal to main's COPY.myCloudPointer. */
+  myCloudPointer: "If it stays this way, My Cloud on the Murage site shows what is going on.",
   switchComputer: "This computer",
-  switchCloudHome: "Cloud home",
+  /** BUYCONNECT G2: the Cloud entry is named for the product, the same words the welcome mail uses. */
+  switchCloudHome: "Murage Cloud",
+  /** Door410: the control plane answered 410 use_connect (this app is too old to connect); main sends exactly this line. */
+  updateToReconnect: "Update Murage to reconnect Cloud.",
+  /** G2: the two ways in for a computer that is not connected: one for a Cloud bought on the site, one to buy it here. */
+  connectMyCloud: "Connect my Cloud",
+  getMurageCloud: "Get Murage Cloud",
+  /** G4: a Connect started from Get Murage Cloud or Connect my Cloud waits for the purchase and the setup. */
+  connectWaitingForCloud: "Finish on the Murage site. This computer connects by itself as soon as your Cloud is ready.",
+  /** G8: the hand-over by hand sits behind this, off the main path. */
+  havingTrouble: "Having trouble?",
+  /** G12 */
+  managePlan: "Manage plan",
+  billingNotOpened: "Your browser did not open. Try again, or open murage.ai in your browser and go to Billing.",
   pairSignIn: "Sign in to your Murage account on this computer first, then come back here.",
   pairNoHomes: "You don't have a Cloud home yet.",
   pairOpen: "Open",

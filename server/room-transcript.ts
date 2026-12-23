@@ -16,6 +16,7 @@
 import { filterMemoryReplay, roomReplayWithheld } from "./memory/disclosures.ts";
 import type { MemoryAccess } from "./memory/policy.ts";
 import { database } from "./database.ts";
+import { forgottenForEngine } from "./forget-refs.ts";
 import { messageMadeWithMemory, forgottenMessageSources, replayExclusions, threadHoldsMemoryLines, type LineageAllowance } from "./memory/replay-lineage.ts";
 import { GROUP_CONTEXT_MESSAGES, withholdRoomReplies } from "./room-context.ts";
 import type { Message } from "./store.ts";
@@ -46,7 +47,10 @@ export type MessageById = (id: string) => Message | undefined;
  * room size, with memory on or off, and a line it did not check is never shown.
  * `widen(lines)` reads the same rows for a wider window of text lines (room-turn-rows.ts): a filtered transcript that
  * drops lines asks for older ones until its window is full, or the room has no more. */
-export function roomTranscriptForTurn(allowance: LineageAllowance, threadId: string, messages: readonly Message[], ownerAudience: boolean, access: MemoryAccess, pinnedMessageId?: string, byId?: MessageById, widen?: (lines: number) => { rows: Message[] }): RoomTranscript {
+export function roomTranscriptForTurn(allowance: LineageAllowance, threadId: string, messages: readonly Message[], ownerAudience: boolean, access: MemoryAccess, pinnedMessageId?: string, byId?: MessageById, widen?: (lines: number) => { rows: Message[] }, sending?: OwnerSendBinding): RoomTranscript {
+  // the lines a word Forget recorded are left out whole before any window is cut (forget-refs.ts, the one engine-input filter): a pin, a
+  // quoted line or a wider window reads them through the same filter
+  ({ messages, byId, widen } = withoutForgottenRoom(threadId, messages, byId, widen));
   if (!ownerAudience && widen) return widenedFilter(allowance, threadId, messages, access, widen);
   if (!ownerAudience) return boundedFilter(allowance, threadId, messages, access, pinnedMessageId, byId);
   const candidates = promptCandidates(messages, pinnedMessageId, GROUP_CONTEXT_MESSAGES, byId);
@@ -54,7 +58,68 @@ export function roomTranscriptForTurn(allowance: LineageAllowance, threadId: str
   const withheld = roomReplayWithheld(allowance, threadId, candidates, checking);
   const forgotten = forgottenReplies(threadId, candidates, withheld);
   for (const id of forgotten) checking.delete(id);
-  return { messages: withholdRoomReplies(candidates, withheld, forgotten, checking), withheld, forgotten, checking, checked: new Set(candidates.map(m => m.id)) };
+  const lines = ownerSendsOnTheirWay(threadId, candidates, withheld, forgotten, checking, sending);
+  return { messages: withholdRoomReplies(lines, withheld, forgotten, checking), withheld, forgotten, checking, checked: new Set(lines.map(m => m.id)) };
+}
+
+/** The owner send a room turn is delivering, as that turn bound it (index.ts runGroupMemberTurnDispatch, the pinned owner send). */
+export interface OwnerSendBinding { attemptId: string; bindingEpoch: number; generation: string }
+
+/** 1.0.26 F5 (design-f5owner-r2 R1-R3, arb-withheldc-r2): an owner line whose send has not reached an engine yet is kept out of the replay
+ * by the send store (send_replay_exclusions) until it is submitted. In an owner-audience room turn:
+ * R1 the line `sending` names (this turn's own binding: its generation, active, unsealed; the attempt starting or running and not
+ * submitted; the owner's own line, not a copy) loses that send-state reason only. It still has to pass the deny read with its stored
+ * note (deny-read.ts own-flag), Forget, hide marks and a deleted chat, and the Forget of its source; otherwise it stays withheld.
+ * R2 any other line with an unended send (queued, held, stopping, bound to another turn, left by a restart) has not arrived: it is left
+ * out of this turn with no stand-in and is not checked, so its stored note is neither set nor cleared.
+ * R3 an ended send, an exclusion with no attempt row, and any read error stay as they were (withheld, with their note).
+ * Returns the lines to render; updates the sets in place. */
+function ownerSendsOnTheirWay(threadId: string, candidates: readonly Message[], withheld: Set<string>, forgotten: Set<string>, checking: Set<string>, sending: OwnerSendBinding | undefined): readonly Message[] {
+  const state = ownerSendState(threadId, candidates, sending);
+  if (!state) return candidates;
+  if (state.delivering && !forgotten.has(state.delivering.id)) {
+    try {
+      const line = state.delivering;
+      const verdict = denyLookup(database(), { threadId, lines: [{ messageId: line.id, author: "owner", withheldFromBots: Boolean(line.withheldFromBots) }] }, { audience: null }).get(line.id);
+      if (verdict?.state === "shown") { withheld.delete(line.id); checking.delete(line.id); }
+    } catch { /* R3: withheld as before */ }
+  }
+  if (!state.pending.size) return candidates;
+  for (const id of state.pending) { withheld.delete(id); forgotten.delete(id); checking.delete(id); }
+  return candidates.filter(m => !state.pending.has(m.id));
+}
+
+/** R1's one delivering line and R2's pending lines among `candidates`, read on the send store's tables. `undefined` when they cannot be read. */
+function ownerSendState(threadId: string, candidates: readonly Message[], sending: OwnerSendBinding | undefined): { delivering?: Message; pending: Set<string> } | undefined {
+  try {
+    const db = database();
+    const open = db.prepare(`SELECT a.attempt_id AS attemptId, a.message_id AS messageId, a.phase AS phase, a.delivery AS delivery
+      FROM send_replay_exclusions e JOIN send_attempts a ON a.attempt_id=e.attempt_id WHERE e.thread_id=? AND e.message_id=? AND a.phase<>'terminal'`);
+    const bound = db.prepare("SELECT 1 FROM send_attempt_bindings WHERE attempt_id=? AND binding_epoch=? AND generation=? AND active=1 AND sealed=0");
+    let delivering: Message | undefined;
+    const pending = new Set<string>();
+    for (const m of candidates) {
+      const row = open.get(threadId, m.id) as { attemptId: string; messageId: string | null; phase: string; delivery: string } | undefined;
+      if (!row) continue;
+      if (sending && !delivering && row.attemptId === sending.attemptId && row.messageId === m.id && m.role === "user" && !m.copyOf
+        && (row.phase === "starting" || row.phase === "running") && row.delivery === "not_submitted"
+        && bound.get(sending.attemptId, sending.bindingEpoch, sending.generation)) delivering = m;
+      else pending.add(m.id);
+    }
+    return { delivering, pending };
+  } catch { return undefined; }
+}
+
+/** The room's rows, its by-id read and its widened read with every line a word Forget recorded left out. */
+function withoutForgottenRoom(threadId: string, messages: readonly Message[], byId?: MessageById, widen?: (lines: number) => { rows: Message[] }) {
+  const forgotten = forgottenForEngine(database(), threadId);
+  if (!forgotten.any) return { messages, byId, widen };
+  const kept = (row: Message) => !forgotten.message(row.id) && !forgotten.card(row.id);
+  return {
+    messages: messages.filter(kept),
+    byId: byId && ((id: string) => { const row = byId(id); return row && kept(row) ? row : undefined; }),
+    widen: widen && ((lines: number) => { const read = widen(lines); return { ...read, rows: read.rows.filter(kept) }; }),
+  };
 }
 
 /** The withheld lines whose own source the owner forgot (the owner's own lines too: 1.0.2 revoke-bounded r3). */
@@ -67,8 +132,12 @@ function forgottenReplies(threadId: string, messages: readonly Message[], withhe
  * with memory, and what the owner forgot since must not come back because
  * memory stopped: the content rule still applies, as a withheld line for the
  * owner's turn and as a dropped line for anyone else. A room that never used
- * memory (no receipt, no copy, no reply with output roots) is read as it is. */
-export function roomTranscriptWithoutMemory(allowance: LineageAllowance, threadId: string, messages: readonly Message[], ownerAudience: boolean, pinnedMessageId?: string, unprovenInOwnerRoom = false, options: { byId?: MessageById; whole?: boolean; reader?: LineageReader } = {}): { messages: Message[]; withheld: Set<string>; forgotten: Set<string>; checking: Set<string>; checked: Set<string> } | undefined {
+ * memory can still hold a line quoted by a memory saved in another chat. */
+export function roomTranscriptWithoutMemory(allowance: LineageAllowance, threadId: string, messages: readonly Message[], ownerAudience: boolean, pinnedMessageId?: string, unprovenInOwnerRoom = false, options: { byId?: MessageById; whole?: boolean; reader?: LineageReader; sending?: OwnerSendBinding } = {}): { messages: Message[]; withheld: Set<string>; forgotten: Set<string>; checking: Set<string>; checked: Set<string> } | undefined {
+  const room = withoutForgottenRoom(threadId, messages, options.byId);
+  // `undefined` below tells the caller to read its own rows as they are: never when the fence left a row out
+  const fenced = room.messages.length !== messages.length;
+  messages = room.messages; options = { ...options, byId: room.byId };
   // `whole`: a direct conversation's replay window, already bounded by the caller (botWindow); a room is cut to what a member prompt shows.
   const candidates = options.whole ? [...messages] : promptCandidates(messages, pinnedMessageId, GROUP_CONTEXT_MESSAGES, options.byId);
   // A thread with no receipt of its own may still hold replies built on
@@ -86,11 +155,16 @@ export function roomTranscriptWithoutMemory(allowance: LineageAllowance, threadI
       JOIN memory_thread_no t ON t.no=l.thread_no WHERE t.thread_id=? AND l.message_id=?
       AND (l.mem_lsn IS NOT NULL OR l.footprint IS NOT NULL) LIMIT 1`).get(threadId, m.id))
   )).map(m => m.id) : []);
+  // A line whose send never reached an engine (send_replay_exclusions) is judged by the full rule below in every room, memory or not
+  // (ownerSendsOnTheirWay; MAIN r180 on :44723): read as it is, a stopped or failed send would reach a later turn.
   if (!database().prepare("SELECT 1 FROM memory_disclosures WHERE thread_id=? LIMIT 1").get(threadId) && !candidates.some(m => m.copyOf)
     && !threadHoldsMemoryLines(threadId)
-    && !threadHasForgottenSource(threadId) && !unprovenDrop.size) {
-    if (!audDrop) return undefined;
-    return { messages: candidates.filter(m => !audDrop.has(m.id)), withheld: new Set(), forgotten: new Set(), checking: new Set(), checked: new Set(candidates.map(m => m.id)) };
+    && !threadHasForgottenSource(threadId) && !unprovenDrop.size && (options.whole || !holdsSendExclusion(threadId, candidates))) {
+    // A sibling keeps the source alive without a tombstone. Drop its line from the engine window only.
+    const ids = candidates.map(m => m.id);
+    const forgotten = forgottenMessageSources(threadId, ids);
+    if (!audDrop && !forgotten.size && !fenced) return undefined;
+    return { messages: candidates.filter(m => !forgotten.has(m.id) && !audDrop?.has(m.id)), withheld: new Set(), forgotten: new Set(), checking: new Set(), checked: new Set(ids) };
   }
   const checking = new Set<string>();
   const withheld = replayExclusions(allowance, threadId, candidates, null, { failClosed: true, checking });
@@ -105,7 +179,16 @@ export function roomTranscriptWithoutMemory(allowance: LineageAllowance, threadI
   const forgotten = forgottenReplies(threadId, candidates, withheld);
   // a line the owner forgot is withdrawn, whatever else ran out
   for (const id of forgotten) checking.delete(id);
-  return { messages: withholdRoomReplies(candidates, withheld, forgotten, checking), withheld, forgotten, checking, checked };
+  const lines = options.whole ? candidates : ownerSendsOnTheirWay(threadId, candidates, withheld, forgotten, checking, options.sending);
+  return { messages: withholdRoomReplies(lines, withheld, forgotten, checking), withheld, forgotten, checking, checked: lines === candidates ? checked : new Set(lines.map(m => m.id)) };
+}
+
+/** Whether any of `candidates` has a send that never reached an engine on record. A failed read counts as yes (fail closed). */
+function holdsSendExclusion(threadId: string, candidates: readonly Message[]): boolean {
+  try {
+    const read = database().prepare("SELECT 1 FROM send_replay_exclusions WHERE thread_id=? AND message_id=?");
+    return candidates.some(m => read.get(threadId, m.id) !== undefined);
+  } catch { return true; }
 }
 
 /** The ids of `candidates` the write-time lookup does not show `reader` (an audience reader): withheld or still checking. Fails closed: a line
@@ -147,7 +230,9 @@ function promptCandidates(messages: readonly Message[], pinnedMessageId: string 
     if (found) { have.add(id); extras.push(found); }
   };
   fetch(pinnedMessageId);
+  // every quoted line, and the line it quotes in turn: a prompt can show a quoted line as a line of its own, with its own quote (q1026-roomreplay)
   for (const m of tail) fetch(m.replyToId);
+  for (let index = 0; index < extras.length; index++) fetch(extras[index]!.replyToId);
   return [...extras.sort((a, b) => a.at - b.at), ...tail];
 }
 

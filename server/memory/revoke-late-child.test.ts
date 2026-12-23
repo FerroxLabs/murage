@@ -1,17 +1,14 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// DELETION-DRAIN-V2 Option B (1.0.4): a late child of a denied parent takes its deny_line row at its write (2.3), writeRange keeps the larger
-// cap (2.4). T3: a turn child written after a job's cap, whose parent the job denied, read "shown" after the job's tidy on the active-in-mark
-// and done-retained paths (the walk skipped the node, or capped the turn's range below the output); every path now withholds it, the line
-// child and the patched output too, across a restart mid-drain and under the vendored 1.0.3 marker (F11, T4d).
+// DELETION-DRAIN-V2 Option B (1.0.4) T3 and 2.4 writeRange (the larger cap is kept). 1.0.26 (DESIGN-REVOKE-SIMPLE-1026, MAIN-RULING :18060 (3)):
+// the T3 rows now assert what a conversation deletion promises (its own lines and receipt, inside the request) and that a child in another
+// chat is NOT PROMISED (S1); the walk paths they once drove are gone.
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as marker from "./revoke-marker.ts";
 import * as commit from "./revoke-commit.ts";
-import * as m103 from "./testing/legacy-lineage/revoke-marker-103.ts";
 import { denyLookup } from "./deny-read.ts";
-import { INLINE_REVOCATION } from "./memory-revocation.ts";
 import { CARRY_CHILD_CODE, lineChildRef, turnChildRef } from "./lineage-types.ts";
 import { CONTENT, testThreadNo, WritetimeFixture } from "./testing/writetime-fixture.ts";
 
@@ -28,25 +25,18 @@ function carry(db: Db, P: string, from: number, to: number, child: { line: [stri
   db.prepare("INSERT OR IGNORE INTO memory_lineage_carry(parent_thread_no,to_lsn,from_lsn,child_kind,child_ref,child_thread_no) VALUES(?,?,?,?,?,?)").run(testThreadNo(db, P), to, from, row[0]!, row[1]!, row[2]!);
 }
 
-const INLINE_MS = INLINE_REVOCATION.ms;
-beforeEach(() => { marker.setScopeFlowEdgesRecorded(true); m103.setScopeFlowEdgesRecorded(true); });
-afterEach(() => { marker.setScopeFlowEdgesRecorded(true); commit.INHERIT_CLOSE.inline = true; INLINE_REVOCATION.ms = INLINE_MS; });
-// MEMORY V2 V3 (MEMORY-V2-DESIGN 4.3): "An inherit job closes in the write that creates it. The job, its mark, its node and its hold are
-// written as today and the same positional walk runs, at once, in the writer's transaction, inside the inline cap (576 rows, 8 ms). A walk
-// that does not fit stays queued exactly as today, window open." The Astra r4 / r5 cases below therefore run in both forms. `closed`: the
-// walk fits (the clock bound is lifted so the result does not depend on this machine's speed) and the job is done at the write; its tidy
-// prunes finished rows older than the newest (revoke-marker.ts pruneFinished), so the job-row COUNT no longer tells how many walks opened:
-// the walk is identified by the revoke id the child's mark is written under and by the job ids above the highest one before the write.
-// `queued` (commit.INHERIT_CLOSE.inline off, the form a walk that does not fit takes): every assertion the cases made before 1.0.21,
-// unchanged. In both forms the child is withheld from its write on and after every job is done.
-const forms = ["closed", "queued"] as const;
-const setForm = (form: typeof forms[number]): void => { commit.INHERIT_CLOSE.inline = form === "closed"; if (form === "closed") INLINE_REVOCATION.ms = 1000; };
+beforeEach(() => { marker.setScopeFlowEdgesRecorded(true); });
+afterEach(() => { marker.setScopeFlowEdgesRecorded(true); });
 const maxJob = (db: Db) => n(db, "SELECT coalesce(max(revoke_id),0) AS n FROM memory_revoke_jobs");
 const jobsAbove = (db: Db, id: number) => db.prepare("SELECT revoke_id,kind,state FROM memory_revoke_jobs WHERE revoke_id>? ORDER BY revoke_id").all(id) as Array<{ revoke_id: number; kind: string; state: string }>;
 const marksOf = (db: Db, T: string, lsn: number) => (db.prepare("SELECT DISTINCT revoke_id AS r FROM memory_deny_point WHERE thread_id=? AND lsn=? ORDER BY revoke_id").all(T, lsn) as Array<{ r: number }>).map(row => Number(row.r));
 const active = (db: Db) => n(db, "SELECT count(*) AS n FROM memory_revoke_jobs WHERE state IN ('active','undoing')");
 
-describe("T3: a late child of a deleted conversation is withheld whatever job row marked its parent (2.3)", () => {
+// DESIGN-REVOKE-SIMPLE-1026 P1 (:16-22, "the deleted chat"), S1 (:273) / NOT PROMISED (:30-32), rule T (:281); MAIN-RULING :18060 (3):
+// deleting T hides T's own lines and its receipt row inside the request; a reply or late turn in another chat that carried a line of T is
+// not chased. The 1.0.25 walk rows (active-mark / done-retained / done-pruned job paths, a restart mid-drain, the 1.0.3 downgrade drain,
+// "opens ONE inherit walk") are deleted with the walk (D-1/D-2/D-5).
+describe("T3 (1.0.26): deleting a conversation withholds its own lines and receipt at once; a child in another chat is NOT PROMISED (S1)", () => {
   // T (deleted) carried its reply 2 into T2's reply 11; later T2's turn at head 200 quotes line 11 (its prompt carried [11, 11]) and
   // replies at 201; a clean turn at 300 / 301 follows. 201 rests on the deleted conversation; 301 does not.
   function store(): { fx: WritetimeFixture; db: Db } {
@@ -82,170 +72,85 @@ describe("T3: a late child of a deleted conversation is withheld whatever job ro
       fx.owner("T2", "T2-300", 300).reply("T2", "T2-301", 301, { turnLsn: 300 });
     });
   }
-  const paths = ["active-mark", "done-retained", "done-pruned"] as const;
-  type Path = typeof paths[number];
-  /** The deletion of T on one job-row path, then 11 withheld: the walk entered T2 (active-mark, J still marking), J done (done-retained), or J
-   * done and pruned by a later revoke (done-pruned, revoke-marker.ts pruneFinished keeps only the newest). */
-  function deleteT(db: Db, path: Path): number {
+  /** The deletion of T as the owner's request makes it (the walk left to no one: 1.0.26 has none). */
+  function deleteT(db: Db): number {
     const J = tx(db, () => commit.commitRevoke(db, { kind: "thread", threadId: "T", cause: "delete-conversation" }, { inline: false }));
     expect(J).toBeGreaterThan(0);
-    if (path === "active-mark") {
-      for (let k = 0; k < 400 && !db.prepare("SELECT 1 FROM memory_revoke_reached WHERE revoke_id=? AND thread_id='T2'").get(J); k++) slice(db, 4);
-      expect(db.prepare("SELECT 1 FROM memory_revoke_reached WHERE revoke_id=? AND thread_id='T2'").get(J)).toBeTruthy();
-      expect(jobRow(db, J)?.phase).toBe("mark");
-    } else {
-      drainAll(db);
-      expect(jobRow(db, J)?.state).toBe("done");
-      if (path === "done-pruned") {
-        tx(db, () => commit.commitRevoke(db, { kind: "line", threadId: "T3", messageIds: ["T3-21"], cause: "forget" }, { inline: false }));
-        drainAll(db);
-        expect(jobRow(db, J)).toBeUndefined();
-      } else expect(jobRow(db, J)).toBeTruthy();
-    }
-    expect(verdict(db, "T2", "T2-11")).toBe("withheld");
     return J;
   }
-  const settled = (db: Db) => {
-    expect(n(db, "SELECT count(*) AS n FROM memory_revoke_jobs WHERE state IN ('active','undoing')")).toBe(0);
-    expect(verdict(db, "T2", "T2-11")).toBe("withheld");
-    expect(verdict(db, "T2", "T2-301")).toBe("shown");
-    expect(verdict(db, "T2", "T2-201")).toBe("withheld");
+  /** P1 "the deleted chat": T's own lines and the deletion's receipt row (a line row at FIRST_LSN under J, capture.ts reads it back). */
+  const ownWithheld = (db: Db, J: number) => {
+    for (const [id, author] of [["T-1", "owner"], ["T-2", "generated"], ["T-3", "owner"], ["T-4", "generated"]] as const) expect(verdict(db, "T", id, author), `P1: T's own line ${id}`).toBe("withheld");
+    expect(n(db, "SELECT count(*) AS n FROM memory_deny_point WHERE thread_id='T' AND lsn=? AND revoke_id=?", Number.MIN_SAFE_INTEGER, J), "P1: the deletion's receipt row").toBe(1);
   };
-  for (const path of paths) for (const shape of ["turn", "patched", "line"] as const) {
-    it(`path ${path}, ${shape} child: 201 withheld after every job is done, 301 shown, 11 withheld`, () => {
+  /** NOT PROMISED (S1): what another chat derived from T is not chased; the clean lines stay shown. */
+  const notPromised = (db: Db, late = true) => {
+    expect(verdict(db, "T2", "T2-11"), "NOT PROMISED (S1): T2's reply carrying T's line 2").toBe("shown");
+    if (late) expect(verdict(db, "T2", "T2-201"), "NOT PROMISED (S1): the late T2 child of T").toBe("shown");
+    if (late) expect(verdict(db, "T2", "T2-301")).toBe("shown");
+    expect(verdict(db, "T3", "T3-21")).toBe("shown");
+  };
+  const nothingOwed = (db: Db, J: number) => {
+    expect(jobRow(db, J)?.state ?? "done", "the deletion's job ends at the commit").toBe("done");
+    expect(active(db), "no job is left active").toBe(0);
+    expect(n(db, "SELECT count(*) AS n FROM memory_deny_pending"), "no pending window").toBe(0);
+  };
+  for (const shape of ["turn", "patched", "line"] as const) {
+    it(`${shape} child: T's own lines and receipt are withheld from the commit, nothing is owed; 11 and the late 201 in T2 are NOT PROMISED (shown), 301 shown`, () => {
       const { fx, db } = store();
       try {
-        deleteT(db, path);
+        const J = deleteT(db);
+        ownWithheld(db, J);
+        nothingOwed(db, J);
+        notPromised(db, false);
+        const top = maxJob(db);
         lateTurn(db, shape);
-        expect(verdict(db, "T2", "T2-201")).toBe("withheld"); // from its write on (2.3), not only held
-        drainAll(db);
-        settled(db);
+        expect(jobsAbove(db, top), "the late write opens no job (P3)").toEqual([]);
+        nothingOwed(db, J);
+        notPromised(db);
+        expect(drainAll(db), "nothing is left for a runner").toBe(0);
+        ownWithheld(db, J);
+        notPromised(db);
       } finally { fx.close(); }
     });
   }
-  for (const path of paths) {
-    it(`path ${path}: a restart mid-drain (the file reopened between slices) changes nothing`, () => {
-      const { fx, db } = store();
-      const file = (db as unknown as { location(): string }).location();
-      try {
-        deleteT(db, path);
-        lateTurn(db);
-        for (let k = 0; k < 3; k++) slice(db, 4);
-        db.close();
-        const again = new DatabaseSync(file);
-        try { drainAll(again, 8); settled(again); } finally { again.close(); }
-      } finally { fx.close(); }
-    });
-    it(`path ${path}: a downgrade to the 1.0.3 marker after the write drains to done with 201 withheld (F11)`, () => {
-      const { fx, db } = store();
-      try {
-        deleteT(db, path);
-        lateTurn(db);
-        for (let k = 0; k < 2; k++) slice(db, 4);
-        // the released 1.0.3 marker resumes the 1.0.4 file: its own pops, its own rows; the deny row written at 201's write stays
-        let k = 0;
-        for (; k < 200_000 && tx(db, () => m103.markerSlice(db, 64, Number.POSITIVE_INFINITY, null)); k++) { /* 1.0.3 slices */ }
-        expect(k).toBeLessThan(200_000);
-        settled(db);
-        // and a 1.0.4 resuming the file afterwards finds nothing to do
-        expect(drainAll(db)).toBe(0);
-        settled(db);
-      } finally { fx.close(); }
-    });
-  }
-  for (const form of forms) it(`Astra r4 residual: a late prefix child of T after T's range rows coalesced and its job row was pruned opens ONE inherit walk (${form})`, () => {
+  it("a restart (the file reopened after the late write) changes nothing: T's own lines withheld, T2 NOT PROMISED, nothing owed", () => {
     const { fx, db } = store();
-    setForm(form);
+    const file = (db as unknown as { location(): string }).location();
     try {
-      const J = deleteT(db, "done-pruned");
-      // T was reached by many earlier revokes: with the deletion's own range row it holds 64 and they merge into one row of revoke -1
-      tx(db, () => { for (let k = 1; k < 64; k++) marker.writeRange(db, 100_000 + k, "T", 1000 + k, 2000 + k, "forget"); });
-      expect(n(db, "SELECT count(*) AS n FROM memory_deny_range WHERE thread_id='T'")).toBe(1);
-      expect(n(db, "SELECT count(*) AS n FROM memory_deny_range WHERE thread_id='T' AND revoke_id=-1")).toBe(1);
-      // the deletion's receipt (a line row at FIRST_LSN under J) survives both
-      expect(n(db, "SELECT count(*) AS n FROM memory_deny_point WHERE thread_id='T' AND lsn=? AND revoke_id=?", Number.MIN_SAFE_INTEGER, J)).toBe(1);
-      const jobsBefore = n(db, "SELECT count(*) AS n FROM memory_revoke_jobs"), top = maxJob(db);
-      // T2's turn at 200 carries T's whole prefix (FIRST_LSN .. 4) and replies at 201
-      tx(db, () => {
-        db.prepare("UPDATE memory_lsn SET next=max(next,200) WHERE id=1").run();
-        new WritetimeFixture(db).owner("T2", "T2-200", 200).reply("T2", "T2-201", 201, { turnLsn: 200 });
-        carry(db, "T", Number.MIN_SAFE_INTEGER, 4, { turn: ["T2", 200] });
-        commit.inheritMarks(db, { kind: "turn", threadId: "T2", lsn: 200, line: 201, holdFrom: 201 }, [], [{ threadId: "T", from: Number.MIN_SAFE_INTEGER, to: 4 }]);
-      });
-      // one walk, as the base opened for a coalesced parent: the receipt is not a denied line, so J is not re-created beside the fresh job
-      // (both forms) exactly one fresh inherit job, and the child's mark is under that job alone
-      const freshJobs = jobsAbove(db, top);
-      expect(freshJobs.map(job => job.kind)).toEqual(["inherit"]);
-      expect(marksOf(db, "T2", 201)).toEqual([Number(freshJobs[0]!.revoke_id)]);
-      if (form === "queued") {
-        expect(n(db, "SELECT count(*) AS n FROM memory_revoke_jobs") - jobsBefore).toBe(1);
-        expect(freshJobs[0]!.state).toBe("active");
-      } else {
-        // V3: closed in the write that created it: no active job, no pending row left by it
-        expect(freshJobs[0]!.state).toBe("done");
-        expect(active(db)).toBe(0);
-        expect(n(db, "SELECT count(*) AS n FROM memory_deny_pending WHERE revoke_id=?", Number(freshJobs[0]!.revoke_id))).toBe(0);
-      }
-      expect(jobRow(db, J)).toBeUndefined();
-      expect(verdict(db, "T2", "T2-201")).toBe("withheld");
-      drainAll(db);
-      expect(n(db, "SELECT count(*) AS n FROM memory_revoke_jobs WHERE state IN ('active','undoing')")).toBe(0);
-      expect(verdict(db, "T2", "T2-201")).toBe("withheld");
+      const J = deleteT(db);
+      lateTurn(db);
+      db.close();
+      const again = new DatabaseSync(file);
+      try { ownWithheld(again, J); notPromised(again); nothingOwed(again, J); expect(drainAll(again)).toBe(0); } finally { again.close(); }
     } finally { fx.close(); }
   });
-  for (const coalesced of [false, true]) for (const form of forms) {
-    it(`Astra r5: a late prefix child carrying only T's owner line (no range row matches it) is still denied by the receipt${coalesced ? ", after coalescing" : ""} (${form})`, () => {
+  // Astra r4 residual (T's whole prefix), Astra r5 (owner line T-1 alone) and Grok r2 (mid-thread owner line T-3, a point range): 1.0.25
+  // withheld the T2 child through a reopened or fresh inherit walk; 1.0.26 keeps the P1 facts these rows guarded (T's own lines and the
+  // deletion's receipt row, also after T's range rows coalesce into revoke -1) and the T2 child is NOT PROMISED (S1).
+  for (const [name, from, to] of [["Astra r4 whole prefix", Number.MIN_SAFE_INTEGER, 4], ["Astra r5 owner line T-1", Number.MIN_SAFE_INTEGER, 1], ["Grok r2 mid-thread owner line T-3", 3, 3]] as const) for (const coalesced of [false, true]) {
+    it(`${name}: a late T2 turn carrying it opens no job, T's own lines and receipt stay withheld${coalesced ? " after coalescing" : ""}, the T2 child is NOT PROMISED`, () => {
       const { fx, db } = store();
-      setForm(form);
       try {
-        const J = deleteT(db, "done-pruned");
-        if (coalesced) tx(db, () => { for (let k = 1; k < 64; k++) marker.writeRange(db, 100_000 + k, "T", 1000 + k, 2000 + k, "forget"); });
-        const jobsBefore = n(db, "SELECT count(*) AS n FROM memory_revoke_jobs"), top = maxJob(db);
-        // T2's turn at 200 carries [FIRST_LSN, 1] of T: owner line T-1 alone (no turn_lsn, so the range rows' line test passes over it)
-        tx(db, () => {
-          db.prepare("UPDATE memory_lsn SET next=max(next,200) WHERE id=1").run();
-          new WritetimeFixture(db).owner("T2", "T2-200", 200).reply("T2", "T2-201", 201, { turnLsn: 200 });
-          carry(db, "T", Number.MIN_SAFE_INTEGER, 1, { turn: ["T2", 200] });
-          commit.inheritMarks(db, { kind: "turn", threadId: "T2", lsn: 200, line: 201, holdFrom: 201 }, [], [{ threadId: "T", from: Number.MIN_SAFE_INTEGER, to: 1 }]);
-        });
-        // denied, through one walk: the deletion's revoke re-opened from its receipt
-        // (both forms) the child's mark is under the deletion's own id J and no fresh job stands beside it
-        expect(marksOf(db, "T2", 201)).toEqual([J]);
-        expect(jobsAbove(db, top)).toEqual([]);
-        if (form === "queued") {
-          expect(n(db, "SELECT count(*) AS n FROM memory_revoke_jobs") - jobsBefore).toBe(1);
-          expect(jobRow(db, J)).toBeTruthy();
-        } else {
-          // V3: J, re-opened as an inherit job for this child, closed in the same write (its finished row may already be pruned: it is
-          // older than the newest); nothing is left active and it left no pending row
-          expect(active(db)).toBe(0);
-          expect(jobRow(db, J)?.state ?? "done").toBe("done");
-          expect(n(db, "SELECT count(*) AS n FROM memory_deny_pending WHERE revoke_id=?", J)).toBe(0);
+        const J = deleteT(db);
+        if (coalesced) {
+          tx(db, () => { for (let k = 1; k < 64; k++) marker.writeRange(db, 100_000 + k, "T", 1000 + k, 2000 + k, "forget"); });
+          // DESIGN-S2REST-1026 FWD: the 64th range write merges no content-class row; each forget keeps its own row
+          expect(n(db, "SELECT count(*) AS n FROM memory_deny_range WHERE thread_id='T' AND revoke_id=-1")).toBe(0);
+          expect(n(db, "SELECT count(*) AS n FROM memory_deny_range WHERE thread_id='T'")).toBeGreaterThanOrEqual(64);
         }
-        expect(verdict(db, "T2", "T2-201")).toBe("withheld");
-        drainAll(db);
-        expect(n(db, "SELECT count(*) AS n FROM memory_revoke_jobs WHERE state IN ('active','undoing')")).toBe(0);
-        expect(verdict(db, "T2", "T2-201")).toBe("withheld");
-      } finally { fx.close(); }
-    });
-  }
-  for (const path of ["done-retained", "done-pruned"] as const) for (const coalesced of [false, true]) {
-    it(`Grok r2 High: a late turn whose parent is one mid-thread owner line of T (a point range, no range row matches it) is denied by the receipt, path ${path}${coalesced ? ", after coalescing" : ""}`, () => {
-      const { fx, db } = store();
-      try {
-        deleteT(db, path);
-        if (coalesced) tx(db, () => { for (let k = 1; k < 64; k++) marker.writeRange(db, 100_000 + k, "T", 1000 + k, 2000 + k, "forget"); });
-        // T2's turn at 200 quotes owner line T-3 alone: resolveRefs carries the point range [3, 3] (lineage-write.ts resolveRefs)
+        const top = maxJob(db);
         tx(db, () => {
           db.prepare("UPDATE memory_lsn SET next=max(next,200) WHERE id=1").run();
           new WritetimeFixture(db).owner("T2", "T2-200", 200).reply("T2", "T2-201", 201, { turnLsn: 200 });
-          carry(db, "T", 3, 3, { turn: ["T2", 200] });
-          commit.inheritMarks(db, { kind: "turn", threadId: "T2", lsn: 200, line: 201, holdFrom: 201 }, [], [{ threadId: "T", from: 3, to: 3 }]);
+          carry(db, "T", from, to, { turn: ["T2", 200] });
+          commit.inheritMarks(db, { kind: "turn", threadId: "T2", lsn: 200, line: 201, holdFrom: 201 }, [], [{ threadId: "T", from, to }]);
         });
-        expect(verdict(db, "T2", "T2-201")).toBe("withheld");
-        drainAll(db);
-        expect(n(db, "SELECT count(*) AS n FROM memory_revoke_jobs WHERE state IN ('active','undoing')")).toBe(0);
-        expect(verdict(db, "T2", "T2-201")).toBe("withheld");
+        expect(jobsAbove(db, top), "no walk opens (P3)").toEqual([]);
+        expect(marksOf(db, "T2", 201), "the child takes no mark of its own").toEqual([]);
+        ownWithheld(db, J);
+        nothingOwed(db, J);
+        expect(verdict(db, "T2", "T2-201"), "NOT PROMISED (S1): the late T2 child").toBe("shown");
       } finally { fx.close(); }
     });
   }

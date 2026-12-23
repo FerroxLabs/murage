@@ -119,7 +119,8 @@ describe("every draft-only turn passes the one gate", () => {
 describe("no caller reaches an engine around the gate", () => {
   it("the registry wraps every live instance with the draft-only decorator, outermost", () => {
     const registry = readFileSync(join(SERVER, "harness", "registry.ts"), "utf8");
-    expect(registry).toMatch(/const decorated = decorateDraftOnlyInstance\(decorateAskNoteInstance\(decorateHoldInstance\(decorateMemoryInstance\(live\), this\.holds\)\)\);/);
+    // 5e7a6362cc (1.0.24 power): the owner-turn wrapper sits inside the draft-only decorator, which stays outermost
+    expect(registry).toMatch(/const decorated = decorateDraftOnlyInstance\(decorateOwnerTurnInstance\(decorateAskNoteInstance\(decorateHoldInstance\(decorateMemoryInstance\(live\), this\.holds\)\)\)\);/);
     expect(registry.match(/driver\.create\(/g)).toHaveLength(1);
   });
 
@@ -127,11 +128,15 @@ describe("no caller reaches an engine around the gate", () => {
   // wrapper inside the decorator; the one-shot proposeProject is never offered for a draft-only Chief (index.ts proposal route).
   // A new site fails here until it is reviewed and added.
   const REVIEWED: Record<string, number> = {
-    "index.ts": 7,
+    // 7 -> 5: the spend-admission and warm-pool refactors (1712bc2a97, 7104216e10, a814d63c1b) folded two index.ts sites away
+    // 5 -> 4: bc7b00fec6 retired legacy project operations, and with them the one-shot proposeProject run on the proposal route
+    "index.ts": 4,
     "project-card-executor.ts": 1,
     "harness/memory-adapter.ts": 1,
     "harness/instance-holds.ts": 1,
     "harness/ask-note-adapter.ts": 1,
+    // 5e7a6362cc: decorateOwnerTurnInstance forwards sendTurn inside the draft-only decorator (registry.ts:246)
+    "harness/power-owner-adapter.ts": 1,
   };
   it("every sendTurn, steer, prewarm and one-shot call site outside the drivers is on the reviewed list", () => {
     const sites: Record<string, number> = {};

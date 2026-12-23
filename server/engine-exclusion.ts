@@ -14,6 +14,7 @@ import { windowsCodeIntegrityBlock } from "./windows-code-integrity.ts";
 // file is loaded, because loading a module runs its code. A missing or broken addon is `null`: the executor then changes no engine
 // file at all and says the helper cannot load on this system (HelperError "helper-unloadable" in engine-plan-core.ts). That covers a
 // missing file, a require() the loader refuses (an older glibc), and an addon of another version; it is looked for once per process.
+import { atProcessExit } from "./process-exit.ts";
 import { createRequire } from "node:module";
 import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdtempSync, openSync, readSync, realpathSync, writeSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -53,6 +54,10 @@ export interface ExclusionAddon {
   lock(fd: number): boolean;
   /** Every process on this computer. A process that could not be inspected is listed with null where it could not be read. */
   processes(): NativeProcess[];
+  /** Windows only, additive (no ADDON_VERSION change, not in WINDOWS_NATIVE_FUNCTIONS): the system clock as the kernel reads it now, in
+   * seconds since 1601, the clock and unit of NativeProcess.start (exclusion.c systemClock). Absent in an older build and on other
+   * systems; the Windows parent proof then proves nothing (win-process-table.ts windowsSystemClockMs). */
+  systemClock?(): number;
   /** Renames `from` to `to` atomically and never over an existing name: 0 done, 1 `to` exists, 2 the file system cannot do that.
    * Any other failure throws with the errno name as `code`. */
   renameNoReplace(from: string, to: string): number;
@@ -103,6 +108,8 @@ export interface ExclusionAddon {
   jobClose?(job: NativeHandle): void;
   /** Opens the job by name, terminates it and waits up to waitMs for its members to be gone (worker thread). Rejects when it cannot. */
   jobStop?(name: string, waitMs: number): Promise<{ state: "absent" } | { state: "present"; activeProcesses: number }>;
+  /** Every pid in the job (a member whose parent exited included), null when unreadable. */
+  jobPids?(job: NativeHandle): number[] | null;
   /** The process's creation FILETIME in decimal (.NET StartTime.ToFileTimeUtc()), or null when it cannot be read. */
   processStart?(pid: number): string | null;
   terminateIfStart?(pid: number, start: string): string;
@@ -111,6 +118,9 @@ export interface ExclusionAddon {
   driveInfo?(path: string): { type: string; format: string } | null;
   /** The owner SID of the file or folder itself (a link is not followed), or null. */
   fileOwnerSid?(path: string): string | null;
+  /** Windows, additive (H236; no ADDON_VERSION change, not in WINDOWS_NATIVE_FUNCTIONS): sets the named pipe's DACL to protected, this
+   * process's user and SYSTEM only, reads it back and checks it; throws a "guard pipe ..." sentence otherwise (wipe-guard/server.ts). */
+  securePipe?(name: string): void;
   /** LookupAccountNameW's SID for an account name in any display language, or null. */
   accountSid?(name: string): string | null;
   /** This computer's own account-domain SID, or null. */
@@ -149,6 +159,9 @@ export interface NativeProcess {
   uid?: number | null;
   /** the name the system gives the process (macOS pbi_comm, Linux /proc/<pid>/comm, Windows the executable's file name); null: could not be read */
   comm?: string | null;
+  /** Windows: the kernel's creation order (ProcessSequenceNumber), one higher for each process created since boot, never reused and
+   * never moved by the system clock; null or absent: macOS, Linux, an older addon, or it could not be read (exclusion.c processes) */
+  seq?: number | null;
 }
 
 /** Who has a set of files open for writing (ExclusionAddon.writers). `openForWrite` (Linux): the kernel's own answer for every process,
@@ -208,7 +221,7 @@ export const WINDOWS_NATIVE_FUNCTIONS = ["authenticode", "jobCreate", "jobAssign
 /** Every export only the test-hooks build has (R8, R16). The loader refuses a build exporting ANY name that starts with the prefix, so a new
  * hook cannot ship by being left off this list; the list names each one so each is tested on its own. */
 export const ANCHOR_TEST_PREFIX = "anchorTest";
-export const ANCHOR_TEST_EXPORTS = ["anchorTestStall", "anchorTestStallOpen", "anchorTestRelease", "anchorTestFail", "anchorTestWhy", "anchorTestDropPrivileges", "anchorTestStallMs", "anchorTestStallExit", "anchorTestStats", "anchorTestCorruptName", "anchorTestDeadlineAtPost", "anchorTestHeapMark", "anchorTestHeapCheck", "anchorTestHeapLeaks", "anchorTestHeapCanary", "anchorTestSchedule", "anchorTestWaitSettled", "anchorTestGateReset"] as const;
+export const ANCHOR_TEST_EXPORTS = ["anchorTestStall", "anchorTestStallOpen", "anchorTestRelease", "anchorTestFail", "anchorTestWhy", "anchorTestDropPrivileges", "anchorTestStallMs", "anchorTestStallExit", "anchorTestStats", "anchorTestCorruptName", "anchorTestDeadlineAtPost", "anchorTestHeapMark", "anchorTestHeapCheck", "anchorTestHeapLeaks", "anchorTestHeapCanary", "anchorTestSchedule", "anchorTestWaitSettled", "anchorTestGateReset", "anchorTestHoldTail"] as const;
 
 /** Whether an addon may be used (test seam: tests hand it a plain object). */
 export function addonIsUsable(addon: Partial<ExclusionAddon>, override = false): addon is ExclusionAddon { return usable(addon, override); }
@@ -270,7 +283,7 @@ function trackOwnCopyDir(dir: string): void {
   ownCopyDirs.add(dir);
   if (!isMainThread || ownCopyExitHook) return;
   ownCopyExitHook = true;
-  process.once("exit", () => { for (const own of ownCopyDirs) removeOwnCopyDir(own); });
+  atProcessExit(() => { for (const own of ownCopyDirs) removeOwnCopyDir(own); });
 }
 let staleSwept = false;
 

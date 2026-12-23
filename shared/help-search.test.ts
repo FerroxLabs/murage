@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { HELP_INDEX } from "./help-index.ts";
@@ -166,6 +167,14 @@ describe("the shipped index", () => {
   it("is regenerated from the docs, never edited by hand", () => {
     const script = fileURLToPath(new URL("../scripts/build-help-index.mjs", import.meta.url));
     expect(() => execFileSync(process.execPath, [script, "--check"], { stdio: "pipe" })).not.toThrow();
+  });
+
+  it("ships every 1.0.26 changelog bullet intact in local Help", () => {
+    const changelog = readFileSync(new URL("../apps/docs/content/docs/changelog/v1-0-26.mdx", import.meta.url), "utf8");
+    const bullets = changelog.split("\n").filter((line) => line.startsWith("- "));
+    const local = HELP_INDEX.filter((entry) => entry.id.startsWith("changelog/v1-0-26#"))
+      .flatMap((entry) => entry.text.split("\n").filter((line) => line.startsWith("- ")));
+    expect(local).toEqual(bullets);
   });
 });
 

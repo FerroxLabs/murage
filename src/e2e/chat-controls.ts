@@ -75,6 +75,16 @@ export async function openBotProfile(page: Page, name?: string): Promise<void> {
   await page.getByRole("button", { name: name === undefined ? /^Open .+'s profile$/ : `Open ${possessive(name)} profile`, exact: name !== undefined }).first().click();
 }
 
+/** Bot settings shows one section at a time: buttons on a wide screen, a
+ *  "Section" select below 640px. */
+export const openSettingsSection = async (page: Page, label: string) => {
+  const dialog = page.getByRole("dialog", { name: "Bot settings" });
+  await expect(dialog.getByRole("navigation", { name: "Bot settings sections" })).toBeVisible();
+  const select = dialog.getByRole("combobox", { name: "Section", exact: true });
+  if (await select.isVisible()) await select.selectOption({ label });
+  else await dialog.getByRole("navigation", { name: "Bot settings sections" }).getByRole("button", { name: label, exact: true }).click();
+};
+
 /** The thread model picker's own trigger. On a wide screen it is the visible
  *  chip; on a phone it is not drawn (the Model entry of the "..." menu opens
  *  the same picker), so this is the hidden trigger that holds the picker's
@@ -95,11 +105,21 @@ export function composerPlusButton(page: Page): Locator {
   return page.getByRole("button", { name: "Message options", exact: true });
 }
 
+async function openComposerOptions(page: Page) {
+  const trigger = composerPlusButton(page);
+  const sheet = await trigger.getAttribute("aria-haspopup") === "dialog";
+  await trigger.click();
+  const options = sheet
+    ? page.getByRole("dialog", { name: "Add to your message", exact: true })
+    : page.getByRole("menu", { name: "Composer actions", exact: true });
+  return { options, sheet };
+}
+
 /** Press Finish together: the room composer's chip, or the phone + menu's entry. */
 export async function toggleFinishTogether(page: Page): Promise<void> {
   if (await phoneLayout(page)) {
-    await composerPlusButton(page).click();
-    await page.getByRole("menu", { name: "Composer actions", exact: true }).getByRole("menuitemcheckbox", { name: entryName("Finish together") }).click();
+    const { options, sheet } = await openComposerOptions(page);
+    await options.getByRole(sheet ? "button" : "menuitemcheckbox", { name: entryName("Finish together") }).click();
     return;
   }
   await page.getByRole("button", { name: "Finish together", exact: true }).click();
@@ -109,11 +129,11 @@ export async function toggleFinishTogether(page: Page): Promise<void> {
  *  state, or the tick on the phone + menu's entry (the menu is closed again). */
 export async function expectFinishTogether(page: Page, on: boolean): Promise<void> {
   if (await phoneLayout(page)) {
-    await composerPlusButton(page).click();
-    const menu = page.getByRole("menu", { name: "Composer actions", exact: true });
-    await expect(menu.getByRole("menuitemcheckbox", { name: entryName("Finish together") })).toHaveAttribute("aria-checked", String(on));
+    const { options, sheet } = await openComposerOptions(page);
+    const goal = options.getByRole(sheet ? "button" : "menuitemcheckbox", { name: entryName("Finish together") });
+    await expect(goal).toHaveAttribute(sheet ? "aria-pressed" : "aria-checked", String(on));
     await page.keyboard.press("Escape");
-    await expect(menu).toHaveCount(0);
+    await expect(options).toHaveCount(0);
     return;
   }
   await expect(page.getByRole("button", { name: "Finish together", exact: true })).toHaveAttribute("aria-pressed", String(on));
@@ -125,11 +145,12 @@ export async function expectFinishTogether(page: Page, on: boolean): Promise<voi
  *  "Auto"). The menu is closed again. */
 export async function expectApprovalLevel(page: Page, label: string, chip: string): Promise<void> {
   if (await phoneLayout(page)) {
-    await composerPlusButton(page).click();
-    const menu = page.getByRole("menu", { name: "Composer actions", exact: true });
-    await expect(menu.getByRole("menuitem", { name: entryName("Approval level") })).toHaveAccessibleDescription(chip);
+    const { options, sheet } = await openComposerOptions(page);
+    const level = options.getByRole(sheet ? "button" : "menuitem", { name: entryName("Approval level") });
+    if (sheet) await expect(level.getByText(chip, { exact: true })).toBeVisible();
+    else await expect(level).toHaveAccessibleDescription(chip);
     await page.keyboard.press("Escape");
-    await expect(menu).toHaveCount(0);
+    await expect(options).toHaveCount(0);
     return;
   }
   await expect(page.getByRole("button", { name: label, exact: true })).toBeVisible();

@@ -30,7 +30,7 @@ describe("native process entry (real capture)", () => {
     expect(sleeper.ppid).toBe(60408);
     expect(sleeper.exe).toMatch(/node\.exe$/);
     const rows = rowsFromNative([sleeper], new Map([[5296, 57_144 * 1024]]));
-    expect(rows).toEqual([{ pid: 5296, ppid: 60408, startMs: 1792551838808, start: "134370254388084370", rssBytes: 57_144 * 1024 }]);
+    expect(rows).toEqual([{ pid: 5296, ppid: 60408, startMs: 1792551838808, start: "134370254388084370", seq: null, rssBytes: 57_144 * 1024 }]);
   });
   it("keeps the parent link when the parent started first, and drops it when the pid was reused later", () => {
     const parent: NativeProcess = { ...sleeper, pid: 60408, ppid: 1, start: sleeper.start - 100 };

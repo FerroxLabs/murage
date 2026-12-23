@@ -104,7 +104,8 @@ describe("remember: replay, conflict and refusals (R2)", () => {
   it("refuses when memory is not active and when a line is only a key", async () => {
     const f = fixture();
     await expect(f.remember("lam-r2-key", ["sk", "test", "x".repeat(32)].join("-"))).rejects.toMatchObject({ status: 400 });
-    setMemoryMode("capture");
+    // MEMREMOVE-1024 R12 (SIMPLIFY.md): Remember now works in capture-only mode; Paused still refuses (P4)
+    setMemoryMode("paused");
     await expect(f.remember("lam-r2-mode", "Paused line")).rejects.toMatchObject({ status: 409 });
     expect(f.records()).toBe(0);
   });

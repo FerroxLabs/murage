@@ -66,7 +66,10 @@ async function turn(options: { environment?: Record<string, string>; login?: tru
   const driver = FuigoAgentDriver as unknown as ProviderDriver<AcpConfig>;
   const instance = await driver.create({ instanceId: "fuigo-pins", displayName: "Fuigo", enabled: true,
     config: driver.decodeConfig({ cli }),
-    environment: { HOME: home, USERPROFILE: home, FAKE_ACP_MODE: "happy", FAKE_ACP_DUMP: dump, FAKE_ACP_MCP_READY: "1", FAKE_ACP_MODELS: "fixture-model",
+    environment: { HOME: home, USERPROFILE: home, FAKE_ACP_MODE: "happy", FAKE_ACP_DUMP: dump, FAKE_ACP_MCP_READY: "1",
+      FAKE_ACP_MODELS: "fixture-model",
+      // a routed engine lists its one allowed model, murage_selected (provider-routing.ts:247), in availableModels as 1.0.51 does
+      ...(options.route ? { FAKE_ACP_SESSION_MODELS: "murage_selected" } : {}),
       FUIGO_API_KEY: FLUX, ...SHELL, ...options.environment } });
   const recorder = recordEvents(instance.adapter);
   try {

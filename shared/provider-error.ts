@@ -1,16 +1,19 @@
 import { classifyFluxRefusal } from "./flux-refusal.ts";
 import { FLUX_BILLING_PAGE } from "./flux-links.ts";
-/** The approved Cloud line for a Flux turn refused with a 402, 401 or 403. Word for word; the server and the chat card share it. */
+import { CLOUD_REFUSED_LINE } from "./flux-refusal-copy.ts";
+import { hasPlanLockedField } from "./flux-busyloop.ts";
+/** The approved Cloud line for a Flux turn whose credit is not ready (a 402, or a 401/403 naming cloud_home_unfunded); a bare
+ *  401/403 gets CLOUD_REFUSED_LINE instead (H95). Word for word; the server and the chat card share it. */
 export const FLUX_NOT_READY_COPY = "Your Flux credit is still getting ready. Try again in a minute; if it keeps happening, we've been told and are on it.";
 
 /** The held-service line a Cloud home shows when Flux refuses a turn because the service itself is on hold. Shared by the server and the chat card. */
 export const FLUX_SERVICE_HOLD_COPY = "This one is on our side, not something you did. Please try again soon.";
 
 /** The Cloud home's own plain lines for a Flux refusal (the server words them; the chat shows them as a copy-only card):
- *  the not-ready line, the held-service line and the used-up-month line (with or without its reset date and carry-on sentence). */
+ *  the not-ready line, the held-service line, the refused-without-a-reason line and the used-up-month line (with or without its reset date and carry-on sentence). */
 const CREDITS_USED_LINE = /^You've used this month's credits\. (?:They come back on [A-Z][a-z]+ \d{1,2}\.|They come back when your month resets\.)(?: To carry on now, switch to Claude Code or Codex and sign in to your own account\.)?$/;
 export function isCloudFluxLine(message: string): boolean {
-  return message === FLUX_NOT_READY_COPY || message === FLUX_SERVICE_HOLD_COPY || CREDITS_USED_LINE.test(message);
+  return message === FLUX_NOT_READY_COPY || message === FLUX_SERVICE_HOLD_COPY || message === CLOUD_REFUSED_LINE || CREDITS_USED_LINE.test(message);
 }
 
 /** A Cloud home, a customer's own Claude, ChatGPT or Grok sign-in refused a turn (401 or 403): one plain line naming the engine. No key advice. */
@@ -101,12 +104,15 @@ function fluxRouterSource(message: string): boolean {
 const SPEND_CAP = /account_monthly_budget_exhausted|monthly spend ceiling/i;
 
 /** Only actual structured HTTP status establishes the error category. */
-export function classifyProviderError(error: unknown, flux = false): ProviderErrorInfo | undefined {
+export function classifyProviderError(error: unknown, flux: boolean | "acp" = false): ProviderErrorInfo | undefined {
   if (!error || typeof error !== "object") return undefined;
   const data = (error as { data?: unknown }).data;
   if (!data || typeof data !== "object" || Array.isArray(data)) return undefined;
   const { http_status: status, message: detail } = data as { http_status?: unknown; message?: unknown };
   const message = typeof detail === "string" ? detail.slice(0, 4096) : "";
+  // H145: a 402 premium_locked is Flux refusing a model the plan does not include, not a payment: it has its own plain line
+  // (shared/flux-refusal-copy.ts NOT_ON_PLAN_LINE), never the payment card.
+  if (flux && status === 402 && hasPlanLockedField(data)) return undefined;
   const kind: ProviderErrorInfo["kind"] | undefined = status === 402 && SPEND_CAP.test(message) ? "spend-cap"
     : status === 402 && /credit balance is exhausted/i.test(message) ? "credits"
       : status === 402 ? "payment" : status === 401 ? "authentication" : status === 403 ? "permission"
@@ -114,7 +120,10 @@ export function classifyProviderError(error: unknown, flux = false): ProviderErr
   if (!kind || typeof status !== "number") return undefined;
   const envelope = data as { body?: unknown; code?: unknown; error?: unknown };
   const refusal = envelope.body ?? (envelope.code || envelope.error ? data : detail);
-  if (flux && classifyFluxRefusal(status, refusal) === "budget") {
+  // An ACP relay can carry a budget refusal separately from its forwarded body.
+  if (flux && (classifyFluxRefusal(status, refusal) === "budget"
+    || (flux === "acp" && status !== 402
+      && (classifyFluxRefusal(status, data) === "budget" || classifyFluxRefusal(status, detail) === "budget")))) {
     return { kind, httpStatus: status, provider: "flux-router", fluxBudget: true };
   }
   return { kind, httpStatus: status, ...(kind !== "payment" && fluxRouterSource(message) ? { provider: "flux-router" as const } : {}) };
