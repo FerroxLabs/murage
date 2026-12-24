@@ -34,7 +34,7 @@ let outside: string;
  * own report: the tool the engine named and the paths its structured input
  * carried. */
 const asks = (paths: string[] | undefined, tool = "Edit", scope?: Partial<{ dataDir: string; botId: string; threadId: string }>) =>
-  isOwnWorkspaceBookkeeping({ dataDir, botId: BOT, threadId: THREAD, ...scope, tool, paths });
+  isOwnWorkspaceBookkeeping({ ownerTurn: true, dataDir, botId: BOT, threadId: THREAD, ...scope, tool, paths });
 
 beforeAll(() => {
   fixture = mkdtempSync(join(tmpdir(), "murage-d57-"));
@@ -248,7 +248,7 @@ describe("a managed folder that is itself a link", () => {
     // Without the check this reads as "inside the bot's own folder": both
     // sides resolve through the same link.
     expect(realpathSync(join(linked, "workspaces", BOT))).toBe(realpathSync(outside));
-    expect(isOwnWorkspaceBookkeeping({ dataDir: linked, botId: BOT, threadId: THREAD, tool: "Edit", paths: [path] })).toBe(false);
+    expect(isOwnWorkspaceBookkeeping({ ownerTurn: true, dataDir: linked, botId: BOT, threadId: THREAD, tool: "Edit", paths: [path] })).toBe(false);
   });
 });
 
@@ -259,12 +259,42 @@ describe("C7 (S5-DATADIR-PATHS r4.1): a linked workspaces root", () => {
     writeFileSync(join(target, BOT, "threads", THREAD, "notes.md"), "x");
     symlinkSync(target, join(data, "workspaces"));
     const path = join(data, "workspaces", BOT, "threads", THREAD, "notes.md");
-    expect(isOwnWorkspaceBookkeeping({ dataDir: data, botId: BOT, threadId: THREAD, tool: "Edit", paths: [path] })).toBe(true);
+    expect(isOwnWorkspaceBookkeeping({ ownerTurn: true, dataDir: data, botId: BOT, threadId: THREAD, tool: "Edit", paths: [path] })).toBe(true);
   });
   it("linked to the filesystem root is refused by the DR2 list: never the whole disk", () => {
     const data = join(fixture, "c7-root-data"); mkdirSync(data, { recursive: true });
     symlinkSync("/", join(data, "workspaces"));
-    expect(isOwnWorkspaceBookkeeping({ dataDir: data, botId: "tmp", threadId: THREAD, tool: "Edit", paths: [join(data, "workspaces", "tmp", "x.md")] })).toBe(false);
+    expect(isOwnWorkspaceBookkeeping({ ownerTurn: true, dataDir: data, botId: "tmp", threadId: THREAD, tool: "Edit", paths: [join(data, "workspaces", "tmp", "x.md")] })).toBe(false);
+  });
+});
+
+describe("q1026-ownfolder: a turn the owner is not behind", () => {
+  const guest = (paths: string[], tool = "Read", scope: Partial<{ dataDir: string; threadId: string; ownerTurn: boolean }> = {}) =>
+    isOwnWorkspaceBookkeeping({ dataDir, botId: BOT, threadId: THREAD, ownerTurn: false, tool, paths, ...scope });
+
+  it("covers this conversation's own folder, reads and writes", () => {
+    for (const tool of ["Read", "Write", "Edit"]) expect(guest([join(threadDir, "notes.md")], tool), tool).toBe(true);
+    expect(guest([join(threadDir, "sub", "new.md")], "Write")).toBe(true);
+  });
+
+  it("never the owner's notes, topic files, the bot's folder or another conversation, alone or beside an own path", () => {
+    for (const path of [join(botDir, "MEMORY.md"), join(botDir, "memory", "prices.md"), join(botDir, "plan.txt"), join(botDir, "threads", "thread-2", "plan.txt"),
+      join(botDir, "threads", `${THREAD}-evil`, "plan.txt"), join(botDir, "project-threads", "thread-2", "plan.txt")]) {
+      expect(guest([path]), path).toBe(false);
+      expect(guest([join(threadDir, "notes.md"), path]), path).toBe(false);
+      expect(guest([path], "Read", { ownerTurn: true }), path).toBe(true);
+    }
+  });
+
+  it("anything but a plain true is not the owner", () => {
+    for (const ownerTurn of [undefined, null, "true", 1] as never[]) expect(guest([join(botDir, "MEMORY.md")], "Read", { ownerTurn })).toBe(false);
+  });
+
+  it("a conversation folder that is a link to another conversation opens neither", () => {
+    mkdirSync(join(botDir, "threads", "thread-owner"), { recursive: true });
+    writeFileSync(join(botDir, "threads", "thread-owner", "plan.txt"), "the owner's");
+    symlinkSync(join(botDir, "threads", "thread-owner"), join(botDir, "threads", "thread-linked"));
+    for (const name of ["thread-linked", "thread-owner"]) expect(guest([join(botDir, "threads", name, "plan.txt")], "Read", { threadId: "thread-linked" }), name).toBe(false);
   });
 });
 
@@ -272,7 +302,7 @@ describe("segments compare exactly, never folded", () => {
   // Nothing under `ghost` exists, so nothing is canonicalized away and this
   // is the segment comparison on its own — the same assertion on a real macOS
   // folder would be answered by the case-insensitive filesystem instead.
-  const ghostScope = (dir: string) => ({ dataDir: dir, botId: "abc", threadId: "t1", tool: "Edit" as const });
+  const ghostScope = (dir: string) => ({ dataDir: dir, botId: "abc", threadId: "t1", tool: "Edit" as const, ownerTurn: true });
 
   it("matches the exact spelling and nothing else", () => {
     const ghost = join(fixture, "ghost-data");

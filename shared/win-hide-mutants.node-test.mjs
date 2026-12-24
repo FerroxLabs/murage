@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdtempSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { spawnNodeFreshRealm } from '../server/testing/win-hide-fresh-realm.mjs';
 import { removeTempDir } from '../server/testing/cleanup.ts';
 const source=readFileSync(new URL('./win-hide-child-process.cjs',import.meta.url),'utf8');
 const mutants=[
@@ -22,9 +22,19 @@ for(const [name,from,to,suite] of mutants)test(`mutant RED: ${name}`,async()=>{
   if(name==='drop native env normalization') mutated=mutated.replace('          normalizeChildEnv(options);','          /* child env repair removed */');
   const file=join(root,'win-hide-child-process.cjs');writeFileSync(file,mutated);
   const env={...process.env,WINHIDE_INSTALLER_URL:pathToFileURL(file).href};delete env.NODE_TEST_CONTEXT;
-  const result=spawnSync(process.execPath,['--test',new URL(suite,import.meta.url).pathname],{env,encoding:'utf8',timeout:45000});
+  // a fresh realm: the shipped preload, already installed, would keep the mutant from ever running
+  const result=spawnNodeFreshRealm(['--test',fileURLToPath(new URL(suite,import.meta.url))],{env,timeout:45000});
   assert.equal(result.error,undefined);assert.notEqual(result.status,0,`${name} survived\n${result.stdout}`);
   assert.match(result.stdout+result.stderr,/AssertionError/,'fails an assertion, not a loader error');
+ }finally{await removeTempDir(root);}
+});
+for(const suite of new Set(mutants.map(([,,,file])=>file)))test(`control GREEN: an unmutated copy passes ${suite}`,async()=>{
+ const root=realpathSync(mkdtempSync(join(tmpdir(),'murage-hide-control-')));  // macOS: /var is a link, and the guard names its real path
+ try {
+  const file=join(root,'win-hide-child-process.cjs');writeFileSync(file,source);
+  const env={...process.env,WINHIDE_INSTALLER_URL:pathToFileURL(file).href};delete env.NODE_TEST_CONTEXT;
+  const result=spawnNodeFreshRealm(['--test',fileURLToPath(new URL(suite,import.meta.url))],{env,timeout:45000});
+  assert.equal(result.status,0,result.stdout+result.stderr);
  }finally{await removeTempDir(root);}
 });
 test('mutant RED: env literal without inheritance helper',async()=>{

@@ -24,6 +24,14 @@ test('OS shell opens https, http, mailto and refuses javascript: and file:',asyn
   const {shell,calls}=fixture();await assert.rejects(shell.openExternal(url),/Only http, https and mailto/);assert.deepEqual(calls,[]);
  }
 });
+test('Open System Settings lands on the exact Privacy pane; an unknown pane opens System Settings itself',async()=>{
+ for(const [pane,anchor] of [['accessibility','Privacy_Accessibility'],['screen','Privacy_ScreenCapture'],['mic','Privacy_Microphone'],['speech','Privacy_SpeechRecognition']]) {
+  const {shell,calls}=fixture();await shell.openPrivacySettings?.(pane);assert.deepEqual(calls,[`x-apple.systempreferences:com.apple.preference.security?${anchor}`]);
+ }
+ for(const pane of [undefined,'toString','x-apple.systempreferences:evil']) {
+  const {shell,calls}=fixture();await shell.openPrivacySettings?.(pane);assert.deepEqual(calls,['/System/Applications/System Settings.app']);
+ }
+});
 test('only the OS shell wrapper owns shell launch routes in every shipped source',()=>{
  const result = checkSourceShell(fileURLToPath(new URL('../', import.meta.url)));
  assert.ok(result.files.includes('electron/vendor/electron-updater.cjs'));

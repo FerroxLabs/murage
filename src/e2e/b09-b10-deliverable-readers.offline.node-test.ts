@@ -197,6 +197,28 @@ test("readers fail closed: an unsupported host or a missing tool throws before r
   });
 });
 
+test("a reader whose group keeps only an exited member that nothing has reaped yet counts as gone (macOS CI :191, slow launchd reaping)", async () => {
+  await withRoot(async (root) => {
+    // The leader starts a perl parent in its own group of the same session; the parent's child joins the
+    // reader's group, records "parent child" and exits. The parent never reaps it, so the reader's group
+    // holds one zombie for as long as the parent lives, as a slow reaper leaves the hung stand-in's sleep.
+    const ids = join(root, "zombie-ids");
+    const perl = `$SIG{CHLD}="DEFAULT"; my $g=getpgrp(); setpgrp(0,0) or die; my $c=fork(); die unless defined $c; if(!$c){ setpgrp(0,$g) or exit 9; open(my $f,">",$ARGV[0]) or exit 8; print $f getppid()," $$\\n"; close $f; exit 0 } sleep 30`;
+    const leaving = standIn(root, "leaving", `/usr/bin/perl -e '${perl}' "$1" </dev/null >/dev/null 2>&1 &\nwhile [ ! -s "$1" ]; do /bin/sleep 0.05; done\nexit 0`);
+    let parent: number | undefined;
+    try {
+      const run = await runReader(leaving, [ids], { deadlineMs: 5_000, maxOutputBytes: 1024, tmpDir: root });
+      const [holder, member] = readFileSync(ids, "utf8").trim().split(" ").map(Number);
+      parent = holder;
+      const stat = execFileSync("/bin/ps", ["-o", "pgid=,stat=", "-p", String(member)], { encoding: "utf8" }).trim().split(/\s+/);
+      assert.deepEqual({ group: Number(stat[0]), zombie: stat[1]?.startsWith("Z") }, { group: run.pid, zombie: true }, "the fixture left one unreaped member in the reader's group");
+      assert.deepEqual({ exitCode: run.exitCode, timedOut: run.timedOut, groupGone: run.groupGone }, { exitCode: 0, timedOut: false, groupGone: true });
+    } finally {
+      if (parent !== undefined) try { process.kill(parent, "SIGKILL"); } catch { /* already gone */ }
+    }
+  });
+});
+
 test("the preview table and BMP readers used by the adapters parse what they are given, and nothing else", () => {
   assert.deepEqual(htmlTableRows(`<table><tr><td class="s0">a &amp; b</td><td><p>50</p></td></tr><tr><td> </td><td>x&#39;y</td></tr></table>`), [["a & b", "50"], [" ", "x'y"]]);
   assert.deepEqual(htmlTableRows("<p>no table</p>"), []);

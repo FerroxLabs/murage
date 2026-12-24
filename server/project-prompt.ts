@@ -324,8 +324,15 @@ export interface ReviewedFile {
 const fileBody = (text: string) => inertBody(text, FILE_TAG);
 
 /** Every room turn (plan 3.2 "Teaching the tools"), when the bot holds the
- * agents tools and the room does not follow @mentions. */
-export const ROOM_TOOLS_LINE = `To get a teammate's input, use ${murageTool("ask_bot")}. To hand over work, use ${murageTool("delegate_bot")}. An @name in your reply is only a reference: it does not bring that teammate in.`;
+ * agents tools and the room does not follow @mentions. It offers the tools
+ * only for `askable`, the members this bot's ask can reach (SC06): a member of
+ * another team is never offered and then refused. */
+export function roomToolsLine(askable: readonly string[]): string {
+  const reference = "An @name in your reply is only a reference: it does not bring that teammate in.";
+  if (!askable.length) return reference;
+  const names = askable.map(name => `@${name}`).join(", ");
+  return `To get input from ${names}, use ${murageTool("ask_bot")}. To hand work over to one of them, use ${murageTool("delegate_bot")}. ${reference}`;
+}
 
 /** The lead's wake when the owner starts a goal or asks for a new plan
  * (SPEC-P 5.3 Start and Change). The goal's title and the owner's note are

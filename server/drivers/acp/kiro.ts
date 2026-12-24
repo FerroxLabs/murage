@@ -17,6 +17,7 @@ import { engineReach } from "../../flux-engine-reach.ts";
 import { createAcpDriver, type AcpConfig, type AcpSupport } from "./core.ts";
 import { discoverAcpModels, type AcpDiscoveryOptions } from "./custom-model-catalog.ts";
 import { NotModelRequest } from "../../../shared/engine-transport.ts";
+import { openSqlite } from "../../sqlite-open.ts";
 
 /** Leaves the session on the model the person picked in Kiro itself. */
 const AGENT_DEFAULT = { id: "agent-default", label: "Kiro default" };
@@ -48,13 +49,12 @@ export function kiroDataDir(env: Record<string, string | undefined>, platform: N
 
 /** Signed in by KIRO_API_KEY, or by a token `kiro-cli login` stored in the `auth_kv` table (`kirocli:social:token`,
  * `kirocli:odic:token`, or the older `codewhisperer:odic:token`). The store is only read, never written, and a runtime
- * without `node:sqlite` simply reports not signed in. */
+ * without SQLite simply reports not signed in. */
 export async function kiroSignedIn(env: Record<string, string | undefined>, platform: NodeJS.Platform = process.platform): Promise<boolean> {
   if (env[API_KEY_ENV]?.trim()) return true;
   let db: { prepare(sql: string): { get(): unknown }; close(): void } | undefined;
   try {
-    const { DatabaseSync } = await import("node:sqlite");
-    db = new DatabaseSync(join(kiroDataDir(env, platform), "data.sqlite3"), { readOnly: true });
+    db = openSqlite(join(kiroDataDir(env, platform), "data.sqlite3"), { readOnly: true });
     return db.prepare("SELECT 1 FROM auth_kv WHERE key IN ('kirocli:social:token', 'kirocli:odic:token', 'codewhisperer:odic:token') AND length(value) > 0 LIMIT 1").get() !== undefined;
   } catch {
     return false;

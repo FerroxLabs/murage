@@ -118,16 +118,28 @@ describe("server wiring", () => {
     const start = source.indexOf("void startAdmittedTurn(async () => {", admit);
     expect(start).toBeGreaterThan(admit);
     expect(source.slice(admit, start)).not.toMatch(/\n(?:async )?function \w+/);
-    expect(source).toMatch(/\}, \(error, phase\) => \{ allowance\.close\(\); giveBackAdmittedTurn\(run, bot\.id, threadId, admitted, phase, error, opts\?\.onDispatchError\); \}\);/);
+    // 1.0.25 S5 B2c: the callback still closes the allowance and gives the turn back. The owed one-time re-run is gone: 8281054382
+    // (q1025-cut1, MAIN-RULING n4:17674 (4)) deleted lock-wait.ts and every caller's owed retry, so no relaunch is passed.
+    expect(source).toMatch(/\}, \(error, phase\) => \{\s*allowance\.close\(\);[\s\S]{0,4000}?giveBackAdmittedTurn\(run, bot\.id, threadId, admitted, phase, error, opts\?\.onDispatchError\);\s*\}\);/);
     // the unconfirmed-stop branch marks the thread kept before anything in it can throw, and each report is remembered
     expect(source).toMatch(/if\(acceptedTurnCleanupFailed\) \{\s*admitted\.keepThread = true;/);
     // REDSP2-DESIGN section 3.4 adds a fourth report: superseded after a rebuild's answer. Every callback has its own once-only mark.
     const guarded = source.slice(admit, source.indexOf("giveBackAdmittedTurn(run, bot.id, threadId, admitted, phase, error, opts?.onDispatchError)", admit));
     expect(guarded.match(/opts\?\.onDispatchError\?\.\(/g)?.length).toBe(4);
     expect(guarded.match(/admitted\.dispatchErrorCalled = true;\s*opts\?\.onDispatchError\?\.\(/g)?.length).toBe(4);
-    expect(guarded.match(/opts\?\.onDispatchError\?\.\([^;]*\);\s*admitted\.reported = true;/g)?.length).toBe(4);
+    // three reports mark themselves right after the call; the dispatch-failure report (f6e18476c9) marks after its rebuild release
+    // and idle lines, still before anything drains
+    expect(guarded.match(/opts\?\.onDispatchError\?\.\([^;]*\);\s*admitted\.reported = true;/g)?.length).toBe(3);
+    expect(guarded).toMatch(/opts\?\.onDispatchError\?\.\(message, [^;]*\);\n\s*\}\n\s*if \(rebuildFailed\) admitted\.rejectionOwner\.release\(\);[^\n]*\n\s*if \(!rebuildFailed \|\| !directRuns\.get\(threadId\)\) store\.setTaskActivity\(bot\.id,threadId, "idle"\);\n\s*retryDelegationsWaitingOn\(bot\.id\);\n\s*admitted\.reported = true;\n/);
   });
 
+  // 4628abcf45: Signal-origin runs wait while Signal custody replays. SR17 (ledger :21107) narrowed that fence from every routine to
+  // Signal-origin runs only: dispatch opens with the module, and the held replay holds only runs it can cancel. Its own test, so an
+  // earlier pin of the scheduler test cannot hide it.
+  it("a held Signal replay holds Signal-origin routine runs only", () => {
+    expect(source).toContain("dispatchOpen: () => routineDispatchOpen,");
+    expect(source).toContain('runHeld: run => signalAuthorityReplayHeld && run.channelOrigin?.platform === "signal",');
+  });
   it("creates the routine-run map before the scheduler exists, and starts the scheduler after the last module state", () => {
     const decl = source.indexOf("const routineRunByTurn = new Map");
     expect(decl).toBeGreaterThan(0);
@@ -136,9 +148,8 @@ describe("server wiring", () => {
     expect(start).toBeGreaterThan(0);
     // routine work dispatches only after the module's last step opens it, right before the scheduler starts
     expect(source.indexOf("let routineDispatchOpen = false;")).toBeLessThan(source.indexOf("routines = new RoutineManager("));
-    expect(source).toMatch(/routineDispatchOpen = true;\nif \(!homeExecutionGate \|\| homeExecutionGate\.open\(\)\) routines\.start\(\);/);
-    // 4628abcf45: dispatch also waits while Signal custody replays.
-    expect(source).toContain("dispatchOpen: () => routineDispatchOpen && !signalAuthorityReplayHeld,");
+    // 574446f46a (read-only start on a nearly full disk): a read-only start records the skip instead of starting the scheduler
+    expect(source).toMatch(/routineDispatchOpen = true;\nif \(isReadOnly\(\)\) skippedAtStart\.push\("routines\.start"\);\nelse if \(!homeExecutionGate \|\| homeExecutionGate\.open\(\)\) routines\.start\(\);/);
     // no module-level const, let or var is declared after the scheduler starts
     expect(source.slice(start).split("\n").filter((line) => /^(export\s+)?(const|let|var)\s/.test(line))).toEqual([]);
     // and nothing awaits at module level after it: a due run could otherwise dispatch before the module finished

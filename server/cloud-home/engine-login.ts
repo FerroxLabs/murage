@@ -62,8 +62,9 @@ export interface EngineLoginOptions {
   /** Test seam: the launcher process. */
   spawnLauncher?: (engine: EngineLoginEngine, action: EngineLoginAction, extra: EngineLoginExtra) => ChildProcess;
   killGraceMs?: number;
-  /** Called after a session ended, with the engine, action and bot it was for (identifiers only). */
-  onEnded?: (engine: EngineLoginEngine, action: EngineLoginAction, extra: EngineLoginExtra) => void;
+  /** Called after a session ended, with the engine, action and bot it was for (identifiers only). `completed` (appfix11 R3) is true only
+   * when THIS relay's commit gate said `commit` for this bot's login and the launcher then exited 0 (Antigravity: its confirmed Done). */
+  onEnded?: (engine: EngineLoginEngine, action: EngineLoginAction, extra: EngineLoginExtra & { completed: boolean }) => void;
 }
 
 /** `sudo -n -C 4 -- murage-turn-launch` with the request on FD 3, like every turn. `enroll-key` and `logout`
@@ -139,7 +140,7 @@ export function createEngineLoginRelay(options: EngineLoginOptions = {}) {
           catch { release(); ws.close(1011, "launch-error"); return; }
           log(`engine-login start engine=${engine} action=${action} device=${device}`);
           const who: EngineLoginWho = { deviceId: device, ...(identity.accessHash ? { accessHash: identity.accessHash } : {}), desktop, engine, action: action as EngineLoginAction, ...(bot ? { bot } : {}) };
-          relay(ws, child, engine, action, device, browser, () => { release(); try { options.onEnded?.(engine, action as EngineLoginAction, bot ? { bot } : {}); } catch { /* a notice never ends the relay */ } }, action !== "enroll-key",
+          relay(ws, child, engine, action, device, browser, completed => { release(); try { options.onEnded?.(engine, action as EngineLoginAction, { ...(bot ? { bot } : {}), completed }); } catch { /* a notice never ends the relay */ } }, action !== "enroll-key",
             { who, holdsSlot: () => active.get(engine) === slot });
         };
         if (action !== "enroll-key") { begin(); return; }
@@ -171,7 +172,7 @@ export function createEngineLoginRelay(options: EngineLoginOptions = {}) {
   };
   return handler;
 
-  function relay(ws: WebSocket, child: ChildProcess, engine: EngineLoginEngine, action: string, device: string, browser: boolean, release: () => void, takesInput = true,
+  function relay(ws: WebSocket, child: ChildProcess, engine: EngineLoginEngine, action: string, device: string, browser: boolean, release: (completed: boolean) => void, takesInput = true,
     gate?: { who: EngineLoginWho; holdsSlot: () => boolean }): void {
     let ended = false, codeSent = false, bytesIn = 0, bytesOut = 0, reason = "exited", idle: NodeJS.Timeout, total: NodeJS.Timeout, kill: NodeJS.Timeout | undefined;
     // The commit gate (design 13 r2): FD 4 carries only the fixed words `ready` (launcher to relay) and `commit` (relay to launcher).
@@ -209,11 +210,13 @@ export function createEngineLoginRelay(options: EngineLoginOptions = {}) {
     const signal = (sig: NodeJS.Signals) => {
       try { if (child.pid) process.kill(-child.pid, sig); } catch { try { child.kill(sig); } catch { /* already gone */ } }
     };
-    const finish = (code: number | null) => {
+    const finish = (code: number | null, confirmed = !agyLogin) => {
       if (ended) return;
       ended = true;
       clearTimeout(idle); clearTimeout(total); if (kill) clearTimeout(kill);
-      release(); openRelays.delete(entry);
+      const completed = decision === "committed" && code === 0 && confirmed;
+      if (ws.readyState === ws.OPEN) ws.close(1000, gatedLogin && !completed ? "ended" : "done");
+      release(completed); openRelays.delete(entry);
       log(`engine-login end engine=${engine} action=${action} device=${device} reason=${reason} exit=${code ?? "none"} in=${bytesIn} out=${bytesOut} commit=${decision === "pending" ? "none" : decision}`);
     };
     const stop = (why: string, closeCode = 1000) => {
@@ -225,6 +228,7 @@ export function createEngineLoginRelay(options: EngineLoginOptions = {}) {
         kill = setTimeout(() => signal("SIGKILL"), grace); kill.unref?.();
       }
     };
+    const gatedLogin = action === "login" && BOT_LOGIN_ENGINES.includes(engine);
     const agyLogin = engine === "antigravityAgent" && action === "login";
     const epochBefore: Promise<number | undefined> = agyLogin && gate && options.signInEpoch ? options.signInEpoch(gate.who).catch(() => undefined) : Promise.resolve(undefined);
     // Output after the code is dropped until the relay's own closing line, so a pty echo of the code never reaches the owner's history.
@@ -266,23 +270,24 @@ export function createEngineLoginRelay(options: EngineLoginOptions = {}) {
     child.on("error", () => { reason = "launch-error"; stop("launch-error", 1011); finish(null); });
     child.on("close", code => {
       childGone = true;
-      if (!(agyLogin && codeSent && gate)) { if (ws.readyState === ws.OPEN) ws.close(1000, "done"); finish(code); return; }
+      if (!(agyLogin && codeSent && gate)) { finish(code); return; }
       // The outcome is said only after a fresh status read: committed and now signed in is Done; committed and unreadable is unknown;
       // anything else changed nothing.
       void (async () => {
-        let line: string = cloudHomeCopy.antigravityDidNotFinish;
+        let line: string = cloudHomeCopy.antigravityDidNotFinish, confirmed = false;
         if (decision === "committed") {
           try {
             // Signed in AND on an epoch newer than the one the login started from: the NEW account, not the previous one still current.
             const signed = (await options.confirmSignedIn?.(gate.who)) === true;
             const before = await epochBefore, after = signed && before !== undefined ? await options.signInEpoch?.(gate.who) : undefined;
-            line = signed && before !== undefined && after !== undefined && after > before ? cloudHomeCopy.antigravitySignedInFor.replace("{bot}", gate.who.bot ?? "") : cloudHomeCopy.signInNotConfirmed;
+            confirmed = signed && before !== undefined && after !== undefined && after > before;
+            line = confirmed ? cloudHomeCopy.antigravitySignedInFor.replace("{bot}", gate.who.bot ?? "") : cloudHomeCopy.signInNotConfirmed;
           }
           catch { line = cloudHomeCopy.signInNotConfirmed; }
         } else if (decision === "pending") line = cloudHomeCopy.signInNotConfirmed;
         quiet = false;
-        if (ws.readyState === ws.OPEN) { try { ws.send(Buffer.from(`\r\n${line}\r\n`)); } catch { /* gone */ } ws.close(1000, "done"); }
-        finish(code);
+        if (ws.readyState === ws.OPEN) { try { ws.send(Buffer.from(`\r\n${line}\r\n`)); } catch { /* gone */ } }
+        finish(code, confirmed);
       })();
     });
   }

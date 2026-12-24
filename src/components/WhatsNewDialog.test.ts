@@ -22,6 +22,7 @@ class FakeElement {
 Object.assign(globalThis, { HTMLElement: FakeElement });
 const { WhatsNewCard, WhatsNewDialog, whatsNewCardCount, whatsNewContent, WHATS_NEW_ART, WHATS_NEW_PAGES, WHATS_NEW_TILES, WHATS_NEW_MORE, WHATS_NEW_TILES_102, WHATS_NEW_MORE_102, WHATS_NEW_TILES_106, WHATS_NEW_MORE_106, WHATS_NEW_MORE_1014, WHATS_NEW_TILES_1015, WHATS_NEW_MORE_1015, WHATS_NEW_MORE_1016, WHATS_NEW_MORE_1017, WHATS_NEW_MORE_1018, whatsNewArrowStep } = await import("./WhatsNewDialog");
 const { runWhatsNewAction, openOutside, CHROME_STORE_OPEN_FAILED } = await import("./WhatsNewHost");
+const { whatsNewPage, whatsNewTarget } = await import("@/lib/whats-new");
 
 const source = readFileSync(new URL("./WhatsNewDialog.tsx", import.meta.url), "utf8");
 const render = (index: number) => renderToStaticMarkup(createElement(WhatsNewCard, {
@@ -535,6 +536,79 @@ describe("one page per release, from 1.0.14 on", () => {
         for (const [tag] of renderAt(version, index).matchAll(/<(button|a)\b[^>]*>/g)) expect(tag.includes("data-whats-new-tile") || /min-h-11|size-11/.test(tag), tag).toBe(true);
       }
     }
+  });
+
+  // MAIN ruling (F6): no in-app What's new page shipped since 1.0.19; 1.0.26's one page covers 1.0.20 to 1.0.26.
+  // The same path WhatsNewHost takes: whatsNewTarget() picks the version, WhatsNewCard draws it.
+  it("shows 1.0.26 its own page, covering every release since 1.0.19, from the menu and after the update", () => {
+    const target = whatsNewTarget("1.0.26");
+    if (target.kind !== "page") throw new Error("1.0.26 opens the release notes, not a page");
+    const draw = (index: number) => renderToStaticMarkup(createElement(WhatsNewCard, { index, version: target.version, releaseNotesUrl: target.releaseNotesUrl, onNext: () => {}, onClose: () => {}, onAction: () => {} }));
+    const hero = text(draw(0));
+    expect(hero).toContain("NEW IN MURAGE 1.0.26");
+    // q1026-wnlayout (MAIN-RULING r168 F1): the hero is one big thing; the catch-up title heads the tiles card.
+    expect(text(draw(1))).toContain("Highlights since 1.0.19");
+  });
+
+  // Each check on its own (soft), so every one is seen to fail where 1.0.26 has no page.
+  // q1026-wnlayout (MAIN-RULING r168 F1): hero, six tiles, then the list card, whose full list is folded under a few lines.
+  it("gives 1.0.26 a hero, tiles and a list naming every release from 1.0.20 to 1.0.25, linked to 1.0.26's notes", () => {
+    const draw = (index: number) => renderToStaticMarkup(createElement(WhatsNewCard, { index, version: "1.0.26", releaseNotesUrl: whatsNewPage("1.0.26")?.releaseNotesUrl ?? "", onNext: () => {}, onClose: () => {}, onAction: () => {} }));
+    expect.soft(whatsNewCardCount("1.0.26")).toBe(3);
+    const list = text(draw(2));
+    for (const release of ["1.0.20", "1.0.21", "1.0.22", "1.0.23", "1.0.24", "1.0.25"]) expect.soft(list.split(`${release}: `).length - 1, release).toBeGreaterThanOrEqual(2);
+    expect.soft(draw(2)).toContain('href="https://github.com/FerroxLabs/murage-releases/releases/tag/v1.0.26"');
+    const page = whatsNewContent("1.0.26");
+    if (!page) return;
+    const copy = [page.hero.title, page.hero.body, page.hero.alt, page.hero.button, ...page.more, page.tilesTitle ?? "", ...page.tiles.flatMap((tile) => [tile.title, tile.body, tile.alt]),
+      page.moreTitle ?? "", page.moreSummary ?? "", page.moreAllLabel ?? "", ...(page.moreShort ?? [])].join("\n");
+    expect(copy).not.toMatch(/[\u2014\u2013]|--/);
+    expect(copy).not.toMatch(/\bsaf(e|ely|ety)\b/i);
+    expect(copy).not.toMatch(/composio|price|pricing|cost|cheap|free\b|\$\d|rates?\b/i);
+    expect(copy).not.toMatch(/\d+x\b|\bmilliseconds?\b|\bfaster than\b|\binstant/i);
+    expect(copy).not.toMatch(/\b(broke|broken|used to|no longer|fixed|bug)\b/i);
+    expect(page.hero.title).not.toMatch(/No limits/i);
+  });
+
+  // q1026-wnlayout (MAIN-RULING r168 F1): the catch-up title now heads the six tiles, after the one big thing.
+  it("introduces the catch-up as highlights", () => {
+    const highlights = text(renderAt("1.0.26", 1));
+    expect(highlights).toContain("Highlights since 1.0.19");
+    expect(text(renderAt("1.0.26", 0)) + highlights).not.toMatch(/everything (?:new )?since 1\.0\.19/i);
+  });
+
+  // MAIN-RULING r247 (1): with tools mounted, as a default bot has them, Codex starts a new process each turn (codex.ts "mounted-single-use")
+  // and Fuigo's engine closes, so the tile names Claude on Mac and Linux only, as release-notes/1.0.26.md does.
+  it("names only Claude on Mac and Linux in the tile about the next reply", () => {
+    const tile = whatsNewContent("1.0.26")!.tiles.find((entry) => entry.title === "The next reply starts sooner")!;
+    expect({ named: /On Mac and Linux, an active Claude chat/.test(tile.body), others: /Fuigo|Codex|Windows|supported platforms/.test(tile.body) }).toEqual({ named: true, others: false });
+  });
+
+  it.each([
+    ["P236", "1.0.26", "Turn off Ask before every change", "Use Auto within work folders"],
+    ["P238", "1.0.26", "Browses with section, where one click changes how a bot browses", "lets you watch each bot browse"], // r228 (2): watching and choosing shipped in 1.0.25
+    ["P242", "1.0.26", "startup screen gives you a next step", "startup screen shows a code"],
+    ["P245", "1.0.26", "a bot can ask another bot it has access to.", "If a handoff can't go ahead, Murage tells you why"],
+    ["P247", "1.0.26", "Claude bots can edit files in a project's trusted folders", "Claude bots follow a project's Auto"],
+    ["P250", "1.0.26", "Turn on phone access to connect to this computer from your phone", "or a shared folder needs it"],
+    ["P252", "1.0.26", "saves schedules in your chosen time zone and shows them in your computer's time zone", "shows and saves times in the time zone you chose"],
+    ["P257", "1.0.26", "after Murage recognizes the reconnected data drive", "plug your data drive back in and open Murage once"],
+    ["P262", "1.0.26", "Send again and Run again appear when you can retry", "Send again and Run again stay available"],
+    ["P264", "1.0.26", "After sending, Activity shows that the address was outside your trusted list", "marked for you to review"],
+    ["P272", "1.0.24", "When memory is on, a bot can bring relevant details from earlier chats", "Tell a bot something once and it remembers"],
+    ["P273", "1.0.24", "Correct a saved fact in Memory", "Correct a fact and the bot remembers"],
+    ["P274", "1.0.24", "bots you create start on Automatic if you leave the level at its default", "On a new install, bots start on Automatic"],
+    ["P276", "1.0.23", "can reuse a running engine for recently active bots on supported platforms", "stay warm for the bots you use"],
+    ["P277", "1.0.23", "An MCP connection can be saved disabled and checked before it is turned on", "checks the connection before it saves"],
+    ["P280", "1.0.22", "People in a shared chat can see a notice when Murage withholds private text or a whole reply", "Every reply reaches you"],
+    ["P280-tools", "1.0.22", "In your own chat, a bot can keep using its tools while Murage checks memory", "sort through older memories"],
+    ["P285", "1.0.20", "A bot can keep answering when its browser is unavailable", "Bots keep answering when a browser or computer tool cannot start"],
+    ["P286", "1.0.20", "a reply can finish through ordinary memory changes", "A reply is kept in full when memory changes"],
+  ])("scopes the rendered release claim %s", (_key, version, included, removed) => {
+    const list = text(renderAt("1.0.26", 2));
+    const entries = list.split(/(?=1\.0\.\d+: )/).filter((line) => line.startsWith(`${version}: `));
+    expect({ stated: entries.some((line) => line.includes(included)), overclaim: entries.some((line) => line.includes(removed)) })
+      .toEqual({ stated: true, overclaim: false });
   });
 
   it("names every picture by a file that exists", () => {

@@ -29,7 +29,7 @@ import { FluxEmailClient } from "./flux-email-client.ts";
 import { emailCredentialProvider } from "./email-secrets.ts";
 import { EmailStore } from "./email-store.ts";
 import { EmailSendService } from "./send-service.ts";
-import { EmailTools, EMAIL_LINES, type EmailToolDeps, type EmailToolResult } from "./tools.ts";
+import { EmailTools, EMAIL_LINES, type EmailToolResult } from "./tools.ts";
 import { EMAIL_RULE, EMAIL_RESULT_CAP, EMAIL_TOO_LARGE, emailOrigin } from "./fence.ts";
 import { ATTACHMENT_LINES } from "./attachments.ts";
 import { authorizeEmailCall, emailMounts, EMAIL_DRAFT_ONLY_ABSENT, EMAIL_ENGINE_ABSENT, EMAIL_UNAVAILABLE, type EmailCallLive, type EmailMountInput } from "./admission.ts";
@@ -41,10 +41,6 @@ import { CLAUDE_TOOL_SURFACE, CODEX_TOOL_SURFACE, FUIGO_TOOL_SURFACE, NEUTRAL_TO
 import { FakeFlux, fluxError } from "../testing/fake-flux-email.ts";
 import { sha256Hex } from "./canonical.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
-import { DATA_DIR } from "../config.ts";
-import { database } from "../database.ts";
-import { migrateMailboxMessageBatch } from "../message-db.ts";
-import { Store } from "../store.ts";
 
 const INBOX = "ibx_1";
 const FENCE = /<<page-content id=([0-9a-f]+) origin=(\S+) kind=email>>\n[\s\S]*?\n<<end page-content id=\1>>/g;
@@ -58,7 +54,6 @@ let store: EmailStore;
 let send: EmailSendService;
 let tools: EmailTools;
 let root: string;
-let readPortFor: EmailToolDeps["readPortFor"];
 const record: EmailTurnRecord = { botId: "b1", threadId: "t1", mode: "send", kind: "direct", origin: "desktop" };
 
 async function setup(policy: "ask" | "auto" = "auto") {
@@ -71,13 +66,13 @@ async function setup(policy: "ask" | "auto" = "auto") {
   secrets.setBotKey("b1", { token: "bot-token", keyId: "key_b1" });
   const client = new FluxEmailClient({ fetch: fake.fetch, apiBase: "https://api.flux.test", appBase: "https://app.flux.test", credentials: emailCredentialProvider(secrets, () => null), timeoutMs: 100 });
   let n = 0;
-  send = new EmailSendService({ store, client, authorityFor: () => authority, installId: "inst", now: () => clock, newId: () => `send-${++n}` });
+  send = new EmailSendService({ botLevel: () => "auto" /* H34: a bot at Automatic */, store, client, authorityFor: () => authority, installId: "inst", now: () => clock, newId: () => `send-${++n}` });
   root = mkdtempSync(join(tmpdir(), "email-ws-"));
-  tools = new EmailTools({ store, send, client, workspaceRoot: () => root, bot: () => undefined, now: () => clock, readPortFor: botId => readPortFor?.(botId) });
+  tools = new EmailTools({ store, send, client, workspaceRoot: () => root, bot: () => undefined, now: () => clock });
   store.insertBinding({ botId: "b1", inboxId: INBOX, address: "juniper@murage.email", username: "juniper", displayName: "Juniper", emailKeyRef: "key_b1", fluxAccountId: null, state: "active", step: null, opId: null, opStartedAt: null, policy, failure: null, updatedAt: clock });
   store.addTrusted("b1", "jane@acme.test", "allow", "owner", clock);
 }
-beforeEach(() => { readPortFor = undefined; return setup(); });
+beforeEach(() => setup());
 afterEach(() => { removeTempDirSync(root); forgetAllEmailTurns(); swap.hook = null; });
 
 const call = (tool: Parameters<EmailTools["handle"]>[0], args: unknown, generation = "gen-1"): Promise<EmailToolResult> => tools.handle(tool, record, generation, args);
@@ -86,41 +81,6 @@ const inbound = (patch: Record<string, unknown> = {}) => ({
   object: "email.message", id: "msg_1", inbox_id: INBOX, thread_id: "thr_1", direction: "inbound", from: "alex@example.com", to: ["juniper@murage.email"], cc: [],
   subject: "Thursday", preview: "Works for me", text: "Works for me", received_at: "2026-11-10T10:00:00Z", sender_authenticated: true,
   injection_scan: { status: "complete", verdict: "clear", reason: null }, held_for_owner: false, attachments: [], ...patch,
-});
-
-it("S1b observes the durable seal and reader barrier before consuming a mailbox tool result", async () => {
-  const threadId = "fixture-mailbox-second";
-  const text = "fixture-mailbox-inbound-body";
-  const earlier = "fixture-mailbox-earlier-words";
-  const transcript = new Store(() => ({ instanceId: "fixture", model: "fixture" }));
-  transcript.appendMessage(threadId, { role: "user", kind: "text", text: earlier });
-  expect(transcript.messagesFor(threadId)[0]?.text).toBe(earlier);
-
-  const getMessage = vi.fn(async () => ({ kind: "ok" as const, status: 200, keyId: "fixture", body: inbound({ text, sender_authenticated: undefined }) }));
-  readPortFor = botId => botId === record.botId ? {
-    inboxId: "fixture-mailbox",
-    port: { getMessage, listMessages: vi.fn(), getThread: vi.fn() },
-    seal: id => transcript.beginMailboxSeal(id),
-  } : undefined;
-  const read = () => tools.handle("email_read", { ...record, threadId }, "fixture-generation", { message_id: "msg_1" });
-  function consume(result: EmailToolResult) {
-    using observer = new DatabaseSync(join(DATA_DIR, "messages.db"), { readOnly: true });
-    const mark = observer.prepare("SELECT state FROM mailbox_sealed_threads WHERE thread_id=?").get(threadId);
-    expect(mark?.state).toMatch(/^(pending|complete)$/);
-    expect(transcript.messagesFor(threadId)[0]).toMatchObject({ sealed: true, text: "Email conversation" });
-    return result.text;
-  }
-
-  expect(consume(await read())).toMatch(/conversation is paused/);
-  expect(getMessage).not.toHaveBeenCalled();
-  expect(migrateMailboxMessageBatch(threadId)).toMatchObject({ copied: 1, done: true });
-  database().prepare("UPDATE mailbox_sealed_threads SET state='complete' WHERE thread_id=?").run(threadId);
-  expect(consume(await read())).toContain(text);
-  expect(getMessage).toHaveBeenCalledOnce();
-  const generic = database().prepare("SELECT text,json FROM messages WHERE thread_id=?").all(threadId);
-  expect(JSON.stringify(generic)).not.toContain(earlier);
-  expect(JSON.stringify(generic)).not.toContain(text);
-  expect(fake.requests).toHaveLength(0);
 });
 
 // ---- 3.1 / 3.2: the mount matrix -------------------------------------------------------------------------------------------------
@@ -388,8 +348,8 @@ describe("email_send and email_reply (3.1, 3.3, 3.4, 6)", () => {
     fake.on("POST", /\/messages$/, fluxError(403, "recipient_blocked"));
     expect((await call("email_send", { to: ["jane@acme.test"], subject: "b", text: "t" })).text).toContain(EMAIL_LINES.blocked);
   });
-  it("reply-all is refused with the fixed line and nothing is called", async () => {
-    expect(await call("email_reply", { message_id: "msg_1", text: "t", reply_all: true })).toEqual({ text: EMAIL_LINES.replyAll, isError: true });
+  it("a reply_all that is not true or false is refused and nothing is called (H73 sends reply-all: small-email-1026.test.ts)", async () => {
+    expect(await call("email_reply", { message_id: "msg_1", text: "t", reply_all: "yes" })).toEqual({ text: "reply_all is true or false.", isError: true });
     expect(fake.requests).toHaveLength(0);
   });
   it("a reply answers the stored From only; a new first-writer waits; an approved one goes out", async () => {
@@ -432,7 +392,9 @@ describe("attachments: the verified sequence, the budget and the types (F26, F27
     writeFileSync(join(root, "out", "report.pdf"), PDF);
     const result = await sendWith(["out/report.pdf"]);
     expect(result.text).toContain(EMAIL_LINES.waiting);
-    expect(store.getSend("send-1")).toMatchObject({ why: "waiting_attachment", summary: { attachments: [{ name: "report.pdf", contentType: "application/pdf", size: PDF.length, sha256: sha256Hex(PDF) }] } });
+    // H53d (DESIGN-H53C-ATTACH-1026 G4): a PDF from a turn that is not the owner's typed order is held by the attachment rule: why
+    // waiting_ask (was waiting_attachment); the same card, the same frozen bytes
+    expect(store.getSend("send-1")).toMatchObject({ why: "waiting_ask", summary: { attachments: [{ name: "report.pdf", contentType: "application/pdf", size: PDF.length, sha256: sha256Hex(PDF) }] } });
     writeFileSync(join(root, "out", "report.pdf"), "%PDF-1.7 changed after the card");
     const frozen = store.getPayload("send-1").find(part => part.part === 1)!;
     expect(Buffer.from(frozen.data).equals(PDF)).toBe(true);

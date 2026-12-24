@@ -208,7 +208,8 @@ it("both staged create routes register their review before createBot commits", (
 
 it("each route's actual synchronous staged-create block leaves no bot when review recording refuses", () => {
   const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
-  const blocks = [...source.matchAll(/const created = store\.createBot\([\s\S]*?\/\/ The new seat keeps/g)].map(m => m[0].replace("// The new seat keeps", ""));
+  // each route's own block: the nearest createBot before its marker (a lazy match from an earlier createBot swallowed other TS code)
+  const blocks = [...source.matchAll(/const created = store\.createBot\((?:(?!const created = store\.createBot\()[\s\S])*?\/\/ The new seat keeps/g)].map(m => m[0].replace("// The new seat keeps", ""));
   expect(blocks).toHaveLength(2);
   for (const block of blocks) {
     const store = new Store(selection), existing = store.createBot({ name: "Existing" });
@@ -233,7 +234,7 @@ it("each route's actual synchronous staged-create block leaves no bot when revie
 for (const phase of ["before-append", "after-append", "missing-admission", "commit", "outer-rollback", "commit-refund-failure", "success"]) {
   it(`event-triggered staged create keeps bot, notice and receipt atomic at ${phase}`, async () => {
     const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
-    const blocks = [...source.matchAll(/const created = store\.createBot\([\s\S]*?\/\/ The new seat keeps/g)].map(m => m[0].replace("// The new seat keeps", ""));
+    const blocks = [...source.matchAll(/const created = store\.createBot\((?:(?!const created = store\.createBot\()[\s\S])*?\/\/ The new seat keeps/g)].map(m => m[0].replace("// The new seat keeps", ""));
     expect(blocks).toHaveLength(2);
     const block = blocks[1]!; // The internal route uses runEventAction; the owner-held route has no event receipt.
     const store = new Store(selection), existing = store.createBot({ name: "Existing" }, { seedMessages: false });

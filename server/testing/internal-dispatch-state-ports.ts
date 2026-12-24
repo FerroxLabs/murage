@@ -18,8 +18,28 @@ import { createOwnerStopTerminals } from "../owner-stop-terminal.ts";
 import { bootSettled } from "../after-listen.ts";
 import { ConversationDeletions } from "../conversation-deletion.ts";
 import { AttachmentList } from "../storage-attachments.ts";
-import { guardedWriter } from "../database.ts";
+import { guardedWriter, databaseGeneration, isDatabaseBusy, awaitWriterGateForeground } from "../database.ts";
+import type { HostPorts as EventResultHost } from "../event-results.ts";
+import { TriageProposals, TriageRefs, triageChiefBinding } from "../chief-triage.ts";
+import { isWorkspaceChief } from "../store.ts";
 import { createOwnerPresence } from "../owner-presence.ts";
+import { ReloadEndedTurns } from "../reload-ended-turns.ts";
+import { RemoteControl } from "../remote-control.ts";
+import { EngineSignInResume } from "../engine-signin-resume.ts";
+import { PendingTurnKeys } from "../fold-steps.ts";
+import { GatewayBusyStreaks } from "../gateway-busy-repeat.ts";
+import { createOwedDeliveries } from "../routine-owed.ts";
+import { redactSecretsForSink } from "../redact.ts";
+import { loadConfig } from "../config.ts";
+import { watchWebReadInputs } from "../web-read-epoch.ts";
+import { webReadEnabled as webReadEnabledFor } from "../settings/web-read.ts";
+import { WebResults } from "../web-results.ts";
+import { webReadTestSeam } from "../web-read-test-seam.ts";
+import { createGuard } from "../web-read-guard.ts";
+import type { InternalCapabilities } from "../internal-capabilities.ts";
+import type { LibraryProposalDeps } from "../library-proposals.ts";
+import type { ConciergeOfferDeps } from "../concierge-offer.ts";
+import type { DayWatchDeps } from "../day-watch.ts";
 import type { InternalPortContext } from "./internal-port-context.ts";
 import type { StatePort } from "./source-extract.ts";
 import { registerPortConstructor } from "./port-integrity.ts";
@@ -39,7 +59,8 @@ function callbacks<T extends object>(context: InternalPortContext,name:string,da
   let initializer:ts.Expression|undefined;
   for(const statement of source.statements)if(ts.isVariableStatement(statement))for(const declaration of statement.declarationList.declarations)
     if(ts.isIdentifier(declaration.name)&&declaration.name.text===name)initializer=declaration.initializer;
-  const object=initializer&&(ts.isNewExpression(initializer)||ts.isCallExpression(initializer))?initializer.arguments?.find(ts.isObjectLiteralExpression):undefined;
+  // a bare object literal (const eventResultHost: HostPorts = {...}) is its own callback set; a call or new passes it as an argument
+  const object=initializer&&ts.isObjectLiteralExpression(initializer)?initializer:initializer&&(ts.isNewExpression(initializer)||ts.isCallExpression(initializer))?initializer.arguments?.find(ts.isObjectLiteralExpression):undefined;
   if(!object)throw new Error(`FIXTURE_POLICY_CALLBACK_MISSING ${name}`);
   const result:Record<string,unknown>={...data};
   for(const property of object.properties){
@@ -59,6 +80,10 @@ export function dispatchStatePorts(context:InternalPortContext):StatePort[]{
     const value=create();context.state.set(name,value);if(close)cleanups.push(()=>close(value));return value;
   }});
   const required=<T>(name:string):T=>{if(!context.state.has(name))throw new Error(`FIXTURE_SCOPE_UNRESOLVED ${name}`);return context.state.get(name) as T;};
+  const skillOwnerSettlement = createOwnerSettlementRegistry();
+  // index.ts:22489/22501: owedDeliveries is built over the same owedRoutineDeliveries Set the closure reads, so both ports return one Set
+  // (this later port wins over the generic empty Set of index-ports.ts, as skillSetupFlights does)
+  const owedRoutineDeliveries = new Set<string>();
   return[
     port("skillOwnerSettlement", createOwnerSettlementRegistry),
     port("skillSetupFlights", () => new Set<string>()),
@@ -81,12 +106,65 @@ export function dispatchStatePorts(context:InternalPortContext):StatePort[]{
     port("ledgerLeasesByAdmission",()=>new WeakMap<object,unknown>()),
     port("ledgerProviderInstances",()=>new WeakMap<object,string>()),
     port("recallWaits",()=>new Map<string,AbortController>()),
+    // CHIEF-TRIAGE-1023: the real proposal store over this fixture's store; patchClosed is the production callback from index.ts.
+    port("triageRefs",()=>new TriageRefs(Date.now)),
+    port("triageProposals",()=>new TriageProposals(callbacks<ConstructorParameters<typeof TriageProposals>[0]>(context,"triageProposals",{
+      now:Date.now,chiefBinding:triageChiefBinding(context.store,isWorkspaceChief),
+    }))),
     // design1019-approval-attention: the module-level attention service is the real cardAttention, its ports the
     // production callbacks selected from index.ts (never the initializer); scopes and cards live in this fixture only.
     port("approvalAttention",()=>cardAttention(callbacks<Parameters<typeof cardAttention>[0]>(context,"approvalAttention",{}))),
     // 1.0.20 stop-chip: the module-level owner Stop terminal is the real createOwnerStopTerminals with the production callbacks from index.ts.
     port("stopWithoutEngineTurn",()=>createOwnerStopTerminals(callbacks<Parameters<typeof createOwnerStopTerminals>[0]>(context,"stopWithoutEngineTurn",{}))),
+    port("skillOwnerSettlement", () => skillOwnerSettlement),
+    port("executeSkillSwitch", () => createSkillSwitchExecutor(skillOwnerSettlement, {
+      automatic: context.production("skillAutomaticPolicy"),
+      owner: context.production("skillOwnerPolicy"),
+    })),
     port("limitApplications",()=>new LimitApplications(context.database)),
+    // R15G gg-slice: module state the dispatch closure reads since this fixture was written; each is the index.ts initializer's
+    // real class (or undefined where production starts unset), its callbacks the production ones selected from index.ts, its files in this fixture.
+    port("libraryProposalService",()=>undefined),
+    port("owedRoutineDeliveries",()=>owedRoutineDeliveries),
+    // the web-read state the internal routes read (index.ts:1704, :2424-2426): the real watcher over this fixture's loaded config, the real
+    // result ledger asking the fixture's real capability registry, the real test seam (unset outside its own suite) and guard
+    // the watcher arms accessors on the config it watches; the fixture's cfg case port admits plain data only, so it watches its own
+    // loadConfig() of the same isolated installation (no case writes settings, so its epoch stays at production's start, 0)
+    port("webReadEpochNow",()=>{const read=loadConfig();return watchWebReadInputs(read,()=>webReadEnabledFor(read));}),
+    port("webResults",()=>new WebResults(threadId=>(context.state.get("internalCapabilities") as InternalCapabilities).activeGeneration(threadId))),
+    port("webReadFixture",()=>webReadTestSeam()),
+    port("webReadGuard",()=>{const fixture=required<ReturnType<typeof webReadTestSeam>>("webReadFixture");return (guard=>fixture?.unready?{...guard,ready:false}:guard)(createGuard(fixture?.seams));}),
+    // module flags and memos at their index.ts initial values (computerToolAsked :2490, catalogSearchMemo/Epoch :32586)
+    port("computerToolAsked",()=>false),
+    port("catalogSearchMemo",()=>null),
+    port("catalogSearchEpoch",()=>0),
+    port("engineSignInResume",()=>new EngineSignInResume()),
+    port("confirmedStopTurns",()=>new PendingTurnKeys()),
+    port("acpBriefStreaks",()=>new GatewayBusyStreaks()),
+    port("remoteControl",()=>new RemoteControl(context.dataDir)),
+    port("reloadEnded",()=>new ReloadEndedTurns(callbacks<ConstructorParameters<typeof ReloadEndedTurns>[0]>(context,"reloadEnded",{
+      generation:databaseGeneration,isBusy:isDatabaseBusy,waitGate:awaitWriterGateForeground, // the database.ts imports index.ts passes
+    }))),
+    port("libraryRollbackStore",()=>callbacks<LibraryProposalDeps["store"]>(context,"libraryRollbackStore",{})),
+    // H67 Concierge offer: the module-level deps are the real object literal, every member the production callback selected from index.ts.
+    port("conciergeOfferDeps",()=>callbacks<ConciergeOfferDeps>(context,"conciergeOfferDeps",{})),
+    // H68 day watch, which the Concierge deps read: the real object literal's callbacks, its state file in this fixture's data directory (index.ts DAY_WATCH_FILE).
+    port("dayWatchDeps",()=>callbacks<DayWatchDeps>(context,"dayWatchDeps",{})),
+    port("DAY_WATCH_FILE",()=>join(context.dataDir,"day-watch.json")),
+    port("DAY_WATCH_NOTICE_ID",()=>indexSourceData("DAY_WATCH_NOTICE_ID")),
+    port("SETUP_ROUTINE_TEMPLATES",()=>indexSourceData("SETUP_ROUTINE_TEMPLATES")),
+    // TURNKEEP kept-notebook passes and W17 unproven Stop turns, at their index.ts initial values (empty).
+    port("keptForgetWords",()=>new WeakMap()),
+    port("keptForgetHolds",()=>new WeakMap()),
+    port("keptForgetNotebooks",()=>new Map()),
+    port("keptNotebookPasses",()=>new Set()),
+    port("keptUnconfirmed",()=>new Map()),
+    port("unprovenStopTurns",()=>new Map()),
+    // prod4 stopped-setup teardown receipts, at their index.ts initial value (empty).
+    port("stoppedSetupTeardowns",()=>new WeakMap()),
+    port("owedDeliveries",()=>createOwedDeliveries(callbacks<Parameters<typeof createOwedDeliveries>[0]>(context,"owedDeliveries",{redact:redactSecretsForSink}),owedRoutineDeliveries)),
+    // L5H results chat: the module-level host is the real object literal, every member the production callback selected from index.ts.
+    port("eventResultHost",()=>callbacks<EventResultHost>(context,"eventResultHost",{})),
     // claimsmalls Stop settlement: finishDirectAttemptEffects retries a generation's owed writes by a real Set, wakes the
     // queued sends through the real guarded writer over the extracted drainQueuedSends, and asks the real deletion service
     // (production callbacks, this fixture's data directory and database) whether the thread is being deleted.

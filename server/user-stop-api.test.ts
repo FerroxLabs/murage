@@ -162,7 +162,7 @@ it("a host stop (this computer switched off for the bot) leaves a stopped notice
   expect(await isBusy(bot.id)).toBe(true);
   // The person points the bot at this computer, then switches it off again
   // while the turn is still running: the switch-off is the host stop.
-  expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "local" })).status).toBe(200);
+  expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "local", acknowledgeLocalAuto: true })).status).toBe(200);
   expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "off" })).status).toBe(200);
 
   await expect.poll(() => isBusy(bot.id), { timeout: 10_000 }).toBe(false);

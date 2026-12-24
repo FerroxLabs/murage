@@ -405,6 +405,8 @@ it("R2-06: the same size and modification time with a different revision is reco
   doomed.stop();
 });
 
+/** An open, through the constructor or the shared opener (openSqlite, sqlite-open.ts). */
+const OPENS_ANY = /new DatabaseSync\(|\bopenSqlite\(/, OPENS = /(?:new DatabaseSync|\bopenSqlite)\([^)]*\)/g;
 it("R2-06: every connection that opens messages.db for writing installs the revision triggers or writes a new epoch", async () => {
   const { readdirSync, readFileSync, statSync } = await import("node:fs");
   const root = join(import.meta.dirname, "..");
@@ -416,6 +418,7 @@ it("R2-06: every connection that opens messages.db for writing installs the revi
     "database.ts": "triggers", "installation-restore-preparation.ts": "epoch", "memory/restore.ts": "epoch", "installation-memory-downgrade.ts": "epoch",
     // the TURNSTART gate seam's "foreign-commit": a second connection inserts a message, with the revision triggers installed like any writer
     "memory/lineage-warm-surface.ts": "triggers",
+    "memcore/step-back.ts": "triggers",
     // RESTORE-PARK r3.1 / J4: the Cloud marker consumer and the restore job's prepare step rewrite the swapped-in messages.db as a whole (the email preparation),
     // so each writes a new epoch in its own transaction; the job's stage step only writes marks into a private copy that install later renames over the live file.
     "email/restore-marker.ts": "epoch", "email/restore-job-effects.ts": "epoch",
@@ -426,7 +429,7 @@ it("R2-06: every connection that opens messages.db for writing installs the revi
   // memory/index-quarantine.ts: read-only open of the caller's memory-index.db path; refuses messages.db (see probeIndexFile)
   // memory/index-wal.ts: the checked write path of memory-index.db only (MEMW WP1), never messages.db, so no revision trigger or epoch applies
   const otherFiles = new Set(["memory/age-index.ts", "memory/index-wal.ts", "memory/index-quarantine.ts", "engine-fs.ts", "engine-structure-check.ts", "memory/cold-index-build.ts", "memory/optional-index.ts", "memory/provenance-stamp.ts", "wal-maintenance.ts", "memory/postings.ts", "inbox-fill-worker.ts", "send-store.ts", "skill-search.ts", "memory/schema.ts", "memory/testdata/v0161-schema.ts", "memory/index.ts", "installation-database-snapshot.ts", "connected-app-journal.ts", "conversation-deletion.ts", "engine-history-deletion.ts", "memory/root-set-compaction.ts", "memory/root-set-reclaim.ts", "memory/upgrade-counts.ts", "memory/eligibility.ts", "memory/index-reader.ts", "memory/owner-list.ts", "installation-activation.ts", "folder-trust.ts", "memory/revocation-index.bench.mjs"]);
-  const found = files.map(path => ({ file: path.slice(root.length + 1).split("\\").join("/"), text: readFileSync(path, "utf8") })).filter(item => /new DatabaseSync\(/.test(item.text));
+  const found = files.map(path => ({ file: path.slice(root.length + 1).split("\\").join("/"), text: readFileSync(path, "utf8") })).filter(item => OPENS_ANY.test(item.text));
   // 1.0.9 Sentinel (GAP-SENTINEL-109): health files open only their own databases, never messages.db, so no revision can move.
   // health/stats-publisher.ts: its build worker creates a NEW db-stats-<generation>.sqlite inside health/ from observed figures
   // sentinel/scan.ts: the scanner's own lease file (an OS-held exclusive lock); sentinel/store.ts: its own state.sqlite (issue history)
@@ -443,24 +446,152 @@ it("R2-06: every connection that opens messages.db for writing installs the revi
   // settle-copy.ts (SMOOTH-FTS-MERGE, 1.0.16) writes only PRIVATE copies of messages.db (a partial being settled, never the live file);
   // each copy site that later replaces or restores messages.db from one already writes its own epoch.
   otherFiles.add("settle-copy.ts");
+  // backup-run-child.ts (208dd1f572 backup while Murage serves; 495e74aa7a moved it onto openSqlite) opens writable only its scratch copy of
+  // messages.db (backup-run-child.ts:602-606: email/restore-mark/folder-trust sanitizing and VACUUM), which goes into the archive and is then
+  // deleted; the live file is only ever opened readOnly there (:307, :595), so no revision of the live file can move.
+  otherFiles.add("backup-run-child.ts");
+  // boot-writer-wait.ts (4db4ccc9c2 q1025-bootlock): its one connection to messages.db only takes and gives back the write lock
+  // (boot-writer-wait.ts:76-81: BEGIN IMMEDIATE, then ROLLBACK); no row is ever written, so no revision can move.
+  otherFiles.add("boot-writer-wait.ts");
+  // A new or changed path in an already classified file still needs review.
+  const auditedOpeners: Record<string, string[]> = {
+    // the P04b copy made before the 1.0.26 project update: a new projects.db in a side folder, never messages.db, so no revision can move
+    "project-updates.ts": ["const copy = openSqlite(join(partial, \"projects.db\"));"],
+    "channels/delivery-kill-child.fixture.ts": ["const probe = openSqlite(\":memory:\"), proto = Object.getPrototypeOf(Object.getPrototypeOf(probe)) as DatabaseSync; probe.close();"],
+    "channels/delivery-ledger-store.ts": [
+      "db = openSqlite(dbFile);",
+      "const db = openSqlite(dbFile, { readOnly: true });",
+      "const db = openSqlite(dbFile, { readOnly: true });",
+      "const dir = join(root, dirname(relative)), db = openSqlite(join(dir, LEDGER_DB), { readOnly: true });",
+    ],
+    "channels/delivery-ledger-test-support.ts": [
+      "const db = openSqlite(dbOf(file));",
+      "const db = openSqlite(join(dir, LEDGER_DB));",
+    ],
+    "channels/signal/park-downgrade-authority.ts": ["const db=openSqlite(file,{readOnly:true});"],
+    "decision-wiring/round3-fixture.ts": ["const db = openSqlite(':memory:');"],
+    "drivers/acp/kiro.ts": ["db = openSqlite(join(kiroDataDir(env, platform), \"data.sqlite3\"), { readOnly: true });"],
+    "drivers/scoped-cli-home.ts": ["lock = openSqlite(`${file}.break.db`, { timeout: 0 });"],
+    "email/migration-fixture.gen.ts": ["const db = new DatabaseSync(`${out}/email.db`);"],
+    "email/restore-boot-wait-bundle.node-test.mjs": ["try{const db=new DatabaseSync(file);db.exec(\"CREATE TABLE restore_job_marks(kind TEXT PRIMARY KEY,job_id TEXT NOT NULL);INSERT INTO restore_job_marks VALUES('prepared','bundle')\");db.close();const h=worker({dbPath:file,jobId:\"bundle\",cause:\"backup\",elapsedMs:1000,outcome:\"freed\",at:1800000000000,bootId:\"boot-A\",upMs:1000});assert.equal(await h.result,\"saved\");await h.exited;const check=new DatabaseSync(file);try{assert.equal(check.prepare(\"SELECT job_id FROM restore_boot_wait\").get().job_id,\"bundle\");}finally{check.close();}}finally{safeWipeSync(root);}"],
+    "highlevel/thread-marks-restore.ts": [
+      "const source = openSqlite(file, { readOnly: true });",
+      "const db = openSqlite(target);",
+    ],
+    "index.ts": ["const phoneDb = openSqlite(phoneDbPath);"],
+    "installation-restore.ts": ["db = openSqlite(path, {timeout:1000});"],
+    "io-meter.ts": ["const db=openSqlite(\":memory:\",{allowExtension:true});"],
+    "memcore/index.ts": [
+      "let db=openSqlite(path);",
+      "const fresh=openSqlite(next);",
+      "copyFileSync(path,`${path}.corrupt-${Date.now()}`,constants.COPYFILE_EXCL);renameSync(next,path);db=openSqlite(path);rebuilt=true;",
+    ],
+    "memcore/legacy-v14.ts": ["const db=openSqlite(path);"],
+    "memcore/membench/hard-gate.ts": ["const messages=openSqlite(\":memory:\");"],
+    "memory-reset-hidden-rules.ts": ["db = openSqlite(file, { readOnly: args.dryRun });"],
+    "memory/checkpoint-schema.ts": ["if(!objects){const db=openSqlite(':memory:');try{db.exec(SQL);objects=new Map((db.prepare(\"SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE tbl_name LIKE 'memory_checkpoint_%'\").all() as Array<{name:string;type:string;tbl_name:string;sql:string|null}>).map(row=>[row.name,row]));}finally{db.close();}}"],
+    "memory/legacy-forget-keys.ts": [
+      "const read = openSqlite(file, { readOnly: true });",
+      "db = openSqlite(file);",
+    ],
+    "memory/recall-view-schema.ts": [
+      "const db = openSqlite(':memory:');",
+      "const db=openSqlite(':memory:');",
+    ],
+    "memory/session-collector-harness.ts": ["const other = openSqlite(file), detach = meter.attach(other);"],
+    "memory/session-collector-matrix.ts": ["const fold = openSqlite(file());"],
+    "memory/session-proof-schema.ts": [
+      "const db=openSqlite(':memory:');",
+      "const db=openSqlite(':memory:');",
+    ],
+    "memory/set-aside.ts": [
+      "const place = openSqlite(path, { timeout: 0 });",
+      "const path = setAsidePlacePath(), place = path && existsSync(path) ? openSqlite(path, { readOnly: true }) : null;",
+      "const place = openSqlite(path, { timeout: 0 });",
+      "try { const db = openSqlite(file, { readOnly: true }); try { return mirrorNames(db).length > 0; } finally { db.close(); } } catch { return true; }",
+      "const place = openSqlite(path, { readOnly: true, timeout: 0 });",
+      "const place = openSqlite(path, { timeout: 0 });",
+      "const placePath = setAsidePlacePath(), place = placePath && existsSync(placePath) ? openSqlite(placePath, { readOnly: true }) : null;",
+    ],
+    "read-only-index-gate.ts": ["const db = openSqlite(file, { readOnly: true });"],
+    "read-only-start.ts": ["const shape = openSqlite(\":memory:\");"],
+    "sentinel/io-meter.ts": ["const db=new DatabaseSync(\":memory:\",{allowExtension:true});"],
+    "session-proof-world.ts": [
+      "const read = <T>(fn: (db: DatabaseSync) => T): T => { const db = openSqlite(join(fixture.info.dataDir, 'messages.db'), { readOnly: true }); try { return fn(db); } finally { db.close(); } };",
+      "const write = (fn: (db: DatabaseSync) => void) => { const db = openSqlite(join(fixture.info.dataDir, 'messages.db')); try { db.exec('PRAGMA busy_timeout=10000'); fn(db); } finally { db.close(); } };",
+    ],
+    "skill-first-seen.ts": ["const db = openSqlite(FILE());"],
+    "sqlite-file-checkpoint.ts": ["const db = openSqlite(workerData.file);"],
+    "sqlite-open.ts": [
+      "export function openSqlite(path:ConstructorParameters<typeof NativeDatabaseSync>[0],options:ConstructorParameters<typeof NativeDatabaseSync>[1]={}):NativeDatabaseSync{return new MeteredDatabaseSync(typeof path===\"string\"?sqliteFilePath(path):path,{timeout:OPEN_BUSY_MS,...options});}",
+      "/** openSqlite for an evaluated (CommonJS) worker source, which cannot import this file: splice it in and call openSqlite(file, options).",
+      "export const WORKER_OPEN_SQLITE = `function openSqlite(file, options) { return new (require(\"node:sqlite\").DatabaseSync)(file, { timeout: ${OPEN_BUSY_MS}, ...options }); }`;",
+    ],
+    "trust-fs.ts": [
+      "const db = openSqlite(file, { readOnly: true });",
+      "try { const db = openSqlite(workerData.file, { readOnly: true }); try { const row = db.prepare(${JSON.stringify(LOOKUP)}).get(workerData.path); parentPort.postMessage({ source: row && typeof row.source_repo === \"string\" && row.source_repo ? row.source_repo : null }); } finally { try { db.close(); } catch {} } }",
+    ],
+    "wal-transform.node-test.mjs": ["const db = new DatabaseSync(file); db.exec(\"PRAGMA journal_mode=WAL; CREATE TABLE t(x)\");"],
+    "web-document-budget.ts": ["this.db = openSqlite(path);"],
+  };
+  // MAIN-RULING :35287 (3), one reason each. Another file: index.ts (phone-calls.db), channels/delivery-ledger-store.ts (delivery-ledger.db),
+  // drivers/acp/kiro.ts (Kiro's own data.sqlite3, read-only), drivers/scoped-cli-home.ts (its <file>.break.db lock), memcore/index.ts (memcore.db),
+  // memcore/legacy-v14.ts (memory-index.db; its messages.db purge runs on the caller's connection: database() with the triggers at door.ts, or
+  // step-back.ts with the triggers), memory/set-aside.ts (the set-aside place file; messages.db read-only; the rows it moves are deleted on the caller's connection, database() with the triggers), skill-first-seen.ts (skill-first-seen.db),
+  // web-document-budget.ts (its reservations file), project-updates.ts (the new projects.db of the pre-1.0.26 project copy, audited above).
+  for (const file of ["index.ts", "channels/delivery-ledger-store.ts", "drivers/acp/kiro.ts", "drivers/scoped-cli-home.ts", "memcore/index.ts",
+    "memcore/legacy-v14.ts", "memory/set-aside.ts", "project-updates.ts", "skill-first-seen.ts", "web-document-budget.ts"]) otherFiles.add(file);
+  // In memory only (":memory:"): io-meter.ts, sentinel/io-meter.ts, read-only-start.ts, memory/checkpoint-schema.ts, memory/recall-view-schema.ts,
+  // memory/session-proof-schema.ts, memcore/membench/hard-gate.ts, decision-wiring/round3-fixture.ts, channels/delivery-kill-child.fixture.ts.
+  for (const file of ["io-meter.ts", "sentinel/io-meter.ts", "read-only-start.ts", "memory/checkpoint-schema.ts", "memory/recall-view-schema.ts",
+    "memory/session-proof-schema.ts", "memcore/membench/hard-gate.ts", "decision-wiring/round3-fixture.ts", "channels/delivery-kill-child.fixture.ts"]) otherFiles.add(file);
+  // Test tree only, on a temporary fixture folder, never imported by the product: channels/delivery-ledger-test-support.ts, email/migration-fixture.gen.ts,
+  // email/restore-boot-wait-bundle.node-test.mjs, wal-transform.node-test.mjs, memory/session-collector-harness.ts, memory/session-collector-matrix.ts,
+  // session-proof-world.ts. sqlite-open.ts is the shared opener itself.
+  for (const file of ["channels/delivery-ledger-test-support.ts", "email/migration-fixture.gen.ts", "email/restore-boot-wait-bundle.node-test.mjs",
+    "wal-transform.node-test.mjs", "memory/session-collector-harness.ts", "memory/session-collector-matrix.ts", "session-proof-world.ts", "sqlite-open.ts"]) otherFiles.add(file);
+  // messages.db, no counted row added or removed and no message time changed (the triggers count only those): sqlite-file-checkpoint.ts folds
+  // the log, installation-restore.ts drops restore_boot_wait from the set-aside original, flux-forget-carry.ts writes Flux forget rows,
+  // highlevel/thread-marks-restore.ts writes highlevel_thread_marks, memcore/restore-forgets.ts reads (:159) and writes forget ledger rows
+  // (keepHiddenLines :177, tombstones) and ends 1.0.24 records by UPDATE, memory/legacy-forget-keys.ts writes tombstones and keys and empties
+  // record text by UPDATE, memory-reset-hidden-rules.ts finishes Forget jobs offline, which end rows by state and tombstone, never by delete.
+  for (const file of ["sqlite-file-checkpoint.ts", "installation-restore.ts", "flux-forget-carry.ts",
+    "highlevel/thread-marks-restore.ts", "memcore/restore-forgets.ts", "memory/legacy-forget-keys.ts", "memory-reset-hidden-rules.ts"]) otherFiles.add(file);
+  // Proven read-only (MAIN-RULING :35287 (3)): the Signal park downgrade check, the read-only index gate and the folder trust lookups.
+  for (const file of ["channels/signal/park-downgrade-authority.ts", "read-only-index-gate.ts", "trust-fs.ts"]) readOnlyOpeners.add(file);
+  // MAIN-RULING :15169 moved openers onto the shared opener: the scan still finds them (checked before the loop, which stops at its first error)
+  expect(["skill-first-seen.ts", ...readOnlyOpeners].filter(file => !found.some(item => item.file === file))).toEqual([]);
+  expect([...readOnlyOpeners].filter(file => !(found.find(item => item.file === file)?.text.match(OPENS) ?? []).length)).toEqual([]);
+  const unclassified: string[] = [];
   for (const { file, text } of found) {
+    // the line audit runs before any skip: a new or changed open in a classified file still fails here
+    if (auditedOpeners[file]) expect(text.split("\n").filter(line => OPENS_ANY.test(line)).map(line => line.trim()), file).toEqual(auditedOpeners[file]);
     if (otherFiles.has(file)) continue;
     if (healthOwnFiles.has(file)) {
       expect(text, `${file} must never open messages.db`).not.toMatch(/messages\.db|from "(?:\.\.\/)+database(?:\.ts)?"/);
       continue;
     }
     if (readOnlyOpeners.has(file)) {
-      const opens = text.match(/new DatabaseSync\([^)]*\)/g) ?? [];
+      const opens = text.match(OPENS) ?? [];
       expect(opens.length, file).toBeGreaterThan(0);
       for (const open of opens) expect(open, `${file} must open messages.db read-only`).toMatch(/\{\s*readOnly:\s*true\s*\}/);
       continue;
     }
-    expect(Object.keys(writers), `${file} opens a database: say what it does about the write revision`).toContain(file);
-    const how = writers[file]!;
-    if (how === "triggers") expect(text).toMatch(/installWriteRevisionTriggers\(/);
+    const how = writers[file];
+    if (!how) { unclassified.push(file); continue; }
+    if (how === "triggers") expect(/installWriteRevisionTriggers\(/.test(text), file).toBe(true);
     // a file replaced or rewritten as a whole writes a new epoch (the downgrade drops the table, so the next upgrade makes a new one)
-    if (how === "epoch" && file !== "installation-memory-downgrade.ts") expect(text).toMatch(/bumpWriteEpoch\(/);
+    // installation-restore-preparation.ts hands its connection to the shared restore prep (0e56ba066cb), which writes the epoch (restore-prep-core.ts prepareRestoredDatabase)
+    if (file === "installation-restore-preparation.ts") {
+      expect(/prepareRestoredDatabase\(db,/.test(text), file).toBe(true);
+      const core = readFileSync(join(root, "restore-prep-core.ts"), "utf8");
+      const prepare = core.slice(core.indexOf("function prepareRestoredDatabase(")).split("\n}", 1)[0]!;
+      expect(/\bbumpWriteEpoch\(db\)/.test(prepare)).toBe(true);
+    } else if (how === "epoch" && file !== "installation-memory-downgrade.ts") {
+      expect(/bumpWriteEpoch\(/.test(text), file).toBe(true);
+    }
   }
+  expect(unclassified, "database openers need a write-revision disposition").toEqual([]);
 });
 
 // ── R2-07: Memory settings do not walk the receipt table ──────────────────────────────────────────────────────────────────────────────

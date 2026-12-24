@@ -96,11 +96,11 @@ describe("bot packages", () => {
       ...validPackage,
       package: {
         ...validPackage.package,
-        agents: [{ ...validPackage.package.agents[0], skills: ["chart-analysis", "morning-prep"] }],
+        agents: [{ ...validPackage.package.agents[0], skills: ["fixture-analysis", "fixture-prep"] }],
       },
     };
     const parsed = parseBotPackage(withSkills);
-    expect(parsed.package.agents[0]!.skills).toEqual(["chart-analysis", "morning-prep"]);
+    expect(parsed.package.agents[0]!.skills).toEqual(["fixture-analysis", "fixture-prep"]);
     // Library ids resolve at install time against the installed library, not
     // against the package's own playbooks, so they are deliberately not
     // cross-referenced here the way agent.playbooks is.
@@ -109,7 +109,7 @@ describe("bot packages", () => {
       package: { ...validPackage.package, agents: [{ ...validPackage.package.agents[0], skills: ["not-installed-yet"] }] },
     })).not.toThrow();
     expect(parseBotPackage(renderBotPackageMarkdown(parsed)).package.agents[0]!.skills)
-      .toEqual(["chart-analysis", "morning-prep"]);
+      .toEqual(["fixture-analysis", "fixture-prep"]);
     // an agent without the field stays valid — this is additive
     expect(parseBotPackage(validPackage).package.agents[0]!.skills).toBeUndefined();
   });
@@ -119,7 +119,7 @@ describe("bot packages", () => {
       ...validPackage,
       package: { ...validPackage.package, agents: [{ ...validPackage.package.agents[0], skills }] },
     });
-    for (const bad of ["Chart-Analysis", "chart analysis", "-lead", "chart/analysis", ""]) {
+    for (const bad of ["Fixture-Analysis", "fixture analysis", "-lead", "fixture/analysis", ""]) {
       expect(() => parseBotPackage(withSkills([bad])), `skill ${JSON.stringify(bad)}`).toThrow();
     }
     const ids = (count: number) => Array.from({ length: count }, (_, index) => `skill-${index}`);

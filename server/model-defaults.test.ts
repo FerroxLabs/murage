@@ -12,9 +12,10 @@ import { STATIC_CODEX_MODELS } from "./drivers/codex-catalog.ts";
 beforeEach(() => removeTempDirSync(DATA_DIR));
 for (const [kind, models, previous, next] of [
   ["claudeAgent", STATIC_CLAUDE_MODELS, "claude-sonnet-5", "claude-sonnet-5-5"],
-  ["codex", STATIC_CODEX_MODELS, "gpt-5.6-sol", "gpt-6.1-sol"],
+  ["codex", STATIC_CODEX_MODELS, "gpt-5.6-sol", "gpt-6.2-sol"],
+  ["codex", STATIC_CODEX_MODELS, "gpt-6.1-sol", "gpt-6.2-sol"],
 ] as const) {
-  describe(`${kind} model defaults`, () => {
+  describe(`${kind} model defaults (saved ${previous})`, () => {
     it.each([previous, "unknown-saved-model"])("preserves saved %s across restart and turn selection", saved => {
       const choice = { instanceId: kind, model: saved };
       const store = new Store(() => choice);

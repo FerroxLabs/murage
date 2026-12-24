@@ -95,6 +95,7 @@ test("a snoozed conversation drops out of the sidebar's attention and comes back
   await shot(page, "01-before-snooze-1440", testInfo);
 
   // From the row's own menu: Snooze, 1 hour.
+  await page.locator(`[data-sidebar-bot-row="${botId}"]`).hover(); // the row shows its actions on hover; hidden ones take no pointer
   await sidebar.getByRole("button", { name: "More actions for Snooze proof bot" }).click();
   await page.getByRole("menuitem", { name: "Snooze…" }).click();
   const choices = page.getByRole("dialog", { name: "Snooze Snooze proof bot" });
@@ -124,6 +125,7 @@ test("a snoozed conversation drops out of the sidebar's attention and comes back
 
   // Unsnooze from the same menu brings it straight back.
   await openSidebar(page);
+  await page.locator(`[data-sidebar-bot-row="${botId}"]`).hover(); // the row shows its actions on hover; hidden ones take no pointer
   await page.getByRole("button", { name: "More actions for Snooze proof bot" }).click();
   await page.getByRole("menuitem", { name: "Snooze…" }).click();
   await page.getByRole("dialog", { name: "Snooze Snooze proof bot" }).getByRole("button", { name: "Unsnooze" }).click();

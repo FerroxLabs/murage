@@ -8,8 +8,9 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { CALL_LANGUAGES as SERVER_CALL_LANGUAGES } from "../../server/phone-calls/tables";
 import {
-  APP_LANGUAGES, cancelScheduledCall, dashboardLink, defaultPhoneSettings, editLanguage, findNumbers, keyErrorKey, lengthText, minutesToSeconds,
+  APP_LANGUAGES, CALL_LANGUAGES, listBots, phoneActionEffect, resultReasonKey, setBotAllowed, cancelScheduledCall, dashboardLink, defaultPhoneSettings, editLanguage, findNumbers, keyErrorKey, lengthText, minutesToSeconds,
   PHONE_PACK_LOADERS, phoneCallsAvailable, phoneErrorKey, phoneText, readPhoneStatus, savePhoneSettings, shareTranscript, withLineWords,
   type PhoneApi, type PhoneCopyKey,
 } from "./phone-calls";
@@ -229,8 +230,9 @@ afterEach(async () => {
 });
 async function mountPhoneScreen(read: (init?: RequestInit) => Promise<unknown>, status = async () => ({ supported: true, keyPresent: true })) {
   vi.stubGlobal("muragebox", { phoneKey: { save: vi.fn(), remove: vi.fn() } });
+  // the keyed card also reads bots and retention (1.0.23 F4); those answer {} so only the list read is the fixture
   screenMocks.api.mockImplementation((path: string, init?: RequestInit) => path === "/api/phone-calls"
-    ? read(init) : status());
+    ? read(init) : path === "/api/phone-calls/status" ? status() : Promise.resolve({}));
   const node = document.createElement("div");
   document.body.append(node);
   screenRoot = createRoot(node);
@@ -298,6 +300,45 @@ it.each(["calls"] as const)("mounted %s offers quiet setup and can reconnect aft
   await act(async () => entry()!.click());
   expect(keyField()).not.toBeNull();
   expect(button("phoneCalls.key.save")?.disabled).toBe(true);
+});
+
+// 1.0.23 F4 W10 sites (FABLE-DESIGN 2060 H1, ASTRA 335b11b97c PhoneCallsSettings.tsx:43; SITES.md rows S1-S2): through both pages
+// that mount the phone screen, a fresh keyless install (no key, no hasCalls) gets only the compact entry and sends no owner-control
+// read (call list and its 5 s poll, bots, retention); a keyless owner whose store holds calls gets the full card and its reads.
+describe("W10 keyless sites mount owner controls only with a call history", () => {
+  // the Calls page also reads the bot-call routes (/api/calls/*), a different feature; only the phone owner routes count here
+  const ownerReads = (log: string[]) => log.filter((l) => /^\w+ \/api\/phone-calls(\/|$)/.test(l) && l !== "GET /api/phone-calls/status");
+  it.each([
+    ["calls", false], ["calls", true],
+  ] as const)("mounted %s with hasCalls=%s", async (page, hasCalls) => {
+    // dev/1022 moved the card to the Calls page; Connections carries only a link (held by "mounted connections carries no phone calls card")
+    const Page = (await import("../components/settings/pages/CallsPage")).default;
+    vi.stubGlobal("muragebox", { phoneKey: { save: vi.fn(), remove: vi.fn() } });
+    const log: string[] = [];
+    screenMocks.api.mockImplementation(async (path: string, init?: RequestInit) => {
+      log.push(`${init?.method ?? "GET"} ${path.split("?")[0]}`);
+      if (path === "/api/phone-calls/status") return { supported: true, keyPresent: false, active: null, olderScheduled: [], ...(hasCalls ? { hasCalls: true } : {}) };
+      if (path === "/api/phone-calls") return { calls: [] };
+      if (path.startsWith("/api/phone-calls/bots")) return { bots: [] };
+      if (path === "/api/phone-calls/retention") return { days: null };
+      return {};
+    });
+    const node = document.createElement("div");
+    document.body.append(node);
+    screenRoot = createRoot(node);
+    await act(async () => screenRoot!.render(createElement(Page, { page, mode: "advanced", desktop: true, cloud: false, anchor: null })));
+    await act(async () => { await vi.dynamicImportSettled(); });
+    await act(async () => { await vi.dynamicImportSettled(); });
+    const card = node.querySelector('[data-setting-control="phone-calls-heading"]');
+    const entry = node.querySelector<HTMLElement>("#phone-calls-heading details:not([open]) > summary");
+    expect(log, `${page} read the status`).toContain("GET /api/phone-calls/status");
+    if (hasCalls) {
+      expect(card, `${page} keyless with calls shows the card`).not.toBeNull();
+      expect(ownerReads(log).sort(), `${page} keyless with calls reads its controls`).toEqual(["GET /api/phone-calls", "GET /api/phone-calls/bots", "GET /api/phone-calls/retention"]);
+    } else {
+      expect([card, entry?.textContent, ownerReads(log)], `${page} fresh keyless install`).toEqual([null, en["phoneCalls.title"], []]);
+    }
+  });
 });
 
 it("mounted phone setup shows a failed status read and retries without exposing key entry early", async () => {
@@ -376,4 +417,63 @@ it("initially mounted cards survive a stalled vendor read and the next poll reco
     screenRoot = undefined;
     expect(vi.getTimerCount()).toBe(0);
   } finally { secrets._resetPhoneSecretsForTest(); }
+});
+
+// ---- 1.0.23 slices F5 (client half): the answer map, the list epoch, the owner calls (design 1023-phone-fslices 3.1, W6, W7a) ----
+const err = (status: number, error: string, extra: Record<string, unknown> = {}) => ({ status, body: { error, ...extra } });
+
+describe("W6 every answer maps to its line and effect", () => {
+  it("never carries vendor text and every line key exists in English", () => {
+    const effect = phoneActionEffect("delete", err(502, "vendor says: secret-token-text"));
+    expect(effect.line).toBe("phoneCalls.error.generic");
+    for (const key of ["phoneCalls.delete.live", "phoneCalls.delete.checking", "phoneCalls.delete.cancelPending", "phoneCalls.delete.needKey", "phoneCalls.error.notConfirmed", "phoneCalls.error.store"]) expect(en[key], key).toBeTruthy();
+  });
+  it("reads each result reason code as its plain line", () => {
+    expect(resultReasonKey("already_started")).toBe("phoneCalls.result.alreadyStarted");
+    expect(resultReasonKey("phone_menu")).toBe("phoneCalls.result.phoneMenu");
+    expect(resultReasonKey("unclear")).toBe("phoneCalls.result.unclear");
+    expect(resultReasonKey("unpageable")).toBe("phoneCalls.result.unpageable");
+    expect(resultReasonKey("they were closed")).toBeNull();
+  });
+});
+
+describe("owner calls", () => {
+  it("pages the bots by cursor and reads the switch back from the server", async () => {
+    const calls: string[] = [];
+    const call: PhoneApi = async (path, init) => {
+      calls.push(`${init?.method ?? "GET"} ${path}`);
+      if (path.startsWith("/api/phone-calls/bots?")) return { bots: [{ id: "b1", name: "One", allowed: true }], next: "b1" };
+      return { allowed: false };
+    };
+    const page = await listBots(call, "b0");
+    expect(page).toEqual({ bots: [{ id: "b1", name: "One", allowed: true }], next: "b1" });
+    expect(calls[0]).toBe("GET /api/phone-calls/bots?limit=200&after=b0");
+    expect(await setBotAllowed(call, "b1", true)).toBe(false);
+    expect(calls[1]).toBe("PUT /api/phone-calls/bots/b1");
+  });
+  it("the 16 call languages are the server's 16", () => {
+    expect([...CALL_LANGUAGES]).toEqual([...SERVER_CALL_LANGUAGES]);
+  });
+  it("carries the new status fields and card state to the screen", async () => {
+    const status = await readPhoneStatus(async () => ({ supported: true, keyPresent: false, olderScheduled: [], olderScheduledCount: "500+", paused: true, storeUnavailable: true }));
+    expect(status).toMatchObject({ olderScheduledCount: "500+", paused: true, storeUnavailable: true });
+  });
+});
+
+describe("pack 5.9 and the delete keys exist in all 8 locales", () => {
+  const KEYS = Object.keys(en).filter((k) => /^phoneCalls\.(refuse|card|result|booking|delete|settings|setup|held)\./.test(k) || k === "phoneCalls.error.upgrade");
+  it("resolves every key in every language, none raw and none left in English", () => {
+    expect(KEYS.length).toBeGreaterThanOrEqual(37);
+    for (const code of LANGS) {
+      const pack = read(`${code}.json`);
+      for (const key of KEYS) {
+        expect(pack[key], `${code} ${key}`).toBeTruthy();
+        expect(pack[key], `${code} ${key} is the key`).not.toMatch(/^phoneCalls\./);
+        expect(pack[key], `${code} ${key} is English`).not.toBe(en[key]);
+      }
+    }
+    for (const key of ["phoneCalls.delete.live", "phoneCalls.delete.checking", "phoneCalls.delete.cancelPending", "phoneCalls.delete.needKey"]) {
+      for (const code of LANGS) expect(read(`${code}.json`)[key], `delete.* ${code} ${key}`).toBeTruthy();
+    }
+  });
 });

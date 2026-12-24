@@ -214,9 +214,9 @@ function sse(events: unknown[]): Response {
   return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join("") + "data: [DONE]\n\n", { status: 200, headers: { "content-type": "text/event-stream" } });
 }
 
-async function gateway(opts: { upstream: (call: UpstreamCall, n: number) => Response | Promise<Response>; entries?: unknown[]; requestRefresh?: (signIns: ModelSignIns) => boolean; catalogDir?: string }) {
+async function gateway(opts: { upstream: (call: UpstreamCall, n: number) => Response | Promise<Response>; entries?: unknown[]; requestRefresh?: (signIns: ModelSignIns) => boolean; catalogDir?: string; now?: () => number }) {
   const calls: UpstreamCall[] = [];
-  const signIns: ModelSignIns = new ModelSignIns({ env: {}, requestRefresh: () => opts.requestRefresh?.(signIns) ?? false, ...(opts.catalogDir ? { planRefusalsPath: join(opts.catalogDir, "refusals.json") } : {}) });
+  const signIns: ModelSignIns = new ModelSignIns({ env: {}, ...(opts.now ? { now: opts.now } : {}), requestRefresh: () => opts.requestRefresh?.(signIns) ?? false, ...(opts.catalogDir ? { planRefusalsPath: join(opts.catalogDir, "refusals.json") } : {}) });
   signIns.apply(message(...(opts.entries ?? [entry(), entry({ provider: "supergrok", connectionId: "signin-grok", revision: "g1", accessToken: "grok-token", accountId: undefined })])));
   const catalog = (id: string): ProviderCatalog => ({ connectionId: id, stale: false, assurance: "catalog-only", models: [{ connectionId: id, preset: "chatgpt", id: "gpt-5.5", label: "GPT-5.5", enabled: true, chatEligible: true, capabilities: { chat: true }, outputModalities: ["text"] }] });
   const fetchStub = (async (url: string | URL, init?: RequestInit) => {
@@ -299,6 +299,41 @@ describe("the model gateway", () => {
     g.signIns.apply(message(entry({ revision: "rev-2", accountId: "acct-other" })));
     await g.service!.refresh("signin-chatgpt");
     expect(await models()).toHaveLength(1);
+  });
+
+  // SR06 (LEDGER-1026, SWEEP-bricking-1210): the refusal was kept until the sign-in ended, so a plan upgrade
+  // (a token refresh naming the new plan) or a provider-side change left the model hidden and refused for good.
+  it.each([
+    ["SR06-PLAN", (g: { signIns: ModelSignIns }, _clock: { now: number }) => { g.signIns.apply(message(entry({ plan: "pro", accessToken: TOKEN + "-refreshed" }))); }],
+    ["SR06-TIME", (g: { signIns: ModelSignIns }, clock: { now: number }) => {
+      clock.now += 13 * 3_600_000;
+      g.signIns.apply(message(entry({ accessToken: TOKEN + "-refreshed", expiresAt: clock.now + 3_600_000 })));
+    }],
+  ] as const)("%s: a ChatGPT plan model refusal is tried again after the plan changes or time passes, across a restart", async (_name, change) => {
+    const denied = "The 'gpt-5.5' model is not supported when using Codex with a ChatGPT account.";
+    const catalogDir = mkdtempSync(join(tmpdir(), "plan-model-refusal-sr06-"));
+    onTestFinished(() => removeTempDir(catalogDir));
+    const clock = { now: Date.now() };
+    let allowed = false;
+    const g = await gateway({ catalogDir, now: () => clock.now, upstream: () => allowed
+      ? sse([{ type: "response.output_item.done", item: { type: "message", content: [{ type: "output_text", text: "ok" }] } }, { type: "response.completed", response: { id: "resp_up", status: "completed", output: [] } }])
+      : Response.json({ error: { message: denied } }, { status: 400 }) });
+    const headers = g.auth();
+    const request = () => fetch(`${g.base()}/responses`, { method: "POST", headers, body: JSON.stringify({ model: "gpt-5.5", input: "hi" }) });
+    expect((await request()).status).toBe(400);
+    await g.service!.refresh("signin-chatgpt");
+    expect(g.service!.getCatalog("signin-chatgpt").models).toEqual([]);
+    allowed = true;
+    change(g, clock);
+    await g.service!.refresh("signin-chatgpt");
+    expect(g.service!.getCatalog("signin-chatgpt").models.map(m => m.id), "the model is still hidden").toEqual(["gpt-5.5"]);
+    const retried = await request();
+    expect(retried.status, "the model is still refused without asking ChatGPT").toBe(200);
+    expect(g.calls).toHaveLength(2);
+    // The same holds for a restart that reads the saved refusal file.
+    const restarted = new ModelSignIns({ env: {}, now: () => clock.now, planRefusalsPath: join(catalogDir, "refusals.json") });
+    restarted.apply(message(entry(_name === "SR06-PLAN" ? { plan: "pro" } : {})));
+    expect(restarted.isPlanModelRefused("rev-1", "gpt-5.5"), "the saved refusal still refuses after a restart").toBe(false);
   });
 
   it("sends a Responses call to the pinned ChatGPT backend with Wayland's headers, and collects it when the caller did not stream", async () => {

@@ -38,11 +38,16 @@ test("encrypted summaries keep coverage bounded and preserve both encrypted and 
   assert.deepEqual(recoveryDesktopSummary(result),result);
   assert.throws(()=>recoveryDesktopSummary({...value,rawFidelityActivated:true}));
 });
-test("memory-downgrade results are accepted only for the 11 to 10 step", () => {
+test("memory-downgrade results for the 1.0.2 prepare (--to 10) are accepted only for the 11 to 10 step", () => {
   assert.deepEqual(recoveryDesktopSummary({ ok: true, operation: "memory-downgrade", status: "downgraded", from: 11, to: 10, extra: "private" }), { ok: true, operation: "memory-downgrade", status: "downgraded", from: 11, to: 10, omittedCount: 0, missingCount: 0, quarantinedCount: 0, modificationsCount: 0 });
   assert.deepEqual(recoveryDesktopSummary({ ok: true, operation: "memory-downgrade", status: "already-v10", from: 10, to: 10 }), { ok: true, operation: "memory-downgrade", status: "already-v10", from: 10, to: 10, omittedCount: 0, missingCount: 0, quarantinedCount: 0, modificationsCount: 0 });
 });
 
+test("memory-downgrade results for the 1.0.18 prepare (--to 13) are accepted only from v13 or deeper", () => {
+  assert.deepEqual(recoveryDesktopSummary({ ok: true, operation: "memory-downgrade", status: "downgraded", from: 14, to: 13 }), { ok: true, operation: "memory-downgrade", status: "downgraded", from: 14, to: 13, omittedCount: 0, missingCount: 0, quarantinedCount: 0, modificationsCount: 0 });
+  assert.deepEqual(recoveryDesktopSummary({ ok: true, operation: "memory-downgrade", status: "already-v13", from: 13, to: 13 }).status, "already-v13");
+  for (const value of [{ status: "downgraded", from: 12, to: 13 }, { status: "already-v13", from: 14, to: 13 }, { status: "already-v10", from: 13, to: 13 }, { status: "downgraded", from: "14", to: 13 }, { status: "downgraded", from: 14, to: 12 }]) assert.throws(() => recoveryDesktopSummary({ ok: true, operation: "memory-downgrade", ...value }), /INVALID_RECOVERY_RESULT/);
+});
 test("the downgrade summary retains only a valid preserved phone history path", () => {
   const result = { ok: true, operation: "memory-downgrade", status: "downgraded", from: 11, to: 10, phoneCallsPreservedAt: "/fixture/phone-history" };
   assert.equal(recoveryDesktopSummary(result).phoneCallsPreservedAt, result.phoneCallsPreservedAt);

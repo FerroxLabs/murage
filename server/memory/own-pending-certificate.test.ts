@@ -9,13 +9,12 @@ import {SendAttemptStore} from '../send-attempt-state.ts';
 import {FreshReplaySessionConfirmation} from './fresh-replay-session.ts';
 import {captureSendReplayProof,confirmFreshReplaySession,sendReplaySessionCurrent,forgetSendReplaySessionProof,replaceConfirmedReplayProof,replaySessionStateForTest,lastReplaySessionConservativeForTest} from './replay-lineage.ts';
 import {setupProofFixture,proofModule,receipts} from './session-proof-fixture.ts';
-import {stopRecallViewMaintenance} from './recall-view.ts';
 import {LineageAllowance} from './lineage-allowance.ts';
 import {buildMemoryBundle} from './bundle.ts';
 import {MemoryDispatchReceipt} from './dispatch.ts';
 import {sessionKeyOf} from './session-incarnation.ts';
 beforeEach(()=>{closeDatabase();removeTempDirSync(DATA_DIR);mkdirSync(DATA_DIR,{recursive:true});});
-afterEach(()=>{stopRecallViewMaintenance();closeDatabase();});
+afterEach(()=>{closeDatabase();});
 async function world(includeOwn=false){
  const f=setupProofFixture('direct'),db=database();await receipts(f,1);
  const attempts=new SendAttemptStore(db),row=attempts.create({ownerId:'owner',botId:'reader',threadId:'direct',sendId:'own-send',fingerprint:'fixture'});

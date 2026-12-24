@@ -4,6 +4,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import { launchVerificationServer, runControlMurage } from '../scripts/control-murage.ts';
+import { desktopMessages } from './testing/desktop-messages.ts';
 
 for (const venue of ['bot','channel'] as const) for (const field of ['system','tools','history'] as const) {
   it(`S1-T10: ${venue} clearing only ${field} refuses before the provider`, async () => {
@@ -12,7 +13,7 @@ for (const venue of ['bot','channel'] as const) for (const field of ['system','t
       registerHooks({load(url,context,next){
         const result=next(url,context);let text=String(result.source);
         if(url.endsWith('/server/index.ts')) {
-          const needle='async function sendProjectUsageTurn(instance: ProviderInstance, built: BuiltSendTurnInput, fence: EngineFence) {';
+          const needle='async function sendProjectUsageTurn(instance: ProviderInstance, built: BuiltSendTurnInput, fence: EngineFence,\\n  stopRoom?: (note?: string) => Promise<ProviderStopResult>) {';
           text=text.replace(needle,needle+\`
             if (built.prompt.text.includes('Fixture follow-up')) {
               built={...built,resumeCursor:undefined,sessionReset:true,recallPrepared:{...built.recallPrepared,historyPrepared:true,resumed:false}};
@@ -39,7 +40,7 @@ for (const venue of ['bot','channel'] as const) for (const field of ['system','t
       const log=readFileSync(fixture.info.logPath,'utf8');
       expect(log).toContain(`fixture cleared ${field}`);
       expect(provider,log.slice(-12000)).toHaveLength(1);
-      const rows=await run(['messages',...destination,'--limit','30']);
+      const rows=await desktopMessages(fixture,destination,30);
       expect(JSON.stringify(rows)).toContain('This reply is still being prepared, so this message was not sent. Send it again in a moment.');
       expect((log.match(/turn dispatch recall=/g)??[])).toHaveLength(1);
     } finally {await fixture.close();}

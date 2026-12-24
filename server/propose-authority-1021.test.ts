@@ -11,6 +11,7 @@
 // The rows boot the REAL server (scripts/control-murage.ts), start the proposal turn with the owner's POST /api/projects/proposal on an
 // engine that holds the turn open (testing/fake-late-terminal-driver.ts, as in project-proposal-api.test.ts) and post as that turn.
 // RED on c187b11166 and on 2b910678c8: the first propose call of every row answers 500 {"error":"unproven-continuation"}.
+import { PROPOSAL_1025_INSTRUMENTATION } from "./testing/project-legacy-1025.ts";
 import { readFileSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { join } from "node:path";
@@ -107,12 +108,12 @@ const proposeHeld = (token: string, body: Record<string, unknown>) => {
 /** Every owner request a row opened. A row that stops early closes its own (the owner closing the request stops the Chief's turn), so
  * no held turn of one row is still there in the next. */
 const openRequests = new Set<AbortController>();
-let roleMoved = false, engineMoved = false;
+let currentChief: string, engineMoved = false;
 afterEach(async () => {
   for (const closing of openRequests) closing.abort();
   openRequests.clear();
   // a row that moved the Chief role or the Chief's engine and stopped early leaves neither moved for the next row
-  if (roleMoved) { roleMoved = false; await ownerApi("PATCH", `/api/bots/${chiefId}`, { chiefOfStaff: true, chiefScope: "workspace" }); }
+  if (currentChief !== chiefId) await makeChief(chiefId);
   if (engineMoved) { engineMoved = false; await ownerApi("PATCH", `/api/bots/${chiefId}`, { modelSelection: { instanceId: "heldP", model: modelOf("heldP") } }); }
   for (let waited = 0; waited < 20_000 && liveContinuations().length; waited += 50) await sleep(50);
   // rows that outlive their turn are set aside, so the next row's pause signal counts only its own
@@ -137,7 +138,14 @@ const startProposal = async () => {
 };
 const proposal = (summary = "Route body proposal") => ({ members: [chiefId], leadBotId: null, mode: "goal", brief: { summary, doneMeans: "A report", rules: "Be brief" }, budget: { minutes: 90, tokens: 2_000_000 }, planOutline: ["Read the brief"] });
 const ENDED_TURN = { status: 403, answer: JSON.stringify({ error: "This proposal turn has ended." }) };
-const makeChief = async (botId: string) => { roleMoved = botId !== chiefId; return expect((await ownerApi("PATCH", `/api/bots/${botId}`, { chiefOfStaff: true, chiefScope: "workspace" })).status, "the owner hands the Chief role over").toBe(200); };
+const CHIEF_TRANSFER_REQUIRED = { code: "chief-transfer-required", error: "Choose a new Chief first." };
+const makeChief = async (botId: string) => {
+  const preview = await ownerApi("GET", `/api/chief-transfer/preview?from=${encodeURIComponent(currentChief)}&to=${encodeURIComponent(botId)}`);
+  expect(preview.status, "the owner previews the Chief role transfer").toBe(200);
+  const commit = await ownerApi("POST", "/api/chief-transfer", { fence: preview.body.fence, move: [] });
+  expect(commit.status, JSON.stringify(commit.body)).toBe(200);
+  currentChief = botId;
+};
 /** The holding engine's native asks (FAKE_LATE_ASK_GATE): every held turn raises one per round; its answers and any raw read of its input. */
 let askRound = 0;
 const lines = (file: string) => { try { return readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as Record<string, string>); } catch { return []; } };
@@ -153,7 +161,7 @@ const nativeAsk = async (turns: number) => {
 };
 
 beforeAll(async () => {
-  server = await launchVerificationServer({}, undefined, { instrumentationSource: instrumentation, portRange: { from: 45_500, span: 90 } });
+  server = await launchVerificationServer({}, undefined, { instrumentationSource: PROPOSAL_1025_INSTRUMENTATION + instrumentation, portRange: { from: 45_500, span: 90 } });
   const proof = await (await fetch(server.info.url + "/api/desktop-secret")).json() as { secret: string };
   owner = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
   const engines = (await ownerApi("GET", "/api/instances")).body.instances as Array<{ instanceId: string; models: { options: Array<{ id: string }>; default?: string } }>;
@@ -162,13 +170,14 @@ beforeAll(async () => {
   chiefId = made.body?.bot?.id ?? "";
   expect((await ownerApi("PATCH", `/api/bots/${chiefId}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
   expect((await ownerApi("PATCH", `/api/bots/${chiefId}`, { chiefOfStaff: true, chiefScope: "workspace" })).status).toBe(200);
+  currentChief = chiefId;
   // The Chief at No limits: the proposal turn must still be proven at Ask (row LEVEL).
   const seen = (await ownerApi("POST", `/api/bots/${chiefId}/permissions/refresh`, { scope: "open", targetLevel: "no-limits" })).body;
   const raised = await ownerApi("PATCH", `/api/bots/${chiefId}`, { settingsScope: "defaults", previewId: seen?.previewId, ifRev: seen?.botRev, fullAccess: true, acknowledgeFullAccess: true, noLimits: true, acknowledgeNoLimits: true });
   expect(raised.status, JSON.stringify(raised.body)).toBe(200);
   expect(raised.body?.bot?.noLimits, "the Chief is at No limits").toBe(true);
   expect((await ownerApi("PATCH", `/api/bots/${chiefId}`, { modelSelection: { instanceId: "heldP", model: modelOf("heldP") } })).status).toBe(200);
-  // The bots the fixture came with are hidden, so the Chief made above is the oldest visible bot (row VACANT: setup then seats it again).
+  // Hide the default fixture bots before exercising the sitting Chief and its successor routes.
   for (const other of ((await ownerApi("GET", "/api/bots")).body?.bots ?? []) as Array<{ id: string }>) {
     if (other.id !== chiefId) expect((await ownerApi("PATCH", `/api/bots/${other.id}`, { hidden: true })).status, "a fixture bot is hidden").toBe(200);
   }
@@ -242,21 +251,24 @@ describe("propose-500: the Chief's own proposal turn is proven for project_propo
     expect(JSON.stringify((await waiting).body), "ASK: the owner got the proposal").toContain("Draft after the asks");
   }, 120_000);
 
-  it("VACANT: the Chief role cleared and given back (A, nobody, A) while the proposal is being read voids the turn's grant for good", async () => {
+  it("VACANT: the owner cannot clear the sitting Chief while a proposal is being read", async () => {
     const { waiting, token } = await startProposal();
-    const held = proposeHeld(token, proposal("Draft from before the role was cleared"));
-    const inRead = await held.paused();
-    // the owner clears the Chief's role: a staged change, published only after its roster write returns
-    roleMoved = true;
-    expect((await ownerApi("PATCH", `/api/bots/${chiefId}`, { chiefOfStaff: false })).status, "VACANT: the owner clears the Chief role").toBe(200);
-    expect((await ownerApi("GET", "/api/projects/new-options")).body?.chief, "VACANT: nobody is the Chief").toBeUndefined();
-    // opening setup seats a Chief again: the oldest visible bot where no role is left and none was recorded, here the same bot
-    expect((await ownerApi("GET", "/api/setup")).status, "VACANT: setup is opened").toBe(200);
-    expect((await ownerApi("GET", "/api/projects/new-options")).body?.chief?.id, "VACANT: setup seated the first bot as the Chief again (its election changes the record in place, before its own save)").toBe(chiefId);
-    roleMoved = false;
-    expect(await held.release(), "VACANT: the POST that was being read while the role was cleared and given back").toEqual(ENDED_TURN);
-    expect(inRead, "VACANT: the POST had passed the route's authority step and was in its body read when the role was cleared").toBe(true);
-    expect(JSON.stringify((await waiting).body ?? null), "VACANT: the owner never got the draft from before the role was cleared").not.toContain("Draft from before the role was cleared");
+    const held = proposeHeld(token, proposal("Draft under the sitting Chief"));
+    expect(await held.paused(), "VACANT: the POST passed its authority step and is reading its body").toBe(true);
+    // MAIN :25461 and chief-transfer.ts:210: a sitting Chief must have a successor.
+    const stillChief = async () => {
+      expect((await ownerApi("GET", "/api/projects/new-options")).body?.chief?.id).toBe(chiefId);
+    };
+    expect(await ownerApi("PATCH", `/api/bots/${chiefId}`, { chiefOfStaff: false }), "VACANT: PATCH cannot clear the Chief").toMatchObject({ status: 409, body: { code: "chief-transfer-required" } });
+    await stillChief();
+    const preview = await ownerApi("GET", `/api/chief-transfer/preview?from=${encodeURIComponent(chiefId)}&to=`);
+    expect(preview).toMatchObject({ status: 200, body: { to: null } });
+    expect(await ownerApi("POST", "/api/chief-transfer", { fence: preview.body.fence, move: [] })).toMatchObject({ status: 409, body: { code: "chief-transfer-stale" } });
+    await stillChief();
+    expect((await ownerApi("DELETE", `/api/bots/${chiefId}`)).status).toBe(409);
+    await stillChief();
+    expect(await held.release()).toEqual({ status: 200, answer: expect.stringContaining('"ok":true') });
+    expect(JSON.stringify((await waiting).body), "VACANT: the owner got the draft").toContain("Draft under the sitting Chief");
   }, 120_000);
 
   it("ABA: the Chief role handed to another bot and back while the proposal is being read voids the turn's grant for good", async () => {
@@ -276,6 +288,8 @@ describe("propose-500: the Chief's own proposal turn is proven for project_propo
     const { waiting, token } = await startProposal();
     const held = proposeHeld(token, proposal("Draft of the former Chief"));
     const inRead = await held.paused();
+    // the old way to hand the role over is refused (CHIEF-TRANSFER D1) and moves nothing; the sheet does it
+    expect(await ownerApi("PATCH", `/api/bots/${helperId}`, { chiefOfStaff: true, chiefScope: "workspace" }), "HANDOVER: PATCH is refused while a Chief exists").toEqual({ status: 409, body: CHIEF_TRANSFER_REQUIRED });
     await makeChief(helperId);
     expect(await held.release(), "HANDOVER during the body read").toEqual(ENDED_TURN);
     expect(inRead, "HANDOVER: the POST had passed the route's authority step and was in its body read when the role moved").toBe(true);

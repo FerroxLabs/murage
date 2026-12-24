@@ -21,12 +21,12 @@ import { restoreInstallation } from "./installation-restore.ts";
 import { backupFixture } from "./testing/backup-fixture.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
+// (1.0.24 q1024-s-data: a local VM's workspace is left out and listed, no longer refused; installation-state-snapshot.test.ts)
 it.each([
   ["an interrupted bot import", ".package-import-transaction", "BACKUP_UNCLASSIFIED_COMPONENT"],
-  ["a local VM's workspace", "vm-home", "VM_WORKSPACE_BACKUP_UNSUPPORTED"],
 ])("the .zip recovery file refuses %s and names it", async (_label, name, code) => {
   const f = backupFixture();
-  if (name === "vm-home") mkdirSync(join(f.data, name)); else writeFileSync(join(f.data, name), "{}");
+  writeFileSync(join(f.data, name), "{}");
   const out = join(f.parent, "out"); mkdirSync(out);
   try {
     const error = await writeInstallationArchive(f.data, join(out, "recovery.zip")).then(() => null, (caught: { code?: string; path?: string }) => caught);
@@ -83,6 +83,24 @@ it("a restore leaves out a stored name that is not an exact inventory row, lists
     for (const file of walk(target)) expect(readFileSync(file).includes(KEY), file).toBe(false);
     const review = JSON.parse(readFileSync(join(target, RESTORE_REVIEW_FILE), "utf8"));
     for (const name of TOP) expect(review.modifications, name).toContainEqual({ component: name, action: "Not something Murage restores, so the restore leaves it out" });
+  } finally { f.db.close(); removeTempDirSync(f.parent); }
+});
+
+// MAIN-RULING :25611 term (2): a real backup of a data folder holding a kept login-shell env copy (the owner-env file an
+// earlier version could leave with the Connections bank in it) holds no path under env/ and the value nowhere.
+it("a real backup of a data folder with a kept login-shell env copy holds nothing from env/", async () => {
+  const f = backupFixture();
+  const BANK = ["fixture", "bank", "0013"].join("-");
+  try {
+    mkdirSync(join(f.data, "env"), { recursive: true });
+    writeFileSync(join(f.data, "env", "owner-env.0123456789abcdef"), `PATH=/usr/bin\0HOME=/home/fixture\0MURAGE_MODEL_PROVIDER_CONNECTIONS=${BANK}\0`);
+    const saved = await writeInstallationArchive(f.data, join(f.parent, "recovery.zip"));
+    expect(saved.manifest.files.filter(file => file.path === "env" || file.path.startsWith("env/"))).toEqual([]);
+    expect(readFileSync(saved.path).includes(BANK)).toBe(false);
+    const target = join(f.parent, "restored");
+    await restoreInstallation(target, saved.path, saved.sha256, { requireNew: true });
+    const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(entry => entry.isDirectory() ? walk(join(dir, entry.name)) : [join(dir, entry.name)]);
+    expect(walk(target).filter(file => readFileSync(file).includes(BANK))).toEqual([]);
   } finally { f.db.close(); removeTempDirSync(f.parent); }
 });
 

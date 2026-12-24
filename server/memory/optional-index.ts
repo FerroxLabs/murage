@@ -12,7 +12,9 @@ import { windowsHidePrelude } from "../../shared/win-hide-child-process.mjs";
 // otherwise takes its bounded fallback. A downgrade to 1.0.1 drops every registered index (dropOptionalIndexes in the downgrade's transaction).
 import { Worker } from "node:worker_threads";
 import type { DatabaseSync } from "node:sqlite";
+import { sealedForShutdown, trackFileWorker } from "../shutdown-seal.ts";
 import { quietForSmallWork, reclaimAllowed, type ReclaimGate } from "./root-set-reclaim.ts";
+import { WORKER_OPEN_SQLITE } from "../sqlite-open.ts";
 
 export type OptionalIndex = { name: string; table: string; sql: string; /** Exact prior definitions replaced atomically before listen. */ previousSql?: readonly string[]; minSchemaVersion: number; /** small partial index: built at the first moment with no live turn and no typing, without the idle wait */ eager?: boolean; /** made on the opening connection before the server listens, on EVERY launch where it is missing (buildPreListenIndexes):
  * for a small partial index a turn's first read needs, whose build is cheap next to the walk its absence costs */ preListen?: boolean; /** also logs the build hold as `[<logTag>] index build ms=<n> ok=<0|1>` (a greppable line per owner of the index) */ logTag?: string; requiredBeforeListen?: boolean; /** bytes of the database file above which the build before listen is left to the build after listen. Naming it is also what lets a
@@ -114,10 +116,10 @@ function replaceable(db: DatabaseSync, index: OptionalIndex): boolean {
 }
 const WORKER_SOURCE = `
 const { workerData, parentPort } = require("node:worker_threads");
-const { DatabaseSync } = require("node:sqlite");
+${WORKER_OPEN_SQLITE}
 let db;
 try {
-  db = new DatabaseSync(workerData.file);
+  db = openSqlite(workerData.file);
   db.exec("PRAGMA busy_timeout=60000");
   ${writeSetGuardCall("optional-index")}
   db.exec(workerData.sql);
@@ -137,6 +139,10 @@ export function optionalIndexReady(db: DatabaseSync, name: string): boolean {
   try { return Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='index' AND name=?").get(name)); } catch { return false; }
 }
 const inFlight = new Map<string, Promise<boolean>>();
+/** 1.0.22 revokehealth item 8 (HIDDEN-COST M26): a required index whose build failed on its worker is not started again by the next idle
+ * sweep (every 30 s): the next try waits 1 min, doubling to at most 30 min; a build that succeeds clears it. Per file and name, in memory. */
+const requiredRetryAt = new Map<string, { failures: number; at: number }>();
+const REQUIRED_RETRY_MS = 60_000, REQUIRED_RETRY_MAX_MS = 30 * 60_000;
 export const optionalIndexStats = { started: 0, built: 0, failed: 0, gated: 0 };
 /** Builds `index` on a worker thread with its own connection; resolves true once it exists. A failure (a lock held past the busy timeout) is
  * retried a few times with a growing pause, never on the caller's thread. One build per name at a time. `inline: true` (an in-memory database,
@@ -159,6 +165,9 @@ export function buildOptionalIndexOffThread(db: DatabaseSync, index: OptionalInd
     return Promise.resolve(true);
   }
   const attempt = (left: number, pause: number): Promise<boolean> => new Promise<boolean>(resolve => {
+    // after the shutdown close no worker starts, a retry included: the worker opens messages.db by its file name (not through database()), so the seal
+    // would not stop it, and it would run its DDL in the handover window (restore swap) against a file the next process owns
+    if (sealedForShutdown()) { resolve(false); return; }
     // every attempt, a retry included, passes the same gate as the first: a closed gate counts as a failed attempt (no worker starts), the next idle sweep builds
     if (options.canStart && !options.canStart()) { optionalIndexStats.gated++; optionalIndexStats.failed++; if (left <= 0) { resolve(false); return; } const t = setTimeout(() => { void attempt(left - 1, pause * 2).then(resolve); }, pause); t.unref?.(); return; }
     optionalIndexStats.started++;
@@ -169,6 +178,8 @@ export function buildOptionalIndexOffThread(db: DatabaseSync, index: OptionalInd
     try { options.hold?.(true); } catch { /* not held */ }
     const done = (ok: boolean, error?: unknown) => {
       requiredBuildResult(db, index, ok, error);
+      if (ok) requiredRetryAt.delete(key);
+      else if (REQUIRED_INDEXES.includes(index)) { const failures = (requiredRetryAt.get(key)?.failures ?? 0) + 1; requiredRetryAt.set(key, { failures, at: Date.now() + Math.min(REQUIRED_RETRY_MAX_MS, REQUIRED_RETRY_MS * 2 ** (failures - 1)) }); }
       try { options.hold?.(false); } catch { /* released */ }
       const held = Math.round(performance.now() - began);
       console.log(`[memory] index build done name=${index.name} ms=${held}${ok ? "" : " failed"}`);
@@ -181,6 +192,7 @@ export function buildOptionalIndexOffThread(db: DatabaseSync, index: OptionalInd
     try {
       const worker = new Worker(windowsHidePrelude + WORKER_SOURCE, { eval: true, workerData: { file, sql: buildSql } });
       adoptWorker(worker, "optional-index");
+      trackFileWorker(worker);
       let settled = false;
       const finish = (ok: boolean, error?: unknown) => { if (settled) return; settled = true; done(ok, error); };
       worker.on("message", (message: { ok: boolean; code?: string; errcode?: number; name?: string }) => finish(message.ok, message));
@@ -210,6 +222,8 @@ export async function buildOptionalIndexesWhenIdle(db: DatabaseSync, gate: Recla
     const required = REQUIRED_INDEXES.includes(index);
     if (!required && windowBuilt) return null;
     if (optionalIndexReady(db, index.name) && !replaceable(db, index)) { requiredBuildResult(db, index, true); continue; }
+    // a required build that failed on its worker waits out its backoff (item 8 above); the indexes after it are not held up
+    if (required && !options.inline && (requiredRetryAt.get(`${databaseFile(db)}\0${index.name}`)?.at ?? 0) > Date.now()) continue;
     // an index over a table this file does not have (a memory-only file) waits for it, without spending the window
     if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(index.table)) continue;
     if (index.minSchemaVersion > 0 && Number(db.prepare("SELECT schema_version AS v FROM memory_meta WHERE id=1").get()?.v) < index.minSchemaVersion) continue;
@@ -257,7 +271,9 @@ export function preListenIndexMissing(db: DatabaseSync): boolean {
 }
 function dueBeforeListen(db: DatabaseSync, index: OptionalIndex): boolean {
   if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(index.table)) return false;
-  if (index.minSchemaVersion > 0 && Number(db.prepare("SELECT schema_version AS v FROM memory_meta WHERE id=1").get()?.v) < index.minSchemaVersion) return false;
+  // (1.0.22 q1022-startmem: a memory meta row that cannot be read means memory is set aside for this run, memory/open-set-aside.ts; the
+  // memory-table index is not due, and the start goes on to the indexes the chats need)
+  if (index.minSchemaVersion > 0) { let version: number; try { version = Number(db.prepare("SELECT schema_version AS v FROM memory_meta WHERE id=1").get()?.v); } catch { return false; } if (version < index.minSchemaVersion) return false; }
   if (!optionalIndexReady(db, index.name)) return true;
   const sql = index.previousSql && db.prepare("SELECT sql FROM sqlite_schema WHERE type='index' AND name=?").get(index.name)?.sql;
   return typeof sql === "string" && index.previousSql!.includes(sql);

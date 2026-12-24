@@ -1,12 +1,14 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { afterEach, describe, expect, it } from 'vitest';
-import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { decisionsForResolution, effectiveCwd, inspectNativeEffects, noLimitsDisk, protectedIdentityRegistry, resolveNoLimitsPath, type NativeEffect, type NoLimitsDisk } from './no-limits-fs.ts';
 
 const roots: string[] = [];
+// macOS keeps /etc as a link to /private/etc; the resolver reports the real folder.
+const etc = process.platform === 'win32' ? '/etc' : realpathSync.native('/etc');
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 function fixture() {
   const cwd = mkdtempSync(join(tmpdir(), 'nl-fs-'));
@@ -25,14 +27,14 @@ describe('C2 owner disk resolution S08 and H12', () => {
     symlinkSync('/etc/nl-never-created', join(ctx.cwd, 'h'));
     const result = inspectNativeEffects([write('h')], ctx);
     expect(result.verdict).toBe('hold');
-    expect(result.decisions).toContainEqual(expect.objectContaining({ reason: 'direct-path', physical: '/etc/nl-never-created', resolution: expect.objectContaining({ exists: false }) }));
+    expect(result.decisions).toContainEqual(expect.objectContaining({ reason: 'direct-path', physical: `${etc}/nl-never-created`, resolution: expect.objectContaining({ exists: false }) }));
     expect(resolveNoLimitsPath('absent', ctx)).toMatchObject({ kind: 'known', exists: false, physical: `${ctx.cwd}/absent` });
   });
   it('keeps final entry semantics for unlink/replacement; parents still resolve', () => {
     const ctx = fixture(); symlinkSync('/etc/hosts', join(ctx.cwd, 'h')); symlinkSync('/etc', join(ctx.cwd, 'd'));
     for (const op of ['delete', 'create-name', 'rename'] as const) expect(inspectNativeEffects([write('h', op)], ctx).verdict).toBe('run');
     expect(inspectNativeEffects([write('d/new', 'delete')], ctx).verdict).toBe('hold');
-    expect(resolveNoLimitsPath('h/', { ...ctx, followFinal: false })).toMatchObject({ kind: 'known', physical: '/etc/hosts' });
+    expect(resolveNoLimitsPath('h/', { ...ctx, followFinal: false })).toMatchObject({ kind: 'known', physical: `${etc}/hosts` });
   });
   it('40 hops exhaust structurally with no invented physical path; ordinary twin runs', () => {
     const ctx = fixture();
@@ -64,11 +66,11 @@ describe('C2 owner disk resolution S08 and H12', () => {
     for (const path of ['stream', 'fdstream', 'fdparent/1']) expect(inspectNativeEffects([write(path)], { ...ctx, disk }).verdict).toBe('run');
     expect(probes.some(path => path.startsWith('/proc'))).toBe(false);
     symlinkSync('/etc/a/b/c/d', join(ctx.cwd, 'e'));
-    const fake = (path: string) => ({ dev: 1n, ino: 2n, nlink: 1n, isDirectory: () => path !== '/etc/a/dev/stdout', isFile: () => path === '/etc/a/dev/stdout', isSymbolicLink: () => false });
-    const aliasDisk: NoLimitsDisk = { ...noLimitsDisk, lstat: path => path.startsWith('/etc/a') ? fake(path) : noLimitsDisk.lstat(path) };
+    const fake = (path: string) => ({ dev: 1n, ino: 2n, nlink: 1n, isDirectory: () => path !== `${etc}/a/dev/stdout`, isFile: () => path === `${etc}/a/dev/stdout`, isSymbolicLink: () => false });
+    const aliasDisk: NoLimitsDisk = { ...noLimitsDisk, lstat: path => path.startsWith(`${etc}/a`) ? fake(path) : noLimitsDisk.lstat(path) };
     const raw = `${ctx.cwd}/e/../../../dev/stdout`;
     const result = inspectNativeEffects([write(raw)], { ...ctx, disk: aliasDisk });
-    expect(result.decisions).toContainEqual(expect.objectContaining({ reason: 'direct-path', physical: '/etc/a/dev/stdout' }));
+    expect(result.decisions).toContainEqual(expect.objectContaining({ reason: 'direct-path', physical: `${etc}/a/dev/stdout` }));
   });
   it('protected hard-link source is retained even when the destination is ordinary', () => {
     const ctx = fixture(); writeFileSync(join(ctx.home, '.zshrc'), 'fixture');

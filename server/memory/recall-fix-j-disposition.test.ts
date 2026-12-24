@@ -20,6 +20,12 @@ function captured(kind = 'text', id = 'fixture-source') {
   const text = 'The fixture gate is green.', db = database();
   storeAnchorMessage(db, THREAD, id, text);
   captureSource(db, { id, threadId: THREAD, messageId: id, kind, speaker: 'owner', outcome: 'recorded', text });
+  // dbb1c1ef56 settles turn captures and creates their checkpoint debt in the capture transaction.
+  if (kind === 'turn') {
+    const job = db.prepare("SELECT j.id,j.status,s.scope_id,j.source_revision FROM memory_jobs j JOIN memory_sources s ON s.id=j.source_id WHERE j.source_id=?").get(id);
+    expect(job?.status).toBe('complete');
+    return { id: String(job!.id), sourceId: id, scopeId: String(job!.scope_id), revision: Number(job!.source_revision) };
+  }
   const work = claimMemoryJob('fixture')!;
   expect(work).toBeTruthy();
   publishMemoryWork(work, 'fixture', captureWork(work));
@@ -70,13 +76,19 @@ it('all three successful receipt paths consume debt without changing exact publi
   const work = captured(), db = database(), original = debt(work.id)!;
   const first = refreshMemoryCheckpoint(work.id);
   expect(first.status).toBe('updated'); expect(debt(work.id)).toBeUndefined();
+  if (first.status !== 'updated') throw new Error('Fixture checkpoint did not publish');
+  expect(first.covered).toEqual([]);
+  const { checkpointId, version } = first;
   db.prepare('INSERT INTO memory_scope_bindings VALUES(?,?,?,?,?,?,?)').run(...Object.values(original));
-  expect(refreshMemoryCheckpoint(work.id)).toEqual({ ...first, status: 'unchanged' });
+  // 3ddeadb982: an exact publication retry reports its identity; coverage belongs to the roll that did the work.
+  expect(refreshMemoryCheckpoint(work.id)).toEqual({ status: 'unchanged', checkpointId, version });
   expect(debt(work.id)).toBeUndefined();
   const turn = captured('turn', 'fixture-turn');
-  expect(refreshMemoryCheckpoint(turn.id)).toEqual({ ...first, status: 'unchanged' });
+  expect(debt(turn.id)).toBeDefined();
+  expect(refreshMemoryCheckpoint(turn.id)).toEqual({ status: 'unchanged', checkpointId, version, covered: [] });
   expect(debt(turn.id)).toBeUndefined();
-  expect(db.prepare('SELECT count(*) AS n FROM memory_checkpoint_publications').get()?.n).toBe(2);
+  expect(db.prepare('SELECT job_id,record_id,record_version FROM memory_checkpoint_publications ORDER BY job_id').all())
+    .toEqual([work.id, turn.id].sort().map(job_id => ({ job_id, record_id: checkpointId, record_version: version })));
 });
 
 it('a failed debt receipt rolls the new checkpoint and head back with it', () => {

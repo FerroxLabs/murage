@@ -10,7 +10,7 @@
 // deps: {
 //   now(), setTimer(fn, ms) -> handle, clearTimer(handle),
 //   prefs() -> { origin: "new"|"upgrade", notify, receipt, pill, bubble, hideFullscreen, respectFocus, quietSummary, nudgeMinutes },
-//   available() -> { pill: boolean, notify: boolean, pinnedBotId: string|null },
+//   available(home) -> { pill: boolean, receiptPill: boolean (the pill would render a receipt now), notify: boolean, pinnedBotId: string|null },
 //   quiet() -> { fullscreen, sharing, focus, locked },
 //   surfaces: { show(rung, entry, generation) -> Promise<string[]|string|null>, close(surfaceIds, entry), counts(snapshot), summary(info) },
 //   readCard(home, entry) -> Promise<{open:boolean}>,      // a failed read counts as still open (never silently drop a card)
@@ -30,6 +30,7 @@ export function createAttentionRouter(deps) {
   const held = new Map(); // key -> entry (events that arrived while quiet)
   let visibleState = new Map(); // home -> { threadId, focused, owner }
   const focusedHomes = new Set();
+  const onScreen = entry => { const seen = visibleState.get(entry.home); return seen?.focused === true && seen.threadId === entry.frame.threadId; };
   // Main reads Electron's current focus, including auxiliary windows without a renderer visibility report.
   const bannersAvailable = () => focusedHomes.size === 0 && deps.isAppFocused?.() !== true && deps.available().notify === true;
   let generationCounter = 0;
@@ -74,7 +75,7 @@ export function createAttentionRouter(deps) {
 
   /** Held events are bounded with the tracked ones: the oldest is dropped (its window told to forget it) before the cap is passed. */
   function hold(entry) {
-    held.set(entry.key, entry);
+    held.set(entry.key, entry); entry.held = true; // c20: a quiet release spends a held card's nudge, whatever main's record state
     const unmanaged = [...held.values()].filter(e => !e.record);
     while (unmanaged.length > MAX_TRACKED) forget(unmanaged.shift(), "evict-held");
   }
@@ -119,11 +120,12 @@ export function createAttentionRouter(deps) {
 
   /** Rule 3: the highest rung that is on and available. */
   function cardRung(entry, below = null, notifyAvailable = bannersAvailable()) {
-    const p = prefs(), a = deps.available();
+    const p = prefs(), a = deps.available(entry.home);
     const order = [
       ["pill", p.pill === true && a.pill === true],
       ["notify", p.notify === true && notifyAvailable],
-      ["bubble", p.bubble === true && a.pinnedBotId != null && a.pinnedBotId === entry.frame.botId],
+      // N15: the bubble is the local pinned bot's, so like the pill it serves only local cards; another home's card with that botId gets the banner or counts.
+      ["bubble", p.bubble === true && entry.home === "local" && a.pinnedBotId != null && a.pinnedBotId === entry.frame.botId],
     ];
     let skipping = below !== null;
     for (const [rung, on] of order) {
@@ -135,7 +137,7 @@ export function createAttentionRouter(deps) {
 
   function scheduleNudge(entry) {
     const minutes = prefs().nudgeMinutes;
-    if (!CARD_KINDS.has(entry.frame.kind) || !(minutes > 0) || entry.rung === "counts") return;
+    if (!CARD_KINDS.has(entry.frame.kind) || !(minutes > 0)) return;
     entry.nudgeTimer = setTimer(() => { entry.nudgeTimer = null; void nudge(entry); }, minutes * 60_000);
   }
 
@@ -159,8 +161,14 @@ export function createAttentionRouter(deps) {
     if (snapshot === null) { entry.nudged = true; try { deps.presence?.markConservative?.(); } catch { /* the nudge is dropped, never escalated on stale evidence */ } return; }
     if (quietReason(snapshot)) { if (entry.record) entry.nudged = true; else entry.nudgeDue = true; return; } // a nudge due during a hold is spent (by the release, or at once for a shown card)
     entry.nudged = true;
-    const rung = cardRung(entry, entry.rung);
-    if (rung && rung !== "counts") await present(entry, rung, snapshot);
+    if (!(prefs().nudgeMinutes > 0)) return; // "Never" chosen after the nudge was armed
+    // c20: a card counted only because Murage is in front gets its one nudge; rule 1 (its thread on screen) still holds.
+    const counted = entry.rung === "counts";
+    if (counted && onScreen(entry)) return;
+    const rung = counted ? cardRung(entry, null, deps.available().notify === true) : cardRung(entry, entry.rung);
+    if (!rung || rung === "counts") return;
+    if (counted && rung === "notify" && entry.counted) { deps.delivery.nudge(entry); return; }
+    await present(entry, rung, snapshot);
   }
 
   async function offer(frame, home = "local", epoch = "e") {
@@ -380,7 +388,7 @@ export function createAttentionRouter(deps) {
     remember(entry); pushCounts(); return entry;
   }
   function decide(entry, snapshot, invisible = false) {
-    const { frame, home } = entry, p = prefs(), a = deps.available();
+    const { frame, home } = entry, p = prefs(), a = deps.available(home);
     const notifyAvailable = bannersAvailable();
     const card = CARD_KINDS.has(frame.kind), seen = invisible ? null : visibleState.get(home);
     if (seen?.focused && frame.threadId && seen.threadId === frame.threadId &&
@@ -390,19 +398,24 @@ export function createAttentionRouter(deps) {
     if (!card && frame.kind !== "done" && PLAIN_KINDS.has(frame.kind) && !p.notify && p.origin !== "upgrade") return "counts";
     if (quietReason(snapshot)) return "held";
     if (card) return cardRung(entry, null, notifyAvailable);
-    if (frame.kind === "done" && frame.deliveryId) return p.pill && a.pill ? "receipt-pill" : notifyAvailable ? "receipt-notify" : "counts";
+    if (frame.kind === "done" && frame.deliveryId) return p.pill && a.receiptPill ? "receipt-pill" : notifyAvailable ? "receipt-notify" : "counts";
     return notifyAvailable ? "plain" : "counts";
   }
   function finish(entry, generation, outcome) {
     if (tracked.get(entry.key) !== entry || entry.generation !== generation) return;
-    held.delete(entry.key); entry.record = null;
+    const was = entry.record; held.delete(entry.key); entry.record = null;
     if (entry.nudgeTimer) { clearTimer(entry.nudgeTimer); entry.nudgeTimer = null; }
     if (entry.surfaceIds.length > 0) { try { surfaces.close(entry.surfaceIds, entry); } catch (error) { log(`router: close failed ${error?.message ?? error}`); } entry.surfaceIds = []; } // a nudge's surface
     try { invalidateTokens(entry); } catch { /* invalidation cannot interrupt retirement */ }
     if (outcome === "settled" || outcome === "rolled-back" || !CARD_KINDS.has(entry.frame.kind)) {
       tracked.delete(entry.key); entry.dead = true;
       if (outcome === "rolled-back" || (entry.frame.kind === "connector-reconnect" && outcome === "counted")) receipts.delete(entry.key);
-    } else { entry.rung = "counts"; remember(entry); }
+    } else {
+      entry.rung = "counts"; remember(entry);
+      // c20: a card counted at its own decision (Murage in front) keeps its one nudge; main re-shows it. A shown card was
+      // surfaced already, and a held card's nudge (HELD, or ORPHAN held after its window closed) is spent by the quiet release that counted it.
+      if (outcome === "counted" && was && was.state !== "SHOWN" && !entry.held) { entry.counted = was; armNudge(entry); }
+    }
   }
   function count(frame, home, epoch) {
     if (known(frame, home, epoch)) return;
@@ -413,7 +426,8 @@ export function createAttentionRouter(deps) {
   }
   return { offer, settled, visible, reconcile, quietChanged, quietHoursUntil, previewsChanged, homeGone,
     clearFocus() { focusedHomes.clear(); for (const visible of visibleState.values()) visible.focused = false; },
-    register, known, cardKey, decide, quietReason, finish, count, hold, armNudge, bannersAvailable, forgetVisibility,
-    unhold: entry => held.delete(entry.key), current: entry => tracked.get(entry.key) === entry && !entry.dead,
+    register, known, cardKey, decide, quietReason, finish, count, hold, armNudge, bannersAvailable, onScreen, forgetVisibility,
+    lowerRung: entry => ![null, "counts"].includes(cardRung(entry, entry.rung)),
+    unhold: entry => { held.delete(entry.key); entry.held = false; }, current: entry => tracked.get(entry.key) === entry && !entry.dead,
     pushCounts, size: () => tracked.size, heldSize: () => held.size, snapshot };
 }

@@ -55,11 +55,17 @@ describe("Ask writer durable decisions", () => {
     const restarted = new OwnWriteHolds(r.host); await restarted.recover(); await restarted.tick();
     expect(restarted.get(row.id)?.state).toBe("unknown"); expect(r.effects()).toBe(0);
   });
-  it("a durable approved request resumes once after restart, including a NULL restore token", async () => {
-    const r = rig(), row = r.create();
+  it("a durable approved request with a current restore token is declined exactly once after restart", async () => {
+    const r = rig(); r.restore();
+    const row = r.create();
     r.db.prepare("UPDATE own_write_holds SET state='approved',revision=2,receipt='{}',deadline=2000 WHERE hold_id=?").run(row.id);
-    const restarted = new OwnWriteHolds(r.host); await restarted.recover(); await restarted.recover();
-    expect(restarted.get(row.id)?.state).toBe("applied"); expect(r.effects()).toBe(1);
+    // d55f3bbf61: recovery must settle the old approval without dispatching it.
+    const restarted = new OwnWriteHolds(r.host); await restarted.recover();
+    const settled = restarted.get(row.id);
+    expect(settled).toMatchObject({ state: "declined", result: "restart_before_apply", receipt: null, deadline: null });
+    await restarted.recover();
+    expect(restarted.get(row.id)).toEqual(settled);
+    expect(r.effects()).toBe(0); expect(r.stamps()).toBe(0);
   });
   it("a durable approved request is declined on restart without dispatch, including a NULL restore token", async () => {
     const r = rig(), row = r.create();

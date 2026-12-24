@@ -345,10 +345,11 @@ it("the network, the pace, a refusal and a long answer say nothing about the pin
   expect(extractor!.learningModel!()).toBe(FLUX_PINNED_LEARNING_MODEL);
 });
 
-it("the chosen tiers, reflection and own connections stay as they are", async () => {
+// MAIN-RULING :32122 (q1026-extractcutoff M04): learning and PIP go to the pin by default, so reflection on Flux Fast now asks for the pin too.
+it("the chosen tiers and own connections stay as they are, and reflection on Flux Fast asks for the pin", async () => {
   const wire = fluxWire(() => body("[]"));
   await resolveMemoryExtractor("@murage/flux-standard", [], () => "k")!("text", 100, signal(), fenced());
   await resolveMemoryExtractor("@murage/flux-auto", [], () => "k")!("text", 100, signal(), fenced());
   await resolveMemoryExtractor("@murage/flux-fast", [], () => "k")!("text", 100, signal(), { policyRevision: "p", messages: [{ role: "user", content: "x" }], purpose: "reflection", fence: openLearningGate("reflection") });
-  expect(wire.models).toEqual(["flux-standard", "flux-auto", "flux-fast"]);
+  expect(wire.models).toEqual(["flux-standard", "flux-auto", FLUX_PINNED_LEARNING_MODEL]);
 });

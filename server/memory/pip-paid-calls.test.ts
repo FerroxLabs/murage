@@ -499,3 +499,53 @@ it.each(["run", "attempt"] as const)("F: a stale %s refund cannot debit the newe
     expect(r.fetchImpl).not.toHaveBeenCalled();
   } finally {r.close();}
 });
+
+// MAIN :24548 (4): a run whose start sent nothing gives its DAILY_RUN_CAP slot back; a run that made a paid call keeps it. Driven through
+// runPipReflect (the idle lane's entry, server/index.ts) with real lease refusals, read back through the owner's reflection status.
+async function refuseCause(cause: string) {
+  const {readMemoryLearning,updateMemoryLearning}=await import("./learning-policy.ts");
+  const {learningSpendLedgerId,learningSpendMonth}=await import("../../shared/memory-learning-contract.ts");
+  const {continuityLedgerId,continuityDay,CONTINUITY_DAILY_INPUT_BYTES}=await import("./extract.ts");
+  const db=database();
+  const put=(id:string,subject:string,value:unknown)=>db.prepare("INSERT INTO memory_scope_bindings VALUES(?,(SELECT id FROM memory_scopes LIMIT 1),'system',?,0,'granted',?) ON CONFLICT(id) DO UPDATE SET intent=excluded.intent").run(id,subject,JSON.stringify(value));
+  const before=readMemoryLearning(db);
+  if(cause==="ceiling")updateMemoryLearning(db,{ceiling:{input:1,output:10000}},before.revision);
+  if(cause==="unseen")put(learningSpendLedgerId(learningSpendMonth()),"learning-spend",{input:0,output:0,unmetered:2});
+  if(cause==="pace-zero")updateMemoryLearning(db,{callsPerMinute:0},before.revision);
+  if(cause==="pace-full"||cause==="bytes")put(continuityLedgerId("moss",continuityDay()),"continuity-budget",{input:0,output:0,minute:Math.floor(Date.now()/60000),calls:cause==="pace-full"?before.callsPerMinute:0,bytes:cause==="bytes"?CONTINUITY_DAILY_INPUT_BYTES-1:0});
+  return ()=>{if(cause==="ceiling")updateMemoryLearning(db,{ceiling:before.ceiling},readMemoryLearning(db).revision);};
+}
+it.each([
+  ["ceiling","refused:monthly-limit"],["unseen","refused:unseen-calls"],["pace-zero","refused:call-pace"],["pace-full","refused:call-pace"],["bytes","refused:cap"],
+  ["off","refused:off"],["paid-applied",undefined],["paid-bad-output","refused:bad-output"],
+] as const)("24548-4: a %s run (%s) is charged a daily run only when it made a paid call",async(cause,state)=>{
+  const {reflectionStatus}=await import("./pip-reflect.ts");
+  const r=await rig(undefined,cause==="paid-bad-output"?{content:{not:"a lived result"}}:{});
+  if(cause==="off")r.deps.memoryMode=()=>readReflectState(database(),"moss").run?"off":"active";
+  await refuseCause(cause);
+  try{
+    await runPipReflect(r.deps,undefined,new AbortController().signal);
+    const s=readReflectState(database(),"moss");
+    expect(s.run).toBeUndefined();
+    if(state)expect(s.refusals[0]?.state).toBe(state);else expect(s.refusals).toEqual([]);
+    if(cause.startsWith("paid-"))expect(r.fetchImpl).toHaveBeenCalled();else expect(r.fetchImpl).not.toHaveBeenCalled();
+    expect(reflectionStatus("moss",r.deps.now!()).dailyRuns).toBe(cause.startsWith("paid-")?1:0);
+  }finally{r.close();}
+});
+it("24548-4: the last daily slot survives a start that sent nothing and runs once the cause is gone",async()=>{
+  const {mutateReflect,reflectionStatus,DAILY_RUN_CAP}=await import("./pip-reflect.ts");
+  const {continuityDay}=await import("./extract.ts");
+  const r=await rig();
+  mutateReflect("moss",s=>{s.dailyRuns={day:continuityDay(r.deps.now!()),count:DAILY_RUN_CAP-1,dreamCalls:0};});
+  const lift=await refuseCause("ceiling");
+  try{
+    await runPipReflect(r.deps,undefined,new AbortController().signal);
+    expect(readReflectState(database(),"moss").refusals[0]?.state).toBe("refused:monthly-limit");
+    lift();
+    const later=T0+100*MIN;r.deps.now=()=>later;
+    await runPipReflect(r.deps,undefined,new AbortController().signal);
+    expect(readReflectState(database(),"moss").refusals[0]?.state).not.toBe("refused:cap");
+    expect(r.fetchImpl).toHaveBeenCalledOnce();
+    expect(reflectionStatus("moss",later).dailyRuns).toBe(DAILY_RUN_CAP);
+  }finally{r.close();}
+});

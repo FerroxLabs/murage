@@ -1,7 +1,8 @@
 // Debt producer owner: recall-fix-j. Recovery/status consumer owner: recall-prod-x.
 // One marker per thread (memv2 E3: threadDebtMarker, oweThreadCheckpoint, moveSourceDebt): lane E, with capture.ts and consolidate.ts.
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from "node:sqlite";
 import { threadCheckpointId } from './checkpoints.ts';
+import { memcoreOn } from '../memcore/door.ts';
 
 /** Bound the index walk before reading any marker payload or source. */
 export function checkpointDebtCount(db:DatabaseSync,limit=1):number {
@@ -21,6 +22,10 @@ export const THREAD_MARKERS=`FROM memory_scope_bindings b INDEXED BY memory_bind
     WHERE b.subject_type='system' AND b.subject_id='checkpoint-pending' AND b.state='granted' AND b.scope_id=? AND substr(b.id,1,16)='checkpoint-debt:'
     AND coalesce(CASE WHEN octet_length(b.intent)<=4096 AND json_valid(b.intent) THEN json_extract(b.intent,'$.threadId') END,?)=?
     AND j.id=substr(b.id,17) AND s.id=j.source_id AND s.scope_id=b.scope_id AND s.thread_id=?`;
+/** A send-excluded capture is reconsidered by the terminal judge, not by another job's rolling range. */
+export const OWNER_CHECKPOINT_DISPOSED=`(s.speaker IN ('owner','user') AND EXISTS(SELECT 1 FROM memory_scope_bindings b WHERE b.id='checkpoint-debt:'||j.id AND b.subject_type='system'
+    AND b.subject_id='checkpoint-disposition' AND CASE WHEN octet_length(b.intent)<=4096 AND json_valid(b.intent)
+      THEN json_extract(b.intent,'$.disposition') END='no-current-completed-evidence'))`;
 /** The thread's own debt marker in this scope (the lowest job first), a per-job row from an older build included: only one whose job can
  * still roll (complete, its source current, active and not forgotten) and that names that job, source and revision (the debt driver
  * refuses any other at every pass, MEMORY_CHECKPOINT_DEBT_INVALID: taken as the thread's, it would hold the thread's later jobs; the
@@ -41,13 +46,15 @@ export function threadDebtMarker(db:DatabaseSync,scopeId:string,threadId:string)
  * thread's marker covers as settled). */
 export function jobOwesCheckpoint(db:DatabaseSync,jobId:string):boolean {
   if(db.prepare("SELECT 1 FROM memory_scope_bindings WHERE id=? AND subject_id='checkpoint-pending'").get('checkpoint-debt:'+jobId))return true;
-  const own=db.prepare('SELECT j.rowid AS at,s.scope_id,s.thread_id FROM memory_jobs j JOIN memory_sources s ON s.id=j.source_id WHERE j.id=?').get(jobId);
+  const own=db.prepare(`SELECT j.rowid AS at,s.scope_id,s.thread_id FROM memory_jobs j JOIN memory_sources s ON s.id=j.source_id WHERE j.id=? AND NOT ${OWNER_CHECKPOINT_DISPOSED}`).get(jobId);
   if(typeof own?.thread_id!=='string'||typeof own.scope_id!=='string')return false;
   const marker=threadDebtMarker(db,own.scope_id,own.thread_id);
   return Boolean(marker&&marker.from<=Number(own.at)&&!db.prepare('SELECT 1 FROM memory_checkpoint_publications WHERE family_id=? AND job_id=?').get(threadCheckpointId(own.scope_id,own.thread_id),jobId));
 }
 /** A complete capture job owes its thread's checkpoint (capture's born-complete jobs, a helper's publish). Caller owns the transaction. */
 export function oweThreadCheckpoint(db:DatabaseSync,job:{jobId:string;sourceId:string;revision:number;scopeId:string}){
+  // D4 (lane q1025-memraw-cutover): with the 1.0.25 core switched on no thread checkpoint (an active old-store record) is owed or written
+  if(memcoreOn())return;
   const own=db.prepare('SELECT j.rowid AS at,s.thread_id,s.kind FROM memory_jobs j JOIN memory_sources s ON s.id=j.source_id WHERE j.id=?').get(job.jobId);
   const threadId=typeof own?.thread_id==='string'?own.thread_id:undefined,at=Number(own?.at);
   const marker=threadId===undefined?undefined:threadDebtMarker(db,job.scopeId,threadId);
@@ -83,6 +90,7 @@ function headStart(db:DatabaseSync,scopeId:string,threadId:string,at:number,turn
   const first=db.prepare(`SELECT j.rowid AS at FROM memory_jobs j CROSS JOIN memory_sources s
     WHERE j.rowid>=? AND j.rowid<? AND s.id=j.source_id AND s.revision=j.source_revision AND s.thread_id=? AND s.scope_id=? AND s.state='active' AND s.kind<>'turn'
     AND j.stage='capture' AND j.status='complete' AND json_extract(j.coverage,'$.totalBytes')=j.cursor
+    AND NOT ${OWNER_CHECKPOINT_DISPOSED}
     AND NOT EXISTS(SELECT 1 FROM memory_checkpoint_publications p WHERE p.family_id=? AND p.job_id=j.id)
     AND NOT EXISTS(SELECT 1 FROM memory_tombstones t WHERE t.target_type='source' AND t.target_id=s.id AND (t.revision IS NULL OR t.revision=s.revision))
     ORDER BY j.rowid LIMIT 1`).get(Math.max(quoted??0,at-DEBT_START_RANGE),at,threadId,scopeId,family);
@@ -101,6 +109,7 @@ export function moveSourceDebt(db:DatabaseSync,sourceId:string){
     const next=db.prepare(`SELECT j.id,j.source_id,j.source_revision FROM memory_jobs j JOIN memory_sources s ON s.id=j.source_id AND s.revision=j.source_revision
       AND s.state='active' AND s.scope_id=? AND s.thread_id=? WHERE j.rowid>=? AND j.stage='capture' AND j.status='complete' AND j.source_id<>?
       AND json_extract(j.coverage,'$.totalBytes')=j.cursor
+      AND NOT ${OWNER_CHECKPOINT_DISPOSED}
       AND NOT EXISTS(SELECT 1 FROM memory_checkpoint_publications p WHERE p.family_id=? AND p.job_id=j.id)
       AND NOT EXISTS(SELECT 1 FROM memory_tombstones t WHERE t.target_type='source' AND t.target_id=s.id AND (t.revision IS NULL OR t.revision=s.revision)) ORDER BY j.rowid LIMIT 1`)
       .get(row.scope_id,row.thread_id,from,sourceId,threadCheckpointId(String(row.scope_id),String(row.thread_id)));

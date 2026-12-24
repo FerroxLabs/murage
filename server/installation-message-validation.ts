@@ -56,7 +56,7 @@ const publishCard = z.object({
   connect: z.object({ state: z.enum(["needed", "connected"]) }).passthrough().optional(),
   siteName: text.optional(), siteId: text.optional(), deployId: text.optional(),
   files: z.array(z.object({ path: text, size: number }).passthrough()).optional(), totalBytes: number.optional(), skipped: strings.optional(),
-  progress: z.object({ step: z.enum(["uploading", "checking", "live", "taken-down", "failed"]), fileCount: number.optional(), failure: z.enum(["reconnect", "wait", "too-big", "name-taken", "not-live", "other"]).optional() }).passthrough().optional(),
+  progress: z.object({ step: z.enum(["uploading", "checking", "live", "taken-down", "failed"]), fileCount: number.optional(), failure: z.enum(["reconnect", "wait", "too-big", "name-taken", "not-live", "other"]).optional(), url: z.string().max(2048).regex(/^https:\/\//).optional() }).passthrough().optional(),
 }).passthrough();
 // A "Turn on <name>?" card (server/mcp-bot-cards.ts McpEnableCardData), field for field.
 const mcpEnableCard = z.object({

@@ -439,7 +439,7 @@ describe("the new-bot intake reaches the browser door", () => {
     // Browse: facets from the skills, teams from the catalogue
     "/api/library/browse",
     "/api/team-library/catalog",
-    "/api/team-library/teams/smart-trader",
+    "/api/team-library/teams/market-fixture",
   ] as const;
 
   it("allows the six reads the card and the panel actually make", () => {
@@ -498,7 +498,7 @@ describe("the new-bot intake reaches the browser door", () => {
       "/api/library/../config",
       "/api/team-library",
       "/api/team-library/teams",
-      "/api/team-library/teams/Smart-Trader",
+      "/api/team-library/teams/Market-Fixture",
       "/api/team-library/teams/../../config",
       "/api/team-library/teams/a%2F..%2Fb",
       "/api/bots/bot_123/skills/library",
@@ -946,5 +946,33 @@ describe("G43 a bot's MCP servers on the phone", () => {
     expect(ask("PUT", "/api/bots/b1/mcp-servers")).not.toBeNull();
     expect(ask("GET", "/api/mcp/servers")).not.toBeNull();
     expect(ask("GET", "/api/bots/b1/mcp-servers", false)?.status).toBe(401);
+  });
+});
+
+// GH51: a press on a chat widget from the phone said "no route": the harness has the route
+// (POST /api/threads/:id/widgets/:id/respond|reopen) and the device list did not.
+describe("chat widget presses from the phone", () => {
+  const press = "/api/threads/th_1/widgets/w-1/respond";
+  const reopen = "/api/threads/th_1/widgets/w-1/reopen";
+  it("admits a respond and a reopen at the device door only", () => {
+    for (const path of [press, reopen]) {
+      expect(ask("POST", path), path).toBeNull();
+      expect(askBrowser("POST", path)?.status, path).toBe(404);
+      expect(ask("POST", path, false)?.status, path).toBe(401);
+    }
+  });
+  it("admits nothing wider than those two paths", () => {
+    for (const [method, path] of [
+      ["GET", press], ["PUT", press], ["DELETE", press],
+      ["POST", "/api/threads/th_1/widgets/w-1/settle"], ["POST", "/api/threads/th_1/widgets/w-1"], ["POST", "/api/threads/th_1/widgets/w-1/respond/x"],
+      ["POST", "/api/threads/th_1/widgets/respond"], ["POST", "/api/bots/b1/widgets/w-1/respond"], ["POST", "/api/groups/g1/widgets/w-1/respond"],
+      ["POST", "/api/threads/th_1/widgets/../respond"], ["POST", "/api/threads/th_1/widgets/%2e%2e/respond"],
+    ] as Array<[string, string]>) expect(ask(method, path)?.status, `${method} ${path}`).toBe(404);
+  });
+  it("carries the launch proof the harness needs to take it as the owner", () => {
+    const token = "a".repeat(64);
+    for (const path of [press, reopen]) expect(launchProofHeaders("POST", path, token), path).toEqual({ "x-murage-companion-token": token });
+    expect(launchProofHeaders("POST", press, undefined)).toEqual({});
+    expect(launchProofHeaders("GET", press, token)).toEqual({});
   });
 });

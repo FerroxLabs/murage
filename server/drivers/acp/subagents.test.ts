@@ -29,7 +29,7 @@ const SUPPORT: AcpSupport = {
   isAuthenticated: () => true,
 };
 const Driver = createAcpDriver(SUPPORT);
-const ENV = ["FAKE_ACP_BG_LOG", "FAKE_ACP_BG_ASKS", "FAKE_ACP_BG_HOLD", "FAKE_ACP_BG_WAKE", "MURAGE_BACKGROUND_CAP_MIN_MS", "MURAGE_BACKGROUND_CAP_MS"];
+const ENV = ["FAKE_ACP_BG_LOG", "FAKE_ACP_BG_ASKS", "FAKE_ACP_BG_HOLD", "FAKE_ACP_BG_WAKE", "FAKE_ACP_BG_TERMINALS", "MURAGE_BACKGROUND_CAP_MIN_MS", "MURAGE_BACKGROUND_CAP_MS"];
 
 describe("ACP sub agents (fake CLI)", () => {
   let instance: ProviderInstance;
@@ -112,12 +112,22 @@ describe("ACP sub agents (fake CLI)", () => {
     await recorder.until((e) => e.type === "turn.subtask" && (e as any).subtask.id === "sub-3");
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(recorder.events.some((e) => e.type === "turn.completed")).toBe(false);
-    await instance.adapter.interruptTurn("t-sub-stop", turnId);
+    expect(await instance.adapter.interruptTurn("t-sub-stop", turnId)).toMatchObject({ closeConfirmed: true });
     const done = (await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId)) as any;
     expect(done).toMatchObject({ ok: true, stopReason: "cancelled" });
     const last = (recorder.events.filter((e) => e.type === "turn.subtask").at(-1) as any).subtasks;
-    expect(last.every((s: any) => s.status === "failed" && typeof s.endedAt === "number")).toBe(true);
+    expect(last).toMatchObject(Array(3).fill({ status: "stopped", endedAt: expect.any(Number) }));
     expect(recorder.events.some((e) => e.type === "runtime.error")).toBe(false);
+  });
+
+  it("distinguishes native ACP helper stops from a failure", async () => {
+    process.env.FAKE_ACP_BG_ASKS = "0";
+    process.env.FAKE_ACP_BG_TERMINALS = "1";
+    const { turnId } = await send("t-sub-terminals");
+    await recorder.until(e => e.type === "turn.completed" && e.turnId === turnId);
+    expect(recorder.events.filter(e => e.type === "turn.subtask").at(-1)?.subtasks).toMatchObject([
+      { id: "sub-1", status: "stopped" }, { id: "sub-2", status: "failed" }, { id: "sub-3", status: "stopped" },
+    ]);
   });
 
   it("ends at the cap with a plain note and stops the helpers", async () => {

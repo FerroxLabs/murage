@@ -14,6 +14,8 @@ import { execChecks, resetExecChecks } from "./testing/exec-check-spy.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 import { handedPinsOf } from "./engine-env.ts";
 import { invalidateEnvCapture } from "./env-path.ts";
+// The test setup reaches procs.ts before this file installs its process spy.
+vi.hoisted(() => vi.resetModules());
 vi.mock("node:child_process", async original => (await import("./testing/exec-check-spy.ts")).withExecCheckSpy(await original()));
 let instance: ProviderInstance | undefined, root: string | undefined;
 afterEach(async () => { await instance?.dispose(); instance = undefined; vi.unstubAllEnvs(); if (root) await removeTempDir(root); root = undefined; invalidateEnvCapture("driver fixture end"); });

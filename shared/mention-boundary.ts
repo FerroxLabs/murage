@@ -29,8 +29,18 @@ export function isMentionNameContinuation(value: string | undefined): boolean {
  * string's length ("İ" becomes two code units), which would shift every
  * offset after it. */
 function mentionAt(text: string, at: number, name: string): boolean {
-  const end = at + 1 + name.length;
-  return text.slice(at + 1, end).toLowerCase() === name.toLowerCase() && !isMentionNameContinuation(text.slice(end));
+  const reads = (value: string, wanted: string, end: number): boolean =>
+    value.toLowerCase() === wanted.toLowerCase() && !isMentionNameContinuation(text.slice(end));
+  if (reads(text.slice(at + 1, at + 1 + name.length), name, at + 1 + name.length)) return true;
+  // A bot on Claude or Grok reads other people's "@" with a word joiner after it (server/drivers/outsider-turn.ts) and may write the
+  // name back that way: the same reading, with the joiner after each "@" left out of the text and of the name.
+  const joiner = (index: number) => text[index] === "\u2060" && text[index - 1] === "@";
+  const wanted = `@${name}`.replaceAll("@\u2060", "@").slice(1);
+  let value = "", end = at + 1, marked = false;
+  for (; end < text.length && (value.length < wanted.length || joiner(end)); end++) {
+    if (joiner(end)) marked = true; else value += text[end];
+  }
+  return marked && reads(value, wanted, end);
 }
 
 /** Is `@everyone` mentioned anywhere in the text? */
@@ -55,4 +65,20 @@ export function mentionedPeers<T extends { name: string; hidden?: boolean }>(tex
     if (hit && !found.includes(hit)) { found.push(hit); onMatch?.(hit, at); }
   }
   return found;
+}
+
+/** `text` with the "@" of every place `mentionedPeers` reads as a mention of
+ * one of `peers` (or of `@everyone`) written as "＠" (U+FF20, shown alike):
+ * the same reading, so an address (anna@example.com), a URL path or a handle
+ * no peer carries keeps its "@" byte for byte (MC63 H103 ruling 4). */
+export function inertMentions(text: string, peers: readonly { name: string; hidden?: boolean }[]): string {
+  const roster = [...peers, { name: "everyone" }];
+  let out = text;
+  for (;;) {
+    // mentionedPeers reports the first mention of each peer: read again until none is left (each pass removes at least one "@")
+    const at: number[] = [];
+    mentionedPeers(out, roster, (_peer, index) => at.push(index));
+    if (!at.length) return out;
+    for (const index of at) out = `${out.slice(0, index)}＠${out.slice(index + 1)}`;
+  }
 }

@@ -8,7 +8,7 @@ let fixture:VerificationServer,headers:Record<string,string>;
 const out=noLimitsEvidence('early-api');mkdirSync(out,{recursive:true});
 async function api(method:string,path:string,body?:unknown):Promise<any>{
  const res=await fetch(fixture.info.url+path,{method,headers:{...headers,'content-type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});
- expect(res.ok).toBe(true);return res.json();
+ expect(res.ok,`${method} ${path} -> ${res.status} ${res.ok?'':await res.clone().text()}`).toBe(true);return res.json();
 }
 beforeAll(async()=>{
  const anchor='emit({ type: "item.completed", itemType: "assistant_text", origin: "engine", text: "Hello from late", threadId: turn.threadId, turnId });';
@@ -41,8 +41,10 @@ it.each(['ordinary','wipe-control','host-denied','browser-off'])('EARLY-HL marke
  const {bot}=await api('POST','/api/bots',{name:'Early fixture',modelSelection:{instanceId:'early',model:'late-1'}});
  await api('PATCH',`/api/bots/${bot.id}`,{cwd:fixture.info.dataDir,computer:'off',browser:false,composio:false,autoReview:'off'});
  await api('PATCH',`/api/bots/${bot.id}/tasks/${bot.threadId}`,{noLimits:true,acknowledgeNoLimits:true});
- if(variant==='host-denied')await api('PATCH',`/api/bots/${bot.id}`,{hostComputerConsent:'declined',computer:null});
- const stream=await openSse(fixture.info.url+'/api/events');
+ // MAIN-RULING n4:13486 B (098c6fecba): Auto (computer null) reaches this computer on Linux/Windows too, so leaving the explicit
+ // computer at Auto needs the Auto-mode warning confirmed (400 without it); the owner then declines the one-time card.
+ if(variant==='host-denied')await api('PATCH',`/api/bots/${bot.id}`,{hostComputerConsent:'declined',computer:null,acknowledgeLocalAuto:true});
+ const stream=await openSse(fixture.info.url+'/api/events', headers);
  try{
   await stream.until(frame=>frame.kind==='hello');
   await api('POST',`/api/bots/${bot.id}/messages`,{text:variant,threadId:bot.threadId});
@@ -50,16 +52,22 @@ it.each(['ordinary','wipe-control','host-denied','browser-off'])('EARLY-HL marke
   const waited=await runControlMurage(['wait','--bot',bot.id,'--timeout','5','--url',fixture.info.url]);
   const messages=await api('GET',`/api/threads/${bot.threadId}/messages?limit=100`);
   writeFileSync(new URL(variant+'.json',out),JSON.stringify({waited,messages},null,2)+'\n');
+  if(variant==='host-denied'){
+   // MAIN-RULING n4:32696: the owner switched this computer off for the bot; that stays at every level. No limits removes
+   // approval cards, it does not switch a tool back on: host_computer is refused with no card and the owner reads one refusal row.
+   // Checked before the settle status so a dropped refusal fails here, at the behaviour, not at the wait.
+   const seen=JSON.stringify(messages.messages.map((m:any)=>[m.role,m.text,m.card?.title]));
+   expect(messages.messages.some((m:any)=>m.text==='early allow'),seen).toBe(false);
+   expect(messages.messages.some((m:any)=>m.text==='early deny'),seen).toBe(true);
+   expect(messages.messages.filter((m:any)=>m.text==='Murage could not confirm this request. Nothing was run.'),seen).toHaveLength(1);
+   expect(messages.messages.filter((m:any)=>m.text==='The owner has denied this action. It was not run.')).toHaveLength(0);
+  }
   expect(waited).toMatchObject({status:variant==='wipe-control'?'needs-user':'settled'});
   expect(messages.messages.filter((m:any)=>(m.card?.requestHandle||m.card?.requestId))).toHaveLength(variant==='wipe-control'?1:0);
   if(variant==='ordinary')expect(messages.messages.some((m:any)=>m.text==='early allow')).toBe(true);
   if(variant==='browser-off'){
    expect(messages.messages.some((m:any)=>m.text==='early allow')).toBe(false);
    expect(messages.messages.filter((m:any)=>m.text==='Browser control is off. Turn it on in the bot’s Browser settings.')).toHaveLength(1);
-  }
-  if(variant==='host-denied'){
-   expect(messages.messages.some((m:any)=>m.text==='early allow')).toBe(true);
-   expect(messages.messages.filter((m:any)=>m.text==='The owner has denied this action. It was not run.')).toHaveLength(0);
   }
  }finally{await api('POST',`/api/bots/${bot.id}/interrupt`,{threadId:bot.threadId});stream.close();}
 },30000);
