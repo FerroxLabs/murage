@@ -1,0 +1,200 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "muragemain-copyrev",
+    "account": "claude opus 5.5, MurageMain copy review"
+  },
+  "author": "ci",
+  "date": "2026-12-23",
+  "base": "ffc14b62ba8c679904680d1b442ca1c043f9690f",
+  "scope": "r197 Notify Me float geometry and idle composer copy. An idle bubble or strip bot accepts a direct message. The strip takes the bubble's place while it shows the pinned bot. Open chat names the selected bot's main-app chat.",
+  "strings": {
+    "en:notifyMe.bubbleYields": {
+      "text": "The bubble steps aside while its bot is in the edge strip.",
+      "en": "The bubble steps aside while its bot is in the edge strip.",
+      "verdict": "pass"
+    },
+    "en:notifyChooser.dock.note": {
+      "text": "The bots you choose, in a strip at the edge of the screen.",
+      "en": "The bots you choose, in a strip at the edge of the screen.",
+      "verdict": "pass"
+    },
+    "en:float.openChat": {
+      "text": "Open chat",
+      "en": "Open chat",
+      "verdict": "pass"
+    },
+    "en:float.messageBot": {
+      "text": "Message {name}",
+      "en": "Message {name}",
+      "verdict": "pass"
+    },
+    "en:float.message": {
+      "text": "Write a message",
+      "en": "Write a message",
+      "verdict": "pass"
+    },
+    "de:notifyChooser.dock.note": {
+      "text": "Deine ausgewählten Bots in einer Leiste am Bildschirmrand.",
+      "en": "The bots you choose, in a strip at the edge of the screen.",
+      "verdict": "pass"
+    },
+    "de:float.openChat": {
+      "text": "Chat öffnen",
+      "en": "Open chat",
+      "verdict": "pass"
+    },
+    "de:float.messageBot": {
+      "text": "Nachricht an {name}",
+      "en": "Message {name}",
+      "verdict": "pass"
+    },
+    "de:float.message": {
+      "text": "Nachricht schreiben",
+      "en": "Write a message",
+      "verdict": "pass"
+    },
+    "es:notifyMe.bubbleYields": {
+      "text": "La burbuja se oculta mientras su bot está en la barra.",
+      "en": "The bubble steps aside while its bot is in the edge strip.",
+      "verdict": "pass"
+    },
+    "es:notifyChooser.dock.note": {
+      "text": "Los bots que elijas, en una barra en el borde de la pantalla.",
+      "en": "The bots you choose, in a strip at the edge of the screen.",
+      "verdict": "pass"
+    },
+    "es:float.openChat": {
+      "text": "Abrir chat",
+      "en": "Open chat",
+      "verdict": "pass"
+    },
+    "es:float.messageBot": {
+      "text": "Escribe a {name}",
+      "en": "Message {name}",
+      "verdict": "pass"
+    },
+    "es:float.message": {
+      "text": "Escribe un mensaje",
+      "en": "Write a message",
+      "verdict": "pass"
+    },
+    "fr:notifyMe.bubbleYields": {
+      "text": "La bulle se masque quand son bot est dans la barre.",
+      "en": "The bubble steps aside while its bot is in the edge strip.",
+      "verdict": "pass"
+    },
+    "fr:notifyChooser.dock.note": {
+      "text": "Les bots que tu choisis, dans une barre au bord de l’écran.",
+      "en": "The bots you choose, in a strip at the edge of the screen.",
+      "verdict": "pass"
+    },
+    "fr:float.openChat": {
+      "text": "Ouvrir la discussion",
+      "en": "Open chat",
+      "verdict": "pass"
+    },
+    "fr:float.messageBot": {
+      "text": "Écrire à {name}",
+      "en": "Message {name}",
+      "verdict": "pass"
+    },
+    "fr:float.message": {
+      "text": "Écrire un message",
+      "en": "Write a message",
+      "verdict": "pass"
+    },
+    "hi:notifyMe.bubbleYields": {
+      "text": "जब बॉट पट्टी में होता है, तो उसका बबल छिप जाता है।",
+      "en": "The bubble steps aside while its bot is in the edge strip.",
+      "verdict": "pass"
+    },
+    "hi:notifyChooser.dock.note": {
+      "text": "आपके चुने हुए बॉट स्क्रीन के किनारे एक पट्टी में।",
+      "en": "The bots you choose, in a strip at the edge of the screen.",
+      "verdict": "pass"
+    },
+    "hi:float.openChat": {
+      "text": "चैट खोलें",
+      "en": "Open chat",
+      "verdict": "pass"
+    },
+    "hi:float.messageBot": {
+      "text": "{name} को संदेश भेजें",
+      "en": "Message {name}",
+      "verdict": "pass"
+    },
+    "hi:float.message": {
+      "text": "संदेश लिखें",
+      "en": "Write a message",
+      "verdict": "pass"
+    },
+    "ja:notifyChooser.dock.note": {
+      "text": "選んだボットが画面端のバーに並びます。",
+      "en": "The bots you choose, in a strip at the edge of the screen.",
+      "verdict": "pass"
+    },
+    "ja:float.openChat": {
+      "text": "チャットを開く",
+      "en": "Open chat",
+      "verdict": "pass"
+    },
+    "ja:float.messageBot": {
+      "text": "{name} にメッセージ",
+      "en": "Message {name}",
+      "verdict": "pass"
+    },
+    "ja:float.message": {
+      "text": "メッセージを入力",
+      "en": "Write a message",
+      "verdict": "pass"
+    },
+    "pt-br:notifyChooser.dock.note": {
+      "text": "Os bots que você escolher, em uma barra na borda da tela.",
+      "en": "The bots you choose, in a strip at the edge of the screen.",
+      "verdict": "pass"
+    },
+    "pt-br:float.openChat": {
+      "text": "Abrir conversa",
+      "en": "Open chat",
+      "verdict": "pass"
+    },
+    "pt-br:float.messageBot": {
+      "text": "Escreva para {name}",
+      "en": "Message {name}",
+      "verdict": "pass"
+    },
+    "pt-br:float.message": {
+      "text": "Escreva uma mensagem",
+      "en": "Write a message",
+      "verdict": "pass"
+    },
+    "zh:notifyMe.bubbleYields": {
+      "text": "机器人显示在边缘栏中时，其气泡会隐藏。",
+      "en": "The bubble steps aside while its bot is in the edge strip.",
+      "verdict": "pass"
+    },
+    "zh:notifyChooser.dock.note": {
+      "text": "你选择的机器人会显示在屏幕边缘的栏中。",
+      "en": "The bots you choose, in a strip at the edge of the screen.",
+      "verdict": "pass"
+    },
+    "zh:float.openChat": {
+      "text": "打开聊天",
+      "en": "Open chat",
+      "verdict": "pass"
+    },
+    "zh:float.messageBot": {
+      "text": "给 {name} 发消息",
+      "en": "Message {name}",
+      "verdict": "pass"
+    },
+    "zh:float.message": {
+      "text": "输入消息",
+      "en": "Write a message",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

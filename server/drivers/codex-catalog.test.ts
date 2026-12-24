@@ -62,6 +62,19 @@ describe("decodeCodexSelection", () => {
 });
 
 describe("STATIC_CODEX_MODELS", () => {
+  it("offers every model the Codex 0.177.3 bundled catalog lists, in its priority order, and defaults to the floor's GPT-6.2 Sol", () => {
+    // `codex debug models --bundled` on 0.177.3: the listed rows ahead of gpt-6.1-sol (MAIN r191 model sweep).
+    const ids = STATIC_CODEX_MODELS.options.map(option => option.id);
+    expect(ids.slice(0, 3)).toEqual(["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra"]);
+    expect(STATIC_CODEX_MODELS.options.slice(0, 3)).toEqual([
+      { id: "gpt-6.3-astra", label: "GPT-6.3 Astra" },
+      { id: "gpt-6.2-sol", label: "GPT-6.2 Sol" },
+      { id: "gpt-6.2-astra", label: "GPT-6.2 Astra" },
+    ]);
+    expect(ids.indexOf("gpt-6.2-astra")).toBe(ids.indexOf("gpt-6-astra") - 1);
+    expect(STATIC_CODEX_MODELS.default).toBe("gpt-6.2-sol");
+  });
+
   it("names gpt-6.1-sol, the verified Codex CLI model, in the offline fallback", () => {
     expect(STATIC_CODEX_MODELS.options.map(option => option.id)).toContain("gpt-6.1-sol");
     expect(STATIC_CODEX_MODELS.options.map(option => option.id)).toContain("gpt-6-sol");
@@ -74,7 +87,7 @@ describe("readCodexModelCatalog", () => {
   it("uses the new default for an empty configured choice without writing the config", async () => {
     const config = 'model = ""\n';
     const home = scratchHome({ "config.toml": config });
-    expect((await readCodexModelCatalog({ HOME: home })).default).toBe("gpt-6.1-sol");
+    expect((await readCodexModelCatalog({ HOME: home })).default).toBe("gpt-6.2-sol");
     expect(readFileSync(join(home, ".codex/config.toml"), "utf8")).toBe(config);
   });
 
@@ -97,23 +110,23 @@ describe("readCodexModelCatalog", () => {
     expect(readFileSync(join(home, ".codex/config.toml"), "utf8")).toBe(config);
   });
 
-  it.each(["0.144.4", "unknown", "0.162.1"])("gates an initial failed catalog probe for engine %s", async version => {
+  it.each(["0.144.4", "unknown", "0.169.1"])("gates an initial failed catalog probe for engine %s", async version => {
     const home = scratchHome({});
     const cli = join(home, "codex-fixture");
     writeFileSync(cli, `#!/usr/bin/env node\nif (process.argv[2] === "--version") { console.log("codex-cli ${version}"); } else { process.exit(1); }\n`, { mode: 0o755 });
     const result = readCodexModelCatalog({ HOME: home, PATH: process.env.PATH }, fetch, cli);
-    if (version === "0.162.1") expect((await result).default).toBe("gpt-6.1-sol");
+    if (version === "0.169.1") expect((await result).default).toBe("gpt-6.2-sol");
     else await expect(result).rejects.toThrow("Update Codex");
     const instance = await CodexDriver.create({ instanceId: "fallback-gate", displayName: "Codex", enabled: true, environment: { HOME: home }, config: { ...CodexDriver.defaultConfig(), cli } });
     try {
-      if (version !== "0.162.1") {
+      if (version !== "0.169.1") {
         expect(await instance.snapshot()).toMatchObject({ state: "unavailable", reason: expect.stringContaining("Update Codex") });
         const recorder = recordEvents(instance.adapter);
         try {
           await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "blocked", text: "hello" });
           expect(await recorder.until(event => event.type === "turn.completed")).toMatchObject({ ok: false, stopReason: version === "unknown" ? "scope_unavailable" : "update_required" });
         } finally { recorder.stop(); }
-      } else expect(instance.models.default).toBe("gpt-6.1-sol");
+      } else expect(instance.models.default).toBe("gpt-6.2-sol");
     } finally { await instance.dispose(); }
   });
 
@@ -121,10 +134,10 @@ describe("readCodexModelCatalog", () => {
     const home = scratchHome({});
     const cli = join(home, "codex-replaced");
     const binary = (version: string) => writeFileSync(cli, '#!/usr/bin/env node\nif(process.argv[2] === "--version") console.log("codex-cli ' + version + '"); else process.exit(1);\n', { mode: 0o755 });
-    binary("0.162.1");
+    binary("0.169.1");
     const instance = await CodexDriver.create({ instanceId: "replaced", displayName: "Codex", enabled: true, environment: { HOME: home }, config: { ...CodexDriver.defaultConfig(), cli } });
     try {
-      expect(instance.models.default).toBe("gpt-6.1-sol");
+      expect(instance.models.default).toBe("gpt-6.2-sol");
       binary("0.144.4-old");
       await instance.refreshModels?.();
       expect(await instance.snapshot()).toMatchObject({ state: "unavailable", reason: expect.stringContaining("Update Codex") });
@@ -143,8 +156,8 @@ describe("readCodexModelCatalog", () => {
     });
     try {
       await expect(readCodexModelCatalog({ HOME: home }, fetch, "codex")).rejects.toThrow("Update Codex");
-      version = "0.162.1";
-      expect((await readCodexModelCatalog({ HOME: home }, fetch, "codex")).default).toBe("gpt-6.1-sol");
+      version = "0.169.1";
+      expect((await readCodexModelCatalog({ HOME: home }, fetch, "codex")).default).toBe("gpt-6.2-sol");
       expect(probe.mock.calls.map(call => call[1])).toEqual([["--version"], ["--version"]]);
     } finally {
       probe.mockRestore();
@@ -290,7 +303,7 @@ name = "oMLX"
 `,
     });
     const catalog = await readCodexModelCatalog({ HOME: home });
-    expect(catalog.default).toBe("gpt-6.1-sol");
+    expect(catalog.default).toBe("gpt-6.2-sol");
     expect(catalog.options.every((option) => !option.custom)).toBe(true);
   });
 });

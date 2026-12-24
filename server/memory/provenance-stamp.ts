@@ -1,3 +1,4 @@
+import { copyOrWithheldChanged } from "../message-copy-fields.ts";
 import { windowsHidePrelude } from "../../shared/win-hide-child-process.mjs";
 import { dataVersion } from "./data-version.ts";
 // What a procedure-evidence verdict and the set of identity sources rest on,
@@ -19,7 +20,9 @@ import { ancestryUnrepaired, connectionId, DEFAULT_BUSY_MS, isDatabaseBusy, setB
 import { Worker } from "node:worker_threads";
 import { pauseReclaim } from "./root-set-reclaim.ts";
 import { buildOptionalIndexOffThread, databaseFile, optionalIndexReady } from "./optional-index.ts";
+import { sealedForShutdown, trackFileWorker } from "../shutdown-seal.ts";
 import { IDENTITY_ALLOW_TABLE, IDENTITY_CANON, IDENTITY_CANON_INDEX, IDENTITY_PARTITION, IDENTITY_PARTITION_INDEX, IDENTITY_STAMP_TABLE } from "./schema.ts";
+import { WORKER_OPEN_SQLITE } from "../sqlite-open.ts";
 
 // Trigger bodies name their write target unqualified: SQLite forbids a
 // qualified one there, and an unqualified name resolves to the temp table.
@@ -53,7 +56,7 @@ CREATE TEMP TRIGGER IF NOT EXISTS prov_versions_u AFTER UPDATE ON main.memory_so
 CREATE TEMP TRIGGER IF NOT EXISTS prov_meta_u AFTER UPDATE ON main.memory_meta
  WHEN OLD.policy_revision IS NOT NEW.policy_revision OR OLD.deletion_epoch IS NOT NEW.deletion_epoch OR OLD.mode IS NOT NEW.mode BEGIN ${BUMP}; END;
 -- A procedure verdict also rests on reply lineage (is the reply behind a source or record withheld?): output roots and root sets (a
--- repair writes them), receipt outputs, receipts whose versions change, and a message that is deleted or whose copyOf changes.
+-- repair writes them), receipt outputs, receipts whose versions change, and a message that is deleted, whose copyOf changes, or whose withheld flag is set or cleared.
 CREATE TEMP TRIGGER IF NOT EXISTS prov_outputs_i AFTER INSERT ON main.memory_disclosure_outputs BEGIN ${BUMP}; END;
 CREATE TEMP TRIGGER IF NOT EXISTS prov_outputs_d AFTER DELETE ON main.memory_disclosure_outputs BEGIN ${BUMP}; END;
 CREATE TEMP TRIGGER IF NOT EXISTS prov_roots_i AFTER INSERT ON main.memory_output_roots BEGIN ${BUMP}; END;
@@ -69,10 +72,10 @@ CREATE TEMP TRIGGER IF NOT EXISTS prov_root_parents_u AFTER UPDATE ON main.memor
 CREATE TEMP TRIGGER IF NOT EXISTS prov_root_parents_d AFTER DELETE ON main.memory_root_set_parents BEGIN ${BUMP}; END;
 CREATE TEMP TRIGGER IF NOT EXISTS prov_receipts_u AFTER UPDATE ON main.memory_disclosures
  WHEN OLD.record_versions IS NOT NEW.record_versions OR OLD.source_versions IS NOT NEW.source_versions OR OLD.native_session IS NOT NEW.native_session BEGIN ${BUMP}; END;
-CREATE TEMP TRIGGER IF NOT EXISTS prov_messages_u AFTER UPDATE ON main.messages WHEN OLD.json IS NOT NEW.json AND (instr(OLD.json,'copyOf')>0 OR instr(NEW.json,'copyOf')>0) BEGIN ${BUMP}; END;
+CREATE TEMP TRIGGER IF NOT EXISTS prov_messages_u AFTER UPDATE ON main.messages WHEN ${copyOrWithheldChanged("OLD.json", "NEW.json", true)} BEGIN ${BUMP}; END;
 CREATE TEMP TRIGGER IF NOT EXISTS prov_messages_d AFTER DELETE ON main.messages BEGIN ${BUMP}; END;
 CREATE TEMP TRIGGER IF NOT EXISTS prov_messages_r BEFORE INSERT ON main.messages
- WHEN EXISTS (SELECT 1 FROM main.messages o WHERE o.thread_id=NEW.thread_id AND o.id=NEW.id AND o.json IS NOT NEW.json AND (instr(o.json,'copyOf')>0 OR instr(NEW.json,'copyOf')>0)) BEGIN ${BUMP}; END;
+ WHEN EXISTS (SELECT 1 FROM main.messages o WHERE o.thread_id=NEW.thread_id AND o.id=NEW.id AND ${copyOrWithheldChanged("o.json", "NEW.json", true)}) BEGIN ${BUMP}; END;
 `;
 // The identity set reads only identity records, their details and their
 // evidence, and its scan cannot use an index (no index on kind or partition),
@@ -232,10 +235,9 @@ function smallStore(db: DatabaseSync): boolean {
 // (the guard is spliced in by name, not interpolated: the worker text stays one plain literal for write-tx.structure.test.ts to read)
 const RECOMPUTE_WORKER_TEXT = `
 const { workerData, parentPort } = require("node:worker_threads");
-const { DatabaseSync } = require("node:sqlite");
 let db;
 try {
-  db = new DatabaseSync(workerData.file);
+  db = openSqlite(workerData.file);
   db.exec("PRAGMA busy_timeout=30000");
   /*memory-write-set-guard*/
   db.exec("BEGIN");
@@ -248,6 +250,8 @@ try {
   try { db && db.close(); } catch {}
   parentPort.postMessage({ ok: false, message: String(error && error.message || error) });
 }
+// the shared opener (hoisted), last so the statements above stay in one plain literal for write-tx.structure.test.ts
+${WORKER_OPEN_SQLITE}
 `;
 const RECOMPUTE_WORKER = RECOMPUTE_WORKER_TEXT.replace("/*memory-write-set-guard*/", () => writeSetGuardCall("provenance-stamp"));
 const recomputing = new WeakMap<DatabaseSync, Promise<boolean>>();
@@ -275,9 +279,11 @@ export function recomputeIdentityOffThread(db: DatabaseSync, attempts = 6): Prom
       let sources: Set<string> | undefined;
       if (!file) { const set = new Set<string>(); for (const row of db.prepare(IDENTITY_SQL).all()) collectRow(row, set); sources = set; }
       else sources = await new Promise<Set<string> | undefined>(resolve => {
+        if (sealedForShutdown()) { resolve(undefined); return; } // the worker opens the file by name: after the shutdown close it must not
         try {
           const worker = new Worker(windowsHidePrelude + RECOMPUTE_WORKER, { eval: true, workerData: { file, sql: IDENTITY_SQL } });
           adoptWorker(worker, "provenance-stamp");
+          trackFileWorker(worker);
           let settled = false;
           const finish = (value: Set<string> | undefined) => { if (!settled) { settled = true; resolve(value); } };
           worker.on("message", (m: { ok: boolean; sources?: string[] }) => finish(m.ok ? new Set(m.sources) : undefined));

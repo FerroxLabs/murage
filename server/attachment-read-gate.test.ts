@@ -16,7 +16,7 @@
 // 4. the folder path is reached only by the writer: attachmentsFolderForWriter
 //    is called only from server/attachments.ts, and no AttachmentsHome value
 //    is ever turned into a string (concatenation, template, String()).
-// ATTACHMENT_GATE_WRITE=1 regenerates the inventory (new sites get root
+// ATTACHMENT_GATE_WRITE=1 regenerates the inventory, keeping each root and review reason (new sites get root
 // "unreviewed", which this test refuses until a person names the root).
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
@@ -31,7 +31,7 @@ const HANDLE_READS = new Set(["read", "readFile", "readv", "createReadStream"]);
 const WRITE_OPENS = new Set(["open", "openSync", "writeFile", "writeFileSync", "createWriteStream", "appendFile", "appendFileSync", "copyFile", "copyFileSync", "cp", "cpSync"]);
 
 interface Site { file: string; function: string; callee: string }
-interface Entry extends Site { root: string; count: number }
+interface Entry extends Site { root: string; count: number; reason?: string }
 interface Finding { sites: Site[]; writerViolations: string[]; boundaryViolations: string[] }
 
 const isFsDeclaration = (file: string) => /[\\/]@types[\\/]node[\\/](fs|fs[\\/]promises)\.d\.ts$/.test(file);
@@ -168,8 +168,8 @@ describe("attachment read gate", () => {
     const current = [...count(found.sites).values()].sort((a, b) => `${a.file}${a.function}${a.callee}`.localeCompare(`${b.file}${b.function}${b.callee}`));
     const inventory = JSON.parse(readFileSync(INVENTORY, "utf8")) as Entry[];
     if (process.env.ATTACHMENT_GATE_WRITE === "1") {
-      const roots = new Map(inventory.map(entry => [`${entry.file}\0${entry.function}\0${entry.callee}`, entry.root]));
-      writeFileSync(INVENTORY, `${JSON.stringify(current.map(site => ({ file: site.file, function: site.function, callee: site.callee, root: roots.get(`${site.file}\0${site.function}\0${site.callee}`) ?? "unreviewed", count: site.count })), null, 1)}\n`);
+      const reviewed = new Map(inventory.map(entry => [`${entry.file}\0${entry.function}\0${entry.callee}`, entry]));
+      writeFileSync(INVENTORY, `${JSON.stringify(current.map(site => { const old = reviewed.get(`${site.file}\0${site.function}\0${site.callee}`); return { file: site.file, function: site.function, callee: site.callee, root: old?.root ?? "unreviewed", ...old?.reason ? { reason: old.reason } : {}, count: site.count }; }), null, 1)}\n`);
       return;
     }
     expect(current.map(({ file, function: fn, callee, count: n }) => ({ file, function: fn, callee, count: n })))

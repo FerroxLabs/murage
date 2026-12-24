@@ -17,7 +17,8 @@ import { removeTempDir } from "../../testing/cleanup.ts";
 import { BUILT_IN_DRIVERS } from "../builtIn.ts";
 import { OpenclawAgentDriver, openclawBridgeArgs, openclawSupport, createOpenclawPrePromptGuard } from "./openclaw.ts";
 import { createAcpDriver } from "./core.ts";
-import { TURN_ASK_RULES } from "../../../shared/ask-wording.ts";
+import { notOwnersEngineLine } from "../outsider-turn.ts";
+import { TURN_ASK_FENCE_RULES } from "../../../shared/ask-wording.ts";
 
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "testing", "fake-acp-cli.ts");
 
@@ -144,7 +145,7 @@ describe("OpenclawAgentDriver turns (fake CLI)", () => {
     expect(dumped(dump).argv[2]).toMatch(/^agent:fred:murage-(owner|guest)-[0-9a-f]{24}$/);
   });
 
-  it("two conversations on one OpenClaw bot spawn on different OpenClaw conversations; a guest never gets the owner's", async () => {
+  it("two conversations on one OpenClaw bot spawn on different OpenClaw conversations; a guest is refused before any spawn", async () => {
     process.env.FAKE_ACP_MODE = "no-auth";
     await create({ agent: "fred" });
     const argvFor = async (turn: { threadId: string; warmIdentity?: { botId: string; audience: "owner" | "non-owner"; humanPrincipal?: string } }) => {
@@ -156,10 +157,12 @@ describe("OpenclawAgentDriver turns (fake CLI)", () => {
     };
     const ownerA = await argvFor({ threadId: "t-oc-a", warmIdentity: { botId: "b1", audience: "owner" } });
     const ownerB = await argvFor({ threadId: "t-oc-b", warmIdentity: { botId: "b1", audience: "owner" } });
-    const guestC = await argvFor({ threadId: "t-oc-c", warmIdentity: { botId: "b1", audience: "non-owner", humanPrincipal: "p1:b1" } });
+    // r261 (2), 1.0.26: OpenClaw opens files with no request, so it answers the owner only (outsider-turn.ts)
+    const guest = { threadId: "t-oc-c", warmIdentity: { botId: "b1", audience: "non-owner" as const, humanPrincipal: "p1:b1" } };
+    await expect(argvFor(guest)).rejects.toThrow(notOwnersEngineLine("OpenClaw"));
+    expect(existsSync(join(scratch, "dump-t-oc-c-non-owner.json"))).toBe(false);
     expect(ownerA[1]).toBe("--session");
-    expect(new Set([ownerA[2], ownerB[2], guestC[2]]).size).toBe(3);
-    expect(guestC[2]).toMatch(/^agent:fred:murage-guest-/);
+    expect(new Set([ownerA[2], ownerB[2]]).size).toBe(2);
   });
 
   it("a reset turn moves the conversation to a new gateway key, and later turns keep it (03-A2)", async () => {
@@ -226,7 +229,8 @@ describe("OpenclawAgentDriver turns (fake CLI)", () => {
     const text = blocks.map((b) => b.text ?? "").join("");
     expect(text.split("\n")[0]).toBe("/exec security=deny");
     // 1.0.4 QW (21e9b0f53): every engine's turn carries the ask rule line after the persona.
-    expect(text.startsWith(`/exec security=deny\nYou are Fred.\n\n${TURN_ASK_RULES}\n\nrun it`)).toBe(true);
+    // q1024-toolgaps2: no agents server is mounted on this turn, so the rule line is the fenced-block one
+    expect(text.startsWith(`/exec security=deny\nYou are Fred.\n\n${TURN_ASK_FENCE_RULES}\n\nrun it`)).toBe(true);
     delete process.env.FAKE_ACP_PROMPT_DUMP;
   });
 

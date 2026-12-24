@@ -14,7 +14,9 @@ import { DATA_DIR } from "../server/config.ts";
 import { closeDatabase, database } from "../server/database.ts";
 import { InternalCapabilities } from "../server/internal-capabilities.ts";
 import { ensureScope, memoryAccess, memoryAccessNotOwnerAudience, reconcileMemoryRoster } from "../server/memory/policy.ts";
-import { prepareRecallContextSync, recallViewHasScope, stopRecallViewMaintenance } from "../server/memory/recall-view.ts";
+import { recallViewHasScope } from "../server/memory/recall-view.ts";
+import { scopeSetWire } from "../server/memory/oneindex.ts";
+import { SCOPE_SET_MAX } from "../server/memory/scope-set.ts";
 import { setMemoryMode } from "../server/memory/repository.ts";
 import { clearMemorySearchCache, searchMemory } from "../server/memory/search.ts";
 import { readableMemoryRecord } from "../server/memory/readable.ts";
@@ -33,13 +35,13 @@ afterEach(async () => {
   for (const root of roots.splice(0)) removeTempDirSync(root);
 });
 
-async function initialize(root, authorityPath) {
+async function initialize(root, authorityPath, trail) {
   let output = "";
   // The packaged smoke finds this addon through MURAGE_RESOURCES_PATH; here the checkout's build is named directly.
   const env = { ...process.env, MURAGE_ENGINE_EXCLUSION_PATH: ioMeterNativePath(), HOME: root, TMPDIR: root };
   const init = { type: "init", indexPath: path.join(root, "index.db"), authorityPath, modelDirectory: path.join(root, "model"), manifest: { model: "fixture-model", revision: "fixture", files: [] } };
   const worker = startProbeWorker(path.join(checkout, "server/memory/worker.ts"), { cwd: root, env, execArgv: ["--experimental-strip-types", "--no-warnings"],
-    onOutput: data => { output = (output + data).slice(-16000); }, output: () => output });
+    onOutput: data => { output = (output + data).slice(-16000); }, output: () => output, trail });
   workers.push(worker);
   await worker.wait("ready", undefined, 20000);
   worker.send(init);
@@ -73,25 +75,51 @@ it("the smoke's driver brings the real worker from ready to initialised, and a r
 it("the packaged smoke's lexical query uses real recall authority and excludes denied and deleted sources", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "smoke-recall-"));
   roots.push(root);
-  const fixture = { database, ensureScope, reconcileMemoryRoster, setMemoryMode, prepareRecallContextSync,
-    stopRecallViewMaintenance, recallViewHasScope, InternalCapabilities, memoryAccess, memoryAccessNotOwnerAudience,
+  const fixture = { database, ensureScope, reconcileMemoryRoster, setMemoryMode, recallViewHasScope, InternalCapabilities,
+    memoryAccess, memoryAccessNotOwnerAudience, scopeSetWire, SCOPE_SET_MAX,
     clearMemorySearchCache, searchMemory, LineageAllowance };
   closeDatabase();
   removeTempDirSync(DATA_DIR);
   fs.mkdirSync(DATA_DIR, { recursive: true });
   try {
     const { access } = seedRecallFixture(fixture);
-    const { worker, initialised, output } = await initialize(root, path.join(DATA_DIR, "messages.db"));
+    const trail = [];
+    const { worker, initialised, output } = await initialize(root, path.join(DATA_DIR, "messages.db"), trail);
     expect(initialised.reset, output()).toBe(true);
     const { raw, answer } = await attemptProbeRecall(worker, fixture, access, () => "lexical", "Orchidneedle");
     expect(raw?.lexicalRanked?.map(([id]) => id), "Missing gold or leaked a denied or deleted lexical candidate").toEqual(["gold"]);
+    expect(trail.map(entry => entry.split("@")[0]).filter(type => type === "scope-set-needed" || type === "query-result"))
+      .toEqual(["scope-set-needed", "query-result"]);
     expect(answer.hits.map(hit => hit.id), "Missing gold or leaked denied or deleted evidence").toEqual(["gold"]);
     const options = { allowance: LineageAllowance.tool(), discovery: true };
     expect(typeof readableMemoryRecord("gold", 1, access, options)).not.toBe("string");
     expect(typeof readableMemoryRecord("deleted-source", 1, access, options), "The production reader disclosed deleted evidence").toBe("string");
     await stop(worker, output);
   } finally {
-    stopRecallViewMaintenance();
+    closeDatabase();
+  }
+}, 120000);
+
+it("without the production size cap the probe refuses the cold handle's scope set and never resends", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "smoke-nocap-"));
+  roots.push(root);
+  const fixture = { database, ensureScope, reconcileMemoryRoster, setMemoryMode, recallViewHasScope, InternalCapabilities,
+    memoryAccess, memoryAccessNotOwnerAudience, scopeSetWire, SCOPE_SET_MAX: undefined,
+    clearMemorySearchCache, searchMemory, LineageAllowance };
+  closeDatabase();
+  removeTempDirSync(DATA_DIR);
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  try {
+    const { access } = seedRecallFixture(fixture);
+    const trail = [];
+    const { worker, initialised, output } = await initialize(root, path.join(DATA_DIR, "messages.db"), trail);
+    expect(initialised.reset, output()).toBe(true);
+    const got = await attemptProbeRecall(worker, fixture, access, () => "lexical", "Orchidneedle").catch(error => ({ error }));
+    expect(trail.map(entry => entry.split("@")[0]).filter(type => type === "scope-set-needed" || type === "query-result"),
+      "The probe resent a scope set with no size cap").toEqual(["scope-set-needed"]);
+    expect(got.raw).toBeUndefined();
+    await stop(worker, output);
+  } finally {
     closeDatabase();
   }
 }, 120000);

@@ -189,6 +189,37 @@ test("the last active bot's right edge selects it instead of a hidden Archive bu
   expect(await selectedId(page)).toBe("solo");
 });
 
+// MAIN-RULING r192 (a): a hidden control never eats a click. While the ⋯ + Archive
+// cluster is not shown its pixels select the row; once hover or focus shows it, the
+// visible buttons own their pixels. A hover:none screen shows the cluster at rest.
+test("a hidden action cluster never owns the row's pixels; once shown, its buttons do", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await open(page, { query: "?selected=chief" });
+  const shownAtRest = await page.evaluate(() => !matchMedia("(hover: hover)").matches);
+  const row = rowOf(page, page.getByText("Report Writer", { exact: true }));
+  const more = page.getByRole("button", { name: "More actions for Report Writer", exact: true });
+  const archive = page.getByRole("button", { name: "Archive Report Writer", exact: true });
+  const centre = async (button: Locator) => { const box = (await button.boundingBox())!; return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; };
+  const owners = async () => [(await ownerAt(page, await centre(more))).button, (await ownerAt(page, await centre(archive))).button];
+  const shown = ["More actions for Report Writer", "Archive Report Writer"];
+  // Pointer parked outside the sidebar, nothing focused.
+  await page.mouse.move(1270, 890);
+  await expect(row.locator(".sb-acts")).toHaveCSS("opacity", shownAtRest ? "1" : "0");
+  expect(await owners()).toEqual(shownAtRest ? shown : [null, null]);
+  await row.hover();
+  await expect(row.locator(".sb-acts")).toHaveCSS("opacity", "1");
+  expect(await owners()).toEqual(shown);
+  await page.mouse.move(1270, 890);
+  await row.locator("[data-sidebar-select]").focus();
+  await expect(row.locator(".sb-acts")).toHaveCSS("opacity", "1");
+  expect(await owners()).toEqual(shown);
+  const point = await centre(more);
+  await page.mouse.click(point.x, point.y);
+  await expect(page.getByRole("menuitem", { name: "Archive", exact: true })).toBeVisible();
+  expect(await selectedId(page)).toBe("chief");
+  await page.keyboard.press("Escape");
+});
+
 test("an archivable bot keeps its inline Archive shortcut and the existing undo feedback", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   const patches: unknown[] = [];

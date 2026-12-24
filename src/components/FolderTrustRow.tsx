@@ -21,7 +21,7 @@ export function FolderTrustRow({ kind, sources, forgetKey, botId, threadId, phon
   const withheld = kind === "withheld";
   // S5a: a decline Murage passed to Fuigo for this folder. Its sentence names the way back itself.
   // A stored no in Fuigo's own store needs no way back here: it is his own answer, kept in his Fuigo.
-  const passed = kind === "process" ? t("folderTrust.processLabel") : kind === "passed" ? t("folderTrust.passedLabel", { key: forgetKey ?? "" }) : kind === "storedNo" ? t("folderTrust.storedNoLabel") : null;
+  const passed = kind === "process" ? t("folderTrust.processLabel") : kind === "level" ? t("folderTrust.levelLabel", { sources }) : kind === "passed" ? t("folderTrust.passedLabel", { key: forgetKey ?? "" }) : kind === "storedNo" ? t("folderTrust.storedNoLabel") : null;
   const [state, setState] = useState<"idle" | "busy" | "done" | "error">("idle");
   const canTrust = withheld && !phone && Boolean(botId && threadId);
   const trust = async () => {

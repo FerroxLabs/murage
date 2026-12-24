@@ -7,10 +7,11 @@ import {join} from 'node:path';
 import {removeTempDir} from './testing/cleanup.ts';
 
 const matrix=['C01','C02','C03','C03-quarantine','C04','C05','C05-legacy-pending','C05-legacy-failed'].flatMap(point=>['sync','async'].flatMap(driver=>['row-backed','rowless','immediate'].flatMap(shape=>['turn_on','turn_off','delete'].map(action=>({point,driver,shape,action})))));
+const compileCache=join(tmpdir(),'skill-crash-code');
 it.each(matrix)('$point actual process loss: $driver $shape $action',async({point,driver,shape,action})=>{
   const root=mkdtempSync(join(tmpdir(),'murage-skill-crash-'));mkdirSync(join(root,'fixture-home'));
   const run=(phase:string)=>spawnSync(process.execPath,['--experimental-transform-types','--no-warnings','server/testing/skill-switch-crash-process.mjs',phase,point,driver,shape,action],{
-    encoding:'utf8',timeout:60_000,maxBuffer:4*1024*1024,env:{...process.env,MURAGE_DATA_DIR:root,MURAGE_COMPANION_DIR:join(root,'companion'),HOME:join(root,'fixture-home'),MURAGE_SKILL_CRASH_FIXTURE:'1'}});
+    encoding:'utf8',timeout:60_000,maxBuffer:4*1024*1024,env:{...process.env,NODE_COMPILE_CACHE:compileCache,MURAGE_DATA_DIR:root,MURAGE_COMPANION_DIR:join(root,'companion'),HOME:join(root,'fixture-home'),MURAGE_SKILL_CRASH_FIXTURE:'1'}});
   try{
     const first=run('init');expect(first.status,first.stderr+first.stdout).toBe(point==='C01'?71:point==='C04'?74:point.startsWith('C03')?0:72);
     const replay=run('replay');expect(replay.status,replay.stderr+replay.stdout).toBe(0);

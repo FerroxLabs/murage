@@ -1,9 +1,6 @@
-import { z } from "zod";
-
 /** The mascot is a first-class avatar choice; the other values crop an image. */
 export const BOT_AVATAR_CROPS = ["mascot", "circle", "rounded", "square"] as const;
-export const botAvatarCropSchema = z.enum(BOT_AVATAR_CROPS);
-export type BotAvatarCrop = z.infer<typeof botAvatarCropSchema>;
+export type BotAvatarCrop = (typeof BOT_AVATAR_CROPS)[number];
 
 /**
  * Custom avatars are deliberately limited to this app's attachment server.
@@ -11,18 +8,13 @@ export type BotAvatarCrop = z.infer<typeof botAvatarCropSchema>;
  * this prevents a bot profile from becoming an external tracking pixel or a
  * script-capable SVG.
  */
-export const botAvatarUrlSchema = z
-  .string()
-  .regex(
-    /^\/api\/attachments\/[A-Za-z0-9-]+\.(?:png|jpg|gif|webp)$/,
-    "must be a stored PNG, JPEG, GIF, or WebP attachment",
-  );
+export const BOT_AVATAR_URL = /^\/api\/attachments\/[A-Za-z0-9-]+\.(?:png|jpg|gif|webp)$/;
 
 export function botAvatarUrlFromStoredPath(path: string): string | null {
   const name = path.replaceAll("\\", "/").split("/").pop();
   if (!name) return null;
   const url = `/api/attachments/${name}`;
-  return botAvatarUrlSchema.safeParse(url).success ? url : null;
+  return BOT_AVATAR_URL.test(url) ? url : null;
 }
 
 /** Runtime-safe defaults for untrusted persisted/SSE profile data. */
@@ -38,10 +30,9 @@ export interface BotAvatarProfile {
 
 export function botAvatarProfile(value: BotAvatarProfileInput): BotAvatarProfile {
   const profile: BotAvatarProfile = {
-    avatarCrop: botAvatarCropSchema.safeParse(value.avatarCrop).data ?? "mascot",
+    avatarCrop: BOT_AVATAR_CROPS.find((crop) => crop === value.avatarCrop) ?? "mascot",
   };
-  const url = botAvatarUrlSchema.safeParse(value.avatarUrl);
-  if (url.success) profile.avatarUrl = url.data;
+  if (typeof value.avatarUrl === "string" && BOT_AVATAR_URL.test(value.avatarUrl)) profile.avatarUrl = value.avatarUrl;
   return profile;
 }
 

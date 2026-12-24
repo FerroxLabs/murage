@@ -73,6 +73,20 @@ export function createWindowsUpdateVerifier({authenticode,logger=console}={}){
  };
 }
 
+/** Cached downloads may not have passed the vendor's download-time check. */
+export async function requireWindowsUpdatePublisher(updater, file) {
+ let publisherName;
+ try { publisherName = (await updater.configOnDisk?.value)?.publisherName; }
+ catch { throw unavailable("the publisher configuration could not be read"); }
+ const names = Array.isArray(publisherName) ? publisherName : [publisherName];
+ if (!names.length || !names.every(name => typeof name === "string" && name.trim()) || typeof updater.verifyUpdateCodeSignature !== "function") {
+  throw unavailable("the publisher check is not configured");
+ }
+ if (await updater.verifyUpdateCodeSignature(names, file) !== null) {
+  throw Object.assign(new Error("The update is not signed by the application owner."), { code: "ERR_UPDATER_INVALID_SIGNATURE" });
+ }
+}
+
 /** Windows: puts the native check on the updater. Without the addon the updater keeps the vendored default, which refuses. */
 export function installWindowsUpdateVerifier(autoUpdater,{platform=process.platform,native=windowsNative(),logger}={}){
  if(platform!=="win32"||!autoUpdater||typeof native?.authenticode!=="function")return false;

@@ -22,6 +22,12 @@ import { withClaudeFixtureCwd } from "../testing/claude-s2-wire-receipt.ts";
 import { ensureDirs } from "../config.ts";
 import { warmPool } from "./warm-pool.ts";
 
+const poolClock = vi.hoisted(() => ({ now: undefined as number | undefined }));
+vi.mock(import("./warm-pool.ts"), async (importOriginal) => {
+  const actual = await importOriginal();
+  return { ...actual, warmPool: actual.createWarmPool({ now: () => poolClock.now ?? Date.now() }) };
+});
+
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "fake-codex-app-server.ts");
 const ENV = ["MURAGE_WARM_POOL_MIN_FREE_MB", "MURAGE_WARM_POOL_BUDGET_MB", "FAKE_CODEX_SPAWN_LOG", "FAKE_CODEX_DUMP", "FAKE_CODEX_WARM", "FAKE_CODEX_HANG_FILE", "FAKE_CODEX_HANG_TERM_MS", "MURAGE_PREWARM_WAIT_MS", "MURAGE_PREWARM_TAKEOVER_MS", "MURAGE_WARM_ACTIVITY_WINDOW_MS", "FAKE_CODEX_IGNORE_TERM", "FAKE_CODEX_RESUME_GATE"];
 const WAIT = 1_500;
@@ -311,6 +317,7 @@ posixOnly("W-PR6 (a') Claude: a send behind a hung prewarm detaches it and runs 
     recorder = recordEvents(instance.adapter);
   });
   afterEach(async () => {
+    poolClock.now = undefined;
     info.mockRestore();
     recorder?.stop();
     await instance?.dispose();
@@ -373,6 +380,8 @@ posixOnly("W-PR6 (a') Claude: a send behind a hung prewarm detaches it and runs 
     expect(await eventually(() => warmPool.idleCount() === 0 && lines.some((l) => l.line.includes(`claude close thread=${threadId} reason=activity window`)))).toBe(true);
     writeFileSync(hangFile, "");
     process.env.FAKE_CLAUDE_HANG_FILE = hangFile;
+    // Keep the 250 ms hold alive while the separate CLI process reaches its hung marker.
+    poolClock.now = Date.now();
     await instance.adapter.prewarm!(threadId);
     expect(await eventually(() => readFileSync(hangLog, "utf8").trim().length > 0)).toBe(true);
     const prewarmPid = Number(readFileSync(hangLog, "utf8").trim().split("\n")[0]);

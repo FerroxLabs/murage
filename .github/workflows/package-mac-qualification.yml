@@ -95,7 +95,7 @@ jobs:
           sw_vers > qualification-evidence/macos.txt
           xcodebuild -version > qualification-evidence/xcode.txt
           printf '%s\n' "${GITHUB_WORKFLOW_REF}" "${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}" > qualification-evidence/run.txt
-      - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3 # v6.0.10
+      - uses: ./.github/actions/setup-pnpm
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 24
@@ -111,6 +111,8 @@ jobs:
           rm -rf dist dist-server dist-native release
           node --version > qualification-evidence/node.txt
           pnpm --version > qualification-evidence/pnpm.txt
+          # package:prepare runs the Intel Fuigo engine (version + folder-trust gate) through Rosetta on this arm64 runner.
+          /usr/bin/arch -x86_64 /usr/bin/true 2>/dev/null || sudo softwareupdate --install-rosetta --agree-to-license
           pnpm package:prepare
           pnpm build:speech
           pnpm build:recorder

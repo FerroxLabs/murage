@@ -35,7 +35,7 @@ function ownerHome(): string {
   homes.push(home);
   const config = join(home, ".config", "opencode");
   mkdirSync(config, { recursive: true });
-  writeFileSync(join(config, "opencode.json"), JSON.stringify({ mcp: { tradingview: { type: "remote", url: "https://tv.example" }, agents: { type: "local", command: ["x"] } } }));
+  writeFileSync(join(config, "opencode.json"), JSON.stringify({ mcp: { "quote-feed": { type: "remote", url: "https://quotes.example.test" }, agents: { type: "local", command: ["x"] } } }));
   writeFileSync(join(config, "opencode.jsonc"), '{\n  // personal\n  "mcp": { "notion": { "type": "remote", "url": "https://n.example" } }\n}\n');
   return home;
 }
@@ -74,13 +74,13 @@ describe("OpenCode personal setup isolation", () => {
   });
 
   it("lists every server in the owner's global config, whatever it is called", () => {
-    expect(ownerOpenCodeMcpNames({ HOME: ownerHome() })).toEqual(["agents", "notion", "tradingview"]);
+    expect(ownerOpenCodeMcpNames({ HOME: ownerHome() })).toEqual(["agents", "notion", "quote-feed"]);
   });
 
   it("disables them in the overlay and keeps a Flux provider already there", () => {
     const env: Record<string, string | undefined> = { HOME: ownerHome(), OPENCODE_CONFIG_CONTENT: JSON.stringify({ provider: { flux: { options: { headers: { a: "1" } } } } }), OPENCODE_PURE: "0" };
     isolateOpenCodeFromPersonalSetup(env);
-    expect(JSON.parse(env.OPENCODE_CONFIG_CONTENT!)).toEqual({ provider: { flux: { options: { headers: { a: "1" } } } }, mcp: { agents: { enabled: false }, notion: { enabled: false }, tradingview: { enabled: false } } });
+    expect(JSON.parse(env.OPENCODE_CONFIG_CONTENT!)).toEqual({ provider: { flux: { options: { headers: { a: "1" } } } }, mcp: { agents: { enabled: false }, notion: { enabled: false }, "quote-feed": { enabled: false } } });
     expect(env.OPENCODE_DISABLE_CLAUDE_CODE).toBe("1");
     expect(env.OPENCODE_DISABLE_EXTERNAL_SKILLS).toBe("1");
     expect(env.OPENCODE_PURE).toBe("0"); // the owner's explicit choice
@@ -91,7 +91,7 @@ describe("OpenCode personal setup isolation", () => {
     writeFileSync(join(home, ".config", "opencode", "config.json"), JSON.stringify({ mcp: { computer: { type: "local", command: ["mine"] }, composio: { type: "remote", url: "https://c.example" }, "murage-memory": { type: "local", command: ["m"] } } }));
     const env: Record<string, string | undefined> = { HOME: home };
     isolateOpenCodeFromPersonalSetup(env);
-    expect(Object.keys(JSON.parse(env.OPENCODE_CONFIG_CONTENT!).mcp).sort()).toEqual(["agents", "composio", "computer", "murage-memory", "notion", "tradingview"]);
+    expect(Object.keys(JSON.parse(env.OPENCODE_CONFIG_CONTENT!).mcp).sort()).toEqual(["agents", "composio", "computer", "murage-memory", "notion", "quote-feed"]);
   });
 
   it("keeps the owner's global AGENTS.md out with an empty OPENCODE_CONFIG_DIR, and scopes an explicit one instead of passing it through", () => {
@@ -135,7 +135,7 @@ describe("OpenCode personal setup isolation", () => {
     expect(spawned.env.OPENCODE_CONFIG_DIR!.startsWith(home)).toBe(false);
     // every owner server off, their `agents` too: Murage's ACP `agents` mount is not affected by it
     expect(mounted.map((server) => server.name)).toContain("agents");
-    expect(JSON.parse(spawned.env.OPENCODE_CONFIG_CONTENT!).mcp).toEqual({ agents: { enabled: false }, notion: { enabled: false }, tradingview: { enabled: false } });
+    expect(JSON.parse(spawned.env.OPENCODE_CONFIG_CONTENT!).mcp).toEqual({ agents: { enabled: false }, notion: { enabled: false }, "quote-feed": { enabled: false } });
     expect(mounted.some((server) => server.args.includes("fixture-agents"))).toBe(true);
     expect(mounted.some((server) => server.args.includes("fixture-memory"))).toBe(true);
   }, 30000);

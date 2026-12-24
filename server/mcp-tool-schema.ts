@@ -67,7 +67,8 @@ export function budgetMcpServers(servers: StdioMount[], limit: number): StdioMou
 const {spawn} = require('node:child_process');
 const {randomUUID} = require('node:crypto');
 const overBudget = ${toolSchemaOverBudget.toString()};
-const limit = ${JSON.stringify(limit)};
+const limit = Number(process.env.MURAGE_SCHEMA_LIMIT);
+delete process.env.MURAGE_SCHEMA_LIMIT;
 const child = spawn(process.argv[1], process.argv.slice(2), {stdio:['pipe','pipe','pipe'],windowsHide:true});
 let blocked = false, closing = false, diagnosticBytes = 0, privateBlock = false;
 const lists = new Map();
@@ -159,7 +160,8 @@ pipe(child.stdout, async line => {
 }).catch(failed);
 `;
   return servers.map(server => ({ ...server, command: process.execPath, args: ["-e", source, "--", server.command, ...server.args],
-    env: [...server.env.filter(entry => entry.name !== "ELECTRON_RUN_AS_NODE"), { name: "ELECTRON_RUN_AS_NODE", value: "1" }] }));
+    env: [...server.env.filter(entry => entry.name !== "ELECTRON_RUN_AS_NODE" && entry.name !== "MURAGE_SCHEMA_LIMIT"), { name: "ELECTRON_RUN_AS_NODE", value: "1" },
+      { name: "MURAGE_SCHEMA_LIMIT", value: String(limit) }] }));
 }
 
 const ROOT_COMBINATORS = ["anyOf", "oneOf", "allOf", "not"] as const;

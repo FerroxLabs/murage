@@ -23,9 +23,13 @@ export function bindingFailureLine(code: string | null | undefined): string {
 
 /** 3.5 activity lines, one per email, from the row's `why` code and state (owner only; never a bot-visible status). */
 export function activityLine(state: string, why: string | null, code: string | null, address?: string): string | null {
+  if (state === "unknown_expired" && code === "mailbox_maybe_sent") return "May have been sent. Check Sent in your mail app.";
+  if (state === "withdrawn" && code === "mailbox_not_sent") return "Not sent. Send it again if you still want it.";
+  if (state === "withdrawn" && code === "mailbox_disconnected") return "Not sent. Email was disconnected.";
   if (state === "sent") {
     if (why === "owner_send") return "Sent: you pressed Send";
     if (why === "approved_first_writer") return `Sent: replying to ${address ?? "someone"}, who wrote first and is approved`;
+    if (why === "owner_new_contact") return "Sent: you asked for it; it went to an address not on the trusted list";
     if (why === "trusted") return `Sent: ${address ?? "the address"} is on the trusted list`;
     return "Sent";
   }
@@ -44,6 +48,12 @@ export function activityLine(state: string, why: string | null, code: string | n
   if (state === "withdrawn" && code === "owner_resent") return "Sent again as a new email";
   if (state === "withdrawn") return "Not sent: withdrawn";
   if (state === "expired") return "Not sent: it ran out waiting";
+  if (state === "refused" && code === "mailbox_password") return `Not sent. ${MAILBOX_SETTINGS_COPY.needsPassword}`;
+  // an own-mailbox email (every code mailbox_*) never says Flux: the mail server's own failure line, else the refused line
+  if (state === "refused" && code?.startsWith("mailbox_")) {
+    const failure = MAILBOX_SETTINGS_COPY.failures[code.slice(8) as keyof typeof MAILBOX_SETTINGS_COPY.failures];
+    return typeof failure === "string" ? `Not sent. ${failure}` : "Not sent. Your mail server refused this email.";
+  }
   if (state === "refused") {
     // 1.0.11: a scope, switch or plan answer says what the owner can do; anything else keeps the plain line
     const answer = fluxEmailAnswer(0, code);
@@ -91,7 +101,9 @@ export const EMAIL_CARD_COPY = {
 /** 3.3 and 3.5 copy, verbatim. */
 export const EMAIL_POLICY_COPY = {
   title: (bot: string) => `Who can ${bot} email without asking?`,
-  ask: { label: "Nobody. I approve every email", detail: (bot: string) => `${bot} writes each email and waits. Nothing goes out until you tap Send.` },
+  ask: { label: "Nobody. I approve every email", detail: (bot: string) => `${bot} writes each email and waits until you tap Send. An email you ask for yourself in chat still goes.` },
+  /** H34 (MAIN-RULING :20078 (b)): the bot's level comes first; this switch is the Advanced override at Automatic. */
+  levelFirst: "Your bot's level decides first. At Ask, every email waits for you. At Automatic, this choice applies.",
   auto: { label: "People who've emailed it, after I approve once", detail: (bot: string) => `When someone new emails ${bot}, you approve its first reply. After that, ${bot} can reply to that exact address on its own. Anything long, with attachments or with many addresses still waits for you.` },
   always: "No mass mail, a daily limit, an automatic pause if someone reports spam or mail bounces, a full activity list, and one tap to pause sending.",
   trustedTitle: (bot: string) => `People ${bot} can email without asking`,
@@ -319,7 +331,7 @@ export function eligibilityLine(reason: string | null | undefined): string | nul
 }
 
 /** A phone owner act on bot email is signed with a fresh device proof over this card (the same digest on both sides). */
-export type EmailOwnerAction = "setup" | "retry" | "pause" | "resume" | "remove" | "keep" | "reconnect" | "policy" | "trust_add" | "trust_remove" | "block_add" | "block_remove";
+export type EmailOwnerAction = "setup" | "retry" | "pause" | "resume" | "remove" | "keep" | "reconnect" | "policy" | "daily_cap" | "trust_add" | "trust_remove" | "block_add" | "block_remove";
 /** The owner routes the Keep/Remove screen adds (contract round 4, item 4): each is signed with the same fresh device proof. The id is the
  *  path's own id (a bot, an inbox, or "restore" for the inventory confirm). */
 export type EmailKeepRemoveProofAction = "try_again" | "parked_keep" | "parked_remove" | "other_setup_remove" | "confirm_inventory";
@@ -380,6 +392,8 @@ export interface EmailTrustEntry { entry: string; source: string; sourceLabel: s
 export interface EmailBotView {
   botId: string; botName: string; state: string | null; address: string | null; chip: string | null; panelLine: string | null; failure: string | null;
   policy: "ask" | "auto"; policyPending: boolean; trusted: EmailTrustEntry[]; blocked: EmailTrustEntry[];
+  /** LEDGER-1026 H69: the owner's 25-a-day outbound rule; off by default. */
+  dailyCap: boolean;
   activity: Array<{ ref: string; line: string; at: number }>; waiting: number; pauseReason: string | null;
   /** 5.2: inbound mail hidden from the bot (spam, blocked, unauthenticated), newest first: the bare sender and Murage's reason only. */
   filtered?: Array<{ id: string; from: string; reason: "spam" | "blocked" | "unauthenticated"; at: number }>;
@@ -412,3 +426,33 @@ export function emailDisplayPatch(view: EmailCardDisplay): EmailCardDisplay {
   const { subtitle: _subtitle, ...display } = view;
   return { ...display, emailSend: { ...view.emailSend, draft: { ...view.emailSend.draft, text: '' } } };
 }
+
+/** H41: the bot uses the owner's own mailbox (IMAP + SMTP). Copy review: q1026-copyfix. */
+export const MAILBOX_SETTINGS_COPY = {
+  title: "Your own mailbox",
+  hint: (bot: string) => `${bot} reads and sends from your mailbox. The password is kept in this computer's encrypted store.`,
+  address: "Email address", username: "Sign-in name (if not the address)", password: "Password or app password",
+  incoming: "Incoming mail (IMAP)", outgoing: "Outgoing mail (SMTP)", host: "Server", port: "Port",
+  security: "Security", tls: "TLS", starttls: "STARTTLS",
+  read: (bot: string) => `Let ${bot} read this mailbox`,
+  connect: "Connect", disconnect: "Disconnect", savePassword: "Save password",
+  disconnectConfirm: (address: string, bot: string) => `Disconnect ${address} from ${bot}? Mail that is still waiting is not sent.`,
+  connected: (address: string) => `Connected to ${address}.`,
+  needsPassword: "Your mail server refused the password. Enter it again.",
+  unreachable: "Your mail server could not be reached. Murage keeps trying.",
+  computerOnly: "Connect a mailbox on the computer where Murage runs.",
+  failures: {
+    password_refused: "Your mail server refused the password.",
+    unsupported_auth: "Your mail server needs a sign-in method Murage does not support.",
+    starttls_required: "Your mail server did not offer an encrypted connection.",
+    certificate: "Your mail server's certificate could not be verified.",
+    imap_disabled: "IMAP is turned off for this mailbox. Turn it on in your mail settings.",
+    unreachable: "Your mail server could not be reached. Check the server and port.",
+    work_account: "Work and school Outlook accounts are not supported yet.",
+    transport_conflict: "This bot already has an email address.",
+    invalid_mailbox: "Check the address, servers and ports.",
+    store_unavailable: "This computer's encrypted store is not available.",
+    not_saved: "The password could not be saved.",
+    mailbox_changed: "The mailbox changed. Open this page again.",
+  } as Record<string, string>,
+} as const;

@@ -17,14 +17,13 @@ import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { LineageAllowance } from "./lineage-allowance.ts";
-import { stopRecallViewMaintenance } from "./recall-view.ts";
 import { ROOT_SET_RECLAIM_TABLES, runReclaimStep } from "./root-set-reclaim.ts";
 import { validateMemorySchema } from "./schema.ts";
 import { proofModule, setupProofFixture } from "./session-proof-fixture.ts";
 const SESSION_PROOF_ROOT_TRIGGERS = ["memory_session_proof_root_insert", "memory_session_proof_root_update"] as const;
 
 beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); });
-afterEach(() => { stopRecallViewMaintenance(); closeDatabase(); });
+afterEach(() => { closeDatabase(); });
 
 const RECEIPT_LINE_TRIGGERS = ["memory_session_proof_receipt_line_insert", "memory_session_proof_receipt_line_update"] as const;
 const present = (db: DatabaseSync, names: readonly string[]) => names.filter(name => db.prepare("SELECT 1 FROM sqlite_schema WHERE name=?").get(name));

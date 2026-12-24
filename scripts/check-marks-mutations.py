@@ -91,7 +91,7 @@ MUTATIONS = {
     "M-PR-3b": (WALK, r'return /^\/proc(?:\/|$)/.test(path); // M-PR-3b', 'return false; // M-PR-3b'),
     "M-PR-4": (WALK, 'if (out && canonPath(out.file, ctx, "write").value)', 'if (false)'),
     "M-PR-5a": (WALK, 'doubt("unavailable-exec"); // M-PR-5a', 'return absolute; // M-PR-5a'),
-    "M-PR-5b": (WIRE, 'item.lateFrame || source === "interpreter" ? undefined : item.callKey; // M-PR-5b', 'item.callKey; // M-PR-5b'),
+    "M-PR-5b": (WIRE, 'item.lateFrame || source === "interpreter" ? undefined : item.callId; // M-PR-5b', 'item.callId; // M-PR-5b'),
     "M-PR-6a": (MARKS, 'return COMPILERS.has(name) && args.some(arg => /(?:^|,)@/.test(arg));', 'return false;'),
     "M-PR-6b": (MARKS, 'return !COMPILERS.has(name) && !reader && args.some(arg => arg.startsWith("@"));', 'return false;'),
     "M-PR-6c": (WALK, 'if (rawName === "xargs" && rawArgs.some', 'if (false && rawArgs.some'),

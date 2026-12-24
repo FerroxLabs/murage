@@ -5,6 +5,8 @@ import { applyRoutinePermissionMode, applyResolvedRoutineCeilings, botPermission
 import { permissionsForNoLimitsOrigin, noLimitsAppliesTo } from '../no-limits-origin.ts';
 import { permissionsForOrigin } from '../permission-inheritance.ts';
 import { hasNoLimits } from '../auto-approve.ts';
+import { decisionInitiator } from '../decision/initiator.ts';
+import { continuationInitiator as policyContinuationInitiator } from '../turn-policy.ts';
 it('cloud owner settlement remains bound to the resolved device id',()=>{
   const admitted={id:'fixture-device',account:'fixture-owner',publicKey:'fixture-public-key',revoked:false};let current={...admitted};
   const {skillOwnerSession}=wiring(['skillOwnerSession'],{process:{env:{MURAGE_CLOUD_ROLE:'home'}},mayApprove:()=>true,
@@ -15,9 +17,8 @@ it('cloud owner settlement remains bound to the resolved device id',()=>{
 });
 describe('R4/R4b/R4c A3 A7a L7: dispatch provenance', () => {
   it('queued owner drain survives released parent (M37)', () => {
-    const { decisionInitiator } = wiring(['decisionInitiator']);
     expect(decisionInitiator({ queuedDrain: true, queuedOwnerProof: true })).toEqual({ k: 'owner-typed' });
-    expect(decisionInitiator({ queuedDrain: true, origin: 'unproven' })).toEqual({ k: 'other-human' });
+    expect(decisionInitiator({ queuedDrain: true })).toEqual({ k: 'other-human' });
   });
   it.each(['run','wake','peer','project-room'])('validates routine %s by its own source (M59)', form => {
     const { validDecisionRoutine } = wiring(['validDecisionRoutine']);
@@ -28,14 +29,16 @@ describe('R4/R4b/R4c A3 A7a L7: dispatch provenance', () => {
       expect(validDecisionRoutine(initiator, 'g', { ...live, ...changed })).toBe(false);
   });
   it('keeps webhook, peer, guest, delegation and unproven continuations non-owner', () => {
-    const { decisionInitiator } = wiring(['decisionInitiator']);
-    for (const k of ['webhook','guest','delegation','other-human']) expect(decisionInitiator({ kind:k })).toEqual({k});
+    for (const k of ['webhook','guest','delegation','other-human'] as const) expect(decisionInitiator({ kind:k })).toEqual({k});
     expect(decisionInitiator({ kind:'peer', fromBotId:'peer' })).toEqual({k:'peer',fromBotId:'peer'});
     expect(decisionInitiator({ cardContinuation:true })).toEqual({k:'other-human'});
     expect(decisionInitiator({ continuation:{k:'owner-typed'} })).toEqual({k:'owner-typed'});
     expect(decisionInitiator({ memoryRedispatch:true, ownerOrigin:true })).toEqual({k:'owner-typed'});
     expect(decisionInitiator({ channel:'telegram', channelOwner:true })).toEqual({k:'owner-channel-dm',channel:'telegram'});
     expect(decisionInitiator({ channel:'telegram', channelOwner:false })).toEqual({k:'other-human'});
+    expect(decisionInitiator({ memoryRedispatch:true, ownerOrigin:true, parentSteer:'edge' })).toEqual({k:'other-human'});
+    expect(decisionInitiator({ channel:'telegram', channelOwner:true, parentSteer:'edge' })).toEqual({k:'other-human'});
+    expect(decisionInitiator({ memoryRedispatch:true, ownerOrigin:true, parentSteer:'owner' })).toEqual({k:'owner-typed'});
   });
   it('records both owner-map sites, including Chief, and requires provenance (M69)', () => {
     expect((source.match(/internalTurnOwners\.set\(/g) ?? []).length).toBe(2);
@@ -125,8 +128,25 @@ it('owner HTTP service generations remain separate across concurrent authenticat
 });
 
 it('A3 card continuations preserve a narrowed actor when the later audience changes',()=>{
-  const {decisionContinuationInitiator}=wiring(['decisionContinuationInitiator'],{lookupApproval:()=>({botId:'b',actor:'other',initiator:{k:'owner-typed'}})});
+  const {decisionContinuationInitiator}=wiring(['decisionContinuationInitiator'],{
+    lookupApprovalContinuation:()=>policyContinuationInitiator({actor:'other',initiator:{k:'owner-typed'}}),
+  });
   expect(decisionContinuationInitiator('t','b','new','card')).toEqual({k:'other-human'});
+});
+
+it('a wake cannot choose an owner parent when another input was restricted or unreadable',()=>{
+  const owner={actor:'owner',initiator:{k:'owner-typed'},principal:'"owner"',roomOwnerOnly:true};
+  let prior:unknown=owner;
+  const {decisionContinuationInitiator}=wiring(['decisionContinuationInitiator'],{
+    store:{taskByThread:()=>({askerWakes:{wakes:[{id:'wake',results:[{taskId:'first'},{taskId:'second'}]}]}})},
+    readContinuation:(key:{id:string})=>key.id==='first'?owner:prior,
+    threadHumanPrincipal:()=> 'owner', policyContinuationInitiator,
+  });
+  expect(decisionContinuationInitiator('t','b','new',undefined,'wake')).toEqual({k:'owner-typed'});
+  prior={...owner,actor:'other',initiator:{k:'other-human'}};
+  expect(decisionContinuationInitiator('t','b','new',undefined,'wake')).toEqual({k:'other-human'});
+  prior=undefined;
+  expect(decisionContinuationInitiator('t','b','new',undefined,'wake')).toEqual({k:'other-human'});
 });
 
 it('H-workflow project routine authority survives its own owner-wait and expires with the request',()=>{

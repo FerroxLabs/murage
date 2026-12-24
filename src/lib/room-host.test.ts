@@ -245,7 +245,8 @@ describe("cancel: interrupting the member's running turn", () => {
     const messages = [owner(old.sendId!, 1), owner(now.sendId!, 2)];
     const sent: Sent[] = [];
     interruptHandDowns(m, "moss", ctx, messages, (a) => sent.push(a as Sent));
-    expect(sent.map((a) => a.type)).toEqual(["interruptGroup"]);
+    // the call's own thread, never the whole room
+    expect(sent).toEqual([{ type: "interruptGroup", groupId: ctx.groupId, threadId: ctx.threadId }]);
     expect(stateOf(m, "old")).toBe("accepted");
     expect(stateOf(m, "now")).toBe("cancelled");
     expect(stateOf(m, "fresh")).toBe("cancelled");

@@ -96,17 +96,23 @@ describe("the host restore and the install agree on where the marker lives", () 
       "loader = importlib.machinery.SourceFileLoader('mc', src)",
       "mc = importlib.util.module_from_spec(importlib.util.spec_from_loader('mc', loader)); loader.exec_module(mc)",
       "data = os.path.join(root, 'data'); os.makedirs(data)",
-      "ctx = {'paths': {'data': data}, 'binding': {}}",
+      // The production layout: the live volume is bound to this machine (the launcher's marker, 0600) and a nightly of it holds the
+      // same marker (restorehome2: a restored tree without it is refused before the swap).
+      "def mark(d):",
+      "    fd = os.open(os.path.join(d, mc.MACHINE_MARKER), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600); os.write(fd, b'machine-1\\n'); os.close(fd)",
+      "mark(data)",
+      "ctx = {'paths': {'data': data}, 'binding': {'homeId': 'machine-1'}}",
       "def fake_restic(c, cfg, args):",
       "    target = args[args.index('--target') + 1]",
       "    os.makedirs(os.path.join(target, data.lstrip('/'), 'home'))",
+      "    mark(os.path.join(target, data.lstrip('/')))",
       "    return 0, ''",
       "mc.restic = fake_restic",
       "mc.work_dir = lambda c, r, o: os.path.join(root, 'work')",
       "mc.carry_auth_state = lambda *a, **k: None",
       "mc.carry_preflight = lambda *a, **k: None",
       "mc.swap_in = lambda c, work, restored, r, o: shutil.copytree(restored, os.path.join(root, 'live'))",
-      "mc.restore_into_place(ctx, {}, 'snap1', 'reset1', 'reset')",
+      "mc.restore_into_place(ctx, {}, 'snap1', 'reset1', 'reset', None)",
     ].join("\n");
     const run = spawnSync("python3", ["-I", "-c", script, join(import.meta.dirname, "..", "deploy", "cloud-home", "murage-commands"), scratch], { encoding: "utf8" });
     expect(run.stderr).toBe("");

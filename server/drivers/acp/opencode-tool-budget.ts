@@ -116,7 +116,7 @@ export class ToolLimitStore {
 
 export const NATIVE_PROTECTED = new Set(["bash", "read", "glob", "grep", "task", "webfetch", "todowrite", "skill", "edit", "write", "apply_patch", "websearch", "codesearch", "question", "invalid", "lsp", "execute", "plan_enter", "plan_exit", "external_directory", "doom_loop", "list", "todoread", "list_resources", "read_resource", "list_resource_templates", "list_mcp_resources", "read_mcp_resource", "list_mcp_resource_templates"]);
 export const REQUIRED_CONTROLS = ["murage_help", "tool_result_read", "allow_for_task", "ask_user", "show_widget", "update_widget", "request_credential", "list_bots", "ask_bot", "delegate_bot", "check_delegation", "wait_delegation", "get_permission_status", "propose_outcome", "get_bot", "project_propose"];
-export type ToolRole = "agents" | "memory" | "connected" | "browser" | "computer" | "phoneJobs" | "custom";
+export type ToolRole = "agents" | "memory" | "connected" | "browser" | "computer" | "phoneJobs" | "phone" | "custom";
 export interface ToolMount { name: string; role: ToolRole; tools?: readonly string[]; resources: boolean | "unknown"; required?: readonly string[] }
 export type Restriction = readonly [string, "deny" | "ask"];
 export const sanitizeToolName = (name: string) => name.replace(/[^A-Za-z0-9_-]/g, "_");
@@ -163,7 +163,7 @@ export function applyCatalogRestrictions(base: Record<string, unknown>, restrict
 }
 export type Reduction = { kind: "noRoom" | "catalogUnknown" } | { kind: "ok"; restrictions: Restriction[]; overlay: Record<string, unknown>; kept: string[]; hidden: Record<string, string[]>; unknown: string[] };
 export function reduceCatalog(mounts: readonly ToolMount[], budget: number, base: Record<string, unknown>): Reduction {
-  const priorities: ToolRole[] = ["agents", "memory", "connected", "browser", "computer", "phoneJobs", "custom"];
+  const priorities: ToolRole[] = ["agents", "memory", "connected", "browser", "computer", "phoneJobs", "phone", "custom"];
   const ordered = mounts.map((m, i) => ({ ...m, index: i, ids: m.tools?.map(n => openCodeToolId(m.name, n)) })).sort((a, b) => priorities.indexOf(a.role) - priorities.indexOf(b.role) || a.index - b.index);
   const required = new Set<string>();
   for (const m of ordered.filter(m => m.role === "agents")) {

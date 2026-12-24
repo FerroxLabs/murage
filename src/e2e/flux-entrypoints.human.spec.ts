@@ -150,6 +150,7 @@ test('ambiguous nonFlux keys retain provider choice; failure has no legacy Flux 
   await page.getByRole('button',{name:'Add connection',exact:true}).click();
   await expect.poll(()=>writes.length).toBe(1);
   expect(writes[0].body).toMatchObject({action:'create',preset:'openai'});
+  await page.locator('[data-settings-page-body]').getByRole('button',{name:'Set in Advanced',exact:true}).click();
   failStatus=true;await page.getByRole('button',{name:'Refresh connections',exact:true}).click();
   await expect(page.getByText('Flux Router setup is unavailable.',{exact:false})).toBeVisible();
   await expect(page.getByLabel('Flux Router key',{exact:true})).toBeDisabled();

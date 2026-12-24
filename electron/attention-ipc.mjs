@@ -10,13 +10,17 @@
 const TOKEN = /^[0-9a-f]{32}$/;
 const KINDS = new Set(["flyout", "popover", "popup", "pill", "bubble", "dock"]);
 const COMMON = ["attention-window:items", "attention-window:act", "attention-window:open"];
+// Notify v2 item 4: the tray panel kinds ask main to fit their window to the content height (main clamps it).
+const PANEL = [...COMMON, "attention-window:send-to-chief", "attention-window:pause-automations", "attention-window:fit-height"];
+const FLOAT = ["attention-window:hide-for-an-hour", "attention-window:set-expanded", "attention-window:resize-float"];
 const BY_KIND = {
-  flyout: [...COMMON, "attention-window:send-to-chief", "attention-window:pause-automations"],
-  popover: [...COMMON, "attention-window:send-to-chief", "attention-window:pause-automations"],
-  popup: [...COMMON, "attention-window:send-to-chief", "attention-window:pause-automations"],
-  pill: COMMON,
-  bubble: [...COMMON, "attention-window:send-to-pinned", "attention-window:hide-for-an-hour", "attention-window:set-expanded"],
-  dock: [...COMMON, "attention-window:hide-for-an-hour", "attention-window:set-expanded"],
+  flyout: PANEL,
+  popover: PANEL,
+  popup: PANEL,
+  // v2 item 6: the expanded pill fits its height to the content too (main takes it only while expanded).
+  pill: [...COMMON, "attention-window:fit-height"],
+  bubble: [...COMMON, ...FLOAT, "attention-window:send-to-pinned"],
+  dock: [...COMMON, ...FLOAT, "attention-window:send-to-float-bot"],
 };
 export const ATTENTION_CHANNELS = Object.freeze({
   all: Object.freeze([...new Set(Object.values(BY_KIND).flat())]),
@@ -30,6 +34,11 @@ export function validateAttentionArgs(channel, args) {
     case "attention-window:items": return args.length === 0 ? { ok: true } : bad;
     case "attention-window:hide-for-an-hour": return args.length === 0 ? { ok: true } : bad;
     case "attention-window:set-expanded": return args.length === 1 && typeof args[0] === "boolean" ? { ok: true } : bad;
+    case "attention-window:resize-float":
+      return args.length === 1 && Number.isSafeInteger(args[0]) && args[0] >= 1 && args[0] <= 560 ? { ok: true } : bad;
+    case "attention-window:send-to-float-bot":
+      return args.length === 2 && typeof args[0] === "string" && TOKEN.test(args[0]) &&
+        typeof args[1] === "string" && args[1].length >= 1 && args[1].length <= 4000 ? { ok: true } : bad;
     case "attention-window:open": return args.length === 1 && typeof args[0] === "string" && TOKEN.test(args[0]) ? { ok: true } : bad;
     case "attention-window:act": {
       const [token, action, text] = args;
@@ -42,6 +51,7 @@ export function validateAttentionArgs(channel, args) {
     case "attention-window:send-to-pinned":
       return args.length === 1 && typeof args[0] === "string" && args[0].length >= 1 && args[0].length <= 4000 ? { ok: true } : bad;
     case "attention-window:pause-automations": return args.length === 0 ? { ok: true } : bad;
+    case "attention-window:fit-height": return args.length === 1 && Number.isFinite(args[0]) && args[0] > 0 && args[0] <= 100000 ? { ok: true } : bad;
     default: return bad;
   }
 }
@@ -71,8 +81,8 @@ export function createAttentionIpc({ urlFor }) {
     },
     /**
      * Registers every attention-window:* channel on `ipcMain`. handlers: { items(info), act(info, token, action, text), open(info, token),
-     * sendToChief(info, text), pauseAutomations(info), sendToPinned(info, text), hideForAnHour(info), setExpanded(info, boolean) };
-     * info = { kind, windowId } from THIS gate only. Hide and expand are limited to bubble/dock.
+     * sendToChief(info, text), pauseAutomations(info), sendToPinned(info, text), hideForAnHour(info), setExpanded(info, boolean),
+     * fitHeight(info, number) }; info = { kind, windowId } from THIS gate only. Hide and expand are limited to bubble/dock, fit to the tray panel kinds and the pill.
      */
     install(ipcMain, handlers) {
       const wire = (channel, run) => ipcMain.handle(channel, async (event, ...args) => {
@@ -88,7 +98,10 @@ export function createAttentionIpc({ urlFor }) {
       wire("attention-window:pause-automations", info => handlers.pauseAutomations(info));
       wire("attention-window:send-to-pinned", (info, text) => handlers.sendToPinned(info, text));
       wire("attention-window:hide-for-an-hour", info => handlers.hideForAnHour(info));
+      wire("attention-window:resize-float", (info, height) => handlers.resizeFloat(info, height));
+      wire("attention-window:send-to-float-bot", (info, token, text) => handlers.sendToFloatBot(info, token, text));
       wire("attention-window:set-expanded", (info, expanded) => handlers.setExpanded(info, expanded));
+      wire("attention-window:fit-height", (info, height) => handlers.fitHeight(info, height));
     },
   };
   return ipc;

@@ -31,7 +31,7 @@ beforeAll(async()=>{
  // Virtual managed file: the fixture never writes the machine's policy.
  const original=fs.default.readFileSync;
  fs.default.readFileSync=function(file,...rest){
-  if(String(file)==='/etc/claude-code/managed-settings.json')return JSON.stringify({env:{MAX_MCP_OUTPUT_TOKENS:'1000'}});
+  if(['/etc/claude-code/managed-settings.json','/Library/Application Support/ClaudeCode/managed-settings.json'].includes(String(file)))return JSON.stringify({env:{MAX_MCP_OUTPUT_TOKENS:'1000'}});
   return original.call(this,file,...rest);
  };
  (await import('node:module')).syncBuiltinESMExports();

@@ -10,6 +10,9 @@
 import { isWorkspaceRelativePath } from "../../shared/workspace-files";
 
 const SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+// A Windows folder: a drive (C:\proj) or a network share (\\nas\share\proj;
+// a mapped drive's real path is its share), never the \\?\ or \\.\ device forms.
+export const WINDOWS_ROOT = /^(?:[a-zA-Z]:[\\/]|\\\\[^\\/?.][^\\/]*\\[^\\/]+)/;
 
 /** For an href with no scheme, no leading slash, no drive and no fragment or
  * query of its own: the workspace-relative path it names, "" when it names
@@ -27,7 +30,7 @@ export function relativeFileLink(href: string | undefined | null): string | null
  * null when either half cannot make a path. */
 export function workspaceFilePath(root: string, relativePath: string): string | null {
   if (!root || !isWorkspaceRelativePath(relativePath)) return null;
-  const windows = /^[a-zA-Z]:[\\/]/.test(root) && root.includes("\\");
+  const windows = WINDOWS_ROOT.test(root) && root.includes("\\");
   const separator = windows ? "\\" : "/";
   const base = root.replace(/[\\/]+$/, "");
   return `${base}${separator}${windows ? relativePath.replace(/\//g, "\\") : relativePath}`;

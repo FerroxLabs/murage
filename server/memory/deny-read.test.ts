@@ -53,6 +53,14 @@ describe("lines (denyLookup)", () => {
     expect(page(f, "T", [{ messageId: "u", author: "owner" }, { messageId: "b", author: "owner" }])).toEqual({ u: C("pending"), b: C("no-lineage") });
   });
 
+  it("a thread that never took a thread number (old data, an import, a home with no lineage written) keeps its owner and person lines shown", () => {
+    const f = make().message("N", "o", "user").message("N", "p", "user").message("N", "g", "bot");
+    expect(f.db.prepare("SELECT count(*) AS n FROM memory_thread_no WHERE thread_id='N'").get()).toEqual({ n: 0 });
+    for (const reader of [CONTENT, OWNER, MEMBER])
+      expect(page(f, "N", [{ messageId: "o", author: "owner" }, { messageId: "p", author: "person" }, ...gen("g")], reader))
+        .toEqual({ o: SHOWN, p: SHOWN, g: C("no-lineage") });
+  });
+
   it("a line that is not stored is withheld (gone), never shown", () => {
     const f = make();
     expect(page(f, "T", [{ messageId: "x", author: "owner" }, ...gen("y")])).toEqual({ x: W("tombstone"), y: W("tombstone") });
