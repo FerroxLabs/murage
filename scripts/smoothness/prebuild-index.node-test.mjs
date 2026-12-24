@@ -73,14 +73,15 @@ for (const product of products) {
       assert.equal(unavailable.status, 4);
       assert.equal(existsSync(sentinel), false);
       // Exercise migration at the actual launch boundary too, not only the CLI.
-      if (startingVersion === 12) schema.downgradeMemorySchema(db, 12);
+      // The CLI build above already migrated this file, so step it back to the version under test.
+      if (startingVersion !== schema.MEMORY_SCHEMA_VERSION) schema.downgradeMemorySchema(db, startingVersion);
       const launched = launch();
       assert.equal(launched.status, 0, launched.stderr);
       assert.match(launched.stdout, /PREBUILD=1/);
       assert.equal(readFileSync(sentinel, "utf8"), "before-listen verified");
       const prebuildLog = readFileSync(join(root, "prebuild.log"), "utf8");
       assert.ok(prebuildLog.includes(`"schemaVersionBefore":${startingVersion}`));
-      assert.match(prebuildLog, /"schemaVersionAfter":13/);
+      assert.ok(prebuildLog.includes(`"schemaVersionAfter":${schema.MEMORY_SCHEMA_VERSION}`));
       assert.ok(prebuildLog.includes(indexes.at(-1).name));
       if (process.env.PREBUILD_TEST_EVIDENCE) {
         const evidence = join(process.env.PREBUILD_TEST_EVIDENCE, `${basename(resolve(product))}-v${startingVersion}`);

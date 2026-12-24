@@ -1,7 +1,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { afterEach, describe, expect, it } from 'vitest';
-import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { lex, literalText, type Word } from './shell/lex.ts';
@@ -14,6 +14,8 @@ import { collectNoLimits } from './no-limits-collect.ts';
 import { initialCwds, transitionCwd } from './no-limits-cwd.ts';
 import { roleText } from './no-limits-role-adapter.ts';
 import { expandProducerGlob, producerValues } from './no-limits-producer-values.ts';
+// macOS keeps /etc as a link to /private/etc; the resolver reports the real folder.
+const etc = process.platform === 'win32' ? '/etc' : realpathSync.native('/etc');
 
 const fixtures: string[] = [];
 afterEach(() => { for (const root of fixtures.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -84,7 +86,7 @@ describe('C3 producer inventory and ordinary RUN boundaries', () => {
     const ctx = fixture(), op = producer('/usr/bin/ln /etc/hosts out/h', ctx)!;
     expect(op.placement).toBeDefined();
     expect(op.effects).toContainEqual(expect.objectContaining({ path: 'out/h', source: '/etc/hosts', linkKind: 'hard', sourceFollowFinal: false }));
-    expect(inspectNativeEffects(op.effects, ctx).decisions).toContainEqual(expect.objectContaining({ reason: 'hard-link-source', sourcePhysical: '/etc/hosts', lexical: join(ctx.cwd, 'out/h') }));
+    expect(inspectNativeEffects(op.effects, ctx).decisions).toContainEqual(expect.objectContaining({ reason: 'hard-link-source', sourcePhysical: `${etc}/hosts`, lexical: join(ctx.cwd, 'out/h') }));
     expect(producer('/usr/bin/cp plain out', ctx)).toBeUndefined();
   });
   it('known braces stay untainted and glob-produced option positions stay conservative', () => {
@@ -239,7 +241,7 @@ describe('C3 whole-envelope roots, subtree hazards and backup anchors', () => {
   it('symbolic target is also inspected relative to each effective link parent', () => {
     const ctx = fixture(); symlinkSync('/etc', join(ctx.cwd, 'out/sys'));
     const op = producer('ln -s sys/hosts out/h', ctx)!;
-    expect(producerHazards(op.id, op.operands, op.destinationRoots, ctx).some(hit => hit.cause === 'protected' && hit.decisions.some(decision => decision.physical === '/etc/hosts'))).toBe(true);
+    expect(producerHazards(op.id, op.operands, op.destinationRoots, ctx).some(hit => hit.cause === 'protected' && hit.decisions.some(decision => decision.physical === `${etc}/hosts`))).toBe(true);
     expect(producerHazards('ordinary', producer('ln -s ./plain ./h', ctx)!.operands, [], ctx)).toEqual([]);
     symlinkSync('/etc/hosts', join(ctx.cwd, 'safe/plain'));
     const hard = producer('link plain safe/h', ctx)!;

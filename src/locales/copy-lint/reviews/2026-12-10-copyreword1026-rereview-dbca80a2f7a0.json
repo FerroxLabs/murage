@@ -1,0 +1,225 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "copygreen1026-copyrev",
+    "account": "claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 inherited pending strings and the q1026-copyfix fr informal fix (ledger H81; not their author)"
+  },
+  "author": "q1026-copyreword",
+  "date": "2026-12-10",
+  "base": "60d5c9605626bc4154ced8ec8121a6b57030a64b",
+  "scope": "H81 re-review: 6 refused strings reworded by q1026-copyreword (MAIN-RULING 20169), new backlogWaitingOne keys, translations whose English moved",
+  "strings": {
+    "en:tts.unsupportedLanguage": {
+      "text": "Spoken replies are not available in this language.",
+      "en": "Spoken replies are not available in this language.",
+      "verdict": "pass",
+      "note": "Uses the feature's own name from en-ux d24 label ('Spoken replies') and 'this language'; renders from src/lib/tts/index.ts:93 on the server's 'unsupported language' 400. Fixes both earlier notes."
+    },
+    "en:memorySettings.backlogWaiting": {
+      "text": "{count} items waiting to be processed.",
+      "en": "{count} items waiting to be processed.",
+      "verdict": "pass",
+      "note": "Noun added; plural form, used for every count except exactly 1 (and for '1+' style counts), per MemorySettings.tsx:289."
+    },
+    "en:memorySettings.backlogWaitingOne": {
+      "text": "{count} item waiting to be processed.",
+      "en": "{count} item waiting to be processed.",
+      "verdict": "pass",
+      "note": "Singular form, chosen only when pending === 1 with no 'more' (MemorySettings.tsx:289)."
+    },
+    "de:tts.unsupportedLanguage": {
+      "text": "Diese Sprache wird für Sprachausgabe nicht unterstützt.",
+      "en": "Spoken replies are not available in this language.",
+      "verdict": "pass",
+      "note": "'Diese Sprache' = 'this language'; 'Sprachausgabe' is a de pack term for the same feature (ux.d24.disclosure, voice.budgetReached). Meaning matches the new English."
+    },
+    "de:memorySettings.backlogWaiting": {
+      "text": "{count} Einträge warten auf die Verarbeitung.",
+      "en": "{count} items waiting to be processed.",
+      "verdict": "pass",
+      "note": "Plural noun and verb agree ('Einträge warten'); 'Eintrag' matches memorySettings.oldestQueued."
+    },
+    "de:memorySettings.backlogWaitingOne": {
+      "text": "{count} Eintrag wartet auf die Verarbeitung.",
+      "en": "{count} item waiting to be processed.",
+      "verdict": "pass",
+      "note": "Singular agrees ('Eintrag wartet'); correct for count 1."
+    },
+    "es:tts.unsupportedLanguage": {
+      "text": "La lectura en voz alta no admite ese idioma.",
+      "en": "Spoken replies are not available in this language.",
+      "verdict": "fail",
+      "note": "Says 'ese idioma' ('that language'), the same problem failed in the English: in a standalone error, 'that language' doesn't refer to anything. de/fr/hi/ja/zh all say 'this language' (Diese Sprache / Cette langue / इस भाषा / この言語 / 这种语言). It also still uses the old generic wording instead of the feature name the English now uses (es ux.d24.label 'Respuestas en voz alta'). Suggest: 'Las respuestas en voz alta no están disponibles en este idioma.'"
+    },
+    "es:memorySettings.backlogWaiting": {
+      "text": "{count} elementos en espera de procesarse.",
+      "en": "{count} items waiting to be processed.",
+      "verdict": "pass",
+      "note": "Plural 'elementos', natural; {count} kept."
+    },
+    "es:memorySettings.backlogWaitingOne": {
+      "text": "{count} elemento en espera de procesarse.",
+      "en": "{count} item waiting to be processed.",
+      "verdict": "pass",
+      "note": "Singular 'elemento'; correct for count 1."
+    },
+    "es:cloudConnect.notConnected": {
+      "text": "Tu hogar en Cloud aún no está conectado.",
+      "en": "Your Cloud home is not connected yet.",
+      "verdict": "pass",
+      "note": "Now 'hogar en Cloud', matching the other es Cloud home strings (e.g. result.unreachable, result.homeBusy)."
+    },
+    "fr:tts.unsupportedLanguage": {
+      "text": "Cette langue n’est pas prise en charge pour la voix.",
+      "en": "Spoken replies are not available in this language.",
+      "verdict": "pass",
+      "note": "'Cette langue' = 'this language'; 'la voix' is used in the fr pack for this feature (voice.budgetReached). Meaning matches."
+    },
+    "fr:memorySettings.backlogWaiting": {
+      "text": "{count} éléments en attente de traitement.",
+      "en": "{count} items waiting to be processed.",
+      "verdict": "pass",
+      "note": "Plural 'éléments en attente de traitement', natural."
+    },
+    "fr:memorySettings.backlogWaitingOne": {
+      "text": "{count} élément en attente de traitement.",
+      "en": "{count} item waiting to be processed.",
+      "verdict": "pass",
+      "note": "Singular 'élément'; correct for count 1."
+    },
+    "hi:tts.unsupportedLanguage": {
+      "text": "इस भाषा में बोलने की सुविधा उपलब्ध नहीं है।",
+      "en": "Spoken replies are not available in this language.",
+      "verdict": "pass",
+      "note": "'इस भाषा' = 'this language'; 'बोलने की सुविधा' fits the pack's d24 wording (d24.disclosure 'बोलने के लिए'). Meaning matches."
+    },
+    "hi:memorySettings.backlogWaiting": {
+      "text": "{count} आइटम प्रोसेस होने की प्रतीक्षा में।",
+      "en": "{count} items waiting to be processed.",
+      "verdict": "pass",
+      "note": "'आइटम' is invariant in Hindi and matches memorySettings.oldestQueued; {count} kept."
+    },
+    "hi:memorySettings.backlogWaitingOne": {
+      "text": "{count} आइटम प्रोसेस होने की प्रतीक्षा में।",
+      "en": "{count} item waiting to be processed.",
+      "verdict": "pass",
+      "note": "Same form as the plural is correct in Hindi here (आइटम is invariant and the fragment has no verb that inflects for number)."
+    },
+    "hi:cloudConnect.connect": {
+      "text": "कनेक्ट करें",
+      "en": "Connect",
+      "verdict": "pass",
+      "note": "'कनेक्ट करें', the pack's usual form (it appears about 48 times in hi.json)."
+    },
+    "hi:cloudConnect.result.expired": {
+      "text": "इस लिंक की समय-सीमा समाप्त हो गई है। कनेक्ट करें फिर से दबाएँ।",
+      "en": "This link has expired. Press Connect again.",
+      "verdict": "pass",
+      "note": "Uses the button label 'कनेक्ट करें' + 'फिर से दबाएँ', which matches how the pack names buttons ('जारी रखें दबाएँ', 'फिर से शुरू करें दबाएँ'). No English left."
+    },
+    "hi:cloudConnect.result.tooManyDevices": {
+      "text": "इस होम से बहुत अधिक डिवाइस कनेक्ट हैं। My Cloud पर एक हटाएँ, फिर कनेक्ट करें फिर से दबाएँ।",
+      "en": "This home has too many devices connected. Remove one on My Cloud, then press Connect again.",
+      "verdict": "pass",
+      "note": "Button label fixed. 'My Cloud' is a proper page name, kept untranslated in de (quoted) and in hi holdRequired/removeOnMyCloud, so it isn't a leftover UI label."
+    },
+    "hi:cloudConnect.result.refused": {
+      "text": "आपके Cloud होम ने इस कंप्यूटर को कनेक्ट नहीं किया। कनेक्ट करें फिर से दबाएँ।",
+      "en": "Your Cloud home would not connect this computer. Press Connect again.",
+      "verdict": "pass",
+      "note": "Button label fixed; meaning matches."
+    },
+    "hi:cloudConnect.result.tooManyTries": {
+      "text": "बहुत अधिक प्रयास हो गए। दस मिनट प्रतीक्षा करें, फिर कनेक्ट करें फिर से दबाएँ।",
+      "en": "Too many tries. Wait ten minutes, then press Connect again.",
+      "verdict": "pass",
+      "note": "Button label fixed; meaning matches."
+    },
+    "hi:cloudConnect.result.homeBusy": {
+      "text": "आपका Cloud होम अभी व्यस्त है। थोड़ी देर प्रतीक्षा करें, फिर कनेक्ट करें फिर से दबाएँ।",
+      "en": "Your Cloud home is busy right now. Wait a moment, then press Connect again.",
+      "verdict": "pass",
+      "note": "Button label fixed; meaning matches."
+    },
+    "hi:cloudConnect.result.lost": {
+      "text": "हो सकता है आपके होम ने इस कंप्यूटर को कनेक्ट कर दिया हो, लेकिन जवाब नहीं पहुँचा। कनेक्ट करें फिर से दबाएँ; यह उसी की का उपयोग करता है, इसलिए 72 घंटे की नई जाँच नहीं होगी।",
+      "en": "Your home may have connected this computer, but the answer didn't arrive. Press Connect again; it uses the same key, so no new 72-hour check.",
+      "verdict": "fail",
+      "note": "Button label is fixed, but 'उसी की का उपयोग करता है' writes 'key' as 'की', which is the Hindi genitive particle. It reads as 'uses of the same' and is confusing. The hi pack uses 'कुंजी' for key (about 110 times, e.g. voice.budgetReached 'Flux कुंजी'). Suggest: 'हो सकता है आपके होम ने इस कंप्यूटर को कनेक्ट कर दिया हो, लेकिन जवाब नहीं पहुँचा। कनेक्ट करें फिर से दबाएँ; यह उसी कुंजी का उपयोग करता है, इसलिए 72 घंटे की नई जाँच नहीं होगी।'"
+    },
+    "hi:cloudConnect.result.tookTooLong": {
+      "text": "इसमें दस मिनट से अधिक समय लग गया। फिर से शुरू करने के लिए कनेक्ट करें दबाएँ।",
+      "en": "That took longer than ten minutes. Press Connect to start again.",
+      "verdict": "pass",
+      "note": "Button label fixed ('फिर से शुरू करने के लिए कनेक्ट करें दबाएँ'); meaning matches."
+    },
+    "hi:cloudConnect.result.otherConnect": {
+      "text": "यह लिंक किसी दूसरे कनेक्शन प्रयास के लिए बनाया गया था। कनेक्ट करें फिर से दबाएँ।",
+      "en": "This link was created for a different connection attempt. Press Connect again.",
+      "verdict": "pass",
+      "note": "Button label fixed; meaning matches."
+    },
+    "ja:tts.unsupportedLanguage": {
+      "text": "この言語の読み上げには対応していません。",
+      "en": "Spoken replies are not available in this language.",
+      "verdict": "pass",
+      "note": "'この言語' = 'this language'; '読み上げ' matches ux.d24.label '回答の読み上げ'."
+    },
+    "ja:memorySettings.backlogWaiting": {
+      "text": "{count} 件が処理待ちです。",
+      "en": "{count} items waiting to be processed.",
+      "verdict": "pass",
+      "note": "'{count} 件が処理待ちです。' natural; the counter 件 needs no plural."
+    },
+    "ja:memorySettings.backlogWaitingOne": {
+      "text": "{count} 件が処理待ちです。",
+      "en": "{count} item waiting to be processed.",
+      "verdict": "pass",
+      "note": "Same form as the plural is correct for Japanese."
+    },
+    "pt-br:tts.unsupportedLanguage": {
+      "text": "A leitura em voz alta não oferece esse idioma.",
+      "en": "Spoken replies are not available in this language.",
+      "verdict": "fail",
+      "note": "Says 'esse idioma' ('that language'), the same problem failed in the English; de/fr/hi/ja/zh say 'this language'. 'não oferece esse idioma' ('does not offer that language') is also unnatural, and it doesn't use the feature name the English now uses (pt-br ux.d24.label 'Respostas em voz alta'). Suggest: 'As respostas em voz alta não estão disponíveis neste idioma.'"
+    },
+    "pt-br:memorySettings.backlogWaiting": {
+      "text": "{count} itens aguardando processamento.",
+      "en": "{count} items waiting to be processed.",
+      "verdict": "pass",
+      "note": "Plural 'itens aguardando processamento', natural."
+    },
+    "pt-br:memorySettings.backlogWaitingOne": {
+      "text": "{count} item aguardando processamento.",
+      "en": "{count} item waiting to be processed.",
+      "verdict": "pass",
+      "note": "Singular 'item'; correct for count 1."
+    },
+    "pt-br:cloudConnect.notConnected": {
+      "text": "Sua casa na Cloud ainda não está conectada.",
+      "en": "Your Cloud home is not connected yet.",
+      "verdict": "pass",
+      "note": "Now 'casa na Cloud', matching the other pt-br Cloud home strings (e.g. result.unreachable, result.homeBusy)."
+    },
+    "zh:tts.unsupportedLanguage": {
+      "text": "语音朗读不支持这种语言。",
+      "en": "Spoken replies are not available in this language.",
+      "verdict": "pass",
+      "note": "'这种语言' = 'this language'; '朗读' matches ux.d24.label '朗读回复'."
+    },
+    "zh:memorySettings.backlogWaiting": {
+      "text": "{count} 项等待处理。",
+      "en": "{count} items waiting to be processed.",
+      "verdict": "pass",
+      "note": "'{count} 项等待处理。' natural; 项 matches oldestQueued '项目'."
+    },
+    "zh:memorySettings.backlogWaitingOne": {
+      "text": "{count} 项等待处理。",
+      "en": "{count} item waiting to be processed.",
+      "verdict": "pass",
+      "note": "Same form as the plural is correct for Chinese."
+    }
+  },
+  "files": {}
+}

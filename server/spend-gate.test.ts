@@ -6,7 +6,9 @@
 // Replace with FluxMain's real bytes when they arrive. Frozen deltas: no 403 key_has_no_account (a keyless-of-account key is a 200 with
 // account_id null and the account figures null); the 402 has account_as_of and NO as_of; the 402 bot spend is spent_usd_this_month.
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { installFluxStartGate } from "./flux-start-gate.ts";
+import { synthesizeClip } from "./tts/flux-speech.ts";
 import {
   BOT_FIELDS, createAccountReader, createSpendGate, credIdOf, decode402Body, decodeLimitsBody, describeHolds, FAILED_READ_HOLDS_UNKNOWN,
   FLUX_FIELDS, PAUSE_RENDERER_CARD_SHIPPED, SpendGateRefusal,
@@ -624,6 +626,32 @@ describe("a turn's permission is bound to its account and checked per call (auth
     await start(h);
     await h.gate.runEntitled("turn-1", () => h.gate.authorizeFluxDispatch(KEYS.account));
     await expect(h.gate.authorizeFluxDispatch(KEYS.account)).rejects.toBeInstanceOf(SpendGateRefusal);
+  });
+  it("runInTurn (H221, a tool the turn calls through an internal route): under an admitted turn's own permission it is entitled; a turn never admitted, or one that ended, is a start and is refused at the limit", async () => {
+    const h = harness({ reads: { [KEYS.account]: fresh({ acctSpent: 150 }) } });
+    await start(h);
+    // admitted in its own async context (enterTurn enters its permission there), as dispatchStart does; this test's context holds none
+    await new Promise<void>(resolve => setImmediate(() => { h.gate.enterTurn("turn-admitted"); resolve(); }));
+    expect(h.gate.entitled(KEYS.account)).toBe(false);
+    // driven through the real Flux speech transport (a voice note piece): what counts is whether its request leaves for Flux.
+    // The pre-fix base has no runInTurn; its voice note route spoke each piece bare (server/index.ts at 8193394459), as fn() does here.
+    const runInTurn = <T,>(turn: string, fn: () => T): T => typeof h.gate.runInTurn === "function" ? h.gate.runInTurn(turn, fn) : fn();
+    const flux = vi.fn(async () => new Response(new Uint8Array([0xff, 0xf3, 0x44, 0xc4]), { status: 200, headers: { "content-type": "audio/mpeg" } }));
+    const endpoint = { via: "flux" as const, label: "fixture", baseUrl: "https://fixture.invalid/v1", key: KEYS.account, model: "flux-voice-speak" };
+    const piece = async (turn: string) => {
+      const before = flux.mock.calls.length;
+      // the refusal the transport turns a SpendGateRefusal into (flux-speech.ts SpeechPaused); any other error is not this refusal
+      const refused = await runInTurn(turn, () => synthesizeClip("A voice note piece.", "marin", endpoint, false, flux, 0, { attempts: 1 })).then(() => null, (error: unknown) => (error as Error)?.constructor?.name ?? String(error));
+      return { sent: flux.mock.calls.length - before, refused };
+    };
+    installFluxStartGate(h.gate);
+    try {
+      expect(await piece("turn-admitted")).toEqual({ sent: 1, refused: null });
+      // soft: a run where this piece is sent (the pre-fix base) still reaches the ended-turn assertion below
+      expect.soft(await piece("turn-never-admitted")).toEqual({ sent: 0, refused: "SpeechPaused" }); // no permission of its own: a start, refused at the limit
+      h.gate.endTurn("turn-admitted");
+      expect(await piece("turn-admitted")).toEqual({ sent: 0, refused: "SpeechPaused" });
+    } finally { installFluxStartGate(null); }
   });
   it("a bank row on another account is held unknown inside the turn; the same bank slot re-keyed to the turn's account completes with no round", async () => {
     const h = harness({ reads: { [KEYS.account]: fresh({ acctSpent: 5 }), [KEYS.bank]: fresh({ acctSpent: 5, account: "acct_B" }), "sk-flux-bank-2": fresh({ acctSpent: 5 }) } });

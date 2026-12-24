@@ -6,7 +6,7 @@ describe("botRole", () => {
   it("reads all three tiers plus the default", () => {
     expect(botRole({ chiefOfStaff: true, chiefScope: "workspace" })).toBe("chief");
     expect(botRole({ chiefOfStaff: true, section: "Sales" })).toBe("leader");
-    expect(botRole({ individual: true, section: "Smart Trader" })).toBe("individual");
+    expect(botRole({ individual: true, section: "Market Fixture" })).toBe("individual");
     expect(botRole({ section: "Sales" })).toBe("member");
     expect(botRole({})).toBe("member");
   });

@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Native receipt producer owner: scperf-p2. B34 fixture consumer owner: new3-g2d.
 import { expect, it } from "vitest";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { launchVerificationServer } from "../../../scripts/control-murage.ts";
+import { makeTestHome, removeTempDirSync } from "../../testing/cleanup.ts";
+import { builtAddonPath } from "../../testing/engine-exclusion-fake.ts";
 
 it("B34's real native addon establishes measured coverage through authenticated absent enrollment", async () => {
   const meter = new URL("../../io-meter.ts", import.meta.url).href;
@@ -35,6 +37,10 @@ it("B34's real native addon establishes measured coverage through authenticated 
 }, 45_000);
 
 it("Sentinel uses the real fixture addon only in test mode", () => {
+  const built = builtAddonPath();
+  expect(built, "build the qualified native addon before running B34").not.toBeNull();
+  const home = makeTestHome("murage-b34-addon-");
+  const addon = join(home, "fixture.node");
   const meter = new URL("../../sentinel/io-meter.ts", import.meta.url).href;
   const source = `
     const { createRequire } = await import('node:module');
@@ -44,17 +50,21 @@ it("Sentinel uses the real fixture addon only in test mode", () => {
     process.stdout.write(JSON.stringify({ usesFixture: selected === fixture }));
   `;
   const selected = (mode: string, extra: NodeJS.ProcessEnv = {}) => {
-    const env: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: mode };
+    const env: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: mode, MURAGE_ENGINE_EXCLUSION_PATH: addon };
     delete env.MURAGE_PACKAGED; delete env.MURAGE_RESOURCES_PATH; delete env.OMB_RESOURCES_PATH;
     return JSON.parse(execFileSync(process.execPath,
       ["--experimental-strip-types", "--input-type=module", "-e", source],
       { env: { ...env, ...extra }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
   };
-  expect(selected("test")).toEqual({ usesFixture: true });
-  expect(selected("production")).toEqual({ usesFixture: false });
-  expect(selected("test", { MURAGE_PACKAGED: "1" })).toEqual({ usesFixture: false });
-  const resources = join(process.env.HOME!, "unavailable-fixture-resources");
-  expect(selected("test", { MURAGE_RESOURCES_PATH: resources })).toEqual({ usesFixture: false });
-  expect(selected("test", { OMB_RESOURCES_PATH: resources })).toEqual({ usesFixture: false });
-  expect(selected("test", { MURAGE_RESOURCES_PATH: "", OMB_RESOURCES_PATH: resources })).toEqual({ usesFixture: false });
+  try {
+    // The global test stub lacks the SQLite meter, and the fallback loads the build at its original path.
+    copyFileSync(built!, addon);
+    expect(selected("test")).toEqual({ usesFixture: true });
+    expect(selected("production")).toEqual({ usesFixture: false });
+    expect(selected("test", { MURAGE_PACKAGED: "1" })).toEqual({ usesFixture: false });
+    const resources = join(home, "unavailable-fixture-resources");
+    expect(selected("test", { MURAGE_RESOURCES_PATH: resources })).toEqual({ usesFixture: false });
+    expect(selected("test", { OMB_RESOURCES_PATH: resources })).toEqual({ usesFixture: false });
+    expect(selected("test", { MURAGE_RESOURCES_PATH: "", OMB_RESOURCES_PATH: resources })).toEqual({ usesFixture: false });
+  } finally { removeTempDirSync(home); }
 });

@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "q1026foldertrust-copyrev",
+    "account": "claude opus 5.5 subagent, independent read-only copy review of the q1026-foldertrust access-level chip in 8 languages (not its author)"
+  },
+  "author": "ci",
+  "date": "2026-12-15",
+  "base": "abf7d8c418d781b36ef66c951d8d62ad407cbd91",
+  "scope": "Access-level folder chip in all eight shipped languages",
+  "strings": {
+    "en:folderTrust.levelLabel": {
+      "text": "Left out at this access level: {sources}",
+      "en": "Left out at this access level: {sources}",
+      "verdict": "pass",
+      "note": "Source string; matches spec and sibling withheldLabel style."
+    },
+    "de:folderTrust.levelLabel": {
+      "text": "Bei dieser Zugriffsstufe ausgelassen: {sources}",
+      "en": "Left out at this access level: {sources}",
+      "verdict": "pass",
+      "note": "Accurate; Zugriffsstufe aligns with Vollzugriff and the file's Stufe for bot levels; du-free neutral phrasing, colon style matches siblings."
+    },
+    "es:folderTrust.levelLabel": {
+      "text": "Omitidos con este nivel de acceso: {sources}",
+      "en": "Left out at this access level: {sources}",
+      "verdict": "pass",
+      "note": "Accurate; nivel de acceso matches Acceso total and the file's nivel for bot levels; omitidos matches withheldLabel."
+    },
+    "fr:folderTrust.levelLabel": {
+      "text": "Exclu(s) à ce niveau d'accès: {sources}",
+      "en": "Left out at this access level: {sources}",
+      "verdict": "pass",
+      "note": "Accurate; exclu(s) and 'X: Y' colon style match withheldLabel; niveau d'accès matches Accès complet."
+    },
+    "hi:folderTrust.levelLabel": {
+      "text": "इस एक्सेस स्तर पर छोड़ दिए गए: {sources}",
+      "en": "Left out at this access level: {sources}",
+      "verdict": "fail",
+      "note": "File names bot levels with पहुँच (पूरी पहुँच, 'पूरी पहुँच स्तर' in ux.l1.why.pay); एक्सेस is used only for account/app access. Use: इस पहुँच स्तर पर छोड़ दिए गए: {sources}"
+    },
+    "ja:folderTrust.levelLabel": {
+      "text": "このアクセスレベルでは除外：{sources}",
+      "en": "Left out at this access level: {sources}",
+      "verdict": "fail",
+      "note": "File calls the bot's level 権限 / 権限レベル (permissionMenu.ownTools, browserExt.sites.errorLowered); アクセスレベル appears nowhere else. Use: この権限レベルでは除外：{sources}"
+    },
+    "pt-br:folderTrust.levelLabel": {
+      "text": "Não aplicados neste nível de acesso: {sources}",
+      "en": "Left out at this access level: {sources}",
+      "verdict": "pass",
+      "note": "Accurate; não aplicados matches withheldLabel; nível de acesso matches Acesso total and the file's nível for bot levels."
+    },
+    "zh:folderTrust.levelLabel": {
+      "text": "在此访问级别下已忽略：{sources}",
+      "en": "Left out at this access level: {sources}",
+      "verdict": "fail",
+      "note": "File consistently uses 权限级别 for the bot's level (9 strings, e.g. ux.l1.level.underTable); 访问级别 only occurs inside 完全访问级别. Use: 在此权限级别下已忽略：{sources}"
+    }
+  },
+  "files": {}
+}

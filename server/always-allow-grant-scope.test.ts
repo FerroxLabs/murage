@@ -21,7 +21,7 @@
 // that the 0.1.54 destructive/sensitive guards still card every one of
 // these keys.
 import { sessionBoundAcpPermissionEnvironment } from "./testing/acp-permission-fixture.ts";
-import { fixtureDisplayApi } from "./testing/display-fixture.ts";
+import { fixtureDisplayApi, fixtureExecutionMessage } from "./testing/display-fixture.ts";
 import { spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -80,11 +80,18 @@ async function poll<T>(read: () => Promise<T | null>, ms: number): Promise<T | n
 }
 const threadMessages = async (threadId: string) => ((await desktopApi("GET", `/api/threads/${threadId}/messages?limit=200`)).body.messages ?? []) as any[];
 const openCard = async (threadId: string) => (await threadMessages(threadId)).find((m) => m.kind === "options" && m.card?.requestId && !m.card.answered && !m.card.dismissed) ?? null;
+async function expectAnsweredOnce(threadId: string, requestId: string, outcome: unknown) {
+  expect(outcome).toBe("allowed-once");
+  const answered = (await threadMessages(threadId)).find(m => m.card?.requestId === requestId);
+  expect(answered?.card).toMatchObject({ answered: "allow", dismissed: false });
+  expect(fixtureExecutionMessage(answered).card).toMatchObject({ answered: "allow", dismissed: false });
+  expect((await desktopApi("POST", `/api/threads/${threadId}/respond`, { requestId, behavior: "allow" })).status).toBe(409);
+}
 /** A bot on the fake engine, nothing else switched on. */
 async function makeBot(name: string) {
   const created = await desktopApi("POST", "/api/bots", { name, modelSelection: { instanceId: "asker", model: "fake-model" } });
   expect(created.status).toBe(201);
-  expect((await desktopApi("PATCH", `/api/bots/${created.body.bot.id}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
+  expect((await desktopApi("PATCH", `/api/bots/${created.body.bot.id}`, { autoApprove: false, computer: "off", browser: false, composio: false })).status).toBe(200);
   return created.body.bot as { id: string; threadId: string };
 }
 /** The live card the bot raised on its own task: an engine still holds it. */
@@ -235,16 +242,6 @@ posixOnly("an always-allow grant is remembered for the bot", () => {
       expect(card.from?.botId).toBe(owner.id);
       expect(card.card.allowKey).toBe(GRANT_KEY);
 
-      const granted = await desktopApi("POST", `/api/bots/${owner.id}/always-allow`, { answer: true,
-        allowKey: GRANT_KEY,
-        threadId: room.threadId,
-        requestId: card.card.requestId,
-      });
-      expect(granted.status, `grant refused: ${JSON.stringify(granted.body)}`).toBe(200);
-      expect(granted.body.bot.alwaysAllow).toContain(GRANT_KEY);
-      // the durable default is the record a room turn's asker carries
-      expect(storedBot(owner.id).alwaysAllow).toContain(GRANT_KEY);
-
       // A room transcript is shared. Another member — or, as here, a bot
       // that is not even in the room — cannot be granted anything by a card
       // it did not raise.
@@ -262,7 +259,18 @@ posixOnly("an always-allow grant is remembered for the bot", () => {
       });
       expect(member.status).not.toBe(200);
       expect(storedBot(peer.id).alwaysAllow ?? []).not.toContain(GRANT_KEY);
-      expect((await desktopApi("POST", `/api/threads/${room.threadId}/respond`, { requestId: card.card.requestId, behavior: "allow" })).status).toBe(200);
+
+      const granted = await desktopApi("POST", `/api/bots/${owner.id}/always-allow`, { answer: true,
+        allowKey: GRANT_KEY,
+        threadId: room.threadId,
+        requestId: card.card.requestId,
+      });
+      expect(granted.status, `grant refused: ${JSON.stringify(granted.body)}`).toBe(200);
+      expect(granted.body.bot.alwaysAllow).toContain(GRANT_KEY);
+      // the durable default is the record a room turn's asker carries
+      expect(storedBot(owner.id).alwaysAllow).toContain(GRANT_KEY);
+
+      await expectAnsweredOnce(room.threadId, card.card.requestId, granted.body.outcome);
     },
     60_000,
   );
@@ -294,7 +302,7 @@ posixOnly("an always-allow grant is remembered for the bot", () => {
       expect(stored.alwaysAllow).toContain(GRANT_KEY);
       // and the sibling that already existed is untouched (preserveTaskSettings)
       expect(stored.tasks?.find((task) => task.threadId === siblingThread)?.alwaysAllow ?? []).not.toContain(GRANT_KEY);
-      expect((await desktopApi("POST", `/api/threads/${tasksBot.threadId}/respond`, { requestId: card.requestId, behavior: "allow" })).status).toBe(200);
+      await expectAnsweredOnce(tasksBot.threadId, card.requestId, granted.body.outcome);
 
       const later = await desktopApi("POST", `/api/bots/${tasksBot.id}/tasks`, { title: "Later" });
       expect(later.status).toBe(201);
@@ -330,7 +338,7 @@ posixOnly("an always-allow grant is remembered for the bot", () => {
       const stored = storedBot(exactBot);
       expect(stored.alwaysAllow).toContain(exactKey);
       expect(stored.tasks?.find((task) => task.threadId === exactThread)?.alwaysAllow).toContain(exactKey);
-      expect((await desktopApi("POST", `/api/threads/${exactThread}/respond`, { requestId: card.requestId, behavior: "allow" })).status).toBe(200);
+      await expectAnsweredOnce(exactThread, card.requestId, granted.body.outcome);
     },
     60_000,
   );

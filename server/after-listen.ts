@@ -65,17 +65,21 @@ export function trackBootJob<T>(job: Promise<T>): Promise<T> {
 }
 /** The longest a long writer waits for the start's work to settle. */
 export const BOOT_SETTLE_MAX_MS = 60_000;
-/** Resolves once every after-listen step has run and every tracked start-up job has settled (at most `maxMs` from now). */
+/** Resolves once every after-listen step has run and every tracked start-up job has settled (at most `maxMs` from now), or at once when `signal`
+ *  aborts: whoever is being stopped does not wait for the start. The caller reads `signal.aborted` before it goes on. */
 let settledMarked = false;
-export function bootSettled(maxMs = BOOT_SETTLE_MAX_MS): Promise<void> {
+export function bootSettled(maxMs = BOOT_SETTLE_MAX_MS, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
   const settled = (async () => {
     await stepsDone;
     while (bootJobs.size) await Promise.all([...bootJobs]);
     if (!settledMarked) { settledMarked = true; startupMark("boot.settled"); }
   })();
   return new Promise<void>((resolve) => {
-    const timer = setTimeout(resolve, maxMs); timer.unref?.();
-    void settled.then(() => { clearTimeout(timer); resolve(); });
+    const done = () => { clearTimeout(timer); signal?.removeEventListener("abort", done); resolve(); };
+    const timer = setTimeout(done, maxMs); timer.unref?.();
+    signal?.addEventListener("abort", done, { once: true });
+    void settled.then(done);
   });
 }
 

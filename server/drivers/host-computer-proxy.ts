@@ -24,6 +24,7 @@ export function post(url: URL, token: string, body: string, signal: AbortSignal)
 
 // DESIGN 1022-cua-windows D10, D15, D17: a gate refusal is a tool error worded by its code and cause, and whether the
 // action had already reached the driver (`sent`). Never a transport loss, so the mount stays open for the next call.
+const STOPPED = "Stopped: this computer action was cancelled. An action already sent to the computer may still have taken effect. Inspect the screen before continuing.";
 const HOST_OFF_TEXT: Record<string, string> = {
   disable: "Local control was switched off on this PC; nothing was performed.",
   restart: "Computer control is restarting on this PC; nothing was performed. Try again in a moment.",
@@ -45,6 +46,7 @@ export function hostRefusalText(body: { code?: unknown; cause?: unknown; sent?: 
   if (body?.code === "driver-busy") return "This computer's driver file could not be read just now, so nothing was performed. Try again in a moment.";
   if (body?.code === "host-off") {
     if (body.cause === "bot-off" && body.sent === true) return "This bot was taken off this computer while this action ran; it was cancelled, but part of it may already have taken effect.";
+    if (body.sent === true) return STOPPED;
     return HOST_OFF_TEXT[String(body.cause)] ?? HOST_OFF_TEXT.restart;
   }
   return null;
@@ -57,7 +59,6 @@ export async function runHostComputerProxy(env: NodeJS.ProcessEnv = process.env)
   const url = new URL("/api/internal/host-computer", base);
   url.searchParams.set("botId", env.MURAGE_BOT_ID); url.searchParams.set("threadId", env.MURAGE_THREAD_ID);
   const unavailable = "Computer action unavailable, busy, or control changed. A failed response does not prove the action stopped. Inspect the screen before retrying.";
-  const stopped = "Stopped: this computer action was cancelled. An action already sent to the computer may still have taken effect. Inspect the screen before continuing.";
   // Requests still run one at a time, but stdin keeps being read while one is
   // in flight so the engine's `notifications/cancelled` can withdraw it.
   // There is no clock on an action: it ends when it answers, when it is
@@ -87,7 +88,7 @@ export async function runHostComputerProxy(env: NodeJS.ProcessEnv = process.env)
         const response = await post(url, turnSecret("MURAGE_CONTROL_TOKEN", env), JSON.stringify({ method: rpc.method, params: rpc.params }), withdrawn.signal);
         if (response.status !== 200 && response.status !== 409) throw new Error();
         const body = JSON.parse(response.body);
-        if (response.status === 409) result = { isError: true, content: [{ type: "text", text: hostRefusalText(body) ?? (body?.code === "cancelled" ? stopped : unavailable) }] };
+        if (response.status === 409) result = { isError: true, content: [{ type: "text", text: hostRefusalText(body) ?? (body?.code === "cancelled" ? STOPPED : unavailable) }] };
         else result = body;
       }
     } catch (error) {

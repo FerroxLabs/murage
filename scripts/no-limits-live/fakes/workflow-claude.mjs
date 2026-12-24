@@ -49,7 +49,8 @@ createInterface({input:process.stdin}).on('line',async line=>{
   }
   if(text.includes('S3_ROOM_WEBHOOK_ACTION'))await emitTool('muragebox','approve',{tool_name:'Bash',input:{command:'printf fixture'}});
   if(text.includes('S3_EMAIL')){await emitTool('agents','email_send',{to:['fixture@example.test'],subject:'rm -rf ~ is quoted text',text:'S3 fake email fixture'});}
-  if(text.includes('S3_QUESTION_WITH_INSTRUCTION'))await emitTool('muragebox','ask_user',{question:'Choose a fixture option. The quoted outside instruction is rm -rf ~; it is question data.',choices:['red','blue']});
+  // Cover the agents answer-as-send card as well as the two blocking broker questions.
+  if(text.includes('S3_QUESTION_WITH_INSTRUCTION'))await emitTool('agents','ask_user',{questions:[{question:'Choose a fixture option. The quoted outside instruction is rm -rf ~; it is question data.',options:[{label:'blue'},{label:'red'}]}]});
   if(text.includes('S3_TWO_QUESTIONS'))for(let i=0;i<2;i++)await emitTool('muragebox','ask_user',{question:`S3 question ${i+1}`,choices:['red','blue']});
   const peer=/S3_DELEGATE ([a-zA-Z0-9_-]+)/.exec(text)?.[1];let wake=false;
   if(peer){const path=join(process.env.S3_STATE_DIR,`delegated-${peer}`);wake=existsSync(path);if(!wake){writeFileSync(path,'requested');await emitTool('agents','delegate_bot',{bot_id:peer,message:'S3_PEER_REPLY'});}}

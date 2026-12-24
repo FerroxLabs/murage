@@ -155,12 +155,14 @@ it('M-order reopening preserves append order through an order-sensitive shared c
   row('chat', 'z-first', { threadId: 'source', messageIds: ['shared'] });
   row('chat', 'a-second', { threadId: 'source', messageIds: [...prefix, 'shared'] });
   confirm();
-  const append = (id: string, n: number) => {
-    const r = new FreshReplaySessionConfirmation(captureSendReplayProof('chat', [id]), 'engine', () => {},
+  const append = (history: string[], n: number) => {
+    const r = new FreshReplaySessionConfirmation(captureSendReplayProof('chat', history), 'engine', () => {},
       { retainedSession: key().nativeSession, generation: `next-${n}` });
     r.accepted(`turn-${n}`); r.engineWritten();
   };
-  append('z-first', 1); append('a-second', 2);
+  // The second prompt includes the earlier history. In isolation its copy
+  // walk exhausts the allowance, and 31b5706ba2 excludes undelivered lines.
+  append(['z-first'], 1); append(['z-first', 'a-second'], 2);
   const before = currentSendReplaySessionProof('chat', 'engine', key().nativeSession)!;
   expect(before.messageIds).toEqual(['z-first', 'a-second']); expect([...before.excludedIds]).toEqual([]);
   expect([...captureSendReplayProof('chat', ['a-second', 'z-first']).excludedIds]).toEqual(['a-second', 'z-first']);

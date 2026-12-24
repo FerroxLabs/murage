@@ -13,7 +13,7 @@ it('parks only asking proposals under an independent Ask generation', async () =
   const parent = { ...token, principal: JSON.stringify(principal), initiator: { k: 'owner-typed' }, roomOwnerOnly: true };
   const saveContinuation = vi.fn(), deleteContinuation = vi.fn(), claim = {};
   let retained: unknown;
-  const { withRoutineProposalAuthority } = wiring(['withRoutineProposalAuthority', 'decisionLiveIdentity'], {
+  const { withRoutineProposalAuthority } = wiring(['withRoutineProposalAuthority', 'withAskProposalAuthority', 'decisionLiveIdentity'], {
     bindProducerSourceTurn, serviceNoLimits: () => false, decisionProvenance: new Map([['parent', parent]]),
     internalCapabilities: { isActive: (value: unknown) => value === token }, threadHumanPrincipal: () => principal,
     randomUUID: () => 'fixture', decisionServiceContext: context, decisionHttpProofs: proofs,

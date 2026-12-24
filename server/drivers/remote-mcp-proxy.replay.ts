@@ -10,6 +10,7 @@
 // A seal is never written here. It is read from the one thing the process does when its real seal object
 // (proxy-turn-release) seals: the `turn-release-terminal` notice on its supervisor channel, with the reason.
 import { spawn } from "node:child_process";
+import { withHideInherit } from "../../shared/win-hide-child-process.mjs";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -72,7 +73,7 @@ export async function realProxyRig(events: RigEvents): Promise<Rig> {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
-  const child = spawn(process.execPath, ["--experimental-strip-types", ENTRY, "--server", "s"], {
+  const child = spawn(process.execPath, ["--experimental-strip-types", ENTRY, "--server", "s"], withHideInherit({
     windowsHide: true,
     stdio: ["pipe", "pipe", "pipe", "ipc"],
     env: {
@@ -82,7 +83,7 @@ export async function realProxyRig(events: RigEvents): Promise<Rig> {
       MURAGE_HARNESS_URL: base, MURAGE_MCP_TOKEN: "turn-token-0123",
       MURAGE_RELEASE_INSTANCE: instanceId, MURAGE_RELEASE_TOKEN: "release-token-0123", MURAGE_RELEASE_URL: base,
     },
-  });
+  }));
   let exited = false;
   child.once("exit", () => { activity++; exited = true; });
   child.on("error", () => { activity++; });

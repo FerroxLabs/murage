@@ -1,0 +1,34 @@
+// Copyright 2026 Ferrox Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// H211 (b2) C1, _small/DESIGN-H211-AUTORETRY-1026.md rev 5: the last Forget stamp this device learned, in memory and in this device's
+// storage under one key. Only a string is ever learned: a null answer, a failed read or a malformed answer keeps the kept value, because a
+// Forget writes a fresh random value before its first delete, so an older value can only fail to match (fail closed). Each press stamps
+// its own entry with the value held at the press (C2); nothing here reads the server.
+export const FORGET_STAMP_STORAGE_KEY = "murage-forget-stamp-1026";
+
+type StampStorage = Pick<Storage, "getItem" | "setItem">;
+let held: string | undefined;
+
+function storage(): StampStorage | undefined {
+  try { return typeof localStorage === "undefined" ? undefined : localStorage; } catch { return undefined; }
+}
+
+/** Page start (before hydrate): the value this device kept, if any. Storage that cannot be read leaves memory only. */
+export function loadForgetStamp(from: StampStorage | undefined = storage()): void {
+  held = undefined;
+  try { const raw = from?.getItem(FORGET_STAMP_STORAGE_KEY); if (typeof raw === "string" && raw) held = raw; } catch { /* memory only */ }
+}
+
+/** The value held now: what a press writes onto its own entry. */
+export const heldForgetStamp = (): string | undefined => held;
+
+/** A string answer (the GET, the owner-stream event, a check's answer) is learned; anything else changes nothing. */
+export function learnForgetStamp(value: unknown, to: StampStorage | undefined = storage()): void {
+  if (typeof value !== "string" || !value || value === held) return;
+  held = value;
+  try { to?.setItem(FORGET_STAMP_STORAGE_KEY, value); } catch { /* memory only */ }
+}
+
+/** What a stamp read answered: a value, no answer (network, abort, 5xx, a null stamp), or anything else (fail closed). */
+export type ForgetStampAnswer = { kind: "stamp"; value: string } | { kind: "none" } | { kind: "other" };

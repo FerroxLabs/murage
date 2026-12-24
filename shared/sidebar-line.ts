@@ -10,6 +10,7 @@ import type { EMBER_COLOR_HEX } from "./ember-colors.ts";
 import type { GroupGoalRunCardData } from "./group-goal-run.ts";
 import type { ProviderErrorInfo } from "./provider-error.ts";
 import { isProviderSafetyBlock } from "./provider-safety.ts";
+import { isFluxPlanRefusal } from "./flux-refusal-copy.ts";
 
 type EmberColorName = keyof typeof EMBER_COLOR_HEX;
 
@@ -51,6 +52,13 @@ export interface SidebarLine {
 }
 
 export const SIDEBAR_TEXT_CHARS = 160;
+
+/** H145: a refused model switch is never a bot's sidebar line.
+ *  The row stays in the transcript; the line is the row before it. */
+export function skipsSidebarLine(message: { kind?: string; tool?: { name?: string; busy?: { reason?: string } } } | undefined | null): boolean {
+  if (!message || message.kind !== "activity" || !message.tool) return false;
+  return isFluxPlanRefusal(message.tool);
+}
 
 /** The fields of a stored or held message a line is made from. */
 export interface SidebarLineSource {

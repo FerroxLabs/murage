@@ -3,7 +3,7 @@
   "model": "Xenova/paraphrase-multilingual-MiniLM-L12-v2",
   "revision": "2c4055b12046f11709e9df2c122e59ffbdc2f900",
   "runtime": "@huggingface/transformers",
-  "runtimeVersion": "4.2.0",
+  "runtimeVersion": "4.3.2",
   "dtype": "q8",
   "dimensions": 384,
   "files": [

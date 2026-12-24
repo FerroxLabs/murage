@@ -11,7 +11,7 @@ import { chmodSync, closeSync, lstatSync, mkdirSync, openSync, readdirSync, read
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { basename, dirname, join } from "node:path";
-import { DatabaseSync } from "../sqlite-open.ts";
+import { type DatabaseSync, openSqlite } from "../sqlite-open.ts";
 import { CHECKPOINT_BUSY_MS } from "../sqlite-checkpoint.ts";
 import { checkpointFile, fileCheckpointAdmissionOpen, trackFileClose } from "../sqlite-file-checkpoint.ts";
 import { syncDirectory, writeFileAtomic } from "../atomic.ts";
@@ -132,7 +132,7 @@ function openHandle(dbFile: string, writeFile?: WriteFile): Handle {
   coordinations.set(dbFile, coordination); coordination.refs++;
   let db: DatabaseSync | undefined;
   try { return writer(coordination, () => {
-    db = new DatabaseSync(dbFile);
+    db = openSqlite(dbFile);
     db.exec(`PRAGMA busy_timeout=${BUSY_TIMEOUT_MS}; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON; PRAGMA wal_autocheckpoint=0;`);
     db.exec(`CREATE TABLE IF NOT EXISTS delivery_ledger (
       ledger_key TEXT PRIMARY KEY, binding_key TEXT NOT NULL, recipient TEXT NOT NULL,
@@ -384,7 +384,7 @@ export function ledgerExists(file: string): boolean {
 export function committedLedgerRecords(file: string): unknown[] {
   const dbFile = join(dirname(file), LEDGER_DB);
   try { lstatSync(dbFile); } catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e; return v1Records(file); }
-  const db = new DatabaseSync(dbFile, { readOnly: true });
+  const db = openSqlite(dbFile, { readOnly: true });
   try {
     if (!db.prepare("SELECT 1 FROM delivery_ledger WHERE ledger_key=?").get(basename(file))) return v1Records(file);
     return (db.prepare("SELECT body FROM delivery_entry WHERE ledger_key=? AND kind='record' ORDER BY seq").all(basename(file)) as unknown as Array<{ body: string }>)
@@ -410,7 +410,7 @@ export function assertLedgerStoreReadable(db: { prepare(sql: string): { all(...a
 export function storedLedgerRecords(file: string): unknown[] | null {
   const dbFile = join(dirname(file), LEDGER_DB);
   try { if (!lstatSync(dbFile).isFile()) return null; } catch { return null; }
-  const db = new DatabaseSync(dbFile, { readOnly: true });
+  const db = openSqlite(dbFile, { readOnly: true });
   try {
     const key = basename(file);
     if (!db.prepare("SELECT 1 FROM delivery_ledger WHERE ledger_key=?").get(key)) return null;
@@ -439,7 +439,7 @@ export async function exportChannelLedgersForDowngrade(root: string, writeFor: (
   let exported = 0;
   const closing: Promise<void>[] = [];
   try { for (const relative of channelLedgerStores(root)) {
-    const dir = join(root, dirname(relative)), db = new DatabaseSync(join(dir, LEDGER_DB), { readOnly: true });
+    const dir = join(root, dirname(relative)), db = openSqlite(join(dir, LEDGER_DB), { readOnly: true });
     let keys: string[];
     try { keys = (db.prepare("SELECT ledger_key FROM delivery_ledger ORDER BY ledger_key").all() as unknown as Array<{ ledger_key: string }>).map(r => r.ledger_key); } finally { db.close(); }
     for (const key of keys) {

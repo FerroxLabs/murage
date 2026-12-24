@@ -6,7 +6,7 @@ import { EventEmitter } from "node:events";
 import type { ChildProcess } from "node:child_process";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ENGINE_CLOSED_LATE_NOTE, releaseOnLateClose } from "./direct-late-close.ts";
+import { directEngineStuckMs, ENGINE_CLOSED_LATE_NOTE, releaseOnLateClose } from "./direct-late-close.ts";
 import { TurnTeardowns } from "./drivers/child-teardown.ts";
 
 const fakeChild = () => Object.assign(new EventEmitter(), { pid: 5151 }) as unknown as ChildProcess;
@@ -156,5 +156,14 @@ describe("TurnTeardowns.closed", () => {
     first.emit("close", 0, null);
     await flush();
     expect(done).toBe(true);
+  });
+});
+
+describe("the stuck timer for a turn that ended on its own", () => {
+  it("is 45 s by default and never shorter than the longest stop route", () => {
+    expect(directEngineStuckMs({})).toBe(45_000);
+    expect(directEngineStuckMs({ MURAGE_ENGINE_STUCK_MS: "20000" })).toBe(20_000);
+    // 3 s grace + 1 s SIGKILL wait + 8 s Cloud systemd polling
+    for (const value of ["1", "800", "11999", "0", "-5", "soon"]) expect(directEngineStuckMs({ MURAGE_ENGINE_STUCK_MS: value })).toBeGreaterThanOrEqual(12_000);
   });
 });

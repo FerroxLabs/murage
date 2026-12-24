@@ -4,13 +4,15 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { spawnSync } from "node:child_process";
 import { deflateRawSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import { NETWORK_DLLS, peImportedDlls, stageWindowsDriver } from "./prepare-cua-windows.mjs";
 import * as pins from "../shared/cua-driver-windows-pins.mjs";
 import { LINUX_CUA_RELEASE } from "./cua-linux-release.mjs";
 
-const provenanceFile = JSON.parse(fs.readFileSync(new URL("./cua-driver-0.55.0-windows-provenance.json", import.meta.url), "utf8"));
+const provenanceFile = JSON.parse(fs.readFileSync(new URL("./cua-driver-0.73.7-windows-provenance.json", import.meta.url), "utf8"));
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const dirs = [];
 afterEach(() => { for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });
@@ -81,7 +83,7 @@ function fixtureZip(files) {
 
 /** A real-shaped release zip (every member the real one has) and a provenance pinning exactly these bytes. */
 function release({ cursor = fixturePe(), driver = Buffer.concat([fixturePe(["kernel32.dll", "ws2_32.dll"]), Buffer.from("driver")]) } = {}) {
-  const dir = "cua-driver-rs-0.55.0-windows-x86_64";
+  const dir = "cua-driver-rs-0.73.7-windows-x86_64";
   const zip = fixtureZip({
     [`${dir}/cua-driver.exe`]: driver,
     [`${dir}/cua-cursor-theme.exe`]: cursor,
@@ -103,8 +105,8 @@ describe("W-P1 the staged zip is the published one (R1)", () => {
     expect(fs.existsSync(out)).toBe(false);
   });
   it("the pinned zip sha256 is the release checksums.txt line", () => {
-    expect(provenanceFile.zips.x64).toMatchObject({ name: "cua-driver-rs-0.55.0-windows-x86_64-binary.zip", sha256: "357b93254183c0e24a501eb9ad3a6e0f3738a67bfed55c0c292959b540d9b4a7" });
-    expect(provenanceFile.checksumsSha256).toBe("5286f927241d1b2179063baa461e9355105aebc65a7254b9b72ad882ccb08336");
+    expect(provenanceFile.zips.x64).toMatchObject({ name: "cua-driver-rs-0.73.7-windows-x86_64-binary.zip", sha256: "6c631eabe1504c613d16567a2df245c441a7f37f11ca7818416e5085f9b2d8c3" });
+    expect(provenanceFile.checksumsSha256).toBe("c5e8e2bebb04469dd77332163120edaa5b0e3616a7188d3c36e357f2fbc32299");
   });
 });
 
@@ -175,5 +177,63 @@ describe("W-P6 the cursor helper has no network path of its own (R6c)", () => {
   it("the PE reader names both tables", () => {
     expect(peImportedDlls(fixturePe(["kernel32.dll"], ["dnsapi.dll"]))).toEqual(["kernel32.dll", "dnsapi.dll"]);
     expect(NETWORK_DLLS).toContain("iphlpapi.dll");
+  });
+});
+
+describe("W-P7 --out never wipes a folder the script did not make (data-safety row prepare-cua-windows.mjs:117)", () => {
+  /**
+   * The real CLI, copied into a throwaway repo (box/repo/scripts) with a provenance pinning a fixture zip, run with HOME=box/home
+   * from box/work, so the working folder, the repo root and the home folder are three different folders. A preload lets every delete inside the box really happen and stops (and reports) any delete outside it, so the
+   * drive-root case can never touch this machine, even on a script without the check.
+   */
+  function runCli(out) {
+    const box = fs.realpathSync(tmp());
+    const repo = path.join(box, "repo");
+    const home = path.join(box, "home");
+    const work = path.join(box, "work");
+    fs.mkdirSync(path.join(repo, "scripts"), { recursive: true });
+    fs.mkdirSync(home);
+    fs.mkdirSync(work);
+    fs.copyFileSync(new URL("./prepare-cua-windows.mjs", import.meta.url), path.join(repo, "scripts", "prepare-cua-windows.mjs"));
+    const { zip, provenance } = release();
+    fs.writeFileSync(path.join(repo, "scripts", "cua-driver-0.73.7-windows-provenance.json"), JSON.stringify(provenance));
+    fs.writeFileSync(path.join(box, "release.zip"), zip);
+    const canaries = [path.join(repo, "package.json"), path.join(home, "notes.txt"), path.join(work, "draft.txt")];
+    for (const file of canaries) fs.writeFileSync(file, "keep");
+    const guard = path.join(box, "guard.mjs");
+    fs.writeFileSync(guard, `import fs from "node:fs"; import path from "node:path";
+const real = fs.rmSync; const box = ${JSON.stringify(box)};
+fs.rmSync = (target, options) => {
+  const at = path.resolve(String(target));
+  if (at !== box && !at.startsWith(box + path.sep)) { process.stderr.write("GUARD-STOPPED " + at + "\\n"); throw new Error("test guard"); }
+  return real(target, options);
+};\n`);
+    const value = typeof out === "function" ? out({ box, repo, home }) : out;
+    const run = spawnSync(process.execPath, ["--import", pathToFileURL(guard).href, path.join(repo, "scripts", "prepare-cua-windows.mjs"), "--offline", path.join(box, "release.zip"), "--out", value], {
+      cwd: work, env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: "utf8",
+    });
+    return { refused: /refusing --out/.test(run.stderr), stoppedByGuard: run.stderr.includes("GUARD-STOPPED"), canariesKept: canaries.every((file) => fs.existsSync(file)) };
+  }
+
+  it.each([
+    ["an empty path", ""],
+    [".", "."],
+    ["the repo root", ({ repo }) => repo],
+    ["the home folder", ({ home }) => home],
+    ["a parent of the working folder, the repo root and the home folder", ({ box }) => box],
+    ["a drive root", path.parse(os.tmpdir()).root],
+  ])("--out %s is refused and nothing is deleted", (_name, out) => {
+    expect(runCli(out)).toEqual({ refused: true, stoppedByGuard: false, canariesKept: true });
+  });
+
+  it("a folder holding anything the script did not stage is refused and kept; an earlier staging is replaced", () => {
+    const { zip, provenance } = release();
+    const out = path.join(tmp(), "out");
+    stageWindowsDriver({ zipBytes: zip, outDir: out, provenance });
+    expect(stageWindowsDriver({ zipBytes: zip, outDir: out, provenance })).toEqual(["cua-driver.exe", "cua-cursor-theme.exe"]);
+    fs.writeFileSync(path.join(out, "owner-notes.txt"), "keep");
+    let refusal = "";
+    try { stageWindowsDriver({ zipBytes: zip, outDir: out, provenance }); } catch (error) { refusal = String(error); }
+    expect({ refusal: /refusing to clear/.test(refusal), kept: fs.readdirSync(out).sort() }).toEqual({ refusal: true, kept: ["cua-cursor-theme.exe", "cua-driver.exe", "owner-notes.txt"] });
   });
 });

@@ -117,6 +117,19 @@ public class PhoneForBotsTest {
         r.allowed.remove("location"); r.refresh(); assertFalse(r.caps().has("location"));
     }
 
+    @Test public void unnamedServiceIsAskedEveryTimeAndNeverStored() throws Exception {
+        Rig r = new Rig(); r.enable(true); r.row("contacts", true);
+        assertTrue(r.store.needsProviderSheet(r.origin, "unknown"));
+        r.store.recordProviderConsent(r.origin, "unknown");
+        assertFalse(r.store.read(r.origin).providers.contains("unknown"));
+        assertTrue(r.store.needsProviderSheet(r.origin, "unknown"));
+        // A list kept by an older version that stored it still asks.
+        PhoneForBotsModel.Consent c = r.store.read(r.origin); c.providers.add("unknown"); r.store.write(r.origin, c);
+        assertTrue(r.store.needsProviderSheet(r.origin, "unknown"));
+        // A named service keeps its Allow as before.
+        r.store.recordProviderConsent(r.origin, "first"); assertFalse(r.store.needsProviderSheet(r.origin, "first"));
+    }
+
     @Test public void providerConsentIsPerWorkspaceAndReReadAtCommit() throws Exception {
         Rig r = new Rig(); r.enable(true); r.row("contacts", true);
         assertTrue(r.store.needsProviderSheet(r.origin, "first"));

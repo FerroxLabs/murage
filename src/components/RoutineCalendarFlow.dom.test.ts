@@ -7,7 +7,11 @@ import { cleanup, installDOMHarness, mount } from "../testing/dom-harness";
 import type { Bot, Group } from "@/state/store";
 import type { Routine, RoutineRun } from "@/lib/routines";
 
-const fixture = vi.hoisted(() => ({ state: {} as any, dispatch: vi.fn(), api: vi.fn() }));
+const fixture = vi.hoisted(() => {
+  // The packaged preload's per-launch proof, as Electron hands it to the window (live-events.ts bridgeSecret).
+  (globalThis as { muragebox?: unknown }).muragebox = { desktopSurfaceSecret: "fixture-proof" };
+  return { state: {} as any, dispatch: vi.fn(), api: vi.fn() };
+});
 vi.mock("@/state/store", () => ({ useStore: () => fixture, api: fixture.api }));
 vi.mock("@/lib/use-surface", () => ({ useDesktopSurface: () => true }));
 vi.mock("@/components/CalendarLayer", () => ({ useCalendarLayer: () => null }));
@@ -34,7 +38,7 @@ afterAll(() => restore());
 beforeEach(() => {
   fixture.state = { bots: [bot], groups: [room("original-room"), room("new-room")], instances: [], routines: [routine], routineRuns: [run], config: {} };
   fixture.dispatch.mockClear();
-  fixture.api.mockClear();
+  fixture.api.mockReset();
 });
 afterEach(cleanup);
 
@@ -46,14 +50,17 @@ function editor() {
 }
 const saveButton = (container: HTMLElement) => Array.from(container.querySelectorAll("button")).find(button => button.textContent === "Save")!;
 
-it("keeps a valid room goal editable, then prevents saving when its room disappears", () => {
+it("keeps a valid room goal editable, then prevents saving when its room disappears", async () => {
+  // SP12: the editor asks the owner's time zone when it opens and saves only once that answer is in.
+  fixture.api.mockResolvedValue({ timeZone: "UTC" });
   const view = mount(editor());
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
   expect(saveButton(view.container).disabled).toBe(false);
   fixture.state.groups = [room("new-room")];
   view.rerender(editor());
   expect(saveButton(view.container).disabled).toBe(true);
   act(() => saveButton(view.container).click());
-  expect(fixture.api).not.toHaveBeenCalled();
+  expect(fixture.api.mock.calls.filter(([path]) => path !== "/api/owner/timezone")).toEqual([]);
 });
 
 it.each(["retargeted", "deleted"])("opens a past run's own room after its routine is %s", (change) => {
@@ -70,4 +77,28 @@ it.each(["retargeted", "deleted"])("opens a past run's own room after its routin
   act(() => open.click());
   expect(onOpenRoom).toHaveBeenCalledExactlyOnceWith("original-room");
   expect(fixture.dispatch).toHaveBeenCalledExactlyOnceWith({ type: "switchGroupTask", groupId: "original-room", threadId: "original-execution" });
+});
+
+it("uploads a routine attachment with the desktop proof (R15G-UI3)", async () => {
+  // RoutineCalendarPage.tsx pickFiles: a pathless XMind file always goes through the /api/files converter.
+  fixture.api.mockResolvedValue({ timeZone: "UTC" });
+  const upload = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify({ path: "/fixture/plan.md", name: "plan.md", bytes: 8 }), { status: 201 }));
+  vi.stubGlobal("fetch", upload);
+  try {
+    const view = mount(h(EventEditor, {
+      lifecycle: {} as never, seed: { kind: "routine", at: Date.now() + 60_000, durationMinutes: 30, botIds: [bot.id], routine: { ...routine, target: "bot", groupId: undefined } },
+      bots: [bot], onClose: vi.fn(), onSavedCall: vi.fn(),
+    }));
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    const input = view.container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    expect(input).not.toBeNull();
+    Object.defineProperty(input, "files", { configurable: true, value: [Object.assign(new File(["map"], "plan.xmind"), { arrayBuffer: async () => new TextEncoder().encode("map").buffer })] });
+    await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
+    await vi.waitFor(() => expect(upload).toHaveBeenCalled());
+    const [url, init] = upload.mock.calls[0]!;
+    expect(url).toBe("/api/files?name=plan.xmind");
+    expect(init?.headers).toMatchObject({ "x-murage-surface": "desktop", "x-murage-surface-secret": "fixture-proof" });
+    // The converted file reaches the editor as a chip (its saved name), not just a request.
+    await vi.waitFor(() => expect(view.container.textContent).toContain("plan.md"));
+  } finally { vi.unstubAllGlobals(); }
 });

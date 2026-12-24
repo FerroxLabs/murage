@@ -18,8 +18,9 @@ import { memoryRetentionStatus, resetRetentionScan } from "./retention.ts";
 import { ioBudget } from "../io-budget.ts";
 import { PagedScan, pagedScanWaitMs } from "./status-scan.ts";
 import { notifyMemoryWork } from "./jobs.ts";
-import { stopSearchIndex } from "../message-search-index.ts";
-import { stopWalMaintenance } from "../wal-maintenance.ts";
+import { stopWalMaintenance, walMaintenanceReady } from "../wal-maintenance.ts";
+import { Worker } from "node:worker_threads";
+import { setTimeout as realSleep } from "node:timers/promises";
 import { ensureScope } from "./policy.ts";
 import { setMemoryMode } from "./repository.ts";
 import { MemoryWorkerController } from "./worker-controller.ts";
@@ -32,7 +33,9 @@ vi.mock("./health.ts", async original => {
 let controller: MemoryWorkerController | undefined;
 beforeEach(() => {
   closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true });
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "setImmediate", "clearImmediate", "Date", "performance"] });
+  // performance stays real: the main thread's ledger lock retry (admission-shared.ts lock) is bounded by it, and a frozen one never ends
+  // while a checkpointer holds the lock (shard 12 hang, W-E6-CLOCK)
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "setImmediate", "clearImmediate", "Date"] });
   vi.setSystemTime(new Date("2026-11-21T00:00:00Z"));
   setMemoryMode("capture");
   // the figures' scans are process-wide: a test's clock must not inherit another test's interval
@@ -62,7 +65,7 @@ function meter(db: DatabaseSync) {
  * 5 statements, BEGIN IMMEDIATE / INSERT INTO search_intents / COMMIT and the two busy_timeout pragmas, as the controller's) and the WAL
  * checkpointer reports ready (wal-maintenance.ts, lane D 4.9: PRAGMA wal_autocheckpoint=0). Both are stopped, as index-debt-controller-1021
  * does, so the window measures this controller alone. */
-async function memoryOnly() { const db = database(); await stopWalMaintenance(); await stopSearchIndex(); return db; }
+async function memoryOnly() { const db = database(); await stopWalMaintenance(); return db; }
 it("W-E6-IDLE an idle capture controller runs no statement in five idle minutes, and arms no timer for an empty queue", async () => {
   const db = await memoryOnly();
   controller = new MemoryWorkerController({});
@@ -144,6 +147,36 @@ it("W-E6-SWEEP with no rider the sweep runs on a cause only: none in five idle m
   expect(scans, "an ask arms the figures' pass").toHaveBeenCalledTimes(1);
 }, 60_000);
 
+/** A thread that takes the real admission ledger lock and keeps it for `holdMs` of real time: what a checkpointer inside its section
+ * looks like to the main thread (and, for good, one ended inside it before its exit is confirmed: wal-maintenance.ts endWorker). */
+async function holdLedgerLock(buffer: SharedArrayBuffer, holdMs: number) {
+  const flag = new Int32Array(new SharedArrayBuffer(8));
+  const holder = new Worker(`const { workerData } = require("node:worker_threads");
+    const slots = new BigInt64Array(workerData.buffer), flag = new Int32Array(workerData.flag.buffer), token = (999n << 32n) | 1n;
+    while (Atomics.compareExchange(slots, 0, 0n, token) !== 0n) { /* the checkpointer's own section ends in microseconds */ }
+    Atomics.store(flag, 0, 1);
+    Atomics.wait(flag, 1, 0, workerData.holdMs);
+    Atomics.compareExchange(slots, 0, token, 0n); Atomics.notify(slots, 0); Atomics.store(flag, 0, 2);`, { eval: true, workerData: { buffer, flag, holdMs } });
+  const exited = new Promise(resolve => holder.once("exit", resolve));
+  for (const until = process.hrtime.bigint() + 10_000_000_000n; Atomics.load(flag, 0) !== 1;) { if (process.hrtime.bigint() > until) throw new Error("the holder never took the lock"); await realSleep(5); }
+  return { flag, done: () => { Atomics.store(flag, 1, 1); Atomics.notify(flag, 1); return exited; } };
+}
+
+// shard 12 (MAIN :31136): STATUS and STATUS-RIDER keep the WAL checkpointer, whose 1 s tick takes the ledger lock on the main thread
+it("W-E6-CLOCK under this file's clock a main-thread admission that meets a held ledger lock is refused at once, it does not spin until the holder lets go", async () => {
+  database();
+  for (const until = process.hrtime.bigint() + 20_000_000_000n; !walMaintenanceReady();) { if (process.hrtime.bigint() > until) throw new Error("the checkpointer never became ready"); await realSleep(10); }
+  const ticks = vi.spyOn(ioBudget, "admissionTick");
+  const before = ioBudget.admissionHealth().timeoutSites.tick ?? 0;
+  const held = await holdLedgerLock(ioBudget.checkpointAdmissionBuffer(), 3_000);
+  const started = process.hrtime.bigint();
+  try { await vi.advanceTimersByTimeAsync(1_000); } finally { await held.done(); }
+  const spunMs = Number(process.hrtime.bigint() - started) / 1e6;
+  expect(ticks, "the checkpointer's tick ran its admission").toHaveBeenCalled();
+  expect(ioBudget.admissionHealth().timeoutSites.tick ?? 0, "the tick met the held lock and was refused (AdmissionLockTimeout), not admitted after the holder let go").toBeGreaterThan(before);
+  expect(spunMs, "the event loop was not held for the holder's 3 s").toBeLessThan(1_500);
+}, 60_000);
+
 it("W-E6-STATUS the figures are measured when Details asks: a write nobody asks about is never walked, an ask is the cause of one pass (health and retention), an ask inside the 10-minute interval is measured when the interval ends", async () => {
   const db = database();
   vi.spyOn(ioBudget, "backgroundRoom").mockReturnValue(1 << 30);
@@ -164,13 +197,15 @@ it("W-E6-STATUS the figures are measured when Details asks: a write nobody asks 
   add(1, 5001);
   controller = new MemoryWorkerController({});
   controller.start();
-  // the start-up pass, before anyone asks
-  expect((await walked(() => vi.advanceTimersByTimeAsync(60_000))).health, "the start-up pass").toBeGreaterThan(0);
+  // q1024-bootload: a start alone walks nothing (the start-up pass is gone); the first Details ask is the cause of the first pass
+  expect(await walked(() => vi.advanceTimersByTimeAsync(60_000)), "a start with no ask walks nothing").toEqual({ health: 0, retention: 0 });
+  memoryHealth(null);
+  expect((await walked(() => vi.advanceTimersByTimeAsync(60_000))).health, "the first ask's pass").toBeGreaterThan(0);
   // Details reads the stored figures: the serving thread walks nothing
   let figures = 0, bytes = 0;
   expect(await walked(() => { figures = memoryHealth(null).captured.sources; bytes = memoryRetentionStatus().sourceBytes; }), "an ask reads, it does not walk").toEqual({ health: 0, retention: 0 });
   expect(figures).toBe(5001);
-  // that ask came inside the start-up pass's interval: settled at the interval's end, nothing changed, so nothing walked
+  // that ask came inside the first pass's interval: settled at the interval's end, nothing changed, so nothing walked
   expect(await walked(() => vi.advanceTimersByTimeAsync(10 * 60_000)), "an ask with nothing changed walks nothing").toEqual({ health: 0, retention: 0 });
   // a write nobody asks about: 30 minutes, three intervals, and the figures' passes never walk (r3: re-walked at the interval's end)
   add(5002, 1); notifyMemoryWork();

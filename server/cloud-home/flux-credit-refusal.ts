@@ -7,16 +7,19 @@
 // router code, with no live capture and an unknown streaming form, so any missing or odd field falls back to the plain
 // "try again soon" sentence and never to raw text.
 //
-//   1. 402, provider_specific_fields.error === "key_budget_reached": this home's credits for the month are used.
-//   2. 402 with the X-Flux-Hold-Reason header: the shared service stopped; not the customer's doing (checked first, so
-//      a held service is never described as used-up credits).
+//   1. 402, provider_specific_fields.error === "key_budget_reached" (or the X-Flux-Hold-Reason header naming it): this home's
+//      credits for the month are used. Checked first: Flux sends the hold header on this refusal too, and the body's code wins
+//      over the header (MAIN-RULING r183).
+//   2. 402 with any other X-Flux-Hold-Reason header: the shared service stopped; not the customer's doing.
 //   3. 503 key_fence_unavailable: retryable and says nothing about credits.
 // A 402 is never retried (server/drivers/retry.ts classifies it as quota, not transient).
 import { registerBusyloopPayloadSite } from "../../shared/flux-route.ts";
+import { hasPlanLockedField } from "../../shared/flux-busyloop.ts";
 import { cloudHomeCopy } from "./copy.ts";
 import { FLUX_NOT_READY_COPY, FLUX_SERVICE_HOLD_COPY } from "../../shared/provider-error.ts";
+import { CLOUD_REFUSED_LINE, NOT_ON_PLAN_LINE } from "../../shared/flux-refusal-copy.ts";
 
-export type FluxRefusalKind = "credits_used" | "service_hold" | "fence_unavailable" | "payment_other";
+export type FluxRefusalKind = "credits_used" | "service_hold" | "fence_unavailable" | "payment_other" | "plan_locked";
 
 export interface FluxRefusal {
   kind: FluxRefusalKind;
@@ -48,6 +51,7 @@ export const FLUX_REFUSAL_CODES = {
 const HOLD_HEADER = "x-flux-hold-reason";
 const BUDGET_CODE = "key_budget_reached";
 const FENCE_CODE = "key_fence_unavailable";
+const PLAN_LOCKED_CODE = "premium_locked";
 const MAX_DEPTH = 5;
 
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
@@ -83,14 +87,18 @@ function namesCode(value: unknown, code: string, depth = 0): boolean {
   return false;
 }
 
-function hasHoldHeader(headers: unknown): boolean {
-  const present = (text: unknown) => typeof text === "string" && text.trim().length > 0;
+/** The X-Flux-Hold-Reason value, trimmed, when one is present; undefined for none, an empty one or an unreadable header set. */
+function holdHeader(headers: unknown): string | undefined {
+  const present = (text: unknown) => typeof text === "string" && text.trim().length > 0 ? text.trim() : undefined;
   try {
     if (headers && typeof (headers as Headers).get === "function") return present((headers as Headers).get(HOLD_HEADER));
-    if (Array.isArray(headers)) return headers.some(pair => Array.isArray(pair) && typeof pair[0] === "string" && pair[0].toLowerCase() === HOLD_HEADER && present(pair[1]));
-    if (isRecord(headers)) return Object.entries(headers).some(([name, value]) => name.toLowerCase() === HOLD_HEADER && present(Array.isArray(value) ? value[0] : value));
+    if (Array.isArray(headers)) {
+      for (const pair of headers) if (Array.isArray(pair) && typeof pair[0] === "string" && pair[0].toLowerCase() === HOLD_HEADER && present(pair[1])) return present(pair[1]);
+    } else if (isRecord(headers)) {
+      for (const [name, value] of Object.entries(headers)) if (name.toLowerCase() === HOLD_HEADER && present(Array.isArray(value) ? value[0] : value)) return present(Array.isArray(value) ? value[0] : value);
+    }
   } catch { /* an unreadable header set is no evidence */ }
-  return false;
+  return undefined;
 }
 
 /** A readable reset instant, re-serialised (so nothing the router wrote is passed on), or null. */
@@ -111,7 +119,7 @@ export function creditsUsedMessage(options: { resetsAt?: string | null; carryOn?
 }
 
 export const SERVICE_HOLD_MESSAGE = FLUX_SERVICE_HOLD_COPY;
-/** The approved Cloud copy for a Flux turn refused with a 402, 401 or 403 that is not a used-up month or a held service (Flux alerts on its own side). */
+/** The approved Cloud copy for a Flux turn refused with a 402 (or a 401/403 naming cloud_home_unfunded) that is not a used-up month or a held service (Flux alerts on its own side). */
 export const TRY_AGAIN_SOON_MESSAGE = FLUX_NOT_READY_COPY;
 const UNFUNDED_CODE = "cloud_home_unfunded";
 export const FENCE_UNAVAILABLE_MESSAGE = "That did not go through. Please try again in a moment.";
@@ -134,19 +142,34 @@ export function classifyFluxRefusal(raw: RawRefusal, options: ClassifyOptions = 
   if (status !== 402 && status !== 503 && status !== 401 && status !== 403) return null;
   const body = parseBody(raw.body);
   if (status === 401 || status === 403) {
-    // Flux's own refusal of this home's key (including cloud_home_unfunded): the one approved line, no code, no log line of ours.
-    return options.fromRouter || options.owned || namesCode(body, UNFUNDED_CODE) || specificFields(body)?.error === UNFUNDED_CODE
-      ? { kind: "payment_other", message: TRY_AGAIN_SOON_MESSAGE, retryable: false, errorCode: null, resetsAt: null } : null;
+    // Flux's own refusal of this home's key: no code, no log line of ours. Only cloud_home_unfunded means the credit is not
+    // ready; a bare 401/403 gave no reason, so it says the service refused and Try again (H95, MAIN-RULING :22563).
+    if (namesCode(body, UNFUNDED_CODE) || specificFields(body)?.error === UNFUNDED_CODE) {
+      return { kind: "payment_other", message: TRY_AGAIN_SOON_MESSAGE, retryable: false, errorCode: null, resetsAt: null };
+    }
+    return options.fromRouter || options.owned
+      ? { kind: "payment_other", message: CLOUD_REFUSED_LINE, retryable: false, errorCode: null, resetsAt: null } : null;
   }
   const carryOn = options.carryOn ?? true;
   if (status === 402) {
-    if (hasHoldHeader(raw.headers)) {
+    // MAIN-RULING r183: the body's code wins over the header. Flux sends X-Flux-Hold-Reason on its key_budget_reached 402 as well, so
+    // the used-credits line is read before the hold; only a header with no customer code is the shared service stopping.
+    const fields = specificFields(body);
+    const hold = holdHeader(raw.headers);
+    if (fields?.error === BUDGET_CODE || hold === BUDGET_CODE) {
+      const resetsAt = resetInstant(fields?.error === BUDGET_CODE ? fields : undefined);
+      return { kind: "credits_used", message: creditsUsedMessage({ resetsAt, carryOn }), retryable: false, errorCode: null, resetsAt };
+    }
+    if (hold !== undefined) {
       return { kind: "service_hold", message: SERVICE_HOLD_MESSAGE, retryable: false, errorCode: FLUX_REFUSAL_CODES.serviceHold, resetsAt: null };
     }
-    const fields = specificFields(body);
-    if (fields?.error === BUDGET_CODE) {
-      const resetsAt = resetInstant(fields);
-      return { kind: "credits_used", message: creditsUsedMessage({ resetsAt, carryOn }), retryable: false, errorCode: null, resetsAt };
+    // H145: Flux refused a model the home's plan does not include. The one plain line; never "credit is getting ready".
+    const text = typeof raw.body === "string" ? raw.body.slice(0, 65_536) : "";
+    const start = text.indexOf("{");
+    const planBody = body ?? (start >= 0 ? parseBody(text.slice(start)) : undefined);
+    if ((options.fromRouter || options.owned) && (hasPlanLockedField(planBody) || namesCode(planBody, PLAN_LOCKED_CODE)
+      || (start < 0 && /\bpremium_locked\s*$/.test(text)))) {
+      return { kind: "plan_locked", message: NOT_ON_PLAN_LINE, retryable: false, errorCode: null, resetsAt: null };
     }
     return options.fromRouter || options.owned || namesCode(body, UNFUNDED_CODE) || specificFields(body)?.error === UNFUNDED_CODE
       ? { kind: "payment_other", message: TRY_AGAIN_SOON_MESSAGE, retryable: false, errorCode: FLUX_REFUSAL_CODES.paymentOther, resetsAt: null }

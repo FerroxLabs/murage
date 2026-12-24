@@ -27,12 +27,18 @@ describe("Codex argv", () => {
   // model_context_window, are dynamic and covered by the grammar's own integer shape).
   // Not started on a Cloud home: `features.hooks=true` is pushed only for the gated plan, which codex.ts reaches
   // under `!cloudHome` (a Cloud turn keeps the legacy plan), so the launcher grammar rightly does not list it.
-  const NOT_ON_CLOUD = new Set(["features.hooks=true"]);
+  // `approvals_reviewer="user"` is pushed only where legacyAsksOwner() holds, which is false on a Cloud home (pinned below).
+  const NOT_ON_CLOUD = new Set(["features.hooks=true", 'approvals_reviewer="user"']);
   const overrides = [...text.matchAll(/"-c",\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)')/g)].map(m => m[1] !== undefined ? JSON.parse(`"${m[1]}"`) as string : m[2]!).filter(o => !NOT_ON_CLOUD.has(o));
   it("finds the overrides it is meant to guard", () => {
     expect(overrides).toContain("features.memories=false");
     expect(overrides).toContain("features.browser_use=false");
     expect(overrides.length).toBeGreaterThanOrEqual(8);
+  });
+  it("the reviewer override it leaves out is never sent on a Cloud home", () => {
+    expect(text).toMatch(/const legacyAsksOwner = \(\) => !cloudHome && /);
+    expect(text.split(`'approvals_reviewer="user"'`)).toHaveLength(2);
+    expect(text).toMatch(/\} else if \(legacyAsksOwner\(\)\) \{\n[^\n]*\n\s*appServerArgs\.push\("-c", 'approvals_reviewer="user"'\);/);
   });
   it.each(overrides)("the launcher accepts the driver's -c %s", override => {
     const args = ["app-server", "-c", override];

@@ -50,7 +50,7 @@ Text Encoder <--cross-attention-- Vision Encoder features
 | Model | Provider | Max Image Res | Context | Latency | Cost/1M in |
 |-------|----------|---------------|---------|---------|------------|
 | GPT-4o | OpenAI | 2048x2048 | 128K | ~2s | $2.50 |
-| Claude 3.5 Sonnet | Anthropic | 8000x8000 | 200K | ~2s | $3.00 |
+| Claude Sonnet 5.5 | Anthropic | 8000x8000 | 1M | ~2s | $2.00 |
 | Gemini 1.5 Pro | Google | 3072x3072 | 2M | ~3s | $1.25 |
 | LLaVA-NeXT | OSS | 672x672 | 4K | ~1s | Free (GPU) |
 | Pixtral | Mistral | Variable | 128K | ~2s | $2.00 |
@@ -69,7 +69,7 @@ Text Encoder <--cross-attention-- Vision Encoder features
 
 ```
 Text + Image Understanding:
-  Need OCR / documents? -> Claude 3.5 Sonnet or GPT-4o
+  Need OCR / documents? -> Claude Sonnet 5.5 or GPT-4o
   Need video? -> Gemini 1.5 Pro (native video, long context)
   Self-hosted? -> LLaVA-NeXT or Qwen-VL
   Default -> GPT-4o

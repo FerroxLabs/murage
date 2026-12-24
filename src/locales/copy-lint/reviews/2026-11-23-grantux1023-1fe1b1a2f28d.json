@@ -1,0 +1,111 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "grantux1023-copyrev",
+    "account": "claude opus 5.5, independent read-only copy seat for the 1.0.23 T6 grant fold lines"
+  },
+  "author": "approval-grant-ux-1023",
+  "date": "2026-11-23",
+  "base": "2db603a659",
+  "scope": "T6 #36/#37 grant fold UX: no-Stop-asking line",
+  "strings": {
+    "en:ux.l1.card.noFoldEachTime": {
+      "text": "You’ll be asked about this every time. There is no “Stop asking for this” choice.",
+      "en": "You’ll be asked about this every time. There is no “Stop asking for this” choice.",
+      "verdict": "pass",
+      "note": "independent read-only copy seat, round 2 after 9 fixes"
+    },
+    "en:ux.l1.card.noFoldElsewhere": {
+      "text": "To stop asking for this, answer on your computer or in the phone app.",
+      "en": "To stop asking for this, answer on your computer or in the phone app.",
+      "verdict": "pass",
+      "note": "independent read-only copy seat, round 2 after 9 fixes"
+    },
+    "de:ux.l1.card.noFoldEachTime": {
+      "text": "Hier wird jedes Mal gefragt. „Dafür nicht mehr nachfragen“ gibt es hier nicht.",
+      "en": "You’ll be asked about this every time. There is no “Stop asking for this” choice.",
+      "verdict": "pass",
+      "note": "independent read-only copy seat, round 2 after 9 fixes"
+    },
+    "de:ux.l1.card.noFoldElsewhere": {
+      "text": "Damit dafür nicht mehr nachgefragt wird, antworte an deinem Computer oder in der Handy-App.",
+      "en": "To stop asking for this, answer on your computer or in the phone app.",
+      "verdict": "pass",
+      "note": "independent read-only copy seat, round 2 after 9 fixes"
+    },
+    "es:ux.l1.card.noFoldEachTime": {
+      "text": "Se te preguntará cada vez. No hay opción «Dejar de preguntar por esto».",
+      "en": "You’ll be asked about this every time. There is no “Stop asking for this” choice.",
+      "verdict": "pass",
+      "note": "independent read-only copy seat, round 2 after 9 fixes"
+    },
+    "es:ux.l1.card.noFoldElsewhere": {
+      "text": "Para dejar de preguntar por esto, responde en tu ordenador o en la app del teléfono.",
+      "en": "To stop asking for this, answer on your computer or in the phone app.",
+      "verdict": "pass",
+      "note": "independent read-only copy seat, round 2 after 9 fixes"
+    },
+    "fr:ux.l1.card.noFoldEachTime": {
+      "text": "Ce sera demandé à chaque fois. Il n’y a pas de choix « Ne plus demander pour ça ».",
+      "en": "You’ll be asked about this every time. There is no “Stop asking for this” choice.",
+      "verdict": "pass",
+      "note": "independent read-only copy seat, round 2 after 9 fixes"
+    },
+    "fr:ux.l1.card.noFoldElsewhere": {
+      "text": "Pour choisir « Ne plus demander pour ça », réponds sur ton ordinateur ou dans l’app du téléphone.",
+      "en": "To stop asking for this, answer on your computer or in the phone app.",
+      "verdict": "pass",
+      "note": "independent read-only copy seat, round 2 after 9 fixes"
+    },
+    "hi:ux.l1.card.noFoldEachTime": {
+      "text": "इसके लिए हर बार पूछा जाएगा। यहाँ “इसके लिए पूछना बंद करें” का विकल्प नहीं है।",
+      "en": "You’ll be asked about this every time. There is no “Stop asking for this” choice.",
+      "verdict": "pass",
+      "note": "independent read-only copy seat, round 2 after 9 fixes"
+    },
+    "hi:ux.l1.card.noFoldElsewhere": {
+      "text": "इसके लिए पूछना बंद करने के लिए, अपने कंप्यूटर पर या फ़ोन ऐप में जवाब दें।",
+      "en": "To stop asking for this, answer on your computer or in the phone app.",
+      "verdict": "pass",
+      "note": "independent read-only copy seat, round 2 after 9 fixes"
+    },
+    "ja:ux.l1.card.noFoldEachTime": {
+      "text": "これは毎回確認されます。「これについては確認しない」は選べません。",
+      "en": "You’ll be asked about this every time. There is no “Stop asking for this” choice.",
+      "verdict": "pass",
+      "note": "independent read-only copy seat, round 2 after 9 fixes"
+    },
+    "ja:ux.l1.card.noFoldElsewhere": {
+      "text": "これについて確認しないようにするには、お使いのコンピューターかスマートフォンアプリで回答してください。",
+      "en": "To stop asking for this, answer on your computer or in the phone app.",
+      "verdict": "pass",
+      "note": "independent read-only copy seat, round 2 after 9 fixes"
+    },
+    "pt-br:ux.l1.card.noFoldEachTime": {
+      "text": "Você vai receber esta pergunta toda vez. Não há a opção “Parar de perguntar sobre isso”.",
+      "en": "You’ll be asked about this every time. There is no “Stop asking for this” choice.",
+      "verdict": "pass",
+      "note": "independent read-only copy seat, round 2 after 9 fixes"
+    },
+    "pt-br:ux.l1.card.noFoldElsewhere": {
+      "text": "Para parar de perguntar sobre isso, responda no seu computador ou no app do celular.",
+      "en": "To stop asking for this, answer on your computer or in the phone app.",
+      "verdict": "pass",
+      "note": "independent read-only copy seat, round 2 after 9 fixes"
+    },
+    "zh:ux.l1.card.noFoldEachTime": {
+      "text": "这类操作每次都会询问。这里没有“不再询问这类操作”选项。",
+      "en": "You’ll be asked about this every time. There is no “Stop asking for this” choice.",
+      "verdict": "pass",
+      "note": "independent read-only copy seat, round 2 after 9 fixes"
+    },
+    "zh:ux.l1.card.noFoldElsewhere": {
+      "text": "要不再询问这类操作，请在你的电脑上或手机应用中回答。",
+      "en": "To stop asking for this, answer on your computer or in the phone app.",
+      "verdict": "pass",
+      "note": "independent read-only copy seat, round 2 after 9 fixes"
+    }
+  },
+  "files": {}
+}

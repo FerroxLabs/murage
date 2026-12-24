@@ -44,3 +44,13 @@ export function latestIncarnation(db: DatabaseSync, threadId: string, instanceId
     return row && row.n !== null ? Number(row.n) : 1;
   } catch { return 1; }
 }
+
+/** The raw native id a memory session key names, for a driver resume (drivers resume by the raw id, above): `${nativeId}#${n}` only when
+ * the allocator holds that (native id, n) row for this thread and instance, else the key itself (n = 1, or a native id that holds a `#`).
+ * 1.0.26 q1026-l5revokewalk r53: a room member's kept session is its key, so a fresh start that repeated an id handed `id#2` to the engine. */
+export function nativeIdOfKey(db: DatabaseSync, threadId: string, instanceId: string, key: string): string {
+  const keyed = /^(.+)#([0-9]+)$/.exec(key);
+  if (!keyed || Number(keyed[2]) < 2) return key;
+  const row = db.prepare("SELECT 1 AS x FROM memory_session_incarnation WHERE thread_id=? AND driver_instance=? AND native_id=? AND n=?").get(threadId, instanceId, keyed[1]!, Number(keyed[2]));
+  return row ? keyed[1]! : key;
+}

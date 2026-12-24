@@ -39,16 +39,10 @@
  * data; re-copy it from upstream, or from the pack, instead.
  */
 
-import { z } from "zod";
-
 /** Every selectable body id, in the order the picker shows them. */
 export const MASCOT_BODY_IDS = ["ember", "blob", "circle", "squircle", "capsule", "drop", "shield", "hexagon", "diamond", "star"] as const;
 
 export type MascotBodyId = (typeof MASCOT_BODY_IDS)[number];
-
-export const mascotBodySchema = z.enum(MASCOT_BODY_IDS, {
-  error: `mascotBody must be ${MASCOT_BODY_IDS.slice(0, -1).join(", ")}, or ${MASCOT_BODY_IDS.at(-1)}`,
-});
 
 export interface MascotBody {
   id: Exclude<MascotBodyId, "ember">;
@@ -159,5 +153,5 @@ export const MASCOT_BODIES: Record<Exclude<MascotBodyId, "ember">, MascotBody> =
 
 /** Runtime-safe read of an untrusted persisted or streamed body id. */
 export function botMascotBody(value: unknown): MascotBodyId {
-  return mascotBodySchema.safeParse(value).data ?? DEFAULT_MASCOT_BODY;
+  return MASCOT_BODY_IDS.find((id) => id === value) ?? DEFAULT_MASCOT_BODY;
 }

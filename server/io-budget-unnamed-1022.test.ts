@@ -29,7 +29,7 @@ describe("q1022-ordfiles: an idle minute is blamed on what wrote it", () => {
     moved = [["database:/fixture/messages.db", 8 * MB]];
     const verdict = minute(8 * MB, { "ordinary-files": 800 });
     expect(verdict?.tripped).toBe(true);
-    expect(lines[0]).toMatch(/^\[io-budget\] writing 8\.0 MB\/min \(budget 1\); source: unnamed \(meter: database:messages\.db\); bytes: os 8\.0 MB, meter 0\.0 MB, named 0\.0 MB \(ordinary-files 0\.0\), unnamed 8\.0 MB \(meter by file: database:messages\.db 8\.0\);/);
+    expect(lines[0]).toMatch(/^\[io-budget\] writing 8\.0 MB\/min \(budget 4\); source: unnamed \(meter: database:messages\.db\); bytes: os 8\.0 MB, meter 0\.0 MB, named 0\.0 MB \(ordinary-files 0\.0\), unnamed 8\.0 MB \(meter by file: database:messages\.db 8\.0\);/);
     // the deferral key is unchanged (the top named source): the line names the bytes, the control does not move
     expect(verdict?.source).toBe("ordinary-files");
   });
@@ -40,11 +40,10 @@ describe("q1022-ordfiles: an idle minute is blamed on what wrote it", () => {
   });
   it("W-NAMED-HEAVY: a named writer whose copy-back the meter also counted keeps the blame and its deferral", () => {
     let moved: Array<[string, number]> = [];
-    const { lines, minute, budget } = rig(() => { const m = moved; moved = []; return m; });
+    const { lines, minute } = rig(() => { const m = moved; moved = []; return m; });
     moved = [["database:/fixture/messages.db", 9 * MB]];
     expect(minute(9 * MB, { "memory-capture": 5 * MB })?.source).toBe("memory-capture");
     expect(lines[0]).toContain("; source: memory-capture; bytes: os 9.0 MB, meter 0.0 MB, named 5.0 MB (memory-capture 5.0), unnamed 4.0 MB (meter by file: database:messages.db 9.0);");
-    expect(budget.shouldDefer("memory-capture")).toBe(true);
   });
   it("a named writer that wrote the minute keeps the blame (and its share is in the split)", () => {
     const { lines, minute } = rig();

@@ -1,42 +1,18 @@
-// Direct-run settlement across a Claude child's LATE close and a retry
-// relaunch, end to end against the real harness (WIN1 fix round).
+// End-to-end settlement after a Claude child's late close or pre-accept exit.
+// A confirmed Stop waits for the captured child to close before releasing
+// the conversation (fe17d8991c). The fake holds the close until the fixture
+// observes the pending Stop, then the owner edits into a fresh session or
+// sends the next message on the saved session.
 //
-// A Stop on the Claude driver is "requested, not observed": POST /interrupt
-// signals the child and the bot reads idle while the process is still
-// closing — the real CLI tears down its MCP children and flushes first, and
-// Windows ends it through an asynchronous taskkill on every Stop.
-// FAKE_CLAUDE_SIGTERM_DELAY_MS opens the same window on POSIX. Three shapes
-// share the turn.completed fold in server/index.ts:
+// MAIN :25570: a mounted owner turn spends its admission on the first launch.
+// The transient pre-accept exit ends visibly and releases the conversation,
+// so the owner's next send runs once. Driver-level U-17 tests still prove
+// the unmounted and draft-only relaunches that hold the logical turn ID.
 //
-//  1. Stop, then edit the message and resend. The edited turn replays on a
-//     fresh session (the thread is rewound), so its dispatch waits for the
-//     stopped child's close inside memory's resetSession — the stopped
-//     turn's turn.completed lands while the replacement run is in setup.
-//     0.1.52 released the replacement there and its dispatch was cancelled
-//     without a word: the message sat in the transcript, the bot went idle.
-//  2. Stop, then send the next message at once. The turn resumes the same
-//     session, so the driver itself meets the still-closing child: it used
-//     to refuse ("a turn is already running on this thread"); now it waits
-//     for the close, and that close lands while the replacement is inside
-//     sendTurn (phase "dispatching", no provider turn id yet).
-//  3. A transient pre-accept exit that the driver retries (U-17). The
-//     relaunch is the SAME turn: its turn.completed must carry the id the
-//     harness bound the run to at acceptance, or the run is never released
-//     and the bot stays busy until restart.
-//  4. The same retried turn, seen from what the user does next (the 0.1.53
-//     hotfix symptom). The run is not the only thing the harness binds to
-//     the id sendTurn returned: the folder writer lease and the routine
-//     scheduler's admission are too. A relaunch that minted a fresh id left
-//     the lease held after the bot read idle — workspace Save/Restore
-//     answered 423 `bot-writing` until restart — and a Telegram message that
-//     arrived during the turn was never dispatched. So after the retried
-//     turn settles, the owner's save must land on disk and the queued
-//     channel delivery must run and reply. Telegram is the fetch fixture in
-//     testing/telegram-fetch-preload.mjs; the transport has no endpoint
-//     override.
-//
-// Both engines here are the fake CLI, one instance per fixture shape so the
-// knobs (per-instance `environment`) cannot leak into each other's launches.
+// A separate owner resend holds the workspace lease while it runs, then
+// releases that lease so the owner's Save and one queued Telegram reply land.
+// The Telegram fetch fixture runs without an endpoint override.
+// Each fake Claude instance has its own fixture environment and launch state.
 import { spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -51,9 +27,8 @@ const FAKE_CLAUDE = join(SERVER_DIR, "testing", "fake-claude-cli.ts");
 const TELEGRAM_PRELOAD = pathToFileURL(join(SERVER_DIR, "testing", "telegram-fetch-preload.mjs")).href;
 const DESKTOP_SECRET = "0123456789abcdef".repeat(4);
 const DESKTOP_HEADERS = { "x-murage-surface": "desktop", "x-murage-surface-secret": DESKTOP_SECRET } as const;
-// U-17: only a launch that died before its prompt was written may be
-// relaunched. The pre-accept fixture never reads stdin, and a prompt far
-// larger than any OS pipe buffer makes the driver's write report refusal.
+// The pre-accept fixture exits without reading stdin. A prompt larger than
+// the pipe buffer guarantees the write cannot complete before that exit.
 const PRE_ACCEPT_PROMPT = "x".repeat(1000 * 1024);
 
 interface BotView { id: string; threadId: string; busy: boolean; tasks?: Array<{ threadId?: string; activity?: string; waitingFor?: { resource: string } }> }
@@ -68,7 +43,7 @@ const telegramMessage = (updateId: number, text: string) => ({
   message: { message_id: updateId, date: 1_700_000_000 + updateId, text, from: { id: TELEGRAM_OWNER, is_bot: false }, chat: { id: TELEGRAM_OWNER, type: "private" } },
 });
 
-describe("direct run settlement across a late close and a retry relaunch", () => {
+describe("direct run settlement across a late close and a pre-accept exit", () => {
   let child: ChildProcess;
   let home: string;
   let base: string;
@@ -77,6 +52,7 @@ describe("direct run settlement across a late close and a retry relaunch", () =>
   let retryDump: string;
   let retryLaunches: string;
   let finishGateDir: string;
+  let stopGate: string;
   let telegramDir: string;
 
   const request = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Reply> => {
@@ -93,7 +69,7 @@ describe("direct run settlement across a late close and a retry relaunch", () =>
     (await api("GET", "/api/bots?messages=0")).body.bots.find((bot: BotView) => bot.id === id);
   const busy = async (id: string) => (await botView(id))?.busy;
   const messagesOf = async (threadId: string): Promise<MessageView[]> =>
-    (await api("GET", `/api/threads/${threadId}/messages?limit=50`)).body.messages;
+    (await desktopApi("GET", `/api/threads/${threadId}/messages?limit=50`)).body.messages;
   const readJsonFileWhenReady = async <T,>(file: string, timeout: number): Promise<T> => {
     let parsed: unknown;
     await expect.poll(() => {
@@ -118,6 +94,8 @@ describe("direct run settlement across a late close and a retry relaunch", () =>
     mkdirSync(join(home, ".murage"), { recursive: true });
     finishGateDir = join(home, "finish-fake");
     mkdirSync(finishGateDir);
+    stopGate = join(home, "stop-gate");
+    writeFileSync(stopGate, "");
     stopDump = join(home, "stop-dump.json");
     retryDump = join(home, "retry-dump.json");
     retryLaunches = join(home, "retry-launches");
@@ -134,12 +112,11 @@ describe("direct run settlement across a late close and a retry relaunch", () =>
             driver: "claudeAgent",
             // a finished turn's process stays warm and takes the next one:
             // it dumps every turn so the follow-up is seen there too
-            environment: { FAKE_CLAUDE_MODE: "hang", FAKE_CLAUDE_DUMP: stopDump, FAKE_CLAUDE_DUMP_EACH_TURN: "1", FAKE_CLAUDE_FINISH_GATE_DIR: finishGateDir, FAKE_CLAUDE_SIGTERM_DELAY_MS: "1500" },
+            environment: { FAKE_CLAUDE_MODE: "hang", FAKE_CLAUDE_DUMP: stopDump, FAKE_CLAUDE_DUMP_EACH_TURN: "1", FAKE_CLAUDE_FINISH_GATE_DIR: finishGateDir, FAKE_CLAUDE_SIGTERM_DELAY_MS: "1", FAKE_CLAUDE_SIGTERM_GATE: stopGate },
             config: { cli: FAKE_CLAUDE, permissionMode: "bypassPermissions" },
           },
-          // Shape 2: the first launch of every turn dies before reading its
-          // prompt (counted in FAKE_CLAUDE_STATE); the relaunch replies, or
-          // holds until the finish gate when the prompt asks it to (shape 4).
+          // Shape 2: the first launch exits without accepting the prompt.
+          // The owner's next turn can reply or hold at the fixture gate.
           claudeRetry: {
             driver: "claudeAgent",
             environment: { FAKE_CLAUDE_MODE: "happy", FAKE_CLAUDE_DUMP: retryDump, FAKE_CLAUDE_PRE_ACCEPT_TRANSIENTS: "1", FAKE_CLAUDE_STATE: retryLaunches, FAKE_CLAUDE_RETRY_SCALE: "0.001", FAKE_CLAUDE_FINISH_GATE_DIR: finishGateDir },
@@ -181,26 +158,35 @@ describe("direct run settlement across a late close and a retry relaunch", () =>
    * lingers after SIGTERM. On Windows a stop is TerminateProcess: the child is
    * gone at once, so there is no late close to stage (0.1.61 Windows VM). */
   const lateCloseCannotBeStaged = process.platform === "win32";
-  /** Send, wait for the fake to launch (its dump), Stop, wait for idle:
-   * the stopped child is now closing (FAKE_CLAUDE_SIGTERM_DELAY_MS) while
-   * the thread already reads idle — the window every shape below stands in. */
+  /** Observe the interrupted process while its close is held, then release it
+   * and wait for the same Stop request to confirm. */
   const stopMidTurn = async (bot: BotView, text: string) => {
     rmSync(stopDump, { force: true });
-    const sent = await api("POST", `/api/bots/${bot.id}/messages`, { text });
+    const sent = await desktopApi("POST", `/api/bots/${bot.id}/messages`, { text });
     expect(sent.status).toBe(202);
     const launched = await readJsonFileWhenReady<{ pid: number }>(stopDump, 20_000);
-    expect((await api("POST", `/api/bots/${bot.id}/interrupt`)).status).toBe(200);
+    rmSync(stopGate, { force: true });
+    rmSync(stopGate + ".seen", { force: true });
+    const stop = desktopApi("POST", `/api/bots/${bot.id}/interrupt`);
+    let stopAnswered = false;
+    void stop.then(() => { stopAnswered = true; }, () => { stopAnswered = true; });
+    try {
+      await expect.poll(() => existsSync(stopGate + ".seen"), { timeout: 5000 }).toBe(true);
+      expect(process.kill(launched.pid, 0)).toBe(true);
+      expect(await busy(bot.id)).toBe(true);
+      expect(stopAnswered).toBe(false);
+    } finally { writeFileSync(stopGate, ""); }
+    expect((await stop).status).toBe(200);
+    expect(() => process.kill(launched.pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
     await expect.poll(() => busy(bot.id), { timeout: 5_000 }).toBe(false);
-    expect(process.kill(launched.pid, 0)).toBe(true);
     return { pid: launched.pid, messageId: sent.body.message.id as string };
   };
-  /** The replacement launched (a new fake, a new pid), the stopped child is
-   * gone, and the bot is still busy with the replacement: its late close
-   * settled nothing of the replacement's. Then the replacement finishes. */
-  const replacementRunsAndFinishes = async (bot: BotView, stoppedPid: number, userText: string) => {
-    const second = await readJsonFileWhenReady<{ pid: number }>(stopDump, 20_000);
+  /** The replacement starts with the expected cursor and owns the thread until it finishes. */
+  const replacementRunsAndFinishes = async (bot: BotView, stoppedPid: number, userText: string, resumed: boolean) => {
+    const second = await readJsonFileWhenReady<{ pid: number; argv: string[] }>(stopDump, 20_000);
     expect(second.pid).not.toBe(stoppedPid);
     await expect.poll(() => { try { process.kill(stoppedPid, 0); return false; } catch { return true; } }, { timeout: 10_000 }).toBe(true);
+    expect(second.argv.includes("--resume")).toBe(resumed);
     expect(await busy(bot.id)).toBe(true);
     writeFileSync(join(finishGateDir, String(second.pid)), "finish");
     await expect.poll(() => busy(bot.id), { timeout: 15_000 }).toBe(false);
@@ -209,7 +195,7 @@ describe("direct run settlement across a late close and a retry relaunch", () =>
     expect(messages.some((message) => message.role === "user" && message.text === userText)).toBe(true);
     // and the thread takes the next message at once — no phantom run
     rmSync(stopDump, { force: true });
-    const again = await api("POST", `/api/bots/${bot.id}/messages`, { text: "one more" });
+    const again = await desktopApi("POST", `/api/bots/${bot.id}/messages`, { text: "one more" });
     expect(again.status).toBe(202);
     expect(again.body.queued).not.toBe(true);
     const third = await readJsonFileWhenReady<{ pid: number }>(stopDump, 20_000);
@@ -217,33 +203,29 @@ describe("direct run settlement across a late close and a retry relaunch", () =>
     await expect.poll(() => busy(bot.id), { timeout: 15_000 }).toBe(false);
   };
 
-  it.skipIf(lateCloseCannotBeStaged)("runs the edited message sent right after Stop, while the stopped engine's child is still closing (fresh session)", async () => {
+  it.skipIf(lateCloseCannotBeStaged)("runs an edited message on a fresh session after the pending Stop confirms the child closed", async () => {
     const bot = await makeBot("claude", "Stop then edit");
     try {
       const stopped = await stopMidTurn(bot, "hold this");
-      // Edit the stopped message: the thread rewinds, the edited turn
-      // replays on a fresh session, and its dispatch waits for the stopped
-      // child's close in setup — the late close lands there.
+      // Editing the stopped message rewinds the thread.
       rmSync(stopDump, { force: true });
-      expect((await api("POST", `/api/bots/${bot.id}/messages/${stopped.messageId}/edit`, { text: "hold this, corrected" })).status).toBe(202);
-      await replacementRunsAndFinishes(bot, stopped.pid, "hold this, corrected");
+      expect((await desktopApi("POST", `/api/bots/${bot.id}/messages/${stopped.messageId}/edit`, { text: "hold this, corrected" })).status).toBe(202);
+      await replacementRunsAndFinishes(bot, stopped.pid, "hold this, corrected", false);
     } finally {
       await api("POST", `/api/bots/${bot.id}/interrupt`);
       await desktopApi("DELETE", `/api/bots/${bot.id}`);
     }
   }, 90_000);
 
-  it.skipIf(lateCloseCannotBeStaged)("runs the next message sent right after Stop, while the stopped engine's child is still closing (resumed session)", async () => {
-    // Memory off pins the resumed path: the dispatch keeps the session
-    // cursor and never resets, so the Claude driver itself meets the
-    // still-closing child (the same technique as folder-trust-api (7)).
+  it.skipIf(lateCloseCannotBeStaged)("runs the next message on the resumed session after the pending Stop confirms the child closed", async () => {
+    // Memory off pins the saved-cursor path (as in folder-trust-api (7)).
     expect((await desktopApi("POST", "/api/memory/action", { action: "configure", mode: "off" })).status).toBe(200);
     const bot = await makeBot("claude", "Stop then resend");
     try {
       const stopped = await stopMidTurn(bot, "hold this");
       rmSync(stopDump, { force: true });
-      expect((await api("POST", `/api/bots/${bot.id}/messages`, { text: "and now this" })).status).toBe(202);
-      await replacementRunsAndFinishes(bot, stopped.pid, "and now this");
+      expect((await desktopApi("POST", `/api/bots/${bot.id}/messages`, { text: "and now this" })).status).toBe(202);
+      await replacementRunsAndFinishes(bot, stopped.pid, "and now this", true);
     } finally {
       await api("POST", `/api/bots/${bot.id}/interrupt`);
       await desktopApi("DELETE", `/api/bots/${bot.id}`);
@@ -251,46 +233,56 @@ describe("direct run settlement across a late close and a retry relaunch", () =>
     }
   }, 90_000);
 
-  it("returns the bot to idle after a transient pre-accept exit is retried", async () => {
-    const bot = await makeBot("claudeRetry", "Retried turn");
+  async function expectFailedLaunch(bot: BotView) {
+    writeFileSync(retryLaunches, "0");
+    rmSync(retryDump, { force: true });
+    expect((await desktopApi("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: PRE_ACCEPT_PROMPT })).status).toBe(202);
+    await expect.poll(() => busy(bot.id), { timeout: 15_000, interval: 100 }).toBe(false);
+    expect(readFileSync(retryLaunches, "utf8")).toBe("1");
+    expect(existsSync(retryDump)).toBe(false);
+    expect((await botView(bot.id))?.tasks?.[0]?.activity).toBe("idle");
+    const rows = await messagesOf(bot.threadId);
+    expect(rows.filter(message => message.kind === "activity" && message.tool?.ok === false).map(message => message.tool?.name)).toEqual([
+      "error: Claude closed (exit code 5) before it finished its reply: claude: API error: read ECONNRESET",
+    ]);
+    expect(rows.filter(message => message.role === "bot" && message.kind === "text" && message.turnId)).toEqual([]);
+  }
+
+  async function expectResentReply(bot: BotView, text: string, reply: string) {
+    await expect.poll(() => busy(bot.id), { timeout: 20_000, interval: 100 }).toBe(false);
+    const rows = await messagesOf(bot.threadId);
+    expect(rows.filter(message => message.role === "user" && message.text === text)).toHaveLength(1);
+    expect(rows.filter(message => message.role === "bot" && message.kind === "text" && message.turnId)).toEqual([
+      expect.objectContaining({ text: reply, turnId: expect.any(String) }),
+    ]);
+  }
+
+  it("settles a mounted pre-accept exit and runs the owner's next send once", async () => {
+    const bot = await makeBot("claudeRetry", "Failed launch");
     try {
-      // The turn's own first launch is the one transient; its relaunch replies.
-      writeFileSync(retryLaunches, "0");
-      rmSync(retryDump, { force: true });
-      expect((await api("POST", `/api/bots/${bot.id}/messages`, { text: PRE_ACCEPT_PROMPT })).status).toBe(202);
-      await expect.poll(() => (existsSync(retryLaunches) ? readFileSync(retryLaunches, "utf8") : "0"), { timeout: 20_000 }).toBe("2");
-      await expect.poll(async () => (await messagesOf(bot.threadId)).some((message) => message.role === "bot" && message.kind === "text" && Boolean(message.turnId)), { timeout: 20_000 }).toBe(true);
-      // The relaunch's completion settles the run the harness bound at
-      // acceptance: the bot is idle, and its task reads idle too.
-      await expect.poll(() => busy(bot.id), { timeout: 15_000, interval: 100 }).toBe(false);
-      expect((await botView(bot.id))?.tasks?.[0]?.activity).toBe("idle");
-      const messages = await messagesOf(bot.threadId);
-      expect(messages.some((message) => message.kind === "activity" && (message.tool?.name ?? "").startsWith("The model is busy. Trying again (attempt 2 of "))).toBe(true);
-      expect(messages.map((message) => message.tool?.name ?? "").filter((name) => name.startsWith("error:"))).toEqual([]);
-      // and a follow-up send dispatches at once instead of queueing behind
-      // a run that will never settle
-      writeFileSync(retryLaunches, "9");
-      const again = await api("POST", `/api/bots/${bot.id}/messages`, { text: "follow-up" });
+      await expectFailedLaunch(bot);
+      const again = await desktopApi("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "follow-up" });
       expect(again.status).toBe(202);
       expect(again.body.queued).not.toBe(true);
-      await expect.poll(() => busy(bot.id), { timeout: 20_000, interval: 100 }).toBe(false);
+      await expectResentReply(bot, "follow-up", "hello from fake claude");
+      expect(readFileSync(retryLaunches, "utf8")).toBe("2");
     } finally {
       await api("POST", `/api/bots/${bot.id}/interrupt`);
       await desktopApi("DELETE", `/api/bots/${bot.id}`);
     }
   }, 90_000);
 
-  it("after a retried turn settles, the owner's save lands and a Telegram message that arrived during the turn is delivered", async () => {
+  it("after the owner resends, the save lands and the Telegram message queued during that turn is delivered", async () => {
     const project = join(home, "project");
     mkdirSync(project, { recursive: true });
     const note = join(project, "notes.md");
-    const NOTE = "# Notes\n", EDIT = "# Notes\n\nEdited after the retried turn.\n";
+    const NOTE = "# Notes\n", EDIT = "# Notes\n\nEdited after the owner sent again.\n";
     writeFileSync(note, NOTE);
     // Memory off: an active memory would recall the held turn's prompt — the
     // fixture marker included — into the channel turn's context, and the
     // fake would hold that turn too. Nothing here is about memory.
     expect((await desktopApi("POST", "/api/memory/action", { action: "configure", mode: "off" })).status).toBe(200);
-    const bot = await makeBot("claudeRetry", "Retried turn, then Save");
+    const bot = await makeBot("claudeRetry", "Sent again, then Save");
     const scopeQuery = `botId=${encodeURIComponent(bot.id)}&threadId=${encodeURIComponent(bot.threadId)}`;
     const save = (requestId: string, baseRevision: string) => desktopApi("POST", "/api/workspace-files/write", {
       scope: { botId: bot.id, threadId: bot.threadId }, relativePath: "notes.md", baseRevision, requestId, content: EDIT, bom: false,
@@ -325,23 +317,23 @@ describe("direct run settlement across a late close and a retry relaunch", () =>
       expect(bindings).toHaveLength(1);
       expect((await desktopApi("POST", "/api/memory/action", { action: "human-link", bindingId: bindings[0]!.id, expectedRevision: bindings[0]!.revision, as: "owner" })).status).toBe(200);
 
-      // The retried turn: its first launch dies before reading its prompt,
-      // the relaunch reads it and holds until the finish gate.
-      writeFileSync(retryLaunches, "0");
-      rmSync(retryDump, { force: true });
-      expect((await api("POST", `/api/bots/${bot.id}/messages`, { text: `${PRE_ACCEPT_PROMPT}\n__fixture_hold_authority__` })).status).toBe(202);
-      const relaunch = await readJsonFileWhenReady<{ pid: number }>(retryDump, 20_000);
+      await expectFailedLaunch(bot);
+      const resend = "Send again __fixture_hold_authority__";
+      const again = await desktopApi("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: resend });
+      expect(again.status, JSON.stringify(again.body)).toBe(202);
+      const running = await readJsonFileWhenReady<{ pid: number }>(retryDump, 20_000);
       expect(readFileSync(retryLaunches, "utf8")).toBe("2");
       expect(await busy(bot.id)).toBe(true);
       // The owner's message arrives while the turn runs: it takes a free
       // thread slot in its own conversation and waits, visibly, for the
       // project folder the running turn is writing in.
-      telegramArrives(telegramMessage(2, "status please"));
+      const channelText = "status please";
+      telegramArrives(telegramMessage(2, channelText));
       await expect.poll(async () => (await channelRuns()).map((run) => run.status), { timeout: 15_000, interval: 100 }).toEqual(["running"]);
       const [waitingRun] = await channelRuns();
       await expect.poll(async () => (await botView(bot.id))?.tasks?.find((task) => task.threadId === waitingRun!.threadId)?.waitingFor?.resource, { timeout: 15_000, interval: 100 }).toBe("working-folder");
       // A live turn refuses the owner's save at once: the writer lease is
-      // held for the whole turn, relaunch included.
+      // held for the whole turn.
       const opened = await desktopApi("GET", `/api/workspace-files/read?${scopeQuery}&path=notes.md`);
       expect(opened.status).toBe(200);
       const refused = await save("save-during-turn", opened.body.revision);
@@ -349,16 +341,12 @@ describe("direct run settlement across a late close and a retry relaunch", () =>
       expect(refused.body.code).toBe("bot-writing");
       expect(readFileSync(note, "utf8")).toBe(NOTE);
 
-      // The relaunch finishes. Its turn.completed carries the id the harness
-      // bound at acceptance, so the run AND the writer lease are released in
-      // the same fold that reads the bot idle: the save that follows is the
-      // user's next click, not a retry loop.
-      writeFileSync(join(finishGateDir, String(relaunch.pid)), "finish");
-      await expect.poll(() => busy(bot.id), { timeout: 15_000, interval: 100 }).toBe(false);
+      writeFileSync(join(finishGateDir, String(running.pid)), "finish");
+      await expectResentReply(bot, resend, "Fixture turn finished.");
       expect((await botView(bot.id))?.tasks?.[0]?.activity).toBe("idle");
-      const saved = await save("save-after-retry", opened.body.revision);
+      const saved = await save("save-after-resend", opened.body.revision);
       expect(saved.status).toBe(200);
-      expect(saved.body).toMatchObject({ requestId: "save-after-retry", previousRevision: opened.body.revision, relativePath: "notes.md" });
+      expect(saved.body).toMatchObject({ requestId: "save-after-resend", previousRevision: opened.body.revision, relativePath: "notes.md" });
       expect(readFileSync(note, "utf8")).toBe(EDIT);
       // The waiting channel delivery ran once the folder was free, and its
       // reply reaches the owner's chat.
@@ -374,7 +362,13 @@ describe("direct run settlement across a late close and a retry relaunch", () =>
       expect(telegramSent().map((sent) => sent.text)).toEqual([expect.stringContaining("link this channel account in Murage Settings"), "hello from fake claude"]);
       const messages = await messagesOf(delivered.threadId!);
       expect(messages.map((message) => message.tool?.name ?? "").filter((name) => name.startsWith("error:"))).toEqual([]);
-      expect(messages.some((message) => message.role === "user" && message.text?.includes("status please"))).toBe(true);
+      const channelTurn = await readJsonFileWhenReady<{ prompt: unknown }>(retryDump, 20_000);
+      expect((JSON.stringify(channelTurn.prompt) ?? "").split(channelText)).toHaveLength(2);
+      expect(JSON.stringify(messages)).not.toContain(channelText);
+      const markers = messages.filter(message => message.role === "bot" && message.kind === "activity" && message.text === "«redacted»");
+      expect(markers).toHaveLength(1);
+      const replyIndex = messages.findIndex(message => message.role === "bot" && message.kind === "text" && message.text === delivered.output);
+      expect(replyIndex).toBeGreaterThan(messages.indexOf(markers[0]!));
     } finally {
       await api("POST", `/api/bots/${bot.id}/interrupt`);
       await desktopApi("POST", "/api/telegram/revoke");

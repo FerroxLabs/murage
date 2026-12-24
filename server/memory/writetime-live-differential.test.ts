@@ -10,9 +10,8 @@
 // that ledger, by the design's rules:
 //   - the forgotten line is denied; so is every generated line of its thread after it whose turn began before the forget committed
 //     (positional, DESIGN-WRITETIME 1);
-//   - whatever rests on a denied line or object is denied (a reply's turn parents, an object's turn parents), and from the start of a denied
-//     turn the same positional rule runs in that turn's thread;
-//   - an object a bot wrote in a turn rests on the turn's thread up to its head: denied when that thread has a denied origin at or before it;
+//   - S1 (DESIGN-REVOKE-SIMPLE-1026 NOT PROMISED): an object a bot recorded in a turn (a carry row) and what another thread built on a
+//     denied line or object (turn parents, a read object) are not followed; the closure is the forget's targets only;
 //   - a line whose turn began after the commit and rests on nothing denied is clean.
 // For every line, object and recorded prompt (sendFence), in the pending window (marker not drained) and after the drain:
 //   - the model denies it, the new side shows it: unsafe (always zero);
@@ -87,23 +86,13 @@ function runSeed(seed: number, tally: { pairs: number; denied: number; clean: nu
     const denied: Denied = { lines: new Set(), objects: new Set() };
     const origins = new Map<string, number>();
     if (forget.rootKind === "line") { const root = lines.get(forget.root)!; denied.lines.add(root.key); origins.set(root.thread, root.lsn); } else denied.objects.add(forget.root);
-    const rests = (deps: readonly string[]) => deps.some(dep => denied.lines.has(dep) || denied.objects.has(dep));
-    for (let changed = true; changed;) {
-      changed = false;
-      for (const node of lines.values()) {
-        if (denied.lines.has(node.key)) continue;
-        const origin = origins.get(node.thread);
-        const positional = origin !== undefined && node.lsn > origin && node.turnLsn < forget.cap;
-        if (positional || rests(node.deps)) {
-          denied.lines.add(node.key); changed = true;
-          if (!positional) origins.set(node.thread, Math.min(origins.get(node.thread) ?? Number.MAX_SAFE_INTEGER, node.origin));
-        }
-      }
-      for (const node of objects.values()) {
-        if (denied.objects.has(node.key)) continue;
-        const origin = origins.get(node.thread);
-        if ((origin !== undefined && origin <= node.head) || rests(node.deps)) { denied.objects.add(node.key); changed = true; }
-      }
+    // DESIGN-REVOKE-SIMPLE-1026 S1 (NOT PROMISED :30-32; MAIN-RULING :19852, SEAN-RULED :20686 (D), MAIN-RULING :20714 (a)): the forget
+    // denies its TARGETS only: the line and its chat range (positional), or the forgotten object itself. An object a turn recorded
+    // (recordTurnObject: a carry row, no capture or anchor row) and what another chat derived through a carried prompt or a read object
+    // are not followed (audit-astra-p1 #3).
+    for (const node of lines.values()) {
+      const origin = origins.get(node.thread);
+      if (origin !== undefined && node.lsn > origin && node.turnLsn < forget.cap) denied.lines.add(node.key);
     }
     return denied;
   };

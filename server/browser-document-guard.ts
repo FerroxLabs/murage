@@ -6,6 +6,7 @@ import WebSocket from "ws";
 import type { Duplex } from "node:stream";
 
 import { closeSocketQuietly } from "./browser-socket-teardown.ts";
+import { browserRefusal } from "./browser-lock.ts";
 import { protectedDocumentTargeted } from "./browser-floor-builtin.ts";
 import { SECRET_CLASSIFIER_SOURCE } from "../shared/browser-secret-classifier.ts";
 const WORLD = "murage-protected-document-v1";
@@ -124,7 +125,11 @@ export class BrowserDocumentGuard {
   private frameUnsure = new Set<string>();
   /** How many bot tabs had closed when this check last looked. */
   private closedSeen = 0;
-  constructor(command: (args: string[]) => Promise<unknown>, options: { connectTimeoutMs?: number; connection?: () => Duplex; endpoint?: string; scope?: () => { targets: ReadonlySet<string>; closed: number }; oopifTimeoutMs?: number } = {}) { this.oopifTimeoutMs = options.oopifTimeoutMs ?? 2000; this.scope = options.scope; this.command = command; this.connection = options.connection; this.connectTimeoutMs = options.connectTimeoutMs ?? 5000; this.endpoint = options.endpoint; }
+  constructor(command: (args: string[]) => Promise<unknown>, options: { connectTimeoutMs?: number; connection?: () => Duplex; endpoint?: string; scope?: () => { targets: ReadonlySet<string>; closed: number }; oopifTimeoutMs?: number; permit?: () => boolean } = {}) { this.permit = options.permit; this.oopifTimeoutMs = options.oopifTimeoutMs ?? 2000; this.scope = options.scope; this.command = command; this.connection = options.connection; this.connectTimeoutMs = options.connectTimeoutMs ?? 5000; this.endpoint = options.endpoint; }
+  /** F32 ladder: the live grant for a guard connected to the owner's Chrome (see NativeBrowserOptions.permit). Read in the same tick as
+   * the connection is opened and as every message is written; once it answers false nothing more goes to that Chrome. */
+  private readonly permit?: () => boolean;
+  private permitted() { if (this.permit && !this.permit()) throw browserRefusal("browser_not_authorized"); }
   private fail() {
     for(const p of this.pending.values()) {clearTimeout(p.timer);p.reject(new Error("Browser document guard disconnected"));}
     this.pending.clear();this.sessions.clear();this.autoAttached.clear();this.frameOwner.clear();this.frameCount.clear();this.frameUnsure.clear();this.socket=undefined;this.opening=undefined;
@@ -137,6 +142,7 @@ export class BrowserDocumentGuard {
       const endpoint=typeof value==="string"?value:value?.cdpUrl??value?.cdp_url??value?.url;
       const url=new URL(endpoint);
       if(url.protocol!=="ws:"||!["127.0.0.1","localhost","[::1]"].includes(url.hostname))throw new Error("Browser guard requires a local CDP endpoint");
+      this.permitted();
       const socket=new WebSocket(url,{maxPayload:GUARD_MAX_PAYLOAD,handshakeTimeout:this.connectTimeoutMs,...(this.connection?{createConnection:this.connection as never}:{})});this.socket=socket;
       socket.on("message",raw=>{
         try {const message=JSON.parse(raw.toString());
@@ -166,6 +172,7 @@ export class BrowserDocumentGuard {
   }
   private send(method:string,params:Record<string,unknown>={},sessionId?:string,timeoutMs=5000):Promise<any>{
     if(this.socket?.readyState!==WebSocket.OPEN)return Promise.reject(new Error("Browser guard disconnected"));
+    try{this.permitted();}catch(error){return Promise.reject(error);}
     const id=++this.sequence;
     return new Promise((resolve,reject)=>{
       const timer=setTimeout(()=>{this.pending.delete(id);reject(new Error("Browser guard timed out"));},timeoutMs);

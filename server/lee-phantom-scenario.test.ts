@@ -27,12 +27,17 @@ const DESKTOP_SECRET = "1ee7fa4710ee7fa4".repeat(4);
 /** Every line a user must never see in place of a teammate's words. */
 const BAD = /Reply withheld|deleted or changed|Reply left out|still being checked|no answer|Checking this reply/i;
 const HELPER_WORDS = "hello from fake acp";
+/** How long the setup-held teammate's engine takes to answer initialize (case h): the SIGTERM lands well inside it. */
+const SETUP_HOLD_MS = 12_000;
 
 describe("Lee_J / Phantom: delegated team replies after permission, roster and settings changes (real server, fake engines)", () => {
   let child: ChildProcess;
   let home = "";
   let gateFile = "";
   let gate2File = "";
+  let setupGate = "";
+  /** Extra server environment for one flow (g holds the helper's MCP readiness, so the prompt waits for it, not for the default bound). */
+  let extraEnv: Record<string, string> = {};
   let promptDump = "";
   let stderr = "";
   const traces: Array<{ op: string; text?: string; eventId?: string; channel?: string }> = [];
@@ -69,7 +74,7 @@ describe("Lee_J / Phantom: delegated team replies after permission, roster and s
 
   const start = async () => {
     const env: NodeJS.ProcessEnv = { HOME: home, USERPROFILE: home, MURAGE_PORT: String(PORT), MURAGE_DEV_DESKTOP_SECRET: DESKTOP_SECRET, NODE_ENV: "test",
-      MURAGE_TEST_UNBOUNDED_REVOKE_BUDGET: process.env.MURAGE_TEST_UNBOUNDED_REVOKE_BUDGET ?? "1" };
+      MURAGE_TEST_UNBOUNDED_REVOKE_BUDGET: process.env.MURAGE_TEST_UNBOUNDED_REVOKE_BUDGET ?? "1", ...extraEnv };
     if (process.env.PATH) env.PATH = process.env.PATH;
     if (process.env.SystemRoot) env.SystemRoot = process.env.SystemRoot;
     // the Slack SDK fixture (human-principals-api.test.ts): a person's conversation over a paired bot, no network; traces carry what Slack would show
@@ -300,14 +305,23 @@ describe("Lee_J / Phantom: delegated team replies after permission, roster and s
     homes.push(home);
     gateFile = join(home, "gate-1");
     gate2File = join(home, "gate-2");
+    setupGate = join(home, "setup-gate");
     promptDump = join(home, "lead-prompt.json");
     mkdirSync(join(home, ".murage"), { recursive: true });
     writeFileSync(join(home, ".murage", "config.json"), JSON.stringify({ instances: {
-      lead: { driver: "grokAgent", environment: { ...GROK_MCP_READY, FAKE_ACP_MODE: "delegate-peer", FAKE_ACP_PROMPT_DUMP: promptDump }, config: { cli: FAKE_CLI, fullAuto: true } },
+      lead: { driver: "grokAgent", environment: { ...GROK_MCP_READY, FAKE_ACP_MODE: "delegate-peer", FAKE_ACP_PROMPT_DUMP: promptDump, FAKE_ACP_RPC_LOG: join(home, "lead-rpc.jsonl") }, config: { cli: FAKE_CLI, fullAuto: true } },
+      // f-person's lead: the same delegating lead, with every request it gets logged whole (the MCP servers each session is handed)
+      personLead: { driver: "grokAgent", environment: { ...GROK_MCP_READY, FAKE_ACP_MODE: "delegate-peer", FAKE_ACP_RPC_FULL_LOG: join(home, "person-lead-rpc.jsonl") }, config: { cli: FAKE_CLI, fullAuto: true } },
       asker: { driver: "grokAgent", environment: { ...GROK_MCP_READY, FAKE_ACP_MODE: "ask-peer" }, config: { cli: FAKE_CLI, fullAuto: true } },
       helper: { driver: "grokAgent", environment: { ...GROK_MCP_READY, FAKE_ACP_MODE: "happy" }, config: { cli: FAKE_CLI, fullAuto: true } },
       helperGate: { driver: "grokAgent", environment: { ...GROK_MCP_READY, FAKE_ACP_MODE: "echo-gated", FAKE_ACP_GATE_FILE: gateFile }, config: { cli: FAKE_CLI, fullAuto: true } },
       helperGate2: { driver: "grokAgent", environment: { ...GROK_MCP_READY, FAKE_ACP_MODE: "echo-gated", FAKE_ACP_GATE_FILE: gate2File }, config: { cli: FAKE_CLI, fullAuto: true } },
+      // held in provider setup, before any turn id: the engine answers initialize only after SETUP_HOLD_MS (fake-acp-cli.ts FAKE_ACP_INIT_DELAY_MS)
+      helperSetupGate: { driver: "grokAgent", environment: { ...GROK_MCP_READY, FAKE_ACP_MODE: "happy", FAKE_ACP_INIT_DELAY_MS: String(SETUP_HOLD_MS) }, config: { cli: FAKE_CLI, fullAuto: true } },
+      // its turn stays open and ends "cancelled" when the closing server cancels it (fake-acp-cli.ts cancel-ack): a close, never an owner Stop
+      helperCancelAck: { driver: "grokAgent", environment: { ...GROK_MCP_READY, FAKE_ACP_MODE: "cancel-ack" }, config: { cli: FAKE_CLI, fullAuto: true } },
+      // provider setup held: the engine announces its MCP servers ready only once the gate file exists, and the prompt (with the hand-off's submit) waits for it
+      helperSetup: { driver: "grokAgent", environment: { ...GROK_MCP_READY, FAKE_ACP_MODE: "happy", FAKE_ACP_MCP_READY_GATE_FILE: setupGate }, config: { cli: FAKE_CLI, fullAuto: true } },
     } }));
     await start();
   };
@@ -494,6 +508,111 @@ describe("Lee_J / Phantom: delegated team replies after permission, roster and s
     });
   }, 600_000);
 
+  // h: SIGTERM (the close latch is set); k: a hard kill of the server process (CONTROL: no close runs at all, the crash path the fix leaves as it was);
+  // s: SIGTERM while the teammate's turn runs, the close cancels it and the engine answers "cancelled" (a close, not a confirmed owner Stop)
+  for (const c of [
+    { label: "h", signal: "SIGTERM", instance: "helperSetupGate", helper: "SetupHelper", lead: "EtaLead", section: "Eta", title: "h. a restart while the teammate's turn is still in provider setup: the hand-off is left for the next start, which settles it once" },
+    { label: "k", signal: "SIGKILL", instance: "helperSetupGate", helper: "KillHelper", lead: "KappaLead", section: "Kappa", title: "k. a hard kill of the server while the teammate's turn is still in provider setup: the next start settles it once (control)" },
+    { label: "s", signal: "SIGTERM", instance: "helperCancelAck", helper: "CancelHelper", lead: "SigmaLead", section: "Sigma", title: "s. a restart that cancels the teammate's running turn (it ends \"cancelled\"): no stopped receipt from the closing server; the next start settles it once" },
+  ] as const) it(c.title, async () => {
+    await record(c.label, async () => {
+      await fresh(c.label);
+      const slow = await makeBot(c.helper, c.section, c.instance);
+      const etaLead = await makeBot(c.lead, c.section, "lead");
+      await only([etaLead.id, slow.id]);
+      await waitWindowClosed(`${c.label}: before the hand-off`);
+      const seen = await snapshotSeen();
+      expect((await api("POST", `/api/bots/${etaLead.id}/messages`, { text: `${c.label}-setup: please pick this up` })).status).toBe(202);
+      // the teammate's turn has begun and its engine has not answered initialize yet: the SIGTERM lands in provider setup, before any turn id
+      const sentAt = Date.now();
+      await waitUntil(async () => (await api("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === slow.id)?.busy || false, 10_000, `${c.label}: the teammate never began its turn`);
+      await sleep(500);
+      expect(Date.now() - sentAt).toBeLessThan(SETUP_HOLD_MS / 2);
+      await waitForExit(child, { signal: c.signal });
+      // what the closing server left on disk: the hand-off still queued, no attempt spent on the closing engines, nothing held for the owner
+      const parked = (() => {
+        const db = new DatabaseSync(join(home, ".murage", "messages.db"), { readOnly: true });
+        try {
+          const row = db.prepare("SELECT phase, start_attempts, submitted_at, accepted_turn_id, item FROM pending_delegations WHERE source_thread_id=?").get(etaLead.threadId) as { phase: string; start_attempts: number | null; submitted_at: number | null; accepted_turn_id: string | null; item: string | null } | undefined;
+          const item = row?.item ? JSON.parse(row.item) as { attempts?: number; heldReason?: string } : undefined;
+          return row ? { queued: true, phase: row.phase, attempts: item?.attempts ?? 0, held: item?.heldReason ?? null, handedOver: row.accepted_turn_id !== null || row.submitted_at !== null } : { queued: false };
+        } finally { db.close(); }
+      })();
+      measure({ case: c.label, kind: "setup-restart-parked", ...parked, rows: (() => { const db = new DatabaseSync(join(home, ".murage", "messages.db"), { readOnly: true }); try { return db.prepare("SELECT id, source_thread_id, phase, start_attempts, item FROM pending_delegations").all().map((r: any) => ({ ...r, item: String(r.item).slice(0, 200) })); } finally { db.close(); } })(),
+        leadThread: etaLead.threadId, receipts: existsSync(join(home, ".murage", "delegation-receipts.json")) ? readFileSync(join(home, ".murage", "delegation-receipts.json"), "utf8").slice(-600) : "none",
+        server: stderr.split("\n").filter(line => /delegation|handoff|hand-off|settle|closing/i.test(line)).slice(-15).map(line => line.slice(0, 240)) });
+      const closingReceipt = existsSync(join(home, ".murage", "delegation-receipts.json")) && readFileSync(join(home, ".murage", "delegation-receipts.json"), "utf8").includes(etaLead.threadId);
+      // as a crash leaves it: still started, no busy retry spent, nothing held, and no receipt written by the closing server
+      expect({ ...parked, handedOver: undefined, closingReceipt }).toEqual({ queued: true, phase: "started", attempts: 0, held: null, handedOver: undefined, closingReceipt: false });
+      await start();
+      const restartedAt = Date.now();
+      // the next server settles it once (delegations.ts settleAfterFailure): never handed over, it runs again and the teammate's words come back;
+      // handed over (the engine may have it), the owner reads "interrupted by a restart". Never "did not finish", never Send again / Dismiss.
+      const outcomeRow = (m: any) => m.role === "bot" && (m.from?.botId === slow.id || String(m.id).startsWith("dres-") || /restart/i.test(String(m.text ?? "")));
+      const returned = await waitUntil(async () => { const b = await bot(etaLead.id); return b.messages.find((m: any) => !seen.has(`${b.threadId}:${m.id}`) && outcomeRow(m)) || false; }, 120_000, `${c.label}: the hand-off's outcome never came back after the restart`)
+        .catch(async error => { throw new Error(`${(error as Error).message.slice(0, 300)}\nlead tail: ${JSON.stringify((await bot(etaLead.id)).messages.slice(-8).map((m: any) => [m.id, m.role, m.kind, String(m.text ?? m.tool?.name ?? "").slice(0, 160)]))}`); });
+      measure({ case: c.label, kind: "setup-restart-arrival", ms: Date.now() - restartedAt });
+      await idleBots([etaLead.id, slow.id]);
+      const rows = await newOwnerRows(seen);
+      // exactly once: one result row in the lead's conversation, one delegated prompt in the teammate's; no Send again / Dismiss hold, no could-not-start line
+      const results = rows.filter(m => m.where === c.lead && outcomeRow(m));
+      const prompts = (await bot(slow.id)).messages.filter((m: any) => m.role === "user" && new RegExp(`Delegated by @${c.lead}`).test(String(m.text ?? "")));
+      const held = (() => { const db = new DatabaseSync(join(home, ".murage", "messages.db"), { readOnly: true }); try { return Number((db.prepare("SELECT count(*) AS n FROM held_notice_lines").get() as { n: number }).n); } finally { db.close(); } })();
+      const refused = rows.filter(m => /didn't start|did not start|did not finish|Send again|could not start|couldn't start/i.test(`${m.text ?? ""} ${m.tool?.name ?? ""}`)).map(m => `${m.where}: ${String(m.text ?? m.tool?.name).slice(0, 120)}`);
+      const restartLine = /interrupted by a restart|Murage restarted while handing|receipt_restart/.test(`${returned.text ?? ""} ${JSON.stringify(returned.murage ?? "")} ${JSON.stringify((returned as any).tool ?? "")}`);
+      const o = { label: `${c.label}-setup-restart`, wordsInRow: (parked.handedOver ? restartLine : String(returned.text).includes(HELPER_WORDS)), bad: [...badRows(rows).map(m => `${m.where}: ${String(m.text).slice(0, 120)}`), ...refused] };
+      measure({ case: c.label, kind: "setup-restart", ...o, handedOver: parked.handedOver, restartLine, results: results.length, prompts: prompts.length, held, rowText: String(returned.text ?? (returned as any).tool?.name).slice(0, 160), resultRows: results.map(m => [m.id, m.kind, String(m.text ?? m.tool?.name).slice(0, 100)]) });
+      expectWords(o);
+      expect({ results: results.length, prompts: prompts.length, held }).toEqual({ results: 1, prompts: 1, held: 0 });
+    });
+  }, 600_000);
+
+  it("g. a restart while a hand-off is set up but not yet handed to the provider: it runs on the next start, with no retry spent and no second prompt", async () => {
+    await record("g", async () => {
+      // the prompt waits for the helper's MCP readiness (the gate), never for the default 15 s bound: the hand-off stays started and unsubmitted until we stop
+      extraEnv = { MURAGE_ACP_MCP_READY_MS: "120000" };
+      await fresh("g");
+      const setupHelper = await makeBot("SetupHelper", "Golf", "helperSetup");
+      const golfLead = await makeBot("GolfLead", "Golf", "lead");
+      await only([golfLead.id, setupHelper.id]);
+      await waitWindowClosed("g: before hand-off");
+      rmSync(setupGate, { force: true });
+      const seen = await snapshotSeen();
+      expect((await api("POST", `/api/bots/${golfLead.id}/messages`, { text: "g-setup: please pick this up" })).status).toBe(202);
+      /** The hand-off rows, read-only from the server's own file. */
+      const rows = (): Array<{ id: string; phase: string; started_at: number | null; submitted_at: number | null; accepted_turn_id: string | null; start_attempts: number | null; item: string }> => {
+        let db: DatabaseSync | undefined;
+        try { db = new DatabaseSync(join(home, ".murage", "messages.db"), { readOnly: true }); return db.prepare("SELECT id, phase, started_at, submitted_at, accepted_turn_id, start_attempts, item FROM pending_delegations").all() as any; }
+        catch { return []; } finally { try { db?.close(); } catch { /* closed */ } }
+      };
+      // the barrier: the prompt is written and the row stamped started, nothing handed over (the engine holds its MCP readiness behind the gate)
+      const cut = await waitUntil(async () => rows().find(r => r.phase === "started" && r.started_at !== null && r.submitted_at === null && r.accepted_turn_id === null) || false, 60_000, "g: the hand-off never reached provider setup");
+      await stop();
+      const after = rows().find(r => r.id === cut.id);
+      measure({ kind: "g-after-shutdown", row: after ? { phase: after.phase, startAttempts: after.start_attempts, attempts: JSON.parse(after.item).attempts } : null });
+      // what the closing server did not spend: a retry on the retiring providers, or the hold for the owner
+      expect(after && { attempts: JSON.parse(after.item).attempts, held: after.phase === "started" && after.started_at === null, submitted: after.submitted_at }).toEqual({ attempts: 0, held: false, submitted: null });
+      writeFileSync(setupGate, "go");
+      await start();
+      extraEnv = {};
+      const restartedAt = Date.now();
+      const returned = await waitUntil(async () => { const b = await bot(golfLead.id); return b.messages.find((m: any) => !seen.has(`${b.threadId}:${m.id}`) && m.role === "bot" && m.kind === "text" && m.from?.botId === setupHelper.id) || false; }, 30_000, "g: the hand-off's result never came back after the restart")
+        .catch(async error => { throw new Error(`${(error as Error).message.slice(0, 300)}\nrows: ${JSON.stringify(rows()).slice(0, 3000)}\nlead tail: ${JSON.stringify((await bot(golfLead.id)).messages.slice(-8).map((m: any) => [m.id, m.role, m.kind, String(m.text ?? m.tool?.name ?? "").slice(0, 160)]))}`); });
+      measure({ kind: "g-arrival", ms: Date.now() - restartedAt });
+      await idleBots([golfLead.id, setupHelper.id]);
+      const leadRows = (await bot(golfLead.id)).messages.filter((m: any) => !seen.has(`${golfLead.threadId}:${m.id}`));
+      const helperPrompts = (await bot(setupHelper.id)).messages.filter((m: any) => String(m.id).startsWith("dlg-"));
+      expect({
+        words: String(returned.text).includes(HELPER_WORDS),
+        couldNotStart: leadRows.filter((m: any) => String(m.id).startsWith("hcns-")).length,
+        held: leadRows.filter((m: any) => /didn't start|wasn't sent|Send again/.test(String(m.text ?? m.tool?.name ?? ""))).length,
+        prompts: helperPrompts.length,
+        pending: rows().length,
+      }).toEqual({ words: true, couldNotStart: 0, held: 0, prompts: 1, pending: 0 });
+      expect(badRows(await newOwnerRows(seen)).map(m => `${m.where}: ${String(m.text).slice(0, 120)}`)).toEqual([]);
+    });
+  }, 600_000);
+
   it("f. a settings change, then a fresh task inside a team room and inside a person's conversation (what rooms and people get)", async () => {
     await fresh("f");
     let flip = false;
@@ -559,7 +678,7 @@ describe("Lee_J / Phantom: delegated team replies after permission, roster and s
 
     // a person's conversation: a Slack DM from a linked person to the paired lead (human-principals-api.test.ts fixture); the person sees what
     // Slack was sent (the fixture's send/edit traces), and the rows of the person's own conversation
-    const personLead = await makeBot("PersonLead", "Foxtrot", "lead"), personHelper = await makeBot("PersonHelper", "Foxtrot", "helper");
+    const personLead = await makeBot("PersonLead", "Foxtrot", "personLead"), personHelper = await makeBot("PersonHelper", "Foxtrot", "helper");
     await only([personLead.id, personHelper.id]);
     expect((await api("PATCH", `/api/bots/${personLead.id}`, { chiefOfStaff: true, chiefScope: "workspace" })).status).toBe(200); // Slack pairs only with the Chief
     const event = (id: string, text: string, user = "UOTHER") => child.send({ kind: "slack-fixture-event", body: { type: "event_callback", team_id: "TEAM", api_app_id: "APP", event_id: id, event_time: Math.floor(Date.now() / 1000), authorizations: [{ team_id: "TEAM", user_id: "UBOT", is_bot: true }], event: { type: "message", channel_type: "im", channel: "DOTHER", user, text } } });
@@ -581,22 +700,41 @@ describe("Lee_J / Phantom: delegated team replies after permission, roster and s
       try { db = new DatabaseSync(join(home, ".murage", "messages.db"), { readOnly: true }); return (db.prepare("SELECT id,role,kind,text,json FROM messages WHERE thread_id=? ORDER BY at").all(threadId) as any[]).map(m => ({ ...m, from: (() => { try { return JSON.parse(m.json).from; } catch { return undefined; } })() })); }
       catch { return [] as any[]; } finally { try { db?.close(); } catch { /* closed */ } }
     };
+    /** The agents (team) servers the person's lead was ever handed, from its whole request log (session/new and session/load). */
+    const teamMounts = () => {
+      const log = join(home, "person-lead-rpc.jsonl");
+      if (!existsSync(log)) return [] as string[];
+      return readFileSync(log, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line))
+        .filter((r: any) => r.method === "session/new" || r.method === "session/load")
+        .flatMap((r: any) => (Array.isArray(r.params?.mcpServers) ? r.params.mcpServers : []).map((s: any) => String(s?.name)))
+        .filter((name: string) => name === "agents" || /^murage-agents-/.test(name));
+    };
     const personOnce = async (label: string) => {
       const before = windowState();
       const sentAt = Date.now();
       const from = traces.length;
       const seen = new Set(personThreads().flatMap(t => personRows(t).map(m => m.id)));
-      rmSync(promptDump, { force: true });
+      const helperSeen = new Set(((await bot(personHelper.id)).messages ?? []).map((m: any) => m.id));
       event(`Ev-${label}`, `${label}: please pick this up`);
-      const result = await waitUntil(async () => { const t = personThread(label); return t ? personRows(t).find(m => !seen.has(m.id) && m.role === "bot" && ((m.kind === "text" && m.from?.botId === personHelper.id) || String(m.id).startsWith("dres-"))) || false : false; }, 120_000, `${label}: the teammate's result never reached the person's conversation`)
+      const answer = await waitUntil(async () => { const t = personThread(label); return t ? personRows(t).find(m => !seen.has(m.id) && m.role === "bot" && m.kind === "text") || false : false; }, 120_000, `${label}: the lead's own answer never reached the person's conversation`)
         .catch(async error => { throw new Error(`${(error as Error).message.slice(0, 300)}\nperson threads: ${JSON.stringify(personThreads().map(t => [t, tailOf(personRows(t))]))}\ntraces: ${JSON.stringify(traces.slice(from).map(t => [t.op, String(t.text ?? "").slice(0, 100)]))}`); });
       await idleBots([personLead.id, personHelper.id]);
-      const sent = traces.slice(from).filter(t => t.op === "send" || t.op === "edit").map(t => String(t.text ?? ""));
-      const wakePrompt = existsSync(promptDump) ? readFileSync(promptDump, "utf8") : "";
+      const sentNow = () => traces.slice(from).filter(t => t.op === "send" || t.op === "edit").map(t => String(t.text ?? ""));
       const dm = personThread(label) ?? "";
-      const outcome = { kind: "person", label, ms: Date.now() - sentAt, windowAtSend: before, windowAfter: windowState(), rowText: String(result.text).slice(0, 160), slack: sent.map(t => t.slice(0, 120)),
-        wordsInRow: String(result.text).includes(HELPER_WORDS), wordsInWake: wakePrompt.includes(HELPER_WORDS), bad: [...sent.filter(t => BAD.test(t)).map(t => `slack: ${t.slice(0, 120)}`), ...personRows(dm).filter(m => !seen.has(m.id) && BAD.test(String(m.text ?? ""))).map(m => `person: ${String(m.text).slice(0, 120)}`)],
-        dmTail: tailOf(personRows(dm).filter(m => !seen.has(m.id))), resultRow: String(result.json ?? "").slice(0, 500) };
+      // the answer row first reads as held while the reply watch settles, then turns into the reply itself, which then goes to Slack: judge
+      // the settled row and what Slack was sent by then (a row that stays held, or never reaches Slack, fails the contract below)
+      const settled = await waitUntil(async () => { const r = personRows(dm).find(m => m.id === answer.id); return r && !/held back this message/.test(String(r.text ?? "")) && sentNow().includes(String(r.text ?? "")) ? r : false; }, 60_000, `${label}: the answer stayed held or never reached Slack`)
+        .catch(() => personRows(dm).find(m => m.id === answer.id) ?? answer);
+      const sent = sentNow();
+      // a hand-off shows as the teammate's row or a `dres-` result row in any of the person's threads, or a new row in the teammate's own conversation
+      const handOff = [
+        ...personThreads().flatMap(t => personRows(t)).filter(m => !seen.has(m.id) && (m.from?.botId === personHelper.id || String(m.id).startsWith("dres-"))).map(m => `person: ${m.id} ${String(m.text ?? "").slice(0, 80)}`),
+        ...((await bot(personHelper.id)).messages ?? []).filter((m: any) => !helperSeen.has(m.id)).map((m: any) => `teammate: ${m.id} ${String(m.text ?? m.tool?.name ?? "").slice(0, 80)}`),
+      ];
+      const outcome = { kind: "person", label, ms: Date.now() - sentAt, windowAtSend: before, windowAfter: windowState(), answer: String(settled.text ?? ""), slack: sent.map(t => t.slice(0, 120)),
+        slackGotAnswer: sent.includes(String(settled.text ?? "")), handOff, teamMounts: teamMounts(),
+        bad: [...sent.filter(t => BAD.test(t)).map(t => `slack: ${t.slice(0, 120)}`), ...personRows(dm).filter(m => !seen.has(m.id) && BAD.test(String(m.text ?? ""))).map(m => `person: ${String(m.text).slice(0, 120)}`)],
+        dmTail: tailOf(personRows(dm).filter(m => !seen.has(m.id))) };
       measure(outcome);
       reasons(`${label} (dm)`, dm); personThreads().forEach((t, i) => reasons(`${label} (nested ${i})`, t));
       return outcome;
@@ -612,24 +750,85 @@ describe("Lee_J / Phantom: delegated team replies after permission, roster and s
       const binding = (await api("POST", "/api/memory/action", { action: "humans" })).body.bindings?.[0];
       expect(binding, "no human binding to link").toBeTruthy();
       expect((await api("POST", "/api/memory/action", { action: "human-link", bindingId: binding.id, expectedRevision: binding.revision, as: "person" })).status).toBe(200);
-      // SL-E (lanes/release104/designs/SL-E.md): with no change in flight, the teammate's words reach the linked person's conversation (the
-      // watch settle judges the reply as the person's own, both threads that person's unshared ones). The straddle cases below stay measured
-      // (EXTENDED); what they guard is that no withheld, checking or no-answer line reaches the person.
-      const noBad = (o: { label: string; bad: string[]; wordsInRow: boolean }) => { measure({ kind: "person-verdict", label: o.label, words: o.wordsInRow }); expect({ label: o.label, bad: o.bad }).toEqual({ label: o.label, bad: [] }); };
+      // MAIN r187 (2026-12-22, the linked-person contract, shipped since 1.0.20 at the gate in index.ts that mounts agents tools only for the
+      // owner's direct audience): a linked channel person gets the lead bot's own answer; no team tools are mounted for that sender and no
+      // teammate is handed the task. Every task below, before, right after and after a settings change, holds to the whole contract.
+      // LEAD_OWN_ANSWER is what the fake delegating lead says when it was handed no agents server; with one it calls delegate_bot and
+      // answers "delegated: ..." instead (fake-acp-cli.ts delegate-peer).
+      const LEAD_OWN_ANSWER = "hello from fake acp";
+      const contract = (o: Awaited<ReturnType<typeof personOnce>>) => {
+        measure({ kind: "person-verdict", label: o.label, answer: o.answer, handOff: o.handOff.length, teamMounts: o.teamMounts.length });
+        const got = { label: o.label, answer: o.answer, slackGotAnswer: o.slackGotAnswer, handOff: o.handOff, teamMounts: o.teamMounts, bad: o.bad };
+        expect(got, JSON.stringify(got)).toEqual({ label: o.label, answer: LEAD_OWN_ANSWER, slackGotAnswer: true, handOff: [], teamMounts: [], bad: [] });
+      };
       await waitWindowClosed("f-person: before");
-      const base = await personOnce("f-person-base");
-      expect({ label: base.label, words: base.wordsInRow, bad: base.bad }).toEqual({ label: base.label, words: true, bad: [] });
+      contract(await personOnce("f-person-base"));
       const at = Date.now();
       await settings();
       measure({ kind: "change", label: "f-person-settings", stateRightAfter: windowState() });
       const watcher = waitWindowClosed("f-person: window after change", at);
-      noBad(await personOnce("f-person-0s"));
+      contract(await personOnce("f-person-0s"));
       await watcher;
-      noBad(await personOnce("f-person-after-window"));
+      contract(await personOnce("f-person-after-window"));
     }).catch(error => { failures.push(`f-person: ${(error as Error).message.slice(0, 3000)}`); });
     measure({ kind: "f-summary", failures });
     expect(failures).toEqual([]);
   }, 900_000);
+
+  // ROOM-ONLY (1.0.26 q1026-l5revokewalk r53): f's team-room flow alone, so the person case f shares its last assertion with cannot turn it
+  // RED. A room member's kept session is its memory key; after a fresh start the engine handed the same id out again the key is `id#2`
+  // (session-incarnation.ts), and the room resumed the engine by that key: the Grok binding receipt names the raw id, so the next room task
+  // was refused before any prompt ("Grok provider binding changed", core.ts) and no teammate result came back. Real room route, fake Grok CLI.
+  it("g. room only: a fresh task inside a team room before, across and after a settings change gets the teammate's result", async () => {
+    await fresh("g");
+    let flip = false;
+    const settings = async () => { flip = !flip; expect((await api("POST", "/api/memory/action", { action: "configure", mode: "active", excludedThreadIds: flip ? [qAsker.threadId] : [] })).status).toBe(200); };
+    const roomLead = await makeBot("RoomLead", "Golf", "lead"), roomHelper = await makeBot("RoomHelper", "Golf", "helper");
+    const made = await api("POST", "/api/groups", { name: "Golf room", memberIds: [roomLead.id, roomHelper.id], setup: { bulletin: "team room", defaultResponder: { kind: "member", botId: roomLead.id } } });
+    expect(made.status, JSON.stringify(made.body)).toBe(201);
+    const room = made.body.group as { id: string; threadId: string };
+    const roomRows = async () => ((await bots()).groups.find((g: any) => g.id === room.id)?.messages ?? []) as any[];
+    /** One room task: whether the teammate's words came back, and whether the room shows the provider binding refusal. */
+    const roomOnce = async (label: string) => {
+      const seen = await snapshotSeen();
+      expect([200, 202]).toContain((await api("POST", `/api/groups/${room.id}/messages`, { text: `${label}: please pick this up` })).status);
+      const result = await waitUntil(async () => (await roomRows()).find((m: any) => !seen.has(`${room.threadId}:${m.id}`) && m.role === "bot" && m.from?.botId === roomHelper.id) || false, 60_000, label).catch(() => undefined);
+      await idleBots([roomLead.id, roomHelper.id]).catch(() => undefined); // a busy member is judged by the outcome below, not here
+      const newRows = (await roomRows()).filter((m: any) => !seen.has(`${room.threadId}:${m.id}`));
+      const outcome = { label, words: Boolean(result && String(result.text).includes(HELPER_WORDS)), bindingRefused: newRows.some((m: any) => /provider binding changed/.test(String(m.text ?? m.tool?.name ?? ""))) };
+      measure({ kind: "room-only", ...outcome });
+      return outcome;
+    };
+    const outcomes: Array<{ label: string; words: boolean; bindingRefused: boolean }> = [];
+    const rpc = join(home, "lead-rpc.jsonl");
+    let repeated = false;
+    await record("g-room", async () => {
+      await only([roomLead.id, roomHelper.id]);
+      await waitWindowClosed("g-room: before");
+      outcomes.push(await roomOnce("g-room-base"));
+      const pending = roomOnce("g-room-straddle");
+      await sleep(400);
+      const straddleAt = Date.now();
+      await settings();
+      await waitWindowClosed("g-room: window after straddle change", straddleAt);
+      outcomes.push(await pending);
+      const at = Date.now();
+      await settings();
+      const watcher = waitWindowClosed("g-room: window after change", at);
+      outcomes.push(await roomOnce("g-room-0s"));
+      await watcher;
+      const db = new DatabaseSync(join(home, ".murage", "messages.db"), { readOnly: true });
+      try {
+        repeated = Boolean(db.prepare("SELECT 1 FROM memory_session_incarnation WHERE thread_id=? AND driver_instance='lead' AND native_id='fake-acp-session' AND n>=2").get(room.threadId));
+      } finally { db.close(); }
+      writeFileSync(rpc, "");
+      outcomes.push(await roomOnce("g-room-after-window"));
+    });
+    // Dropping the cursor can also produce a reply, but opens a new session instead of loading the retained one.
+    const opened = readFileSync(rpc, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line).method).find(method => method === "session/load" || method === "session/new");
+    expect({ repeated, opened, outcomes }).toEqual({ repeated: true, opened: "session/load",
+      outcomes: ["g-room-base", "g-room-straddle", "g-room-0s", "g-room-after-window"].map(label => ({ label, words: true, bindingRefused: false })) });
+  }, 600_000);
 
   it("e. data from 1.0.2 with a frozen \"[Reply withheld]\" row: after the upgrade start the owner sees the teammate's words beside it", async () => {
     await record("e", async () => {

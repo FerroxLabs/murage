@@ -19,19 +19,26 @@ import { z } from "zod";
 
 import { removeTempDir, waitForExit } from "./cleanup.ts";
 import { browserSessionId } from "../browser-engine.ts";
-import { FAKE_FLUX_BROKER_PREFIX, FAKE_FLUX_BROKER_TOKEN, handleFakeFluxBroker } from "./fake-flux-broker.ts";
+import { FAKE_FLUX_BROKER_PREFIX, FAKE_FLUX_BROKER_TOKEN, handleFakeFluxBroker, type FakeBrokerFixture } from "./fake-flux-broker.ts";
 import { withTurnSecrets } from "./fixture-dump.ts";
 import { fakeEngineImportArgs, powerBlockTestEnv } from "./power-block-test.ts";
 import { OWNER_FIRST_MAX_DEFER_MS } from "../owner-first.ts";
 import { fixtureDisplayApi } from "./display-fixture.ts";
+import { freePortBlock } from "./ports.ts";
+import { bootOnOwnPorts } from "./own-ports.ts";
 
 export const SERVER_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const ROOT = join(SERVER_DIR, "..");
 export const FAKE_CLAUDE_CLI = join(SERVER_DIR, "testing", "fake-claude-cli.ts");
-export const PORT = 18800 + Math.floor(Math.random() * 10_000);
-export const BASE = `http://127.0.0.1:${PORT}`;
-export const WEBHOOK_PORT = 39000 + Math.floor(Math.random() * 10_000);
-export const WEBHOOK_BASE = `http://127.0.0.1:${WEBHOOK_PORT}`;
+// The receiver sits one above the server, both probed and below the kernel's ephemeral range
+// (32768+): a pick inside that range can land on a port any listen(0) on the box already
+// holds, and the receiver then never binds (H88). The probe lets the pair go before the
+// child binds it, so the boot (beforeAll) keeps a child only once both ports answer for it,
+// else boots again on a fresh pair: these four then move with it. Read them at call time.
+export let PORT = await freePortBlock([0, 1], 18_800, 10_000);
+export let BASE = `http://127.0.0.1:${PORT}`;
+export let WEBHOOK_PORT = PORT + 1;
+export let WEBHOOK_BASE = `http://127.0.0.1:${WEBHOOK_PORT}`;
 /** This suite's stand-in for the renderer's copy of the per-launch desktop
  * secret. The child harness runs outside Electron, so its dev injection is
  * open and `MURAGE_DEV_DESKTOP_SECRET` pins the value both sides use — the
@@ -81,6 +88,10 @@ export const FIXTURE_ENGINE_OVERRIDES = {
   // U22 F9: the product fleet adds the owner's Copilot CLI; the fixture never probes a developer's own copy.
   githubCopilot: { driver: "fixture-unavailable" },
   deepseek: { driver: "fixture-unavailable" },
+  commandCode: { driver: "fixture-unavailable" },
+  kiro: { driver: "fixture-unavailable" },
+  omp: { driver: "fixture-unavailable" },
+  devin: { driver: "fixture-unavailable" },
 };
 
 /** Packaged-shape fixtures receive the renderer proof through their private
@@ -115,7 +126,7 @@ export const holdBoxSlowValidation = () => {
   return { entered: enteredPromise, release };
 };
 export let boxStubPort = 0;
-export let connectorAliasFixture: { accounts: { id: string; alias: string; status: string; toolkit: { slug: string } }[]; links: { toolkit: string; alias?: string }[]; calls: number; refuseTakenLabels?: boolean; refuseAfterMs?: number; statusAfterMs?: number } | undefined;
+export let connectorAliasFixture: FakeBrokerFixture | undefined;
 export let home: string;
 let lineageStateDir = "";
 /** Test-only: `skip` sends the fixture turn without the lineage readiness wait (the row that proves the product launches, or lands on the no-memory last resort, anyway). */
@@ -528,6 +539,7 @@ export const statusWithHeaders = (headers: Record<string, string>): Promise<numb
     req.end();
   });
 
+export const fixturePreloads: string[] = [];
 beforeAll(async () => {
   home = mkdtempSync(join(tmpdir(), "murage-api-test-"));
   const { prepareMemoryMeterFixture } = await import("../memory/testing/native-meter-fixture.ts");
@@ -558,6 +570,8 @@ beforeAll(async () => {
   writeFileSync(
     join(home, ".murage", "config.json"),
     JSON.stringify({
+      // Product discovery deliberately adds new engines (board :5671). This fixture owns its exact fleet.
+      engineDiscovery: "explicit",
       instances: {
         ...FIXTURE_ENGINE_OVERRIDES,
         ghost: { driver: "not-a-real-driver", displayName: "Ghost" },
@@ -777,72 +791,72 @@ beforeAll(async () => {
   // the state in the server process). The directory is outside the data dir (home/.murage) and removed with the harness.
   lineageStateDir = mkdtempSync(join(tmpdir(), "murage-lineage-state-"));
   const revokeBudgetPreload = process.env.MURAGE_TEST_UNBOUNDED_REVOKE_BUDGET === "1" ? ["--import", pathToFileURL(join(SERVER_DIR, "testing", "revoke-budget-preload.mjs")).href] : [];
-  child = spawn(process.execPath, [...fakeEngineImportArgs(), "--import", pathToFileURL(join(SERVER_DIR, "testing", "mount-evidence-preload.mjs")).href, "--import", browserFixturePrelude, "--import", pathToFileURL(join(SERVER_DIR, "testing", "search-fetch-preload.mjs")).href, "--import", pathToFileURL(join(SERVER_DIR, "testing", "lineage-state-preload.mjs")).href, ...revokeBudgetPreload, process.env.MURAGE_IDENTITY_CONTROL_ENTRY ?? join(SERVER_DIR, "index.ts")], {
-    windowsHide: true,
-    cwd: ROOT,
-    env: {
-      ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
-      ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
-      ...powerBlockTestEnv(),
-      MURAGE_ENGINE_EXCLUSION_PATH: process.env.MURAGE_ENGINE_EXCLUSION_PATH,
-      HOME: home,
-      USERPROFILE: home,
-      TMPDIR: tmpdir(),
-      MURAGE_PORT: String(PORT),
-      MURAGE_WEBHOOK_PORT: String(WEBHOOK_PORT),
-      MURAGE_BOX_API: `http://127.0.0.1:${boxStubPort}`,
-      // Connected apps run through Flux Router only. A test file that needs
-      // them sets MURAGE_TEST_FAKE_FLUX_BROKER=1 before this harness starts,
-      // and this build then points at a fake broker; otherwise there is none.
-      ...(process.env.MURAGE_TEST_FAKE_FLUX_BROKER === "1" ? {
-        MURAGE_FLUX_COMPOSIO_BROKER_URL: `http://127.0.0.1:${boxStubPort}${FAKE_FLUX_BROKER_PREFIX}`,
-        MURAGE_FLUX_COMPOSIO_BROKER_TOKEN: FAKE_FLUX_BROKER_TOKEN,
-      } : {}),
-      ...(process.env.MURAGE_TEST_UNBOUNDED_REVOKE_BUDGET === "1" ? { MURAGE_TEST_UNBOUNDED_REVOKE_BUDGET: "1" } : {}),
-      MURAGE_STATIC_DIR: staticDir,
-      MURAGE_TEST_LINEAGE_STATE_DIR: lineageStateDir,
-      MURAGE_TEST_LINEAGE_STATE_DB: join(home, ".murage", "messages.db"),
-      // The preload isolates only native execution; authority uses the real harness.
-      MURAGE_AGENT_BROWSER_PATH: process.execPath,
-      MURAGE_BROWSER_FIXTURE_URL: `http://127.0.0.1:${boxStubPort}/fixture-browser-event`,
-      // Created only by the browser integration test. Keeping an explicit
-      // path prevents that test from ever discovering a developer app's live
-      // descriptor on the host running the suite.
-      MURAGE_BROWSER_CONNECTION: join(home, "browser-test-connection.json"),
-      // Production uses 15s. Keep the real timer path while making the
-      // browser-visible heartbeat assertion fast and deterministic.
-      MURAGE_SSE_HEARTBEAT_MS: "50",
-      // The dev injection, used exactly as `pnpm dev` and the Playwright
-      // webServer use it: pin the secret so the caller can hold the same one
-      // the harness minted. Refused outright in a packaged child.
-      MURAGE_DEV_DESKTOP_SECRET: DESKTOP_SECRET,
-      // The desktop shell's per-launch commit token, so a suite can push link-server secrets.
-      MURAGE_MODEL_PROVIDER_COMMIT_TOKEN: COMMIT_TOKEN,
-      MURAGE_MCP_COMMIT_TOKEN: MCP_COMMIT_TOKEN,
-      MURAGE_COMPANION_TOKEN: COMPANION_TOKEN,
-      FAKE_CLAUDE_MODE: "hang",
-      FAKE_CLAUDE_DUMP: fakeClaudeDump,
-      // a finished turn's process stays warm for the next turn: dump every turn
-      FAKE_CLAUDE_DUMP_EACH_TURN: "1",
-      FAKE_CLAUDE_FINISH_GATE_DIR: join(home, "finish-fake"),
-    },
-    stdio: ["ignore", "pipe", "pipe"],
+  const start = (port: number) => {
+    PORT = port;
+    BASE = `http://127.0.0.1:${port}`;
+    WEBHOOK_PORT = port + 1;
+    WEBHOOK_BASE = `http://127.0.0.1:${WEBHOOK_PORT}`;
+    stderr = "";
+    const own = spawn(process.execPath, [...fakeEngineImportArgs(), "--import", pathToFileURL(join(SERVER_DIR, "testing", "mount-evidence-preload.mjs")).href, "--import", browserFixturePrelude, "--import", pathToFileURL(join(SERVER_DIR, "testing", "search-fetch-preload.mjs")).href, "--import", pathToFileURL(join(SERVER_DIR, "testing", "lineage-state-preload.mjs")).href, ...revokeBudgetPreload, ...fixturePreloads.flatMap(url => ["--import", url]), process.env.MURAGE_IDENTITY_CONTROL_ENTRY ?? join(SERVER_DIR, "index.ts")], {
+      windowsHide: true,
+      cwd: ROOT,
+      env: {
+        ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
+        ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
+        ...powerBlockTestEnv(),
+        MURAGE_ENGINE_EXCLUSION_PATH: process.env.MURAGE_ENGINE_EXCLUSION_PATH,
+        HOME: home,
+        USERPROFILE: home,
+        TMPDIR: tmpdir(),
+        MURAGE_PORT: String(PORT),
+        MURAGE_WEBHOOK_PORT: String(WEBHOOK_PORT),
+        MURAGE_BOX_API: `http://127.0.0.1:${boxStubPort}`,
+        // Connected apps run through Flux Router only. A test file that needs
+        // them sets MURAGE_TEST_FAKE_FLUX_BROKER=1 before this harness starts,
+        // and this build then points at a fake broker; otherwise there is none.
+        ...(process.env.MURAGE_TEST_FAKE_FLUX_BROKER === "1" ? {
+          MURAGE_FLUX_COMPOSIO_BROKER_URL: `http://127.0.0.1:${boxStubPort}${FAKE_FLUX_BROKER_PREFIX}`,
+          MURAGE_FLUX_COMPOSIO_BROKER_TOKEN: FAKE_FLUX_BROKER_TOKEN,
+        } : {}),
+        ...(process.env.MURAGE_TEST_UNBOUNDED_REVOKE_BUDGET === "1" ? { MURAGE_TEST_UNBOUNDED_REVOKE_BUDGET: "1" } : {}),
+        // routine-owed-landing-http.test.ts runs the owed-result minute pass on a short clock (routine-owed.ts OWED_PASS_MS); no other file sets it
+        ...(process.env.MURAGE_TEST_ROUTINE_OWED_MS ? { MURAGE_TEST_ROUTINE_OWED_MS: process.env.MURAGE_TEST_ROUTINE_OWED_MS } : {}),
+        MURAGE_STATIC_DIR: staticDir,
+        MURAGE_TEST_LINEAGE_STATE_DIR: lineageStateDir,
+        MURAGE_TEST_LINEAGE_STATE_DB: join(home, ".murage", "messages.db"),
+        // The preload isolates only native execution; authority uses the real harness.
+        MURAGE_AGENT_BROWSER_PATH: process.execPath,
+        MURAGE_BROWSER_FIXTURE_URL: `http://127.0.0.1:${boxStubPort}/fixture-browser-event`,
+        // Created only by the browser integration test. Keeping an explicit
+        // path prevents that test from ever discovering a developer app's live
+        // descriptor on the host running the suite.
+        MURAGE_BROWSER_CONNECTION: join(home, "browser-test-connection.json"),
+        // Production uses 15s. Keep the real timer path while making the
+        // browser-visible heartbeat assertion fast and deterministic.
+        MURAGE_SSE_HEARTBEAT_MS: "50",
+        // The dev injection, used exactly as `pnpm dev` and the Playwright
+        // webServer use it: pin the secret so the caller can hold the same one
+        // the harness minted. Refused outright in a packaged child.
+        MURAGE_DEV_DESKTOP_SECRET: DESKTOP_SECRET,
+        // The desktop shell's per-launch commit token, so a suite can push link-server secrets.
+        MURAGE_MODEL_PROVIDER_COMMIT_TOKEN: COMMIT_TOKEN,
+        MURAGE_MCP_COMMIT_TOKEN: MCP_COMMIT_TOKEN,
+        MURAGE_COMPANION_TOKEN: COMPANION_TOKEN,
+        FAKE_CLAUDE_MODE: "hang",
+        FAKE_CLAUDE_DUMP: fakeClaudeDump,
+        // a finished turn's process stays warm for the next turn: dump every turn
+        FAKE_CLAUDE_DUMP_EACH_TURN: "1",
+        FAKE_CLAUDE_FINISH_GATE_DIR: join(home, "finish-fake"),
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    own.stderr!.on("data", (c) => { if (child === own) stderr += c; });
+    return (child = own);
+  };
+  await bootOnOwnPorts(start, { port: PORT, from: 18_800, span: 10_000, waitMs: 40_000, headers: DESKTOP_HEADERS }).catch((error: Error) => {
+    throw new Error(`${error.message}. stderr:\n${stderr}`);
   });
-  child.stderr!.on("data", (c) => (stderr += c));
-
-  const deadline = Date.now() + 20_000;
-  for (;;) {
-    try {
-      const res = await fetch(`${BASE}/api/health`);
-      if (res.ok) break;
-    } catch {
-      /* not up yet */
-    }
-    if (Date.now() > deadline) throw new Error(`server never came up. stderr:\n${stderr}`);
-    if (child.exitCode !== null) throw new Error(`server exited ${child.exitCode}. stderr:\n${stderr}`);
-    await new Promise((r) => setTimeout(r, 150));
-  }
-}, 30_000);
+}, 75_000);
 
 export const deferredCheckpointDirectories: string[] = [];
 

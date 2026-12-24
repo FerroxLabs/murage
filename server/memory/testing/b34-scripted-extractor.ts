@@ -57,6 +57,8 @@ export const B34_Q13 = Object.freeze({
   statement: "Please schedule my weekly reports for Bangkok morning time.",
   question: "Which timezone should my weekly reports use?",
   followUp: "Remind me which timezone my weekly reports follow.",
+  /** An owner source no rule extracts from; Q13 makes it due for another limit to witness that a learning save runs only what it released. */
+  unrelated: "Please keep the garden shed notes in the blue folder.",
 });
 
 export type B34RuleId = "q03-fact" | "q03-temporary" | "q03-correction" | "q03-failed-claim" | "q13-fact";

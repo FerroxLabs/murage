@@ -118,6 +118,7 @@ export function createNotifySurfaces({ profileDir, platform, fs = nodeFs, onErro
         if (key === "surfaces.pill" && checked.value && platform !== "darwin") throw new TypeError("That notification setting is not valid.");
         next.surfaces[key.slice(9)] = checked.value;
       } else if (key.startsWith("asks.")) next.asks[key.slice(5)] = checked.value;
+      else if (key === "chiefHome" && checked.value && platform !== "darwin") throw new TypeError("That notification setting is not valid.");
       else next[key] = checked.value;
       commit(next, key === "surfaces.notify");
       return snapshot();

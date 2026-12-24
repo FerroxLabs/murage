@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // THE WELCOME'S WORDS AND ITS RULE. The welcome is the first thing a brand-new install paints: the Murage logo, Ember
-// popping in behind it, two plain lines and one button. This file holds what it says and when it may show, and nothing
-// else, so the copy gate (src/lib/first-run-surfaces.ts) reaches every word.
+// popping in behind it, two plain lines and one button. The copy gate (src/lib/first-run-surfaces.ts) reaches every word.
 //
 // WHEN IT SHOWS. Only while the first run is live and the person has not touched the hello step: `view.firstRun` is
 // true AND hello is neither done nor skipped AND no name is saved. A restored backup, a returning user and any
@@ -41,6 +40,11 @@ export function welcomeShouldShow(view: SetupView | null | undefined, seenThisSe
   if (view.firstRun !== true) return false;
   if (typeof view.ownerName === "string" && view.ownerName.trim() !== "") return false;
   return helloUntouched(view);
+}
+
+/** Hold the next startup picture until setup answers and while the first run is on Hello (FIRSTRUN-1019 section 1.8). */
+export function pictureHeld(view: { firstRun: boolean; next: string | null } | null): boolean {
+  return view === null || (view.firstRun === true && view.next === "hello");
 }
 
 let seen = false;

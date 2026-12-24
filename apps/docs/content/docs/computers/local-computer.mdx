@@ -12,13 +12,13 @@ The packaged app can request Accessibility and Screen Recording permission. Afte
 
 ## Ubuntu
 
-Local control works on Ubuntu 24.04 GNOME with Xorg, as a Beta. Open the Computer panel, press **Enable local control (Beta)** and let the Cua Driver checks finish. At Ask, every local action asks you first; Auto, Full access and No limits act without asking, except destructive or sensitive actions, which still ask. On Wayland, local control stays off until its input protection is validated: sign out, choose **Ubuntu on Xorg** at the login screen, and This computer is ready to use. Chat, screen preview, Cloud and Local VM work on both.
+Local control works on Ubuntu 24.04 GNOME with Xorg, as a Beta. Open the Computer panel, press **Enable local control (Beta)** and let the Cua Driver checks finish. At Ask first, every click, key press and other change asks you first, but looking at your screen doesn't; Automatic, Auto and No limits act without asking. Automatic and Auto still ask before destructive or sensitive actions; No limits asks only before a wipe Murage can recognize. On Wayland, local control stays off until its input protection is validated: sign out, choose **Ubuntu on Xorg** at the login screen, and This computer is ready to use. Chat, screen preview, Cloud and Local VM work on both.
 
 ## Safety model
 
-- On macOS, a bot left on **Auto** can use this computer once local control is installed, but it asks you once before it first acts on your screen. Choose **Allow for this bot** and Murage remembers it for that bot. Choose **Don't allow** and Auto keeps that bot off your screen. To change your answer, open the bot's Computer panel and choose **Ask again**.
+- On macOS, a bot left on **Auto** can use this computer once local control is installed, but it asks you once before it first acts on your screen, unless it is at No limits. Choose **Allow for this bot** and Murage remembers it for that bot. Choose **Don't allow** and Auto keeps that bot off your screen. To change your answer, open the bot's Computer panel and choose **Ask again**.
 - Bots that already used this computer before this check existed keep working without the question: bots with Auto mode on, and bots you had already approved on this computer.
 - A bot you set to **This computer** is never asked, because choosing it is your answer. Set a bot to **Off** if it should never touch your screen.
 - On Linux, a bot receives this computer only when you choose **This computer** for it.
-- Risky actions still surface through the approval flow.
+- Risky actions still surface through the approval flow, unless the bot is at No limits.
 - Missing permissions, unexpected binaries, unsupported desktop sessions, and failed health checks fail closed.

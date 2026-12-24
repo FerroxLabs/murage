@@ -78,9 +78,8 @@ posixOnly("a pinned room note resting on a withheld reply", () => {
           console.error(readFileSync(fixture.info.logPath,'utf8').slice(-16000));throw error;
         });
       };
-      // The room's notes: the checkpoint built from this room's messages,
-      // whichever scope the room's captures go to.
-      const checkpoint = () => db.prepare("SELECT r.id,r.version,r.text FROM memory_records r WHERE r.kind='checkpoint' AND r.state='active' AND EXISTS (SELECT 1 FROM memory_evidence e JOIN memory_sources s ON s.id=e.source_id WHERE e.record_id=r.id AND e.record_version=r.version AND s.thread_id=?) ORDER BY r.version DESC LIMIT 1").get(room.threadId) as { id: string; version: number; text: string } | undefined;
+      // 63b6d99a11 keeps earlier citations active. The head names the current room notes.
+      const checkpoint = () => db.prepare("SELECT r.id,r.version,r.text FROM memory_checkpoint_heads h JOIN memory_records r ON r.id=h.record_id AND r.version=h.record_version WHERE h.thread_id=? AND h.state='active' AND r.state='active' ORDER BY h.sequence DESC LIMIT 1").get(room.threadId) as { id: string; version: number; text: string } | undefined;
 
       const evidenceOf = (id: string, version: number) => (db.prepare("SELECT e.source_id AS id,s.speaker FROM memory_evidence e JOIN memory_sources s ON s.id=e.source_id WHERE e.record_id=? AND e.record_version=?").all(id, version) as Array<{ id: string; speaker: string }>);
       // Something to forget: an ask that a reply quoted in the room's current
@@ -124,6 +123,10 @@ posixOnly("a pinned room note resting on a withheld reply", () => {
       // The owner pins the room's notes as they are now.
       const pinned = await api("POST", "/api/memory/action", { action: "pin", id: notes.id, version: notes.version, pinned: true });
       expect(pinned.status).toBe(200);
+      // Wait for this isolated server's forget to finish checking the room.
+      // The replay control below requires an unaffected reply to be usable.
+      const checking = db.prepare("SELECT EXISTS(SELECT 1 FROM memory_deny_pending UNION ALL SELECT 1 FROM memory_deny_pending_scope) AS pending");
+      await expect.poll(() => checking.get()?.pending, { timeout: 30000 }).toBe(0);
 
       // Next round: no bot is handed the pinned note or the withheld words.
       const beforeFourth = prompts().length;
@@ -135,7 +138,8 @@ posixOnly("a pinned room note resting on a withheld reply", () => {
         expect(prompt).not.toContain(hidden.text);
       }
       // Murage tells the owner, once, in plain words, with no raw code.
-      const noticeCount = async () => (await messages(room.threadId)).filter(message => message.kind === "activity" && !message.from && message.tool?.name === PIN_NOTE).length;
+      const isNotice = (message: any) => message.kind === "activity" && !message.from && message.tool?.name === PIN_NOTE;
+      const noticeCount = async () => (await messages(room.threadId)).filter(isNotice).length;
       expect(await noticeCount()).toBe(1);
       const fourthReply = (await repliesBy(alpha.id)).at(-1)!;
       expect(fourthReply.text).not.toBe(alphaReplies.at(-1)!.text);
@@ -155,6 +159,9 @@ posixOnly("a pinned room note resting on a withheld reply", () => {
       expect(shown.find(message => message.role === "bot" && message.from?.botId === bravo.id && message.kind === "text").withheldFromBots).toBeUndefined();
       // Design v2 PIN-7 strengthens delivery: the later affected reply has its own notice.
       expect(await noticeCount()).toBe(2);
+      const afterAlpha = shown.findIndex(message => message.id === fourthReply.id) + 1;
+      const beforeBravo = shown.findIndex(message => message.role === "bot" && message.from?.botId === bravo.id && message.kind === "text");
+      expect(shown.slice(afterAlpha, beforeBravo).filter(isNotice)).toHaveLength(1);
       expect(JSON.stringify(shown)).not.toMatch(/MEMORY_/);
     } finally { db.close(); }
   }, 240000);

@@ -29,13 +29,13 @@ export function makeLedgerDriver(): AnyProviderDriver {
         models: { default: "ledger-1", options: [{ id: "ledger-1", label: "Ledger fixture" }] },
         snapshot: async () => ({ state: "available", version: "fixture" }),
         adapter: {
-          provider: "fakeLedger", capabilities: { agentsMcp: true, sessionModelSwitch: "unsupported" },
+          provider: "fakeLedger", capabilities: { agentsMcp: true, sessionModelSwitch: "unsupported", ...input.environment.FAKE_LEDGER_MEMORY_MCP === "1" ? { memoryMcp: true } : {} },
           sendTurn: async turn => {
             const turnId = `ledger-${++serial}`;
             turn.beforeSubmit?.();
             active.set(turn.threadId, turnId);
             emit({ type: "turn.started", threadId: turn.threadId, turnId });
-            note({ threadId: turn.threadId, turnId, token: turn.integrations?.agents?.env?.MURAGE_COMMS_TOKEN });
+            note({ threadId: turn.threadId, turnId, token: turn.integrations?.agents?.env?.MURAGE_COMMS_TOKEN, memoryToken: turn.integrations?.memory?.env?.MURAGE_MEMORY_TOKEN });
             const old = retired.get(turn.threadId);
             if (old) late(turn.threadId, old);
             return { turnId };

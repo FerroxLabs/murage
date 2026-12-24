@@ -116,7 +116,7 @@ describe("the composer on a phone", () => {
       const before = composer.slice(Math.max(0, at - 220), at);
       expect(before, marker).not.toContain("phoneComposer");
     }
-    expect(composer).toContain("{busy && !locked && !canInject && (");
+    expect(composer).toMatch(/\{busy && !locked && \(!group \|\| !canInject\) && \(\s*<button\s+onClick=\{interruptTurn\}/);
     expect(composer).toContain("{canInject && <ComposerInjectNow");
   });
 

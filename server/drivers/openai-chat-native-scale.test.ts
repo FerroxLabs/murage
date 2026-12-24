@@ -97,6 +97,31 @@ it("Grok keeps the role order and the count of the scrubbed messages when the th
   expect(messages.map((m) => m.role)).toEqual(["system", "user", "assistant", "user", "assistant", "user"]);
 });
 
+it("Grok keeps the outgoing record when projection drops 21,846 text-only reasoning blocks", async () => {
+  instance = await grok();
+  recorder = recordEvents(instance.adapter);
+  const threadId = `t-native-scale-${Date.now()}-${++serial}`;
+  const reasoning_details = Array.from({ length: 21_846 }, () => ({ text: "private reasoning" }));
+  globalThis.fetch = vi.fn<typeof fetch>().mockImplementationOnce(async () => {
+    void instance.adapter.steer!(threadId, "continue");
+    const delta = { content: "first round", reasoning_details };
+    return new Response(`data: ${JSON.stringify({ choices: [{ delta }] })}\n\ndata: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } });
+  }).mockImplementation(async () => sse());
+
+  await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, text: "go", model: "grok-4" });
+  expect(await recorder.until((event) => event.type === "turn.completed")).toMatchObject({ ok: true });
+
+  const log = readFileSync(join(NATIVE_DIR, `${threadId}.ndjson`), "utf8");
+  const outgoing = log.trim().split("\n").map((line) => JSON.parse(line)).filter((row) => row.dir === "out");
+  expect(outgoing[1]).toEqual({
+    at: expect.any(String),
+    dir: "out",
+    source: "xai.chat.completions",
+    msg: { model: "grok-4", messages: [{ role: "system" }, { role: "user" }, { role: "assistant" }] },
+  });
+  expect(log).not.toContain("native_trace_record_omitted");
+});
+
 // A preservation check: the old path logged the same count. The 10x scrub-count test above is what fails if the expensive walk comes back.
 it("MiniMax still logs the count and no message text", async () => {
   const { log } = await turn(minimax, thread(40, 3_000));
@@ -117,5 +142,16 @@ describe("outgoingRecordFloor", () => {
     expect(outgoingRecordFloor([{ role: "tool", content: "z".repeat(1_000_000), tool_call_id: "a" }], LIMIT)).toBeLessThan(LIMIT);
     expect(outgoingRecordFloor([{ role: "user", content: "z".repeat(100) }], LIMIT)).toBeLessThan(LIMIT);
     expect(outgoingRecordFloor([{ role: "user", content: "z".repeat(LIMIT + 1) }], LIMIT)).toBeGreaterThan(LIMIT);
+  });
+
+  // openai-chat-tools 3c (cause22): a 20 MiB call was scrubbed and serialized whole, twice, before the record dropped it (17 s of a Grok round).
+  it("counts a call's parsed arguments when they could pass the limit, and nothing for small or unreadable ones", () => {
+    const call = (args: string) => [{ role: "assistant" as const, content: "", tool_calls: [{ id: "c", type: "function" as const, function: { name: "fake_echo", arguments: args } }] }];
+    expect(outgoingRecordFloor(call(JSON.stringify({ text: "x".repeat(LIMIT + 1) })), LIMIT)).toBeGreaterThan(LIMIT);
+    expect(outgoingRecordFloor(call(JSON.stringify({ parts: Array.from({ length: 4 }, () => ({ text: "x".repeat(LIMIT / 2) })) })), LIMIT)).toBeGreaterThan(LIMIT);
+    // whitespace the rewrite drops is not counted
+    expect(outgoingRecordFloor(call(`{"text":"a"${" ".repeat(LIMIT + 1)}}`), LIMIT)).toBeLessThan(LIMIT);
+    expect(outgoingRecordFloor(call("{" + "x".repeat(LIMIT + 1)), LIMIT)).toBeLessThan(LIMIT);
+    expect(outgoingRecordFloor(call(JSON.stringify({ text: "small" })), LIMIT)).toBeLessThan(LIMIT);
   });
 });

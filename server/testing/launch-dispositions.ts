@@ -93,7 +93,6 @@ export const launchDispositions: { file: string; kind: "TURN" | "PROBE" | "NOT-E
   {"file": "server/drivers/codex-hook.ts", "kind": "NOT-ENGINE", "reason": "Driver infrastructure, process observation, or relay helper, not a prompt launcher."},
   {"file": "server/drivers/codex.ts", "kind": "TURN", "reason": "Bot turn adapter or its tool launcher; requires explicit bot folder."},
   {"file": "server/drivers/headless-browser-proxy.ts", "kind": "NOT-ENGINE", "reason": "Driver infrastructure, process observation, or relay helper, not a prompt launcher."},
-  {"file": "server/drivers/headless-target-guard.ts", "kind": "PROBE", "reason": "Catalog, version, or environment probe; runs no bot prompt."},
   {"file": "server/drivers/headless-text-only.ts", "kind": "TURN", "reason": "Reflection turn: the bot folder must exist (checked at entry) and the run is confined to its owned throwaway temp.work."},
   {"file": "server/drivers/lifecycle-diagnostic.ts", "kind": "NOT-ENGINE", "reason": "Driver infrastructure, process observation, or relay helper, not a prompt launcher."},
   {"file": "server/drivers/muse-code.ts", "kind": "TURN", "reason": "Bot turn adapter or its tool launcher; requires explicit bot folder (version probe uses probeFolder)."},
