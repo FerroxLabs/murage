@@ -1,4 +1,3 @@
-import { prepareRecallContextSync } from "./recall-view.ts";
 import { mkdirSync } from "node:fs";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { DATA_DIR } from "../config.ts";
@@ -9,7 +8,7 @@ import { memoryAccess, reconcileMemoryRoster } from "./policy.ts";
 import { LineageAllowance } from "./lineage-allowance.ts";
 import { continuationMemoryRevoked, resetSessionHolds } from "./disclosures.ts";
 import { captureSendReplayProof, confirmFreshReplaySession, recordSessionRoots, sendReplaySessionCurrent, thawRootSetWritesForTest } from "./replay-lineage.ts";
-import { stampFreshSession } from "./testing/writetime-fixture.ts";
+import { startLiveSession } from "./testing/live-session-fixture.ts";
 import * as warm from "./lineage-warm.ts";
 import { lineageWarmTestSurface } from "./lineage-warm-surface.ts";
 
@@ -17,7 +16,6 @@ const roster = { memoryRosterRevision: 1, bots: [{ id: "bot", threadId: "chat" }
 function access() {
   const registry = new InternalCapabilities(), generation = registry.begin("bot", "chat");
   const token = registry.mint({ botId: "bot", threadId: "chat", generation, kind: "memory", depth: 0, skillAuthoring: false });
-  prepareRecallContextSync("bot", "chat", roster);
   return memoryAccess(registry, registry.resolve(`Bearer ${token}`)!, () => roster);
 }
 beforeEach(() => {
@@ -32,9 +30,9 @@ afterEach(() => { lineageWarmTestSurface().useSources(null); warm.resetLineageWa
 
 it("F7-WARM: an already-kept native-session hold cannot survive a replay exclusion", () => {
   const db = database(), who = access();
+  startLiveSession(who, "engine", "session");
   db.prepare("INSERT INTO memory_disclosures(bundle_id,thread_id,driver_instance,native_session,record_versions,source_versions,output_message_ids,policy_revision,deletion_epoch,token_count,state,created_at) VALUES('receipt','chat','engine','session','[]','[]','[]',?,?,0,'delivered',1)").run(who.policyRevision, who.deletionEpoch);
   recordSessionRoots("chat", "engine", "session", { roots: new Set(), over: false });
-  stampFreshSession(db, "chat", "engine", "session");
   expect(continuationMemoryRevoked(LineageAllowance.tool(), "chat", "engine", "session", who)).toBe(false);
   expect(continuationMemoryRevoked(LineageAllowance.tool(), "chat", "engine", "session", who)).toBe(false);
   db.exec("INSERT INTO send_replay_exclusions VALUES('chat','failed','attempt','uncertain',1); INSERT INTO send_replay_epochs VALUES('chat',1)");

@@ -194,8 +194,9 @@ await app.whenReady();
 const ses = session.fromPartition(`persist:cloud-${HOME}`);
 // A home answer that redirects, for the redirect-chain rows. The protocol layer refuses an upstream redirect itself
 // (cloud-home-protocol.mjs "redirect refused"), so this wrapper stands in for a redirect that got past it: two fixture URLs
-// answer 302 here; every other request goes to the handler open() installs, untouched. Electron follows the redirect and
-// hands will-download the whole chain. One more fixture URL stands in for another home's file reaching this session (this
+// answer 302 here; every other request goes to the handler open() installs, untouched. Electron 43 followed the redirect
+// and handed will-download the whole chain; 45 follows it only for a navigation (the subframe row), and for a download hands
+// will-download the first URL with no answer (empty MIME type). One more fixture URL stands in for another home's file reaching this session (this
 // session's handler answers only its own home).
 const REDIRECTS = new Map([
   [`murage-home://home-b/api/files/att-1/download`, `murage-home://${HOME}/api/files/att-1/download`], // starts in another home

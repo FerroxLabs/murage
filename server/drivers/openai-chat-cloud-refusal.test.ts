@@ -32,14 +32,14 @@ describe("R1.4 ProviderHttpError sites share the Cloud-first constructor", () =>
   it("a Cloud-owned answer never latches the desktop budget memo, and its error card and gateway fields are skipped", () => {
     const site = chat.slice(chat.indexOf("const cloudClaims = "));
     expect(site.indexOf("if (!cloudClaims && flux && secret && classifyFluxRefusal(response.status, rawBody) === \"budget\") markBudgetReached(")).toBeGreaterThan(-1);
-    expect(chat).toContain("const classified = error instanceof FluxBudgetReached || cloudRefusal ? undefined : classifyProviderError(");
+    expect(chat).toContain("const classified = error instanceof FluxBudgetReached || cloudRefusal || (error instanceof ProviderHttpError && (error.memoryRateLimit || error.memoryRefusal)) ? undefined : classifyProviderError(");
     expect(chat).toContain("...(isFluxUrl(endpointUrl) && !cloudRefusal ? fluxRefusalFields(");
   });
 });
 
 describe("the ACP path: a Cloud refusal suppresses the desktop budget memo and the gateway fields", () => {
   it("guards the memo, the card, the engine text, the gateway fields and the reset date with the same flag", () => {
-    expect(core).toContain("const providerError = fluxRefusal ? undefined : classifyProviderError(e, flux);");
+    expect(core).toContain("const providerError = fluxRefusal ? undefined : classifyProviderError({ data: rpcData }, flux ? \"acp\" : false);");
     expect(core).toContain("if (!fluxRefusal && providerError?.fluxBudget && budgetKey) markBudgetReached(");
     // 3110d04b5 groups all desktop fields beneath one Cloud-ownership guard.
     const guarded = core.slice(core.indexOf("...(fluxRefusal ? {} : {"));
@@ -47,10 +47,14 @@ describe("the ACP path: a Cloud refusal suppresses the desktop budget memo and t
     expect(fields).toContain("...legacyFields,");
     expect(fields).toContain("...(decision ? { fluxDecision: decision } : {})");
     expect(fields).toContain("...(resetsAt !== undefined ? { gatewayResetsAt: resetsAt } : {})");
-    expect(fields).toContain("...(acpEngineLimitResetsAt(rpc?.data) !== undefined ?");
+    expect(fields).toContain("...(acpEngineLimitResetsAt(rpcData) !== undefined ?");
   });
   it("the retry-notice ending asks the Cloud classifier on a home, before it emits a gateway card", () => {
-    const finish = core.slice(core.indexOf("const finishFluxRefusal = () => {"));
+    const start = core.indexOf("const finishFluxRefusal = (");
+    const end = core.indexOf("const onRetryState = (", start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const finish = core.slice(start, end);
     const cloud = finish.indexOf("cloudRetryNoticeRefusal(");
     const card = finish.indexOf("gatewayCode: state.fluxRefusal.code");
     expect(cloud).toBeGreaterThan(-1);

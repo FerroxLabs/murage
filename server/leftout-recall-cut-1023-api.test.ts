@@ -59,15 +59,19 @@ describe.skipIf(process.platform === "win32")("an owner turn is not noted for a 
       recalled = /\(the owner said; source\)[^a-z]{0,8}the lighthouse shutters are painted green/.test(given(threadId)[turns - 1] ?? "");
     }
     const log = readFileSync(fixture.info.logPath, "utf8").slice(logFrom).split("\n");
-    // setup proof (not the witness): the word index is not built, and the turn's recall said so itself (degraded, read without the index)
-    expect({ index: existsSync(join(fixture.info.dataDir, "memory-index.db")), degraded: log.some(line => /\[memory\] recall caller=turn cause=\S+ outcome=\S+ hits=\d+ ms=\d+ index=(missing|blocked|unreadable)/.test(line)) })
-      .toEqual({ index: false, degraded: true });
+    // Recall can lack a usable word index even after the helper creates its file.
+    expect(log.some(line => /\[memory\] recall caller=turn cause=\S+ outcome=\S+ hits=\d+ ms=\d+ index=(missing|blocked|unreadable)/.test(line))).toBe(true);
     const served = log.filter(line => line.includes(threadId));
     const omitted = served.flatMap(line => { const fence = /\[memory\] fence recovery tier=(\d+) .*omitted=(\d+) cause=(\S+)/.exec(line); return fence && Number(fence[2]) > 0 ? [`tier${fence[1]}:${fence[3]}`] : []; });
     const notes = ((await api("GET", `/api/threads/${threadId}/messages?limit=100`)).messages as any[]).map(message => String(message.tool?.name ?? "")).filter(name => LEFT_OUT_NOTES.includes(name));
     // THE WITNESS: no left-out note in the transcript and no fence line that counts an omission (as the banner gate counts them), and
     // a later turn was still handed the record recall found of the first turn's words (the recall is kept, not dropped with its note)
-    expect({ notes, omitted, dispatched: served.flatMap(line => /turn dispatch recall=(\S+)/.exec(line)?.[1] ?? []), recalled })
-      .toEqual({ notes: [], omitted: [], dispatched: Array(turns).fill("full"), recalled: true });
+    expect({ notes, omitted, recalled }).toEqual({ notes: [], omitted: [], recalled: true });
+    // q1024-memsearch J logs cut recall honestly, even when it causes no owner note (recallLogLabel).
+    const dispatched = served.flatMap(line => /turn dispatch recall=(\S+)/.exec(line)?.[1] ?? []);
+    expect(dispatched).toHaveLength(turns);
+    expect(dispatched[0]).toBe("empty");
+    expect(dispatched.at(-1)).toBe("partial");
+    expect(dispatched.every(state => state === "empty" || state === "partial")).toBe(true);
   }, 90000);
 });

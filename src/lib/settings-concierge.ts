@@ -7,11 +7,17 @@
 // engine. Written to the docs by scripts/help/settings-concierge-page.mjs; settings-concierge.test.ts fails when the
 // committed page is stale. Never loaded by the app.
 import { BOT_SETTINGS_SECTIONS } from "@/components/bot-settings-sections";
+import { t } from "./i18n";
 import { settingsAddressFor } from "./settings-address";
 import { SETTINGS_INDEX, type SettingsIndexEntry } from "./settings-index";
 import { settingsPageLabel } from "./settings-sections";
 
 export const CONCIERGE_PAGE_FILE = "apps/docs/content/docs/features/every-setting.mdx";
+
+/** What the page shows when a card's heading there is not the name the index gives it: the words the owner reads on the screen. */
+const ON_SCREEN: Readonly<Record<string, () => string>> = {
+  "general.notifications": () => `On the page this is two cards. **${t("notificationSettings.title")}** chooses which notifications you get, previews, quiet hours and sound. **${t("notifyMe.title")}**, right below it, chooses where Murage reaches you on this computer, and holds the global shortcut.`,
+};
 
 /** MDX reads braces and angle brackets as code; a label never needs them. */
 const plain = (text: string) => text.replace(/[{}<>]/g, "").replace(/\s+/g, " ").trim();
@@ -42,6 +48,8 @@ export function settingsConciergeMdx(index: readonly SettingsIndexEntry[] = SETT
     const path = where(entry).map(plain);
     const label = plain(entry.label());
     lines.push(`## ${path.slice(1).join(", ")}: ${label}`, "", `**${[...path, label].join(" → ")}**`, "");
+    const onScreen = ON_SCREEN[entry.id];
+    if (onScreen) lines.push(onScreen(), "");
     if (entry.surface === "desktop") lines.push("On the computer running Murage.", "");
     if (entry.gate) lines.push(`When it is off: ${plain(entry.gate.reason())}`, "");
     lines.push(`Address: ${settingsAddressFor(entry)}`, "");

@@ -10,7 +10,8 @@ it.each(['C:\\fixture space\\git-gate.mjs', 'D:\\fixture#percent%\\git-gate.mjs'
     // Evaluate the actual spawn argument, with Node's Windows URL rules. A raw
     // drive path is an ESM scheme, even though it works as --import on Linux.
     const source = readFileSync('server/project-restore-admission.test.ts', 'utf8');
-    const argument = source.match(/"--import", (.*?), fileURLToPath/)[1];
+    // the preload is the last --import before index.ts (a fault run may pass another --import first)
+    const argument = source.match(/.*"--import", (.*?), fileURLToPath/)[1];
     const specifier = runInNewContext(argument, { preload, pathToFileURL: value => pathToFileURL(value, { windows: true }) });
     expect(new URL(specifier).protocol).toBe('file:');
     expect(specifier).toBe(pathToFileURL(preload, { windows: true }).href);

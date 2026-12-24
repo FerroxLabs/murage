@@ -18,7 +18,7 @@ const nodeSource = id => step(clean(),id).run.match(/node --input-type=module -e
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const helperPath = 'infra/windows-signing/qualsign/Write-QualsignReceipt.ps1';
 const helper = () => readFileSync(join(root,helperPath),'utf8');
-const files = [file,'.github/workflows/release.yml','.github/workflows/prepare-release.yml','.github/workflows/cla.yml'];
+const files = [file,'.github/workflows/release.yml','.github/workflows/prepare-release.yml','.github/workflows/cla.yml','.github/actions/setup-pnpm/action.yml'];
 const audit = doc => auditReleaseCapabilities(root,new Map([[file,stringify(doc)]]),files).errors;
 const scrub = `$ErrorActionPreference = 'Stop'
 $config = if ($env:AZURE_CONFIG_DIR) { $env:AZURE_CONFIG_DIR } else { Join-Path $HOME '.azure' }

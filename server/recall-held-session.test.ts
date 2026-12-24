@@ -1,19 +1,9 @@
 // Owners: recall-s1s2g owns held-session replacement; warm-keep owns full-turn identity.
 import {readFileSync} from 'node:fs';
 import {expect,it} from 'vitest';
-import {proofWorld} from './session-proof-world.ts';
-const forcedHeld=`
- const {registerHooks:heldHooks}=await import('node:module');
- heldHooks({load(url,ctx,next){const r=next(url,ctx);let s=String(r.source);
- if(url.endsWith('/server/index.ts')) {
-  const forced="if((text?.includes('Force held')||latestUser?.text?.includes('Force held'))&&!globalThis.fixtureHeldOnce){globalThis.fixtureHeldOnce=true;await recallReadiness.access(()=>{throw new RecallPreparationPending();},new AbortController().signal);}";
-  s=s.replace('const {access,earlyVerdictHolds}=dispatchAccess(',forced.replace("||latestUser?.text?.includes('Force held')",'')+'const {access,earlyVerdictHolds}=dispatchAccess(');
-  s=s.replace('const access=await admittedRecallAccess(recallReadiness,bot.id,threadId,internalGeneration,memoryRedispatch>0&&memoryCause==="changed");',forced+ 'const access=await admittedRecallAccess(recallReadiness,bot.id,threadId,internalGeneration,memoryRedispatch>0&&memoryCause==="changed");');
- }
- return {...r,source:s};}});
-`;
+import {holdRecall,LOST_RECALL_VIEW,proofWorld} from './session-proof-world.ts';
 for(const engine of ['claude','acp'] as const)for(const venue of ['direct','room'] as const)it(`T-G2a ${engine} ${venue}: held recall replaces the session once and full recall then stays warm`,async()=>{
- const w=await proofWorld(engine,'none',forcedHeld);
+ const w=await proofWorld(engine,'none',LOST_RECALL_VIEW);
  try {
   const bot=await w.bot(),room=venue==='room'?(await w.api('POST','/api/groups',{name:'Fixture room',memberIds:[bot.id],setup:{bulletin:'',defaultResponder:{kind:'member',botId:bot.id}}})).group:undefined;
   const thread=room?.threadId??bot.threadId;
@@ -26,9 +16,12 @@ for(const engine of ['claude','acp'] as const)for(const venue of ['direct','room
   };
   await send('Full recall first turn.');await send('Full recall second turn.');
   const before=w.session(thread),at=w.log().length;expect(before).toBeTruthy();
-  await send('Force held turn.');
+  holdRecall(w.fixture.info.dataDir,true);await send('Force held turn.');holdRecall(w.fixture.info.dataDir,false);
   const messages=await w.api('GET',`/api/threads/${thread}/messages?limit=100`);
-  expect(JSON.stringify(messages)).toContain("didn't use what I remember");
+  // FRICTION F21 (1.0.24, 81c1b5e67d7): a held reply is the dispatch log line, never a row in the chat.
+  expect([...w.log().slice(at).matchAll(/turn dispatch recall=(\w+)/g)].map(m=>m[1])).toEqual(['held']);
+  expect(JSON.stringify(messages)).toContain('Force held turn.');
+  expect(JSON.stringify(messages)).not.toContain("didn't use what I remember");
   expect(w.log().slice(at).split('\n').filter(l=>l.includes('memory continuation reset')&&l.includes('held-session-holds-recall'))).toHaveLength(1);
   const cursors=w.read(db=>db.prepare('SELECT native_session FROM memory_session_lineage WHERE thread_id=?').all(thread).map(r=>String(r.native_session)));
   expect(cursors.some(s=>s!==before)).toBe(true);
@@ -45,7 +38,9 @@ it('T-G2c: first paused turn replaces recall, the next nine paused turns keep th
   // these historical receipts remain valid at the current policy watermark.
   w.write(db=>{db.prepare("UPDATE memory_disclosures SET state='delivered',policy_revision=(SELECT policy_revision FROM memory_meta WHERE id=1),deletion_epoch=(SELECT deletion_epoch FROM memory_meta WHERE id=1) WHERE thread_id=?").run(bot.threadId);db.prepare('DELETE FROM memory_deny_session WHERE thread_id=?').run(bot.threadId);db.exec('DELETE FROM memory_deny_pending;DELETE FROM memory_deny_pending_scope');});
   const at=w.log().length;
-  for(let n=0;n<10;n++)await w.acceptedTurn(bot,`Paused ordinary turn ${n+1}.`);
+  // GAPCHECK row 10 (3a6d085b04, capture-gate.ts memoryCaptures): a paused memory captures nothing, so each paused turn is answered and leaves no
+  // new source (the helper asserts the count is unchanged; the capture side itself: memory/mempause-capture-1024-api.test.ts).
+  for(let n=0;n<10;n++)await w.acceptedTurn(bot,`Paused ordinary turn ${n+1}.`,'excluded');
   const log=w.log().slice(at);expect(log.split('\n').filter(l=>l.includes('memory continuation reset'))).toHaveLength(1);
   // MAIN RULING 1115-RECALL-HELD-REPLACE: the owner's paused setting can move the policy watermark first.
   expect(log).toMatch(/held-session-holds-recall|writetime-watermark/);

@@ -309,12 +309,17 @@ export function holdForReconcile(): () => void {
   let released = false;
   return () => { if (!released) { released = true; reconcileHolds = Math.max(0, reconcileHolds - 1); } };
 }
+/** The server is closing: set by its first close step, never cleared (it ends with the process). A hand-off whose start or turn the close cuts is
+ * left as a crash leaves it: no retry, no hold, no failed receipt; the next server's boot settling resumes it once (or says the restart interrupted it). */
+let closing = false;
+export function beginDelegationClose(): void { if (closing) return; closing = true; reconcileHolds++; }
+export function delegationsClosing(): boolean { return closing; }
 /** The one gate every dispatch asks (server/handoff-dispatch.ts gate): closed while the owner-record migration is pending, the boot settling is still paging or the server is closing. */
 export function delegationAdmissionHeld(): boolean { return ownerRecordsPending || reconcileHolds > 0; }
 /** Called once the held admission opens (the cleanup succeeded after an earlier failure): the server settles and drains what waited. */
 export function onDelegationAdmissionOpen(listener: () => void): void { admissionListeners.add(listener); }
 /** Test seam: forget the retry state and the listeners. */
-export function _resetOwnerMigration(): void { ownerRecordsPending = false; reconcileHolds = 0; if (ownerRetryTimer) clearTimeout(ownerRetryTimer); ownerRetryTimer = undefined; ownerRetryDelay = 1_000; admissionListeners.clear(); }
+export function _resetOwnerMigration(): void { ownerRecordsPending = false; reconcileHolds = 0; closing = false; if (ownerRetryTimer) clearTimeout(ownerRetryTimer); ownerRetryTimer = undefined; ownerRetryDelay = 1_000; admissionListeners.clear(); }
 
 /** Runs the cleanup, one page (OWNER_MIGRATION_PAGE records) per event-loop pass: a clean-up that fits one page is finished when this returns; a longer one holds
  * admission (as a failed one does) and carries on after the event loop has had its turn, opening admission when the last page is done. On failure admission stays
@@ -352,4 +357,39 @@ export function runOwnerHandoffMigration(db: DatabaseSync): boolean {
   if (ownerRetryTimer) { clearTimeout(ownerRetryTimer); ownerRetryTimer = undefined; }
   if (wasHeld) for (const listener of admissionListeners) { try { listener(); } catch (error) { console.error("delegations: admission listener failed", error); } }
   return true;
+}
+
+/** FORGET FENCE W2 (ARB-FENCE6 ONE-BUILD; owner MC63 cl-fencebuild7): the word Forget's `delegations` place, run inside the Forget's messages.db
+ * transaction (memory/forget-words-places.ts carry). A hand-off keeps the words its sender wrote in `pending_delegations.item` (JSON: `message`, `reason`
+ * and `doneWhen`, the teammate's brief): a row of a source chat in reach whose item holds the words gets them scrubbed and the Forget hold `forgetHeld`
+ * in the same item, so the dispatch (handoff-dispatch.ts launch) closes it with no words and no resend, after any wait it was parked in. Scoped by
+ * `source_thread_id` only: a stored destination grants no ownership (W3). An item that is not JSON is left to the dispatch's own unreadable rule. */
+export function forgetInDelegations(db: DatabaseSync, line: (text: string) => string, threadIds: readonly string[] | null): { held: string[] } {
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='pending_delegations'").get()) return { held: [] };
+  const rows = db.prepare(`SELECT id, item FROM pending_delegations WHERE item IS NOT NULL${threadIds ? " AND source_thread_id IN (SELECT value FROM json_each(?))" : ""}`)
+    .all(...(threadIds ? [JSON.stringify(threadIds)] : [])) as Array<{ id: string; item: string }>;
+  const held: string[] = [];
+  for (const row of rows) {
+    let item: Record<string, unknown>;
+    try { const parsed: unknown = JSON.parse(row.item); if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue; item = parsed as Record<string, unknown>; } catch { continue; }
+    let changed = false;
+    for (const key of ["message", "reason", "doneWhen"] as const) {
+      const value = item[key];
+      if (typeof value !== "string") continue;
+      const next = line(value);
+      if (next !== value) { item[key] = next; changed = true; }
+    }
+    if (!changed) continue;
+    item.forgetHeld = true;
+    db.prepare("UPDATE pending_delegations SET item=? WHERE id=?").run(JSON.stringify(item), row.id);
+    held.push(row.id);
+  }
+  return { held };
+}
+
+/** Whether the hand-off `id` is under a Forget hold (forgetInDelegations), read from its row now (one point read). */
+export function delegationForgetHeld(db: DatabaseSync, id: string): boolean {
+  const row = db.prepare("SELECT item FROM pending_delegations WHERE id=?").get(id) as { item: string | null } | undefined;
+  if (!row?.item) return false;
+  try { return (JSON.parse(row.item) as { forgetHeld?: unknown }).forgetHeld === true; } catch { return false; }
 }

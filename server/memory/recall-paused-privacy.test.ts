@@ -9,12 +9,11 @@ import {closeDatabase,database} from '../database.ts';
 import {removeTempDirSync} from '../testing/cleanup.ts';
 import {LineageAllowance} from './lineage-allowance.ts';
 import {ensureScope} from './policy.ts';
-import {stopRecallViewMaintenance} from './recall-view.ts';
 import {WritetimeFixture} from './testing/writetime-fixture.ts';
 import {proofModule,receipts,setupProofFixture} from './session-proof-fixture.ts';
 
 beforeEach(()=>{closeDatabase();removeTempDirSync(DATA_DIR);mkdirSync(DATA_DIR,{recursive:true});});
-afterEach(()=>{stopRecallViewMaintenance();closeDatabase();});
+afterEach(()=>{closeDatabase();});
 
 // The retained session's earlier turn recalled a reply from another room, through a real delivered receipt.
 async function recalledOtherRoom(thread:string) {

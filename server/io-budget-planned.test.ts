@@ -33,20 +33,20 @@ describe("io-budget: planned bytes", () => {
   it("the same minute without a planned reader trips, as before", () => {
     const { budget, lines, minute } = rig(true);
     expect(minute(20)?.tripped).toBe(true);
-    expect(lines[0]).toMatch(/^\[io-budget\] writing 20\.0 MB\/min \(budget 1\)/);
+    expect(lines[0]).toMatch(/^\[io-budget\] writing 20\.0 MB\/min \(budget 4\)/);
     expect(budget.pollScale()).toBe(2);
   });
   it("writes beyond the planned share still trip, and the line says what was not counted", () => {
     const { budget, lines, minute } = rig(true);
     budget.setPlannedBytes(() => 10 * 1048576);
     expect(minute(20)?.tripped).toBe(true);
-    expect(lines[0]).toMatch(/writing 10\.0 MB\/min \(budget 1, 10\.0 MB\/min planned not counted\)/);
+    expect(lines[0]).toMatch(/writing 10\.0 MB\/min \(budget 4, 10\.0 MB\/min planned not counted\)/);
   });
   it("the marker's actual bytes beyond its plan still trip: 20 MB planned, 45 MB written, idle budget 1 MB", () => {
     const { budget, lines, minute } = rig(true);
     budget.setPlannedBytes(() => 20 * 1048576);
     expect(minute(45)?.tripped).toBe(true);
-    expect(lines[0]).toMatch(/writing 25\.0 MB\/min \(budget 1, 20\.0 MB\/min planned not counted\)/);
+    expect(lines[0]).toMatch(/writing 25\.0 MB\/min \(budget 4, 20\.0 MB\/min planned not counted\)/);
   });
   it("another writer over the active budget still trips while the marker keeps to its plan: 19.6 MB planned, 80 MB written, budget 50", () => {
     const { budget, lines, minute } = rig(false);
@@ -59,7 +59,7 @@ describe("io-budget: planned bytes", () => {
     const { budget, lines, minute } = rig(true);
     budget.setPlannedBytes(() => 500 * 1048576, 25 * 1048576);
     expect(minute(60)?.tripped).toBe(true);
-    expect(lines[0]).toMatch(/writing 35\.0 MB\/min \(budget 1, 25\.0 MB\/min planned not counted\)/);
+    expect(lines[0]).toMatch(/writing 35\.0 MB\/min \(budget 4, 25\.0 MB\/min planned not counted\)/);
   });
   it("a reader that throws or returns nonsense counts as zero planned", () => {
     const { budget, minute } = rig(true);

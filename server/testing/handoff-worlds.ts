@@ -30,10 +30,14 @@ export interface Knobs {
   beforeStamp: (() => void) | undefined;
   /** bots the host reports as archived (fprod3 N3: the start refuses a fenced sender or target) */
   fenced?: Set<string>;
+  /** runs first inside the fake provider's start, before any refusal (the server's close beginning while the provider sets up) */
+  duringStart?: () => void;
   /** when set, the fake provider refuses to start the turn with this message (no such engine), before it is handed the prompt */
   failStart?: string;
   /** the refusal code the failed start carries (Murage's own refusals do: not_reachable, archived, ...) */
   failStartCode?: string;
+  /** the error the failed start wraps as its `cause` (dispatch preparation re-wraps a sign-in refusal this way) */
+  failStartCause?: unknown;
 }
 
 export type Origin = "owner" | "room";
@@ -62,7 +66,8 @@ export function ownerWorld(origin: Origin = "owner") {
     fenced: (botId: string) => knobs.fenced?.has(botId) === true,
     destinationFor: ({ toBotId, sourceThreadId, executionAudience }) => knobs.destination ?? audienceTask(store, toBotId, threadHumanPrincipal(sourceThreadId), executionAudience ?? null)?.threadId,
     startTurn: async (_botId: string, text: string, turn: HandoffTurnOptions) => {
-      if (knobs.failStart) throw Object.assign(new Error(knobs.failStart), knobs.failStartCode ? { code: knobs.failStartCode } : {});
+      knobs.duringStart?.();
+      if (knobs.failStart) throw Object.assign(new Error(knobs.failStart), knobs.failStartCode ? { code: knobs.failStartCode } : {}, knobs.failStartCause !== undefined ? { cause: knobs.failStartCause } : {});
       const run = turn.delegationRun;
       rememberRun(run);
       knobs.beforeStamp?.();

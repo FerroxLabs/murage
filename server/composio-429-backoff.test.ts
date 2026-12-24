@@ -53,7 +53,7 @@ beforeEach(async () => {
   stubBroker();
   composio.applyManagedBrokerMessage({ type: "murage:managed-composio", access: null, fluxBrokerUrl: URL_BASE, fluxAccess: { url: URL_BASE, token: TOKEN }, legacyUntil: "", legacyClaim: { state: "none" }, accountKind: null, tokenError: null });
   await composio.primeBrokerReadiness();
-  hits = []; // the setup's own readiness probe is not the install's traffic
+  hits = [];
 });
 afterEach(() => {
   setBackoffRandomForTests();
@@ -129,8 +129,9 @@ describe("idle install traffic (one hour, fake clock)", () => {
     stop();
     console.log(`idle hour after one use: ${count()} upstream calls (${count("/health")} health, ${count("/v1/connectors/connected")} inventory)`);
     // 30 idle-window minutes at a 5-minute pass: at most the 6 passes inside the window, none after it
-    // MAIN RULING 1115-COMPOSIO-429-REVIEW: establish real connector use and require five active passes.
-    expect(count()).toBe(10);
+    // MAIN RULING 1115-COMPOSIO-429-REVIEW: establish real connector use and require five active passes
+    // (one inventory read each; q1025-cut9: no /health probe rides along any more).
+    expect(count()).toBe(5);
     expect(hits.every((hit) => hit.at <= Date.parse("2026-11-01T00:00:00Z") + 31 * MINUTE)).toBe(true);
   });
 
@@ -152,7 +153,7 @@ describe("idle install traffic (one hour, fake clock)", () => {
     await composio.relayMcp(cfg(), listCall()); // warm
     hits = [];
     for (let turn = 0; turn < 5; turn++) {
-      await composio.primeBrokerReadiness({ turn: true, mount: true });
+      await composio.primeBrokerReadiness({ turn: true });
       await composio.relayMcp(cfg(), listCall(turn + 2));
       await vi.advanceTimersByTimeAsync(20 * SECOND);
     }
@@ -195,34 +196,6 @@ describe("a 429 storm", () => {
     const served = await composio.connectedServices(cfg(), { fresh: true });
     expect(served.gmail?.connected).toBe(true);
     expect(count("/v1/connectors/connected")).toBe(2);
-  });
-
-  it("readiness: a 429 from /health keeps the last good answer and backs the probe off", async () => {
-    healthAnswer = () => ({ status: 429, headers: { "retry-after": "180" } });
-    await vi.advanceTimersByTimeAsync(6 * MINUTE); // past the ready lifetime
-    hits = [];
-    for (let second = 0; second < 10 * 60; second += 5) {
-      void composio.primeBrokerReadiness({ turn: true }).catch(() => {});
-      await vi.advanceTimersByTimeAsync(5 * SECOND);
-    }
-    console.log(`/health answering 429 for 10 min, a reader every 5 s: ${count("/health")} probes`);
-    expect(count("/health")).toBeLessThanOrEqual(4);
-    expect(composio.configured(cfg())).toBe(true); // still ready: apps and tools stay
-  });
-
-  it("readiness: a 5xx health answer backs off from its first refusal", async () => {
-    healthAnswer = () => ({ status: 500 });
-    composio.invalidateBrokerReadiness();
-    for (let second = 0; second < 30 * 60; second += 5) {
-      void composio.primeBrokerReadiness({ turn: true }).catch(() => {});
-      await vi.advanceTimersByTimeAsync(5 * SECOND);
-    }
-    const seen = gaps("/health");
-    console.log(`/health 500 for 30 min: ${count("/health")} probes, gaps ${seen.slice(0, 7).join(",")}s`);
-    // MAIN RULING 1115-COMPOSIO-429-REVIEW: the first 5xx now opens the same exponential deadline.
-    expect(seen[0]).toBe(30);
-    for (let i = 2; i < seen.length; i++) expect(seen[i]!).toBeGreaterThanOrEqual(seen[i - 1]!);
-    expect(count("/health")).toBeLessThanOrEqual(12);
   });
 
   it("account status: Retry-After is honoured and nothing is asked inside it", async () => {
@@ -318,7 +291,6 @@ describe("review regressions: admission and refusal metadata", () => {
     await vi.advanceTimersByTimeAsync(5 * SECOND);
     await composio.connectionStatus(cfg(), ["gmail"]).catch(() => {});
     expect(hits.filter(hit => hit.path.endsWith("/v1/connectors"))).toHaveLength(2);
-    expect(hits.filter(hit => hit.path.endsWith("/health"))).toHaveLength(1);
   });
 
   it.each(["COMPOSIO_SEARCH_TOOLS", "COMPOSIO_GET_TOOL_SCHEMAS"])("B1 %s: concurrent cache misses share one ask and preserve each id", async (name) => {
@@ -379,22 +351,6 @@ describe("review regressions: admission and refusal metadata", () => {
     expect(count("/v1/mcp")).toBe(2);
   });
 
-  it("B3 first health 503 honors Retry-After even if readiness is invalidated", async () => {
-    healthAnswer = () => ({ status: 503, headers: { "retry-after": "600" } });
-    composio.invalidateBrokerReadiness();
-    await composio.primeBrokerReadiness();
-    expect(count("/health")).toBe(1);
-    for (let i = 0; i < 119; i++) {
-      await vi.advanceTimersByTimeAsync(5 * SECOND);
-      composio.invalidateBrokerReadiness();
-      await composio.primeBrokerReadiness();
-    }
-    expect(count("/health")).toBe(1);
-    await vi.advanceTimersByTimeAsync(5 * SECOND);
-    await composio.primeBrokerReadiness();
-    expect(count("/health")).toBe(2);
-  });
-
   it("M1 Retry-After above one hour and a later shorter refusal never shorten the floor", () => {
     const gate = new BackoffGate();
     expect(gate.failure("k", 429, "7200")).toBe(7200 * SECOND);
@@ -406,27 +362,6 @@ describe("review regressions: admission and refusal metadata", () => {
 });
 
 describe("final review: a refusal survives fallback and concurrent success", () => {
-  it("B1 a claimed legacy fallback cannot bypass a Flux data 503 hold", async () => {
-    composio.applyManagedBrokerMessage({ type: "murage:managed-composio",
-      access: { url: "https://legacy.example.test", token: "b".repeat(64) },
-      fluxBrokerUrl: URL_BASE, fluxAccess: { url: URL_BASE, token: TOKEN },
-      legacyUntil: "", legacyClaim: { state: "claimed" }, accountKind: null, tokenError: null });
-    await composio.primeBrokerReadiness();
-    mcpAnswer = () => ({ status: 503, headers: { "retry-after": "600" } });
-    const call = (id: number) => ({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "COMPOSIO_SEARCH_TOOLS", arguments: { query: String(id) } } }) as never;
-    await composio.relayMcp(cfg(), call(1));
-    composio.invalidateBrokerReadiness(); // a concurrent health failure may select the fallback too
-    const before = count();
-    for (let i = 0; i < 10; i++) {
-      const held = await composio.relayMcp(cfg(), call(i + 2));
-      expect(held.delivery).toBe("not-sent");
-      expect(held).toMatchObject({ upstreamStatus: 503 });
-      await composio.connectionStatus(cfg(), ["gmail"]).catch(() => {});
-      await vi.advanceTimersByTimeAsync(5 * SECOND);
-    }
-    expect(count()).toBe(before);
-  });
-
   it("B1 a slower healthy read cannot erase another route's longer refusal", async () => {
     let finish!: () => void;
     const slow = new Promise<void>(resolve => { finish = resolve; });

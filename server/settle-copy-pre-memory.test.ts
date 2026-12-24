@@ -5,7 +5,7 @@
 // and an existing final file is kept only when settled with no side file beside it; otherwise it is made again. A failing copy
 // still cleans up.
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -134,4 +134,29 @@ it.each(["retired", "queue", "shadow"])("T-COPY-RETRY %s: remake an existing fin
   const clean = readFileSync(f.snapshot);
   migrate(f);
   expect(readFileSync(f.snapshot)).toEqual(clean);
+});
+
+it("H130-snapshot rebuilding an old snapshot preserves its earlier bytes and log in a sibling rescue folder", () => {
+  const f = buildV2();
+  const data = join(f.root, "installation");
+  mkdirSync(data);
+  f.snapshot = join(data, MEMORY_PRE_V3_SNAPSHOT);
+  rawCopy(f);
+  const old = readFileSync(f.snapshot);
+  writeFileSync(f.snapshot + "-wal", "");
+  migrate(f);
+  expectSettledCopy(f.snapshot);
+  const saved = readdirSync(f.root).filter(name => name.startsWith("installation-rescue-")).map(name => {
+    const path = join(f.root, name, MEMORY_PRE_V3_SNAPSHOT);
+    return [existsSync(path) && readFileSync(path).equals(old), existsSync(path + "-wal") && statSync(path + "-wal").size === 0];
+  });
+  expect(saved, "H130-snapshot").toEqual([[true, true]]);
+});
+
+it("H130-failed-copy a failed rebuild leaves the earlier snapshot intact", () => {
+  const f = buildV2();
+  rawCopy(f);
+  const old = readFileSync(f.snapshot);
+  expect(() => migrate(f, () => { throw new Error("copy failed"); })).toThrow(/MEMORY_SCHEMA_SNAPSHOT_FAILED/);
+  expect(existsSync(f.snapshot) && readFileSync(f.snapshot).equals(old), "H130-failed-copy").toBe(true);
 });

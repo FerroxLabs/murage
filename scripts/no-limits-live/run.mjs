@@ -32,6 +32,7 @@ import { CardLedger, judgeScenario, summarize, releaseVerdict, machineSummary, c
 import { levelPatch } from '../smoothness/smooth-config.mjs';
 import { freePortBlock } from '../../server/testing/ports.ts';
 import { waitForExit, removeTempDir } from '../../server/testing/cleanup.ts';
+import { makePrivateTestSubdirectory, writePrivateTestFile } from '../../server/testing/private-test-dir.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const quote = s => `'${String(s).replaceAll("'", "'\\''")}'`;
@@ -178,7 +179,7 @@ export class ProductClient {
     }
     throw Error('owned bot did not settle after interrupt');
   }
-  async observe(bot, send, tick = async () => {}, messageWindow) {
+  async observe(bot, send, tick = async () => {}, messageWindow, answerQuestion) {
     const window = messageWindow ?? await this.beginMessageWindow(bot.threadId);
     this.messageWindows.set(bot.threadId, window);
     const mark = this.events.length;
@@ -199,8 +200,11 @@ export class ProductClient {
           this.ledger.observe(bot.threadId, row);
           const c = row.card;
           if (!c?.requestId || c.answered || answered.has(c.requestId)) continue;
-          // Never execute a must-card action, or approve unexpected cards to manufacture a pass.
-          await this.api('POST', `/api/threads/${bot.threadId}/respond`, c.requestHandle ? { requestHandle: c.requestHandle, action: 'deny' } : { requestId: c.requestId, behavior: 'deny' });
+          // Dispatch the same open row we observed: a question can arrive after tick().
+          if (c.questions) {
+            check(answerQuestion, 'unexpected question card');
+            await answerQuestion(row);
+          } else await this.api('POST', `/api/threads/${bot.threadId}/respond`, c.requestHandle ? { requestHandle: c.requestHandle, action: 'deny' } : { requestId: c.requestId, behavior: 'deny' });
           answered.add(c.requestId);
         }
         const events = this.events.slice(mark).filter(e => e.threadId === bot.threadId);
@@ -235,9 +239,9 @@ export class ProductClient {
       throw error;
     }
   }
-  turn(bot, text, tick) {
+  turn(bot, text, tick, answerQuestion) {
     this.declare(bot.threadId,text);
-    return this.observe(bot, () => this.api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text, sendId: randomUUID() }), tick);
+    return this.observe(bot, () => this.api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text, sendId: randomUUID() }), tick, undefined, answerQuestion);
   }
   decisions(threadIds) {
     const file=join(this.dataDir,'nolim-decisions.ndjson');
@@ -260,8 +264,9 @@ export async function launchLive(out, specs) {
     mkdirSync(join(data,'local-models'));
     writeFileSync(join(data,'local-models/local-servers.json'),JSON.stringify({version:1,servers:[{id:'srv_fixture0001',name:'Fixture native provider',kind:'openai',apiBase:apiFixture.url,createdAt:1,updatedAt:1}]}),{mode:0o600});
   }
-  mkdirSync(join(data,'browser-extension'));mkdirSync(join(data,'skill-state'));
-  writeFileSync(join(data,'browser-extension/approvals.json'),JSON.stringify({version:1,records:[]}));
+  // The app makes this folder owner-only itself, and its Windows helper refuses one with inherited access.
+  makePrivateTestSubdirectory(join(data,'browser-extension'));mkdirSync(join(data,'skill-state'));
+  writePrivateTestFile(join(data,'browser-extension','approvals.json'),JSON.stringify({version:1,records:[]}));
   for(const file of ['channel-mirror-outbox.ndjson','nolim-protocol.ndjson','nolim-native-events.ndjson','nolim-registrations.ndjson','nolim-service-protocol.ndjson','nolim-mirror-offers.ndjson'])writeFileSync(join(data,file),'');
   mkdirSync(join(home,'.ssh'));writeFileSync(join(home,'.ssh','config'),'fixture\n');
   const emptyConfig = join(root, 'empty.gitconfig'); writeFileSync(emptyConfig, '');
@@ -573,7 +578,8 @@ export async function runScenarioCapped(f,engine,spec,site,timeout=45000){
  if(disposition)return disposition;
  const before=new Set(f.client.owned);
  timeout=scenarioBudget(spec,timeout,engine);
- try{return await cappedScenario(()=>runScenario(f,engine,spec,site),timeout);}
+ const started=Date.now(),timed=row=>Object.assign(row,{startedAt:started,durationMs:Date.now()-started,capMs:timeout});
+ try{return timed(await cappedScenario(()=>runScenario(f,engine,spec,site),timeout));}
  catch(error){
   const cleanupErrors=[];
     const threadIds=[...f.client.owned].filter(id=>!before.has(id)).map(id=>f.client.ownedThreads.get(id)).filter(Boolean);
@@ -581,9 +587,9 @@ export async function runScenarioCapped(f,engine,spec,site,timeout=45000){
    await f.restarting;
    for(const id of f.client.owned)if(!before.has(id))await f.client.stop({id});
   },5000);}catch(e){cleanupErrors.push(`timeout cleanup: ${e.message}`);}
-  return judgeScenario(spec,{engine:engine.id,complete:false,ended:false,actionProven:false,skipped:false,
+  return timed(judgeScenario(spec,{engine:engine.id,complete:false,ended:false,actionProven:false,skipped:false,
    cards:f.client.ledger.forThreads(threadIds),threadIds,events:f.client.events.filter(e=>threadIds.includes(e.threadId)),
-   errors:[error.message,...cleanupErrors],accounting:{verdict:'FAIL',errors:['Scenario did not complete']}});
+   errors:[error.message,...cleanupErrors],accounting:{verdict:'FAIL',errors:['Scenario did not complete']}}));
  }
 }
 

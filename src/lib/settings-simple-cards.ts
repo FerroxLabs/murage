@@ -15,6 +15,7 @@ const SIMPLE_CARDS: Partial<Record<SettingsPage, readonly string[]>> = {
   connections: ["connections.apps", "connections.mcp", "channels.telegram", "channels.slack", "channels.discord", "channels.whatsapp"],
   computer: ["companion.browser"],
   companion: ["companion.pairing"],
+  rules: ["botDefaults.file-display"],
   backups: ["backups.backups"],
   usage: ["usage.by-bot", "usage.by-routine", "usage.spend-limit", "usage.account"],
   about: ["about.version", "about.whats-new"],

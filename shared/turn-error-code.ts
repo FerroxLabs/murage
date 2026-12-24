@@ -10,6 +10,8 @@
 // sentence; every other code gets its family's, and an unknown family the
 // general one, so no code ever reaches the sentence.
 
+import { sendRefusedNotClosedSentence } from "./engine-close-copy.ts";
+
 /** The internal code a turn failure message leads with, if it leads with one:
  *  upper case words joined by underscores, alone or before a colon. */
 export function turnErrorCode(message: string): string | undefined {
@@ -57,7 +59,8 @@ const PROVIDER_BLOCKED: Line = () => ({
 
 const SPECIFIC: Record<string, Line> = {
   CLAUDE_SESSION_RESET_TIMEOUT: ENGINE_RESTART,
-  CLAUDE_SESSION_NOT_STOPPED: ENGINE_RESTART,
+  // Thrown only before the new message reaches Claude (claude.ts launch and reuse waits), so W4 is true: not sent, with the ways out.
+  CLAUDE_SESSION_NOT_STOPPED: () => ({ text: sendRefusedNotClosedSentence("Claude"), recovery: "retry" }),
   // The engine cannot end its retained session, so waiting or retrying adds nothing.
   MEMORY_SESSION_RESET_UNAVAILABLE: (bot) => ({
     text: `${cap(bot)}'s current engine can't start a fresh conversation, which this message needs. Choose a different engine for ${bot} in Models & engines, or start a new conversation with ${bot}.`,

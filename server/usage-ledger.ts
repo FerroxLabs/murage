@@ -5,6 +5,7 @@ import { onRollback, scopedTx } from "./tx-scope.ts";
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { RoomRequest } from "./room-requests.ts";
+import { CLAUDE_DRIVER_KIND } from "./contracts.ts";
 
 export interface ProjectUsageTerminal {
   threadId: string; botId: string; engine: string; model?: string | null;
@@ -60,7 +61,7 @@ export function settleProjectUsage(db: DatabaseSync, request: RoomRequest, termi
     const workMs = Math.max(0, end - request.dispatchedAt! - request.ownerWaitMs - pendingWait);
     const usage = !unknown && terminal.usage && count(terminal.usage.input) && count(terminal.usage.output) ? terminal.usage : undefined;
     const charge = !unknown && money(terminal.charge) ? terminal.charge : null;
-    const estimate = !unknown && terminal.engine === "claude" && money(terminal.cost) ? terminal.cost : null;
+    const estimate = !unknown && terminal.engine === CLAUDE_DRIVER_KIND && money(terminal.cost) ? terminal.cost : null;
     const result = db.prepare(`INSERT INTO usage_ledger
       (settle_key,turn_id,group_id,goal_id,work_item_id,request_id,root_id,attempt,bot_id,thread_id,engine,model,input,output,cached_input,tokens_reported,charge,charge_kind,work_ms,ok,audience,rolled_up,at)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?) ON CONFLICT(settle_key) DO NOTHING`).run(
@@ -117,27 +118,31 @@ const budgetTotals = new WeakMap<DatabaseSync, Map<string, BudgetTotals>>();
 /** Drops the kept totals now and again if the transaction around this call rolls back (the rows it removed come back). */
 function dropBudgetTotals(db: DatabaseSync): void { budgetTotals.delete(db); onRollback(() => budgetTotals.delete(db)); }
 const ledgerHead = (db: DatabaseSync): number => Number((db.prepare("SELECT COALESCE(MAX(rowid),0) AS head FROM usage_ledger").get() as { head: number }).head);
-function budgetScope(scope: { groupId: string; goalId?: string; since?: number }, past: boolean): { where: string; values: (string | number)[] } {
+/** `untagged`: only the work with no goal (a goal budget's share of the project's other work, MAIN-RULING :23911). */
+type BudgetScope = { groupId: string; goalId?: string; untagged?: boolean; since?: number };
+function budgetScope(scope: BudgetScope, past: boolean): { where: string; values: (string | number)[] } {
   // "+" keeps the rowid range as the access path for the catch-up, so it never walks the group's whole history
   const lead = past ? "+" : "";
   const clauses = [`${lead}group_id=?`]; const values: (string | number)[] = [scope.groupId];
   if (scope.goalId) { clauses.push(`${lead}goal_id=?`); values.push(scope.goalId); }
+  if (scope.untagged) clauses.push(`${lead}goal_id IS NULL`);
   if (scope.since !== undefined) { clauses.push(`${lead}at>=?`); values.push(scope.since); }
   return { where: clauses.join(" AND "), values };
 }
-function sumScope(db: DatabaseSync, scope: { groupId: string; goalId?: string; since?: number }, after: number | null): { workMs: number; input: number; output: number } {
+function sumScope(db: DatabaseSync, scope: BudgetScope, after: number | null): { workMs: number; input: number; output: number } {
   const { where, values } = budgetScope(scope, after !== null);
   const row = db.prepare(`SELECT COALESCE(SUM(work_ms),0) AS workMs, COALESCE(SUM(input),0) AS input, COALESCE(SUM(output),0) AS output
     FROM usage_ledger WHERE ${after !== null ? "rowid>? AND " : ""}${where}`).get(...(after !== null ? [after, ...values] : values)) as { workMs: number; input: number; output: number };
   return { workMs: Number(row.workMs), input: Number(row.input), output: Number(row.output) };
 }
 /** The settled work and tokens of one budget scope, equal to projectUsage(...).totals for the same scope, read in constant time. */
-export function budgetUsageTotals(db: DatabaseSync, scope: { groupId: string; goalId?: string; since?: number }): { workMs: number; input: number; output: number } {
+export function budgetUsageTotals(db: DatabaseSync, scope: BudgetScope): { workMs: number; input: number; output: number } {
   // Inside a transaction the rows may be uncommitted and roll back: answer from the rows, keep nothing.
   if (db.isTransaction) return sumScope(db, scope, null);
   let map = budgetTotals.get(db);
   if (!map) { map = new Map(); budgetTotals.set(db, map); }
-  const key = `${scope.groupId}\u0000${scope.goalId ?? ""}`;
+  // the untagged scope has its own key: the period scope of the same group and start is a different sum
+  const key = `${scope.groupId}\u0000${scope.goalId ?? ""}${scope.untagged ? "\u0000untagged" : ""}`;
   const head = ledgerHead(db);
   let entry = map.get(key);
   if (!entry || entry.since !== scope.since || head < entry.watermark) {
@@ -155,9 +160,9 @@ export function reconcileBudgetTotals(db: DatabaseSync): number {
   if (!map || db.isTransaction) return 0;
   let drifted = 0;
   for (const [key, entry] of [...map]) {
-    const [groupId, goalId] = key.split("\u0000");
+    const [groupId, goalId, mark] = key.split("\u0000");
     const head = ledgerHead(db);
-    const fresh = sumScope(db, { groupId: groupId!, ...(goalId ? { goalId } : {}), ...(entry.since !== undefined ? { since: entry.since } : {}) }, null);
+    const fresh = sumScope(db, { groupId: groupId!, ...(goalId ? { goalId } : {}), ...(mark === "untagged" ? { untagged: true } : {}), ...(entry.since !== undefined ? { since: entry.since } : {}) }, null);
     if (fresh.workMs !== entry.workMs || fresh.input !== entry.input || fresh.output !== entry.output) drifted++;
     map.set(key, { since: entry.since, ...fresh, watermark: head });
   }
@@ -168,8 +173,10 @@ export function reconcileBudgetTotals(db: DatabaseSync): number {
 export function rollupSettledUsage(db: DatabaseSync, now: number): void {
   if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='usage_ledger'").get()) return;
   atomic(db, () => {
+    // an open goal's budget also counts the project's rows with no goal since its period_start (MAIN-RULING :23911): they stay unrolled too,
+    // or a day bucket that starts before period_start would carry them out of the goal's count
     const rows = db.prepare(`SELECT * FROM usage_ledger u WHERE rolled_up=0 AND at<?
-      AND NOT EXISTS (SELECT 1 FROM project_budgets b WHERE b.group_id=u.group_id AND u.at>=b.period_start AND (b.period<>'goal' OR (b.goal_id=u.goal_id AND EXISTS (SELECT 1 FROM project_goals g WHERE g.id=b.goal_id AND g.state NOT IN ('done','stopped','failed')))))
+      AND NOT EXISTS (SELECT 1 FROM project_budgets b WHERE b.group_id=u.group_id AND u.at>=b.period_start AND (b.period<>'goal' OR ((b.goal_id=u.goal_id OR u.goal_id IS NULL) AND EXISTS (SELECT 1 FROM project_goals g WHERE g.id=b.goal_id AND g.state NOT IN ('done','stopped','failed')))))
       ORDER BY at,settle_key`).all(now - 90 * 86400000);
     const buckets = new Map<string, typeof rows>();
     for (const row of rows) {
@@ -206,7 +213,7 @@ export function settleSharedWorkOwnerTurn(db: DatabaseSync, terminal: ProjectUsa
   if (terminal.boundRequestId) return false;
   const usage = terminal.usage && count(terminal.usage.input) && count(terminal.usage.output) ? terminal.usage : undefined;
   const charge = money(terminal.charge) ? terminal.charge : null;
-  const estimate = terminal.engine === "claude" && money(terminal.cost) ? terminal.cost : null;
+  const estimate = terminal.engine === CLAUDE_DRIVER_KIND && money(terminal.cost) ? terminal.cost : null;
   // CHARGE-UNKNOWN-1018 (Astra CH14 #1): a lower-bound owner charge keeps its mark; a retry settles once whichever form it carries.
   const legacyKey = `shared-owner:${terminal.turnGeneration}`;
   const partial = charge !== null && terminal.chargePartial === true;

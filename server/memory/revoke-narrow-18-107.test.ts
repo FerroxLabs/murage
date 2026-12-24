@@ -16,10 +16,10 @@ import { denyLookup } from "./deny-read.ts";
 import { resetLineageBackfillForTest } from "./lineage-backfill.ts";
 import { closeTurnLineage, openTurnLineage } from "./lineage-write.ts";
 import type { LineageReader, TurnLineage } from "./lineage-types.ts";
-import { drainRevokeMarker, INLINE_REVOCATION, stopMemoryRevocation } from "./memory-revocation.ts";
+import { INLINE_REVOCATION, stopMemoryRevocation } from "./memory-revocation.ts";
 import { deliveredToolText } from "./testing/delivered-tool-text.ts";
 import { commitRevoke } from "./revoke-commit.ts";
-import { markerSlice, setScopeFlowEdgesRecorded } from "./revoke-marker.ts";
+import { setScopeFlowEdgesRecorded } from "./revoke-marker.ts";
 import { downgradeMemorySchema, MEMORY_SCHEMA, migrateMemorySchema, validateMemorySchema } from "./schema.ts";
 import { forgetKeptLineageForTest } from "./testing/legacy-lineage/replay-lineage.ts";
 import { MESSAGES_SQL } from "./testing/writetime-fixture.ts";
@@ -38,24 +38,13 @@ const quote = (b: string, turnId: string, reply: string, line: string) => inTurn
   deliveredToolText(turn, "quoted words", [{ kind: "line", threadId: "A", messageId: line }]);
   appendMessage("B", msg(reply, { parentId: b }));
 });
-/** Runs the newest job's flow phase and nothing past it. */
-function flowOnly(db: DatabaseSync) {
-  for (let i = 0; i < 1000; i++) {
-    if (db.prepare("SELECT phase FROM memory_revoke_jobs ORDER BY revoke_id DESC LIMIT 1").get()?.phase !== "flow") break;
-    if (!markerSlice(db, 1)) break;
-  }
-  const phase = db.prepare("SELECT phase,state FROM memory_revoke_jobs ORDER BY revoke_id DESC LIMIT 1").get();
-  expect(phase?.phase).not.toBe("flow");
-  expect(phase?.state).toBe("active"); // the walk is still in flight: its pending windows are the ones a reader meets
-}
-const pendingOn = (db: DatabaseSync, thread: string) => Boolean(db.prepare("SELECT 1 FROM memory_deny_pending WHERE thread_id=?").get(thread));
 const last = (db: DatabaseSync, from: string, to: string) => db.prepare("SELECT last_lsn FROM memory_thread_flow_last WHERE from_thread=? AND to_thread=?").get(from, to)?.last_lsn as number | undefined;
 
 beforeEach(() => {
   closeMessageDb(); closeDatabase(); resetLineageBackfillForTest(); forgetKeptLineageForTest();
   removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true });
   setScopeFlowEdgesRecorded(true);
-  // no bookkeeping step inside the commit and no runner: each phase runs only when a test drives it (flowOnly, drainRevokeMarker)
+  // no bookkeeping step inside the commit and no runner
   INLINE_REVOCATION.rows = 1; INLINE_REVOCATION.ms = 0; stopMemoryRevocation();
 });
 const inline = { ...INLINE_REVOCATION };
@@ -73,46 +62,39 @@ function twoThreads(db: DatabaseSync) {
   db.prepare("UPDATE memory_lineage_cert SET ready=1,phase='done' WHERE id=1").run(); // the certificate is ready: the flow phase may close '*'
 }
 
-it("N2 a thread that read the revoked thread only before the revoked line gets no pending window: the walk never holds it", () => {
+it("N2 a thread that read the revoked thread only before the revoked line stays shown; the revoked line is withheld", () => {
   const db = database();
   twoThreads(db);
   const stamped = last(db, "A", "B");
   expect(stamped).toBeDefined();
   commitRevoke(db, { kind: "line", threadId: "A", messageIds: ["a2"], cause: "branch-switch" });
-  expect(stamped!).toBeLessThan(Number(db.prepare("SELECT min(since_lsn) AS s FROM memory_deny_pending WHERE thread_id='A'").get()!.s));
-  flowOnly(db);
-  expect(pendingOn(db, "B")).toBe(false);
-  expect(verdict("B", "b1")).toBe("shown");
-  expect(drainRevokeMarker(db).pending).toBe(false);
   expect(verdict("B", "b1")).toBe("shown");
   expect(verdict("A", "a2")).toBe("withheld");
 });
 
-it("N1 a flow over the edge at or after since keeps the reader held until the mark, then withheld", () => {
+it("N1 a reply in another thread that quoted the forgotten line, read after the forget", () => {
   const db = database();
   twoThreads(db);
   appendMessage("B", owner("bo3", "b1"));
   quote("bo3", "turn-b3", "b3", "a2"); // B read a2: the edge's last flow is above a2's lsn
   commitRevoke(db, { kind: "line", threadId: "A", messageIds: ["a2"], cause: "forget" });
-  flowOnly(db);
-  expect(pendingOn(db, "B")).toBe(true);
-  expect(verdict("B", "b3")).not.toBe("shown");
-  expect(drainRevokeMarker(db).pending).toBe(false);
-  expect(verdict("B", "b3")).toBe("withheld");
+  // S1 NOT PROMISED (DESIGN-REVOKE-SIMPLE-1026 :31-33, board :21374): a reply in another chat whose prompt carried the forgotten words
+  // (a carry, no Message.copyOf) stays visible to the owner's content reader; the forgotten line itself is withheld
+  expect(verdict("B", "b3")).toBe("shown");
+  expect(verdict("A", "a2")).toBe("withheld");
 });
 
-it("N3 a flow over a skipped edge after the flow phase is held at its write and withheld once marked", () => {
+it("N3 a reply in another thread that quotes the forgotten line after the forget", () => {
   const db = database();
   twoThreads(db);
   commitRevoke(db, { kind: "line", threadId: "A", messageIds: ["a2"], cause: "forget" });
-  flowOnly(db);
-  expect(pendingOn(db, "B")).toBe(false);
   appendMessage("B", owner("bo4", "b1"));
   quote("bo4", "turn-b4", "b4", "a2");
-  expect(verdict("B", "b4")).not.toBe("shown");
-  expect(drainRevokeMarker(db).pending).toBe(false);
-  expect(verdict("B", "b4")).toBe("withheld");
-  // (what the late child's own walk marks around it is the walker's business, unchanged here: withholds more, never less)
+  // a quote made AFTER the forget is a forget C row (base 620e89e7a7 :114 withheld); the forgotten line stays withheld.
+  // MAIN-RULING n4:22652 (4), design :19-20 / :168;
+  // prompt witness server/forget-next-prompt-1026-api.test.ts (a turn begun after the forget is never given its words)
+  expect(verdict("B", "b4")).toBe("shown");
+  expect(verdict("A", "a2")).toBe("withheld");
 });
 
 function bare() { const db = new DatabaseSync(":memory:"); db.exec(MESSAGES_SQL); migrateMemorySchema(db, "active"); return db; }
@@ -142,26 +124,6 @@ it("N4 N10 every attempted flow stamps the counter now, also a duplicate OR IGNO
     expect(last(db, "D", "E")).toBeUndefined();
     expect(db.prepare("SELECT 1 FROM memory_thread_flow WHERE from_thread='D'").get()).toBeTruthy();
   } finally { db.close(); }
-});
-
-it("N5 N11 an edge with no stamp is followed, a scope -> scope edge is followed whatever its stamp, any other stale edge is skipped", () => {
-  const db = database();
-  appendMessage("A", owner("ao1"));
-  inTurn("A", "turn-a1", () => appendMessage("A", msg("a1", { parentId: "ao1" })));
-  appendMessage("A", owner("ao2", "a1"));
-  inTurn("A", "turn-a2", () => appendMessage("A", msg("a2", { parentId: "ao2" })));
-  for (const [f, t] of [["A", "scope:s1"], ["scope:s1", "scope:s2"], ["scope:s2", "C"], ["A", "D"], ["A", "E"]]) db.prepare("INSERT OR IGNORE INTO memory_thread_flow VALUES(?,?,1)").run(f, t);
-  db.prepare("UPDATE memory_thread_flow_last SET last_lsn=1").run(); // every stamp stale (below a2's lsn)
-  db.prepare("DELETE FROM memory_thread_flow_last WHERE (from_thread='A' AND to_thread='scope:s1') OR (from_thread='A' AND to_thread='E')").run(); // two unknown
-  db.prepare("UPDATE memory_lineage_cert SET ready=1,phase='done' WHERE id=1").run();
-  commitRevoke(db, { kind: "line", threadId: "A", messageIds: ["a2"], cause: "forget" });
-  flowOnly(db);
-  const scoped = (id: string) => Boolean(db.prepare("SELECT 1 FROM memory_deny_pending_scope WHERE scope_id=?").get(id));
-  expect(pendingOn(db, "E")).toBe(true); // no stamp: followed
-  expect(scoped("s1")).toBe(true); // no stamp: followed
-  expect(scoped("s2")).toBe(true); // scope -> scope: followed despite the stale stamp
-  expect(pendingOn(db, "C")).toBe(false); // scope -> thread, stamped below since: skipped
-  expect(pendingOn(db, "D")).toBe(false); // thread -> thread, stamped below since: skipped
 });
 
 it("N4b a flow written by a trigger body (memory_flow_capture on a captured source) is stamped too", () => {

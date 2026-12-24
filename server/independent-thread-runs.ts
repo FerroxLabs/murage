@@ -56,6 +56,7 @@ export type DirectThreadRun<T> = Readonly<TurnOwner & {
   phase: "setup" | "dispatching" | "running" | "stopping" | "settling" | "rebuilding";
   providerTurnId?: string;
   isolated: boolean;
+  senderSubject?: string;
 }>;
 /** Who a waiting turn is waiting for: a holder of an overlapping claim, or an
  * earlier waiter whose overlapping set is served first. */
@@ -128,14 +129,14 @@ export class IndependentThreadRuns<T> {
    * thread slot instead of refusing; the caller must `awaitSlot` before any
    * setup. A direct send counts every admitted run, so it never overtakes a
    * queued one. */
-  admit(botId: string, threadId: string, snapshot: T, resources: readonly string[] = [], options: { queueForSlot?: boolean; ownerFirst?: boolean; isolated?: boolean; takeOver?: string } = {}): DirectThreadRun<T> {
+  admit(botId: string, threadId: string, snapshot: T, resources: readonly string[] = [], options: { queueForSlot?: boolean; ownerFirst?: boolean; senderSubject?: string; isolated?: boolean; takeOver?: string } = {}): DirectThreadRun<T> {
     // A rebuild takes over the run its refused turn kept (holdForRebuild) in this one call: the thread is never free in between, so
     // nothing is told it was released. Only that generation, still rebuilding, can be taken over.
     let takenOver: string | undefined;
     if (options.takeOver !== undefined) {
       const held = this.runs.get(threadId);
       if (!held || held.generation !== options.takeOver || held.phase !== "rebuilding") throw new DirectRebuildCancelled();
-      options = { ...options, isolated: held.isolated };
+      options = { ...options, senderSubject: held.senderSubject, isolated: held.isolated };
       takenOver = held.botId;
       // Takeover can reach freed() on failure, but never wakes the replaced generation's watch.
       this.releaseWatches.delete(held.generation);
@@ -153,7 +154,7 @@ export class IndependentThreadRuns<T> {
     }
   }
 
-  private admitFree(botId: string, threadId: string, snapshot: T, resources: readonly string[], options: { queueForSlot?: boolean; ownerFirst?: boolean; isolated?: boolean }): DirectThreadRun<T> {
+  private admitFree(botId: string, threadId: string, snapshot: T, resources: readonly string[], options: { queueForSlot?: boolean; ownerFirst?: boolean; senderSubject?: string; isolated?: boolean }): DirectThreadRun<T> {
     if (this.runs.has(threadId)) throw conflict("thread_busy", "This thread is already running or stopping.");
     const running = this.forBot(botId);
     let needsSlot = running.length >= MAX_CONCURRENT_BOT_THREADS;
@@ -171,7 +172,7 @@ export class IndependentThreadRuns<T> {
     const copied = structuredClone(snapshot);
     const owner = { threadId, generation: randomUUID() };
     if (!this.resources.claimAll(resources, owner)) throw conflict("resource_busy", "Another thread is using this browser, computer or working folder.");
-    const run: DirectThreadRun<T> = Object.freeze({ ...owner, botId, snapshot: copied, isolated: options.isolated === true, phase: "setup" });
+    const run: DirectThreadRun<T> = Object.freeze({ ...owner, botId, snapshot: copied, senderSubject: options.senderSubject, isolated: options.isolated === true, phase: "setup" });
     this.runs.set(threadId, run);
     this.stamp(owner);
     if (needsSlot) this.slotless.add(owner.generation);

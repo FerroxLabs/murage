@@ -27,19 +27,16 @@ import { continuationMemoryRevoked, filterDirectReplay, resetSessionHolds } from
 import { LineageAllowance } from "./lineage-allowance.ts";
 import { markSessionKnown } from "./testing/legacy-file-model.ts";
 import { authorityParts, softChangedSince } from "./authority-epoch.ts";
-import { prepareRecallContextSync, maintainRecallViewSlice, liveRecallReaderOn, retainRecallView } from "./recall-view.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { resetDataRootsForTest } from "../data-roots.ts";
-import * as searchCompatibility from "../testing/search-index-compat.ts";
 
 // 1.0.23 RR7 (ASTRA :5102): roomNarrowed's live-turn guard has three disjuncts (policy.ts: a live turn generation, a live recall reader,
 // an open-turn row). In one process a turn's recall reader always rides on its live generation (the lease is released with it), so RR5
-// is decided by either. RR5b isolates the reader disjunct: a reader registered on the room thread through the reader registry's own
-// retainRecallView, with no generation on any narrowed thread (state no production turn reaches: the guard is a fail-closed backstop).
+// is decided by either. (RR5b, the recall reader registry disjunct, went with the per-thread view in 1.0.25: no reader registry is left.)
 // The generation disjunct on the server's own dispatch is roster-room-dispatch-rr7-1023.test.ts; the open-turn row alone is RR6.
 const openTurnRows = (threads: string[]) => Number(database().prepare("SELECT count(*) AS n FROM memory_open_turns WHERE thread_id IN (SELECT value FROM json_each(?))").get(JSON.stringify(threads))!.n);
 
-beforeEach(async () => { closeDatabase(); await searchCompatibility.stopSearchIndex?.(); await stopWalMaintenance(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); resetDataRootsForTest(); thawRootSetWritesForTest(true); resetSessionHolds(); });
+beforeEach(async () => { closeDatabase(); await stopWalMaintenance(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); resetDataRootsForTest(); thawRootSetWritesForTest(true); resetSessionHolds(); });
 afterEach(() => { thawRootSetWritesForTest(false); vi.restoreAllMocks(); });
 
 const receiptState = (bundleId: string) => database().prepare("SELECT state FROM memory_disclosures WHERE bundle_id=?").get(bundleId)?.state;
@@ -64,9 +61,7 @@ function world(engine = "claude") {
   const access = (botId: string, threadId: string) => {
     const generation = registry.begin(botId, threadId);
     const token = registry.mint({ botId, threadId, generation, depth: 0, kind: "memory", skillAuthoring: false });
-    prepareRecallContextSync(botId, threadId, store);
     const a = memoryAccess(registry, registry.resolve(`Bearer ${token}`)!, roster);
-    while (!maintainRecallViewSlice(a.view)) { /* fixture preparation */ }
     return a;
   };
   const receipts = new Map<string, string[]>();
@@ -197,38 +192,18 @@ it("RR5 (fail closed, Astra #2): with a live recall reader on a thread the remov
   void live;
 });
 
-it("RR5b (fail closed, the recall reader disjunct alone): a live recall reader on the room thread, with no turn generation there, keeps the removal global", async () => {
-  const { w, log, alita, room } = await pitch();
-  // a recall view issued to Director's own turn (its generation is on Director's thread, which this removal does not narrow) ...
-  const lead = w.access(w.lead.id, w.lead.threadId);
-  // ... read on the room thread by a reader with no turn generation there
-  const release = retainRecallView(lead.view, { botId: w.lead.id, threadId: room.threadId, humanPrincipal: lead.humanPrincipal, notOwnerAudience: false }, () => true);
-  const narrowed = [room.threadId, alita.threadId];
-  expect(liveTurnGenerationOn(narrowed), "no live generation on a narrowed thread").toBe(false);
-  const readerLive = liveRecallReaderOn(new Set([room.threadId]));
-  expect(openTurnRows(narrowed), "no open-turn row on a narrowed thread").toBe(0);
-  w.store.patchGroup(room.id, { memberIds: [w.lead.id] });
-  expect(log.filter(line => line.includes("rule=4-room-live")), "the reader alone keeps the room change an audience change").toHaveLength(1);
-  expect(readerLive, "the room thread's recall reader was live").toBe(true);
-  expect(liveTurnGenerationOn(narrowed), "still no live generation on a narrowed thread").toBe(false);
-  expect(openTurnRows(narrowed), "still no open-turn row on a narrowed thread").toBe(0);
-  release();
-});
-
 it("RR6 (fail closed, Astra code read #2): a turn still working in the room thread, its recall lease ended, keeps the removal global", async () => {
   const { w, log, alita, room } = await pitch();
   recordMemorySettlement(room.threadId, "t-room-1", "working");
   // the open-turn row is the only liveness input (as for a turn of another process sharing the file)
   const narrowed = [room.threadId, alita.threadId];
   expect(liveTurnGenerationOn(narrowed), "no live generation on a narrowed thread").toBe(false);
-  expect(liveRecallReaderOn(new Set(narrowed)), "no recall reader on a narrowed thread").toBe(false);
   const rowLive = openTurnRows([room.threadId]);
   const before = memoryState().policyRevision;
   w.store.patchGroup(room.id, { memberIds: [w.lead.id] });
   expect(log.filter(line => line.includes("rule=4-room-live")), "the open-turn row alone keeps the room change an audience change").toHaveLength(1);
   expect(rowLive, "the room turn's open-turn row").toBe(1);
   expect(liveTurnGenerationOn(narrowed), "still no live generation on a narrowed thread").toBe(false);
-  expect(liveRecallReaderOn(new Set(narrowed)), "still no recall reader on a narrowed thread").toBe(false);
   expect(memoryState().policyRevision).toBeGreaterThan(before);
   for (const id of w.receipts.get(w.lead.id)!) expect(receiptState(id)).toBe("revoked");
 });

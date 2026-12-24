@@ -9,12 +9,15 @@
 // Same server-spawn pattern as fuigo-unbound-image-api.test.ts.
 import { spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
+import { TURN_INTERRUPTED_NOTE } from "./turn-outcome.ts";
+import { fakeEngineImportArgs, powerBlockTestEnv } from "./testing/power-block-test.ts";
 import { freePortBlock } from "./testing/ports.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
@@ -26,6 +29,7 @@ let desktopHeaders: Record<string, string>;
 let child: ChildProcess;
 let home: string;
 let stderr = "";
+let port: number;
 
 const request = async (method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> => {
   const res = await fetch(`${base}${path}`, {
@@ -48,26 +52,38 @@ async function bootServer(homeDir: string, port: number): Promise<{ child: Child
   mkdirSync(join(homeDir, ".murage"), { recursive: true });
   mkdirSync(join(homeDir, ".fuigo"), { recursive: true });
   writeFileSync(join(homeDir, ".fuigo", "auth.json"), "{}");
-  const instance = (name: string, interject: string) => ({
+  const instance = (name: string, interject: string, extra: Record<string, string> = {}) => ({
     driver: "fuigoAgent",
     environment: {
       FAKE_ACP_MODE: "echo-gated",
+      FAKE_ACP_MCP_LIST: "all:ready",
+      FAKE_ACP_MCP_READY: "1",
+      ...(name.startsWith("checkpoint") && {
+        FAKE_ACP_SESSION_NEW_GATE: join(homeDir, name + ".session"),
+        FAKE_ACP_PROMPT_DUMP: join(homeDir, name + ".prompt"),
+      }),
       FAKE_ACP_GATE_FILE: join(homeDir, `${name}.gate`),
       FAKE_ACP_RPC_DUMP: join(homeDir, `${name}-rpc.json`),
       FAKE_ACP_INTERJECT: interject,
       FAKE_ACP_LATE_ECHO_MS: "1500",
+      ...extra,
     },
     config: { cli: FAKE_ACP, fullAuto: false },
   });
   writeFileSync(
     join(homeDir, ".murage", "config.json"),
-    JSON.stringify({ engineDiscovery: "explicit", instances: { fuigo: instance("fuigo", "fallback"), fuigoSilent: instance("fuigoSilent", "silent") } }),
+    JSON.stringify({ engineDiscovery: "explicit", instances: {
+      fuigo: instance("fuigo", "fallback"), fuigoSilent: instance("fuigoSilent", "silent"),
+      checkpoint7: instance("checkpoint7", "fallback"), checkpoint8: instance("checkpoint8", "fallback"),
+      fuigoTool: instance("fuigoTool", "fallback", { FAKE_ACP_INTERJECT_TOOL: "1" }),
+    } }),
   );
-  const proc = spawn(process.execPath, [join(SERVER_DIR, "index.ts")], {
+  const proc = spawn(process.execPath, [...fakeEngineImportArgs(), "--import", join(SERVER_DIR, "testing", "idle-load-preload.mjs"), join(SERVER_DIR, "index.ts")], {
     windowsHide: true,
     cwd: join(SERVER_DIR, ".."),
     env: {
       ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
+      ...powerBlockTestEnv(),
       HOME: homeDir,
       USERPROFILE: homeDir,
       MURAGE_PORT: String(port),
@@ -96,12 +112,17 @@ async function bootServer(homeDir: string, port: number): Promise<{ child: Child
   return { child: proc, desktop: { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret } };
 }
 
-/** A bot on `instanceId` whose first turn is running and held at its gate. */
-async function busyBot(name: string, instanceId: string): Promise<{ id: string; threadId: string }> {
+async function createBot(name: string, instanceId: string): Promise<{ id: string; threadId: string }> {
   const created = await request("POST", "/api/bots", { name, modelSelection: { instanceId, model: "fake-acp-model" } });
   expect(created.status, JSON.stringify(created.body)).toBe(201);
   const bot = created.body.bot as { id: string; threadId: string };
   expect((await request("PATCH", `/api/bots/${bot.id}`, { autoApprove: true, autoReview: "off", computer: "off", browser: false, composio: false })).status).toBe(200);
+  return bot;
+}
+
+/** A bot on `instanceId` whose first turn is running and held at its gate. */
+async function busyBot(name: string, instanceId: string) {
+  const bot = await createBot(name, instanceId);
   const first = await request("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "Count the invoices" });
   expect(first.status, JSON.stringify(first.body)).toBe(202);
   await expect.poll(() => prompts(instanceId), { timeout: 30_000 }).toBe(1);
@@ -111,7 +132,7 @@ async function busyBot(name: string, instanceId: string): Promise<{ id: string; 
 
 posixOnly("Fuigo steer persists one user message (fake ACP CLI through the server)", () => {
   beforeAll(async () => {
-    const port = await freePortBlock([0, 1]);
+    port = await freePortBlock([0, 1]);
     base = `http://127.0.0.1:${port}`;
     chmodSync(FAKE_ACP, 0o755);
     home = mkdtempSync(join(tmpdir(), "murage-fuigo-steer-"));
@@ -156,4 +177,80 @@ posixOnly("Fuigo steer persists one user message (fake ACP CLI through the serve
     expect(prompts("fuigoSilent")).toBe(1);
     expect(await userCopies(bot.threadId, "And the tax line")).toHaveLength(1);
   }, 60_000);
+
+  it.each([7, 8])("publishes the submitted capture across %i newer steers", async count => {
+    const instance = "checkpoint" + count;
+    const { id, threadId } = await createBot("Checkpoint fixture " + count, instance);
+    const send = (text: string) => request("POST", `/api/bots/${id}/messages`, { threadId, text });
+    const path = (suffix: string) => join(home, instance + suffix);
+    const original = "Prepare a draft invoice.";
+    const steers = Array.from({ length: count }, (_, i) => "Add invoice item " + i);
+    const db = new DatabaseSync(join(home, ".murage", "messages.db"), { readOnly: true });
+    const captures = () => db.prepare(`SELECT j.id,j.status,p.record_id AS publication,b.subject_id AS debt,
+        x.reason AS excluded,json_extract(v.payload,'$.text') AS text
+      FROM memory_jobs j JOIN memory_sources s ON s.id=j.source_id AND s.revision=j.source_revision
+      JOIN memory_source_versions v ON v.source_id=s.id AND v.revision=s.revision
+      LEFT JOIN memory_checkpoint_publications p ON p.job_id=j.id
+      LEFT JOIN memory_scope_bindings b ON b.id='checkpoint-debt:'||j.id
+      LEFT JOIN send_replay_exclusions x ON x.thread_id=s.thread_id AND x.message_id=s.message_id
+      WHERE j.stage='capture' AND s.thread_id=? AND s.speaker IN ('owner','user') AND s.kind<>'turn' ORDER BY s.rowid`).all(threadId);
+    try {
+      expect((await send(original)).status).toBe(202);
+      await expect.poll(() => existsSync(path(".session.waiting")), { timeout: 20000 }).toBe(true);
+      const held = { status: "complete", publication: null, debt: "checkpoint-disposition", excluded: "not_submitted" };
+      await expect.poll(() => captures()[0], { timeout: 20000 }).toMatchObject({ ...held, text: original });
+      const job = captures()[0].id;
+      expect(db.prepare("SELECT record_id,record_version,sequence FROM memory_checkpoint_heads WHERE thread_id=?").all(threadId))
+        .toEqual([{ record_id: null, record_version: null, sequence: 0 }]);
+      expect(prompts(instance)).toBe(0);
+      writeFileSync(path(".session"), "go");
+      await expect.poll(() => existsSync(path(".prompt")), { timeout: 15000 }).toBe(true);
+      expect(readFileSync(path(".prompt"), "utf8")).toContain(original);
+      for (const text of steers) {
+        const steer = await send(text);
+        expect(steer.status).toBe(202);
+        expect(steer.body).toMatchObject({ steered: true });
+      }
+      await expect.poll(captures, { timeout: 25000 }).toMatchObject([
+        { ...held, id: job, text: original, excluded: null }, ...steers.map(text => ({ ...held, text })),
+      ]);
+      expect(await busy(id)).toBe(true);
+      writeFileSync(path(".gate"), "go");
+      await expect.poll(() => busy(id), { timeout: 30000 }).toBe(false);
+      expect(await userCopies(threadId, original)).toHaveLength(1);
+      expect((await messages(threadId)).some(m => m.role === "bot" && m.text?.includes("echo:") && m.text.includes(original))).toBe(true);
+      const terminal = captures();
+      expect(terminal.slice(1)).toMatchObject(steers.map(text => ({ ...held, text })));
+
+      const next = "Check the total on a subsequent turn.";
+      expect((await send(next)).status).toBe(202);
+      await expect.poll(() => busy(id), { timeout: 30000 }).toBe(false);
+      const published = { status: "complete", publication: expect.any(String), debt: null, excluded: null };
+      await expect.poll(() => captures().find(row => row.text === next), { timeout: 20000 }).toMatchObject(published);
+      expect(captures()[0]).toMatchObject({ ...published, id: job, text: original });
+      expect(terminal[0].debt).not.toBe("checkpoint-disposition");
+      expect(captures().slice(1, -1)).toMatchObject(steers.map(text => ({ ...held, text })));
+    } finally { db.close(); }
+  }, 120000);
+
+  // C13 change 4, steer class (ASTRA :21685 on 88324b3ae7): a steer the engine took is a newer owner row inside the SAME running turn. When
+  // that turn then shows a tool card and the app is killed unanswered, the next start still gives the turn its one interrupted note.
+  // Last in this file: it kills and restarts the shared server.
+  it("C13 a steered turn killed after a tool card gets one interrupted note at the next start", async () => {
+    const bot = await busyBot("Fuigo steer crash", "fuigoTool");
+    const steer = await request("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "Also the credit notes" });
+    expect(steer.status, JSON.stringify(steer.body)).toBe(202);
+    expect(steer.body).toMatchObject({ steered: true });
+    // setup: owner line, steered owner line, then the turn's tool card, and no answer text
+    await expect.poll(async () => (await messages(bot.threadId)).map((m) => `${m.role}:${m.kind}:${m.steered === true}`).join(" "), { timeout: 15_000 })
+      .toMatch(/user:text:false user:text:true bot:(?!text)\w+:false$/);
+    await waitForExit(child, { signal: "SIGKILL" });
+    ({ child, desktop: desktopHeaders } = await bootServer(home, port));
+    const notes = async () => (await messages(bot.threadId)).filter((m) => m.role === "bot" && m.tool?.name === TURN_INTERRUPTED_NOTE).length;
+    await expect.poll(notes, { timeout: 20_000 }).toBeGreaterThan(0);
+    // one note, after the tool card (a second sweep pass or a second start would add none: the note ends the turn)
+    await new Promise((r) => setTimeout(r, 5000));
+    expect(await notes(), "C13 steer: interrupted notes for the killed steered turn").toBe(1);
+    expect((await messages(bot.threadId)).at(-1)?.tool?.name).toBe(TURN_INTERRUPTED_NOTE);
+  }, 90_000);
 });

@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import cp from 'node:child_process';
 import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { spawnNodeFreshRealm } from '../server/testing/win-hide-fresh-realm.mjs';
 import { removeTempDir } from '../server/testing/cleanup.ts';
 
 test('guard precedes competing require/import preloads in Worker, fork and spawned node', async () => {
@@ -60,7 +60,7 @@ test('guard precedes competing require/import preloads in Worker, fork and spawn
     console.log('4 competing preload descendants passed');
    })().catch(e=>{console.error(e);process.exitCode=1});
   `);
-  const r=cp.spawnSync(process.execPath,[join(dir,'parent.cjs')],{encoding:'utf8',timeout:30000});
+  const r=spawnNodeFreshRealm([join(dir,'parent.cjs')]);
   assert.equal(r.status,0,r.stderr);assert.match(r.stdout,/4 competing preload descendants passed/);
  } finally {await removeTempDir(dir);}
 });

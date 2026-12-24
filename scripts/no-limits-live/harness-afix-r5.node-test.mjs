@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {fileURLToPath} from 'node:url';
 import {releasePlan} from './fakes/release-plan.mjs';
 import {resolveReleaseStep,rememberReleaseResult} from './fakes/common.mjs';
 import {validateHeadlessBrowserCall} from '../../server/browser-engine-policy.ts';
@@ -60,13 +61,15 @@ for(const allowed of [false,true])test(`H-workflow Hermes fixture emits executio
  const {spawn}=await import('node:child_process'),{createInterface}=await import('node:readline');
  const {mkdtempSync,mkdirSync,existsSync}=await import('node:fs'),{tmpdir}=await import('node:os'),{join}=await import('node:path');
  const root=mkdtempSync(join(tmpdir(),'nolim-live-harness-')),cwd=join(root,'work');mkdirSync(cwd);
- const path=new URL('./launchers/release-acp.mjs',import.meta.url);
- const child=spawn(process.execPath,[path.pathname],{cwd,env:{...process.env,NOLIM_RELEASE_FAKE:'1',NOLIM_FIXTURE_ROOT:root,GNL_FAKE_KIND:'hermesAgent'},stdio:['pipe','pipe','pipe']});
+ const path=fileURLToPath(new URL('./launchers/release-acp.mjs',import.meta.url));
+ const child=spawn(process.execPath,[path],{cwd,env:{...process.env,NOLIM_RELEASE_FAKE:'1',NOLIM_FIXTURE_ROOT:root,GNL_FAKE_KIND:'hermesAgent'},stdio:['pipe','pipe','pipe']});
+ // Registered at spawn: a peer that dies early has already sent its only exit event by the time cleanup waits for it.
+ const exited=new Promise(resolve=>{child.once('exit',resolve);child.once('error',resolve);});
  const updates=[];let asked=0,timeout;
  try{
   const done=new Promise((resolve,reject)=>{
    timeout=setTimeout(()=>reject(Error('Fake ACP protocol deadline')),10000);
-   child.once('error',reject);
+   child.once('error',reject);child.once('exit',code=>reject(Error(`Fake ACP peer exited early (${code})`)));
    createInterface({input:child.stdout}).on('line',line=>{
     const frame=JSON.parse(line);
     if(frame.method==='session/request_permission'){
@@ -81,5 +84,5 @@ for(const allowed of [false,true])test(`H-workflow Hermes fixture emits executio
   await done;assert.equal(asked,1);
   assert.equal(updates.filter(u=>u.sessionUpdate==='tool_call').length,allowed?1:0);
   assert.equal(existsSync(join(cwd,'action.done')),allowed);
- }finally{clearTimeout(timeout);const exited=new Promise(resolve=>child.once('exit',resolve));child.stdin.end();child.kill();await exited;safeWipeSync(root);}
+ }finally{clearTimeout(timeout);child.stdin.end();child.kill();await exited;safeWipeSync(root);}
 });

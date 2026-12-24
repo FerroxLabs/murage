@@ -17,7 +17,7 @@ export interface MemoryCorrectionReview {
 export interface MemoryInspection {
   record: MemoryRecord;
   incomplete?: boolean;
-  evidence: Array<{ sourceId: string; revision: number; startByte: number; endByte: number; text: string; path?: string; hash: string; speaker: string }>;
+  evidence: Array<{ sourceId: string; revision: number; startByte: number; endByte: number; text: string; path?: string; hash: string; speaker: string; who?: string; name?: string }>;
   lineage: Array<{ id: string; version: number }>;
   correction?: MemoryCorrectionReview | null;
 }
@@ -25,10 +25,14 @@ export type MemoryAction = Record<string, unknown> & { action: string };
 
 /** A record's state, in the words a person uses. */
 export const memoryStateLabel = (state: string) => t(({ candidate: "memoryReview.stateWaiting", active: "memoryReview.stateCurrent", archived: "memoryReview.stateArchived", superseded: "memoryReview.stateReplaced", deleted: "memoryReview.stateForgotten" } as Record<string, LocaleKey>)[state] ?? "memoryReview.saved");
+/** H48 (DECIDED :25670): a current memory past its `until` is no longer recalled by any bot (server/memory/readable.ts), so it reads as Past. */
+export const memoryRecordStateLabel = (record: Pick<MemoryRecord, "state" | "kind" | "validTo">) => record.state === "active" && record.kind !== "checkpoint" && record.validTo !== null && record.validTo <= Date.now() ? t("memoryReview.statePast") : memoryStateLabel(record.state);
 /** Who or what a memory rests on. */
 export const memoryOriginLabel = (assertion: string) => t(({ "owner-statement": "memoryReview.originOwner", "tool-observation": "memoryReview.originTool", "assistant-inference": "memoryReview.originBot", "unverified-import": "memoryReview.originImport" } as Record<string, LocaleKey>)[assertion] ?? "memoryReview.saved");
 /** Who or what a memory rests on, naming the assistant and date for a line kept through Learn about me. */
-export function memoryRecordOriginLabel(record: Pick<MemoryRecord, "id" | "assertion" | "validFrom"> & { kind?: string }): string {
+export function memoryRecordOriginLabel(record: Pick<MemoryRecord, "id" | "assertion" | "validFrom" | "droppedFrom"> & { kind?: string }): string {
+  // kept from a file dropped on a project's Memory: the file and who brought it, never the bot (MAIN-RULING on :21158)
+  if (record.droppedFrom) return memoryDropOrigin(record.droppedFrom);
   const origin = rememberedOrigin(record.id);
   // a verbatim piece of a chat line (kind source) says so, beside who said it (PASTE-CAPTURE-FIX 6, S6)
   if (!origin && record.kind === "source") return `${t("memoryReview.chatExcerpt")} · ${memoryOriginLabel(record.assertion)}`;
@@ -40,6 +44,9 @@ export function memoryRecordOriginLabel(record: Pick<MemoryRecord, "id" | "asser
 }
 /** A forgotten memory keeps no words (memory-revocation.ts affect): say so instead of showing an empty line. */
 export const memoryRecordText = (record: Pick<MemoryRecord, "state" | "text">) => record.state === "deleted" && !record.text ? t("memoryReview.forgottenWords") : record.text;
+/** A source's line: a file dropped on a project's Memory says where it came from and who brought it (design r4 :260), never You or the bot. */
+export const memoryDropOrigin = (file: string) => `From ${file}, dropped by you`;
+const sourceLabel = (source: MemoryInspection["evidence"][number]) => source.who === "drop" ? memoryDropOrigin(source.name ?? "the file") : `${source.path ?? t("memoryReview.conversation")} · ${speakerLabel(source.speaker)}`;
 const speakerLabel = (speaker: string) => speaker === "owner" || speaker.startsWith("person:") ? t("memoryReview.speakerYou") : speaker === "tool" ? t("memoryReview.speakerTool") : t("memoryReview.speakerBot");
 
 /** The approve request for a candidate, or null while approval is not allowed.
@@ -73,7 +80,7 @@ export function MemoryReview({ inspection, audiences, busy = false, onAction, on
   const choosePin = proposal?.status === "current" && proposal.target?.ownerPinned === true;
   return <section aria-label={t("memoryReview.detailsTitle")} className="space-y-4 rounded-xl border border-hairline/50 bg-panel p-4" data-memory-detail-id={record.id}>
     <div className="flex items-center justify-between gap-3"><h3 className="text-[15px] font-medium">{t("memoryReview.detailsTitle")}</h3><button className={memoryButtonClass} onClick={onClose}>{t("memoryReview.closeDetails")}</button></div>
-    <p className="text-[12px] text-ink-secondary">{audience} · {memoryStateLabel(record.state)} · {memoryRecordOriginLabel(record)} · <time dateTime={new Date(record.validFrom).toISOString()}>{new Date(record.validFrom).toLocaleString()}</time></p>
+    <p className="text-[12px] text-ink-secondary">{audience} · {memoryRecordStateLabel(record)} · {memoryRecordOriginLabel(record)} · <time dateTime={new Date(record.validFrom).toISOString()}>{new Date(record.validFrom).toLocaleString()}</time></p>
     {record.assertion === "unverified-import" && <p className="text-[12px] text-ink-secondary">{t("memoryReview.importedNote")}</p>}
     <p className="whitespace-pre-wrap break-words text-[13px]" data-testid="memory-record-text">{memoryRecordText(record)}</p>
     {record.state === "candidate" && record.reviewReason && <p className="text-[12px] text-ink-secondary">{record.reviewReason}</p>}
@@ -81,7 +88,7 @@ export function MemoryReview({ inspection, audiences, busy = false, onAction, on
       <h4 className="text-[13px] font-medium">{t("memoryReview.sources")}</h4>
       {inspection.incomplete && <p role="status" className="text-[12px] text-ink-secondary">Only part of this memory's sources and history is shown.</p>}
       {!evidence.length && <p className="text-[12px] text-ink-secondary">{t("memoryReview.noSources")}</p>}
-      {evidence.map(source => <Disclosure key={`${source.sourceId}:${source.revision}:${source.startByte}`} label={<span className="break-words font-normal">{source.path ?? t("memoryReview.conversation")} · {speakerLabel(source.speaker)}</span>}>
+      {evidence.map(source => <Disclosure key={`${source.sourceId}:${source.revision}:${source.startByte}`} label={<span className="break-words font-normal">{sourceLabel(source)}</span>}>
         <p className="mt-2 whitespace-pre-wrap break-words text-[13px]">{source.text}</p>
       </Disclosure>)}
       {lineage.length > 0 && <p className="text-[12px] text-ink-secondary">{lineage.length === 1 ? t("memoryReview.lineageOne") : t("memoryReview.lineageMany", { count: lineage.length })}</p>}

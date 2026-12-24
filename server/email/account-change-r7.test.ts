@@ -13,7 +13,7 @@ import { FluxEmailClient } from "./flux-email-client.ts";
 import { EmailSecretStore, emailCredentialProvider } from "./email-secrets.ts";
 import { EmailStore, type SendRow } from "./email-store.ts";
 import { EmailBindingService } from "./binding-service.ts";
-import { EmailSendService, FENCE_RETRY_MS, HOLD_LIFETIME_MS, RECONCILE_GAPS_MS } from "./send-service.ts";
+import { EmailSendService, ORIGIN_DIRECT, FENCE_RETRY_MS, HOLD_LIFETIME_MS, RECONCILE_GAPS_MS } from "./send-service.ts";
 import type { EmailDraft } from "./canonical.ts";
 import { FakeFlux, fluxError, type FakeReply } from "../testing/fake-flux-email.ts";
 
@@ -54,9 +54,15 @@ function wire() {
     gate: ref => (ref.kind === "bot" && ref.charge === true && bindings.ownerProven(ref.botId) === false ? { kind: "local_refused", code: "owner_unproven" } as const : null),
   });
   bindings = new EmailBindingService({ store, client, secrets, installId: "inst", now: () => clock, newId: () => `op-new-${++n}`, withdrawUndispatched: botId => { send.withdrawUndispatchedForBot(botId, "account_off"); } });
-  send = new EmailSendService({ store, client, authorityFor: () => authority, installId: "inst", now: () => clock, newId: () => `send-${++n}-${clock}`, fence: botId => bindings.holdsSends(botId), ownerRefFor: botId => bindings.ownerRefFor(botId) });
+  send = new EmailSendService({ botLevel: () => "auto" /* H34: a bot at Automatic */, store, client, authorityFor: () => authority, installId: "inst", now: () => clock, newId: () => `send-${++n}-${clock}`, fence: botId => bindings.holdsSends(botId), ownerRefFor: botId => bindings.ownerRefFor(botId),
+    /* H82 rule W: the runtime installs a cold authority (runtime.ts:218); a row its own turn no longer holds is decided with it */
+    coldAuthority: async (_botId, _threadId, _sendId, run) => run(authority) });
 }
 const posts = () => fake.calls("POST", /\/messages$/);
+/** H82 E6 (MAIN-RULING :20709): rows here use generation 1, never the fixture turn's generation, so no row has an owner-direct origin and each is
+ *  marked origin_other (a cold release asks); the held send these rows are about is the owner's own direct send, so it is marked origin_direct
+ *  (the mark submit() writes for one, send-service.ts:327; as send-service.test.ts F3 does). */
+const ownerDirect = (sendId: string) => { store.casSend(sendId, store.getSend(sendId)!.revision, { why: ORIGIN_DIRECT }, clock); };
 const rowOf = (): SendRow => store.sendsOfGeneration("b1", 1)[0]!;
 const prove = async () => { fake.on("GET", /\/v1\/email\/inboxes\/ibx_1$/, okInbox); await bindings.proveOwners(true); };
 const ticks = async (count: number) => { for (let i = 0; i < count; i++) { clock += FENCE_RETRY_MS; await send.tick(); } };
@@ -167,6 +173,7 @@ describe("23 to 25: G1, the 72 h limit, and a fenced reconcile read", () => {
   it("23 tick resume: after the proof, with no restart and no wait, the held prepared send goes out on the next tick, exactly once", async () => {
     switchOwner();
     await submitDraft();
+    ownerDirect(rowOf().sendId);
     expect(rowOf().state).toBe("prepared");
     fake.on("POST", /\/messages$/, sentOk());
     await prove();
@@ -212,6 +219,7 @@ describe("26 and 26b: H8, no dispatching row keeps a due time", () => {
   it("26 crash on a resumed send: stored with dueAt null, boot moves it to unknown, the read-only reconcile settles it, zero sends, canRotate", async () => {
     switchOwner();
     await submitDraft();
+    ownerDirect(rowOf().sendId);
     expect(rowOf().dueAt).not.toBeNull();
     fake.on("GET", /\/v1\/email\/inboxes\/ibx_1$/, okInbox);
     await bindings.proveOwners(true);

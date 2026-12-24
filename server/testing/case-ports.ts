@@ -198,6 +198,7 @@ export const CASE_PORTS:readonly CasePort[]=Object.freeze([
   ...["turn","threadId"].map(name=>entry(name,"IO","Explicit draft and thread input to the real mount configuration writer.",undefined,source(resolve(root,"server/drivers/claude.ts"))!)),
   ...["req","res","originalResponse","readBody","body","path","url","method"].map(name=>entry(name,"IO","Private request/response edge of the extracted HTTP callback.")),
   ...["database","transaction","fetch","broadcast","readFileSync","existsSync","setTimeout","clearTimeout","console"].map(name=>entry(name,"IO","Explicit isolated storage, transport or scheduling edge; policy stays in production code.")),
+  entry("resendRoomSoon","IO","The scheduled room frame to the owner's open streams; the speaker mirror that decides whether to re-send stays production code."),
   ...["settledBrowserEngineStatus","verifyAgentBrowserBinary","agentBrowserIntegration"].map(name=>entry(name,"IO","Virtual browser executable discovery and version I/O; real lifecycle, capability and ownership gates remain in the extracted mount.")),
   ...["imageSettings", "imageConnection", "searchFreeWeb", "searchWeb", "FreeWebSearchError", "SearchError"].map(name=>entry(name,"IO","Explicit provider catalog/search data and error boundary; capability, audience, own-write and final response authorization remain production declarations.")),
   entry("cfg","DATA","JSON settings data for the isolated installation; executable values and accessors are refused.",value=>jsonSettings(value)),

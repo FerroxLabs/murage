@@ -100,8 +100,9 @@ describe("a script written and run in one command is judged by the same scan wha
 // the run inside the chain, runs (rows above). Pinned so that lifting it is a deliberate change with its own ruling.
 describe("held today: the script was written inside a && chain that also changed folder, and runs after the chain", () => {
   const AFTER_CHAIN = `mkdir -p app && cd app && ${write("server.js", SERVER_JS)}\nnode server.js`;
-  it("asks at Full access and at Auto, as a command the reader could not place", () => {
-    expect(verdict(FULL, AFTER_CHAIN)).toMatchObject({ approve: null, source: "always-ask", rule: "unreadable" });
+  it("asks at Auto, and runs at Full access as it does at No limits, as a command the reader could not place", () => {
+    // OVERREACH #6 (MAIN 2026-11-26): the owner's own Full access turn runs a command Murage could not read
+    expect(verdict(FULL, AFTER_CHAIN)).toMatchObject({ approve: expect.any(String), source: "full-access" });
     expect(verdict(AUTO, AFTER_CHAIN)).toMatchObject({ approve: null, source: "always-ask", rule: "unreadable" });
   });
 });
@@ -114,9 +115,23 @@ describe("guard: a written script that deletes the home folder still cards under
     ["python, cd first in a subshell", `mkdir -p tools\n${write("tools/clean.py", WIPE_HOME_PY)}\n(cd tools && python3 clean.py)`],
     ["python, a literal wipe of the whole disk, redirected, in the background", `${write("wipe.py", "import shutil\nshutil.rmtree('/')")}\npython3 wipe.py > run.log 2>&1 &`],
     ["a shell script that removes the home folder, redirected, in the background", `${write("clean.sh", "rm -rf ~")}\nbash clean.sh > run.log 2>&1 &`],
+    // Astra 3e6dd0cf3f: a later heredoc write to the same file never hides the wipe an earlier one wrote (an append adds to it; an overwrite
+    // behind && or || may never run)
+    ["node, a harmless append after the wipe, then chained", `${write("clean.js", WIPE_HOME_JS)}\ncat >> clean.js <<'EOF'\nconsole.log('done');\nEOF\nmkdir -p out && node clean.js`],
+    ["node, a harmless overwrite that may not run, then in the background", `${write("clean.js", WIPE_HOME_JS)}\ntest -d out && cat > clean.js <<'EOF'\nconsole.log('done');\nEOF\nnode clean.js > run.log 2>&1 &`],
   ];
-  it.each(WIPES)("asks at Full access: %s", (_name, command) => {
-    expect(verdict(FULL, command)).toMatchObject({ approve: null, source: "always-ask" });
+  // MAIN-RULING n4:8067 (2) and bundlereview H1 (n4:9690): a written script that deletes the home folder (or the whole disk) gets the wipe
+  // card at Full access AND at No limits, whatever wraps or chains the run; the same command writing it with a heredoc does not hide it
+  const WIPE_RULES = ["delete-home", "delete-root"];
+  it.each(WIPES)("cards as a wipe at Full access: %s", (_name, command) => {
+    const full = verdict(FULL, command);
+    expect(full, `Full access must card a written wipe script: ${command}`).toMatchObject({ approve: null, source: "always-ask" });
+    expect(WIPE_RULES).toContain(full.rule);
+  });
+  it.each(WIPES)("cards as a wipe at No limits: %s", (_name, command) => {
+    const noLimits = verdict(NO_LIMITS, command);
+    expect(noLimits, `No limits must card a written wipe script: ${command}`).toMatchObject({ approve: null, source: "always-ask" });
+    expect(WIPE_RULES).toContain(noLimits.rule);
   });
   it.each(WIPES)("asks at Auto: %s", (_name, command) => {
     expect(verdict(AUTO, command)).toMatchObject({ approve: null, source: "always-ask" });
@@ -152,7 +167,44 @@ describe("a script this command did not write keeps the 1.0.5 unseen-script rule
     ["node, the written script is in another folder than the one that runs", `${write("tools/server.js", SERVER_JS)}\nnode server.js > run.log 2>&1 &`],
     ["node, cd away from the script on disk into the folder of another written file", `${write("tools/notes.js", SERVER_JS)}\ncd tools && node ../server.js > run.log 2>&1 &`],
   ];
-  it.each(UNSEEN)("a wrapped run of a script on disk still asks at Full access: %s", (_name, command) => {
-    expect(onDisk(command)).toMatchObject({ approve: null, source: "always-ask", rule: "unreadable" });
+  it.each(UNSEEN)("a wrapped run of a script on disk runs at Full access, as at No limits, though the reader could not place it: %s", (_name, command) => {
+    // OVERREACH #6 (MAIN 2026-11-26): the owner's own Full access turn runs the unreadable rule
+    expect(onDisk(command)).toMatchObject({ approve: expect.any(String), source: "full-access" });
+  });
+});
+
+// OPUS/FABLE 3aa807147f (n4:9994/9996): an interpreter option that takes a value (`-o pipefail`, `-W ignore`, `-r ./hook.js`), an option the
+// reader does not know, or a launcher with more privilege (`sudo`, `doas`) never hides the written script it runs (MAIN-RULING n4:8067 (2))
+describe("guard: an option or launcher before a written wipe script never hides it", () => {
+  const sh = (run: string) => `${write("clean.sh", "rm -rf ~")}\n${run}`;
+  const py = (run: string) => `${write("clean.py", WIPE_HOME_PY)}\n${run}`;
+  const js = (run: string) => `${write("clean.js", WIPE_HOME_JS)}\n${run}`;
+  const OPTIONED: [string, string][] = [
+    ["bash -euo pipefail", sh("bash -euo pipefail clean.sh")],
+    ["bash -o pipefail, chained", sh("mkdir -p out && bash -o pipefail clean.sh")],
+    ["bash +o posix", sh("bash +o posix clean.sh")],
+    ["bash -O extglob, in the background", sh("bash -O extglob clean.sh > run.log 2>&1 &")],
+    ["python3 -W ignore", py("python3 -W ignore clean.py")],
+    ["python3 -Wignore, the value joined to the option", py("python3 -Wignore clean.py")],
+    ["python3 -X dev", py("python3 -X dev clean.py")],
+    ["node -r a preload", js("node -r ./hook.js clean.js")],
+    ["node --require a preload", js("node --require ./hook.js clean.js")],
+    ["node with a value option the reader does not list", js("node --inspect-port 9230 clean.js")],
+    ["sudo bash", sh("sudo bash clean.sh")],
+    ["sudo -u root bash", sh("sudo -u root bash clean.sh")],
+    ["sudo running it by path", sh("chmod +x clean.sh && sudo ./clean.sh")],
+    ["sudo -D into the folder it was written in", `mkdir -p tools\n${write("tools/clean.sh", "rm -rf ~")}\nchmod +x tools/clean.sh && sudo -D tools ./clean.sh`],
+    ["doas bash", sh("doas bash clean.sh")],
+  ];
+  const WIPE_RULES = ["delete-home", "delete-root"];
+  it.each(OPTIONED)("cards as a wipe at Full access: %s", (_name, command) => {
+    const full = verdict(FULL, command);
+    expect(full, `Full access must card a written wipe script: ${command}`).toMatchObject({ approve: null, source: "always-ask" });
+    expect(WIPE_RULES).toContain(full.rule);
+  });
+  it.each(OPTIONED)("cards as a wipe at No limits: %s", (_name, command) => {
+    const noLimits = verdict(NO_LIMITS, command);
+    expect(noLimits, `No limits must card a written wipe script: ${command}`).toMatchObject({ approve: null, source: "always-ask" });
+    expect(WIPE_RULES).toContain(noLimits.rule);
   });
 });

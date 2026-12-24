@@ -41,6 +41,11 @@ export interface AskTargetsDeps {
 
 export interface AskRouteAnswer { status: number; body: unknown }
 
+/** q1026-h122-transcript M4 (MAIN-RULING :28421): a share or ask line is written with the context of the paired device that sent it, never
+ * "". A request whose door forwarded no paired-profile proof (a demo pairing, companion/src/phone-door.ts phoneAskHeaders) has no device
+ * subject, so it is refused before anything is read or written; no owner fallback (a demo pairing reaches these routes too). */
+const UNPROVEN: AskRouteAnswer = { status: 403, body: { error: "This phone cannot send to this computer's chats.", code: "unproven" } };
+
 /**
  * GET /api/phones/self/targets: the bots and recent chats a phone's share or ask may land in. Every entry passes phoneTarget, the
  * one decision; a bot the owner hides is never listed. No message text, previews or counts. Pure and synchronous.
@@ -74,6 +79,8 @@ export function phoneAskTargets(caller: { deviceId: string; generation: number }
 export type ShareStage = "received" | "created" | "planned" | "item" | "saved";
 
 export interface AskShareDeps {
+  /** q1026-h122-transcript: the sender context the phone line is written with (index.ts transcriptSender of the request). */
+  senderSubject?: string;
   offered(): boolean;
   revocations: Pick<AskRevocations, "refuses">;
   /** The bot for phoneTarget: null when there is none; `hidden` when the owner hides it. */
@@ -179,6 +186,7 @@ export async function phoneAskShare(
   if (!caller) return { status: 403, body: { error: "This route is for the phone's own runner." } };
   const { deviceId, generation } = caller;
   if (deps.revocations.refuses(deviceId, generation)) return refuse("revoked");
+  if (deps.senderSubject === "") return UNPROVEN;
   const checkpoint = async (stage: ShareStage, n?: number) => { await deps.checkpoint?.(stage, n); };
   const targetFor = (botId: string, threadId: string | "new") => () => phoneTarget(
     { deviceId, generation, botId, threadId },
@@ -291,7 +299,7 @@ export async function phoneAskShare(
     let outcome: ReturnType<typeof commitPhoneLine>;
     try {
       outcome = commitPhoneLine(
-        { receipt, botId: m.botId, threadId, text: message, via: "share", files: images.length ? images : null },
+        { receipt, botId: m.botId, threadId, text: message, via: "share", files: images.length ? images : null, senderSubject: deps.senderSubject },
         { target: targetFor(m.botId, threadId), sendStore: deps.sendStore, receipts: deps.receipts, deleteFiles: () => discard(), now: deps.now },
       );
     } catch (e) {
@@ -315,6 +323,8 @@ export async function phoneAskShare(
 // ── S38: POST /api/phones/self/ask ────────────────────────────────────────────────────────────────────────────────
 
 export interface AskAskDeps {
+  /** q1026-h122-transcript: the sender context the phone line is written with (index.ts transcriptSender of the request). */
+  senderSubject?: string;
   offered(): boolean;
   revocations: Pick<AskRevocations, "refuses">;
   /** The bot for phoneTarget, with what the "done" push needs: its name, its main thread and its own notifications switch. */
@@ -352,6 +362,7 @@ export async function phoneAskAsk(caller: { deviceId: string; generation: number
   if (!caller) return { status: 403, body: { error: "This route is for the phone's own runner." } };
   const { deviceId, generation } = caller;
   if (deps.revocations.refuses(deviceId, generation)) return refuseAsk("revoked");
+  if (deps.senderSubject === "") return UNPROVEN;
   let raw: unknown;
   try { raw = await deps.readBody(); } catch { return refuseAsk("invalid"); }
   const parsed = askSchema.safeParse(raw);
@@ -398,7 +409,7 @@ export async function phoneAskAsk(caller: { deviceId: string; generation: number
   let outcome: ReturnType<typeof commitPhoneLine>;
   try {
     outcome = commitPhoneLine(
-      { receipt, botId, threadId, text, via: "ask-intent", files: null },
+      { receipt, botId, threadId, text, via: "ask-intent", files: null, senderSubject: deps.senderSubject },
       { target: targetFor(threadId), sendStore: deps.sendStore, receipts: deps.receipts, deleteFiles: () => {}, now: deps.now },
     );
   } catch (e) {

@@ -1,0 +1,175 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "claude-copyrev",
+    "account": "claude sonnet 5.5, copy-review seat for MurageMain"
+  },
+  "author": "main-builder",
+  "date": "2026-12-24",
+  "base": "9ac688dbd4672cc6b9c0f135ba57f6f52998ee30",
+  "scope": "Pill chat, hidden while in Murage, short dictate and call",
+  "strings": {
+    "en:pill.chat": {
+      "text": "Chat with your Chief",
+      "en": "Chat with your Chief",
+      "verdict": "pass"
+    },
+    "en:notifyMe.hiddenInApp": {
+      "text": "The pill, bubble and edge dock hide while you're using Murage.",
+      "en": "The pill, bubble and edge dock hide while you're using Murage.",
+      "verdict": "pass"
+    },
+    "en:float.dictateShort": {
+      "text": "Dictate",
+      "en": "Dictate",
+      "verdict": "pass"
+    },
+    "en:float.callShort": {
+      "text": "Call",
+      "en": "Call",
+      "verdict": "pass"
+    },
+    "de:pill.chat": {
+      "text": "Mit deinem Chief chatten",
+      "en": "Chat with your Chief",
+      "verdict": "pass"
+    },
+    "de:notifyMe.hiddenInApp": {
+      "text": "Pille, Bubble und Rand-Dock sind ausgeblendet, solange du Murage benutzt.",
+      "en": "The pill, bubble and edge dock hide while you're using Murage.",
+      "verdict": "pass"
+    },
+    "de:float.dictateShort": {
+      "text": "Diktieren",
+      "en": "Dictate",
+      "verdict": "pass"
+    },
+    "de:float.callShort": {
+      "text": "Anrufen",
+      "en": "Call",
+      "verdict": "pass"
+    },
+    "es:pill.chat": {
+      "text": "Chatear con tu Chief",
+      "en": "Chat with your Chief",
+      "verdict": "pass"
+    },
+    "es:notifyMe.hiddenInApp": {
+      "text": "La píldora, la burbuja y el dock del borde se ocultan mientras usas Murage.",
+      "en": "The pill, bubble and edge dock hide while you're using Murage.",
+      "verdict": "pass"
+    },
+    "es:float.dictateShort": {
+      "text": "Dictar",
+      "en": "Dictate",
+      "verdict": "pass"
+    },
+    "es:float.callShort": {
+      "text": "Llamar",
+      "en": "Call",
+      "verdict": "pass"
+    },
+    "fr:pill.chat": {
+      "text": "Discuter avec ton Chief",
+      "en": "Chat with your Chief",
+      "verdict": "pass"
+    },
+    "fr:notifyMe.hiddenInApp": {
+      "text": "La pastille, la bulle et le dock sur le bord se masquent pendant que tu utilises Murage.",
+      "en": "The pill, bubble and edge dock hide while you're using Murage.",
+      "verdict": "pass"
+    },
+    "fr:float.dictateShort": {
+      "text": "Dicter",
+      "en": "Dictate",
+      "verdict": "pass"
+    },
+    "fr:float.callShort": {
+      "text": "Appeler",
+      "en": "Call",
+      "verdict": "pass"
+    },
+    "hi:notifyMe.hiddenInApp": {
+      "text": "जब आप Murage इस्तेमाल कर रहे होते हैं, तो पिल, बबल और किनारे का डॉक छिप जाते हैं।",
+      "en": "The pill, bubble and edge dock hide while you're using Murage.",
+      "verdict": "pass"
+    },
+    "hi:float.dictateShort": {
+      "text": "बोलकर लिखें",
+      "en": "Dictate",
+      "verdict": "pass"
+    },
+    "hi:float.callShort": {
+      "text": "कॉल करें",
+      "en": "Call",
+      "verdict": "pass"
+    },
+    "hi:pill.chat": {
+      "text": "अपने Chief से चैट करें",
+      "en": "Chat with your Chief",
+      "verdict": "pass"
+    },
+    "ja:pill.chat": {
+      "text": "あなたの Chief とチャット",
+      "en": "Chat with your Chief",
+      "verdict": "pass"
+    },
+    "ja:notifyMe.hiddenInApp": {
+      "text": "Murage を使っている間、ピル、バブル、画面端のドックは隠れます。",
+      "en": "The pill, bubble and edge dock hide while you're using Murage.",
+      "verdict": "pass"
+    },
+    "ja:float.dictateShort": {
+      "text": "音声入力",
+      "en": "Dictate",
+      "verdict": "pass"
+    },
+    "ja:float.callShort": {
+      "text": "発信",
+      "en": "Call",
+      "verdict": "pass"
+    },
+    "pt-br:pill.chat": {
+      "text": "Conversar com seu Chief",
+      "en": "Chat with your Chief",
+      "verdict": "pass"
+    },
+    "pt-br:notifyMe.hiddenInApp": {
+      "text": "A pílula, a bolha e o dock na borda ficam ocultos enquanto você usa o Murage.",
+      "en": "The pill, bubble and edge dock hide while you're using Murage.",
+      "verdict": "pass"
+    },
+    "pt-br:float.dictateShort": {
+      "text": "Ditar",
+      "en": "Dictate",
+      "verdict": "pass"
+    },
+    "pt-br:float.callShort": {
+      "text": "Ligar",
+      "en": "Call",
+      "verdict": "pass"
+    },
+    "zh:pill.chat": {
+      "text": "与你的 Chief 聊天",
+      "en": "Chat with your Chief",
+      "verdict": "pass"
+    },
+    "zh:notifyMe.hiddenInApp": {
+      "text": "使用 Murage 时，胶囊、气泡和边缘停靠栏会隐藏。",
+      "en": "The pill, bubble and edge dock hide while you're using Murage.",
+      "verdict": "pass"
+    },
+    "zh:float.dictateShort": {
+      "text": "口述",
+      "en": "Dictate",
+      "verdict": "pass"
+    },
+    "zh:float.callShort": {
+      "text": "呼叫",
+      "en": "Call",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

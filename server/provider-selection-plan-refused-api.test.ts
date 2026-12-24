@@ -4,7 +4,7 @@
 // A bot picked a model the ChatGPT plan refused: through the real server (launchVerificationServer, the production index.ts) a turn
 // request answers 409 with the plain plan line (code "model") from selectedProviderRoute, even though the catalog is silent.
 // The plan sign-in arrives the way the desktop sends it (a murage:model-signin message on the server's parent port); the saved
-// refusal is the file the server itself writes (chatgpt-refused-models.json). A sign-in of a new revision lifts the refusal.
+// refusal is the file the server itself writes (chatgpt-refused-models.json), with the time of the refusal: it holds for 12 hours (SR06). A sign-in of a new revision lifts the refusal.
 // Synthetic fixture text only; loopback server, no network or credentials.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -39,7 +39,7 @@ posixOnly("a ChatGPT plan-refused model through the real server", () => {
       // The desktop parent port: messages from the test's IPC channel reach the server's own desktop-message handler.
       const { writeFileSync } = await import("node:fs");
       const { join } = await import("node:path");
-      writeFileSync(join(process.env.MURAGE_DATA_DIR, "chatgpt-refused-models.json"), JSON.stringify({ revision: "r1", models: [${JSON.stringify(MODEL)}] }), { mode: 0o600 });
+      writeFileSync(join(process.env.MURAGE_DATA_DIR, "chatgpt-refused-models.json"), JSON.stringify({ revision: "r1", models: [${JSON.stringify(MODEL)}], at: [Date.now()] }), { mode: 0o600 });
       // The ChatGPT plan model list the connection reads on a refresh (loopback stub: no network): one chat model the plan lists.
       // The server reads config.json after this runs: a second engine that takes ChatGPT plan connections (the fixture engine is Claude Code, which does not).
       const configPath = join(process.env.MURAGE_DATA_DIR, "config.json");

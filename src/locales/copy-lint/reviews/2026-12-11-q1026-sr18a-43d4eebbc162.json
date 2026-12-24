@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "muragemain-copyrev",
+    "account": "claude opus 5.5, MurageMain copy review"
+  },
+  "author": "q1026-copypass",
+  "date": "2026-12-11",
+  "base": "cbd1cb7e6c1988d9d883f8672588c31785f59c6d",
+  "scope": "SR18a approved recovery sentence in all eight locales, board 25686 and 25875",
+  "strings": {
+    "en:computer.localControl.attachDriverStuck": {
+      "text": "A computer action didn't finish, and Murage can't restart CuaDriver itself. Quit CuaDriver, then restart Murage.",
+      "en": "A computer action didn't finish, and Murage can't restart CuaDriver itself. Quit CuaDriver, then restart Murage.",
+      "verdict": "pass",
+      "note": "Matches the approved SR18a wording handoff for this locale. Independently checked for meaning and register."
+    },
+    "de:computer.localControl.attachDriverStuck": {
+      "text": "Eine Computeraktion wurde nicht abgeschlossen und Murage kann CuaDriver nicht selbst neu starten. Beende CuaDriver und starte Murage dann neu.",
+      "en": "A computer action didn't finish, and Murage can't restart CuaDriver itself. Quit CuaDriver, then restart Murage.",
+      "verdict": "pass",
+      "note": "Matches the approved SR18a wording handoff for this locale. Independently checked for meaning and register."
+    },
+    "es:computer.localControl.attachDriverStuck": {
+      "text": "Una acción en el equipo no terminó y Murage no puede reiniciar CuaDriver por sí solo. Cierra CuaDriver y luego reinicia Murage.",
+      "en": "A computer action didn't finish, and Murage can't restart CuaDriver itself. Quit CuaDriver, then restart Murage.",
+      "verdict": "pass",
+      "note": "Matches the approved SR18a wording handoff for this locale. Independently checked for meaning and register."
+    },
+    "fr:computer.localControl.attachDriverStuck": {
+      "text": "Une action sur l’ordinateur ne s’est pas terminée et Murage ne peut pas redémarrer CuaDriver lui-même. Quitte CuaDriver, puis redémarre Murage.",
+      "en": "A computer action didn't finish, and Murage can't restart CuaDriver itself. Quit CuaDriver, then restart Murage.",
+      "verdict": "pass",
+      "note": "Matches the approved SR18a wording handoff for this locale. Independently checked for meaning and register."
+    },
+    "hi:computer.localControl.attachDriverStuck": {
+      "text": "कंप्यूटर पर एक कार्रवाई पूरी नहीं हुई और Murage खुद CuaDriver को फिर शुरू नहीं कर सकता। CuaDriver बंद करें, फिर Murage फिर शुरू करें।",
+      "en": "A computer action didn't finish, and Murage can't restart CuaDriver itself. Quit CuaDriver, then restart Murage.",
+      "verdict": "pass",
+      "note": "Matches the approved SR18a wording handoff for this locale. Independently checked for meaning and register."
+    },
+    "ja:computer.localControl.attachDriverStuck": {
+      "text": "コンピューターの操作が完了せず、MurageからCuaDriverを再起動できません。CuaDriverを終了してからMurageを再起動してください。",
+      "en": "A computer action didn't finish, and Murage can't restart CuaDriver itself. Quit CuaDriver, then restart Murage.",
+      "verdict": "pass",
+      "note": "Matches the approved SR18a wording handoff for this locale. Independently checked for meaning and register."
+    },
+    "pt-br:computer.localControl.attachDriverStuck": {
+      "text": "Uma ação no computador não terminou, e o Murage não consegue reiniciar o CuaDriver por conta própria. Feche o CuaDriver e depois reinicie o Murage.",
+      "en": "A computer action didn't finish, and Murage can't restart CuaDriver itself. Quit CuaDriver, then restart Murage.",
+      "verdict": "pass",
+      "note": "Matches the approved SR18a wording handoff for this locale. Independently checked for meaning and register."
+    },
+    "zh:computer.localControl.attachDriverStuck": {
+      "text": "一个电脑操作未能完成，Murage 无法自行重启 CuaDriver。请退出 CuaDriver，然后重启 Murage。",
+      "en": "A computer action didn't finish, and Murage can't restart CuaDriver itself. Quit CuaDriver, then restart Murage.",
+      "verdict": "pass",
+      "note": "Matches the approved SR18a wording handoff for this locale. Independently checked for meaning and register."
+    }
+  },
+  "files": {}
+}

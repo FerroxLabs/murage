@@ -134,7 +134,10 @@ it("(b) the owner edits a memory the session was shown: reset", async () => {
   const { w, second } = await twoTurns();
   const record = second.recordVersions.find(r => !r.id.startsWith("checkpoint:"))!;
   correctMemory(ownerMemoryTicket(), record.id, record.version, "Item 2 was closed, not opened.");
-  expect(w.revoked("S1")).toEqual({ result: true, why: expect.stringMatching(WHY_RESET) });
+  // 1.0.26 (DESIGN-REVOKE-SIMPLE-1026 D-1, MAIN-RULING :18060 (3)): the session still resets; no inline walk marks it any more, so the
+  // reason is the change log's (session-proof.ts: the shown record or its receipt changed; which row it meets first varies), not a
+  // writetime mark
+  expect(w.revoked("S1")).toEqual({ result: true, why: expect.stringMatching(/^changed:(receipt|record)$/) });
 });
 
 it("(c) the owner forgets a memory the session was shown, or a source it rests on: reset", async () => {

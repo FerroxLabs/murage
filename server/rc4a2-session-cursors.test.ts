@@ -10,7 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 import { beforeEach, expect, it } from "vitest";
 import { DATA_DIR } from "./config.ts";
-import { closeDatabase, database } from "./database.ts";
+import { closeDatabase } from "./database.ts";
 import { setMemoryMode } from "./memory/repository.ts";
 import { downgradeInstallationMemorySchema } from "./installation-memory-downgrade.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
@@ -35,11 +35,15 @@ function v101Resumes(dir: string, thread: string, instance: string, session: str
 async function fixture(reclaimMarker: 0 | 1) {
   const dir = DATA_DIR;
   setMemoryMode("capture"); // the real current-version file: every application and memory table
-  database().prepare("INSERT OR REPLACE INTO memory_lineage_lsn_meta(key,value) VALUES('root_sets_dropped',?)").run(reclaimMarker);
   // The server's own connection and its checkpointer thread both leave before the step back runs, as in the app (the server
   // process has exited before the recovery worker starts). closeDatabase() only asks the checkpointer to leave; its last
   // close copies the log back and removes it under the file's write lock, so the test waits for the thread's real exit.
   await settleTestHandles(dir);
+  // Use the v10 file the reclaim rule was written for. A current file has replay proof tables whose removal clears every cursor independently (6857961202).
+  await downgradeInstallationMemorySchema(dir, 10);
+  const db = new DatabaseSync(join(dir, "messages.db"));
+  try { db.prepare("INSERT OR REPLACE INTO memory_lineage_lsn_meta(key,value) VALUES('root_sets_dropped',?)").run(reclaimMarker); }
+  finally { db.close(); }
   writeFileSync(join(dir, "bots.json"), JSON.stringify([{ id: "b1", threadId: "th", resumeCursors: { drv: "sess-1" }, tasks: [{ threadId: "th", resumeCursors: { drv: "sess-1" } }, { threadId: "th2", resumeCursors: {} }] }]));
   return dir;
 }

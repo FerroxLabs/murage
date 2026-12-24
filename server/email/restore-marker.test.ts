@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
+import { spawn } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { assertNoRestoreMarkerPending, consumeRestoreMarker } from "./restore-marker.ts";
 import * as restore from "./restore.ts";
@@ -184,4 +185,67 @@ it("read-only startup refuses a restore marker committed only in the WAL and cha
     expect(()=>assertNoRestoreMarkerPending(dir)).toThrow("A restore is waiting to finish.");
     expect([readFileSync(dbPath()),readFileSync(`${dbPath()}-wal`)]).toEqual(before);
   } finally {db.close();}
+});
+
+// 1.0.25 BOOT CRASH (MAIN-RULING :14836): another process holding messages.db's write lock at start (the old process still closing after an
+// update relaunch, a backup child) must never end the boot at the marker step. Both sides are real plain-node processes, as in production: the
+// holder takes BEGIN IMMEDIATE; the booting side imports this module like the server does and runs the boot call when told to.
+describe("consumeRestoreMarker under another process's write lock", () => {
+  const HOLDER = `const { DatabaseSync } = require("node:sqlite"); const [file, ms, drop] = process.argv.slice(1); const db = new DatabaseSync(file);
+db.exec("BEGIN IMMEDIATE"); if (drop === "1") db.exec("DROP TABLE restore_pending"); process.stdout.write("LOCKED\\n");
+setTimeout(() => { db.exec("COMMIT"); db.close(); }, Number(ms));`;
+  // the boot's view: the step's value, or the error that bootStep would rethrow (the crash), plus how long the call took
+  const BOOT = `import(process.argv[1]).then(m => { process.stdout.write("READY\\n"); process.stdin.once("data", () => { const t0 = Date.now(); let got;
+try { got = m.consumeRestoreMarker(process.argv[2]); } catch (error) { got = String(error && error.message || error); } process.stdout.write(JSON.stringify({ got, ms: Date.now() - t0 }) + "\\n"); process.exit(0); }); });`;
+  const child = (args: string[], stdin: "ignore" | "pipe") => {
+    const proc = spawn(process.execPath, args, { stdio: [stdin, "pipe", "inherit"] });
+    let out = ""; proc.stdout!.on("data", chunk => { out += chunk; });
+    const exited = new Promise<number | null>(resolve => proc.once("exit", code => resolve(code)));
+    const line = (word: string) => new Promise<void>((resolve, reject) => {
+      const look = () => { if (out.includes(word)) resolve(); else setTimeout(look, 5); }; look();
+      void exited.then(code => { if (!out.includes(word)) reject(new Error(`child exited ${code} before ${word}`)); });
+    });
+    return { proc, exited, line, out: () => out };
+  };
+  const bootUnderLock = async (holdMs: number, dropMarker = false): Promise<{ got: boolean | string; ms: number }> => {
+    const boot = child(["--experimental-strip-types", "--no-warnings", "-e", BOOT, new URL("./restore-marker.ts", import.meta.url).href, dir], "pipe");
+    await boot.line("READY");
+    const holder = child(["-e", HOLDER, dbPath(), String(holdMs), dropMarker ? "1" : "0"], "ignore");
+    await holder.line("LOCKED");
+    boot.proc.stdin!.end("go\n");
+    expect(await boot.exited).toBe(0);
+    expect(await holder.exited).toBe(0);
+    return JSON.parse(boot.out().split("\n").find(l => l.startsWith("{"))!);
+  };
+  const wal = () => { const db = open(); db.exec("PRAGMA journal_mode=WAL"); db.close(); };
+
+  it("BOOTLOCK-1: no marker (the normal boot) while another process holds the write lock for 8 s: the step returns false at once, no crash", async () => {
+    seed({ marker: false }); wal();
+    const { got, ms } = await bootUnderLock(8000);
+    expect(got, "unmarked boot under a held lock").toBe(false);
+    expect(ms, "the unmarked boot takes no write lock, so it never waits on the holder").toBeLessThan(500);
+    expect(states()).toEqual([{ bot_id: "b1", state: "removing" }, { bot_id: "b2", state: "active" }]);
+  }, 30_000);
+  it("BOOTLOCK-2: a marker while another process holds the lock for 300 ms: the step waits it out and consumes the marker", async () => {
+    seed(); wal();
+    const { got } = await bootUnderLock(300);
+    expect(got, "marked boot under a short held lock").toBe(true);
+    expect(hasMarker(), "marker consumed and committed").toBe(false);
+    expect(states()).toEqual([{ bot_id: "b1", state: "removal_parked" }, { bot_id: "b2", state: "restored_unverified" }]);
+  }, 30_000);
+  // MAIN :14839 (MurageCloud contract): a REAL marker under a 4/8/30 s lock is consumed exactly once after the lock clears: no crash, no skip, no double
+  const epoch = () => { const db = open(); try { return (db.prepare("SELECT epoch FROM app_write_revision WHERE id=1").get() as { epoch: string } | undefined)?.epoch ?? null; } finally { db.close(); } };
+  it.each([4000, 8000, 30_000])("BOOTLOCK-4: a marker while another process holds the lock for %i ms: consumed once after the lock clears; a second boot changes nothing", async holdMs => {
+    seed(); wal();
+    const { got, ms } = await bootUnderLock(holdMs);
+    expect({ got, waitedOut: ms >= holdMs - 500, marker: hasMarker() }, "marked boot under a long held lock").toEqual({ got: true, waitedOut: true, marker: false });
+    const once = epoch();
+    expect(states()).toEqual([{ bot_id: "b1", state: "removal_parked" }, { bot_id: "b2", state: "restored_unverified" }]);
+    expect({ again: consumeRestoreMarker(dir), epoch: epoch() }, "a second boot finds nothing to consume").toEqual({ again: false, epoch: once });
+  }, 90_000);
+  it("BOOTLOCK-3: the holder removes the marker before it lets go: re-checked under the lock, nothing is prepared", async () => {
+    seed(); wal();
+    const { got } = await bootUnderLock(300, true);
+    expect({ got, states: states() }, "marker removed while waiting for the lock").toEqual({ got: false, states: [{ bot_id: "b1", state: "removing" }, { bot_id: "b2", state: "active" }] });
+  }, 30_000);
 });

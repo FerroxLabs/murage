@@ -42,6 +42,15 @@ const unreachable = () => expect(document.querySelector('[role="alert"]')?.textC
 const networkChange = async () => { act(() => window.dispatchEvent(new Event("online"))); await settle(); };
 
 describe("Cloud reconnect grace in the mounted banner", () => {
+  it("a full-disk (read-only) home's refused sign-in shows the home's own words alone, not 'isn't reachable' (MAIN-RULING 2026-12-06T21:44:54Z)", async () => {
+    // main's answer for a paired computer whose home refused the sign-in read-only (electron/cloud-home-client.readonly.test.mjs status row).
+    const words = "Your disk is almost full. Chats are read-only. Free some space, then press Fix it on your Murage Cloud page.";
+    answer = { ok: false, code: "home-read-only", message: words };
+    await start();
+    expect(document.querySelector('[role="status"]')?.textContent).toBe(words);
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+  });
+
   it("a refused connection at desktop startup reconnects until exactly 150 seconds, then stays unreachable", async () => {
     await start();
     reconnecting();
