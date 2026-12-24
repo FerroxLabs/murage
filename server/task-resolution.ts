@@ -13,7 +13,7 @@ import { isTerminalRoomRequestState } from "./room-requests.ts";
 export const SHARED_RESULT_DELIVERED = "delivered";
 
 export interface RunningDelegation { sourceThreadId?: string; requestId?: string; toBotId: string; taskId?: string; startedAtMs?: number; notOwnerAudience?: boolean }
-export interface PendingDelegation { sourceThreadId: string; toBotId: string; attempts: number }
+export interface PendingDelegation { sourceThreadId: string; toBotId: string; attempts: number; fromBotId?: string; awaitingSource?: true }
 export type ResolvedTask =
   | { kind: "receipt"; receipt: DelegationReceipt }
   | { kind: "queued"; pending: PendingDelegation }
@@ -41,7 +41,8 @@ export function resolveTask(taskId: string, caller: TaskCaller | undefined, deps
   const receipt = deps.receipt(taskId);
   if (receipt) return mine(receipt.sourceThreadId) ? { kind: "receipt", receipt } : { kind: "foreign" };
   const pending = deps.pending(taskId);
-  if (pending) return mine(pending.sourceThreadId) ? { kind: "queued", pending } : { kind: "foreign" };
+  if (pending) return mine(pending.sourceThreadId) && (!caller || !pending.fromBotId || pending.fromBotId === caller.botId)
+    ? { kind: "queued", pending } : { kind: "foreign" };
   for (const [threadId, watch] of deps.watches()) {
     if (watch.taskId === taskId) return mine(watch.sourceThreadId) ? { kind: "running", threadId, watch } : { kind: "foreign" };
   }

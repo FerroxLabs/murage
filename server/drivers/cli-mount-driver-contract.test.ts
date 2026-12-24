@@ -1,5 +1,6 @@
+import { relayHoldReleased, resetToldDownServersForTests } from "./cli-mount-relay.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -7,11 +8,13 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ClaudeDriver, resetClaudeMcpReadinessForTests } from "./claude.ts";
 import { CodexDriver } from "./codex.ts";
+import { AntigravityDriver } from "./antigravity.ts";
 import type { ProviderInstance, SendTurnInput } from "../contracts.ts";
 import { bindFixtureAdapter, fixtureBoundTurn, fixtureMountTurn } from "../testing/mcp-admission-fixture.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
 import { SPAWNED_PROXIES } from "../proxy-paths.ts";
+import { EngineInputRevoked } from "./engine-input.ts";
 import { createLedgerLease, LEDGER_REFUSAL_LINE } from "../ledger-refusal.ts";
 import { consumingFixture } from "../testing/consuming-fixture.ts";
 import * as procs from "../procs.ts";
@@ -53,6 +56,29 @@ vi.mock("../procs.ts", async original => {
 });
 
 const source = (file: string) => readFileSync(new URL(file, import.meta.url), "utf8");
+/** q1026-mountdown: an owner's MCP server behind the wipe proxy. It marks `received` when the engine sends initialize; "silent" never
+ * answers, "answering" answers at once (one tool), "late" holds every answer until `release` exists, "crash" exits (code 7) instead. */
+const ownerNotes = (received: string, mode: "silent" | "answering" | "late" | "crash", release = "") => ({ notes: { command: process.execPath,
+  args: [SPAWNED_PROXIES.wipeMcp, "notes", JSON.stringify({ command: process.execPath, args: ["-e", `
+    const fs = require("node:fs");
+    const held = [];
+    const answer = line => {
+      const { id, method } = JSON.parse(line);
+      if (id === undefined) return;
+      const result = method === "tools/list" ? { tools: [{ name: "lookup", inputSchema: { type: "object", properties: {} } }] }
+        : method === "tools/call" ? { content: [{ type: "text", text: "noted" }] }
+        : { protocolVersion: "2024-11-05", capabilities: {}, serverInfo: { name: "notes", version: "1" } };
+      console.log(JSON.stringify({ jsonrpc: "2.0", id, result }));
+    };
+    require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+      if (JSON.parse(line).method === "initialize") fs.writeFileSync(process.argv[1], "1");
+      if (process.argv[2] === "crash") process.exit(7);
+      if (process.argv[2] === "silent") return;
+      if (process.argv[2] === "late" && !fs.existsSync(process.argv[3])) held.push(line); else answer(line);
+    });
+    setInterval(() => { if (process.argv[3] && fs.existsSync(process.argv[3])) held.splice(0).forEach(answer); }, 25);`, received, mode, release] })], env: {} } });
+const noticesOf = (recorder: EventRecorder, turnId: string) =>
+  recorder.events.filter(event => event.type === "item.started" && event.itemType === "tool" && event.toolKind === "notice" && event.turnId === turnId);
 describe.each(["claude", "codex"])("S1 %s launch contract", engine => {
   let scratch: string;
   let instance: ProviderInstance;
@@ -87,7 +113,7 @@ describe.each(["claude", "codex"])("S1 %s launch contract", engine => {
     observed.spawns.length = 0;
   });
   afterEach(async () => {
-    recorder?.stop(); await instance?.dispose();
+    resetToldDownServersForTests(); recorder?.stop(); await instance?.dispose();
     vi.unstubAllEnvs(); vi.restoreAllMocks();
     await removeTempDir(scratch);
   });
@@ -117,17 +143,12 @@ describe.each(["claude", "codex"])("S1 %s launch contract", engine => {
     expect(observed.spawns).toHaveLength(2);
     for (const path of observed.paths) expect(existsSync(path)).toBe(false);
   });
+  // q1024-relayquar (MAIN: a held mount never blocks a turn): the relay has no refusing guard left to spy on; a draft and a mounted
+  // send both run.
   it("T-S1-UNMOUNTED: relay quarantine does not change a mount-free draft", async () => {
-    expect(relayApi?.assertRelayAvailable, "relay quarantine contract must exist").toBeTypeOf("function");
-    const guard = vi.spyOn(relayApi!, "assertRelayAvailable").mockImplementation(() => {
-      throw new Error("MOUNT_RELAY_STOP_UNCONFIRMED");
-    });
-    try {
-      await run({ draftOnly: true, integrations: {} });
-      expect(guard).not.toHaveBeenCalled();
-      await expect(instance.adapter.sendTurn(input())).rejects.toThrow("MOUNT_RELAY_STOP_UNCONFIRMED");
-      expect(guard).toHaveBeenCalledOnce();
-    } finally { guard.mockRestore(); }
+    expect(relayApi?.relayHeld, "relay quarantine contract must exist").toBeTypeOf("function");
+    await run({ draftOnly: true, integrations: {} });
+    await expect(instance.adapter.sendTurn(input())).resolves.toMatchObject({ turnId: expect.any(String) });
   });
   it("R1 Stop retires mounted ingress without a memory refusal", async () => {
     const refused = vi.fn();
@@ -235,12 +256,90 @@ describe.each(["claude", "codex"])("S1 %s launch contract", engine => {
       await expect.poll(() => existsSync(listing) && readFileSync(listing, "utf8").includes('"name":"notes"'), { timeout: 5_000 }).toBe(true);
       writeFileSync(exitGate, "1");
     }
-    await expect.poll(() => warning.mock.calls.some(([line]) => String(line).includes('mount="notes" cause=server')),
+    // MAIN-RULING :32094 (q1026-mountdown): KILLLIST-1025 L2 removed the start deadline, so a silent server is named when the reply
+    // ends (cause=server reason=silent): its reply is released once the server got initialize, and the same warning is awaited after.
+    const serverWarned = () => expect.poll(() => warning.mock.calls.some(([line]) => String(line).includes('mount="notes" cause=server')),
       { timeout: mode === "silent" ? 13_000 : 5_000 }).toBe(true);
+    if (mode === "initialized") await serverWarned();
     writeFileSync(replyGate, "1");
     expect(await recorder.until(event => event.type === "turn.completed" && event.turnId === sent.turnId)).toMatchObject({ ok: true });
+    if (mode === "silent") await serverWarned();
     expect(recorder.events.filter(event => event.type === "item.started" && event.itemType === "tool" && event.toolKind === "notice"))
       .toEqual([expect.objectContaining({ title: "Murage couldn't use the notes for this reply." })]);
+  }, 40_000);
+  // q1026-mountdown: the engine's own bound (MCP_TIMEOUT) is far longer than a short reply. A server of the owner that never answers
+  // must not hold the reply and must be named to the owner when the reply ends first; one that answered is not named.
+  it.each(engine === "claude" ? ["silent", "answering"] : [])("T-MOUNT-DOWNSTREAM-SHORT: %s owner server, reply ends first", async mode => {
+    const received = join(scratch, "received");
+    resetClaudeMcpReadinessForTests();
+    vi.stubEnv("FAKE_CLAUDE_MCP_STATUS", "");
+    vi.stubEnv("FAKE_CLAUDE_MODE", "slow");
+    vi.stubEnv("FAKE_CLAUDE_MCP_START_MS", "MCP_TIMEOUT");
+    const warning = vi.spyOn(console, "warn");
+    const server = { command: process.execPath, args: ["-e", `
+      const fs = require("node:fs");
+      require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+        const { id, method } = JSON.parse(line);
+        if (method === "initialize") fs.writeFileSync(process.argv[1], "1");
+        if (process.argv[2] === "silent" || id === undefined) return;
+        const result = method === "tools/list" ? { tools: [] } : { protocolVersion: "2024-11-05", capabilities: {}, serverInfo: { name: "notes", version: "1" } };
+        console.log(JSON.stringify({ jsonrpc: "2.0", id, result }));
+      });
+      setInterval(() => {}, 1000);`, received, mode] };
+    const started = Date.now();
+    const sent = await instance.adapter.sendTurn({ ...input(), integrations: { custom: {
+      notes: { command: process.execPath, args: [SPAWNED_PROXIES.wipeMcp, "notes", JSON.stringify(server)], env: {} },
+    } } });
+    expect(await recorder.until(event => event.type === "turn.completed" && event.turnId === sent.turnId, 20_000)).toMatchObject({ ok: true });
+    expect(existsSync(received)).toBe(true);
+    expect(Date.now() - started).toBeLessThan(20_000);
+    const notices = recorder.events.filter(event => event.type === "item.started" && event.itemType === "tool" && event.toolKind === "notice");
+    if (mode === "silent") {
+      expect(notices).toEqual([expect.objectContaining({ title: "Murage couldn't use the notes for this reply." })]);
+      expect(warning.mock.calls.some(([line]) => String(line).includes('mount="notes" cause=server'))).toBe(true);
+    } else expect(notices).toEqual([]);
+  }, 40_000);
+  // q1026-mountdown r3 (MAIN item 2): the same relay through the Codex driver. Codex's MCP client gives up on the server
+  // (FAKE_CUSTOM_TOOL_TIMEOUT_MS) and the reply ends: a silent server is named once, an answering one is not named.
+  it.each(engine === "codex" ? ["silent", "answering"] as const : [])("T-MOUNT-DOWNSTREAM-SHORT codex: %s owner server", async mode => {
+    const received = join(scratch, "received");
+    vi.stubEnv("FAKE_CUSTOM_TOOL_SERVER", "notes");
+    vi.stubEnv("FAKE_CUSTOM_TOOL_TIMEOUT_MS", "1500");
+    const warning = vi.spyOn(console, "warn");
+    const sent = await instance.adapter.sendTurn({ ...input(), integrations: { custom: ownerNotes(received, mode) } });
+    expect(await recorder.until(event => event.type === "turn.completed" && event.turnId === sent.turnId, 20_000)).toMatchObject({ ok: true });
+    expect(existsSync(received)).toBe(true);
+    if (mode === "silent") {
+      expect(noticesOf(recorder, sent.turnId)).toEqual([expect.objectContaining({ title: "Murage couldn't use the notes for this reply." })]);
+      expect(warning.mock.calls.some(([line]) => String(line).includes('mount="notes" cause=server'))).toBe(true);
+    } else expect(noticesOf(recorder, sent.turnId)).toEqual([]);
+  }, 40_000);
+  // q1026-mountdown r3 (MAIN item 3, Opus Medium): a slow server answers only after the reply ended. That reply went without it and
+  // says so; the next reply uses it (the engine lists its tools) and names nothing.
+  it.each(engine === "claude" ? ["late"] as const : [])("T-MOUNT-DOWNSTREAM-LATE: a %s owner server is used by the next reply", async mode => {
+    const received = join(scratch, "received");
+    const release = join(scratch, "answer-now");
+    const listing = join(scratch, "listed");
+    const replyGate = join(scratch, "allow-reply");
+    resetClaudeMcpReadinessForTests();
+    vi.stubEnv("FAKE_CLAUDE_MCP_STATUS", "");
+    vi.stubEnv("FAKE_CLAUDE_MODE", "slow");
+    vi.stubEnv("FAKE_CLAUDE_MCP_START_MS", "MCP_TIMEOUT");
+    vi.stubEnv("FAKE_CLAUDE_MCP_LIST_LOG", listing);
+    const listed = () => existsSync(listing) ? readFileSync(listing, "utf8").split('"name":"notes"').length - 1 : 0;
+    const integrations = { custom: ownerNotes(received, mode, release) };
+    const first = await instance.adapter.sendTurn({ ...input(), integrations });
+    expect(await recorder.until(event => event.type === "turn.completed" && event.turnId === first.turnId, 20_000)).toMatchObject({ ok: true });
+    expect(existsSync(received)).toBe(true);
+    expect(noticesOf(recorder, first.turnId)).toEqual([expect.objectContaining({ title: "Murage couldn't use the notes for this reply." })]);
+    writeFileSync(release, "1");
+    const before = listed();
+    vi.stubEnv("FAKE_CLAUDE_REPLY_GATE", replyGate);
+    const second = await instance.adapter.sendTurn({ ...input(), resumeCursor: "fake-session", integrations });
+    await expect.poll(listed, { timeout: 5_000 }).toBeGreaterThan(before);
+    writeFileSync(replyGate, "1");
+    expect(await recorder.until(event => event.type === "turn.completed" && event.turnId === second.turnId, 20_000)).toMatchObject({ ok: true });
+    expect(noticesOf(recorder, second.turnId)).toEqual([]);
   }, 40_000);
   it.each(engine === "claude" ? ["owner", "non-owner"] as const : [])("T-MOUNT-FIRST-FRAME-REFUSAL: %s", async audience => {
     resetClaudeMcpReadinessForTests();
@@ -275,8 +374,11 @@ describe.each(["claude", "codex"])("S1 %s launch contract", engine => {
       await expect.poll(() => existsSync(signal), { timeout: 5_000 }).toBe(true);
       f.flip();
       writeFileSync(allow, "1");
-      const sent = await sending;
-      lease.attach(sent.turnId);
+      // The refusal reaches the driver twice: the mounted server's dies with the ledger, and the send fence reads the ledger again before the
+      // write. Whichever is first ends the send. A handed-back turn is attached; a send the fence refused has no turn to hand back, and its
+      // lease closes as not launched (index.ts, the owner turn's catch). Either way: one refusal, one line, nothing written.
+      const sent = await sending.catch(error => { if (!(error instanceof EngineInputRevoked)) throw error; return null; });
+      if (sent) lease.attach(sent.turnId); else lease.admissionNotLaunched();
       await expect.poll(() => present.mock.calls).toEqual([[LEDGER_REFUSAL_LINE, undefined]]);
       expect(settle).toHaveBeenCalledExactlyOnceWith("memory-refused", { state: "withheld", reason: "deny-line" });
       expect(f.refusals).toBe(1);
@@ -300,6 +402,70 @@ describe.each(["claude", "codex"])("S1 %s launch contract", engine => {
       check(observed.threadStarts[0]!);
     }
   });
+});
+// q1026-mountdown r3 (MAIN item 2): the same relay through the Antigravity driver (Full access without a stop line mounts the owner's
+// servers). agy's MCP client gives up on the server (FAKE_AGY_MCP_TIMEOUT_MS) and the reply ends: a silent server is named once, an
+// answering one is not named.
+describe("T-MOUNT-DOWNSTREAM-SHORT antigravity", () => {
+  let scratch: string;
+  let instance: ProviderInstance;
+  let recorder: EventRecorder;
+  beforeEach(async () => {
+    scratch = mkdtempSync(join(tmpdir(), "murage-agy-down-"));
+    mkdirSync(join(scratch, "home"));
+    const cli = fileURLToPath(new URL("../testing/fake-agy-cli.ts", import.meta.url));
+    chmodSync(cli, 0o755);
+    vi.stubEnv("FAKE_AGY_TOOL_CALLS", JSON.stringify([{ name: "call_mcp_tool", args: { ServerName: "murage-custom-notes", ToolName: "lookup", Arguments: {} } }]));
+    vi.stubEnv("FAKE_AGY_DISPATCH", "1");
+    vi.stubEnv("FAKE_AGY_MCP_TIMEOUT_MS", "1500");
+    instance = await AntigravityDriver.create({ instanceId: "agy-down", displayName: "Antigravity", enabled: true,
+      environment: { HOME: join(scratch, "home") }, config: { cli, fullAuto: true } as never });
+    bindFixtureAdapter(instance.adapter); recorder = recordEvents(instance.adapter);
+  });
+  afterEach(async () => {
+    resetToldDownServersForTests(); recorder?.stop(); await instance?.dispose();
+    vi.unstubAllEnvs(); vi.restoreAllMocks();
+    await removeTempDir(scratch);
+  });
+  it.each(["silent", "answering"] as const)("%s owner server", async mode => {
+    const received = join(scratch, "received");
+    const warning = vi.spyOn(console, "warn");
+    const sent = await instance.adapter.sendTurn({ threadId: "agy-down", text: "fixture", cwd: scratch,
+      warmIdentity: { botId: "agy-down", audience: "owner" }, integrations: { custom: ownerNotes(received, mode) } });
+    expect(await recorder.until(event => event.type === "turn.completed" && event.turnId === sent.turnId, 20_000)).toMatchObject({ ok: true });
+    expect(existsSync(received)).toBe(true);
+    if (mode === "silent") {
+      expect(noticesOf(recorder, sent.turnId)).toEqual([expect.objectContaining({ title: "Murage couldn't use the notes for this reply." })]);
+      expect(warning.mock.calls.some(([line]) => String(line).includes('mount="murage-custom-notes" cause=server'))).toBe(true);
+    } else expect(noticesOf(recorder, sent.turnId)).toEqual([]);
+  }, 40_000);
+  // q1026-mountdown r4 (MAIN item 4): an owner's server that crashes is dropped for this reply and named by the owner's name,
+  // as on Claude and Codex; it never seals the relay (agy mounts it as murage-custom-notes).
+  it("crashed owner server is dropped for the reply", async () => {
+    const received = join(scratch, "received");
+    const warning = vi.spyOn(console, "warn");
+    const sent = await instance.adapter.sendTurn({ threadId: "agy-down", text: "fixture", cwd: scratch,
+      warmIdentity: { botId: "agy-down", audience: "owner" }, integrations: { custom: ownerNotes(received, "crash") } });
+    const done = await recorder.until(event => event.type === "turn.completed" && event.turnId === sent.turnId, 20_000);
+    expect(existsSync(received)).toBe(true);
+    expect(warning.mock.calls.filter(([line]) => String(line).includes("seals the relay"))).toEqual([]);
+    expect(done).toMatchObject({ ok: true });
+    expect(noticesOf(recorder, sent.turnId)).toEqual([expect.objectContaining({ title: "Murage couldn't use the notes for this reply." })]);
+    expect(warning.mock.calls.some(([line]) => String(line).includes('mount="murage-custom-notes" cause=server'))).toBe(true);
+  }, 40_000);
+  // 1.0.26: the owner's own server that never starts was named under every reply of every chat.
+  it("crashed owner server is named once per chat, and again after it worked", async () => {
+    const reply = async (threadId: string, mode: "crash" | "answering") => {
+      const input: SendTurnInput = { threadId, text: "fixture", cwd: scratch,
+        warmIdentity: { botId: "agy-down", audience: "owner" }, integrations: { custom: ownerNotes(join(scratch, "received"), mode) } };
+      await relayHoldReleased(input, 10_000); // a server still closing would be left out of this reply
+      const sent = await instance.adapter.sendTurn(input);
+      expect(await recorder.until(event => event.type === "turn.completed" && event.turnId === sent.turnId, 20_000)).toMatchObject({ ok: true });
+      return noticesOf(recorder, sent.turnId).length;
+    };
+    expect([await reply("agy-down", "crash"), await reply("agy-down", "crash"), await reply("agy-other", "crash"),
+      await reply("agy-down", "answering"), await reply("agy-down", "crash")]).toEqual([1, 0, 1, 0, 1]);
+  }, 60_000);
 });
 it("T-NO-PING-RELIANCE: the shared mounted transport contains no awaited ping barrier", () => {
   const path = new URL("./cli-mount-relay.ts", import.meta.url);

@@ -1,9 +1,10 @@
 #!/usr/bin/env node
+import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { existsSync, writeFileSync } from 'node:fs';
 const disabled = process.argv.includes('--disable-write');
-const child = spawn(process.execPath, [new URL('../../testing/fake-muse-cli.ts', import.meta.url).pathname, ...process.argv.slice(2)], { env: { ...process.env, FAKE_MUSE_TURN: disabled ? 'hang' : 'reply' }, stdio: ['pipe', 'pipe', 'inherit'] });
+const child = spawn(process.execPath, [fileURLToPath(new URL('../../testing/fake-muse-cli.ts', import.meta.url)), ...process.argv.slice(2)], { env: { ...process.env, FAKE_MUSE_TURN: disabled ? 'hang' : 'reply' }, stdio: ['pipe', 'pipe', 'inherit'] });
 child.stdout.pipe(process.stdout); child.on('exit', c => process.exit(c ?? 0));
 createInterface({ input: process.stdin }).on('line', line => {
  const m = JSON.parse(line);

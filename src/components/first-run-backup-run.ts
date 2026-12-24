@@ -1,11 +1,14 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// The first-run backup step itself, kept in the always-loaded code. The
-// closing card calls this hook, so the step starts the moment the card
-// mounts, from code that is already there: no chunk has to arrive first, and
-// a card that goes away early still leaves the step running. Only the row
-// that reports it (FirstRunBackupsRow) loads on first use.
+// The first-run backup step itself, kept in the always-loaded code. Only the
+// row that reports it (FirstRunBackupsRow) loads on first use.
+//
+// SET UP ON MOUNT, NO BACKUP ON MOUNT (MAIN 2026-12-07 11:15Z, q1025-
+// firstrunbackup). The closing card turns daily backups on, but takes no
+// backup itself: every in-app backup closes the window and reopens it, and a
+// new user saw the app vanish right after setup, with no press and no
+// warning. The first backup runs on its normal schedule, like every later one.
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { FIRST_RUN_BACKUP_COPY, ensureFirstRunBackup, type BackupScheduleBridge, type FirstRunBackupResult } from "./backups-section-ui";
@@ -50,7 +53,6 @@ export function useFirstRunBackupRun(): FirstRunBackupRun {
         const outcome = await ensureFirstRunBackup(host, {
           applyStatus: () => {},
           createdKey: (note) => { if (mounted.current) setKeyName(note.label); },
-          notice: () => {},
         }, { reason: (text) => { reason = text; } });
         if (!mounted.current) return;
         setWhy(outcome === "unverified" ? reason : "");

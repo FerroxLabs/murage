@@ -10,6 +10,8 @@ export const ADAPTERS=[
  'scripts/verification/mem-r04-mutants.mjs',
  'scripts/test-truth/decision-mutant.test-helper.mjs',
  'scripts/test-truth/verify-mutants.mjs',
+ 'scripts/verify-w1sec-mutants.mjs',
+ 'scripts/web-read-replay/mutants.mjs',
  'server/decision-wiring/fix-round2-mutants.mjs',
  'server/decision-wiring/fix-round3-mutants.mjs',
  'server/decision-wiring/history-index-mutants.mjs',
@@ -24,8 +26,8 @@ export const LEGACY={
  'scripts/check-toolid-r13a-mutants.mjs':'fdf94d7cc3f03e1b80b1db381d8daf434b5d94d9',
  'scripts/check-toolid-r13b-mutants.mjs':'4ff765e7d7d82eb6f544cb0393c1e6dd9e045b27',
  'scripts/mutants-toolid-r13.mjs':'820afadbf2e2a96a30fba6e45b94bca5fe5e2374',
- 'scripts/no-limits-live/qualify-bindings-mutants.mjs':'e87fcdbc9f0b18576b7fa854d1bdf611c18d749e',
- 'scripts/no-limits-live/qualify-ci-mutants.mjs':'9d1cc90f37ade6366f6299bb31de3d9cef436a3d',
+ 'scripts/no-limits-live/qualify-bindings-mutants.mjs':'812de51627ea0196101bd922c364288aee45ee52',
+ 'scripts/no-limits-live/qualify-ci-mutants.mjs':'34a7dc4df1f85efa5299e3eca509890131bb99ec',
  'scripts/no-limits-live/qualify-mutants.mjs':'31b487a4642b10ce79b343fdeeb16a3a69eb5b6d',
  'scripts/no-limits-live/qualify-source-product-mutants.mjs':'dc4f00519a8fd043d6ec131fff57ad446620930f',
  'scripts/probes/native-deny/profile-mutants.mjs':'160ea4b0a0ea834815190a337edae36ec8f05dc6',
@@ -60,10 +62,8 @@ export const LEGACY={
  'scripts/verify-release-guard-r4-mutants.mjs':'0c2189c2c4806ea6cd7f9c23def424d0db3cfb73',
  'scripts/verify-release-guard-r5-mutants.mjs':'b0b53e7fe5b0721592e09f1016ef1bb672c24e12',
  'scripts/verify-routine-owner-no-limits-mutants.mjs':'376b6a23ee5859694017615555821a42281db552',
- 'scripts/verify-w1sec-mutants.mjs':'1c84393b1c41db9fb232b8d8f55f81b775a6823b',
  'scripts/verify-w1sec-mutants.test.mjs':'2414d906a1153c64d82ddfc87c909a54886a114b',
  'scripts/web-read-replay/afix-round3-mutants.mjs':'0e461d92dea59858968d5b9e07cc64928cde95d6',
- 'scripts/web-read-replay/mutants.mjs':'3278232120faeb7c09f9a6809e8cd1f8489be4f5',
  'scripts/web-read-replay/round3-mutants.mjs':'0b3c203069a0813a7a02f63925f06a57e24d70ce',
  'server/decision-producers/mutants.mjs':'06dd2e77839d10903d3f62ad95f61170e638545e',
  'server/decision-wiring/mutants.mjs':'068324a34c011e281d06ce457443c5a6dc735cba',
@@ -80,8 +80,8 @@ export const LEGACY={
  'server/wipe/mutants.mjs':'2f51fcba0b479801e14a5be9f05d22b400f7ddab',
  // Re-frozen (train repair, row 43 R2): 2026-11-17 qualifier edits; verdict lines byte-same
  'scripts/no-limits-live/qualify-afix-mutants.mjs':'ec7ef10d4003bc39dddbb2a1e798b60f5b63a194',
- 'scripts/no-limits-live/qualify-native-mutant.mjs':'9a9f4507ddf296771c94f240603fda83cefebbb0',
- 'scripts/no-limits-live/qualify-product-mutant.mjs':'846aaebb32db0f917d462128f66e1ecffaae8f48',
+ 'scripts/no-limits-live/qualify-native-mutant.mjs':'4215d7b6ac1a19e1cd7348e0e28ccd6b9f61cc2e',
+ 'scripts/no-limits-live/qualify-product-mutant.mjs':'f2a53df09e7b48c59cc43778383a77418dba4aeb',
  // Admitted once by MAIN-RULING row43 R2 c1 (2026-11-21); it counts any failed case as a kill (legacy class), so routing it is a follow-up
  'scripts/windows-sac-mutants.mjs':'bf58f6bda10e4b971e3e0297396e0334d424812a'
 };

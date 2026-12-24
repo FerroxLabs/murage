@@ -19,16 +19,20 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DATA_DIR } from '../config.ts';
 import { closeDatabase, database } from '../database.ts';
-import { stopSearchIndex } from '../message-search-index.ts';
 import { removeTempDirSync } from '../testing/cleanup.ts';
 import { stopWalMaintenance } from '../wal-maintenance.ts';
-import { RECALL_UPKEEP_TOPIC } from './recall-view-schema.ts';
-import { startRecallViewMaintenance, stopRecallViewMaintenance } from './recall-view.ts';
 import { collectSessionChecksSlice, orphanQuerySql } from './session-proof-schema.ts';
 import { raise, wakeStats } from './wake.ts';
 
+// q1025-memraw-cutover r8: the riders' upkeep left with the recall-view upkeep (recall-view.ts startRecallViewMaintenance, deleted by the
+// 1.0.25 recall-view deletion) and now runs on its own topic (session-upkeep.ts). Loaded by path so a tree without it (4f61b4c227, where
+// no upkeep runs the riders at all) still runs every row and fails at its reclaim assertion, not at import.
+const UPKEEP_MODULE = './session-upkeep.ts';
+const upkeep = await import(/* @vite-ignore */ UPKEEP_MODULE).catch(() => undefined) as { startSessionUpkeep(): void; stopSessionUpkeep(): void; SESSION_UPKEEP_TOPIC: string } | undefined;
+const UPKEEP_TOPIC = upkeep?.SESSION_UPKEEP_TOPIC ?? 'session-upkeep';
+
 beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); });
-afterEach(() => { stopRecallViewMaintenance(); vi.restoreAllMocks(); vi.useRealTimers(); closeDatabase(); });
+afterEach(() => { upkeep?.stopSessionUpkeep(); vi.restoreAllMocks(); vi.useRealTimers(); closeDatabase(); });
 
 const PROBE_SQL = 'SELECT 1 FROM memory_session_checks WHERE thread_id=? AND driver_instance=? AND native_session=? LIMIT 1';
 const DAY = 24 * 60 * 60 * 1000;
@@ -146,10 +150,10 @@ async function run(ms: number): Promise<void> { for (let t = 0; t < ms; t += 10)
 /** A store whose collector has finished its orphan cycle (the cache `done`) under the running upkeep, with nothing written since. */
 async function restingUpkeep(): Promise<DatabaseSync> {
   const db = database();
-  await stopWalMaintenance(); await stopSearchIndex();
+  await stopWalMaintenance();
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
   liveSessions(db, Date.now());
-  startRecallViewMaintenance();
+  upkeep?.startSessionUpkeep();
   // 5 s settle: the lineage lap and the first orphan cycle. Not asserted here: on b2343335b6 the upkeep leaves that cycle open at its second
   // table with nothing armed (no figure moves), which is the defect itself; each row asserts the outcome, the reclaimed rows.
   await run(5_000);
@@ -172,7 +176,7 @@ it('W-SESSION-FOREIGN-IDLE a check deleted by another connection while nothing l
 it('W-SESSION-FOREIGN-WAKE an upkeep wake after another connection\'s commit sees it (commit sign moved) and reclaims at once, not 30 s later', async () => {
   const db = await restingUpkeep();
   foreignDelete();
-  raise(RECALL_UPKEEP_TOPIC);
+  raise(UPKEEP_TOPIC);
   await run(200);
   // base 74de3ec3f9 (no commitMoved rider cause): the wake finds no figure moved and nothing due, so the orphans wait for the 30 s look
   expect(rows(db, 'memory_session_check_cites')).toBe(27);
@@ -195,4 +199,32 @@ it('W-SESSION-FOREIGN-AGAIN after a foreign commit reopens the orphan cycle, the
   await run(31_000);
   expect(rows(db, 'memory_session_check_cites')).toBe(0);
   expect(rows(db, 'memory_session_check_messages')).toBe(0);
+}, 240_000);
+
+// q1025-memraw-cutover r8 (production wiring): nothing in the test starts the upkeep. A file whose checks are already past the 30-day
+// expiry is opened with database(); the open's wake install starts the upkeep (session-upkeep.ts onWakeInstall), whose riders expire
+// them. On 4f61b4c227 nothing runs collectSessionChecksSlice after the recall-view deletion, so both checks and their rows stay.
+it('W-SESSION-OPEN checks past the 30-day expiry when the file is opened are expired by the upkeep the open starts, with no local write', async () => {
+  liveSessions(database(), Date.now() - 31 * DAY);
+  closeDatabase();
+  const db = database();
+  expect(rows(db, 'memory_session_checks'), 'fixture: both expired checks stand at the open').toBe(2);
+  const until = Date.now() + 70_000; // idle DO LESS may hold the riders to the next budget minute
+  while (Date.now() < until && rows(db, 'memory_session_checks') + rows(db, 'memory_session_check_cites') > 0) await new Promise(resolve => setTimeout(resolve, 100));
+  expect({ what: 'W-SESSION-OPEN', checks: rows(db, 'memory_session_checks'), cites: rows(db, 'memory_session_check_cites') })
+    .toEqual({ what: 'W-SESSION-OPEN', checks: 0, cites: 0 });
+}, 240_000);
+
+// Astra a7e4cf4542 High: the upkeep at rest on a store with no check arms nothing, so only a raise can wake it for later work. An orphan
+// cite written on this connection after it rests (its session has no check) must be reclaimed without any other wake or deadline.
+it('W-SESSION-REST an orphan written on this connection after the upkeep rests on an empty store is reclaimed without another wake', async () => {
+  const db = database();
+  await stopWalMaintenance();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  upkeep?.startSessionUpkeep();
+  await run(5_000); // the first look installs the collector guards and finds nothing: nothing is armed after it
+  db.prepare("INSERT INTO memory_session_check_cites VALUES('thread','driver','no-check','record','orphan',1,'bundle')").run();
+  expect(rows(db, 'memory_session_check_cites'), 'fixture: the orphan stands').toBe(1);
+  await run(1_000);
+  expect({ what: 'W-SESSION-REST', cites: rows(db, 'memory_session_check_cites') }).toEqual({ what: 'W-SESSION-REST', cites: 0 });
 }, 240_000);

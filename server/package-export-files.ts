@@ -4,11 +4,14 @@ import { join, relative, resolve } from "node:path";
 import { parseDocument } from "yaml";
 import { isLearningLocalPath, skillIsProspectDerived } from "./bot-package.ts";
 import { MAX_BOT_PACKAGE_ENTRIES, MAX_BOT_PACKAGE_EXPANDED_BYTES, normalizeBotPackagePath } from "./bot-package-manifest.ts";
+import { isSecretExportFile } from "./export-secrets.ts";
 
 export interface PackageExportSkillSource { directory: string; expectedSkillSha256?: string }
 export class PackageExportFilesError extends Error {
   readonly code: string;
-  constructor(code: string) { super(`Selected skill export refused (${code}).`); this.code = code; }
+  /** Set when the refused file has a second hard link: the package path of that file (skills/<name>/...). */
+  readonly linkedFile?: string;
+  constructor(code: string, linkedFile?: string) { super(`Selected skill export refused (${code}).`); this.code = code; if (linkedFile) this.linkedFile = linkedFile; }
 }
 function fail(code: string): never { throw new PackageExportFilesError(code); }
 const skillName = (name: string) => /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) && name.length <= 64;
@@ -53,13 +56,14 @@ export function listPackageExportSkillCandidates(workspaceRoot: string, sources?
 
 /** Collect only explicitly selected trees. Code/reference files remain inert
  * bytes for the upstream scan and human review; nothing is executed or fetched. */
-export function collectPackageExportSkills(workspaceRoot: string, selectedSkillNames: readonly string[], sources?: ReadonlyMap<string, PackageExportSkillSource>) {
+export function collectPackageExportSkills(workspaceRoot: string, selectedSkillNames: readonly string[], sources?: ReadonlyMap<string, PackageExportSkillSource>, options: { leaveOutSecretFiles?: boolean } = {}) {
   return guarded(() => {
     if (!Array.isArray(selectedSkillNames) || selectedSkillNames.length > MAX_BOT_PACKAGE_ENTRIES || new Set(selectedSkillNames).size !== selectedSkillNames.length || selectedSkillNames.some(name => typeof name !== "string" || !skillName(name))) fail("INVALID_SKILL_SELECTION");
     const payloads = new Map<string, Buffer>();
+    const leftOut: string[] = [];
     const metadata: Array<{ key: string; name: string; license: string; dependencies: string[]; dependencyStatus: "unverified"; files: string[] }> = [];
     const warnings = selectedSkillNames.length ? ["Skill dependencies are unverified. Review the included SKILL.md, scripts and references; no dependencies were inferred or fetched."] : [];
-    if (!selectedSkillNames.length) return { payloads, skills: metadata, warnings };
+    if (!selectedSkillNames.length) return { payloads, skills: metadata, warnings, leftOut };
     const { workspace, skills } = roots(workspaceRoot);
     const observed = new Map<string, Stats>([[workspace, directory(workspace)], [skills, directory(skills)]]);
     let bytes = 0, count = 1; // Reserve the bundle manifest entry.
@@ -67,6 +71,10 @@ export function collectPackageExportSkills(workspaceRoot: string, selectedSkillN
       if (++count > MAX_BOT_PACKAGE_ENTRIES || depth > 64) fail("SKILL_EXPORT_LIMIT");
       try { normalizeBotPackagePath(path); } catch { fail("UNSAFE_SKILL_SOURCE"); }
       if (isLearningLocalPath(path)) fail("LEARNING_LOCAL_EXCLUDED");
+      // 1.0.26 q1026-exportsecrets (MAIN-RULING heartbeat 07:14 (1)): a key or sign-in file (or folder) is left out
+      // by name before it is opened, so it is never read, parsed or cleaned; the owner sees it listed. Only the
+      // package export sets this: the per-turn skill pin (snapshotProceduralSkill) keeps the whole tree (MAIN :15658 (2)).
+      if (options.leaveOutSecretFiles && isSecretExportFile(path.split("/").slice(2).join("/"))) { leftOut.push(path); return; }
       const before = lstatSync(absolute); observed.set(absolute, before);
       if (before.isSymbolicLink()) fail("UNSAFE_SKILL_SOURCE");
       if (before.isDirectory()) {
@@ -77,7 +85,8 @@ export function collectPackageExportSkills(workspaceRoot: string, selectedSkillN
         }
         return;
       }
-      if (!before.isFile() || before.nlink !== 1) fail("UNSAFE_SKILL_SOURCE");
+      if (!before.isFile()) fail("UNSAFE_SKILL_SOURCE");
+      if (before.nlink !== 1) throw new PackageExportFilesError("UNSAFE_SKILL_SOURCE", path);
       if (before.size > MAX_BOT_PACKAGE_EXPANDED_BYTES - bytes) fail("SKILL_EXPORT_LIMIT");
       const fd = openSync(absolute, constants.O_RDONLY | (process.platform === "win32" ? 0 : constants.O_NOFOLLOW));
       try {
@@ -112,6 +121,6 @@ export function collectPackageExportSkills(workspaceRoot: string, selectedSkillN
       metadata.push({ key: name, name, license: typeof fields.license === "string" && fields.license.trim() ? fields.license.replace(/\s+/g, " ").trim() : "Unspecified", dependencies: [], dependencyStatus: "unverified", files: [...payloads.keys()].filter(path => path.startsWith(`skills/${name}/`)) });
     }
     for (const [path, before] of observed) if (!same(before, lstatSync(path))) fail("SKILL_SOURCE_CHANGED");
-    return { payloads, skills: metadata, warnings };
+    return { payloads, skills: metadata, warnings, leftOut };
   });
 }

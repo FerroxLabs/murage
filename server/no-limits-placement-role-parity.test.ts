@@ -1,7 +1,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { expect, it } from 'vitest';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { lex, literalText, type Word } from './shell/lex.ts';
@@ -42,7 +42,9 @@ it('ROLE-PARITY-C2b preserves frozen rows plus the three binding R-CARD receiver
           observed: { kind: item.observed.kind, lexical: item.observed.lexical, physical: item.observed.kind === 'known' ? item.observed.physical : undefined },
         })), decisions: result.decisions.map(decision => ({ reason: decision.reason, lexical: decision.lexical, physical: decision.physical, placement: decision.destinationPlacement })) };
     });
-    const normalized = JSON.stringify(rows, null, 2).replaceAll(cwd, '<root>') + '\n';
+    // macOS keeps /etc as a link to /private/etc; the resolver reports the real folder and the frozen rows say /etc.
+    const etc = process.platform === 'win32' ? '/etc' : realpathSync.native('/etc');
+    const normalized = JSON.stringify(rows, null, 2).replaceAll(cwd, '<root>').replaceAll(`"${etc}`, '"/etc') + '\n';
     const target = new URL('./testing/fixtures/no-limits-placement-c2b-base.json', import.meta.url);
     if (process.env.NLSYM_C3_CAPTURE_PLACEMENT === '1') writeFileSync(target, normalized);
     const expected = JSON.parse(readFileSync(target, 'utf8'));
@@ -63,6 +65,9 @@ it('ROLE-PARITY-C2b preserves frozen rows plus the three binding R-CARD receiver
         effect: { operandId: 'destination:destination', op: followFinal ? 'write' : 'create-name', path: 'd/', followFinal },
         observed: { kind: 'known', lexical: '<root>/d', physical: '<root>/d' } });
     }
-    expect(normalized).toBe(JSON.stringify(expected, null, 2) + '\n');
+    // There the link and its real folder are both system places, so one write can be named twice in the same words.
+    const once = (table: any[]) => process.platform !== 'darwin' ? table : table.map(row => ({ ...row,
+      decisions: [...new Map(row.decisions.map((decision: any) => [JSON.stringify(decision), decision])).values()] }));
+    expect(JSON.stringify(once(JSON.parse(normalized)), null, 2)).toBe(JSON.stringify(once(expected), null, 2));
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 });

@@ -15,6 +15,7 @@ import {
   useState,
   type CSSProperties,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
 } from "react";
 import { liveEventsOpened } from "@/lib/live-events";
 import { EMBER_COLORS, type EmberColor, type EmberMotion, type EmberState } from "@/lib/mascot";
@@ -26,6 +27,7 @@ import {
 } from "./EmberAvatar";
 import { avatarFraming, botAvatarProfile, type BotAvatarCrop } from "../../shared/bot-avatar";
 import { MASCOT_BODIES, MASCOT_BODY_NAMES, botMascotBody, type MascotBodyId } from "../../shared/mascot-bodies";
+import { MASCOT_PROP_MIN_PX, botMascotProp, type MascotPropId } from "../../shared/mascot-props";
 
 /**
  * The pack's baked-in silhouette was exported with the body fill hardcoded
@@ -115,6 +117,8 @@ export type EmberAvatarProps = {
   color: EmberColor;
   /** Mascot body id (shared/mascot-bodies.ts). Absent or unknown means the Ember flame. */
   body?: MascotBodyId | string | null;
+  /** H63: the prop the mascot wears. Unknown ids draw no prop; below MASCOT_PROP_MIN_PX it is not drawn. */
+  prop?: MascotPropId | string | null;
   /** Named behaviour — drives the expression pool, its cadence and blinking. */
   state?: EmberState;
   /** Pin one of the 25 faces and stop the state's own drift. */
@@ -151,6 +155,7 @@ function EmberAvatarComponent(
   {
     color,
     body,
+    prop,
     state = "idle",
     expression,
     size = 44,
@@ -223,6 +228,7 @@ function EmberAvatarComponent(
         expression={expression}
         size={size}
         shape={silhouette}
+        prop={size >= MASCOT_PROP_MIN_PX ? botMascotProp(prop) : null}
         gradient={gradientFor(color)}
         title={label ?? null}
         lookAround={lookAround ?? (forward ? 0 : 1)}
@@ -252,11 +258,14 @@ export type BotAvatarProps = Omit<EmberAvatarProps, "color"> & {
     avatarFocusX?: number;
     avatarFocusY?: number;
     mascotBody?: MascotBodyId | null;
+    mascotProp?: MascotPropId | string | null;
   };
   /** How the call screen shows an image it has looked at (CallAvatar.tsx):
    *  a sprite with transparency is shown whole, uncropped and on no tile,
    *  and pixel art keeps its pixels crisp. Lists and cards never set it. */
   presentation?: { silhouette?: boolean; pixelArt?: boolean } | null;
+  /** Raster from the gated float bridge, where the normal attachment URL cannot load. */
+  photoDataUrl?: string;
 };
 
 const BOT_AVATAR_RADIUS = { mascot: "0", circle: "50%", rounded: "22%", square: "0" } satisfies Record<BotAvatarCrop, string>;
@@ -265,8 +274,12 @@ const MASCOT_IN_TILE = 0.78;
 /** Inset, so the edge never changes the avatar's footprint. */
 const MASCOT_TILE_EDGE = "shadow-[inset_0_0_0_1px_var(--color-hairline)]";
 
-export function BotAvatar({ bot, size = 44, label, presentation, ...mascotProps }: BotAvatarProps) {
+export function BotAvatar({ bot, size = 44, label, presentation, photoDataUrl, ...mascotProps }: BotAvatarProps) {
   const profile = botAvatarProfile(bot);
+  if (typeof photoDataUrl === "string" && /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(photoDataUrl)) {
+    return <BotAvatarPhoto key={photoDataUrl} src={photoDataUrl} bot={bot} size={size} radius="50%" label={label}
+      fallback={<EmberAvatar {...mascotProps} color={bot.color} body={bot.mascotBody} prop={bot.mascotProp} size={size} label={label ?? bot.name} />} />;
+  }
   const radius = BOT_AVATAR_RADIUS[profile.avatarCrop];
 
   if (profile.avatarCrop === "mascot" || !profile.avatarUrl) {
@@ -275,6 +288,7 @@ export function BotAvatar({ bot, size = 44, label, presentation, ...mascotProps 
         {...mascotProps}
         color={bot.color}
         body={bot.mascotBody}
+        prop={bot.mascotProp}
         size={profile.avatarCrop === "mascot" ? size : Math.round(size * MASCOT_IN_TILE)}
         label={label ?? bot.name}
       />
@@ -303,15 +317,16 @@ export function BotAvatar({ bot, size = 44, label, presentation, ...mascotProps 
 const FIRST_AVATAR_RETRY_MS = 250;
 const LAST_AVATAR_RETRY_MS = 32_000;
 
-function BotAvatarPhoto({ bot, src, size, radius, label, presentation }: Pick<BotAvatarProps, "bot" | "label" | "presentation"> & {
+function BotAvatarPhoto({ bot, src, size, radius, label, presentation, fallback }: Pick<BotAvatarProps, "bot" | "label" | "presentation"> & {
   src: string;
   size: number;
   radius: string;
+  fallback?: ReactNode;
 }) {
   const [status, setStatus] = useState<"loading" | "loaded" | "failed">("loading");
   const nextDelay = useRef(FIRST_AVATAR_RETRY_MS);
   useEffect(() => {
-    if (status !== "failed") return;
+    if (status !== "failed" || fallback) return;
     const delay = nextDelay.current;
     const retry = () => setStatus("loading");
     const timer = delay <= LAST_AVATAR_RETRY_MS ? setTimeout(() => {
@@ -331,7 +346,7 @@ function BotAvatarPhoto({ bot, src, size, radius, label, presentation }: Pick<Bo
       liveEventsOpened.removeEventListener("open", wake);
       window.removeEventListener("online", wake);
     };
-  }, [status]);
+  }, [status, fallback]);
 
   const visible = status === "loaded";
   const initials = bot.name?.trim().split(/\s+/, 2).map(word => [...word][0]?.toUpperCase()).join("") || "?";
@@ -365,11 +380,11 @@ function BotAvatarPhoto({ bot, src, size, radius, label, presentation }: Pick<Bo
   );
   const content = (
     <>
-      {!visible && <InitialsAvatar initials={initials} size={size} style={{
+      {!visible && (fallback ?? <InitialsAvatar initials={initials} size={size} style={{
         borderRadius: radius,
         backgroundColor: mix(EMBER_COLORS[bot.color] ?? EMBER_COLORS.orange, "#ffffff", 0.35),
         color: "#111",
-      }} />}
+      }} />)}
       {image && (framing?.transform ? (
         <span data-avatar-zoomed="" className="block shrink-0 overflow-hidden bg-raised"
           style={{ display: visible ? undefined : "none", width: size, height: size, borderRadius: radius }}>

@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[Unit]
+Description=Murage read the counted backup snapshot again (restic listing only, no lock)
+# R42 E4: a snapshot removed from the repository outside a nightly run stops counting on the next heartbeat after this run.
+After=data.mount network-online.target murage-backup-authorize.service
+Requires=data.mount murage-backup-authorize.service
+ConditionPathExists=/etc/murage-home/backup.json
+
+[Service]
+Type=oneshot
+User=root
+UMask=0077
+LimitCORE=0
+Nice=19
+IOSchedulingClass=idle
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/murage-backup --recheck
+TimeoutStartSec=5min

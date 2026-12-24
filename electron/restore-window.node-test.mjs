@@ -1,6 +1,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -9,6 +10,10 @@ import { restoreWindowOpenOnDisk } from "./restore-window.mjs";
 import { safeWipeSync } from "../server/testing/safe-wipe.mjs";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "j5-rw-"));
+/** Nobody may read the file until it is allowed again: mode 0 on Mac and Linux, an ACL entry on Windows, where mode 0 changes nothing. */
+const icacls = (file, ...args) => execFileSync("icacls", [file, ...args], { stdio: "ignore", windowsHide: true, timeout: 30_000 });
+const denyRead = file => process.platform === "win32" ? icacls(file, "/deny", "*S-1-1-0:(RD)") : fs.chmodSync(file, 0o000);
+const allowRead = file => process.platform === "win32" ? icacls(file, "/remove:d", "*S-1-1-0") : fs.chmodSync(file, 0o600);
 const journal = (dir, phase) => fs.writeFileSync(path.join(dir, "restore-job.json"), JSON.stringify({ version: 1, id: "j", archiveId: "a", source: "s", at: 1, phase }));
 
 test("the window is open for armed, captured, swapped; closed for none, prepared, aborted", () => {
@@ -24,8 +29,10 @@ test("an unreadable journal fails closed", () => {
     fs.writeFileSync(path.join(dir, "restore-job.json"), "{nope"); assert.equal(restoreWindowOpenOnDisk(dir), true);
     fs.writeFileSync(path.join(dir, "restore-job.json"), JSON.stringify({ version: 1, phase: "bogus" })); assert.equal(restoreWindowOpenOnDisk(dir), true);
     fs.rmSync(path.join(dir, "restore-job.json")); fs.mkdirSync(path.join(dir, "restore-job.json")); assert.equal(restoreWindowOpenOnDisk(dir), true);
-    fs.rmdirSync(path.join(dir, "restore-job.json")); journal(dir, "prepared"); fs.chmodSync(path.join(dir, "restore-job.json"), 0o000);
+    fs.rmdirSync(path.join(dir, "restore-job.json")); journal(dir, "prepared"); denyRead(path.join(dir, "restore-job.json"));
     if (process.getuid?.() !== 0) assert.equal(restoreWindowOpenOnDisk(dir), true, "a journal that cannot be read fails closed");
+    allowRead(path.join(dir, "restore-job.json"));
+    assert.equal(restoreWindowOpenOnDisk(dir), false, "control: the same journal, readable again, is a closed window");
   } finally { safeWipeSync(dir); }
 });
 test("main.mjs builds the host BackupCoordinator with the restore window (the J2 backup-side gate is not inert on desktop)", () => {

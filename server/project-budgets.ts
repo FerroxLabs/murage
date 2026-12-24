@@ -16,19 +16,28 @@ const tokens = (n: number) => n >= 1000000 ? `${(n / 1000000).toFixed(1)}M` : n 
 export function budgetReachedLine(budget: ProjectBudget, usage: { workMs: number; tokens: number }): string {
   return `Budget reached: ${minutes(usage.workMs)} of ${minutes(budget.maxWorkMinutes * 60000)}${budget.maxTokens === null ? "" : `, ${tokens(usage.tokens)} of ${tokens(budget.maxTokens)} tokens`}. Raise it or stop.`;
 }
+const goalStillOpen = (db: DatabaseSync, goalId: string) => Boolean(db.prepare("SELECT 1 FROM project_goals WHERE id=? AND state NOT IN ('done','stopped','failed')").get(goalId));
+/** The one usage the gate, evaluate and every shown line read (the update line too, project-updates.ts limitText). MAIN-RULING :23911 (P10d):
+ * 1.0.26 tags no new work with a goal, so a goal still open also counts the project's work with no goal since its row's period_start, settled
+ * and running; a finished goal counts its own. */
+export function projectBudgetUsage(db: DatabaseSync, budget: ProjectBudget, now: number, running: RunningBudgetWork[] = []): { workMs: number; tokens: number } {
+  const settled = budgetUsageTotals(db, { groupId: budget.groupId, ...(budget.goalId ? { goalId: budget.goalId } : { since: budget.periodStart }) });
+  const untagged = budget.goalId !== null && goalStillOpen(db, budget.goalId);
+  const other = untagged ? budgetUsageTotals(db, { groupId: budget.groupId, untagged: true, since: budget.periodStart }) : { workMs: 0, input: 0, output: 0 };
+  let workMs = settled.workMs + other.workMs;
+  for (const turn of running) {
+    const own = !budget.goalId || turn.goalId === budget.goalId;
+    if (turn.groupId !== budget.groupId || !(own || (untagged && !turn.goalId))) continue;
+    const clip = budget.goalId && own ? turn.workMs : Math.min(turn.workMs, Math.max(0, now - Math.max(budget.periodStart, turn.startedAt ?? budget.periodStart)));
+    workMs += Math.max(0, clip);
+  }
+  return { workMs, tokens: settled.input + settled.output + other.input + other.output };
+}
 export function createProjectBudgetGate(db: DatabaseSync, hooks: { running?: () => RunningBudgetWork[]; line?: (groupId: string, line: string) => void; changed?: (groupId: string) => void; enabled?: () => boolean;
-  /** The budget is used up: stop the card work running in its scope (a goal's, or the whole project's for a period budget). Called on every evaluation while over, so work that slipped in is stopped too. */
+  /** The budget is used up: stop the card work running in its scope (a goal's and the project's card work with no goal, or the whole project's for a period budget). Called on every evaluation while over, so work that slipped in is stopped too. */
   stop?: (groupId: string, goalId: string | null) => void } = {}): ProjectBudgetGate {
-  const usage = (budget: ProjectBudget, now: number) => {
-    const settled = budgetUsageTotals(db, { groupId: budget.groupId, ...(budget.goalId ? { goalId: budget.goalId } : { since: budget.periodStart }) });
-    let workMs = settled.workMs;
-    for (const turn of hooks.running?.() ?? []) {
-      if (turn.groupId !== budget.groupId || (budget.goalId && turn.goalId !== budget.goalId)) continue;
-      const clip = budget.goalId ? turn.workMs : Math.min(turn.workMs, Math.max(0, now - Math.max(budget.periodStart, turn.startedAt ?? budget.periodStart)));
-      workMs += Math.max(0, clip);
-    }
-    return { workMs, tokens: settled.input + settled.output };
-  };
+  const goalOpen = (goalId: string) => goalStillOpen(db, goalId);
+  const usage = (budget: ProjectBudget, now: number) => projectBudgetUsage(db, budget, now, hooks.running?.() ?? []);
   const evaluate = (groupId: string, now: number) => {
     if (hooks.enabled?.() === false) return;
     for (let budget of liveProjectBudgetsForGroup(db, groupId)) {
@@ -73,7 +82,9 @@ export function createProjectBudgetGate(db: DatabaseSync, hooks: { running?: () 
     if (hooks.enabled?.() === false) return { ok: true };
     evaluate(input.groupId, input.now);
     for (const budget of projectBudgetsForGroup(db, input.groupId)) {
-      if (budget.goalId && budget.goalId !== input.goalId) continue;
+      // a finished goal's budget gates nothing (MAIN-RULING :23911 (6)), also for an older card still tagged with that goal; an open goal's
+      // budget gates all work but another open goal's, so work tagged with a finished goal is gated as work with no goal (:23911 (1))
+      if (budget.goalId && (!goalOpen(budget.goalId) || (input.goalId && input.goalId !== budget.goalId && goalOpen(input.goalId)))) continue;
       const used = usage(budget, input.now);
       if (budget.state === "paused" || used.workMs >= budget.maxWorkMinutes * 60000 || (budget.maxTokens !== null && used.tokens >= budget.maxTokens)) return { ok: false, budgetId: budget.id, line: budgetReachedLine(budget, used) };
     }

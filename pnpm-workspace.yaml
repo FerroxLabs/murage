@@ -32,8 +32,8 @@ packageExtensions:
 # one nested under @huggingface/transformers that server/image-*.ts load at runtime.
 overrides:
   sharp: ">=0.35.5"
-  # mermaid 12.1 still allows dompurify 3.4.13. Force the patched release.
-  dompurify: 3.4.18
+  # mermaid 12.1 still allows older dompurify. Force the patched release (GHSA-hrxw-jjj6-2g2j fixed in 3.5.0).
+  dompurify: 3.5.1
   # osv Highs with a fix inside the same major (1.0.4 U12). Range-scoped, so each
   # copy moves only to its own patched release. js-yaml also ships inside the
   # vendored electron-updater (it parses the update feed).
@@ -53,4 +53,14 @@ overrides:
   # Remaining audit findings in the test/build graph and Mermaid math renderer.
   vitest: 4.1.12
   katex: 0.18.7
-  "minimatch@>=7 <11.0.1": 11.0.1
+  # 1.0.26 build-time advisory floors (electron-builder, node-gyp; not shipped).
+  # scripts/build-advisory-pins.test.mjs resolves each copy from its consumer.
+  # minimatch: quadratic compile <=11.0.6, escape() <=11.0.7.
+  "minimatch@>=7 <11.0.8": 11.0.10
+  # cross-spawn: Windows command/argument injection <7.1.1.
+  "cross-spawn@>=7 <7.1.1": 7.1.2
+  # tar: every 7.x is affected (symlink escape, PAX framing, DoS); fixed in 8.0.2.
+  # tar 8 keeps the CommonJS extract/create exports both consumers call.
+  "tar@>=7 <8.0.2": 8.1.4
+  # ws: pong memory DoS <8.23.0 (GHSA-37g9-w4hg-h9qr); the direct dependency and miniflare's copy.
+  "ws@>=8 <8.23.0": 8.23.0

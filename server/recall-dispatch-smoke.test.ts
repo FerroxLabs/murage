@@ -5,13 +5,15 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { expect, it } from "vitest";
 import { launchVerificationServer, runControlMurage } from "../scripts/control-murage.ts";
+import { desktopMessages } from "./testing/desktop-messages.ts";
 
 // Owners: recall-scope owns view admission; recall-smoke owns dispatch recovery
 // and this real launcher/control/fake-engine consumer of that contract.
 const source = (name: string) => JSON.stringify(pathToFileURL(resolve("server", name)).href);
 
-const cases = ["fresh", "off", "paused", "twenty-bots", "burst", "held-publish", "index-missing", "index-upgrade"].map(state => ({ state, venue: "bot", cli: false }));
-cases.push(...["index-missing", "index-upgrade"].map(state => ({ state, venue: "channel", cli: false })));
+const unavailable = ["authority-missing", "authority-invalid"];
+const cases = ["fresh", "off", "paused", "twenty-bots", "burst", "held-publish", ...unavailable].map(state => ({ state, venue: "bot", cli: false }));
+cases.push(...unavailable.map(state => ({ state, venue: "channel", cli: false })));
 // MAIN RULING S3B-Q3: a CLI send carries no owner proof and never gets the owner's tools.
 cases.push({ state: "fresh", venue: "bot", cli: true });
 for (const { state, venue, cli } of cases) {
@@ -21,15 +23,15 @@ for (const { state, venue, cli } of cases) {
       const { database } = await import(${source("database.ts")});
       const { setMemoryMode } = await import(${source("memory/repository.ts")});
       setMemoryMode(${JSON.stringify(state === "off" || state === "paused" ? state : "active")});
-      ${state.startsWith("index-") ? `
+      ${unavailable.includes(state) ? `
       const { registerHooks } = await import('node:module');
       registerHooks({ load(url, context, next) {
         const result = next(url, context);
         if (!url.endsWith('/server/index.ts')) return result;
         const needle = 'function turnMemoryAccess(botId: string, threadId: string, generation: string): MemoryAccess {';
-        const effect = ${JSON.stringify(state === "index-missing"
-          ? "database().prepare('DELETE FROM memory_recall_contexts').run();"
-          : "database().prepare(\"UPDATE memory_recall_views SET state='building' WHERE state='ready'\").run();")};
+        const effect = ${JSON.stringify(state === "authority-missing"
+          ? "database().prepare('DELETE FROM memory_recall_epoch WHERE id=1').run();"
+          : "database().prepare(\"UPDATE memory_recall_epoch SET epoch='fixture-invalid' WHERE id=1\").run();")};
         const text = String(result.source);
         if (!text.includes(needle)) throw new Error('fixture recall injection missing');
         return { ...result, source: text.replace(needle, needle + effect + ${JSON.stringify(`console.warn('fixture recall state=${state}');`)}) };
@@ -42,41 +44,42 @@ for (const { state, venue, cli } of cases) {
       const { registerHooks: fixtureHeldHooks } = await import('node:module');
       fixtureHeldHooks({load(url,context,next){
         const result=next(url,context);let text=String(result.source);
-        if(url.endsWith('/server/memory/recall-view.ts')) {
-          const needle='export function resolveRecallView(binding: RecallViewBinding, roster: MemoryRoster): Held {';
-          text=text.replace(needle,needle+"if(!globalThis.fixtureHeldPublished)throw new RecallPreparationPending();");
-        }
         if(url.endsWith('/server/index.ts')) {
+          // bd84cb51eb: admission reads the scope authority stamp; the per-thread view is retired.
+          const access='function turnMemoryAccess(botId: string, threadId: string, generation: string): MemoryAccess {';
           const start='const directStoredMemoryMode = memoryState().mode;';
-          text=text.replace(start,start+"if(!globalThis.fixtureHeldSeeded){globalThis.fixtureHeldSeeded=true;globalThis.fixtureSeed(bot.id);}");
           const mode='const directMemoryMode = opts?.recallHeld ? "paused" : directStoredMemoryMode;';
-          text=text.replace(mode,mode+"if(opts?.recallHeld){globalThis.fixtureHeldPublished=true;globalThis.fixturePrepare(bot.id,threadId,store,memoryNotOwner);console.warn('fixture held published');}");
+          if(![access,start,mode].every(needle=>text.includes(needle)))throw new Error('fixture held admission moved');
+          text=text.replace(access,access+"if(!globalThis.fixtureHeldPublished)database().prepare('DELETE FROM memory_recall_epoch WHERE id=1').run();");
+          text=text.replace(start,start+"if(!globalThis.fixtureHeldSeeded){globalThis.fixtureHeldSeeded=true;globalThis.fixtureSeed(bot.id);}");
+          text=text.replace(mode,mode+"if(opts?.recallHeld&&!globalThis.fixtureHeldPublished){globalThis.fixtureHeldPublished=true;globalThis.fixturePublish();console.warn('fixture held published');}");
         }
         return {...result,source:text};
       }});
       await import(${source("memory/settle-target.ts")});
-      const { prepareRecallContextSync: fixturePrepare } = await import(${source("memory/recall-view.ts")});
       const { ensureScope: fixtureScope } = await import(${source("memory/policy.ts")});
       const { database: fixtureDb } = await import(${source("database.ts")});
-      globalThis.fixturePrepare = fixturePrepare;
+      let heldEpoch;
+      globalThis.fixturePublish = () => fixtureDb().prepare("INSERT INTO memory_recall_epoch(id,epoch) VALUES(1,?)").run(heldEpoch);
       globalThis.fixtureSeed = botId => {
         const scope=fixtureScope('bot',botId);
         fixtureDb().prepare("INSERT OR IGNORE INTO memory_records VALUES('fixture-held-record',1,?,'constraint','Fixture remembered words','owner-statement','active',0,1,NULL,NULL,1)").run(scope);
+        heldEpoch = fixtureDb().prepare("SELECT epoch FROM memory_recall_epoch WHERE id=1").get().epoch;
       };
     `;
     const instrumentationSource = stateInstrumentation + heldInstrumentation + `
       const { registerHooks: registerRequestHooks } = await import('node:module');
       await import(${source("memory/settle-target.ts")});
-      const { database: fixtureDatabase } = await import(${source("database.ts")});
+      const { database: fixtureDatabase, transaction: fixtureTransaction } = await import(${source("database.ts")});
       const { captureSource: fixtureCapture } = await import(${source("memory/capture.ts")});
       globalThis.fixtureDatabase = fixtureDatabase;
-      globalThis.fixtureCapture = fixtureCapture;
+      globalThis.fixtureCapture = fixtureCapture; globalThis.fixtureTransaction = fixtureTransaction;
       globalThis.fixtureDispatched = 0;
       registerRequestHooks({ load(url, context, next) {
         const result = next(url, context);
         if (!url.endsWith('/server/index.ts')) return result;
         let text = String(result.source);
-        const request = 'async function sendProjectUsageTurn(instance: ProviderInstance, built: BuiltSendTurnInput, fence: EngineFence) {';
+        const request = 'async function sendProjectUsageTurn(instance: ProviderInstance, built: BuiltSendTurnInput, fence: EngineFence,\\n  stopRoom?: (note?: string) => Promise<ProviderStopResult>) {'; // two lines since 70b46e7413 (as recall-recovery-dispatch)
         if (!text.includes(request)) throw new Error('fixture request observation missing');
         text = text.replace(request, request + \`
           globalThis.fixtureDispatched++;
@@ -88,7 +91,7 @@ for (const { state, venue, cli } of cases) {
           text = text.replace(admission, admission + \`
             if (globalThis.fixtureDispatched === 1 && !globalThis.fixtureBurstDone) {
               globalThis.fixtureBurstDone = true;
-              for (let n = 0; n < 600; n++) globalThis.fixtureCapture(globalThis.fixtureDatabase(), {id: 'fixture-burst-' + n, threadId, kind: 'text', speaker: 'owner', outcome: 'recorded', text: 'Fixture burst message ' + n});
+              globalThis.fixtureTransaction(db => { for (let n = 0; n < 600; n++) globalThis.fixtureCapture(db, {id: 'fixture-burst-' + n, threadId, kind: 'text', speaker: 'owner', outcome: 'recorded', text: 'Fixture burst message ' + n}); });
               console.warn('fixture captured burst=600');
             }
           \`);
@@ -132,7 +135,8 @@ for (const { state, venue, cli } of cases) {
       };
       await sendFixture("Fixture integration turn.");
       expect((await run(["wait", ...destination, "--timeout", "30"])).status, readFileSync(fixture.info.logPath, "utf8").slice(-12000)).toBe("settled");
-      const transcript = await run(["messages", ...destination, "--limit", "10"]);
+      const transcript = cli ? await run(["messages", ...destination, "--limit", "10"])
+        : await desktopMessages(fixture, destination, 10);
       expect(transcript.messages.some((message: { text?: string }) => message.text === reply),
         JSON.stringify(transcript) + "\n" + readFileSync(fixture.info.logPath, "utf8").slice(-6000)).toBe(true);
       expect(readFileSync(fixture.fixtureTurnLogPath, "utf8").trim().split("\n")).toHaveLength(1);
@@ -152,7 +156,9 @@ for (const { state, venue, cli } of cases) {
         const log = readFileSync(fixture.info.logPath, "utf8");
         const requests = [...log.matchAll(/fixture dispatch fields=(\{[^\n]+\})/g)].map(match => JSON.parse(match[1]));
         expect(requests).toHaveLength(2);
-        expect([...log.matchAll(/turn dispatch recall=(full|pins|held|off) thread=/g)]).toHaveLength(2);
+        // a6e33ddd91: a degraded full admission logs the actual recall result and its reason.
+        const wrote = [...log.matchAll(/turn dispatch recall=(?:(full|pins|held|off)|(?:partial|empty) reason=\S+) thread=/g)];
+        expect(wrote.map(match => match[1] ?? "full")).toEqual(requests.map(request => request.recall));
         for (const request of requests) {
           expect(request.system).toBeGreaterThan(0);
           expect(request.persona).toBe(true);
@@ -167,18 +173,20 @@ for (const { state, venue, cli } of cases) {
         if (venue === "bot") expect(requests.at(-1).transcript).toBeGreaterThan(0);
         expect(requests.at(-1).history).toBe(true);
         if (state === "off" || state === "paused") expect(requests.every(request => request.recall === "off")).toBe(true);
-        if (state.startsWith("index-")) expect(requests.every(request => request.recall === "held")).toBe(true);
+        if (unavailable.includes(state)) expect(requests.every(request => request.recall === "held")).toBe(true);
         if(state==="held-publish") {
           expect(requests[0].recall).toBe("held");
           expect(requests[0].memory).toBe(false);
           expect(requests[1].recall).toBe("full");
           expect((log.match(/fixture held published/g)??[])).toHaveLength(1);
-          const finalTranscript=await run(["messages",...destination,"--limit","30"]);
-          expect(finalTranscript.messages.filter((message:any)=>message.tool?.name==="Memory wasn't ready, so this reply didn't use what I remember.")).toHaveLength(1);
+          const finalTranscript = await desktopMessages(fixture, destination, 30);
+          // FLIPPED by 1.0.24 q1024-forgetracerace (FRICTION F20 + F21): this asserted the one "Memory wasn't ready" row; the held dispatch is the log line.
+          expect(finalTranscript.messages.filter((message:any)=>/Memory wasn't ready/.test(message.tool?.name??""))).toHaveLength(0);
+          expect(log).toContain("turn dispatch recall=held");
         }
         expect(log).not.toContain("starting turn without recalled memory");
       }
-      if (state.startsWith("index-")) {
+      if (unavailable.includes(state)) {
         const log = readFileSync(fixture.info.logPath, "utf8");
         expect(log).toContain(`fixture recall state=${state}`);
         expect(log).not.toContain("starting turn without recalled memory");

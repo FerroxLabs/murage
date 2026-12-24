@@ -69,10 +69,19 @@ export function closeAncillaryFixturePorts(): void {
  * methods. Defining the selected class never runs a module initializer. */
 const indexClasses=extractFunction({file:new URL("../index.ts",import.meta.url),select:()=>"() => [GroupSpeakers,ProviderSelections]"});
 await indexClasses.preload();
+/** Rooms each fixture's GroupSpeakers asked index.ts resendRoomSoon to re-send, in call order. */
+const roomResendCalls = new WeakMap<Map<string, unknown>, string[]>();
+export const roomResends = (context: InternalPortContext): readonly string[] => Object.freeze([...(roomResendCalls.get(context.state) ?? [])]);
 function indexInstance(name: "GroupSpeakers" | "ProviderSelections", context: InternalPortContext) {
-  const ports=name === "ProviderSelections" ? [context.port("modelSignIns")] : [];
+  // GroupSpeakers mirrors each speaker change into its room (busyBotId) through the module store: the fixture's own real Store.
+  const ports=name === "ProviderSelections" ? [context.port("modelSignIns")] : [{ name: "store", fresh: () => context.store, reason: "The fixture's real Store; GroupSpeakers mirrors room busy state into it." }];
   if (name === "ProviderSelections" && !context.state.get("modelSignIns")) throw new Error("FIXTURE_SCOPE_UNRESOLVED modelSignIns (ancillary state dependency)");
-  const value = extractFunction({ file: new URL("../index.ts", import.meta.url), select: () => `() => new ${name}()` }).preflightSync({}, {ports}).value();
+  // A speaker in a thread that is not the room's open one re-sends the room to its streams: that send is the one I/O edge here, so its calls are kept
+  // for the case to read (roomResends) and no frame is built. The mirror's own decision whether to re-send stays the production code.
+  const resends: string[] = [];
+  if (name === "GroupSpeakers") roomResendCalls.set(context.state, resends);
+  const scope = name === "GroupSpeakers" ? { resendRoomSoon: (groupId: string) => { resends.push(groupId); } } : {};
+  const value = extractFunction({ file: new URL("../index.ts", import.meta.url), select: () => `() => new ${name}()` }).preflightSync(scope, {ports}).value();
   // This constructor was just generated from a private canonical declaration;
   // no caller could patch its prototype before construction. Its lifetime is
   // this binding, unlike public imported classes captured before case hooks.

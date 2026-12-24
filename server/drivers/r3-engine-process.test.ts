@@ -171,7 +171,9 @@ describe("R3 real engine acceptance windows", () => {
             await instance!.adapter.respondToRequest(threadId, opened.requestId!, { behavior: "allow" });
           }
         }
-        await records.until(e => e.type === "turn.completed" && e.turnId === sent.turnId);
+        // AGY (9875f3d7098) and Pi (282868cfeb4) leave the terminal to a confirmed ledger lease.
+        const leaseOwnsTerminal = revoke && boundary === "REVOKE-WINDOW" && engine !== "HERMES";
+        if (!leaseOwnsTerminal) await records.until(e => e.type === "turn.completed" && e.turnId === sent.turnId);
         await expect.poll(() => child.exitCode !== null || child.signalCode !== null, { timeout: procs.CLI_TERM_GRACE_MS + 5000 }).toBe(true);
         expect(journal().filter(row => row.event === "output-attempt")).toHaveLength(1);
         expect(journal().every(row => row.pid === pid)).toBe(true);
@@ -193,6 +195,12 @@ describe("R3 real engine acceptance windows", () => {
           expect(f.refusals).toBe(0);
           expect(journal().filter(row => row.event === "tool-ran")).toHaveLength(1);
         }
+        if (leaseOwnsTerminal) {
+          expect(settle).toHaveBeenCalledExactlyOnceWith("memory-refused", expect.any(Object));
+          await new Promise<void>(resolve => setImmediate(resolve));
+          expect(records.events.filter(event => event.type === "turn.completed" && event.turnId === sent.turnId),
+            "the lease is the only terminal for the refused turn").toEqual([]);
+        }
         expect(quarantine).not.toHaveBeenCalled();
       }, 30_000);
     }
@@ -210,7 +218,8 @@ describe("R3 real engine acceptance windows", () => {
       let releaseStop!: () => void;
       const callbackFinished = new Promise<void>(resolve => { releaseStop = resolve; });
       f = consumingFixture(undefined, { threadId: "r3-filter", onRefused: verdict => lease.onLedgerRefused(verdict) });
-      lease = createLedgerLease(f.binding.identity, { seal: f.replace, settle: vi.fn(), present: vi.fn(), quarantine: vi.fn(),
+      const settle = vi.fn(), quarantine = vi.fn();
+      lease = createLedgerLease(f.binding.identity, { seal: f.replace, settle, present: vi.fn(), quarantine,
         interrupt: async id => { await callbackFinished; return (await instance!.adapter.interruptTurn("r3-filter", id))?.closeConfirmed === true; } });
       let attachedEarly = false;
       instance!.adapter.onEvent(e => { if (e.type === "turn.started" && e.threadId === "r3-filter" && !attachedEarly) { attachedEarly = true; lease.attach(e.turnId!); } });
@@ -248,8 +257,19 @@ describe("R3 real engine acceptance windows", () => {
           expect(JSON.stringify(records.events)).not.toContain(".env");
         }
       } finally { releaseStop(); }
-      const completed = await records.until(e => e.type === "turn.completed" && e.turnId === sent.turnId);
-      expect(completed).toMatchObject(passthrough ? { ok: true } : { ok: false, stopReason: "memory-refused" });
+      if (passthrough) {
+        const completed = await records.until(e => e.type === "turn.completed" && e.turnId === sent.turnId);
+        expect(completed).toMatchObject({ ok: true });
+        expect(settle).not.toHaveBeenCalled();
+      } else {
+        // A bound Pi child exit also reports its refusal to the lease (pi.ts refuseBoundExit).
+        await lease.teardownConfirmed;
+        expect(settle).toHaveBeenCalledExactlyOnceWith("memory-refused", expect.any(Object));
+        expect(quarantine).not.toHaveBeenCalled();
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(records.events.filter(event => event.type === "turn.completed" && event.turnId === sent.turnId),
+          "the lease is the only terminal for the filtered turn").toEqual([]);
+      }
     }, 30_000);
   }
 });

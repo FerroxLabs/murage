@@ -13,6 +13,12 @@ describe("turn helper summaries", () => {
     expect(turnHelpersForThread(true, rows)).toHaveLength(1);
     expect(turnHelpersForThread(false, rows)).toEqual([]);
   });
+  it("preserves stopped helpers when saving and reading a summary", () => {
+    const stopped = { ...rows[0], status: "stopped" };
+    expect(settledTurnHelpers(turnHelpersForThread(true, [stopped]))).toEqual([
+      { label: "One", status: "stopped", durationMs: 10, toolCount: 1 },
+    ]);
+  });
   it("ignores junk and caps the list", () => {
     expect(settledTurnHelpers("nope")).toEqual([]);
     expect(settledTurnHelpers([null, 3, { label: "no time" }])).toEqual([]);

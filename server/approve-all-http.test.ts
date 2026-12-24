@@ -226,6 +226,46 @@ describe("Approve all in Inbox > Approvals", () => {
     expect((await cardById(one.bot.threadId, one.requestId)).answered).toBe("deny");
   }, 180_000);
 
+  // KILLLIST-1025 L1 (A19, #48): the batch has no 2-minute clock. Each card is re-checked at apply, so a preview applied
+  // after the old window still answers the unchanged card, a card changed since preview is still refused, and the
+  // batch is still used once.
+  it("L1: a preview applied past 2 minutes answers the unchanged card and still refuses the changed one", async () => {
+    const kept = await askedBot("Bulk slow kept");
+    const changed = await askedBot("Bulk slow changed");
+    const shown = await previewWith([kept.requestId, changed.requestId], desktopHeaders);
+    expect((shown.body.eligible as any[]).map((c) => c.requestId)).toEqual(expect.arrayContaining([kept.requestId, changed.requestId]));
+    expect((await desktopApi("POST", `/api/threads/${changed.bot.threadId}/respond`, { requestId: changed.requestId, behavior: "deny" })).status).toBe(200);
+    await new Promise((r) => setTimeout(r, 125_000)); // past the old 120 s batch lifetime
+    const done = await apply({ batchId: shown.body.batchId, requestIds: [kept.requestId, changed.requestId] }, desktopHeaders);
+    expect(done.status, JSON.stringify(done.body)).toBe(200);
+    expect(done.body.results.find((r: any) => r.requestId === changed.requestId)).toMatchObject({ result: "skipped", reason: "not-open" });
+    expect((await cardById(kept.bot.threadId, kept.requestId)).answered).toBe("allow");
+    expect((await apply({ batchId: shown.body.batchId, requestIds: [kept.requestId] }, desktopHeaders)).body.code).toBe("batch_used");
+  }, 360_000);
+
+  it("W2e (T12 review, GUARD): applying a subset answers exactly those cards; the rest stay open and are listed by a fresh preview", async () => {
+    // BATCH-APPROVE-REVIEW-1023: the desktop review sends only the ticked cards. The server contract it relies on: a subset of the
+    // frozen batch is answered, nothing else is, and the cards left out wait for the next preview. (One card per bot here:
+    // a bot's thread raises one card at a time in this harness.)
+    const bots = [await askedBot("Subset one"), await askedBot("Subset two"), await askedBot("Subset three"), await askedBot("Subset four")];
+    const all = bots.map((b) => b.requestId);
+    const shown = await previewWith(all, desktopHeaders);
+    expect((shown.body.eligible as any[]).map((c) => c.requestId)).toEqual(expect.arrayContaining(all));
+    const chosen = [bots[0]!, bots[2]!];
+    const left = [bots[1]!, bots[3]!];
+    const done = await apply({ batchId: shown.body.batchId, requestIds: chosen.map((b) => b.requestId) }, desktopHeaders);
+    expect(done.status).toBe(200);
+    expect(done.body.results).toHaveLength(2); // TARGET:W2e
+    expect(done.body.results.map((r: any) => [r.requestId, r.result]).sort()).toEqual(chosen.map((b) => [b.requestId, "approved"]).sort());
+    for (const b of chosen) expect((await cardById(b.bot.threadId, b.requestId)).answered).toBe("allow");
+    for (const b of left) expect((await cardById(b.bot.threadId, b.requestId)).answered).toBeUndefined();
+    const again = await previewWith(left.map((b) => b.requestId), desktopHeaders);
+    const listed = (again.body.eligible as any[]).map((c) => c.requestId);
+    expect(listed).toEqual(expect.arrayContaining(left.map((b) => b.requestId)));
+    expect(listed).not.toContain(chosen[0]!.requestId);
+    for (const b of left) await desktopApi("POST", `/api/threads/${b.bot.threadId}/respond`, { requestId: b.requestId, behavior: "deny" });
+  }, 300_000);
+
   it("the phone signs exactly the ticked set once; a paired browser and a keyless app are refused", async () => {
     // card one needs a fresh proof on a single phone Allow, so the cross-use check below reaches the fresh-auth gate
     const one = await askedBot("Bulk phone one", "builder");
@@ -244,14 +284,22 @@ describe("Approve all in Inbox > Approvals", () => {
     expect([403, 404], JSON.stringify(bare.body)).toContain(bare.status);
     expect(bare.body?.batchId).toBeUndefined();
     expect((await preview(companion)).status).toBe(403);
-    const shown = await previewWith([one.requestId, two.requestId], appWithKey);
+    // the keyed app without its paired-profile proof reads outside the desktop's sender context (transcript-page.ts
+    // senderWithheld): the desktop's two cards are listed as excluded, with no words, and never enter its batch
+    const unsigned = await previewWith([one.requestId, two.requestId], appWithKey);
+    const mine = (rows: any[]) => (rows ?? []).filter((c) => c.requestId === one.requestId || c.requestId === two.requestId);
+    expect({ eligible: mine(unsigned.body.eligible), excluded: mine(unsigned.body.excluded).map((c) => [c.requestId, c.reasonKey, c.summary]).sort() }, JSON.stringify(unsigned.body))
+      .toEqual({ eligible: [], excluded: [[one.requestId, "needs-look", ""], [two.requestId, "needs-look", ""]].sort() }); // TARGET:W-UNSIGNED
+    // the owner's phone app: the same key with its paired-profile proof reads in the owner's own sender context
+    const ownerApp = { ...appWithKey, "x-murage-paired-profile": COMPANION_TOKEN };
+    const shown = await previewWith([one.requestId, two.requestId], ownerApp);
     expect(shown.status).toBe(200);
     const ticked = (shown.body.eligible as any[]).filter((c) => c.requestId === one.requestId || c.requestId === two.requestId);
     expect(ticked).toHaveLength(2);
     const requestIds = ticked.map((c) => c.requestId);
     // another surface cannot use this batch
     expect((await apply({ batchId: shown.body.batchId, requestIds }, desktopHeaders)).body.code).toBe("batch_unknown");
-    const challenged = await apply({ batchId: shown.body.batchId, requestIds }, appWithKey);
+    const challenged = await apply({ batchId: shown.body.batchId, requestIds }, ownerApp);
     expect(challenged.status).toBe(403);
     expect(challenged.body.code).toBe("fresh_auth");
     const ch = challenged.body.challenge;
@@ -263,24 +311,24 @@ describe("Approve all in Inbox > Approvals", () => {
     expect((await cardById(one.bot.threadId, one.requestId)).lowRisk).not.toBe(true);
     // the phone is told its own device id, which its batch digest covers
     expect(shown.body.deviceId).toBe(DEVICE);
-    const needsProof = await request("POST", `/api/threads/${one.bot.threadId}/respond`, { requestId: one.requestId, behavior: "allow" }, appWithKey);
+    const needsProof = await request("POST", `/api/threads/${one.bot.threadId}/respond`, { requestId: one.requestId, behavior: "allow" }, ownerApp);
     expect(needsProof.status, JSON.stringify(needsProof.body)).toBe(403);
     expect(needsProof.body.code).toBe("fresh_auth");
-    const asCard = await request("POST", `/api/threads/${one.bot.threadId}/respond`, { requestId: one.requestId, behavior: "allow", freshAuth: { nonce: ch.nonce, signature: signFor(APPROVE_ALL_THREAD, shown.body.batchId, ch) } }, appWithKey);
+    const asCard = await request("POST", `/api/threads/${one.bot.threadId}/respond`, { requestId: one.requestId, behavior: "allow", freshAuth: { nonce: ch.nonce, signature: signFor(APPROVE_ALL_THREAD, shown.body.batchId, ch) } }, ownerApp);
     expect(asCard.body.ok).not.toBe(true);
     expect(asCard.status).toBe(403);
     expect(asCard.body.code).toBe("fresh_auth_failed");
     expect((await cardById(one.bot.threadId, one.requestId)).answered).toBeUndefined();
     // the respond route refuses the reserved thread id
     expect((await request("POST", `/api/threads/${APPROVE_ALL_THREAD}/respond`, { requestId: shown.body.batchId, behavior: "allow" }, desktopHeaders)).status).toBe(404);
-    const fresh = (await apply({ batchId: shown.body.batchId, requestIds }, appWithKey)).body.challenge;
+    const fresh = (await apply({ batchId: shown.body.batchId, requestIds }, ownerApp)).body.challenge;
     // a proof for a different tick set does not apply this one
-    const fewer = await apply({ batchId: shown.body.batchId, requestIds: [one.requestId], freshAuth: { nonce: fresh.nonce, signature: signFor(APPROVE_ALL_THREAD, shown.body.batchId, fresh) } }, appWithKey);
+    const fewer = await apply({ batchId: shown.body.batchId, requestIds: [one.requestId], freshAuth: { nonce: fresh.nonce, signature: signFor(APPROVE_ALL_THREAD, shown.body.batchId, fresh) } }, ownerApp);
     expect(fewer.body.ok).not.toBe(true);
-    const last = (await apply({ batchId: shown.body.batchId, requestIds }, appWithKey)).body.challenge;
-    const done = await apply({ batchId: shown.body.batchId, requestIds, freshAuth: { nonce: last.nonce, signature: signFor(APPROVE_ALL_THREAD, shown.body.batchId, last) } }, appWithKey);
+    const last = (await apply({ batchId: shown.body.batchId, requestIds }, ownerApp)).body.challenge;
+    const done = await apply({ batchId: shown.body.batchId, requestIds, freshAuth: { nonce: last.nonce, signature: signFor(APPROVE_ALL_THREAD, shown.body.batchId, last) } }, ownerApp);
     expect(done.body).toMatchObject({ ok: true, approved: 2 });
-    expect((await apply({ batchId: shown.body.batchId, requestIds, freshAuth: { nonce: last.nonce, signature: signFor(APPROVE_ALL_THREAD, shown.body.batchId, last) } }, appWithKey)).body.code).toBe("batch_used");
+    expect((await apply({ batchId: shown.body.batchId, requestIds, freshAuth: { nonce: last.nonce, signature: signFor(APPROVE_ALL_THREAD, shown.body.batchId, last) } }, ownerApp)).body.code).toBe("batch_used");
   }, 240_000);
 
   it("the bot respond route answers by the same rules as the thread route (BOT-RESPOND-ROUTE-UNIFY)", async () => {

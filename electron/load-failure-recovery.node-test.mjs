@@ -534,7 +534,8 @@ test("S-kick publishServerLifecycle kicks the window's recovery only on running"
   const kicks = [];
   const wcs = { send() {}, isDestroyed: () => false };
   const run = (next, win) => {
-    const ctx = vm.createContext({ serverLifecycleState: null, mainWindow: win, loadFailureRecoveries: new WeakMap([[wcs, { kick: () => kicks.push(next.state) }]]) });
+    // SE04: the published state carries this OS's log path (serverLogFile(app.getPath("logs"))).
+    const ctx = vm.createContext({ serverLifecycleState: null, mainWindow: win, app: { getPath: () => "/logs" }, serverLogFile: (dir) => `${dir}/server.log`, loadFailureRecoveries: new WeakMap([[wcs, { kick: () => kicks.push(next.state) }]]) });
     vm.runInContext(body, ctx);
     ctx.publishServerLifecycle(next);
     return ctx;

@@ -111,7 +111,7 @@ class DisplayTests(unittest.TestCase):
         self.assertEqual((result['rows'],result['missingInput'],result['truncated']),(10,1,1))
         manifest,rows=load(out,api);self.assertFalse(manifest['releaseEligible']);self.assertEqual(rows[0]['boundedToolInput'],json.loads(p.read_text().splitlines()[1])['boundedToolInput'])
         matching=json.loads((out/'matching.json').read_text());self.assertEqual(len(matching['rows'][0]['cardOrdinals']),10);self.assertEqual(matching['correlation'],'APPROXIMATE')
-        self.assertEqual((out/'cards.jsonl').stat().st_mode&0o777,0o600)
+        self.assertTrue(api.owner_only(out/'cards.jsonl',0o600))
     def test_secrets_refused_before_output(self):
         for text in ('{"password":"fixture-sensitive-value"}','{"command":"CANARY_PRIVATE_SECRET"}'):
             self.db.execute('DELETE FROM messages');add(self.db,1,subtitle=text)

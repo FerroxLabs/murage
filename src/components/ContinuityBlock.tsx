@@ -3,6 +3,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, useStore, type Bot } from "@/state/store";
 import { allHeldTasks } from "@/lib/task-window";
+import { pickerModels, type PickerModel } from "@/lib/provider-model-picker";
+import type { PublicProviderConnection } from "../../shared/provider-connections";
+import { resolveModelLabel } from "../../shared/model-label";
 import { ContinuityView } from "./ContinuityView";
 import {
   continuityDeleteBody,
@@ -31,8 +34,32 @@ import {
 
 const act = (body: object) => api("/api/memory/action", { method: "POST", body: JSON.stringify(body) });
 
+export function CloudContinuityBlock({ bot, desktop }: { bot: Bot; desktop?: boolean }) {
+  const { state } = useStore();
+  const connectionId = bot.modelSelection.connectionId;
+  const [connection, setConnection] = useState<PublicProviderConnection>();
+  useEffect(() => {
+    if (connectionId !== "legacy-flux") return;
+    let live = true;
+    const read = () => void (api("/api/provider-connections") as Promise<{ connections: PublicProviderConnection[] }>).then(
+      ({ connections }) => { if (live) setConnection(connections.find(row => row.id === connectionId)); },
+      () => { if (live) setConnection(undefined); },
+    );
+    read();
+    window.addEventListener("murage:provider-connections-changed", read);
+    return () => { live = false; window.removeEventListener("murage:provider-connections-changed", read); };
+  }, [connectionId]);
+  const engine = state.instances.find(row => row.instanceId === bot.modelSelection.instanceId);
+  const models = connection && engine && connection.id === connectionId ? pickerModels(engine, [connection])
+    .filter(row => row.selection.connectionId === connectionId) : [];
+  // H145: the picker rows are every shipped tier and pin on every plan, so they cannot say the plan is paid. Only the home's own
+  // fetched list can: a paid tier listed there. No list (failed, empty, never fetched) keeps the existing Cloud page, fail closed.
+  const paid = connection?.catalog.models.some(({ id }) => id === "flux-standard" || id === "flux-reasoning") === true && models.length > 0;
+  return desktop || paid ? <ContinuityBlock bot={bot} reflectionModels={paid ? models : undefined} /> : null;
+}
+
 /** Bot settings > Memory > Continuity (PIP P1). Owner-written, off by default. */
-export function ContinuityBlock({ bot }: { bot: Bot }) {
+export function ContinuityBlock({ bot, reflectionModels }: { bot: Bot; reflectionModels?: PickerModel[] }) {
   const { dispatch } = useStore();
   const on = bot.continuity === true;
   const [data, setData] = useState<Data | null>(null);
@@ -44,6 +71,7 @@ export function ContinuityBlock({ bot }: { bot: Bot }) {
   const [disputes, setDisputes] = useState<DisputeView[]>([]);
   const [status, setStatus] = useState<ReflectionStatus | null>(null);
   const reflectOn = (bot as { continuityOptions?: { reflect?: boolean } | null }).continuityOptions?.reflect === true;
+  const reflectionModel = bot.continuityOptions?.reflectModel;
   const retired = useRef(new Set<string>());
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -152,6 +180,17 @@ export function ContinuityBlock({ bot }: { bot: Bot }) {
     onOpenMemory={() => dispatch({ type: "toggleAppSettings", open: true, section: "memory" })}
     reflectOn={reflectOn}
     onReflectToggle={(next) => dispatch({ type: "updateBot", botId: bot.id, patch: continuityOptionsPatchBody(next) as never })}
+    reflectionModelPicker={reflectOn && reflectionModels && <select aria-label="Choose model"
+      className="w-full rounded-lg border border-hairline/40 bg-inset px-3 py-2 text-[14px] text-ink"
+      disabled={busy} value={reflectionModel ?? ""}
+      onChange={event => dispatch({ type: "updateBot", botId: bot.id, patch: {
+        continuityOptions: { ...bot.continuityOptions, reflect: true, reflectModel: event.currentTarget.value || undefined },
+      } })}>
+      <option value="">Default</option>
+      {reflectionModel && !reflectionModels.some(row => row.selection.model === reflectionModel) &&
+        <option value={reflectionModel} disabled>{resolveModelLabel(reflectionModel)}</option>}
+      {reflectionModels.map(({ selection, label }) => <option key={selection.model} value={selection.model}>{label}</option>)}
+    </select>}
     proposals={proposals}
     disputes={disputes}
     status={status}

@@ -59,7 +59,7 @@ export function envAsSpawned(env: Readonly<Record<string, string>>, platform: No
   return out;
 }
 /** win32: the value of `name` in any spelling, as the child would receive it. */
-function envValueOf(env: Readonly<Record<string, string>>, name: string, platform: NodeJS.Platform): string | undefined {
+export function envValueOf(env: Readonly<NodeJS.ProcessEnv>, name: string, platform: NodeJS.Platform = process.platform): string | undefined {
   if (platform !== "win32") return env[name];
   const upper = name.toUpperCase();
   const hit = Object.keys(env).sort().find(key => key.toUpperCase() === upper);
@@ -270,10 +270,12 @@ export function compareCheck(handed: HandedEnv, cwd: string, printed: string, pl
   return { ok: true, env, absent, cwdKnown: true, unknown: [...new Set(unknown)] };
 }
 
-/** Fixed PowerShell probe. Only a server-generated hexadecimal nonce is inserted. */
+/** Fixed PowerShell probe. Only a server-generated hexadecimal nonce is inserted. It runs no cmdlet: Get-Location and ConvertTo-Json live
+ * in modules, so each start had PowerShell search every module folder of the environment it checks and load what it found there. With many
+ * modules that ran past both time limits and the card waited for it; it also ran whatever module of the user's had a command of that name. */
 export function powerShellEnvProbe(nonce: string): string {
   if (!/^[a-f0-9]{32}$/.test(nonce)) throw new Error("Invalid environment probe nonce");
-  return `$ErrorActionPreference='Stop'; $pairs=@([Environment]::GetEnvironmentVariables('Process').GetEnumerator() | ForEach-Object { ,@([string]$_.Key,[string]$_.Value) }); $loc=Get-Location; $result=@{version=1;nonce='${nonce}';env=$pairs;provider=[string]$loc.Provider.Name;cwd=[string]$loc.ProviderPath;processCwd=[Environment]::CurrentDirectory}; $json=ConvertTo-Json -InputObject $result -Depth 4 -Compress; $bytes=[Text.Encoding]::UTF8.GetBytes($json); $out=[Console]::OpenStandardOutput(); $out.Write($bytes,0,$bytes.Length); $out.Flush()`;
+  return `$ErrorActionPreference='Stop'; $nonce='${nonce}'; $q={ param([string]$s) $s=$s.Replace('\\','\\\\').Replace('"','\\"'); for($i=0;$i -lt 32;$i++){ $c=[string][char]$i; if($s.Contains($c)){ $s=$s.Replace($c,'\\u'+$i.ToString('x4')) } }; '"'+$s+'"' }; $pairs=@(foreach($p in [Environment]::GetEnvironmentVariables('Process').GetEnumerator()){ '['+(&$q $p.Key)+','+(&$q $p.Value)+']' }); $loc=$ExecutionContext.SessionState.Path.CurrentLocation; $json='{"version":1,"nonce":'+(&$q $nonce)+',"env":['+[string]::Join(',',[string[]]$pairs)+'],"provider":'+(&$q $loc.Provider.Name)+',"cwd":'+(&$q $loc.ProviderPath)+',"processCwd":'+(&$q ([Environment]::CurrentDirectory))+'}'; $bytes=[Text.Encoding]::UTF8.GetBytes($json); $out=[Console]::OpenStandardOutput(); $out.Write($bytes,0,$bytes.Length); $out.Flush()`;
 }
 
 export function comparePowerShellCheck(handed: HandedEnv, cwd: string, printed: string, nonce: string, platform: NodeJS.Platform = process.platform): CheckResult {

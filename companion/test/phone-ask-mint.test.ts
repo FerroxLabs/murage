@@ -1,10 +1,10 @@
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../src/state.ts";
-import { DeviceRegistry } from "../src/devices.ts";
-import { handlePhoneBootstrap, PhoneChallenges, type PhoneDoorDevices } from "../src/phone-door.ts";
+import { DEMO_HOST_MARKER, DeviceRegistry } from "../src/devices.ts";
+import { AskForwards, handlePhoneAsk, handlePhoneBootstrap, PhoneChallenges, type PhoneDoorDevices } from "../src/phone-door.ts";
 import { approvalKeyId, phoneJobsMessage } from "../src/phone-jobs-shape.ts";
 import { PHONE_ASK_TOKEN, phoneAskMessage } from "../src/phone-ask-shape.ts";
 import { KEYS, NOW, statement } from "./support-statement.ts";
@@ -289,5 +289,43 @@ describe("S26 ask registry", () => {
     const pub = r.list()[0] as unknown as Record<string, unknown>;
     expect(pub.shareAsk).toBe("off");
     for (const key of ["ask", "askGeneration", "shareAskOff", "tokenHash"]) expect(key in pub).toBe(false);
+  });
+});
+
+// q1026-h122-transcript M4 (MAIN-RULING :28421): a share or ask line is written with the paired device's subject. The door forwards the
+// paired-profile proof for an owner pairing; a demo pairing (devices.json `demo`, read by the real registry) gets none, so the harness
+// refuses its line (server/routes/phone-ask.ts UNPROVEN). Real registry, real mint, real handlePhoneAsk; only the harness is a recorder.
+describe("q1026-h122-transcript M4: the ask forward carries the profile proof for an owner pairing only", () => {
+  afterEach(() => { vi.unstubAllEnvs(); });
+  async function forwarded(demo: boolean) {
+    let r = registry(); const k = makeKey(); const d = pair(r, k.point);
+    const { answer } = await run(r, challenges(), k, { tag: "ask", scope: "ask" });
+    expect(answer.status).toBe(200);
+    const token = (answer.body as { token: string }).token;
+    if (demo) {
+      // the same paired device, recorded as a demo pairing on a marked demo host (devices.ts loadDemoCode; elsewhere a demo record is
+      // purged); its ask token survives the reload
+      writeFileSync(join(DATA_DIR, DEMO_HOST_MARKER), "demo\n", { mode: 0o600 });
+      vi.stubEnv("MURAGE_DEMO_HOST", "1"); vi.stubEnv("MURAGE_DEMO_PAIRING_CODE", "483920");
+      writeFileSync(file(), JSON.stringify({ devices: raw().map((device) => ({ ...device, demo: true })) }));
+      r = registry();
+      expect(r.authenticatePhoneAsk(token)?.deviceId).toBe(d.id);
+    }
+    const seen: Record<string, Record<string, string>> = {};
+    const harness = async (req: { path: string; headers: Record<string, string> }) => { seen[req.path] = req.headers; return { status: 200, body: {} }; };
+    const o = { devices: { authenticatePhoneAsk: (t: string | undefined) => r.authenticatePhoneAsk(t) }, harness, stream: async () => ({ status: 200, body: {} }),
+      doorToken: PROOF, spoolDir: join(DATA_DIR, "ask-spool"), forwards: new AskForwards() };
+    async function* body() { yield Buffer.from(JSON.stringify({ askId: "a1", botId: "b1", text: "hi" })); }
+    expect((await handlePhoneAsk({ method: "POST", path: "/api/phones/self/ask", authorization: `Bearer ${token}`, body: body() }, o)).status).toBe(200);
+    expect((await handlePhoneAsk({ method: "GET", path: "/api/phones/self/targets", authorization: `Bearer ${token}`, body: body() }, o)).status).toBe(200);
+    return { device: d.id, ask: seen["/api/phones/self/ask"]?.["x-murage-paired-profile"] ?? null, targets: seen["/api/phones/self/targets"]?.["x-murage-paired-profile"] ?? null };
+  }
+  it("an owner pairing's ask and targets read carry the proof", async () => {
+    const owner = await forwarded(false);
+    expect({ ask: owner.ask, targets: owner.targets }).toEqual({ ask: PROOF, targets: PROOF });
+  });
+  it.skipIf(process.platform === "win32")("a demo pairing's ask carries no proof", async () => {
+    const demo = await forwarded(true);
+    expect({ ask: demo.ask, targets: demo.targets }).toEqual({ ask: null, targets: null });
   });
 });

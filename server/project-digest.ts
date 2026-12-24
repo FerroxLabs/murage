@@ -8,6 +8,7 @@ import { hostLine } from "./host-words.ts";
 import { periodBudgetForGroup } from "./project-defaults.ts";
 import { budgetPeriodStart } from "./project-budget-period.ts";
 import { deriveGroupedDecisions, type GroupedDecisions } from "./project-goals.ts";
+import { projectForgetCut } from "./project-forget.ts";
 import { projectCardsForGroup, projectGoalById } from "./project-records.ts";
 import { projectUsage } from "./usage-ledger.ts";
 
@@ -58,7 +59,8 @@ export function runProjectDigests(deps: DigestDeps, now: number): number {
       const since = previous ? Number(previous.at) : now - 86400000;
       const cards = projectCardsForGroup(db, groupId, true);
       const goalRow = db.prepare("SELECT id FROM project_goals WHERE group_id=? ORDER BY CASE WHEN state IN ('done','stopped','failed') THEN 1 ELSE 0 END,created_at DESC LIMIT 1").get(groupId);
-      const goal = goalRow ? projectGoalById(db, String(goalRow.id)) : null;
+      const savedGoal = goalRow ? projectGoalById(db, String(goalRow.id)) : null;
+      const goal = savedGoal && savedGoal.createdAt > projectForgetCut(db) ? savedGoal : null;
       if (!cards.length && !goal) continue;
       const activity = db.prepare("SELECT kind,work_item_id,detail FROM project_activity WHERE group_id=? AND at>? AND at<=? ORDER BY at").all(groupId, since, now);
       const dayStart = budgetPeriodStart("day", tz, now);

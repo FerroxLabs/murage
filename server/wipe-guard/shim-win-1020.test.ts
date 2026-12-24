@@ -164,6 +164,19 @@ describe.skipIf(windows && !packagedShim)('1.0.20 shim-win: Windows-spelled guar
     expect(readFileSync(join(f.protectedRoot, 'keep'), 'utf8')).toBe('x');
   });
 
+  // PC05n: a /x/ path keeps its backslashes on Linux and Mac (alias-proof.mjs one-letter pass); a guard file the Windows writer
+  // spelled (C:/... roots) still reads /c/...\... as the drive path, in every shell, as before.
+  it.skipIf(windows)('a Windows-spelled guard file still folds backslashes in a /c/... path', () => {
+    const f = fixture('drive-backslash-path', 40);
+    const shells = [shell, '/bin/dash', '/bin/bash'].filter(sh => existsSync(sh));
+    for (const sh of shells) {
+      const result = spawnSync(sh, [shellPath(join(SHIM, 'rm')), '-rf', '/c/Users/fixture\\project'], { env: f.env(), encoding: 'utf8', timeout: 15_000 });
+      expect(result.status, `${sh}: ${result.stderr}`).toBe(10);
+      expect(result.stderr, sh).toBe('wipe guard: refused "/c/Users/fixture/project"\n');
+    }
+    expect(f.calls()).toBe('client\n'.repeat(shells.length));
+  });
+
   // Astra H2 at fdec3a8c08: bash imports exported functions, so a function named like a builtin (printf, cd, read, [ ...) ran in
   // place of it inside the shim, cleared the guard and the real rm ran unasked (exit 0). The names come from this machine's bash,
   // not from the shim. Special builtins are looked up first in POSIX mode (bash refuses to import them there), so only the

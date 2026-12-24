@@ -9,9 +9,9 @@ import { DatabaseSync } from "node:sqlite";
 import { gunzipSync } from "node:zlib";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
-import { closeDatabase, database } from "../database.ts";
+import { closeDatabase, database, memoryHoldCode } from "../database.ts";
+import { MEMORY_OPEN_HOLD } from "./open-set-aside.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
-import { stopRecallViewMaintenance } from "./recall-view.ts";
 import { reclaimRootSetsWhenIdle, ROOT_SET_RECLAIM_TABLES, setReadTimeJudgeRetired } from "./root-set-reclaim.ts";
 
 const file = join(DATA_DIR, "messages.db");
@@ -28,7 +28,6 @@ beforeEach(() => {
   setReadTimeJudgeRetired(true);
 });
 afterEach(() => {
-  stopRecallViewMaintenance();
   closeDatabase();
   setReadTimeJudgeRetired(false);
   vi.unstubAllEnvs();
@@ -57,14 +56,17 @@ it("W2: a Cloud home boots twice from the real pre-reclaimed 1.0.18 file", () =>
   }
 });
 
-for (const receipt of ["zero", "absent"] as const) it(`W3: a Cloud home refuses a missing root table with ${receipt} reclaim mark`, () => {
+for (const receipt of ["zero", "absent"] as const) it(`W3: a Cloud home sets memory aside on a missing root table with ${receipt} reclaim mark`, () => {
   const db = database();
   db.exec("DROP TABLE memory_session_roots");
   db.exec(receipt === "zero"
     ? "UPDATE memory_lineage_lsn_meta SET value=0 WHERE key='root_sets_dropped'"
     : "DELETE FROM memory_lineage_lsn_meta WHERE key='root_sets_dropped'");
   closeDatabase();
-  expect(() => database()).toThrow("MEMORY_SCHEMA_UNSUPPORTED");
+  // the missing root table is refused as memory. // 1.0.22 q1022-startmem (MAIN-RULING :6796 "a memory read failure must NEVER stop the app opening"; :6822 "only a truly unknown/newer
+  // schema refuses, and even then the app opens with memory set aside"; database.ts:423-428): the start goes on and memory is held, every use refused
+  expect(() => database()).not.toThrow();
+  expect(memoryHoldCode()).toBe(MEMORY_OPEN_HOLD);
 });
 
 for (const cut of ["before-commit", "after-commit"] as const) it(`a Cloud reclaim crash keeps the DROP and mark atomic (${cut})`, () => {
