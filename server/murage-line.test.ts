@@ -175,6 +175,7 @@ const MARKED_FORWARDS: Record<string, string> = {
   "voice/voice-notes.ts :: murageLine(row)": "createVoiceNote with no producing turn (a replay); with one the row is the turn's engine output",
   "output-publication.ts :: murageLine(row)": "imageOutputRow with no producing turn named; with one the row is the turn's engine output",
   "bot-calls-card.ts :: murageLine(row)": "writeCallCard: a bot call's card, words from callCardText (fixed CALL_COPY, the bot's name and a clock time); no engine or bot text",
+  "index.ts :: murageLine(message)": "the automatic allow's push (H223): the approval chip (fullAccessStepsLabel, the step list from the asked tool and its summary) or the auto-approved row (the verdict's approve copy); Murage's line before the engine answers, never its reply",
 };
 
 /** How much of a row's text keys it (file and the row's first characters). */
@@ -196,6 +197,14 @@ const MURAGE_COPY: Record<string, string> = {
   "publish/publish-ops.ts :: { role: \"bot\", kind: \"options\", ...(from ? { from } : {}), card: { title, subtitle: \"\", options: [],": "Murage composes these words (fixed copy, a bot's or skill's name, or a status line); no engine or bot text",
   "index.ts :: { role: \"bot\", kind: \"text\", text: shareAskRowText(bot?.name ?? \"A bot\"), roomShareId: share.id }": "Murage composes these words (fixed copy and the bot's name; the bot's query stays on the owner's card); no engine or bot text",
   "store.ts :: { role: \"bot\", kind: \"text\", text: openingLine(name) }": "Murage composes these words (fixed copy, a bot's or skill's name, or a status line); no engine or bot text",
+  "decision/implementation.ts :: {role:'bot',kind:'text',text:FAILED_CARD}": "Murage's fixed failed-card copy (decision/implementation.ts FAILED_CARD); no engine or bot text",
+  "decision/implementation.ts :: {role:'bot',kind:'text',text:OWNER_PERMISSION_REPLY_TOO_LARGE}": "Murage's fixed copy (decision/permission-reply.ts OWNER_PERMISSION_REPLY_TOO_LARGE); no engine or bot text",
+  "decision/implementation.ts :: {role:'bot',kind:'text',text:REFUSAL}": "Murage's fixed refusal copy (decision/implementation.ts REFUSAL); no engine or bot text",
+  "decision/implementation.ts :: {role:'bot',kind:'text',text:e?.replyTooLargeShown?OWNER_PERMISSION_REPLY_TOO_LARGE:'The tool permis": "Murage's fixed copy (OWNER_PERMISSION_REPLY_TOO_LARGE or the fixed undelivered line); no engine or bot text",
+  "decision/implementation.ts :: {role:'bot',kind:'text',text:o.message}": "a feature-off refusal (explainFeatureOff writes only when o.message equals featureOffMessage: fixed copy); no engine or bot text",
+  "decision/implementation.ts :: {role:'bot',kind:'text',text:off}": "a feature-off line (feature-off.ts featureOffLine fixed copy); no engine or bot text",
+  "decision/implementation.ts :: {role:'bot',kind:'text',text:outcome.note.slice(0,300)}": "the No limits send note (turn-policy.ts note copy, naming the place or what the owner's ask sends to); Murage's line before the engine answers (H223), no engine reply text",
+  "decision/implementation.ts :: {role:'bot',kind:'text',text:outcome.message.slice(0,160)}": "a decision refusal: REFUSAL, CHANNEL_MESSAGES_OFF, the one-question copy, featureOffLine or turn-policy.ts refusal copy; no engine or bot text",
 };
 /** Marked rows with a text field that may carry the model's or a bot's words and name no producing turn. Empty: every such row names its turn
  * (turnId from the server's capability state or the original row), or is listed above as Murage's or the owner's own copy. A new one fails. */

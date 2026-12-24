@@ -1,6 +1,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // A delegated turn's prompt ends in the delegation-context block (bf42746ca). Each fake engine must still see the marker ahead of it.
+import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { describe, expect, it } from "vitest";
 
@@ -9,7 +10,7 @@ const delegated = (marker: string) => `intro\n\n${marker} delegated target reque
 
 type Run = { send: (m: unknown) => void; frames: () => string[]; bytes: () => number; stop: () => void };
 const run = (file: string, args: string[], env: Record<string, string> = {}): Run => {
-  const child = spawn(process.execPath, [new URL(file, import.meta.url).pathname, ...args], { env: { ...process.env, ...env }, stdio: ["pipe", "pipe", "ignore"] });
+  const child = spawn(process.execPath, [fileURLToPath(new URL(file, import.meta.url)), ...args], { env: { ...process.env, ...env }, stdio: ["pipe", "pipe", "ignore"] });
   let buf = ""; let total = 0; const frames: string[] = [];
   child.stdout.setEncoding("utf8");
   child.stdout.on("data", (c: string) => {

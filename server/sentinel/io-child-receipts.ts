@@ -43,6 +43,10 @@ export function isObservedChildIoMessage(child:ChildProcess,raw:unknown):boolean
  const m=raw as Record<string,unknown>;
  return m.type==="io"&&m.ioProtocol===1&&m.generation===observedGenerations.get(child)&&observedGenerations.has(child);
 }
+/** How long an owned child waits for the acknowledgement of its final receipt before it exits anyway. */
+export const CHILD_IO_ACK_MS=500;
+/** A child whose io this process observes: its exit without a sealed final receipt makes the meter unknown. */
+export function isObservedChild(child:ChildProcess):boolean {return observedGenerations.has(child);}
 export interface ChildIoReading {blocks:number;bytes:number;final:boolean}
 // A packaged preload and its entry may each inline this leaf.
 const childStateKey=Symbol.for("murage.io.child-receipts");
@@ -73,7 +77,9 @@ export function observeChildIo(child:ChildProcess,generation:string,options:{onI
   childState.bytes+=Math.max(0,total-charged);charged=total;
   if(!Number.isSafeInteger(childState.bytes))unknown();
   options.onIo?.(receipt);
-  if(receipt.final)try{child.send({type:"io-final-ack",generation,sequence:message.sequence});}catch{unknown();}
+  // The final receipt is sealed once read here. Its acknowledgement only shortens the child's wait: one that cannot be sent (the
+  // child already gave up waiting and left) is no unknown write, and its callback keeps it off the child's "error" event.
+  if(receipt.final)try{child.send({type:"io-final-ack",generation,sequence:message.sequence},()=>{});}catch{}
  });
  child.once("exit",(code,signal)=>{negotiated();if(code!==0||signal!==null)unknown();receipts.exit();});
  child.once("error",()=>{negotiated();unknown();});
@@ -112,7 +118,7 @@ export class ChildIoReporter {
  private async sealedFinal(seal:()=>void|Promise<void>):Promise<void>{
   await seal();
   await new Promise<void>(resolve=>{
-   const timer=setTimeout(done,500);
+   const timer=setTimeout(done,CHILD_IO_ACK_MS);
    const self=this;
    function done(){clearTimeout(timer);self.ack=undefined;resolve();}
    this.ack=done;
@@ -138,6 +144,13 @@ export async function exitWithChildIoReceipt(code=0,exit:(code:number)=>unknown=
  const finish=(globalThis as ChildFinishGlobal)[childFinishKey];
  if(code===0&&finish)try{await finish();}catch{return exit(1);}
  return exit(code);
+}
+/** A proxy entry's input-closed and SIGTERM exit. An exit code the entry already set is kept, with no final receipt: a sealed
+ * turn-release refusal sets 1 (proxy-turn-release.ts close()) and a supervisor stop must not turn it into 0. Otherwise the
+ * final write receipt, then 0. */
+export function exitEntryWithChildIoReceipt():Promise<never>{
+ const set=Number(process.exitCode??0);
+ return exitWithChildIoReceipt(set===0?0:Number.isInteger(set)&&set>0?set:1);
 }
 
 /** Reserved acknowledgement family only in an instrumented owned process.

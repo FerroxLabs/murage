@@ -5,12 +5,11 @@ import { DATA_DIR } from '../config.ts';
 import { closeDatabase, database } from '../database.ts';
 import { removeTempDirSync } from '../testing/cleanup.ts';
 import * as policy from './policy.ts';
-import { stopRecallViewMaintenance } from './recall-view.ts';
 import { setupProofFixture } from './session-proof-fixture.ts';
 import { sqlWork } from './testing/sql-work.ts';
 
 beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); });
-afterEach(() => { stopRecallViewMaintenance(); closeDatabase(); });
+afterEach(() => { closeDatabase(); });
 
 it('the issued-access gate uses no SQL, rejects forged/dead claims, and never substitutes for read authority', () => {
   const f = setupProofFixture('direct'), db = database();

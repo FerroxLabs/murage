@@ -1,4 +1,4 @@
-// Composer drafts (src/lib/drafts.ts). U36: each draft is one record, `murage-draft:<draftId>`, holding its words,
+// Composer drafts (src/lib/drafts.ts). U36: each draft is one record, `murage-dr2:owner:<draftId>`, holding its words,
 // attachments, mode and reply; a send never takes the words out of the box, so a failure has nothing to restore.
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -15,9 +15,9 @@ function memoryStore() {
     get length() { return values.size; },
   };
 }
-const load = async (store: unknown) => { vi.resetModules(); vi.stubGlobal("localStorage", store); return import("../src/lib/drafts.ts"); };
+const load = async (store: unknown) => { vi.resetModules(); vi.stubGlobal("localStorage", store); const mod = await import("../src/lib/drafts.ts"); mod.setDraftSubject("owner"); return mod; };
 const flush = async () => { for (let i = 0; i < 4; i += 1) await new Promise((resolve) => setTimeout(resolve, 0)); };
-const build = (sendId: string, content: { text: string; reply?: string }) => ({ sendId, kind: "bot" as const, botId: "b", threadId: "thread-a", text: content.text, ...(content.reply ? { replyToId: content.reply } : {}), at: 1, attempts: 0 });
+const build = (sendId: string, content: { text: string; reply?: string }) => ({ sendId, kind: "bot" as const, botId: "restore", threadId: "thread-a", text: content.text, ...(content.reply ? { replyToId: content.reply } : {}), at: 1, attempts: 0 });
 
 afterEach(() => { vi.unstubAllGlobals(); vi.resetModules(); });
 
@@ -32,7 +32,7 @@ describe("composer drafts", () => {
     const working = await load(store);
     working.setComposerDraftAttachments("bot:working:t", [attachment]);
     await flush();
-    expect(JSON.parse(store.getItem("murage-draft:bot:working:t")!).att).toEqual([attachment]);
+    expect(JSON.parse(store.getItem("murage-dr2:owner:bot:working:t")!).att).toEqual([attachment]);
     expect((await load(store)).readComposerDraft("bot:working:t").att).toEqual([attachment]);
   });
 
@@ -52,11 +52,13 @@ describe("composer drafts", () => {
 
   it("ignores a malformed record and malformed stored attachments", async () => {
     const store = memoryStore();
-    store.setItem("murage-draft:bot:one:t", "{not json");
-    store.setItem("murage-draft:bot:two:t", JSON.stringify({ v: 3, n: 0, text: "kept", att: [{ kind: "paste", id: "broken" }], mode: "chat" }));
+    store.setItem("murage-dr2:owner:bot:one:t", "{not json");
+    store.setItem("murage-dr2:owner:bot:two:t", JSON.stringify({ v: 3, n: 0, text: "kept", att: [{ kind: "paste", id: "broken" }], mode: "chat" }));
     const drafts = await load(store);
     expect(drafts.readComposerDraft("bot:one:t").text).toBe("");
-    expect(drafts.readComposerDraft("bot:two:t")).toMatchObject({ text: "kept", att: [] });
+    expect(drafts.readComposerDraft("bot:two:t")).toMatchObject({ text: "", att: [] });
+    expect(drafts.setComposerDraftText("bot:two:t", "replace")).toBe(false);
+    expect(JSON.parse(store.getItem("murage-dr2:owner:bot:two:t")!)).toMatchObject({ text: "kept", att: [{ id: "broken" }] });
   });
 
   it("a rejected send leaves its words, attachments and reply in the box, owned by the same send id", async () => {
@@ -72,19 +74,22 @@ describe("composer drafts", () => {
     if (!begun.ok) throw new Error(begun.reason);
     await drafts.settleDraftSend(draftId, begun.sendId, begun.attemptId, "failed");
     expect(drafts.readComposerDraft(draftId)).toMatchObject({ text: "please retry", att: [attachment], reply: "message-1", held: false });
-    expect(JSON.parse(store.getItem(`murage-draft:${draftId}`)!).pin.s).toBe(begun.sendId);
+    expect(JSON.parse(store.getItem(`murage-dr2:owner:${draftId}`)!).pin.s).toBe(begun.sendId);
   });
 
   it("keeps a failed retry in the retry list, and forgets it when dismissed", async () => {
     const drafts = await load(memoryStore());
     const draftId = "group:preserve:thread-b";
-    drafts.rememberFailedComposerSend(draftId, { sendId: "send-preserve", text: "older failed send", requestText: "older failed send", replyToId: "message-1", threadId: "thread-b" });
-    expect(drafts.failedComposerSends(draftId)).toMatchObject([
+    const account = "one@example.invalid";
+    await drafts.withDraftLock(() => drafts.keepFailedWords({
+      account, at: 1, sendId: "send-preserve", text: "older failed send", keep: { draftId, text: "older failed send" }, replyToId: "message-1", threadId: "thread-b",
+    }));
+    expect(drafts.failedComposerSends(draftId, account)).toMatchObject([
       { text: "older failed send", requestText: "older failed send", replyToId: "message-1", threadId: "thread-b" },
     ]);
-    const [failed] = drafts.failedComposerSends(draftId);
-    drafts.forgetFailedComposerSend(draftId, failed.id);
-    expect(drafts.failedComposerSends(draftId)).toEqual([]);
+    const [failed] = drafts.failedComposerSends(draftId, account);
+    await drafts.forgetFailedComposerSend(draftId, failed.id, account);
+    expect(drafts.failedComposerSends(draftId, account)).toEqual([]);
   });
 
   it("keeps reply targets isolated by task, in each task's record", async () => {

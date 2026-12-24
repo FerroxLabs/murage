@@ -26,6 +26,8 @@ CREATE TABLE IF NOT EXISTS send_attempts (
   CHECK((phase = 'terminal') = (terminal_outcome IS NOT NULL))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS send_attempts_message ON send_attempts(thread_id,message_id) WHERE message_id IS NOT NULL;
+-- receipts not ended yet: startup recovery reads only these, so its work shrinks to nothing and never grows with history
+CREATE INDEX IF NOT EXISTS send_attempts_open ON send_attempts(thread_id,send_id) WHERE phase<>'terminal';
 CREATE TABLE IF NOT EXISTS send_attempt_bindings (
   attempt_id TEXT NOT NULL, binding_epoch INTEGER NOT NULL, generation TEXT NOT NULL,
   provider_instance_id TEXT NOT NULL, provider_turn_id TEXT, session_id TEXT,
@@ -171,6 +173,11 @@ function snapshot(row: Record<string, unknown>): AttemptSnapshot {
   out.isolated = Boolean(out.isolated); out.queueOnly = Boolean(out.queueOnly);
   return out as unknown as AttemptSnapshot;
 }
+function cleanupEffect(row: Record<string, unknown>): CleanupEffect {
+  const value: Record<string, unknown> = {};
+  for (const [name, item] of Object.entries(row)) value[name.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase())] = item;
+  return value as unknown as CleanupEffect;
+}
 const effects: CleanupKind[] = ["tools", "replies", "images", "approvals", "publication", "release"];
 const deliveryRank = { not_submitted: 0, uncertain: 1, submitted: 2 };
 function stronger(a: AttemptDelivery, b: AttemptDelivery): AttemptDelivery { return deliveryRank[a] >= deliveryRank[b] ? a : b; }
@@ -212,14 +219,21 @@ export class SendAttemptStore {
       return this.byId(id)!;
     });
   }
-  /** append must write on this connection; rollback includes the line and exclusion. */
-  link(attemptId: string, messageId: string, append: () => void = () => {}): AttemptSnapshot {
+  /** append must write on this connection; rollback includes the line and exclusion. `fromLine`: Murage runs a stored line again
+   *  (H201): the line follows its newest attempt. Only a terminal attempt of the same thread gives it up; any other holder throws. */
+  link(attemptId: string, messageId: string, append: () => void = () => {}, fromLine = false): AttemptSnapshot {
     return this.transaction(() => {
       const receipt = this.byId(attemptId);
       if (!receipt) throw attemptError("missing_attempt");
       if (receipt.messageId) {
         if (receipt.messageId !== messageId) throw attemptError("line_already_linked");
         return receipt;
+      }
+      const holder = fromLine ? this.db.prepare("SELECT attempt_id,phase FROM send_attempts WHERE thread_id=? AND message_id=? AND attempt_id<>?").get(receipt.threadId, messageId, attemptId) : undefined;
+      if (holder) {
+        if (holder.phase !== "terminal") throw attemptError("line_already_linked");
+        this.db.prepare("UPDATE send_attempts SET message_id=NULL,revision=revision+1,updated_at=? WHERE attempt_id=?").run(Date.now(), holder.attempt_id);
+        this.db.prepare("UPDATE send_replay_exclusions SET attempt_id=? WHERE thread_id=? AND message_id=?").run(attemptId, receipt.threadId, messageId);
       }
       append();
       this.db.prepare("UPDATE send_attempts SET message_id=?,revision=revision+1,updated_at=? WHERE attempt_id=?").run(messageId, Date.now(), attemptId);
@@ -231,7 +245,7 @@ export class SendAttemptStore {
     if (!receipt.messageId) return;
     const write = () => {
     const prior = this.db.prepare("SELECT reason FROM send_replay_exclusions WHERE thread_id=? AND message_id=?").get(receipt.threadId, receipt.messageId);
-    if (receipt.delivery === "submitted") {
+    if (receipt.delivery === "submitted" || receipt.replayPolicy === "allow") {
       if (!prior) return;
       this.db.prepare("DELETE FROM send_replay_exclusions WHERE thread_id=? AND message_id=?").run(receipt.threadId, receipt.messageId);
     } else {
@@ -243,6 +257,14 @@ export class SendAttemptStore {
     };
     if (replayEligibilityObserver) replayEligibilityObserver(this.db, { threadId: receipt.threadId, messageId: receipt.messageId, attemptId: receipt.attemptId, delivery: receipt.delivery }, write);
     else write();
+  }
+  /** A room keeps the owner's line whether or not an engine takes it: from the commit that writes it, it is replayed as any line of the room.
+   * What the engine got (delivery) is recorded apart from this and is unchanged. A send that ENDS without an engine (settleAttempt) leaves it again. */
+  arrivedInRoom(attemptId: string): void {
+    this.transaction(() => {
+      this.db.prepare("UPDATE send_attempts SET replay_policy='allow',revision=revision+1,updated_at=? WHERE attempt_id=?").run(Date.now(), attemptId);
+      this.setEligibility(this.byId(attemptId)!);
+    });
   }
   bind(attemptIds: string[], binding: { generation: string; providerInstanceId: string; providerTurnId?: string }): BindingKey[] {
     return this.transaction(() => {
@@ -299,7 +321,7 @@ export class SendAttemptStore {
   private evidence(receipt: AttemptSnapshot, delivery: AttemptDelivery): number {
     const next = stronger(receipt.delivery, delivery);
     this.db.prepare("UPDATE send_attempts SET delivery=?,replay_policy=?,revision=revision+1,updated_at=? WHERE attempt_id=?")
-      .run(next, next === "submitted" ? "allow" : "exclude", Date.now(), receipt.attemptId);
+      .run(next, next === "submitted" ? "allow" : receipt.replayPolicy, Date.now(), receipt.attemptId);
     const updated = this.byId(receipt.attemptId)!; this.setEligibility(updated); return updated.revision;
   }
   allocateProvider(key: BindingKey, revision: number, providerTurnId: string): BindingKey {
@@ -339,7 +361,7 @@ export class SendAttemptStore {
       const binding = this.db.prepare("SELECT invocation_released FROM send_attempt_bindings WHERE attempt_id=? AND binding_epoch=?").get(key.attemptId, key.bindingEpoch)!;
       if (binding.invocation_released) return false;
       this.db.prepare("UPDATE send_attempt_bindings SET sealed=1,released_writes=0 WHERE attempt_id=? AND binding_epoch=?").run(key.attemptId, key.bindingEpoch);
-      this.db.prepare("UPDATE send_attempts SET phase='held',delivery='not_submitted',replay_policy='exclude',revision=revision+1,updated_at=? WHERE attempt_id=?").run(Date.now(), key.attemptId);
+      this.db.prepare("UPDATE send_attempts SET phase='held',delivery='not_submitted',revision=revision+1,updated_at=? WHERE attempt_id=?").run(Date.now(), key.attemptId);
       this.setEligibility(this.byId(key.attemptId)!);
       return true;
     });
@@ -379,11 +401,7 @@ export class SendAttemptStore {
     });
   }
   owed(threadId: string, generation: string): CleanupEffect[] {
-    return this.db.prepare("SELECT * FROM turn_cleanup_owed WHERE thread_id=? AND generation=? AND status='pending'").all(threadId, generation).map(row => {
-      const value: Record<string, unknown> = {};
-      for (const [name, item] of Object.entries(row)) value[name.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase())] = item;
-      return value as unknown as CleanupEffect;
-    });
+    return this.db.prepare("SELECT * FROM turn_cleanup_owed WHERE thread_id=? AND generation=? AND status='pending'").all(threadId, generation).map(cleanupEffect);
   }
   oweOwnerStop(threadId: string, generation: string): void {
     this.db.prepare(`INSERT INTO turn_cleanup_owed (thread_id,generation,kind,status) VALUES (?,?,'publication','owner_stop')
@@ -392,6 +410,31 @@ export class SendAttemptStore {
   ownerStopOwed(threadId: string, generation: string): boolean {
     return Boolean(this.db.prepare("SELECT 1 FROM turn_cleanup_owed WHERE thread_id=? AND generation=? AND kind='publication' AND status='owner_stop'")
       .get(threadId, generation));
+  }
+  /** C13 change 4 (DESIGN-C13 (i)): the owner lines whose turn was alive when the app died: starting or running (not held: kept for the next
+   * start; not stopping: an owner Stop), bound and unsealed, made before this start. Read only; nothing is settled or sealed. */
+  aliveAtCrash(bootAt: number): Array<{ threadId: string; messageId: string }> {
+    return this.db.prepare("SELECT a.thread_id AS threadId, a.message_id AS messageId FROM send_attempt_bindings b JOIN send_attempts a ON a.attempt_id=b.attempt_id WHERE b.active=1 AND b.sealed=0 AND a.phase IN ('starting','running') AND a.message_id IS NOT NULL AND a.created_at<?")
+      .all(bootAt) as Array<{ threadId: string; messageId: string }>;
+  }
+  /** H98 SMALL (owed-reboot.ts): every turn whose release is still owed; a confirmed owner Stop is not among them (the ownerStopPublication
+   * boot step pays it, and the Stop stays stopped). */
+  owedReleases(): CleanupEffect[] {
+    return this.db.prepare(`SELECT o.* FROM turn_cleanup_owed o WHERE o.kind='release' AND o.status='pending'
+      AND o.attempt_id IS NOT NULL AND o.terminal_revision IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM turn_cleanup_owed p WHERE p.thread_id=o.thread_id AND p.generation=o.generation AND p.kind='publication'
+      AND p.status='owner_stop')`).all().map(cleanupEffect);
+  }
+  /** A delayed boot step or retry must still own the exact release it saw before admission. */
+  flushRebootRelease(expected: CleanupEffect): boolean {
+    const { threadId, generation } = expected;
+    return this.transaction(() => {
+      const release = this.owed(threadId, generation).find(effect => effect.kind === "release");
+      if (!release || release.attemptId !== expected.attemptId || release.providerTurnId !== expected.providerTurnId
+        || release.terminalRevision !== expected.terminalRevision || this.ownerStopOwed(threadId, generation)) return false;
+      if (!this.flushEffects(threadId, generation, () => {})) throw attemptError("cleanup_incomplete");
+      return true;
+    });
   }
   owedOwnerStops(): Array<{ threadId: string; generation: string }> {
     return this.db.prepare("SELECT thread_id AS threadId, generation FROM turn_cleanup_owed WHERE kind='publication' AND status='owner_stop'")
@@ -488,6 +531,31 @@ export function replayEligibility(threadId: string, messageIds: readonly string[
   return new SendAttemptStore(snapshotDb).replayEligibility(threadId, messageIds, copyRoots);
 }
 
+/** A restore token releases its held chip once: the chip stays beside its replacement (MAIN RULING 1115-PMSENDS-R2 item 2), so a later
+ * press with the same token on the room route (index.ts, even on a room idle by then) gets that replacement while it waits, runs or landed. One
+ * the room refused or that failed before it was sent frees the chip for the owner's next press. */
+export function restoreRelease(store: SendAttemptStore, scope: AuthorizedAttemptScope, targetAttemptId: string, restoreGen: string): { actionId: string; receipt: AttemptSnapshot } | undefined {
+  const released = store.db.prepare("SELECT action_id,replacement_attempt_id FROM send_actions WHERE owner_id=? AND bot_id=? AND thread_id=? AND kind='resend' AND target_attempt_id=? AND restore_gen=? AND status='done' AND replacement_attempt_id IS NOT NULL ORDER BY created_at DESC, rowid DESC LIMIT 1")
+    .get(scope.ownerId, scope.botId, scope.threadId, targetAttemptId, restoreGen);
+  const receipt = released ? store.byId(String(released.replacement_attempt_id)) : undefined;
+  if (!receipt || (receipt.phase === "terminal" && receipt.delivery === "not_submitted" && receipt.terminalOutcome !== "completed")) return undefined;
+  return { actionId: String(released!.action_id), receipt };
+}
+
+/** A Send again through send-actions (resendAttempt) already sent this receipt's line: the replacement it sent, as resendAttempt's sentFrom
+ * finds it (a replacement refused before it was submitted sent nothing; its own presses are followed). Read only. The room route (index.ts)
+ * asks it for a chip no restore holds, so a legacy room resend after an app press answers with that send and never runs the words again. */
+export function resentBy(store: SendAttemptStore, scope: AuthorizedAttemptScope, targetAttemptId: string): AttemptSnapshot | undefined {
+  for (const row of store.db.prepare("SELECT replacement_attempt_id FROM send_actions WHERE owner_id=? AND bot_id=? AND thread_id=? AND target_attempt_id=? AND kind='resend' AND status='done' ORDER BY created_at").all(scope.ownerId, scope.botId, scope.threadId, targetAttemptId) as Array<{ replacement_attempt_id: unknown }>) {
+    const replacement = store.byId(String(row.replacement_attempt_id));
+    if (!replacement) continue;
+    if (!(replacement.terminalOutcome === "refused" && replacement.delivery === "not_submitted")) return replacement;
+    const sent = resentBy(store, scope, replacement.attemptId);
+    if (sent) return sent;
+  }
+  return undefined;
+}
+
 /** PROVISIONAL INTERFACE: F4 request without route authority. The caller has
  * already authorized scope and resolves payload only inside createReplacement. */
 export interface AttemptResendRequest {
@@ -513,6 +581,27 @@ export function resendAttempt(store: SendAttemptStore, scope: AuthorizedAttemptS
     const receipt = store.readAttempt(scope, request.sendId);
     if ("kind" in receipt) throw attemptError(receipt.kind === "retired" ? "retired_send_id" : "stale_action");
     if (receipt.terminalOutcome === "removed") throw attemptError("target_dismissed");
+    // One Send again per receipt: the chip stays listed after it, and a later press (a new action id) gets the line's one sent
+    // replacement back, never a second send of the same words. A replacement refused before it was submitted (a command with no
+    // live session) sent nothing, so it is not that send; a press on its own chip is followed, as that chip's send is the line's.
+    const refusedUnsent = (r: AttemptSnapshot) => r.terminalOutcome === "refused" && r.delivery === "not_submitted";
+    const skipped: AttemptSnapshot[] = [];
+    let pruned = false;
+    const sentFrom = (attemptId: string): AttemptSnapshot | undefined => {
+      for (const row of store.db.prepare("SELECT replacement_attempt_id FROM send_actions WHERE owner_id=? AND target_attempt_id=? AND kind='resend' AND status='done' ORDER BY created_at").all(scope.ownerId, attemptId) as Array<{ replacement_attempt_id: unknown }>) {
+        const replacement = store.byId(String(row.replacement_attempt_id));
+        if (!replacement) { pruned = true; continue; }
+        if (!refusedUnsent(replacement)) return replacement;
+        skipped.push(replacement);
+        const sent = sentFrom(replacement.attemptId);
+        if (sent) return sent;
+      }
+      return undefined;
+    };
+    const sent = sentFrom(receipt.attemptId);
+    if (sent) return { actionId: request.actionId, replacementSendId: sent.sendId, replacementAttemptId: sent.attemptId, receipt: sent, existing: true };
+    // A replacement is gone (pruned): the line may have been sent once already, so this press sends nothing and the app drops the chip.
+    if (pruned) throw attemptError("target_dismissed");
     if (receipt.queueId && store.db.prepare("SELECT 1 FROM sqlite_master WHERE name='owner_sends'").get() && store.db.prepare("SELECT 1 FROM owner_sends WHERE queue_id=? AND status='cancelled'").get(receipt.queueId)) throw attemptError("target_dismissed");
     // Restore rotates the held projection's token, while a final receipt stays
     // immutable. Validate the current chip's fence without rewriting its receipt.
@@ -534,6 +623,10 @@ export function resendAttempt(store: SendAttemptStore, scope: AuthorizedAttemptS
     // I0 requires replacement identities even on pending resend actions. Both
     // rows are created in this write transaction; a failed action insert also
     // rolls back its replacement and any queued after-commit publication.
+    // This press sends the line: the refused replacements it passed over leave the list (a press on one of them is dismissed above),
+    // so the line stays one chip and is sent once (as restart holds it, send-store.ts recover()).
+    if (skipped.length && store.db.prepare("SELECT 1 FROM sqlite_master WHERE name='owner_sends'").get())
+      for (const r of skipped) if (r.queueId) store.db.prepare("UPDATE owner_sends SET status='cancelled', updated_at=? WHERE queue_id=? AND thread_id=? AND status='refused'").run(Date.now(), r.queueId, r.threadId);
     const replacement = createReplacement(receipt, request.replacementSendId);
     if (replacement.sendId !== request.replacementSendId || replacement.attemptId === receipt.attemptId || replacement.isolated !== receipt.isolated || replacement.queueOnly !== receipt.queueOnly || replacement.ownerId !== receipt.ownerId || replacement.botId !== receipt.botId || replacement.threadId !== receipt.threadId || replacement.phase !== "queued" || replacement.messageId) throw attemptError("invalid_replacement");
     store.db.prepare(`INSERT INTO send_actions (owner_id,action_id,bot_id,thread_id,kind,target_attempt_id,target_revision,target_binding_epoch,fingerprint,stop_gen,restore_gen,replacement_attempt_id,replacement_send_id,status,result_code,created_at)

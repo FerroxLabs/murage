@@ -151,6 +151,9 @@ beforeAll(async () => {
   fixture = await launchVerificationServer({}, undefined, { instrumentationSource: instrumentation, portRange: { from: 18_799, span: 1 } });
   const proof = await api("GET", "/api/desktop-secret");
   headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.body.secret };
+  // MAIN-RULING 2026-12-15 (:31718): a bot the owner creates starts at Full access unless the owner chose a new-bot level, and a
+  // computer change on such a bot asks for acknowledgeLocalAuto. These rows were written for an Ask bot, so the owner sets that level.
+  expect((await api("PATCH", "/api/config", { newBots: { permissionLevel: "ask" } })).status).toBe(200);
   model = (await api("GET", "/api/instances")).body.instances.find((engine: any) => engine.instanceId === "verification").models.options[0].id;
 }, 60_000);
 
@@ -227,12 +230,12 @@ it.skipIf(process.platform === "win32")("runs the turn when 'this computer' is c
   expect(await activities(bot.threadId, "error:")).toEqual([]);
   expect(String(reached?.systemPrompt ?? "")).toContain("local control is not enabled yet");
   expect(reached?.mcpConfig?.mcpServers?.computer).toBeUndefined();
-  // One status note on the first such turn, not on every turn.
+  // No status line on any turn: the bot says it only when asked (the prompt instruction above).
   const note = "Local control is off, so this bot can't use the computer yet. Turn it on in Settings > Computer.";
   const notes = async () => (await messages(bot.threadId)).filter((m: any) => m.text === note && m.murage?.kind === "status");
-  expect(await notes()).toHaveLength(1);
+  expect(await notes()).toHaveLength(0);
   await runTurn(bot, "use my computer again");
-  expect(await notes()).toHaveLength(1);
+  expect(await notes()).toHaveLength(0);
 }, 60_000);
 
 // A room member's turn binds its browser through the same path, and it used
@@ -256,16 +259,56 @@ it("lets a room member's turn go on without the browser when the check times out
   expect(versionSpawns()).toBe(before + 1);
 }, 60_000);
 
-it("a bot set to the owner's browser gets a short hint instead of browser tools when Murage for Chrome is not connected", async () => {
+// W3 (MAIN-RULING 2026-12-16T06:28:43Z :32647, Sean's rule of 2026-12-09; replaces the W3 flip of 2026-11-27): a bot set to the owner's
+// Chrome with the extension, not connected, keeps that mode's browser tools (never the bot's own browser), the first real tool call shows
+// the one Connect card, and the tool answers the bot that the owner's browser is not connected. A second call adds no second card.
+// Base f7b335576e: RED at "W3 mount" (the turn stepped down to the bot's own browser).
+it("W3: a bot set to the owner's browser keeps its tools when not connected, shows one Connect card and never starts its own browser", async () => {
   setEngine("ok");
   const bot = await createBot("Owner browser not connected fixture");
   expect((await api("PATCH", `/api/bots/${bot.id}`, { useMyChrome: true, browserTransport: "extension" })).status).toBe(200);
-  const captured = await runTurn(bot, "check my signed-in dashboard");
-  expect(captured.mcpConfig?.mcpServers?.browser).toBeUndefined();
-  expect(captured.systemPrompt).not.toContain(UNIFIED_BROWSER_SYSTEM_PROMPT.trim().slice(0, 60));
-  expect(captured.systemPrompt).toContain("Murage for Chrome");
-  expect(captured.systemPrompt).toContain("request_browser_connection");
-  expect((await activities(bot.threadId, "error:")).map((m) => m.tool.name)).toEqual([]);
+  const callsFile = join(fixture.info.dataDir, "browser-calls.jsonl");
+  rmSync(callsFile, { force: true });
+  rmSync(fixture.fixtureDumpPath, { force: true });
+  let proxy: ChildProcess | undefined;
+  try {
+    expect((await api("POST", `/api/bots/${bot.id}/messages`, { text: "__fixture_hold_authority__ check my signed-in dashboard", threadId: bot.threadId })).status).toBe(202);
+    await expect.poll(() => dump()?.mcpConfig?.mcpServers?.browser?.env?.MURAGE_BOT_ID, { timeout: 20_000 }).toBe(bot.id);
+    const captured = dump();
+    const mounted = captured.mcpConfig.mcpServers.browser as { command: string; args: string[]; env: Record<string, string> };
+    expect(mounted.env.MURAGE_BROWSER_TRANSPORT, "W3 mount: the owner's browser tools, not the bot's own browser").toBe("extension");
+    expect(captured.systemPrompt).not.toContain(UNIFIED_BROWSER_SYSTEM_PROMPT.trim().slice(0, 60));
+    expect(captured.systemPrompt).toContain("Murage for Chrome");
+    expect(captured.systemPrompt, "W3 prompt: no setup request tool").not.toContain("request_browser_connection");
+    proxy = await spawnBoundProxy('unifiedBrowser', mounted.command, mounted.args, {
+      windowsHide: true,
+      env: { PATH: process.env.PATH, HOME: fixture.info.dataDir, MURAGE_DATA_DIR: fixture.info.dataDir, ...mounted.env },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const replies: any[] = [];
+    let stdout = "";
+    proxy.stdout!.on("data", (chunk) => { stdout += chunk; let at; while ((at = stdout.indexOf("\n")) >= 0) { replies.push(JSON.parse(stdout.slice(0, at))); stdout = stdout.slice(at + 1); } });
+    proxy.stderr!.resume();
+    const send = async (id: number, method: string, params: unknown) => {
+      proxy!.stdin!.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+      await expect.poll(() => replies.find((r) => r.id === id), { timeout: 15_000 }).toBeDefined();
+      return replies.find((r) => r.id === id);
+    };
+    const listed = await send(1, "tools/list", {});
+    expect(listed.result?.tools?.length ?? 0, "W3 tools: the owner's browser tools are listed while not connected").toBeGreaterThan(0);
+    const notes = async () => (await activities(bot.threadId, BROWSER_UNAVAILABLE_PREFIX)).map((m) => m.tool.name);
+    expect(await notes(), "W3 card: no card before the first browser call").toEqual([]);
+    for (const id of [2, 3]) {
+      const reply = await send(id, "tools/call", { name: "agent_browser_open", arguments: { url: "https://example.com/" } });
+      expect(reply.result, "W3 answer: the tool tells the bot the owner's browser is not connected").toMatchObject({ isError: true, content: [{ type: "text", text: "The owner's browser is not connected right now." }] });
+    }
+    expect(await notes(), "W3 card: one Connect card for the turn, not one per call").toEqual([expect.stringContaining("browser-cause:browser_extension_setup_required")]);
+    expect(existsSync(callsFile), "W3 own browser: never driven").toBe(false);
+    expect((await activities(bot.threadId, "error:")).map((m) => m.tool.name)).toEqual([]);
+  } finally {
+    if (proxy && proxy.exitCode === null && proxy.signalCode === null) proxy.kill();
+    await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId });
+  }
 }, 60_000);
 
 it("keeps the per-bot browser switch in force when the workspace browser defaults on", async () => {

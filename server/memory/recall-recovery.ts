@@ -20,7 +20,9 @@ export class MemoryPinSetTooLarge extends Error {
   constructor() { super('MEMORY_PIN_SET_TOO_LARGE'); }
 }
 /** Only a typed view loss is preparation work. Genuine authority denials keep their identity. */
-export function recallPreparationFailure(error: unknown): unknown {
+export function recallPreparationFailure(error: unknown, owner = false): unknown {
+  // MAIN :2186: an owner continues without recall when construction hits its local storage limit.
+  if (owner && error instanceof Error && error.message === 'MEMORY_RECALL_STORAGE_LIMIT') return new RecallPacePending();
   if (error instanceof RecallViewLost) return new RecallPreparationPending();
   return error;
 }

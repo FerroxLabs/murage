@@ -1,8 +1,9 @@
 #!/usr/bin/env node
+import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { appendFileSync, writeFileSync } from 'node:fs';
-const child = spawn(process.execPath, [new URL('../../testing/fake-codex-app-server.ts', import.meta.url).pathname, ...process.argv.slice(2)], { env: { ...process.env, FAKE_CODEX_MODE: 'parent-approval' }, stdio: ['pipe', 'pipe', 'inherit'] });
+const child = spawn(process.execPath, [fileURLToPath(new URL('../../testing/fake-codex-app-server.ts', import.meta.url)), ...process.argv.slice(2)], { env: { ...process.env, FAKE_CODEX_MODE: 'parent-approval' }, stdio: ['pipe', 'pipe', 'inherit'] });
 const out = x => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...x }) + '\n');
 let starts = 0;
 createInterface({ input: child.stdout }).on('line', line => {

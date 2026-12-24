@@ -35,7 +35,8 @@ export interface UnstartedRoomTurn {
 }
 
 export interface UnstartedRoomTurnReleaseDeps {
-  roomBusyBotId(groupId: string): string | null | undefined;
+  /** The speaker of THIS thread (1.0.26 P01b R1: the lane claim, never the room). */
+  roomBusyBotId(groupId: string, threadId: string): string | null | undefined;
   botBusy(botId: string): boolean;
   /** Clear the speaker record and busyBotId (unread: the room changed). */
   clearRoomClaim(groupId: string, threadId: string): void;
@@ -52,7 +53,7 @@ export async function releaseUnstartedRoomTurn(
   turn: UnstartedRoomTurn,
 ): Promise<UnstartedRoomTurnRelease> {
   if (turn.skillAuthoring) turn.skillAuthoringClaim.claimed = false;
-  const owned = deps.roomBusyBotId(turn.groupId) === turn.botId;
+  const owned = deps.roomBusyBotId(turn.groupId, turn.threadId) === turn.botId;
   if (owned) {
     deps.clearRoomClaim(turn.groupId, turn.threadId);
     if (deps.botBusy(turn.botId)) deps.idleBot(turn.botId);

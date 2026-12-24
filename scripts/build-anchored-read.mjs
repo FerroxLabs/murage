@@ -58,7 +58,7 @@ export function buildAnchoredRead({
       io.writeFileSync(def, "LIBRARY node.exe\nEXPORTS\n" + names.map(name => "  " + name).join("\n") + "\n");
       const run = (tool, args, timeout) => {
         const command = msvcCommand(tool, args, { env, environmentFile });
-        exec(command.command, command.args, { timeout, stdio: "inherit", ...(command.verbatim ? { windowsVerbatimArguments: true } : {}) });
+        exec(command.command, command.args, { timeout: timeout + command.setupMs, stdio: "inherit", ...(command.verbatim ? { windowsVerbatimArguments: true } : {}) });
       };
       run("lib.exe", ["/nologo", "/def:" + def, "/machine:x64", "/out:" + lib], 60000);
       run("cl.exe", ["/nologo", "/std:c11", "/O2", "/W3", "/MT", "/LD", "/DNAPI_VERSION=9",

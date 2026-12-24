@@ -26,6 +26,7 @@ import { pipReadHooks, readReflectState, resetPipPendingScans, runPipReflect, ty
 import type { IsolationReport, TextOnlyTurnInput, TextOnlyTurnResult } from "./pip-transport.ts";
 import { ensureScope, reconcileMemoryRoster } from "./policy.ts";
 import { setMemoryMode } from "./repository.ts";
+import { pauseRestoredMemory } from "./restore.ts";
 import { captureStoredMessage } from "./testing/captured-message.ts";
 
 const T0 = 1_760_000_000_000, MIN = 60_000;
@@ -97,10 +98,10 @@ function unrelatedRecord(): string {
 }
 
 /** A real Forget whose inline revocation slice has no time left (memory-revocation.ts startRevocationJob): its commit writes the job row. */
-function forgetOverBudget(id: string) {
+function forgetOverBudget(id: string, kind: "record" | "source" = "record") {
   const ms = INLINE_REVOCATION.ms;
   INLINE_REVOCATION.ms = 0;
-  try { forgetMemory(ownerMemoryTicket(), { kind: "record", id }); } finally { INLINE_REVOCATION.ms = ms; }
+  try { forgetMemory(ownerMemoryTicket(), { kind, id }); } finally { INLINE_REVOCATION.ms = ms; }
   if (!database().prepare("SELECT 1 FROM memory_scope_bindings WHERE subject_type='system' AND subject_id='memory-revocation'").get()) throw new Error("fixture: no revocation job row");
 }
 /** r6: the PRODUCTION runner (wakeMemoryRevocation's tick, memory-revocation.ts stepJobRow) runs every job row to its end. 100 Pip stances
@@ -152,6 +153,9 @@ describe("Pip continuity send: an unrelated memory change never drops it (554x r
     ["another connection commits an unrelated write (PRAGMA data_version moves)", () => otherConnection("CREATE TABLE IF NOT EXISTS zq_unrelated(x); INSERT INTO zq_unrelated VALUES(1)")],
     ["another connection Forgets an unrelated record (deletion_epoch and policy_revision in one statement, plus its tombstone)", (other: string) => otherConnection(
       `UPDATE memory_meta SET deletion_epoch=deletion_epoch+1,policy_revision=policy_revision+1 WHERE id=1; INSERT INTO memory_tombstones(id,target_type,target_id,revision,content_hash,epoch,reason,created_at) VALUES('${randomUUID()}','record','${other}',NULL,NULL,0,'owner-forget',0)`)],
+    // 1.0.26 (DESIGN-REVOKE-SIMPLE-1026 P2/W12, port 1cc736932d; MAIN-RULING :33839 "no global hold"): a Forget hides its target by id in its
+    // own commit, so its revocation job still pending holds nothing else "checking". Until that port this row was a KEEP (nothing sent).
+    ["an unrelated record is Forgotten over the inline budget and its revocation is still pending (the job row is not ended)", (other: string) => { forgetOverBudget(other); }],
   ] as const)("%s: the reflection request is sent, nothing is logged as dropped", async (_name, change) => {
     const other = unrelatedRecord();
     const { sent, fired, dropped } = await reflectAcross(() => change(other));
@@ -240,11 +244,13 @@ describe("Pip continuity send: an unrelated memory change never drops it (554x r
   // whose CURRENT subject is the job's, so the job row turned into a grant (a new grant line) or a grant removed with the job still refuses
   // the send as a withdrawal. (A grant turned into a job row leaves a pending job, which holds the read "checking": KEEP below.)
   it.each([
-    ["the runner ends the job and a granted binding is removed in the same commit", (db: DatabaseSync) => { runRevocationJobsNow(db); db.exec("DELETE FROM memory_scope_bindings WHERE id='zq-grant-a'"); }],
+    ["the runner ends the job and a granted binding is removed in the same commit", "cause=withdrawal", (db: DatabaseSync) => { runRevocationJobsNow(db); db.exec("DELETE FROM memory_scope_bindings WHERE id='zq-grant-a'"); }],
     // a system binding that is not the job's (here a fixture subject, as no quiet list names it) is a withdrawal like any other
-    ["the runner ends the job and a non-job system binding is rewritten in the same commit", (db: DatabaseSync) => { runRevocationJobsNow(db); db.exec("UPDATE memory_scope_bindings SET intent='{\"zq\":1}' WHERE id='zq-system-row'"); }],
-    ["the job row is moved out of the job subject (turned into a grant)", (db: DatabaseSync) => { db.exec("UPDATE memory_scope_bindings SET subject_type='room',subject_id='zq-room-b' WHERE subject_type='system' AND subject_id='memory-revocation'"); }],
-  ] as const)("KEEP another connection, between the fence sample and the read: %s: nothing is sent (cause=withdrawal)", async (_name, otherCommit) => {
+    ["the runner ends the job and a non-job system binding is rewritten in the same commit", "cause=withdrawal", (db: DatabaseSync) => { runRevocationJobsNow(db); db.exec("UPDATE memory_scope_bindings SET intent='{\"zq\":1}' WHERE id='zq-system-row'"); }],
+    // 1.0.26 (DESIGN-REVOKE-SIMPLE-1026 P2, port 1cc736932d): a pending job holds no read "checking" any more (1.0.25 q1025-reflectcause made
+    // no call here because the pending window held every line), so the call is built and the moved row, a new grant line, refuses it at send
+    ["the job row is moved out of the job subject (turned into a grant)", "cause=withdrawal", (db: DatabaseSync) => { db.exec("UPDATE memory_scope_bindings SET subject_type='room',subject_id='zq-room-b' WHERE subject_type='system' AND subject_id='memory-revocation'"); }],
+  ] as const)("KEEP another connection, between the fence sample and the read: %s: nothing is sent (%s)", async (_name, how, otherCommit) => {
     const grant = () => {
       const scope = ensureScope("bot", "moss");
       database().prepare("INSERT INTO memory_scope_bindings VALUES('zq-grant-a',?,'room','zq-room-a',1,'granted','{}')").run(scope);
@@ -253,7 +259,7 @@ describe("Pip continuity send: an unrelated memory change never drops it (554x r
     const { sent, causes, seen, dropped, outcome } = await reflectJobAcrossSample(otherCommit, grant);
     expect({ seen, runnerFault }).toEqual({ seen: { forget: true, pendingAtSample: true, other: true }, runnerFault: undefined });
     expect(sent).toEqual([]);
-    expect({ causes, dropped, outcome }).toMatchObject({ dropped: ["[memory] learning call dropped before send: reason=memory-changed purpose=continuity cause=withdrawal"] });
+    expect({ causes, dropped, outcome, how }).toMatchObject({ dropped: ["[memory] learning call dropped before send: reason=memory-changed purpose=continuity cause=withdrawal"], how: "cause=withdrawal" });
   });
   it.each([
     ["a shown source is tombstoned", () => { tombstone("source", sourceIdOf("o1")); }],
@@ -264,13 +270,34 @@ describe("Pip continuity send: an unrelated memory change never drops it (554x r
     ["another connection swaps a granted binding for another at the same count and revision (a withdrawal)", () => otherConnection(
       `DELETE FROM memory_scope_bindings WHERE id='zq-grant-a'; INSERT INTO memory_scope_bindings VALUES('zq-grant-b','${ensureScope("bot", "moss")}','room','zq-room-b',1,'granted','{}')`)],
     ["another connection rewrites a shown source in place at the same revision (a scrub)", () => otherConnection("UPDATE memory_source_versions SET payload=json_set(payload,'$.scrubbed',1) WHERE source_id=?", sourceIdOf("o2"))],
-    // r5: fail closed while an unrelated Forget's revocation is still pending (its window holds every read "checking" until the marker
-    // resolves it, DESIGN-WRITETIME); the call is refused as a read move and retried, never sent past an open window
-    ["an unrelated record is Forgotten over the inline budget and its revocation is still pending (held rows read checking)", () => { forgetOverBudget(unrelatedRecord()); }],
+    // 1.0.26 (port 1cc736932d): the Forget of a SHOWN source over the inline budget, its revocation still pending, refuses the built request
+    // by id at send (an unrelated one is sent, above; until the port a pending window held every read)
+    ["a shown source is Forgotten over the inline budget and its revocation is still pending", () => { forgetOverBudget(sourceIdOf("o2"), "source"); }],
   ] as const)("KEEP %s: nothing is sent", async (_name, change) => {
     database().prepare("INSERT INTO memory_scope_bindings VALUES('zq-grant-a',?,'room','zq-room-a',1,'granted','{}')").run(ensureScope("bot", "moss"));
     const { sent, fired } = await reflectAcross(change);
     expect(fired).toBe(true);
     expect(sent).toEqual([]);
+  });
+  // 1.0.26 (port 1cc736932d, MAIN :43441 "preserve Forget/restart/restore"): the source is Forgotten over the inline budget BEFORE the reflection
+  // and its job is left pending (the runner is stopped), live, across a reopen of the store, and after a restore of a backup taken while it
+  // was pending (the restore's own step on the restored file, pauseRestoredMemory, then the owner turns memory back on): the request is sent
+  // with the other lines and never with the forgotten words (no pending window holds the chat, the target is hidden by id). The target is
+  // hidden by several independent checks (the Forget's ended state, blanked payload and cancelled capture job; the tombstone and deny verdicts
+  // at admission, learnable.ts and deny-read.ts; the send fence's held-row re-check, learning-send.ts heldRefsCurrent), so no single one of
+  // them turns these rows red: only all of them together do (r17 M-LEAK; the restore row also needs the restore sweep off, M-LEAK-RESTORE).
+  it.each([["live", "live"], ["after a restart", "restart"], ["after a restore of a backup taken while it was pending", "restore"]] as const)("a shown source Forgotten over the inline budget, its revocation still pending (%s): the request leaves its words out and sends the rest", async (_name, how) => {
+    seedConversation();
+    forgetOverBudget(sourceIdOf("o2"), "source"); stopMemoryRevocation();
+    if (how !== "live") closeDatabase();
+    if (how === "restore") { expect(pauseRestoredMemory(database())).toBe(true); setMemoryMode("active"); }
+    const pending = !!database().prepare(JOB_ROW).get();
+    const { deps, sent } = rig();
+    await runPipReflect(deps, undefined, new AbortController().signal);
+    expect(pending).toBe(true);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.text).toContain("Alpha note.");
+    expect(sent[0]!.text).toContain("Charlie note.");
+    expect(sent[0]!.text).not.toContain("Bravo note.");
   });
 });

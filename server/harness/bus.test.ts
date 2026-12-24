@@ -101,6 +101,17 @@ describe("LLS S2 terminal arbitration", () => {
     bus.publish(testEvent({ eventId: "stale" }), old);
     expect(seen).toEqual([]);
   });
+  it("a delayed Stop cannot cancel a replacement source", async () => {
+    const { instance } = await liveInstance();
+    const bus = new EventBus(() => {}); bus.attach([instance]);
+    bus.admitNewTurn("inst-1", "thread-1");
+    const cancel = bus.captureTurnCancellation("thread-1");
+    const replacement = bus.admitNewTurn("inst-1", "thread-1");
+    const seen: RuntimeEvent[] = []; bus.subscribe(e => seen.push(e));
+    cancel();
+    bus.publish(testEvent({ eventId: "replacement" }), replacement);
+    expect(seen.map(e => e.eventId)).toEqual(["replacement"]);
+  });
 });
 
 describe("EventBus", () => {

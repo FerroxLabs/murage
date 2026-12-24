@@ -96,7 +96,7 @@ export function createBackgroundLifecycle(options) {
     }finally{probing=false;}
   };
   return {
-    status,open,openNeedsYou,newChiefTask,pauseAutomations:()=>setPaused(true),
+    status,open,openNeedsYou,newChiefTask,pauseAutomations:()=>setPaused(true),resumeAutomations:()=>setPaused(false),
     async start(){
       disposed=false;
       try{tray=options.createTray(options.trayPanel?trayClick:open);if(options.trayPanel)tray.on?.("right-click",trayRightClick);refreshMenu();}catch(error){tray=null;report(error);}

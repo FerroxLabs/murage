@@ -1,10 +1,11 @@
-import { initializeMailboxCustody } from "./mailbox/custody.ts";
-import { ensureExternalRecallEpoch } from './memory/recall-view-schema.ts';
+import { ensureExternalRecallEpoch, ensureRecallViewSchema, finishRecallPurge, forgetFromLeftoverViews, recallPendingDropped, recallPurgeOwed } from './memory/recall-view-schema.ts';
 import { prepareReclaimSchema } from "./memory/root-set-reclaim.ts";
+import { markForgetVacuumDone } from "./memory/root-set-compaction.ts";
+import { initializeForgetTables } from "./memory/forgotten-phrases.ts";
 import { initializeOwnWriteHolds } from "./own-write-holds.ts";
 // Invariants of the serving thread's database work (1.0.2 rc13, STALLS-FINAL-DESIGN section 5):
 // 1. No lock wait on the serving thread longer than BACKGROUND_BUSY_MS unless a person is waiting for that write (an owner request, a turn,
-//    a channel delivery), and then at most OWNER_BUSY_MS. Every background BEGIN IMMEDIATE goes through beginBackground() or a budgeted
+//    a channel delivery), and then at most DEFAULT_BUSY_MS. Every background BEGIN IMMEDIATE goes through beginBackground() or a budgeted
 //    transaction(); every background autocommit write goes through withBusyBudget().
 // 2. While a writer hold is in force (holdWritersForIndexBuild), no background writer starts on the serving thread; it waits on
 //    awaitWriterGate() (async) and runs after. Child-worker results are queued, not dispatched, during the hold.
@@ -18,14 +19,18 @@ import { isBgDeferred } from "./bg-admission.ts";
 import { initializeChatsPreviewStorage, prepareThreadSummaryBackfill, seedReadOnlyChatsGen, withChatsPreviewTransaction } from "./thread-summary.ts";
 import { initializeTeamIdentityTables } from "./team-identities.ts";
 import { chmodSync, closeSync, existsSync, openSync, statSync } from "node:fs";
-import { basename, join } from "node:path";
-import { DatabaseSync } from "./sqlite-open.ts";
+import { basename, dirname, join } from "node:path";
+import { type DatabaseSync, openSqlite } from "./sqlite-open.ts";
 import { randomUUID } from "node:crypto";
 import { DATA_DIR } from "./config.ts";
-import { MEMORY_PRE_V2_SNAPSHOT, MEMORY_PRE_V3_SNAPSHOT, MEMORY_PRE_V4_SNAPSHOT, MEMORY_SCHEMA_VERSION, lineageRepairPending, migrateMemorySchema, repairOutputRootBackfill } from "./memory/schema.ts";
-import { noteCleanMemoryOpen } from "./memory/upgrade-copies.ts";
+import { DatabaseShutdownError, sealForShutdown, sealedForShutdown } from "./shutdown-seal.ts";
+import { MEMORY_PRE_V2_SNAPSHOT, MEMORY_PRE_V3_SNAPSHOT, MEMORY_PRE_V4_SNAPSHOT, MEMORY_SCHEMA_VERSION, lineageRepairPending, migrateMemorySchema, repairDerivedAtOpen, repairOutputRootBackfill } from "./memory/schema.ts";
+import { olderBuildRevokesOwed, settleOlderBuildRevokes } from "./memory/revoke-commit.ts";
+import { repairOwed, repairPage } from "./memory/s2rest-repair.ts";
 import type { BlockingHeartbeat } from "./memory/blocking-heartbeat.ts";
 import { writeLegacyForgetKeys } from "./memory/legacy-forget-keys.ts";
+import { applyStoredLineKeysAtStart } from "./memory/restore.ts";
+import { MEMORY_OPEN_HOLD, memoryOpenFailureCode, memoryOpenHoldMessage, noteRescueCopyKept, rescueCopyOnce, setsMemoryAside, standInForUnreadableMeta } from "./memory/open-set-aside.ts";
 import { setBootStep } from "./boot-progress.ts";
 import { buildEagerIndexesBeforeListen, buildPreListenIndexes, optionalIndexReady, preListenIndexDeferred, preListenIndexMissing } from "./memory/optional-index.ts";
 import { createProgressBoard, preListenHealthPort, setActivePreListenHealth, startPreListenHealth, type PreListenHealth, type ProgressBoard } from "./memory/upgrade-health.ts";
@@ -34,36 +39,39 @@ import { unknownUpgradeState } from "../shared/upgrade-contract.mjs";
 import { noteDataVersion } from "../shared/data-version-marker.mjs";
 import { bootLaunchId } from "./memory/boot-nonce.ts";
 import { bumpWriteEpoch, ensureWriteRevision, installWriteRevisionTriggers } from "./app-write-revision.ts";
-import { integrityPending, setConnectionHold, setIntegrityFlags } from "./memory/integrity-flags.ts";
+import { connectionHoldCode, integrityPending, setConnectionHold, setIntegrityFlags } from "./memory/integrity-flags.ts";
 import { memoryHeldCode } from "./memory/memory-gate.ts";
-import { integrityHoldOf, integrityRunning, maxRowid, readIntegrityPass, writeIntegrityPass } from "./memory/integrity-state.ts";
+import { integrityHoldOf, integrityRunning, maxRowid, readIntegrityPass, settleSetAsideAtOpen, writeIntegrityPass } from "./memory/integrity-state.ts";
+import { setSetAsidePlaceDir, syncSetAsideAtOpen } from "./memory/set-aside.ts";
 import { backgroundStatus, backgroundJobsPending, upgradeOutside, startBackgroundUpgradeWork, runBackgroundUpgradeWorkToEnd, walPressureGauge, type BackgroundHandle, type BackgroundHooks } from "./memory/upgrade-background.ts";
 import { memoryUpgradeReporter } from "./memory/upgrade-status.ts";
 import { initializeInbox } from "./inbox.ts";
 import { verifyDerivedRows } from "./branch-index.ts";
 import { pendingBranchChanges } from "./memory/branch-change-flag.ts";
 import { bumpMessagesVersion } from "./inbox-version.ts";
+import { startupRevokeCatchupRunning } from "./memory/memory-revocation.ts";
 import { inStatementReusePass, instrumentDatabase, observeConnection, rawConnection, sharedRowsStamp, ioBudget, noteBusyTimeout, startWriteTrace, writeStatementCount } from "./io-budget.ts";
 import { commitNotice, detachMemoryWake, installMemoryWake, suspendMemoryWake, wakeInstalled } from "./memory/wake.ts";
-import { BACKGROUND_BUSY_MS, DEFAULT_BUSY_MS, DatabaseBusyError, DiskFloorRefusal, awaitWriterGate, isLowDisk, backgroundSourceNow, isDatabaseBusy, noteBusy, setBusy, writersHeldForIndexBuild } from "./db-busy.ts";
+import { BACKGROUND_BUSY_MS, DEFAULT_BUSY_MS, DatabaseBusyError, DiskFloorRefusal, awaitWriterGate, isLockBusy, isLowDisk, backgroundSourceNow, isDatabaseBusy, noteBusy, setBusy, writersHeldForIndexBuild } from "./db-busy.ts";
 import { noteIdentityEpoch } from "./memory/provenance-stamp.ts";
 import { initializeThreadSnooze } from "./thread-snooze.ts";
 import { initializeHighLevelThreadMarks } from "./highlevel/thread-marks.ts";
 import { initializeArtifacts } from "./artifacts.ts";
-import { initializeMessageTables, TURN_INDEX, TurnIndexNotReadyError } from "./message-tables.ts";
+import { initializeMailboxCustody, initializeMessageTables, TURN_INDEX, TurnIndexNotReadyError } from "./message-tables.ts";
 import { isReadOnly, onReadOnly, schemaStep, skippedAtStart } from "./read-only-start.ts";
 import { removeDevTurnSpan } from "./installation-app-schema-downgrade.ts";
 import { ensureBotReviewIndex, startTranscriptBackfill, transcriptBackfillWorking, yieldTranscriptBackfillTo } from "./transcript-backfill.ts";
-import { txScopeBegin, txScopeEnd } from "./tx-scope.ts";
+import { afterCommit, txScopeBegin, txScopeEnd } from "./tx-scope.ts";
 import { initializeOwnerSends } from "./send-store.ts";
 import { initializeSendAttempts } from "./send-attempt-state.ts";
 import { initializeVenuePosts } from "./venue-post-held.ts";
 import { initializeReplySchema } from "./tts/reply-schema.ts";
 import { initializeBotCalls } from "./bot-calls-schema.ts";
 import { initializeAppTriggers } from "./app-trigger-store.ts";
+import { initializeEventResultRoutes } from "./event-results.ts";
 import { initializeRoomShares } from "./room-shares-schema.ts";
 import { initializeDelegationPacks } from "./delegation-pack/schema.ts";
-import { prepareMessageSearchBackfill, settleInheritedSearchMerge, startSearchIndex, stopSearchIndex } from "./message-search-index.ts";
+import { dropSearchState, nameSearchRemoval, runSearchRemoval } from "./search-removal.ts";
 import { startupMark } from "./startup-trace.ts";
 import { initializeProjectTables } from "./project-tables.ts";
 import { upgradeRoomRequestOwed } from "./room-request-owed.ts";
@@ -71,11 +79,11 @@ import { initializeMobilePush } from "./mobile-push-store.ts";
 import { initializeSharedRequestProvenance } from "./shared-provenance-schema.ts";
 import { importLegacyDelegations, initializePendingDelegations, runOwnerHandoffMigration } from "./pending-delegations-schema.ts";
 import { initializeProjectCardDelivery } from "./project-card-delivery-schema.ts";
-import { createCountsBlock, readCountsBlock, startExactCounts, UPGRADE_COUNTS_FILE } from "./memory/upgrade-counts.ts";
+import { closeCountsRead, createCountsBlock, readCountsBlock, startExactCounts, UPGRADE_COUNTS_FILE } from "./memory/upgrade-counts.ts";
 import { clearOverall, overallWriter, readOverallFloor, STARTING_SHARE } from "./memory/upgrade-overall.ts";
 import { backfillTurnSourceCopies, initializeTurnSourceHolds, turnSourceCopiesBackfilled } from "./turn-source-holds.ts";
 import { observeLine } from "./observe.ts";
-import { startWalMaintenance, stopWalMaintenance, assertWalWriteAdmission, diskFloorRefusing } from "./wal-maintenance.ts";
+import { startWalMaintenance, stopWalMaintenance, assertWalWriteAdmission, diskFloorRefusing, STEP_BYTES } from "./wal-maintenance.ts";
 import { pathIsWithin, registerTestHandle } from "./test-handle-registry.ts";
 
 /** A random id per opened connection: every stamp, hold and verdict cache that rests on what a connection saw carries it, so nothing judged on one
@@ -176,9 +184,7 @@ export function retryAncestryRepair(): void { if (handle) runRepair(handle, unde
 let background: BackgroundHandle | null = null;
 /** The handle whose jobs are still running (null once its `done` settles, it is stopped, or the connection closes). */
 let runningBackground: BackgroundHandle | null = null;
-// Only the server holds worker launch; standalone tools and database fixtures
-// have no health route. Keep reset acknowledgement and idle pruning behind
-// the same gate by starting their worker only once startup writes may run.
+// Only the server opens its port; the one-time removal of an earlier search index (search-removal.ts) waits until startup writes may run.
 let searchStartHold: Promise<void> | null = null;
 export function holdSearchIndexUntil(ready: Promise<void> | null): void { searchStartHold = ready; }
 function trackBackground(started: BackgroundHandle, closeRecovery?: () => void): BackgroundHandle {
@@ -220,7 +226,13 @@ function backgroundHooks(db: DatabaseSync, extra: BackgroundHooks = {}): Backgro
 }
 /** Starts the upgrade work that reads the history (called by the server once it listens; see upgrade-background.ts). Slices of a few tens of
  * milliseconds, the writer gate honoured before each, slower while an owner turn is live. Resumable; a second call replaces the first. */
+let lastBackgroundOptions: BackgroundHooks | null = null;
+/** SR07: the owner's Set aside press runs on the server's own queue, with the hooks the server started it with (a second call replaces the first). */
+export function restartBackgroundUpgrade(): BackgroundHandle | null {
+  return lastBackgroundOptions ? startBackgroundUpgrade(lastBackgroundOptions) : null;
+}
 export function startBackgroundUpgrade(options: BackgroundHooks = {}): BackgroundHandle {
+  lastBackgroundOptions = options;
   const db = database();
   // MAIN Q9: only this boot's initial transcript pass may use idle recovery admission; all other jobs remain BG.
   const recovery = ioBudget.claimBootRecovery(() => !diskFloorRefusing());
@@ -270,7 +282,9 @@ export function memoryIntegrityStatus() {
   const replayHeld = ancestryUnrepaired(handle);
   const status = backgroundStatus(handle, replayHeld);
   // `complete` is the one word that the whole upgrade is over: every proof passed, every job finished, no lineage left to repair, nothing held
-  return { ...status, replayHeld, integrityPending: integrityPending(handle), complete: status.complete && !replayHeld, upgrade: restampedUpgrade(status.upgrade, { source: "health" }) };
+  // memory set aside at open (memory/open-set-aside.ts): the health answer carries its one plain line, as it does a pass's hold
+  const openHold = status.hold === null && connectionHoldCode(handle) === MEMORY_OPEN_HOLD;
+  return { ...status, ...(openHold ? { hold: MEMORY_OPEN_HOLD, holdMessage: memoryOpenHoldMessage(), complete: false } : {}), replayHeld, integrityPending: integrityPending(handle), complete: status.complete && !replayHeld && !openHold, upgrade: restampedUpgrade(status.upgrade, { source: "health" }) };
 }
 
 let handle: DatabaseSync | null = null;
@@ -302,11 +316,17 @@ function installWakeBus(db: DatabaseSync): void {
   const wake = installMemoryWake(db, raw, { readOnly: isReadOnly() });
   if (wake.events) { observeConnection(db, wake.events); return; }
   if (!wake.error) return; // a read-only start: nothing installed, recall is served as before
-  setConnectionHold(db, MEMORY_WAKE_HOLD);
+  // M18d F4: the connection keeps one hold code; the open hold (set just before, database()) is the stricter one and is kept
+  if (connectionHoldCode(db) !== MEMORY_OPEN_HOLD) setConnectionHold(db, MEMORY_WAKE_HOLD);
   // the owner is told once per open: the hold shows as "memory set aside" (memory-gate.ts), and this line names the cause
   console.error(`[memory-wake] install failed, memory is set aside until the next start: ${wake.error.message}`);
 }
+/** Set once the server's own connection was closed for shutdown: nothing may open messages.db again in this process. */
+export { DatabaseShutdownError };
+/** True once shutdown closed the connection; background timers check it and do nothing. */
+export function databaseSealedForShutdown(): boolean { return sealedForShutdown(); }
 export function database(): DatabaseSync {
+  if (sealedForShutdown()) throw new DatabaseShutdownError();
   const file = join(DATA_DIR, "messages.db");
   // (inside a synchronous pass the file cannot be swapped, so the existence check is not repeated for each of its thousands of statements)
   if (handle && handlePath === file && (inStatementReusePass() || handleInMemory || existsSync(file))) return handle;
@@ -320,28 +340,35 @@ export function database(): DatabaseSync {
     try { chmodSync(file, 0o600); } catch { /* matches existing platform behavior */ }
   }
   // query_only refuses statements, but only a read-only handle also prevents the last close from checkpointing a retained WAL.
-  const db = new DatabaseSync(readOnlyEmpty ? ":memory:" : file, { readOnly: isReadOnly() && !freshInstallation });
+  const db = openSqlite(readOnlyEmpty ? ":memory:" : file, { readOnly: isReadOnly() && !freshInstallation });
   const release = instrumentDatabase(db);
+  let memoryAside: string | null = null; // set when memory could not be opened (below): the connection then holds memory aside
   try {
     if (isReadOnly() && !freshInstallation) db.exec("PRAGMA query_only=ON");
-    // secure_delete: a deleted conversation's words are overwritten in the
-    // file, not left in free space for anyone reading the raw bytes.
+    // secure_delete=ON for the whole connection (1.0.26 MAIN-RULING n4:25283, H117: measured ON vs FAST, no rise beyond run-to-run
+    // spread), so every delete or shrink of a row holding words overwrites the freed bytes instead of leaving them for anyone reading
+    // the raw file; the per-transaction ON wrappers on this connection are gone.
     // A new file frees pages back to the disk in small steps (incremental
     // vacuum, root-set-compaction.ts); it can only be chosen before the first table.
     // The wait comes before the first statement that reads the file: another connection still leaving it (a worker that opened it by
     // path, a checkpointer) may hold it for a moment, and without the wait even this first pragma fails at once with "database is locked".
     // the start-up note names the open: a large write-ahead log is replayed by the first statements below (boot-progress.ts)
     if (firstOpen) setBootStep("database.wal");
-    db.exec("PRAGMA busy_timeout=1000");
+    // q1025-cut3: the start's one wait for another writer is boot-writer-wait.ts, before the first write; the old server has exited by then
+    // (electron/main.mjs awaits its exit), so every statement here waits the plain DEFAULT_BUSY_MS
+    db.exec(`PRAGMA busy_timeout=${DEFAULT_BUSY_MS}`);
     if (freshInstallation) db.exec("PRAGMA auto_vacuum=INCREMENTAL");
     if (!isReadOnly()) db.exec("PRAGMA journal_mode=WAL");
     db.exec("PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;");
     // The write-ahead log keeps the size of the largest transaction it ever
-    // held unless told otherwise (a 3.6 GB log after the 1.0.0 upgrade). Zero:
-    // the first commit after a checkpoint has copied the whole log restarts it
-    // and cuts the file back to its own frames, inside an ordinary write, so no
-    // second connection ever has to take the writer lock to shrink it
-    // (wal-maintenance.ts).
+    // held unless told otherwise (a 3.6 GB log after the 1.0.0 upgrade). 16 MiB
+    // (1.0.22 MAIN-RULING SQLITE-1022 item 1b): the first commit after a checkpoint
+    // has copied the whole log restarts it and cuts the file back to 16 MiB,
+    // inside an ordinary write, so no second connection ever has to take the
+    // writer lock to shrink it (wal-maintenance.ts); below that the file is
+    // reused in place instead of being cut and grown again on every pass. The
+    // deletion scrub's nudge commits at 0, so a forget still cuts the log to
+    // its own frames (nudge below).
     db.exec(`PRAGMA journal_size_limit=${JOURNAL_SIZE_LIMIT_BYTES}; PRAGMA wal_autocheckpoint=0;`);
     noteBusyTimeout(db, DEFAULT_BUSY_MS);
     // Backstop for the Inbox disk burn: a sort that outgrows the page cache must
@@ -387,40 +414,119 @@ export function database(): DatabaseSync {
       schemaStep(db, "mailbox_sealed_threads", initializeMailboxCustody);
       // the hold log a turn's sources are checked against (turn-source-holds.ts): its triggers record every change from here on
       schemaStep(db, "turn_source_holds", initializeTurnSourceHolds);
+      // H100 step back: an earlier 1.0.26 build's Forget tables move into the rows 1.0.25 carries, before any reader (forgotten-phrases.ts)
+      schemaStep(db, "transcript_index_state", initializeForgetTables);
+      // H117 C3: a folder first created on 1.0.26 was never written at FAST by an older build, so it owes no forget VACUUM
+      if (freshInstallation && !isReadOnly()) markForgetVacuumDone(db);
     }
     catch (error) { upgrade.done(); void responder?.close(); setActivePreListenHealth(null); throw error; } if (firstOpen) startupMark("database.tables");
+    copyOpenLog(db, file);
     // the branch and line indexes name rows by rowid (a few sampled seeks): a file whose rowids moved fills them again; and memory's claim loop asks whether a
     // branch move is still being flipped: counted once here (one seek), known after
     verifyDerivedRows(db);
     pendingBranchChanges(db);
     if (firstOpen) setBootStep("database.memory");
     try {
-      migrateMemorySchema(db, freshInstallation ? "active" : "off", { snapshotPath: join(DATA_DIR, MEMORY_PRE_V2_SNAPSHOT), snapshotV2Path: join(DATA_DIR, MEMORY_PRE_V3_SNAPSHOT), snapshotV3Path: join(DATA_DIR, MEMORY_PRE_V4_SNAPSHOT), onPhase: event => upgrade.phase(event), onValidating: () => upgrade.checking(), onBlocking: (first, from) => upgrade.blocking(first, from) });
+      // 1.0.22 q1022-startmem: memory that cannot be read, checked or migrated sets memory aside for this run instead of ending the start
+      // (memory/open-set-aside.ts); a full disk, a read-only start and memory from a newer Murage still end it as before.
+      // SR07: a Set aside run the owner asked for in an earlier process is never carried on by a start (DESIGN-MEMHOLD-1026 section 2, the open rule)
+      // DESIGN-M300-FIRSTOPEN-WAL-1026 D-A2 on a file already at this format: a purge or a checked copy an earlier start left owed finishes
+      // here, before the set-aside settle and the migration, so no path that can reach a rescue copy (open-set-aside.ts) meets it. A read-only
+      // start cannot fold: it ends as a read-only start that owes a migration ends. (a table the probe cannot read: the start goes on as before)
+      // MAIN-RULING r264 (ii): damage the purge meets (a torn page in a leftover view) is thrown again inside the set-aside catch below, so memory
+      // is set aside, the rescue copy is made and the chats open, as when the purge still ran inside the migration (1.0.25).
+      let purgeFailure: { error: unknown } | null = null, pendingDropped = false; // dropped: the migration puts the group back, then the purge asks
+      try { pendingDropped = !isReadOnly() && recallPendingDropped(db); } catch { /* damage: the probe below meets it */ } if (from === MEMORY_SCHEMA_VERSION && !pendingDropped) {
+        let owed = false;
+        try { owed = recallPurgeOwed(db); }
+        catch (error) { // Parked 9: on a read-only start the validator below decides
+          if (!isReadOnly() && purgeMetDamage(error)) purgeFailure = { error };
+          else owed = !isReadOnly(); // a lock or a full disk hid the answer: the purge asks again, so no view is left standing unseen
+        }
+        if (owed && isReadOnly()) throw new DiskFloorRefusal("start-migration");
+        // the derived repair (schema.ts repairDerivedAtOpen, MAIN-RULING :6822) runs before the purge, as it did inside the migration, and a
+        // group it dropped comes back empty with the epoch moved (every view stale), as the migration's ensureRecallViewSchema does: the purge's
+        // final step rebuilds the pending group, which would otherwise hide an out-of-shape group and keep the epoch where it was. A failure
+        // here is left to the migration's own calls below, inside the set-aside catch.
+        if (owed) { try { if (repairDerivedAtOpen(db)) ensureRecallViewSchema(db, { purge: false }); } catch { /* decided below */ }
+          try { recallPurgeInOpen(db, upgrade, from); } catch (error) { if (!purgeMetDamage(error)) throw error; purgeFailure = { error }; } }
+      }
+      try { setSetAsidePlaceDir(DATA_DIR, db);
+        if (!isReadOnly()) settleSetAsideAtOpen(db);
+        if (purgeFailure) throw purgeFailure.error;
+        migrateMemorySchema(db, freshInstallation ? "active" : "off", { snapshotPath: join(DATA_DIR, MEMORY_PRE_V2_SNAPSHOT), snapshotV2Path: join(DATA_DIR, MEMORY_PRE_V3_SNAPSHOT), snapshotV3Path: join(DATA_DIR, MEMORY_PRE_V4_SNAPSHOT), onPhase: event => upgrade.phase(event), onValidating: () => upgrade.checking(), onBlocking: (first, from) => upgrade.blocking(first, from) });
+        // H100: the Set aside place and its rows in messages.db are made whole again, after the memory tables a rebuild checks (set-aside.ts
+        // SET_ASIDE_KEY); a failure is said and never ends the start
+        if (!isReadOnly()) try { syncSetAsideAtOpen(db); } catch (error) { console.error(`[startup] set-aside rows not synced: ${error instanceof Error ? error.message : String(error)}`); } }
+      catch (error) {
+        if (!setsMemoryAside(error, from, MEMORY_SCHEMA_VERSION)) throw error;
+        try { if (db.isTransaction) db.exec("ROLLBACK"); } catch { /* the failed statement already rolled back */ }
+        memoryAside = memoryOpenFailureCode(error);
+        standInForUnreadableMeta(db, MEMORY_SCHEMA_VERSION);
+        const rescue: ReturnType<typeof rescueCopyOnce> = isReadOnly() || readOnlyEmpty ? (noteRescueCopyKept(DATA_DIR), { status: "skipped", reason: "read-only" }) : rescueCopyOnce(DATA_DIR);
+        console.error(`[startup] memory set aside: could not open memory (${memoryAside}); chats, bots and files open as usual; rescue copy ${rescue.status === "copied" ? `made (${rescue.method})` : rescue.status === "partial" ? `partial, no room for ${rescue.leftOut.length} file(s) (made again at the next start)` : `not made (${rescue.reason})`}`);
+      }
+      // D-A2 on a migrated (or new) file: after the migration COMMIT, outside its set-aside catch, before the settle (whose failure path also
+      // rescue-copies). The open's own counts thread is waited on first (THE SIGNAL, upgrade-counts.ts closeCountsRead).
+      if ((from !== MEMORY_SCHEMA_VERSION || pendingDropped) && !memoryAside && !isReadOnly()) {
+        try { recallPurgeInOpen(db, upgrade, from, () => { if (launchCounts && !closeCountsRead(launchCounts)) launchCounts = null; }); }
+        catch (error) { // r264 (ii), as above: damage sets memory aside, never ends the start
+          if (!purgeMetDamage(error)) throw error;
+          memoryAside = memoryOpenFailureCode(error);
+          const rescue: ReturnType<typeof rescueCopyOnce> = rescueCopyOnce(DATA_DIR);
+          console.error(`[startup] memory set aside: leftover recall views could not be removed (${memoryAside}); chats, bots and files open as usual; rescue copy ${rescue.status === "copied" ? `made (${rescue.method})` : rescue.status === "partial" ? `partial, no room for ${rescue.leftOut.length} file(s) (made again at the next start)` : `not made (${rescue.reason})`}`);
+        }
+      }
+      // q1026-memperf M300 (DESIGN-M300-FIRSTOPEN-WAL-1026 A1): the log is copied before and after the settle, so its frames do not pile
+      // onto the migration's (the checkpoint worker starts only below)
+      copyOpenLog(db, file);
+      // DESIGN-REVOKE-SIMPLE-1026 UPGRADE 0-6: an older build's unfinished revokes end here, in one transaction (a file with none writes
+      // nothing). If it fails, memory is set aside for this run (M18d F1, below) and the next open tries again.
+      // M18d F1 (DESIGN-M18d v5.2 T6b, Sean D1-D5 :33222): a failed settle sets memory aside for this run, as a failed migration does (above):
+      // the settle rolled back whole, and an unsettled seed's unwalked copy would read shown to the owner's own turn. A full disk, the disk
+      // floor and a busy lock still end the start. A read-only start never settles: memory is set aside while anything is owed.
+      if (!isReadOnly() && !memoryAside) {
+        try { settleOlderBuildRevokes(db); }
+        catch (error) {
+          if (!setsMemoryAside(error, null, MEMORY_SCHEMA_VERSION)) throw error;
+          memoryAside = memoryOpenFailureCode(error);
+          const rescue: ReturnType<typeof rescueCopyOnce> = rescueCopyOnce(DATA_DIR);
+          console.error(`[startup] memory set aside: older revokes not settled (${memoryAside}); chats, bots and files open as usual; rescue copy ${rescue.status === "copied" ? `made (${rescue.method})` : rescue.status === "partial" ? `partial, no room for ${rescue.leftOut.length} file(s) (made again at the next start)` : `not made (${rescue.reason})`}`);
+        }
+      } else if (isReadOnly() && !readOnlyEmpty && !memoryAside) {
+        let owed: boolean; try { owed = olderBuildRevokesOwed(db); } catch { owed = true; }
+        if (owed) { memoryAside = "OLDER_REVOKES_UNSETTLED"; noteRescueCopyKept(DATA_DIR); console.error("[startup] memory set aside: older revokes not settled (OLDER_REVOKES_UNSETTLED, read-only start); chats, bots and files open as usual"); }
+      }
+      // M19 S2-REST (s2rest-repair.ts): only after the settle above ended every older revoke (memory not set aside), the repair's first page
+      // (one chat) runs at the open; the runner tick takes the rest (memory-revocation.ts)
+      if (!isReadOnly() && !memoryAside) { try { if (repairOwed(db)) repairPage(db); } catch (error) { console.error(`[startup] memory: kept-chat repair page not run (${error instanceof Error ? error.message : String(error)}); the runner tries again`); } }
+      copyOpenLog(db, file);
       // 1.0.23 (MAIN-RULING 2026-11-26T22:27:29Z D2): nothing of the revoke jobs a 1.0.22 file carries is walked here. The start opens at
       // once; the paced runner ends those walks in the background in bounded slices (memory-revocation.ts, as on 1.0.22), and the owner's
       // own turn reads the durable deny rows directly, never a pending window (lineage-types.ts LineageReader.settled).
       // A migration rewrites memory tables: whatever figures an earlier launch cached are void.
-      if (migrating) { try { bumpWriteEpoch(db); } catch { /* as above */ } }
+      if (migrating && !memoryAside) { try { bumpWriteEpoch(db); } catch { /* as above */ } }
       // This release accepted the memory tables (and migrated them if it had to): the data folder records it as the newest writer, so an
       // older build that later refuses this data can name the version to install (shared/data-version-marker.mjs). Only ever raised; a
       // source run (no released MURAGE_APP_VERSION) and a read-only start write nothing.
-      if (!isReadOnly()) noteDataVersion(DATA_DIR, process.env.MURAGE_APP_VERSION);
-      // q1022-disk: a clean (not migrating) writable open counts toward removing the upgrade's copies of messages.db. Not while the
-      // integrity pass is still proving the upgraded rows, nor after it left a hold: the copy is the way back until it passed.
-      const pass = readIntegrityPass(db);
-      if (!isReadOnly() && !migrating && !freshInstallation && !integrityRunning(pass) && integrityHoldOf(pass) === null) for (const name of noteCleanMemoryOpen(DATA_DIR, Date.now())) observeLine(`[memory] removed upgrade copy ${name}`);
+      if (!isReadOnly() && !memoryAside) noteDataVersion(DATA_DIR, process.env.MURAGE_APP_VERSION);
       // What the connection holds back until the background work has finished.
-      loadBackgroundFlags(db); if (firstOpen) startupMark("database.flags");
+      // (memory set aside: what the background flags would read is the memory that failed; the hold refuses every use of it anyway)
+      try { loadBackgroundFlags(db); } catch (error) { if (!memoryAside) throw error; } if (firstOpen) startupMark("database.flags");
       // The search index tail is noted here (a seek), filled in the background; the log's high-water mark is cut back while the note is
       // still up, so a long checkpoint after a big migration is never silent.
       // A read-only start writes neither the preview tables' schema nor an empty history's "filled" mark: the tables in the file are read as they are.
       if (isReadOnly()) schemaStep(db, "chats_gen", initializeChatsPreviewStorage, seedReadOnlyChatsGen); else withChatsPreviewTransaction(db, local => prepareThreadSummaryBackfill(local));
-      if (!isReadOnly()) prepareMessageSearchBackfill(db); if (firstOpen) startupMark("database.search");
-      if (!isReadOnly()) settleInheritedSearchMerge(db, firstOpen); // a pre-release build's merge settings, every open; its owed merge and scrub, first open only (message-search-index.ts)
-      if (migrating) {
+      // an earlier build's search state goes before the port opens, in one transaction, so a rollback finds no index to trust (search-removal.ts)
+      const searchDropped = !isReadOnly() && !handleInMemory && dropSearchState(db, dirname(file));
+      // A purge of leftover recall views (recall-view-schema.ts) left its zeroed pages only in the log: until a checkpoint copies them the
+      // purged words stay readable in messages.db, and once the checkpointer's connection is open no close of this one copies them either.
+      // The same holds for a dropped search queue (above) and the stored line keys (below): PURGE-START-REST, purge-start-rest-1026.test.ts.
+      const checkpointErased = () => { try { db.exec("PRAGMA wal_checkpoint(TRUNCATE)"); } catch (error) { observeLine(`[sqlite] start checkpoint skipped: ${isDatabaseBusy(error) ? "busy" : "error"}`); } };
+      if (migrating || searchDropped) {
         let beat: BlockingHeartbeat | undefined;
-        try { beat = upgrade.blocking("committing", from ?? undefined); } catch { /* a status write never stops an upgrade */ }
-        try { db.exec("PRAGMA busy_timeout=1000"); db.exec("PRAGMA wal_checkpoint(TRUNCATE)"); } catch (error) { observeLine(`[sqlite] start checkpoint skipped: ${isDatabaseBusy(error) ? "busy" : "error"}`); }
+        try { if (migrating) beat = upgrade.blocking("committing", from ?? undefined); } catch { /* a status write never stops an upgrade */ }
+        try { checkpointErased(); }
         finally { try { beat?.end(); } catch { /* as above */ } }
       }
       if (migrating) { try { db.exec("PRAGMA cache_size=-32768"); } catch { /* as above */ } }
@@ -452,11 +558,24 @@ export function database(): DatabaseSync {
       // 1.0.21 cause10 v2 (FORGET-ATOMIC, MAIN-RULING 2026-11-21T15:42Z): a Forget an older build left queued owes deny keys its job never
       // wrote on a profile whose runner does not drain. Every one is keyed here, before this open returns, so nothing is served on a
       // half-forgotten profile (memory/legacy-forget-keys.ts: one transaction per batch of jobs, resumed by the next open after a kill;
-      // an open with none queued is one indexed read). An error ends the start like a failed memory migration: fail closed, never skipped.
-      // A read-only start writes nothing: its queue is keyed by the next writable start.
-      if (!isReadOnly()) {
+      // an open with none queued is one indexed read). 1.0.24 q1024-s-data: an error sets memory aside for this run, as a failed memory
+      // migration does (above): memory is not served, the Forget stays queued for the next start, and chats, bots and files open. A full
+      // disk still ends the start. A read-only start writes nothing: its queue is keyed by the next writable start.
+      if (!isReadOnly() && !memoryAside) {
         let beat: BlockingHeartbeat | undefined;
-        try { writeLegacyForgetKeys(db, () => { try { beat = upgrade.blocking("backfill", undefined, undefined, "indexing"); } catch { /* a status write never stops a start */ } }); }
+        try {
+          writeLegacyForgetKeys(db, () => { try { beat = upgrade.blocking("backfill", undefined, undefined, "indexing"); } catch { /* a status write never stops a start */ } });
+          // DESIGN-FORGETHEADINGS-1026 D11: the stored line keys reach the notebook copies here, not only at the owner's next Forget
+          const changes = () => Number((db.prepare("SELECT total_changes() AS n").get() as { n: number }).n), before = changes();
+          applyStoredLineKeysAtStart(db);
+          if (changes() !== before) checkpointErased();
+        }
+        catch (error) {
+          if (!setsMemoryAside(error, null, MEMORY_SCHEMA_VERSION)) throw error;
+          memoryAside = memoryOpenFailureCode(error);
+          const rescue: ReturnType<typeof rescueCopyOnce> = rescueCopyOnce(DATA_DIR);
+          console.error(`[startup] memory set aside: the forgets an earlier version left queued could not be finished (${memoryAside}); chats, bots and files open as usual; rescue copy ${rescue.status === "copied" ? `made (${rescue.method})` : rescue.status === "partial" ? `partial, no room for ${rescue.leftOut.length} file(s) (made again at the next start)` : `not made (${rescue.reason})`}`);
+        }
         finally { try { beat?.end(); } catch { /* as above */ } }
       }
       if (!isReadOnly()) removeDevTurnSpan(db);
@@ -497,7 +616,7 @@ export function database(): DatabaseSync {
       initializeThreadSnooze(db);
       initializeHighLevelThreadMarks(db);
       initializeArtifacts(db);
-      initializeProjectTables(db); initializeTeamIdentityTables(db); ensureExternalRecallEpoch(db); initializeMobilePush(db); initializeSharedRequestProvenance(db); initializeProjectCardDelivery(db); initializeOwnerSends(db); initializeSendAttempts(db); initializePendingDelegations(db); initializeDelegationPacks(db); initializeBotCalls(db); initializeReplySchema(db); initializeAppTriggers(db); initializeOwnWriteHolds(db); initializeVenuePosts(db); initializeRoomShares(db); if (firstOpen) startupMark("database.tablesAll");
+      initializeProjectTables(db); initializeTeamIdentityTables(db); ensureExternalRecallEpoch(db); initializeMobilePush(db); initializeSharedRequestProvenance(db); initializeProjectCardDelivery(db); initializeOwnerSends(db); initializeSendAttempts(db); initializePendingDelegations(db); initializeDelegationPacks(db); initializeBotCalls(db); initializeReplySchema(db); initializeAppTriggers(db); initializeEventResultRoutes(db); initializeOwnWriteHolds(db); initializeVenuePosts(db); initializeRoomShares(db); if (firstOpen) startupMark("database.tablesAll");
       runOwnerHandoffMigration(db);   // admission of hand-offs is held until it succeeds (pending-delegations-schema.ts)
       // Every counted write from here on moves the counter the upgrade screen's figures are keyed to (app-write-revision.ts).
       installWriteRevisionTriggers(db);
@@ -512,6 +631,7 @@ export function database(): DatabaseSync {
   }
   connectionId(db);
   handle = db; handlePath = file; handleInMemory = readOnlyEmpty; releaseIoBudget = release; generation++;
+  if (memoryAside) setConnectionHold(db, MEMORY_OPEN_HOLD);
   // Boot tolerance, write authority: in a read-only process the engine refuses every write on this connection (SQLITE_READONLY), so a writer no
   // caller guarded changes nothing. Reads, and the checkpoint that returns log space, still run.
   if (isReadOnly()) db.exec("PRAGMA query_only=ON");
@@ -527,18 +647,25 @@ export function database(): DatabaseSync {
   // Automatic checkpoints stay disabled through readiness and retry gaps.
   // Migration-before-listen and revoke-budget.ts's existing bounded own-debt
   // drain are separate protocols; search adds no checkpoint to either path.
-  if (searchStartHold) {
-    void searchStartHold.then(() => {
-      if (handle === db && !isReadOnly()) startSearchIndex(db, file);
-    }).catch(error => console.warn("[message-search] worker start failed:", error instanceof Error ? error.message : String(error)));
-  } else if (!isReadOnly()) startSearchIndex(db, file); // the search worker's start writes its owner row and its own file: not in a read-only process
+  // An earlier build's search index (search.db, search_intents, an in-file messages_fts): removed once, after the port is open, in a
+  // writable process only (search-removal.ts). Nothing left costs one file check and one schema lookup.
+  if (!isReadOnly() && !handleInMemory) {
+    nameSearchRemoval({ db, dir: dirname(file), current: () => handle === db && !isReadOnly() });
+    void (searchStartHold ?? Promise.resolve()).then(runSearchRemoval)
+      .catch(error => console.warn("[search-removal] earlier search index not removed yet; the next start continues:", error instanceof Error ? error.message : String(error)));
+  }
   if (!isReadOnly()) startWalMaintenance(file, {
     // 1.0.21 W4 (lane D, WAL maintenance's port): the commit notice only where the wake bus observes this connection's commits
     commitNotice: () => (handle === db && wakeInstalled(db) && rawConnection(db) !== undefined ? commitNotice() : null),
     // (a read-only start writes nothing, so no automatic checkpoint can fall due: its setting is left as the open found it)
-    setAutocheckpoint: pages => { if (handle === db && !isReadOnly()) db.exec(`PRAGMA wal_autocheckpoint=${Math.trunc(pages)}`); },
+    setAutocheckpoint: pages => {
+      if (handle !== db || isReadOnly()) return;
+      const current = db.prepare("PRAGMA wal_autocheckpoint").get()?.wal_autocheckpoint;
+      if (Number(current) !== Math.trunc(pages)) db.exec(`PRAGMA wal_autocheckpoint=${Math.trunc(pages)}`);
+    },
     journalSizeLimit: () => (handle === db ? Number((db.prepare("PRAGMA journal_size_limit").get() as { journal_size_limit?: number } | undefined)?.journal_size_limit) : null),
     pinJournalSizeLimit: () => { if (handle === db) db.exec(`PRAGMA journal_size_limit=${JOURNAL_SIZE_LIMIT_BYTES}`); },
+    setJournalSizeLimit: bytes => { if (handle === db) db.exec(`PRAGMA journal_size_limit=${Math.trunc(bytes)}`); },
     nudge: async () => {
       if (handle !== db || db.isTransaction) return false;
       await awaitWriterGate();
@@ -547,6 +674,8 @@ export function database(): DatabaseSync {
         withBusyBudget(BACKGROUND_BUSY_MS, "wal-scrub", d => {
           // the same version written again: one page-1 frame, which restarts a fully copied log
           const version = Number((d.prepare("PRAGMA user_version").get() as { user_version?: number } | undefined)?.user_version ?? 0);
+          // 1.0.22 item 1b: the settle that calls it holds journal_size_limit at 0 around it (wal-maintenance.ts scrubLimit), so the
+          // restart this commit makes cuts the file to its own frames, not to the 16 MiB kept tail whose old-salt frames hold deleted text
           d.exec(`PRAGMA user_version=${Math.trunc(version)}`);
         });
         return true;
@@ -555,19 +684,19 @@ export function database(): DatabaseSync {
   });
   // The derived transcript tables of an older database fill in the background
   // (bounded chunks, event loop free between them), never on the request path.
-  // its own chunks wait while the history upgrade runs, as the idle memory lanes do (transcript-backfill.ts yieldTranscriptBackfillTo)
-  yieldTranscriptBackfillTo(backgroundUpgradeRunning);
+  // Its idle chunks yield while either startup writer is using the primary WAL.
+  yieldTranscriptBackfillTo(() => backgroundUpgradeRunning() || startupRevokeCatchupRunning());
   if (!isReadOnly()) startTranscriptBackfill(db, () => handle === db);
   if (firstOpen) startupMark("database.open");
   bumpMessagesVersion(); // a different file (restore, data-dir switch) invalidates every memoised Inbox answer
   return db;
 }
 
-/** Zero: see the comment at the pragma above. */
-export const JOURNAL_SIZE_LIMIT_BYTES = 0;
+/** 16 MiB: see the comment at the pragma above (the deletion scrub's nudge commits at 0). */
+export const JOURNAL_SIZE_LIMIT_BYTES = 16 * 1024 * 1024;
 // The lock budgets, the busy error, the writer hold and the background begin live in db-busy.ts (a leaf module the slice runners import
 // without the whole server); they are re-exported here, where the rest of the server has always found them.
-export { OWNER_BUSY_MS, DEFAULT_BUSY_MS, BACKGROUND_BUSY_MS, backgroundSourceNow, currentBusy, DatabaseBusyError, DATABASE_BUSY_RETRY_AFTER_S, isDatabaseBusy,
+export { OWNER_BUSY_MS, OWNER_SEND_QUEUE_MS, isLockBusy, retryWhileBusy, DEFAULT_BUSY_MS, BACKGROUND_BUSY_MS, backgroundSourceNow, currentBusy, DatabaseBusyError, DATABASE_BUSY_RETRY_AFTER_S, isDatabaseBusy,
   holdWritersForIndexBuild, writersHeldForIndexBuild, awaitWriterGate, FOREGROUND_GATE_MAX_MS, awaitWriterGateForeground, gateWriteRequest,
   setBusy, beginBackground, beginForSource, backgroundWrite } from "./db-busy.ts";
 /** Wrap a background writer (a timer tick, a sweep, a retry loop): it waits ASYNCHRONOUSLY for the revocation index build
@@ -578,9 +707,9 @@ export { OWNER_BUSY_MS, DEFAULT_BUSY_MS, BACKGROUND_BUSY_MS, backgroundSourceNow
 export function guardedWriter(op: string, run: () => unknown): () => Promise<void> {
   let running = false; // a tick that is still waiting or running is not stacked on by the next one
   return async () => {
-    if (running) return;
+    if (running || sealedForShutdown()) return; // after the shutdown close a background writer has nothing to write to
     running = true;
-    try { await awaitWriterGate(); await run(); }
+    try { await awaitWriterGate(); if (sealedForShutdown()) return; await run(); }
     catch (error) {
       if (isDatabaseBusy(error)) noteBusy(op, 0);
       else console.error(`[background] ${op} failed:`, error);
@@ -592,6 +721,7 @@ export interface TransactionOptions {
   op?: string;
   /** Lock wait for this call. Omitted: the handle's usual wait (1 s; background memory work takes 50 ms). With a value, a lock past it throws DatabaseBusyError. */
   busyMs?: number;
+  committed?: () => void;
 }
 /** Run a statement-level write (no transaction of its own) under a lock budget. */
 export function withBusyBudget<T>(busyMs: number, op: string, run: (db: DatabaseSync) => T): T {
@@ -638,7 +768,13 @@ export function transaction<T>(operation: (db: DatabaseSync) => T, options: Tran
     try {
       const result = operation(db);
       if (result && typeof (result as {then?: unknown}).then === "function") throw new Error("ASYNC_DATABASE_TRANSACTION");
-      db.exec(nested ? `RELEASE ${point}` : "COMMIT"); txScopeEnd(true); return result;
+      db.exec(nested ? `RELEASE ${point}` : "COMMIT");
+      if (options.committed) {
+        if (nested) afterCommit(options.committed);
+        else options.committed();
+      }
+      txScopeEnd(true);
+      return result;
     } catch (error) { try { if(db.isTransaction)db.exec(nested ? `ROLLBACK TO ${point}; RELEASE ${point}` : "ROLLBACK"); } finally { txScopeEnd(false); } throw error; }
   } finally {
     if (budgeted) { try { setBusy(db, DEFAULT_BUSY_MS); } catch { /* handle closed */ } }
@@ -647,6 +783,37 @@ export function transaction<T>(operation: (db: DatabaseSync) => T, options: Tran
 
 function megabytes(bytes: number) { return Math.round(bytes / 1048576); }
 function fileBytes(path: string) { try { return statSync(path).size; } catch { return 0; } }
+/** q1026-memperf M300 (DESIGN-M300-FIRSTOPEN-WAL-1026 A1): during the open, before the checkpoint worker exists, the opening connection
+ * copies its own log (PASSIVE: it never waits on a reader) when the file is over one step, so the next transaction restarts the log
+ * instead of appending to it. One stat when it is not; a copy held back or failing is one counts-only line and never ends the open. */
+/** DESIGN-M300-FIRSTOPEN-WAL-1026 D-A2 (recall-view-schema.ts finishRecallPurge) under its own "committing" beat, so the upgrade screen keeps
+ * moving through the chunks and the checked folds. Another program holding the file over the fold's whole wait (WAL_CHECKPOINT_INCOMPLETE) does
+ * not end the start (MAIN-RULING r264 (iii), r280): the purge stays owed and the next start carries on. No reader takes a word from a leftover
+ * view (every reader goes by scope: oneindex.ts), and while they stand any change of a record's words deletes that record's words from them,
+ * those of records blank already going first (forgetFromLeftoverViews; too many of those: the start ends). Any other throw is the caller's:
+ * damage sets memory aside (purgeMetDamage), the rest ends the start. */
+function recallPurgeInOpen(db: DatabaseSync, upgrade: ReturnType<typeof memoryUpgradeReporter>, from: number | null, beforeFirst?: () => void): void {
+  let beat: BlockingHeartbeat | undefined;
+  try { beat = upgrade.blocking("committing", from ?? undefined); } catch { /* a status write never stops an upgrade */ }
+  try { finishRecallPurge(db, { beforeFirst }); }
+  catch (error) {
+    const held = error as { code?: unknown; cause?: unknown } | null;
+    if (held?.code !== "WAL_CHECKPOINT_INCOMPLETE" || !(held.cause === undefined || isLockBusy(held.cause))) throw error;
+    if (!forgetFromLeftoverViews(db)) throw error;
+    console.warn("[startup] leftover recall views not all removed: another program is using the database; the next start carries on");
+  } finally { try { beat?.end(); } catch { /* as above */ } }
+}
+/** Whether a failed purge met damage (MAIN-RULING r264 (ii): memory is set aside and the chats open) and not a writer's lock or a full disk,
+ * which end the start as before. checkedTruncate names every unfinished fold WAL_CHECKPOINT_INCOMPLETE and keeps SQLite's own error, if there
+ * was one, as the cause. */
+function purgeMetDamage(error: unknown): boolean {
+  const held = error as { code?: unknown; cause?: unknown } | null, met = held?.code === "WAL_CHECKPOINT_INCOMPLETE" ? held.cause : error;
+  return met !== undefined && setsMemoryAside(met, null, MEMORY_SCHEMA_VERSION);
+}
+function copyOpenLog(db: DatabaseSync, file: string): void {
+  if (isReadOnly() || db.isTransaction || fileBytes(`${file}-wal`) <= STEP_BYTES) return;
+  try { db.exec("PRAGMA wal_checkpoint(PASSIVE)"); } catch (error) { observeLine(`[sqlite] open checkpoint skipped: ${isDatabaseBusy(error) ? "busy" : "error"}`); }
+}
 /** `[sqlite] storage file= wal= freelist=` (megabytes). */
 export function storageLine(db: DatabaseSync, file: string): string {
   let freelist = 0;
@@ -698,10 +865,25 @@ export function closeDatabase() {
   try { handle?.close(); } catch { /* idempotent shutdown */ }
   // After the server connection has closed, so the checkpointer's is the last one and not this one.
   void stopWalMaintenance();
-  void stopSearchIndex();
   // After the handle closes, so dropping the shm descriptor cannot release a lock SQLite still holds.
   try { releaseIoBudget?.(); } catch { /* idempotent shutdown */ }
   handle = null; handlePath = null; handleInMemory = false; releaseIoBudget = null; generation++;
+}
+/** The shutdown close: closes the connection and refuses every later open, so a timer that fires afterwards cannot reopen the file. */
+export function closeDatabaseForShutdown() {
+  sealForShutdown();
+  closeDatabase();
+  // A timer this file does not know of may still ask for the database in the handover window (the lane SITES.md). Its refusal is expected and
+  // absorbed from here on; anything else is raised again exactly as without this listener (server-child-crash.mjs: observe, never swallow a fault).
+  if (!absorbingLateRefusals) { absorbingLateRefusals = true; process.on("uncaughtException", absorbLateRefusal); }
+}
+let absorbingLateRefusals = false;
+function absorbLateRefusal(error: unknown): void {
+  if (error instanceof DatabaseShutdownError) { console.warn("[shutdown] a timer asked for the database after it closed; refused"); return; }
+  process.off("uncaughtException", absorbLateRefusal); absorbingLateRefusals = false;
+  // A foreign fault still needs a failing exit status if the loop has already drained.
+  if (!process.exitCode) process.exitCode = 1;
+  process.nextTick(() => { throw error; });
 }
 // Under vitest only: lets test cleanup close this copy of the module even after vi.resetModules() made it a stranger.
 registerTestHandle("close", dir => { if (dir === undefined || (handlePath && pathIsWithin(handlePath, dir))) closeDatabase(); });

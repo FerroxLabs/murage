@@ -15,7 +15,7 @@ import { removeTempDirSync } from "../testing/cleanup.ts";
 
 // `ms` is the wall time of each whole slice transaction (commit included): printed, not asserted. `rowCpuMs` is the process CPU time of
 // each slice's row work, the part WORKER_SLICE_MS controls: that is what the 50 ms bound applies to.
-const slices = vi.hoisted(() => ({ ms: [] as number[], rowCpuMs: [] as number[], on: false, refuseNext: false, maximumRows: Infinity }));
+const slices = vi.hoisted(() => ({ ms: [] as number[], rowCpuMs: [] as number[], on: false, refuseNext: false, attempts: null as number[] | null }));
 vi.mock("../database.ts", async importOriginal => {
   const actual = await importOriginal<typeof import("../database.ts")>();
   const { BgDeferred } = await import("../bg-admission.ts");
@@ -26,9 +26,9 @@ vi.mock("../database.ts", async importOriginal => {
       if (slices.refuseNext) { slices.refuseNext = false; throw new actual.DatabaseBusyError("fixture-receipt", 0); }
       return actual.transaction(db => {
         const count = () => Number(db.prepare("SELECT count(*) AS n FROM memory_projection_receipts WHERE lexical_status='indexed'").get()!.n);
-        const before = Number.isFinite(slices.maximumRows) ? count() : 0;
+        const before = slices.attempts ? count() : 0;
         const result = operation(db);
-        if (Number.isFinite(slices.maximumRows) && count() - before > slices.maximumRows) throw new BgDeferred(1);
+        if (slices.attempts && slices.attempts.push(count() - before) <= 2) throw new BgDeferred(1);
         return result;
       });
     } finally { slices.ms.push(performance.now() - started); }
@@ -39,14 +39,14 @@ type Internals = { child: unknown; ready: boolean; indexing: boolean; indexReque
 let controller: MemoryWorkerController, internals: Internals;
 beforeEach(() => {
   closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); setMemoryMode("capture"); resetParkSweep(); resetParkReconcile();
-  slices.ms = []; slices.rowCpuMs = []; slices.on = false; slices.refuseNext = false; slices.maximumRows = Infinity;
+  slices.ms = []; slices.rowCpuMs = []; slices.on = false; slices.refuseNext = false; slices.attempts = null;
   workerSliceTestHooks.rowWorkCpuMs = ms => { if (slices.on) slices.rowCpuMs.push(ms); };
   controller = new MemoryWorkerController();
   internals = controller as unknown as Internals;
   internals.child = { kill() {}, on() {}, send() {} };
   internals.ready = true;
 });
-afterEach(async () => { slices.on = false; workerSliceTestHooks.rowWorkCpuMs = null; await controller.stop().catch(() => {}); });
+afterEach(async () => { slices.on = false; workerSliceTestHooks.rowWorkCpuMs = null; internals.child = null; await controller.stop(); });
 
 // A wall-clock bound on a real 30,000-row write (what the owner feels): 3.7 s alone, but 52-106 ms for a slice when other work contends for the CPU.
 // Only the wall-clock assertion requires the serial timing run (MURAGE_TEST_TIMING=1).
@@ -99,7 +99,7 @@ it("reports one row CPU sample when BEGIN is refused and the receipt transaction
   expect(db.prepare("SELECT lexical_status FROM memory_projection_receipts WHERE record_id='retry-row'").get()?.lexical_status).toBe("indexed");
 });
 
-it("shrinks a refused receipt slice and reports CPU for its rolled-back attempt", async () => {
+it("retries the whole refused receipt slice and samples CPU on every attempt", async () => {
   appendMessage("thread", { id: "m0", at: 1, role: "user", kind: "text", text: "Durable evidence" });
   const db = database(), scope = String(db.prepare("SELECT id FROM memory_scopes LIMIT 1").get()!.id);
   realTransaction(() => {
@@ -109,14 +109,15 @@ it("shrinks a refused receipt slice and reports CPU for its rolled-back attempt"
   });
   internals.indexing = true; internals.indexRequestId = "smaller";
   (controller as unknown as { indexSent: Map<string, string> }).indexSent = new Map([["retry-a\u00001", "active"], ["retry-b\u00001", "active"]]);
-  slices.on = true; slices.maximumRows = 1;
+  slices.on = true; slices.attempts = [];
   internals.onWorkerMessage(internals.child, { type: "index-result", requestId: "smaller", records: ["retry-a", "retry-b"].map(id => ({ id, version: 1, deleted: false })), embeddingStatus: "indexed" });
   const deadline = Date.now() + 60_000;
   while (internals.indexing && Date.now() < deadline) await new Promise<void>(resolve => setImmediate(resolve));
   slices.on = false;
   // MAIN RULING 2026-11-14 one sample per transaction attempt, including the retried attempt; receipt grant and CPU bounds stay
   expect(internals.indexing).toBe(false);
-  expect(slices.ms.length).toBeGreaterThanOrEqual(3);
+  expect(slices.attempts).toEqual([2, 2, 2]);
+  expect(slices.ms.length).toBe(3);
   expect(slices.rowCpuMs).toHaveLength(slices.ms.length);
   expect(Math.max(...slices.rowCpuMs)).toBeLessThanOrEqual(50);
   expect(db.prepare("SELECT count(*) AS n FROM memory_projection_receipts WHERE record_id IN ('retry-a','retry-b') AND lexical_status='indexed'").get()!.n).toBe(2);

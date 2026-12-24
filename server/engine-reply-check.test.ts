@@ -59,7 +59,7 @@ describe("one real reply decides", () => {
   it("uses the engine's one-shot where it has no hidden session, and stops waiting at the limit", async () => {
     const generateText = vi.fn(async () => "ready");
     expect(await checkEngineReply({ instanceId: "text", generateText })).toEqual({ result: "ready" });
-    expect(generateText).toHaveBeenCalledWith(ENGINE_REPLY_PROMPT, undefined, expect.stringMatching(/murage-engine-check-[^/]+\/run$/));
+    expect(generateText).toHaveBeenCalledWith(ENGINE_REPLY_PROMPT, undefined, expect.stringMatching(/murage-engine-check-[^/\\]+[/\\]run$/));
     expect((await checkEngineReply({ instanceId: "stuck", displayName: "Pi", generateText: () => new Promise<string>(() => {}) }, 20))).toEqual({ result: "refused", line: "Pi did not answer in time. Try again." });
     expect((await checkEngineReply({ instanceId: "none", displayName: "Box" })).result).toBe("refused");
   });

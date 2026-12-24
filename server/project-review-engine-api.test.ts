@@ -11,6 +11,7 @@
 // The Grok fakes connect to the servers they are handed, as a real engine
 // does, so a cold turn starts once Murage's own servers have listed their
 // tools (mcp-listed.ts) rather than at the end of the MCP-ready bound.
+import { CARD_1025_INSTRUMENTATION } from "./testing/project-legacy-1025.ts";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
@@ -44,7 +45,7 @@ beforeAll(async () => {
   fixtureRoot = realpathSync.native(mkdtempSync(join(tmpdir(), "review-fixtures-")));
   vi.stubEnv("TMPDIR", fixtureRoot);
   for (const path of [FAKE_ACP, FAKE_CODEX, FAKE_PI, FAKE_AGY]) chmodSync(path, 0o755);
-  fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
+  fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `${CARD_1025_INSTRUMENTATION}
     // Match testing/setup.ts: these are repository fake engines, without host power namespace tools.
     process.env.NODE_ENV='test';globalThis[Symbol.for('murage.hostPower.testUnwrapped')]=true;
     const fs=await import('node:fs');const path=await import('node:path');

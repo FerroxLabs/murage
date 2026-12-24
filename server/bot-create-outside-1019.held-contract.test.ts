@@ -89,6 +89,8 @@ it('production project/team hooks persist the held request and release it throug
   request.toBotId = 'someone-else';
   expect(() => hooks.releaseHeldAssignment(bot, hold.mock.calls[0][1])).toThrow('no longer available');
   expect(pump).toHaveBeenCalledTimes(1);
-  expect(source).toContain('ready: request => !holdStagedAssignment(request)');
+  // fpfixD1 706d944829 (MAIN-RULING P04d): queued card work still starts in 1.0.26, so the executor has no retire hook and a staged
+  // hold is what stops a card request from running; the room dispatcher keeps the hold too.
+  expect(source).toContain('const projectCardExecutor = createProjectCardExecutor({\n  ready: request => !holdStagedAssignment(request),');
   expect(source).toContain('if (holdStagedAssignment(request)) return false;');
 });

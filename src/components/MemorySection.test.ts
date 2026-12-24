@@ -137,6 +137,15 @@ describe("Learn as we talk", () => {
     expect(p.onAction.mock.calls.map(call => call[0])).toEqual([{ action: "configure", mode: "paused" }, { action: "configure", mode: "capture" }]);
     for (const file of ["./MemorySection.tsx", "./MemorySettings.tsx", "../lib/memory-learning.ts"]) expect(read(file), file).not.toMatch(/dailyInputTokens|dailyOutputTokens|\.allowance\b|version: 2/);
   });
+  it("W4 offers an Off button that writes mode off, and shows it pressed while memory is off (GAPCHECK row 10)", () => {
+    const p = props();
+    const button = tree(p).find(n => n.label === "Off" && typeof n.run === "function");
+    expect(button?.label).toBe("Off");
+    (button!.run as () => void)();
+    expect(p.onAction.mock.calls.map(call => call[0])).toEqual([{ action: "configure", mode: "off" }]);
+    const off = props(); off.status = { ...off.status, mode: "off" as never };
+    expect(tree(off).find(n => n.label === "Off")?.["aria-pressed"]).toBe(true);
+  });
 });
 
 describe("history", () => {

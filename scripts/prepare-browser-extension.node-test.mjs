@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { build } from 'esbuild';
 import { prepareBrowserExtension, parseReleaseConfig, prepareRegistration, preparationOptions } from './prepare-browser-extension.mjs';
+import { launchPairedBrowserFixture } from '../server/testing/paired-browser-fixture.ts';
 import { FrameDecoder } from '../electron/browser-extension-host.mjs';
 const root = fileURLToPath(new URL('../', import.meta.url));
 
@@ -57,18 +58,27 @@ test('real bundle runs independently, dev identity stays stable, resources mode 
 });
 
 // The Settings external pairing route (server/index.ts, "External browser connection") launches the bundled MCP with only
-// MURAGE_BROWSER_MCP_CONFIG. That launch must answer initialize; since the proxy release fence it carries no release binding
-// and is refused, so this stays a todo (it runs and reports) until the owner decides, not an assertion of the refusal.
-test('real bundled MCP launched like the Settings external pairing answers initialize', { todo: 'OPEN NO-OWNER external browser MCP launcher binding: since 6a9dfe7db8 the Settings pairing launch carries no release binding and is refused; 1.0.21 owner decision (int-1020q-n1 DECISIONS D6)' }, async () => {
+// MURAGE_BROWSER_MCP_CONFIG. A real isolated server pairs the app and returns that launch; the bundle runs exactly as returned.
+test('real bundled MCP launched like the Settings external pairing answers initialize', async () => {
   await fs.mkdir(path.join(root, 'dist-native'), { recursive: true });
-  const outDir = await fs.mkdtemp(path.join(root, 'dist-native/browser-mcp-pairing-'));
+  const resources = await fs.mkdtemp(path.join(root, 'dist-native/browser-mcp-pairing-'));
+  let murage;
   try {
-    await prepareBrowserExtension({ outDir, mode: 'development' });
-    const clientConfig = path.join(outDir, 'client.json'); await fs.chmod(outDir, 0o700);
-    await fs.writeFile(clientConfig, JSON.stringify({ endpoint: 'http://127.0.0.1:54321/api/browser-extension/mcp', clientId: 'fixture', token: 'a'.repeat(43) }), { mode: 0o600 });
-    const mcp = spawnSync(process.execPath, [path.join(outDir, 'browser-extension-mcp.mjs')], { env: { MURAGE_BROWSER_MCP_CONFIG: clientConfig }, input: '{"jsonrpc":"2.0","id":1,"method":"initialize"}\n', encoding: 'utf8' });
-    assert.equal(mcp.status, 0, mcp.stderr); assert.equal(mcp.stderr, ''); assert.equal(JSON.parse(mcp.stdout).result.serverInfo.name, 'murage-browser');
-  } finally { await fs.rm(outDir, { recursive: true, force: true }); }
+    await prepareBrowserExtension({ outDir: path.join(resources, 'browser-extension'), mode: 'development' });
+    murage = await launchPairedBrowserFixture({ resourcesPath: resources });
+    const launch = await murage.pair('Bundled app');
+    assert.deepEqual(launch.args, [path.join(resources, 'browser-extension', 'browser-extension-mcp.mjs')]);
+    const app = murage.start(launch);
+    app.send({ id: 1, method: 'initialize' }); app.end();
+    const run = await app.exited;
+    assert.equal(run.frames[0]?.result?.serverInfo?.name, 'murage-browser', run.stderr);
+    assert.deepEqual({ code: run.code, stderr: run.stderr, frames: run.frames.length }, { code: 0, stderr: '', frames: 1 });
+    await murage.revoke(launch.clientId);
+    const after = murage.start(launch);
+    after.send({ id: 1, method: 'initialize' }); after.end();
+    const refused = await after.exited;
+    assert.deepEqual({ code: refused.code, frames: refused.frames }, { code: 1, frames: [] });
+  } finally { await murage?.close(); await fs.rm(resources, { recursive: true, force: true }); }
 });
 
 test('bundled library import never executes native host CLI', async () => {

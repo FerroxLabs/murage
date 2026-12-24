@@ -427,6 +427,24 @@ it.each(Object.keys(TARGETS))("T-ARCHIVE-HASH: prelinked %s image stages, reject
   f.pin.releaseInputs[target].url = "http://example.test/inputs.tar.gz";
   await expect(staging.stageReleaseRuntime(f)).rejects.toThrow(/release inputs/);
 });
+it("T-ARCHIVE-RETRY: a 504 or a reset is asked again, a 404 is not, and retried bytes still have to match the pin", async () => {
+  const outcome = async answers => {
+    const f = releaseFixture(), goodFetch = f.fetchInput, waits = [];
+    let asked = 0;
+    f.fetchInput = async url => {
+      const answer = answers[Math.min(asked++, answers.length - 1)];
+      if (answer === "good") return goodFetch(url);
+      if (answer === "reset") throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } });
+      return answer === "changed" ? { ok: true, arrayBuffer: async () => Buffer.from("changed archive") } : { ok: false, status: answer };
+    };
+    const result = await staging.stageReleaseRuntime({ ...f, sleep: async ms => { waits.push(ms); }, log: () => {} }).catch(error => error.message);
+    return { result: result === f.destination ? "staged" : result, asked, waits: waits.length };
+  };
+  expect(await outcome([504, "reset", "good"])).toEqual({ result: "staged", asked: 3, waits: 2 });
+  expect(await outcome([504, "changed", "good"])).toEqual({ result: "Signal release input archive hash mismatch", asked: 2, waits: 1 });
+  expect(await outcome([404])).toEqual({ result: "Build input download failed: Signal runtime linux-x64 (example.test: HTTP 404)", asked: 1, waits: 0 });
+  expect(await outcome([504])).toEqual({ result: "Build input download failed: Signal runtime linux-x64 (example.test: HTTP 504)", asked: 5, waits: 4 });
+});
 it.each(Object.keys(TARGETS))("T-NATIVE-INVENTORY: %s requires sqlite as well as libsignal", async target => {
   const f = fixture(target);
   await expect(generateInventory(f)).resolves.toBeDefined();

@@ -5,7 +5,8 @@
 // Usable eligible Fuigo, the eligible Chief and the eligible first-bot probe remain fallbacks. Owner picks win.
 // Every automatic birth keeps its mark, in memory and on disk. Earlier BIRTH-FUIGO preservation rows remain below.
 // Real Store, isolated DATA_DIR, injected dependencies.
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -17,7 +18,8 @@ import { closeDatabase, database } from "./database.ts";
 import { fuigoBirthModel } from "./default-engine.ts";
 import { STATIC_FUIGO_MODELS } from "./drivers/acp/fuigo.ts";
 import { starterProfileContents } from "./starter-profiles.ts";
-import { Store, type BotRecord, type BirthDeps } from "./store.ts";
+import { Store, type BirthDeps } from "./store.ts";
+import type { CheckpointBot } from "./bot-turn-state.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
 type Instance = { instanceId: string; driverKind?: string; enabled?: boolean; models: ModelCatalog };
@@ -45,7 +47,7 @@ function world(opts: { fuigo?: Instance[]; copyChief?: boolean; firstBot?: { ins
   const store = new Store({ signedIn: opts.signedIn, eligible: opts.eligible, fuigo: () => state.fuigo, copyChief: opts.copyChief ?? true, ...(opts.firstBot ? { firstBot: () => opts.firstBot! } : {}) });
   return { store, state };
 }
-const onDisk = (id: string) => (JSON.parse(readFileSync(join(DATA_DIR, "bots.json"), "utf8")) as BotRecord[]).find(bot => bot.id === id)!;
+const onDisk = (id: string) => (JSON.parse(readFileSync(join(DATA_DIR, "bots.json"), "utf8")) as CheckpointBot[]).find(bot => bot.id === id)!;
 const reloaded = (id: string) => new Store(() => EMPTY).bot(id)!;
 const chiefOn = (store: Store, selection: { instanceId: string; model: string }) => {
   const chief = store.createBot({ name: "Chief", modelSelection: selection }, { seedMessages: false });
@@ -63,6 +65,14 @@ it("a Store without birth dependencies preserves explicit selections and leaves 
   expect(automatic.engineAutoPicked).toBe(true);
   expect(onDisk(automatic.id).modelSelection).toEqual(EMPTY);
   expect(new Store().bot(chief.id)!.modelSelection).toEqual(CLAUDE);
+});
+
+it.each(["flux-pinned-kimi-k2-6", "flux::flux-pinned-codestral"])("r245: a new bot copying a Chief on %s, which Flux is ending, starts on Flux Auto; the Chief keeps its pick", model => {
+  const { store } = world();
+  const chief = chiefOn(store, { instanceId: "codex", model });
+  const automatic = store.createBot({ name: "Copied engine" }, { seedMessages: false });
+  expect(automatic.modelSelection).toEqual({ instanceId: "codex", model: model.replace(/flux-pinned-.*/, "flux-auto") });
+  expect(onDisk(chief.id).modelSelection).toEqual({ instanceId: "codex", model });
 });
 
 describe("rule step 1: a usable Fuigo", () => {
@@ -364,17 +374,26 @@ describe("route wiring: every birth read happens after the route's last wait", (
     expect(index).toContain("starterLeads: starter,");
     // Package routes and first-run hiring share the same synchronous commit.
     const route = between("1.0.15 BIRTH-FUIGO P5", "if (result.leadBotIds.length)");
-    expect(route).toContain("atomicCommit: packageImportAtomicCommit(refuseRepeatedImport),");
+    // H67 checks for a concurrent Concierge add before invoking the same synchronous commit.
+    const wrapperAt = route.indexOf("atomicCommit: step => {");
+    const commitAt = route.indexOf("packageImportAtomicCommit(refuseRepeatedImport)(step);");
+    expect(wrapperAt).toBeGreaterThanOrEqual(0);
+    expect(commitAt).toBeGreaterThan(wrapperAt);
+    expect(route.slice(wrapperAt)).not.toMatch(/\bawait\b/);
+    expect(route.slice(wrapperAt, commitAt)).not.toMatch(/\breturn\b/);
+    expect(route.match(/packageImportAtomicCommit\(/g)).toHaveLength(1);
     const commit = between("function packageImportAtomicCommit(", "botBatch.publish();");
     expect(commit).toContain("return ({ prepared }) => {");
     expect(commit).not.toMatch(/\bawait\b/);
-    expect(commit).toContain("store.preparePackageAddition(prepared.bots, prepared.groups, { born: new Set(prepared.bornBotIds) })");
+    // SC04 (ruling :21186): the same one call also carries the first-run Hire's ownerLevel flag; the born set is unchanged (WAVE-DROP :22289).
+    expect(commit).toContain("store.preparePackageAddition(prepared.bots, prepared.groups, { born: new Set(prepared.bornBotIds), ...(ownerLevel ? { ownerLevel: true as const } : {}) })");
     expect(commit.match(/store\.preparePackageAddition\(/g)).toHaveLength(1);
     expect(commit.indexOf("leadershipAdmissionError")).toBeGreaterThan(commit.indexOf("store.preparePackageAddition("));
   });
 
   it("P6 team import reads the birth rule and passes no selection to createBot", () => {
-    const route = between("1.0.15 BIRTH-FUIGO P6", "{ seedMessages: false },");
+    // fix/1024-library-propose: the createBot options also carry the proposal's beforeCreate
+    const route = between("1.0.15 BIRTH-FUIGO P6", "{ seedMessages: false, ...(proposal ? { beforeCreate: proposal.beforeCreate } : {}) },");
     expect(route).toContain("const selection = store.birthSelection();");
     expect(route).not.toMatch(/\bawait\b/);
     expect(route.slice(route.indexOf("store.createBot("))).not.toContain("modelSelection");
@@ -455,11 +474,16 @@ describe("1.0.18 ENGINE-DEFAULT", () => {
     const signedIn = vi.fn(() => ({ ...CLAUDE }));
     const { store } = world({ fuigo: [fuigo()], signedIn });
     const chief = chiefOn(store, { instanceId: "fuigo", model: "grok-code" });
-    const before = onDisk(chief.id);
+    // The full roster save advances its turn-state checkpoint without editing the Chief.
+    const { turnStateBase: previousCheckpoint, ...before } = onDisk(chief.id);
     const born = store.createBot({}, { seedMessages: false });
     expect(born.modelSelection).toEqual(CLAUDE);
     expect(born.engineAutoPicked).toBe(true);
-    expect(onDisk(chief.id)).toEqual(before);
+    const { turnStateBase: checkpoint, ...after } = onDisk(chief.id);
+    expect(checkpoint).toEqual(expect.any(String));
+    expect(checkpoint).toEqual(onDisk(born.id).turnStateBase);
+    expect(checkpoint).not.toBe(previousCheckpoint);
+    expect(after).toEqual(before);
   });
   it("B4: both dependency boundaries pass values", () => {
     const result = { ...CLAUDE };
@@ -548,10 +572,37 @@ describe("1.0.18 ENGINE-DEFAULT eligibility", () => {
       expect(onDisk(bot.id)).toMatchObject({ modelSelection: CLAUDE, engineAutoPicked: true });
     }
   });
+  it("B10/G1: the server enables upgrade health before its first use of messages.db", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "birth-pre-listen-")));
+    try {
+      const source = `
+        import { DatabaseSync } from 'node:sqlite';
+        import { preListenHealthPort } from ${JSON.stringify(new URL("./memory/upgrade-health.ts", import.meta.url).href)};
+        const { exec, prepare } = DatabaseSync.prototype;
+        function observe(db) {
+          const file = prepare.call(db, 'PRAGMA database_list').get().file;
+          if (file !== ${JSON.stringify(join(root, "messages.db"))}) return;
+          console.log('B10_UPGRADE_HEALTH ' + JSON.stringify(preListenHealthPort()));
+          process.exit(0);
+        }
+        DatabaseSync.prototype.exec = function (sql) { observe(this); return exec.call(this, sql); };
+        DatabaseSync.prototype.prepare = function (sql) { observe(this); return prepare.call(this, sql); };
+        await import(${JSON.stringify(new URL("./index.ts", import.meta.url).href)});
+      `;
+      const output = execFileSync(process.execPath, ["--input-type=module", "-e", source], {
+        encoding: "utf8", windowsHide: true, timeout: 20_000,
+        env: { ...process.env, HOME: root, USERPROFILE: root, MURAGE_DATA_DIR: root, MURAGE_PORT: "0", VITEST: "" },
+      });
+      expect(output).toMatch(/^B10_UPGRADE_HEALTH 0$/m);
+    } finally { removeTempDirSync(root); }
+  });
   it("B10/G1: birth wiring and shutdown use the r6.2 rules", () => {
     const index = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
-    // bb7141769b requires the Windows process preload first; 7f3aafecab requires memory enable before runtime imports.
-    expect(index.startsWith('import "../shared/win-hide-child-process.mjs";\nimport "./memory/pre-listen-enable.ts";')).toBe(true);
+    // bb7141769b requires the Windows process preload first; 7f3aafecab requires memory enable before runtime imports; 8848c3ef9dd puts the I/O
+    // meter bootstrap ahead of every module that starts a Worker (pre-listen health starts one), so it sits between them (io-census T12).
+    expect(index.startsWith('import "../shared/win-hide-child-process.mjs";\nimport "./io-copy-bootstrap.ts";\nimport "./memory/pre-listen-enable.ts";\n')).toBe(true);
+    expect(index.match(/^import "\.\/memory\/pre-listen-enable\.ts";$/gm)).toHaveLength(1);
+    expect(index.match(/import "\.\/memory\/pre-listen-enable\.ts";/g)).toHaveLength(1);
     expect(index.match(/commitEngineChange\(/g)).toHaveLength(6);
     expect(index.match(/reloadWithRollback\(/g)).toHaveLength(6);
     expect(index).not.toContain("await reloadProviders(");
@@ -559,21 +610,24 @@ describe("1.0.18 ENGINE-DEFAULT eligibility", () => {
     expect(index).toContain("retireFleet();\n  providerFleetReady = false;");
     expect(index.match(/registry.beginShutdown\(\)/g)).toHaveLength(1);
     // 2e749c0d5 (NLINT-FIX4 B3) put the outside-store flush seal first in this job, and 39096ec82 (ELD250 B6) added the onStart repair latch ahead of cleanup; the birth rule is unchanged: beginShutdown still precedes the stream close.
-    expect(index).toContain("async () => { beginOutsideShutdown(); registry.beginShutdown(); streamsStopping = true; await closeAllStreams(); }");
+    // e53b00b8967 logs the graceful-started step first in onStart; 00d8b08c5b3 retires the shell sessions in the same job before the stream close.
+    expect(index).toContain("async () => { beginOutsideShutdown(); registry.beginShutdown(); streamsStopping = true; shellSessions.retire(); await closeAllStreams(); }");
     const uncommented = index.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "");
-    expect(uncommented).toMatch(/const gracefulShutdown = createGracefulShutdown\(\{\s*onStart: \(\) => \{ stopConnectorHealthMonitor\?\.\(\); stopConnectorRecovery\?\.\(\); stopConnectorChanges\?\.\(\); keepAllRepair\.stop\(\); \},\s*cleanup: \[\s*async \(\) => \{ beginOutsideShutdown\(\); registry\.beginShutdown\(\); streamsStopping = true; await closeAllStreams\(\); \}/);
+    expect(uncommented).toMatch(/const gracefulShutdown = createGracefulShutdown\(\{\s*onStart: \(\) => \{ shutdownStep\("graceful-started"\); stopConnectorHealthMonitor\?\.\(\); stopConnectorRecovery\?\.\(\); stopConnectorChanges\?\.\(\); keepAllRepair\.stop\(\); \},\s*cleanup: \[\s*async \(\) => \{ beginOutsideShutdown\(\); registry\.beginShutdown\(\); streamsStopping = true; shellSessions\.retire\(\); await closeAllStreams\(\); \}/);
     // These five routes must enter reload in the same synchronous interval as their commit.
     // Names, modes and saves are pinned per caller, not just counted across the file.
     const immediateRoutes = [
       ['[id], "fleet", () => saveConfig({ instances: candidate.config.instances })', "result"],
-      ['[target], "fleet", () => { receipt = replaceClaudeAccountInstances(next); }', "result"],
+      // 7f2a6b274b4 (SE20): the account route's reload carries the NODE_ENV=test refusal seam ahead of the real reload, in the same call.
+      ['[target], "fleet", () => { receipt = replaceClaudeAccountInstances(next); }', "result",
+        'accountReloadFaultSeam() ? Promise.reject(new Error("test seam: engine reload refused")) : reloadProviders(scope), () => restoreClaudeAccountInstances(receipt))'],
       ['newInstances.map(item => item.instanceId), "scoped", () => saveConfig({ instances: next.instances })', "result"],
       ['sameCli, "scoped", () => {}', "outcome"],
       ['[instancePatch[1]], "scoped", () => saveConfig({ instances: result.config.instances })', "outcome"],
     ];
     const compact = index.replace(/\s+/g, " ");
-    for (const [args, result] of immediateRoutes) {
-      expect(compact, args).toContain(`const change = commitEngineChange(engineChangeHost, ${args}); const ${result} = await reloadWithRollback(engineChangeHost, change, scope => reloadProviders(scope)`);
+    for (const [args, result, reload = "reloadProviders(scope)"] of immediateRoutes) {
+      expect(compact.includes(`const change = commitEngineChange(engineChangeHost, ${args}); const ${result} = await reloadWithRollback(engineChangeHost, change, scope => ${reload}`), args).toBe(true);
     }
     // Settings intentionally has browser cleanup between commit and reload. Its fleet mark
     // must precede the first cleanup await; all three saves stay in the synchronous closure.
@@ -585,7 +639,8 @@ describe("1.0.18 ENGINE-DEFAULT eligibility", () => {
     const settingsInterval = uncommented.slice(uncommented.indexOf('change = commitEngineChange(engineChangeHost, [], mode'));
     expect(settingsInterval.slice(0, settingsInterval.indexOf('await '))).toContain('if (!reloadKeys.length) settleEngineChange(engineChangeHost);');
     expect(settingsInterval.slice(settingsInterval.indexOf('await '))).toMatch(/^await finalizeBrowserCleanupMutation\(\{/);
-    expect(compact).toContain('change = commitEngineChange(engineChangeHost, [], mode, () => { if (cloudHome) saveConfig(withoutCloudCredentials(patch)); else if (externalSecretStorage) saveConfig(persisted); else saveConfig(patch); configWriteCommitted = true; syncCredentialEnv(patch); });');
+    // e18fab11da3 records the owner's automations pause inside the same synchronous closure as the save.
+    expect(compact).toContain('change = commitEngineChange(engineChangeHost, [], mode, () => { if (cloudHome) saveConfig(withoutCloudCredentials(patch)); else if (externalSecretStorage) saveConfig(persisted); else saveConfig(patch); configWriteCommitted = true; syncCredentialEnv(patch); if (patch.automationsPaused !== undefined) homeExecutionGate?.recordOwnerPause(patch.automationsPaused); });');
     const beforeSettingsReload = settingsInterval.slice(0, settingsInterval.indexOf("await reloadWithRollback("));
     expect(beforeSettingsReload.match(/\bawait\s+\w+/g)).toEqual(["await finalizeBrowserCleanupMutation", "await releaseAllBrowserCapabilities"]);
     expect(index.slice(settingsReload)).toMatch(/^await reloadWithRollback\(engineChangeHost, change, scope => reloadProviders\(scope\)\);/);

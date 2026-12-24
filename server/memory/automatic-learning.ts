@@ -7,10 +7,11 @@ import { recordEmailDerived } from "./email-derived.ts";
 
 const CHECK_UNFINISHED="The check did not finish. Keep uses your decision.";
 const SOURCE_DID_NOT_SUPPORT="The source did not support this. Keep it if you know it is true.";
+const NOT_EXACT_WORDS="These are not your exact words, so this waits for your OK before it is used.";
 export function learningReviewReason(reason:string):string {
   const reasons:Record<string,string>={
     "grounding-incomplete":CHECK_UNFINISHED,"grounding-busy-or-cancelled":CHECK_UNFINISHED,"slice-call-limit":CHECK_UNFINISHED,"budget-exhausted":CHECK_UNFINISHED,"spend-ceiling":CHECK_UNFINISHED,
-    "unsupported-claim":SOURCE_DID_NOT_SUPPORT,
+    "unsupported-claim":SOURCE_DID_NOT_SUPPORT,"paraphrase":NOT_EXACT_WORDS,
     // only a Keep made before Keep stored the reason, then undone: Undo puts the stored reason back, and this row has none to put back
     "owner_confirmed":SOURCE_DID_NOT_SUPPORT,
     "needs-owner-approval":"This memory needs you before it is used.",
@@ -38,9 +39,11 @@ export function candidateReviewReason(db:DatabaseSync,id:string,version:number):
   const basis=db.prepare("SELECT confidence_basis FROM memory_record_details WHERE record_id=? AND record_version=?").get(id,version)?.confidence_basis;
   return typeof basis==="string"?(basis.includes(" ")?storedReviewReason(basis):learningReviewReason(basis)):undefined;
 }
-/** What a bot reads when its memory_save is held for the owner (no em dashes: copy rules). */
+/** What a bot reads when its memory_save is held for the owner (no em dashes: copy rules). q1024-memhonest (GAPCHECK 14): it never opens
+ * with "Saved", because nothing is saved for use until the owner says OK. */
 export function pendingSaveNote(reason:string):string {
-  return `Saved for the owner's review in Needs you. It is not active yet, so memory_search will not return it until the owner approves it. Reason: ${reason.trim().replace(/[.\s]+$/,"")}.`;
+  const retry=reason===NOT_EXACT_WORDS?" To save it now, call memory_save again with the owner's exact words as text and as the quote.":"";
+  return `NOT saved yet: waiting for your OK. Tell the owner it waits for them in Needs you; memory_search will not return it until they approve it. Reason: ${reason.trim().replace(/[.\s]+$/,"")}.${retry}`;
 }
 export function holdMemoryCandidate(db:DatabaseSync,id:string,reason:string, _authority:unknown=undefined){
   // Autonomous learning has no executing owner actor. Requested saves resolve

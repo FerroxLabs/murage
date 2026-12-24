@@ -1,7 +1,7 @@
 import type { ServerResponse } from "node:http";
 import { once } from "node:events";
 import { AUDIO_MIMES, MAX_REPLY_AUDIO, MAX_REPLY_FRAME, REPLY_AUDIO_MIME, replyFrame } from "../../shared/reply-speech.ts";
-import { SpeechBudgetReached } from "./flux-speech.ts";
+import { SpeechBudgetReached, SpeechPaused } from "./flux-speech.ts";
 import { ProviderBudgetReached } from "./speech-policy.ts";
 import { SpeechRefusal, type SpeechConnection } from "./reply-state.ts";
 import { ReplyCoordinator, type ReplyJob } from "./reply-coordinator.ts";
@@ -71,7 +71,8 @@ export async function handleReplyRoute(path: string, res: ServerResponse, deps: 
     terminal = true; res.end(replyFrame({ type: "complete" }));
   } catch (error) {
     const budget = error instanceof ProviderBudgetReached || error instanceof SpeechBudgetReached || error instanceof SpeechRefusal && error.status === 402;
-    if (job) { try { coordinator.finish(job, budget ? "budget" : request.signal.aborted || job.controller.signal.aborted ? "cancelled" : "failed"); } catch { /* unresolved durable attempts are held on boot */ } }
+    // the owner's pause (SpeechPaused) answers as a budget stop but holds nothing: the next clip asks the gate again
+    if (job) { try { coordinator.finish(job, budget && !(error instanceof SpeechPaused) ? "budget" : request.signal.aborted || job.controller.signal.aborted ? "cancelled" : "failed"); } catch { /* unresolved durable attempts are held on boot */ } }
     if (!res.destroyed && !res.writableEnded) {
       if (started) { if (!terminal) res.end(replyFrame({ type: "failed", code: "speech_failed" })); }
       else {

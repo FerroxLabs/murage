@@ -247,7 +247,14 @@ it("Astra r1 #3 / review H1: bring-in walks the whole copy chain, and a pair roo
   expect(database().prepare("SELECT count(*) n FROM memory_records WHERE scope_id=?").get(ensureScope("room", "launch"))?.n).toBe(0);
 });
 
-it("Astra r1 #4: a brought-in reply is withheld with the reply when what the reply used is forgotten", () => {
+// MAIN-RULING :34049(1) keeps the non-owner project reader withheld. M18c still holds the owner S1 decision.
+it("withholds the project copy that read a forgotten note, keeps an unrelated copy shown, and withholds the note (P1)", () => {
+  const project = { groupId: "launch", roomThreadId: "launch-chat", botId: "dax", roster, now: NOW };
+  const unrelated = say("dax-direct", "The unrelated agenda is ready.");
+  captureSource(database(), { id: `message:dax-direct:${unrelated.id}`, threadId: "dax-direct", messageId: unrelated.id, kind: "text", speaker: "dax", outcome: "recorded", text: unrelated.text! });
+  const unrelatedResult = bringInToProject(database(), { ...project, sourceMessageId: unrelated.id });
+  expect(unrelatedResult.ok).toBe(true);
+  const unrelatedCopy = (unrelatedResult as { recordId: string }).recordId;
   // Dax's reply in its own chat was made with a memory note
   const note = ownerFact("dax-task", "The supplier is Acme.", "k-up");
   // (1.0.2: the receipt, then the reply written by the production writer inside the turn that held it, so the line rests on it)
@@ -256,12 +263,16 @@ it("Astra r1 #4: a brought-in reply is withheld with the reply when what the rep
   const reply = writtenWithReceipts("dax-direct", "dax", ["b-up"], () => say("dax-direct", "Our supplier is Acme, as you told me."), written => written.id);
   database().prepare("UPDATE memory_disclosures SET output_message_ids=? WHERE bundle_id='b-up'").run(JSON.stringify([reply.id]));
   captureSource(database(), { id: `message:dax-direct:${reply.id}`, threadId: "dax-direct", messageId: reply.id, kind: "text", speaker: "dax", outcome: "recorded", text: reply.text! });
-  const result = bringInToProject(database(), { groupId: "launch", roomThreadId: "launch-chat", botId: "dax", roster, now: NOW, sourceMessageId: reply.id });
+  const result = bringInToProject(database(), { ...project, sourceMessageId: reply.id });
   expect(result.ok).toBe(true);
   const copy = (result as { recordId: string }).recordId;
   expect(hydrateMemoryRecord(copy, 1, access("finch", "launch-chat"), {allowance: LineageAllowance.tool(1_000_000_000)}).text).toContain("Acme");
+  expect(hydrateMemoryRecord(note, 1, access("dax", "dax-task"), {allowance: LineageAllowance.tool(1_000_000_000)}).text).toContain("Acme");
   forgetMemory(ownerMemoryTicket(), { kind: "record", id: note });
-  expect(() => hydrateMemoryRecord(copy, 1, access("finch", "launch-chat"), {allowance: LineageAllowance.tool(1_000_000_000)})).toThrow();
+  // P1: the forgotten note
+  expect(() => hydrateMemoryRecord(note, 1, access("dax", "dax-task"), {allowance: LineageAllowance.tool(1_000_000_000)})).toThrow();
+  expect(() => hydrateMemoryRecord(copy, 1, access("finch", "launch-chat"), {allowance: LineageAllowance.tool(1_000_000_000)})).toThrow("MEMORY_RECORD_UNAVAILABLE");
+  expect(hydrateMemoryRecord(unrelatedCopy, 1, access("finch", "launch-chat"), {allowance: LineageAllowance.tool(1_000_000_000)}).text).toContain("The unrelated agenda is ready.");
 });
 
 it("Astra r2 #13/#14/#8: read-messages withholds a copy of a forgotten original; a summary cannot cite a channel person's thread or overflow its sources", () => {

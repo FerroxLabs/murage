@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { launchVerificationServer, runControlMurage, type VerificationServer } from '../scripts/control-murage.ts';
+import { desktopMessages } from './testing/desktop-messages.ts';
 import { openSse } from './testing/sse.ts';
 
 let fixture: VerificationServer;
@@ -63,14 +64,17 @@ it('a truncated owner request with invalid cwd and no complete command runs with
   const { bot } = await api('POST', '/api/bots', { name: 'Truncated cwd', modelSelection: { instanceId: 'truncated', model: 'late-1' } });
   await api('PATCH', `/api/bots/${bot.id}`, { computer: 'off', browser: false, composio: false, autoReview: 'off' });
   await api('PATCH', `/api/bots/${bot.id}/tasks/${bot.threadId}`, { noLimits: true, acknowledgeNoLimits: true });
-  const stream = await openSse(fixture.info.url + '/api/events');
+  const stream = await openSse(fixture.info.url + '/api/events', headers);
   try {
     await stream.until(frame => frame.kind === 'hello');
     await api('POST', `/api/bots/${bot.id}/messages`, { text: 'Run the fixture', threadId: bot.threadId });
-    await stream.until(frame => frame.kind === 'runtime' && frame.event?.type === 'request.opened' && frame.event?.threadId === bot.threadId);
     const env = { MURAGE_URL: fixture.info.url, MURAGE_DATA_DIR:fixture.info.dataDir };
     const waited = await runControlMurage(['wait', '--bot', bot.id, '--timeout', '3'], { env });
-    const transcript = await runControlMurage(['messages', '--bot', bot.id, '--limit', '20'], { env }) as any;
+    // A later roster frame proves the stream caught up even if H122 withheld the request.
+    const end = await api('POST', '/api/bots', { name: 'End of approval' });
+    await stream.until(frame => frame.kind === 'bot' && frame.bot?.id === end.bot.id);
+    expect(stream.frames.some(frame => frame.kind === 'runtime' && frame.event?.type === 'request.opened' && frame.event?.threadId === bot.threadId)).toBe(true);
+    const transcript = await desktopMessages(fixture, ['--bot', bot.id], 20);
     // The control transcript intentionally strips request IDs and policy fields.
     const messages = await api('GET', `/api/threads/${bot.threadId}/messages?limit=20`);
     const decisions = await api('GET', '/api/decisions?limit=100');

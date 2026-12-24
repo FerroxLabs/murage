@@ -1,7 +1,7 @@
 import { hostStoppedReason } from "../../shared/host-stop.ts";
 import { loopNoticeDisplayName } from "../../shared/loop-notice.ts";
 import { sendNoticeDisplayName } from "../../shared/send-notice.ts";
-import { folderTrustDisplayName } from "../../shared/folder-trust.ts";
+import { FOLDER_TRUST_PROCESS_NAME, folderTrustDisplayName } from "../../shared/folder-trust.ts";
 import { browserUnavailableDisplayName } from "../../shared/browser-unavailable.ts";
 import { imagesLeftOutDisplayName } from "../../shared/images-left-out.ts";
 import { imagesNotSentDisplayName } from "../../shared/turn-image-note.ts";
@@ -46,7 +46,7 @@ export function timelineEvents(messages: TimelineMessage[]): TimelineEvent[] {
       sawUserInput = true;
     } else if (message.kind === "activity" && message.tool) {
       // says what the Mac is doing while it lasts; not a step of the task
-      if (message.folderPrompt) continue;
+      if (message.folderPrompt || message.tool.name === FOLDER_TRUST_PROCESS_NAME) continue;
       // a host stop is neither a tool run nor a failure: the harness observed
       // the turn end, and says why — the neutral dot, never the red one
       const stoppedReason = hostStoppedReason(message.tool.name);

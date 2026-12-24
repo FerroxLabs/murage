@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // "Needs you": what a bot would like to remember, answerable where it is shown
-// (PROPOSAL-v2 sections 3 and 9.2, items 0.4 to 0.8). Keep, Not now and Edit sit
+// (PROPOSAL-v2 sections 3 and 9.2, items 0.4 to 0.8). Keep, Not now, Edit and Drop sit
 // above each memory, sources below. An answer takes the row off the list at once
 // and says so in a toast with Undo; nothing here has a global busy state, a
 // "Working" line, a history reload or a status reload, so the page around the
@@ -29,13 +29,13 @@ export interface Counts { waiting: number; later: number; everyday: number }
 export interface Toast { message: string; undo?: () => void }
 
 export interface Handlers {
-  keep(item: ReviewItem): void; later(item: ReviewItem): void; back(item: ReviewItem): void; edit(item: ReviewItem): void;
+  keep(item: ReviewItem): void; later(item: ReviewItem): void; drop(item: ReviewItem): void; back(item: ReviewItem): void; edit(item: ReviewItem): void;
   draft(text: string): void; saveEdit(item: ReviewItem): void; cancel(): void; pinKeep(item: ReviewItem, choice: PinChoice): void;
   keepAll(): void; expand(): void; collapse(): void; tab(tab: "waiting" | "later"): void; showNew(): void; sources(item: ReviewItem): void;
   dismissToast(): void;
 }
 const noop = () => undefined;
-export const idleHandlers: Handlers = { keep: noop, later: noop, back: noop, edit: noop, draft: noop, saveEdit: noop, cancel: noop, pinKeep: noop, keepAll: noop, expand: noop, collapse: noop, tab: noop, showNew: noop, sources: noop, dismissToast: noop };
+export const idleHandlers: Handlers = { keep: noop, later: noop, drop: noop, back: noop, edit: noop, draft: noop, saveEdit: noop, cancel: noop, pinKeep: noop, keepAll: noop, expand: noop, collapse: noop, tab: noop, showNew: noop, sources: noop, dismissToast: noop };
 
 export interface ViewProps {
   subject: ReviewSubject; counts: Counts; items: readonly ReviewItem[]; tab: "waiting" | "later"; expanded: boolean;
@@ -65,6 +65,7 @@ function RowActions({ item, view, on }: { item: ReviewItem; view: ViewProps; on:
     <button type="button" className={`${PRIMARY} col-span-2 sm:col-span-1`} onClick={() => on.keep(item)}>{t("memoryNeeds.keep")}</button>
     <button type="button" className={BUTTON} onClick={() => on.later(item)}>{t("memoryNeeds.notNow")}</button>
     <button type="button" className={BUTTON} onClick={() => on.edit(item)}>{t("memoryNeeds.edit")}</button>
+    <button type="button" className={BUTTON} onClick={() => on.drop(item)}>{t("memoryNeeds.drop")}</button>
   </div>;
 }
 
@@ -236,6 +237,10 @@ export function MemoryNeedsYou({ subject }: { subject: ReviewSubject }) {
       const actionId = newActionId();
       void answer([item.id], () => memoryAction(api, { action: "review-later", actionId, id: item.id, version: item.version }),
         () => ({ message: t("memoryNeeds.movedLater"), undo: () => { void (async () => { try { const back = await memoryAction(api, { action: "review-back", id: item.id }); applyWaitingSummary(back.summary); await load(); say({ message: t("memoryNeeds.backInNeeds") }); } catch (cause) { say({ message: errorSentence(cause) }); } })(); } }));
+    },
+    // Drop closes this proposal only (1.0.26): it leaves Needs you and the count at once; nothing kept is touched.
+    drop: item => {
+      void answer([item.id], () => memoryAction(api, { action: "review-drop", id: item.id, version: item.version }), () => ({ message: t("memoryNeeds.dropped") }));
     },
     back: item => {
       void answer([item.id], () => memoryAction(api, { action: "review-back", id: item.id }), () => ({ message: t("memoryNeeds.backInNeeds") }));

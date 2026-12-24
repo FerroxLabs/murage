@@ -236,7 +236,7 @@ describe("1.0.22 withheld-compaction: a discarded or compacted attempt of a clea
     const { read, stored } = await ownerTurn("Secret row", "secret");
     const all = [...read, ...stored].map(shown).join("\n");
     expect(all).not.toContain(FIXTURE_VALUE);
-    expect(read.some(m => isMarked(shown(m))), rowsLine(read)).toBe(true);
+    // q1024-s-display (2): no withheld line is expected any more; the value is in no row of the owner's read or the store
   }, 120_000);
 
   // q1023-ownermask (MAIN-RULING 2026-11-26T19:04:19Z, option B): this is the owner's own direct chat and LABELLED_VALUE is a label-only
@@ -248,6 +248,8 @@ describe("1.0.22 withheld-compaction: a discarded or compacted attempt of a clea
     const { read, stored } = await ownerTurn("Label head row", "labelopen");
     const replies = (rows: any[]) => rows.filter(m => m.role === "bot" && m.kind === "text").map(m => String(m.text ?? ""));
     expect({ read: replies(read).filter(text => text === REPLY_WITHHELD), stored: replies(stored).filter(text => text === REPLY_WITHHELD) }, rowsLine(read)).toEqual({ read: [], stored: [] });
-    expect({ clear: [...read, ...stored].map(shown).join("\n").includes(LABELLED_VALUE), marked: replies(read).some(text => /«redacted \d+ chars»/.test(text)) }, rowsLine(read)).toEqual({ clear: false, marked: true });
+    // RE-PINNED q1026-ownerverb r21 (MAIN-RULING 2026-12-17T15:39:49Z, owner chat verbatim; 2026-12-16T10:31:07Z (a)): the owner reads the value as
+    // written (was masked in place in his read); the stored strict row every other reader takes keeps it masked in place
+    expect({ ownerRead: read.map(shown).join("\n").includes(LABELLED_VALUE), storedClear: stored.map(shown).join("\n").includes(LABELLED_VALUE), storedMarked: replies(stored).some(text => /«redacted \d+ chars»/.test(text)) }, rowsLine(read)).toEqual({ ownerRead: true, storedClear: false, storedMarked: true });
   }, 120_000);
 });

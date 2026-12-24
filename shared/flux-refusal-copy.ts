@@ -1,13 +1,23 @@
 // Cause-specific Flux copy from refusal-contract-A2 §2.4.
 import type { Reason } from './flux-busyloop.ts';
+/** H145 (MAIN ruling 2026-12-13): Flux refused a model the plan does not include (402 premium_locked, or Fuigo's set_model -32602).
+ *  The same plain line on every path; it is never a bot's sidebar preview (shared/sidebar-line.ts). */
+export const NOT_ON_PLAN_LINE = "That model isn't on your plan";
+export function isFluxPlanRefusal(tool?: { name?: string; busy?: { reason?: string } }): boolean {
+  return tool?.busy?.reason === "planLocked" || tool?.name === `error: ${NOT_ON_PLAN_LINE}` || tool?.name === `error: ${NOT_ON_PLAN_LINE}.`;
+}
 export const FLUX_REFUSAL_LINES: Partial<Record<Reason, string>> = {
+  "planLocked": NOT_ON_PLAN_LINE,
+  // 410 model_retired: Flux has ended this model (shared/flux-models.ts FLUX_RETIRED_MODELS).
+  "modelRetired": "Flux no longer offers this model. Pick a different model for this bot. Your message is kept.",
   "freeCap": "You've used this month's free Flux allowance. Upgrade your Flux plan to keep going. Your message is kept.",
   "freeCredit": "Your $1 of free Flux credit is used up. Add a card in Flux billing to keep going. Your message is kept.",
   "requestCap": "Your Flux plan reached its 10 million request cap. Turn on auto-upgrade in your Flux dashboard to continue. Your message is kept.",
   "planCap": "Your Flux plan's monthly cap is reached. Upgrade in Flux to continue. Your message is kept.",
   "planAllowance": "You've used this month's Flux plan allowance. Allow overage in Flux billing to keep going now. Your message is kept.",
   "spendCap": "The spend cap you set in Flux is reached. Raise it in Flux billing or wait for it to reset. Your message is kept.",
-  "keyBudget": "This Flux key reached its monthly budget. Raise the key's budget in Flux or use another key. Your message is kept.",
+  // MAIN-RULING r183 words (MORNING-VETO-1223).
+  "keyBudget": "This key has reached its spending limit. Raise it in your Flux dashboard, or switch keys in Settings.",
   "keyTokens": "This Flux key used its monthly token limit. Raise the key's limit in Flux or use another key. Your message is kept.",
   "botBudget": "This bot reached its monthly Flux budget. Raise the bot's budget in Flux. Your message is kept.",
   "keyLifetime": "This Flux key used its lifetime spend cap. Raise the cap in Flux or use another key. Your message is kept.",
@@ -18,7 +28,41 @@ export const FLUX_REFUSAL_LINES: Partial<Record<Reason, string>> = {
   "keyNotFound": "Flux couldn't find a record for this key. Contact support@fluxrouter.ai. Your message is kept.",
   "keyAccess": "Flux couldn't link this key to an active plan. Contact support@fluxrouter.ai. Your message is kept.",
   "accessUnknown": "Flux couldn't confirm this key's access just now. Contact support@fluxrouter.ai if it keeps happening. Your message is kept.",
-  "keyRefused": "Flux didn't accept this request with this key, and didn't say why. Check the key at fluxrouter.ai/home/keys. Your message is kept.",
+  "keyRefused": "Flux turned this request down and didn't say why. Your message is kept. Send it again in a minute, or check your Flux account if it keeps happening.",
   "fluxStop": "Flux stopped this request and didn't say why. Your message is kept. You can send it again, or check your Flux account.",
   "unknownLimit": "Flux is limiting requests on this key and didn't say for how long. Your message is kept. Send it again in a minute."
 };
+/** H95 (MAIN-RULING :22563): a Cloud home's customer never made a Flux key, so a refusal that gave no reason names no key
+ *  and no Flux page there. The caller passes the home role it already knows, never a guess from the error text. */
+export const CLOUD_REFUSED_LINE = "The AI service refused this request and didn't say why. Your message is kept. Try again.";
+/** H116 (MAIN-RULING :24383): the store apps name no way to buy, upgrade or raise a limit and send no one to Flux.
+ *  Each store line says what happened and what still works, built only from sentences the app already shows. */
+const KEPT = "Your message is kept.";
+const OTHER_AI = "You can also pick another AI in Models & engines.";
+const SOON = "Send it again in a minute.";
+const STORE_REFUSAL_LINES: Partial<Record<Reason, string>> = {
+  "modelRetired": `Flux no longer offers this model. ${KEPT} ${OTHER_AI}`,
+  "freeCap": `You've used this month's free Flux allowance. ${KEPT} ${OTHER_AI}`,
+  "freeCredit": `Your Flux credit has run out. ${KEPT} ${OTHER_AI}`,
+  "requestCap": `Your Flux plan reached its 10 million request cap. ${KEPT} ${OTHER_AI}`,
+  "planCap": `Your Flux plan's monthly cap is reached. ${KEPT} ${OTHER_AI}`,
+  "planAllowance": `You've used this month's Flux plan allowance. ${KEPT} ${OTHER_AI}`,
+  "spendCap": `The spend cap you set in Flux is reached. ${KEPT} ${OTHER_AI}`,
+  "keyBudget": `This key has reached its spending limit. ${KEPT} ${OTHER_AI}`,
+  "keyTokens": `This Flux key used its monthly token limit. ${KEPT} ${OTHER_AI}`,
+  "botBudget": `This bot reached its monthly Flux budget. ${KEPT} ${OTHER_AI}`,
+  "keyLifetime": `This Flux key used its lifetime spend cap. ${KEPT} ${OTHER_AI}`,
+  "accountCeiling": `Your Flux account reached its monthly spending ceiling. ${KEPT} ${OTHER_AI}`,
+  "credit": `Your Flux credit has run out. ${KEPT} ${OTHER_AI}`,
+  "creditHold": `Flux has put this account's credit on hold. ${KEPT} ${OTHER_AI}`,
+  "keyRevoked": `Flux says this key has been revoked. ${KEPT} ${OTHER_AI}`,
+  "keyNotFound": `Flux couldn't find a record for this key. ${KEPT} ${OTHER_AI}`,
+  "keyAccess": `Flux couldn't link this key to an active plan. ${KEPT} ${OTHER_AI}`,
+  "accessUnknown": `Flux couldn't confirm this key's access just now. ${KEPT} ${SOON}`,
+  "keyRefused": `Flux turned this request down and didn't say why. ${KEPT} ${SOON}`,
+  "fluxStop": `Flux stopped this request and didn't say why. ${KEPT} ${SOON}`,
+};
+export function fluxRefusalLine(reason: Reason, cloudHome: boolean, store = false): string | undefined {
+  if (cloudHome && reason === "keyRefused") return CLOUD_REFUSED_LINE;
+  return (store ? STORE_REFUSAL_LINES[reason] : undefined) ?? FLUX_REFUSAL_LINES[reason];
+}

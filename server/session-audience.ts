@@ -60,7 +60,13 @@ export class PooledSessionAudiences {
   }
 }
 
-export function partitionSessionAudience(audience: string, bot: BotRecord, threadId: string, folder?: string | null): string {
+/** A retained provider session remembers the earlier prompts even when replay is filtered. */
+export function senderSessionAudience(audience: string, sender: string): string {
+  return audience + "|sender:" + createHash("sha256").update(sender).digest("hex");
+}
+
+export function partitionSessionAudience(audience: string, bot: BotRecord, threadId: string, folder?: string | null, sender?: string): string {
+  if (sender !== undefined) audience = senderSessionAudience(audience, sender);
   const p = threadPartition(bot, threadId);
   // An unpartitioned bot's home is keyed by its label, so minting its team id (GET sharing) never moves its session (C6).
   const label = bot.section?.trim();

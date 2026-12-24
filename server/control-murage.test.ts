@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
@@ -121,6 +122,26 @@ describe("control-murage isolated verification loop", () => {
     expect(existsSync(session.info.dataDir)).toBe(false);
   }, 30_000);
 
+  it("gives the server a temp folder its sockets fit in, under a temp folder as long as macOS's", async () => {
+    // macOS's per-user temp folder is 48 bytes and this worker's folder in it 69; on Linux the name is padded to 40, a length
+    // at which <data>/tmp still fits the power socket but not the delete guard's.
+    const deep = join(tmpdir(), "p".repeat(Math.max(1, 39 - Buffer.byteLength(tmpdir()))));
+    mkdirSync(deep);
+    vi.stubEnv("TMPDIR", deep);
+    let fixture: Awaited<ReturnType<typeof launchVerificationServer>> | undefined;
+    try {
+      fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
+        const { writeFileSync } = await import("node:fs"); const { join } = await import("node:path"); const { tmpdir } = await import("node:os");
+        writeFileSync(join(tmpdir(), "server-temp"), tmpdir());
+      ` });
+      // read where the tests read the server's temp files: <data>/tmp
+      const serverTemp = readFileSync(join(fixture.info.dataDir, "tmp", "server-temp"), "utf8");
+      expect(realpathSync(serverTemp)).toBe(realpathSync(join(fixture.info.dataDir, "tmp")));
+      // wipe-guard/server.ts refuses a No limits turn when this path has 104 bytes or more
+      if (process.platform !== "win32") expect(Buffer.byteLength(join(serverTemp, "murage-exec-XXXXXX", "wg-XXXXXX", "s.sock"))).toBeLessThan(104);
+    } finally { await fixture?.close(); vi.unstubAllEnvs(); }
+  }, 60_000);
+
   it("launches, drives a real fake-engine turn, and removes only its test data", async () => {
     const session = await launchVerificationServer({
       ...process.env,
@@ -196,33 +217,12 @@ it('the isolated launcher starts checked memory capture with the native meter', 
 });
 
 
-it('the first direct turn waits for a genuinely constructed recall view before engine dispatch', async () => {
+// Until 1.0.24 a first turn built its chat's recall view before engine dispatch, and this case held that build open. 1.0.25 deleted the build
+// (memory/recall-view.ts; server/recallview-deleted-1025.test.ts W-NEWTHREAD), so a first turn waits on nothing: answered once, no failed preparation.
+it('the first direct turn of a new bot in active memory is answered once with no recall view built', async () => {
   const session = await launchVerificationServer(process.env, undefined, {
     turnLog: { replies: ['Fixture cold-view reply.'] },
-    instrumentationSource: `
-      globalThis[Symbol.for('murage.hostPower.testUnwrapped')]=true;
-      const {registerHooks}=await import('node:module'),path=await import('node:path');
-      const marker=path.join(process.env.MURAGE_DATA_DIR,'cold-view-requested');
-      registerHooks({load(url,context,next){
-        const result=next(url,context);
-        if(!url.endsWith('/server/memory/policy.ts')&&!url.endsWith('/server/memory/recall-view.ts'))return result;
-        let source=String(result.source);
-        if(url.endsWith('/server/memory/policy.ts')) {
-          const anchor='export function memoryAccess(registry: InternalCapabilities, claim: InternalCapability, roster: () => MemoryRoster): MemoryAccess {';
-          if(!source.includes(anchor))throw new Error('Cold-view fixture private-entry anchor missing');
-          source='import {writeFileSync as coldFixtureWrite} from "node:fs";'+source.replace(anchor,anchor+'coldFixtureWrite('+JSON.stringify(marker)+',"");');
-        } else if(url.endsWith('/server/memory/recall-view.ts')) {
-          const anchor='export async function prepareRecallContext(botId: string,threadId: string,roster: MemoryRoster,notOwnerAudience=false): Promise<void> {';
-          if(!source.includes(anchor))throw new Error('Cold-view fixture construction anchor missing');
-          const hold=' const coldFixtureFs=await import("node:fs");const coldUntil=Date.now()+20000;while(!coldFixtureFs.existsSync('+JSON.stringify(marker)+')&&Date.now()<coldUntil)await new Promise(resolve=>setTimeout(resolve,10));await new Promise(resolve=>setTimeout(resolve,100));';
-          const constructionTry='  try {while(!buildRecallViewSlice(build))';
-          const at=source.indexOf(constructionTry,source.indexOf(anchor)+anchor.length);
-          if(at<0)throw new Error('Cold-view fixture active construction anchor missing');
-          source=source.slice(0,at)+source.slice(at).replace(constructionTry,'  try {'+hold+'while(!buildRecallViewSlice(build))');
-        }
-        return {...result,source};
-      }});
-    `,
+    instrumentationSource: `globalThis[Symbol.for('murage.hostPower.testUnwrapped')]=true;`,
   });
   const env = { MURAGE_URL: session.info.url };
   try {
@@ -233,5 +233,5 @@ it('the first direct turn waits for a genuinely constructed recall view before e
     const result = await runControlMurage(['messages', '--bot', bot.id, '--limit', '10'], { env }) as any;
     expect(result.messages.filter((message: any) => message.role === 'bot' && message.text === 'Fixture cold-view reply.')).toHaveLength(1);
     expect(readFileSync(session.info.logPath, 'utf8')).not.toContain('dispatch preparation failed');
-  } finally { writeFileSync(join(session.info.dataDir, 'cold-view-requested'), ''); await session.close(); }
+  } finally { await session.close(); }
 });

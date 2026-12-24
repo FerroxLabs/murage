@@ -56,7 +56,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 note(`rig start run=${RUN_ID} evidence=${OUT} ${JSON.stringify(K)}`);
 
 // ---- 1. server: owner MCP servers + engine knobs + the admission-lock holder, all inside the server's own fixture preload
-const OWNER_SERVERS = ["ops_metrics", "tv_control", "notes_sync"];
+const OWNER_SERVERS = ["ops_metrics", "chart_feed", "notes_sync"];
 const MCP_SOURCE = `import {createInterface} from 'node:readline';
 const delay=Number(process.argv[2])||0;
 createInterface({input:process.stdin}).on('line',line=>{

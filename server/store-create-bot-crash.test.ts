@@ -9,6 +9,7 @@ import { removeTempDirSync } from "./testing/cleanup.ts";
 
 type Snapshot = { names: string[]; bytes: string; groups: string; existing: unknown; messages: number; leftovers: string[] };
 const fixture = fileURLToPath(new URL("./testing/store-create-crash-fixture.ts", import.meta.url));
+const compileCache = join(tmpdir(), "create-crash-code");
 const uncommitted = ["journal:open", "journal:write", "journal:fsync", "journal:close", "journal:rename", "journal:dirsync", "sqlite:marker-schema", "sqlite:marker",
   "roster:open", "roster:write", "roster:fsync", "roster:close", "roster:rename", "roster:dirsync", "second-roster:rename", "sqlite:before-commit",
   "groups:open", "groups:write", "groups:fsync", "groups:close", "groups:rename", "groups:dirsync",
@@ -21,7 +22,7 @@ for (const stage of checkpoints) {
   it(`SIGKILL at ${stage} recovers the exact prior state or the whole committed create`, () => {
     const home = mkdtempSync(join(tmpdir(), "murage-create-crash-")), data = join(home, "data"); mkdirSync(data);
     const run = (mode: string, point = stage) => spawnSync(process.execPath, ["--experimental-strip-types", fixture, mode, point], {
-      env: { ...process.env, HOME: home, USERPROFILE: home, MURAGE_DATA_DIR: data }, encoding: "utf8", timeout: 30_000,
+      env: { ...process.env, NODE_COMPILE_CACHE: compileCache, HOME: home, USERPROFILE: home, MURAGE_DATA_DIR: data }, encoding: "utf8", timeout: 30_000,
     });
     const snapshot = (mode: string): Snapshot => {
       const result = run(mode);
@@ -60,7 +61,7 @@ for (const stage of ["receipt:append", "sqlite:before-commit", "sqlite:after-com
   it(`real event receipt at ${stage} recovers with its bot or refunds the unused admission`, () => {
     const home = mkdtempSync(join(tmpdir(), "murage-receipt-crash-")), data = join(home, "data"); mkdirSync(data);
     const run = (mode: string, point = stage) => spawnSync(process.execPath, ["--experimental-strip-types", fixture, mode, point], {
-      env: { ...process.env, HOME: home, USERPROFILE: home, MURAGE_DATA_DIR: data }, encoding: "utf8", timeout: 30_000,
+      env: { ...process.env, NODE_COMPILE_CACHE: compileCache, HOME: home, USERPROFILE: home, MURAGE_DATA_DIR: data }, encoding: "utf8", timeout: 30_000,
     });
     const snapshot = (mode: string) => {
       const result = run(mode);

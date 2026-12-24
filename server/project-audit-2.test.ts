@@ -57,7 +57,20 @@ it.each(["missing", "wrong-group", "wrong-bot", "terminal"])("F1 refuses a %s le
   expect(applyGoalEnvelopeV2(db, ctx, plan).ok).toBe(false);
   expect(db.prepare("SELECT COUNT(*) n FROM project_work_items").get()!.n).toBe(0);
 });
-it.each(["stop", "end"])("F2 %s interrupts every affected engine before cancellation", async action => {
+// MAIN-RULING :31925 (design r4 8.2): an old goal's Stop is a retired goal write (409 "Boards were replaced by threads in this version") and
+// interrupts nothing; End (channelProject null) still interrupts every affected engine before it cancels. Ended with goals: Stop cancelling the goal's work.
+it("F2 an old goal's stop is the retired-goal refusal: no engine is interrupted and no row changes", async () => {
+  const { db, ctx, run, route } = fixture(); const running = run();
+  const before = projectCardById(db, running.cardId)!, goal = projectGoalById(db, ctx.goalId)!;
+  const calls: string[] = [];
+  const result = await handleProjectRouteWithInterrupt(db, route(`/api/groups/g/project/goals/${ctx.goalId}`, { action: "stop", expectedRevision: goal.revision }), async target => { calls.push(target.deskThreadId!); });
+  expect(result).toMatchObject({ status: 409, body: { error: "not_allowed", reason: "Boards were replaced by threads in this version" } });
+  expect(calls).toEqual([]);
+  expect(roomRequestById(db, "lead-request")!.state).toBe("running");
+  expect(projectCardById(db, before.id)).toEqual(before);
+  expect(projectGoalById(db, ctx.goalId)).toEqual(goal);
+});
+it.each(["end"])("F2 %s interrupts every affected engine before cancellation", async action => {
   const { db, ctx, run, route } = fixture(); const running = run();
   const before = projectCardById(db, running.cardId)!;
   const calls: string[] = [];
@@ -73,7 +86,7 @@ it.each(["stop", "end"])("F2 %s interrupts every affected engine before cancella
   expect(roomRequestById(db, "lead-request")!.state).toBe("cancelled");
   expect(projectCardById(db, before.id)!.state).toBe("cancelled");
 });
-it.each(["stop", "end"])("F2 %s keeps rows when engine interruption fails", async action => {
+it.each(["end"])("F2 %s keeps rows when engine interruption fails", async action => {
   const { db, ctx, run, route } = fixture(); const running = run(); const before = projectCardById(db, running.cardId);
   const input = action === "stop" ? route(`/api/groups/g/project/goals/${ctx.goalId}`, { action: "stop", expectedRevision: projectGoalById(db, ctx.goalId)!.revision }) : route("/api/groups/g", { channelProject: null });
   await expect(handleProjectRouteWithInterrupt(db, input, async () => { throw new Error("not closed"); })).rejects.toThrow("not closed");

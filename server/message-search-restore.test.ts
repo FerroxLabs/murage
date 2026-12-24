@@ -13,11 +13,10 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it } from "vitest";
 
 import { DATA_DIR } from "./config.ts";
-import { database, finishBackgroundUpgradeWorkNow } from "./database.ts";
+import { database } from "./database.ts";
 import { inspectInstallationDatabase, snapshotInstallationDatabase } from "./installation-database-snapshot.ts";
 import { closeMessageDb, deleteThread, insertMessage, searchMessages, updateMessage } from "./message-db.ts";
 import { stopWalMaintenance } from "./wal-maintenance.ts";
-import { stopSearchIndex } from "./message-search-index.ts";
 import { waitSearchFixture } from "./testing/message-search-fixture.ts";
 import { MESSAGE_SEARCH_DDL } from "./message-tables.ts";
 import { backfillMessageSearchIndex as fillLegacy } from "./testing/message-search-index-before-split.ts";
@@ -29,13 +28,7 @@ const msg = (id: string, text: string): Message => ({ id, role: "user", kind: "t
 const roots: string[] = [];
 const queries = ["railway", "RAILWAY up", "日本語", "日本", "café", "needle", "alembic", "removed", "edited", "zzz-nothing", "50%"];
 const answers = () => queries.map((query) => searchMessages(query).map((hit) => `${hit.threadId}/${hit.messageId}`));
-const indexedRows = () => {
-  const reader = new DatabaseSync(join(DATA_DIR, "search.db"), { readOnly: true });
-  try { return Number(reader.prepare("SELECT COUNT(*) AS n FROM messages_fts_docsize").get()!.n); }
-  finally { reader.close(); }
-};
 async function legacyIndex() {
-  await stopSearchIndex();
   database().exec(MESSAGE_SEARCH_DDL);
   fillLegacy(database());
 }
@@ -69,9 +62,7 @@ it("snapshots an indexed installation, omits the derived index, and rebuilds ide
   await waitSearchFixture();
   const before = answers();
   expect(before.flat().length).toBeGreaterThan(0);
-  const indexed = indexedRows();
-  expect(indexed).toBeGreaterThan(0);
-  await stopSearchIndex(); closeMessageDb(); await stopWalMaintenance(); /* closeDatabase stops the checkpointer without waiting (wal3); a second connection must wait for it */ // the offline snapshot takes the installation lease; the app is not running
+  closeMessageDb(); await stopWalMaintenance(); /* closeDatabase stops the checkpointer without waiting (wal3); a second connection must wait for it */ // the offline snapshot takes the installation lease; the app is not running
   const target = join(stage(), "snapshot.db");
   expect(await snapshotInstallationDatabase(DATA_DIR, target)).toMatchObject({ status: "copied" });
 
@@ -87,9 +78,8 @@ it("snapshots an indexed installation, omits the derived index, and rebuilds ide
   restoreInto(target);
   await waitSearchFixture();
   expect(answers()).toEqual(before);
-  // The first open rebuilds the excluded derived file through the real worker.
-  finishBackgroundUpgradeWorkNow();
-  expect(indexedRows()).toBe(indexed);
+  // 1.0.25: nothing is rebuilt; search reads the restored rows (search-removal.ts)
+  expect(existsSync(join(DATA_DIR, "search.db"))).toBe(false);
 });
 
 it("restores a snapshot taken while the index was ahead of the checkpoint (WAL-resident writes)", async () => {
@@ -99,8 +89,7 @@ it("restores a snapshot taken while the index was ahead of the checkpoint (WAL-r
   database().exec("PRAGMA wal_autocheckpoint=0"); // keep this run's writes in the -wal file
   insertMessage("a", msg("m9", "written after the last checkpoint needle"));
   const expected = searchMessages("after the last checkpoint").length;
-  expect(expected).toBe(1);
-  await stopSearchIndex(); closeMessageDb(); await stopWalMaintenance(); /* closeDatabase stops the checkpointer without waiting (wal3); a second connection must wait for it */
+  expect(expected).toBe(1); closeMessageDb(); await stopWalMaintenance(); /* closeDatabase stops the checkpointer without waiting (wal3); a second connection must wait for it */
   const target = join(stage(), "snapshot.db");
   await snapshotInstallationDatabase(DATA_DIR, target);
   restoreInto(target);
@@ -116,16 +105,13 @@ it("an archive from before the index restores, and the first open builds the ind
   // Make the snapshot source look like a database an older release wrote.
   await legacyIndex();
   database().exec("DROP TABLE messages_fts");
-  expect(database().prepare("SELECT name FROM sqlite_schema WHERE name LIKE 'messages_fts%'").all()).toEqual([]);
-  await stopSearchIndex(); closeMessageDb(); await stopWalMaintenance(); /* closeDatabase stops the checkpointer without waiting (wal3); a second connection must wait for it */
+  expect(database().prepare("SELECT name FROM sqlite_schema WHERE name LIKE 'messages_fts%'").all()).toEqual([]); closeMessageDb(); await stopWalMaintenance(); /* closeDatabase stops the checkpointer without waiting (wal3); a second connection must wait for it */
   const target = join(stage(), "snapshot.db");
   expect(await snapshotInstallationDatabase(DATA_DIR, target)).toMatchObject({ status: "copied" });
   restoreInto(target);
   await waitSearchFixture();
   expect(answers()).toEqual(before);
-  // A pre-index archive also rebuilds through the real worker.
-  finishBackgroundUpgradeWorkNow();
-  expect(indexedRows()).toBeGreaterThan(0);
+  expect(existsSync(join(DATA_DIR, "search.db"))).toBe(false);
 });
 
 it("a restored index that is behind its messages is topped up, never trusted blind", async () => {
@@ -133,8 +119,7 @@ it("a restored index that is behind its messages is topped up, never trusted bli
   await waitSearchFixture();
   const before = answers();
   await legacyIndex();
-  database().exec("DELETE FROM messages_fts WHERE rowid > 2"); // a partially built index
-  await stopSearchIndex(); closeMessageDb(); await stopWalMaintenance(); /* closeDatabase stops the checkpointer without waiting (wal3); a second connection must wait for it */
+  database().exec("DELETE FROM messages_fts WHERE rowid > 2"); // a partially built index closeMessageDb(); await stopWalMaintenance(); /* closeDatabase stops the checkpointer without waiting (wal3); a second connection must wait for it */
   const target = join(stage(), "snapshot.db");
   await snapshotInstallationDatabase(DATA_DIR, target);
   restoreInto(target);
@@ -153,8 +138,7 @@ it.each([
   populate();
   await waitSearchFixture();
   await legacyIndex();
-  database().exec(sql);
-  await stopSearchIndex(); closeMessageDb(); await stopWalMaintenance(); /* closeDatabase stops the checkpointer without waiting (wal3); a second connection must wait for it */
+  database().exec(sql); closeMessageDb(); await stopWalMaintenance(); /* closeDatabase stops the checkpointer without waiting (wal3); a second connection must wait for it */
   const target = join(stage(), "snapshot.db");
   await expect(snapshotInstallationDatabase(DATA_DIR, target)).rejects.toMatchObject({ code: "DATABASE_SCHEMA_UNSUPPORTED" });
   expect(existsSync(target)).toBe(false);

@@ -14,7 +14,7 @@
 // Every path that turns a receipt 'revoked' (settings, restore, bookkeeping, the dispatch checks) goes through the v10 trigger
 // memory_receipt_flip into memory_receipt_flips; readers hold the receipt's lines "checking" from its first output (deny-read.ts) until
 // drainReceiptFlips commits it as a root of that drain's one audience bulk revoke (run first in every marker slice).
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { accountedPrepare } from "./release-budget.ts";
 import { ensureThreadNo, threadIdOf } from "./thread-no.ts";
 import type { SessionKey } from "./lineage-types.ts";
@@ -41,9 +41,14 @@ export function noteReceiptSession(db: DatabaseSync, bundleIds: readonly string[
   for (const bundleId of bundleIds) accountedPrepare(db, "UPDATE memory_receipt_lines SET session_no=? WHERE bundle_id=?").run(no, bundleId);
 }
 
+// prepared once per connection (as thread-no.ts): a Forget asks this for every receipt citing the item (revoke-commit.ts writeCitingReplies),
+// inside the owner's request
+const starts = new WeakMap<DatabaseSync, StatementSync>();
 /** Where a receipt's outputs start and its session, or null when it produced no output (a receipt revoke then resets its session only). */
 export function receiptStart(db: DatabaseSync, bundleId: string): { threadId: string; firstLsn: number; session: SessionKey | null } | null {
-  const row = accountedPrepare(db, "SELECT r.thread_no,r.first_lsn,s.thread_id AS st,s.driver_instance AS d,s.native_session AS n FROM memory_receipt_lines r LEFT JOIN memory_session_no s ON s.no=r.session_no WHERE r.bundle_id=?").get(bundleId);
+  let start = starts.get(db);
+  if (!start) starts.set(db, start = accountedPrepare(db, "SELECT r.thread_no,r.first_lsn,s.thread_id AS st,s.driver_instance AS d,s.native_session AS n FROM memory_receipt_lines r LEFT JOIN memory_session_no s ON s.no=r.session_no WHERE r.bundle_id=?"));
+  const row = start.get(bundleId);
   if (!row) return null;
   const threadId = threadIdOf(db, Number(row.thread_no));
   if (threadId === null) return null;

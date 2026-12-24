@@ -10,6 +10,7 @@ import { safeWipeSync } from "../../server/testing/safe-wipe.mjs";
 // Renderer-only fixture: real StoreProvider/Composer, synthetic paste events,
 // and in-memory upload responses. No system clipboard, harness, or provider.
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=", "base64");
+const profile = { subject: "00000000-0000-4000-8000-000000000001" };
 const bot = {
   id: "clipboard-bot", name: "Clipboard fixture", color: "blue", threadId: "thread-a",
   modelSelection: { instanceId: "fixture", model: "fixture" },
@@ -69,7 +70,7 @@ test.beforeAll(async () => {
           } else if (path === "/api/desktop-secret") json({ error: "Not found" }, 404);
           else if (path === "/api/events") { res.statusCode = 204; res.end(); }
           else if (path === "/api/bots") json({ bots: [bot], groups: [] });
-          else if (path === "/api/config") json({ surface: "remote", features: {}, rooms: { turnTimeoutMinutes: 5 } });
+          else if (path === "/api/config") json({ surface: "remote", features: {}, rooms: { turnTimeoutMinutes: 5 }, composio: {}, profile });
           else if (path === "/api/instances") json({ instances: [{
             instanceId: "fixture", driverKind: "fixture", displayName: "Fixture",
             snapshot: { state: "available", authenticated: true },
@@ -115,8 +116,9 @@ test.beforeEach(() => {
 test.afterEach(() => { for (const finish of pendingUploads.splice(0)) finish(); });
 test.afterAll(async () => { await server?.close(); if (cache) safeWipeSync(cache); });
 
-/** Task A's draft record (U36: `murage-draft:<draftId>`, design U36-DRAFT-SEND-STATE-106). */
-const DRAFT_A = "murage-draft:bot:clipboard-bot:thread-a";
+// H133 (board :26844) keeps active drafts under the subject's own record.
+const DRAFT_PREFIX = `murage-dr2:${profile.subject}:`;
+const DRAFT_A = `${DRAFT_PREFIX}bot:clipboard-bot:thread-a`;
 async function savedAttachments(page: Page): Promise<Array<{ name: string; kind: string; text?: string }>> {
   return page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? "null")?.att ?? [], DRAFT_A);
 }
@@ -212,8 +214,7 @@ test("ordinary text preserves native selection replacement and long text replace
   expect(await pasteText(page, longText)).toBe(true);
   await expect(input).toHaveValue("before  after");
   await expect(page.getByRole("button", { name: "Display pasted text in chat box" })).toHaveCount(1);
-  // U36 (design U36-DRAFT-SEND-STATE-106, 68b9631b1): a draft is one record, `murage-draft:<draftId>`, written
-  // under a Web Lock after the edit, so the stored copy is polled.
+  // The subject's record is written under a Web Lock after the edit.
   await expect.poll(async () => (await savedAttachments(page)).length).toBe(1);
   expect(await savedAttachments(page)).toEqual([expect.objectContaining({ kind: "paste", text: longText })]);
   expect(uploads).toHaveLength(0);
@@ -248,9 +249,9 @@ test("two delayed uploads remain in their original task draft after navigation",
 });
 
 test("denied attachment storage retains successive uploads and removal in the mounted draft", async ({ page }, testInfo) => {
-  await page.addInitScript((key) => {
+  await page.addInitScript(({ key, prefix }) => {
     localStorage.setItem(key, JSON.stringify({
-      v: 3, n: 0, text: "", mode: "chat",
+      v: 3, n: 0, at: Date.now(), text: "", mode: "chat",
       att: [{
         kind: "image", id: "saved-baseline", path: "/fixture/attachments/clipboard-99.png",
         name: "prior.png", size: 1, mime: "image/png",
@@ -259,10 +260,10 @@ test("denied attachment storage retains successive uploads and removal in the mo
     const original = Storage.prototype.setItem;
     Storage.prototype.setItem = function (name: string, value: string) {
       // Every draft record write is refused (U36: one record per draft): the mounted draft keeps the chips in the tab.
-      if (name.startsWith("murage-draft:")) throw new DOMException("Fixture attachment storage denied", "QuotaExceededError");
+      if (name.startsWith(prefix)) throw new DOMException("Fixture attachment storage denied", "QuotaExceededError");
       return original.call(this, name, value);
     };
-  }, DRAFT_A);
+  }, { key: DRAFT_A, prefix: DRAFT_PREFIX });
   await openComposer(page);
   await expect(page.getByRole("button", { name: "Preview prior.png", exact: true })).toBeVisible();
   expect(await pasteImage(page, { source: "items", name: "first.png" })).toBe(true);

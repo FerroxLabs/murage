@@ -56,59 +56,69 @@ function startSite() {
 async function launch() {
   const profile = mkdtempSync(join(tmpdir(), 'mbe-corefix8-'));
   const child = spawn(CHROME, ['--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--no-first-run', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { stdio: 'ignore' });
-  let wsUrl;
-  for (let i = 0; i < 200 && !wsUrl; i++) {
-    await new Promise(r => setTimeout(r, 100));
-    try { const [port, path] = readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n'); wsUrl = `ws://127.0.0.1:${port}${path}`; } catch { /* not yet */ }
-  }
-  assert.ok(wsUrl, 'Chrome did not publish its debugging port');
-  const ws = new WebSocket(wsUrl);
-  await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
-  let id = 0; const pending = new Map(); const listeners = [];
-  ws.onmessage = event => {
-    const message = JSON.parse(String(event.data));
-    if (message.id && pending.has(message.id)) { const { resolve, reject } = pending.get(message.id); pending.delete(message.id); if (message.error) reject(Object.assign(new Error(message.error.message), { code: message.error.code })); else resolve(message.result); }
-    else if (message.method) for (const l of listeners) l(message);
-  };
-  const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => { const n = ++id; pending.set(n, { resolve, reject }); ws.send(JSON.stringify({ id: n, method, params, ...(sessionId ? { sessionId } : {}) })); });
-  const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
-  const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
-  for (const domain of ['Page', 'DOM', 'Runtime', 'Accessibility']) await send(`${domain}.enable`, {}, sessionId);
-  const page = {
-    url: 'about:blank',
-    send: (method, params) => send(method, params, sessionId),
-    async goto(url) {
-      const loaded = new Promise(resolve => { const l = message => { if (message.method === 'Page.loadEventFired' && message.sessionId === sessionId) { listeners.splice(listeners.indexOf(l), 1); resolve(); } }; listeners.push(l); });
-      await send('Page.navigate', { url }, sessionId); await loaded; page.url = url;
-    },
-    async evaluate(expression, awaitPromise = false) {
-      const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise }, sessionId);
-      if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails).slice(0, 300));
-      return r.result.value;
-    },
-    async target(selector) {
-      const { root } = await send('DOM.getDocument', { depth: 0 }, sessionId);
-      const { nodeId } = await send('DOM.querySelector', { nodeId: root.nodeId, selector }, sessionId);
-      assert.ok(nodeId, `no element for ${selector}`);
-      const { node } = await send('DOM.describeNode', { nodeId }, sessionId);
-      return { backendNodeId: node.backendNodeId, document: { tabId: 1, navigationEpoch: 1 } };
-    },
-    io: {
-      send: (method, params) => send(method, params, sessionId),
-      async world() {
-        const tree = await send('Page.getFrameTree', {}, sessionId);
-        const world = await send('Page.createIsolatedWorld', { frameId: tree.frameTree.frame.id, worldName: 'murage-protected-document-v1' }, sessionId);
-        return world.executionContextId;
-      },
-    },
-  };
+  // A Chrome that cannot start (not executable, exits at once) fails the launch at once, and a failed launch stops its own
+  // Chrome and wipes its profile: a leaked Chrome or fixture site keeps this file (and the extension gate) running forever.
+  let spawnError;
+  child.once('error', error => { spawnError = error; });
+  let ws;
   const close = async () => {
-    try { ws.close(); } catch { /* closing */ }
-    const exited = new Promise(resolve => child.once('exit', resolve));
-    child.kill('SIGKILL'); await exited;
+    try { ws?.close(); } catch { /* closing */ }
+    if (!spawnError && child.exitCode === null && child.signalCode === null) {
+      const exited = new Promise(resolve => child.once('exit', resolve));
+      child.kill('SIGKILL'); await exited;
+    }
     try { safeWipeSync(profile); } catch { /* the temp profile is disposable */ }
   };
-  return { page, close };
+  try {
+    let wsUrl;
+    for (let i = 0; i < 200 && !wsUrl && !spawnError && child.exitCode === null && child.signalCode === null; i++) {
+      await new Promise(r => setTimeout(r, 100));
+      try { const [port, path] = readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n'); wsUrl = `ws://127.0.0.1:${port}${path}`; } catch { /* not yet */ }
+    }
+    if (spawnError) throw spawnError;
+    assert.ok(wsUrl, 'Chrome did not publish its debugging port');
+    ws = new WebSocket(wsUrl);
+    await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
+    let id = 0; const pending = new Map(); const listeners = [];
+    ws.onmessage = event => {
+      const message = JSON.parse(String(event.data));
+      if (message.id && pending.has(message.id)) { const { resolve, reject } = pending.get(message.id); pending.delete(message.id); if (message.error) reject(Object.assign(new Error(message.error.message), { code: message.error.code })); else resolve(message.result); }
+      else if (message.method) for (const l of listeners) l(message);
+    };
+    const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => { const n = ++id; pending.set(n, { resolve, reject }); ws.send(JSON.stringify({ id: n, method, params, ...(sessionId ? { sessionId } : {}) })); });
+    const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
+    const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
+    for (const domain of ['Page', 'DOM', 'Runtime', 'Accessibility']) await send(`${domain}.enable`, {}, sessionId);
+    const page = {
+      url: 'about:blank',
+      send: (method, params) => send(method, params, sessionId),
+      async goto(url) {
+        const loaded = new Promise(resolve => { const l = message => { if (message.method === 'Page.loadEventFired' && message.sessionId === sessionId) { listeners.splice(listeners.indexOf(l), 1); resolve(); } }; listeners.push(l); });
+        await send('Page.navigate', { url }, sessionId); await loaded; page.url = url;
+      },
+      async evaluate(expression, awaitPromise = false) {
+        const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise }, sessionId);
+        if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails).slice(0, 300));
+        return r.result.value;
+      },
+      async target(selector) {
+        const { root } = await send('DOM.getDocument', { depth: 0 }, sessionId);
+        const { nodeId } = await send('DOM.querySelector', { nodeId: root.nodeId, selector }, sessionId);
+        assert.ok(nodeId, `no element for ${selector}`);
+        const { node } = await send('DOM.describeNode', { nodeId }, sessionId);
+        return { backendNodeId: node.backendNodeId, document: { tabId: 1, navigationEpoch: 1 } };
+      },
+      io: {
+        send: (method, params) => send(method, params, sessionId),
+        async world() {
+          const tree = await send('Page.getFrameTree', {}, sessionId);
+          const world = await send('Page.createIsolatedWorld', { frameId: tree.frameTree.frame.id, worldName: 'murage-protected-document-v1' }, sessionId);
+          return world.executionContextId;
+        },
+      },
+    };
+    return { page, close };
+  } catch (error) { await close(); throw error; }
 }
 
 /** The executor against the real page, over the raw CDP session; the engine only finds the target and delivers the mouse input. */
@@ -136,18 +146,20 @@ function executorFor(page, origin, decisions) {
 }
 
 test('SEC-02 a button that becomes "Accept terms" on mousedown is never clicked', { skip: !haveChrome && 'no Chrome' }, async () => {
-  const site = await startSite(); const browser = await launch();
+  const site = await startSite(); let browser;
   try {
+    browser = await launch();
     await browser.page.goto(`http://127.0.0.1:${site.port}/click`);
     const decisions = []; const { executor } = executorFor(browser.page, `http://127.0.0.1:${site.port}`, decisions);
     await assert.rejects(() => executor.call('agent_browser_click', { selector: '#b' }));
     assert.equal(await browser.page.evaluate('window.clicked'), 0, 'the click event must not have fired');
-  } finally { await browser.close(); await site.close(); }
+  } finally { await browser?.close(); await site.close(); }
 });
 
 test('SEC-10 a contenteditable OTP never reaches the description or the approval text', { skip: !haveChrome && 'no Chrome' }, async () => {
-  const site = await startSite(); const browser = await launch();
+  const site = await startSite(); let browser;
   try {
+    browser = await launch();
     await browser.page.goto(`http://127.0.0.1:${site.port}/editable`);
     const decisions = []; const { executor } = executorFor(browser.page, `http://127.0.0.1:${site.port}`, decisions);
     await executor.call('agent_browser_click', { selector: '#notes' }).catch(() => {});
@@ -160,12 +172,13 @@ test('SEC-10 a contenteditable OTP never reaches the description or the approval
     const again = []; const second = executorFor(browser.page, `http://127.0.0.1:${site.port}`, again);
     await second.executor.call('agent_browser_click', { selector: '#notes' }).catch(() => {});
     assert.notEqual(again[0]?.digest, first);
-  } finally { await browser.close(); await site.close(); }
+  } finally { await browser?.close(); await site.close(); }
 });
 
 test('SEC-05 a closed shadow root is refused, an open or light one is not', { skip: !haveChrome && 'no Chrome' }, async () => {
-  const site = await startSite(); const browser = await launch();
+  const site = await startSite(); let browser;
   try {
+    browser = await launch();
     const decisions = []; const { executor, doc } = executorFor(browser.page, `http://127.0.0.1:${site.port}`, decisions);
     for (const path of ['/closed-password', '/closed-ssn', '/fake-overlay-password', '/overlay-shape']) {
       await browser.page.goto(`http://127.0.0.1:${site.port}${path}`);
@@ -175,12 +188,13 @@ test('SEC-05 a closed shadow root is refused, an open or light one is not', { sk
       await browser.page.goto(`http://127.0.0.1:${site.port}${path}`);
       assert.equal(await executor.protectedDocument(doc()), false, `${path} must not be over-refused`);
     }
-  } finally { await browser.close(); await site.close(); }
+  } finally { await browser?.close(); await site.close(); }
 });
 
 test('SEC-05 and SEC-06 the screenshot masks cover National ID, a code in a contenteditable and a closed root, not a plain field', { skip: !haveChrome && 'no Chrome' }, async () => {
-  const site = await startSite(); const browser = await launch();
+  const site = await startSite(); let browser;
   try {
+    browser = await launch();
     await browser.page.goto(`http://127.0.0.1:${site.port}/masks`);
     await browser.page.evaluate("globalThis.__muragePresence = { capture: (on, rects) => { window.__rects = rects; return true; } }");
     await browser.page.evaluate(SENSITIVE_RECTS, true);
@@ -191,12 +205,13 @@ test('SEC-05 and SEC-06 the screenshot masks cover National ID, a code in a cont
     assert.ok(covers('otp'), 'a code in a contenteditable must be covered');
     assert.ok(!covers('subject'), `a plain field must not be covered: ${JSON.stringify({ rects, ids })}`);
     assert.ok(rects.length >= 3, `the closed root must be covered too (${rects.length} rects)`);
-  } finally { await browser.close(); await site.close(); }
+  } finally { await browser?.close(); await site.close(); }
 });
 
 test('SEC-08 and SEC-09 secrets in recipient-labelled places never become recipients, through the real collector', { skip: !haveChrome && 'no Chrome' }, async () => {
-  const site = await startSite(); const browser = await launch();
+  const site = await startSite(); let browser;
   try {
+    browser = await launch();
     const failures = [];
     for (const path of ['/r1', '/r2', '/r3', '/r4', '/r5']) {
       await browser.page.goto(`http://127.0.0.1:${site.port}${path}`);
@@ -209,34 +224,37 @@ test('SEC-08 and SEC-09 secrets in recipient-labelled places never become recipi
     const ok = await collectFloorFacts(browser.page.io, await browser.page.target('#send'), 'click', {});
     if (JSON.stringify(ok.recipients) !== '["ana@example.com"]') failures.push(`a plain address was lost: ${JSON.stringify(ok.recipients)}`);
     assert.deepEqual(failures, []);
-  } finally { await browser.close(); await site.close(); }
+  } finally { await browser?.close(); await site.close(); }
 });
 
 test('round 9 R8-01 a div with a closed root is refused (found through the browser tree)', { skip: !haveChrome && 'no Chrome' }, async () => {
-  const site = await startSite(); const browser = await launch();
+  const site = await startSite(); let browser;
   try {
+    browser = await launch();
     await browser.page.goto(`http://127.0.0.1:${site.port}/div-closed`);
     const { executor, doc } = executorFor(browser.page, `http://127.0.0.1:${site.port}`, []);
     assert.equal(await executor.protectedDocument(doc()), true);
-  } finally { await browser.close(); await site.close(); }
+  } finally { await browser?.close(); await site.close(); }
 });
 
 test('round 9 R8-05 a code copied into aria-label does not reach the description or fieldNames', { skip: !haveChrome && 'no Chrome' }, async () => {
-  const site = await startSite(); const browser = await launch();
+  const site = await startSite(); let browser;
   try {
+    browser = await launch();
     await browser.page.goto(`http://127.0.0.1:${site.port}/label-copy`);
     const decisions = []; const { executor } = executorFor(browser.page, `http://127.0.0.1:${site.port}`, decisions);
     await executor.call('agent_browser_click', { selector: '#b' }).catch(() => {});
     assert.equal(decisions.length, 1);
     { const j = JSON.stringify(decisions[0]); const at = j.indexOf('482913'); assert.ok(at < 0, j.slice(Math.max(0, at - 200), at + 60)); }
-  } finally { await browser.close(); await site.close(); }
+  } finally { await browser?.close(); await site.close(); }
 });
 
 test('round 9 R8-06 a same-origin frame is hidden for the capture, whatever it holds', { skip: !haveChrome && 'no Chrome' }, async () => {
-  const site = await startSite(); const browser = await launch();
+  const site = await startSite(); let browser;
   try {
+    browser = await launch();
     await browser.page.goto(`http://127.0.0.1:${site.port}/frame-code`);
     await browser.page.evaluate(FRAME_MASK);
     assert.equal(await browser.page.evaluate("getComputedStyle(document.getElementById('f')).visibility"), 'hidden');
-  } finally { await browser.close(); await site.close(); }
+  } finally { await browser?.close(); await site.close(); }
 });

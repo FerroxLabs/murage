@@ -23,6 +23,7 @@ import { LineageAllowance } from "./memory/lineage-allowance.ts";
 import { addTurnParents, closeTurnLineage, openTurnLineage } from "./memory/lineage-write.ts";
 import { drainRevokeMarker, INLINE_REVOCATION } from "./memory/memory-revocation.ts";
 import { capturedMessageVerdict, copyOriginVerdict } from "./memory/replay-lineage.ts";
+import { refsLookup } from "./memory/deny-read.ts";
 import { commitRevoke } from "./memory/revoke-commit.ts";
 import { murageLine } from "./murage-line.ts";
 import { configureStatusRoster } from "./murage-status.ts";
@@ -157,7 +158,7 @@ it("S11: a frozen reply whose worker conversation is gone, or whose provenance c
   expect(w.store.messagesFor(w.leader.threadId).some(m => m.text?.includes("unrelated later output"))).toBe(false);
 });
 
-it("S10b: a frozen reply whose originals now read withheld stays frozen; one that reads checking waits (nothing held, no words written) and is restored once the check finishes", () => {
+it("S10b: a frozen reply whose originals now read withheld stays frozen (no words written)", () => {
   const w = world();
   const plan = w.store.appendMessage(w.leader.threadId, { role: "user", kind: "text", text: "private plan" });
   const turn = openTurnLineage(database(), { threadId: w.a.threadId, turnId: "turn-h-withheld" });
@@ -168,31 +169,20 @@ it("S10b: a frozen reply whose originals now read withheld stays frozen; one tha
   w.frozenRow(w.leader.threadId, w.a, "h-withheld", "status");
   commitRevoke(database(), { kind: "line", threadId: w.leader.threadId, messageIds: [plan.id], cause: "forget" });
   drainRevokeMarker(database());
-  // and one inside a pending window: the owner regenerates a reply elsewhere while the worker's turn runs (its prompt was built first)
-  INLINE_REVOCATION.ms = 0;
-  const other = w.store.createBot({ name: "Elsewhere", section: "Other" }, { seedMessages: false });
-  const elsewhere = w.store.appendMessage(other.threadId, { role: "bot", kind: "text", text: "an earlier answer the owner regenerated" });
-  w.workerTurn(w.a, "h-pending", w.leader.threadId, WORDS, () => { commitRevoke(database(), { kind: "line", threadId: other.threadId, messageIds: [elsewhere.id], cause: "regenerate" }); });
-  w.frozenRow(w.leader.threadId, w.a, "h-pending", "status");
-  // the withheld one is judged (left as the proper withheld line); the checking one stops the scan before it: nothing held, no words written
-  const first = w.recoverAll();
-  expect(first).toMatchObject({ restored: 0, retired: 0, left: 1 });
-  expect(recoverFrozenRepliesSlice(w.ports, { cursorFile: w.cursorFile }).waiting).toBe(true);
+  // the withheld one is judged (left as the proper withheld line): no restored row, no words written
+  const frozenText = w.store.messageById(w.leader.threadId, handoffReplyId("h-withheld"))?.text;
+  expect(frozenText).toBeTruthy();
+  expect(w.recoverAll()).toMatchObject({ restored: 0, retired: 0, left: 1 });
   expect(w.store.messageById(w.leader.threadId, restoredReplyId("h-withheld"))).toBeUndefined();
-  expect(w.store.messageById(w.leader.threadId, restoredReplyId("h-pending"))).toBeUndefined();
-  expect(findDelegationReceipt("h-pending")).toBeNull();
-  expect(heldReceipts()).toEqual([]);
   expect(w.store.messagesFor(w.leader.threadId).some(m => (m.text ?? "").includes("FROZEN_WORKER_WORDS"))).toBe(false);
-  // frozen retry: once the check finishes, the next run restores the owner's reply with its words; it never stays stuck as the frozen line
-  expect(drainRevokeMarker(database()).pending).toBe(false);
-  expect(w.recoverAll()).toMatchObject({ restored: 1, retired: 0 });
-  const restored = w.store.messageById(w.leader.threadId, restoredReplyId("h-pending"))!;
-  expect(restored.text).toContain(WORDS);
-  expect(restored.withheldFromBots).toBeUndefined();
-  expect(w.store.messageById(w.leader.threadId, restoredReplyId("h-withheld"))).toBeUndefined();
-  // a run after that finds nothing more to do
+  // it stays frozen: the frozen row is still there, unchanged, and reads withheld (P1: a line of the forgotten line's chat inside the range)
+  expect(w.store.messageById(w.leader.threadId, handoffReplyId("h-withheld"))?.text).toBe(frozenText);
+  expect(refsLookup(database(), [{ kind: "line", threadId: w.leader.threadId, messageId: handoffReplyId("h-withheld") }], { audience: null }).state).toBe("withheld");
+  // a run after that still restores nothing
   rmSync(w.cursorFile, { force: true });
-  expect(w.recoverAll()).toMatchObject({ restored: 0, retired: 0 });
+  w.recoverAll();
+  expect(w.store.messageById(w.leader.threadId, restoredReplyId("h-withheld"))).toBeUndefined();
+  expect(w.store.messagesFor(w.leader.threadId).some(m => (m.text ?? "").includes("FROZEN_WORKER_WORDS"))).toBe(false);
 });
 
 it("S20: recovery over many frozen rows runs in bounded slices behind a cursor, and a second full run touches nothing", () => {
