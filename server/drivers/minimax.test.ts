@@ -47,6 +47,9 @@ describe("MinimaxDriver", () => {
       default: "MiniMax-M3",
       options: [
         // MAIN RULING 1114-MODELS-FRESH: published M3.1 Flash joins the catalog; default stays M3.
+        // 1.0.26 model sweep (MAIN r191): M4 and M4 Highspeed join with their rates; default stays M3.
+        { id: "MiniMax-M4", label: "MiniMax M4", contextWindow: 1_000_000 },
+        { id: "MiniMax-M4-Highspeed", label: "MiniMax M4 Highspeed", contextWindow: 1_000_000 },
         { id: "MiniMax-M3.1-Flash", label: "MiniMax M3.1 Flash", contextWindow: 1_000_000 },
         { id: "MiniMax-M3", label: "MiniMax M3", contextWindow: 1_000_000 },
         { id: "MiniMax-M2.7", label: "MiniMax M2.7", contextWindow: 204_800 },
@@ -74,6 +77,42 @@ describe("MinimaxDriver", () => {
       url: "https://api.minimaxi.com/v1",
       defaultModel: "MiniMax-M2.7-highspeed",
     });
+  });
+
+  // 1.0.26 model sweep (Astra r6 High): an mmx-cli default naming a pricier new model must not
+  // move a bot that never chose one in Murage off M3; an older offered default is still followed.
+  it.each([
+    { local: "MiniMax-M4", sent: "MiniMax-M3" },
+    { local: "MiniMax-M4-Highspeed", sent: "MiniMax-M3" },
+    { local: "MiniMax-M2.7-highspeed", sent: "MiniMax-M2.7-highspeed" },
+  ])("a turn with no model chosen and mmx default $local sends $sent", async ({ local, sent }) => {
+    const dir = join(home, ".mmx");
+    mkdirSync(dir);
+    writeFileSync(join(dir, "config.json"), JSON.stringify({ api_key: "local-key", default_text_model: local }));
+    let request: RequestInit | undefined;
+    vi.stubGlobal("fetch", vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      request = init;
+      return new Response(
+        'data: {"choices":[{"delta":{"content":"hello"}}]}\n' +
+          'data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":3}}\n' +
+          "data: [DONE]\n",
+        { status: 200, headers: { "content-type": "text/event-stream" } },
+      );
+    }));
+    const instance = await MinimaxDriver.create({
+      instanceId: "minimax-local-default",
+      displayName: "MiniMax",
+      enabled: true,
+      config: MinimaxDriver.defaultConfig(),
+      environment: {},
+    });
+    const recorder = recordEvents(instance.adapter);
+
+    await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "thread", text: "fixture prompt" });
+    await recorder.until((event) => event.type === "turn.completed");
+
+    expect(JSON.parse(String(request?.body)).model).toBe(sent);
+    await instance.dispose();
   });
 
   it("skips blank environment credentials and does not probe on snapshot", async () => {

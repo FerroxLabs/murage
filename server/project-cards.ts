@@ -32,6 +32,9 @@ import type { RedoNotes } from "./project-prompt.ts";
  * call; these functions still check it against the rows. */
 export type OwnerCardLineage = { origin: "desktop" | "companion"; rootThreadId: string; audienceFingerprint: string; notOwnerAudience?: boolean };
 
+export const BOARDS_REPLACED = "Boards were replaced by threads in this version";
+export const FORGOTTEN_CARD_TEXT = "The text of this card was forgotten with its source";
+
 export type ProjectActor =
   | { kind: "owner"; lineage?: OwnerCardLineage }
   | { kind: "lead"; botId: string; lineage?: ReturnType<typeof inheritedRequestLineage> }
@@ -278,7 +281,7 @@ export function enqueueCardRun(
   if (input.actor.kind === "owner" && !input.actor.lineage) return notAllowed("Open this card in the Murage app or on your paired phone to start it.");
   const card = cardOr404(db, input.cardId);
   if (!("state" in card)) return card;
-  if (input.actor.kind !== "owner" && card.waitingOn?.kind === "restart") return notAllowed(`Card ${card.number} stopped at a restart. The owner picks Retry step or Skip.`);
+  if (input.actor.kind !== "owner" && card.waitingOn?.kind === "restart") return notAllowed(`Card ${card.number} stopped at a restart. The owner picks Skip or Cancel step.`);
   if (input.actor.kind === "lead" && projectSettingsFor(db, card.groupId)?.leadBotId !== input.actor.botId) return notAllowed("Only the current lead can do this.");
   if (card.state !== "todo") return notAllowed(`Card ${card.number} is not in To do.`);
   if (!card.assigneeBotId) return notAllowed(`Card ${card.number} has no one assigned.`);
@@ -628,7 +631,7 @@ export function acceptProjectCard(
 ): CardOutcome {
   const card = cardOr404(db, input.cardId);
   if (!("state" in card)) return card;
-  if (input.actor.kind !== "owner" && card.waitingOn?.kind === "restart") return notAllowed(`Card ${card.number} stopped at a restart. The owner picks Retry step or Skip.`);
+  if (input.actor.kind !== "owner" && card.waitingOn?.kind === "restart") return notAllowed(`Card ${card.number} stopped at a restart. The owner picks Skip or Cancel step.`);
   if (input.actor.kind === "lead" && projectSettingsFor(db, card.groupId)?.leadBotId !== input.actor.botId) return notAllowed("Only the current lead can do this.");
   if (input.actor.kind !== "owner" && input.actor.kind !== "lead" && input.actor.kind !== "server") return notAllowed("Only the lead or the owner can accept a card.");
   if (card.state !== "review") return notAllowed(`Card ${card.number} is not in review.`);
@@ -661,7 +664,7 @@ export function sendProjectCardBack(
   if (input.actor.kind === "owner" && !input.actor.lineage) return notAllowed("Open this card in the Murage app or on your paired phone to start it.");
   const card = cardOr404(db, input.cardId);
   if (!("state" in card)) return card;
-  if (input.actor.kind !== "owner" && card.waitingOn?.kind === "restart") return notAllowed(`Card ${card.number} stopped at a restart. The owner picks Retry step or Skip.`);
+  if (input.actor.kind !== "owner" && card.waitingOn?.kind === "restart") return notAllowed(`Card ${card.number} stopped at a restart. The owner picks Skip or Cancel step.`);
   if (input.actor.kind === "lead" && projectSettingsFor(db, card.groupId)?.leadBotId !== input.actor.botId) return notAllowed("Only the current lead can do this.");
   if (input.actor.kind !== "owner" && input.actor.kind !== "lead") return notAllowed("Only the lead or the owner can send a card back.");
   if (card.state !== "review") return notAllowed(`Card ${card.number} is not in review.`);
@@ -704,7 +707,7 @@ export function retryProjectCard(
   if (input.actor.kind === "owner" && !input.actor.lineage) return notAllowed("Open this card in the Murage app or on your paired phone to start it.");
   const card = cardOr404(db, input.cardId);
   if (!("state" in card)) return card;
-  if (input.actor.kind !== "owner" && card.waitingOn?.kind === "restart") return notAllowed(`Card ${card.number} stopped at a restart. The owner picks Retry step or Skip.`);
+  if (input.actor.kind !== "owner" && card.waitingOn?.kind === "restart") return notAllowed(`Card ${card.number} stopped at a restart. The owner picks Skip or Cancel step.`);
   if (input.actor.kind === "lead" && projectSettingsFor(db, card.groupId)?.leadBotId !== input.actor.botId) return notAllowed("Only the current lead can do this.");
   if (input.actor.kind !== "owner" && input.actor.kind !== "lead") return notAllowed("Only the owner or the lead can retry a card.");
   if (card.state === "waiting" && isLiveWait(card)) return notAllowed("This card is waiting on you: answer it or interrupt it first.");
@@ -742,7 +745,7 @@ export function reassignProjectCard(
   if (input.actor.kind === "owner" && !input.actor.lineage) return notAllowed("Open this card in the Murage app or on your paired phone to start it.");
   const card = cardOr404(db, input.cardId);
   if (!("state" in card)) return card;
-  if (input.actor.kind !== "owner" && card.waitingOn?.kind === "restart") return notAllowed(`Card ${card.number} stopped at a restart. The owner picks Retry step or Skip.`);
+  if (input.actor.kind !== "owner" && card.waitingOn?.kind === "restart") return notAllowed(`Card ${card.number} stopped at a restart. The owner picks Skip or Cancel step.`);
   if (input.actor.kind === "lead" && projectSettingsFor(db, card.groupId)?.leadBotId !== input.actor.botId) return notAllowed("Only the current lead can do this.");
   if (input.actor.kind !== "owner" && input.actor.kind !== "lead") return notAllowed("Only the owner or the lead can reassign a card.");
   if (!input.memberIds.includes(input.assigneeBotId)) return invalid("The new assignee is not a member of this project.");
@@ -834,7 +837,7 @@ export function cancelProjectCard(
 ): CardOutcome {
   const card = cardOr404(db, input.cardId);
   if (!("state" in card)) return card;
-  if (input.actor.kind !== "owner" && card.waitingOn?.kind === "restart") return notAllowed(`Card ${card.number} stopped at a restart. The owner picks Retry step or Skip.`);
+  if (input.actor.kind !== "owner" && card.waitingOn?.kind === "restart") return notAllowed(`Card ${card.number} stopped at a restart. The owner picks Skip or Cancel step.`);
   if (input.actor.kind === "lead" && projectSettingsFor(db, card.groupId)?.leadBotId !== input.actor.botId) return notAllowed("Only the current lead can do this.");
   if (input.actor.kind === "member" || input.actor.kind === "assignee") return notAllowed("Only the owner, the lead or Murage can cancel a card.");
   // lane cards: a card the owner made is the owner's to cancel; the lead reassigns it instead

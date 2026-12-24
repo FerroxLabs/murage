@@ -14,9 +14,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { afterEach, test } from 'vitest';
-import { launchSecretVia, sendLaunchSecretParent } from './launch-secret.mjs';
+import { launchSecretVia, moveWorkspaceSecrets, sendLaunchSecretParent, WORKSPACE_SECRETS } from './launch-secret.mjs';
 import { closedControlDirectory } from './backup-closed-controller.mjs';
 import { desktopFluxEnvironment } from './workspace-credentials.mjs';
+import { secretWriteRefusal } from './secret-storage-policy.mjs';
 import { MEMORY_INDEX_STOPPED, clearMemoryUpgradeStatus, readMemoryUpgradeStatus, upgradeTimeoutCode } from './memory-upgrade-status.mjs';
 import { memoryUpgradeReporter } from '../server/memory/upgrade-status.ts';
 import { MemoryMigrationError } from '../server/memory/schema.ts';
@@ -57,9 +58,11 @@ async function start({ error, newest, running = '1.0.20' }) {
     app: { isPackaged: true, getVersion: () => running, getPath: () => '/fixture/user-data', getAppPath: () => '/fixture/resources/app.asar', getLocale: () => 'en-US', on: appEvents.on.bind(appEvents), quit: () => { seen.quits++; } },
     companionToken: 'private-companion', modelProviderCommitToken: 'private-model-provider-commit', mcpCommitToken: 'private-mcp-commit',
     secureCredentials: {}, credentialStoreUnavailable: false, desktopSurfaceSecret: '', browserHost: null,
-    launchSecretVia, sendLaunchSecretParent, managedComposioChildEnvironment: (_url, _keys, env) => env, composioBrokerUrl: () => null, fluxComposioBrokerUrlValue: () => '', composioLegacyUntilValue: () => '', phoneSecretsEnv: () => '{}',
+    launchSecretVia, sendLaunchSecretParent, moveWorkspaceSecrets, WORKSPACE_SECRETS, managedComposioChildEnvironment: (_url, _keys, env) => env, composioBrokerUrl: () => null, fluxComposioBrokerUrlValue: () => '', composioLegacyUntilValue: () => '', phoneSecretsEnv: () => '{}',
     watchMemoryUpgrade: () => ({ stop() {} }), watchBootProgress: () => ({ stop() {}, fresh: () => false }), showMemoryUpgradeProgress: () => {}, closeMemoryUpgradeWindow: () => {}, memoryUpgradeBlockedSentence: () => '',
     harnessResourceEnvironment: () => ({}), packagedGepaManifestEnvironment: () => ({ MURAGE_GEPA_MANIFEST_SHA256: '' }), workspaceCredentialEnv: () => ({}), desktopFluxEnvironment, secretSaveRefusedReason: async () => '',
+    // The child's mailbox storage line (main.mjs MURAGE_MAILBOX_STORAGE) asks the real policy; the store here can save keys.
+    secretWriteRefusal, safeStorage: { isAsyncEncryptionAvailable: async () => true, getSelectedStorageBackend: () => 'gnome_libsecret' },
     slog: line => seen.slog.push(String(line)),
     utilityProcess: { fork: (_entry, _args, options) => { proc.environment = options.env; return proc; } },
     receiveDesktopSurfaceSecret: () => false, receiveBrowserControlHold: () => false, receiveBrowserLifecycleCleanup: () => false, syncBrowserConnection: () => {},
@@ -71,7 +74,7 @@ async function start({ error, newest, running = '1.0.20' }) {
     trackOwnedServerChild: () => ({ exit: new Promise(() => {}), stop: async () => {} }),
     systemLanguage: () => 'en-US',
     crypto: globalThis.crypto, setTimeout, clearTimeout, setImmediate,
-    memoryUpgradeBlocked: null, serverStartSlow: false, serverStartConflictOnly: false, serverReady: false, serverProc: null, SERVER_PORT: null,
+    memoryUpgradeBlocked: null, serverStartSlow: false, serverStartLowDisk: false, serverStartConflictOnly: false, serverReady: false, serverProc: null, SERVER_PORT: null,
     startupSplash: null, startupSplashClosing: false, startupSplashCloseAttempt: null, backgroundLifecycle: null, desktopStartupFulfilled: false, shutdownCause: null,
     noteShutdownCause() {}, recordStartupRefusal() {}, requestOwnerQuit: () => { seen.quits++; },
     BrowserWindow: Window, electronIpcMain: { handle() {}, removeHandler() {} }, dialog: {}, __dirname: '/fixture', APP_ICON: '/fixture/icon.png',

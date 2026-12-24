@@ -1,11 +1,13 @@
 // Import-boundary producer/consumer owner: gnl-harness-r11. Native protocols owner: MAIN.
 // MAIN RULING 1114-GNL-HARNESS-BOUNDARY: imports, never mount-call syntax.
 import {readdirSync,readFileSync,lstatSync} from 'node:fs';
-import {join,relative,resolve,dirname} from 'node:path';
+import {join,relative as nativeRelative,resolve,dirname,sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import ts from 'typescript';
 import {shippedEngineSpecs} from './engine-inventory.mjs';
 const root=fileURLToPath(new URL('./fakes/',import.meta.url));
+// Audit names use the import specifier's '/' on every platform.
+const relative=(from,to)=>nativeRelative(from,to).split(sep).join('/');
 // Exact, deliberately small capability list. No loader, raw transport, process
 // API, worker, package or launcher is available to a fake, even by re-export.
 export const allowedBuiltins=Object.freeze([

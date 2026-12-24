@@ -19,8 +19,8 @@ export const NEWS_COPY = {
   emailLabel: "Your email",
   submit: "Add me",
   working: "Adding you",
-  onList: "You are on the list.",
-  justAdded: "You are on the list. Your guide to getting set up is on its way.",
+  onList: "We have your email.",
+  justAdded: "Thanks. Check your email for the next step.",
   invalid: "That does not look like an email address.",
   failure: "That did not go through. Try once more.",
 } as const;

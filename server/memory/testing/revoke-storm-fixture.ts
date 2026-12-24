@@ -15,19 +15,27 @@ export const num = (fx: WritetimeFixture, sql: string, ...args: Array<string | n
  * record (a shared memory object the walk reaches from each of them). */
 export function storm(receipts: number): WritetimeFixture {
   const fx = new WritetimeFixture();
-  fx.cert(true);
-  fx.db.prepare("UPDATE memory_lsn SET next=1000 WHERE id=1").run(); // commits take slots after every fixture line
-  fx.record(SHARED.id, 1, "s-room");
-  for (let i = 0; i < receipts; i++) {
-    const T = THREADS[i % THREADS.length]!, lsn = 10 + i * 2;
-    fx.owner(T, `u${i}`, lsn - 1).reply(T, `r${i}`, lsn, { turnLsn: lsn - 1 });
-    fx.receipt(`b${i}`, T, "fuigo", `s${i}`);
-    fx.sessionLineage(T, "fuigo", `s${i}`, lsn - 1, lsn);
-    noteReceiptOutput(fx.db, `b${i}`, T, lsn, { driverInstance: "fuigo", nativeSession: `s${i}` });
-    fx.db.prepare("INSERT INTO memory_lineage_carry(parent_thread_no,to_lsn,from_lsn,child_kind,child_ref,child_thread_no) VALUES(?,?,?,?,?,0)")
-      .run(testThreadNo(fx.db, T), lsn, lsn, CARRY_CHILD_CODE.record, recordChildRef(SHARED));
+  try {
+    // Nothing observes the seed until it is complete, so only the tests' measured writes need individual commits.
+    fx.db.exec("BEGIN IMMEDIATE");
+    fx.cert(true);
+    fx.db.prepare("UPDATE memory_lsn SET next=1000 WHERE id=1").run(); // commits take slots after every fixture line
+    fx.record(SHARED.id, 1, "s-room");
+    for (let i = 0; i < receipts; i++) {
+      const T = THREADS[i % THREADS.length]!, lsn = 10 + i * 2;
+      fx.owner(T, `u${i}`, lsn - 1).reply(T, `r${i}`, lsn, { turnLsn: lsn - 1 });
+      fx.receipt(`b${i}`, T, "fuigo", `s${i}`);
+      fx.sessionLineage(T, "fuigo", `s${i}`, lsn - 1, lsn);
+      noteReceiptOutput(fx.db, `b${i}`, T, lsn, { driverInstance: "fuigo", nativeSession: `s${i}` });
+      fx.db.prepare("INSERT INTO memory_lineage_carry(parent_thread_no,to_lsn,from_lsn,child_kind,child_ref,child_thread_no) VALUES(?,?,?,?,?,0)")
+        .run(testThreadNo(fx.db, T), lsn, lsn, CARRY_CHILD_CODE.record, recordChildRef(SHARED));
+    }
+    fx.db.exec("COMMIT");
+    return fx;
+  } catch (error) {
+    fx.close();
+    throw error;
   }
-  return fx;
 }
 /** The install-wide flip (revokeAllDisclosures' UPDATE): every live receipt turns 'revoked' at once and the trigger queues each. */
 export const flipAll = (fx: WritetimeFixture) => fx.db.prepare("UPDATE memory_disclosures SET state='revoked' WHERE state IN ('prepared','delivered')").run();

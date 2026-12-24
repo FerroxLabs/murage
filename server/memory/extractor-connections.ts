@@ -45,15 +45,23 @@ function pinFault(error:unknown,signal:AbortSignal){
 /** The call's one gate (learning-send.ts) rides inside `invoke` to the physical fetch (extract.ts requestMemoryTransport), which is its
  *  only `send`: the pin and the fallback after a refused pin are two releases of the same gate, and the fallback, a second send of the
  *  same words after a wait, is checked again there, so a Forget that committed meanwhile drops it. Nothing here sends (r8 Change 4). */
-export async function pinnedCall<T>(base:string,key:string,purpose:"extraction"|"grounding",signal:AbortSignal,invoke:(model:string)=>Promise<T>):Promise<T>{
-  pinAnswered=null;
+type LearningPurpose="extraction"|"grounding"|"evaluation"|"reflection"|"continuity";
+/** Learning, support checks and Continuity (PIP) reflection and evaluation all ask for the pin by default (q1026-extractcutoff item 1): flux-fast's
+ * arms cut 158 of 216 measured learning replies off, the pin none of 428. */
+/** A failed call names the model it went to (extract.ts marks a cut-off on that arm, not the planned one). */
+function calledModel(error:unknown,model:string){try{if(error&&typeof error==="object")Object.assign(error,{learningModel:model});}catch{/* a frozen error keeps the planned arm */}return error;}
+/** `armMarked`: the slice was already cut off on that model at this cap; after a refused pin its fallback is then not sent (OPUS r23 2, ASTRA r24). */
+export async function pinnedCall<T>(base:string,key:string,purpose:LearningPurpose,signal:AbortSignal,invoke:(model:string)=>Promise<T>,armMarked?:(model:string)=>boolean):Promise<T>{
+  // only the learning slot's calls mark the pin's reply (pinReplyUnusable): Continuity holds its own slot and may overlap them
+  const learning=purpose==="extraction"||purpose==="grounding";
+  if(learning)pinAnswered=null;
   if(base!=="flux-fast")return invoke(base);
-  const fast=async()=>{const reply=await invoke(base);learningLine(`learning call: purpose=${purpose} arm=fast`);return reply;};
+  const fast=async()=>{let reply:T;try{reply=await invoke(base);}catch(error){throw calledModel(error,base);}learningLine(`learning call: purpose=${purpose} arm=fast`);return reply;};
   if(!pinOpen(key))return fast();
-  try{const reply=await invoke(FLUX_PINNED_LEARNING_MODEL);learningLine(`learning call: purpose=${purpose} arm=pinned`);pinAnswered=key;return reply;}
+  try{const reply=await invoke(FLUX_PINNED_LEARNING_MODEL);learningLine(`learning call: purpose=${purpose} arm=pinned`);if(learning)pinAnswered=key;return reply;}
   catch(error){
     const status=Number((error as {status?:unknown}).status);
-    if([400,403,404].includes(status)){quarantinePin(key,String(status));return fast();}
+    if([400,403,404].includes(status)){quarantinePin(key,String(status));if(armMarked?.(base))throw calledModel(Object.assign(new Error("MEMORY_LEARNING_FALLBACK_CUT_OFF"),{fallbackMarked:true}),base);return fast();}
     if(pinFault(error,signal))quarantinePin(key,Number.isFinite(status)?String(status):"reply");
     throw error;
   }
@@ -98,8 +106,8 @@ export function resolveMemoryExtractor(
       const key = readKey();
       if (!key) throw new Error("MEMORY_EXTRACTOR_UNAVAILABLE");
       const config={url:FLUX_OPENAI_BASE,apiKey:key,model:flux.model};
-      return dispatch?.purpose ? requestMemoryInference(config,text,maximumOutputTokens,signal,dispatch)
-        : pinnedCall(flux.model,key,"extraction",signal,model=>requestMemoryExtraction({...config,model},text,maximumOutputTokens,signal,dispatch?.messages,dispatch?.fence));
+      return dispatch?.purpose ? pinnedCall(flux.model,key,dispatch.purpose,signal,model=>requestMemoryInference({...config,model},text,maximumOutputTokens,signal,dispatch))
+        : pinnedCall(flux.model,key,"extraction",signal,model=>requestMemoryExtraction({...config,model},text,maximumOutputTokens,signal,dispatch?.messages,dispatch?.fence),dispatch?.armMarked);
     };
     extract.ground=(input,maximumOutputTokens,signal,fence)=>{
       const key=readKey();if(!key)throw new Error("MEMORY_EXTRACTOR_UNAVAILABLE");
@@ -154,8 +162,8 @@ export function resolveLearningConnection(input:{selected:string|null;instances:
   };
   // inside `call`: a refused pin must not read as a refused connection
   // the gate rides inside invoke to the fetch; neither arm sends here
-  const pin=<T>(config:ReturnType<typeof credentials>,purpose:"extraction"|"grounding",signal:AbortSignal,invoke:(model:string)=>Promise<T>)=>providerId?invoke(config.model):pinnedCall(config.model,config.apiKey,purpose,signal,invoke);
-  extractor=(text,maximum,signal,dispatch)=>call(config=>dispatch?.purpose?requestMemoryInference(config,text,maximum,signal,dispatch):pin(config,"extraction",signal,model=>requestMemoryExtraction({...config,model},text,maximum,signal,dispatch?.messages,dispatch?.fence)));
+  const pin=<T>(config:ReturnType<typeof credentials>,purpose:LearningPurpose,signal:AbortSignal,invoke:(model:string)=>Promise<T>,armMarked?:(model:string)=>boolean)=>providerId?invoke(config.model):pinnedCall(config.model,config.apiKey,purpose,signal,invoke,armMarked);
+  extractor=(text,maximum,signal,dispatch)=>call(config=>dispatch?.purpose?pin(config,dispatch.purpose,signal,model=>requestMemoryInference({...config,model},text,maximum,signal,dispatch)):pin(config,"extraction",signal,model=>requestMemoryExtraction({...config,model},text,maximum,signal,dispatch?.messages,dispatch?.fence),dispatch?.armMarked));
   extractor.ground=(value,maximum,signal,fence)=>call(config=>pin(config,"grounding",signal,model=>requestMemoryGrounding({...config,model},value,Math.min(64,maximum),signal,fence)));
   if(!providerId)extractor.pinReplyUnusable=pinReplyUnusable;
   extractor.learningModel=()=>{if(providerId)return providerModel(input.providerConnections!,providerId);const model=FLUX_EXTRACTORS.find(row=>row.instanceId===selected)?.model;return model&&learningModelFor(model,readKey());};

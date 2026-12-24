@@ -54,7 +54,7 @@
 // hashes, the ids of a closure, the paste hashes a dropped row may name). When the world no longer matches, the step throws
 // StaleError: nothing was changed, the home's other steps are skipped, and the driver plans the home again and saves that plan
 // before the next execute. Every read goes through the strict reader (engine-fs.ts) and every change through its mutOps and
-// exclOps layers; this file imports neither node:fs nor node:sqlite (engine-plan-structure.test.ts keeps that true).
+// exclOps layers; this file imports neither node:fs nor Node's SQLite (engine-plan-structure.test.ts keeps that true).
 import nodePath from "node:path";
 import type { Stats } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
@@ -62,7 +62,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { engineState, type EngineVerdict } from "./engine-closed.ts";
 import type { Barrier } from "./engine-exclusion.ts";
 import { exclOps, fsOps, mutOps, realEngineFs, type FileWriters } from "./engine-fs.ts";
-import { ASIDE_SUFFIX, UNDO_JOIN_TRIES, associationsOf, slugsReferenced, clearEdits, EngineOpenError, evalPred, HelperError, isCleared, isStrictlyInside, JSONL_FORMAT, OPEN_PASS_STEPS, OPEN_REASON, pathApiFor, rowSkeleton, sameFolder, skeletonOf, StaleError, stepPath, type FileRef, type HomePlanData, type JsonlFormat, type RowEdit, type RowRef, type Step } from "./engine-plan-core.ts";
+import { ASIDE_SUFFIX, asidePath as aside, asidePaths, UNDO_JOIN_TRIES, associationsOf, slugsReferenced, clearEdits, EngineOpenError, evalPred, HelperError, isCleared, isStrictlyInside, JSONL_FORMAT, OPEN_PASS_STEPS, OPEN_REASON, pathApiFor, rowSkeleton, sameFolder, skeletonOf, StaleError, stepPath, type FileRef, type HomePlanData, type JsonlFormat, type RowEdit, type RowRef, type Step } from "./engine-plan-core.ts";
 import { dropRedo, editsOf, listRedo, markFellBack, rebootedSince, redoDirectory, rowsRecordsOf, writeJoin, writeRedo, type AnyRecord, type JoinRecord, type RedoRecord, type RedoRow } from "./engine-redo.ts";
 import { checkpointTruncate } from "./sqlite-checkpoint.ts";
 
@@ -82,13 +82,19 @@ export function lstatOrNull(path: string): Stats | null {
 }
 
 /** `target` strictly inside `root`, reached without crossing a symlink: its resolved path, "absent" when a folder on the way (or
- * the root) is not there, "refused" when it is outside the root or the way crosses a link or a file. */
-function confine(root: string, target: string): { full: string } | "absent" | "refused" {
+ * the root) is not there, "refused" when it is outside the root, the way crosses a link or a file, or (ownedRoot) the root itself is a
+ * link or a file. */
+function confine(root: string, target: string, ownedRoot = false): { full: string } | "absent" | "refused" {
   const api = pathApiFor(root);
   if (!isStrictlyInside(root, target, api)) return "refused";
   const parts = api.relative(api.resolve(root), api.resolve(target)).split(api.sep);
   let at = api.resolve(root);
-  if (!lstatOrNull(at)) return "absent";
+  const rootStat = lstatOrNull(at);
+  if (!rootStat) return "absent";
+  // An app-owned root (removeConfined) is the owned tree: a link or junction standing in its place (or a file) would send every cut
+  // below it elsewhere. An engine's own home or sub-folder is the person's: it may be a link to another disk or a dotfiles folder,
+  // as it was on v1.0.20, and only the way below it is checked.
+  if (ownedRoot && (rootStat.isSymbolicLink() || !rootStat.isDirectory())) return "refused";
   for (const part of parts.slice(0, -1)) {
     at = api.join(at, part);
     const stat = lstatOrNull(at);
@@ -103,7 +109,7 @@ function confine(root: string, target: string): { full: string } | "absent" | "r
  * as a link. */
 export function removeConfined(root: string, target: string): RemoveOutcome {
   try {
-    const found = confine(root, target);
+    const found = confine(root, target, true);
     if (found === "refused" || found === "absent") return found;
     const full = found.full;
     const stat = lstatOrNull(full);
@@ -155,7 +161,6 @@ function needHelper(): void {
   if (!exclOps.available()) throw new HelperError("helper-unloadable");
 }
 
-const aside = (path: string): string => `${path}${ASIDE_SUFFIX}`;
 const isAside = (path: string): boolean => path.endsWith(ASIDE_SUFFIX);
 const baseOf = (path: string): string => (isAside(path) ? path.slice(0, -ASIDE_SUFFIX.length) : path);
 const codeOf = (error: unknown): string | undefined => (error as NodeJS.ErrnoException | undefined)?.code;
@@ -286,7 +291,7 @@ function markDeleteEach(files: readonly string[], judged: ReadonlyMap<string, Ju
  * (renamed aside) opened it before the rename and is running now: a closed answer after the rename means nobody can write to it. */
 function gateNow(): EngineVerdict {
   if (!currentWindow) return { state: "unknown", via: "enumeration" };
-  return openPassGate(currentWindow, engineState(currentWindow.engine, currentWindow.home, { dbs: currentWindow.dbs, identities: currentWindow.identities }));
+  return openPassGate(currentWindow, engineState(currentWindow.engine, currentWindow.home, { dbs: currentWindow.dbs, identities: currentWindow.identities, conversation: currentWindow.conversation }));
 }
 /** DELETION-WHILE-OPEN-107: in an open-home pass the engine being open is expected (the owner's own CLI on the home); what keeps the
  * running CLI's files out of reach is the per-file hold every step of that pass takes (renamed to a private name, then `noWriters`
@@ -574,9 +579,10 @@ function removeListed(step: Extract<Step, { k: "remove" }>, out: { removed: stri
   const settleOrGiveBack = (dir: string, leftover: boolean, created: boolean): string[] => {
     try { return settle(dir, leftover); } catch (error) { if (created && (error instanceof EngineOpenError || error instanceof StaleError)) giveBack(); throw error; }
   };
-  if (lstatOrNull(away)) {
-    const stays = settleOrGiveBack(away, true, false);
-    if (stays.length) stale(away, stays);
+  for (const left of asidePaths((at) => reader.nameable(at), step.target)) {
+    if (!lstatOrNull(left)) continue;
+    const stays = settleOrGiveBack(left, true, false);
+    if (stays.length) stale(left, stays);
   }
   const stat = lstatOrNull(step.target);
   if (!stat) return;
@@ -630,10 +636,10 @@ const LOCK_STALE_MS = 10_000;
 const LOCK_FRESH_MS = 1_000;
 
 /** The window of the home that is being run (executeEnginePlans): what stale-lock cleanup asks again before it moves anything. */
-interface Window { engine: string; home: string; dbs: string[]; identities: string[]; /** DELETION-WHILE-OPEN-107: an open-home pass */ open?: boolean }
+interface Window { engine: string; home: string; dbs: string[]; identities: string[]; /** DELETION-WHILE-OPEN-107: an open-home pass */ open?: boolean; /** the plan's conversation (HomePlanData) */ conversation?: HomePlanData["conversation"] }
 let currentWindow: Window | null = null;
 /** The gate's whole verdict, asked again while the lock is taken: an open engine and one that could not be checked are told apart. */
-const verdictNow = (ownLock: boolean): EngineVerdict => (currentWindow ? engineState(currentWindow.engine, currentWindow.home, { dbs: currentWindow.dbs, identities: currentWindow.identities, ignoreHistoryLock: ownLock }) : { state: "unknown", via: "enumeration" });
+const verdictNow = (ownLock: boolean): EngineVerdict => (currentWindow ? engineState(currentWindow.engine, currentWindow.home, { dbs: currentWindow.dbs, identities: currentWindow.identities, conversation: currentWindow.conversation, ignoreHistoryLock: ownLock }) : { state: "unknown", via: "enumeration" });
 /** Private folders of Murage's that could not be given back or removed (named in the run's result). */
 let strays: string[] = [];
 
@@ -1487,10 +1493,10 @@ function ownerCheckOn(db: DatabaseSync, step: Extract<Step, { k: "ownerCheck" }>
 function checkpointOn(db: DatabaseSync, what: string): void {
   if (!checkpointTruncate(db, "deletion")) throw new Error(`the log of ${what} could not be checkpointed yet`);
 }
-function ftsOptimizeOn(db: DatabaseSync): void {
+function ftsOptimizeOn(db: DatabaseSync, tables: string[] = ["session_docs_fts"]): void {
   db.exec("BEGIN IMMEDIATE");
   try {
-    db.exec("INSERT INTO session_docs_fts(session_docs_fts) VALUES('optimize')");
+    for (const table of tables) { if (!/^\w+$/.test(table)) throw new Error(`not a table name: ${table}`); db.exec(`INSERT INTO "${table}"("${table}") VALUES('optimize')`); }
     db.exec("COMMIT");
   } catch (error) {
     try { db.exec("ROLLBACK"); } catch { /* already rolled back */ }
@@ -1499,9 +1505,10 @@ function ftsOptimizeOn(db: DatabaseSync): void {
 }
 /** Fuigo rewrites a session's row as the conversation grows, without secure_delete, so earlier copies of its text sit in free
  * pages that no delete of ours can reach (0.1.60 low). VACUUM rebuilds the file without them. It runs whenever there are free
- * pages, not only when this run deleted rows. A VACUUM or checkpoint that fails leaves earlier copies in the file: it throws. */
-function vacuumIfFreeOn(db: DatabaseSync, what: string): void {
-  if (Number((db.prepare("PRAGMA freelist_count").get() as { freelist_count?: number } | undefined)?.freelist_count ?? 0) > 0) {
+ * pages, not only when this run deleted rows, and always when the step says so. A VACUUM or checkpoint that fails leaves earlier
+ * copies in the file: it throws. */
+function vacuumIfFreeOn(db: DatabaseSync, what: string, always = false): void {
+  if (always || Number((db.prepare("PRAGMA freelist_count").get() as { freelist_count?: number } | undefined)?.freelist_count ?? 0) > 0) {
     db.exec("VACUUM");
     checkpointOn(db, what);
   }
@@ -1559,14 +1566,14 @@ function runStep(step: Step, out: { removed: string[] }, clear: (name: string, v
       return;
     }
     case "ownerCheck": withDatabase(step.db, step.pragmas, (db) => { ownerCheckOn(db, step); }); return;
-    case "ftsOptimize": withDatabase(step.db, PRAGMAS, ftsOptimizeOn); return;
+    case "ftsOptimize": withDatabase(step.db, PRAGMAS, (db) => ftsOptimizeOn(db, step.tables)); return;
     case "checkpoint": {
       withDatabase(step.db, PRAGMAS, (db) => checkpointOn(db, step.db));
       clear("dirtyDbs", step.db);
       out.removed.push(step.db);
       return;
     }
-    case "vacuumIfFree": withDatabase(step.db, PRAGMAS, (db) => vacuumIfFreeOn(db, step.db)); return;
+    case "vacuumIfFree": withDatabase(step.db, PRAGMAS, (db) => vacuumIfFreeOn(db, step.db, step.always === true)); return;
     case "removeUnlessReferenced": removeUnlessReferenced(step, out); return;
     case "unlinkIfLinkTo": {
       const stat = fs.lstat(step.path);
@@ -1595,10 +1602,10 @@ export function executeEnginePlans(plans: Record<string, HomePlanData>, onStep?:
     const delta = (result.factsDelta[key] ??= { clear: {} });
     const clear = (name: string, value: string) => { (delta.clear[name] ??= []).push(value); };
     if (plan.steps.every((step) => step.done && step.k !== "ownerCheck")) continue;
-    const window: Window = { engine: plan.engine, home: plan.home, dbs: dbsOf(plan), identities: [...(plan.identities ?? [])], ...(mode.openHome ? { open: true } : {}) };
+    const window: Window = { engine: plan.engine, home: plan.home, dbs: dbsOf(plan), identities: [...(plan.identities ?? [])], ...(mode.openHome ? { open: true } : {}), ...(plan.conversation ? { conversation: plan.conversation } : {}) };
     // an open-home pass runs nothing but its own removal steps, with no proof to wait for (checked here as well as where it is planned)
     if (mode.openHome && plan.steps.some((step) => !OPEN_PASS_STEPS.has(step.k) || step.needs?.length)) { result.failedHomes.push(key); result.homeReasons[key] ??= "other"; continue; }
-    const verdict = (): EngineVerdict => openPassGate(window, engineState(window.engine, window.home, { dbs: window.dbs, identities: window.identities }));
+    const verdict = (): EngineVerdict => openPassGate(window, engineState(window.engine, window.home, { dbs: window.dbs, identities: window.identities, conversation: window.conversation }));
     const failHome = (): void => { if (!result.failedHomes.includes(key)) result.failedHomes.push(key); };
     const pendingHome = (path: string, reason: string, app?: string): void => {
       failHome();

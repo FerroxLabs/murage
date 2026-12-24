@@ -28,6 +28,8 @@ function lifecyclePorts() {
     completeDecisionGeneration, cancelRequests: d.cancelRequests, decisionSharedSaves: new Map(),
     decisionAuthorities: new Map(), decisionRequestTargets: new Map(), decisionQueuePorts: new Map(),
     decisionProvenance: new Map(), deleteContinuation: d.deleteContinuation,
+    // library-propose (index.ts libraryProposalService): no proposal service is installed here, as in decision-wiring/fixture.ts.
+    libraryProposalService: undefined,
   });
   return { pending, releaseDecisionProvenance: (...args: unknown[]) => { const work = release(...args); pending.push(work); return work; } };
 }
@@ -53,9 +55,9 @@ for (const path of ['direct', 'room'] as const) for (const end of ['success', 'f
         const successfulDecisionGenerations = new Set<string>();
         const callback = select(n => ts.isBinaryExpression(n) && n.left.getText(ast) === 'directRuns.onReleased');
         evaluate(callback.getText(ast) + ';', {
-          directRuns: runs, successfulDecisionGenerations, retireInternalTurn: noop, discardDirectTurnCancellationProofsForGeneration: noop, releaseDecisionProvenance: (t: string, _g: string, ok: boolean) => ports.releaseDecisionProvenance(t, 'g', ok),
+          directRuns: runs, scrubKeptNotebook: noop, successfulDecisionGenerations, retireInternalTurn: noop, discardDirectTurnCancellationProofsForGeneration: noop, releaseDecisionProvenance: (t: string, _g: string, ok: boolean) => ports.releaseDecisionProvenance(t, 'g', ok),
           browserExecutions: { forget: noop }, botOutsideWrites: { release: noop }, botTurnOrigins: new Map(), taskAllowanceSuggestions: new Map(),
-          ownerStartedRuns: new Map(), highlevelProvenRuns: new Set(), highlevelDesktopRuns: new Set(), highlevelOwnerStartedAt: new Map(), sharedThreadFreed: noop, sharedBotFreed: noop,
+          ownerStartedRuns: new Map(), ownerDirectRuns: new Map(), ownerOwnStartRuns: new Map(), directRunInputs: new Map(), endDirectTurnTracking: noop, webResults: { release: noop }, highlevelProvenRuns: new Set(), highlevelDesktopRuns: new Set(), highlevelOwnerStartedAt: new Map(), sharedThreadFreed: noop, sharedBotFreed: noop,
         });
         if (end === 'setup') runs.release(run);
         else {
@@ -99,11 +101,11 @@ it('H1 retirement wiring: discard before release on a direct run; revocation abo
     const order: string[] = [];
     const callback = select(n => ts.isBinaryExpression(n) && n.left.getText(ast) === 'directRuns.onReleased');
     evaluate(callback.getText(ast) + ';', {
-      directRuns: runs, successfulDecisionGenerations: new Set<string>(), retireInternalTurn: noop,
+      directRuns: runs, scrubKeptNotebook: noop, successfulDecisionGenerations: new Set<string>(), retireInternalTurn: noop,
       discardDirectTurnCancellationProofsForGeneration: (g: string) => { order.push('discard:' + g); },
       releaseDecisionProvenance: async (_t: string, g: string) => { order.push('release:' + g); },
       browserExecutions: { forget: noop }, botOutsideWrites: { release: noop }, botTurnOrigins: new Map(), taskAllowanceSuggestions: new Map(),
-      ownerStartedRuns: new Map(), highlevelProvenRuns: new Set(), highlevelDesktopRuns: new Set(), highlevelOwnerStartedAt: new Map(), sharedThreadFreed: noop, sharedBotFreed: noop,
+      ownerStartedRuns: new Map(), ownerDirectRuns: new Map(), ownerOwnStartRuns: new Map(), directRunInputs: new Map(), endDirectTurnTracking: noop, webResults: { release: noop }, highlevelProvenRuns: new Set(), highlevelDesktopRuns: new Set(), highlevelOwnerStartedAt: new Map(), sharedThreadFreed: noop, sharedBotFreed: noop,
     });
     runs.release(run);
     expect(order).toEqual(['discard:' + run.generation, 'release:' + run.generation]);

@@ -9,9 +9,11 @@
 // a throwaway home (testing/index-harness.ts). Every value here is fake.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
 
-import { BASE, DESKTOP_HEADERS, MCP_COMMIT_TOKEN, api, desktopApi, home, startInternalFixtureTurn, stopFixtureTurn } from "./testing/index-harness.ts";
+import { BASE, DESKTOP_HEADERS, MCP_COMMIT_TOKEN, api, delayedJsonBody, desktopApi, home, startInternalFixtureTurn, stopFixtureTurn } from "./testing/index-harness.ts";
 import { BOT_MCP_NAMES_ONLY } from "./mcp-bot-add.ts";
 import { MCP_CARD_STALE } from "../shared/credential-request.ts";
 
@@ -24,6 +26,13 @@ const commit = (method: string, path: string, body?: unknown) => fetch(`${BASE}$
 const internal = (token: string, path: string, body: unknown) => fetch(`${BASE}${path}`, {
   method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body),
 }).then(async (res) => ({ status: res.status, body: await res.json() as any }));
+vi.mock("@/state/store", () => ({ api: () => Promise.resolve() }));
+// What the owner reads on a closed Turn on card: the app's own card, given the stored message.
+const cardText = async (botId: string, threadId: string, message: unknown) => {
+  const cardModule = "../src/components/McpEnableCard.tsx";
+  const { McpEnableCard } = await import(cardModule);
+  return renderToStaticMarkup(createElement(McpEnableCard, { botId, threadId, message }));
+};
 const configText = () => readFileSync(join(home, ".murage", "config.json"), "utf8");
 const storedEntry = (name: string) => JSON.parse(configText()).mcpServers?.[name];
 const messagesOf = async (botId: string) =>
@@ -117,7 +126,10 @@ describe("a bot files a command server switched off", () => {
       const keyCard = messages.find((m) => m.kind === "secret" && m.secret?.target === `mcp:drafts:DRAFTS_KEY:${rev}`);
       const enableCard = messages.find((m) => m.kind === "options" && m.card?.kind === "mcpEnable" && m.card.mcpEnable?.name === "drafts");
       expect(keyCard.secret).toMatchObject({ dismissed: true, error: MCP_CARD_STALE });
-      expect(enableCard.card).toMatchObject({ dismissed: true, mcpEnable: { error: MCP_CARD_STALE } });
+      // MAIN-RULING :32646: the card settles through its own approval record; why it closed lives in card.held
+      expect(enableCard.card).toMatchObject({ dismissed: true, orphaned: true, held: MCP_CARD_STALE });
+      expect(enableCard.card.mcpEnable.error).toBeUndefined();
+      expect(await cardText(botId, threadId, enableCard)).toContain("This server changed; ask again");
       // the old card saves nothing, in the dev fallback and through the shell
       expect((await desktopApi("POST", `/api/bots/${botId}/secret-cards/${keyCard.id}/value`, { threadId, value: FAKE_VALUE })).status).toBe(409);
       expect((await desktopApi("POST", `/api/bots/${botId}/secret-cards/${keyCard.id}/provided`, { threadId })).status).toBe(409);
@@ -129,6 +141,77 @@ describe("a bot files a command server switched off", () => {
       expect((await internal(token, "/api/internal/request-credential", { credentialId: `mcp:drafts:DRAFTS_KEY:${after.rev}` })).status).toBe(201);
     });
     await desktopApi("DELETE", "/api/mcp/servers/drafts");
+  });
+});
+
+describe("an old Turn on card never turns the changed server on (q1026-ownerdoors row 3)", () => {
+  // One row per site that closes a server's cards (dismissMcpCards): an edit, a rename, a removal. No key is pending, so only
+  // the closed card stands between the old card's Allow and the server running.
+  const sites = [
+    { site: "edit", change: (name: string) => desktopApi("PUT", `/api/mcp/servers/${name}`, { command: "npx", args: ["-y", "plain-two"], env: {} }), left: (name: string) => name },
+    { site: "rename", change: (name: string) => desktopApi("PATCH", `/api/mcp/servers/${name}`, { name: `${name}-renamed` }), left: (name: string) => `${name}-renamed` },
+    { site: "remove", change: (name: string) => desktopApi("DELETE", `/api/mcp/servers/${name}`), left: () => undefined },
+  ];
+  for (const row of sites) it(`${row.site}: the save succeeds, the card says why it closed, and Allow on it turns nothing on`, async () => {
+    const name = `plain-${row.site}`;
+    try {
+      await withBotTurn(async ({ botId, token, threadId }) => {
+        expect((await internal(token, "/api/internal/mcp-servers", { server: { name, command: "npx", args: ["-y", "plain"] } })).status).toBe(201);
+        const changed = await row.change(name);
+        expect(changed.status, JSON.stringify(changed.body)).toBe(200);
+        const enableCard = (await messagesOf(botId)).find((m) => m.kind === "options" && m.card?.kind === "mcpEnable" && m.card.mcpEnable?.name === name);
+        expect(enableCard.card).toMatchObject({ dismissed: true, orphaned: true, held: MCP_CARD_STALE });
+        expect(await cardText(botId, threadId, enableCard)).toContain("This server changed; ask again");
+        expect(await desktopApi("POST", `/api/bots/${botId}/mcp-enable-cards/${enableCard.id}/enable`, { threadId })).toMatchObject({ status: 409 });
+        const left = row.left(name);
+        if (left) expect(storedEntry(left).enabled).toBe(false);
+        else expect(storedEntry(name)).toBeUndefined();
+      });
+    } finally {
+      for (const left of [name, `${name}-renamed`]) if (storedEntry(left)) await desktopApi("DELETE", `/api/mcp/servers/${left}`);
+    }
+  });
+});
+
+describe("a server save preserves another card's Turn on", () => {
+  it.each([
+    { site: "edit", method: "PUT", body: { command: "npx", args: ["-y", "updated-fixture"], env: {} }, saved: "waiting-edit", args: ["-y", "updated-fixture"] },
+    { site: "rename", method: "PATCH", body: { name: "renamed-fixture" }, saved: "renamed-fixture", args: ["-y", "waiting-fixture"] },
+    { site: "disable", method: "PATCH", body: { enabled: false }, saved: "waiting-edit", args: ["-y", "waiting-fixture"] },
+  ])("$site preserves the other server's enabled state", async ({ site, method, body, saved, args }) => {
+    const waiting = "waiting-edit";
+    const other = "enabled-mid-save";
+    try {
+      await withBotTurn(async ({ botId, token, threadId }) => {
+        for (const name of [waiting, other]) {
+          expect((await internal(token, "/api/internal/mcp-servers", {
+            server: { name, command: "npx", args: ["-y", "waiting-fixture"] },
+          })).status).toBe(201);
+        }
+        if (site === "disable") {
+          expect((await desktopApi("PATCH", `/api/mcp/servers/${waiting}`, { enabled: true })).status).toBe(200);
+          expect(storedEntry(waiting).enabled).toBe(true);
+        }
+        const card = (await messagesOf(botId)).find((m) => m.card?.mcpEnable?.name === other);
+        expect(storedEntry(other).enabled).toBe(false);
+        const pending = await delayedJsonBody(method, `/api/mcp/servers/${waiting}`, body, DESKTOP_HEADERS);
+        try {
+          // A 409 on a missing entry proves the save has taken its config snapshot.
+          await expect.poll(async () => (await desktopApi("DELETE", "/api/mcp/servers/absent-fixture")).status).toBe(409);
+          expect(await desktopApi("POST", `/api/bots/${botId}/mcp-enable-cards/${card.id}/enable`, { threadId }))
+            .toMatchObject({ status: 200, body: { enabled: true } });
+          expect(storedEntry(other).enabled).toBe(true);
+          expect((await pending.finish()).status).toBe(200);
+          expect({ saved: storedEntry(saved), kept: storedEntry(other) }).toMatchObject({ saved: { args, enabled: false }, kept: { enabled: true } });
+        } finally {
+          pending.close();
+        }
+      });
+    } finally {
+      for (const name of new Set([waiting, saved, other])) {
+        if (storedEntry(name)) await desktopApi("DELETE", `/api/mcp/servers/${name}`);
+      }
+    }
   });
 });
 

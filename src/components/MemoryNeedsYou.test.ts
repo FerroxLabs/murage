@@ -141,7 +141,7 @@ describe("words and sizes", () => {
 
 describe("the Inbox card (0.4)", () => {
   const rows = [{ kind: "bot" as const, id: "a", name: "Sable", waiting: 11, everyday: 8 }, { kind: "bot" as const, id: "b", name: "Ember", waiting: 1, everyday: 0 }];
-  const card = () => renderToStaticMarkup(createElement(InboxMemoryWaiting, { rows, onSettled: () => undefined, onOpenMemory: () => undefined }));
+  const card = () => renderToStaticMarkup(createElement(InboxMemoryWaiting, { rows, onSettled: () => undefined }));
   it("is one card per bot, counted per item, with Keep all N and Review", () => {
     const out = card();
     expect(out).toContain("Sable would like to remember 11 things");

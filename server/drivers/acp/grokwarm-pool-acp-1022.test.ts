@@ -28,6 +28,7 @@ const SUPPORT: AcpSupport = {
   driverKind: "fuigoAgent",
   fluxReach: () => "elsewhere" as const,
   displayName: "Pool ACP Test",
+  asksBeforeReads: true,
   models: { default: "m-one", options: [{ id: "m-one", label: "One" }] },
   defaultCli: "fake-pool-acp",
   nativeSource: "poolacp.acp",
@@ -56,7 +57,14 @@ async function until(check: () => boolean, what: string, timeoutMs = 5_000) {
 }
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-describe.skipIf(process.platform === "win32")("grokwarm C7 ACP members on the per-bot warm pool (real driver, real pool)", () => {
+// P15 (MAIN-RULING :35008) turned Fuigo warm by default on Mac and Linux, so the same warm-active-only rows also run on that
+// default: MURAGE_ACP_POOL unset and `features.warmAcpReuse` unwritten. On the pre-P15 base the default kept no engine at
+// all, so WM-P1 and WM-P1a go RED there at their "kept" assertions.
+const MODES = [
+  { mode: "MURAGE_ACP_POOL=1 and warmAcpReuse written true", pool: "1", features: { warmAcpReuse: true } },
+  { mode: "P15 default: no MURAGE_ACP_POOL, warmAcpReuse unwritten", pool: undefined, features: {} },
+];
+describe.skipIf(process.platform === "win32").each(MODES)("grokwarm C7 ACP members on the per-bot warm pool (real driver, real pool) [$mode]", ({ pool, features }) => {
   let instance: ProviderInstance | undefined;
   let recorder: EventRecorder;
   let scratch: string;
@@ -76,9 +84,9 @@ describe.skipIf(process.platform === "win32")("grokwarm C7 ACP members on the pe
     spawnLog = join(scratch, "spawns.log");
     vi.stubEnv("FAKE_ACP_SPAWN_LOG", spawnLog);
     vi.stubEnv("FAKE_ACP_PROMPT_SCOPE", "1");
-    vi.stubEnv("MURAGE_ACP_POOL", "1");
+    vi.stubEnv("MURAGE_ACP_POOL", pool);
     vi.stubEnv("MURAGE_WARM_ACTIVITY_WINDOW_MS", String(WINDOW_MS));
-    flag?.setWarmAcpReuseSource(() => ({ warmAcpReuse: true }));
+    flag?.setWarmAcpReuseSource(() => features);
     instance = await Driver.create({ instanceId: "grokwarm-pool", displayName: "Pool", environment: {}, enabled: true, config: { cli: FAKE_CLI, fullAuto: false } });
     recorder = recordEvents(instance.adapter);
   });

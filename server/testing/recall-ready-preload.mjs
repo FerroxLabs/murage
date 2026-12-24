@@ -8,8 +8,6 @@ import { isMainThread } from 'node:worker_threads';
 if (isMainThread) {
   const { Store } = await import('../store.ts');
   const { DATA_DIR } = await import('../config.ts');
-  const { maintainRecallViewSlice, prepareRecallContext, resolveRecallView, waitForRecallConstructionIdleForTest } = await import('../memory/recall-view.ts');
-  const { threadHumanPrincipal } = await import('../human-principals.ts');
   let roster, seen, working=false;
   const finish=Store.prototype.finishSharingBoot;
   Store.prototype.finishSharingBoot=function(...args) { const result=finish.apply(this,args);roster=this;return result; };
@@ -21,21 +19,8 @@ if (isMainThread) {
     if (!command || command.seq===seen) return;
     seen=command.seq;working=true;
     try {
-      await waitForRecallConstructionIdleForTest(roster);
-      const binding={botId:command.botId,threadId:command.threadId,humanPrincipal:threadHumanPrincipal(command.threadId),notOwnerAudience:false};
-      try { resolveRecallView(binding,roster); }
-      catch(error) {
-        if (!(error instanceof Error) || error.message!=='MEMORY_RECALL_UNAVAILABLE') throw error;
-        await waitForRecallConstructionIdleForTest(roster);
-        await prepareRecallContext(command.botId,command.threadId,roster);
-      }
-      // Fixture consumer owner: c4-misc-a3; projection producer: recall-scope.
-      // Seeding unrelated history also queues real projection changes. Drain
-      // this reader's bounded maintenance slices before timing its turn, so
-      // mandatory pins are actually available rather than a last-resort reply.
-      const ready=resolveRecallView(binding,roster);
-      while (!maintainRecallViewSlice(ready.handle)) await new Promise(resolve=>setImmediate(resolve));
-      resolveRecallView(binding,roster);
+      // 1.0.25 del-recallview deleted the per-thread recall view (no production reader
+      // since 1.0.23): once the store has booted there is nothing left to prepare.
       writeFileSync(join(directory,'recall-ready-result.json'),JSON.stringify({seq:command.seq,ready:true}));
     } catch(error) {
       writeFileSync(join(directory,'recall-ready-result.json'),JSON.stringify({seq:command.seq,error:error instanceof Error?error.stack:String(error)}));

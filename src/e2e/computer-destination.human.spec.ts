@@ -21,11 +21,11 @@ test.beforeAll(async () => {
         if (id !== "\0fixture-destination") return;
         return `import React,{useState} from 'react';import {createRoot} from 'react-dom/client';
           import {ComputerDestinationGrid} from '/src/components/ComputerPanel.tsx';import '/src/styles.css';
-          function Fixture(){const [value,setValue]=useState('auto');return React.createElement(ComputerDestinationGrid,{value,unavailable:{browser:'Interactive browser is unavailable here'},onSelect:setValue});}
+          function Fixture(){const [value,setValue]=useState('auto');const noVm=location.search==='?vm=unavailable';return React.createElement(ComputerDestinationGrid,{value,unavailable:noVm?{vm:'Local VM is unavailable here'}:{},onSelect:setValue});}
           createRoot(document.getElementById('root')).render(React.createElement(Fixture));`;
       },
       configureServer(vite) { vite.middlewares.use((req,res,next)=>{
-        if(req.url!=="/__destination")return next();res.setHeader("content-type","text/html");
+        if(req.url?.split("?")[0]!=="/__destination")return next();res.setHeader("content-type","text/html");
         res.end('<meta name="viewport" content="width=device-width,initial-scale=1"><div id="root" style="max-width:390px;padding:16px"></div><script type="module" src="/__destination.js"></script>');
       }); },
     }],
@@ -41,10 +41,10 @@ for(const skin of ['light','dark']) test(`computer destination grid is equal and
   await page.evaluate(skin=>document.documentElement.setAttribute('data-skin',skin),skin);
   const grid=page.getByRole('group',{name:'Computer destination'});
   const choices=grid.getByRole('button');
-  await expect(choices).toHaveCount(6);
+  // B11d (board :25682, UI-W11) keeps interactive Browser in its own tab.
+  await expect(choices).toHaveCount(5);
+  await expect(grid.getByRole('button',{name:'Browser',exact:true})).toHaveCount(0);
   await expect(page.getByRole('button',{name:'Auto',exact:true})).toHaveAttribute('aria-pressed','true');
-  await expect(page.getByRole('button',{name:'Browser',exact:true})).toBeDisabled();
-  await expect(grid.getByText('Interactive browser is unavailable here')).toBeVisible();
   await page.getByRole('button',{name:'Cloud',exact:true}).focus();
   await page.keyboard.press('Enter');
   await expect(page.getByRole('button',{name:'Cloud',exact:true})).toHaveAttribute('aria-pressed','true');
@@ -57,4 +57,8 @@ for(const skin of ['light','dark']) test(`computer destination grid is equal and
   expect(new Set(sizes.map(size=>size.height)).size).toBe(1);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   await page.screenshot({path:testInfo.outputPath(`computer-destination-${skin}.png`)});
+  await page.goto(`${origin}/__destination?vm=unavailable`);
+  await expect(grid.getByRole('button',{name:'Local VM',exact:true})).toBeDisabled();
+  await expect(grid.getByText('Local VM is unavailable here')).toBeVisible();
+  await expect(grid.getByRole('button',{name:'Auto',exact:true})).toHaveAttribute('aria-pressed','true');
 });

@@ -31,8 +31,11 @@ describe("the queue row says only what still waits", () => {
     expect(note).toContain("setTaskHeldQueueRow(botId, threadId, undefined)");
     // engine reloads look at every queue row again
     expect(index.match(/refreshHeldQueues\(\);/g)?.length).toBeGreaterThanOrEqual(2);
-    // group conversations hide a settled row too
+    // group conversations hide a settled row too: since SE03 (ASTRA f33c75a6f4) a room renders the same HeldQueueRow as a 1:1 chat,
+    // and that row renders nothing once settled
     const group = readFileSync(join(__dirname, "GroupView.tsx"), "utf8");
-    expect(group).toContain("settledHeldQueue(m.murage.held.count) ? null");
+    expect(group).toContain('m.kind === "activity" && m.murage?.held ? (');
+    expect(group).toContain("<HeldQueueRow text={m.tool?.name ?? \"\"} count={m.murage.held.count}");
+    expect(readFileSync(join(__dirname, "EngineNotes.tsx"), "utf8")).toContain("if (settledHeldQueue(count)) return null;");
   });
 });

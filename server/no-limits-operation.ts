@@ -84,8 +84,8 @@ function fileChangeEffects(value: unknown): NativeEffect[] | undefined {
   }
   return effects;
 }
-const executables=/^(?:bash|shell|terminal|run_command|execute_command|start_process|run|powershell|pwsh|cmd|exec_command|execute)$/i;
-const nativeNames=/^(?:write|write_file|write_files|write_to_file|create_file|replace_file_content|multi_replace_file_content|edit|edit_file|edit_files|multi_?edit|notebookedit|str_replace(?:_editor)?|delete|delete_file|delete_files|remove_file|move|move_file|rename|rename_file|copy|copy_file|symlink|hardlink|link)$/i;
+export const executables=/^(?:bash|shell|terminal|run_command|execute_command|start_process|run|powershell|pwsh|cmd|exec_command|execute)$/i;
+export const nativeNames=/^(?:write|write_file|write_files|write_to_file|create_file|replace_file_content|multi_replace_file_content|edit|edit_file|edit_files|multi_?edit|notebookedit|str_replace(?:_editor)?|delete|delete_file|delete_files|remove_file|move|move_file|rename|rename_file|copy|copy_file|symlink|hardlink|link)$/i;
 
 /** Call this only after authenticated posture selection. Raw model text cannot
  * select an owner branch. No path/content list is capped or taken from prose. */

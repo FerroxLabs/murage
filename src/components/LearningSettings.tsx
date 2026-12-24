@@ -75,6 +75,8 @@ export interface LearningHandlers {
   /** The bot's Permissions section, where approvals live. */
   openPermissions(): void;
   retry(): void;
+  /** Re-read the screen after a write the harness refused as stale (409 REVISION_CONFLICT); true once every read landed. */
+  reload?(): Promise<boolean>;
 }
 
 type Notice = { tone: "ok" | "error"; text: string } | null;
@@ -128,10 +130,13 @@ export function LearningView({ botName, data, handlers, now: fixedNow, defaultMo
     setFocusNext(null);
   }, [focusNext, data]);
 
+  // A stale write (409 REVISION_CONFLICT, "changed elsewhere"; never another 409 such as MEMORY_MOVED_TO_CORE): the screen re-reads itself and says so only once that read landed (SE33).
+  const failText = async (error: unknown, errorOf: (error: unknown) => string = plainError) =>
+    (error as { body?: { code?: unknown } } | null)?.body?.code === "REVISION_CONFLICT" && handlers.reload && await handlers.reload() ? s("error.changed") : errorOf(error);
   const run = async (work: () => Promise<unknown>, focusAfter: string, ok?: string, errorOf: (error: unknown) => string = plainError) => {
     setBusy(true); setNotice(null);
     try { await work(); if (ok) setNotice({ tone: "ok", text: ok }); setFocusNext(focusAfter); }
-    catch (error) { setNotice({ tone: "error", text: errorOf(error) }); }
+    catch (error) { setNotice({ tone: "error", text: await failText(error, errorOf) }); }
     finally { setBusy(false); }
   };
 
@@ -192,7 +197,7 @@ export function LearningView({ botName, data, handlers, now: fixedNow, defaultMo
           setBusy(true); setTellNote(null);
           handlers.addLesson(text).then(
             ({ duplicate }) => { setTell(""); setNotice({ tone: "ok", text: duplicate ? s("tell.duplicate") : s("tell.added") }); setFocusNext("tell"); },
-            error => setTellNote(plainError(error)),
+            async error => setTellNote(await failText(error)),
           ).finally(() => setBusy(false));
         }}>
           <input value={tell} maxLength={LESSON_MAX} disabled={busy} placeholder={s("tell.placeholder")} aria-label={s("tell.label", { bot: botName })} data-learning-focus="tell"
@@ -409,12 +414,12 @@ export function LearningSettings({ bot }: { bot: Bot }) {
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const botId = bot.id;
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (): Promise<boolean> => {
     const [state, lessons, suggestions, feedback, outcomes, history, memory, counts] = await Promise.allSettled([
       fetchLearning(api, botId), fetchLessons(api, botId), fetchSuggestions(api, botId), fetchFeedback(api, botId), fetchOutcomes(api, botId),
       fetchHistory(api, botId), fetchMemoryStatus(api), fetchLearningCounts(api, botId),
     ]);
-    if (!alive.current) return;
+    if (!alive.current) return false;
     const keep = <T,>(result: PromiseSettledResult<T>, old: T): T => (result.status === "fulfilled" ? result.value : old);
     setData(prev => ({
       ...prev,
@@ -422,6 +427,7 @@ export function LearningSettings({ bot }: { bot: Bot }) {
       outcomes: keep(outcomes, prev.outcomes), history: keep(history, prev.history), memory: keep(memory, prev.memory), counts: keep(counts, prev.counts),
       loading: false, loadFailed: state.status === "rejected" && prev.state === null,
     }));
+    return [state, lessons, suggestions, feedback, outcomes, history, memory, counts].every(result => result.status === "fulfilled");
   }, [botId]);
   useEffect(() => { void load(); }, [load]);
 
@@ -462,6 +468,7 @@ export function LearningSettings({ bot }: { bot: Bot }) {
     openMemorySettings() { dispatch({ type: "toggleAppSettings", open: true, section: "memory" }); },
     openPermissions() { dispatch({ type: "toggleSettings", open: true, intent: { section: "permissions" } }); },
     retry() { setData(prev => ({ ...prev, loading: true, loadFailed: false })); void load(); },
+    reload: load,
   };
 
   async function settingsChange(patch: SettingsPatch) {

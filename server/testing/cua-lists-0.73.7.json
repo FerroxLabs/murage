@@ -1,0 +1,569 @@
+{
+ "recordedFrom": "cua-driver 0.73.7 linux-x64 (serve --embedded, mcp --embedded), Xvfb without network, neutral test windows",
+ "list_windows": {
+  "content": [
+   {
+    "text": "Found 6 windows:\n  window_id=4194305 pid=31 \"Plain no pid\" 200x100+51+51 app=plain-app\n  window_id=8388609 pid=30 \"Plain no class\" 200x100+51+51\n  window_id=6291457 pid=32 \"Plain neither\" 200x100+51+51\n  window_id=2097162 pid=28 \"xclock\" 164x164+1+1 app=XClock\n  window_id=12582933 pid=26 \"Shopping list\" 300x160+0+0 app=Notes-app\n  window_id=10485781 pid=27 \"Inbox - Google Chrome\" 300x160+0+0 app=Google-chrome",
+    "type": "text"
+   }
+  ],
+  "structuredContent": {
+   "windows": [
+    {
+     "app_name": "plain-app",
+     "bounds": {
+      "height": 100,
+      "width": 200,
+      "x": 51,
+      "y": 51
+     },
+     "height": 100,
+     "is_on_screen": true,
+     "pid": 31,
+     "title": "Plain no pid",
+     "width": 200,
+     "window_id": 4194305,
+     "x": 51,
+     "y": 51,
+     "z_index": 0
+    },
+    {
+     "app_name": "",
+     "bounds": {
+      "height": 100,
+      "width": 200,
+      "x": 51,
+      "y": 51
+     },
+     "height": 100,
+     "is_on_screen": true,
+     "pid": 30,
+     "title": "Plain no class",
+     "width": 200,
+     "window_id": 8388609,
+     "x": 51,
+     "y": 51,
+     "z_index": 1
+    },
+    {
+     "app_name": "",
+     "bounds": {
+      "height": 100,
+      "width": 200,
+      "x": 51,
+      "y": 51
+     },
+     "height": 100,
+     "is_on_screen": true,
+     "pid": 32,
+     "title": "Plain neither",
+     "width": 200,
+     "window_id": 6291457,
+     "x": 51,
+     "y": 51,
+     "z_index": 2
+    },
+    {
+     "app_name": "XClock",
+     "bounds": {
+      "height": 164,
+      "width": 164,
+      "x": 1,
+      "y": 1
+     },
+     "height": 164,
+     "is_on_screen": true,
+     "pid": 28,
+     "title": "xclock",
+     "width": 164,
+     "window_id": 2097162,
+     "x": 1,
+     "y": 1,
+     "z_index": 3
+    },
+    {
+     "app_name": "Notes-app",
+     "bounds": {
+      "height": 160,
+      "width": 300,
+      "x": 0,
+      "y": 0
+     },
+     "height": 160,
+     "is_on_screen": true,
+     "pid": 26,
+     "title": "Shopping list",
+     "width": 300,
+     "window_id": 12582933,
+     "x": 0,
+     "y": 0,
+     "z_index": 4
+    },
+    {
+     "app_name": "Google-chrome",
+     "bounds": {
+      "height": 160,
+      "width": 300,
+      "x": 0,
+      "y": 0
+     },
+     "height": 160,
+     "is_on_screen": true,
+     "pid": 27,
+     "title": "Inbox - Google Chrome",
+     "width": 300,
+     "window_id": 10485781,
+     "x": 0,
+     "y": 0,
+     "z_index": 5
+    }
+   ]
+  }
+ },
+ "list_apps": {
+  "content": [
+   {
+    "text": "✅ Found 22 app(s): 19 running, 3 installed-not-running.\n- docker-init (pid 1)\n- dbus-run-sessio (pid 7)\n- dbus-daemon (pid 10)\n- xvfb-run (pid 11)\n- Xvfb (pid 21)\n- python3 (pid 24)\n- python3 (pid 26)\n- python3 (pid 27)\n- xclock (pid 28)\n- google-chrome (pid 29)\n- python3 (pid 30)\n- python3 (pid 31)\n- python3 (pid 32)\n- cua-driver (pid 36)\n- at-spi-bus-laun (pid 40)\n- dconf-service (pid 46)\n- dbus-daemon (pid 52)\n- at-spi2-registr (pid 54)\n- cua-driver (pid 156)",
+    "type": "text"
+   }
+  ],
+  "structuredContent": {
+   "apps": [
+    {
+     "active": false,
+     "bundle_id": null,
+     "kind": null,
+     "last_used": null,
+     "launch_path": null,
+     "name": "docker-init",
+     "pid": 1,
+     "running": true,
+     "windows": []
+    },
+    {
+     "active": false,
+     "bundle_id": null,
+     "kind": null,
+     "last_used": null,
+     "launch_path": null,
+     "name": "dbus-run-sessio",
+     "pid": 7,
+     "running": true,
+     "windows": []
+    },
+    {
+     "active": false,
+     "bundle_id": null,
+     "kind": null,
+     "last_used": null,
+     "launch_path": null,
+     "name": "dbus-daemon",
+     "pid": 10,
+     "running": true,
+     "windows": []
+    },
+    {
+     "active": false,
+     "bundle_id": null,
+     "kind": null,
+     "last_used": null,
+     "launch_path": null,
+     "name": "xvfb-run",
+     "pid": 11,
+     "running": true,
+     "windows": []
+    },
+    {
+     "active": false,
+     "bundle_id": null,
+     "kind": null,
+     "last_used": null,
+     "launch_path": null,
+     "name": "Xvfb",
+     "pid": 21,
+     "running": true,
+     "windows": []
+    },
+    {
+     "active": false,
+     "bundle_id": null,
+     "kind": null,
+     "last_used": null,
+     "launch_path": null,
+     "name": "python3",
+     "pid": 24,
+     "running": true,
+     "windows": []
+    },
+    {
+     "active": false,
+     "bundle_id": null,
+     "kind": null,
+     "last_used": null,
+     "launch_path": null,
+     "name": "python3",
+     "pid": 26,
+     "running": true,
+     "windows": [
+      {
+       "app_name": "Notes-app",
+       "bounds": {
+        "height": 160,
+        "width": 300,
+        "x": 0,
+        "y": 0
+       },
+       "height": 160,
+       "is_on_screen": true,
+       "pid": 26,
+       "title": "Shopping list",
+       "width": 300,
+       "window_id": 12582933,
+       "x": 0,
+       "y": 0,
+       "z_index": 4
+      }
+     ]
+    },
+    {
+     "active": false,
+     "bundle_id": null,
+     "kind": null,
+     "last_used": null,
+     "launch_path": null,
+     "name": "python3",
+     "pid": 27,
+     "running": true,
+     "windows": [
+      {
+       "app_name": "Google-chrome",
+       "bounds": {
+        "height": 160,
+        "width": 300,
+        "x": 0,
+        "y": 0
+       },
+       "height": 160,
+       "is_on_screen": true,
+       "pid": 27,
+       "title": "Inbox - Google Chrome",
+       "width": 300,
+       "window_id": 10485781,
+       "x": 0,
+       "y": 0,
+       "z_index": 5
+      }
+     ]
+    },
+    {
+     "active": false,
+     "bundle_id": null,
+     "kind": null,
+     "last_used": null,
+     "launch_path": null,
+     "name": "xclock",
+     "pid": 28,
+     "running": true,
+     "windows": [
+      {
+       "app_name": "XClock",
+       "bounds": {
+        "height": 164,
+        "width": 164,
+        "x": 1,
+        "y": 1
+       },
+       "height": 164,
+       "is_on_screen": true,
+       "pid": 28,
+       "title": "xclock",
+       "width": 164,
+       "window_id": 2097162,
+       "x": 1,
+       "y": 1,
+       "z_index": 3
+      }
+     ]
+    },
+    {
+     "active": false,
+     "bundle_id": null,
+     "kind": null,
+     "last_used": null,
+     "launch_path": null,
+     "name": "google-chrome",
+     "pid": 29,
+     "running": true,
+     "windows": []
+    },
+    {
+     "active": false,
+     "bundle_id": null,
+     "kind": null,
+     "last_used": null,
+     "launch_path": null,
+     "name": "python3",
+     "pid": 30,
+     "running": true,
+     "windows": [
+      {
+       "app_name": "",
+       "bounds": {
+        "height": 100,
+        "width": 200,
+        "x": 51,
+        "y": 51
+       },
+       "height": 100,
+       "is_on_screen": true,
+       "pid": 30,
+       "title": "Plain no class",
+       "width": 200,
+       "window_id": 8388609,
+       "x": 51,
+       "y": 51,
+       "z_index": 1
+      }
+     ]
+    },
+    {
+     "active": false,
+     "bundle_id": null,
+     "kind": null,
+     "last_used": null,
+     "launch_path": null,
+     "name": "python3",
+     "pid": 31,
+     "running": true,
+     "windows": [
+      {
+       "app_name": "plain-app",
+       "bounds": {
+        "height": 100,
+        "width": 200,
+        "x": 51,
+        "y": 51
+       },
+       "height": 100,
+       "is_on_screen": true,
+       "pid": 31,
+       "title": "Plain no pid",
+       "width": 200,
+       "window_id": 4194305,
+       "x": 51,
+       "y": 51,
+       "z_index": 0
+      }
+     ]
+    },
+    {
+     "active": false,
+     "bundle_id": null,
+     "kind": null,
+     "last_used": null,
+     "launch_path": null,
+     "name": "python3",
+     "pid": 32,
+     "running": true,
+     "windows": [
+      {
+       "app_name": "",
+       "bounds": {
+        "height": 100,
+        "width": 200,
+        "x": 51,
+        "y": 51
+       },
+       "height": 100,
+       "is_on_screen": true,
+       "pid": 32,
+       "title": "Plain neither",
+       "width": 200,
+       "window_id": 6291457,
+       "x": 51,
+       "y": 51,
+       "z_index": 2
+      }
+     ]
+    },
+    {
+     "active": false,
+     "bundle_id": null,
+     "kind": null,
+     "last_used": null,
+     "launch_path": null,
+     "name": "cua-driver",
+     "pid": 36,
+     "running": true,
+     "windows": []
+    },
+    {
+     "active": false,
+     "bundle_id": null,
+     "kind": null,
+     "last_used": null,
+     "launch_path": null,
+     "name": "at-spi-bus-laun",
+     "pid": 40,
+     "running": true,
+     "windows": []
+    },
+    {
+     "active": false,
+     "bundle_id": null,
+     "kind": null,
+     "last_used": null,
+     "launch_path": null,
+     "name": "dconf-service",
+     "pid": 46,
+     "running": true,
+     "windows": []
+    },
+    {
+     "active": false,
+     "bundle_id": null,
+     "kind": null,
+     "last_used": null,
+     "launch_path": null,
+     "name": "dbus-daemon",
+     "pid": 52,
+     "running": true,
+     "windows": []
+    },
+    {
+     "active": false,
+     "bundle_id": null,
+     "kind": null,
+     "last_used": null,
+     "launch_path": null,
+     "name": "at-spi2-registr",
+     "pid": 54,
+     "running": true,
+     "windows": []
+    },
+    {
+     "active": false,
+     "bundle_id": null,
+     "kind": null,
+     "last_used": null,
+     "launch_path": null,
+     "name": "cua-driver",
+     "pid": 156,
+     "running": true,
+     "windows": []
+    },
+    {
+     "active": false,
+     "bundle_id": "display-im6.q16",
+     "kind": "desktop",
+     "last_used": "2026-10-29T09:34:49Z",
+     "launch_path": "/usr/bin/display-im6.q16 -nostdin",
+     "name": "ImageMagick (color depth=q16)",
+     "pid": 0,
+     "running": false,
+     "windows": []
+    },
+    {
+     "active": false,
+     "bundle_id": "debian-uxterm",
+     "kind": "desktop",
+     "last_used": "2023-02-17T17:01:17Z",
+     "launch_path": "uxterm",
+     "name": "UXTerm",
+     "pid": 0,
+     "running": false,
+     "windows": []
+    },
+    {
+     "active": false,
+     "bundle_id": "debian-xterm",
+     "kind": "desktop",
+     "last_used": "2023-02-17T17:01:17Z",
+     "launch_path": "xterm",
+     "name": "XTerm",
+     "pid": 0,
+     "running": false,
+     "windows": []
+    }
+   ],
+   "processes": [
+    {
+     "name": "docker-init",
+     "pid": 1
+    },
+    {
+     "name": "dbus-run-sessio",
+     "pid": 7
+    },
+    {
+     "name": "dbus-daemon",
+     "pid": 10
+    },
+    {
+     "name": "xvfb-run",
+     "pid": 11
+    },
+    {
+     "name": "Xvfb",
+     "pid": 21
+    },
+    {
+     "name": "python3",
+     "pid": 24
+    },
+    {
+     "name": "python3",
+     "pid": 26
+    },
+    {
+     "name": "python3",
+     "pid": 27
+    },
+    {
+     "name": "xclock",
+     "pid": 28
+    },
+    {
+     "name": "google-chrome",
+     "pid": 29
+    },
+    {
+     "name": "python3",
+     "pid": 30
+    },
+    {
+     "name": "python3",
+     "pid": 31
+    },
+    {
+     "name": "python3",
+     "pid": 32
+    },
+    {
+     "name": "cua-driver",
+     "pid": 36
+    },
+    {
+     "name": "at-spi-bus-laun",
+     "pid": 40
+    },
+    {
+     "name": "dconf-service",
+     "pid": 46
+    },
+    {
+     "name": "dbus-daemon",
+     "pid": 52
+    },
+    {
+     "name": "at-spi2-registr",
+     "pid": 54
+    },
+    {
+     "name": "cua-driver",
+     "pid": 156
+    }
+   ]
+  }
+ }
+}

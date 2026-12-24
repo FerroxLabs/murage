@@ -172,3 +172,32 @@ it("deletes a bot's only conversation and leaves a fresh one, like a channel's",
   expect(again.status).toBe(404);
   expect(again.body.error).toBe("That conversation is already gone.");
 }, 30_000);
+
+it("removes a project desk's own folder with its conversation, and nothing beside it", async () => {
+  const models = (await api("GET", "/api/instances")).body.instances.find((engine: any) => engine.instanceId === "verification").models.options;
+  const bot = (await api("POST", "/api/bots", { name: "Desk", modelSelection: { instanceId: "verification", model: models[0].id } })).body.bot;
+  const other = bot.threadId as string;
+  const home = join(data, "workspaces", bot.id), gone = join(home, "project-threads", other), beside = join(home, "project-threads", "another-desk", "note.md");
+  touch(join(gone, "note.md"), MARKER);
+  touch(beside, "kept");
+  const session = join(data, ".fuigo", "sessions", rustUrlEncode(gone));
+  touch(join(session, "s", "chat_history.jsonl"), MARKER);
+  const deleted = await api("DELETE", `/api/bots/${bot.id}/tasks/${other}`);
+  expect(deleted.status, JSON.stringify(deleted.body)).toBe(200);
+  expect([existsSync(gone), existsSync(session), existsSync(beside)]).toEqual([false, false, true]);
+  // An ordinary conversation leaves a same-named entry under project-threads alone: only a folder that was found is removed.
+  const plain = deleted.body.bot.threadId as string, entry = join(home, "project-threads", plain);
+  touch(join(home, "threads", plain, "note.md"), MARKER);
+  touch(entry, "a file, not a desk");
+  const second = await api("DELETE", `/api/bots/${bot.id}/tasks/${plain}`);
+  expect(second.status, JSON.stringify(second.body)).toBe(200);
+  expect([existsSync(join(home, "threads", plain)), existsSync(entry)]).toEqual([false, true]);
+  // Another conversation's project folder, chosen by the owner for this one: it stays, and the answer says so.
+  const chosen = dirname(beside), started = await api("POST", `/api/bots/${bot.id}/tasks`, { cwd: chosen });
+  expect(started.status, JSON.stringify(started.body)).toBeLessThan(300);
+  const chooser = started.body.bot.threadId as string;
+  expect(chooser).not.toBe(second.body.bot.threadId);
+  const third = await api("DELETE", `/api/bots/${bot.id}/tasks/${chooser}`);
+  expect(third.status, JSON.stringify(third.body)).toBe(200);
+  expect([existsSync(beside), JSON.stringify(third.body.leftovers)]).toEqual([true, expect.stringContaining("another-desk")]);
+}, 30_000);

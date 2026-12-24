@@ -41,10 +41,6 @@ export function NeedsYouPageBody({ tab, health }: NeedsYouPageProps) {
         onOpenBackups={() => dispatch({ type: "toggleAppSettings", open: true, section: "backups" })}
         onOpenSettingsPage={(section) => dispatch({ type: "toggleAppSettings", open: true, section })}
         onOpenLearning={(botId) => { dispatch({ type: "select", id: botId }); dispatch({ type: "toggleSettings", open: true, intent: { section: "learning" } }); }}
-        onOpenMemory={(subject) => {
-          if (subject.kind === "bot") { dispatch({ type: "select", id: subject.id }); window.dispatchEvent(new CustomEvent("murage:open-memory", { detail: { botId: subject.id } })); }
-          else dispatch({ type: "toggleAppSettings", open: true, section: "memory" });
-        }}
       />
     </main>
   );

@@ -14,8 +14,9 @@ const render = (message: string, details?: string) => renderToStaticMarkup(creat
 
 describe("1.0.20 T1/B2: Murage's own setup failure card", () => {
   it("shows the Murage line and Retry, no Models button and no 'pick another model'; the code only under Technical details", () => {
-    const [visible, details] = render("Murage couldn't start this reply. Send it again.", "wipe-guard-invalid-turn").split("<details");
-    expect(visible).toContain("Murage couldn&#x27;t start this reply. Send it again.");
+    const [visible, details] = render("Murage couldn't start this reply because its delete protection could not be set up.", "wipe-guard-invalid-turn").split("<details");
+    expect(visible).toContain("Murage couldn&#x27;t start this reply because its delete protection could not be set up.");
+    expect(visible).not.toContain("Send it again");
     expect(visible).toContain("Retry");
     expect(visible).not.toContain("Models");
     expect(visible).not.toContain("pick another model");

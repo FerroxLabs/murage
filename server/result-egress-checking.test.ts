@@ -18,7 +18,7 @@ import { LineageAllowance } from "./memory/lineage-allowance.ts";
 import { addTurnParents, closeTurnLineage, openTurnLineage } from "./memory/lineage-write.ts";
 import { drainRevokeMarker, INLINE_REVOCATION } from "./memory/memory-revocation.ts";
 import { capturedMessageVerdict, copyOriginVerdict } from "./memory/replay-lineage.ts";
-import { commitRevoke } from "./memory/revoke-commit.ts";
+import { activateBulkRevoke, commitRevoke, openBulkRevoke } from "./memory/revoke-commit.ts";
 import { WritetimeFixture } from "./memory/testing/writetime-fixture.ts";
 import { configureStatusRoster, outboundWords } from "./murage-status.ts";
 import { configureResultEgress, releaseAskReply, releaseStoredResult, writetimeLinesShown, type ResultEgressDeps } from "./result-egress.ts";
@@ -77,8 +77,8 @@ function world() {
 /** A policy bump with its marker held back, as a fresh install has it while the team it just created is talking. */
 function openPendingWindow() {
   INLINE_REVOCATION.ms = 0;
-  // the owner regenerated a reply in some other conversation: the revoke opens an install-wide window (every generated line written after it
-  // reads "checking") until the marker has walked it, and the marker yields to the live turns of the delegation
+  // the owner regenerated a reply in some other conversation; under 1.0.25 that opened an install-wide "checking" window, and under
+  // DESIGN-REVOKE-SIMPLE-1026 P2 it opens none, so a reply written after it reads shown
   const store = new Store(() => ({ instanceId: "fixture", model: "fixture" }));
   const other = store.bots.find(bot => bot.name === "Elsewhere") ?? store.createBot({ name: "Elsewhere", section: "Other" }, { seedMessages: false });
   const line = store.appendMessage(other.threadId, { role: "bot", kind: "text", text: "an earlier answer the owner regenerated" });
@@ -93,33 +93,34 @@ it("S0: a fresh reply with no marks is released with its words and its copy link
   if (released.kind === "text") { expect(outboundWords(released.text)).toBe(WORDS); expect(released.copyOf).toEqual({ threadId: worker.threadId, messageIds: [message.id] }); }
 });
 
-it("S1 at the gate: a reply written inside a pending revoke window reads checking, with the words held for the owner, never withheld", () => {
+it("S1 at the gate (SIMPLE P2): a reply written while another chat's revoke commits reads shown with its words and copy link, never checking", () => {
   const { reply, release, verdictOf, worker } = world();
-  // the owner's action lands while the worker's turn runs (its prompt was built first): the reply is in the revoke's window
+  // the owner's action lands while the worker's turn runs (its prompt was built first); DESIGN-REVOKE-SIMPLE-1026 P2: nothing reads checking
   const message = reply(WORDS, [], openPendingWindow);
-  expect(verdictOf(message.id)).toEqual({ state: "checking", reason: "pending" });
-  const released = release(message.id);
-  expect(released.kind).toBe("checking");
-  if (released.kind === "checking") {
-    expect(outboundWords(released.line)).toBe(CHECKING);
-    expect(released.held && outboundWords(released.held.text)).toBe(WORDS);
-    expect(released.held?.copyOf).toEqual({ threadId: worker.threadId, messageIds: [message.id] });
-  }
-  drainRevokeMarker(database());
   expect(verdictOf(message.id)).toEqual({ state: "shown" });
-  expect(release(message.id).kind).toBe("text");
+  const released = release(message.id);
+  expect(released.kind).toBe("text");
+  if (released.kind === "text") { expect(outboundWords(released.text)).toBe(WORDS); expect(released.copyOf).toEqual({ threadId: worker.threadId, messageIds: [message.id] }); }
 });
 
-it("S3: a reply whose source the owner forgot is withheld at once, with the deleted-or-changed line", () => {
+it("S3 (S1, SEAN-RULED :20686 (D)): forgetting the line a reply in another chat carried in withholds that line, and the derived reply stays shown", () => {
   const { store, leader, reply, release } = world();
   const source = store.appendMessage(leader.threadId, { role: "user", kind: "text", text: "my private plan" });
+  // the leader's own answer to that line, in the same chat: the forget's range row covers it (TARGETS: the line and the rest of its chat)
+  const leaderTurn = openTurnLineage(database(), { threadId: leader.threadId, turnId: "leader-turn" });
+  const answer = store.appendMessage(leader.threadId, { role: "bot", kind: "text", text: "the plan, summarised" });
+  closeTurnLineage(leaderTurn);
   const message = reply(WORDS, [{ kind: "line", threadId: leader.threadId, messageId: source.id }]);
   expect(release(message.id).kind).toBe("text");
+  const leaderVerdict = () => denyLookup(database(), { threadId: leader.threadId, lines: [{ messageId: answer.id, author: "generated" }] }, { audience: null }).get(answer.id)?.state;
+  expect(leaderVerdict()).toBe("shown");
   commitRevoke(database(), { kind: "line", threadId: leader.threadId, messageIds: [source.id], cause: "forget" });
-  expect(drainRevokeMarker(database()).pending).toBe(false);
+  // P1: the rest of the forgotten line's own chat reads withheld for every reader, inside the request
+  expect(leaderVerdict()).toBe("withheld");
+  // S1: the reply derived from it through a carried prompt is not chased
   const released = release(message.id);
-  expect(released.kind).toBe("withheld");
-  if (released.kind === "withheld") expect(outboundWords(released.line)).toBe(WITHHELD);
+  expect(released.kind).toBe("text");
+  if (released.kind === "text") expect(outboundWords(released.text)).toBe(WORDS);
 });
 
 it("S4 at the gate: a reply judged while the lineage certificate is not ready reads checking, and shown once it is", () => {
@@ -144,13 +145,13 @@ it("S5: a generated row with no lineage row reads checking (never deleted-or-cha
   if (released.kind === "checking") expect(outboundWords(released.line)).toBe(CHECKING);
 });
 
-it("S6: a not-owner audience gets the checking line and no words to hold", () => {
+it("S6 (SIMPLE P2): a not-owner audience gets the words of a reply written while another chat's revoke commits, never the checking line", () => {
   const { reply, release } = world();
-  // the owner's action lands while the worker's turn runs (its prompt was built first): the reply is in the revoke's window
+  // the owner's action lands while the worker's turn runs (its prompt was built first); P2: no window reads checking
   const message = reply(WORDS, [], openPendingWindow);
   const released = release(message.id, true);
-  expect(released.kind).toBe("checking");
-  if (released.kind === "checking") { expect(released.held).toBeUndefined(); expect(outboundWords(released.line)).toBe(CHECKING); }
+  expect(released.kind).toBe("text");
+  if (released.kind === "text") expect(outboundWords(released.text)).toBe(WORDS);
 });
 
 it("S7: a deny table the lookup cannot read makes the reply checking, not withheld", () => {
@@ -163,15 +164,27 @@ it("S7: a deny table the lookup cannot read makes the reply checking, not withhe
   } finally { database().exec("ALTER TABLE memory_deny_pending_gone RENAME TO memory_deny_pending"); }
 });
 
-it("S9: wait_delegation and check_delegation answer a checking result with the no-answer line (never held, NOHOLD-DELEGATION.md), never withheld", () => {
+// the receipt gate alone (receiptResultShown); the route row, through checkDelegationRoute, is delegation-nohold.test.ts S9
+// RULING 2 (MAIN, q1026-portmem r3): a bot read keeps the strict rule, so this row keeps the base's expected text (f9c2abe61a). Under
+// DESIGN-REVOKE-SIMPLE-1026 P2 a revoke of another chat's line opens no window (S6), so the unproven state here is the window that still
+// exists: an open bulk (a U2 seed) holds '*' until its activation.
+it("S9: wait_delegation and check_delegation answer a reply written under an open revoke window with the bot-visible not-ready line (never held, NOHOLD-DELEGATION.md), and with its words once the window closes", () => {
   const { reply, release } = world();
-  // the owner's action lands while the worker's turn runs (its prompt was built first): the reply is in the revoke's window
-  const message = reply(WORDS, [], openPendingWindow);
-  const released = release(message.id);
-  const shown = receiptResultShown(released, { copyOf: { threadId: "t", messageIds: [message.id] } });
+  let bulk = 0;
+  const message = reply(WORDS, [], () => {
+    INLINE_REVOCATION.ms = 0;
+    const store = new Store(() => ({ instanceId: "fixture", model: "fixture" }));
+    const other = store.bots.find(bot => bot.name === "Elsewhere") ?? store.createBot({ name: "Elsewhere", section: "Other" }, { seedMessages: false });
+    const line = store.appendMessage(other.threadId, { role: "bot", kind: "text", text: "an earlier answer the owner hid" });
+    bulk = openBulkRevoke(database(), "seed", false);
+    commitRevoke(database(), { kind: "line", threadId: other.threadId, messageIds: [line.id], cause: "hide" }, { into: bulk });
+  });
+  const shown = receiptResultShown(release(message.id), { copyOf: { threadId: "t", messageIds: [message.id] } });
   expect(shown.reason).toBeUndefined();
-  expect(outboundWords(shown.result)).toBe("(no answer: that memory is still being checked, try again later)");
+  // 19168bfc93: a checking result answers with the bot-visible reply_not_ready line, never the internal placeholder
+  expect(outboundWords(shown.result)).toBe("That reply isn't ready to share yet. Ask again in a minute.");
   expect(outboundWords(shown.result)).not.toContain(WORDS);
+  activateBulkRevoke(database(), bulk);
   drainRevokeMarker(database());
   expect(outboundWords(receiptResultShown(release(message.id), {}).result)).toBe(WORDS);
 });
@@ -185,28 +198,29 @@ it("S12: a walked row left flagged withheldFromBots \"checking\" on disk is judg
   expect(release(message.id).kind).toBe("withheld");
 });
 
-it("S13: the reader door answers the three states: shown, checking under a pending window, withheld on a mark", () => {
+it("S13 (SIMPLE P2): the reader door answers shown, shown again for a reply written while another chat's revoke commits, and withheld on a mark", () => {
   const { leader, worker, reply } = world();
   const message = reply();
   const door = doorEgress(database);
   expect(door(leader.id, worker.threadId, [message.id], false)).toBe("shown");
   expect(storedRowsVerdict(database(), botViewer(leader.id), worker.threadId, [message.id], { audience: { owner: true, scopeIds: [] }, ownerOwnChat: true })).toBe("shown");
-  // the owner's action lands while the worker's turn runs (its prompt was built first): the reply is in the revoke's window
+  // the owner's action lands while the worker's turn runs (its prompt was built first); P2: no window reads checking
   const later = reply(WORDS, [], openPendingWindow);
-  expect(door(leader.id, worker.threadId, [later.id], false)).toBe("checking");
-  // a real mark (the reply itself revoked, say regenerated) reads withheld once the marker has walked it; the owner's note alone is never the door's judge (rule 15b)
+  expect(door(leader.id, worker.threadId, [later.id], false)).toBe("shown");
+  // a real mark (the reply itself revoked, say regenerated) reads withheld inside the request (P1), and still after a drain; the owner's note alone is never the door's judge (rule 15b)
   commitRevoke(database(), { kind: "line", threadId: worker.threadId, messageIds: [message.id], cause: "regenerate" });
+  expect(door(leader.id, worker.threadId, [message.id], false)).toBe("withheld");
   drainRevokeMarker(database());
   expect(door(leader.id, worker.threadId, [message.id], false)).toBe("withheld");
 });
 
-it("S15: an ask inside a live turn gets the checking line for a checking reply, never withheld", () => {
+it("S15 (SIMPLE P2): an ask inside a live turn gets the words of a reply written while another chat's revoke commits, never checking or withheld", () => {
   const { leader, worker, reply, deps } = world();
-  // the owner's action lands while the worker's turn runs (its prompt was built first): the reply is in the revoke's window
+  // the owner's action lands while the worker's turn runs (its prompt was built first); P2: no window reads checking
   const message = reply(WORDS, [], openPendingWindow);
   const answer = releaseAskReply({ requestId: "owner-ask", origin: { threadId: worker.threadId, messageIds: [message.id] } }, worker.id, leader.threadId, { fromBotId: leader.id }, false, new WorkerText(WORDS), deps);
-  expect(answer).toMatchObject({ ok: true, withheld: true, checking: true });
-  if (answer.ok) expect(outboundWords(answer.text)).toBe(CHECKING);
+  expect(answer).toMatchObject({ ok: true });
+  if (answer.ok) { expect(answer).not.toMatchObject({ withheld: true }); expect(outboundWords(answer.text)).toBe(WORDS); }
 });
 
 it("S26: an exception inside the walk reads checking; a copy that cycles back to itself reads withheld", () => {

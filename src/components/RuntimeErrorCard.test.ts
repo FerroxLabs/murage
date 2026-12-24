@@ -7,15 +7,30 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RuntimeErrorCard } from "./RuntimeErrorCard";
 import { setLocale } from "@/lib/i18n";
+import { plainError } from "@/lib/plain-error";
+import approved from "../locales/copy-lint/reviews/2026-12-11-q1026-sr11c-handoff-8b216076c5bc.json";
 import { ENGINE_ERROR_CATEGORIES, LOCAL_RESOURCE_BUSY_MESSAGES, engineErrorCategory } from "../../shared/provider-error";
 import { en } from "@/locales";
 import { allLocalePacks } from "@/locales/testing";
 
 const locales = await allLocalePacks();
 
+const droidWindowsResolution = "Droid on Windows needs one of two things: turn on Developer Mode (Settings, System, For developers), or create a Factory API key and save it as a Windows user environment variable named FACTORY_API_KEY, then restart Murage. Droid then signs in with that key instead of your sign-in.";
+
+it("Droid W5: a renamed Droid gets its Windows instructions by driver kind", () => {
+  const [visible] = render({ message: "Missing symlink privilege", localFailure: "engine-symlink-required", localFailureEngine: "Renamed", localFailureEngineKind: "droidAgent" }).split("<details");
+  expect(visible).toContain(droidWindowsResolution);
+});
+
+it.each([["grokAgent", "Droid"], [undefined, "Droid"]])("Droid W5: %s keeps the generic instructions", (kind, name) => {
+  const [visible] = render({ message: "Missing symlink privilege", localFailure: "engine-symlink-required", localFailureEngine: name, localFailureEngineKind: kind }).split("<details");
+  expect(visible).toContain((en as Record<string, string>)["runtimeError.local.engine-symlink-required.resolution"]!.replace("{engine}", name!));
+});
+
+
 afterEach(() => { setLocale("en"); vi.unstubAllGlobals(); });
 
-const render = (props: { message: string; details?: string; errorKind?: string; localFailure?: string; setup?: string; botName?: string; onRetry?: () => void }) =>
+const render = (props: { message: string; details?: string; errorKind?: string; localFailure?: string; localFailureEngine?: string; localFailureEngineKind?: string; setup?: string; botName?: string; onRetry?: () => void }) =>
   renderToStaticMarkup(createElement(RuntimeErrorCard, { ...props, onOpenProviderSettings: () => {} }));
 
 /** Catalog copy as it appears in the rendered markup: React escapes the same
@@ -23,6 +38,45 @@ const render = (props: { message: string; details?: string; errorKind?: string; 
  * apostrophes ("the engine's own logs"). */
 const rendered = (copy: string) =>
   copy.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#x27;");
+
+it.each([
+  ["de", "The engine did not confirm it stopped, so this chat stays busy until it does. You can continue in a new chat. If anything else has to wait for this chat, restart Murage.", "Die Engine hat ihren Stopp noch nicht bestätigt. Dieser Chat bleibt bis dahin belegt. Du kannst in einem neuen Chat weitermachen. Wenn etwas anderes auf diesen Chat warten muss, starte Murage neu."],
+  ["de", "Codex has not finished closing, so this chat stays busy until it does. You can continue in a new chat. If anything else has to wait for this chat, restart Murage.", "Codex wird noch geschlossen. Dieser Chat bleibt bis dahin belegt. Du kannst in einem neuen Chat weitermachen. Wenn etwas anderes auf diesen Chat warten muss, starte Murage neu."],
+  ["de", "The engine has not finished closing in this chat, so this message was not sent. Try again in a moment, or continue in a new chat. If anything else has to wait for this chat, restart Murage.", "Die Engine wird in diesem Chat noch geschlossen. Die Nachricht wurde nicht gesendet. Versuch es gleich noch einmal oder mach in einem neuen Chat weiter. Wenn etwas anderes auf diesen Chat warten muss, starte Murage neu."],
+  ["de", "CLAUDE_SESSION_NOT_STOPPED", "Claude wird in diesem Chat noch geschlossen. Die Nachricht wurde nicht gesendet. Versuch es gleich noch einmal oder mach in einem neuen Chat weiter. Wenn etwas anderes auf diesen Chat warten muss, starte Murage neu."],
+  ["pt-br", "The engine has not finished closing in this chat, so this message was not sent. Try again in a moment, or continue in a new chat. If anything else has to wait for this chat, restart Murage.", "O mecanismo ainda não terminou de encerrar nesta conversa. A mensagem não foi enviada. Tente de novo em instantes ou continue em uma nova conversa. Se algo mais depender desta conversa, reinicie o Murage."],
+])("SR11c localizes the visible failure card in %s for %s", async (locale, message, sentence) => {
+  await setLocale(locale);
+  try {
+    const [visible] = render({ message, botName: "Atlas", onRetry: () => {} }).split("<details");
+    expect(visible).toContain(rendered(sentence));
+  } finally {
+    await setLocale("en");
+  }
+});
+
+const approvedCopy: Record<string, { text: string }> = approved.strings;
+it.each(["en", "de", "es", "fr", "hi", "ja", "pt-br", "zh"])("SR11c uses the approved recovery copy in %s", async locale => {
+  await setLocale(locale);
+  try {
+    const copy = (key: string) => approvedCopy[`${locale}:engineClose.${key}`]!.text;
+    const english = (key: string) => approvedCopy[`en:engineClose.${key}`]!.text;
+    const visible = (message: string) => render({ message, onRetry: () => {} }).split("<details")[0];
+    expect([
+      visible(english("stopUnconfirmed")),
+      visible(english("named").replace("{engine}", "Codex")),
+      visible(english("sendRefused").replace("{engine}", "The engine")),
+      plainError(english("restoreBlocked")).line,
+    ]).toEqual([
+      expect.stringContaining(rendered(copy("stopUnconfirmed"))),
+      expect.stringContaining(rendered(copy("named").replace("{engine}", "Codex"))),
+      expect.stringContaining(rendered(copy("sendRefused").replace("{engine}", copy("engine")))),
+      copy("restoreBlocked"),
+    ]);
+  } finally {
+    await setLocale("en");
+  }
+});
 
 describe("runtime error recovery", () => {
   it("an internal code reads as a plain sentence with Retry, and the code stays under Technical details only", () => {

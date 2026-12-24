@@ -1,5 +1,6 @@
 // The only Node process boundary. Windows calls exchange requests with the
 // already job-owned PowerShell parent; even a bootstrap exe is never spawned.
+// The one direct Windows launch is the fixed runWindowsShellProof below.
 import {spawn,spawnSync,execFileSync} from 'node:child_process';
 import {readFileSync,writeFileSync,renameSync,existsSync,unlinkSync} from 'node:fs';
 import {join} from 'node:path';
@@ -66,6 +67,14 @@ export async function assertLinuxFixtureWindowsRefusal(assert) {
   for(const fn of [runNodeFixture,startNodeFixture])assert.throws(()=>fn([]),/Linux fixture execution only/);
   await assert.rejects(closeLinuxFixture({}),/Linux fixture execution only/);
  }finally{Object.defineProperty(process,'platform',descriptor);}
+}
+
+// G-WINBOX only: one fixed cmd.exe launch from inside the packaged MCP child. It must be a direct child of that process,
+// not a brokered one, because the proof is the package's inherited hide preload; it lives in the gate's named job, which
+// ends it. windowsHide is left out on purpose, and nothing about the command comes from the caller.
+export function runWindowsShellProof(){
+ if(process.platform!=='win32')throw new Error('Windows fixture only');
+ return spawnSync(process.env.COMSPEC,['/d','/c','echo winbox-shell-proof & ver'],{encoding:'utf8'});
 }
 
 // Generate the fake engine bootstrap inside the process owner. Its dynamic

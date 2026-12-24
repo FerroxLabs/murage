@@ -18,7 +18,7 @@ import { fixtureMemoryAccess as memoryAccess } from "../testing/recall-access-fi
 import { botIdentityRecordId, deleteBotIdentity, readContinuity, recordContinuityCoverage, writeBotIdentity, type IdentityWrite } from "./identity.ts";
 import { buildMemoryBundle, MEMORY_FRAME_TOKENS } from "./bundle.ts";
 import { MemoryEligibility } from "./eligibility.ts";
-import { searchMemory } from "./search.ts";
+import { searchMemory, type MemorySearchBridge } from "./search.ts";
 import { recentMemoryHits } from "./recent.ts";
 import { memoryAgentRoute } from "./routes.ts";
 import { memoryOwnerRoute } from "./settings.ts";
@@ -76,8 +76,10 @@ function rankedBridge() {
   eligibility?.close();
   eligibility = new MemoryEligibility(join(DATA_DIR, "messages.db"));
   return {
-    async search(input: { query: string; scopeIds: string[]; policyRevision: number; deletionEpoch: number; historical: boolean; cursor: string; limit: number }) {
-      const { allowed } = eligibility!.read(input);
+    async search(input: Parameters<MemorySearchBridge["search"]>[0]) {
+      // bd84cb51eb: pass the issued scope set to the fixture's real eligibility predicate.
+      const { policyRevision, deletionEpoch, historical, cursor } = input;
+      const { allowed } = eligibility!.read({ scopeIds: input.scopeSet?.scopes ?? input.scopeIds, policyRevision, deletionEpoch, historical, cursor });
       const terms = input.query.toLowerCase().split(/\s+/).filter(Boolean);
       const scored = allowed.map(row => {
         const text = String(database().prepare("SELECT text FROM memory_records WHERE id=? AND version=?").get(row.id, row.version)!.text).toLowerCase();

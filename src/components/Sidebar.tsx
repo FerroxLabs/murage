@@ -9,11 +9,13 @@ const NewProject = retryableLazy(() => import("./NewProjectDialog"));
 import { useProject } from "@/lib/use-project";
 import { projectSurfaceEnabled } from "@/lib/project-client";
 import { prepareArchiveFlight } from "@/lib/archive-flight";
+import { onBotCommand, type BotCommandRequest } from "@/lib/bot-command-request";
 import { errorPreview } from "@/lib/error-preview";
 import { escapePassesModals, takeDrawerEscape } from "@/lib/escape-layer";
 import { hostStoppedLabel } from "@/lib/host-stop";
 import { sendNoticeLabel } from "@/lib/send-notice";
 import { folderTrustLabel } from "@/lib/folder-trust";
+import { FOLDER_TRUST_PROCESS_NAME } from "../../shared/folder-trust";
 import { plainText } from "@/lib/plain-text";
 import { useAnchoredMenu, type MenuAnchor } from "@/lib/menu-placement";
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -70,7 +72,6 @@ import {
 } from "lucide-react";
 import { openHelp } from "./help/HelpHost";
 
-import { SectionContextDialog } from "./SectionContextDialog";
 import { sidebarBotRowTone, sidebarGroupRowTone } from "@/lib/sidebar-row-tone";
 import { SIDEBAR_BOT_DRAG_TYPE, moveSidebarBot, planSidebarBotDrop, sidebarBotDraggable } from "@/lib/sidebar-bot-drop";
 import { api, useStore, useStoreActions, type AppSettingsSection, type AppState, type Bot, type Group, type DeleteOutcome } from "@/state/store";
@@ -109,6 +110,7 @@ import {
 import { RenameTitle } from "./RenameTitle";
 import { RoleIcon } from "./RoleBadge";
 import { botRole, botRolePatch, BOT_ROLE_BADGE, BOT_ROLE_TITLE } from "@/lib/bot-role";
+import { openChiefTransfer, undoTouchesChief } from "@/lib/chief-transfer";
 import { BotPickerList } from "./BotPickerList";
 import {
   AUTO_RAIL_QUERY,
@@ -180,9 +182,11 @@ import { openFirstRun } from "@/lib/first-run";
 // Only a section past eight bots draws the fold row, so it loads on first use (first-paint budget).
 const RailFoldRowLazy = retryableLazy(() => import("./RailBotList").then((module) => ({ default: module.RailFoldRow })));
 const ShortcutsDialog = retryableLazy(() => import("./KeyboardShortcutsDialog").then((module) => ({ default: module.KeyboardShortcutsDialog })));
+const SectionContextDialog = retryableLazy(() => import("./SectionContextDialog").then((module) => ({ default: module.SectionContextDialog })));
 // Opened from a menu, never on the first paint: each loads on first use.
 const TeamExportDialog = retryableLazy(() => import("./TeamExportDialog").then((module) => ({ default: module.TeamExportDialog })));
 const NewFromTemplateDialog = retryableLazy(() => import("./NewFromTemplateDialog").then((module) => ({ default: module.NewFromTemplateDialog })));
+const NewTeamDialog = retryableLazy(() => import("./NewTeamDialog").then((module) => ({ default: module.NewTeamDialog })));
 // UX-L6A part 2: hire in one sentence has its own entry in the New Bot chooser; New Bot itself opens the chooser.
 const HireBotDialog = retryableLazy(() => import("./hire/HireBotDialog").then((module) => ({ default: module.HireBotDialog })));
 // The team library (explore, import, scout) opens on a tap: its chunk loads then.
@@ -191,8 +195,8 @@ import { WhatsNewHost } from "./WhatsNewHost";
 import { AnnouncementsHost } from "./Announcements";
 import { APP_VERSION, useWhatsNew } from "@/lib/whats-new";
 import { useTrayIntents } from "./useTrayIntents";
-import { FilesDialog } from "./FilesDialog";
-import type { FilesOpenDetail } from "./Files";
+const FilesDialog = retryableLazy(() => import("./FilesDialog").then((module) => ({ default: module.FilesDialog })));
+import type { FilesOpenDetail } from "@/lib/open-files";
 import { SidebarSectionHeader } from "./SidebarSectionHeader";
 import { SidebarSharedRows } from "./SidebarSharedRows";
 import { SHARING_COPY } from "@/lib/shared-teams";
@@ -202,7 +206,6 @@ import { formatSnoozedUntil, questionBadgeLabel, sidebarBotAttention, sidebarGro
 import { TeamSettingsHost } from "./TeamSettingsHost";
 import { openTeamSettings, renameSidebarLayout } from "@/lib/team-manage";
 import type { TemplateKind } from "./NewFromTemplateDialog";
-import { NewTeamDialog } from "./NewTeamDialog";
 import { taskCount } from "@/lib/task-window";
 import { LEADERSHIP_BLOCKED_HINT, leadershipPromotionBlocked } from "@/lib/new-team";
 import { hiddenPatchFrom } from "@/lib/record-numbers";
@@ -521,7 +524,8 @@ export function SidebarUpdateControl({ density }: { density: SidebarDensity }) {
 }
 
 /** The one-line reading of an activity line: a host stop, a send notice, a folder trust note, a failed turn's plain sentence, else the tool. */
-function activityLineText(tool: NonNullable<SidebarLine["tool"]>): string {
+function activityLineText(tool: NonNullable<SidebarLine["tool"]>): string | undefined {
+  if (tool.name === FOLDER_TRUST_PROCESS_NAME) return undefined;
   return recallNoticeText(tool.name.replace(/^error:\s*/, "")) ?? toolBudgetLabel(tool.name.replace(/^error:\s*/, "")) ?? hostStoppedLabel(tool.name) ?? sendNoticeLabel(tool.name) ?? folderTrustLabel(tool.name) ?? errorPreview(tool) ?? tool.name;
 }
 
@@ -545,7 +549,7 @@ function tailPreview(bot: Bot): string {
   if (cached !== undefined) return cached;
   let text = "";
   if (last.kind === "options" && last.cardTitle !== undefined) text = plainText(last.cardTitle);
-  else if (last.kind === "activity" && last.tool) text = activityLineText(last.tool);
+  else if (last.kind === "activity" && last.tool) text = activityLineText(last.tool) ?? "";
   else if (last.kind === "screen") text = "Screen frame";
   else if (last.kind === "connector" && last.connector) text = connectorRowText(last.connector);
   else text = plainText(last.text ?? "");
@@ -575,6 +579,7 @@ export function sidebarGroupPreview(group: Group, bots: Bot[]): string {
     : last.kind === "goal.run" && last.goalRun
       ? sidebarGoalRunPreview(last.goalRun)
       : plainText(last.text ?? "");
+  if (text === undefined) return "";
   if (last.role === "user") return `You: ${text}`;
   return last.from ? `${last.from.name}: ${text}` : text;
 }
@@ -601,21 +606,43 @@ export function SidebarRowMark({ mark }: { mark: SidebarMark }) {
       <span
         data-sidebar-mark="waiting"
         aria-hidden="true"
-        className="size-2 shrink-0 rounded-full bg-warning"
+        className="sb-status__dot size-2 shrink-0 rounded-full bg-warning"
       />
     );
   }
   if (mark.kind === "working") {
+    // UI-SIDEBAR-PILLS-1222 §4.1: a 12px ring, the accent arc on a 25% accent track.
     return (
-      <Loader2
+      <span
         data-sidebar-mark="working"
         aria-hidden="true"
-        size={12}
-        className="shrink-0 animate-spin text-accent"
+        className="sb-status__spin shrink-0 animate-spin text-accent"
       />
     );
   }
   return null;
+}
+
+/** Line 2's right end (UI-SIDEBAR-PILLS-1222 §4.1): SnoozedMarker and QuestionBadge, then ONE status slot at least
+ *  16px wide, so the waiting dot, the working ring and a count all sit in the same place on every row. */
+function SidebarRowMarks({ snoozed, snoozedActivity, now, questions, mark }: {
+  snoozed: number | undefined;
+  snoozedActivity: Parameters<typeof SnoozedMarker>[0]["untilActivity"];
+  now: number;
+  questions: number;
+  mark: SidebarMark;
+}) {
+  return (
+    <span className="flex shrink-0 items-center gap-1">
+      <span className="sb-row__marks flex items-center gap-1">
+        {snoozed !== undefined && <SnoozedMarker until={snoozed} now={now} untilActivity={snoozedActivity} iconOnly />}
+        <QuestionBadge count={questions} labelled={false} />
+      </span>
+      <span className="sb-status" data-sb-status={mark.kind}>
+        <SidebarRowMark mark={mark} />
+      </span>
+    </span>
+  );
 }
 
 /** Room avatar: 2–3 overlapping embers in the same slot a bot gets. */
@@ -640,9 +667,10 @@ function StackedEmbers({ members, density }: { members: Bot[]; density: SidebarD
     // Decoration: the row's own text names the channel and counts its bots,
     // so the members' avatar names must not run into it.
     <div aria-hidden="true" className={cn("flex shrink-0 items-center justify-center", slotSize)}>
-      <div className={cn("flex items-center", roomy ? "-space-x-3.5" : "-space-x-2")}>
+      {/* UI-SIDEBAR-PILLS-1222 §4.1: each face wears a 2px ring in the panel colour, so the overlap reads as a stack. */}
+      <div className={cn("sb-stack flex items-center", roomy ? "-space-x-3.5" : density === "compact" ? "sb-stack--std" : "-space-x-2")}>
         {shown.map((b) => (
-          <BotAvatar key={b.id} bot={b} state="happy" size={roomy ? 26 : 22} animated={false} />
+          <BotAvatar key={b.id} bot={b} state="happy" size={roomy ? 26 : density === "compact" ? 24 : 22} animated={false} />
         ))}
         {extra > 0 && (
           <span className="z-10 flex size-[22px] items-center justify-center rounded-full border border-hairline/40 bg-raised text-[10px] font-medium text-ink-secondary">
@@ -652,6 +680,79 @@ function StackedEmbers({ members, density }: { members: Bot[]; density: SidebarD
       </div>
     </div>
   );
+}
+
+/** UI-SIDEBAR-PILLS-1222 §4.1.1: the drag image says what you carry, by name. Built off-screen because
+ * setDragImage needs a node in the document; removed in the next frame, and on dragend and on drop (A4). */
+function showSidebarDragChip(event: React.DragEvent, name: string, detail?: string, face?: Element | null): HTMLElement {
+  const chip = document.createElement("div");
+  chip.className = "sb-drag-chip";
+  chip.style.position = "fixed";
+  chip.style.top = "-1000px";
+  chip.style.left = "0";
+  chip.setAttribute("aria-hidden", "true");
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "14");
+  svg.setAttribute("height", "14");
+  svg.setAttribute("fill", "currentColor");
+  for (const [cx, cy] of [[9, 5], [9, 12], [9, 19], [15, 5], [15, 12], [15, 19]]) {
+    const dot = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+    dot.setAttribute("cx", String(cx));
+    dot.setAttribute("cy", String(cy));
+    dot.setAttribute("r", "1.6");
+    svg.appendChild(dot);
+  }
+  if (face) {
+    // A bot drag carries the bot's own face (20px) where a section shows the grip.
+    const slot = document.createElement("span");
+    slot.className = "sb-drag-chip__face";
+    slot.appendChild(face.cloneNode(true));
+    chip.appendChild(slot);
+  } else {
+    chip.appendChild(svg);
+  }
+  chip.appendChild(document.createTextNode(name));
+  if (detail) {
+    const small = document.createElement("small");
+    small.textContent = detail;
+    chip.appendChild(small);
+  }
+  document.body.appendChild(chip);
+  event.dataTransfer.setDragImage?.(chip, 16, 18);
+  // Chromium snapshots the image during setDragImage, so the node goes in the next frame (§4.1.1); dragend and
+  // drop still remove it if that frame never comes.
+  requestAnimationFrame(() => chip.remove());
+  return chip;
+}
+
+/** Where the drop line is drawn for the section at `index`. The target is read as a gap (before section g);
+ * the line sits inside the section below that gap, so the pointer over the line is always over the section that
+ * takes the drop, and only the last section draws "after". §4.1.4: a gap next to the dragged section puts it back
+ * where it was, so it draws nothing. */
+function sectionDropLine(
+  ids: readonly string[],
+  index: number,
+  dragging: string | null,
+  target: { id: string; place: SectionDropPlace } | null,
+): SectionDropPlace | null {
+  if (!dragging || !target) return null;
+  const at = ids.indexOf(target.id);
+  const from = ids.indexOf(dragging);
+  if (at < 0 || from < 0) return null;
+  const gap = target.place === "before" ? at : at + 1;
+  if (gap === from || gap === from + 1) return null;
+  if (gap < ids.length) return gap === index ? "before" : null;
+  return index === ids.length - 1 ? "after" : null;
+}
+
+function sidebarSectionRowsLabel(id: string, rows: number): string {
+  const [one, many] =
+    id === PROJECTS_SECTION_ID ? ["project", "projects"]
+      : id === CHANNELS_SECTION_ID ? ["channel", "channels"]
+        : id === BOT_CHATS_SECTION_ID ? ["chat", "chats"]
+          : ["bot", "bots"];
+  return `${rows} ${rows === 1 ? one : many}`;
 }
 
 function GroupListItem({
@@ -682,8 +783,9 @@ function GroupListItem({
   const markLabel = [sidebarMarkLabel(mark), questionBadgeLabel(row.questions),
     row.snoozedUntil !== undefined ? formatSnoozedUntil(row.snoozedUntil, now, {}, row.snoozedUntilActivity) : ""].filter(Boolean).join(", ");
   return (
-    <div className="group relative">
+    <div className="sb-item group relative">
     <button
+      data-mark={mark.kind}
       onClick={() => { dispatch({ type: "select", id: group.id }); onNavigate(); }}
       // the room view is its own chunk: start it on the way to the click
       onPointerEnter={preloadGroupView}
@@ -703,36 +805,39 @@ function GroupListItem({
       }}
       className={cn(
         "relative flex w-full items-center rounded-lg text-left",
-        density === "icons" ? "justify-center px-1 py-1.5" : density === "compact" ? "gap-2 px-2 py-1.5" : "gap-3 px-3 py-2",
-        // Room on the right for the More-actions control, so a long name
-        // never runs underneath it.
-        density !== "icons" && "pr-12",
+        density === "icons" ? "justify-center px-1 py-1.5" : density === "compact" ? "min-h-[52px] gap-2.5 rounded-[10px] px-2.5 py-[7px]" : "gap-3 px-3 py-2",
+        // The actions take the right-hand column only on hover/focus (or always on touch); styles.css .sb-item
+        // pads the body by their width then, so a long name never runs under them (was a permanent pr-12).
+        density !== "icons" && "sb-row",
         sidebarGroupRowTone(selected),
       )}
-      title={density === "icons" ? group.name : undefined}
+      title={group.name}
       aria-label={
         density === "icons" ? [group.name, markLabel].filter(Boolean).join(" · ") : undefined
       }
     >
-      <StackedEmbers members={members} density={density} />
+      <span className="relative shrink-0">
+        <StackedEmbers members={members} density={density} />
+        {/* The project target / channel people icon sits on the avatar corner, off the name line. */}
+        {density !== "icons" && (
+          <span data-sb-kind={conversationNoun(group)} aria-hidden="true" className="sb-row__kind">
+            <RowIcon size={10} />
+          </span>
+        )}
+      </span>
       {/* Unread and working lost their dot, not their meaning: the row still
           says which it is, it just no longer competes for the eye. */}
       {density !== "icons" && markLabel && <span className="sr-only">{markLabel}</span>}
-      <div className={cn("min-w-0 flex-1", density === "icons" && "hidden")}>
+      <div className={cn("sb-row__body min-w-0 flex-1", density === "icons" && "hidden")}>
         <div className="flex items-baseline justify-between gap-2">
           <span className={cn("flex min-w-0 items-center gap-1.5", density === "compact" ? "text-[14px] leading-5" : "text-[15px]", sidebarMarkNameClass(mark))}>
-            <RowIcon size={13} className="shrink-0 text-ink-secondary" aria-hidden="true" />
             <span className="truncate">{group.name}</span>
           </span>
-          {selected && last && <time dateTime={new Date(last.at).toISOString()} className="shrink-0 text-xs text-ink-secondary" title={formatTaskMoment(last.at)}>{formatRelativeListTime(last.at, clockNow)}</time>}
+          {selected && last && <time dateTime={new Date(last.at).toISOString()} className={cn("sb-row__time shrink-0 text-ink-secondary tabular-nums", density === "compact" ? "text-[11.5px]" : "text-xs")} title={formatTaskMoment(last.at)}>{formatRelativeListTime(last.at, clockNow)}</time>}
         </div>
         <div className="flex items-center justify-between gap-2">
           <span className={cn("truncate text-ink-secondary", density === "compact" ? "text-[12.5px] leading-[18px]" : "text-[13px]")}>{sidebarGroupPreview(group, state.bots)}</span>
-          <span className="flex shrink-0 items-center gap-1">
-            {row.snoozedUntil !== undefined && <SnoozedMarker until={row.snoozedUntil} now={now} untilActivity={row.snoozedUntilActivity} iconOnly />}
-            <QuestionBadge count={row.questions} labelled={false} />
-            <SidebarRowMark mark={mark} />
-          </span>
+          <SidebarRowMarks snoozed={row.snoozedUntil} snoozedActivity={row.snoozedUntilActivity} now={now} questions={row.questions} mark={mark} />
         </div>
       </div>
       {density === "icons" && mark.kind === "waiting" && (
@@ -745,6 +850,7 @@ function GroupListItem({
         archive and delete simply did not exist. This is that menu, as a
         control you can see and tap — the same one bot rows already have. */}
     {density !== "icons" && (
+      <div className="sb-acts opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 max-md:opacity-100 [@media(hover:none)]:opacity-100">
       <button
         type="button"
         onClick={(event) => {
@@ -755,10 +861,11 @@ function GroupListItem({
         aria-label={`More actions for ${group.name}`}
         aria-haspopup="menu"
         title={`More actions for ${group.name}`}
-        className="absolute right-1 top-1/2 flex size-10 -translate-y-1/2 items-center justify-center rounded-lg bg-card/90 text-ink-secondary opacity-0 shadow-sm transition hover:bg-raised hover:text-ink focus:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 max-md:opacity-100 [@media(hover:none)]:opacity-100"
+        className="sb-act"
       >
         <MoreHorizontal size={16} />
       </button>
+      </div>
     )}
     </div>
   );
@@ -1319,6 +1426,17 @@ export function sidebarThreadOwed(threadId: string, bots: readonly Bot[], questi
   return (task ? task.activity : bot?.threadId === threadId ? bot.activity : undefined) === "waiting-on-you";
 }
 
+/** Why this bot cannot be archived right now, or undefined when it can. Both roles are blocked from archiving (a team with no
+ * lead is the state `create_bot` refuses to add to), but the reason has to name the role being blocked: a team leader was told
+ * to choose another Chief of Staff, which is neither what happened nor something it would fix. The row menu uses this. */
+export function archiveRefusal(bot: Bot, visibleBotCount: number): string | undefined {
+  const role = botRole(bot);
+  if (role === "chief") return "Choose another Chief of Staff first";
+  if (role === "leader") return `Choose another lead for ${bot.section?.trim() || "this team"} first`;
+  if (visibleBotCount <= 1) return "Keep at least one active bot";
+  return undefined;
+}
+
 export function BotContextMenu({
   menu,
   onClose,
@@ -1366,19 +1484,8 @@ export function BotContextMenu({
   const canCoordinate = engine?.capabilities?.agentsMcp === true;
   const visibleBotCount = state.bots.filter((candidate) => !candidate.hidden).length;
   const role = botRole(bot);
-  // Both roles are still blocked from archiving — a team with no lead is the
-  // state `create_bot` refuses to add to — but the reason has to name the role
-  // being blocked. A team leader was told to choose another Chief of Staff,
-  // which is neither what happened nor something it would fix.
-  const archiveBlocked = role === "chief" || role === "leader" || visibleBotCount <= 1;
-  const archiveHint =
-    role === "chief"
-      ? "Choose another Chief of Staff first"
-      : role === "leader"
-        ? `Choose another lead for ${bot.section?.trim() || "this team"} first`
-        : visibleBotCount <= 1
-          ? "Keep at least one active bot"
-          : undefined;
+  const archiveHint = archiveRefusal(bot, visibleBotCount);
+  const archiveBlocked = archiveHint !== undefined;
   const item = (
     icon: React.ReactNode,
     label: string,
@@ -1456,15 +1563,18 @@ export function BotContextMenu({
           role === "chief" || role === "leader"
             ? `Remove ${BOT_ROLE_TITLE[role]}`
             : "Make Team leader",
-          () =>
-            dispatch({
-              type: "updateBot",
-              botId: bot.id,
-              patch:
-                role === "chief" || role === "leader"
-                  ? botRolePatch("member")
-                  : botRolePatch("leader"),
-            }),
+          // CHIEF-TRANSFER D1: the workspace Chief is never demoted from here; the same sheet as "Choose new Chief" opens and no PATCH is sent
+          role === "chief"
+            ? () => openChiefTransfer({ from: bot.id, source: "sidebar" })
+            : () =>
+              dispatch({
+                type: "updateBot",
+                botId: bot.id,
+                patch:
+                  role === "leader"
+                    ? botRolePatch("member")
+                    : botRolePatch("leader"),
+              }),
           {
             disabled: leadershipPromotionBlocked(role, canCoordinate),
             hint: leadershipPromotionBlocked(role, canCoordinate) ? LEADERSHIP_BLOCKED_HINT : undefined,
@@ -1504,7 +1614,21 @@ export function BotContextMenu({
         divider("d3"),
         item(bot.sidebarHidden ? <Eye size={16} /> : <EyeOff size={16} />,
           bot.sidebarHidden ? "Restore to sidebar" : "Hide from sidebar", () => onToggleHidden(bot)),
-        item(
+        // CHIEF-TRANSFER D1: the workspace Chief gets a way forward instead of a disabled Archive: the same sheet the role control opens
+        role === "chief" ? (
+          <div key="chief-archive-hint" data-chief-archive-hint className="px-3.5 py-2 text-[13px]">
+            <div className="font-medium text-ink">Choose a new Chief first.</div>
+            <div className="mt-0.5 text-ink-secondary">{bot.name} runs the workspace. Hand the role over, then you can archive it.</div>
+            <button
+              type="button"
+              role="menuitem"
+              className="mt-1.5 rounded-lg border border-hairline/50 px-2.5 py-1.5 text-[13px] text-ink hover:bg-raised"
+              onClick={() => { openChiefTransfer({ from: bot.id, source: "archive" }); onClose(); }}
+            >
+              Choose new Chief
+            </button>
+          </div>
+        ) : item(
           <Archive size={16} className="text-ink-secondary" />,
           "Archive",
           () => onArchive(bot),
@@ -1536,6 +1660,7 @@ export const BotListItem = memo(function BotListItem({
   onNavigate,
   onBotDragStart,
   onBotDragEnd,
+  dragSource = false,
 }: {
   bot: Bot;
   selected: boolean;
@@ -1547,6 +1672,8 @@ export const BotListItem = memo(function BotListItem({
   onNavigate: () => void;
   /** Present only where a drag can file the bot under another team. */
   onBotDragStart?: (bot: Bot, event: React.DragEvent<HTMLDivElement>) => void;
+  /** This bot is the one being dragged: its row dims (UI-SIDEBAR-PILLS-1222 §4.1.5). */
+  dragSource?: boolean;
   onBotDragEnd?: () => void;
 }) {
   const { dispatch } = useStoreActions();
@@ -1581,10 +1708,12 @@ export const BotListItem = memo(function BotListItem({
     iconOnly
       ? "justify-center px-1 py-1.5"
       : density === "compact"
-        ? "gap-2 px-2 py-1.5"
+        // The right inset stays 8px at rest (the status slot's edge); the left keeps the 10px avatar inset.
+        ? "min-h-[52px] gap-2.5 rounded-[10px] pl-2.5 pr-2 py-[7px]"
         // Give wide Linux system-font names 4px more room; keep touch insets.
         : "gap-2 px-3 py-2 md:[@media(hover:hover)]:pl-2",
-    !iconOnly && "group-hover:pr-[5.25rem] group-focus-within:pr-[5.25rem] max-md:pr-[5.25rem] [@media(hover:none)]:pr-[5.25rem]",
+    // The ⋯ + Archive cluster's width is given back by styles.css (.sb-item--bot) on hover, focus and touch.
+    !iconOnly && "sb-row",
     // Role colour at rest (Chief orange, leader blue); the open row gets the
     // gold selected edge from sidebar-row-tone whatever its role.
     sidebarBotRowTone(botRole(bot), selected),
@@ -1594,7 +1723,7 @@ export const BotListItem = memo(function BotListItem({
   );
   const body = (
     <>
-      <span className="pointer-events-none relative z-10 shrink-0">
+      <span data-sb-face className="pointer-events-none relative z-10 shrink-0">
       <BotAvatar
         bot={bot}
         state={stateForBot(bot)}
@@ -1609,7 +1738,7 @@ export const BotListItem = memo(function BotListItem({
       />
       {workingItem && <span aria-hidden="true" data-working-pulse className="absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full bg-success ring-2 ring-panel animate-status-pulse" />}
       </span>
-      <div className={cn("pointer-events-none relative z-10 min-w-0 flex-1", iconOnly && "hidden")}>
+      <div className={cn("sb-row__body pointer-events-none relative z-10 min-w-0 flex-1", iconOnly && "hidden")}>
         <div className="flex items-baseline justify-between gap-2">
           {/* Unread is the weight of this name now — it no longer gets a dot,
               because the dot belongs to "waiting on you" alone. */}
@@ -1622,6 +1751,9 @@ export const BotListItem = memo(function BotListItem({
               onCommit={(name) => dispatch({ type: "updateBot", botId: bot.id, patch: { name } })}
               onEditingChange={setRenaming}
               className="pointer-events-auto min-h-6 min-w-6 truncate"
+              // The name is clipped on a narrow row, so the hover text is the
+              // whole name (the rename hint follows it on its own line).
+              title={`${bot.name}\nDouble-click to rename`}
               inputClassName="pointer-events-auto w-full rounded bg-inset px-1 py-0.5 text-[15px] font-semibold"
             />
           </span>
@@ -1632,7 +1764,7 @@ export const BotListItem = memo(function BotListItem({
               which is wide enough to miss `max-md:`, renders the archive
               button on top of the time. */}
           {selected && last && !renaming && (
-            <time dateTime={new Date(last.at).toISOString()} title={formatTaskMoment(last.at)} className="shrink-0 text-xs text-ink-secondary transition-opacity group-hover:opacity-0 group-focus-within:opacity-0 [@media(hover:none)]:opacity-0">
+            <time dateTime={new Date(last.at).toISOString()} title={formatTaskMoment(last.at)} className={cn("sb-row__time shrink-0 tabular-nums text-ink-secondary transition-opacity group-hover:opacity-0 group-focus-within:opacity-0 [@media(hover:none)]:opacity-0", density === "compact" ? "text-[11.5px]" : "text-xs")}>
               {formatRelativeListTime(last.at, clockNow)}
             </time>
           )}
@@ -1656,11 +1788,7 @@ export const BotListItem = memo(function BotListItem({
             {botRole(bot) !== "member" && rowPreview && <span className="shrink-0 text-ink-secondary/60">·</span>}
             <span dir="auto" className="truncate">{rowPreview}</span>
           </span>
-          <span className="flex shrink-0 items-center gap-1">
-            {row.snoozedUntil !== undefined && <SnoozedMarker until={row.snoozedUntil} now={now} untilActivity={row.snoozedUntilActivity} iconOnly />}
-            <QuestionBadge count={row.questions} labelled={false} />
-            <SidebarRowMark mark={mark} />
-          </span>
+          <SidebarRowMarks snoozed={row.snoozedUntil} snoozedActivity={row.snoozedUntilActivity} now={now} questions={row.questions} mark={mark} />
         </div>
       </div>
     </>
@@ -1692,9 +1820,10 @@ export const BotListItem = memo(function BotListItem({
   // still open the bot while the name is being edited.
   const showInlineArchive = inlineArchiveAvailable({ role: botRole(bot), archiveDisabled, renaming, iconOnly });
   return (
-    <div className="group relative" title={workingTip ?? (iconOnly ? bot.name : undefined)}>
+    <div className="sb-item sb-item--bot group relative" title={workingTip ? `${bot.name}\n${workingTip}` : bot.name}>
       <div
         data-sidebar-bot-row={bot.id}
+        data-drag-source={dragSource ? "true" : undefined}
         draggable={Boolean(onBotDragStart) && !renaming}
         onDragStart={onBotDragStart && !renaming ? (event) => onBotDragStart(bot, event) : undefined}
         onDragEnd={onBotDragEnd}
@@ -1747,7 +1876,8 @@ export const BotListItem = memo(function BotListItem({
           A touch device fires no `contextmenu` event, so on a phone the menu —
           pin, Chief of Staff, move, add a skill, duplicate, delete — did not
           exist at all. This is that menu, as a control you can see. */}
-      {!iconOnly && <button
+      {!iconOnly && <div className="sb-acts opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 max-md:opacity-100 [@media(hover:none)]:opacity-100">
+      <button
         type="button"
         onClick={(event) => {
           event.stopPropagation();
@@ -1756,10 +1886,10 @@ export const BotListItem = memo(function BotListItem({
         aria-label={`More actions for ${bot.name}`}
         aria-haspopup="menu"
         title={`More actions for ${bot.name}`}
-        className="absolute right-11 top-1/2 flex size-10 -translate-y-1/2 items-center justify-center rounded-lg bg-card/90 text-ink-secondary opacity-0 shadow-sm transition hover:bg-raised hover:text-ink focus:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 max-md:opacity-100 [@media(hover:none)]:opacity-100"
+        className="sb-act"
       >
         <MoreHorizontal size={16} />
-      </button>}
+      </button>
       {/* Disabled buttons still own their pixels in Chromium, even at zero
           opacity. An unavailable Archive (Chief of Staff, team lead, last
           active bot, or a row being renamed) is omitted so the whole row
@@ -1769,10 +1899,11 @@ export const BotListItem = memo(function BotListItem({
         onClick={() => onArchive(bot)}
         aria-label={`Archive ${bot.name}`}
         title={`Archive ${bot.name}`}
-        className="absolute right-1 top-1/2 flex size-10 -translate-y-1/2 items-center justify-center rounded-lg bg-card/90 text-ink-secondary opacity-0 shadow-sm transition hover:bg-raised hover:text-ink focus:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 max-md:opacity-100 [@media(hover:none)]:opacity-100"
+        className="sb-act"
       >
         <Archive size={14} />
       </button>}
+      </div>}
     </div>
   );
 });
@@ -1784,7 +1915,7 @@ export const BotListItem = memo(function BotListItem({
 export function archivedBotDeleteDetail(bot: Bot, groups: Group[]): string {
   const conversations = Math.max(1, taskCount(bot));
   const channels = groups.filter((group) => !group.dm && group.memberIds.includes(bot.id));
-  const going = `Permanently deletes ${bot.name}: ${conversations} ${conversations === 1 ? "conversation" : "conversations"} with it, plus its files, memory and any skills it was given. There is no undo and nothing to restore from.`;
+  const going = `Permanently deletes ${bot.name}: ${conversations} ${conversations === 1 ? "conversation" : "conversations"} with it, plus its files, memory, routines and any skills it was given. There is no undo and nothing to restore from.`;
   if (!channels.length) return `${going} It was in no channels, so nothing else changes.`;
   const names = channels.map((group) => group.name).join(", ");
   return `${going} Kept: ${channels.length === 1 ? "the channel" : `the ${channels.length} channels`} it was in (${names}), with every message it said there.`;
@@ -1807,7 +1938,7 @@ export function archivedBotsDeleteDetail(bots: Bot[], groups: Group[]): string {
   const kept = channels.size
     ? ` Kept: ${channels.size === 1 ? "the 1 channel" : `all ${channels.size} channels`} they were in, with every message said there.`
     : " None of them was in a channel, so nothing else changes.";
-  return `Permanently deletes these ${bots.length} archived bots and their ${conversations} conversations, plus their files, memory and skills. There is no undo and nothing to restore from.${kept} A bot that is busy, or was restored on another device meanwhile, is left alone and named afterwards.`;
+  return `Permanently deletes these ${bots.length} archived bots and their ${conversations} conversations, plus their files, memory, routines and skills. There is no undo and nothing to restore from.${kept} A bot that is busy, or was restored on another device meanwhile, is left alone and named afterwards.`;
 }
 
 /** Bulk delete never reads or sends an address. The Bot record carries no email field, so the line is always shown. */
@@ -2390,11 +2521,20 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
   }, [state.sidebarSectionOrder, desktop, dispatch]);
   const [draggingSectionId, setDraggingSectionId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<{ id: string; place: SectionDropPlace } | null>(null);
+  // §4.1: the drag image node, and the section that just moved (one 700ms glow, A6).
+  const dragChipRef = useRef<HTMLElement | null>(null);
+  const [landedSectionId, setLandedSectionId] = useState<string | null>(null);
+  const landedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => {
+    clearTimeout(landedTimer.current);
+    dragChipRef.current?.remove();
+  }, []);
   const [reorderAnnouncement, setReorderAnnouncement] = useState("");
   // A bot row being dragged onto a team. Kept apart from the section drag so
   // the two gestures never read each other's drop targets.
   const botDragRef = useRef<Bot | null>(null);
   const [botDropSectionId, setBotDropSectionId] = useState<string | null>(null);
+  const [draggingBotId, setDraggingBotId] = useState<string | null>(null);
   const botMoveInFlight = useRef(false);
   const [instructionsEditor, setInstructionsEditor] = useState<{ section: string; label: string } | null>(null);
   const sectionDragRef = useRef<{
@@ -2469,6 +2609,11 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
 
   const undoTeamLoad = async (result: TeamImportResult) => {
     setTeamFeedback(null);
+    // CHIEF-TRANSFER D1: check before deleting any routine or group, so the undo never half-runs and then meets the 409
+    if (undoTouchesChief(state.bots, result.importedBotIds)) {
+      setTeamFeedback({ error: true, text: "Choose a new Chief first. The imported Chief of Staff runs the workspace, so this undo changes nothing." });
+      return;
+    }
     try {
       await Promise.all([
         ...result.importedRoutineIds.map((routineId) =>
@@ -2539,6 +2684,14 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
       setTeamFeedback({ error: true, text: cause instanceof Error ? cause.message : String(cause) });
     }
   };
+
+  // `/delete` typed in a bot's message box (src/lib/bot-command-request.ts) lands on the typed-name confirm the row menu uses.
+  const botCommand = useRef<(request: BotCommandRequest) => void>(() => {});
+  botCommand.current = ({ botId }) => {
+    const bot = state.bots.find((candidate) => candidate.id === botId);
+    if (bot) setPendingDelete({ kind: "bot", id: bot.id, name: bot.name });
+  };
+  useEffect(() => onBotCommand((request) => botCommand.current(request)), []);
 
   const toggleSidebarHidden = async (bot: Bot) => {
     if (hiddenChange.current) return;
@@ -2733,9 +2886,22 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
     if (sameSectionOrder(next, sectionIds)) return;
     commitSectionOrder(next);
     announceSectionPosition(id, next);
+    markSectionLanded(id);
+  };
+
+  const markSectionLanded = (id: string) => {
+    clearTimeout(landedTimer.current);
+    setLandedSectionId(id);
+    landedTimer.current = setTimeout(() => setLandedSectionId(null), 700);
+  };
+
+  const clearDragChip = () => {
+    dragChipRef.current?.remove();
+    dragChipRef.current = null;
   };
 
   const resetSectionDrag = () => {
+    clearDragChip();
     sectionDragRef.current = { from: null, over: null };
     setDraggingSectionId(null);
     setDropTarget(null);
@@ -2760,9 +2926,14 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
     event.dataTransfer.effectAllowed = "move";
     event.dataTransfer.setData(SIDEBAR_BOT_DRAG_TYPE, bot.id);
     botDragRef.current = bot;
+    clearDragChip();
+    dragChipRef.current = showSidebarDragChip(event, bot.name, undefined, event.currentTarget.querySelector("[data-sb-face]"));
+    setDraggingBotId(bot.id);
   };
 
   const resetBotDrag = () => {
+    clearDragChip();
+    setDraggingBotId(null);
     botDragRef.current = null;
     setBotDropSectionId(null);
   };
@@ -2833,6 +3004,7 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
       if (!sameSectionOrder(next, sectionIds)) {
         commitSectionOrder(next);
         announceSectionPosition(from, next);
+        markSectionLanded(from);
       }
     }
     resetSectionDrag();
@@ -2874,7 +3046,7 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
     ...(narrow ? [{ key: "help", label: t("ux.l4a.panel.label"), icon: <CircleHelp size={17} />, onSelect: () => { onNavigate(); openHelpAfterDrawer(); } }] : []),
     { key: "keyboard-shortcuts", label: t("settings.about.shortcutsTitle"), icon: <Keyboard size={17} />, onSelect: () => setShortcutsOpen(true) },
     ...(skillRecorderAvailable(state.config, desktop, isCloudOrigin(), capabilities.host.platform)
-      ? [{ key: "skill-recorder", label: t("nav.teachSkill"), icon: <Sparkles size={17} />, onSelect: () => { dispatch({ type: "showSkillRecorder" }); onNavigate(); } }]
+      ? [{ key: "skill-recorder", label: t("nav.teachSkill"), icon: <Sparkles size={17} />, onSelect: () => { dispatch({ type: "showSkillRecorder", via: "entry" }); onNavigate(); } }]
       : []),
     ...(desktop === true ? [{ key: "get-set-up", label: t("nav.getSetUp"), icon: <Compass size={17} />, onSelect: () => { onNavigate(); openFirstRun(); } }] : []),
     { key: "settings", label: t("settings.title"), icon: <Settings size={17} />, hint: modShortcut(","), onSelect: () => openSettings() },
@@ -3155,7 +3327,9 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
       </button>}
       {/* A hairline, not padding alone, between the fixed zones and the list. */}
       <div className="flex-1 overflow-y-auto border-t border-hairline/30 px-2 pt-2">
-        <div className="flex flex-col gap-0.5">
+        {/* No gap between sections: the space is each section's own padding (.sb-section), so every pixel between
+            two sections is a drop zone (UI-SIDEBAR-PILLS-1222 §4.1.3). */}
+        <div className="flex flex-col">
           {matchingBots.length === 0 && visibleGroups.length === 0 && q && q.length < MIN_QUERY && (
             <div className="px-3 py-6 text-center text-[13px] text-ink-secondary">Nothing matches “{query}”</div>
           )}
@@ -3208,10 +3382,16 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
                   sectionGroupItems.map((group) => sidebarGroupAttention(group, threadAttention, Date.now()).group),
                 )
               : undefined;
+            const rowCount = sectionChiefItems.length + sectionGroupItems.length + sectionBotItems.length;
+            const dropLine = sectionDropLine(sectionIds, index, draggingSectionId, dropTarget);
             return (
               <div
                 key={id}
                 data-sidebar-section-id={id}
+                data-collapsed={String(collapsed)}
+                data-drag-source={draggingSectionId === id ? "true" : undefined}
+                data-bot-drop={botDropSectionId === id ? "true" : undefined}
+                data-landed={landedSectionId === id ? "true" : undefined}
                 onDragOver={(event) => {
                   if (!updateBotDropTarget(event, id)) updateSectionDropTarget(event, id);
                 }}
@@ -3225,19 +3405,17 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
                   else dropSection(event);
                 }}
                 data-bot-drop-target={botDropSectionId === id ? "true" : undefined}
-                className={cn(
-                  "flex flex-col gap-0.5 rounded-xl",
-                  density !== "icons" && index > 0 && "pt-3",
-                  botDropSectionId === id && "bg-accent/10 outline outline-1 outline-accent/60",
-                )}
+                // UI-SIDEBAR-PILLS-1222 §4.1: the source, the bot target and the landed glow are drawn by
+                // .sb-section[data-*] in styles.css; the drop line is absolute, so nothing shifts under the pointer.
+                className={cn("relative flex flex-col gap-0.5 rounded-xl", density !== "icons" && "sb-section")}
               >
-                {dropTarget?.id === id && dropTarget.place === "before" && draggingSectionId !== id && (
-                  <div className="mx-2 h-0.5 rounded-full bg-accent" />
-                )}
+                {dropLine && <div aria-hidden="true" className="sb-drop" data-place={dropLine} />}
                 {density !== "icons" && (
                   <SidebarSectionHeader
                     name={sectionLabel(id)}
                     collapsed={collapsed}
+                    count={rowCount}
+                    moveHere={botDropSectionId === id}
                     attention={attention}
                     onToggle={layoutInteractive ? () => toggleSection(id) : undefined}
                     reorderable={layoutInteractive && sectionIds.length > 1}
@@ -3248,6 +3426,8 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
                       event.dataTransfer.setData("text/plain", id);
                       sectionDragRef.current = { from: id, over: null };
                       setDraggingSectionId(id);
+                      dragChipRef.current?.remove();
+                      dragChipRef.current = showSidebarDragChip(event, sectionLabel(id), sidebarSectionRowsLabel(id, rowCount));
                     }}
                     onDragEnd={resetSectionDrag}
                     onMove={(direction) => moveSidebarSection(id, direction)}
@@ -3272,6 +3452,7 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
                         archiveDisabled
                         onBotDragStart={layoutInteractive ? dragStartRow : undefined}
                         onBotDragEnd={dragEndRow}
+                        dragSource={draggingBotId === bot.id}
                       />
                     ))}
                     {sectionGroupItems.map((group) => (
@@ -3296,6 +3477,7 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
                         archiveDisabled={activeBotCount <= 1}
                         onBotDragStart={layoutInteractive ? dragStartRow : undefined}
                         onBotDragEnd={dragEndRow}
+                        dragSource={draggingBotId === bot.id}
                       />
                     ))}
                     {showFoldRow && (
@@ -3313,9 +3495,6 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
                     )}
                     {sectionName && density !== "icons" && <SidebarSharedRows section={sectionName} onNavigate={onNavigate} />}
                   </>
-                )}
-                {dropTarget?.id === id && dropTarget.place === "after" && draggingSectionId !== id && (
-                  <div className="mx-2 h-0.5 rounded-full bg-accent" />
                 )}
               </div>
             );
@@ -3413,13 +3592,13 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
       {/* Portalled: Settings > About & updates opens these while a phone's
           drawer is shut, and a shut drawer is inert, dialogs and all. */}
       {shortcutsOpen && createPortal(<LazyOverlay name="keyboard-shortcuts-load" kind="dialog" covers="while-loading" opener={youTriggerRef.current} onRetry={ShortcutsDialog.retry} onDismiss={() => setShortcutsOpen(false)}>{loadedLayer => (<ShortcutsDialog.Component layerLifecycle={loadedLayer} open onClose={loadedLayer.dismiss} returnFocusRef={youTriggerRef} />)}</LazyOverlay>, document.body)}
-      {filesOpen && <FilesDialog key={`${filesOpen.botId ?? ""}:${filesOpen.threadId ?? ""}:${filesOpen.artifactId ?? ""}`} {...filesOpen} onClose={() => setFilesOpen(null)} />}
+      {filesOpen && createPortal(<LazyOverlay name="files-load" kind="dialog" covers="while-loading" key={`${filesOpen.botId ?? ""}:${filesOpen.threadId ?? ""}:${filesOpen.artifactId ?? ""}`} onRetry={FilesDialog.retry} onDismiss={() => setFilesOpen(null)}>
+        {layer => <FilesDialog.Component {...filesOpen} layerLifecycle={layer} onClose={layer.dismiss} />}
+      </LazyOverlay>, document.body)}
       {instructionsEditor && (
-        <SectionContextDialog
-          section={instructionsEditor.section}
-          label={instructionsEditor.label}
-          onClose={() => setInstructionsEditor(null)}
-        />
+        <LazyOverlay name="section-context-load" kind="dialog" covers="while-loading" onRetry={SectionContextDialog.retry} onDismiss={() => setInstructionsEditor(null)}>
+          {layer => <SectionContextDialog.Component {...instructionsEditor} layerLifecycle={layer} onClose={layer.dismiss} />}
+        </LazyOverlay>
       )}
       {sectionPicker && (
         <SectionPicker
@@ -3483,13 +3662,13 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
       )}
       <TeamSettingsHost onRenamed={renameTeamLayout} />
       {newTeamOpen && (
-        <NewTeamDialog
-          onClose={() => setNewTeamOpen(false)}
+        <LazyOverlay opener={importReturnRef.current} name="new-team-load" kind="dialog" covers="while-loading" onRetry={NewTeamDialog.retry} onDismiss={() => setNewTeamOpen(false)}>{loadedLayer => (<NewTeamDialog.Component layerLifecycle={loadedLayer}
+          onClose={loadedLayer.dismiss}
           onDone={(feedback) => {
             setTeamFeedback(feedback);
             setReorderAnnouncement(feedback.text);
           }}
-        />
+        />)}</LazyOverlay>
       )}
       {archivedBotsOpen && (
         <ArchivedBotsPanel

@@ -73,11 +73,13 @@ export function PullbackObserver() {
       call: async id => { const call = await import('../lib/call'); if (id) call.startCall(id); return call.currentCall(); },
       beginSend: async () => {
         const drafts = await import('../lib/drafts');
-        const id = 'bot:pullback-bot:pullback-thread';
+        const account = state.config?.profile?.subject ?? '';
+        const id = drafts.draftKey('bot:pullback-bot:pullback-thread', account);
         drafts.setComposerDraftText(id, 'Fixture turn'); await drafts.persistDraft(id);
-        const result = await drafts.beginDraftSend(id, { text: 'Fixture turn', att: [], mode: 'chat' }, (sendId, content) => ({ sendId, kind: 'bot', botId: 'pullback-bot', threadId: 'pullback-thread', text: content.text, at: Date.now(), attempts: 0 }));
+        const at = Date.now();
+        const result = await drafts.beginDraftSend(id, { text: 'Fixture turn', att: [], mode: 'chat' }, (sendId, content) => ({ sendId, kind: 'bot', botId: 'pullback-bot', threadId: 'pullback-thread', text: content.text, at, attempts: 0 }));
         if (!result.ok) throw Error(`Fixture send refused: ${result.reason}`);
-        dispatch({ type: 'send', botId: 'pullback-bot', threadId: 'pullback-thread', text: result.content.text, sendId: result.sendId, outboxDraft: { draftId: id, attemptId: result.attemptId, text: result.content.text, requestText: result.content.text, attachments: [] } });
+        dispatch({ type: 'send', botId: 'pullback-bot', threadId: 'pullback-thread', text: result.content.text, sendId: result.sendId, draftOwner: { account, at }, outboxDraft: { draftId: id, attemptId: result.attemptId, text: result.content.text, requestText: result.content.text, attachments: [] } });
         sessionStorage.setItem('pullback-send', result.sendId);
         return result.sendId;
       },

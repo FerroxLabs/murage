@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database, memoryHoldCode, transaction } from "../database.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
+import { stopWalMaintenance } from "../wal-maintenance.ts";
 import { beginWrite, endWrite, undoWrite } from "../write-tx.ts";
 import {
   adoptWorker, armDeadline, commitNotice, deadlineOf, declarePresentationWriter, disarmDeadline, errorClass, expectAck, LostWakeError, memoVersion, onWake,
@@ -26,6 +27,10 @@ const turns = async (count = 6) => { for (let i = 0; i < count; i++) await turn(
 const fresh = () => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); };
 let windowRow = 0;
 const WINDOW = () => `INSERT INTO memory_deny_pending(thread_id,since_lsn,revoke_id) VALUES('thread-${++windowRow}',1,${windowRow})`;
+// a window an earlier process left that the next open keeps: under a 'seeding' bulk (database.ts settleOlderBuildRevokes, run on every
+// writable open before the probes, ends every other job and window, as SIMPLE settles an older build's revokes: REWRITE-THIN, RULING-22476)
+const SEEDING_BULK = (id: number) => `INSERT INTO memory_revoke_jobs(revoke_id,kind,root,root_lsn,started_lsn,phase,cursor,state) VALUES(${id},'bulk','{"kind":"bulk","cause":"upgrade-receipts"}',1,1,'flow','','seeding')`;
+const SEEDING_WINDOW = (id: number) => `INSERT INTO memory_deny_pending(thread_id,since_lsn,revoke_id) VALUES('thread-seeding-${id}',1,${id})`;
 const REVOKE = (id: number, state = "active") => `INSERT INTO memory_revoke_jobs(revoke_id,kind,root,root_lsn,started_lsn,phase,cursor,state) VALUES(${id},'line','{}',1,1,'mark','','${state}')`;
 /** A subscriber that records its runs. */
 function listen(topic: string, options: Parameters<typeof onWake>[2] = {}) { const runs: string[] = []; onWake(topic, () => { runs.push(topic); }, options); return runs; }
@@ -240,7 +245,7 @@ describe("W-COMMIT: a memory write that commits wakes its subscriber, whatever e
 describe("the installer runs on every open (design 3.1, M0)", () => {
   it("a reopened handle has the triggers again, and the open-time probes raise what an earlier process left", async () => {
     let db = database();
-    db.prepare(WINDOW()).run(); db.prepare(REVOKE(7)).run();
+    db.prepare(SEEDING_BULK(7)).run(); db.prepare(SEEDING_WINDOW(7)).run();
     closeDatabase();
     expect(wakeInstalled(db)).toBe(false);
     const window = listen("window"), revoke = listen("revoke"), jobs = listen("jobs");
@@ -266,6 +271,9 @@ describe("the installer runs on every open (design 3.1, M0)", () => {
   it("adds, drops and edits no persisted object: sqlite_schema of the file is text-equal before and after the bus has worked", async () => {
     let db = database();
     closeDatabase();
+    // the file is read only once every connection has left it: closeDatabase() leaves the checkpointer's to end on its worker thread
+    // (database.ts closeDatabase -> void stopWalMaintenance()), and that last close checkpoints under the file's exclusive lock
+    await stopWalMaintenance();
     const file = join(DATA_DIR, "messages.db");
     const schema = () => { const raw = new DatabaseSync(file, { readOnly: true }); try { return JSON.stringify(raw.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name").all()); } finally { raw.close(); } };
     const before = schema();
@@ -276,6 +284,7 @@ describe("the installer runs on every open (design 3.1, M0)", () => {
     await turns();
     expect(Number(db.prepare("SELECT count(*) AS n FROM temp.sqlite_schema WHERE name LIKE 'mem\\_%' ESCAPE '\\'").get()!.n)).toBeGreaterThan(15);
     closeDatabase();
+    await stopWalMaintenance();
     expect(schema()).toBe(before);
   });
 });
@@ -335,7 +344,10 @@ describe("the revoke open probe finds unfinished work through the state index an
     it(`one '${state}' job at id ${MIDDLE} among ${JOBS - 1} finished ones is found at open (each gap of the index around the finished states)`, async () => {
       seed(id => (id === MIDDLE ? state : finished(id)));
       const open = await reopen();
-      expect(open.raised).toBe(true);
+      // an 'active' job is an older build's: the writable open settles it 'done' before its probes (database.ts settleOlderBuildRevokes),
+      // so nothing is left to raise; the other states stay and are found
+      if (state === "active") expect([open.raised, open.db.prepare("SELECT state FROM memory_revoke_jobs WHERE revoke_id=?").get(MIDDLE)?.state]).toEqual([false, "done"]);
+      else expect(open.raised).toBe(true);
       for (const step of revokeReads(open.plans)) expect(step).toMatch(/^SEARCH memory_revoke_jobs USING COVERING INDEX /);
     });
   }
@@ -397,7 +409,7 @@ describe("the installer: start-up cost, each lane's open hook, and the fail-clos
     expect(memoryGate(db, "capture")).toBe("ok"); // what a turn says is still recorded: the next open's probes find the rows
     expect(memoVersion("fence_witness")).not.toBe(memoVersion("fence_witness")); // no memo can match
     expect(error.mock.calls.filter(call => String(call[0]).includes("[memory-wake] install failed")).length).toBe(1);
-    db.prepare(WINDOW()).run(); // writes still work; no drain is attempted on a bus that is not there
+    db.prepare(SEEDING_BULK(8)).run(); db.prepare(SEEDING_WINDOW(8)).run(); // writes still work; no drain is attempted on a bus that is not there
     await turns();
     expect(wakeStats().drains).toBe(0);
     setWakeInstallFaultForTest(null);

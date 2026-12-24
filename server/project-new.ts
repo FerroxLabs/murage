@@ -3,10 +3,14 @@ import { inertBot } from "./store.ts";
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Ferrox Labs
 import { beginWrite, endWrite, undoWrite } from "./write-tx.ts";
-import { scopedTx } from "./tx-scope.ts";
-import type { DatabaseSync } from 'node:sqlite';
+import { afterCommit, onRollback, scopedTx } from "./tx-scope.ts";
+import type { DatabaseSync } from "node:sqlite";
 import { randomBytes } from 'node:crypto';
+import { lstatSync, mkdirSync, realpathSync, rmdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { z } from 'zod';
+import type { ChannelProjectSource } from "../shared/project.ts";
 import type { GroupRecord } from './store.ts';
 import { channelToProjectRows } from './project-settings.ts';
 import { createProjectGoal } from './project-goals.ts';
@@ -193,7 +197,36 @@ export function startCreatedProjectGoal(db: DatabaseSync, groupId: string, start
   try { after(); } catch { /* the next project read shows the started goal */ }
   return {started:true};
 }
-export function createProjectRows(db:DatabaseSync,input:unknown,members:ProjectMember[],now:number) {
+/** Reserve a fresh directory, even when an owner already has files under that name. */
+function reserveProjectFolder(db: DatabaseSync, name: string): string {
+  const parent = join(homedir(), "Murage Projects");
+  mkdirSync(parent, { recursive: true, mode: 0o700 });
+  if (!lstatSync(parent).isDirectory()) throw new Error("Cannot create the project folder.");
+  const normalized = name.replace(/[\u0000-\u001f\u007f/\\:*?"<>|]/g, "-").replace(/\s+/g, " ").trim().replace(/^\.+/, "").slice(0, 72).replace(/[. ]+$/, "");
+  const stem = /^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³])(?:\.|$)/iu.test(normalized) ? `Project ${normalized}` : normalized || "Untitled";
+  // A project still owns its saved path when the folder is temporarily missing.
+  const key = (path: string) => path.normalize("NFC").toLowerCase();
+  const root = realpathSync.native(parent);
+  const occupied = new Set(db.prepare("SELECT root.value ->> 'path' AS path FROM project_settings, json_each(work_roots) AS root WHERE root.type = 'object'")
+    .all().flatMap(({ path }) => typeof path === "string" ? [key(path)] : []));
+  for (let n = 1; ; n++) {
+    const folder = join(root, n === 1 ? stem : `${stem} (${n})`);
+    if (occupied.has(key(folder))) continue;
+    try { mkdirSync(folder, { mode: 0o700 }); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") continue;
+      throw error;
+    }
+    const made = lstatSync(folder, { bigint: true });
+    onRollback(() => {
+      const current = lstatSync(folder, { bigint: true });
+      if (current.dev === made.dev && current.ino === made.ino) rmdirSync(folder);
+    });
+    return folder;
+  }
+}
+
+export function createProjectRows(db:DatabaseSync,input:unknown,members:ProjectMember[],now:number,workRootsCommitted?:(groupId:string,paths:readonly string[])=>void,templateSources?:ChannelProjectSource[]) {
   const body = projectCreateInput.parse(input);
   const groupId = body.clientId;
   const existing = projectSettingsFor(db,groupId);
@@ -205,13 +238,18 @@ export function createProjectRows(db:DatabaseSync,input:unknown,members:ProjectM
   const lead = body.mode === 'bots' ? null : body.leadBotId ?? null;
   if (lead && !body.members.includes(lead)) throw new Error('The lead must be a member.');
   if (body.mode === 'chat' && !lead) throw new Error('Choose a lead for the chat room.');
-  const roots = body.folder ? canonicalProjectRoots([{path:body.folder}],{dataDir:DATA_DIR}).map(root=>({...root,label:'Work folder',addedAt:now})) : [];
+  const name = body.name ?? body.purpose.slice(0,120);
   return scopedTx(() => {
+  // The dialog requests the default with an empty value. Older callers may omit the field.
+  const folder = body.folder === "" ? reserveProjectFolder(db, name) : body.folder;
+  const roots = folder ? canonicalProjectRoots([{path:folder}],{dataDir:DATA_DIR}).map(root=>({...root,label:'Work folder',addedAt:now})) : [];
   beginWrite(db, "project_create");
   try {
     channelToProjectRows(db,{groupId,bulletin:body.brief?.rules ?? body.purpose,leadBotId:lead,now});
     db.prepare('UPDATE project_briefs SET summary=?,done_means=? WHERE group_id=? AND version=1').run(body.brief?.summary ?? body.purpose.slice(0,200),body.brief?.doneMeans ?? '',groupId);
     db.prepare('UPDATE project_settings SET mode=?,parts=?,work_roots=? WHERE group_id=?').run(body.mode==='ongoing'?'ongoing':'conversation',JSON.stringify({board:body.mode!=='chat',review:true,digest:false}),JSON.stringify(roots),groupId);
+    // H52 part 2: the work folder is wipe-protected once the create commits, as the work-roots route does (project-routes.ts:193).
+    if (roots.length) afterCommit(()=>workRootsCommitted?.(groupId,roots.map(root=>root.path)));
     let budgetId: string | undefined;
     if (body.mode === 'goal' && body.goal) {
       const made = createProjectGoal(db,{groupId,...body.goal,deadlineAt:body.deadlineAt,now});
@@ -220,7 +258,7 @@ export function createProjectRows(db:DatabaseSync,input:unknown,members:ProjectM
     }
     if (body.mode==='ongoing' || body.budget && !budgetId) budgetId = createDefaultPeriodBudget(db,{groupId,period:'week',tz:body.tz ?? 'UTC',now}).id;
     if (budgetId && body.budget) db.prepare('UPDATE project_budgets SET max_work_minutes=?,max_tokens=? WHERE id=?').run(body.budget.minutes,body.budget.tokens,budgetId);
-    insertProjectActivity(db,{groupId,kind:'settings',actor:'owner',at:now,detail:{creation:'pending',name:body.name ?? body.purpose.slice(0,120),members:body.members,threadId:`project-${groupId}`}});
+    insertProjectActivity(db,{groupId,kind:'settings',actor:'owner',at:now,detail:{creation:'pending',name,members:body.members,threadId:`project-${groupId}`,...(templateSources?.length ? {templateSources} : {})}});
     endWrite(db, "project_create");
     return {groupId};
   } catch(error) {undoWrite(db, "project_create");throw error;}
@@ -230,9 +268,9 @@ export function projectCreationRecord(db:DatabaseSync,groupId:string): GroupReco
   const row = db.prepare("SELECT detail,at FROM project_activity WHERE group_id=? AND kind='settings' AND json_extract(detail,'$.creation')='pending' ORDER BY rowid LIMIT 1").get(groupId);
   const settings = projectSettingsFor(db,groupId);
   if (!row || !settings) return null;
-  const detail = registerBusyloopPayloadSite("read", JSON.parse(String(row.detail))) as {name:string;members:string[];threadId:string};
+  const detail = registerBusyloopPayloadSite("read", JSON.parse(String(row.detail))) as {name:string;members:string[];threadId:string;templateSources?:ChannelProjectSource[]};
   const at = Number(row.at);
   return {id:groupId,threadId:detail.threadId,name:detail.name,memberIds:detail.members,defaultResponder:settings.leadBotId ? {kind:'member',botId:settings.leadBotId} : {kind:'member',botId:detail.members[0]!},
     bulletin:currentProjectBrief(db,groupId)?.rules ?? '',unread:false,createdAt:at,busyBotId:null,mentionChain:false,setupCompletedAt:at,setupSkippedAt:null,
-    tasks:[{threadId:detail.threadId,title:'Project',createdAt:at}],channelProject:{goal:currentProjectBrief(db,groupId)?.summary || detail.name,status:'active',startedAt:at,updatedAt:at}};
+    tasks:[{threadId:detail.threadId,title:'Project',createdAt:at}],channelProject:{...(detail.templateSources ? {sources:detail.templateSources} : {}),goal:currentProjectBrief(db,groupId)?.summary || detail.name,status:'active',startedAt:at,updatedAt:at}};
 }

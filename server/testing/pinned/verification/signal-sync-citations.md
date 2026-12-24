@@ -1,6 +1,6 @@
 # S1-SYNC citations for independent Astra review
 
-Status: Astra re-confirmed orul-sigint11, following orul-sigint and crev3-signal CITATIONS AGREE. The read-only reviews confirm the :623 comparison and require this URL-bearing JSON. Reviews: `/workspace/swarm-b/orul-sigint11/last.txt`, `/workspace/swarm-b/orul-sigint/last.txt`.
+Status: Astra re-confirmed orul-sigint11, following orul-sigint and crev3-signal CITATIONS AGREE. The read-only reviews confirm the :623 comparison and require this URL-bearing JSON. Reviews: `/workspace/lanes/orul-sigint11/last.txt`, `/workspace/lanes/orul-sigint/last.txt`.
 
 signal-cli identity: 48a0a5e90cb0c36153f0276c0affff090e588290 (0.14.11-SNAPSHOT). Its gradle/libs.versions.toml pins signal-network 2.15.3_unofficial_157. The annotated upstream tag v2.15.3_unofficial_157 resolves through tag object 645a150dffd6d03ce9bea5c4214839f4eaae1c1e to commit 6d6f87d5722a369caac59444b692ce9e8f0fdb8d. This is source evidence, not G0-live evidence.
 

@@ -140,9 +140,9 @@ describe("on a Cloud home a signed-out engine is only owed when a bot truly has 
 });
 
 describe("Antigravity on a Cloud page (AGY-ON-CLOUD 5)", () => {
-  it("sends the owner to Settings then Connect where it has no button, never to chat", () => {
+  it("offers no sign-in on a home with or without the bridge", () => {
     const plan = cloudSignInPlan({ id: "agy", name: "Antigravity", driverKind: "antigravityAgent" }, { cloud: true, homePage: false, bridge: false });
-    expect(plan).toEqual({ kind: "words", text: "Sign in from Settings, then Connect." });
-    expect(cloudSignInPlan({ id: "agy", name: "Antigravity", driverKind: "antigravityAgent" }, { cloud: true, homePage: true, bridge: true })).toEqual({ kind: "button" });
+    expect(plan).toBeNull();
+    expect(cloudSignInPlan({ id: "agy", name: "Antigravity", driverKind: "antigravityAgent" }, { cloud: true, homePage: true, bridge: true })).toBeNull();
   });
 });

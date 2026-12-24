@@ -27,24 +27,27 @@ function replyAfterQuestion(messages: Message[]): Message | undefined {
 }
 
 /** A fresh data directory, a new bot, its first turn: POST /api/bots/:id/messages on the booted server, the Fuigo driver. */
-async function firstTurn(engineEnv: Record<string, string>) {
+async function firstTurn(engineEnv: Record<string, string>, owner = true) {
   const { proofWorld } = await import("./session-proof-world.ts");
   const world = await proofWorld("fuigo", "none", Object.entries(engineEnv).map(([key, value]) => `process.env.${key}=${JSON.stringify(value)};`).join(""));
   try {
     const bot = await world.bot();
-    const start = world.log().length;
-    await world.api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: question });
+    const start = world.log().length, sentAt = Date.now();
+    // owner=false: words nobody proved (a loopback caller without the desktop secret), a turn that is not the decided owner's
+    if (owner) await world.api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: question });
+    else expect((await fetch(`${world.fixture.info.url}/api/bots/${bot.id}/messages`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ threadId: bot.threadId, text: question }) })).status).toBe(202);
     await expect.poll(async () => (await world.api("GET", "/api/bots?messages=0")).bots.find((b: any) => b.id === bot.id)?.busy, { timeout: 150_000, interval: 1000 }).not.toBe(true);
     await new Promise(resolve => setTimeout(resolve, 1500));
     const { messages } = await world.api("GET", `/api/threads/${bot.threadId}/messages?limit=100`) as { messages: Message[] };
     const log = world.log().slice(start);
-    const asked = messages.find(m => m.role === "user" && m.text === question)!;
+    // (a turn that is not the owner's own may not keep its question in the transcript: the card is then timed from its own row)
+    const asked = messages.find(m => m.role === "user" && m.text === question);
     const card = messages.find(m => m.kind === "activity" && m.tool?.name === `error: ${CARD}`);
-    console.log(`WINFU env=${JSON.stringify(engineEnv)} reply=${JSON.stringify(replyAfterQuestion(messages)?.text ?? null)} card=${card ? card.at - asked.at : "none"}\n${log.split("\n").filter(l => /ledger refusal|native fence refusal|context revoked|acp mcp gate/.test(l)).slice(0, 12).join("\n")}`);
+    console.log(`WINFU env=${JSON.stringify(engineEnv)} reply=${JSON.stringify(replyAfterQuestion(messages)?.text ?? null)} card=${card ? card.at - (asked ?? card).at : "none"}\n${log.split("\n").filter(l => /ledger refusal|native fence refusal|context revoked|acp mcp gate/.test(l)).slice(0, 12).join("\n")}`);
     // the engine's own record of what it was sent (session-proof-world.ts FAKE_ACP_RPC_FULL_LOG): was this turn ever prompted?
     const rpcLog = join(world.fixture.info.dataDir, "warm-rpc.jsonl");
     const prompted = existsSync(rpcLog) && readFileSync(rpcLog, "utf8").includes("session/prompt");
-    return { messages, log, rows: JSON.stringify(messages), cardAfterMs: card ? card.at - asked.at : undefined, prompted };
+    return { messages, log, rows: JSON.stringify(messages), cardAfterMs: card && asked ? card.at - asked.at : undefined, cardAfterSendMs: card ? card.at - sentAt : undefined, prompted };
   } finally { await world.fixture.close(); }
 }
 
@@ -63,19 +66,45 @@ it(`[cold start, ${shape}] the first Fuigo turn of a fresh install answers when 
   expect(turn.log).not.toContain("ledger refusal");
 }, 240_000);
 
-it("[never ready] mounts that never come up keep the refusal (fail closed), after the whole bound-starting wait, and the gate says what it saw", async () => {
+// W-P1 (q1025 owner-no-memrefusal, FRICTION P1, SIMPLIFY row 3; flips the 1.0.22 "[never ready] ... keep the refusal" row, which pinned the
+// owner-hurting behaviour): the owner's first Fuigo turn whose mounts never come up is no longer refused with a memory code. Past the
+// bounded wait the decided owner's turn retires the mount that never came up (server/drivers/acp/core.ts ownerTakesReady, 1.0.24
+// acpready/winfirst), names it once in the log and runs with what is ready. The GUARD row below keeps the refusal for any other audience.
+it("[never ready] W-P1 the owner's first turn whose mounts never come up is answered, with 0 refusals and the stuck mount named once", async () => {
   const turn = await firstTurn({ FAKE_ACP_MCP_LIST_READY_AFTER_MS: "600000" });
-  // fail closed: nothing was prompted, the owner gets the one card
-  expect(turn.messages.some(m => m.role === "bot" && m.kind === "text" && !m.murageLine), "an engine reply on a turn whose mounts never came up").toBe(false);
+  expect(turn.rows).not.toContain(CARD);
+  expect(turn.log).not.toContain("ledger refusal");
+  expect(turn.log).not.toContain("native fence refusal");
+  expect(turn.prompted, "the engine was sent the prompt").toBe(true);
+  expect(replyAfterQuestion(turn.messages)?.text, "the engine's reply after the owner's question").toBe(acpReply);
+  // each mount that never came up (here the bot's agents and memory mounts) is retired and named once in the log, not once per check
+  const stuck = turn.log.split("\n").flatMap(line => /\[mount-relay\] mount unavailable mount="([^"]+)"/.exec(line)?.[1] ?? []);
+  expect(stuck.length, "the stuck mounts named in the log").toBeGreaterThan(0);
+  expect(stuck, "each stuck mount named once in the log").toEqual([...new Set(stuck)]);
+  // MAIN-RULING n4:10560 Q1: the turn runs WITHOUT the mounts it let go, and the owner sees one short line naming them
+  // (cli-mount-relay.ts reportUnavailable, sent from core.ts once the reply completes); never a refusal, never silence about it.
+  const notices = turn.messages.filter(m => m.kind === "activity" && /Murage couldn't use the .+ for this reply\./.test(JSON.stringify(m)));
+  console.log(`WP1 owner notices=${JSON.stringify(notices.map(m => m.tool?.name ?? null))}`);
+  expect(notices.length, "the owner's one line naming the mounts this reply ran without").toBe(1);
+  // ...and the line names every mount the turn let go, by its owner label (Fuigo's memory alias reads as memory)
+  const { requiredMcpLabel } = await import("./drivers/mcp-readiness.ts");
+  const labels = stuck.map(name => /^murage-memory/.test(name) ? "memory" : requiredMcpLabel(name) ?? name);
+  for (const label of labels) expect(JSON.stringify(notices[0]), `the owner's line names ${label}`).toContain(label);
+}, 240_000);
+
+// GUARD (q1025 owner-no-memrefusal, COMMON BAR 5): the same never-ready mounts on a turn that is not the decided owner's keep the refusal
+// (fail closed): nothing is prompted and the one card is shown.
+it("[never ready] GUARD a turn that is not the owner's own, whose mounts never come up, keeps the refusal", async () => {
+  const turn = await firstTurn({ FAKE_ACP_MCP_LIST_READY_AFTER_MS: "600000" }, false);
   expect(turn.prompted, "a prompt sent to an engine whose mounts never came up").toBe(false);
+  expect(turn.messages.some(m => m.role === "bot" && m.kind === "text" && !m.murageLine), "an engine reply").toBe(false);
   expect(turn.rows).toContain(CARD);
-  // the gate box's lines, in its order
+  // the card the user sees comes only after the whole bound-starting wait (timed from the send: this audience may not keep its question row)
+  expect(turn.cardAfterSendMs, "ms from the send to the refusal card").toBeGreaterThanOrEqual(40_000);
+  // the old row's gate box lines, kept: fence then ledger, refused only after the whole bound-starting wait, and the gate says what it saw
   const at = (needle: string) => turn.log.indexOf(needle);
   expect(at("native fence refusal engine=lease site=lease.ledger kind=turn")).toBeGreaterThan(-1);
   expect(at("ledger refusal cause=checking:not-built")).toBeGreaterThan(at("native fence refusal engine=lease site=lease.ledger kind=turn"));
-  // the refusal waited for mounts the engine kept reporting as starting: not at the first window (15 to 20 s)
-  expect(turn.cardAfterMs, "ms from the question to the refusal card").toBeGreaterThanOrEqual(40_000);
-  // the refused gate names what it saw: server names and fixed status words only
   const gate = /acp mcp gate thread=\S+ engine=fuigoAgent waitedMs=(\d+) readiness=\S+ .*notConnected=[\w.@-]+:initializing/.exec(turn.log);
   expect(gate, "the refused gate's own line").not.toBeNull();
   expect(Number(gate![1]), "ms the gate waited for the starting mounts").toBeGreaterThanOrEqual(40_000);

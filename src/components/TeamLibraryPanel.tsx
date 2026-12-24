@@ -77,7 +77,7 @@ interface TeamCatalog {
   teams: TeamCatalogEntry[];
 }
 
-/** A skill from the shipped library. 2,010 of the 2,237 that ship are named by
+/** A skill from the shipped library. Many of the skills that ship are named by
  *  no catalog entry, so before this panel could search and browse them they
  *  were reachable from nowhere in the product. */
 interface SkillHit {
@@ -341,7 +341,7 @@ function SkillAssignButton({
       {phase === "picking" && (
         <div className="absolute right-0 top-full z-10 mt-1 max-h-56 w-48 overflow-y-auto rounded-lg border border-hairline/50 bg-card py-1 shadow-lg">
           {/* A SECOND LINE, because names are not unique. The live workspace
-              has "Bruce" and "Bruce (Smart Trader)" and two agents both called
+              has "Bruce" and "Bruce (Research)" and two agents both called
               "Seam Audit Probe"; a list of bare names asks a question the
               person cannot answer. The title is what they wrote themselves, so
               it comes first. */}
@@ -1316,7 +1316,7 @@ export function TeamLibraryPanel({
                     </>
                   )}
 
-                  {/* Skills. 2,010 of the 2,237 that ship are named by no team,
+                  {/* Skills. Many of the skills that ship are named by no team,
                       so without this section they are reachable from nowhere. */}
                   {view === "skills" && (activeFacet || (!browsing && (skillHits.length > 0 || skillPagination))) && (
                     <section className={cn(activeFacet ? "" : "mt-7 border-t border-hairline/35 pt-6")}>

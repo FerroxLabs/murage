@@ -3,3 +3,4 @@
 # missing or failed fails the run. (Other win32-only tests are gated with it.skipIf(process.platform !== "win32"), for example
 # server/channels/signal/process-host.test.ts T-MODES "requires Windows runner"; this manifest is what makes the requirement checkable.)
 server/wal-maintenance.test.ts	win32	D6-R6w	MR6w-release-on-crash,MR6w-reservation-kept,MR6w-entry-kept
+server/wipe-guard/pipe-dacl-h236.win.test.ts	win32	W1 W2: ten guard starts	W1-DROP-PROTECTED,W1-ADD-EVERYONE,W2-REVERT-283de12c0f

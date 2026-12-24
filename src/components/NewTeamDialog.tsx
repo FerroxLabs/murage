@@ -4,6 +4,7 @@
 import { imeComposing } from "@/lib/composer-enter";
 import { useFocusTrap } from "@/lib/focus-trap";
 import { LayerSurface } from "@/components/LayerSurface";
+import type { LoadedLayerProps } from "@/components/LazyOverlay";
 import { useMemo, useRef, useState } from "react";
 
 import { botRole, botRolePatch, type RoleBot } from "@/lib/bot-role";
@@ -163,7 +164,7 @@ export function NewTeamDialogBody({ dialogRef,
   );
 }
 
-export function NewTeamDialog({ onClose, onDone }: { onClose: () => void; onDone: (feedback: { error: boolean; text: string }) => void }) {
+export function NewTeamDialog({ layerLifecycle, onClose, onDone }: { layerLifecycle?: LoadedLayerProps; onClose: () => void; onDone: (feedback: { error: boolean; text: string }) => void }) {
   const { state, dispatch } = useStore();
   const [draft, setDraft] = useState<NewTeamDraftState>({ name: "", picked: new Set(), lead: undefined, instructions: "" });
   const [busy, setBusy] = useState(false);
@@ -213,7 +214,7 @@ export function NewTeamDialog({ onClose, onDone }: { onClose: () => void; onDone
   // Portalled out of the translated phone drawer, whose transform would
   // otherwise be the containing block of this fixed overlay.
   const dialogRef = useRef<HTMLDivElement>(null);
-  const layer = useFocusTrap(dialogRef, true, { name: "new-team", kind: "dialog", initialFocus: "input", onEscape: () => { if (!busyRef.current) onClose(); } });
+  const layer = useFocusTrap(dialogRef, true, { name: "new-team", kind: "dialog", initialFocus: "input", onEscape: () => { if (!busyRef.current) onClose(); }, returnFocusTo: layerLifecycle?.opener, lease: layerLifecycle?.lease });
   return <LayerSurface handle={layer}><div
       className="overlay-inset fixed inset-x-0 top-0 flex h-[var(--vvh,100dvh)] items-center justify-center bg-black/40"
       onMouseDown={(e) => e.target === e.currentTarget && !busyRef.current && onClose()}

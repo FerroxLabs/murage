@@ -12,7 +12,7 @@ import tailwindcss from "./scoped-tailwind";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { openSidebar } from "./fixtures.ts";
+import { dismissFirstRunWelcome, openSidebar } from "./fixtures.ts";
 
 let fixture: { info: { url: string; dataDir: string }; close(): Promise<void> }, vite: ViteDevServer, origin: string;
 
@@ -40,6 +40,8 @@ async function start(page: Page, width: number, height: number) {
   await page.addInitScript(() => { localStorage.setItem("murage-email-gate", "skipped"); localStorage.setItem("help.seen.chat.level-chip", "1"); localStorage.setItem("murage-flux-invite-dismissed", "1"); });
   await page.goto(origin);
   await expect(page.getByRole("complementary", { name: "Bots and navigation" })).toBeAttached({ timeout: 60_000 });
+  // a fresh data dir is a first run: the welcome (a6a70f7cc90) covers the window until the person presses Get started
+  await dismissFirstRunWelcome(page);
 }
 
 /** The page box against the rail and the window. A lazy wrapper that shrinks to its content leaves `right` short. */

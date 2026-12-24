@@ -14,6 +14,7 @@ import { checkedOpenTurns } from '../../memory/lineage-write.ts';
 import { consumingFixture } from '../../testing/consuming-fixture.ts';
 import { fixtureBotFolder } from '../../testing/bot-folder-fixture.ts';
 import { recordEvents } from '../../testing/events.ts';
+import { withTrustSnapshot } from '../../testing/turn-gate-snapshot.ts';
 import { expectMemoryRefused, watchEscapes } from '../../testing/nativecrash-harness.ts';
 import type { FolderTrustTurnInput, ProviderInstance } from '../../contracts.ts';
 
@@ -33,7 +34,7 @@ const create = async (threadId: string, environment: Record<string, string>, fol
   return { f, recorder, cwd };
 };
 const send = (c: Awaited<ReturnType<typeof create>>, threadId: string, folderTrust: Partial<FolderTrustTurnInput>) =>
-  instance!.adapter.sendTurn(fencedTurnInput({ cwd: c.cwd, threadId, text: 'go', releaseBinding: c.f.binding, folderTrust: { key: c.cwd, folder: c.cwd, sources: ['AGENTS.md'], trustKeys: [], rejects: [], ...folderTrust },
+  instance!.adapter.sendTurn(fencedTurnInput({ cwd: c.cwd, threadId, text: 'go', releaseBinding: c.f.binding, folderTrust: withTrustSnapshot({ key: c.cwd, folder: c.cwd, sources: ['AGENTS.md'], trustKeys: [], rejects: [], ...folderTrust }),
     prompt: buildPrompt(c.f.turn, [promptPart('go', [noneRef('owner-turn')])]) } as never,
     { db: c.f.f.db, retained: c.f.turn, reader: checkedOpenTurns(c.f.turn)[0]!.reader! }));
 const mine = (site: string, threadId: string) => fencedRefusals().filter((r): r is FencedRefusal => (r as FencedRefusal).site === site && r.threadId === threadId);

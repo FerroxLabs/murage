@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // The email card (BOT-EMAIL-MURAGE-109 4.1): a view of the send's row, with its own buttons. The words come from the server (built from the
-// frozen record); this component only shows them and sends the owner's answer to the thread's respond route, which claims `email-` ids
-// before anything else. It is never answered from the composer, by voice or by an engine.
+// frozen record); this component shows them and sends the owner's answer with the displayed card's handle.
 import { useState } from "react";
 import { Mail } from "lucide-react";
 import { api, type Message } from "@/state/store";
@@ -38,24 +37,28 @@ export function EmailSendCard({ threadId, message, onManage }: { threadId: strin
   const permission = message.card;
   const card = permission ? { ...permission, ...message.emailDisplay } : undefined;
   const email = card?.emailSend;
+  const requestId = permission?.requestHandle ?? permission?.requestId;
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  if (!card || !email || !card.requestId) return null;
+  if (!permission || !card || !email || !requestId) return null;
   const answer = async (action: EmailCardAction) => {
     setBusy(true); setError(null);
     try {
-      const body = emailAnswerBody(permission!.requestId!, email.revision, action, action === "edit" && editing !== null ? { text: editing } : undefined);
-      const post = (extra?: Record<string, unknown>) => api(`/api/threads/${threadId}/respond`, { method: "POST", body: JSON.stringify({ ...body, ...extra }) });
+      const body = emailAnswerBody(requestId, email.revision, action, action === "edit" && editing !== null ? { text: editing } : undefined);
+      const submission = permission.requestHandle
+        ? { requestHandle: requestId, emailAction: body.emailAction, emailRevision: body.emailRevision, emailDraft: body.emailDraft }
+        : body;
+      const post = (extra?: Record<string, unknown>) => api(`/api/threads/${threadId}/respond`, { method: "POST", body: JSON.stringify({ ...submission, ...extra }) });
       // 4.3: a phone Send or Retry carries a fresh device proof over this exact card (its payload hash, held ids and revision)
-      if (body.behavior === "allow") await respondWithFreshAuth(post, { threadId, requestId: permission!.requestId!, decision: "allow", card: permission!, reason: card.title ?? "Send this email" });
+      if (body.behavior === "allow") await respondWithFreshAuth(post, { threadId, requestId, decision: "allow", card: permission, reason: card.title ?? "Send this email" });
       else await post();
       setEditing(null);
     } catch (caught) {
       setError(caught instanceof Error && caught.message ? caught.message : "That answer did not go through. Try again.");
     } finally { setBusy(false); }
   };
-  const open = email.phase === "open" && !permission!.answered && !permission!.dismissed;
+  const open = email.phase === "open" && !permission.answered && !permission.dismissed;
   return (
     <div className={`w-full max-w-[840px] rounded-2xl border bg-card p-4 ${open ? "border-accent/40" : "border-hairline/30 opacity-80"}`} data-testid="email-send-card">
       <div className="flex items-baseline gap-2 text-[15px] font-semibold text-ink"><Mail size={15} aria-hidden /> {card.title}</div>
