@@ -2,13 +2,13 @@ import { test, expect, type Page } from "./page-error-guard";
 import { createServer, type ViteDevServer } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "./scoped-tailwind";
-import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve, relative, sep } from "node:path";
+import { isAbsolute, join, resolve, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Artifact } from "../../shared/artifacts.ts";
 import { openSidebar, SEND_KEY } from "./fixtures.ts";
+import { enableAgentsMailbox, heldAgents } from "./held-agents.ts";
 // The driver keeps a turn's tokens out of the mcp config and hands them over
 // in a per-turn credential file; this puts them back into the agents server's
 // env, as the proxy resolves them for this turn.
@@ -23,7 +23,6 @@ interface VerificationServer {
 
 let fixture: VerificationServer, vite: ViteDevServer, origin: string, headers: Record<string, string> = {};
 let botId: string, first: string, second: string, modelId: string, modelLabel: string;
-let proxy: ChildProcess | undefined;
 const html = "<!doctype html><h1>Joined report</h1><p>JOINED_REPORT_BYTES_0150</p>";
 const hash = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
 async function api(path: string, method = "GET", body?: unknown, status = 200) {
@@ -36,15 +35,9 @@ async function proof() {
   headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": value.secret };
 }
 const state = async () => (await api("/api/bots?messages=0")).bots.find((bot: any) => bot.id === botId);
-async function stopProxy() {
-  if (!proxy || proxy.exitCode !== null || proxy.signalCode !== null) return;
-  const child = proxy, closed = new Promise<void>(resolve => child.once("close", () => resolve()));
-  child.kill("SIGTERM"); const timer = setTimeout(() => child.kill("SIGKILL"), 5000);
-  try { await closed; } finally { clearTimeout(timer); proxy = undefined; }
-}
 test.beforeAll(async () => {
   const { launchVerificationServer } = await import(new URL("../../scripts/control-murage.ts", import.meta.url).href);
-  fixture = await launchVerificationServer(process.env);
+  fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: enableAgentsMailbox() });
   try {
     await proof();
     const models = (await api("/api/instances")).instances.find((item: any) => item.instanceId === "verification").models.options;
@@ -59,7 +52,7 @@ test.beforeAll(async () => {
     await vite.listen(); const address = vite.httpServer!.address(); if (!address || typeof address === "string") throw Error("No joined UI port"); origin = `http://127.0.0.1:${address.port}`;
   } catch (error) { await vite?.close(); await fixture.close(); throw error; }
 });
-test.afterAll(async () => { try { await stopProxy(); await vite?.close(); } finally { await fixture?.close(); } });
+test.afterAll(async () => { try { await vite?.close(); } finally { await fixture?.close(); } });
 async function choose(page: Page, title: string, id: string) {
   await page.getByRole("button", { name: "Chat list", exact: true }).click();
   await page.getByRole("button", { name: new RegExp(`^${title}`) }).click();
@@ -81,22 +74,26 @@ test("selected report survives Inbox historical navigation, download and same-pr
   const composer = page.getByRole("textbox", { name: "Message Joined proof bot", exact: true });
   await composer.fill("__fixture_hold_authority__ joined report"); await composer.press(SEND_KEY);
   const response = await sent; expect(response.status()).toBe(202); expect(response.request().postDataJSON().threadId).toBe(first);
-  let mount: { command: string; args: string[]; env: Record<string, string> } | undefined;
-  await expect.poll(() => { try { mount = withTurnSecrets(JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8"))).mcpConfig.mcpServers.agents; return Boolean(mount?.env.MURAGE_COMMS_TOKEN); } catch { return false; } }, { timeout: 15000 }).toBe(true);
-  expect(mount!.env.MURAGE_BOT_ID).toBe(botId);
+  let pid = 0, mountedBotId: string | undefined;
+  await expect.poll(() => {
+    try {
+      const turn = withTurnSecrets(JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8")));
+      const env = turn.mcpConfig.mcpServers.agents.env;
+      pid = turn.pid;
+      mountedBotId = env.MURAGE_BOT_ID;
+      return Boolean(env.MURAGE_COMMS_TOKEN);
+    } catch { return false; }
+  }, { timeout: 15000 }).toBe(true);
+  expect(mountedBotId).toBe(botId);
   const current = await state(), task = current.tasks.find((task: any) => task.threadId === first);
   const workspace = realpathSync(resolve(task.cwd ?? current.cwd ?? join(fixture.info.dataDir, "workspaces", botId)));
   const within = relative(realpathSync(fixture.info.dataDir), workspace);
   expect(within === ".." || within.startsWith(`..${sep}`) || isAbsolute(within)).toBe(false);
   mkdirSync(join(workspace, "reports"), { recursive: true }); writeFileSync(join(workspace, "reports/joined.html"), html);
-  proxy = spawn(mount!.command, mount!.args, { env: { PATH: dirname(process.execPath), HOME: fixture.info.dataDir, ...mount!.env }, stdio: ["pipe", "pipe", "pipe"] });
-  const replies = new Map<number, any>(); let buffer = "";
-  proxy.stdout!.on("data", chunk => { buffer += String(chunk); for (;;) { const end = buffer.indexOf("\n"); if (end < 0) break; const line = buffer.slice(0, end); buffer = buffer.slice(end + 1); try { const value = JSON.parse(line); if (typeof value.id === "number") replies.set(value.id, value); } catch {} } }); proxy.stderr!.resume();
-  const rpc = async (id: number, method: string, params: unknown) => { proxy!.stdin!.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n"); await expect.poll(() => replies.has(id), { timeout: 15000 }).toBe(true); return replies.get(id); };
-  await rpc(1, "initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "joined-proof", version: "1" } });
-  const saved = await rpc(2, "tools/call", { name: "register_artifact", arguments: { relative_path: "reports/joined.html", name: "Joined report" } });
-  expect(saved.result.isError).not.toBe(true); const artifact = JSON.parse(saved.result.content[0].text).artifact as Artifact;
-  expect(artifact.threadId).toBe(first); expect(artifact.sha256).toBe(hash(html)); await stopProxy();
+  const saved = await heldAgents(fixture.info.dataDir, pid, 15000)("register_artifact", { relative_path: "reports/joined.html", name: "Joined report" });
+  expect(saved.isError).not.toBe(true);
+  const artifact = JSON.parse(saved.content[0].text).artifact as Artifact;
+  expect(artifact).toMatchObject({ botId, threadId: first, sha256: hash(html) });
   await api(`/api/bots/${botId}/interrupt`, "POST", { threadId: first });
   await expect.poll(async () => Boolean((await state()).tasks.find((task: any) => task.threadId === first).busy)).toBe(false);
   const messages = (await api(`/api/threads/${first}/messages?limit=100`)).messages;
@@ -105,7 +102,19 @@ test("selected report survives Inbox historical navigation, download and same-pr
   const sibling = (await state()).tasks.find((task: any) => task.threadId === second).modelSelection;
   const logs = [fixture.info.logPath], pids = [fixture.info.pid];
   for (const phase of ["before", "after"]) {
-    if (phase === "after") { await fixture.restart(); logs.push(fixture.info.logPath); pids.push(fixture.info.pid); expect(pids[1]).not.toBe(pids[0]); await proof(); await page.reload({ waitUntil: "domcontentloaded" }); const row = (await openSidebar(page)).getByRole("button", { name: /^Joined proof bot/ }).first(); await row.focus(); await page.keyboard.press("Enter"); }
+    if (phase === "after") {
+      await fixture.restart();
+      logs.push(fixture.info.logPath);
+      pids.push(fixture.info.pid);
+      expect(pids[1]).not.toBe(pids[0]);
+      await proof();
+      await page.reload({ waitUntil: "domcontentloaded" });
+      // The restored chat can briefly render while setup is still holding the Today landing.
+      await expect(page.getByRole("radiogroup", { name: "How much Today shows" })).toBeVisible();
+      const row = (await openSidebar(page)).locator(`[data-sidebar-select="${botId}"]`);
+      await row.press("Enter");
+      await expect(row).toHaveAttribute("aria-pressed", "true");
+    }
     await choose(page, "Sibling B", second);
     const results = await api("/api/inbox?view=results");
     expect(results.items.filter((item: any) => item.link.artifactId === artifact.id)).toHaveLength(1);

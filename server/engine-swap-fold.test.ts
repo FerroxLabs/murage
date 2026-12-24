@@ -2,8 +2,11 @@ import { appendFixtureMessage } from './testing/approval-card.ts';
 import { BotOutsideWrites } from "./bot-outside-writes.ts";
 import { useOutsideStoreFixture } from "./testing/outside-store-fixture.ts";
 import { productionAdmittedInstance } from "./testing/admission-fence.ts";
+import { storedSender } from "./bot-read.ts";
 import { isRestoreHeld, releaseHeldContinuation, runnableContinuation } from "./restore-fence.ts";
 import { heldScanYield } from "./held-scan.ts";
+import { chatAllowance } from "./stop-line-state.ts";
+import { stopLineKey as stopLineKeyOf } from "./stop-line.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
@@ -21,6 +24,7 @@ import { Store, threadSealed, type Message } from "./store.ts";
 import { InternalCapabilities } from "./internal-capabilities.ts";
 import { cardAttention, type AttentionOpen } from "./approval-attention.ts";
 import { ProjectTurnLeases } from "./project-turn-leases.ts";
+import { EngineSignInResume } from "./engine-signin-resume.ts";
 import { checkReplyActions, completedToolAction, startedToolAction, toolAction } from "./reply-action-guard.ts";
 import { renderDriverReplay, replayMetadata } from "./turn-context.ts";
 import { plainConnectedAppText } from "../shared/connected-app-tools.ts";
@@ -29,8 +33,11 @@ import { ERROR_REASON_WITHHELD } from "./owner-display.ts";
 import { ENGINE_ERROR_KIND_PREFIX } from "../shared/provider-error.ts";
 import { EXPECTED_KIND_LINES } from "./testing/engine-kind-lines.ts";
 import { memberTurnProvenance, turnIsBackground } from "./message-automation.ts";
-import { isLiveRoutineRunStatus } from "./routines.ts";
-import { adoptStagedImages, replyForStagedImages, memoryEchoDecision, retainSession } from "./fold-steps.ts";
+import { turnAudienceIsOwner } from "./owner-audience.ts";
+import { isOutsideInputSource } from "./memory/dispatch.ts";
+import { isLiveRoutineRunStatus, isOpenRoutineRunStatus } from "./routines.ts";
+import { adoptStagedImages, replyForStagedImages, memoryEchoDecision, retainSession, PendingTurnKeys } from "./fold-steps.ts";
+import { WebResults } from "./web-results.ts";
 import { providerReplyOf } from "./provider-reply.ts";
 import { murageLine } from "./murage-line.ts";
 import { isEngineOutput } from "./message-db.ts";
@@ -81,7 +88,11 @@ const INDEX_SOURCE = readFileSync(new URL("./index.ts", import.meta.url), "utf8"
 // declaration, so an absent trailing substring cannot pull server startup in.
 const INDEX_AST = ts.createSourceFile("index.ts", INDEX_SOURCE, ts.ScriptTarget.Latest, true);
 const FOLD_SOURCE = [...INDEX_AST.statements.filter(statement => ts.isFunctionDeclaration(statement)
-  && ["runtimeMessageWriter", "prepareTerminalEvent", "terminalDirectContext", "terminalDispatchFor"].includes(statement.name?.text ?? "")),
+  && ["runtimeMessageWriter", "prepareTerminalEvent", "terminalDirectContext", "terminalDispatchFor", "ownerStreamEmission", "ownerZoneAfter", "ownerHeadSettled", "boundHeldHandoffs", "releasePendingReplies"].includes(statement.name?.text ?? "")),
+  // The actual owner stream and terminal release share these declarations with the fold.
+  ...INDEX_AST.statements.filter(statement => ts.isVariableStatement(statement)
+    && statement.declarationList.declarations.some(declaration => ts.isIdentifier(declaration.name)
+      && ["ownerStreamTail", "OWNER_STREAM_TAIL_MAX", "OWNER_STREAM_KINDS", "streamDelta", "pendingReplies", "releasedAdmissions", "releasedSpeech", "speechEligibleItems"].includes(declaration.name.text))),
   INDEX_AST.statements.find(statement => ts.isVariableStatement(statement)
     && statement.declarationList.declarations.some(declaration => ts.isIdentifier(declaration.name) && declaration.name.text === "foldRuntimeEvent"))!
 ].map(statement => statement.getText(INDEX_AST)).join("\n");
@@ -98,6 +109,9 @@ const importsFor = async (fold: string): Promise<Record<string, unknown>> => {
   return out;
 };
 const productionImports: Record<string, unknown> = await importsFor(FOLD_SOURCE);
+/** q1026-ownerverb (H3): the coordinator reply's owner view (index.ts ownerCoordinatorView), a module declaration the fold calls. */
+const COORDINATOR_VIEW_SOURCE = INDEX_AST.statements.find(statement => ts.isFunctionDeclaration(statement) && statement.name?.text === "ownerCoordinatorView")!.getText(INDEX_AST);
+const coordinatorViewImports: Record<string, unknown> = await importsFor(COORDINATOR_VIEW_SOURCE);
 /** The production card-action builder (index.ts decisionEngineApprovalAction, installed at index.ts installEngineApprovalBuilder)
  * and the names it imports: the QC rows install it in place of the fixture's stand-in, so the card they read is production's. */
 const BUILDER_SOURCE = INDEX_AST.statements.find(statement => ts.isFunctionDeclaration(statement) && statement.name?.text === "decisionEngineApprovalAction")!.getText(INDEX_AST);
@@ -154,12 +168,24 @@ function foldFixture(policy?: ConstructorParameters<typeof EventBus>[1]) {
     baseEngineVerdict: () => ({ approve: null, source: "always-ask" }), shouldReview: () => false, autoAnsweredAsks: new Set(),
     shellSessions: new ShellSessionRegistry(),
     terminalPreparations: new WeakMap(), ledgerLeasesByAdmission: new WeakMap(), ledgerCompletionSources: new WeakMap(), ledgerProviderInstances: new WeakMap(),
-    bus, queueMicrotask, replySpeakerTurns: createReplySpeakerTurns(), roomLiveTurns: new Map(), turnStartedAtMs: new Map(),
+    bus, queueMicrotask, browserExtension: undefined /* the browser-ext fold: releaseDirect drains browser approvals; no extension here */, replySpeakerTurns: createReplySpeakerTurns(), roomLiveTurns: new Map(), turnStartedAtMs: new Map(),
     turnUsageRoutines: new TurnUsageRoutines(() => undefined), projectRoutineRunOfRoomTurn: () => null,
-    legacyToolNamesByThread: new Map(),
+    legacyToolNamesByThread: new Map(), busyDeletionHolds: new Map(),
+    // index.ts module declarations the fold reads (q1025-int-r9): the web-result ledger for the card-free web_read chip, and the owner-Stop keys
+    webResults: new WebResults(() => undefined),
+    confirmedStopTurns: new PendingTurnKeys(),
+    // the sign-in resume ledger the fold observes (index.ts module declaration, q1025-u-signin-resume): empty, as before any send was stopped for sign-in
+    engineSignInResume: new EngineSignInResume(),
+    stopTurnKey: (threadId: string, turnId: string | undefined) => turnId ? `${threadId}\n${turnId}` : undefined,
     releaseLocalVmThread: noop, retiredProviderTurns: new Set(), removeGroupGoalCoordinatorTurn: noop,
     turnUsage: new Map(), lateMemoryRedispatches: new Map(), lateRebuildWatches: new Map(), turnRefusalNotes: new Map(),
     takeReleasedStoppedTurn: () => false, consumeReleasedStoppedTurn: noop, settleDirectAttempts: noop,
+    // TURNKEEP W17 (index.ts keptStoppedTurnEnded): a stopped kept turn's terminal event ends its parked passes; no kept turn is parked here
+    keptStoppedTurnEnded: noop,
+    // TURNKEEP: the Forget words and holds a kept owner turn carries, keyed by its lineage; production starts both as an empty WeakMap
+    keptForgetWords: new WeakMap(), keptForgetHolds: new WeakMap(),
+    // ad11c4468e2: prepareTerminalEvent judges owner captures by dispatch and reads the direct-send batches (an empty Map at index.ts module load)
+    directAttemptBatches: new Map(),
     recordReplyActionCheck: noop, desktopActionCaughtByStop: () => false, hostStopNotedSinceLastUserMessage: () => false,
     browserCheckTurns: { terminal: () => false }, callRunByTurn: new Map(), delegationWatch: new Map(),
     outputPublisher: { publishTerminalOutputs: async () => {} }, terminalPublications: new Map(), routinePublicationStarted: noop,
@@ -168,12 +194,18 @@ function foldFixture(policy?: ConstructorParameters<typeof EventBus>[1]) {
     // index.ts module declarations the terminal fold reads (1.0.23 queuedsend): the background-cap stop reason, and the line-requeue
     // step (its own witnesses are in the queuedsend lane's tests; this fixture owns no send queue).
     BACKGROUND_CAP_STOP_REASON: "background_wait_cap", requeueUnansweredSteers: noop,
+    // index.ts releaseDirect now also retries connector and credential cards answered while the bot was busy; this fixture holds none
+    drainConnectorResumes: noop, drainSecretResumes: noop,
     drainQueuedSends: noop, finishDirectAttemptEffects: noop, retryDelegationsWaitingOn: noop, finalizeDelegationWatch: noop,
     turnReplyCopy: () => undefined, refusedBeforeHandback: new Map(), TURN_REFUSAL_NOTES_MAX: 4096,
     randomUUID, screenPollers: new Map(), generatedImageTurnKey: (threadId: string, turnId?: string) => `${threadId}:${turnId ?? "active"}`,
     engineLabelOf: () => "Fixture", filesTouchedSince: () => [],
     pokeScreenPoller: noop, providerConnections: { resolve: noop }, modelSignIns: { has: () => false },
     turnAttribution: { attempt: noop }, serviceThreadNoLimits: () => false,
+    // q1024-s-display (2): the fold asks once whether the owner alone reads the thread; a shared audience unless a row says otherwise
+    ownerOnlyDisplayThread: () => false,
+    // q1025-owner-display: the assistant reply row asks ownerReplyThread (the owner-only room counts for that row only)
+    ownerReplyThread: () => false,
     // The isolated fold owns no admitted engine lease or dispatched run. Keep
     // the same registries production reads before it handles every event.
     admittedLedgerLeases: new Map(), internalTurnOwners: new Map(), directRuns: new IndependentThreadRuns(),
@@ -184,6 +216,10 @@ function foldFixture(policy?: ConstructorParameters<typeof EventBus>[1]) {
     botOutsideWrites: new BotOutsideWrites(store, () => null),
     store, toolAction, startedToolAction, completedToolAction, engineStamp, plainConnectedAppMessage: (row: unknown) => row,
     internalCapabilities: new InternalCapabilities(),
+    // index.ts module declaration the fold reads since the JOINT RULING STOP-VS-REFUSAL (an owner Stop not yet confirmed);
+    // webResults, confirmedStopTurns and stopTurnKey are set above.
+    unconfirmedStoppedHandoffs: new Map<string, string>(),
+    heldHandoffs: new Map(),
     // what index.ts imports for every permission event (engine-env.ts Rule 74a, shared/exact-command.ts): the real ones, as in production
     noteStartupFileEvent, handedPinsOf, promptFactsOf, commandCwdFromToolInput, commandFromToolInput, turnCwdByThread: new Map(), turnDriverByThread: new Map(), routineCardFields, grantRequestFor,
     // the window's copy of every runtime event (runtime-event-out.ts), the real one, as in production
@@ -194,7 +230,7 @@ function foldFixture(policy?: ConstructorParameters<typeof EventBus>[1]) {
     engineSignInOwed: new EngineSignInOwed(),
     // which tools are shell commands (auto-approve.ts), the real one, as in production
     isCommandTool,
-    fluxMemoryCapture: { begin() {}, observe() {} },
+    fluxMemoryCapture: { begin() {}, observe() {}, release() {} },
     fluxFirstTokenProbe: { observe: noop, begin: noop },
     // fc43c2145c routes waiting through browser execution; this fixture owns neither a browser nor a watchdog.
     setWaitingOnHuman: noop,
@@ -247,6 +283,10 @@ function foldFixture(policy?: ConstructorParameters<typeof EventBus>[1]) {
     const declaration = INDEX_AST.statements.find(statement => ts.isFunctionDeclaration(statement) && statement.name?.text === name)!.getText(INDEX_AST);
     scope[name] = runInNewContext(stripTypeScriptTypes(declaration) + `\n${name};`, scope);
   }
+  // q1026-ownerverb (H3): the coordinator reply's owner view is an index.ts module declaration the fold calls; compiled from production
+  // with the names it reads, so it takes this scope's ownerReplyThread at call time
+  Object.assign(scope, coordinatorViewImports);
+  scope.ownerCoordinatorView = runInNewContext(stripTypeScriptTypes(COORDINATOR_VIEW_SOURCE) + "\nownerCoordinatorView;", scope);
   const code = stripTypeScriptTypes(FOLD_SOURCE) + "\n({ fold: foldRuntimeEvent, prepare: prepareTerminalEvent });";
   const production = runInNewContext(code, scope) as { fold(event: RuntimeEvent): void; prepare(event: RuntimeEvent): unknown };
   // Production events each carry their own eventId, and the fold derives a message's stable id from it (so a redelivery of the SAME
@@ -383,6 +423,9 @@ it("F3 production fold stamps tool start, completion and options rows for the gu
   fold({ ...base, type: "item.started", itemType: "tool", itemId: "ask", title: "mcp__team__ask_bot" });
   fold({ ...base, type: "item.completed", itemType: "tool", itemId: "ask", ok: true });
   expect(store.activePath(bot.threadId).at(-1)).toMatchObject({ turnId: "turn", tool: { action: { classes: ["send", "delegate"], outcome: "completed" } } });
+  // q1026-swapfold: a reply row holds the PENDING line until its turn ends (q1026-ownerverb F1 R1, index.ts releasePendingReplies);
+  // the guard reads the reply once the turn has ended
+  fold({ ...base, type: "turn.completed", ok: true });
   const reply = store.markTerminalAssistantMessage(bot.threadId, "turn")!;
   expect(checkReplyActions({ reply, path: store.activePath(bot.threadId) }).state).toBe("recorded");
 });
@@ -417,19 +460,22 @@ it("F2 resumes held requests through their original dispatcher after authority r
   store.setTaskAutomationEvent(bot.id, bot.threadId, "owner-budget");
   const calls: unknown[][] = [];
   const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
-  const start = source.indexOf("const heldDispatches =");
-  const end = source.indexOf("\nstore.onChange(change =>", start);
-  const scope = { store, roomEngine: { ready: true }, registry: { get: () => ({ adapter: { capabilities: { agentsMcp: true } } }) }, routeHasTools: () => true,
+  // from the SE03 held-run rules the walk parks by (heldRunOpen, heldRefusalState) through the walk itself
+  const start = source.indexOf("const HELD_RUN_ENDED =");
+  const end = source.indexOf("\nstore.onChange(change =>", source.indexOf("const heldDispatches =", start));
+  const scope = { store, groupSpeakers: new Map(), roomEngine: { ready: true }, isOpenRoutineRunStatus, registry: { get: () => ({ adapter: { capabilities: { agentsMcp: true } } }) }, routeHasTools: () => true,
     threadHumanPrincipal: () => principal, routines: fixtureRoutines(() => [{ id: "original-run", threadId: bot.threadId, status: "waiting" }]),
     startTurn: async (...args: unknown[]) => { calls.push(args); }, startCardContinuation: async () => { throw new Error("wrong dispatcher"); }, noteHeldQueue: () => {}, heldScanYield, runnableContinuation, isRestoreHeld, releaseHeldContinuation, currentRestoreGeneration: () => null };
-  const drain = runInNewContext(stripTypeScriptTypes(source.slice(start, end)) + "\ndrainHeldContinuations;", scope);
+  // drainHeldContinuations hands the walk to the lock rule (lock-wait.ts deferOnLock) and returns nothing; the walk it runs, walkHeldContinuations, is awaited here.
+  const drain = runInNewContext(stripTypeScriptTypes(source.slice(start, end)) + "\nwalkHeldContinuations;", scope);
   await drain(bot.id);
   expect(calls).toHaveLength(1);
   expect(calls[0]).toEqual([bot.id, "ROUTINE_REQUEST", expect.objectContaining({ ...options, heldContinuationId: "request", cardContinuation: true })]);
   (scope.routines.listRuns as () => unknown[]) = () => [];
   await drain(bot.id);
   expect(calls).toHaveLength(1);
-  expect(store.taskByThread(bot.id, bot.threadId)?.heldContinuations?.[0].error).toContain("original routine run");
+  // SE03 (SWEEP-1210, FABLE :21754 H1): a held item whose run is gone is parked as ended (no Retry), no longer "original routine run is no longer available"
+  expect(store.taskByThread(bot.id, bot.threadId)?.heldContinuations?.[0]).toMatchObject({ runEnded: true, error: "This run has ended, so this item can't continue. Run the routine again to start a new run." });
 });
 
 it.each(["bot", "project"])("skips a held %s route with no model selection and can resume later", async route => {
@@ -447,8 +493,8 @@ it.each(["bot", "project"])("skips a held %s route with no model selection and c
   const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
   const start = source.indexOf("const heldDispatches =");
   const end = source.indexOf("\nstore.onChange(change =>", start);
-  const drain = runInNewContext(stripTypeScriptTypes(source.slice(start, end)) + "\ndrainHeldContinuations;", {
-    store, roomEngine: { ready: true }, registry: { get }, routeHasTools: () => true,
+  const drain = runInNewContext(stripTypeScriptTypes(source.slice(start, end)) + "\nwalkHeldContinuations;", {
+    store, groupSpeakers: new Map(), roomEngine: { ready: true }, registry: { get }, routeHasTools: () => true,
     threadHumanPrincipal: () => principal, startTurn, noteHeldQueue: () => {}, heldScanYield, runnableContinuation, isRestoreHeld, releaseHeldContinuation, currentRestoreGeneration: () => null,
   });
   try {
@@ -484,6 +530,7 @@ it("F1 room card continuations stay in a visible durable queue before prompt con
   const queueStart = source.indexOf("function noteHeldQueue(");
   const queueEnd = source.indexOf("\nconst heldDispatches", queueStart);
   const scope = { store, connectorThread: () => ({ bot, group }), registry: { get: () => ({ adapter: { capabilities: {} } }) },
+    beginGroupTurnOperation: () => ({ cancelled: false, botIds: new Set<string>() }), finishGroupTurnOperation: () => {},
     routeHasTools: () => false, threadHumanPrincipal: () => ({ kind: "owner" }), routines: fixtureRoutines(),
     botPermissionMode: () => "ask", routinePeerSource: () => undefined, turnSessionAudience: () => "original-room-audience", latestRoomUserMessage: () => ({ origin: "desktop" }),
     heldQueueText: (count: number) => `Waiting for a tool-capable engine: ${count} item(s). Open now`, heldQueueWaiting,
@@ -517,8 +564,12 @@ it("F11 room continuation admission preserves the originating connection card", 
     threadHumanPrincipal: () => ({ kind: "owner" }), routines: fixtureRoutines(),
     botPermissionMode: () => "ask", resolveTurnFor: (_task: unknown, profile: { modelSelection: unknown }) => ({ selection: profile.modelSelection }), routinePeerSource: () => undefined, turnSessionAudience: () => "audience", latestRoomUserMessage: () => undefined, noteHeldQueue: () => {}, heldScanYield, runnableContinuation, isRestoreHeld, releaseHeldContinuation, currentRestoreGeneration: () => null,
     // CANCEL-TREE-104 R1: the setup reads its own room row before the claim; no room request is bound to this turn here
-    roomTurnRequestKey: (thread: string, botId: string) => `${thread}:${botId}`, roomTurnRequests: new Map(), pendingRoomTurnRequests: new Map(),
-    roomSetupRowEnded: () => { throw new Error("no room row is bound to this turn"); }, settleRoomTurnRequest: () => { throw new Error("no room row is bound to this turn"); } };
+    roomTurnRequestKey: (thread: string, botId: string) => `${thread}:${botId}`, roomTurnRequests: new Map(), pendingRoomTurnRequests: new Map(), storedSender,
+    // H120 r6 (q1026-h75): the room turn's audience and outside-input source are resolved before the admission arbiter, by the production readers
+    turnAudienceIsOwner, isOutsideInputSource,
+    roomSetupRowEnded: () => { throw new Error("no room row is bound to this turn"); }, settleRoomTurnRequest: () => { throw new Error("no room row is bound to this turn"); },
+    // roomdrop: a member setup noted at the close stops at its awaits; this server is not closing
+    appClosing: false, appCloseNotedThreads: new Set() };
   const run = runInNewContext(stripTypeScriptTypes(source.slice(memberStart, memberEnd) + source.slice(start, end) + "\n}") + "\nrunGroupMemberTurnDispatch;", scope);
   // noMentionChain (mobile lane) precedes memoryRedispatch, heldContinuation and continuationCardId
   // the compiled dispatch resolves its engine (index.ts admittedInstance) and admits nothing new: a throw is the wrong outcome, not a pass
@@ -630,7 +681,9 @@ describe("Fuigo hosted tool rows in the saved transcript", () => {
         expect(new Set(completed.map(event => event.itemId)).size).toBe(completed.length);
       }
       for (const event of recorder.events) {
-        if (event.type === "item.started" || event.type === "item.completed" || (streamed && ["content.delta", "content.reset", "turn.completed"].includes(event.type))) {
+        // q1026-swapfold: the turn's end is folded in both replays: a reply row holds the PENDING line until its turn ends (q1026-ownerverb
+        // F1 R1, index.ts releasePendingReplies), and a real engine always ends its turn
+        if (event.type === "item.started" || event.type === "item.completed" || event.type === "turn.completed" || (streamed && ["content.delta", "content.reset"].includes(event.type))) {
           fold({ ...event, providerInstanceId: "fixture" } as unknown as Record<string, unknown>);
         }
       }
@@ -720,6 +773,9 @@ it("a hosted row's lead-in still lands before it after 600 earlier tool rows in 
   const hosted = store.activePath(bot.threadId).at(-1)!.id;
   fold({ ...base, type: "item.completed", itemType: "tool", itemId: "hosted", ok: true });
   fold({ ...base, type: "item.completed", itemType: "assistant_text", text: "Let me search.", beforeItemId: "hosted" });
+  // q1026-swapfold: a reply row holds the PENDING line until its turn ends (q1026-ownerverb F1 R1, index.ts releasePendingReplies);
+  // the transcript is read once the turn has ended
+  fold({ ...base, type: "turn.completed", ok: true });
   const rows = store.activePath(bot.threadId).slice(-3);
   // MAIN RULING INT-CONFLICT-DEFAULT a62419d6d5 f013bcef74: 600 execution anchors keep their exact positions.
   // The words: a long clean turn stays shown (owner rule, MAIN 21:22Z GO of fix/1020-redact-acp-fable 832aa2ad61;
@@ -779,7 +835,9 @@ describe("provider reload retires hosted-row anchors", () => {
       projectTurnLeases: { generations: () => [], generationsForThreads: () => [], disposed: () => undefined, threadIds: () => [] },
       // rev 5, H2: no engine left a child open here, so nothing is retained
       unconfirmedCloses: async () => new Map(), reloadRetained: new RetainedCloses(), threadsWithWorkInFlight: () => new Map(), localVmThreadTargets: new Map(), Map,
-      bus: { detachAll: () => undefined, detach: () => undefined, attach: () => undefined },
+      bus: { detachAll: () => undefined, detach: () => undefined, attach: () => undefined, detachCount: () => 0 },
+      // E15-V3: the reload captures and settles its ended turns (reload-ended-turns.ts; witnesses in tool-no-result-reload.test.ts)
+      reloadEnded: { capture: () => ({ turns: [], groups: [] }), settle: async () => undefined },
       registry: { disposeAll: async () => undefined, load: async () => undefined, reload: scopedReload, instances: () => [], get: () => undefined },
       scopedReloadUnsafe: () => false, Set, Promise,
     };
@@ -898,6 +956,9 @@ describe("the production fold marks only the engine's own reply as the proof tha
     fold({ ...base, eventId: "m4", type: "item.started", itemType: "tool", itemId: "read", origin: "engine", title: "Read" });
     fold({ ...base, eventId: "m5", type: "item.completed", itemType: "tool", itemId: "read", ok: true });
     fold({ ...base, eventId: "m6", type: "item.completed", itemType: "assistant_text", origin: "engine", text: "done" });
+    // q1026-swapfold: a reply row holds the PENDING line until its turn ends (q1026-ownerverb F1 R1, index.ts releasePendingReplies);
+    // the rows are read once the turn has ended
+    fold({ ...base, eventId: "m7", type: "turn.completed", ok: true });
     const rows = store.activePath(bot.threadId).filter(row => row.role === "bot");
     const row = (match: (row: Message) => boolean) => { const found = rows.find(match); expect(found).toBeDefined(); return found!; };
     const murage = [row(r => r.tool?.name === "error: spawn failed"), row(r => r.tool?.name === "The model is busy. Trying again (attempt 2 of 3)."), row(r => r.tool?.name === "Waking up")];
@@ -1029,17 +1090,22 @@ const withheldPolicy = () => {
 function withheldTurn() {
   const fixture = foldFixture(withheldPolicy());
   const frames: any[] = [];
-  fixture.scope.broadcast = (frame: unknown) => { frames.push(frame); };
+  const ownerFrames: any[] = [];
+  fixture.scope.broadcast = (frame: unknown, _topic: unknown, _delta: unknown, _screen: unknown, ownerFrame?: unknown) => {
+    frames.push(frame);
+    ownerFrames.push(ownerFrame ?? frame);
+  };
   const base = { threadId: fixture.bot.threadId, turnId: "withheld-turn", providerInstanceId: "fixture", eventId: "withheld", createdAt: "2026-01-01T00:00:00.000Z" };
   // one tool field the turn's scan cannot check: that field is withheld alone and the turn is marked as holding unscanned text
   const unscannable = () => fixture.fold({ ...base, type: "item.completed", itemType: "tool", itemId: "tool-1", ok: true, detail: `detail with the ${WITHHELD_SENTINEL} word`, result: { title: "Listing 1" } });
   const texts = () => fixture.store.messagesFor(fixture.bot.threadId).filter(row => row.role === "bot" && row.kind === "text").map(row => row.text);
-  // A plain reply of the same turn. MAIN-RULING 17:47:36Z (b): the unscannable unit is withheld alone, the turn is never masked, so
-  // this reply is stored and broadcast as written. On the pre-fix sha the whole turn was masked and it was the bare marker.
+  // F1 P3 keeps even a plain reply held for strict readers when the final record is incomplete.
   fixture.scope.ownerOnlyDisplayThread = () => false;
   const plainReply = () => fixture.fold({ ...base, eventId: "plain-reply", type: "item.completed", itemType: "assistant_text", itemId: "plain-reply", text: PLAIN_REPLY });
-  return { ...fixture, frames, base, unscannable, texts, plainReply };
+  return { ...fixture, frames, ownerFrames, base, unscannable, texts, plainReply };
 }
+const goalFrameTexts = (frames: any[]) => frames
+  .filter(frame => String(frame?.event?.eventId ?? "").endsWith("-goal-text")).map(frame => frame.event.text);
 
 it("FOLD-1 a turn that withheld unscanned text stores its coordinator reply as the held-back sentence, never the raw words (prepareTerminalEvent)", () => {
   const { fold, scope, base, unscannable, texts, store, bot, plainReply } = withheldTurn();
@@ -1049,29 +1115,31 @@ it("FOLD-1 a turn that withheld unscanned text stores its coordinator reply as t
   scope.parseGroupGoalDecision = () => ({ visibleText: `Public words with ${canary}.` });
   fold({ ...base, type: "turn.completed", ok: true });
   // MAIN-RULING 2026-11-23T00:58:16Z redact-marker: the withheld coordinator reply was stored as the bare marker; it is the held-back sentence
-  expect(texts()).toEqual([PLAIN_REPLY, REPLY_WITHHELD]); // the turn is shown (its plain reply as written) and the coordinator reply alone is held back
+  expect(texts()).toEqual([REPLY_WITHHELD, REPLY_WITHHELD]);
   expect(JSON.stringify(store.messagesFor(bot.threadId))).not.toContain(canary);
 });
 
-it("FOLD-2 a turn that withheld unscanned text broadcasts its coordinator reply as the held-back sentence, never the raw words (foldRuntimeEvent raw readers)", () => {
-  const { fold, scope, base, unscannable, frames, plainReply, texts } = withheldTurn();
+it("FOLD-2 a turn that withheld unscanned text broadcasts a wordless strict coordinator frame and keeps its reply row held", () => {
+  const { fold, scope, base, unscannable, frames, ownerFrames, plainReply, texts } = withheldTurn();
   const canary = "fixture-canary-broadcast-Rk27Mx9Qa";
   unscannable(); plainReply();
   scope.groupGoalCoordinatorTurnForEvent = () => ({ turnId: "withheld-turn", assistantItems: ["private-coordinator-envelope"] });
   scope.parseGroupGoalDecision = () => ({ visibleText: `Public words with ${canary}.` });
   fold({ ...base, type: "turn.completed", ok: true });
-  const goal = frames.filter(frame => String(frame?.event?.eventId ?? "").endsWith("-goal-text"));
-  // MAIN-RULING 2026-11-23T00:58:16Z redact-marker: the live bubble of the withheld coordinator reply read «redacted»; it is the held-back sentence
-  expect({ goal: goal.map(frame => frame.event.text), plain: texts()[0] }).toEqual({ goal: [REPLY_WITHHELD], plain: PLAIN_REPLY }); // the turn is shown; the broadcast coordinator reply alone is held back
+  expect({ goal: goalFrameTexts(frames), plain: texts()[0] }).toEqual({ goal: [""], plain: REPLY_WITHHELD });
+  expect(goalFrameTexts(ownerFrames)).toEqual([REPLY_WITHHELD]);
   expect(JSON.stringify(frames)).not.toContain(canary);
+  expect(JSON.stringify(ownerFrames)).not.toContain(canary);
 });
 
 // q1023-ownermask (MAIN PREPARED OPTION B, "NEVER hold back a reply ... No hold on incomplete/bound/unsure: unsure means show"): the owner's
 // own thread stores his bot's words with only credential shapes masked in place, also on a turn that withheld text unscanned. Replaces the
 // 1.0.21 expectation (REPLY_WITHHELD, neither the canary nor the sentinel stored).
 it("FOLD-3 the owner's own thread stores the words of a reply whose chain was withheld unscanned, never the held-back line (option B)", () => {
-  const { fold, scope, base, texts } = withheldTurn();
+  const { fold, scope, base, texts, store, bot } = withheldTurn();
   scope.ownerOnlyDisplayThread = () => true; // the owner's own direct thread
+  scope.ownerReplyThread = () => true; // q1025-owner-display: the reply row's own owner-only check, the same thread
+  scope.ownerDisplayFailedThread = () => undefined; // no owner check fails (the fold names one in its log line)
   const canary = "fixture-canary-owner-Rk27Mx9Qa";
   const head = "The first line of the reply is plain.\n";
   // the raw text scans clean with the real scanner (ownerTextIsClean), so only the turn's withheld fact keeps it from the owner's row
@@ -1079,8 +1147,14 @@ it("FOLD-3 the owner's own thread stores the words of a reply whose chain was wi
   fold({ ...base, type: "item.completed", itemType: "assistant_text", itemId: "reply", text });
   const stored = texts();
   expect(stored).toHaveLength(1);
-  expect(stored[0]).not.toBe(REPLY_WITHHELD);
-  expect(stored[0]).toBe(text);
+  // RE-PINNED q1026-ownerverb r19 (MAIN-RULING 2026-12-16T10:31:07Z (a), maskUnproven deleted, and 2026-12-17T15:39:49Z owner chat
+  // verbatim): the owner's own view of the row is the reply as written, never held; the list is not proven whole, so the strict text
+  // every other reader takes keeps the turn's shared projection and never the unchecked words (was: the strict text = the reply with
+  // every key-like token masked in place by maskUnproven)
+  const row = store.messagesFor(bot.threadId).find(m => m.role === "bot" && m.kind === "text")!;
+  expect(row.ownerText?.text).toBe(text);
+  expect(stored[0]).not.toContain(canary);
+  expect(stored[0]).not.toContain(WITHHELD_SENTINEL);
 });
 
 // MAIN-RULING 2026-11-22T21:44:35Z redact-parse-error (b): every reader the withheld fact feeds has a fold row of its own.
@@ -1105,7 +1179,8 @@ it("FOLD-4 a tool result of a turn that withheld unscanned text is not read for 
   plainReply();
   // the fixture: read whole, this result is a completed send; unread, the step is opaque
   expect([completedToolAction(started, true, result).outcome, completedToolAction(started, true, undefined).outcome]).toEqual(["completed", "opaque"]);
-  expect({ outcome: done.action?.outcome, classes: done.action?.classes, reply: texts() }).toEqual({ outcome: "opaque", classes: [], reply: [PLAIN_REPLY] }); // the turn is shown; the result alone is not read
+  fold({ ...base, type: "turn.completed", ok: true });
+  expect({ outcome: done.action?.outcome, classes: done.action?.classes, reply: texts() }).toEqual({ outcome: "opaque", classes: [], reply: [REPLY_WITHHELD] });
 });
 
 it("FOLD-5 an error of a turn that withheld unscanned text stores nothing of what the provider said and no diagnostic (foldRuntimeEvent runtime.error)", () => {
@@ -1120,7 +1195,8 @@ it("FOLD-5 an error of a turn that withheld unscanned text stores nothing of wha
   fold({ ...base, eventId: "error-1", type: "runtime.error", provider: "fixture", message: "The provider refused the request.", providerError: { kind: "http", httpStatus: 402, providerSaid: "The plan has no credit left." }, diagnostic: { version: 1 } });
   const handed = written.find(message => message.tool?.name.startsWith("error:"));
   const row = activityRows(store, bot.threadId).find(row => row.tool?.name.startsWith("error:"))!;
-  expect({ row: !!row && !!handed, providerError: (row?.tool as { providerError?: unknown } | undefined)?.providerError, diagnostic: (handed?.tool as { diagnostic?: unknown } | undefined)?.diagnostic, reply: texts() }).toEqual({ row: true, providerError: undefined, diagnostic: undefined, reply: [PLAIN_REPLY] }); // the turn is shown; the provider's words alone are not stored
+  fold({ ...base, type: "turn.completed", ok: true });
+  expect({ row: !!row && !!handed, providerError: (row?.tool as { providerError?: unknown } | undefined)?.providerError, diagnostic: (handed?.tool as { diagnostic?: unknown } | undefined)?.diagnostic, reply: texts() }).toEqual({ row: true, providerError: undefined, diagnostic: undefined, reply: [REPLY_WITHHELD] });
 });
 
 it("FOLD-8 the retry line in the server log never carries the reason of a turn that withheld unscanned text (foldRuntimeEvent turn.retrying)", () => {
@@ -1132,7 +1208,8 @@ it("FOLD-8 the retry line in the server log never carries the reason of a turn t
   unscannable(); plainReply();
   fold({ ...base, eventId: "retry-1", type: "turn.retrying", attempt: 1, delayMs: 1000, reason: `server said ${canary}` });
   const line = logged.filter(text => text.startsWith("turn.retrying"));
-  expect({ lines: line.length, reason: line.some(text => text.includes(canary)), reply: texts() }).toEqual({ lines: 1, reason: false, reply: [PLAIN_REPLY] }); // the turn is shown; the log line alone has the marker for its reason
+  fold({ ...base, type: "turn.completed", ok: true });
+  expect({ lines: line.length, reason: line.some(text => text.includes(canary)), reply: texts() }).toEqual({ lines: 1, reason: false, reply: [REPLY_WITHHELD] });
 });
 
 it("FOLD-6 a routine run never gets the raw words of an error whose message was withheld unscanned (foldRuntimeEvent routine presentation)", () => {
@@ -1146,14 +1223,51 @@ it("FOLD-6 a routine run never gets the raw words of an error whose message was 
   expect({ calls: presented.length, raw: presented.some(shown => String(shown.message).includes(canary) || String(shown.message).includes(WITHHELD_SENTINEL)) }).toEqual({ calls: 1, raw: false });
 });
 
-it("FOLD-7 the owner's error row never stores the raw words of an error whose message was withheld unscanned (foldRuntimeEvent error view)", () => {
+it("FOLD-7 a withheld error reason stays on the owner's proved view and out of the strict row", () => {
   const { fold, scope, base, store, bot } = withheldTurn();
   errorScope(scope);
   scope.ownerOnlyDisplayThread = () => true;
   const canary = "fixture-canary-errorview-Rk27Mx9Qa";
   fold({ ...base, eventId: "error-1", type: "runtime.error", provider: "fixture", message: `the ${WITHHELD_SENTINEL} word and words never checked: ${canary}`, details: `details with the ${WITHHELD_SENTINEL} word: ${canary}` });
   const row = activityRows(store, bot.threadId).find(row => row.tool?.name.startsWith("error:"))!;
-  expect({ row: !!row, raw: JSON.stringify(row?.tool ?? {}).includes(canary) || JSON.stringify(row?.tool ?? {}).includes(WITHHELD_SENTINEL) }).toEqual({ row: true, raw: false });
+  // The owner reads the reason under the 12-17 owner-verbatim ruling while the strict fields keep the W10 projection.
+  expect(row.ownerTool?.name?.text).toBe(`error: the ${WITHHELD_SENTINEL} word and words never checked: ${canary}`);
+  expect(row.tool?.name).toBe(`error: ${ERROR_REASON_WITHHELD}`);
+  expect(JSON.stringify(row.tool)).not.toContain(canary);
+});
+
+it("FOLD-4o the owner's own thread reads the tool result of a turn that withheld unscanned text for its receipts (q1024-s-display (2))", () => {
+  const { fold, scope, base, store, bot, plainReply } = withheldTurn();
+  scope.ownerOnlyDisplayThread = () => true;
+  const result = { results: [{ call_id: "call-1", response: { successful: true } }] };
+  fold({ ...base, eventId: "tool-start", type: "item.started", itemType: "tool", itemId: "tool-1", origin: "engine", title: "COMPOSIO_MULTI_EXECUTE_TOOL", input: { tools: [{ tool_slug: "GMAIL_SEND_EMAIL", call_id: "call-1" }] } });
+  fold({ ...base, eventId: "tool-end", type: "item.completed", itemType: "tool", itemId: "tool-1", ok: true, detail: `detail with the ${WITHHELD_SENTINEL} word`, result });
+  const done = activityRows(store, bot.threadId).at(-1)!.tool!;
+  plainReply();
+  // base dd347755ae: "opaque" (the turn-wide mask dropped the result for the owner too)
+  expect(done.action?.outcome).toBe("completed");
+});
+
+it("FOLD-5o the owner's own thread keeps the provider card and the reason of an error in a turn that withheld unscanned text (q1024-s-display (2))", () => {
+  const { fold, scope, base, unscannable, store, bot, plainReply } = withheldTurn();
+  errorScope(scope); scope.ownerOnlyDisplayThread = () => true;
+  unscannable(); plainReply();
+  fold({ ...base, eventId: "error-1", type: "runtime.error", provider: "fixture", message: "The provider refused the request.", providerError: { kind: "http", httpStatus: 402, providerSaid: "The plan has no credit left." } });
+  const row = activityRows(store, bot.threadId).find(row => row.tool?.name.startsWith("error:"))!;
+  // base dd347755ae: providerError undefined (audienceMasked), and the name read the withheld sentence
+  expect({ name: row?.tool?.name, status: (row?.tool as { providerError?: { httpStatus?: number } } | undefined)?.providerError?.httpStatus }).toEqual({ name: "error: The provider refused the request.", status: 402 });
+});
+
+it("FOLD-8o the server log never carries the retry reason or the provider words of a turn that withheld unscanned text, even in the owner's own thread (q1024-s-display (2))", () => {
+  const { fold, scope, base, unscannable, plainReply } = withheldTurn();
+  errorScope(scope); scope.ownerOnlyDisplayThread = () => true;
+  const info: string[] = [], warn: string[] = [];
+  scope.console = { ...console, info: (...parts: unknown[]) => { info.push(parts.map(String).join(" ")); }, warn: (...parts: unknown[]) => { warn.push(parts.map(String).join(" ")); } };
+  const canary = "fixture-canary-ownerlog-Rk27Mx9Qa";
+  unscannable(); plainReply();
+  fold({ ...base, eventId: "retry-1", type: "turn.retrying", attempt: 1, delayMs: 1000, reason: `server said ${canary}` });
+  fold({ ...base, eventId: "error-1", type: "runtime.error", provider: "fixture", message: "The provider refused the request.", providerError: { kind: "http", httpStatus: 402, providerSaid: canary } });
+  expect({ info: info.some(text => text.includes(canary)), warn: warn.filter(text => text.startsWith("runtime.error")).length }).toEqual({ info: false, warn: 0 });
 });
 
 // MAIN-RULING 2026-11-22T21:44:35Z redact-parse-error (b) + ASTRA 635304ab43: the question CARD production paths (index.ts
@@ -1266,7 +1380,8 @@ const MARKER_ROWS: Array<[string, () => typeof OWNER_FACTS, string]> = [
 for (const [label, facts, check] of MARKER_ROWS) {
   it(`FOLD-9 a marker-only reply on ${label} is the held-back sentence in the transcript row and the preview, and the log names ${check}`, () => {
     const { fold, scope, base, texts, store, bot } = withheldTurn();
-    for (const name of ["ownerOnlyDisplayThread", "ownerDisplayFailedThread"]) {
+    // q1025-owner-display: ownerReplyThread and ownerOnlyRoom (the reply row's owner-only check) are compiled from index.ts too
+    for (const name of ["ownerOnlyDisplayThread", "ownerDisplayFailedThread", "ownerReplyThread", "ownerOnlyRoom"]) {
       // the pre-fix sha has no ownerDisplayFailedThread: its ownerOnlyDisplayThread runs alone, as it did there
       const declaration = INDEX_AST.statements.find(statement => ts.isFunctionDeclaration(statement) && statement.name?.text === name);
       if (declaration) scope[name] = runInNewContext(stripTypeScriptTypes(declaration.getText(INDEX_AST)) + `\n${name};`, scope);
@@ -1300,7 +1415,7 @@ for (const [label, arrange, check] of HOST_FACT_ROWS) {
   it(`FOLD-10 the server log names ${check} for a marker-only reply on ${label}, from the host's own facts`, () => {
     const { fold, scope, base, texts, bot } = withheldTurn();
     Object.assign(scope, { ownerDisplayFailedCheck, ownerOnlyDisplay, isWorkspaceOwner, threadHumanPrincipal, OWNER_PRINCIPAL, ownerSurfacesByThread: new Map() });
-    for (const name of ["pairedChannelRun", "ownerDisplayFacts", "ownerOnlyDisplayThread", "ownerDisplayFailedThread"]) {
+    for (const name of ["pairedChannelRun", "ownerDisplayFacts", "ownerOnlyDisplayThread", "ownerDisplayFailedThread", "ownerReplyThread", "ownerOnlyRoom"]) {
       const declaration = INDEX_AST.statements.find(statement => ts.isFunctionDeclaration(statement) && statement.name?.text === name);
       if (declaration) scope[name] = runInNewContext(stripTypeScriptTypes(declaration.getText(INDEX_AST)) + `\n${name};`, scope);
     }
@@ -1310,6 +1425,30 @@ for (const [label, arrange, check] of HOST_FACT_ROWS) {
     fold({ ...base, eventId: "marker-reply", type: "item.completed", itemType: "assistant_text", itemId: "marker-reply", text: `the ${WITHHELD_SENTINEL} word` });
     expect(logged.filter(line => line.startsWith("[redact] reply on thread"))).toEqual([`[redact] reply on thread ${bot.threadId} held back for a shared audience: owner check ${check} failed`]);
     expect(texts()).toEqual([REPLY_WITHHELD]);
+  });
+}
+
+// q1026-ownerverb fold-diag (MAIN hb r643) controls for FOLD-9/10: the admitted turn logs the failed owner check only for a marker-only
+// reply (a plain reply is held until the turn's end for its FINAL list, no owner check failed for it), and never in the owner's own chat
+const LOG_CONTROL_ROWS: Array<[string, () => typeof OWNER_FACTS, string]> = [
+  ["a plain reply on a non-owner-marked turn", () => ({ ...OWNER_FACTS, notOwnerTurn: true }), PLAIN_REPLY],
+  ["a marker-only reply in the owner's own chat", () => OWNER_FACTS, `the ${WITHHELD_SENTINEL} word`],
+];
+for (const [label, facts, text] of LOG_CONTROL_ROWS) {
+  it(`FOLD-9/10 control: ${label} logs no failed owner check`, () => {
+    const { fold, scope, base, texts, store, bot } = withheldTurn();
+    for (const name of ["ownerOnlyDisplayThread", "ownerDisplayFailedThread", "ownerReplyThread", "ownerOnlyRoom"]) {
+      const declaration = INDEX_AST.statements.find(statement => ts.isFunctionDeclaration(statement) && statement.name?.text === name);
+      if (declaration) scope[name] = runInNewContext(stripTypeScriptTypes(declaration.getText(INDEX_AST)) + `\n${name};`, scope);
+    }
+    Object.assign(scope, { ownerDisplayFailedCheck, ownerOnlyDisplay, ownerDisplayFacts: facts });
+    const logged: string[] = [];
+    scope.console = { ...console, warn: (...parts: unknown[]) => { logged.push(parts.map(String).join(" ")); } };
+    fold({ ...base, eventId: "control-reply", type: "item.completed", itemType: "assistant_text", itemId: "control-reply", text });
+    // the row is still the held line for every strict reader until the turn's end (F1 R1), and the sentinel is never stored strict
+    expect(texts()).toEqual([REPLY_WITHHELD]);
+    expect(store.messagesFor(bot.threadId).filter(row => row.role === "bot").map(row => row.text).join("\n")).not.toContain(WITHHELD_SENTINEL);
+    expect(logged.filter(line => line.startsWith("[redact] reply on thread"))).toEqual([]);
   });
 }
 
@@ -1329,25 +1468,24 @@ it("FOLD-11 an unmasked coordinator reply that quotes a marker is stored as the 
   const { texts } = coordinatorTurn();
   expect(texts()).toEqual([PLAIN_REPLY, REPLY_WITHHELD]);
 });
-it("FOLD-12 an unmasked coordinator reply that quotes a marker is broadcast as the held-back sentence, never the bare marker (foldRuntimeEvent)", () => {
-  const { frames } = coordinatorTurn();
-  const goal = frames.filter(frame => String(frame?.event?.eventId ?? "").endsWith("-goal-text"));
-  expect(goal.map(frame => frame.event.text)).toEqual([REPLY_WITHHELD]);
+it("FOLD-12 an unmasked coordinator reply that quotes a marker broadcasts a wordless strict goal frame", () => {
+  const { frames, ownerFrames } = coordinatorTurn();
+  expect(goalFrameTexts(frames)).toEqual([""]);
+  expect(goalFrameTexts(ownerFrames)).toEqual([REPLY_WITHHELD]);
 });
-// controls for FOLD-10 and FOLD-11/12 (green on the base too: they pin what the fix must not change)
-it("FOLD-11 control: an unmasked coordinator reply with no marker in it is stored and broadcast as written", () => {
+it("FOLD-11 control: an unmasked coordinator reply is stored as written and the strict goal frame is wordless", () => {
   const turn = withheldTurn();
   turn.plainReply();
   turn.scope.groupGoalCoordinatorTurnForEvent = () => ({ turnId: "withheld-turn", assistantItems: ["private-coordinator-envelope"] });
   turn.scope.parseGroupGoalDecision = () => ({ visibleText: "The coordinator's plain words." });
   turn.fold({ ...turn.base, type: "turn.completed", ok: true });
-  const goal = turn.frames.filter(frame => String(frame?.event?.eventId ?? "").endsWith("-goal-text"));
-  expect({ stored: turn.texts(), goal: goal.map(frame => frame.event.text) }).toEqual({ stored: [PLAIN_REPLY, "The coordinator's plain words."], goal: ["The coordinator's plain words."] });
+  expect({ stored: turn.texts(), goal: goalFrameTexts(turn.frames) }).toEqual({ stored: [PLAIN_REPLY, "The coordinator's plain words."], goal: [""] });
+  expect(goalFrameTexts(turn.ownerFrames)).toEqual(["The coordinator's plain words."]);
 });
 it("FOLD-10 control: the owner alone in his own bot's thread (every host fact passes) gets no [redact] log line", () => {
-  const { fold, scope, base } = withheldTurn();
+  const { fold, scope, base, store, bot } = withheldTurn();
   Object.assign(scope, { ownerDisplayFailedCheck, ownerOnlyDisplay, isWorkspaceOwner, threadHumanPrincipal, OWNER_PRINCIPAL, ownerSurfacesByThread: new Map() });
-  for (const name of ["pairedChannelRun", "ownerDisplayFacts", "ownerOnlyDisplayThread", "ownerDisplayFailedThread"]) {
+  for (const name of ["pairedChannelRun", "ownerDisplayFacts", "ownerOnlyDisplayThread", "ownerDisplayFailedThread", "ownerReplyThread", "ownerOnlyRoom"]) {
     const declaration = INDEX_AST.statements.find(statement => ts.isFunctionDeclaration(statement) && statement.name?.text === name);
     if (declaration) scope[name] = runInNewContext(stripTypeScriptTypes(declaration.getText(INDEX_AST)) + `\n${name};`, scope);
   }
@@ -1355,7 +1493,48 @@ it("FOLD-10 control: the owner alone in his own bot's thread (every host fact pa
   scope.console = { ...console, warn: (...parts: unknown[]) => { logged.push(parts.map(String).join(" ")); } };
   fold({ ...base, eventId: "marker-reply", type: "item.completed", itemType: "assistant_text", itemId: "marker-reply", text: `the ${WITHHELD_SENTINEL} word` });
   expect({ owner: (scope.ownerOnlyDisplayThread as (id: string) => boolean)(base.threadId), lines: logged.filter(line => line.startsWith("[redact]")) }).toEqual({ owner: true, lines: [] });
+  // q1026-ownerverb r20 (Opus r19 NOTE; MAIN-RULING 2026-12-17T15:39:49Z owner chat verbatim): the owner's own view of that row is the reply as written
+  const row = store.messagesFor(bot.threadId).find(m => m.role === "bot" && m.kind === "text");
+  expect(row?.ownerText?.text).toBe(`the ${WITHHELD_SENTINEL} word`);
 });
 
 // Adapter turns in this suite use an isolated durable store.
 useOutsideStoreFixture();
+
+// q1024-suitefix-d (index-4 chat allowance, NEXT.md item 9): the owner's chat words that name a place pre-choose "Allow for this task" on the
+// card the action raises. /api/internal/stop-line-allowance (index.ts) stores them per turn generation in taskAllowanceSuggestions; the
+// card builder (index.ts decisionEngineApprovalAction -> approval-card-grants.ts) must carry them as card.taskAllowSuggested, which the
+// app shows as "You said: ..." (PendingApproval.tsx). Entry: the production fold (foldRuntimeEvent request.opened -> handleDecisionRequest).
+describe("the owner's chat words reach the approval card (taskAllowSuggested)", () => {
+  const OWNER_WORDS = "you can delete anything in ~/Projects/site today";
+  const hit = { kind: "delete", what: "Delete files outside its folder", place: "/home/fixture-owner/Projects/site" } as const;
+  const rows = [
+    ["the words name this card's place", "match", { words: OWNER_WORDS, suggestKey: "same" }],
+    ["the owner named a different place", "other", { words: OWNER_WORDS, suggestKey: "other" }],
+    ["no suggestion was stored for this turn", "none", { words: OWNER_WORDS, suggestKey: "none" }],
+  ] as const;
+  it.each(rows)("%s", async (_name, mode) => {
+    const fixture = foldFixture();
+    const { scope, bot, store, fold } = fixture;
+    const key = stopLineKeyOf(hit);
+    const decided = chatAllowance({ kind: "delete", place: "~/Projects/site" }, OWNER_WORDS, "/home/fixture-owner", (value: string) => value);
+    const taskAllowanceSuggestions = new Map<string, { key: string; ownerWords: string }>();
+    // the key the route stores is the key the card's stop-line hit carries
+    expect(decided).toMatchObject({ ok: true, key });
+    if (mode === "match") taskAllowanceSuggestions.set("gen-1", { key: (decided as { key: string }).key, ownerWords: OWNER_WORDS });
+    if (mode === "other") taskAllowanceSuggestions.set("gen-1", { key: stopLineKeyOf({ ...hit, place: "~/Documents" })!, ownerWords: OWNER_WORDS });
+    (scope.botOutsideWrites as BotOutsideWrites).ledger.bind("gen-1", "turn");
+    Object.assign(scope, { taskAllowanceSuggestions, stopLineFor: () => hit, stopLineRowsFor: () => undefined,
+      pushStore: { rateRisk: () => undefined }, pushWriteInside: () => true, pushWarn: () => undefined,
+      baseEngineVerdict: () => ({ approve: null, source: "stop-line" }) });
+    const builder = runInNewContext(stripTypeScriptTypes(BUILDER_SOURCE) + "\ndecisionEngineApprovalAction;", Object.assign(scope, { ...builderImports, ...scope, exactAllowKeyFor: () => undefined, botForDirectThread: () => bot, approveAllTurnOrigin: () => "owner" }));
+    decisionReleases.push(decision.installEngineApprovalBuilder(builder));
+    fixture.approvalAttention.admit(bot.threadId, "turn");
+    fold({ threadId: bot.threadId, turnId: "turn", providerInstanceId: "fixture", eventId: "event", type: "request.opened", requestType: "permission", requestId: "perm", tool: "write_file", summary: "Remove the site folder",
+      toolCall: { name: "write_file", input: { path: "fixture.txt" } } });
+    await vi.waitFor(() => expect(store.activePath(bot.threadId).some(row => row.kind === "options")).toBe(true));
+    const card = store.activePath(bot.threadId).findLast(row => row.kind === "options")!.card as { taskAllowKey?: string; taskAllowSuggested?: { ownerWords: string } };
+    expect(card.taskAllowKey).toBe(key);
+    expect(card.taskAllowSuggested).toEqual(mode === "match" ? { ownerWords: OWNER_WORDS } : undefined);
+  });
+});

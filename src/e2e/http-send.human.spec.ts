@@ -91,8 +91,14 @@ test.beforeAll(async () => {
             res.end(`<div id="root"></div><script type="module" src="${path}.js"></script>`);
           } else if (path === "/api/desktop-secret") json({ error: "Not found" }, 404);
           else if (path === "/api/events") { res.statusCode = 204; res.end(); }
+          // An automatic retry goes only under the Forget stamp the page held at the press (H211 (b2) C2, server/index.ts /api/forget-stamp).
+          else if (path === "/api/forget-stamp") json({ stamp: "fixture-forget-stamp" });
           else if (path === "/api/bots") json({ bots: [{ ...bot, unread: true }], groups: [{ ...group, unread: true }] });
-          else if (path === "/api/config") json({ surface: "remote", features: {}, rooms: { turnTimeoutMinutes: 5 } });
+          // A paired owner's config carries the subject used by the draft (H133, board :26844).
+          else if (path === "/api/config") json({
+            surface: "remote", features: {}, rooms: { turnTimeoutMinutes: 5 }, composio: {},
+            profile: { subject: "00000000-0000-4000-8000-000000000001" },
+          });
           else if (path === "/api/instances") json({ instances: [] });
           else if (path === "/api/routines") json({ routines: [], runs: [] });
           else if (path === "/api/webhooks") json({ webhooks: [], attempts: [] });
@@ -133,6 +139,7 @@ test("room goal intent follows its draft through task switching and reload", asy
   await page.goto(`${origin}/__send?target=room`);
   await expect(page.locator("output")).toHaveText("ready");
   // Finish together is the composer's chip, or on a phone an entry of its + menu (chat-controls.ts).
+  await expect(page.getByRole("textbox")).toBeEditable();
   await page.getByRole("textbox").fill("Goal for task A");
   await toggleFinishTogether(page);
   await expectFinishTogether(page, true);
@@ -180,7 +187,9 @@ for (const target of ["bot", "room"]) {
       await expect(page.locator("output")).toHaveText("ready");
       expect(await page.evaluate(() => ({ secure: isSecureContext, uuid: typeof crypto.randomUUID, random: typeof crypto.getRandomValues }))).toEqual({ secure: false, uuid: "undefined", random: "function" });
       if (via === "composer") {
-        await page.getByRole("textbox").fill("Composer fixture send");
+        const composer = page.getByRole("textbox");
+        await expect(composer).toBeEditable();
+        await composer.fill("Composer fixture send");
         await page.getByRole("button", { name: "Send message", exact: true }).click();
       } else await page.getByRole("button", { name: "Direct send", exact: true }).click();
       await expect.poll(() => requests.length).toBe(1);
@@ -198,6 +207,7 @@ for (const target of ["bot", "room"]) {
     await page.goto(`${origin}/__send?target=${target}`);
     await expect(page.locator("output")).toHaveText("ready");
     const input = page.getByRole("textbox");
+    await expect(input).toBeEditable();
     await input.fill("Keep this message");
     if (target === "room") await toggleFinishTogether(page);
     await page.getByRole("button", { name: "Send message", exact: true }).click();

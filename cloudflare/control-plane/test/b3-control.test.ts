@@ -39,7 +39,7 @@ function testEnv(config: unknown = CONFIG): Env {
     CLOUD_B3_CONFIG: JSON.stringify(config), CLOUD_B3_SIGNING_JWK: JSON.stringify(signingJwk) } as Env;
 }
 async function call(path: string, input?: unknown, token = ADMIN, options: {
-  dependencies?: B3Dependencies; ip?: string; mode?: string; config?: unknown; env?: Record<string, string>; headers?: Record<string, string>;
+  dependencies?: B3Dependencies; ip?: string; mode?: string; config?: unknown; env?: Record<string, string | D1Database>; headers?: Record<string, string>;
 } = {}) {
   const ctx = createExecutionContext();
   const headers = new Headers({ "content-type": "application/json", authorization: `Bearer ${token}`, ...options.headers });
@@ -2603,5 +2603,130 @@ describe("pre-authentication answers do not reveal whether a home exists", () =>
     expect(await viaRoute("/v1/fake-b3/payments", payBody, { MURAGE_ENV: "live" })).toBe(404);
     expect(await viaRoute("/v1/fake-b3/reserve", reserveBody("home-p3"), {})).toBe(201);        // control: no live MURAGE_ENV
     expect(await viaRoute("/v1/fake-b3/payments", payBody, {})).not.toBe(404);
+  });
+});
+
+describe("Home event receipt across the database fence", () => {
+  const rename = (before: string, after: string) => env.DB.prepare(`ALTER TABLE ${before} RENAME TO ${after}`).run();
+  async function keyTables() {
+    const replay = await env.DB.prepare("SELECT 1 FROM sqlite_master WHERE name='home_event_replay_keys'").first();
+    return replay ? ["home_event_replay_keys", "home_event_keys"] as const : ["home_event_keys", "home_event_replay_keys"] as const;
+  }
+  const rows = <T>(sql: string) => env.DB.prepare(sql).all<T>().then(result => result.results);
+  async function refused(response: Response) {
+    expect(response.status).toBe(503);
+    expect(response.headers.get("retry-after")).toBe("5");
+    expect(await response.json()).toEqual({ error: "heartbeat_unrecorded" });
+  }
+  async function accepted(response: Response) {
+    expect(response.status).toBe(200);
+    expect(response.headers.get("x-murage-event-types")?.split(",")).toEqual(expect.arrayContaining(["restore.aborted", "home.event_spool_failed"]));
+    expect(await response.json()).toEqual({ wire: 1, accepted: true });
+  }
+
+  it("F10. a fenced heartbeat asks for retry and records no receipt or alert", async () => {
+    const credential = await ready();
+    const at = Date.now();
+    const beat = () => call("/v1/machines/home-1/heartbeat", { generation: credential.generation,
+      health: { events: [{ type: "home.event_spool_failed", at }] } }, credential.machineCredential);
+    const [active, other] = await keyTables();
+    await rename(active, other);
+    try {
+      await refused(await beat());
+      expect(await rows(`SELECT at FROM ${other}`)).toEqual([]);
+      expect(await rows("SELECT id FROM cloud_alerts WHERE kind='home.event_spool_failed'")).toEqual([]);
+    } finally {
+      await rename(other, active);
+    }
+    await accepted(await beat());
+    await accepted(await beat());
+    expect(await rows(`SELECT at FROM ${active}`)).toEqual([{ at }]);
+    expect(await rows("SELECT kind FROM cloud_alerts WHERE kind='home.event_spool_failed'")).toEqual([{ kind: "home.event_spool_failed" }]);
+  });
+
+  it("F11. a mixed heartbeat whose first receipt committed before the fence retries each key without doubling its effects", async () => {
+    const credential = await ready();
+    const at = Date.now();
+    const events = [{ type: "abuse.mining_suspected", at }, { type: "restore.stuck", at }, { type: "home.event_spool_failed", at: at + 1 }];
+    const beat = (DB: D1Database) => call("/v1/machines/home-1/heartbeat", { generation: credential.generation, health: { events } },
+      credential.machineCredential, { env: { DB } });
+    const [active, other] = await keyTables();
+    const inserts = new WeakSet<D1PreparedStatement>();
+    let fenced = false;
+    const during = new Proxy(env.DB, { get(target, property) {
+      if (property === "prepare") return (sql: string) => {
+        const statement = target.prepare(sql);
+        if (!sql.includes(`INSERT INTO ${active}`)) return statement;
+        return new Proxy(statement, { get(s, key) {
+          if (key === "bind") return (...values: unknown[]) => {
+            const bound = s.bind(...values);
+            inserts.add(bound);
+            return bound;
+          };
+          const value = Reflect.get(s, key);
+          return typeof value === "function" ? value.bind(s) : value;
+        } });
+      };
+      if (property === "batch") return async (statements: D1PreparedStatement[]) => {
+        const result = await target.batch(statements);
+        if (!fenced && statements.some(statement => inserts.has(statement))) {
+          await rename(active, other);
+          fenced = true;
+        }
+        return result;
+      };
+      const value = Reflect.get(target, property);
+      return typeof value === "function" ? value.bind(target) : value;
+    } });
+    const alerts = () => rows<{ id: string; kind: string }>("SELECT id,kind FROM cloud_alerts WHERE kind IN ('abuse.mining_suspected','restore.stuck','home.event_spool_failed') ORDER BY kind");
+    let committed;
+    try {
+      await refused(await beat(during));
+      expect(fenced).toBe(true);
+      expect(await rows(`SELECT kind FROM ${other}`)).toEqual([{ kind: "restore.stuck" }]);
+      committed = await alerts();
+      expect(committed.map(alert => alert.kind)).toEqual(["abuse.mining_suspected", "restore.stuck"]);
+    } finally {
+      if (fenced) await rename(other, active);
+    }
+    await accepted(await beat(env.DB));
+    const recovered = await alerts();
+    expect(recovered.map(alert => alert.kind)).toEqual(["abuse.mining_suspected", "home.event_spool_failed", "restore.stuck"]);
+    expect(recovered).toEqual(expect.arrayContaining(committed));
+    await accepted(await beat(env.DB));
+    expect(await alerts()).toEqual(recovered);
+    expect(await rows(`SELECT kind,at FROM ${active} ORDER BY at`)).toEqual([{ kind: "restore.stuck", at }, { kind: "home.event_spool_failed", at: at + 1 }]);
+  });
+
+  it("F13. a fenced monitoring prune pauses rollout while later endpoint cleanup still runs", async () => {
+    const [active, other] = await keyTables();
+    const seen: string[] = [];
+    const traced = new Proxy(env.DB, { get(target, key) {
+      if (key === "prepare") return (sql: string) => { seen.push(sql); return target.prepare(sql); };
+      const value = Reflect.get(target, key);
+      return typeof value === "function" ? value.bind(target) : value;
+    } });
+    const tick = async () => {
+      seen.length = 0;
+      const ctx = createExecutionContext();
+      await createWorker(noNetwork, noNetwork).scheduled({ cron: "*/5 * * * *", scheduledTime: Date.now(), noRetry() {} }, { ...testEnv(), DB: traced }, ctx);
+      await waitOnExecutionContext(ctx);
+      const prune = seen.findIndex(sql => sql.startsWith(`DELETE FROM ${active}`));
+      expect(prune).toBeGreaterThanOrEqual(0);
+      expect(seen.slice(prune + 1).some(sql => sql.includes("cleanup_attempts") && sql.includes("installation_endpoints"))).toBe(true);
+    };
+    const monitored = () => seen.some(sql => sql.includes("monitored_at=?1"));
+    const rolling = () => seen.some(sql => sql.includes("SELECT id FROM cloud_releases WHERE state='rolling'"));
+    await rename(active, other);
+    try {
+      await tick();
+      expect(monitored()).toBe(false);
+      expect(rolling()).toBe(false);
+    } finally {
+      await rename(other, active);
+    }
+    await tick();
+    expect(monitored()).toBe(true);
+    expect(rolling()).toBe(true);
   });
 });

@@ -15,7 +15,7 @@ export class PhoneCommitConflict extends Error {
 }
 
 export function commitPhoneLine(
-  c: { receipt: Receipt; botId: string; threadId: string; text: string; via: "share" | "ask-intent"; files: SendRow["attachments"] },
+  c: { receipt: Receipt; botId: string; threadId: string; text: string; via: "share" | "ask-intent"; files: SendRow["attachments"]; senderSubject?: string },
   d: { target(): ReturnType<typeof phoneTarget>; sendStore: SendStore; receipts: PhoneReceipts; deleteFiles(files: SendRow["attachments"]): void; now(): number },
 ): { ok: true; result: { threadId: string; queueId: string } } | { ok: false; code: TargetRefusal } {
   const { deviceId, kind, id } = c.receipt;
@@ -32,6 +32,8 @@ export function commitPhoneLine(
     const accepted = d.sendStore.accept({
       kind: "bot", status: "queued", ownerId: c.botId, threadId: c.threadId, text: c.text, origin: "unproven", via: c.via, queueOnly: true, viaDevice: deviceId,
       sendId: phoneSendId(kind, deviceId, id), fingerprint: sendFingerprint(c.text, undefined), attachments: c.files, now: d.now(),
+      // q1026-h122-transcript: the line is its sender context's (the steer drain writes it with row.senderSubject)
+      ...(c.senderSubject !== undefined ? { senderSubject: c.senderSubject } : {}),
     });
     if (accepted.kind === "conflict") throw new PhoneCommitConflict();
     const result = { threadId: accepted.row.threadId, queueId: accepted.row.queueId };

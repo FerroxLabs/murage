@@ -1,4 +1,5 @@
 import { channelSigninCodeRefusal } from "./channels/signin-code.ts";
+import { channelEnqueueRefusal } from "./remote-control.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -15,7 +16,23 @@ const deliveryError = z.enum(["auth", "forbidden", "conflict", "rate-limit", "un
 const recordSchema = z.object({ updateId: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER - 1), deliveryId: z.string(), prompt: z.string().max(5000), runId: z.string().max(200).optional(), state: z.enum(["accepted", "queued", "sending", "sent", "uncertain", "rejected", "cancelled"]), response: z.string().max(4096).optional(), sendAttempts: z.number().int().nonnegative().max(3).optional(), retryAt: z.number().finite().optional(), deliveryError: deliveryError.optional(), noticeSent: z.boolean().optional() }).strict();
 const schema = z.object({ version: z.literal(1), botIdentityId: identity, targetBotId: z.string().min(1).max(180).optional(), enabled: z.boolean(), offset: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER), binding: z.object({ senderId: identity, chatId: identity }).strict().nullable(), pairing: z.object({ hash: z.string().regex(/^[a-f0-9]{64}$/), expiresAt: z.number().finite() }).strict().nullable(), records: z.array(recordSchema).max(200) }).strict();
 type State = z.infer<typeof schema>;
+function cancelPending(record: State["records"][number]) {
+  if (record.state === "sending") record.state = "uncertain";
+  else if (record.state === "accepted" || record.state === "queued") record.state = "cancelled";
+  else return;
+  delete record.response;
+  delete record.retryAt;
+  delete record.deliveryError;
+}
+
+export interface TelegramProjectDelivery {
+  deliveryId: string; senderId: string; chatId: string; text: string;
+}
 interface Options {
+  /** A project run, null when the message was taken for a project and dropped, or undefined when it is not a project
+   *  address for this sender: the channel then writes the ordinary record. */
+  project?: (input: TelegramProjectDelivery) => { id: string } | null | undefined;
+  projectCurrent?: (runId: string, deliveryId: string, response?: string) => boolean;
   file: string; transport: Pick<TelegramTransport, "getUpdates" | "sendMessage"> & Partial<Pick<TelegramTransport, "answerCallbackQuery" | "settleApprovalMessage" | "editQuestionMessage" | "sendAudio">>; botIdentityId: string; targetBotId: string;
   approvals?: TelegramApprovalActions;
   isCurrentTarget?: () => boolean;
@@ -110,9 +127,23 @@ export class TelegramChannel {
   revoke() {
     this.approvals?.clear();
     this.generation++; this.controller?.abort();
-    this.mutate(state => { state.enabled = false; state.binding = null; state.pairing = null; for (const record of state.records) record.state = record.state === "sending" ? "uncertain" : ["accepted", "queued"].includes(record.state) ? "cancelled" : record.state; });
+    this.mutate(state => {
+      state.enabled = false; state.binding = null; state.pairing = null;
+      for (const record of state.records) cancelPending(record);
+    });
   }
   stop() { this.approvals?.clear(); this.stopped = true; this.generation++; this.controller?.abort(); }
+  /** CHIEF-TRANSFER D4: the channel state file is the third record that names the paired target. Only moveTarget, under the epoch fence,
+   * may rewrite it; binding, offset and records are kept as they are. A file that is missing or does not parse is left alone (returns false). */
+  static retargetFile(file: string, to: string): boolean {
+    let raw: unknown;
+    try { raw = JSON.parse(readFileSync(file, "utf8")); } catch { return false; }
+    const parsed = schema.safeParse(raw);
+    if (!parsed.success) return false;
+    const bytes = JSON.stringify(schema.parse({ ...parsed.data, targetBotId: to }));
+    writeFileAtomic(file, bytes, { mode: 0o600 });
+    return true;
+  }
   pollOnce(): Promise<void> {
     if (this.polling) return this.polling;
     if (this.stopped || !this.state.enabled || this.state.targetBotId !== this.options.targetBotId) return Promise.resolve();
@@ -180,9 +211,30 @@ export class TelegramChannel {
           this.mutate(state => { state.offset = update.updateId + 1; });
           continue;
         }
+        if (!active()) return;
         const records = this.state.records.filter(record => !["sent", "cancelled"].includes(record.state));
         if (records.length >= 200) { this.pollError = "pending-limit"; return false; }
         const approval = /^\/(?:approve|deny|allow|reject|pair)(?:\s|$)/i.test(message.text) || /^(?:approve|deny|allow|reject|yes|no)$/i.test(message.text.trim());
+        if (!approval && !signinRefusal && this.options.project) {
+          const deliveryId = this.deliveryId(update.updateId);
+          let run: { id: string } | null | undefined;
+          let refusal: string | null = null;
+          try {
+            run = this.options.project({ deliveryId, senderId: message.senderId, chatId: message.chatId, text: message.text });
+          } catch (error) {
+            refusal = channelEnqueueRefusal(error);
+            if (!refusal) throw error;
+          }
+          if (run !== undefined || refusal) {
+            this.mutate(state => {
+              state.offset = update.updateId + 1;
+              state.records = records;
+              if (run) state.records.push({ updateId: update.updateId, deliveryId, prompt: "", runId: run.id, state: "queued" });
+              else if (refusal) state.records.push({ updateId: update.updateId, deliveryId, prompt: "", response: refusal, state: "accepted" });
+            });
+            continue;
+          }
+        }
         this.mutate(state => { state.records = records; state.records.push({ updateId: update.updateId, deliveryId: this.deliveryId(update.updateId), prompt: approval || signinRefusal ? "" : `[UNTRUSTED TELEGRAM CHANNEL MESSAGE]\n${message.text}\n[/UNTRUSTED TELEGRAM CHANNEL MESSAGE]`, state: "accepted", ...(signinRefusal ? { response: signinRefusal } : approval ? { response: channelReply("channelReply.approvalsInApp", { channel: "Telegram" }) } : {}) }); });
       }
       this.mutate(state => { state.offset = update.updateId + 1; });
@@ -195,12 +247,26 @@ export class TelegramChannel {
   private async sendVoiceNotes(runId: string | undefined, chatId: string, signal: AbortSignal) {
     if (!runId || !this.options.voiceNotes || !this.options.transport.sendAudio) return;
     for (const note of this.options.voiceNotes(runId)) {
+      if (signal.aborted || this.stopped) return;
       try {
         await this.options.transport.sendAudio({ chatId, bytes: note.bytes, mime: note.mime, fileName: note.name, title: `Voice note from ${note.from}`, performer: note.from, signal });
       } catch (error) {
         console.warn(`[telegram] a voice note could not be sent: ${error instanceof TelegramTransportError ? error.code : "failed"}`);
       }
     }
+  }
+  private cancelStaleProject(record: State["records"][number]) {
+    if ((record.state !== "queued" && record.state !== "sending") || !record.runId || record.prompt ||
+        this.options.projectCurrent?.(record.runId, record.deliveryId, record.response)) return false;
+    this.mutate(state => {
+      const item = state.records.find(item => item.updateId === record.updateId)!;
+      cancelPending(item);
+    });
+    return true;
+  }
+  cancelStaleProjects() {
+    // A later rejoin must not revive a reply whose send is waiting for a retry.
+    for (const record of this.state.records) this.cancelStaleProject(record);
   }
   private async drain(active: () => boolean, signal: AbortSignal) {
     for (const original of [...this.state.records]) {
@@ -210,14 +276,19 @@ export class TelegramChannel {
         let run:{id:string};
         try{run=this.options.enqueue({ deliveryId: record.deliveryId, prompt: record.prompt, senderId:this.state.binding.senderId });}
         catch(error){
-          if(!(error instanceof Error)||!/^HUMAN_(?:LINK_REQUIRED|BINDING_REVOKED)/.test(error.message))throw error;
-          this.mutate(state=>{state.records.find(item=>item.updateId===record.updateId)!.response=channelReply("channelReply.linkAccount");});
+          // remotedm (A): a paused channel and an unlinked sender are answered in the DM, never retried as a poll failure.
+          const refusal=channelEnqueueRefusal(error);
+          if(!refusal)throw error;
+          this.mutate(state=>{state.records.find(item=>item.updateId===record.updateId)!.response=refusal;});
           continue;
         }
         if (!active()) return;
         this.mutate(state => { const item = state.records.find(item => item.updateId === record.updateId)!; item.runId = run.id; item.state = "queued"; });
         record = this.state.records.find(item => item.updateId === record.updateId)!;
       }
+      // Only project receipts have a run id and no direct prompt. Recheck even a cached retry.
+      const project = record.runId && !record.prompt;
+      if (this.cancelStaleProject(record)) continue;
       if (record.state === "queued" && !record.response) {
         const result = this.options.runResult(record.runId!);
         if (!active()) return;
@@ -239,10 +310,16 @@ export class TelegramChannel {
         await this.options.transport.sendMessage({ chatId, text: formatTelegramHtml(record.response), parseMode: "HTML", signal });
         if (!active()) return;
         this.mutate(state => { const item = state.records.find(item => item.updateId === record.updateId)!; item.state = "sent"; delete item.retryAt; delete item.deliveryError; });
-        await this.sendVoiceNotes(record.runId, chatId, signal);
+        // A room's voice notes can belong to a different turn.
+        if (!project) await this.sendVoiceNotes(record.runId, chatId, signal);
       } catch (error) {
         if (active()) this.mutate(state => {
           const item = state.records.find(item => item.updateId === record.updateId)!;
+          // Access changed during transmission. A definite failure can settle, but cannot retry.
+          if (item.state === "uncertain") {
+            if (error instanceof TelegramTransportError && !error.uncertain) item.state = "cancelled";
+            return;
+          }
           const attempts = (item.sendAttempts ?? 0) + 1;
           if (error instanceof TelegramTransportError && !error.uncertain && attempts < 3 && ["rate-limit", "unavailable", "offline", "timeout"].includes(error.code)) {
             item.state = "queued"; item.sendAttempts = attempts;

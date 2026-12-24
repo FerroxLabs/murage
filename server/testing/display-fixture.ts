@@ -8,7 +8,7 @@ import { questionsForCard } from '../../shared/questions.ts';
 const executionThreads = new WeakMap<object, string>();
 
 /** Read execution evidence only for rows the isolated server actually displayed.
- * Display handles are asserted independently; execution ids never come from HTTP.
+ * The display contract is checked against the durable row and service record.
  * MAIN RULING INT-CONFLICT-DEFAULT a62419d6d5 3ad2b8f428: display copies omit native ids.
  */
 export function fixtureMessageEvidence(path: string, displayed: any[]): any[] {
@@ -22,6 +22,12 @@ export function fixtureMessageEvidence(path: string, displayed: any[]): any[] {
       if (typeof row.thread_id === 'string') executionThreads.set(stored, row.thread_id);
       if (stored.card?.kind === 'own-write') {
         expect(display.card?.kind).toBe('own-write');
+        expect(display.card?.requestId).toBe(stored.card.requestId);
+        expect(display.card?.requestHandle).toBeUndefined();
+      } else if (stored.card?.tool === 'generate_image' && typeof stored.card.approvalId === 'string'
+        && /^image-[0-9a-f-]{36}$/.test(stored.card.requestId)
+        && db.prepare("SELECT 1 FROM approval_records WHERE id=? AND thread_id=? AND chat_message_id=? AND request_id=? AND source_kind='service' AND queue_kind='image'")
+          .get(stored.card.approvalId, row.thread_id, stored.id, stored.card.requestId)) {
         expect(display.card?.requestId).toBe(stored.card.requestId);
         expect(display.card?.requestHandle).toBeUndefined();
       } else if (stored.card?.requestId) {

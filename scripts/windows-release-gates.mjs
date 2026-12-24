@@ -5,11 +5,14 @@
 //   backup     the raw upstream backup tools match their pins, and our backup helper carries a valid Ferrox signature
 //              (checked through the packaged engine-exclusion addon, as the installed app does)
 //   admission  the signed browser runtime passes the same admission check the packaged app runs before starting it
+//   fuigo      the SIGNED fuigo.exe, as the installer ships it, passes the H124 folder-trust gate; its sha256 goes in the log
+//              (after-pack checks the upstream bytes before Azure signing rewrites them, so only this step sees the shipped file)
 // release.yml and package-win.yml both run this file, so a path or import mistake in a gate shows up on a package build
 // instead of first appearing on the release runner (1.0.3: the native helper and resources paths).
 //
-//   node scripts/windows-release-gates.mjs backup|admission [resources dir]
-import { existsSync } from "node:fs";
+//   node scripts/windows-release-gates.mjs backup|admission|fuigo [resources dir]
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -43,6 +46,14 @@ export async function verifyPackagedBrowserAdmission({ resources = DEFAULT_RESOU
   log("Signed browser original pins, publisher and sandbox access verified.");
 }
 
+/** H124 folder-trust gate on the signed engine (MAIN-RULING :34077): hash first, so a refusal still names the bytes. */
+export async function verifyPackagedFuigo({ resources = DEFAULT_RESOURCES, deps } = {}) {
+  const { assertFuigoAsksFolderTrust, log = console.log } = deps ?? await import("./fuigo-folder-trust-gate.mjs");
+  const binary = join(resolve(resources), "fuigo", "fuigo.exe");
+  log(`signed fuigo.exe sha256 ${createHash("sha256").update(readFileSync(binary)).digest("hex")} ${binary}`);
+  log(assertFuigoAsksFolderTrust(binary));
+}
+
 async function backupDeps() {
   const [{ verifyWindowsBackupTools }, identity] = await Promise.all([
     import("./prepare-windows-backup-tools.mjs"),
@@ -59,12 +70,12 @@ async function admissionDeps() {
   return { browserBundlePaths, ensureBrowserSandboxAccess };
 }
 
-export const GATES = Object.freeze({ backup: verifyPackagedBackupTools, admission: verifyPackagedBrowserAdmission });
+export const GATES = Object.freeze({ backup: verifyPackagedBackupTools, admission: verifyPackagedBrowserAdmission, fuigo: verifyPackagedFuigo });
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const [gate, resources = DEFAULT_RESOURCES] = process.argv.slice(2);
   if (!Object.hasOwn(GATES, gate ?? "")) {
-    console.error("usage: node scripts/windows-release-gates.mjs backup|admission [resources dir]");
+    console.error("usage: node scripts/windows-release-gates.mjs backup|admission|fuigo [resources dir]");
     process.exit(2);
   }
   try { await GATES[gate]({ resources }); }

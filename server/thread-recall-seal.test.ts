@@ -30,11 +30,13 @@ import { withTurnSecrets } from "./testing/fixture-dump.ts";
 import { POWER_BLOCK_UNWRAP_SOURCE } from "./testing/power-block-test.ts";
 // Producer owner: recall-scope-c (durable task state). Consumer owner: r2-thread-seal (seal fixtures).
 import { readBotRecords } from "./bot-turn-state.ts";
+import { BOARDS_REPLACED } from "./project-cards.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const STORE_URL = pathToFileURL(join(SERVER_DIR, "store.ts")).href;
 const WATCH_URL = pathToFileURL(join(SERVER_DIR, "memory", "reset-watch.ts")).href;
 const ALLOWANCE_URL = pathToFileURL(join(SERVER_DIR, "memory", "lineage-allowance.ts")).href;
+const BUS_URL = pathToFileURL(join(SERVER_DIR, "harness", "bus.ts")).href;
 const RETAINED_PRELOAD_URL = pathToFileURL(join(SERVER_DIR, "testing", "claude-retained-session-preload.mjs")).href;
 const posixOnly = describe.skipIf(process.platform === "win32");
 
@@ -81,13 +83,32 @@ const instrumentation = `
   fs.writeFileSync(cfgFile,JSON.stringify(cfg));
   process.env.FAKE_CLAUDE_DUMP_EACH_TURN='1';process.env.MURAGE_WARM_ACTIVITY_WINDOW_MS='250';// the prewarm start path runs at its production default (OPEN, MAIN-RULING presence-held); each /warm carries the owner gesture (presence P-SIG 1a)
   const {Store}=await import(${JSON.stringify(STORE_URL)});
+  const {EventBus}=await import(${JSON.stringify(BUS_URL)});
+  const subscribe=EventBus.prototype.subscribeExecution;
+  EventBus.prototype.subscribeExecution=function(listener,options){
+    if(listener.name!=='foldRuntimeEvent')return subscribe.call(this,listener,options);
+    return subscribe.call(this,event=>{
+      listener(event);
+      if(event.type==='session.started')fs.appendFileSync(gate('cursor-folds.jsonl'),JSON.stringify(event.sessionId)+String.fromCharCode(10));
+    },options);
+  };
   const watch=await import(${JSON.stringify(WATCH_URL)});
   // a resume after a restart must not meet the 50 ms budget of a cold lineage check (reason=lineage-warming, fail closed): a slow runner proves nothing here
   (await import(${JSON.stringify(ALLOWANCE_URL)})).setLineageTimeBudgetForTest(null);
   let store,lockedFolds=false;
   for(const name of ['taskByThread','bot']){const original=Store.prototype[name];Store.prototype[name]=function(...args){store=this;return original.apply(this,args);};}
   const saveCursor=Store.prototype.setResumeCursor;
-  Store.prototype.setResumeCursor=function(...args){if(lockedFolds&&args[2]!==undefined)throw Object.assign(new Error('database is locked'),{errcode:5});if(args[2]!==undefined)fs.appendFileSync(gate('cursor-saves.jsonl'),JSON.stringify({cursor:args[2],sealStart:args[8]??null})+String.fromCharCode(10));return saveCursor.apply(this,args);};
+  const blockedCursors=new Set();
+  Store.prototype.setResumeCursor=function(...args){
+    if(lockedFolds&&args[2]!==undefined){
+      if(!blockedCursors.has(args[2]))fs.appendFileSync(gate('cursor-locks.jsonl'),JSON.stringify(args[2])+String.fromCharCode(10));
+      blockedCursors.add(args[2]);
+      throw Object.assign(new Error('database is locked'),{errcode:5});
+    }
+    const result=saveCursor.apply(this,args);
+    if(args[2]!==undefined)fs.appendFileSync(gate('cursor-saves.jsonl'),JSON.stringify({cursor:args[2],sealStart:args[8]??null})+String.fromCharCode(10));
+    return result;
+  };
   const ctl=gate('seal-ctl.json');const out=gate('seal-out.json');
   setInterval(()=>{
     let command;try{command=JSON.parse(fs.readFileSync(ctl,'utf8'));}catch{return;}
@@ -133,23 +154,6 @@ async function waitForLineageReady(threadIds: string[]) {
       return threadIds.every(id => Number(thread.get(id)?.ready ?? 1) === 1);
     } finally { db.close(); }
   }, "the fixture's lineage backfill to finish");
-}
-/** Wait for the seed chapter's derived search projection before starting the deliberately delayed engine session. No recall is released here. */
-async function waitForSearchReady() {
-  await waitUntil(() => {
-    if (!existsSync(file("search.db"))) return false;
-    const db = new DatabaseSync(file("messages.db"), { readOnly: true });
-    const search = new DatabaseSync(file("search.db"), { readOnly: true });
-    try {
-      const state = search.prepare("SELECT (SELECT v FROM search_state WHERE k='owner') AS owner,(SELECT v FROM search_state WHERE k='applied_seq') AS applied,EXISTS(SELECT 1 FROM search_state WHERE k='built') AS building").get()!;
-      const owner = String(db.prepare("SELECT done FROM transcript_index_state WHERE name='search_owner'").get()!.done);
-      const newest = Number(db.prepare("SELECT COALESCE(MAX(seq),0) AS n FROM search_intents").get()!.n);
-      return state.owner === owner && Number(state.building) === 0 && Number(state.applied) >= newest;
-    } catch (error) {
-      if (error instanceof Error && /no such table|database is locked/.test(error.message)) return false;
-      throw error;
-    } finally { search.close(); db.close(); }
-  }, "the seed chapter's search projection to catch up", 60_000);
 }
 const readJson = (path: string) => { try { return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : null; } catch { return null; } };
 const serverLog = () => readFileSync(fixture.info.logPath, "utf8");
@@ -672,29 +676,66 @@ posixOnly("a sealed thread on every dispatch kind, and a seal written by a real 
     expect(serverLog()).not.toMatch(new RegExp(`continuation reset thread=${threadId}`));
   }, 180_000);
 
-  it("a project card run in a sealed desk thread never resumes the session from before the seal", async () => {
+  // 1.0.26 (MAIN-RULING :31925, design r4 8.2): the owner's card start answers 409 and a queued card request is retired before it can claim an
+  // engine (index.ts projectCardExecutor retire). Board-60 moved only the written requirement "the dispatcher never starts a card run" to 1.0.27;
+  // no 1.0.26 path starts one, so no card run exists that could resume a sealed desk session. Pin exactly that: the refusal, and a card that never
+  // left To do or got a desk after an owner turn ran.
+  it("a project card start is refused in 1.0.26, so no card run can resume a sealed desk session", async () => {
     const bot = await createBot("verification", "card");
     const group = (await call("POST", "/api/groups", { name: "Seal board", memberIds: [bot.id], setup: { bulletin: "Seal checks", defaultResponder: { kind: "member", botId: bot.id } } })).body.group;
     expect((await call("PATCH", `/api/groups/${group.id}`, { channelProject: { goal: "Seal checks" } })).status).toBe(200);
+    const title = mark("SEALCARD_ONE");
+    const card = (await call("POST", `/api/groups/${group.id}/board/cards`, { clientId: `seal-${title}`, title, assigneeBotId: bot.id, writes: false })).body.card;
+    expect(card).toBeTruthy();
+    const started = await call("PATCH", `/api/groups/${group.id}/board/cards/${card.id}`, { expectedRevision: card.revision, action: "start" });
+    expect({ status: started.status, body: started.body }).toEqual({ status: 409, body: { error: "not_allowed", reason: BOARDS_REPLACED } });
+    // an owner turn after it: the engine still runs, and the executor has pumped (a card run would have moved the card and given it a desk)
+    await turn(bot, "After the refused card");
+    const after = (await call("GET", `/api/groups/${group.id}/board`)).body.cards.find((c: any) => c.id === card.id);
+    expect({ state: after.state, revision: after.revision, deskThreadId: after.deskThreadId ?? null }).toEqual({ state: card.state, revision: card.revision, deskThreadId: null });
+  }, 120_000);
+
+  // MAIN-RULING :33811 (3), PRIVACY: legacy queued card work is KEPT across the update (P04d, index.ts projectCardExecutor) and still runs,
+  // so a card run queued by a 1.0.25 store must never resume the desk session from before a seal (base 8a2a1c3b98 :678-700, card start
+  // replaced by the 1.0.25-shaped queued 'assign' row of room-owner-slot-api.test.ts queueCardRun).
+  it("a kept legacy queued card run in a sealed desk thread never resumes the session from before the seal", async () => {
+    const bot = await createBot("verification", "legacycard");
+    const group = (await call("POST", "/api/groups", { name: "Seal legacy board", memberIds: [bot.id], setup: { bulletin: "Seal checks", defaultResponder: { kind: "member", botId: bot.id } } })).body.group;
+    expect((await call("PATCH", `/api/groups/${group.id}`, { channelProject: { goal: "Seal checks" } })).status).toBe(200);
+    const goalId = `goal-${group.id}`;
+    const dbRun = (sql: string, ...args: Array<string | number | null>) => {
+      const db = new DatabaseSync(file("messages.db"));
+      try { db.exec("PRAGMA busy_timeout=5000"); db.prepare(sql).run(...args); } finally { db.close(); }
+    };
+    dbRun("INSERT INTO project_goals (id, group_id, title, criteria, state, created_at, started_at, review) VALUES (?, ?, 'Seal', ?, 'working', 1, 1, 0)", goalId, group.id,
+      JSON.stringify([{ id: "k1", text: "It is sealed", setBy: "owner", proposed: false, met: false }]));
+    const board = async () => (await call("GET", `/api/groups/${group.id}/board`)).body.cards as any[];
     const runCard = async (title: string) => {
-      const card = (await call("POST", `/api/groups/${group.id}/board/cards`, { clientId: `seal-${title}`, title, assigneeBotId: bot.id, writes: false })).body.card;
-      expect(card).toBeTruthy();
+      const created = await call("POST", `/api/groups/${group.id}/board/cards`, { clientId: `seal-${title}`, goalId, title, assigneeBotId: bot.id, writes: false });
+      expect(created.status, created.text).toBe(200);
+      const card = created.body.card;
       rmSync(fixture.fixtureDumpPath, { force: true });
-      expect((await call("PATCH", `/api/groups/${group.id}/board/cards/${card.id}`, { expectedRevision: card.revision, action: "start" })).status).toBe(200);
+      const id = `seal-run-${card.id}`;
+      dbRun(`INSERT INTO room_requests(id,root_id,group_id,work_item_id,project_goal_id,verb,from_kind,to_bot_id,origin,root_thread_id,audience_fingerprint,not_owner_audience,unattended,
+        admission_key,state,created_at,card_generation,attempt) VALUES(?,?,?,?,?,'assign','owner',?,'desktop',?,'owner',0,0,?,'queued',?,1,?)`,
+        id, id, group.id, card.id, goalId, bot.id, group.threadId, id, Date.now(), card.attempt);
+      // a card create pumps the executor, as any owner board write does
+      expect((await call("POST", `/api/groups/${group.id}/board/cards`, { clientId: `${id}-pump`, title: "Wake the card executor" })).status).toBe(200);
       const saw = await engineSaw(title);
-      await waitUntil(async () => ["done", "review"].includes((await call("GET", `/api/groups/${group.id}/board`)).body.cards.find((c: any) => c.id === card.id)?.state), "the card to settle", 60_000);
+      await waitUntil(async () => ["done", "review"].includes((await board()).find((c: any) => c.id === card.id)?.state), "the card to settle", 60_000);
       return { saw, card };
     };
-    const first = await runCard(mark("SEALCARD_ONE"));
+    const first = await runCard(mark("SEALCARD_LEGACY_ONE"));
     expect(resumed(first.saw.argv)).toBe(false);
-    const deskThreadId = (await call("GET", `/api/groups/${group.id}/board`)).body.cards.find((c: any) => c.id === first.card.id).deskThreadId as string;
+    const deskThreadId = (await board()).find((c: any) => c.id === first.card.id).deskThreadId as string;
     expect(deskThreadId).toBeTruthy();
     await waitUntil(() => taskOnDisk(bot, deskThreadId)?.resumeCursors?.verification, "the desk's cursor", 15_000);
     await sleep(1_000);
     const held = taskOnDisk(bot, deskThreadId).resumeCursors.verification as string;
     await seal(bot, deskThreadId);
     await waitUntil(() => isIdle(bot), "the desk to be idle");
-    const second = await runCard(mark("SEALCARD_TWO"));
+    const second = await runCard(mark("SEALCARD_LEGACY_TWO"));
+    expect((await board()).find((c: any) => c.id === second.card.id).deskThreadId).toBe(deskThreadId);
     expectFreshSealed(second.saw, held);
     await sleep(1_500);
     expect(taskOnDisk(bot, deskThreadId).resumeCursors?.verification).not.toBe(held);
@@ -732,11 +773,14 @@ posixOnly("a sealed thread on every dispatch kind, and a seal written by a real 
     await sleep(1_000);
     const held = taskOnDisk(bot).resumeCursors.cmds as string;
     await seal(bot);
+    // N5 (f6e18476c9): a command runs only on the engine's live session, and a sealed thread's session is being rebuilt, so the command is
+    // refused with its notice and never reaches the engine; the owner's next message (what the notice asks for) starts a new session.
     rmSync(fixture.fixtureDumpPath, { force: true });
-    expect((await call("POST", `/api/bots/${bot.id}/messages`, { text: "/context", threadId: bot.threadId })).status).toBeLessThan(300);
-    const saw = await engineSaw("/context");
-    expectFreshSealed(saw, held);
-    await waitUntil(() => isIdle(bot), "the command to settle");
+    const command = await call("POST", `/api/bots/${bot.id}/messages`, { text: "/context", threadId: bot.threadId });
+    expect({ status: command.status, notice: command.body?.noticeCode }).toEqual({ status: 409, notice: "commandNeedsSession" });
+    expect(existsSync(fixture.fixtureDumpPath)).toBe(false);
+    const next = await turn(bot, "After the seal");
+    expectFreshSealed(next, held);
     await sleep(1_500);
     expect(taskOnDisk(bot).resumeCursors?.cmds).not.toBe(held);
   }, 120_000);
@@ -788,25 +832,35 @@ posixOnly("a sealed thread on every dispatch kind, and a seal written by a real 
     expect(sessionOf((await turn(bot, "AFTER_SECOND_RECALL_TWO carry on")).argv)).toBe(sessionOf(fresh.argv));
   }, 240_000);
 
-  it("with memory off the thread tools still answer, and release and seal, while memory_* keep refusing (rule 18)", async () => {
-    expect((await call("POST", "/api/memory/action", { action: "configure", mode: "off" })).status).toBe(200);
+  // WF5 (q1025-memforget2; DESIGN-MEMRAW-1025 section 6 "Off, Paused, Capture only, On", which reverses rule 18; MAIN-RULING
+  // 2026-11-28T17:44:06Z "pause stops capture and recall at once"): the transcript look-up is behind the one recall door. In off, paused
+  // and capture only a real turn's thread_search / thread_list / thread_read answer with no content, release nothing (no seal), and
+  // memory_* keep refusing; after resume the same look-up finds the same words again (pausing deletes nothing).
+  it.each(["off", "paused", "capture"] as const)("WF5 memory %s: the thread tools answer with no content and release nothing; after resume they find it again", async (mode) => {
+    const word = `PELICAN_door${mode}`;
+    const bot = await createBot("verification", `recall ${mode}`);
+    await withCursor(bot, `door${mode}`);
+    expect((await call("POST", "/api/memory/action", { action: "configure", mode })).status).toBe(200);
     try {
-      const bot = await createBot("verification", "recall off");
-      const held = await withCursor(bot, "offmode");
-      const { search, post, holding } = await recallDuringTurn(bot, "PELICAN_offmode");
-      expect(search.status, search.text).toBe(200);
-      expect(search.body.hits.length).toBeGreaterThanOrEqual(1);
-      expect((await post("thread-list", {})).status).toBe(200);
-      const refused = await post("search", { query: "PELICAN_offmode" });
-      expect(refused.status).toBe(409);
-      await waitUntil(() => (taskOnDisk(bot)?.sealGeneration ?? 0) >= 1, "the harness to seal the thread");
+      const { search, post, holding } = await recallDuringTurn(bot, word);
+      const list = await post("thread-list", {});
+      const read = await post("thread-read", { message_id: "m-any", direction: "around", limit: 3 });
+      const refused = await post("search", { query: word });
       finish(holding.pid);
-      await waitUntil(() => isIdle(bot), "the recalling turn to settle");
-      const next = await turn(bot, "AFTER_OFF_RECALL carry on");
-      expectFreshSealed(next, held);
+      await waitUntil(() => isIdle(bot), "the held turn to settle");
+      expect({ search: search.status, list: list.status, read: read.status }, `memory ${mode}: ${search.text}`).toEqual({ search: 409, list: 409, read: 409 });
+      expect([search.text, list.text, read.text].join("\n"), `memory ${mode}: a thread tool released transcript content`).not.toContain(word);
+      expect(search.body?.error).toMatch(/paused or off/);
+      expect(refused.status).toBe(409);
+      expect(taskOnDisk(bot)?.sealGeneration ?? 0, `memory ${mode}: a refused look-up released nothing, so nothing sealed`).toBe(0);
     } finally {
       expect((await call("POST", "/api/memory/action", { action: "configure", mode: "active" })).status).toBe(200);
     }
+    const again = await recallDuringTurn(bot, word);
+    finish(again.holding.pid);
+    await waitUntil(() => isIdle(bot), "the resumed turn to settle");
+    expect(again.search.status, again.search.text).toBe(200);
+    expect(again.search.text, "resumed: what was said before is found again").toContain(word);
   }, 180_000);
 });
 
@@ -962,7 +1016,6 @@ posixOnly("a session that starts after the release is carried by the real sessio
     expect((await call("POST", `/api/bots/${bot.id}/messages`, { text: `${word} the other chapter`, threadId: task })).status).toBe(202);
     await busy(bot);
     await waitUntil(() => isIdle(bot), "the other conversation's turn to settle", 60_000);
-    await waitForSearchReady();
     const before = sessionCarryParents().filter((thread) => thread === task).length;
     // the first turn of the main conversation: its engine is still starting (nothing is read for 6.5 s), so no session exists yet
     expect((await call("POST", `/api/bots/${bot.id}/messages`, { text: "Start the main conversation", threadId: bot.threadId })).status).toBe(202);
@@ -1181,6 +1234,7 @@ posixOnly("a session bound to the seal it started under (THREAD-SEAL 3.3 to 3.5)
   }, 120_000);
 
   const savesOf = (session: string) => (existsSync(file("cursor-saves.jsonl")) ? readFileSync(file("cursor-saves.jsonl"), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as { cursor: string; sealStart: number | null }) : []).filter((save) => save.cursor === session);
+  const observed = (name: string, session: string) => existsSync(file(name)) && readFileSync(file(name), "utf8").split("\n").includes(JSON.stringify(session));
   /** Session A starts at seal 0 and its session.started cannot fold; the release lands; Stop ends the turn. Its fold is still waiting for the database. */
   async function stoppedWithFoldWaiting(bot: Bot) {
     await ask({ lockFolds: true });
@@ -1188,6 +1242,7 @@ posixOnly("a session bound to the seal it started under (THREAD-SEAL 3.3 to 3.5)
     rmSync(fixture.fixtureDumpPath, { force: true });
     expect((await call("POST", `/api/bots/${bot.id}/messages`, { text: `Hold on. __fixture_hold_authority__ ${tag}`, threadId: bot.threadId })).status).toBe(202);
     const sessionA = sessionOf((await engineSaw(tag)).argv);
+    await waitUntil(() => observed("cursor-locks.jsonl", sessionA), "the old start to meet the cursor lock", 4_000);
     await seal(bot);
     expect((await interrupt(bot)).status).toBe(200);
     await waitUntil(() => isIdle(bot), "the stop to settle", 30_000);
@@ -1199,7 +1254,8 @@ posixOnly("a session bound to the seal it started under (THREAD-SEAL 3.3 to 3.5)
     const sessionA = await stoppedWithFoldWaiting(bot);
     const tag = await intoGate(bot, "The successor, in its gate");
     await ask({ lockFolds: false });
-    await waitUntil(() => savesOf(sessionA).length > 0, "the retried fold", 4_000);
+    await waitUntil(() => observed("cursor-folds.jsonl", sessionA), "the retried fold", 4_000);
+    expect(savesOf(sessionA).length).toBeGreaterThan(0);
     expect(savesOf(sessionA).every((save) => save.sealStart === null), JSON.stringify(savesOf(sessionA))).toBe(true);
     await sleep(400);
     expect(entryOf(bot, "gatedLong")?.cursor).not.toBe(sessionA);
@@ -1231,7 +1287,8 @@ posixOnly("a session bound to the seal it started under (THREAD-SEAL 3.3 to 3.5)
     const sessionA = await stoppedWithFoldWaiting(bot);
     await intoGate(bot, "A successor that never writes");
     await ask({ lockFolds: false });
-    await waitUntil(() => savesOf(sessionA).length > 0, "the retried fold", 4_000);
+    await waitUntil(() => observed("cursor-folds.jsonl", sessionA), "the retried fold", 4_000);
+    expect(savesOf(sessionA).length).toBeGreaterThan(0);
     await interrupt(bot);
     await settled(bot);
     await waitUntil(() => taskOnDisk(bot)?.resumeCursors?.gatedLong === sessionA, "the retried cursor on disk", 5_000);

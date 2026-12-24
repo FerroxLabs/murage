@@ -1,4 +1,5 @@
 /** Volatile call speech authority, owned by authenticated call-channel connections. */
+import { senderWithheld } from "../transcript-page.ts";
 import { protectedHostUtterances } from "../voice/voice-host.ts";
 import { randomUUID } from "node:crypto";
 import { mintCallPresentation, readCallPresentation, presentationPrefix, type PresentationFields, type ProtectedPresentation } from "./call-presentation.ts";
@@ -15,7 +16,7 @@ export type CallSpeechReady = Readonly<{
   bootId: string;
 }>;
 export type CallSpeechEvent = CallSpeechReady | Readonly<{ type: "call.speech.invalidated"; callId: string; threadId: string }>;
-export type CallSpeechSession = Readonly<{ callId: string; principal: string; threadId: string; targetId: string; desktop?: boolean }>;
+export type CallSpeechSession = Readonly<{ callId: string; principal: string; threadId: string; targetId: string; viewer?: string; desktop?: boolean }>;
 type Turn = {
   identity: CallReplyIdentity;
   sequence: number;
@@ -139,11 +140,12 @@ export class CallSpeechCoordinator {
     });
   }
 
-  /** Only the successful producer terminal fold supplies the final stored message identity. */
-  settle(threadId: string, botId: string, generationId: string, messageId: string | undefined, completed: boolean): void {
+  /** Only the successful producer terminal fold supplies the final stored message identity. `released` (q1026-ownerverb F1 S11): the
+   *  reply words its turn's end released to strict readers; null = held (closes without audio); absent = a turn with no admission. */
+  settle(threadId: string, botId: string, generationId: string, messageId: string | undefined, completed: boolean, senderSubject?: string, released?: readonly string[] | null): void {
     this.each(threadId, botId, generationId, (scope, turn) => {
-      if (!completed || !messageId || !turn.items.length) { this.closeTurn(scope, turn); return; }
-      this.source.seal(scope.authority, turn.identity, turn.items.join("\n"));
+      if (!completed || !messageId || !turn.items.length || released === null || (released && !released.some(text => text.trim())) || senderWithheld({ senderSubject }, scope.session.viewer)) { this.closeTurn(scope, turn); return; }
+      this.source.seal(scope.authority, turn.identity, (released ?? turn.items).join("\n"));
       turn.items = [];
       turn.events.clear();
       turn.itemBytes = 0;
@@ -159,6 +161,11 @@ export class CallSpeechCoordinator {
       if (!receivingOnly && !this.emit(scope, { type: "call.speech.invalidated", callId: scope.session.callId, threadId })) { this.close(scope.session.callId); continue; }
       for (const turn of [...scope.turns.values()]) if ((!generationId || turn.identity.generationId === generationId || turn.parentGeneration === generationId) && (!receivingOnly || !turn.sealed)) this.closeTurn(scope, turn);
     }
+  }
+
+  /** A source Forget: what the owner said on the call, what they heard and what they handed down may hold its words, so none of it goes to the voice model again. */
+  forgetHistory(threadId: string): void {
+    for (const scope of this.scopes.values()) if (scope.session.threadId === threadId) { scope.history.clear(); scope.hostEntries.clear(); }
   }
 
   invalidateAll(botId?: string): void {

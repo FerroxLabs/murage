@@ -7,9 +7,9 @@ const [, , supervisorModule, harness] = process.argv;
 const { homeChildExit } = await import(supervisorModule);
 function launch() {
   const child = spawn(process.execPath, [harness], { stdio: "inherit" });
-  child.on("exit", (code, signal) => {
-    const verdict = homeChildExit(code ?? 1, signal);
-    if (verdict && verdict.restart === true) launch(); else process.exit(code ?? 1);
+  child.once("exit", code => {
+    if (homeChildExit("server", code) === "restart-server") launch();
+    else process.exit(code ?? 1);
   });
 }
 launch();

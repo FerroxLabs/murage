@@ -22,8 +22,10 @@ import {
   doorAddressLabel,
   typedCodeInstruction,
   loadCompanionBridgeState,
+  PhoneSetupFlowView,
   shouldHydrateCompanionEmail,
   type CompanionBridge,
+  type CompanionRemovalStatus,
   type CompanionRemoteAccess,
   type CompanionState,
   type PhoneDevice,
@@ -32,6 +34,7 @@ import {
 } from "./PhoneSetupFlow";
 import { t } from "@/lib/i18n";
 import { companionPairingMode } from "../lib/phone-setup";
+import { outcomeCanCheckAgain, outcomeKey, phoneRemovalOutcome } from "../lib/phone-removal-outcome";
 import { tailnetHttpsHelp } from "../lib/tailnet-https";
 import { KEEP_AWAKE_DETAIL } from "../lib/keep-awake";
 import type { SettingsMode } from "@/lib/settings-mode";
@@ -582,7 +585,30 @@ function QrLogin({ c, mode }: { c: PhoneSetupController; mode?: SettingsMode }) 
 
 /** The per-phone row shows only when this computer offers share and ask (independent of phone tools) and the sidecar reports the phone's state. */
 /** Shown on a device row whose removal has not finished. The row stays until the computer confirms the removal. */
-export function RemovalPendingNote({ name, busy, onRetry }: { name: string; busy: boolean; onRetry: () => void }) {
+export function RemovalPendingNote({ name, busy, onRetry, status, onCheckAgain }: { name: string; busy: boolean; onRetry: () => void; status?: CompanionRemovalStatus | null; onCheckAgain?: () => void }) {
+  // This note is drawn only while the phone is still on the list, so a "removed" step is not the whole removal: its jobs and share-and-ask
+  // access may still be live. It says so, and Try again stays.
+  const recorded = phoneRemovalOutcome(status);
+  const outcome = recorded === "removed" || recorded === "removed-no-notifications" ? "finishing" : recorded;
+  if (status) {
+    return (
+      <div role="status" className="mt-3 flex items-center justify-between gap-3 rounded-lg border border-hairline/40 bg-control/40 p-3">
+        <p className="min-w-0 text-[12px] leading-relaxed text-ink-secondary">{t(outcomeKey(outcome))}</p>
+        <div className="flex shrink-0 gap-2">
+          {outcomeCanCheckAgain(outcome) && onCheckAgain && (
+            <button type="button" disabled={busy} onClick={onCheckAgain} aria-label={`${t("phone.removal.checkAgain")}: ${name}`}
+              className="rounded-lg border border-hairline/50 px-3 py-1.5 text-[12.5px] text-ink hover:bg-control disabled:opacity-40">
+              {t("phone.removal.checkAgain")}
+            </button>
+          )}
+          <button type="button" disabled={busy} onClick={onRetry} aria-label={`${t("phone.removal.retry")}: ${name}`}
+            className="rounded-lg border border-hairline/50 px-3 py-1.5 text-[12.5px] text-ink hover:bg-control disabled:opacity-40">
+            {t("phone.removal.retry")}
+          </button>
+        </div>
+      </div>
+    );
+  }
   return (
     <div role="status" className="mt-3 flex items-center justify-between gap-3 rounded-lg border border-hairline/40 bg-control/40 p-3">
       <div className="min-w-0">
@@ -644,6 +670,7 @@ export function CompanionSection({ profileEmail = "", mode }: { profileEmail?: s
   const desktop = useDesktopSurface();
   const c = usePhoneSetupController(profileEmail);
   const state = c.state;
+  const [hostedReconnect, setHostedReconnect] = useState(false);
   // Share and ask has its own offer; it does not follow phone tools. The Preview card below asks GET /api/phones/offered
   // (on mount and after each switch) and hands every answer here, so a switch change shows on each device row at once.
   const [shareAskOffered, setShareAskOffered] = useState<boolean | null>(null);
@@ -654,6 +681,18 @@ export function CompanionSection({ profileEmail = "", mode }: { profileEmail?: s
   // The device whose removal is being asked about; nothing is revoked until
   // its confirm button is pressed.
   const [revoking, setRevoking] = useState<string | null>(null);
+  // The last recorded removal per device (the answer to Remove, then to Check again).
+  const [removals, setRemovals] = useState<Record<string, CompanionRemovalStatus>>({});
+  const revokeAndRecord = (deviceId: string) => c.act(async (companion) => {
+    const answer = await companion.revoke(deviceId);
+    if (answer.removal) setRemovals((current) => ({ ...current, [deviceId]: answer.removal! }));
+    return answer;
+  });
+  const checkAgain = (deviceId: string) => c.act(async (companion) => {
+    const recorded = await companion.removalStatus(deviceId);
+    setRemovals((current) => ({ ...current, [deviceId]: recorded }));
+    return companion.state();
+  });
   // Set when the switch is turned on here, cleared once a code was asked for.
   const [codeWanted, setCodeWanted] = useState(false);
   const openCode = c.tailscaleAvailable ? c.useTailscale : c.useLocal;
@@ -790,10 +829,30 @@ export function CompanionSection({ profileEmail = "", mode }: { profileEmail?: s
         )}
       </Card>
 
-      {state.enabled && (
+      {(state.enabled || c.account?.requiresSignIn || hostedReconnect) && (
         <Card title={SIGN_IN_CARD_TITLE}>
-          <QrLogin c={c} mode={mode} />
-          {accountActionError && <div className="mt-3 text-[12px] text-danger">{accountActionError}</div>}
+          {hostedReconnect ? (
+            <PhoneSetupFlowView
+              controller={{ ...c, cancel: () => { c.cancel(); setHostedReconnect(false); } }}
+              variant="settings"
+              onComplete={() => setHostedReconnect(false)}
+            />
+          ) : (
+            <>
+              {state.enabled && <QrLogin c={c} mode={mode} />}
+              {accountActionError && <div className="mt-3 text-[12px] text-danger">{accountActionError}</div>}
+              {c.account?.requiresSignIn && (
+                <button
+                  type="button"
+                  disabled={c.busy || c.accountBusy}
+                  onClick={() => { setHostedReconnect(true); c.start(); }}
+                  className="mt-3 rounded-lg bg-accent px-4 py-2 text-[13px] font-medium text-white hover:opacity-90 disabled:opacity-40"
+                >
+                  Sign in to pair securely
+                </button>
+              )}
+            </>
+          )}
         </Card>
       )}
 
@@ -929,7 +988,9 @@ export function CompanionSection({ profileEmail = "", mode }: { profileEmail?: s
                   <RemovalPendingNote
                     name={device.name}
                     busy={c.busy}
-                    onRetry={() => void c.act((companion) => companion.revoke(device.id))}
+                    onRetry={() => void revokeAndRecord(device.id)}
+                    status={removals[device.id] ?? null}
+                    onCheckAgain={() => void checkAgain(device.id)}
                   />
                 )}
                 {revoking === device.id && (
@@ -939,7 +1000,7 @@ export function CompanionSection({ profileEmail = "", mode }: { profileEmail?: s
                     onCancel={() => setRevoking(null)}
                     onConfirm={() => {
                       setRevoking(null);
-                      void c.act((companion) => companion.revoke(device.id));
+                      void revokeAndRecord(device.id);
                     }}
                   />
                 )}

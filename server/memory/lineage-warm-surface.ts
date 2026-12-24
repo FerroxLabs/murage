@@ -8,7 +8,7 @@
 // E2 -> recall -> E1 on the turn's own inputs, a cold legacy answer, the bot reply).
 // Module cycle: lineage-warm.ts re-exports this file and this file imports lineage-warm.ts; nothing here touches LW at load time.
 import { mkdirSync } from "node:fs";
-import { DatabaseSync } from "../sqlite-open.ts";
+import { type DatabaseSync, openSqlite } from "../sqlite-open.ts";
 import { installWriteRevisionTriggers } from "../app-write-revision.ts";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
@@ -47,8 +47,13 @@ let tallyInstalled = false;
 function installStatementTally(): void {
   if (tallyInstalled) return;
   tallyInstalled = true;
-  const realPrepare = DatabaseSync.prototype.prepare;
-  DatabaseSync.prototype.prepare = function (this: DatabaseSync, sql: string) {
+  // on the prototype that owns prepare (the native one every handle inherits it from), as before the one loader: a spy on that prototype
+  // replaces this tally and still sees every handle's statements (lineage-warm-compilation.test.ts)
+  const probe = openSqlite(":memory:"); probe.close();
+  let proto = Object.getPrototypeOf(probe) as DatabaseSync;
+  while (!Object.hasOwn(proto, "prepare")) proto = Object.getPrototypeOf(proto) as DatabaseSync;
+  const realPrepare = proto.prepare;
+  proto.prepare = function (this: DatabaseSync, sql: string) {
     const statement = realPrepare.call(this, sql);
     const own = statement as unknown as Record<string, (...args: unknown[]) => unknown>;
     for (const name of ["get", "all", "run", "iterate"] as const) {
@@ -249,17 +254,18 @@ function limits(next: Partial<LW_Limits> | null): void {
 
 // ---- the clock rule ----
 const STEP_CAP = 200_000;
-function advance(ms: number): void {
+function advance(ms: number, maxSteps = STEP_CAP): void {
   const end = env.now + ms;
   let steps = 0;
   for (;;) {
     const due = LW.lineageWarmNextDueMs();
     if (due === null || env.now + due > end) break;
+    if (steps >= maxSteps) throw new Error(`advance(${ms}): the warmer did not settle within ${maxSteps} scheduled steps`);
+    steps++;
     env.now += Math.max(1, due);
     if (env.held > 0) env.warmStepsBetweenSendAndDispatch++;
     inStep = true;
     try { LW.lineageWarmStep(25); } finally { inStep = false; }
-    if (++steps > STEP_CAP) throw new Error(`advance(${ms}): the warmer did not settle within ${STEP_CAP} scheduled steps`);
   }
   env.now = Math.max(env.now, end);
 }
@@ -430,7 +436,7 @@ function gateOp(op: number, seed: number): void {
     case "foreign-commit": {
       const file = String(db.prepare("SELECT file FROM pragma_database_list WHERE name='main'").get()?.file ?? "");
       if (!file) return;
-      const other = new DatabaseSync(file);
+      const other = openSqlite(file);
       try {
         // a writer of messages.db like any other: its counted write moves the write revision (R2-06)
         installWriteRevisionTriggers(other);
@@ -644,7 +650,7 @@ export function lineageWarmTestSurface() {
     fixture(kind: string, options?: Record<string, number>): string[] { const fresh = !started; started = true; return fixture(kind, options, fresh); },
     send: (thread: string, kind?: UserKind, options?: { replyTo?: string }): string => send(thread, kind, options),
     dispatch: (thread: string, options?: DispatchOptions) => dispatch(thread, options),
-    advance: (ms: number): void => advance(ms),
+    advance,
     stepOnce: (): boolean => stepOnce(),
     /** T12 revoked arm (S2): an independent cold E2 on the task row's cursor (a fresh unlimited allowance, never the warmer's record), and the
      * policy revision the cursor's receipts were made under next to the current one (the production cause: an audience change). */

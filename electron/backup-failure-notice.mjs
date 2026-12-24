@@ -23,23 +23,35 @@ const FILE="backup-failure-announced.json";
  * and the item inside the data folder it named, leave this function; `key`
  * stays on this computer. */
 export function backupFailureNotice(status,announcedKey,folderName){
- const review=status?.phase==="needs-review";
+ // H10-3: the health status calls this failed too (deadline-passed), and the
+ // schedule carries on: a daily backup whose catch-up window ended before it
+ // could start. Nothing was tried, so no reason is on record. A backup still
+ // waiting for its drive, space or a busy file is not told: Murage retries it
+ // by itself (MAIN-RULING :20079).
+ const missed=status?.phase==="skipped"&&status.job?.error==="catchup-expired";
+ const review=status?.phase==="needs-review"||missed;
  // With no reason on record this is the unknown failure, never "nothing to say".
- const failure=review?normalizeCaptureFailure(status.captureFailure??{}):normalizeCaptureFailure(status?.retainedFailure);
+ const failure=review?normalizeCaptureFailure(missed?{stage:"precondition"}:status.captureFailure??{}):normalizeCaptureFailure(status?.retainedFailure);
  if(!failure)return{body:{action:"clear"},key:null};
  const job=typeof status.job?.id==="string"?status.job.id.slice(0,200):"";
- const key=`${job}:${failure.stage}:${failure.code}`;
+ // A missed window is one failure per job: one notification.
+ const key=missed?`${job}:deadline-passed`:`${job}:${failure.stage}:${failure.code}`;
  // The item inside the data folder, when the refusal names one (audit A-01).
  // The missing folder by its own name, as Settings says it (0.1.60 Windows final L1).
  const folder=failure.code==="BACKUP_FOLDER_MISSING"&&typeof folderName==="string"&&folderName.length<=120?folderName:null;
  const detail={action:"report",stage:failure.stage,code:failure.code,...(failure.path?{path:failure.path}:{}),...(folder?{folder}:{})};
  // Already announced before the owner cleared it: the row stays, no second notification.
- if(!review)return{body:{...detail,notify:false,next:status.enabled?"retry":"off"},key:null};
- return{body:{...detail,notify:key!==announcedKey,...(status.enabled?{next:"paused"}:{})},key};
+ // A daily backup that waited its whole day and was replaced unrun is a missed
+ // one, told once by its own job (H10-3); its row too stays until a backup succeeds.
+ const replaced=typeof status.retainedFailure?.job==="string"?`${status.retainedFailure.job.slice(0,200)}:deadline-passed`:null;
+ if(!review)return{body:{...detail,notify:replaced!==null&&replaced!==announcedKey,next:status.enabled?"retry":"off"},key:replaced};
+ return{body:{...detail,notify:key!==announcedKey,...(status.enabled?{next:missed?"retry":"paused"}:{})},key};
 }
 
-/** True for the commit that stops the schedule, whichever path wrote it. */
-export function backupStopCommitted(state){return state?.job?.phase==="needs-review";}
+/** True for the commit that stops the schedule, whichever path wrote it, and
+ * for one the health status calls a passed deadline (a missed catch-up window;
+ * a live wait's saved job reads the same, and its status says waiting; H10-3). */
+export function backupStopCommitted(state){return state?.job?.phase==="needs-review"||(state?.job?.phase==="skipped"&&state.job.error==="catchup-expired");}
 
 /** One announcement at a time: two overlapping ones would both read "not yet
  * announced" and show the same notification twice. */

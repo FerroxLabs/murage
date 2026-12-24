@@ -14,12 +14,11 @@ it('an external own-store change withholds cached authority until the replacemen
     const text = (trusted: boolean) => `[folders.${JSON.stringify(cwd)}]\ntrusted = ${trusted}\nconsent = 2\n`;
     writeFileSync(file, text(true));
     expect(upstreamTrustForTurn(home, cwd, 2)).toMatchObject({ state: 'unreadable', readable: false, trusted: false });
-    await new Promise(resolve => setImmediate(resolve));
-    expect(upstreamTrustForTurn(home, cwd, 2)).toMatchObject({ state: 'readable', readable: true, trusted: true, declined: false });
+    // Both the read and its confirming stat finish off the serving thread.
+    await expect.poll(() => upstreamTrustForTurn(home, cwd, 2)).toMatchObject({ state: 'readable', readable: true, trusted: true, declined: false });
     writeFileSync(file, text(false));
     expect(upstreamTrustForTurn(home, cwd, 2)).toMatchObject({ readable: false, trusted: false });
-    await new Promise(resolve => setImmediate(resolve));
-    expect(upstreamTrustForTurn(home, cwd, 2)).toMatchObject({ state: 'readable', readable: true, trusted: false, declined: true });
+    await expect.poll(() => upstreamTrustForTurn(home, cwd, 2)).toMatchObject({ state: 'readable', readable: true, trusted: false, declined: true });
     writeFileSync(file, 'malformed [[[ authority');
     upstreamTrustForTurn(home, cwd, 2); await new Promise(resolve => setImmediate(resolve));
     expect(upstreamTrustForTurn(home, cwd, 2)).toMatchObject({ state: 'unreadable', readable: false, trusted: false });

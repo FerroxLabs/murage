@@ -87,8 +87,10 @@ const CASES = [
   ["S-d", "J1,J2,W1,W2", "ETIMEDOUT", [0, 0], "ETIMEDOUT", [0, 0]],
   ["S-f", "J1,W1,J2,W2", "ETIMEDOUT", [0, 1], "ETIMEDOUT", [0, 0]],
 ];
-/** One schedule case, with every assertion of CONTRACTS-B R25' (also used by the gate-recovery test, optionally after a different arm that the real arm replaces). */
-async function runCase(name, order, op, successOutcome, successDeltas, failureOutcome, failureDeltas, preArm = null, h = hooks) {
+/** One schedule case, with every assertion of CONTRACTS-B R25' (also used by the gate-recovery test, optionally after a different arm that the real arm replaces).
+ * holdTail: an unscheduled stat is delivered first and the worker holds its tail (the poison check after a delivery) until the scheduled
+ * caller waits in the gate or has finished, so the case runs while the worker is still finishing the previous request. */
+async function runCase(name, order, op, successOutcome, successDeltas, failureOutcome, failureDeltas, preArm = null, h = hooks, holdTail = false) {
   const hooks = h;   // G4 passes a recording adapter that forwards to the real native hooks
   assert.equal(stats().schedOwners, 0, "an earlier case left the gate owned");
   const { home } = layout();
@@ -101,6 +103,7 @@ async function runCase(name, order, op, successOutcome, successDeltas, failureOu
   const child = op === "success" ? ".claude" : "missing-child";
   let F = null;
   if (op === "failure") { F = code(() => hooks.anchorOpen(s, child, "dir")); assert.equal(F, "ENOENT", "the unscheduled control call"); }
+  if (holdTail) { hooks.anchorTestHoldTail(); assert.ok(hooks.anchorStat(s), "the held request is delivered"); }
   const before = stats();
   if (preArm) hooks.anchorTestSchedule(s, preArm);   // an unclaimed arm is replaced by the next arm
   hooks.anchorTestSchedule(s, order);
@@ -152,6 +155,13 @@ async function runCase(name, order, op, successOutcome, successDeltas, failureOu
 for (const [name, order, successOutcome, successDeltas, failureOutcome, failureDeltas] of CASES) {
   for (const op of ["success", "failure"]) {
     test(`schedule ${name} ${order} (${op})`, { skip }, () => runCase(name, order, op, successOutcome, successDeltas, failureOutcome, failureDeltas));
+  }
+}
+// The same twenty cases while the worker is still finishing the request before the scheduled one (arm64 run 50165497520: S-d's J2 poisoned
+// the session before the worker's poison check after the previous delivery, so the worker exited without running W1 and W2).
+for (const [name, order, successOutcome, successDeltas, failureOutcome, failureDeltas] of CASES) {
+  for (const op of ["success", "failure"]) {
+    test(`schedule ${name} ${order} (${op}, previous request still finishing)`, { skip }, () => runCase(name, order, op, successOutcome, successDeltas, failureOutcome, failureDeltas, null, hooks, true));
   }
 }
 

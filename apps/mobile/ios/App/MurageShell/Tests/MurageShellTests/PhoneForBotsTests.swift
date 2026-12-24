@@ -94,6 +94,20 @@ import XCTest
         XCTAssertNil(try r.caps()["location"])
     }
 
+    func testUnnamedServiceIsAskedEveryTimeAndNeverStored() async throws {
+        let r = Rig(); try await r.enable(); try await r.model.setRow("contacts", on: true)
+        XCTAssertTrue(try r.store.needsProviderSheet(workspace: r.origin, providerId: "unknown"))
+        try r.store.recordProviderConsent(workspace: r.origin, providerId: "unknown")
+        XCTAssertFalse(try r.store.read(workspace: r.origin).providers.contains("unknown"))
+        XCTAssertTrue(try r.store.needsProviderSheet(workspace: r.origin, providerId: "unknown"))
+        // A list kept by an older version that stored it still asks.
+        var c = try r.store.read(workspace: r.origin); c.providers.insert("unknown"); try r.store.write(c, workspace: r.origin)
+        XCTAssertTrue(try r.store.needsProviderSheet(workspace: r.origin, providerId: "unknown"))
+        // A named service keeps its Allow as before.
+        try r.store.recordProviderConsent(workspace: r.origin, providerId: "first")
+        XCTAssertFalse(try r.store.needsProviderSheet(workspace: r.origin, providerId: "first"))
+    }
+
     func testProviderConsentIsPerWorkspaceAndReReadAtCommit() async throws {
         let r = Rig(); try await r.enable(); try await r.model.setRow("contacts", on: true)
         XCTAssertTrue(try r.store.needsProviderSheet(workspace: r.origin, providerId: "first"))

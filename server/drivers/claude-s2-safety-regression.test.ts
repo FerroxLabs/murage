@@ -7,6 +7,9 @@ import { performance } from "node:perf_hooks";
 import * as fs from "node:fs";
 import type { ClaudeS2Qualification } from "./claude-s2-qualification.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
+import { setWarmS2rSource } from "./warm-s2r-flag.ts";
+// S04: mounted reuse is the warm.s2r flag (MAIN flips it); these suites exercise the reuse path, so it is ON here.
+setWarmS2rSource(() => ({ warmS2r: true }));
 
 vi.mock("node:fs", async original => {
   const actual = await original<typeof import("node:fs")>();
@@ -60,6 +63,8 @@ it("A-F3a unqualified identity → S1", async () => {
 
   // Exercise the public driver as well: rejected wrapper identities use two
   // concrete processes, and no retained-generation reconnect is sent.
+  // S04: no CLI identity is admitted or refused by a list any more; the driver half is the warm.s2r OFF row (S1).
+  setWarmS2rSource(() => ({ warmS2r: false }));
   const runtime = await runtimeFixture(false);
   const first = await runtime.instance.adapter.sendTurn(runtime.turn("first"));
   expect(await runtime.events.until(event => event.type === "turn.completed" && event.turnId === first.turnId)).toMatchObject({ ok: true });
@@ -67,6 +72,7 @@ it("A-F3a unqualified identity → S1", async () => {
   await expect.poll(() => runtime.users().length, { timeout: 20_000 }).toBe(2);
   expect(runtime.users()[1]!.pid).not.toBe(runtime.users()[0]!.pid);
   expect(runtime.rows().some(row => row.frame.request?.subtype === "mcp_reconnect")).toBe(false);
+  setWarmS2rSource(() => ({ warmS2r: true }));
 }, 60_000);
 
 it("A-F3b the environment can never qualify S2", async () => {

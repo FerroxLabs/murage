@@ -100,11 +100,28 @@ function parseJournal(text: string, committed: number | undefined, strict = fals
   const receipts = new Map<string, { value: Record<string, unknown> | null; gen: string }>();
   const runs = new Map<string, Record<string, unknown>>();
   const routines = new Map<string, { routine: Record<string, unknown>; gen: string }>();
+  const keepRun = (id: string, run: Record<string, unknown>) => {
+    const prior = runs.get(id);
+    if (prior?.triggerSource === "channel" && run.triggerSource === "channel" && run.status === "completed" && run.cost !== undefined && run.limitWait
+      && typeof run.threadId === "string" && run.threadId && prior.threadId === run.threadId
+      && typeof run.channelTurnId === "string" && run.channelTurnId) {
+      // Old dispatch refusals completed queued runs. A fast success could coalesce the binding into its terminal save.
+      const sameBinding = prior.channelTurnId === run.channelTurnId;
+      const sameStart = prior.channelTurnId === undefined && typeof run.startedAt === "number" && prior.startedAt === run.startedAt;
+      const retries = (run.limitWait as { n?: unknown }).n;
+      const sameRetry = typeof retries === "number" && Number.isInteger(retries) && retries > 0
+        && (prior.limitWait as { n?: unknown } | undefined)?.n === retries;
+      if ((sameRetry && (sameBinding || sameStart) && (prior.status === "running" || prior.status === "waiting" || prior.status === "needs-you"))
+        || (sameBinding && prior.status === "completed" && prior.cost !== undefined && prior.limitWait === undefined)) delete run.limitWait;
+    }
+    runs.set(id, run);
+  };
   let lines = 0, discarded = 0, maxTag = 0;
   for (const line of text.split("\n")) {
     if (!line) continue;
     let value: Record<string, unknown> | null;
-    try { value = JSON.parse(line) as Record<string, unknown> | null; } catch (error) { if (strict) throw error; continue; /* a torn final line: ignored */ }
+    // A non-JSON (torn) line carries no authority in either mode: it is skipped and parsing goes on (SIGPARK D-1). Shape errors below stay strict.
+    try { value = JSON.parse(line) as Record<string, unknown> | null; } catch { continue; }
     if (!value || typeof value !== "object" || Array.isArray(value)) { if (strict) throw new Error("Invalid routine journal line"); continue; }
     lines += 1;
     const tag = value.$c;
@@ -125,7 +142,7 @@ function parseJournal(text: string, committed: number | undefined, strict = fals
       if (invalid) { if (strict) throw new Error("Invalid routine proposal receipt"); continue; }
       receipts.set(receipt.requestId as string, { value: receipt.value as Record<string, unknown> | null, gen: rest.$gen as string });
       if (Array.isArray(rest.$removed)) for (const id of rest.$removed) if (typeof id === "string") runs.delete(id);
-      if (Array.isArray(rest.$runs)) for (const run of rest.$runs as Array<Record<string, unknown>>) if (run && typeof run.id === "string") runs.set(run.id, run);
+      if (Array.isArray(rest.$runs)) for (const run of rest.$runs as Array<Record<string, unknown>>) if (run && typeof run.id === "string") keepRun(run.id, run);
       if (rest.$routine === undefined) continue;
     }
     const state = rest.$routine as Record<string, unknown> | null | undefined;
@@ -133,18 +150,24 @@ function parseJournal(text: string, committed: number | undefined, strict = fals
       if (!state || typeof state !== "object" || Array.isArray(state) || typeof state.id !== "string" || typeof rest.$gen !== "string") { if (strict) throw new Error("Invalid routine journal state"); continue; }
       if (strict && rest.$runs !== undefined && (!Array.isArray(rest.$runs) || rest.$runs.some(run => !run || typeof run !== "object" || Array.isArray(run) || typeof run.id !== "string"))) throw new Error("Invalid routine journal runs");
       routines.set(state.id, { routine: state, gen: rest.$gen });
-      if (Array.isArray(rest.$runs)) for (const run of rest.$runs as Array<Record<string, unknown> | null>) if (run && typeof run === "object" && typeof run.id === "string") runs.set(run.id, run);
+      if (Array.isArray(rest.$runs)) for (const run of rest.$runs as Array<Record<string, unknown> | null>) if (run && typeof run === "object" && typeof run.id === "string") keepRun(run.id, run);
       continue;
     }
     if (typeof rest.$del === "string") runs.delete(rest.$del);
-    else if (typeof rest.id === "string") runs.set(rest.id, rest);
+    else if (typeof rest.id === "string") keepRun(rest.id, rest);
     else if (strict) throw new Error("Invalid routine journal run");
   }
   return { receipts, runs, routines, lines, clean: text === "" || text.endsWith("\n"), discarded, maxTag };
 }
 
+// OP-ROUTINES H1: an absent folder or a journal that vanished after listing is empty; any other list or read error fails closed,
+// never "skipped", so a routine or deletion that lives only in an unreadable journal cannot silently disappear or come back.
+const vanished = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
 function journalNames(dir: string): string[] {
-  try { return readdirSync(dir).filter(name => name.endsWith(".jsonl")).sort(); } catch { return []; }
+  try { return readdirSync(dir).filter(name => name.endsWith(".jsonl")).sort(); } catch (error) { if (vanished(error)) return []; throw error; }
+}
+function readJournal(path: string): string | null {
+  try { return readFileSync(path, "utf8"); } catch (error) { if (vanished(error)) return null; throw error; }
 }
 
 /** Every committed run in every journal under `dataDir`. A missing folder is empty. */
@@ -152,7 +175,8 @@ export function readRoutineRuns(dataDir: string, committed?: number): unknown[] 
   const dir = routineRunsDir(dataDir);
   const all: unknown[] = [];
   for (const name of journalNames(dir)) {
-    try { all.push(...[...parseJournal(readFileSync(join(dir, name), "utf8"), committed).runs.values()].map(run => rebaseAttachmentRecord(run))); } catch { /* unreadable file: skipped */ }
+    const text = readJournal(join(dir, name));
+    if (text !== null) for (const run of parseJournal(text, committed).runs.values()) all.push(rebaseAttachmentRecord(run));
   }
   return all;
 }
@@ -179,7 +203,8 @@ export function readRoutineStates(dataDir: string, committed: number | undefined
   if (typeof generation !== "string") return states;
   const dir = routineRunsDir(dataDir);
   for (const name of journalNames(dir)) {
-    try { for (const [id, entry] of parseJournal(readFileSync(join(dir, name), "utf8"), committed).routines) if (entry.gen === generation) states.set(id, rebaseAttachmentRecord(entry.routine)); } catch { /* unreadable file: skipped */ }
+    const text = readJournal(join(dir, name));
+    if (text !== null) for (const [id, entry] of parseJournal(text, committed).routines) if (entry.gen === generation) states.set(id, rebaseAttachmentRecord(entry.routine));
   }
   return new Map([...states].sort(([, a], [, b]) => (Number.isSafeInteger(a.proposalOrder) ? Number(a.proposalOrder) : -1) - (Number.isSafeInteger(b.proposalOrder) ? Number(b.proposalOrder) : -1)));
 }
@@ -232,6 +257,7 @@ export class RoutineRunsJournal {
   private generation: string | undefined;
   private count = 0;
   private pinFailed = false;
+  private pinDeferred = false;
   highestTag = 0;
   baselineCommit: number | undefined;
   pendingCommit: number | undefined;
@@ -239,6 +265,7 @@ export class RoutineRunsJournal {
   readonly work = { journalLines: 0, compactCopied: 0, compactFaults: 0, fullTraversals: 0 };
   lastCompactionError: unknown;
   get persistedCount(): number { return this.count; }
+  get hasDeferredPin(): boolean { return this.pinDeferred; }
   get durabilityKnown(): boolean { return this.baselineCommit !== undefined && this.uncertainTargets.size === 0 && this.uncertainStates.size === 0 && this.pendingCommit === undefined && this.uncertainReceipts.size === 0; }
   resetWork(): void { this.work.journalLines = this.work.compactCopied = this.work.compactFaults = this.work.fullTraversals = 0; }
 
@@ -298,28 +325,36 @@ export class RoutineRunsJournal {
   }
   private abortCursors(): void { for (const name of this.cursors.keys()) this.abortCursor(name); }
 
-  /** Lifecycle only. Pin the original legacy projection before returning to any writer. */
-  load(committed: number | undefined, generation?: string): unknown[] {
+  // OP-ROUTINES C2: every journal is read and parsed (and its tag range checked) before anything on disk changes, so a failed read leaves every file as it was.
+  private readAll(committed: number | undefined) {
+    const journals = journalNames(this.dir).map(name => { const text = readJournal(join(this.dir, name)); return [name, text === null ? null : parseJournal(text, committed)] as const; });
+    for (const [name, parsed] of journals) if (parsed && parsed.maxTag >= Number.MAX_SAFE_INTEGER) throw new JournalWriteError(name, "tag-exhausted", 0, new Error("Commit tag range exhausted"));
+    if ((committed ?? 0) >= Number.MAX_SAFE_INTEGER) throw new JournalWriteError("routines.json", "tag-exhausted", 0, new Error("Commit tag range exhausted"));
+    return journals;
+  }
+
+  /** Lifecycle only. Pin the original legacy projection before returning to any writer. deferPin (H207): a pin that would rewrite routines.json
+   * is held in memory; the next routines.json save carries it, and a journal line appended before that save pins first, and so does a compaction, so no
+   * journal file changes while routines.json lacks its baseline. */
+  load(committed: number | undefined, generation?: string, options: { deferPin?: boolean } = {}): unknown[] {
     this.abortCursors();
     this.persisted.clear(); this.persistedByFile.clear(); this.files.clear();
     this.routineLines.clear(); this.routineLinesByFile.clear(); this.uncertainTargets.clear(); this.uncertainStates.clear();
     this.receiptLinesByFile.clear(); this.requestReceipts.clear(); this.uncertainReceipts.clear();
     this.count = 0; this.routineStates = new Map(); this.generation = generation; this.highestTag = 0;
-    this.baselineCommit = undefined; this.pendingCommit = undefined;
+    this.baselineCommit = undefined; this.pendingCommit = undefined; this.pinDeferred = false;
     this.baselineReceipts.clear();
     try {
       const document = JSON.parse(readFileSync(this.document, "utf8")) as { routineRequestReceipts?: Array<{ requestId?: unknown }> };
       for (const receipt of Array.isArray(document.routineRequestReceipts) ? document.routineRequestReceipts : []) if (typeof receipt?.requestId === "string") this.baselineReceipts.add(receipt.requestId);
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
     const all: unknown[] = [];
+    const journals = this.readAll(committed);
     // Only our ignored incremental temps are removed; never other atomic writers' temps.
     try { for (const name of readdirSync(this.dir)) if (name.endsWith(".jsonl.compact")) unlinkSync(join(this.dir, name)); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-    for (const name of journalNames(this.dir)) {
+    for (const [name, parsed] of journals) {
       const path = join(this.dir, name);
-      let text: string;
-      try { text = readFileSync(path, "utf8"); } catch { continue; }
-      const parsed = parseJournal(text, committed);
-      if (parsed.maxTag >= Number.MAX_SAFE_INTEGER) throw new JournalWriteError(name, "tag-exhausted", 0, new Error("Commit tag range exhausted"));
+      if (parsed === null) continue;
       this.highestTag = Math.max(this.highestTag, parsed.maxTag);
       this.files.set(name, { lines: parsed.lines, live: 0, clean: parsed.clean, linesKnown: true });
       for (const [id, receipt] of parsed.receipts) if (generation !== undefined && receipt.gen === generation) {
@@ -343,13 +378,12 @@ export class RoutineRunsJournal {
         const file = this.file(name); file.lines = live.length; file.clean = true;
       }
     }
-    if (Math.max(committed ?? 0, this.highestTag) >= Number.MAX_SAFE_INTEGER) throw new JournalWriteError("routines.json", "tag-exhausted", 0, new Error("Commit tag range exhausted"));
-    this.establishBaseline(committed);
+    this.establishBaseline(committed, options.deferPin === true);
     return all;
   }
 
   /** Revalidating an existing marker also covers a new process after a pin's ambiguous directory-sync failure. */
-  private establishBaseline(committed: number | undefined): void {
+  private establishBaseline(committed: number | undefined, defer = false): void {
     let stage = "baseline-read";
     try {
       let original: Record<string, unknown> = {};
@@ -359,6 +393,7 @@ export class RoutineRunsJournal {
       const existing = routinesCommit(original);
       const baseline = committed ?? Math.max(existing ?? 0, this.highestTag);
       if (baseline >= Number.MAX_SAFE_INTEGER) throw new JournalWriteError("routines.json", "tag-exhausted", 0, new Error("Commit tag range exhausted"));
+      if ((existing !== baseline || this.pinFailed) && defer) { this.pinDeferred = true; this.baselineCommit = baseline; return; }
       if (existing !== baseline || this.pinFailed) {
         stage = "baseline-pin";
         mkdirSync(dirname(this.document), { recursive: true, mode: 0o700 });
@@ -370,7 +405,7 @@ export class RoutineRunsJournal {
         try { fsyncSync(fd); } finally { closeSync(fd); }
         syncParentDirectory(this.document);
       }
-      this.pinFailed = false; this.baselineCommit = baseline;
+      this.pinFailed = false; this.pinDeferred = false; this.baselineCommit = baseline;
     } catch (cause) {
       this.pinFailed = true;
       if (cause instanceof JournalWriteError) throw cause;
@@ -394,6 +429,7 @@ export class RoutineRunsJournal {
   private writeAppends(appends: Map<string, string[]>, targets: Map<string, Map<string, string>>, states: Map<string, string>, changed: Map<string, PersistedRun>, removed: Map<string, RunLike>): number {
     // Register the entire attempted set before even mkdir, including removal-only files.
     for (const name of appends.keys()) this.file(name);
+    if (this.pinDeferred) this.establishBaseline(this.baselineCommit);
     let filename = appends.keys().next().value ?? "", stage = "mkdir", bytesWritten = 0, written = 0;
     try {
       mkdirSync(this.dir, { recursive: true, mode: 0o700 });
@@ -560,7 +596,7 @@ export class RoutineRunsJournal {
 
   markCommitted(tag: number): void {
     if (!Number.isSafeInteger(tag) || tag < (this.baselineCommit ?? 0)) throw new Error("Invalid published journal commit");
-    this.baselineCommit = tag;
+    this.baselineCommit = tag; this.pinDeferred = false; // the routines.json save that publishes a tag carries the baseline
     if (this.pendingCommit !== undefined && tag >= this.pendingCommit) this.pendingCommit = undefined;
   }
   setGeneration(generation: string, receiptIds: Iterable<string> = []): void {
@@ -578,6 +614,7 @@ export class RoutineRunsJournal {
     return this.pendingCommit === undefined && !this.uncertainReceipts.has(name) && file.clean && file.linesKnown;
   }
   private atomicCompact(name: string, body: string): void {
+    if (this.pinDeferred) this.establishBaseline(this.baselineCommit);
     writeFileAtomic(join(this.dir, name), body, { mode: 0o600, ops: {
       write: ((fd: number, data: string) => this.writeAll(fd, data, name, "compact-write")) as typeof import("node:fs").writeFileSync,
     } });
@@ -599,6 +636,7 @@ export class RoutineRunsJournal {
       return;
     }
     if (!cursor) {
+      if (this.pinDeferred) this.establishBaseline(this.baselineCommit);
       const path = join(this.dir, `${name}.compact`), fd = openSync(path, "w", 0o600);
       cursor = { path, fd, runs: labelWorkCollection(`journal.runs:${name}`, this.runBucket(name).entries()), states: labelWorkCollection(`journal.states:${name}`, this.stateBucket(name).entries()), stateDone: false, receipts: this.receiptBucket(name).entries(), receiptDone: false, lines: 0 };
       this.cursors.set(name, cursor);
@@ -654,6 +692,7 @@ export class RoutineRunsJournal {
         this.atomicCompact(name, keep.length ? keep.join("\n") + "\n" : "");
         file.lines = keep.length; file.clean = file.linesKnown = true;
       } else if (file.live === 0) {
+        if (this.pinDeferred) this.establishBaseline(this.baselineCommit);
         try { unlinkSync(join(this.dir, name)); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
       } else {
         // Full compaction is lifecycle work; finish its bounded cursors here, never in append.

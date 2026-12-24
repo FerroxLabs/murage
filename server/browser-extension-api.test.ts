@@ -1,7 +1,7 @@
 import {confirmedBrowserFields} from './testing/browser-choice.ts';
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Real isolated Murage HTTP server with fake engine. No browser is launched.
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { beforeAll, afterAll, expect, it } from "vitest";
@@ -30,7 +30,7 @@ beforeAll(async () => {
   resourcesRoot = mkdtempSync(join(root, "resources-")); mkdirSync(join(resourcesRoot, "browser-extension"));
   stageBuild({ version: 1, mode: "development", developmentId: "b".repeat(32) });
   fixture = await launchVerificationServer({}, undefined, { instrumentationSource: `process.env.MURAGE_BROWSER_EXTENSION_RUNTIME_ROOT=${JSON.stringify(runtimeRoot)};process.env.MURAGE_BROWSER_EXTENSION_RESOURCES_PATH=${JSON.stringify(resourcesRoot)};
-const {registerHooks}=await import('node:module');registerHooks({load(url,context,next){if(url.endsWith('/browser-extension-registration.mjs'))return {format:'module',shortCircuit:true,source:"export async function connectOwnerBrowser(input){if(!input.ownerConfirmed)throw Error('consent');return {status:'installed',connected:false}};export async function removeOwnerBrowser(){return {status:'removed'}}"};return next(url,context)}});` });
+const {registerHooks}=await import('node:module');registerHooks({load(url,context,next){if(url.endsWith('/browser-extension-registration.mjs'))return {format:'module',shortCircuit:true,source:"import {existsSync} from 'node:fs';export async function connectOwnerBrowser(input){if(!input.ownerConfirmed)throw Error('consent');if(existsSync(input.resourcesPath+'/browser-extension/fail-registration'))throw Error('Fixture helper registration could not finish.');return {status:'installed',connected:false}};export async function removeOwnerBrowser(){return {status:'removed'}}"};return next(url,context)}});` });
   const secret = await api("GET", "/api/desktop-secret");
   headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": secret.body.secret };
   model = (await api("GET", "/api/instances")).body.instances.find((item: any) => item.instanceId === "verification").models.options[0].id;
@@ -128,4 +128,20 @@ it("helper connection and removal change readiness without rewriting the saved b
  await api('POST',path+'/browser-extension',{action:'connect',browser:'brave'});
  await api('POST',path+'/browser-extension',{action:'remove',browser:'edge'});
  const after=(await api('GET',path)).body.bot;expect(after.browserExtensionProfileId).toBe('profile_a');expect(after.browserExtensionBrowser).toBe('edge');expect(after.selectionRevision).toBe(before.selectionRevision);
+});
+
+// B11b (A-H4/F-H7, MAIN-RULING :23722): a helper registration that fails with no repair/foreign code still reaches the Browses with row:
+// the status names it as a problem, so the row shows the server's sentence instead of Install's silent no-op.
+it("B11b-S1 a failed helper registration is reported as a problem with its own sentence, and clears on the next good registration", async () => {
+  const one = await bot("Registration failure fixture");
+  const marker = join(resourcesRoot, "browser-extension", "fail-registration");
+  writeFileSync(marker, "");
+  const failed = await api("POST", `/api/bots/${one.id}/browser-extension`, { action: "connect", browser: "chrome" });
+  rmSync(marker);
+  expect(failed.status, "setup: the fixture registration refuses").toBe(409);
+  const status = await api("GET", `/api/bots/${one.id}/browser-extension`);
+  expect(status.body.helper.reason).toBe("Fixture helper registration could not finish.");
+  expect(status.body.helper.problem).toBe("failed");
+  const good = await api("POST", `/api/bots/${one.id}/browser-extension`, { action: "connect", browser: "chrome" });
+  expect(good.status).toBe(200); expect(good.body.helper.problem).toBeUndefined();
 });

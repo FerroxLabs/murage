@@ -38,14 +38,15 @@ const TEAM = "B35 Team";
 const CHILD = B35_CHILD_NAME;
 const REPLY_PREFIX = `@${CHILD} replied to the delegated task:`;
 const DELEGATED_TEXT = `[Delegated by @${CHIEF}, another bot in this Murage workspace. Do the work and reply directly.]\n\n${B35_CHILD_TASK}`;
-/** UI deny message (src/components/PendingApproval.tsx:176), delivered verbatim by the proxy (server/permission-proxy.ts:154). */
-const DENY_MESSAGE = "Denied by the user.";
+// Display actions carry no free text. The permission proxy supplies the denial.
+const DENY_MESSAGE = "Denied from Murage";
 // evidenceRoot() is the lane data dir for every spec (evidence.ts:21-23), so
 // this journey names its own directory, one per project: the desktop and
 // mobile runs are two journeys, and the second must not find the first's.
 let evidence = "";
 let harness: Harness, vite: ViteDevServer, origin = "", chiefId = "", chiefThread = "", childId = "";
-let first: { taskId: string; requestId: string; replyText: string } | undefined;
+let creationId: string | undefined;
+let first: { taskId: string; requestHandle: string; replyText: string } | undefined;
 
 const engine = (role: B35LogEntry["role"]) => readB35Log(join(harness.root, B35_LOG_NAME)).filter(entry => entry.role === role);
 const inbox = async () => (await harness.request("GET", "/api/inbox?view=approvals&pageSize=25")).body;
@@ -57,11 +58,11 @@ const messages = async (threadId: string): Promise<any[]> => {
   if (page.status !== 200) throw new Error(`thread unreadable (HTTP ${page.status})`);
   return page.body.messages;
 };
-/** Every options card carrying a requestId, with its thread, across every bot, task and room thread. */
+/** Every options card carrying an owner request or display handle, with its thread, across every bot, task and room thread. */
 const requestCards = async () => {
   const { bots, groups } = await roster();
   const found: Array<{ threadId: string; message: any }> = [];
-  for (const threadId of new Set<string>([...bots, ...groups].flatMap(threadsOf))) for (const message of await messages(threadId)) if (message.kind === "options" && typeof message.card?.requestId === "string") found.push({ threadId, message });
+  for (const threadId of new Set<string>([...bots, ...groups].flatMap(threadsOf))) for (const message of await messages(threadId)) if (message.kind === "options" && (typeof message.card?.requestId === "string" || typeof message.card?.requestHandle === "string")) found.push({ threadId, message });
   return found;
 };
 const cardsWith = async (match: (card: any) => boolean) => (await requestCards()).filter(({ message }) => match(message.card)).map(({ message }) => message);
@@ -83,13 +84,19 @@ const pendingFor = (threadId: string) => {
 const idle = (botId: string, label: string) => waitFor(label, () => botRecord(botId), (bot: any) => Boolean(bot) && bot.busy !== true, 60_000);
 const cardIn = async (threadId: string, messageId: string) => (await messages(threadId)).find(m => m.id === messageId)?.card;
 
-/** A sampled proof that the parent never holds an approval and every approval is
+/** After the one setup decision, the parent holds no delegation approval and every approval is
  * the child's own provider permission. A peer-comms card would sit on the Chief
  * (source) thread with tool ask_bot/delegate_bot (server/peer-approval.ts:84-94);
  * its pending map is module memory with no route (peer-approval.ts:63), so the
  * transcripts and the Inbox are where it is observable. */
 async function expectApprovalsOnlyOnChild(stage: string) {
-  const cards = await requestCards();
+  const all = await requestCards();
+  if (creationId) {
+    expect(all.filter(({ message }) => message.id === creationId)).toMatchObject([
+      { threadId: chiefThread, message: { card: { writer: { tool: "create_bot" }, answered: "applied" } } },
+    ]);
+  }
+  const cards = all.filter(({ message }) => message.id !== creationId);
   const childThreads = threadsOf(childId ? await botRecord(childId) : undefined);
   const shape = ({ threadId, message }: { threadId: string; message: any }) => ({ threadId, id: message.id, tool: message.card.tool, title: message.card.title });
   expect(cards.filter(card => card.threadId === chiefThread).map(shape), `${stage}: request cards on the Chief (parent) thread`).toEqual([]);
@@ -137,10 +144,11 @@ test.beforeAll(async ({}, workerInfo) => {
   mkdirSync(evidence, { recursive: true, mode: 0o700 });
   // FAKE_CLAUDE_DUMP is emptied: its turn dump would copy the MCP config, which
   // carries the per-turn comms token, into the root. The engine log is whitelisted.
-  harness = await createHarness({ label: "b35-delegation", evidenceDir: evidence, env: () => ({ FAKE_CLAUDE_DUMP: "", FAKE_B35_LOG: join(harness.root, B35_LOG_NAME) }) });
+  harness = await createHarness({ label: "b35-delegation", evidenceDir: evidence, preload: join(ROOT, "server", "testing", "mount-evidence-preload.mjs"), env: () => ({ FAKE_CLAUDE_DUMP: "" }) });
   const fixtureCli = writeB35DelegationCli(harness.root);
   const configPath = join(harness.data, "config.json"), config = JSON.parse(readFileSync(configPath, "utf8"));
   config.instances.fixtureClaude.config.cli = fixtureCli;
+  config.instances.fixtureClaude.environment = { FAKE_B35_LOG: join(harness.root, B35_LOG_NAME) };
   writeFileSync(configPath, JSON.stringify(config));
   try {
     await harness.boot();
@@ -185,7 +193,7 @@ async function delegatedApproval(page: Page, testInfo: TestInfo, behavior: "allo
   const delegated = (await waitFor("parent delegate_bot call", () => engine("parent-delegate"), list => list.length === before.delegated + 1, 60_000)).at(-1)!;
   expect(delegated.isError, delegated.text).toBe(false);
   expect(delegated.text).toContain(`Delegation queued: @${CHILD} will pick it up after your current turn finishes.`);
-  expect(delegated.env).toEqual({ MURAGE_BOT_ID: chiefId, MURAGE_THREAD_ID: chiefThread, MURAGE_TURN_DEPTH: "0" });
+  expect(delegated.env).toEqual({ MURAGE_BOT_ID: chiefId, MURAGE_THREAD_ID: chiefThread, claimDepth: 0 });
   const taskId = String(delegated.taskId);
   expect(taskId).toMatch(/^[\w-]{4,64}$/);
   await expectApprovalsOnlyOnChild("after delegate_bot");
@@ -203,7 +211,7 @@ async function delegatedApproval(page: Page, testInfo: TestInfo, behavior: "allo
   expect(item.link.threadId).not.toBe(chiefThread);
   expect(item.link.threadId).not.toBe((await channel()).threadId);
   const asked = await waitFor("child engine asked once", () => engine("child-asked"), list => list.length === before.asked + 1, 30_000);
-  expect(asked.at(-1)).toMatchObject({ env: { MURAGE_BOT_ID: childId, MURAGE_THREAD_ID: item.link.threadId, MURAGE_TURN_DEPTH: "1" }, delegatedBy: CHIEF, delegatedPrefix: `[Delegated by @${CHIEF}` });
+  expect(asked.at(-1)).toMatchObject({ env: { MURAGE_BOT_ID: childId, MURAGE_THREAD_ID: item.link.threadId, claimDepth: 1 }, delegatedBy: CHIEF, delegatedPrefix: `[Delegated by @${CHIEF}` });
   expect(engine("child-decision")).toHaveLength(before.decided);
   const childMessages = await messages(item.link.threadId);
   expect(childMessages.filter(m => m.role === "user" && m.text === DELEGATED_TEXT)).toHaveLength(before.asked + 1);
@@ -211,12 +219,16 @@ async function delegatedApproval(page: Page, testInfo: TestInfo, behavior: "allo
   expect(card?.kind).toBe("options");
   expect(card.card).toMatchObject({ title: "Approval needed", tool: "Bash" });
   expect(card.card.answered).toBeUndefined();
-  const requestId = String(card.card.requestId);
-  expect(await cardsWith(candidate => candidate.requestId === requestId)).toHaveLength(1);
+  const requestHandle = card.card.requestHandle;
+  expect(requestHandle).toBe(`p.${item.link.messageId}`);
+  expect(await cardsWith(candidate => candidate.requestHandle === requestHandle)).toHaveLength(1);
   // Not a peer-comms card: nothing on the parent, nothing outside the child, only Bash (sampled again below).
   await expectApprovalsOnlyOnChild("child request pending");
   const parent = await messages(chiefThread);
-  expect(parent.filter(m => m.kind === "activity" && m.tool?.name === `Delegated to @${CHILD}`)).toHaveLength(before.delegated + 1);
+  // The label follows the handoff's status. Its task ID and destination stay fixed.
+  const handoffs = parent.filter(m => m.kind === "activity" && m.tool?.handoff?.to === CHILD);
+  expect(handoffs).toHaveLength(before.delegated + 1);
+  expect(handoffs.filter(m => m.tool.handoff.id === taskId)).toHaveLength(1);
   expect(parent.filter(m => m.kind === "activity" && m.tool?.name === `Messaged @${CHILD}` && m.comm?.withBotId === childId)).toHaveLength(before.delegated + 1);
 
   // UI: the count turns 1 with the Chief (parent) thread still selected, and survives reload.
@@ -260,14 +272,11 @@ async function delegatedApproval(page: Page, testInfo: TestInfo, behavior: "allo
   await expect(sidebar.locator("[data-needs-you-count]")).toHaveText("0", { timeout: 15_000 });
   await expect(page.getByRole("group", { name: "Approval" })).toHaveCount(0);
 
-  // Later answers never reach the engine. A repeat on a settled card now
-  // reports the first decision instead of claiming the action failed
-  // (server/index.ts, the settled-card check before respondToRequest). Was:
-  //   expect(answer.body).toEqual({ ok: true, outcome: "unavailable" });
-  for (const late of ["allow", "deny"] as const) {
-    const answer = await harness.request("POST", `/api/threads/${item.link.threadId}/respond`, { requestId, behavior: late });
-    expect(answer.status, JSON.stringify(answer.body)).toBe(200);
-    expect(answer.body).toEqual({ ok: true, outcome: behavior === "allow" ? "allowed-once" : "rejected" });
+  // The display handle expires with the decision. Neither replay can reach the child.
+  for (const action of ["allow", "deny"] as const) {
+    const answer = await harness.request("POST", `/api/threads/${item.link.threadId}/respond`, { requestHandle, action });
+    expect(answer.status, JSON.stringify(answer.body)).toBe(409);
+    expect(answer.body).toEqual({ error: "request_unavailable" });
   }
   await page.waitForTimeout(1_500);
   expect(engine("child-decision")).toHaveLength(before.decided + 1);
@@ -295,7 +304,7 @@ async function delegatedApproval(page: Page, testInfo: TestInfo, behavior: "allo
   await page.reload();
   await chiefCount(page, "0");
   await expect(replyBubbles(page)).toHaveCount(before.replies + 1, { timeout: 15_000 });
-  return { taskId, requestId, replyText };
+  return { taskId, requestHandle, replyText };
 }
 
 test("a Chief-created sub-bot's delegated permission is global attention, opens its exact card, decides once and delivers one reply", async ({ page }, testInfo) => {
@@ -305,9 +314,21 @@ test("a Chief-created sub-bot's delegated permission is global attention, opens 
   expect((await inbox()).total).toBe(0);
   await expectApprovalsOnlyOnChild("before create_bot");
   await tellChief(`Stand up the fixture team.\n${B35_CREATE_MARKER}:${TEAM}`);
+  // An Ask chief needs one owner decision to create the team lead, before delegation begins.
+  const setup = await waitFor("Chief creation request", requestCards, cards => cards.length > 0, 60_000);
+  expect(setup).toHaveLength(1);
+  expect(setup[0].threadId).toBe(chiefThread);
+  creationId = setup[0].message.id;
+  const { requestId, writer, botAuthority } = setup[0].message.card;
+  expect(writer).toMatchObject({ tool: "create_bot", state: "waiting" });
+  const answer = await harness.request("POST", `/api/threads/${chiefThread}/respond`, {
+    requestId, behavior: "allow", stateRevision: writer.stateRevision,
+    ...(botAuthority && !botAuthority.cut ? { seen: { renderer: "bot-card@1", digest: botAuthority.specDigest } } : {}),
+  });
+  expect(answer.status).toBe(200);
   const created = await waitFor("parent create_bot call", () => engine("parent-create"), list => list.length === 1, 60_000);
   expect(created[0].isError, created[0].text).toBe(false);
-  expect(created[0].env).toEqual({ MURAGE_BOT_ID: chiefId, MURAGE_THREAD_ID: chiefThread, MURAGE_TURN_DEPTH: "0" });
+  expect(created[0].env).toEqual({ MURAGE_BOT_ID: chiefId, MURAGE_THREAD_ID: chiefThread, claimDepth: 0 });
   await idle(chiefId, "Chief settled after create_bot");
   const named = (await roster()).bots.filter((bot: any) => bot.name === CHILD);
   expect(named).toHaveLength(1);
@@ -347,7 +368,7 @@ test("a Chief-created sub-bot's delegated permission is global attention, opens 
   await expect(count).toHaveText("0", { timeout: 15_000 });
   await page.waitForTimeout(3_000); // room for a boot drain to misbehave
   expect(await parentReplies()).toHaveLength(1);
-  expect(await cardsWith(candidate => candidate.requestId === first!.requestId)).toHaveLength(1);
+  expect(await cardsWith(candidate => candidate.requestHandle === first!.requestHandle)).toHaveLength(1);
   await expectApprovalsOnlyOnChild("after restart");
   expect(engine("parent-create")).toHaveLength(1);
   expect(engine("parent-delegate")).toHaveLength(1);
@@ -361,7 +382,7 @@ test("a Chief-created sub-bot's delegated permission is global attention, opens 
   await page.reload();
   await chiefCount(page, "0");
   await expect(replyBubbles(page)).toHaveCount(1, { timeout: 15_000 });
-  await testInfo.attach("b35-delegation-journey-1.json", { body: JSON.stringify({ chiefId, childId, chiefThread, taskId: first.taskId, requestId: first.requestId, boots: harness.boots }), contentType: "application/json" });
+  await testInfo.attach("b35-delegation-journey-1.json", { body: JSON.stringify({ chiefId, childId, chiefThread, taskId: first.taskId, requestHandle: first.requestHandle, boots: harness.boots }), contentType: "application/json" });
 });
 
 test("Deny on a second delegated child request reaches the child once and the parent once", async ({ page }, testInfo) => {
@@ -371,7 +392,7 @@ test("Deny on a second delegated child request reaches the child once and the pa
   expect(earlier).toHaveLength(1);
   const second = await delegatedApproval(page, testInfo, "deny", "b35-delegation-deny");
   expect(second.taskId).not.toBe(first!.taskId);
-  expect(second.requestId).not.toBe(first!.requestId);
+  expect(second.requestHandle).not.toBe(first!.requestHandle);
   const replies = await parentReplies();
   expect(replies).toHaveLength(2);
   expect(replies.slice(0, 1).map(m => ({ id: m.id, text: m.text }))).toEqual(earlier);

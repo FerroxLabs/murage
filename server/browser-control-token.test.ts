@@ -345,8 +345,9 @@ async function streamRecoveryFixture() {
   } });
   await new Promise<void>(resolve => wss.once("listening", resolve));
   const port = (wss.address() as { port: number }).port;
+  // The own browser's stream dial asks the engine for its page first (browser-native-relay.ts dial: get url, then stream status), as the real engine answers.
   const cli = join(folder, "engine.cjs");
-  writeFileSync(cli, `#!${process.execPath}\nif (process.argv[2] === 'close-owned') { console.log(JSON.stringify({launchId:null,closed:true,groupExhausted:true,outsideSeen:0,unconfirmed:null})); process.exit(0); }\nif (process.argv.slice(2).join(' ') !== '--json stream status') process.exit(1);\nconsole.log(JSON.stringify({ success: true, data: { port: ${port} } }));\n`, { mode: 0o700 });
+  writeFileSync(cli, `#!${process.execPath}\nif (process.argv[2] === 'close-owned') { console.log(JSON.stringify({launchId:null,closed:true,groupExhausted:true,outsideSeen:0,unconfirmed:null})); process.exit(0); }\nif (process.argv.slice(2).join(' ') === '--json get url') { console.log(JSON.stringify({ success: true, data: { url: 'about:blank' } })); process.exit(0); }\nif (process.argv.slice(2).join(' ') !== '--json stream status') process.exit(1);\nconsole.log(JSON.stringify({ success: true, data: { port: ${port} } }));\n`, { mode: 0o700 });
   const spec = { command: cli, args: [], env: { HOME: folder, AGENT_BROWSER_SOCKET_DIR: folder, AGENT_BROWSER_SESSION: "fixture", [CONTROL_TOKEN_ENV]: TOKEN } };
   const native = createNativeBrowser(spec);
   const close = vi.spyOn(native, "close");

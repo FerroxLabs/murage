@@ -30,6 +30,7 @@ import { setMemoryMode } from "./repository.ts";
 import { LineageAllowance } from "./lineage-allowance.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { storeAnchorMessage } from "./testing/anchor-message.ts";
+import { captureStoredMessage } from "./testing/captured-message.ts";
 
 const roster: MemoryRoster = {
   bots: [
@@ -244,7 +245,7 @@ it("excludes Fuigo notices and Murage held queues from capture, action admission
   expect(admissibleActionSources(db, "finch", { threadId })).toEqual([]);
   // Positive controls ensure neither a disabled capture mode nor the thread's
   // audience could make the exclusions pass without exercising the guards.
-  captureMessage(db, threadId, completed);
+  captureStoredMessage(db, threadId, completed);
   expect(db.prepare("SELECT kind,speaker,outcome FROM memory_sources WHERE message_id=?").get(completed.id))
     .toMatchObject({ kind: "tool-outcome", speaker: "tool", outcome: "completed" });
   expect(admissibleActionSources(db, "finch", { threadId }).map(source => source.messageId)).toEqual([completed.id]);

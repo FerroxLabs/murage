@@ -50,8 +50,8 @@ export const RESTORE_DATABASE_IDENTITY_EXCEPTIONS: Readonly<Record<string, { val
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const HEX32 = /^[a-f0-9]{32}$/;
 
-/** bot fields restore forces to a paused value (backup-restore-roundtrip.test.ts:195). */
-const FORCED_BOT_FIELDS = { autoApprove: false, browser: false, computer: "off", resumeCursors: {} };
+/** bot fields restore forces to a paused value (backup-restore-roundtrip.test.ts:195), and the W13 grant mark (browser-grant.ts restoredBrowserGrant). */
+const FORCED_BOT_FIELDS = { autoApprove: false, browser: false, computer: "off", resumeCursors: {}, browserGrantMigrated: true };
 /** bot fields restore fills with a default when the owner's record lacks them (observed on a real restore). */
 const DEFAULTED_BOT_FIELDS = { busy: false, activity: "idle", autoReview: "off", alwaysAllow: [], approvePeerComms: true, autoStartVps: false, useMyChrome: false, composio: false, speakReplies: false, rewound: true };
 /** config.json keys restore carries over unchanged (installation-restore-preparation.ts:223). */
@@ -80,6 +80,9 @@ export function seedPreservedSettings(dataDir: string, db: DatabaseSync) {
   writeFileSync(file, JSON.stringify(config) + "\n");
   db.prepare("INSERT INTO memory_revoke_jobs(revoke_id,kind,root,root_lsn,started_lsn,phase,cursor,state) VALUES(?,?,?,?,?,?,?,?)")
     .run(7, "policy", JSON.stringify({ kind: "policy", cause: "policy-bump" }), 1, 1, "done", "", "done");
+  // A session-proof check at the source log's high-water mark: restore drops it with the log (SH09, MAIN-RULING :23038).
+  db.prepare("INSERT INTO memory_session_checks(thread_id,driver_instance,native_session,reader_key,up_to,log_seq,recall_epoch,policy_revision,deletion_epoch,footprint,cites,seeding,checked) VALUES(?,?,?,?,?,(SELECT coalesce(max(seq),0) FROM memory_session_change_log),?,?,?,?,?,?,?)")
+    .run("thread", "fixture", "native-session", "reader", 1, 1, 1, 1, "{}", 0, 0, 1);
 }
 
 export function listFiles(root: string, relative = "", into: string[] = []) {
@@ -94,7 +97,7 @@ export function listFiles(root: string, relative = "", into: string[] = []) {
 const jsonText = (row: unknown) => JSON.stringify(row, (_key, value) => (typeof value === "bigint" ? `${value}n` : value instanceof Uint8Array ? Buffer.from(value).toString("hex") : value));
 /** The tables restore creates, and the source tables restore rewrites: both are checked by named fields below. */
 const ADDED_TABLES = ["app_write_revision", "chats_gen", "restore_holds", "send_restore_generation"];
-const REWRITTEN_TABLES = new Set(["memory_meta", "memory_lsn", "memory_lineage_lsn_meta", "memory_revoke_jobs", "transcript_index_state"]);
+const REWRITTEN_TABLES = new Set(["memory_meta", "memory_lsn", "memory_lineage_lsn_meta", "memory_revoke_jobs", "transcript_index_state", "memory_session_change_log", "memory_session_checks"]);
 /** The column name that carries a row's identity. SELECT * leaves out SQLite's implicit rowid, and rows are
  * referred to by it (msg_branch.mrow, turn_first.first_rowid, search indexing, transcript backfill cursors), so a
  * restore that renumbered rows would otherwise compare equal. */
@@ -186,6 +189,8 @@ function expectSeededSource(before: ReturnType<typeof meaningOf>) {
   expect(config.instances.fixture.displayName, "source: engine display name").toBe("Deal desk engine");
   expect(config.instances.deskHermes.config, "source: Hermes engine profile").toMatchObject({ profile: "sales", profileOrigin: "sticky" });
   expect(before.tables.memory_revoke_jobs.length, "source: an existing finished revoke job").toBeGreaterThan(0);
+  expect(before.tables.memory_session_checks, "source: one session-proof check").toHaveLength(1);
+  expect(before.tables.memory_session_change_log.length, "source: session-proof change log rows").toBeGreaterThan(0);
   expect(before.tables.messages.map(row => row[ROW_IDENTITY]).sort((a, b) => Number(a) - Number(b)), "source: transcript messages at noncontiguous rowids").toEqual([1, 40, 97]);
 }
 
@@ -280,9 +285,24 @@ function expectTables(before: Record<string, Json[]>, after: Record<string, Json
     else if (row.key === "deny_generation") expect(now.value as number, "deny_generation only moves forward").toBeGreaterThan(row.value as number);
     else expect(now, `memory_lineage_lsn_meta ${String(row.key)}`).toEqual(row);
   });
-  // transcript_index_state: the source rows stay equal; restore adds the one pending summary row.
-  expect(after.transcript_index_state.filter(row => before.transcript_index_state.some(old => old.name === row.name)), "transcript_index_state source rows").toEqual(before.transcript_index_state);
-  expect(after.transcript_index_state.filter(row => !before.transcript_index_state.some(old => old.name === row.name)), "transcript_index_state added rows").toEqual([{ name: "thread_summary", done: 0, cursor: 0, skipped: 0 }]);
+  // memory_session_change_log + memory_session_checks (SH09, MAIN-RULING :23038): restore drops and recreates the five
+  // session-proof tables (server/memory/restore.ts pauseRestoredMemory). The restored log holds NO source row, only the
+  // rows restore's own writes log, seq from 1 with no gap: its two deny_generation moves, g+1 and g+2 from the source's g.
+  // The source's check row goes with the log, so no check keeps an old log_seq against a restarted sequence. The other
+  // three session-proof tables are compared in full above.
+  const sourceDenyGeneration = before.memory_lineage_lsn_meta.find(row => row.key === "deny_generation")!.value as number;
+  expect(after.memory_session_change_log, "memory_session_change_log: only restore's own deny generation moves, seq from 1").toEqual([1, 2].map(seq => ({ [ROW_IDENTITY]: seq, seq, id: `deny-gen:${sourceDenyGeneration + seq}` })));
+  expect(after.memory_session_checks, "memory_session_checks: the source check is gone with the log").toEqual([]);
+  // transcript_index_state: the source rows stay equal; restore adds the pending summary row and rotates the search
+  // owner to a fresh UUID inside the candidate transaction (restore-prep-core.ts, 'Rotate the search owner', INSERT OR
+  // REPLACE): added when the source has none, replaced when it has one (a source restored once before, not yet reopened).
+  const sourceRows = before.transcript_index_state.filter(row => row.name !== "search_owner");
+  expect(after.transcript_index_state.filter(row => sourceRows.some(old => old.name === row.name)), "transcript_index_state source rows").toEqual(sourceRows);
+  const addedIndexState = after.transcript_index_state.filter(row => !sourceRows.some(old => old.name === row.name)).sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  const searchOwner = addedIndexState.find(row => row.name === "search_owner")?.done;
+  expect(addedIndexState, "transcript_index_state added or replaced rows").toEqual([{ name: "search_owner", done: searchOwner, cursor: 0, skipped: 0 }, { name: "thread_summary", done: 0, cursor: 0, skipped: 0 }]);
+  expect(String(searchOwner), "the search owner is a fresh UUID").toMatch(UUID);
+  expect(before.transcript_index_state.map(row => row.done), "the search owner differs from every source value, the source's own owner included").not.toContain(searchOwner);
   // The four tables restore creates, full rows. Only the freshly minted tokens vary, each checked for its form:
   // a new write epoch at count 0 (bumpWriteEpoch), a new chats epoch at revision 0 (remintChatsGen), one send
   // generation token, and no restore holds (the fixture has nothing to hold, so any row is unexpected).

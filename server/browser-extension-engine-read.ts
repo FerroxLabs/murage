@@ -234,7 +234,7 @@ export async function readWithBrowserAuthority(options: EngineReadOptions, conte
       if (++requests > 32) throw new RefusedRead("Browser read request limit reached.");
       const response = await bounded(() => (context.fetch ?? fetch)(url.href, {
         method: "GET", credentials: "omit", referrerPolicy: "no-referrer", redirect: "manual", signal: controller.signal,
-        headers: { Accept: "text/markdown, text/plain;q=0.9, text/html;q=0.7, */*;q=0.1", "User-Agent": "agent-browser/0.36.0 read" },
+        headers: { Accept: "text/markdown, text/plain;q=0.9, text/html;q=0.7, */*;q=0.1", "User-Agent": "agent-browser/0.45.0 read" },
       }));
       if (response.redirected || (response.url && response.url !== url.href)) {
         void response.body?.cancel().catch(() => {});

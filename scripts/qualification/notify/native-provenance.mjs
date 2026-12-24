@@ -30,6 +30,11 @@ function regularBytes(file) {
   assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0 && stat.size <= 32 * 1024 * 1024, 'NATIVE_REGULAR_FILE_REQUIRED');
   return readFileSync(file);
 }
+/** The source files whose bytes, in this order, make the builder's receipt sourceSha256 (scripts/build-presence-guard.mjs). */
+export function nativeSourceFiles(kind, platform = process.platform) {
+  return kind === 'notification' ? ['native/notification-authorization/authorization.mm', 'native/notification-authorization/banners.mm', 'native/notification-authorization/lifetime.h', 'native/notification-authorization/readiness.h']
+    : kind === 'presence' ? [`native/presence-guard/${platform === 'darwin' ? 'presence-mac.mm' : 'presence-win.cc'}`, 'native/presence-guard/lifetime.h', ...(platform === 'darwin' ? ['native/presence-guard/share-windows.def'] : ['native/anchored-read/host-hook.c'])] : null;
+}
 // Only CI/source-preflight calls this. Operators use the separately built packaged
 // supervisor; this helper is neither shipped in production nor a GUI admission.
 export function readNativeProvenance(addonFile, kind, { expectedSourceSha = process.env.EXPECTED_SHA } = {}) {
@@ -38,8 +43,7 @@ export function readNativeProvenance(addonFile, kind, { expectedSourceSha = proc
   assert.equal(sourceSha, expectedSourceSha, 'NATIVE_CHECKOUT_MISMATCH');
   execFileSync('git', ['diff', '--quiet', 'HEAD', '--', 'native', 'scripts'], { cwd: root });
   const build = JSON.parse(regularBytes(path.join(path.dirname(addonFile), 'build.json')));
-  const sources = kind === 'notification' ? ['native/notification-authorization/authorization.mm', 'native/notification-authorization/banners.mm', 'native/notification-authorization/lifetime.h', 'native/notification-authorization/readiness.h']
-    : kind === 'presence' ? [`native/presence-guard/${process.platform === 'darwin' ? 'presence-mac.mm' : 'presence-win.cc'}`, 'native/presence-guard/lifetime.h', ...(process.platform === 'darwin' ? ['native/presence-guard/share-windows.def'] : [])] : null;
+  const sources = nativeSourceFiles(kind);
   assert.ok(sources, 'NATIVE_KIND_REQUIRED');
   const sourceDigest = createHash('sha256');
   for (const file of sources) sourceDigest.update(readFileSync(path.join(root, file)));

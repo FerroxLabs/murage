@@ -810,7 +810,9 @@ describe("D24-SPEECH-RETENTION r5: prompts follow their owner rows", () => {
     w.tx(db => deleteSpeechSendMarkers(db, "thread", "thread"));
     expect(w.count("speech_prompts")).toBe(0);
     const source = readFileSync(new URL("../message-db.ts", import.meta.url), "utf8");
-    expect(source).toMatch(/DELETE FROM owner_sends WHERE thread_id=\?"\)\.run\(threadId\);\n(.*\n)?\s*deleteSpeechSendMarkers\(database, threadId, "thread"\);/);
+    // 146d6607e5 (T11: a question's saved next prompt is scrubbed) and 41b4fb6bdc (Stop settlement by generation) put two
+    // statements of the same thread deletion between them; the markers still go right after, named exactly
+    expect(source).toMatch(/DELETE FROM owner_sends WHERE thread_id=\?"\)\.run\(threadId\);\n\s*if \(database\.prepare\("SELECT 1 FROM sqlite_schema WHERE name='approval_records' AND type='table'"\)\.get\(\)\) \{\n\s*database\.prepare\(`UPDATE approval_records SET answer=json_remove\(answer,'\$\.nextPrompt'\)\n[^\n]*\.run\(threadId\);\n\s*\}\n\s*database\.prepare\("DELETE FROM turn_cleanup_owed WHERE thread_id=\? AND kind='publication' AND status='owner_stop'"\)\.run\(threadId\);\n(.*\n)?\s*deleteSpeechSendMarkers\(database, threadId, "thread"\);/);
   });
 });
 

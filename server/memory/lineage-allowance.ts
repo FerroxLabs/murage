@@ -145,6 +145,19 @@ export class LineageAllowance {
   }
   /** The second look finished and passed: the cold read that stopped the first look says nothing about the rest of the turn. */
   restartClock(): void { this.msUsed = 0; this.hitNow = false; }
+  /** An allowance for reads that must not starve the reads still to come on this one (search.ts: the add-ons of a ranked word list). The final
+   * read of an answer pays again for every hit it answers, a word hit and an add-on hit alike, so the add-ons may spend at most half of what
+   * is left after the room (`nodes`, `ms`) the word list's own final read needs. What the fork spent is charged here by `absorb`. */
+  forkAfterReserve(nodes: number, ms: number): LineageAllowance {
+    const fork = new LineageAllowance(this.scope, Math.max(0, Math.floor((this.remaining - nodes) / 2)), this.reason,
+      this.msBudget === Infinity ? Infinity : Math.max(0, Math.floor((this.msBudget - this.spentMs() - ms) / 2)));
+    fork.closed = this.closed;
+    return fork;
+  }
+  /** Charges what a fork spent (never more than it was given, so this never runs the allowance out). */
+  absorb(fork: LineageAllowance): void {
+    this.spent += fork.spent; this.remaining -= fork.spent; this.msUsed += fork.msUsed;
+  }
   /** What may still be spent (0: closed or spent). */
   room(): number { return this.closed || this.overTime() ? 0 : Math.max(0, this.remaining); }
   /** Whether nothing more can be paid for. */

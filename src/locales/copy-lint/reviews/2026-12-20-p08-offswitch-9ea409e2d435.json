@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "muragemain-copyrev",
+    "account": "claude opus 5.5, MurageMain copy review"
+  },
+  "author": "q1026-offswitch",
+  "date": "2026-12-20",
+  "base": "e9b1931d85e480c18fc169e499170299a63e6df4",
+  "scope": "P08 Suggest next steps settings note in eight languages, MAIN away hb r584",
+  "strings": {
+    "en:ux.projsuggest.setting.note": {
+      "text": "After each reply, show 2 to 4 next steps you can tap. Off until you turn it on.",
+      "en": "After each reply, show 2 to 4 next steps you can tap. Off until you turn it on.",
+      "verdict": "pass",
+      "note": "Byte-equal to MAIN :41484 approved English. True at e9b1931d85: off by default (shared/suggested-next.ts:17-18), turned on by the switch (BotVoicePage.tsx:53, ProjectSettingsDialog.tsx:160), 2-4 steps (suggested-next.ts:11-12,59-60)."
+    },
+    "de:ux.projsuggest.setting.note": {
+      "text": "Nach jeder Antwort siehst du 2 bis 4 nächste Schritte zum Antippen. Die Funktion bleibt aus, bis du sie einschaltest.",
+      "en": "After each reply, show 2 to 4 next steps you can tap. Off until you turn it on.",
+      "verdict": "pass",
+      "note": "Same meaning: 2 bis 4 steps after each reply, the feature stays off until you turn it on. Keeps du, matches title and switch."
+    },
+    "es:ux.projsuggest.setting.note": {
+      "text": "Después de cada respuesta, muestra de 2 a 4 pasos que puedes tocar. La opción está desactivada hasta que la actives.",
+      "en": "After each reply, show 2 to 4 next steps you can tap. Off until you turn it on.",
+      "verdict": "pass",
+      "note": "Same meaning: 2 a 4, off (desactivada) until you turn it on. la opción / la actives agree. Like the old text, it says pasos without siguientes; the title Sugerir siguientes pasos carries that."
+    },
+    "fr:ux.projsuggest.setting.note": {
+      "text": "Après chaque réponse, affiche 2 à 4 étapes que tu peux sélectionner. Cette option reste désactivée tant que tu ne l’actives pas.",
+      "en": "After each reply, show 2 to 4 next steps you can tap. Off until you turn it on.",
+      "verdict": "pass",
+      "note": "Same meaning: 2 à 4, reste désactivée tant que tu ne l’actives pas. Keeps tu. Like the old text, it says étapes without suivantes; the title carries that."
+    },
+    "hi:ux.projsuggest.setting.note": {
+      "text": "हर जवाब के बाद 2 से 4 अगले कदम दिखते हैं, जिन्हें आप टैप कर सकते हैं। आपके चालू करने तक यह सुविधा बंद है।",
+      "en": "After each reply, show 2 to 4 next steps you can tap. Off until you turn it on.",
+      "verdict": "pass",
+      "note": "Same meaning: 2 से 4 steps, this feature is off until you turn it on (आपके चालू करने तक यह सुविधा बंद है). Keeps आप."
+    },
+    "ja:ux.projsuggest.setting.note": {
+      "text": "返信ごとに、タップできる次のステップを2〜4件表示します。オンにするまではオフです。",
+      "en": "After each reply, show 2 to 4 next steps you can tap. Off until you turn it on.",
+      "verdict": "pass",
+      "note": "Same meaning: 2〜4件, off until you turn it on (オンにするまではオフです). Natural and short."
+    },
+    "pt-br:ux.projsuggest.setting.note": {
+      "text": "Depois de cada resposta, aparecem de 2 a 4 próximos passos que você pode tocar. A opção fica desativada até você ativá-la.",
+      "en": "After each reply, show 2 to 4 next steps you can tap. Off until you turn it on.",
+      "verdict": "pass",
+      "note": "Same meaning: 2 a 4, fica desativada até você ativá-la. Natural."
+    },
+    "zh:ux.projsuggest.setting.note": {
+      "text": "每次回复后显示 2 到 4 个可点选的后续步骤。此功能默认关闭，直到你开启。",
+      "en": "After each reply, show 2 to 4 next steps you can tap. Off until you turn it on.",
+      "verdict": "pass",
+      "note": "Same meaning: 2 到 4 steps, off by default until you turn it on (默认关闭，直到你开启). Clear."
+    }
+  },
+  "files": {}
+}

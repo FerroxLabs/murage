@@ -11,7 +11,7 @@ import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { removeTempDirSync } from "../testing/cleanup.ts";
-import { MOVED_SUFFIXES, quarantineIndex, removeIndexQuarantines, removeStopMarker } from "./index-quarantine.ts";
+import { MOVED_SUFFIXES, quarantineIndex, indexQuarantines, removeStopMarker } from "./index-quarantine.ts";
 import { INDEX_FILE_SUFFIXES, IndexWalWriter, MEMW_C_BYTES, MEMW_W_STEP_BYTES, openIndexWal, readSidecar, readWalHeader, runOpenRuleForDowngrade, walCheckpointModes, WalStop, walTestHooks, WalUnresolved, writeSidecar, type ChargeTransport, type OpenedIndexWal } from "./index-wal.ts";
 import { walIndexReader } from "../io-written.ts";
 
@@ -105,10 +105,12 @@ it("8g S7: a rolled-back write runs the live check before anything else (marker 
   expect(o.wal.checkOwed()).toBe(true);
   expect(marker(path)).toMatchObject({ state: "in_flight", seq: newestSeq(o) + 1 });
   expect(() => o.wal.write("fill", 1, () => undefined)).toThrow(WalUnresolved);
-  await o.wal.check();
+  spill(path, MEMW_W_STEP_BYTES + Fz(o));
+  await expect(o.wal.check().then(() => o.wal.stopped, () => true)).resolves.toBe(false);
   expect(o.wal.checkOwed()).toBe(false);
+  expect((o.wal as IndexWalWriter).counters.over_reserve).toBe(1);
   expect(marker(path)).toMatchObject({ state: "resolved", seq: newestSeq(o) + 1 });
-  await expect(fill(o, "fill", MEMW_W_STEP_BYTES, 6 * MB)).rejects.toThrow(WalStop);
+  await expect(fill(o, "fill", MEMW_W_STEP_BYTES, MEMW_C_BYTES + MB)).rejects.toThrow("stop_in_place");
 });
 
 it("8h S8: exits leave the -wal with every frame: prepareExit seals best effort and closes nothing; a thrown body too", async () => {
@@ -136,14 +138,21 @@ it("8m S13: a non-seal write, a full PASSIVE, an exit and the -wal/-shm gone: th
   expect(existsSync(`${path}-walstop`)).toBe(true);
 });
 
-it("8n S14: a seal over its 4 frames stops with no TRUNCATE; 8n2: a stale -walok (seq < newest seal) does not pass", async () => {
+it.each([40_000, MEMW_C_BYTES + MB])("8n S14: a seal writing %i bytes counts a reserve overrun and stops past the hard line; 8n2: a stale -walok does not pass", async size => {
   const path = fresh(), o = await open(path);
   await fill(o, "open", 4 * MB, 100_000);
-  walTestHooks.sealBody = db => rows(db, 40_000);
+  walTestHooks.sealBody = db => rows(db, size);
   walCheckpointModes(true);
-  await expect(o.wal.sealAndTruncate()).rejects.toThrow(WalStop);
-  expect(walCheckpointModes().TRUNCATE).toBe(0);
-  expect(o.wal.stopped).toBe(true);
+  if (size > MEMW_C_BYTES) {
+    await expect(o.wal.sealAndTruncate()).rejects.toThrow("stop_in_place");
+    expect(walCheckpointModes().TRUNCATE).toBe(0);
+    expect(o.wal.stopped).toBe(true);
+  } else {
+    await expect(o.wal.sealAndTruncate().catch(() => null)).resolves.toEqual({ truncated: true });
+    expect(walCheckpointModes().TRUNCATE).toBe(1);
+    expect((o.wal as IndexWalWriter).counters.over_reserve).toBe(1);
+    expect(o.wal.stopped).toBe(false);
+  }
   delete walTestHooks.sealBody;
 
   const p2 = fresh(), a = await open(p2);
@@ -173,18 +182,26 @@ it("8p S16: a marker write that fails starts no txn (exit); a stop sidecar that 
   expect(walCheckpointModes().TRUNCATE).toBe(0);
 });
 
-it("8q S17: an open over a breach is stopped and never TRUNCATEs; a clean 1.0.17 file opens writable", async () => {
+it.each([6 * MB, MEMW_C_BYTES + MB])("8q S17: open with an unchecked %i-byte write checks the hard line without TRUNCATE; a clean 1.0.17 file opens writable", async size => {
   const path = fresh(), o = await open(path);
   await fill(o, "fill", MEMW_W_STEP_BYTES, 100_000);
-  // An unchecked 6 MB write the rule must catch (same generation, over the newest row's reserve). No reader pin: a TRUNCATE run before
+  // An unchecked write over the newest row's reserve. No reader pin: a TRUNCATE before
   // the rule would complete here and hide the breach.
-  const raw = new DatabaseSync(path); raw.exec("PRAGMA wal_autocheckpoint=0"); rows(raw, 6 * MB);
-  retainUnclosed(o);
-  walCheckpointModes(true);
-  const b = await open(path);
-  expect(b.verdict).toMatchObject({ state: "stopped", reason: "open_rise" });
-  expect(walCheckpointModes().TRUNCATE).toBe(0);
-  raw.close();
+  const raw = new DatabaseSync(path);
+  try {
+    raw.exec("PRAGMA wal_autocheckpoint=0; BEGIN IMMEDIATE"); rows(raw, size); raw.exec("COMMIT");
+    retainUnclosed(o);
+    walCheckpointModes(true);
+    if (size > MEMW_C_BYTES) {
+      await expect(open(path)).rejects.toThrow("stop_in_place");
+      expect((await open(path)).verdict.state).toBe("stopped");
+    } else {
+      const b = await open(path);
+      expect(b.verdict.state).toBe("writable");
+      expect((b.wal as IndexWalWriter).counters.over_reserve).toBe(1);
+    }
+    expect(walCheckpointModes().TRUNCATE).toBe(0);
+  } finally { raw.close(); }
 
   const old = fresh(), db = new DatabaseSync(old);
   db.exec("PRAGMA journal_mode=WAL; CREATE TABLE entries(id TEXT); INSERT INTO entries VALUES('a'); CREATE TABLE index_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL) WITHOUT ROWID;");
@@ -194,7 +211,7 @@ it("8q S17: an open over a breach is stopped and never TRUNCATEs; a clean 1.0.17
 
 it("8r S18: a downgrade after a breach keeps the stop and writes nothing; after a pass it clears the checks, then reopens writable", async () => {
   const path = fresh(), o = await open(path);
-  await expect(fill(o, "fill", MEMW_W_STEP_BYTES, 6 * MB)).rejects.toThrow(WalStop);
+  await expect(fill(o, "fill", MEMW_W_STEP_BYTES, MEMW_C_BYTES + MB)).rejects.toThrow("stop_in_place");
   retainUnclosed(o);
   expect(await runOpenRuleForDowngrade(path)).toMatchObject({ state: "stopped" });
   expect(existsSync(`${path}-walstop`)).toBe(true);
@@ -235,7 +252,7 @@ it("8t: the guard is open on every path; header 1/1 without a log opens WAL; 1/1
   expect(() => openIndexWal(torn, { charge: grant })).toThrow(Exited);
 });
 
-it("8u: quarantine moves the set (main file + MOVED_SUFFIXES) as `.corrupt-R` and leaves only the stop marker live (r3.2.8 point 1); 8u2 another file's -walstop binds (presence-only); 8u3 the sweep removes every moved member", async () => {
+it("8u: quarantine moves the set (main file + MOVED_SUFFIXES) as `.corrupt-R` and leaves only the stop marker live (r3.2.8 point 1); 8u2 another file's -walstop binds (presence-only); 8u3 the listing keeps every moved member", async () => {
   expect(INDEX_FILE_SUFFIXES).toEqual(["-wal", "-shm", "-walstop", "-walok", "-walattempt"]);
   const path = fresh(), o = await open(path);
   await fill(o, "open", 4 * MB, 100_000);
@@ -259,7 +276,7 @@ it("8u: quarantine moves the set (main file + MOVED_SUFFIXES) as `.corrupt-R` an
   expect(b.verdict).toMatchObject({ state: "stopped", seq: 1 });
   expect(readSidecar(p2, "-walstop")).toMatchObject({ state: "ok", value: { fileId: "12345", seq: 1, kind: "fill" } });
 
-  expect(removeIndexQuarantines(path).removed.sort()).toEqual(["", ...MOVED_SUFFIXES].map(s => `${basename(aside)}${s}`).sort());
+  expect(indexQuarantines(path).sort()).toEqual(["", ...MOVED_SUFFIXES].map(s => `${basename(aside)}${s}`).sort());
 });
 
 // ---- S20-S24 ----
@@ -304,9 +321,13 @@ it("S24: unresolved checkpoint answers (BUSY, missing counts, log < ckpt, -1/-1,
   }
 });
 
-it("S23: a breach whose PASSIVE copied it fully, then the stop: sidecar present -> stopped; the reopen stays stopped", async () => {
+it("S23: a hard-line breach copied fully by PASSIVE still stops and reopens stopped", async () => {
   const path = fresh(), o = await open(path);
-  await expect(fill(o, "fill", MEMW_W_STEP_BYTES, 6 * MB)).rejects.toThrow(WalStop);
+  o.wal.write("fill", MEMW_W_STEP_BYTES, () => rows(o.writable, MEMW_C_BYTES + MB));
+  const copied = o.writable.prepare("PRAGMA wal_checkpoint(PASSIVE)").get()!;
+  expect(copied.log).toBeGreaterThan(0);
+  expect(copied.checkpointed).toBe(copied.log);
+  await expect(o.wal.check()).rejects.toThrow("stop_in_place");
   retainUnclosed(o);
   expect((await open(path)).verdict).toMatchObject({ state: "stopped" });
 });
@@ -325,15 +346,23 @@ it("S21a: a 1 MB tail after a TRUNCATE and a failed attempt is resolved by the l
   expect((await open(path)).verdict).toEqual({ state: "writable" });
 });
 
-it("S21b: a 20 MB tail after a failed attempt is a live OVERRUN, marker left in_flight; S21c: the reopen is stopped", async () => {
+it.each([20 * MB, MEMW_C_BYTES + MB])("S21b: a %i-byte tail after a failed attempt checks the hard line and stays resolved or stopped on reopen", async size => {
   const path = fresh(), o = await open(path);
   await fill(o, "open", 4 * MB, 100_000);
   expect(() => o.wal.write("fill", MEMW_W_STEP_BYTES, () => { throw new Error("SQLITE_FULL"); })).toThrow("SQLITE_FULL");
-  truncateSync(`${path}-wal`, walLen(path) + 20 * MB);
-  await expect(o.wal.check()).rejects.toThrow(WalStop);
-  expect(marker(path)).toMatchObject({ state: "in_flight" });
-  retainUnclosed(o);
-  expect((await open(path)).verdict).toMatchObject({ state: "stopped" });
+  truncateSync(`${path}-wal`, walLen(path) + size);
+  if (size > MEMW_C_BYTES) {
+    await expect(o.wal.check()).rejects.toThrow("stop_in_place");
+    expect(marker(path)).toMatchObject({ state: "in_flight" });
+    retainUnclosed(o);
+    expect((await open(path)).verdict.state).toBe("stopped");
+  } else {
+    await expect(o.wal.check().then(() => o.wal.stopped, () => true)).resolves.toBe(false);
+    expect((o.wal as IndexWalWriter).counters.over_reserve).toBe(1);
+    expect(marker(path)).toMatchObject({ state: "resolved", checkedEnd: walLen(path) });
+    retainUnclosed(o);
+    expect((await open(path)).verdict.state).toBe("writable");
+  }
 });
 
 it("S21c: S21b's tail with the helper killed before any check: the reopen's stop sidecar fails (exit, no stop row, shm kept), the next reopen is stopped", async () => {
@@ -420,7 +449,7 @@ it("T14e (i)-(iv): no write before openCheck is writable; one admitted txn then 
   // (iv)
   const p3 = fresh(), v = await open(p3);
   expect(v.wal.admit("fill", MEMW_W_STEP_BYTES)).toBe(true);
-  await expect(fill(v, "fill", MEMW_W_STEP_BYTES, 6 * MB)).rejects.toThrow(WalStop);
+  await expect(fill(v, "fill", MEMW_W_STEP_BYTES, MEMW_C_BYTES + MB)).rejects.toThrow("stop_in_place");
 });
 
 it("T14f-b fast: a check never acked (faked by 200 timeouts) refuses admission, never stops, the log stays where it was", async () => {
@@ -484,7 +513,7 @@ for (const shm of ["kept", "removed"] as const) {
     // A breaching commit killed before its check: the first reopen's stop sidecar fails (exit, no stop row); the next reopen is stopped.
     const p2 = fresh(), b = await open(p2);
     await fill(b, "open", 4 * MB, 100_000);
-    b.wal.write("fill", MEMW_W_STEP_BYTES, () => rows(b.writable, 6 * MB));
+    b.wal.write("fill", MEMW_W_STEP_BYTES, () => rows(b.writable, MEMW_C_BYTES + MB));
     retainUnclosed(b); drop(p2, b);
     failStopWrite();
     await expect(open(p2)).rejects.toThrow(Exited);
@@ -541,33 +570,45 @@ it("8l S12: a kill inside the seal's TRUNCATE (every frame copied, the file not 
   expect((await open(path)).verdict).toEqual({ state: "writable" });
 });
 
-it("8o S15: a seal over its 4 frames killed before its check: the reopen is stopped", async () => {
+it.each([200_000, MEMW_C_BYTES + MB])("8o S15: an unchecked seal writing %i bytes is counted or stopped on reopen", async size => {
   const path = fresh(), o = await open(path);
   await fill(o, "open", 4 * MB, 100_000);
-  walTestHooks.sealBody = db => rows(db, 200_000);
+  walTestHooks.sealBody = db => rows(db, size);
   walTestHooks.point = name => { if (name === "after-commit") throw new Error("killed"); };
   await expect(o.wal.sealAndTruncate()).rejects.toThrow("killed");
   delete walTestHooks.point; delete walTestHooks.sealBody;
   expect(JSON.parse(String(meta(o, "wal_check"))).kind).toBe("seal");
   retainUnclosed(o);
-  expect((await open(path)).verdict).toMatchObject({ state: "stopped", reason: "open_rise" });
+  if (size > MEMW_C_BYTES) {
+    await expect(open(path)).rejects.toThrow("stop_in_place");
+    expect((await open(path)).verdict.state).toBe("stopped");
+  } else {
+    const reopened = await open(path);
+    expect(reopened.verdict.state).toBe("writable");
+    expect((reopened.wal as IndexWalWriter).counters.over_reserve).toBe(1);
+  }
 });
 
 for (const shm of ["kept", "removed"] as const) {
-  it(`S21d (-shm ${shm}): a breached seal (over 4 frames), a breached small group, a fill rollback just over 4 MiB and under 4 MiB + S, each killed, the first reopen's stop sidecar failing: none reopens writable`, async () => {
+  it.each([false, true])(`S21d (-shm ${shm}, past-hard-line=%s): seal, group and live rollback survive restart with the expected verdict`, async pastLine => {
     const cases: Array<[string, (o: OpenedIndexWal, path: string) => Promise<void>]> = [
-      ["seal", async (o) => {
-        const ip = (o.wal as IndexWalWriter).indexPath, f0 = frames(ip), id0 = readWalHeader(ip)?.id;
-        walTestHooks.sealBody = db => rows(db, 12_000);
+      ["seal", async (o, path) => {
+        const f0 = frames(path), id0 = readWalHeader(path)?.id;
+        walTestHooks.sealBody = db => rows(db, pastLine ? MEMW_C_BYTES + MB : 12_000);
         walTestHooks.point = name => { if (name === "after-commit") throw new Error("killed"); };
-        await o.wal.sealAndTruncate().then(() => { throw new Error("not killed"); }, (e: Error) => { if (e.message !== "killed") throw e; });
-        const rise = readWalHeader(ip)?.id === id0 ? frames(ip) - f0 : frames(ip); // a restart counts from frame 0
-        expect(rise).toBeGreaterThan(4); expect(rise).toBeLessThanOrEqual(8);
+        await expect(o.wal.sealAndTruncate()).rejects.toThrow("killed");
+        const rise = readWalHeader(path)?.id === id0 ? frames(path) - f0 : frames(path);
+        expect(rise).toBeGreaterThan(4);
+        if (!pastLine) expect(rise).toBeLessThanOrEqual(8);
       }],
-      ["group", async (o) => { o.wal.write("group", 64 * 1024, () => rows(o.writable, 200_000)); }],
+      ["group", async (o) => { o.wal.write("group", 64 * 1024, () => rows(o.writable, pastLine ? MEMW_C_BYTES + MB : 200_000)); }],
       ["rollback", async (o, path) => {
         expect(() => o.wal.write("fill", MEMW_W_STEP_BYTES, () => { throw new Error("SQLITE_FULL"); })).toThrow("SQLITE_FULL");
-        spill(path, MEMW_W_STEP_BYTES + Fz(o)); // over W, under W + S (S = 4 frames)
+        spill(path, pastLine ? MEMW_C_BYTES + MB : MEMW_W_STEP_BYTES + Fz(o));
+        if (!pastLine) {
+          await expect(o.wal.check().then(() => o.wal.stopped, () => true), "live rollback").resolves.toBe(false);
+          expect((o.wal as IndexWalWriter).counters.over_reserve).toBe(1);
+        }
       }],
     ];
     for (const [name, breach] of cases) {
@@ -578,11 +619,18 @@ for (const shm of ["kept", "removed"] as const) {
       retainUnclosed(o);
       expect(existsSync(`${path}-shm`)).toBe(true);
       if (shm === "removed") removeShm(path, o);
-      failStopWrite();
-      await expect(open(path), name).rejects.toThrow(Exited);
-      delete walTestHooks.fault;
-      expect((await open(path)).verdict.state, name).toBe("stopped");
-      expect((await open(path)).verdict.state, name).toBe("stopped");
+      if (pastLine) {
+        expect(walLen(path)).toBeGreaterThan(MEMW_C_BYTES);
+        failStopWrite();
+        await expect(open(path), name).rejects.toThrow(Exited);
+        delete walTestHooks.fault;
+        expect((await open(path)).verdict.state, name).toBe("stopped");
+        expect((await open(path)).verdict.state, name).toBe("stopped");
+      } else {
+        const reopened = await open(path);
+        expect(reopened.verdict.state, name).toBe("writable");
+        expect((reopened.wal as IndexWalWriter).counters.over_reserve, name).toBe(name === "rollback" ? 0 : 1);
+      }
     }
   });
 }
@@ -633,7 +681,7 @@ it("S-STOPDUR: a stop in place is durable: a kill right after the sidecar's dire
   { const db = new DatabaseSync(p2); db.exec("PRAGMA journal_mode=WAL; CREATE TABLE index_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL) WITHOUT ROWID;"); db.close(); }
   const b = await open(p2);
   expect(() => b.wal.write("open", 4 * MB, () => { throw new Error("SQLITE_FULL"); })).toThrow("SQLITE_FULL");
-  spill(p2, MEMW_C_BYTES);
+  spill(p2, MEMW_C_BYTES + MB);
   await expect(b.wal.check()).rejects.toThrow(WalStop);
   expect(readSidecar(p2, "-walstop").state).toBe("ok");
   retainUnclosed(b);
@@ -728,11 +776,11 @@ it("T14f'-m: with acks stuck the stop is decided before any charge, at once; a r
   expect(readSidecar(path, "-walstop").state).toBe("ok");
 });
 
-it("S21i (1): a truncate that did not shorten the file after a restart (emulated at the stat seam): the commit is ok, the file keeps its length, the next failed attempt is a false OVERRUN counted truncate_failed, stopped", async () => {
+it.each([false, true])("S21i: after a failed truncate, a stale tail is counted or stopped (past hard line=%s)", async pastLine => {
   const path = fresh(), o = await open(path), w = o.wal as IndexWalWriter;
   await fill(o, "open", 4 * MB, 100_000);
   await fill(o, "fill", MEMW_W_STEP_BYTES, 3 * MB); // checked: a full PASSIVE, so the next commit restarts the log
-  const floor = walLen(path);
+  let floor = walLen(path);
   expect(floor).toBeGreaterThan(3 * MB);
   // the truncate after the restart fails: the file keeps its old length although the log restarted
   walTestHooks.walStat = p => { const st = statSync(p); return { isFile: () => st.isFile(), size: Math.max(st.size, floor) }; };
@@ -741,12 +789,26 @@ it("S21i (1): a truncate that did not shorten the file after a restart (emulated
   expect(w.counters.truncate_failed).toBe(0); // the commit is fine: nothing stopped
   expect((w as unknown as { truncateFailed: boolean }).truncateFailed).toBe(true);
   expect(readSidecar(path, "-walstop").state).toBe("absent");
-  // the next attempt fails: the tail past the log is a stale tail, a false OVERRUN counted as truncate_failed
   expect(() => w.write("fill", MB, () => { throw new Error("SQLITE_FULL"); })).toThrow("SQLITE_FULL");
-  await expect(w.check()).rejects.toThrow(WalStop);
-  expect(w.counters.truncate_failed).toBe(1);
-  expect(w.counters.false_bound_stops).toBe(1);
-  expect(readSidecar(path, "-walstop").state).toBe("ok");
+  if (pastLine) {
+    // At the PASSIVE cut the stale physical tail is seen past the hard line by liveCheck.
+    walTestHooks.checkpoint = (db, mode) => {
+      const row = db.prepare(`PRAGMA wal_checkpoint(${mode})`).get()!;
+      floor = MEMW_C_BYTES + MB;
+      return { busy: Number(row.busy), log: Number(row.log), checkpointed: Number(row.checkpointed) };
+    };
+    await expect(w.check()).rejects.toThrow("live_bound_stale_tail");
+    expect(w.counters.truncate_failed).toBe(1);
+    expect(w.counters.false_bound_stops).toBe(1);
+    expect(readSidecar(path, "-walstop").state).toBe("ok");
+  } else {
+    await expect(w.check().then(() => w.stopped, () => true)).resolves.toBe(false);
+    expect(w.counters.truncate_failed).toBe(0);
+    expect(w.counters.false_bound_stops).toBe(0);
+    expect(marker(path)).toMatchObject({ state: "resolved", checkedEnd: floor });
+    expect(readSidecar(path, "-walstop").state).toBe("absent");
+  }
+  expect(w.counters.over_reserve).toBe(1);
 });
 
 // Each subprocess uses production open/write/check/recovery, with existing WAL fault seams only.
@@ -800,6 +862,8 @@ for(const shm of ['kept','removed'] as const)it.each(crashCuts)('R4 process deat
  expect(after.verdict.state).toBe(state);
  if(state==='stopped')expect(after.checkpoints.TRUNCATE).toBe(0);
  if(cut==='8m-remove-log')expect(after.verdict.reason).toBe('no_walok');
+ if (['8i-breach-commit', '8o-seal-commit', 'S21d-seal-commit', 'S21d-group-commit', 'S21d-rollback-tail',
+      '8q-unchecked-rise', 'S23-stopped', 'S21b-stopped-tail'].includes(cut)) expect(before.walBytes).toBeGreaterThan(MEMW_C_BYTES);
  const again=walProcess(path,'reopen',cut),durable=await again.message;
  expect(await again.exited).toEqual({code:0,signal:null});expect(durable.pid).not.toBe(after.pid);
  expect(durable.verdict.state).toBe(state);

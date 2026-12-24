@@ -28,6 +28,25 @@ describe("AskTurnDevices", () => {
     expect(devices.take("gen-a")).toBeUndefined();
     expect(devices.take("gen-c")).toBe("dev-c");
   });
+  // q1026-askphone (Astra NOTE at 3203f06869): the bound forgets the oldest mark, and a send row at or before the newest one forgotten
+  // must read as possibly forgotten (as a row from before a restart), whichever door forgets it; a later row and a non-seq key never do.
+  it("past 1,000 marks the oldest is forgotten and remembered as possibly forgotten; newer rows are not", () => {
+    for (const door of ["set", "unknownAsker"] as const) {
+      const devices = new AskTurnDevices();
+      devices.unknownAsker("1", "thread-1");
+      for (let seq = 2; seq <= 1_000; seq++) devices.set(String(seq), "thread-1", `dev-${seq}`);
+      expect(devices.mayHaveForgotten?.("1") ?? false).toBe(false);
+      if (door === "set") devices.set("gen-x", "thread-1", "dev-x");
+      else devices.unknownAsker("gen-x", "thread-1");
+      expect(devices.isUnknown("1"), door).toBe(false);
+      expect(devices.peek("1")).toBeUndefined();
+      expect(devices.mayHaveForgotten?.("1"), door).toBe(true);
+      expect(devices.mayHaveForgotten?.("2")).toBe(false);
+      expect(devices.peek("2")).toBe("dev-2");
+      expect(devices.mayHaveForgotten?.("1000")).toBe(false);
+      expect(devices.mayHaveForgotten?.("gen-x")).toBe(false);
+    }
+  });
 });
 
 describe("classifyStartRefusal", () => {
@@ -406,7 +425,7 @@ describe("queued starts: the thread fill before admission is bounded", () => {
     const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "index.ts"), "utf8");
     const drain = source.slice(source.indexOf("function drainQueuedSends() {"), source.indexOf("// ── live screen"));
     expect(drain).toMatch(/prepare: \(\) => store\.prepareThread\(threadId\)/);
-    expect(source).toMatch(/if \(turnThread\) await store\.prepareThread\(turnThread\);/); // direct sends keep the unbounded wait
+    expect(source).toMatch(/if \(turnThread\) \{?\s*await store\.prepareThread\(turnThread\);/); // direct sends keep the unbounded wait (H223 opens a block after it for the interrupted-turn recovery)
   });
 });
 
@@ -425,7 +444,9 @@ describe("index.ts wiring", () => {
     const drain = source.slice(source.indexOf("function drainQueuedSends() {"), source.indexOf("// ── live screen"));
     expect(drain).toMatch(/return runQueuedStart\(\{/);
     expect(drain).toMatch(/occupied: \(\) => directThreadBusy\(botId, threadId\) \|\| Boolean\(activeGroupTurnForBot\(botId\)\)/);
-    expect(drain).toMatch(/\(botId, threadId\) => directThreadBusy\(botId, threadId\),\n  \);/);
+    // 7a441d22cd: the busy check also reconciles an interrupted direct turn before the boot drain appends behind it, and the
+    // queue now takes the command recognizer after it; the direct run still holds the thread through directThreadBusy
+    expect(drain).toMatch(/\(botId, threadId\) => \{\n\s*if \(directThreadBusy\(botId, threadId\)\) return true;\n(?:\s*\/\/[^\n]*\n)*\s*store\.reconcileInterruptedDirectTurn\(threadId, TURN_INTERRUPTED_NOTE, bootAt, directTurnLiveAtRecovery\);\n\s*return false;\n\s*\},\n\s*\{\n\s*recognize: recognizeCommand,/);
     expect(source).toMatch(/sendStore\.blockedByEarlier\(threadId, row\.seq\) \|\| queuedStartPending\(threadId\)/);
   });
 });

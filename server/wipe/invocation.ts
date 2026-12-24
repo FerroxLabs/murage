@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { known, opaque, type Script, type ShellState, type Invocation, type Value, type Node, type Word, type MaySet, type ProcOpts } from './types.ts';
+import { known, opaque, type Script, type ShellState, type Invocation, type Value, type Node, type Word, type MaySet, type ProcOpts, type SimpleCommand, type Redirect } from './types.ts';
 import {findEffects} from './find.ts';
 import {maySet,literalSet,pairs,fromValue,asValue,BUDGET} from './may.ts';
-import { expandWord, expandWords,ifsChoices,mergeFields,literalOutput, ExpansionAbort, operand, assignEnv, lookup } from './expand.ts';
+import { expandWord, expandWords,ifsChoices,mergeFields,literalOutput,redirectFd,fdWalk,hereRedirect,ambiguousStdin,streams, ExpansionAbort, operand, assignEnv, lookup } from './expand.ts';
 import { parseSh } from './sh.ts';
 import { parsePwsh } from './pwsh.ts';
 import { parseCmd } from './cmd.ts';
@@ -28,8 +28,15 @@ function pipelineItem(from:Invocation|undefined):Value|undefined {
  const values=produced(from);const strings=values.flatMap(v=>v.k==='known'?[v.wholeDirGlob?v.s.replace(/[\\/]$/,'')+(v.recursiveGlob||v.entryOf?.wholeTree?'\\**':'\\*')+(v.dirsOnly?'\\':''):v.s]:[]);
  return strings.length?asValue(literalSet(strings,!!values.length&&strings.length!==values.length)):undefined;
 }
+// The stdin a here-document or here-string gives (hereRedirect: what fd 0 holds, before the pipe). An expanding here-document is expanded
+// as `read` does (`$(cat)` in it reads the pipe); one it cannot read is opaque, and then the caller keeps the pipe (fail closed).
+// stdinInput: what xargs and interpreters read: every here text and the pipe when fd 0 is ambiguous (ambiguousStdin), else the here text before the pipe.
+const hereValue=(r:Redirect,st:ShellState):Value=>{if(r.heredoc===undefined)return expandWord(r.target,st);if(!r.expanding)return known(r.heredoc);
+ if(/[`\\]/.test(r.heredoc))return opaque('heredoc');const doc=parseSh('x "'+r.heredoc.replaceAll('"','\\"')+'"').nodes[0];return doc?.k==='cmd'&&doc.c.words[1]?expandWord(doc.c.words[1],st):opaque('heredoc');};
+const stdinInput=(c:SimpleCommand,st:ShellState,pipe:Value|undefined):Value|undefined=>{const both=ambiguousStdin(c,st,pipe,r=>hereValue(r,st));if(both)return both;
+ const r=hereRedirect(c,st),here=r&&hereValue(r,st);return here&&here.k!=='opaque'?here:pipe??here;};
 export function walk(script:Script,st:ShellState):Invocation[] {
- st.meter??={calls:0};st.proc??={};
+ st.meter??={calls:0};st.proc??={};st.namedFds??=new Set();
  const out:Invocation[]=[];
  // Text parsed under a state that already redefines true, false or `:` (an inherited or earlier function) keeps no Boolean certainty.
  // Text that runs in the calling shell itself (trap) keeps none either: an earlier alias, eval or sourced file may have redefined one.
@@ -102,6 +109,12 @@ export function walk(script:Script,st:ShellState):Invocation[] {
 
   for(const r of c.redirects)if(r.heredoc!==undefined&&r.expanding){const tree=parseSh('echo \"'+r.heredoc.replaceAll('\"','\\\"')+'\"');out.push(...walk(tree,fork(st,'subshell')));}
   for(const w of [...c.words,...c.assigns.map(a=>a.value),...c.redirects.map(r=>r.target)])subst(w);
+  // A named fd makes every later dup through an expansion 'named' (fdWalk), whether or not this command runs; v itself is not rewritten.
+  for(const r of c.redirects)if(r.fdVar)st.namedFds!.add(r.fdVar);
+  // An `exec` redirect opens fds later commands may dup by number: '' marks it (fdWalk reads only the set's size; MAIN-RULING :26415 (1)).
+  // The head is read past `command`/`builtin`/`time` and their options, with quotes removed; a head that is not plain text may be exec (fail closed).
+  const head=c.words.find(w=>!(w.parts.every(p=>p.k==='lit')&&/^(?:command|builtin|time|-.*)$/.test(w.parts.map(p=>p.k==='lit'?p.s:'').join(''))));
+  if(c.redirects.length&&head&&(!head.parts.every(p=>p.k==='lit')||head.parts.map(p=>p.k==='lit'?p.s:'').join('')==='exec'))st.namedFds!.add('');
   let argv:Value[],redirects:Invocation['redirects'];const child=fork(st,'subshell');
   try{
    // Caller expansion precedes all child environment edits.
@@ -125,7 +138,7 @@ export function walk(script:Script,st:ShellState):Invocation[] {
    let variants:Value[][]=[[]];for(const value of argv){const values=value.k==='known'&&value.candidates?value.candidates.map(s=>({...value,s,candidates:undefined})):[value];variants=pairs(variants,values).map(([prefix,v])=>[...prefix,v]);}
    for(const variant of variants)out.push(...peel(variant,child));return;
   }
-  let raw=c.words.slice(1),program=programName(text(argv.shift())??'',child.dialect,child.platform);
+  let wrapped=false,raw=c.words.slice(1),program=programName(text(argv.shift())??'',child.dialect,child.platform);
   const functionBodies=st.functions?.get(program);
   // A function that is already being read adds nothing new (the name then falls through as a program, as it did at the old depth cap).
   const stack=st.fnStack??[];
@@ -141,13 +154,19 @@ export function walk(script:Script,st:ShellState):Invocation[] {
   if(program==='endlocal'){const local=st.locals?.pop();if(local){st.env=local.env;st.vars=local.vars;(st.proc??={}).delayed=local.delayed;}return;}
   if(program==='read'){
    // Only a modeled, unconditional read may replace earlier values; unsupported input keeps them.
-   const redirect=c.redirects.filter(r=>(r.fd===undefined||r.fd===0)&&['<','<<','<<-','<<<','<&'].includes(r.op)).at(-1);
+   // A 'named' fd 0 (a dup through an expansion after a named fd, fdWalk) may be the pipe: with no here it reads the pipe, weakly (ASTRA on ea5518092b).
+   const held=fdWalk(c,st).get(0),redirect=typeof held==='object'?held:held==='in'||held==='named'?undefined:c.redirects.filter(r=>redirectFd(r)===0).at(-1);
    let own:Value|undefined;
    if(redirect?.heredoc!==undefined){
     if(!redirect.expanding)own=known(redirect.heredoc);
     else if(!/[`\\]/.test(redirect.heredoc)){const doc=parseSh('x "'+redirect.heredoc.replaceAll('\"','\\\"')+'"').nodes[0];own=doc?.k==='cmd'&&doc.c.words[1]?expandWord(doc.c.words[1],st):opaque('read-heredoc');}
     else own=opaque('read-heredoc');
    }else if(redirect)own=redirect.op==='<<<'?expandWord(redirect.target,st):opaque('read-redirect');
+   // After a dup the walk cannot follow (a named fd, $FD) read may take any here text or the pipe: each one is a candidate (fail closed),
+   // and the read may fail on that dup and keep the old value, so the candidates never replace it (mayOpaque: weak; r20 review round 2).
+   // fd 0 still the pipe: read takes its line from the pipe and moves it on, as before; a here on another fd is not a candidate (r27 self-review).
+   const both=held==='in'?undefined:ambiguousStdin(c,st,st.stdin,r=>hereValue(r,st));
+   if(both){const texts=streams(both).flatMap(v=>v.k==='known'?v.candidates??[v.s]:[]);own=texts.length?{...known(texts[0]!),candidates:texts,mayOpaque:true}:opaque('read-redirect');}
    const input=own??st.stdin,options=argv.map(text);let at=0,raw=false;
    for(;at<options.length;at++){if(options[at]==='--'){at++;break;}if(options[at]!=='-r')break;raw=true;}
    const destinations=options.slice(at),names=destinations.filter((s):s is string=>!!s&&/^[A-Za-z_]\w*$/.test(s));
@@ -155,7 +174,7 @@ export function walk(script:Script,st:ShellState):Invocation[] {
    const reply=!names.length,supportedNames=destinations.length===names.length;
    if(reply)names.push('REPLY');
    const ifsMay=child.vars?.get('IFS'),ifsValues=reply?['']:[...new Set([...(ifsMay?.values.length?ifsMay.values:[lookup(child,'IFS')??' \t\n']),...(ifsMay?.maybeUnset?[' \t\n']:[])])],supported=supportedNames&&ifsValues.every(ifs=>/^[ \t\n]*$/.test(ifs))&&!ifsMay?.opaque;
-   const inputs=input?.k==='known'?(input.candidates??[input.s]):[],escaped=!raw&&inputs.some(s=>s.includes('\\'));
+   const inputs=streams(input).flatMap(v=>v.k==='known'?v.candidates??[v.s]:[]),escaped=!raw&&inputs.some(s=>s.includes('\\'));
    const weak=own?.k!=='known'||own.mayOpaque===true||!!n.cond||!!st.weak||!supported||escaped;
    const lines=inputs.flatMap(s=>{const decoded=raw?s:s.replace(/\\\n/g,'').replace(/\\(.)/g,'$1');return own?[decoded.split('\n')[0]!]:decoded.trimEnd().split('\n');});
    for(let i=0;i<names.length;i++){
@@ -167,7 +186,13 @@ export function walk(script:Script,st:ShellState):Invocation[] {
     }));
     setVar(st,names[i]!,values.length?asValue(literalSet(values,input?.k==='opaque'||input?.k==='known'&&input.mayOpaque===true)):opaque('read'),weak,true);
    }
-   if(input?.k==='known'&&!own)st.stdin=known(input.s.split('\n').slice(1).join('\n'));return;
+   // A 'named' fd 0 may be another fd, and then the pipe stays whole: the next reader takes either stream (fail closed; ASTRA on 804d854326).
+   // They stay apart (stdin-either, as ambiguousStdin): sh, cat and xargs read each, never only the first (r23: a here-doc opened on line 1).
+   // A stdin that is already either stream keeps each stream and adds each one's rest: read -d/-u/-n may not take one line (r23 review),
+   // and later plain reads still reach the text behind a here-doc opener (ASTRA on f0303346b5). Duplicates by text are dropped.
+   const all=streams(input);
+   if(!own&&all.length&&all.every(v=>v.k==='known')){const rests=all.map(v=>known(v.s.split('\n').slice(1).join('\n')));
+    const next=[...new Map([...held==='named'||all.length>1?all:[],...rests].map(v=>[v.s,v])).values()];st.stdin=next.length===1?next[0]:{...opaque('stdin-either'),entryAlternatives:next};}return;
   }
   if(['export','declare','typeset','local','set'].includes(program)){
    const proc=st.proc??={};
@@ -214,7 +239,8 @@ export function walk(script:Script,st:ShellState):Invocation[] {
    run:(source,host,from,opts,positional,cwd)=>{const next=start(from,host,opts);if(positional){next.positional=positional;next.positionals=undefined;}if(cwd)chdir(next,cwd);body(source,next);},
    runBlock:(block,host,from,cwd)=>{const next=start(from,host);if(cwd)chdir(next,cwd);out.push(...walk(block,next));},
    peel:(words,from)=>{out.push(...peel(words,from));},
-   stdin:()=>{const here=c.redirects.find(r=>r.op==='<<<');return c.stdinHeredoc??c.redirects.find(r=>r.heredoc!==undefined)?.heredoc??(here?text(expandWord(here.target,st)):undefined)??text(child.stdin);},
+   stdin:()=>{const read=(r:Redirect)=>r.heredoc!==undefined?known(r.heredoc):expandWord(r.target,st),both=ambiguousStdin(c,st,child.stdin,read),here=hereRedirect(c,st);
+    return streams(both??(here?read(here):child.stdin)).flatMap(v=>v.k==='known'?[v.s]:[]);},
    chdir,
    split:source=>{const row=parseSh(source).nodes[0],words=row?.k==='cmd'?row.c.words:[];return {argv:words.map(w=>expandWord(w,st)),raw:words};},
    blocks:name=>child.blocks?.get(name),
@@ -223,11 +249,11 @@ export function walk(script:Script,st:ShellState):Invocation[] {
   for(;;){
    if(program==='xargs'){
     const options=readOptions(argv,grammars.xargs!,true),vals=(...names:string[])=>names.flatMap(n=>options.values.get(n)??[]);
-    const here=c.redirects.find(r=>r.op==='<<<');const input=child.stdin??(c.stdinHeredoc!==undefined?known(c.stdinHeredoc):here?expandWord(here.target,st):opaque('xargs-stdin'));
+    const inputs=streams(stdinInput(c,st,child.stdin)??opaque('xargs-stdin'));
     let command=argv.slice(options.restAt);if(!command.length)command=[known('echo')];
     const replacement=text(vals('I','replace','i')[0])??(options.flags.has('i')?'{}':undefined);
     const delimiter=text(vals('d','delimiter')[0])?.replace(/^\\(?:([nt0])|(.))/,(_,c:string|undefined,o:string)=>c==='n'?'\n':c==='t'?'\t':c==='0'?'\0':o);
-    const values=input.entryAlternatives??(input.k==='known'?input.s.split(options.flags.has('0')||options.flags.has('null')?'\0':delimiter?delimiter:replacement||options.flags.has('L')||options.flags.has('max-lines')?'\n':/\s+/).filter(Boolean).map(known):[input]);
+    const values=inputs.flatMap(input=>input.entryAlternatives??(input.k==='known'?input.s.split(options.flags.has('0')||options.flags.has('null')?'\0':delimiter?delimiter:replacement||options.flags.has('L')||options.flags.has('max-lines')?'\n':/\s+/).filter(Boolean).map(known):[input]));
     if(replacement){for(const value of values)out.push(...peel(command.map(v=>v.k==='known'&&v.s.includes(replacement)?value.k==='known'?known(v.s.replaceAll(replacement,value.s)):value:v),child));}
     else out.push(...peel([...command,...values],child));return;
    }
@@ -236,7 +262,7 @@ export function walk(script:Script,st:ShellState):Invocation[] {
    const next=inspectHost(host,argv,hostCtx(program,raw));
    if(!next)return;
    if(next.self)break;
-   argv=next.argv;raw=next.raw;program=programName(text(argv.shift())??'',child.dialect,child.platform);raw=raw.slice(1);
+   argv=next.argv;raw=next.raw;program=programName(text(argv.shift())??'',child.dialect,child.platform);raw=raw.slice(1);wrapped=true;
    if(!program)break;
   }
   // Relative glob results are names expanded in the caller, then resolved by
@@ -267,10 +293,16 @@ export function walk(script:Script,st:ShellState):Invocation[] {
    const kind=text(option('itemtype')),link=option('path'),target=option('target|value');
    if(/^(?:symboliclink|junction)$/i.test(kind??'')&&link&&target){const name=operand(link,st.cwd,st),source=operand(target,st.cwd,st);if(name.k==='known'&&source.k==='known')(st.links??=new Map()).set(name.s,source.s);}
   }
-  const inv:Invocation={program,argv,rawArgv:raw,redirects,cwd:child.cwd,dialect:child.dialect,drive:child.drive,links:new Map(st.links),platform:st.platform,home:child.home,env:new Map(child.env),stdin:child.stdin??(c.stdinHeredoc!==undefined?known(c.stdinHeredoc):c.redirects.find(r=>r.heredoc!==undefined)?known(c.redirects.find(r=>r.heredoc!==undefined)!.heredoc!):c.redirects.find(r=>r.op==='<<<')?expandWord(c.redirects.find(r=>r.op==='<<<')!.target,st):undefined)};
-  let output=literalOutput({nodes:[n],incompleteTail:false},st);
-  if(program==='base64'&&argv.some(v=>v.k==='known'&&['-d','--decode'].includes(v.s))&&st.stdin?.k==='known')try{output=known(Buffer.from(st.stdin.s.trim(),'base64').toString('utf8'));}catch{}
-  if(output.k==='known')inv.stdout=[output];if(st.dialect==='pwsh')for(const assignment of c.assigns){setVar(st,assignment.name,output,!!st.weak||!!n.cond);if(!st.piped&&!st.defining&&['get-childitem','get-item'].includes(program))(st.produced??=new Map()).set(assignment.name.toLowerCase(),inv);else st.produced?.delete(assignment.name.toLowerCase());}
+  const inv:Invocation={program,argv,rawArgv:raw,redirects,cwd:child.cwd,dialect:child.dialect,drive:child.drive,links:new Map(st.links),platform:st.platform,home:child.home,env:new Map(child.env),stdin:stdinInput(c,st,child.stdin)};
+  // H52p (:26693): behind a wrapper (`command tee -a copy.txt`) the cat/tee copy is read on the resolved program and argv, with this
+  // command's redirects. Other producers keep their first-word reading (NARROW-WIPE: `env -S printf ... | bash` stays as ruled).
+  const resolved=wrapped&&(program==='cat'||program==='tee')?{...n,c:{...c,words:[known(program),...argv].map(value=>({raw:value.k==='known'?value.s:'opaque',parts:[{k:'value' as const,value}]}))}}:n;
+  let output=literalOutput({nodes:[resolved],incompleteTail:false},st);
+  if(program==='base64'&&argv.some(v=>v.k==='known'&&['-d','--decode'].includes(v.s))){
+   // Each stream of an either stdin is decoded (r23 review: a read through a named dup leaves the pipe whole or its rest).
+   const out=streams(st.stdin).flatMap(v=>{if(v.k!=='known')return [];try{return [known(Buffer.from(v.s.trim(),'base64').toString('utf8'))];}catch{return [];}});
+   if(out.length)output=out.length===1?out[0]:{...opaque('stdin-either'),entryAlternatives:out};}
+  if(output.k==='known'||output.k==='opaque'&&output.why==='stdin-either')inv.stdout=[output];if(st.dialect==='pwsh')for(const assignment of c.assigns){setVar(st,assignment.name,output,!!st.weak||!!n.cond);if(!st.piped&&!st.defining&&['get-childitem','get-item'].includes(program))(st.produced??=new Map()).set(assignment.name.toLowerCase(),inv);else st.produced?.delete(assignment.name.toLowerCase());}
   if(!st.defining)out.push(inv);return inv;
  };
  for(const n of script.nodes)try{node(n);}catch(error){

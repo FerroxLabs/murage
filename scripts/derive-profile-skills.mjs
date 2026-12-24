@@ -74,7 +74,7 @@ const options = {
   floor: 0.28,
   /** Below this --apply refuses to write; the row is reported for a human. */
   minConfidence: 0.45,
-  /** Reference shape (smart-trader) carries 11. 5-11 is the house range. */
+  /** Five to eleven is the house range. */
   maxSkills: 8,
   minSkills: 3,
   only: null,
@@ -340,12 +340,7 @@ const RRF_K = 20;
  *  after its subject, its description merely discusses it.
  *
  *  Every token is additionally weighted by its IDF, and this is what separates
- *  a real match from a word coincidence. Measured on smart-trader:
- *  `smart-home-setup` matched the directive on "smart" and "setup" -- two words
- *  the corpus is full of -- and scored 0.526 under flat coverage, close enough
- *  to the accept line to be a coin toss. Weighting by IDF drops it while
- *  `chart-analysis` (matching on "chart", "tradingview") rises, because the
- *  rare words are the ones that mean the two documents are about one subject. */
+ *  a real match from a word coincidence. */
 function coverageOf(skill, salience, df, corpusSize) {
   const parts = [];
   for (const t of tokenize(skill.name).map(stem)) parts.push([t, 2]);

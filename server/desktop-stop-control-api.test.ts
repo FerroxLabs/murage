@@ -37,7 +37,7 @@ const promptReachedEngine = async (text: string) => {
 // the case this suite is about.
 const createAutoBot = async (name: string) => {
   const bot = (await api("POST", "/api/bots", { name, modelSelection: { instanceId: "verification", model } })).body.bot;
-  expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: null })).status).toBe(200);
+  expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: null, acknowledgeLocalAuto: true })).status).toBe(200);
   // Auto is the persisted bot with no `computer` (the PATCH drops the key): read the bot back from the server instead of asserting a value built here.
   const persisted = (await api("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === bot.id);
   expect(persisted).toBeDefined();
@@ -56,6 +56,9 @@ beforeAll(async () => {
   fixture = await launchVerificationServer({});
   const proof = await api("GET", "/api/desktop-secret");
   headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.body.secret };
+  // MAIN-RULING 2026-12-15 (:31718): a bot the owner creates starts at Full access unless the owner chose a new-bot level, and a
+  // computer change on such a bot asks for acknowledgeLocalAuto. These rows were written for an Ask bot, so the owner sets that level.
+  expect((await api("PATCH", "/api/config", { newBots: { permissionLevel: "ask" } })).status).toBe(200);
   const engines = (await api("GET", "/api/instances")).body.instances;
   model = engines.find((engine: any) => engine.instanceId === "verification").models.options[0].id;
 }, 60_000);

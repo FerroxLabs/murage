@@ -2,6 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 const { contextBridge, ipcRenderer } = require("electron");
 
+const subscribe = (channel, callback, unpack) => {
+  if (typeof callback !== "function") return () => {};
+  const listener = (_, value) => unpack ? callback(value === true) : callback();
+  ipcRenderer.on(channel, listener);
+  return () => ipcRenderer.removeListener(channel, listener);
+};
+
 contextBridge.exposeInMainWorld("attentionWindow", {
   items: () => ipcRenderer.invoke("attention-window:items"),
   act: (token, action, text) => action === "reply"
@@ -13,10 +20,9 @@ contextBridge.exposeInMainWorld("attentionWindow", {
   sendToPinned: text => ipcRenderer.invoke("attention-window:send-to-pinned", text),
   hideForAnHour: () => ipcRenderer.invoke("attention-window:hide-for-an-hour"),
   setExpanded: expanded => ipcRenderer.invoke("attention-window:set-expanded", expanded),
-  onChange: cb => {
-    if (typeof cb !== "function") return () => {};
-    const listener = () => cb();
-    ipcRenderer.on("attention-window:changed", listener);
-    return () => ipcRenderer.removeListener("attention-window:changed", listener);
-  },
+  fitHeight: height => ipcRenderer.invoke("attention-window:fit-height", height),
+  resizeFloat: height => ipcRenderer.invoke("attention-window:resize-float", height),
+  sendToFloatBot: (token, text) => ipcRenderer.invoke("attention-window:send-to-float-bot", token, text),
+  onChange: cb => subscribe("attention-window:changed", cb, false),
+  onPanelState: cb => subscribe("attention-window:panel", cb, true),
 });
