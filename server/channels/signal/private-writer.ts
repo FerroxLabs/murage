@@ -1,5 +1,6 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { atProcessExit } from '../../process-exit.ts';
 import * as fs from 'node:fs';
 import { basename, dirname, resolve, sep, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -184,5 +185,5 @@ export class SignalPrivateWriter {
   }
 }
 export const signalPrivateWriter=new SignalPrivateWriter();
-process.once('exit',()=>signalPrivateWriter.release());
+atProcessExit(()=>signalPrivateWriter.release());
 export const writeSignalFileAtomic=(file:string,data:string|Uint8Array):void=>signalPrivateWriter.write(file,data);

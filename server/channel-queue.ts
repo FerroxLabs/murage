@@ -8,7 +8,7 @@
 
 import type { BindingKey } from "./send-attempt-state.ts";
 import { sendFingerprint } from "./send-idempotency.ts";
-import { sendStore, type SendRow } from "./send-store.ts";
+import { sendStore, rowOrigin, type SendRow } from "./send-store.ts";
 import type { MessageOrigin } from "./store.ts";
 
 // The waiting sends are rows of owner_sends (server/send-store.ts), the same
@@ -22,6 +22,8 @@ interface ChannelQueueItem {
   sendId?: string;
   mode: "chat" | "goal";
   origin?: MessageOrigin;
+  /** q1026-h122-transcript: the sender context the line is written with (send-store sender_subject); absent = none recorded. */
+  senderSubject?: string;
   /** The one member this send is pinned to (a room-call hand-down). */
   responderBotId?: string;
   /** Captured receipt ownership for the shared provider terminalizer. */
@@ -46,7 +48,8 @@ function itemOf(row: SendRow): ChannelQueueItem {
     sendId: row.sendId ?? undefined,
     // a typed stop row is born finished and never queued; only "goal" changes how a queued item runs
     mode: row.mode === "goal" ? "goal" : "chat",
-    ...(row.origin ? { origin: row.origin as MessageOrigin } : {}),
+    origin: rowOrigin(row),
+    ...(row.senderSubject !== null ? { senderSubject: row.senderSubject } : {}),
     ...(row.responderId ? { responderBotId: row.responderId } : {}),
   };
 }
@@ -62,6 +65,7 @@ export function queueChannelMessage(
     sendId?: string;
     mode?: "chat" | "goal";
     origin?: MessageOrigin;
+    senderSubject?: string;
     responderBotId?: string;
     /** The owner's validated Send again on a restore-held chip, with the restore generation the chip carried. */
     resend?: boolean;
@@ -78,6 +82,7 @@ export function queueChannelMessage(
     ...(options.replyToId ? { replyToId: options.replyToId } : {}),
     mode: options.mode ?? "chat",
     ...(options.origin ? { origin: options.origin } : {}),
+    ...(options.senderSubject !== undefined ? { senderSubject: options.senderSubject } : {}),
     ...(options.responderBotId ? { responderId: options.responderBotId } : {}),
     ...(options.resend ? { resend: true, ...(options.restoreGen ? { restoreGen: options.restoreGen } : {}), ...(options.stopGen ? { stopGen: options.stopGen } : {}), ...(options.actionId ? { actionId: options.actionId } : {}) } : {}),
   });
@@ -123,7 +128,7 @@ export type ChannelRunOutcome = { messageId: string } | { refused: true };
  * its words, and the person sees it as a chip they can send again or dismiss.
  */
 export function drainChannelMessages(
-  isWorking: (groupId: string) => boolean,
+  isWorking: (groupId: string, threadId: string) => boolean,
   run: (input: ChannelQueueItem & { groupId: string; threadId: string }) => ChannelRunOutcome,
   providerBoundPinnedSend = false,
 ): void {
@@ -131,7 +136,7 @@ export function drainChannelMessages(
     const rows = sendStore.drainable(threadId, "group");
     const row = rows[0];
     if (!row) continue;
-    if (isWorking(row.ownerId)) continue;
+    if (isWorking(row.ownerId, threadId)) continue;
     try { sendStore.markDispatchedMany([row.seq]); } catch { continue; }
     const item = itemOf(row);
     const attempts = sendStore.attempts();
@@ -151,7 +156,11 @@ export function drainChannelMessages(
     try { outcome = run({ ...item, groupId: row.ownerId, threadId }); } catch { outcome = { refused: true }; }
     try {
       if ("messageId" in outcome) sendStore.settle(row.seq, "started", outcome.messageId);
-      else sendStore.refuse(row.seq);
+      else {
+        sendStore.refuse(row.seq);
+        // the run wrote no line and asked no engine: its owed cleanup must not hold the chat's later rows (:34337)
+        if (item.binding) sendStore.releaseRefusedChannelRun(row.seq);
+      }
     } catch { /* the row stays dispatched; the next start finds the line (or shows the message) */ }
   }
 }

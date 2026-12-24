@@ -80,7 +80,7 @@ describe("where it appears", () => {
   const app = readFileSync(fileURLToPath(new URL("../App.tsx", import.meta.url)), "utf8");
 
   it("renders on a confirmed remote surface only", () => {
-    expect(app).toContain("{desktop === false && <RemoteConnectionBanner connected={state.connected} signedOut={state.signedOut === true} />}");
+    expect(app).toContain("{desktop === false && <RemoteConnectionBanner notice={remoteNotice} />}");
   });
 
   it("keeps the quit-and-reopen advice for the desktop only", () => {

@@ -78,6 +78,9 @@ export const STEP_UP_LABELS = Object.freeze([
   { methods: ["PUT"], path: rx(`/api/groups/${ID}/project/work-roots`), label: "Choose the folders a project can work in" },
   { methods: ["PATCH"], path: rx(`/api/groups/${ID}/project/work-profile`), label: "Change a project's work profile", summary: "settings" },
   { methods: ["PATCH"], path: rx(`/api/groups/${ID}/project/settings`), label: "Change a project's settings", summary: "settings" },
+  // MAIN :37120: show the full confirmation for project duplication and export.
+  { methods: ["POST"], path: rx(`/api/groups/${ID}/project/duplicate`), label: STEP_UP_BASELINE["label.projectDuplicate"], fullConfirmation: true },
+  { methods: ["POST"], path: rx(`/api/groups/${ID}/project/export`), label: STEP_UP_BASELINE["label.projectExport"], fullConfirmation: true },
   // CROSS-CHAT-READ: the owner's answer on a share card, and the owner's ask from a room's composer.
   { methods: ["POST"], path: rx(`/api/room-shares/${ID}/(?:share|decline)`), label: "Share or keep private what a bot found in its other chats" },
   { methods: ["POST"], path: rx(`/api/groups/${ID}/room-shares`), label: "Ask a bot to look in its other chats for this room" },
@@ -150,6 +153,20 @@ export const STEP_UP_LABELS = Object.freeze([
   { methods: ["POST"], path: rx(`/api/webhooks/${ID}/(?:rotate|test)`), label: "Change an external trigger's key or test the trigger" },
   { methods: ["POST"], path: rx(`/api/connectors/${ID}/authorize`), label: "Connect an app" },
   { methods: ["DELETE"], path: rx(`/api/connectors/${ID}(?:/accounts/[A-Za-z0-9][A-Za-z0-9_-]{0,127})?`), label: "Disconnect an app" },
+
+  // 1.0.26 owner actions.
+  { methods: ["POST"], path: rx(`/api/groups/${ID}/project/limit`), label: "Keep or remove this project’s limit" },
+  { methods: ["POST"], path: rx(`/api/groups/${ID}/project/update-ask`), label: "Choose whether bots can change files in the project folder without asking" },
+  { methods: ["POST"], path: rx(`/api/groups/${ID}/tasks/${ID}/move`), label: "Move a conversation to another project" },
+  { methods: ["POST"], path: rx(`/api/threads/${ID}/requests/[^/]+/retry-delivery`), label: "Send your saved approval answer again" },
+  { methods: ["POST"], path: rx("/api/backup/run"), label: "Start a backup now" },
+  { methods: ["POST"], path: rx("/api/backup/before-update"), label: "Back up before updating Murage" },
+  { methods: ["POST"], path: rx("/api/backup/stop"), label: "Stop the running backup" },
+  { methods: ["POST"], path: rx("/api/automatic-notice"), label: "Confirm your choice about Automatic mode" },
+  { methods: ["POST"], path: rx("/api/connectors/recovery/retry"), label: "Try to restore access to your connected apps" },
+  { methods: ["POST"], path: rx(`/api/threads/${ID}/continue`), label: "Continue this conversation in a new chat" },
+  { methods: ["POST"], path: rx("/api/chief-transfer"), label: "Hand over the Chief role and its connected channels" },
+  { methods: ["POST"], path: rx(`/api/bots/${ID}/held-continuations/${ID}/dismiss`), label: "Dismiss a paused step that can’t continue" },
 ]);
 
 export const FALLBACK_LABEL = "Make a change on your Cloud home";
@@ -353,7 +370,7 @@ export function describeStepUp({ method, path, body, botName, language = "en" })
   // `reasonComplete`: a known action whose one line holds the whole label and every summary line, nothing in them
   // shortened. Otherwise (an unknown route included, whose request line Touch ID cannot show) the Confirm dialog is
   // used and shows everything (createNativeStepUpConfirm).
-  const reasonComplete = Boolean(entry) && !cut && detail === parts && reason.length <= REASON_MAX;
+  const reasonComplete = entry !== null && !entry.fullConfirmation && !cut && detail === parts && reason.length <= REASON_MAX;
   const refused = entry?.summary === "program" && programToShow(body) === null;
   return { label, known: Boolean(entry), request, lines, message, reason: cutWhole(reason, REASON_MAX), reasonComplete, refused };
 }

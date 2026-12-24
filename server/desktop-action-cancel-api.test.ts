@@ -7,7 +7,7 @@
 // driver has actually answered the old one.
 //
 // It boots the real harness against a throwaway home with a fake host driver
-// that blocks on `fixture_slow` until the test opens a gate, and that logs
+// that blocks on `health_report` until the test opens a gate, and that logs
 // every frame it receives (notifications included) the moment it arrives.
 //
 // HEADLESS ONLY. Nothing here opens a window, captures a screen, or touches
@@ -43,7 +43,7 @@ rl.on('line', async line => {
   if (rpc.id === undefined) return;
   if (rpc.method === 'initialize') return send(rpc.id, { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'cancel-fake-host', version: '1' } });
   if (rpc.method === 'tools/list') return send(rpc.id, { tools: [] });
-  if (rpc.method === 'tools/call' && rpc.params.name === 'fixture_slow') {
+  if (rpc.method === 'tools/call' && rpc.params.name === 'health_report') {
     while (!existsSync(gate)) await new Promise(resolve => setTimeout(resolve, 25));
     send(rpc.id, { content: [{ type: 'text', text: 'slow action finished' }] });
     return record({ fixture: 'replied', id: rpc.id });
@@ -118,7 +118,7 @@ const startComputerTurn = async (name: string) => {
  * to the driver — the id a cancel notification must name. */
 const startSlowAction = async (client: Awaited<ReturnType<typeof openComputer>>, signal?: AbortSignal) => {
   const mark = frames().length;
-  const call = client.request("tools/call", { name: "fixture_slow", arguments: {} }, { signal });
+  const call = client.request("tools/call", { name: "health_report", arguments: {} }, { signal });
   void call.catch(() => undefined);
   await expect.poll(() => frames().slice(mark).some(frame => frame.method === "tools/call"), { timeout: 10_000 }).toBe(true);
   const sent = frames().slice(mark).find(frame => frame.method === "tools/call");
@@ -134,7 +134,7 @@ async function expectSealed(client: Awaited<ReturnType<typeof openComputer>>, ca
 /** Let the driver answer the old action and wait for its process to exit,
  * which is what the harness needs before it will admit another action. */
 const releaseDriver = async (mark: number) => {
-  const action = frames().slice(mark).find(frame => frame.method === "tools/call" && frame.params?.name === "fixture_slow");
+  const action = frames().slice(mark).find(frame => frame.method === "tools/call" && frame.params?.name === "health_report");
   if (!action) return;
   writeFileSync(gatePath(), "1");
   try {
@@ -207,7 +207,7 @@ it.runIf(HOST_COMPUTER).each(STOPS)("%s cancels a desktop action already in flig
     expect(cancels.map(frame => frame.params?.requestId)).toEqual([slow.driverRequestId]);
 
     // Nothing further reaches the driver.
-    await expectSealed(client, client.request("tools/call", { name: "fixture_ping", arguments: {} }));
+    await expectSealed(client, client.request("tools/call", { name: "get_screen_size", arguments: {} }));
     expect(frames().slice(mark).filter(frame => frame.method === "tools/call")).toHaveLength(1);
   } finally {
     await releaseDriver(mark);
@@ -257,7 +257,7 @@ it.runIf(HOST_COMPUTER)("still says only \"Stopped by you\" when no desktop acti
   const { bot, client } = await startComputerTurn("cancel note idle");
   try {
     // A finished action is not a running one.
-    const done = await client.request("tools/call", { name: "fixture_ping", arguments: {} }) as any;
+    const done = await client.request("tools/call", { name: "get_screen_size", arguments: {} }) as any;
     expect(text(done)).toBe("quick action finished");
     expect((await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId })).status).toBe(200);
     await expect.poll(() => isBusy(bot.id), { timeout: 10_000 }).toBe(false);
@@ -289,7 +289,7 @@ it.runIf(HOST_COMPUTER)("keeps the driver exclusive until the cancelled action h
     expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "__fixture_hold_authority__ cancel exclusion next" })).status).toBe(202);
     await expect.poll(() => JSON.stringify(dump()?.prompt ?? ""), { timeout: 15_000 }).toContain("cancel exclusion next");
     next = await openComputer();
-    const refused = await next.request("tools/call", { name: "fixture_ping", arguments: {} });
+    const refused = await next.request("tools/call", { name: "get_screen_size", arguments: {} });
     expect(refused.isError).toBe(true);
     expect(frames().slice(mark).filter(frame => frame.method === "tools/call")).toHaveLength(1);
 
@@ -298,7 +298,7 @@ it.runIf(HOST_COMPUTER)("keeps the driver exclusive until the cancelled action h
     // The harness frees the screen when it has seen the old driver process
     // exit, a beat after the "exited" frame is written; a refused ping sends
     // nothing to the driver, so asking again until it is admitted is harmless.
-    await expect.poll(async () => text(await next!.request("tools/call", { name: "fixture_ping", arguments: {} })), { timeout: 15_000, interval: 250 }).toBe("quick action finished");
+    await expect.poll(async () => text(await next!.request("tools/call", { name: "get_screen_size", arguments: {} })), { timeout: 15_000, interval: 250 }).toBe("quick action finished");
   } finally {
     await releaseDriver(mark);
     await first.client.close();
@@ -324,7 +324,7 @@ it.runIf(HOST_COMPUTER)("forwards the engine's own cancel of a tool call through
     expect(await isBusy(bot.id)).toBe(true);
 
     await releaseDriver(mark);
-    await expect.poll(async () => text(await client.request("tools/call", { name: "fixture_ping", arguments: {} })), { timeout: 15_000, interval: 250 }).toBe("quick action finished");
+    await expect.poll(async () => text(await client.request("tools/call", { name: "get_screen_size", arguments: {} })), { timeout: 15_000, interval: 250 }).toBe("quick action finished");
   } finally {
     await releaseDriver(mark);
     await client.close();

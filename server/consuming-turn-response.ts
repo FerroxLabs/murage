@@ -26,13 +26,15 @@ import type { DatabaseSync } from "node:sqlite";
 import type { ServerResponse } from "node:http";
 import type { Readable } from "node:stream";
 import type { LineageRef, LineageVerdict, StagedResultProvenance, TurnLineage } from "./memory/lineage-types.ts";
-import { captureTurnParentAdditions, checkedOpenTurns, commitTurnParents, proposeTurnParents, retainedTurnDatabase } from "./memory/lineage-write.ts";
+import { readsSettledView } from "./memory/lineage-types.ts";
+import { heldReceiptRowRefusal } from "./memory/deny-read.ts";
+import { captureTurnParentAdditions, checkedOpenTurns, isLineageFenceRefusal, commitTurnParents, proposeTurnParents, retainedTurnDatabase } from "./memory/lineage-write.ts";
 import { releaseTransaction, ReleaseCommitFailed } from "./memory/release-transaction.ts";
-import { assertRetainedFence, isPendingFenceDeferral } from "./memory/send-fence.ts";
+import { assertRetainedFence, deferringPendingFence, isPendingFenceDeferral } from "./memory/send-fence.ts";
 import type { ConsumingIdentity } from "./ledger-refusal.ts";
 import { ledgerRefusalCause, refusalLineFor, REFUSAL_KIND_HEADER } from "./ledger-refusal.ts";
 import { consumingSinkEntry, type SinkInventoryEntry } from "./consuming-sink-inventory.ts";
-import { checkReleaseAvailable, reserveRelease, withReleaseBudgets, RELEASE_CHUNK_MAX } from "./memory/release-budget.ts";
+import { checkReleaseAvailable, outsideReleaseBudgets, reserveRelease, withReleaseBudgets, RELEASE_CHUNK_MAX } from "./memory/release-budget.ts";
 import { logSwallowedConsumingError } from "./consuming-error-log.ts";
 import { isDatabaseBusy, setBusy, DEFAULT_BUSY_MS, BACKGROUND_BUSY_MS } from "./db-busy.ts";
 
@@ -41,6 +43,7 @@ export interface ConsumingTurnBinding {
   readonly turn: TurnLineage;
   readonly db?: DatabaseSync;
   readonly isCurrent: () => boolean;
+  readonly ownerFollowUpQueued?: () => boolean;
   readonly onLedgerRefused: (verdict: LineageVerdict) => void;
 }
 export interface ConsumingDescriptor {
@@ -51,6 +54,10 @@ export interface ConsumingDescriptor {
 // Object identity, not a matching string or an adjacent handler, grants registration.
 const registered = new WeakSet<ConsumingDescriptor>();
 const reportedRefusals = new WeakSet<object>();
+const handledRefusals = new WeakSet<object>();
+/** A refusal binding.assert raised for a caught cause it already handled: logged once there, or a known late write. A direct
+ * wiring refusal (db, lease or identity mismatch) is not one, so ingress.supervise still logs it. */
+export function isReportedConsumingRefusal(error: unknown): boolean { return error instanceof Object && handledRefusals.has(error); }
 const terminalAllowances = new WeakMap<object, readonly import("./memory/release-budget.ts").ReleaseBudget[]>();
 export function registerConsumingDescriptor(id: string, mode: ConsumingDescriptor["mode"]): ConsumingDescriptor & SinkInventoryEntry {
   const entry = consumingSinkEntry(id, mode);
@@ -104,8 +111,24 @@ export function assertConsumingBinding(binding: ConsumingTurnBinding): void {
     if (!terminalAllowances.has(binding)) terminalAllowances.set(binding, members.map(member => member.budget!));
   } catch (error) {
     if (error instanceof Object && reportedRefusals.has(error)) throw error;
-    logSwallowedConsumingError("binding.assert", error);
-    refuseConsumingTurn(binding, (error as { fence?: LineageVerdict }).fence);
+    // A lineage fence refusal already sealed its turn and is refused below: a known outcome, not a swallowed fault (Sean log 12-09).
+    if (!isLineageFenceRefusal(error)) logSwallowedConsumingError("binding.assert", error);
+    try { refuseConsumingTurn(binding, (error as { fence?: LineageVerdict }).fence); }
+    catch (refusal) { if (refusal instanceof Object) handledRefusals.add(refusal); throw refusal; }
+  }
+}
+function assertSettledHttpReceipts(binding: ConsumingTurnBinding): void {
+  // The prepared owner prompt uses the settled view. Fresh HTTP bytes still need held receipt rows that can be read (a missing or
+  // malformed one fails closed). A revoked one is not refused here: the settled reader is the owner's own direct turn
+  // (lineage-types.ts OWNER_TURN_READER), and 1.0.20 revokekeep (SEAN RULING, MAIN-RULING :32378) says a remembered detail forgotten,
+  // corrected or changed while that turn runs never stops it, as 1.0.25 did.
+  for (const member of checkedOpenTurns(binding.turn)) {
+    if (!member.reader || !readsSettledView(member.reader)) continue;
+    for (const ref of member.parents) {
+      if (ref.kind !== "receipt") continue;
+      const refusal = outsideReleaseBudgets(() => heldReceiptRowRefusal(binding.db!, ref.bundleId));
+      if (refusal?.state === "checking") refuseConsumingTurn(binding, refusal);
+    }
   }
 }
 /** Serialization and asynchronous work belong before this call. The writer must accept
@@ -152,7 +175,7 @@ export function emitConsumingTurnResponse<T>(binding: ConsumingTurnBinding, desc
  * owner that validates and accepts the resulting bytes. Never join an unrelated
  * transaction or let a preparation callback acquire transport authority. */
 function emitPreparedConsumingResponse<T>(binding: ConsumingTurnBinding, descriptor: ConsumingDescriptor,
-  prepare: () => ConsumingEmission<T>): T {
+  prepare: () => ConsumingEmission<T>, httpResponse = false): T {
   let emission: ConsumingEmission<T>;
   assertConsumingBinding(binding);
   const db = binding.db!;
@@ -170,6 +193,7 @@ function emitPreparedConsumingResponse<T>(binding: ConsumingTurnBinding, descrip
       validate: () => {
         assertConsumingBinding(binding);
         assertConsumingDescriptor(binding, descriptor);
+        if (httpResponse) assertSettledHttpReceipts(binding);
         checkReleaseAvailable(budgets, { attempts: 1 });
         const preparedParents = captureTurnParentAdditions(binding.turn, () => { emission = prepare(); });
         assertConsumingBinding(binding);
@@ -196,6 +220,7 @@ function emitPreparedConsumingResponse<T>(binding: ConsumingTurnBinding, descrip
           if (late.length) refuseConsumingTurn(binding);
         }
         assertConsumingBinding(binding);
+        if (httpResponse) assertSettledHttpReceipts(binding);
         assertRetainedFence(binding.turn, db);
       },
       onRelease: () => reserveRelease(budgets, { attempts: 1, bytes: emission.bytes, work: 1 }),
@@ -236,6 +261,7 @@ function emitPreparedConsumingResponse<T>(binding: ConsumingTurnBinding, descrip
       // A committed revoke still wins over contention. Read the retained
       // ledger without trying to acquire the already-held writer again.
       assertConsumingBinding(binding);
+      if (httpResponse) assertSettledHttpReceipts(binding);
       assertRetainedFence(binding.turn, db);
       throw error;
     }
@@ -259,8 +285,13 @@ const OWNER_TOOL_EXCHANGE_ROUTES: ReadonlySet<string> = new Set([
     "web-search", "resolve-image-reference", "device/call", "phone/phone_call_place", "phone/phone_call_result", "skills/switch", "host-computer", "unified-browser", "venue/read-messages", "venue/post",
     "room-share/ask", "bot-management", "access-request", "permission-status", "outcome-proposals", "routine-requests", "skills/stage",
     "ask-bot", "delegate-bot", "create-bot", "request-browser-connection", "mcp-servers", "ask-user", "show-widget", "update-widget",
-    "request-credential", "connectors/mcp", "connectors/request", "image-prompt-blocks", "image-reference-packs"].map(name => `POST /api/internal/${name}`),
-  ...["image-models", "image-prompt-block", "agents", "routines", "skills", "image-prompt-blocks", "image-reference-packs", "tool-result"]
+    "request-credential", "connectors/mcp", "connectors/request", "image-prompt-blocks", "image-reference-packs",
+    // H127: routes added after this list that answer a bundled tool (agents-proxy.ts search_library, propose_library_add,
+    // list_teammate_cards, propose_card_triage; memory-proxy.ts memory_forget)
+    "library/search", "library-proposals", "memory/forget", "list-teammate-cards", "propose-card-triage"].map(name => `POST /api/internal/${name}`),
+  ...["image-models", "image-prompt-block", "agents", "routines", "skills", "image-prompt-blocks", "image-reference-packs", "tool-result",
+    // H127: the agents proxy's switch read in front of each governed tool call (agents-proxy.ts tool-switches) is that call's exchange
+    "tool-switches"]
     .map(name => `GET /api/internal/${name}`),
 ]);
 export const ownerToolExchangeRoute = (method: string, path: string): boolean =>
@@ -272,7 +303,7 @@ export const ownerToolExchangeRoute = (method: string, path: string): boolean =>
  * part of the turn's tool exchange and may take the owner rule for held context still checking:pending (ConsumingEmission.ownerProposal). */
 export function consumingHttpWriter(raw: ServerResponse, binding: ConsumingTurnBinding,
   descriptors: Readonly<{ headers: ConsumingDescriptor; body: ConsumingDescriptor; chunk: ConsumingDescriptor }>, ownerToolExchange = false): ServerResponse {
-  let status = 200, sealed = false, declared = false;
+  let status = 200, sealed = false, declared = false, bodyReleased = false;
   const headers = new Map<string, string | number | string[]>();
   const staged: { refs: LineageRef[]; prepares: Array<() => void>; commits: Array<() => void> } = { refs: [], prepares: [], commits: [] };
   const terminate = () => {
@@ -328,10 +359,11 @@ export function consumingHttpWriter(raw: ServerResponse, binding: ConsumingTurnB
           const done = (error?: Error | null) => { if (!error) confirm(); onDone?.call(facade); };
           const accepted = mode === "body" ? raw.end(data, encoding ?? "utf8", done) : raw.write(data!, encoding ?? "utf8", done);
           if (accepted && typeof (accepted as { then?: unknown }).then === "function") refuseConsumingTurn(binding);
+          if (mode === "body") bodyReleased = true;
           staged.refs = []; staged.prepares = []; staged.commits = [];
           return mode === "body" ? true : accepted !== false;
         },
-      }; });
+      }; }, true);
     } catch (error) {
       if (error instanceof ConsumingPreparationFailed && before) {
         status = before.status; declared = before.declared;
@@ -339,7 +371,8 @@ export function consumingHttpWriter(raw: ServerResponse, binding: ConsumingTurnB
         staged.refs = before.refs; staged.prepares = before.prepares; staged.commits = before.commits;
         throw error.error;
       }
-      if (!entered && isDatabaseBusy(error)) throw error;
+      // q1026-roomstart: a pending check met inside releaseAfterPendingCheck wrote nothing and refuses nothing, as busy: not sealed, it retries
+      if (!entered && (isDatabaseBusy(error) || isPendingFenceDeferral(error))) throw error;
       if (entered && (error as { code?: unknown })?.code !== "MEMORY_CONTEXT_REVOKED") {
         // Native failure may follow accepted bytes. Close without trying a
         // second denial write, and preserve the original transport error.
@@ -396,6 +429,8 @@ export function consumingHttpWriter(raw: ServerResponse, binding: ConsumingTurnB
     off: (event: string, callback: (...args: any[]) => void) => { const wrapped = listeners.get(callback); if (wrapped) raw.off(event, wrapped); return facade; },
   });
   for (const key of ["headersSent", "writableEnded", "destroyed", "writableNeedDrain"] as const) Object.defineProperty(facade, key, { get: () => raw[key] });
+  // N1 (1.0.21): true only once a final body really went to the raw writer (not sealed, not captured for later); read-only
+  Object.defineProperty(facade, "bodyReleased", { get: () => bodyReleased });
   Object.defineProperty(facade, "statusCode", { get: () => status, set: (value: number) => { status = value; } });
   httpStages.set(facade, { binding, terminate, prepare: (prepare, accept) => {
     if (capture || sealed || raw.headersSent || raw.writableEnded || raw.destroyed) {
@@ -435,6 +470,7 @@ export function consumingHttpWriter(raw: ServerResponse, binding: ConsumingTurnB
       assertConsumingDescriptor(binding, descriptors.body);
       const budgets = checkedOpenTurns(binding.turn).map(member => member.budget!);
       withReleaseBudgets(budgets, () => {
+        assertSettledHttpReceipts(binding);
         assertRetainedFence(binding.turn, binding.db);
         reserveRelease(budgets, { attempts: 1, bytes: Buffer.byteLength(data), work: 1 });
         assertConsumingBinding(binding);
@@ -477,6 +513,23 @@ export function refuseConsumingHttp(writer: object): void {
   finally { state.terminate(); }
 }
 export function consumingResponseBinding(writer: object): ConsumingTurnBinding | undefined { return httpStages.get(writer)?.binding; }
+/** q1026-roomstart: a room ask's answer comes after a long wait (a teammate's turn) and can meet the start's revoke walk: the answer's own
+ * provenance (or the asking turn's held context) reads checking:pending, a check still running, not a proven revoke. Its first write runs
+ * deferred: a pending check throws before any byte is written and before the turn is sealed (the writer rethrows it as it does busy; the
+ * retry stages the same refs again, which the proposal normalizes and the running turn's sources dedupe), this waits for the exact check
+ * (bounded, the mount relay's wait, 1.0.20 revkill; an owner turn too: MAIN-RULING q1026-roomstart A2, another bot's late answer into an
+ * owner turn may wait, its Stop or replacement ends the wait at the next Stop look) and writes once more UNDEFERRED: the full fence decides, so a proven revoke, a check still pending at the
+ * bound or a replaced turn refuses there as before. Never two answers: the first try released nothing. */
+export async function releaseAfterPendingCheck(writer: object, write: () => void, maxMs?: number): Promise<void> {
+  const binding = httpStages.get(writer)?.binding;
+  if (!binding?.db) return write();
+  try { return deferringPendingFence(write); } catch (error) {
+    if (!isPendingFenceDeferral(error)) throw error;
+    await (await import("./memory/fence-pending.ts")).awaitExactPendingCheck(binding.db, error, () => !binding.isCurrent() || ((maxMs === undefined || maxMs > 0) && binding.ownerFollowUpQueued?.() === true), maxMs);
+    if ((maxMs === undefined || maxMs > 0) && binding.isCurrent() && binding.ownerFollowUpQueued?.()) return refuseConsumingHttp(writer);
+  }
+  return write();
+}
 
 /** Preparation that needs generated attachment names belongs to the same
  * rollback owner as serialization and final HTTP acceptance. */

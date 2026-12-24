@@ -170,6 +170,12 @@ describe("mergeFluxCatalog — the picker gate", () => {
     expect(merged.options.slice(0, 4).every((option) => option.custom === undefined)).toBe(true);
   });
 
+  it("r245: a pin Flux is ending is never an engine's default, even when Codex's own config names it", () => {
+    const old = "flux::flux-pinned-kimi-k2-6";
+    const merged = mergeFluxCatalog({ default: old, options: [{ id: "gpt-5.6-sol", label: "GPT" }, { id: old, label: "Kimi" }] }, "codex", KEYED);
+    expect(merged.default).toBe("flux::flux-auto");
+  });
+
   it("emits codex rows provider-qualified so they cannot decode to OpenAI", () => {
     const merged = mergeFluxCatalog({ default: "gpt-5.6-sol", options: [{ id: "gpt-5.6-sol", label: "GPT" }] }, "codex", KEYED);
     expect(merged.options.map((option) => option.id)).toEqual([
@@ -397,7 +403,7 @@ describe("the gate is actually wired into the spawn path", () => {
   // stored. Naming the task must therefore happen after every refusal, and
   // beside the append that actually records the turn.
   it("names the task only after the refusals, beside the append", () => {
-    const titleAt = indexSource.indexOf("store.titleTaskFromFirstMessage(bot.id, text, threadId)");
+    const titleAt = indexSource.indexOf("store.titleTaskFromFirstMessage(bot.id, text, threadId,");
     const fluxAt = indexSource.indexOf("const fluxRefusal = providerRoute ? null : fluxSelectionRefusal(");
     const effortAt = indexSource.indexOf("is not offered by this bot's engine: choose another level in settings");
     const appendAt = indexSource.indexOf("let userMessage = opts?.userMessage");
@@ -439,7 +445,7 @@ describe("the gate as each driver actually builds its catalog", () => {
       "flux::flux-standard",
       "flux::flux-fast",
     ]);
-    expect(withKey.default).toBe("gpt-6.1-sol");
+    expect(withKey.default).toBe("gpt-6.2-sol");
   });
 
   it("codex keeps the gate on the no-config.toml path too", async () => {

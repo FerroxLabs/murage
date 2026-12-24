@@ -10,6 +10,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import ts from 'typescript';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { FolderTrustStore } from './folder-trust.ts';
+import { folderTrustNoLimitsOwner, folderTrustOwner } from './decision/trust-origin.ts';
 import { productionAdmittedInstance } from './testing/admission-fence.ts';
 import { fakeEngineServerArgs } from './testing/fake-engine-server.ts';
 import { freePortBlock } from './testing/ports.ts';
@@ -30,7 +31,7 @@ beforeAll(async () => {
   chmodSync(cli, 0o755);
   mkdirSync(key('.murage')); mkdirSync(key('.fuigo'));
   writeFileSync(key('.fuigo/auth.json'), '{}');
-  for (const name of ['picked', 'declined', 'unpicked', 'another-key', 'own-declined', 'restart']) {
+  for (const name of ['picked', 'declined', 'unpicked', 'another-key', 'own-declined', 'restart', 'subject-fixture', 'subject-second']) {
     mkdirSync(key(name)); writeFileSync(join(key(name), 'AGENTS.md'), `configuration-marker-${name}`);
   }
   const saved = new FolderTrustStore(key('.murage/folder-trust.json'));
@@ -173,11 +174,12 @@ it('W-T17 phone-and-channel-get-no-records, including an authenticated phone and
 });
 
 it.each(['fixture', 'second'])('W-T20 settings-reports-last-turn-across-subject-change (%s)', async instanceId => {
-  const first = await bot(key('picked'));
+  // a folder of its own: the Forget at the end stands for that folder from then on (H261 D5, server/folder-trust.ts forgottenFor)
+  const folder = key(`subject-${instanceId}`), first = await bot(folder);
   await turn(first);
   const query = (value: { id: string; threadId: string }) => `/api/folder-trust?bot=${value.id}&thread=${value.threadId}`;
   expect((await request('GET', query(first))).body.lastObserved?.kind).toBe('process-choice-sent');
-  const second = await bot(key('picked'));
+  const second = await bot(folder);
   await turn(second);
   const unpicked = key(`.murage/workspaces/${second.id}/threads/${second.threadId}`);
   mkdirSync(unpicked, { recursive: true });
@@ -193,7 +195,7 @@ it.each(['fixture', 'second'])('W-T20 settings-reports-last-turn-across-subject-
   expect((await request('GET', query(first))).body.lastObserved?.kind).toBe('process-choice-sent');
   expect((await request('GET', `/api/folder-trust?bot=${second.id}&thread=${first.threadId}`)).status).toBe(404);
   // Changing saved choices must not erase a successful observation from the last turn.
-  expect((await request('DELETE', `/api/folder-trust?key=${encodeURIComponent(key('picked'))}`)).status).toBe(200);
+  expect((await request('DELETE', `/api/folder-trust?key=${encodeURIComponent(folder)}`)).status).toBe(200);
   expect((await request('GET', query(first))).body.lastObserved?.kind).toBe('process-choice-sent');
 });
 it('W-T22 cloud-turn-settings-destination-cloud-home, with native own-home control', async () => {
@@ -209,36 +211,63 @@ it('W-T22 cloud-turn-settings-destination-cloud-home, with native own-home contr
   expect((await request('GET', query)).body.destination).toBe('per-turn-local-home');
 });
 
-it('W-T21 restart-reasks-and-settings-keeps-history with no saved trust record', async () => {
-  const value = await bot(key('restart'));
-  expect((await request('PATCH', `/api/bots/${value.id}/tasks/${value.threadId}`, { cwd: key('restart') })).status).toBe(200);
-  expect((await request('DELETE', `/api/folder-trust?key=${encodeURIComponent(key('restart'))}`)).status).toBe(200);
-  const before = records(), own = readFileSync(key('.fuigo/trusted_folders.toml'), 'utf8');
-  try { await turn(value); }
-  finally {
-    expect(records(), 'automatic choices preserve saved-store bytes even if transport fails').toBe(before);
-    expect(readFileSync(key('.fuigo/trusted_folders.toml'), 'utf8')).toBe(own);
-  }
-  const query = `/api/folder-trust?bot=${value.id}&thread=${value.threadId}`;
-  const first = wire().filter(event => event.event === 'request' && event.params?.workspace === key('restart')).at(-1);
+// CHANGED-EXPECTATION 1.0.26 (H261 D5, MAIN-RULING 2026-12-18): was "with no saved trust record", which this case made by forgetting the folder's Trust and then
+// expected the folder to load. A forgotten Trust now stands until the owner trusts the folder again on a card, so the choice sent for this
+// process only is shown with the record in place, and the Forget has its own half: withheld at once, and still withheld after a restart.
+it('W-T21 restart-reasks-and-settings-keeps-history, and a forgotten folder stays withheld across a restart', async () => {
+  const folder = key('restart'), value = await bot(folder);
+  expect((await request('PATCH', `/api/bots/${value.id}/tasks/${value.threadId}`, { cwd: folder })).status).toBe(200);
+  const query = `/api/folder-trust?bot=${value.id}&thread=${value.threadId}`, own = readFileSync(key('.fuigo/trusted_folders.toml'), 'utf8');
+  // one baseline for the whole phase, restarts included; only the owner's Forget below moves it
+  let saved = records();
+  const restart = async () => {
+    await waitForExit(child!, { signal: 'SIGKILL' }); child = undefined; await bootServer();
+    expect(records(), 'a restart preserves saved-store bytes').toBe(saved);
+  };
+  const stored = async (work: () => Promise<unknown>) => {
+    try { await work(); }
+    finally {
+      expect(records(), 'automatic choices preserve saved-store bytes even if transport fails').toBe(saved);
+      expect(readFileSync(key('.fuigo/trusted_folders.toml'), 'utf8')).toBe(own);
+    }
+  };
+  const asked = () => wire().filter(event => event.event === 'request' && event.params?.workspace === folder).at(-1);
+  const answered = (pid: number) => JSON.parse(wire().filter(event => event.event === 'reply' && event.pid === pid).at(-1).raw).result;
+  const thisProcess = { outcome: 'trust', scope: 'configAndCommands', duration: 'process' };
+  await stored(() => turn(value));
+  const first = asked();
   expect(first).toBeDefined();
+  expect(answered(first.pid)).toEqual(thisProcess);
   const history = (await request('GET', query)).body;
   expect(history.lastObserved?.kind).toBe('process-choice-sent');
-  expect(history.record).toBeNull();
-  expect(history.records.some((record: { key: string }) => record.key === key('restart'))).toBe(false);
-  expect(records()).toBe(before);
-  expect(readFileSync(key('.fuigo/trusted_folders.toml'), 'utf8')).toBe(own);
-  await waitForExit(child!, { signal: 'SIGKILL' }); child = undefined;
-  await bootServer();
-  const restarted = (await request('GET', query)).body;
-  expect(restarted.lastObserved).toEqual(history.lastObserved);
-  expect(restarted.record).toBeNull();
-  await turn(value);
-  const second = wire().filter(event => event.event === 'request' && event.params?.workspace === key('restart')).at(-1);
+  await restart();
+  expect((await request('GET', query)).body.lastObserved).toEqual(history.lastObserved);
+  await stored(() => turn(value));
+  const second = asked();
   expect(second.pid).not.toBe(first.pid);
-  expect(JSON.parse(wire().filter(event => event.event === 'reply' && event.pid === second.pid).at(-1).raw).result).toEqual({ outcome: 'trust', scope: 'configAndCommands', duration: 'process' });
-  expect(records()).toBe(before);
-  expect(readFileSync(key('.fuigo/trusted_folders.toml'), 'utf8')).toBe(own);
+  expect(answered(second.pid)).toEqual(thisProcess);
+
+  expect((await request('DELETE', `/api/folder-trust?key=${encodeURIComponent(folder)}`)).status).toBe(200);
+  saved = records();
+  let last = second.pid, withheld: unknown;
+  for (const when of ['at once', 'after a restart']) {
+    if (when === 'after a restart') {
+      await restart();
+      const kept = (await request('GET', query)).body;
+      expect(kept.lastObserved, 'Settings keeps the last observation of a forgotten folder over a restart').toEqual(withheld);
+      expect(kept.record).toBeNull();
+    }
+    let messages: any[] = [];
+    await stored(async () => { messages = await turn(value); });
+    const event = asked();
+    expect(event.pid, `the engine asked again ${when}`).not.toBe(last); last = event.pid;
+    expect(answered(event.pid), `a forgotten folder is refused ${when}`).toEqual({ outcome: 'reject' });
+    expect(JSON.stringify(messages.at(-1)), `nothing of the folder's configuration is loaded ${when}`).not.toContain('configuration-marker-restart');
+    const now = (await request('GET', query)).body;
+    expect(now.lastObserved?.kind).toBe('configuration-withheld'); withheld = now.lastObserved;
+    expect(now.record).toBeNull();
+    expect(now.records.some((record: { key: string }) => record.key === folder)).toBe(false);
+  }
 });
 
 it('W-T12 cloud-unrouted-settings-reads-no-local-decoy, with native source control', () => {
@@ -295,10 +324,11 @@ it('a Trust mutation returns its saved result independently of a stale list curs
   const response = await request('POST', '/api/folder-trust?cursor=invalid', { bot: value.id, thread: value.threadId });
   expect(response.status).toBe(200);
   expect(response.body.record).toMatchObject({ key: key('unpicked'), decision: 'trust' });
-  // R2 (ruled D1): only a generation-2 card answer stamps consent 2; a Settings Trust never does
-  expect(response.body.record).not.toHaveProperty('consent');
-  expect(JSON.parse(records()).folders[key('unpicked')]).toMatchObject({ decision: 'trust' });
-  expect(JSON.parse(records()).folders[key('unpicked')]).not.toHaveProperty('consent');
+  // CHANGED-EXPECTATION 1.0.26 (MAIN 12-09 reported bug, q1026-foldertrust): was "R2 (ruled D1): a Settings Trust never stamps consent 2".
+  // An unstamped Trust is never read by a generation 2 reply, so the left-out notice's Trust this folder came back every turn. The
+  // click now stamps the card's consent (generation 2); Rule 3 still needs the engine's exact key, no unwritten no inside it and the level rule.
+  expect(response.body.record).toMatchObject({ consent: 2 });
+  expect(JSON.parse(records()).folders[key('unpicked')]).toMatchObject({ decision: 'trust', source: 'card', consent: 2 });
   expect(response.body.records).toHaveLength(50);
   expect(wire()).toHaveLength(before);
 });
@@ -308,8 +338,8 @@ it('the assembly source revision changes when an unknown upstream cache becomes 
   const start = source.indexOf('function folderTrustForTurn('), end = source.indexOf('/** Full access with', start);
   const snapshot = { revision: 'saved-revision', seedComplete: true, lookup: () => ({ picked: true }) };
   const upstream = { readable: false, declined: false, revision: 'same-file-identity' };
-  const context = { createHash, folderTrust: { readable: true, snapshot: () => snapshot, decision: () => undefined }, fuigoHomeForTrust: () => null,
-    folderTrustKeyForTurn: () => '/fixture/workspace', upstreamTrustForTurn: () => upstream,
+  const context = { createHash, folderTrust: { readable: true, snapshot: () => snapshot, decision: () => undefined, forgottenKeys: () => [], forgottenAmong: () => false }, fuigoHomeForTrust: () => null,
+    folderTrustKeyForTurn: () => '/fixture/workspace', upstreamTrustForTurn: () => upstream, upstreamTrustNow: () => upstream,
     scanFolderTrustSources: () => ({ key: '/fixture/workspace', folder: '/fixture/workspace', sources: [] }),
     isUnrecordableTrustRoot: () => false, noCardPickFields: () => ({}) };
   const gate = runInNewContext(ts.transpileModule(source.slice(start, end) + '; folderTrustForTurn({adapter:{capabilities:{folderTrust:true}}},"/fixture/workspace",false)', { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context);
@@ -329,7 +359,8 @@ it('the assembly authority consumes K15-0 eligibility and revokes on selected ac
   let eligible = true, account = 'first-account';
   const context = { createHash, trustOriginNow: () => ({ kind: eligible ? 'owner-direct' : 'ineligible', noLimits: eligible, authorityGeneration: 'generation', level: 'unlimited' }),
     store: { bot: () => ({ modelSelection: { instanceId: 'fixture', model: 'fixture-model' } }), taskByThread: () => ({ cwd: '/fixture/workspace', cwdOwnerSet: true }) },
-    folderTrust: { snapshot: () => ({ revision: 'saved-revision' }) }, cfg: {}, instanceConfigs: () => ({ fixture: { account } }) };
+    folderTrust: { snapshot: () => ({ revision: 'saved-revision' }) }, cfg: {}, instanceConfigs: () => ({ fixture: { account } }),
+    folderTrustNoLimitsOwner, folderTrustOwner }; // the real K15-0 predicates index.ts:737 imports
   const read = () => runInNewContext(ts.transpileModule(source.slice(start, end) + '; folderConfigurationAuthorityNow("thread","generation","bot")', { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context);
   const first = read(); expect(first.owner).toBe(true);
   account = 'second-account'; expect(read().revision).not.toBe(first.revision);

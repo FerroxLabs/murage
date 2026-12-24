@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "q1026-p09copyrev",
+    "account": "claude opus 5.5, fresh read-only copy seat for q1026-p09copyrev: the 16 P09 step-up labels (projectDuplicate, projectExport) in eight languages and hi memoryReview.statePast; wrote and proposed none of them"
+  },
+  "author": "q1026-red10",
+  "date": "2026-12-19",
+  "base": "9fae78c1abca27bb63d0fbc9e25eb2fc3a652b97",
+  "scope": "MAIN :37131 Hindi H48 gender agreement wording",
+  "strings": {
+    "hi:memoryReview.statePast": {
+      "text": "बीती हुई",
+      "en": "Past",
+      "verdict": "pass",
+      "note": "Feminine बीती हुई agrees with याद/मेमोरी and with the neighbours बदली गई, भुलाई गई, सहेजी गई; same meaning as the masculine बीता हुआ it replaces, which failed for exactly this mismatch (2026-12-19-h48-past). Pairs with मौजूदा; record only once hi.json ships this exact text."
+    }
+  },
+  "files": {}
+}

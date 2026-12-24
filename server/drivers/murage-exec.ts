@@ -9,6 +9,7 @@
 // environment file are sensitive rows: an engine that could rewrite either
 // would rewrite what every command runs under.
 
+import { atProcessExit } from "../process-exit.ts";
 import { writeFileSync } from "../counted-fs.ts";
 import { closeSync, fstatSync, openSync, opendirSync, readSync, statSync, watch, type FSWatcher, chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
@@ -35,13 +36,13 @@ export const WRAPPER_SOURCE = readFileSync(join(dirname(fileURLToPath(import.met
 export const SHAPES_SOURCE = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "murage-exec.shapes"), "utf8");
 
 let installDir: string | null = null;
+const removeInstallDir = () => { if (installDir) try { rmSync(installDir, { recursive: true, force: true }); } catch { /* best effort */ } };
 /** A private (0700) folder made for this process; removed at exit. */
 function privateDir(): string {
   if (!installDir || !existsSync(installDir)) {
     installDir = mkdtempSync(join(tmpdir(), "murage-exec-"));
-    const dir = installDir;
-    chmodSync(dir, 0o700);
-    process.once("exit", () => { try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ } });
+    chmodSync(installDir, 0o700);
+    atProcessExit(removeInstallDir);
   }
   return installDir;
 }
@@ -158,6 +159,12 @@ export function snapshotPathMissing(snapshot: string, botPath: string, platform:
   if (value.length >= 2 && ((value.startsWith("'") && value.endsWith("'")) || (value.startsWith('"') && value.endsWith('"')))) value = value.slice(1, -1);
   const bot = new Set(botPath.split(platform === "win32" ? ";" : ":").filter(Boolean).map((entry) => pathEntryKey(entry, platform)));
   return value.split(":").filter(Boolean).filter((entry) => !bot.has(pathEntryKey(entry, platform))).length;
+}
+
+/** The one value-free log line for a snapshot PATH check, or null when there is nothing to say (no snapshot PATH, or nothing missing). */
+export function pathMissingLine(threadId: string, missing: number | null): string | null {
+  // 0 missing is the healthy answer (every snapshot entry is on the bot PATH): no line
+  return missing === null || missing === 0 ? null : `claude exec path-missing thread=${threadId} entries=${missing}`;
 }
 
 // Diagnostics are optional and have fixed work budgets on the dispatch path.

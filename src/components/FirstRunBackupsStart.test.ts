@@ -1,11 +1,12 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// The backups row loads on first use, and the backup step must not wait for
-// it: setup ends verified, so anything that could keep the step from starting
-// is the last thing to get wrong. This renders the closing card with a row
-// chunk that never arrives, takes the card away at once, and checks that the
-// step still asked the desktop for its backup status.
+// The backups row loads on first use. The backup step starts on mount from
+// always-loaded code, with the row's chunk never arriving and the card taken
+// away at once. It takes no backup (MAIN 2026-12-07 11:15Z ruling (1),
+// q1025-firstrunbackup: "on mount keep the setup call ... and delete ONLY the
+// immediate runNow"). This test used to expect status then runNow; that
+// runNow is the backup restart that closed the window.
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -31,11 +32,11 @@ vi.mock("@/lib/use-surface", () => ({ useDesktopSurface: () => false }));
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe("the first-run backup step does not wait for the row's chunk", () => {
-  it("starts on mount and keeps going after the card unmounts, before the chunk resolves", async () => {
+  it("reads the schedule on mount, before the chunk resolves, and takes no backup after the card unmounts", async () => {
     const calls: string[] = [];
     let answer: (status: unknown) => void = () => {};
-    // On but with nothing checked behind it: the step goes on to take a
-    // backup. The status answer is held until after the card has gone.
+    // On but with nothing checked behind it: the step used to go on to take
+    // a backup. The status answer is held until after the card has gone.
     const backupSchedule = {
       status: () => { calls.push("status"); return new Promise((resolve) => { answer = resolve; }); },
       runNow: async () => { calls.push("runNow"); throw new Error("held by the test"); },
@@ -53,8 +54,8 @@ describe("the first-run backup step does not wait for the row's chunk", () => {
     for (const cleanup of effects.cleanups.splice(0)) cleanup();
     answer({ supported: true, enabled: true, pending: false, revision: 1, firstRun: { eligible: true } });
     await new Promise((resolve) => setTimeout(resolve, 0));
-    // The step carried on without the card: it went on to take the backup.
-    expect(calls).toEqual(["status", "runNow"]);
+    // No backup was taken, with or without the card.
+    expect(calls).toEqual(["status"]);
     expect(markup).not.toContain("Setting up your backups");
   });
 });

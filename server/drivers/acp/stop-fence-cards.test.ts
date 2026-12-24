@@ -10,6 +10,10 @@ import { QUESTION_TIMEOUT_MS } from "../../../shared/questions.ts";
 import { openCodeDestinationAnswer } from "../../opencode-destination.ts";
 import { applyStop, cleanupEngine, createFixture, waitFor, type FakeEngine, type StopAction } from "./stop-fence-harness.ts";
 import { fixtureBotFolder } from "../../testing/bot-folder-fixture.ts";
+import { setWarmAcpReuseSource } from "../warm-acp-reuse-flag.ts";
+// P15 (MAIN-RULING :35008): an unwritten warmAcpReuse reads ON for Fuigo on Mac and Linux; these MURAGE_ACP_POOL=1 rows test the pool
+// without prompt scope, so they write the OFF they ran under before the flip.
+const legacyPool = () => { process.env.MURAGE_ACP_POOL = "1"; setWarmAcpReuseSource(() => ({ warmAcpReuse: false })); };
 
 const hooks = vi.hoisted(() => ({
   spawns: 0, spawnThrow: false, cleanups: 0, seedCalls: 0,
@@ -110,6 +114,7 @@ afterEach(async () => {
   for (const engine of engines.splice(0)) cleanupEngine(engine);
   rmSync(folder, { recursive: true, force: true });
   delete process.env.MURAGE_ACP_POOL; delete process.env.MURAGE_ACP_POOL_IDLE_MS; delete process.env.MURAGE_CLOUD_ROLE;
+  setWarmAcpReuseSource(() => undefined);
 });
 type Ev = { type: string; threadId?: string; stopReason?: string; requestId?: string; message?: string; turnId?: string };
 async function boot(engine: FakeEngine, extra: Parameters<typeof createFixture>[1] = {}) {
@@ -367,7 +372,7 @@ describe("stop-fence r3.2 Fuigo seed: finishTurnEnv and onFolderPolicyApplied", 
   const trusted = (fromRecord: boolean) => ({ key: folder, folder, sources: [] as string[], decision: "trust", fromRecord });
   /** Park t1 (a finished pooled turn whose park check is held), then start t2 and hold it at the pending-check wait (core.ts parkCheck). */
   async function heldAtParkCheck(engine: FakeEngine, extra: Record<string, unknown>, turn2: Record<string, unknown>) {
-    process.env.MURAGE_ACP_POOL = "1"; process.env.MURAGE_ACP_POOL_IDLE_MS = "600000";
+    legacyPool(); process.env.MURAGE_ACP_POOL_IDLE_MS = "600000";
     let releaseTree!: () => void;
     hooks.tree = new Promise<void>((resolve) => { releaseTree = resolve; });
     const { instance, events } = await boot(engine, { pooledSessions: true, ...extra });
@@ -398,7 +403,7 @@ describe("stop-fence r3.2 Fuigo seed: finishTurnEnv and onFolderPolicyApplied", 
     await afterStop(instance, engine, events, turnId);
   });
   it("T0d a real send over a prewarm held inside seedFuigoHome: the prewarm never calls spawnArgs, the real seed starts only after the prewarm seed resolves, one more spawn [mutants: cancelPrewarm does not kill; cancelPrewarm ends the gate at once]", async () => {
-    process.env.MURAGE_ACP_POOL = "1"; process.env.MURAGE_ACP_POOL_IDLE_MS = "150"; process.env.MURAGE_WARM_ACTIVITY_WINDOW_MS = "250";
+    legacyPool(); process.env.MURAGE_ACP_POOL_IDLE_MS = "150"; process.env.MURAGE_WARM_ACTIVITY_WINDOW_MS = "250";
     process.env.MURAGE_PREWARM_WAIT_MS = "100"; process.env.MURAGE_PREWARM_TAKEOVER_MS = "3000";
     hooks.cloudHome = true;
     const engine = engineOf();

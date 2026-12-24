@@ -3,6 +3,7 @@ import { z } from "zod";
 import { database, transaction } from "../database.ts";
 import { redactSecretsInText } from "../redact.ts";
 import { requireMemoryOwner } from "./authority.ts";
+import { notifyOwnerSave } from "./jobs.ts";
 import { ensureScope, type MemoryRoster } from "./policy.ts";
 import { PIP_OWNER_KINDS, isPipKind, isPipOwnerKind, pipCounterId, pipRenderId, pipTierOf } from "./pip-kinds.ts";
 import { claimEntity, parseAuthoredStatement } from "./pip-claims.ts";
@@ -12,6 +13,7 @@ import { revokeRecordDisclosures, revokeAllDisclosures } from "./revocation.ts";
 import { inheritEdge } from "./revoke-commit.ts";
 import { insertMemoryRecord, safeMemoryRecordText } from "./record-write.ts";
 import { assertOwnerPinsFit, ownerPinUse } from "./bundle.ts";
+import { cleanSetAside } from "./set-aside.ts";
 
 const key = z.string().regex(/^[a-zA-Z0-9_-]{1,120}$/);
 export const identityWriteSchema = z.object({
@@ -137,7 +139,9 @@ export function writeBotIdentity(ticket:object,input:IdentityWrite,roster:Memory
     // no lexical or embedding receipt, so the FTS corpus the other rows rank
     // against is the same with or without them. Owner browsing reads the
     // authoritative records. Every other identity kind keeps its receipt.
-    if(!pip)db.prepare("INSERT INTO memory_projection_receipts VALUES(?,?,0,'pending','pending',NULL)").run(id,version);
+    if(!pip){db.prepare("INSERT INTO memory_projection_receipts VALUES(?,?,0,'pending','pending',NULL)").run(id,version);
+      // q1024-memsearch-fable (MAIN-RULING memint-3 (3)): the owner's own identity write is indexed at save time, like every owner save.
+      notifyOwnerSave(id,version);}
     // An identity write changes one record of one bot, never who may read
     // what: no policy bump, and only receipts that carried this record (or a
     // record derived from it, such as a reveal resting on this canon) end.
@@ -188,18 +192,20 @@ export function deleteBotIdentity(ticket:object,input:z.infer<typeof identityDel
   return deletePipRecord(id,scopeId,input.expectedVersion);
 }
 /** The one delete for every PIP kind (I-11): a version-fenced record tombstone, applied now. */
-export function deletePipRecord(id:string,scopeId:string,expectedVersion:number) {
+export function deletePipRecord(id:string,scopeId:string,expectedVersion:number,options:{committed?:()=>void}={}) {
   return transaction(db=>{
     const current=db.prepare("SELECT version,kind FROM memory_records WHERE id=? AND scope_id=? AND state='active'").get(id,scopeId);
     if(!current||!isPipKind(current.kind))throw new Error("MEMORY_NOT_FOUND");
     if(Number(current.version)!==expectedVersion)throw new Error("MEMORY_VERSION_CONFLICT");
+    // SR07 H2: after the fence, before the tombstone: every version of this item in the place goes (set-aside.ts)
+    cleanSetAside([id],options);
     const epoch=Number(db.prepare("SELECT deletion_epoch FROM memory_meta WHERE id=1").get()!.deletion_epoch);
     db.prepare("INSERT INTO memory_tombstones VALUES(?,'record',?,NULL,NULL,?,'owner-continuity-delete',?)").run(randomUUID(),id,epoch,Date.now());
     applyRecordTombstone(db,id);
     const owner=db.prepare("SELECT owner_key FROM memory_scopes WHERE id=? AND kind='bot'").get(scopeId);
     if(owner)invalidatePipRender(db,String(owner.owner_key));
     return {id,deleted:true as const};
-  });
+  },options);
 }
 /** The generic "forget" control refuses a continuity row (PIP A8): deletion goes
  * through the dedicated, version-fenced Delete in Continuity, so a caller that

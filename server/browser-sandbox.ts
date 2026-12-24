@@ -44,7 +44,7 @@ export async function grantAppContainerRead(chromeDirectory: string, systemRoot:
     const file = join(folder, "acl.txt");
     const saved = await run(icacls, [chromeDirectory, "/save", file, "/T", "/C", "/Q"]);
     if (saved && appContainerCanRead(read(file))) return;
-    if (!await run(icacls, [chromeDirectory, "/grant", `*${APP_CONTAINER_SID}:(OI)(CI)(RX)`, "/T", "/C", "/Q"])) throw new Error("Browser sandbox file access could not be prepared");
+    if (!await run(icacls, [chromeDirectory, "/grant", `*${APP_CONTAINER_SID}:(OI)(CI)(RX)`, "/T", "/C", "/Q"])) throw new Error("Browser file access could not be prepared");
   } finally { try { rmSync(folder, { recursive: true, force: true }); } catch { /* a private temp folder holding ACL lines */ } }
 }
 const prepared = new Map<string, Promise<void>>();
@@ -70,7 +70,7 @@ export async function ensureBrowserSandboxAccess(spec: AgentBrowserSpec): Promis
     // Check existing permissions first: Program Files may already grant RX,
     // and a standard user should not need elevation to use a correct install.
     try { await grantAppContainerRead(chromeDirectory, spec.env.SystemRoot); }
-    catch { throw new Error("Windows browser sandbox file access needs repair. Reinstall Murage or repair its bundled browser permissions."); }
+    catch { throw new Error("Windows browser file access needs repair. Reinstall Murage or repair its bundled browser permissions."); }
   })();
   prepared.set(root, operation);
   try { await operation; } catch (error) { prepared.delete(root); throw error; }
@@ -108,13 +108,13 @@ export function classifyChromeSandboxProbe(result: { failed: boolean; stderr: st
   return result.failed ? "unknown" : "available";
 }
 
-const NEVER_WITHOUT = "Murage never runs the browser without its sandbox.";
+const NEVER_WITHOUT = "Murage never runs the browser without its built-in protections.";
 /** What the browser panel and the log say, with the step that fixes it. */
 export function linuxSandboxBlockedMessage(input: { chrome: string; namespaces: LinuxUserNamespaces; appImage?: boolean }): string {
-  if (input.namespaces.off) return `The bot browser can't start: this Linux system has user namespaces turned off, and Chrome needs them for its sandbox. Ask your administrator to turn them on (sysctl user.max_user_namespaces). ${NEVER_WITHOUT}`;
-  if (input.appImage) return `The bot browser can't start: Ubuntu lets Chrome use its sandbox only with an AppArmor rule. Choose Enable browser to add one; your computer asks for an administrator password. You can also install Murage from the .deb package instead. ${NEVER_WITHOUT}`;
+  if (input.namespaces.off) return `The bot browser can't start: this Linux system has user namespaces turned off, and Chrome needs them for its built-in protections. Ask your administrator to turn them on (sysctl user.max_user_namespaces). ${NEVER_WITHOUT}`;
+  if (input.appImage) return `The bot browser can't start: Ubuntu lets Chrome use its built-in protections only with an AppArmor rule. Choose Enable browser to add one; your computer asks for an administrator password. You can also install Murage from the .deb package instead. ${NEVER_WITHOUT}`;
   if (resolve(input.chrome) === linuxDebChromePath()) return `The bot browser can't start: Ubuntu hasn't loaded the AppArmor rule Murage installed for it. Restart your computer, or run: sudo apparmor_parser -r ${LINUX_APPARMOR_PROFILE_FILE}`;
-  return `The bot browser can't start: Ubuntu lets Chrome use its sandbox only with an AppArmor rule, and this copy of Murage (an AppImage or an unpacked package) can't add one. Install Murage from the .deb package to use the browser. ${NEVER_WITHOUT}`;
+  return `The bot browser can't start: Ubuntu lets Chrome use its built-in protections only with an AppArmor rule, and this copy of Murage (an AppImage or an unpacked package) can't add one. Install Murage from the .deb package to use the browser. ${NEVER_WITHOUT}`;
 }
 
 export type ChromeProbeRun = (chrome: string) => Promise<{ failed: boolean; stderr: string }>;

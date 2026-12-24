@@ -22,7 +22,7 @@ const rec = (i: number): IndexedMemory => ({ id: `memory:${i}`, version: 1, scop
 const grant = (seen: WalCharge[] = []) => (c: WalCharge) => { seen.push(c); return Promise.resolve(true); };
 const sha = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
 const sets = (d: string) => readdirSync(d).filter(f => /\.corrupt-\d+$/.test(f));
-/** A finished open removes every set-aside copy (index.ts init: removeIndexQuarantines), so a start's copies are read at its first open txn. */
+/** Read the set-aside copies at its first open txn. */
 type Seen = { sets: string[]; links: string[] };
 const observe = (d: string): Seen[] => {
   const seen: Seen[] = [];

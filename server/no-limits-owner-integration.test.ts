@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { afterEach, expect, it } from 'vitest';
-import { existsSync, linkSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { removeTempDirSync } from './testing/cleanup.ts';
 import { symlinkCorpus } from './testing/no-limits-symlink-corpus.ts';
 import * as actions from './decision/action.ts';
 import { autoVerdict } from './auto-approve.ts';
+// macOS keeps /etc as a link to /private/etc; the resolver reports the real folder.
+const etc = process.platform === 'win32' ? '/etc' : realpathSync.native('/etc');
 const roots:string[]=[];
 afterEach(()=>{for(const root of roots.splice(0))removeTempDirSync(root);});
 function fixture(setup: string | undefined, safe: boolean) {
@@ -57,7 +59,7 @@ it('C33 physical and logical twins use the same protected disk fixture',()=>{
   return {action:describeOwner({tool:'Bash',input:{command:text,cwd}}),verdict:autoVerdict(bot,'Bash',text,{...owner,commandCwd:cwd,commandText:text})};
  };
  expect(check('P').verdict.approve).toBeTruthy();
- expect(check('P').action.ownerAuthority?.decisions.some((d:any)=>d.protectedDecision?.physical==='/etc/hosts')).toBe(true);
+ expect(check('P').action.ownerAuthority?.decisions.some((d:any)=>d.protectedDecision?.physical===`${etc}/hosts`)).toBe(true);
  expect(check('L').verdict.approve).toBeTruthy();
  expect(check('L').action.ownerAuthority?.decisions).toEqual([]);
 });
@@ -80,7 +82,7 @@ it.each([
 ])('code API %s keeps language and refreshes exposed filesystem effects',(tool,code,twin)=>{
  const cwd=fixture('h',false);
  const action=describeOwner({tool,input:{code,cwd}});
- expect(action.ownerAuthority?.decisions.some((d:any)=>d.protectedDecision?.physical==='/etc/hosts')).toBe(true);
+ expect(action.ownerAuthority?.decisions.some((d:any)=>d.protectedDecision?.physical===`${etc}/hosts`)).toBe(true);
  expect(autoVerdict(bot,tool,'fixture code',{...owner,commandCwd:cwd,call:{toolCall:{name:tool,input:{code,cwd}}}}).approve).toBeTruthy();
  expect(describeOwner({tool,input:{code:twin,cwd}}).ownerAuthority?.decisions).toEqual([]);
 });

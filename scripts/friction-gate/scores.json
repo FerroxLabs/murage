@@ -1,0 +1,68 @@
+{
+  "macos/fresh": {
+    "1.0.24": {
+      "total": 0,
+      "byKind": {},
+      "tasks": 13,
+      "taskList": [
+        "01-first-claude:claudeAgent",
+        "02-read:claudeAgent",
+        "03-shell:claudeAgent",
+        "04-edit:claudeAgent",
+        "05-mcp:claudeAgent",
+        "06-browser-1:claudeAgent",
+        "06-browser-2:claudeAgent",
+        "07-concurrent-a:claudeAgent",
+        "07-concurrent-b:claudeAgent",
+        "08-restart:claudeAgent",
+        "09-recall:claudeAgent",
+        "09-remember:claudeAgent",
+        "10-routine:claudeAgent"
+      ]
+    }
+  },
+  "linux/fresh": {
+    "1.0.24": {
+      "total": 0,
+      "byKind": {},
+      "tasks": 13,
+      "taskList": [
+        "01-first-claude:claudeAgent",
+        "02-read:claudeAgent",
+        "03-shell:claudeAgent",
+        "04-edit:claudeAgent",
+        "05-mcp:claudeAgent",
+        "06-browser-1:claudeAgent",
+        "06-browser-2:claudeAgent",
+        "07-concurrent-a:claudeAgent",
+        "07-concurrent-b:claudeAgent",
+        "08-restart:claudeAgent",
+        "09-recall:claudeAgent",
+        "09-remember:claudeAgent",
+        "10-routine:claudeAgent"
+      ]
+    }
+  },
+  "windows/fresh": {
+    "1.0.24": {
+      "total": 0,
+      "byKind": {},
+      "tasks": 13,
+      "taskList": [
+        "01-first-claude:claudeAgent",
+        "02-read:claudeAgent",
+        "03-shell:claudeAgent",
+        "04-edit:claudeAgent",
+        "05-mcp:claudeAgent",
+        "06-browser-1:claudeAgent",
+        "06-browser-2:claudeAgent",
+        "07-concurrent-a:claudeAgent",
+        "07-concurrent-b:claudeAgent",
+        "08-restart:claudeAgent",
+        "09-recall:claudeAgent",
+        "09-remember:claudeAgent",
+        "10-routine:claudeAgent"
+      ]
+    }
+  }
+}

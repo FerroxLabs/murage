@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "q1026-t1fixB-copyrev",
+    "account": "claude opus 5.5 subagent, fresh read-only copy seat for q1026-t1fixB: gatewayBusy.retrying and memoryReview.forgetNote in all eight packs (left without a review by q1026-ownresend and q1026-forgetnote), the emptied pending list and this reviewers list; wrote and proposed none of them"
+  },
+  "author": "q1026-ownresend",
+  "date": "2026-12-17",
+  "base": "d440ed38b931114f6efb16f687e0ce514f4e2431",
+  "scope": "gatewayBusy.retrying in all eight packs (one automatic Flux busy resend, 12fab26744)",
+  "strings": {
+    "en:gatewayBusy.retrying": {
+      "text": "Flux is busy, trying again…",
+      "en": "Flux is busy, trying again…",
+      "verdict": "pass",
+      "note": "Plain, short and accurate as a status line that shows while a retry runs. The comma splice is fine for a status line."
+    },
+    "de:gatewayBusy.retrying": {
+      "text": "Flux ist ausgelastet, neuer Versuch…",
+      "en": "Flux is busy, trying again…",
+      "verdict": "pass",
+      "note": "Uses \"ausgelastet\", the same word as gatewayBusy.busy.title."
+    },
+    "es:gatewayBusy.retrying": {
+      "text": "Flux está ocupado, reintentando…",
+      "en": "Flux is busy, trying again…",
+      "verdict": "pass",
+      "note": "Uses \"ocupado\", the same word as busy.title."
+    },
+    "fr:gatewayBusy.retrying": {
+      "text": "Flux est occupé, nouvel essai…",
+      "en": "Flux is busy, trying again…",
+      "verdict": "pass",
+      "note": "Style only: \"nouvelle tentative…\" would be a little more idiomatic than \"nouvel essai…\"."
+    },
+    "hi:gatewayBusy.retrying": {
+      "text": "Flux व्यस्त है, फिर से कोशिश हो रही है…",
+      "en": "Flux is busy, trying again…",
+      "verdict": "pass",
+      "note": "Uses \"व्यस्त\", the same word as busy.title."
+    },
+    "ja:gatewayBusy.retrying": {
+      "text": "Flux が混み合っています。もう一度試しています…",
+      "en": "Flux is busy, trying again…",
+      "verdict": "pass",
+      "note": "Uses \"混み合っています\", the same as busy.title. Style only: \"再試行しています…\" is an option."
+    },
+    "pt-br:gatewayBusy.retrying": {
+      "text": "O Flux está ocupado, tentando de novo…",
+      "en": "Flux is busy, trying again…",
+      "verdict": "pass",
+      "note": "\"O Flux\" with the article matches unresolved.title."
+    },
+    "zh:gatewayBusy.retrying": {
+      "text": "Flux 正忙，正在重试…",
+      "en": "Flux is busy, trying again…",
+      "verdict": "pass",
+      "note": "Uses \"正忙\" and \"重试\", matching tryAgain \"重试\"."
+    }
+  },
+  "files": {}
+}

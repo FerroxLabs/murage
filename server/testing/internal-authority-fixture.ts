@@ -39,7 +39,7 @@ import { ImageOperations } from "../image-operations.ts";
 import { PublishOperations } from "../publish/publish-ops.ts";
 import { HostComputerBroker } from "../host-computer-broker.ts";
 import { UnifiedBrowserController } from "../browser-control.ts";
-import { judgeDaemonIdentity } from "../browser-daemon-identity.ts";
+import { closeTargetGone, judgeDaemonIdentity } from "../browser-daemon-identity.ts";
 import { PhoneAuthorities } from "../phones/authority.ts";
 import { PhoneRegistry } from "../phones/registry.ts";
 import { PhoneJobs } from "../phones/jobs.ts";
@@ -58,6 +58,9 @@ for (const Constructor of [CASE_PORTS, Store, InternalCapabilities, BotOutsideWr
 const realServiceClasses = {chiefProposals: ChiefProposalTurns, routines: RoutineManager, webhooks: WebhookManager, toolResults: ToolResults, imageService: ImageGenerationService, imageOperations: ImageOperations, publishOperations: PublishOperations,emailRuntime:EmailRuntime,phoneAuthorities:PhoneAuthorities,phoneRegistryOnce:PhoneRegistry,phoneJobs:PhoneJobs,hostComputer:HostComputerBroker,unifiedBrowser:UnifiedBrowserController};
 for (const Constructor of [...Object.values(realServiceClasses),EmailTools]) registerPortConstructor(Constructor);
 let admittedServices = new WeakSet<object>();
+// a controller over a state file that does not exist reads nothing and starts nothing: only its constructor defaults are read from it
+let defaultBrowser: UnifiedBrowserController | undefined;
+const defaultBrowserController = () => defaultBrowser ??= new UnifiedBrowserController({ stateFile: join(tmpdir(), `fixture-absent-${crypto.randomUUID()}`, "state.json") });
 function realService(name: string, value: unknown, Constructor: Function,plan?:ObserverPlan): boolean {
   if (!(value instanceof Constructor)) return false;
   if (Object.getPrototypeOf(value) !== Constructor.prototype) throw new Error(`FIXTURE_OVERRIDE_REFUSED ${name}: real service prototype required`);
@@ -89,7 +92,18 @@ function realService(name: string, value: unknown, Constructor: Function,plan?:O
     if ((Constructor===RoutineManager||Constructor===WebhookManager||Constructor===ToolResults||Constructor===PhoneRegistry)
       && (key==="now"||key==="monotonicNow")) continue;
     if(Constructor===HostComputerBroker&&key==="start"||Constructor===UnifiedBrowserController&&["factory","closeFactory","chromeWaiting"].includes(String(key)))continue;
+    // The controller sets stopDaemon (f3ddbb4f97: kills only a pid whose executable matches its daemon command), permit (F32 ladder: the owner's
+    // Chrome grant) and onConnected to its own defaults when no option is given. Each is a fresh closure, so it is admitted only when its source
+    // (Function.prototype.toString, which an own toString cannot spoof) is the constructor's own default; a supplied permission callback is refused
+    if(Constructor===UnifiedBrowserController&&["stopDaemon","permit","onConnected"].includes(String(key))
+      &&Function.prototype.toString.call(descriptor.value)===Function.prototype.toString.call(Reflect.get(defaultBrowserController(),key)))continue;
+    // PhoneJobs sets createApprovalSource itself in its constructor (phones/jobs.ts, e333ac048f: the approval queue is made lazily, inside boot
+    // containment); no option supplies it, and the field is writable, so it is admitted only when its source is the constructor's own (read by Function.prototype.toString, which an own toString cannot spoof)
+    // (a fresh PhoneJobs over the same deps), never a substituted factory
+    if(Constructor===PhoneJobs&&key==="createApprovalSource"&&Function.prototype.toString.call(descriptor.value)===Function.prototype.toString.call(Reflect.get(new PhoneJobs(Reflect.get(value,"deps")),"createApprovalSource")))continue;
     if(Constructor===UnifiedBrowserController&&key==="judgeDaemon"&&descriptor.value===judgeDaemonIdentity)continue;
+    // the close probe is admitted only as production's own default (browser-control.ts sessionGone ?? closeTargetGone, f3ddbb4f97), as judgeDaemon is
+    if(Constructor===UnifiedBrowserController&&key==="sessionGone"&&descriptor.value===closeTargetGone)continue;
     // These fields are the production constructors' explicitly injected provider HTTP transports.
     if ((Constructor===ImageGenerationService||Constructor===PublishOperations) && key==="fetcher" || Constructor===ImageOperations&&key==="waiting") continue;
     const real = Object.getOwnPropertyDescriptor(Constructor.prototype,key)?.value;
@@ -353,19 +367,9 @@ export async function attachInternalFixtureRequest(binding:BoundInternalDispatch
   });
   const unit=await bindInternalDispatch({expression:`async () => {const dispatchClaimId=${JSON.stringify(identity.generation)},opts={sharedWorkRun:{request:${JSON.stringify(request)}}};${writer}}`,scope:{},source,parent:binding});await unit.dispatch();
 }
-export async function prepareInternalFixtureComputer(binding:BoundInternalDispatch,identity:{botId:string;threadId:string;generation:string},mode:"host"|"browser"|"legacy",connection:import("../host-computer-broker.ts").HostComputerSpec,io:Record<string,unknown>={}):Promise<void> {
+export async function prepareInternalFixtureComputer(binding:BoundInternalDispatch,identity:{botId:string;threadId:string;generation:string},mode:"host"|"browser",connection:import("../host-computer-broker.ts").HostComputerSpec,io:Record<string,unknown>={}):Promise<void> {
   if(!privateStates.has(binding)||!fixtureOwner(binding,identity))throw new Error("FIXTURE_DEVICE_OWNER_MISMATCH");
 
-  if(mode==="legacy") {
-    // Compatibility-snapshot DATA: the current producer mounts the unified
-    // controller. Exercise the retained legacy reader with its real native Map,
-    // the admitted capability identity, and a virtual process spec. No case may
-    // supply a registry, an ownership check, or a liveness implementation.
-    checkCasePort(CASE_PORTS.find(port=>port.declaration.exportName==="cfg")!,connection,undefined,()=>new Error("FIXTURE_DEVICE_SPEC_REFUSED"));
-    const entries=privateStates.get(binding)!.get("headlessBrowsersByThread") as Map<string,unknown>;
-    entries.set(identity.threadId,Object.freeze({botId:identity.botId,ownerId:identity.generation,spec:structuredClone(connection)}));
-    return;
-  }
   const expression=mode==="host"?`async () => hostComputerIntegration(${JSON.stringify(identity.botId)},${JSON.stringify(identity.threadId)},${JSON.stringify(identity.generation)},${JSON.stringify(connection)})`
     :`async () => browserIntegration(${JSON.stringify(identity.botId)},undefined,${JSON.stringify(identity.threadId)},()=>internalCapabilities.isActive(internalCapabilities.resolve("Bearer "+internalToken(${JSON.stringify(identity.botId)},${JSON.stringify(identity.threadId)},${JSON.stringify(identity.generation)},"computer"))),${JSON.stringify(identity.generation)})`;
   const unit=await bindInternalDispatch({expression,scope:io,source:cachedIndexSource!,parent:binding});
@@ -376,7 +380,7 @@ export interface FixtureEngineProfile {instanceId:string;driverKind:string;adapt
 export async function prepareInternalFixtureEngine(binding:BoundInternalDispatch,identity:{botId:string;threadId:string;generation:string},profile:FixtureEngineProfile,model:string):Promise<void> {
   if(!privateStates.has(binding)||!fixtureOwner(binding,identity))throw new Error("FIXTURE_ENGINE_OWNER_MISMATCH");
   const source=cachedIndexSource!;let writer="";
-  const walk=(node:ts.Node):void=>{if(ts.isExpressionStatement(node)&&node.getText(source)==="turnEngineByThread.set(threadId, engineStamp(instance, model, providerRoute?.connectionId));")writer=node.getText(source);ts.forEachChild(node,walk);};walk(source);
+  const walk=(node:ts.Node):void=>{if(ts.isExpressionStatement(node)&&node.getText(source)==="turnEngineByThread.set(threadId, engineStamp(instance, model, providerRoute?.connectionId, routeAsked(instance, providerRoute)));")writer=node.getText(source);ts.forEachChild(node,walk);};walk(source);
   if(!writer)throw new Error("FIXTURE_ENGINE_WRITER_MISSING");
   const unit=await bindInternalDispatch({expression:`async () => {const threadId=${JSON.stringify(identity.threadId)},instance=${JSON.stringify(profile)},model=${JSON.stringify(model)},providerRoute=undefined;${writer}}`,scope:{},source,parent:binding});
   await unit.dispatch();

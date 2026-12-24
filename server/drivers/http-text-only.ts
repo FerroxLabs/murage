@@ -62,6 +62,15 @@ export function textOnlyBody(o: HttpTextOnlyOptions, turn: TextOnlyTurnInput, mo
   return body;
 }
 
+/** Use only the provider's own report when settling the learning ledger. */
+const usageNumber = (v: unknown) => typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined;
+function readUsage(raw: string | undefined): NonNullable<TextOnlyTurnResult["usage"]> {
+  try {
+    const body = raw && registerBusyloopPayloadSite("read", JSON.parse(raw));
+    return { inputTokens: usageNumber(body?.usage?.prompt_tokens), outputTokens: usageNumber(body?.usage?.completion_tokens) };
+  } catch { return {}; }
+}
+
 export async function httpTextOnlyTurn(turn: TextOnlyTurnInput, o: HttpTextOnlyOptions): Promise<TextOnlyTurnResult> {
   assertSupportedSchema(turn.outputSchema);
   // No gate, no send (r6 section 0/4, no exemption): a turn without its call's gate is refused before any request and nothing leaves.
@@ -105,11 +114,17 @@ export async function httpTextOnlyTurn(turn: TextOnlyTurnInput, o: HttpTextOnlyO
     throw cancelled();
   }
   if (fluxResponse.decision && fluxResponse.decision.action !== "PASS") {
-    reportUsage({});
+    const plan = fluxResponse.decision.reason === "planLocked";
+    const usage = plan ? readUsage(fluxResponse.rawBody) : undefined;
+    const billed = Boolean(usage?.inputTokens || usage?.outputTokens);
+    if (plan && !billed) reportMemoryUsage({ prompt_tokens: 0, completion_tokens: 0 });
+    else reportUsage({ prompt_tokens: usage?.inputTokens, completion_tokens: usage?.outputTokens });
     await response.body?.cancel().catch(() => {});
     return settled(isTerminal(fluxResponse.decision)
-      ? {state:"unsupported", reason:"auth", detail:fluxResponse.decision.reason}
-      : {state:"refused", reason:"transient", detail:fluxResponse.decision.reason, counted:false}, {fluxDecision:fluxResponse.decision});
+      ? {state:"unsupported", reason:plan ? "plan" : "auth", detail:fluxResponse.decision.reason}
+      : {state:"refused", reason:"transient", detail:fluxResponse.decision.reason, counted:false}, {
+      fluxDecision: fluxResponse.decision, ...(billed ? { usage } : plan ? { unbilledPlanRefusal: true } : {}),
+    });
   }
   // Classification consumes a bounded structural projection. Keep the original
   // wire size for the output cap even when diagnostic strings were shortened.
@@ -128,16 +143,9 @@ export async function httpTextOnlyTurn(turn: TextOnlyTurnInput, o: HttpTextOnlyO
   }
   const reader = response.body.getReader(), parts: Uint8Array[] = [];
   let bytes = 0;
-  const num = (v: unknown) => typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined;
-  /** Only what the provider itself reported; an estimate never stands in for it on the ledger. */
-  const readUsage = () => {
-    try {
-      const body = registerBusyloopPayloadSite("read", JSON.parse(Buffer.concat(parts).toString("utf8")));
-      return { inputTokens: num(body.usage?.prompt_tokens), outputTokens: num(body.usage?.completion_tokens) };
-    } catch { return { inputTokens: undefined, outputTokens: undefined }; }
-  };
+  const receivedBodyUsage = () => readUsage(Buffer.concat(parts).toString("utf8"));
   const receivedUsage = () => {
-    const { inputTokens, outputTokens } = readUsage();
+    const { inputTokens, outputTokens } = receivedBodyUsage();
     let outputBytes = bytes;
     try {
       const body = registerBusyloopPayloadSite("read", JSON.parse(Buffer.concat(parts).toString("utf8")));
@@ -158,7 +166,7 @@ export async function httpTextOnlyTurn(turn: TextOnlyTurnInput, o: HttpTextOnlyO
     return settled({ state: "refused", reason: "transient", detail: "body-failed", counted: false });
   } finally {
     reader.releaseLock?.();
-    const usage = readUsage();
+    const usage = receivedBodyUsage();
     reportUsage({ prompt_tokens: usage.inputTokens, completion_tokens: usage.outputTokens, replyBytes: bytes });
   }
 
@@ -175,6 +183,6 @@ export async function httpTextOnlyTurn(turn: TextOnlyTurnInput, o: HttpTextOnlyO
   const verdict = httpVerdict({ finishReason, content: toFlux ? unwrapJsonFence(content, turn.maxOutputBytes) : content, outputSchema: turn.outputSchema, maxOutputBytes: turn.maxOutputBytes, exited: true });
   return {
     text: verdict.state === "validated" ? JSON.stringify(verdict.structured) : "", isolation, verdict, usage,
-    ...(isReportedOverLimit(num(json.usage?.completion_tokens), turn.maxOutputTokens) ? { reportedOverLimit: true } : {}),
+    ...(isReportedOverLimit(usageNumber(json.usage?.completion_tokens), turn.maxOutputTokens) ? { reportedOverLimit: true } : {}),
   };
 }

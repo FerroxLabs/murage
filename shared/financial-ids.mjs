@@ -53,13 +53,19 @@ const FAST_PATH = /\d(?:\D{0,38}\d){3}/;
  * neighbours. Other groupings fall through to the full masking check. */
 const DIGIT_SHAPE = /\d(?:[ -]?\d){3}/;
 
+const UUID = /(?<![A-Za-z0-9_])[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![A-Za-z0-9_])/gi;
+const UUID_BARRIER = "\0".repeat(36);
+
+// A UUID ends a candidate without moving any of the offsets in the original text.
+const withoutUuids = (text) => text.replace(UUID, UUID_BARRIER);
+
 /** True when the text may hold an identifier: a four digit run, or a number
  * any rule masks. It is not the decider: "the 2026 budget" is true and is
  * returned unchanged by the mask. Used where a false yes costs little (the
  * Flux Memory capture hold) and a false no would let a number through. */
 export function hasFinancialIdentifier(text        )          {
   if (typeof text !== "string") return false;
-  return DIGIT_SHAPE.test(text) || maskFinancialIdentifiers(text) !== text;
+  return DIGIT_SHAPE.test(withoutUuids(text)) || maskFinancialIdentifiers(text) !== text;
 }
 
 /** True only when a rule masks something in the text: the test the Flux
@@ -107,19 +113,22 @@ function runStage(rules                                      , text        , out
 
 export function maskFinancialIdentifiers(text        )         {
   if (typeof text !== "string" || !FAST_PATH.test(text)) return text;
+  const scan = withoutUuids(text);
+  if (scan !== text && !FAST_PATH.test(scan)) return text;
   // Two fixed stages, each once; nothing is repeated until it settles.
   const offsets           = [];
   // Stage 1. Cards are read from the text and again with the IBANs starred:
   // an IBAN that ends in letters may stand glued to digits ("...UR4111..."),
   // and once it is masked those digits stand alone.
-  findIbans(text, offsets);
-  const ibanView = starAt(text, offsets);
-  findCards(text, offsets);
-  if (ibanView !== text) findCards(ibanView, offsets);
-  const view = starAt(text, offsets);
-  runStage(STAGE2, text, offsets);
-  if (view !== text) runStage(STAGE2, view, offsets);
-  return starAt(text, offsets);
+  findIbans(scan, offsets);
+  const ibanView = starAt(scan, offsets);
+  findCards(scan, offsets);
+  if (ibanView !== scan) findCards(ibanView, offsets);
+  const view = starAt(scan, offsets);
+  const stage1Offsets = offsets.length;
+  runStage(STAGE2, scan, offsets);
+  if (view !== scan) runStage(STAGE2, view, offsets);
+  return scan === text && offsets.length === stage1Offsets ? view : starAt(text, offsets);
 }
 
 /** Each rule's offsets on its own, read from `text` (no fast path, no stage
@@ -127,9 +136,10 @@ export function maskFinancialIdentifiers(text        )         {
  * empty: nothing a second pass would mask survives the first. */
 export function financialRuleOffsets(text        )                           {
   const result                           = {};
+  const scan = withoutUuids(text);
   for (const [name, rule] of [...STAGE1, ...STAGE2]) {
     const offsets           = [];
-    rule(text, offsets);
+    rule(scan, offsets);
     result[name] = offsets;
   }
   return result;
@@ -636,7 +646,27 @@ function parseIdentifier(text        , start        )                {
  * of more than 20 digits, masked whole: an account number has no upper length
  * ("account 12*" and 21 digits). It is read only from its own start, which
  * findContextIds visits once, so the scan stays linear. */
+/** q1025-redactfp: a calendar date (2026-09-14, 14/09/2026, 9.14.2026) is no account number. Read in the account window ("Your
+ * account was opened 2026-09-14", "ACCOUNT MAP, VERIFIED 2026-09-14") it was masked digit by digit; a position inside a valid date
+ * (year 1900-2199, month 1-12, day 1-31) opens no account id there. The id and tax windows keep reading dates (vector T11b). A date glued to more digits by a
+ * separator ("1990-05-14-1234", an id that holds a birth date) is no date here: the id reader reads it as before. */
+const CALENDAR_DATE = /(?<![0-9])(?<![0-9][-\/.])(?:(\d{4})([-\/.])(\d{1,2})\2(\d{1,2})|(\d{1,2})([-\/.])(\d{1,2})\6(\d{4}))(?![0-9])(?![-\/.]\d)/g;
+function insideDate(text        , at        )          {
+  // A date holding `at` lies inside at-9..at+10 and its guards read 2 more units each side: a fixed window keeps this per-candidate
+  // check constant (a search over the rest of the text made account-word inputs quadratic: redact.test.ts linear budget).
+  const from = Math.max(0, at - 13), win = text.slice(from, at + 13), pos = at - from;
+  CALENDAR_DATE.lastIndex = 0;
+  for (let m; (m = CALENDAR_DATE.exec(win)) !== null && m.index <= pos;) {
+    if (pos >= m.index + m[0].length) continue;
+    const year = Number(m[1] ?? m[8]), a = Number(m[3] ?? m[5]), b = Number(m[4] ?? m[7]);
+    const valid = m[1] !== undefined ? a >= 1 && a <= 12 && b >= 1 && b <= 31 : a >= 1 && b >= 1 && ((a <= 31 && b <= 12) || (a <= 12 && b <= 31));
+    return valid && year >= 1900 && year <= 2199;
+  }
+  return false;
+}
+
 function parseAccountWindow(text        , start        )                {
+  if (insideDate(text, start)) return null;
   const id = parseIdentifier(text, start);
   if (id) return id;
   let p = start;
@@ -729,4 +759,35 @@ function findEndings(text        , out          )       {
     const start = m.index + m[0].length - 4;
     for (let i = 0; i < 4; i++) out.push(start + i);
   }
+}
+
+// ---------------------------------------------------------------- STREAM HOLD
+
+/** A text streamed in pieces is shown up to a cut after a separator. A card
+ * or an IBAN typed in groups is one id only once its last group is in, so the
+ * stream waits from its first group: a run of digit groups (DIGIT_RUN) that
+ * ends in GROUP_SEP, or an IBAN candidate in either case (IBAN_CANDIDATE, the
+ * letters of its token before it too) that ends in GROUP_SEP short of its
+ * country's length. Returns where that starts, -1 when nothing is open. Reads
+ * the last 128 characters (an IBAN with doubled separators fits). */
+const OPEN_DIGIT_RUN = /(?<![A-Za-z0-9_])\d(?:[ \t.\/-]{0,2}\d)*[ \t.\/-]{1,2}$/;
+const IBAN_START = /(?<![0-9_])[A-Za-z]{2}\d{2}/g;
+const OPEN_GROUPS = /^(?:[ \t.\/-]{0,2}[A-Za-z0-9])*[ \t.\/-]{1,2}$/;
+
+export function openFinancialGroupStart(text        )         {
+  const from = Math.max(0, text.length - 128);
+  const overlap = Math.max(0, from - UUID_BARRIER.length);
+  const tail = withoutUuids(text.slice(overlap)).slice(from - overlap);
+  const run = OPEN_DIGIT_RUN.exec(tail);
+  for (const m of tail.matchAll(IBAN_START)) {
+    if (run && m.index >= run.index) break;
+    const rest = tail.slice(m.index);
+    const length = IBAN_LENGTHS[rest.slice(0, 2).toUpperCase()];
+    if (length === undefined || !OPEN_GROUPS.test(rest)) continue;
+    if (rest.replace(/[^A-Za-z0-9]/g, "").length >= length) continue;
+    let start = m.index;
+    while (isLetter(tail[start - 1])) start--;
+    return from + start;
+  }
+  return run ? from + run.index : -1;
 }

@@ -104,9 +104,18 @@ function writtenReply(text = "The alarm code is 4812.") {
   closeTurnLineage(t1);
   expect(verdictOf("chat", "reply-1").state).toBe("shown");
 }
-/** The source leaves its branch (an edit and resend in "older" abandons a1): reply-1 is withheld once the revoke marker drains. */
-function revokeSource() {
+/** The source leaves its branch (an edit and resend in "older" abandons a1): a1 is withheld (P1); reply-1, a reply in ANOTHER chat that
+ * carried a1, stays shown (SIMPLE S1: DESIGN-REVOKE-SIMPLE-1026 NOT PROMISED :30-32, MAIN-RULING :18060 (3)), asserted in the S1-STEER row
+ * below, not here, so each steer row reaches its own assert on the walk lineage. Then the quote's own line leaves its branch (a resend in
+ * "chat"): reply-1 itself is withheld (P1), which is what the steer fence below must refuse. */
+function abandonSource() {
   appendMessage("older", { ...wmsg("m1b"), role: "user" });
+  expect(drainRevokeMarker(database()).pending).toBe(false);
+  expect(verdictOf("older", "a1").state).toBe("withheld");
+}
+function revokeSource() {
+  abandonSource();
+  appendMessage("chat", { ...wmsg("c1b"), role: "user" });
   expect(drainRevokeMarker(database()).pending).toBe(false);
   expect(verdictOf("chat", "reply-1").state).toBe("withheld");
 }
@@ -136,7 +145,7 @@ afterEach(async () => {
 
 /** A Fuigo turn on thread "desk", running and held; its interjection echo
  * (the acknowledgement) arrives `echoMs` after the write. */
-async function runningFuigo(echoMs: number) {
+async function runningFuigo(echoMs: number, extraEnv: Record<string, string> = {}, starting = false) {
   const home = join(root, "home");
   mkdirSync(join(home, ".fuigo"), { recursive: true });
   writeFileSync(join(home, ".fuigo", "auth.json"), "{}");
@@ -150,14 +159,19 @@ async function runningFuigo(echoMs: number) {
       FAKE_ACP_RPC_DUMP: dump,
       FAKE_ACP_INTERJECT: "silent",
       FAKE_ACP_LATE_ECHO_MS: String(echoMs),
+      ...extraEnv,
     },
     config: { cli: FAKE_ACP, fullAuto: false },
   });
   await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "desk", text: "Count the invoices" });
   // the fake engine rewrites its dump while this polls: a half-written file is "not yet", never a failure
   const prompted = () => { try { return existsSync(dump) && (JSON.parse(readFileSync(dump, "utf8")) as string[]).includes("session/prompt"); } catch { return false; } };
-  for (let i = 0; i < 500 && !prompted(); i++) await new Promise((r) => setTimeout(r, 20));
-  expect(prompted()).toBe(true);
+  // `starting`: the line is sent while the engine is still starting (turn.started is out, the prompt is not written yet)
+  if (starting) expect(prompted()).toBe(false);
+  else {
+    for (let i = 0; i < 500 && !prompted(); i++) await new Promise((r) => setTimeout(r, 20));
+    expect(prompted()).toBe(true);
+  }
   // the running turn's lineage and its engine session (v6 marks every session it saw)
   const lineage: RunningTurnLineage = { roots: { roots: new Set(), over: false }, instanceId: "fuigo-steer", startGeneration: 0, session: "s-desk", generation: "g-desk", turn: { threadId: "desk", turnId: "t-desk", turnLsn: 0, parents: [] } as unknown as RunningTurnLineage["turn"] };
   recordSessionRoots("desk", "fuigo-steer", "s-desk", lineage.roots);
@@ -166,6 +180,14 @@ async function runningFuigo(echoMs: number) {
 }
 
 posixOnly("a steer's quoted reply is recorded at the write, not after the acknowledgement", () => {
+  it("S1-STEER the abandoned source line is withheld; reply-1, a reply in another chat that carried it, stays shown (S1); its own line's resend withholds it (P1)", () => {
+    writtenReply();
+    abandonSource();
+    expect(verdictOf("chat", "reply-1").state, "S1: a reply in another chat that carried the abandoned line").toBe("shown");
+    appendMessage("chat", { ...wmsg("c1b"), role: "user" });
+    expect(drainRevokeMarker(database()).pending).toBe(false);
+    expect(verdictOf("chat", "reply-1").state, "P1: the quote's own line left its branch").toBe("withheld");
+  });
   it("rejects a stored-file steer without a hook even without a release binding", async () => {
     const quote = join(root, "quote.txt");
     writeFileSync(quote, "The sample total is seven.");
@@ -174,6 +196,14 @@ posixOnly("a steer's quoted reply is recorded at the write, not after the acknow
     expect(await adapter.steer!("desk", readFileSync(quote, "utf8"))).toBe("rejected");
     expect(methods().filter(method => method === "session/prompt")).toHaveLength(1);
     expect(methods()).not.toContain("_fuigo/interject");
+  }, 30_000);
+
+  it("turnpolish-5: a line sent through the send route's steer (steerWithQuoteLineage) while Fuigo is still starting is steered, not queued behind the turn", async () => {
+    // the engine takes 4.6 s to answer initialize: past the desk's 4 s wait for Claude, inside the 8 s Fuigo gets
+    const { adapter, lineage, methods } = await runningFuigo(300, { FAKE_ACP_INIT_DELAY_MS: "4600" }, true);
+    const turn = openTurn("desk", "t-desk");
+    expect(await steerWithQuoteLineage(adapter, "desk", "and end with a haiku", true, { holds: () => true, steerId: "slow-start", lineage, turn })).toBe("steer");
+    expect(methods()).toContain("_fuigo/interject");
   }, 30_000);
 
   it("a hook throwing MEMORY_CONTEXT_REVOKED refuses before any interjection write", async () => {
@@ -215,7 +245,7 @@ posixOnly("a steer's quoted reply is recorded at the write, not after the acknow
     expect(turn.parents).toEqual([]);
   }, 30_000);
 
-  it("a quote whose source is revoked while Fuigo's acknowledgement is pending stays on the turn and session; the next check resets it", async () => {
+  it("a quote whose source is revoked while Fuigo's acknowledgement is pending stays on the turn and session; another chat's reply and session stay shown (S1)", async () => {
     writtenReply();
     const { adapter, lineage, methods } = await runningFuigo(1200);
     const turn = openTurn("desk", "t-desk");
@@ -229,21 +259,22 @@ posixOnly("a steer's quoted reply is recorded at the write, not after the acknow
     expect(turn.parents).toContainEqual({ kind: "line", threadId: "chat", messageId: "reply-1" });
     // reply-1's source leaves its branch while Fuigo has not answered yet.
     revokeSource();
-    // A reply the turn persists now, before the acknowledgement, carries the quote through the turn's parents, so it is withheld like the quote itself.
+    // A reply the turn persists now, before the acknowledgement, carries the quote through the turn's parents: a reply in ANOTHER chat
+    // ("desk") that carried the withheld quote stays shown (S1), and nothing reads checking (P2).
     appendMessage("desk", wmsg("reply-2"));
-    expect(verdictOf("desk", "reply-2").state).not.toBe("shown"); // held (checking: pending) at once, ...
+    expect(verdictOf("desk", "reply-2").state).toBe("shown");
     drainRevokeMarker(database());
-    expect(verdictOf("desk", "reply-2").state).toBe("withheld"); // ... withheld once the revoke marker drains
+    expect(verdictOf("desk", "reply-2").state).toBe("shown");
     expect(await steering).toBe("steer");
     expect(methods().filter(method => method === "_fuigo/interject")).toHaveLength(1);
     expect(methods().filter(method => method === "session/prompt")).toHaveLength(1);
     // The engine has the quote: it stays on the turn (checked above) and reaches the session when the turn's session lineage is written.
     writeSessionLineage(database(), FUIGO_SESSION, turn);
-    // The revocation validator (the next write's check) resets the session.
-    expect(sessionLookup(database(), FUIGO_SESSION, CONTENT).state).not.toBe("shown");
+    // "desk"'s session carried the quote of another chat: S1, it is not reset (a session of the quote's own chat that held it would be, P1).
+    expect(sessionLookup(database(), FUIGO_SESSION, CONTENT).state).toBe("shown");
   }, 30_000);
 
-  it("an uncertain steer (no acknowledgement within the budget) counts as disclosed", async () => {
+  it("an uncertain steer (no acknowledgement within the budget) counts as disclosed: the quote stays on the turn; another chat's session is not reset (S1)", async () => {
     process.env.MURAGE_FUIGO_INTERJECT_ACK_MS = "400";
     writtenReply();
     const { adapter, lineage } = await runningFuigo(5000);
@@ -255,10 +286,9 @@ posixOnly("a steer's quoted reply is recorded at the write, not after the acknow
     // the engine may have the text: the quote stays on the turn and its session resets
     expect(turn.parents).toContainEqual({ kind: "line", threadId: "chat", messageId: "reply-1" });
     writeSessionLineage(database(), FUIGO_SESSION, turn);
-    // The session carries the revoked quote from this write on. Its hold sits at the write's own slot, above every prompt already built
-    // (revoke-commit.ts inheritMarks, 1.0.3 F2), so a read of the bare session row is "shown" until the walk marks it: the walk is what resets it.
+    // The session ("desk") carries the revoked quote of another chat from this write on: S1, no walk resets it.
     drainRevokeMarker(database());
-    expect(sessionLookup(database(), FUIGO_SESSION, CONTENT).state).not.toBe("shown");
+    expect(sessionLookup(database(), FUIGO_SESSION, CONTENT).state).toBe("shown");
   }, 30_000);
 
   it("a steer the fence refuses writes nothing and records nothing", async () => {

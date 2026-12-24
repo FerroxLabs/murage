@@ -8,7 +8,8 @@ import { removeTempDirSync } from "../testing/cleanup.ts";
 
 const OP = "renew:home-1:3:7";
 const KEY = `sk-flux-home-${"k".repeat(30)}`;
-const me = process.getuid!();
+// Cloud home runs on Linux only: the hand-off is a POSIX uid/mode check, so the suite skips where there is no uid (supervisor.test.ts:20).
+const me = process.getuid?.() ?? -1;
 const roots: string[] = [];
 afterEach(() => { for (const r of roots.splice(0)) removeTempDirSync(r); });
 function drop(content: string, dirMode = 0o770, fileMode = 0o640) {
@@ -18,7 +19,7 @@ function drop(content: string, dirMode = 0o770, fileMode = 0o640) {
   return dir;
 }
 
-describe("supervisor takes the Flux sub-key from the private hand-off", () => {
+describe.skipIf(process.platform === "win32")("supervisor takes the Flux sub-key from the private hand-off", () => {
   it("finding 8: reading a good delivery leaves it in place; the receipt is written, and the hand-off removed, only on completion", () => {
     const dir = drop(JSON.stringify({ key: KEY, generation: 2, expiresAt: "2030-01-01T00:00:00Z", capUsd: 30, op_id: OP }));
     const delivery = takeFluxSubkey(dir, me);

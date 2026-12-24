@@ -34,7 +34,7 @@ export function isLearnableSource(db:DatabaseSync,sourceId:string,revision:numbe
  return learnableSourceSettings(db,source,kind,ctx);
 }
 /** Settings and audience apply even to owner-invited fictional evidence. */
-export function learnableSourceSettings(db:DatabaseSync,source:Record<string,import("node:sqlite").SQLOutputValue>,kind:string,ctx:{roster?:MemoryRoster}={}):{learnable:true}|{learnable:false;reason:string}{
+export function learnableSourceSettings(db:DatabaseSync,source:Record<string,import("../sqlite-open.ts").SQLOutputValue>,kind:string,ctx:{roster?:MemoryRoster}={}):{learnable:true}|{learnable:false;reason:string}{
  const no=(reason:string)=>({learnable:false as const,reason});
  if(db.prepare("SELECT 1 FROM memory_scope_bindings b,json_each(b.intent,'$.excludedThreadIds') e WHERE b.id='memory-owner-settings' AND e.value=?").get(source.thread_id))return no("excluded-thread");
  const thread=String(source.thread_id??"");

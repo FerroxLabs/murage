@@ -19,6 +19,19 @@ function files(path:string):string[] {
     return entry.isDirectory()?files(child):child.endsWith('.ts')&&!/\.(test|fixture)\.ts$/.test(child)?[child]:[];
   });
 }
+function loads(module:ts.SourceFile, path:string):boolean {
+  return module.statements.some(node=>{
+    if(!ts.isImportDeclaration(node)||!ts.isStringLiteral(node.moduleSpecifier)||node.moduleSpecifier.text!==path)return false;
+    const clause=node.importClause;
+    return !clause||!clause.isTypeOnly&&(!!clause.name||!!clause.namedBindings&&(ts.isNamespaceImport(clause.namedBindings)||clause.namedBindings.elements.some(specifier=>!specifier.isTypeOnly)));
+  });
+}
+const declared=(module:ts.SourceFile,name:string)=>module.statements.find(
+  node=>ts.isFunctionDeclaration(node)&&node.name?.text===name,
+);
+const topLevelCall=(module:ts.SourceFile,name:string)=>module.statements.some(
+  node=>ts.isExpressionStatement(node)&&ts.isCallExpression(node.expression)&&ts.isIdentifier(node.expression.expression)&&node.expression.expression.text===name,
+);
 // These overrides have working production defaults. They are used solely to
 // replace behavior in tests; none is a required boot capability.
 const testOnly:Record<string,string>={
@@ -45,18 +58,21 @@ it('every exported decision and memory installer has a production index.ts calle
   // public host installer. Prove the actual host body calls each one, and that
   // index.ts calls that host; comments and re-exports cannot satisfy the guard.
   const implementation=source('decision/implementation.ts');
-  const host=implementation.statements.find(s=>ts.isFunctionDeclaration(s)&&s.name?.text==='installDecisionHost');
+  const host=declared(implementation,'installDecisionHost');
   if(bootCalls.has('installDecisionHost')&&host)for(const name of ['installReleaseContextReader','installNativeReleaseReader','installGenerationRetirement'])
     if(calls(host).has(name))bootCalls.add(name);
   // Generation retirement installs when the decision module loads at boot.
-  const loadsDecision=boot.statements.some(node=>{
-    if(!ts.isImportDeclaration(node)||!ts.isStringLiteral(node.moduleSpecifier)||node.moduleSpecifier.text!=='./decision/index.ts')return false;
-    const clause=node.importClause;
-    return !clause||!clause.isTypeOnly&&(!!clause.name||!!clause.namedBindings&&(ts.isNamespaceImport(clause.namedBindings)||clause.namedBindings.elements.some(specifier=>!specifier.isTypeOnly)));
-  });
+  const loadsDecision=loads(boot,'./decision/index.ts');
   expect(loadsDecision).toBe(true); // MAIN RULING 1115-R5RUL-2 (GrokBuild)
-  const retirement=implementation.statements.some(node=>ts.isExpressionStatement(node)&&ts.isCallExpression(node.expression)&&ts.isIdentifier(node.expression.expression)&&node.expression.expression.text==='installGenerationRetirement');
-  if(loadsDecision&&retirement)bootCalls.add('installGenerationRetirement');
+  if(loadsDecision&&topLevelCall(implementation,'installGenerationRetirement'))bootCalls.add('installGenerationRetirement');
+  // dbb1c1ef562 installs the wake bus on each database open and the adoption subscriber on module load.
+  const db=source('database.ts');
+  const open=declared(db,'database'),wakeBus=declared(db,'installWakeBus');
+  if(loads(boot,'./database.ts')&&bootCalls.has('database')&&open&&wakeBus
+    &&calls(open).has('installWakeBus')&&calls(wakeBus).has('installMemoryWake'))bootCalls.add('installMemoryWake');
+  const recallLoaded=['settings','worker-controller'].some(name=>loads(boot,`./memory/${name}.ts`)
+    &&loads(source(`memory/${name}.ts`),'./recall-producers.ts'));
+  if(recallLoaded&&topLevelCall(source('memory/recall-producers.ts'),'installModelAdoption'))bootCalls.add('installModelAdoption');
   for(const [name,reason]of Object.entries(testOnly)){
     expect(installers.has(name),`stale test-only exception: ${name}`).toBe(true);
     expect(reason.length).toBeGreaterThan(30);

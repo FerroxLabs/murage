@@ -115,3 +115,22 @@ describe("traySummary", () => {
     });
   });
 });
+
+// MAIN-RULING r195 (5): the pill's finished-job line names the bot and the job; the tray read supplies them for one thread.
+describe("r195 (5) the finished job's bot and title", () => {
+  const page = { decisions: 0, items: [], snoozedOwed: 0 } as never;
+  const bots = [
+    { id: "ada", name: "Ada", threadId: "ada-main", tasks: [{ threadId: "ada-t1", title: "Weekly report" }, { threadId: "ada-t2", title: "New task" }] },
+    { id: "gone", name: "Gone", threadId: "gone-main", hidden: true },
+  ] as unknown as BotRecord[];
+  const read = (finishedThread: string, previewContent = true) => traySummary({ page, bots, stopHit: () => false, finishedThread, previewContent }).finished;
+  it("names the bot and its task's title, a bot's own chat with no title, and nothing with previews off or for a hidden bot", () => {
+    expect(read("ada-t1")).toEqual({ threadId: "ada-t1", botId: "ada", botName: "Ada", title: "Weekly report" });
+    expect(read("ada-main")).toEqual({ threadId: "ada-main", botId: "ada", botName: "Ada", title: "" });
+    expect(read("ada-t2")?.title).toBe("");
+    expect(read("ada-t1", false)).toBeUndefined();
+    expect(read("gone-main")).toBeUndefined();
+    expect(read("nobody")).toBeUndefined();
+    expect(traySummary({ page, bots, stopHit: () => false }).finished).toBeUndefined();
+  });
+});

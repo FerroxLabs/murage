@@ -2,8 +2,8 @@
 import {act,createElement} from 'react';
 import {createRoot} from 'react-dom/client';
 import {afterEach,expect,it,vi} from 'vitest';
-const mocks=vi.hoisted(()=>({api:vi.fn(),dispatch:vi.fn()}));
-vi.mock('@/state/store',()=>({api:mocks.api,useStore:()=>({state:{config:{browserProfiles:[]},bots:[]},dispatch:mocks.dispatch})}));
+const mocks=vi.hoisted(()=>({api:vi.fn(),dispatch:vi.fn(),bots:[] as Bot[]}));
+vi.mock('@/state/store',()=>({api:mocks.api,useStore:()=>({state:{config:{browserProfiles:[]},bots:mocks.bots},dispatch:mocks.dispatch})}));
 vi.mock('../components/BrowserLiveView',()=>({BrowserLiveView:()=>null}));
 vi.mock('../components/BrowserSetupList',()=>({BrowserSetupList:()=>null}));
 import {BrowserChoice} from '../components/BrowserChoice';
@@ -11,7 +11,7 @@ import type {Bot} from '@/state/store';
 Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});
 const bot={id:'a',name:'Ava',browserMode:'chrome-extension',selectionRevision:3,browserApproval:'step'} as unknown as Bot;
 let root:ReturnType<typeof createRoot>|undefined;
-afterEach(async()=>{if(root)await act(async()=>root!.unmount());document.body.innerHTML='';mocks.api.mockReset();mocks.dispatch.mockReset();});
+afterEach(async()=>{if(root)await act(async()=>root!.unmount());document.body.innerHTML='';mocks.api.mockReset();mocks.dispatch.mockReset();mocks.bots=[];localStorage.clear();});
 const click=async(text:string)=>{const button=[...document.querySelectorAll('button')].find(b=>b.textContent===text);expect(button).toBeDefined();await act(async()=>button!.click());};
 it('owner switch keeps the picker, reviews the server disclosure, and sends the exact revision and key',async()=>{
  mocks.api.mockImplementation(async(_path:string,options?:{method?:string})=>options?.method==='PATCH'?{bot:{...bot,browserMode:'builtin'}}:{destination:{mode:'builtin'},baseRevision:3,disclosure:{lines:['Ava will stop asking each step.',"From now on, Ava uses profile Ava's own."],disclosureKey:'reviewed'}});
@@ -34,10 +34,13 @@ it('EP11/EP13 direct stays selected and checks only once per second while Allow 
  expect(mocks.api.mock.calls.some(call=>call[1]?.method==='PATCH')).toBe(false);
  }finally{vi.useRealTimers();}
 });
-it('Finish setup opens this bot’s Browser tab from the unavailable chat row',async()=>{
+it.each(['browser_extension_setup_required','host_offline'])('browsermode extension Connect (%s) opens this bot’s Browser tab',async code=>{
  const {BrowserUnavailableRow}=await import('../components/BrowserUnavailableRow');
- const node=document.createElement('div');document.body.append(node);root=createRoot(node);await act(async()=>root!.render(createElement(BrowserUnavailableRow,{botId:'a',botName:'Ava',reason:"browser-cause:browser_extension_setup_required:0|Connect Chrome"})));
- await click('Finish setup');expect(localStorage.getItem('murage-computer-panel-view:a')).toBe('browser');expect(mocks.dispatch).toHaveBeenCalledWith({type:'select',id:'a'});expect(mocks.dispatch).toHaveBeenCalledWith({type:'toggleComputer',open:true});
+ mocks.api.mockResolvedValue({opened:false});
+ mocks.bots=[bot];
+ const node=document.createElement('div');document.body.append(node);root=createRoot(node);await act(async()=>root!.render(createElement(BrowserUnavailableRow,{botId:'a',botName:'Ava',reason:`browser-cause:${code}:0|Connect Chrome`})));
+ await click('Connect');expect(localStorage.getItem('murage-computer-panel-view:a')).toBe('browser');expect(mocks.dispatch).toHaveBeenCalledWith({type:'select',id:'a'});expect(mocks.dispatch).toHaveBeenCalledWith({type:'toggleComputer',open:true});
+ expect(mocks.api).not.toHaveBeenCalled();
 });
 it('a failed old-route close offers an explicit recovery retry from chat',async()=>{
  const {BrowserUnavailableRow}=await import('../components/BrowserUnavailableRow');mocks.api.mockResolvedValue({bot});
@@ -56,17 +59,23 @@ it('chat sandbox recovery executes Enable browser',async()=>{
  const node=document.createElement('div');document.body.append(node);root=createRoot(node);await act(async()=>root!.render(createElement(BrowserUnavailableRow,{botId:'a',botName:'Ava',reason:'browser-cause:browser_sandbox_enable:0|AppArmor'})));
  await click('Enable browser');expect(mocks.api).toHaveBeenCalledWith('/api/browser/linux-sandbox/enable',{method:'POST',body:'{}'});
 });
-it.each(['chrome_closed','allow_not_given'])('chat %s opens Chrome through the authenticated server route',async code=>{
+// 1.0.26 Sean spec (c) + MAIN-RULING :19484/:19487: My Chrome not connected is one card with the one Connect action
+// (was "Open Chrome" / "Click Allow in Chrome" / "Copy link" to chrome://inspect; that link is removed from the surface).
+it.each(['chrome_closed','allow_not_given','host_offline'])('chat %s: one Connect opens Chrome through the authenticated server route',async code=>{
  const {BrowserUnavailableRow}=await import('../components/BrowserUnavailableRow');mocks.api.mockResolvedValue({opened:true});
  const node=document.createElement('div');document.body.append(node);root=createRoot(node);await act(async()=>root!.render(createElement(BrowserUnavailableRow,{botId:'a',botName:'Ava',reason:`browser-cause:${code}:0|fixture cause`})));
- await click(code==='chrome_closed'?'Open Chrome':'Click Allow in Chrome');
+ expect(document.querySelectorAll('button').length).toBe(1);expect(document.body.textContent).not.toContain('chrome://');
+ await click('Connect');
  expect(mocks.api).toHaveBeenCalledWith('/api/bots/a/browser-choice/open-chrome',{method:'POST',body:'{}'});
 });
-it('debugging recovery copies the fixed Chrome setup link',async()=>{
- const writeText=vi.fn(async()=>{});Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText}});
+// The other not-ready causes are one card too, each with its one real step: remote debugging off cannot be turned on by
+// opening Chrome; B05 (design 3.4, q1026-browserfix r11) flips it from 'Copy link' to Connect, which opens the switch's page in Chrome
+// (two ticking steps after the click: browser-ui-1026.dom.test.ts B05-W1); the extension's setup opens the Browser tab.
+it.each([['debugging_off','Connect'],['chrome_status_unknown','Finish setup'],['browser_extension_setup_required','Connect'],['binding_capacity','Stop a task in the side panel']] as const)('chat %s not connected is one card with one action (%s), no chooser, no details',async(code,label)=>{
  const {BrowserUnavailableRow}=await import('../components/BrowserUnavailableRow');
- const node=document.createElement('div');document.body.append(node);root=createRoot(node);await act(async()=>root!.render(createElement(BrowserUnavailableRow,{botId:'a',reason:'browser-cause:debugging_off:0|off'})));
- await click('Copy link');expect(writeText).toHaveBeenCalledWith('chrome://inspect/#remote-debugging');
+ const node=document.createElement('div');document.body.append(node);root=createRoot(node);await act(async()=>root!.render(createElement(BrowserUnavailableRow,{botId:'a',botName:'Ava',reason:`browser-cause:${code}:0|fixture cause`})));
+ expect([...document.querySelectorAll('button')].map(b=>b.textContent)).toEqual([label]);
+ expect(document.querySelector('details')).toBeNull();expect(document.body.textContent).not.toContain('chrome://');
 });
 it('only missing browser files offer the fixed reinstall link',async()=>{
  const {BrowserUnavailableRow}=await import('../components/BrowserUnavailableRow');

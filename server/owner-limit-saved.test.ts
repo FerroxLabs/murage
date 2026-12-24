@@ -17,13 +17,23 @@ function saved() {
   const sent = vi.fn(async () => {}), task: any = { modelSelection: primary };
   let row: any;
   const globals = {
-    structuredClone,
+    structuredClone, busyCandidates: new Map(), busyDeletionHolds: new Map(),
+    transaction: (write: () => unknown) => write(),
     ownerLimitContinuations: tickets, ownerLimitSnapshotCurrent: (s: OwnerLimitSnapshot) => current && applications.epoch(s.threadId) === s.epoch,
     limitApplications: applications, limitDispatches: new Map(), limitAnswersInFlight: new Set(), failoverPhoneCarry: new Map(),
     limitTurns: { observe() {}, get: () => turn, settle: () => turn },
     limitActiveDispatches: new Map(), directRuns: { get: () => ({ generation: 'owner' }) }, internalCapabilities: { activeGeneration: () => 'owner' }, turnSucceeded: () => false, gatewayBusyOfTurn: () => undefined,
-    limitRefusalOfTurn: () => ({ until: 100, resetsAt: 100 }), backupVerdict: () => ({ ok: true }),
+    briefRefusalOfTurn: () => null, acpBriefStreaks: { succeeded() {} }, limitRefusalOfTurn: () => ({ until: 100, resetsAt: 100 }), backupVerdict: () => ({ ok: true }),
     limitOutcome: () => ({ kind: 'failover', to: backup }),
+    // fenceg8 800d825af20 refuses a failover on a forgotten line (its own witness); this fixture's source line is not forgotten.
+    failoverSourceForgotten: () => false,
+    // fenceg2 30b5e92f98b: the resend re-checks the recorded Forget of its line at acceptance (index.ts resendFailover); the earlier refusal has
+    // its witness in sl-ik-api FAILOVER-BEFORE, the acceptance re-check has none yet (open, not this harness). Nothing is forgotten here.
+    database: () => ({}), forgottenForEngine: () => ({ message: () => false }),
+    // q1026-askphone: the resend carries the device its line came from. This fixture's line is the owner's own on this computer: no phone
+    // named, and the asker known (index.ts sentDeviceOf, unknownSentAsker).
+    sentDeviceOf: () => undefined, unknownSentAsker: () => false,
+    limitState: { get: () => ({ resetsAt: 100, at: 0 }) }, engineKey: () => 'fixture',
     store: { bot: () => ({ id: 'bot', limitBackup: { selection: backup } }), taskByThread: () => task,
       messageById: () => ({ role: 'user', text: 'fixture source', origin: 'owner' }),
       patchTask: (_b: string, _t: string, patch: object) => { Object.assign(task, patch); return task; }, appendMessage() {} },
@@ -33,7 +43,7 @@ function saved() {
     bus: { sourceForExecution() {} }, engineLabelOf: () => 'Fixture', failoverLine: () => 'Fixture continued',
     murageLine: (line: unknown) => line, rememberCarry() {}, failoverSendProof: () => ({}), acceptBotSend: sent,
   };
-  const functions = wiring(['observeOwnerLimitProvider', 'onDirectLimitTurnCompleted', 'continueSelectedOwnerLimitTurn', 'failOverThread', 'resendFailover'], globals);
+  const functions = wiring(['observeOwnerLimitProvider', 'onDirectLimitTurnCompleted', 'continueSelectedOwnerLimitTurn', 'failOverThread', 'resendFailover', 'authorizeFailoverResend'], globals);
   return { db, applications, tickets, ticket, sent, task, globals, functions, turn, row: () => row, revoke: () => { current = false; } };
 }
 
@@ -59,7 +69,7 @@ it.each(['restart', 'Stop', 'principal-revision'] as const)('saved backup after 
     expect(h.task.limitFailover).toBe(row.rowId);
     if (mode === 'Stop') { h.applications.cancel('thread'); h.tickets.cancel('thread'); }
     if (mode === 'principal-revision') h.revoke();
-    const restarted = wiring(['resendFailover'], { ...h.globals, acceptBotSend: accepted,
+    const restarted = wiring(['resendFailover', 'authorizeFailoverResend'], { ...h.globals, acceptBotSend: accepted,
       ...(mode === 'restart' ? { limitDispatches: new Map(), ownerLimitContinuations: new OwnerLimitContinuations(() => true) } : {}),
       readApproval: () => undefined,
     });

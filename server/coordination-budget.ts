@@ -67,6 +67,9 @@ export class CoordinationBudget {
     if (noLimits) {
       id.parse(sender); id.parse(target);
       if (trace && (!coordinationTraceSchema.extend({ path: z.array(id).min(1) }).safeParse(trace).success || trace.path.at(-1) !== sender)) throw new Error("COORDINATION_ANCESTRY_INVALID");
+      // Save the path an ordinary hop would save, so the next bot's hop gets exactly what it would get below No limits.
+      // This hop itself is never refused: a refused or failed save only leaves the next bot's hop without ancestry (fail closed).
+      try { return this.advance(trace, sender, target); } catch { /* not saved */ }
       return { rootId: trace?.rootId ?? randomUUID(), path: [...(trace?.path ?? [sender]).slice(-2), target] };
     }
     if (!trace || !coordinationTraceSchema.safeParse(trace).success) throw new Error("COORDINATION_ALLOWANCE_UNAVAILABLE: start a new owner task");

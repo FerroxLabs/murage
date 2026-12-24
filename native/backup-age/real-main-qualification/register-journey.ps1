@@ -21,7 +21,16 @@ $lease=$null
 try {
   $lease=New-QualificationLease -Root $ProfileRoot -Directory $admitted
   $manifestBytes=Add-QualificationPin $lease 'journey-manifest.json' $ManifestSha256 -ReturnBytes
-  $manifest=[Text.Encoding]::UTF8.GetString($manifestBytes).TrimStart([char]0xFEFF) | ConvertFrom-Json
+  $manifestText=[Text.Encoding]::UTF8.GetString($manifestBytes).TrimStart([char]0xFEFF)
+  if($manifestText -notmatch '^\s*\{'){throw 'Manifest journey object required'}
+  $jsonOptions=@{}
+  if((Get-Command ConvertFrom-Json).Parameters.ContainsKey('DateKind')){$jsonOptions.DateKind='String'}
+  $manifest=$manifestText | ConvertFrom-Json @jsonOptions
+  if($manifest.deadlineUtc -is [DateTime]){
+    # Older PowerShell Core infers dates without a -DateKind opt-out.
+    $settings=[Newtonsoft.Json.JsonSerializerSettings]@{DateParseHandling='None'}
+    $manifest.deadlineUtc=[Newtonsoft.Json.JsonConvert]::DeserializeObject($manifestText,[hashtable],$settings).deadlineUtc
+  }
   $fixtureNames=@($manifest.fixtureFiles.PSObject.Properties | ForEach-Object Name)
   foreach($required in @('run.ps1','OwnedJob.cs','dialogs.ps1','seed.ts','verify.mjs')){ if($fixtureNames -notcontains $required){throw ('Manifest fixture pin missing: '+$required)} }
   foreach($entry in $manifest.fixtureFiles.PSObject.Properties){
@@ -29,7 +38,16 @@ try {
     Add-QualificationPin $lease ('fixture\'+$entry.Name) ([string]$entry.Value)
   }
   Add-QualificationPin $lease 'fixture\journey-entry.ps1' (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot 'journey-entry.ps1') -Algorithm SHA256).Hash.ToLowerInvariant()
-  if($manifest.sid -ne $DesktopSid -or $manifest.sessionId -ne 1){throw 'Manifest desktop binding mismatch'}
+  if($manifest.sid -isnot [string] -or ![string]::Equals($DesktopSid,$manifest.sid,[StringComparison]::Ordinal) -or
+     (![object]::Equals(1,$manifest.sessionId) -and ![object]::Equals(1L,$manifest.sessionId))){throw 'Manifest desktop binding mismatch'}
+  if($manifest.root -isnot [string] -or
+     ![string]::Equals((Join-Path $admitted 'real-main-qualification'),$manifest.root,[StringComparison]::Ordinal)){throw 'Manifest journey root mismatch'}
+  if($manifest.deadlineUtc -isnot [string]){throw 'Manifest journey deadline must be a UTC string'}
+  if($manifest.deadlineUtc -cnotmatch '\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{7})?Z\z'){throw 'Cannot convert manifest deadline to UTC DateTime'}
+  try {$manifestDeadline=[DateTime]::Parse($manifest.deadlineUtc).ToUniversalTime()}
+  catch {throw 'Cannot convert manifest deadline to UTC DateTime'}
+  if($manifestDeadline -ne $deadline -or
+     $deadline -le [DateTime]::UtcNow -or $deadline -gt [DateTime]::UtcNow.AddMinutes(60)){throw 'Manifest journey deadline mismatch or outside admitted window'}
   $candidatePrefix=$admitted+'\candidate-d70fe5a145d0\'
   $executable=[string]$manifest.executable
   if(!$executable.StartsWith($candidatePrefix,[StringComparison]::OrdinalIgnoreCase) -or ![string]::Equals([IO.Path]::GetFullPath($executable),$executable,[StringComparison]::Ordinal) -or !$executable.EndsWith('\Murage.exe',[StringComparison]::Ordinal)){throw 'Manifest executable outside the admitted directory'}
