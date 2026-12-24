@@ -113,6 +113,7 @@ struct Request {
 #ifdef ANCHOR_TEST_HOOKS
   ULONG sched;              // test build: the arm generation this request claimed, 0 when it claimed none (R25')
   volatile LONG sched_w, sched_c;   // test build: the worker's and the caller's final gate access were made (each at most once)
+  int hold_tail;            // test build: the worker holds this request's tail (anchorTestHoldTail)
 #endif
 };
 
@@ -144,6 +145,9 @@ struct Session {
   // worker-only
   HANDLE *reg;
   size_t reg_count, reg_cap;
+#ifdef ANCHOR_TEST_HOOKS
+  HANDLE exit_stall;        // test build: taken from g_exit_stall at begin, so only a session begun after anchorTestStallExit parks at its exit
+#endif
 };
 
 typedef struct { Session *s; } SessionBox;
@@ -162,7 +166,9 @@ static volatile HANDLE g_open_stall_arrived = NULL;  // R22b: set by do_open whe
 static volatile LONG g_open_stalled = 0;             // how many times a do_open reached that point (anchorTestStats().openStalled: a test proves the worker got there)
 static volatile LONG g_fail = 0;
 static volatile LONG g_stall_ms = 0;                 // test build: the next dequeued request sleeps this long (a stall that ends on its own, for the race test)
-static volatile HANDLE g_exit_stall = NULL;          // test build: release event the worker waits on just before its final close-all
+static volatile HANDLE g_exit_stall = NULL;          // test build: release event for the worker of the next session begun (its exit_stall)
+static volatile LONG g_tail_hold = 0;                // test build: the next request posted holds its tail (the poison check after it) for g_tail_go
+static HANDLE g_tail_go = NULL;                      // set by the gate when the claimed request's caller waits inside the gate or has finished
 // test build: exact counters (R25). Lifetime counters are only incremented at allocation and decremented at free, never read from a struct.
 static volatile LONG g_sessions_live = 0, g_entries_live = 0, g_requests_live = 0;
 static volatile LONG g_file_handles = 0, g_active_workers = 0, g_late_consumed = 0, g_abandoned_closed = 0, g_session_finalized = 0;
@@ -193,6 +199,7 @@ static struct {
   CRITICAL_SECTION cs;
   CONDITION_VARIABLE cv;
   int armed, claimed, n, cursor, owners;   // owners: participants (worker, caller) of the CLAIMED request that have not yet made their final gate access
+  int worker_in;                            // the worker has started the claimed request, or has made its final gate access without starting it
   ULONG gen;
   const void *session;
   int order[SCHED_MAX];
@@ -211,9 +218,12 @@ static ULONG sched_enter(int id, ULONG want) {
   if (!want) return 0;
   EnterCriticalSection(&g_sched.cs);
   ULONGLONG until = GetTickCount64() + SCHED_WAIT_MS;
-  while (g_sched.armed && g_sched.gen == want && g_sched.order[g_sched.cursor] != id) {
+  // A caller step also waits for worker_in: until the worker has started this request it may still be finishing the previous one, and
+  // a poison set by this caller's J2 would make it exit there without ever reaching W1 (S-d on arm64, run 50165497520).
+  while (g_sched.armed && g_sched.gen == want && (g_sched.order[g_sched.cursor] != id || (id >= S_J1 && !g_sched.worker_in))) {
     ULONGLONG now = GetTickCount64();
     if (now >= until) { sched_break_locked(); break; }
+    if (id >= S_J1 && g_tail_go) SetEvent(g_tail_go);   // the caller waits inside the gate: a held tail may run
     if (!SleepConditionVariableCS(&g_sched.cv, &g_sched.cs, (DWORD)(until - now)) && GetLastError() != ERROR_TIMEOUT) { sched_break_locked(); break; }
   }
   if (g_sched.armed && g_sched.gen == want) gen = want;   // an access is bound to the generation its request claimed
@@ -242,23 +252,34 @@ static ULONG sched_claim(const void *s) {
   return gen;
 }
 /** One participant's final gate access for the request that claimed generation `gen`; the gate is released when both have made theirs. */
-static void sched_finish(ULONG gen) {
+static void sched_finish(ULONG gen, int worker) {
   if (!gen) return;
   EnterCriticalSection(&g_sched.cs);
+  if (!worker && g_tail_go) SetEvent(g_tail_go);   // the caller has made its last gate access: a held tail may run
   if (g_sched.gen != gen || g_sched.owners == 0) {
     g_sched.broken = 1;
-  } else if (--g_sched.owners == 0 && g_sched.armed) {
-    g_sched.broken = 1;
-    g_sched.armed = 0;
+  } else {
+    if (worker) g_sched.worker_in = 1;   // a worker that ends without starting the request (drain, exit) still releases the caller's steps
+    if (--g_sched.owners == 0 && g_sched.armed) {
+      g_sched.broken = 1;
+      g_sched.armed = 0;
+    }
     WakeAllConditionVariable(&g_sched.cv);
   }
   LeaveCriticalSection(&g_sched.cs);
 }
+/** The worker has started request `r` (it is past every earlier request, including that request's poison check). */
+static void sched_worker_in(Request *r) {
+  if (!r->sched) return;
+  EnterCriticalSection(&g_sched.cs);
+  if (g_sched.gen == r->sched && !g_sched.worker_in) { g_sched.worker_in = 1; WakeAllConditionVariable(&g_sched.cv); }
+  LeaveCriticalSection(&g_sched.cs);
+}
 static void sched_worker_done(Request *r) {
-  if (r->sched && InterlockedExchange(&r->sched_w, 1) == 0) sched_finish(r->sched);
+  if (r->sched && InterlockedExchange(&r->sched_w, 1) == 0) sched_finish(r->sched, 1);
 }
 static void sched_caller_done(Request *r) {
-  if (r->sched && InterlockedExchange(&r->sched_c, 1) == 0) sched_finish(r->sched);
+  if (r->sched && InterlockedExchange(&r->sched_c, 1) == 0) sched_finish(r->sched, 0);
 }
 static void sched_forget(const void *s) {
   EnterCriticalSection(&g_sched.cs);
@@ -303,6 +324,7 @@ static BOOL CALLBACK test_init_body(PINIT_ONCE once, PVOID param, PVOID *ctx) {
   (void)once; (void)param; (void)ctx;
   InitializeCriticalSection(&g_sched.cs);
   InitializeConditionVariable(&g_sched.cv);
+  g_tail_go = CreateEventW(NULL, FALSE, FALSE, NULL);
   _CrtSetDbgFlag(_CRTDBG_ALLOC_MEM_DF | _CRTDBG_DELAY_FREE_MEM_DF | _CRTDBG_CHECK_EVERY_16_DF | _CRTDBG_LEAK_CHECK_DF);
   int types[3] = { _CRT_WARN, _CRT_ERROR, _CRT_ASSERT };
   for (int i = 0; i < 3; i++) {
@@ -360,6 +382,10 @@ static void session_free(Session *s) {
   if (s->thread) CloseHandle(s->thread);
   if (s->wake) CloseHandle(s->wake);
   if (s->closed_all) CloseHandle(s->closed_all);
+#ifdef ANCHOR_TEST_HOOKS
+  // a begin whose worker never ran hands its exit stall on to the next session begun (the test still releases it by name)
+  if (s->exit_stall && InterlockedCompareExchangePointer((PVOID volatile *)&g_exit_stall, s->exit_stall, NULL) != NULL) CloseHandle(s->exit_stall);
+#endif
   free(s->reg);
   free(s->home_name);
   DeleteCriticalSection(&s->lock);
@@ -687,6 +713,7 @@ static DWORD WINAPI worker_main(LPVOID arg) {
         continue;
       }
 #ifdef ANCHOR_TEST_HOOKS
+      sched_worker_in(r);
       {
         HANDLE stall = (HANDLE)InterlockedExchangePointer((PVOID volatile *)&g_stall, NULL);
         if (stall) { WaitForSingleObject(stall, INFINITE); CloseHandle(stall); }
@@ -746,6 +773,10 @@ static DWORD WINAPI worker_main(LPVOID arg) {
 #endif
         }
       }
+#ifdef ANCHOR_TEST_HOOKS
+      // test build: hold this request's tail until the next scheduled request's caller waits in the gate or has finished (anchorTestHoldTail)
+      if (r->hold_tail && g_tail_go) WaitForSingleObject(g_tail_go, SCHED_WAIT_MS);
+#endif
       if (s->poisoned) exiting = 1;
       req_release(r);
     }
@@ -753,7 +784,8 @@ static DWORD WINAPI worker_main(LPVOID arg) {
   }
 #ifdef ANCHOR_TEST_HOOKS
   {
-    HANDLE hold = (HANDLE)InterlockedExchangePointer((PVOID volatile *)&g_exit_stall, NULL);
+    HANDLE hold = s->exit_stall;
+    s->exit_stall = NULL;
     if (hold) { WaitForSingleObject(hold, 20000); CloseHandle(hold); }
   }
 #endif
@@ -811,6 +843,7 @@ static int run(Session *s, Request *r) {
     if (at_post >= 0) s->deadline = GetTickCount64() + (ULONGLONG)at_post;
     sc = sched_claim(s);
     r->sched = sc;
+    r->hold_tail = InterlockedExchange(&g_tail_hold, 0);
 #endif
     post_locked(s, r);
     SetEvent(s->wake);
@@ -1033,6 +1066,10 @@ static napi_value anchor_begin(napi_env env, napi_callback_info info) {
   Session *s = calloc(1, sizeof *s);
   if (!s) { slot_release(); free(home); return throw_code(env, E_EIO); }
   CNT_INC(g_sessions_live);
+#ifdef ANCHOR_TEST_HOOKS
+  // an armed exit stall belongs to this session: a worker begun earlier and still exiting can never take it (R2/R12 :406 EBUSY)
+  s->exit_stall = (HANDLE)InterlockedExchangePointer((PVOID volatile *)&g_exit_stall, NULL);
+#endif
   InitializeCriticalSection(&s->lock);
   s->refs = 2;  // the worker's, and this call's (which becomes the Session external's at step 3)
   s->deadline = started + limit;
@@ -1398,7 +1435,8 @@ static napi_value test_stall_ms(napi_env env, napi_callback_info info) {
   InterlockedExchange(&g_stall_ms, ms);
   return NULL;
 }
-/** anchorTestStallExit(event): the next worker to exit waits (20 s at most) on the named event just before its final close-all. */
+/** anchorTestStallExit(event): the worker of the next session begun waits (20 s at most) on the named event just before its final close-all.
+ * Bound at begin, not at exit: a worker of an earlier session that is still exiting never takes it. */
 static napi_value test_stall_exit(napi_env env, napi_callback_info info) {
   size_t argc = 1, units = 0;
   napi_value argv[1];
@@ -1409,6 +1447,16 @@ static napi_value test_stall_exit(napi_env env, napi_callback_info info) {
   HANDLE event = CreateEventW(NULL, TRUE, FALSE, name);
   if (!event) return throw_code(env, E_EIO);
   InterlockedExchangePointer((PVOID volatile *)&g_exit_stall, event);
+  return NULL;
+}
+/** anchorTestHoldTail(): the worker holds the tail of the next request posted (the poison check after it) until the caller of the
+ * next scheduled request waits inside the gate or has made its last gate access (at most SCHED_WAIT_MS). This is the arm64 interleaving of
+ * run 50165497520, made exact: the worker is still finishing the previous request while the scheduled caller runs its steps. */
+static napi_value test_hold_tail(napi_env env, napi_callback_info info) {
+  (void)env; (void)info;
+  if (!g_tail_go) return throw_code(env, E_EIO);
+  ResetEvent(g_tail_go);
+  InterlockedExchange(&g_tail_hold, 1);
   return NULL;
 }
 /** anchorTestStats(): the process handle count and the exact counters (R25, R25'). */
@@ -1506,6 +1554,7 @@ static napi_value test_schedule(napi_env env, napi_callback_info info) {
   g_sched.cursor = 0;
   g_sched.broken = 0;
   g_sched.steps = 0;
+  g_sched.worker_in = 0;
   memcpy(g_sched.order, order, sizeof(int) * (size_t)n);
   LeaveCriticalSection(&g_sched.cs);
   return NULL;
@@ -1644,6 +1693,7 @@ void anchored_win_register(napi_env env, napi_value exports) {
   add(env, exports, "anchorTestDeadlineAtPost", test_deadline_at_post);
   add(env, exports, "anchorTestWaitSettled", test_wait_settled);
   add(env, exports, "anchorTestGateReset", test_gate_reset);
+  add(env, exports, "anchorTestHoldTail", test_hold_tail);
   add(env, exports, "anchorTestSchedule", test_schedule);
   add(env, exports, "anchorTestHeapMark", test_heap_mark);
   add(env, exports, "anchorTestHeapCheck", test_heap_check);

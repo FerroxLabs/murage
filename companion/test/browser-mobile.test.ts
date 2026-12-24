@@ -173,16 +173,17 @@ const knock = (
   path: string,
   extra: Record<string, string> = {},
   body?: string,
+  port = doorPort,
 ): Promise<Answer> =>
   new Promise((resolve, reject) => {
     const headers: Record<string, string> = {
-      host: `macbook.tailexample.ts.net:${doorPort}`,
+      host: `macbook.tailexample.ts.net:${port}`,
       "sec-fetch-site": "same-origin",
       ...extra,
     };
     for (const [name, value] of Object.entries(headers)) if (value === "") delete headers[name];
     if (body !== undefined) headers["content-type"] ??= "application/json";
-    const req = request({ hostname: "127.0.0.1", port: doorPort, path, method, headers }, (res) => {
+    const req = request({ hostname: "127.0.0.1", port, path, method, headers }, (res) => {
       const chunks: Buffer[] = [];
       res.on("data", (c: Buffer) => chunks.push(c));
       res.on("end", () => {
@@ -209,6 +210,95 @@ const signedIn = async (): Promise<Record<string, string>> => {
   const value = set.slice(set.indexOf("=") + 1, set.indexOf(";"));
   return { cookie: `${cookieName("http")}=${value}` };
 };
+
+describe("browser door connection causes", () => {
+  const causeHeader = "x-murage-door-cause";
+
+  it.each([
+    ["refused connection", 502, "upstream_down", "Murage is not running on this computer"],
+    ["silent harness", 504, "upstream_timeout", "Murage did not respond"],
+  ] as const)("names a %s", async (_scenario, status, code, error) => {
+    const cookie = await signedIn();
+    const upstream = createServer(() => {});
+    await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+    const closeUpstream = () => new Promise<void>((resolve) => {
+      upstream.closeAllConnections();
+      upstream.close(() => resolve());
+    });
+    const quick = createServer(createBrowserHandler({
+      harnessPort: (upstream.address() as AddressInfo).port,
+      identity: () => identity,
+      devices,
+      headersTimeoutMs: 150,
+    }));
+    try {
+      await new Promise<void>((resolve) => quick.listen(0, "127.0.0.1", resolve));
+      if (code === "upstream_down") await closeUpstream();
+      const answer = await knock("GET", "/api/config", cookie, undefined, (quick.address() as AddressInfo).port);
+      expect({ status: answer.status, cause: answer.headers[causeHeader], body: JSON.parse(answer.body) })
+        .toEqual({ status, cause: code, body: { error, code } });
+    } finally {
+      quick.closeAllConnections();
+      await new Promise<void>((resolve) => quick.close(() => resolve()));
+      await closeUpstream();
+    }
+  });
+
+  it("names a reset before the harness answers a read", async () => {
+    replies.set("/api/config", (req) => req.socket.destroy());
+    const answer = await knock("GET", "/api/config", await signedIn());
+    expect({ status: answer.status, cause: answer.headers[causeHeader], body: JSON.parse(answer.body) })
+      .toEqual({ status: 502, cause: "upstream_reset", body: { error: "Murage did not respond", code: "upstream_reset" } });
+  });
+
+  it("reports an uncertain outcome after the harness receives a write and disconnects", async () => {
+    replies.set("/api/tts/prepare", (req) => {
+      req.on("end", () => req.socket.destroy());
+      req.resume();
+    });
+    const answer = await knock("POST", "/api/tts/prepare", write(await signedIn()), '{"text":"Hello"}');
+    expect({ status: answer.status, cause: answer.headers[causeHeader], body: JSON.parse(answer.body) })
+      .toEqual({
+        status: 502,
+        cause: "upstream_reset",
+        body: {
+          error: "The connection dropped before Murage answered. Check whether it went through before you try again.",
+          code: "upstream_reset",
+        },
+      });
+    expect(asked).toEqual(["/api/tts/prepare"]);
+  });
+
+  it("names a reset while the door is buffering an incomplete JSON answer", async () => {
+    replies.set("/api/config", (_req, res) => {
+      res.writeHead(200, { "content-type": "application/json", "content-length": 100, connection: "close" });
+      res.end('{"partial":');
+    });
+    await expect(knock("GET", "/api/config", await signedIn())).resolves.toMatchObject({
+      status: 502,
+      headers: { [causeHeader]: "upstream_reset" },
+      body: JSON.stringify({ error: "Murage did not respond", code: "upstream_reset" }),
+    });
+  });
+
+  it.each([
+    ["JSON", "/api/config", "application/json", '{"error":"Fixture reply","code":"fixture"}'],
+    ["raw", "/api/config", "text/plain", "Fixture reply"],
+  ])("preserves a %s harness 502 without copying a door cause", async (_kind, path, contentType, body) => {
+    replies.set(path, reply(502, { "content-type": contentType, [causeHeader]: "upstream_down" }, body));
+    const answer = await knock("GET", path, await signedIn());
+    expect({ status: answer.status, cause: answer.headers[causeHeader], body: answer.body })
+      .toEqual({ status: 502, cause: undefined, body });
+  });
+
+  it("keeps the stream headers and data when the harness ends a stream normally", async () => {
+    const body = "data: fixture\n\n";
+    replies.set("/api/events", reply(200, { "content-type": "text/event-stream", [causeHeader]: "upstream_down" }, body));
+    const answer = await knock("GET", "/api/events", await signedIn());
+    expect({ status: answer.status, cause: answer.headers[causeHeader], body: answer.body })
+      .toEqual({ status: 200, cause: undefined, body });
+  });
+});
 
 // ─────────────────────────────────────────────────────────────────────────
 describe("the launcher's probe", () => {

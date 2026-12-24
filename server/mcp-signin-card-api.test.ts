@@ -7,7 +7,7 @@
 // paused task. Boots node server/index.ts on a throwaway home with a fake link
 // server in this process.
 import { readFileSync } from "node:fs";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { BASE, MCP_COMMIT_TOKEN as COMMIT_TOKEN, DESKTOP_HEADERS, api, desktopApi, fakeClaudeDump, startInternalFixtureTurn, stopFixtureTurn } from "./testing/index-harness.ts";
 import { startFakeRemoteMcp, type FakeRemoteMcp } from "./testing/fake-remote-mcp.ts";
@@ -203,7 +203,128 @@ describe("a sign-in that ended mid-turn", () => {
 it('GNL-A4 expired MCP sign-in at No limits gives one plain off line with no sign-in card or resume', async () => {
   await withEndedSignIn('gnlsignin', async ({ botId, token }) => {
     const result = await relay(token, 'gnlsignin', rpc('tools/list', 51));
-    expect(result.body.error).toBe('gnlsignin is signed out; turn it on in App Settings → Connections → Your MCP servers.');
+    expect(result.body.error).toBe('gnlsignin is signed out. Press Sign in on its row in Settings → Connected apps → Your connected tools.');
     expect(await cardsOf(botId)).toHaveLength(0);
   }, true);
 });
+
+function heldReply() {
+  let arrived!: () => void, release!: () => void;
+  const waiting = new Promise<void>((resolve) => { arrived = resolve; });
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  return { waiting, release, hold: () => { arrived(); return released; } };
+}
+
+afterEach(() => { fake.options.listsWithoutSignIn = false; });
+
+const call = (id: number) => ({ ...rpc("tools/call", id), params: { name: "echo", arguments: {} } });
+
+it.each(["replace", "edit"])("SE18 %s while a refusal is pending leaves no sign-in card for the new link", async (change) => {
+  fake.options.listsWithoutSignIn = true;
+  await withEndedSignIn("pending", async ({ botId, token }) => {
+    expect(await cardsOf(botId)).toHaveLength(0);
+    const reply = heldReply();
+    const path = "/api/mcp/servers/pending";
+    if (change === "replace") {
+      expect((await commit("PUT", path + "/secrets", { origin: fake.origin, oauth: { accessToken: fake.mintAccessToken() } })).status).toBe(200);
+      fake.options.requireScopeForTool = { tool: "echo", scope: "tools:pending" };
+      fake.options.holdToolCall = reply.hold;
+    } else fake.options.holdUnauthorizedToolCall = reply.hold;
+    const pending = relay(token, "pending", call(1));
+    try {
+      await reply.waiting;
+      const link = { url: fake2.mcpUrl, confirmLocal: "this-computer", auth: "oauth" };
+      if (change === "replace") {
+        expect((await desktopApi("DELETE", path)).status).toBe(200);
+        expect((await desktopApi("POST", "/api/mcp/servers", { ...link, name: "pending" })).status).toBe(201);
+      } else expect((await desktopApi("PUT", path, link)).status).toBe(200);
+    } finally {
+      fake.options.requireScopeForTool = undefined;
+      fake.options.holdToolCall = undefined;
+      fake.options.holdUnauthorizedToolCall = undefined;
+      reply.release();
+    }
+    const result = await pending;
+    expect(result.body.code).toBe(change === "replace" ? "needs-more-access" : "sign-in-ended");
+    expect({ cards: (await cardsOf(botId)).length, error: result.body.error }).toEqual({ cards: 0, error: "This server changed; ask again" });
+  });
+}, 30_000);
+
+it.each([1, 2])("SE18 Test interrupted at initialization %i cannot overwrite the replacement or report success for it", async (stage) => {
+  const reply = heldReply();
+  let attempts = 0;
+  const original = await startFakeRemoteMcp({ auth: "none", holdInitialize: async () => { if (++attempts === stage) await reply.hold(); } });
+  const path = "/api/mcp/servers/probe";
+  const add = (url: string) => desktopApi("POST", "/api/mcp/servers", { name: "probe", url, confirmLocal: "this-computer", auth: "none" });
+  try {
+    expect((await add(original.mcpUrl)).status).toBe(201);
+    const pending = desktopApi("POST", path + "/test");
+    await reply.waiting;
+    expect((await desktopApi("DELETE", path)).status).toBe(200);
+    expect((await add(fake2.mcpUrl)).status).toBe(201);
+    reply.release();
+    const result = await pending;
+    const saved = (await desktopApi("GET", "/api/mcp/servers")).body.servers.find((entry: { name: string }) => entry.name === "probe");
+    expect({ attempts, status: result.status, url: saved?.url, transport: saved?.transport }).toEqual({ attempts: stage, status: 409, url: fake2.mcpUrl, transport: undefined });
+  } finally {
+    reply.release();
+    await desktopApi("DELETE", path);
+    await original.close();
+  }
+}, 30_000);
+
+it("SE18 the latest refusal in the same turn survives a full sign-in scope list", async () => {
+  fake.options.listsWithoutSignIn = true;
+  await withEndedSignIn("scopeorder", async ({ botId, token }) => {
+    expect(await cardsOf(botId)).toHaveLength(0);
+    expect((await commit("PUT", "/api/mcp/servers/scopeorder/secrets", { origin: fake.origin, oauth: { accessToken: fake.mintAccessToken() } })).status).toBe(200);
+    const scopes = Array.from({ length: 20 }, (_, i) => `read:${i}`);
+    try {
+      fake.options.requireScopeForTool = { tool: "echo", scope: scopes.join(" ") };
+      expect((await relay(token, "scopeorder", call(1))).body.code).toBe("needs-more-access");
+      expect((await cardsOf(botId))[0].mcpSignIn.scope).toBe(scopes.join(" "));
+      fake.options.requireScopeForTool = { tool: "echo", scope: "tools:latest" };
+      expect((await relay(token, "scopeorder", call(2))).body.code).toBe("needs-more-access");
+      const cards = await cardsOf(botId);
+      expect(cards).toHaveLength(1);
+      expect(cards[0].mcpSignIn.scope).toBe(["tools:latest", ...scopes.slice(0, 19)].join(" "));
+    } finally {
+      fake.options.requireScopeForTool = undefined;
+    }
+  });
+}, 30_000);
+
+it.each(["re-add", "toggle"])("SE18 Test survives an unrelated settings reload but rejects a %s of its own link", async (change) => {
+  const first = heldReply(), second = heldReply();
+  let started = 0;
+  const server = await startFakeRemoteMcp({ auth: "none", holdInitialize: async () => {
+    if (++started === 1) await first.hold();
+    else if (started === 2) await second.hold();
+  } });
+  const add = (name: string) => desktopApi("POST", "/api/mcp/servers", { name, url: server.mcpUrl, confirmLocal: "this-computer", auth: "none" });
+  try {
+    expect((await add("kept")).status).toBe(201);
+    expect((await add("replaced")).status).toBe(201);
+    const kept = desktopApi("POST", "/api/mcp/servers/kept/test");
+    const replaced = desktopApi("POST", "/api/mcp/servers/replaced/test");
+    await Promise.all([first.waiting, second.waiting]);
+    expect((await desktopApi("PATCH", "/api/instances/claude", { hidden: false })).status).toBe(200);
+    if (change === "re-add") {
+      expect((await desktopApi("DELETE", "/api/mcp/servers/replaced")).status).toBe(200);
+      expect((await add("replaced")).status).toBe(201);
+    } else {
+      expect((await desktopApi("PATCH", "/api/mcp/servers/replaced", { enabled: true })).status).toBe(200);
+    }
+    first.release();
+    second.release();
+    const [a, b] = await Promise.all([kept, replaced]);
+    const saved = (await desktopApi("GET", "/api/mcp/servers")).body.servers.find((entry: { name: string }) => entry.name === "replaced");
+    expect([a.status, a.body.ok, b.status, b.body.code, saved?.enabled]).toEqual([200, true, 409, "stale", change === "toggle"]);
+  } finally {
+    first.release();
+    second.release();
+    await desktopApi("DELETE", "/api/mcp/servers/kept");
+    await desktopApi("DELETE", "/api/mcp/servers/replaced");
+    await server.close();
+  }
+}, 30_000);

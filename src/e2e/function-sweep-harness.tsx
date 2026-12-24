@@ -14,7 +14,7 @@ import { NEEDS_LINE_CAP, needsLines, withoutAnswered, type NeedsLine } from "@/l
 import type { InboxPage } from "../../shared/inbox";
 
 declare global { interface Window { emitInboxChanged?: () => void; opened?: unknown } }
-window.emitInboxChanged = () => emitInboxChanged(1);
+window.emitInboxChanged = () => emitInboxChanged();
 
 function Badge() {
   const { decisions } = usePendingApprovals(true, true);

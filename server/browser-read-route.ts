@@ -3,9 +3,9 @@
 import { readWithBrowserAuthority, type EngineReadContext, type EngineReadOptions } from './browser-extension-engine-read.ts';
 import { validateWebRange, WEB_FETCH_KEYS, type WebDocuments, type WebPage } from './web-documents.ts';
 
-export const BROWSER_READ_ROUTES = ['headless', 'unified', 'extension', 'builtin'] as const;
+export const BROWSER_READ_ROUTES = ['unified', 'extension', 'builtin'] as const;
 type Route = typeof BROWSER_READ_ROUTES[number];
-const hits: Record<Route, number> = { headless: 0, unified: 0, extension: 0, builtin: 0 };
+const hits: Record<Route, number> = { unified: 0, extension: 0, builtin: 0 };
 /** Test-only snapshot. No page content or externally exposed endpoint. */
 export function browserReadRouteHits(): Readonly<Record<Route, number>> { return { ...hits }; }
 type NativePort = (input: EngineReadOptions) => Promise<EngineReadContext>;

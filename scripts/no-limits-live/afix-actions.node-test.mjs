@@ -27,7 +27,7 @@ for(const origin of ['phone','channel-dm'])test(`${origin}: skipped owner comman
     if(path==='/api/telegram/status')return {targetBotId:'bot',paired:true};
     if(path==='/api/memory/action')return {bindings:[{id:'human',revision:1}]};
     if(path==='/api/routines')return {runs:runs++? [{id:'run',botId:'bot',triggerSource:'channel',threadId:'run-thread'}]:[]};
-    if(path==='/api/bots/bot')return {bot};return {};
+    if(path==='/api/bots')return {bots:[bot]};if(path==='/api/bots/bot')return {bot};return {};
    }};
    writeFileSync(join(cwd,'sent.jsonl'),'paired');
    const bindings=installOriginFixtures({phoneHeaders:{},channelDir:cwd,data});

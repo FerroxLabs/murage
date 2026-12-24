@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -15,7 +16,7 @@ beforeAll(async () => {
     const file = path.join(process.env.MURAGE_DATA_DIR, 'config.json'), config = JSON.parse(fs.readFileSync(file, 'utf8'));
     fs.mkdirSync(path.join(process.env.HOME, '.fuigo'), {recursive:true});
     fs.writeFileSync(path.join(process.env.HOME, '.fuigo', 'auth.json'), '{}');
-    config.instances.caller = { driver: 'fuigoAgent', displayName: 'Held routine fixture', environment: { FAKE_ACP_MODE: 'delegate-staged-review', FAKE_ACP_MCP_READY: '1', FAKE_BOTCREATE_TARGET_FILE: path.join(process.env.MURAGE_DATA_DIR, 'review-target.json'), FAKE_BOTCREATE_GATE: path.join(process.env.MURAGE_DATA_DIR, 'finish-caller') }, config: { cli: ${JSON.stringify(new URL('./testing/fake-acp-cli.ts', import.meta.url).pathname)}, fullAuto: true } };
+    config.instances.caller = { driver: 'fuigoAgent', displayName: 'Held routine fixture', environment: { FAKE_ACP_MODE: 'delegate-staged-review', FAKE_ACP_MCP_READY: '1', FAKE_BOTCREATE_TARGET_FILE: path.join(process.env.MURAGE_DATA_DIR, 'review-target.json'), FAKE_BOTCREATE_GATE: path.join(process.env.MURAGE_DATA_DIR, 'finish-caller') }, config: { cli: ${JSON.stringify(fileURLToPath(new URL('./testing/fake-acp-cli.ts', import.meta.url)))}, fullAuto: true } };
     fs.writeFileSync(file, JSON.stringify(config));
     const { ClaudeDriver } = await import(${JSON.stringify(new URL('./drivers/claude.ts', import.meta.url).href)});
     const create = ClaudeDriver.create.bind(ClaudeDriver);

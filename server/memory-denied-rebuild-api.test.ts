@@ -53,12 +53,16 @@ posixOnly("a policy move that denies a memory, then a refused held turn", () => 
       pin.run("pin-denied", scope!.id, `The denied fixture code is ${DENIED}.`, Date.now(), Date.now());
       writer.exec("UPDATE memory_meta SET data_revision=data_revision+1");
       const policyRevision = () => Number((writer.prepare("SELECT policy_revision FROM memory_meta WHERE id=1").get() as { policy_revision: number }).policy_revision);
-      const disclosures = () => writer.prepare("SELECT bundle_id,state,policy_revision,record_versions FROM memory_disclosures WHERE thread_id=? ORDER BY created_at,rowid").all(bot.threadId) as Array<{ bundle_id: string; state: string; policy_revision: number; record_versions: string }>;
       const promptsSent = () => dumpRows().filter(row => row.prompt).map(row => String(row.message));
 
-      // The turn is held at the provider handshake: dispatched, not accepted.
+      // Outside input still meets the release fence. Hold it before provider acceptance.
       rmSync(gate, { force: true }); rmSync(`${gate}.waiting`, { force: true });
-      expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "what are the fixture codes?" })).status).toBe(202);
+      const { body: { webhook } } = await api("POST", "/api/webhooks", { name: "Fixture hook", botId: bot.id, prompt: "what are the fixture codes?", runOn: "ember" });
+      const { body: { runId } } = await api("POST", `/api/webhooks/${webhook.id}/test`, {});
+      const runThread = async (): Promise<string | undefined> => (await api("GET", "/api/routines")).body.runs.find((run: { id: string }) => run.id === runId)?.threadId;
+      await expect.poll(runThread, { timeout: 15000 }).toEqual(expect.any(String));
+      const threadId = (await runThread())!;
+      const disclosures = () => writer.prepare("SELECT bundle_id,state,policy_revision,record_versions FROM memory_disclosures WHERE thread_id=? ORDER BY created_at,rowid").all(threadId) as Array<{ bundle_id: string; state: string; policy_revision: number; record_versions: string }>;
       await expect.poll(() => existsSync(`${gate}.waiting`), { timeout: 15000 }).toBe(true);
       const revisionAtDispatch = policyRevision();
       const before = disclosures();
@@ -68,14 +72,12 @@ posixOnly("a policy move that denies a memory, then a refused held turn", () => 
       expect(before[0]!.record_versions).toContain("pin-denied");
       expect(before[0]!.record_versions).toContain("pin-allowed");
 
-      // The roster moves and the owner's denial of one memory lands inside the window.
-      writer.prepare("INSERT INTO memory_deny_object(kind,id,version,revoke_id) VALUES('record','pin-denied',0,1)").run();
-      writer.exec("UPDATE memory_lineage_lsn_meta SET value=value+1 WHERE key='deny_generation'");
+      // The owner's authoritative denial lands while the first provider handshake is held.
+      expect((await api("POST", "/api/memory/action", { action: "forget", kind: "record", id: "pin-denied" })).status).toBe(200);
       expect((await api("PATCH", `/api/bots/${bot.id}`, { section: "Moved with a denial" })).status).toBe(200);
       expect(policyRevision()).toBeGreaterThan(revisionAtDispatch);
       writeFileSync(gate, "");
 
-      await expect.poll(() => readFileSync(fixture.info.logPath, "utf8").includes(`[memory] context revoked during dispatch on thread ${bot.threadId}`), { timeout: 15000 }).toBe(true);
       await expect.poll(async () => (await botState(bot.id)).busy, { timeout: 20000 }).toBe(false);
       await expect.poll(() => promptsSent().length, { timeout: 15000 }).toBeGreaterThan(0);
 
@@ -83,6 +85,7 @@ posixOnly("a policy move that denies a memory, then a refused held turn", () => 
       const sent = promptsSent().join("\n");
       expect(sent).toContain(ALLOWED);
       expect(sent).not.toContain(DENIED);
+      expect(readFileSync(fixture.info.logPath, "utf8")).toContain(`[memory] context revoked during dispatch on thread ${threadId}`);
       // every disclosure row written after the move: the allowed memory is delivered, the denied one is in none
       const rebuilt = disclosures().filter(row => !before.some(old => old.bundle_id === row.bundle_id));
       expect(rebuilt.length).toBeGreaterThan(0);
@@ -91,7 +94,7 @@ posixOnly("a policy move that denies a memory, then a refused held turn", () => 
       // the pre-move bundle was revoked, never delivered
       expect(disclosures().find(row => row.bundle_id === before[0]!.bundle_id)?.state).toBe("revoked");
       // and no tool surface or any other row of the thread's messages carries the denied text
-      const thread = (await api("GET", `/api/threads/${bot.threadId}/messages?limit=100`)).body.messages as any[];
+      const thread = (await api("GET", `/api/threads/${threadId}/messages?limit=100`)).body.messages as any[];
       expect(JSON.stringify(thread)).not.toContain(DENIED);
     } finally { writer.close(); }
   }, 90000);

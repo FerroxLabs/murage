@@ -30,6 +30,7 @@ import { writeFileSync } from "../counted-fs.ts";
 import { existsSync, readFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { AFTER_LISTEN_BUSY_ATTEMPTS, AFTER_LISTEN_BUSY_RETRY_MS, trackBootJob } from "../after-listen.ts";
+import { senderSessionAudience } from "../session-audience.ts";
 import { awaitWriterGate, beginBackground, FOREGROUND_GATE_MAX_MS, isDatabaseBusy } from "../db-busy.ts";
 import { ioBudget } from "../io-budget.ts";
 import { sessionKeyOf } from "./session-incarnation.ts";
@@ -129,9 +130,11 @@ export function wakeAfterKeepAllRepair(gate: KeepAllRepairGate, wake: () => void
 
 /** The memory key of a stored cursor (session-incarnation.ts), joined for a set. */
 export const sessionSlot = (instanceId: string, nativeSession: string) => `${instanceId}\u0000${nativeSession}`;
-/** A recorded session audience an owner direct turn would resume: the owner's (a cursor from before the fingerprint reads as the owner's,
- * session-audience.ts sessionAudienceChanged; the partition suffix is not the audience). */
-export const ownerSessionAudience = (recorded: string | undefined) => (recorded ?? "owner").split("|x2:")[0] === "owner";
+/** The legacy owner audience and the current signed owner's audience are eligible for the startup repair. */
+function ownerSessionAudience(recorded: string | undefined, signedOwner: string | undefined): boolean {
+  const audience = (recorded ?? "owner").split("|x2:")[0];
+  return audience === "owner" || audience === signedOwner;
+}
 
 export interface RepairTask {
   readonly threadId: string;
@@ -144,12 +147,13 @@ export interface RepairBot { readonly id: string; readonly tasks?: ReadonlyArray
 
 /** B12 (b): per owner direct thread, the sessions whose audience-only marks step 1 may delete: the task's stored owner-audience cursors.
  * Synchronous, from the store, in Part A's setup task. */
-export function ownerAudienceSessions(bots: Iterable<RepairBot>, ownerDirectThread: (threadId: string) => boolean): Map<string, Set<string>> {
+export function ownerAudienceSessions(bots: Iterable<RepairBot>, ownerDirectThread: (threadId: string) => boolean, ownerSubject?: string): Map<string, Set<string>> {
   const eligible = new Map<string, Set<string>>();
+  const signedOwner = ownerSubject ? senderSessionAudience("owner", ownerSubject) : undefined;
   for (const bot of bots) for (const task of bot.tasks ?? []) {
     if (!ownerDirectThread(task.threadId)) continue;
     for (const [instanceId, cursor] of Object.entries(task.resumeCursors ?? {})) {
-      if (cursor === undefined || cursor === null || !ownerSessionAudience(task.resumeAudiences?.[instanceId])) continue;
+      if (cursor === undefined || cursor === null || !ownerSessionAudience(task.resumeAudiences?.[instanceId], signedOwner)) continue;
       const session = sessionKeyOf(task.threadId, instanceId, String(cursor), task.resumeIncarnations?.[instanceId]).nativeSession;
       let slots = eligible.get(task.threadId);
       if (!slots) eligible.set(task.threadId, slots = new Set());

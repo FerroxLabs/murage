@@ -107,15 +107,20 @@ describe("the cage build inputs", () => {
 
   it.each(["http", "network"])("refuses when every libcap source fails (%s) before exec", async failure => {
     const fetcher = sourceFetcher();
-    fetcher.mockImplementationOnce(async () => ({ ok: true, arrayBuffer: async () => Buffer.from("fixture bubblewrap source") }));
-    for (const _url of LIBCAP_URLS) fetcher.mockImplementationOnce(async () => {
+    const answers = fetcher.getMockImplementation();
+    fetcher.mockImplementation(async url => {
+      if (url === BUBBLEWRAP_URL) return answers(url);
       if (failure === "network") throw new Error("network unavailable");
       return { ok: false, status: 503, arrayBuffer: async () => Buffer.from("unused") };
     });
-    const exec = vi.fn(), outputRoot = scratch();
-    await expect(buildMurageCage({ platform: "linux", arch: "x64", hostArch: "x64", outputRoot, exec, fetcher })).rejects.toThrow(
-      failure === "network" ? "CAGE_LIBCAP_SOURCE_DOWNLOAD: network unavailable" : "CAGE_LIBCAP_SOURCE_DOWNLOAD: HTTP 503");
-    expect(fetcher.mock.calls.map(([url]) => url)).toEqual([BUBBLEWRAP_URL, ...LIBCAP_URLS]);
+    const exec = vi.fn(), outputRoot = scratch(), sleep = vi.fn(async () => {});
+    const outcome = await buildMurageCage({ platform: "linux", arch: "x64", hostArch: "x64", outputRoot, exec, fetcher, sleep, log: () => {} }).catch(error => error);
+    // r216: both sources are asked in each of the five rounds before the build gives up.
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual([BUBBLEWRAP_URL, ...Array(5).fill(LIBCAP_URLS).flat()]);
+    expect(sleep).toHaveBeenCalledTimes(4);
+    const cause = failure === "network" ? "network unavailable" : "HTTP 503";
+    expect(outcome.message).toBe(`CAGE_LIBCAP_SOURCE_DOWNLOAD: Build input download failed: libcap-2.76.tar.xz (${
+      LIBCAP_URLS.map(url => `${new URL(url).hostname}: ${cause}`).join("; ")})`);
     expect(exec).not.toHaveBeenCalled();
     expect(readdirSync(outputRoot)).toEqual([]);
   });

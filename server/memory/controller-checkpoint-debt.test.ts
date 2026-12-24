@@ -14,7 +14,7 @@ import { ownerMemoryTicket } from './authority.ts';
 import { memoryOwnerStatus } from './settings.ts';
 
 let controller: MemoryWorkerController;
-type State={tick():void;nextEligibleWorkAt:number;started:boolean;pendingProjection():boolean;spawnWithReset():void;resumeWake():void;checkpointCursor:bigint};
+type State={tick():void;nextEligibleWorkAt:number;started:boolean;pendingProjection():boolean;spawnWithReset():void;resumeWake():void;checkpointCursor:bigint;checkpointDueAt:number};
 const state=()=>controller as unknown as State;
 const marker=(id:string)=>database().prepare('SELECT * FROM memory_scope_bindings WHERE id=?').get('checkpoint-debt:'+id);
 const receipts=()=>database().prepare('SELECT * FROM memory_checkpoint_publications').all();
@@ -35,6 +35,28 @@ it('ordinary admitted tick recovers complete capture debt before the empty queue
  tick();
  expect(receipts()).toHaveLength(1);expect(marker(jobId)).toBeUndefined();expect(completed).toHaveBeenCalledExactlyOnceWith(jobId);
  tick();expect(receipts()).toHaveLength(1);expect(completed).toHaveBeenCalledTimes(1);
+});
+
+it.each([0,4])("settles a replay-excluded owner capture as debt with %i newer captured statements", async newer => {
+ const previous=captured('fixture-previous');tick();
+ const driver=captured('fixture-driver'),owner=captured('fixture-held-owner'),db=database();
+ for(let i=0;i<newer;i++)captured('fixture-newer-'+i);
+ db.prepare(`INSERT INTO send_replay_exclusions(thread_id,message_id,reason,revision)
+   SELECT thread_id,message_id,'not_submitted',1 FROM memory_sources WHERE id=?`).run(owner.sourceId);
+ db.prepare("INSERT OR REPLACE INTO send_replay_epochs VALUES(?,1)").run(THREAD);
+ expect(marker(previous.jobId)).toBeUndefined();
+ expect(marker(driver.jobId)?.subject_id).toBe('checkpoint-pending');
+ expect(marker(owner.jobId)).toBeUndefined();
+ closeDatabase();
+
+ await vi.waitFor(() => {
+   state().checkpointDueAt = 0;
+   tick();
+   expect(receipts().some(row => row.job_id === driver.jobId)).toBe(true);
+ }, { timeout: 5000, interval: 100 });
+ const published=receipts().map(row=>row.job_id);
+ expect({driver:published.includes(driver.jobId),owner:published.includes(owner.jobId),debt:marker(owner.jobId)?.subject_id})
+   .toEqual({driver:true,owner:false,debt:'checkpoint-disposition'});
 });
 
 it('pending debt is owed in runtime, health and existing backlog even with a complete job',()=>{
@@ -61,14 +83,24 @@ it('a refused marker does not starve newer debt and each page visits at most two
  expect(sqls.filter(sql=>sql.includes('ORDER BY rowid LIMIT 2')).every(sql=>sql.includes('INDEXED BY memory_bindings_subject'))).toBe(true);
 });
 
-it.each(['off','paused','idle','writer-hold'] as const)('current %s refusal preserves debt and never calls completion',async refusal=>{
+it.each(['off','paused','writer-hold'] as const)('current %s refusal preserves debt and never calls completion',async refusal=>{
  const {jobId}=captured(),before=marker(jobId);const completed=vi.spyOn(controller,'completedSource').mockImplementation(()=>{});
  let release:(()=>void)|undefined;
  if(refusal==='off'||refusal==='paused')setMemoryMode(refusal);
- if(refusal==='idle')ioBudget.setIsIdle(()=>true);
  if(refusal==='writer-hold'){holdWritersForIndexBuild(true);release=()=>holdWritersForIndexBuild(false);}
  try{tick();expect(marker(jobId)).toEqual(before);expect(receipts()).toHaveLength(0);expect(completed).not.toHaveBeenCalled();expect(controller.status()).toMatchObject({checkpointPending:true});}
  finally{release?.();}
+});
+
+it('idle is not a refusal: owed checkpoint debt publishes once while the owner is away',()=>{
+ const {jobId}=captured(),completed=vi.spyOn(controller,'completedSource').mockImplementation(()=>{});
+ // MAIN :19310 removed idle pacing without removing the current writer and memory-mode checks.
+ ioBudget.setIsIdle(()=>true);
+ tick();
+ expect(receipts()).toHaveLength(1);
+ expect(marker(jobId)).toBeUndefined();
+ expect(completed).toHaveBeenCalledExactlyOnceWith(jobId);
+ expect(controller.status()).toMatchObject({checkpointPending:false});
 });
 
 it.each(['identity','scope','revision','job','oversize'] as const)('point revalidation refuses a forged %s marker without acknowledging it',kind=>{
@@ -85,7 +117,9 @@ it('checking preserves the exact pending marker and completion waits for a succe
  const completed=vi.spyOn(controller,'completedSource').mockImplementation(()=>{});
  tick();expect(marker(jobId)).toEqual(before);expect(completed).not.toHaveBeenCalled();
  db.exec('DELETE FROM memory_deny_pending_scope; DELETE FROM memory_revoke_jobs');
- tick();tick();expect(marker(jobId)).toBeUndefined();expect(completed).toHaveBeenCalledExactlyOnceWith(jobId);
+ // q1026-revokestorm: checking debt is walked when its back-off is due, not at every tick; this row is about the roll's revalidation, so
+ // the back-off's due time has come
+ state().checkpointDueAt=0;tick();state().checkpointDueAt=0;tick();expect(marker(jobId)).toBeUndefined();expect(completed).toHaveBeenCalledExactlyOnceWith(jobId);
 });
 
 it('a committed disposition drains debt without reporting a successful checkpoint to downstream hooks',()=>{
@@ -95,11 +129,19 @@ it('a committed disposition drains debt without reporting a successful checkpoin
  expect(controller.status()).toMatchObject({checkpointPending:false});
 });
 
-it('positive predicted room supplies no authority when current BG admission refuses',()=>{
- const {jobId}=captured(),before=marker(jobId);
- ioBudget.setIsIdle(()=>true);
- vi.spyOn(ioBudget,'backgroundRoom').mockReturnValue(1024*1024);
- tick();expect(marker(jobId)).toEqual(before);expect(receipts()).toHaveLength(0);
+// MAIN :25558, 918340aea0 and b15fd9d34f retired the idle admission refusal.
+it('owed capture checkpoint publishes once in an idle, spent minute',async()=>{
+ vi.useFakeTimers({toFake:['setTimeout','clearTimeout','setInterval','clearInterval']});
+ try{
+  const {jobId}=captured();
+  ioBudget.setIsIdle(()=>true);
+  ioBudget.chargeBackgroundBucket(8*1024*1024);
+  controller.start();await vi.advanceTimersByTimeAsync(0);
+  expect(marker(jobId)).toBeUndefined();
+  expect(receipts()).toHaveLength(1);
+  controller.wake();await vi.advanceTimersByTimeAsync(1000);
+  expect(receipts()).toHaveLength(1);
+ }finally{await controller.stop();ioBudget.resetAdmissionForFixture();vi.useRealTimers();}
 });
 
 it('a failed checkpoint transaction retains exact debt and does not notify downstream completion',()=>{

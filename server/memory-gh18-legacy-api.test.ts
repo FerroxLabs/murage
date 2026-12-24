@@ -317,12 +317,17 @@ describe.skipIf(process.platform === "win32")("GH18 legacy non-audience recovery
 
   it("stop_prevents_redispatch", async () => {
     const bot = await createBot();
-    await answered(bot, "establish the session to invalidate during submission");
+    const earlier = "establish the session to invalidate during submission";
+    await answered(bot, earlier);
+    const replayed = (await messages(bot.threadId)).find(message => message.role === "user" && message.text === earlier);
+    expect(replayed).toBeDefined();
     const start = rows("observations").length;
     writeFileSync(file("hold-send"), "");
     await send(bot, "stop this reply while it is rebuilding");
     await waitFile("hold-send.waiting");
     const old = markSession(bot), before = marks();
+    // An owner turn still rechecks its prepared replay at the provider write.
+    await api("POST", `/api/threads/${bot.threadId}/messages/${replayed!.id}/reactions`, { emoji: "👍" });
     writeFileSync(file("hold-reset"), "");
     writeFileSync(file("hold-send.release"), "");
     await waitFile("hold-reset.waiting");
@@ -338,6 +343,7 @@ describe.skipIf(process.platform === "win32")("GH18 legacy non-audience recovery
     expect(after.filter(row => row.kind === "dispatch")).toHaveLength(1);
     expect(after.filter(row => row.kind === "submitted")).toEqual([]);
     expect(all.filter(isReply)).toHaveLength(1);
+    expect(all.filter(row => row.tool?.name === "Stopped by you")).toHaveLength(1);
     expect(errors(all)).toEqual([]);
     retained(before);
     evidence.outcome = { old, scheduledRebuilds: log().split("\n").filter(line => line.includes(bot.threadId) && line.includes("re-preparing")).length, dispatchesAfterStop: after.filter(row => row.kind === "dispatch").length - 1, terminal: all, after };

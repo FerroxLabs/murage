@@ -167,8 +167,9 @@ describe("MARKS independent guard witnesses", () => {
   it("M-R1-interpreter-option ruby in-place", () => expect(reason(`ruby -e 'puts 1' -i notes`)).toBe("tokenizer"));
   it("M-R1-unknown-option python option", () => expect(reason(`python3 -Z -c 'print(1)'`)).toBe("tokenizer"));
   // M-R10: inline code is read by the family scan at every level; the closed grammar holds the code this text wrote to a file
-  it("M-R1-format field lookup", () => expect(alwaysAskCommand("python3 /w/F", "/w", "command", undefined, undefined, undefined,
-    { sessionEdits: new Set(["/w/F"]), sessionFile: () => ({ text: 'print("{0.__class__}".format(1))' }) })?.doubt).toBe("tokenizer"));
+  // Lower case names here and below: a Mac folds a path's case, and a folded name is held as unavailable-exec before the grammar reads it.
+  it("M-R1-format field lookup", () => expect(alwaysAskCommand("python3 /w/f", "/w", "command", undefined, undefined, undefined,
+    { sessionEdits: new Set(["/w/f"]), sessionFile: () => ({ text: 'print("{0.__class__}".format(1))' }) })?.doubt).toBe("tokenizer"));
   it("M-R1-fold complete drive path", () => expect(canonPath("out", newContext("C:/Windows"), "write").value).toBe(true));
   it("M-R1-resolve symlink parent before climb", () => {
     const root = mkdtempSync(join(tmpdir(), "marks-path-"));
@@ -227,8 +228,8 @@ describe("MARKS independent guard witnesses", () => {
     const want = (body === "echo $(echo x)" || body === "echo `echo x`" || body === "echo ${HOME}") ? undefined : "tokenizer";
     // M-R10: inline code is read by the family scan (and by the shell reader for bash) at every level, no doubt
     expect(reason(`${name} ${name === "bash" || name === "python3" ? "-c" : "-e"} '${body}'`)).toBe(name === "python3" ? undefined : want);
-    expect(alwaysAskCommand(`${name} /w/F`, "/w", "command", undefined, undefined, undefined,
-      { sessionEdits: new Set(["/w/F"]), sessionFile: () => ({ text: body }) })?.doubt).toBe(want);
+    expect(alwaysAskCommand(`${name} /w/f`, "/w", "command", undefined, undefined, undefined,
+      { sessionEdits: new Set(["/w/f"]), sessionFile: () => ({ text: body }) })?.doubt).toBe(want);
   });
   it("M-PR-1a previous-character dot guard", () => {
     expect(deviceInWord("/./dev/sda")).toBe("/dev/sda");
@@ -236,8 +237,8 @@ describe("MARKS independent guard witnesses", () => {
   });
   // FIX A migration (N5): the literal climbs into /dev; inline code naming a protected path is the typed deny (was doubt value-path)
   it("M-PR-1b canonical literal target", () => denied(`python3 -c 'open("/tmp/../dev/sda","w").write("x")'`));
-  it("M-PR-1c unknown call is incomplete", () => expect(alwaysAskCommand("python3 /w/F", "/w", "command", undefined, undefined, undefined,
-    { sessionEdits: new Set(["/w/F"]), sessionFile: () => ({ text: 'mystery()' }) })?.doubt).toBe("tokenizer"));
+  it("M-PR-1c unknown call is incomplete", () => expect(alwaysAskCommand("python3 /w/f", "/w", "command", undefined, undefined, undefined,
+    { sessionEdits: new Set(["/w/f"]), sessionFile: () => ({ text: 'mystery()' }) })?.doubt).toBe("tokenizer"));
   it("M-PR-2 sed program file", () => expect(reason("sed -f /w/F notes.txt")).toBe("tokenizer"));
   it("M-PR-3a raw-only proc climb", () => {
     expect(procTraversal("/tmp/../proc/../w/out")).toBe(true);
@@ -258,7 +259,7 @@ describe("MARKS independent guard witnesses", () => {
     forgetOutsideState();
     expect(wireOutsideStore({ openTurn() {}, seal() {}, load: () => ({ opens: [], marks: [], sessions: [], markedTurns: [], outsideSince: 1 }), loadRegistry: () => [], writeRegistry() {}, setMark() {}, clearMark() {}, setSession() {}, addSessionEdits() {}, addMarkedTurn() {}, setOutsideSince() {} })).toBe(true);
     beginOutsideTurn("t", "i", "turn", false);
-    markCallOutside("t", "interpreter", { callKey: "k", lateFrame: true });
+    markCallOutside("t", "interpreter", { callKey: "k", callId: "k", lateFrame: true });
     expect(turnOutsideExempt("t", "k")).toBe(false);
     expect(turnOutsideMark("t")?.provenance).toEqual({ callKey: "k", late: true });
     forgetOutsideState();
@@ -328,10 +329,12 @@ describe("MARKS r12 mutation witnesses", () => {
   it("M-X1-exec tar -I runs a program", () => expect(reason("tar -I zstd -xf a.tar")).toBe("tokenizer"));
   it("M-X1-climb touch ../etc/passwd doubts in the walk", () => expect(walks("touch ../etc/passwd")).toThrow("value-path"));
   it("M-R7-climb tar -C through a system folder doubts in the walk", () => expect(walks("tar -C /w/../etc/../w/x -xf blob")).toThrow("value-path"));
-  // MAIN RULING 2026-11-13 wipe-only: owner metadata contradicted by automation
-  // does not authenticate a routine; its effective level is Ask.
-  it("M-R7-level an unproven routine turn stays Ask (touch out, no fixed folder)", () =>
-    expect(verdict("touch out", undefined, { automated: true, routineLevel: true, workFolder: undefined } as Partial<AutoContext>)).toEqual({ approve: null, source: "no-grant" }));
+  // q1026-nolimcard (MAIN-RULING 2026-12-16 :32903; Sean 2026-11-12, _small/SEAN-NOLIMITS-RULES.md:3-7): "Webhook/unattended turns on a
+  // bot at No limits (explicit or inherited) are wipe-only", so the owner's stored turn marked automated runs a non-wipe write.
+  it("M-R7-level the owner's automated turn at No limits runs (touch out, no fixed folder)", () =>
+    expect(verdict("touch out", undefined, { automated: true, routineLevel: true, workFolder: undefined } as Partial<AutoContext>)).toEqual({ approve: "auto-approved Bash (no limits)", source: "no-limits" }));
+  it("M-R7-level another person's automated turn stays Ask (touch out, no fixed folder)", () =>
+    expect(verdict("touch out", undefined, { fullAccessOrigin: "other", automated: true, routineLevel: true, workFolder: undefined } as Partial<AutoContext>)).toMatchObject({ approve: null }));
   it("M-R7-level a routine No limits run keeps the strict read (touch out, no fixed folder)", () =>
     // MAIN RULING 2026-11-13 wipe-only: a proven owner routine at No limits runs an ordinary write even without a fixed folder.
     expect(verdict("touch out", undefined, { fullAccessOrigin: "routine", automated: true, routineLevel: true, workFolder: undefined } as Partial<AutoContext>)).toEqual({ approve: "auto-approved Bash (no limits)", source: "no-limits" }));

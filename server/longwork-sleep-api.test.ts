@@ -52,7 +52,10 @@ describe.skipIf(process.platform === "win32")("C3: an ACP permission card across
     expect(home.startsWith(tmpdir())).toBe(true);
     writeFileSync(join(home, "fake-engine-setup.mjs"), "globalThis[Symbol.for('murage.hostPower.testUnwrapped')] = true;\n");
     mkdirSync(join(home, ".murage"), { recursive: true });
+    // MAIN-RULING 2026-12-15 (:31718): a bot the owner creates starts at Full access unless the owner chose a new-bot level; this
+    // suite is about the Ask card, so it sets that level itself, as an owner would (1e10774310, 39a8be3d1a).
     writeFileSync(join(home, ".murage", "config.json"), JSON.stringify({
+      newBots: { permissionLevel: "ask" },
       instances: { asker: { driver: "grokAgent", environment: { FAKE_ACP_MODE: "permission", FAKE_ACP_MCP_READY: "1", FAKE_ACP_MCP_READY_METHOD: "_x.ai/mcp_initialized", FAKE_ACP_MCP_LIST: "all:ready", FAKE_ACP_PERMISSION_COMMAND: "printf 'tick' >> notes/log.md" }, config: { cli: FAKE_CLI, fullAuto: false } } },
     }));
     child = spawn(process.execPath, ["--import", pathToFileURL(join(home, "fake-engine-setup.mjs")).href, join(SERVER_DIR, "index.ts")], {

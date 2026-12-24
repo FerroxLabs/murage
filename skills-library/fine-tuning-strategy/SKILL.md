@@ -69,7 +69,7 @@ Dataset quality is the single most important variable in fine-tuning success -- 
 - **Define the input-output format precisely before collecting data.** Every training example must match the exact prompt template and output format you will use at inference time. Inconsistency between training and inference format is the most common cause of fine-tuning failure.
 - **Choose a data collection strategy based on availability:**
   - *Human-labeled from scratch:* Highest quality, most expensive. Use annotation platforms with structured guidelines. Budget for 2--3 annotator passes with inter-annotator agreement measurement (Cohen's kappa >0.7 is acceptable).
-  - *Self-instruct / GPT-4 distillation:* Generate training examples using GPT-4o or Claude 3.5 Sonnet as a teacher model. Cost-effective for instruction-following tasks. Legal note: check the terms of service of the teacher model API -- some prohibit using outputs to train competing models.
+  - *Self-instruct / GPT-4 distillation:* Generate training examples using GPT-4o or Claude Sonnet 5.5 as a teacher model. Cost-effective for instruction-following tasks. Legal note: check the terms of service of the teacher model API -- some prohibit using outputs to train competing models.
   - *Curated from existing logs:* Mine production logs for input-output pairs. Filter aggressively -- use an LLM judge to score quality and keep only the top 20--40% of examples.
   - *Synthetic augmentation:* Use paraphrasing and backtranslation to expand limited datasets. Effective for format diversity, not for knowledge expansion.
 - **Apply deduplication before training.** Use MinHash LSH or exact SHA-256 deduplication. Duplicate examples inflate apparent dataset size and cause overfitting on those specific patterns. A dataset with 30% duplicates behaves like a dataset 1/3 the stated size.
@@ -220,7 +220,7 @@ Comparison Baselines:
   - Base model + best prompt: [current score]
   - Target fine-tuned model:  [target score]
 
-LLM Judge:              [GPT-4o | Claude 3.5 | manual rubric]
+LLM Judge:              [GPT-4o | Claude Sonnet 5.5 | manual rubric]
 Human Evaluation:       [YES / NO] -- [N] examples if YES
 
 Pass Criteria:          [specific threshold for go/no-go decision]
@@ -468,7 +468,7 @@ In domains like medical, legal, or financial advice, a fine-tuned model that is 
 - **Do not fine-tune safety refusal behaviors away**, even inadvertently. If your training data does not include examples of appropriate refusals, the model learns to be unhelpfully compliant. Explicitly include refusal examples in training data for out-of-scope queries.
 - **Implement output validation post-inference** -- do not rely on the model to self-validate. For structured outputs, validate JSON schema before returning to the user. For medical/legal outputs, route to human review above a confidence threshold.
 - **Maintain a red-team evaluation suite** of adversarial inputs and evaluate every new model version against it before deployment. Include known failure modes from the previous model version.
-- **Use a two-model architecture** for highest-stakes applications: the fine-tuned model generates a draft, and a general-purpose model (GPT-4o, Claude 3.5 Sonnet) acts as a critic to flag potential errors before returning the response.
+- **Use a two-model architecture** for highest-stakes applications: the fine-tuned model generates a draft, and a general-purpose model (GPT-4o, Claude Sonnet 5.5) acts as a critic to flag potential errors before returning the response.
 
 ### Cloud API Fine-Tuning (OpenAI, Cohere, Vertex AI)
 

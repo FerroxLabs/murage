@@ -10,6 +10,7 @@
 export const LINUX_HOME_TESTS: readonly string[] = [
   // a home-role verification server: secrets on fd 3 and a Unix-socket trusted proxy (scripts/control-murage.ts, options.cloud)
   "server/cloud-auth-api.test.ts",
+  "server/gateway-busy-resend-cloud-api.test.ts",
   "server/cloud-home/abuse-controls.test.ts",
   "server/cloud-home/admission-launcher.test.ts",
   "server/cloud-home/b1b-image-probe-api.test.ts",

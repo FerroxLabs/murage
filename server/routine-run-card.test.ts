@@ -54,6 +54,7 @@ describe.skipIf(root)("E2 a failure between the unread mark and the card loses n
         patchGroup: (id, patch) => w.store.patchGroup(id, patch),
         patchTask: (b, t, patch) => w.store.patchTask(b, t, patch),
         notifyChanged: (_s, summary) => { notified.push(summary); },
+        fullReport: () => true,
       };
       setDirs(0o555);
       expect(() => writeRoutineRunCard(w.run, source, deps)).toThrow();
@@ -76,7 +77,7 @@ describe.skipIf(root)("E2 a failure between the unread mark and the card loses n
         appendMessage: (t, message, stableId) => w.store.appendMessage(t, message, stableId),
         patchMessage: (t, id, patch) => { w.store.patchMessage(t, id, patch); },
         markUnread: target => { if (target.group) w.store.patchGroup(target.group.id, { unread: true }); else w.store.patchTask(target.bot.id, target.threadId, { unread: true }); },
-        runFiles: () => [], recordDelivery: () => {},
+        runFiles: () => [], recordDelivery: () => {}, fullReport: () => true,
       };
       setDirs(0o555);
       expect(() => deliverRoutineRun(w.run, deps, true)).toThrow();

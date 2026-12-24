@@ -79,10 +79,8 @@ class Lexeme {
   readonly text: string;
   constructor(text: string) { this.text = text; }
 }
-/** A parsed array: kept opaque so no rule ever reads inside it. */
-const ARRAY = Symbol("array");
 const FAIL = Symbol("fail");
-type Parsed = string | Lexeme | boolean | null | typeof ARRAY | { [key: string]: Parsed };
+type Parsed = string | Lexeme | boolean | null | Parsed[] | { [key: string]: Parsed };
 
 function isSpace(ch: string | undefined): boolean { return ch === " " || ch === "\t" || ch === "\r" || ch === "\n"; }
 function isDigit(ch: string | undefined): boolean { return ch !== undefined && ch >= "0" && ch <= "9"; }
@@ -132,13 +130,16 @@ class BodyParser {
   array(): Parsed | typeof FAIL {
     if (++this.open > PARSE_NESTING) return FAIL;
     this.i++;
+    const values: Parsed[] = [];
     this.space();
-    if (this.text[this.i] === "]") { this.i++; this.open--; return ARRAY; }
+    if (this.text[this.i] === "]") { this.i++; this.open--; return values; }
     for (;;) {
-      if (this.value() === FAIL) return FAIL;
+      const value = this.value();
+      if (value === FAIL) return FAIL;
+      values.push(value);
       this.space();
       if (this.text[this.i] === ",") { this.i++; this.space(); continue; }
-      if (this.text[this.i] === "]") { this.i++; this.open--; return ARRAY; }
+      if (this.text[this.i] === "]") { this.i++; this.open--; return values; }
       return FAIL;
     }
   }
@@ -179,22 +180,33 @@ class BodyParser {
 }
 
 /** The object a whole body document holds (an optional recorded prefix, one object, nothing after it), or undefined. */
-function bodyDocument(text: string): { [key: string]: Parsed } | undefined {
+function bodyDocument(text: string, prefixes: readonly string[] = DOCUMENT_PREFIXES): { [key: string]: Parsed } | undefined {
   if (text.length > TEXT_MAX) return undefined;
   let start = 0;
   while (isSpace(text[start])) start++;
-  for (const prefix of DOCUMENT_PREFIXES) {
+  for (const prefix of prefixes) {
     if (!text.startsWith(prefix, start)) continue;
     const parser = new BodyParser(text);
     parser.i = start + prefix.length;
     parser.space();
     if (text[parser.i] !== "{") continue;
     const value = parser.object();
-    if (value === FAIL || typeof value !== "object" || value === null || value instanceof Lexeme) continue;
+    if (value === FAIL || typeof value !== "object" || value === null || value instanceof Lexeme || Array.isArray(value)) continue;
     parser.space();
     if (parser.i === text.length) return value;
   }
   return undefined;
+}
+
+export function fluxBusyBody(text: string): Record<string, unknown> | undefined {
+  const parsed = bodyDocument(text, [...DOCUMENT_PREFIXES, "API error: ", "API error (status 503): ",
+    "API error (status 503 Service Unavailable): ", "503 Service Unavailable: "]);
+  if (!parsed) return;
+  const unpack = (value: Parsed): unknown => value instanceof Lexeme ? Number(value.text)
+    : Array.isArray(value) ? value.map(unpack)
+    : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([key, child]) => [key, unpack(child)]))
+    : value;
+  return unpack(parsed) as Record<string, unknown>;
 }
 
 /** Whole seconds in 1..7200, from a JS number, a parsed number lexeme or a string of plain digits; otherwise undefined. */

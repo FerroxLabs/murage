@@ -34,7 +34,10 @@ it.each(['paid-below-budget', 'pause-exactly-100-percent', 'provider-budget', 'u
       loadAccount: () => ({ accountId: 'fixture-account', accountAsOf: null, capability: 'on', capAsOf: null, capCredId: null }),
     });
     const submit = vi.fn(() => 'submitted');
-    const { dispatchSpendTurn } = wiring(['dispatchSpendTurn', 'claimOwnerLimitDispatch', 'validateOwnerLimitDispatch'], {
+    const { dispatchSpendTurn } = wiring(['dispatchSpendTurn', 'claimOwnerLimitDispatch', 'validateOwnerLimitDispatch', 'fluxDispatchScope'], {
+      // H145 I1 (planpickfix b1b30d469d): the dispatch notes its Flux scope (index.ts fluxDispatchScope); this route has no connection,
+      // so no scope is noted and the fence under test is unchanged (as limit-backup-gate R4, f190b97232)
+      fluxAccessScope: () => undefined,
       internalTurnOwners: new Map([['thread', { generation: 'successor' }]]),
       limitActiveDispatches: new Map([['successor', { ticket, application }]]),
       ownerLimitSnapshot: () => ({ ...snapshot, principal, policy: policy ? snapshot.policy : 'ask', epoch: applications.epoch('thread') }),

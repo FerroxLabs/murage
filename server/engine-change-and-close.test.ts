@@ -84,10 +84,30 @@ describe("an engine change or an app close around a run waiting for the person",
     Object.defineProperty(process, "parentPort", { value: port });
   `)}`;
 
-  const start = async ({ packaged = false } = {}) => {
+  const BUSY_STOP_WRITE = `data:text/javascript,${encodeURIComponent(`
+    import { DatabaseSync } from "node:sqlite";
+    const prepare = DatabaseSync.prototype.prepare;
+    let failed = false;
+    DatabaseSync.prototype.prepare = function (sql) {
+      const statement = prepare.call(this, sql);
+      if (!sql.startsWith("INSERT OR REPLACE INTO messages ")) return statement;
+      const run = statement.run;
+      statement.run = function (...args) {
+        if (!failed && args.some(value => typeof value === "string" && value.includes("stopped: the engine it was using was turned off or changed in Settings"))) {
+          failed = true;
+          console.error("fixture: engine Stop insert met SQLITE_BUSY");
+          throw Object.assign(new Error("database is locked"), { code: "ERR_SQLITE_ERROR", errcode: 5 });
+        }
+        return run.apply(this, args);
+      };
+      return statement;
+    };
+  `)}`;
+
+  const start = async ({ packaged = false, busyStopWrite = false } = {}) => {
     stderr = "";
     desktopHeaders = DESKTOP_HEADERS;
-    child = spawn(process.execPath, [...(packaged ? ["--import", PARENT_PORT_PRELUDE] : []), join(SERVER_DIR, "index.ts")], {
+    child = spawn(process.execPath, [...(packaged ? ["--import", PARENT_PORT_PRELUDE] : []), ...(busyStopWrite ? ["--import", BUSY_STOP_WRITE] : []), join(SERVER_DIR, "index.ts")], {
       windowsHide: true,
       cwd: join(SERVER_DIR, ".."),
       env: {
@@ -243,6 +263,26 @@ describe("an engine change or an app close around a run waiting for the person",
     // Exited on its own (0), not killed when the wait ran out.
     expect({ code: closing.exitCode, signal: closing.signalCode }).toEqual({ code: 0, signal: null });
   };
+
+  it("D3 busy Stop insert: the owner still gets the late refusal", async () => {
+    await closeAsTheDesktopDoes();
+    await start({ busyStopWrite: true });
+    const bot = await makeBot("Own engine off during a busy write");
+    try {
+      await waitingForApproval(bot);
+      expect((await desktopApi("PATCH", "/api/instances/claude", { enabled: false })).status).toBe(200);
+      await expect.poll(async () => (await botView(bot.id))?.busy, { timeout: 15_000 }).toBe(false);
+      expect(stderr).toContain("fixture: engine Stop insert met SQLITE_BUSY");
+      const after = await messagesOf(bot.threadId);
+      expect(after.filter(message => message.tool?.name === "stopped: the engine it was using was turned off or changed in Settings")).toHaveLength(0);
+      expect(errorChips(after).filter(line => line.includes("Murage could not send it again because the submission checks failed."))).toHaveLength(1);
+    } finally {
+      await desktopApi("PATCH", "/api/instances/claude", { enabled: true });
+      await desktopApi("DELETE", `/api/bots/${bot.id}`);
+      await closeAsTheDesktopDoes();
+      await start();
+    }
+  }, 90_000);
 
   const closes: Array<[string, () => Promise<void>, boolean]> = [
     ["the desktop's close request over the app's private port (every OS, and the only way on Windows)", closeAsTheDesktopDoes, true],

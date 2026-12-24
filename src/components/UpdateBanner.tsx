@@ -22,6 +22,7 @@ import { localeVersion, subscribeLocale, t } from "@/lib/i18n";
 import { releaseHighlights } from "@/lib/release-highlights";
 import { cn } from "@/lib/cn";
 import { BOX_FRAME, BoxBody, BoxFoot, BoxHead } from "./ui/BoxShell";
+import { useOlderDrafts } from "@/lib/drafts";
 import { useNoticeTurn } from "@/lib/notice-lane";
 
 // The one action button in the card. Disabled drops the accent fill for the
@@ -247,6 +248,7 @@ function UpdateCardBody({ s, popup = false, onDismiss }: { s: UpdaterState; popu
   // The pop-up is a status region, except for an error, which stays the alert it is on the card.
   const liveRegion = popup && s.status !== "error";
   const counting = popup && s.status === "downloading" && s.percent != null;
+  const older = useOlderDrafts();
   const side = popup ? "px-3.5" : "px-4";
 
   return (
@@ -275,6 +277,7 @@ function UpdateCardBody({ s, popup = false, onDismiss }: { s: UpdaterState; popu
       </BoxHead>
 
       <BoxBody className={side}>
+        {older && <p role="status" className="text-[13px] text-ink-secondary">{t(older === "older" ? "composer.olderDrafts" : "composer.olderDraftsError")}</p>}
       {!popup && highlights.length > 0 && !verificationRefused && s.status !== "error" && (
         <div className="mt-3" data-testid="update-highlights">
           <div className="text-[12px] font-medium text-ink-secondary">{t("updates.whatsNew")}</div>

@@ -18,7 +18,7 @@ const commits: RevokeRoot[] = [];
 const { DATA_DIR } = await import("../config.ts");
 const { closeDatabase, database } = await import("../database.ts");
 const { downgradeMemorySchema, rootSetMembers } = await import("./schema.ts");
-const { citedMemoSizeForTest, lineageBackfillSlice, lineageCertProgress, lineageDowngradeSlice, promoteLineageThread, resetLineageBackfillForTest, setLineageSeedCommitForTest, STALE_MEM_LSN, upgradeMarkerJobs, upgradeMarkerWork } = await import("./lineage-backfill.ts");
+const { citedMemoSizeForTest, lineageBackfillSlice, lineageCertProgress, lineageDowngradeSlice, promoteLineageThread, resetLineageBackfillForTest, setLineageSeedCommitForTest, STALE_MEM_LSN, upgradeMarkerJobs } = await import("./lineage-backfill.ts");
 setLineageSeedCommitForTest((_tx, root) => { if (!mock.works) return 0; commits.push(root); return commits.length; });
 const { buildLegacyHistory, lineageDump, markUpgraded } = await import("./testing/legacy-history-fixture.ts");
 const { testThreadNo } = await import("./testing/writetime-fixture.ts");
@@ -333,7 +333,8 @@ describe("v10 -> v9 downgrade", () => {
   it("S6 rule 30: the hide is a mirror: writtenState, every deny table and every until_turn_lsn are unchanged, and a second run is a no-op", async () => {
     const db = database();
     const { history, oldBot } = writtenByNewBuild(db);
-    // the production order (schema.ts downgradeMemorySchema): 14 -> 13 first, which rebuilds every mark the deny rule implies
+    // the production order (schema.ts downgradeMemorySchema): 15 -> 14 (the warm step), then 14 -> 13, which rebuilds every mark the deny rule implies
+    expect(downgradeMemorySchema(db, 14).status).toBe("downgraded");
     expect((await import("./deny-rule-migrate.ts")).denyRuleDowngrade14to13(db)).toBe(true);
     const before = denyState(db);
     let slices = 0;
@@ -541,7 +542,7 @@ describe("RC3 upgrade progress on a resumed file", () => {
 });
 
 describe("the strip's marker phase", () => {
-  it("a ready certificate with the seed's bulk revokes still walking is a writetime job with a marker phase, and the job ends when the marker has", async () => {
+  it("a ready certificate leaves no marker phase: the seed's bulk revokes end in their commit (SIMPLE P3)", async () => {
     setLineageSeedCommitForTest(null); // the real revoke commit: U2 opens the bulk revokes
     try {
       const db = database();
@@ -550,40 +551,19 @@ describe("the strip's marker phase", () => {
       markUpgraded(db);
       runToEnd(db);
       expect(lineageCertProgress(db).ready).toBe(true);
-      expect(upgradeMarkerJobs(db)).toBeGreaterThan(0);
-      expect(backgroundJobsPending(db)).toContain("writetime");
-      const phases = new Set<string>();
-      const handle = startBackgroundUpgradeWork(db, { sliceMs: 5, pauseMs: 0, afterSlice: job => { if (job === "writetime") { const marker = backgroundStatus(db).progress?.phases.find(phase => phase.id === "marker"); if (marker && marker.total > 0) phases.add(marker.state); } } });
-      await handle.done;
-      expect(phases.size).toBeGreaterThan(0); // the strip had a marker phase with a size of its own
+      // SIMPLE (DESIGN-REVOKE-SIMPLE-1026 P3, MAIN-RULING :18060 (3)): U2's bulk revokes are written done in their commit, so a ready
+      // certificate leaves no marker job and no writetime work behind (base: the seed's bulk revokes still walking)
       expect(upgradeMarkerJobs(db)).toBe(0);
       expect(backgroundJobsPending(db)).not.toContain("writetime");
+      // and the deleted conversation stays denied by its own durable row
+      expect(db.prepare("SELECT count(*) AS n FROM memory_deny WHERE kind='thread' AND id=?").get(history.threads[2])).toEqual({ n: 1 });
     } finally { setLineageSeedCommitForTest((_tx, root) => { if (!mock.works) return 0; commits.push(root); return commits.length; }); }
   }, 120_000);
 });
 
 describe("1.0.2 final P3 notes", () => {
-  it("P3-7: the marker's progress counts the frontier still queued, so the bar moves inside a job", async () => {
-    setLineageSeedCommitForTest(null);
-    try {
-      const db = database();
-      const history = buildLegacyHistory(db, { seed: 45, threads: 3, lines: 30, rootSets: 0, copies: 0 });
-      db.prepare("INSERT INTO memory_deny(kind,id,epoch,created_at) VALUES('thread',?,0,1)").run(history.threads[2]);
-      markUpgraded(db);
-      runToEnd(db);
-      const jobs = upgradeMarkerJobs(db);
-      expect(jobs).toBeGreaterThan(0);
-      const ids = (db.prepare("SELECT revoke_id FROM memory_revoke_jobs WHERE kind='bulk' AND state IN ('active','undoing') AND root LIKE '%\"upgrade-seed\"%'").all() as Array<{ revoke_id: number }>).map(row => row.revoke_id);
-      const base = upgradeMarkerWork(db);
-      const add = db.prepare("INSERT INTO memory_revoke_frontier(revoke_id,seq,node) VALUES(?,?,?)");
-      for (let seq = 1_000_000; seq < 1_000_050; seq++) add.run(ids[0]!, seq, `x${seq}`);
-      expect(upgradeMarkerWork(db)).toBe(base + 50);
-      db.prepare("DELETE FROM memory_revoke_frontier WHERE revoke_id=? AND seq>=1000000 AND seq<1000020").run(ids[0]!);
-      expect(upgradeMarkerWork(db)).toBe(base + 30);
-      db.prepare("DELETE FROM memory_revoke_frontier WHERE seq>=1000000").run();
-      expect(upgradeMarkerWork(db)).toBe(base);
-    } finally { setLineageSeedCommitForTest((_tx, root) => { if (!mock.works) return 0; commits.push(root); return commits.length; }); }
-  }, 120_000);
+  // P3-7 (the marker's progress over the frontier still queued) DELETED under MAIN-RULING :18060 (3): SIMPLE writes every revoke job done
+  // in its commit (DESIGN-REVOKE-SIMPLE-1026 P3), so no upgrade marker job or frontier exists to measure; the zero is asserted above.
 
   it("P3-8: a blocked seed commit keeps the writetime job queued with back-off; write time is not dropped for the process", async () => {
     const db = database();

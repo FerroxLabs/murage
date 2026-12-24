@@ -67,11 +67,11 @@ export const INTEGRATION_FACTS = {
   // the imageProvider clause, because the tool mounts here whether or not a
   // provider is behind it.
   agents: {
-    present: "work with the peers your coordination instructions name, propose routines, and fall back on Murage's web-search backup",
+    present: "ask peers named in your instructions, propose routines, search or suggest Library templates, or use backup web search",
     // The peer half is dropped, not the whole clause: the tools ARE mounted,
     // so routines and the search backup still work, and the matching `cannot`
     // line still has to say that calling a peer tool will find nobody.
-    presentWithoutPeers: "propose routines and fall back on Murage's web-search backup",
+    presentWithoutPeers: "propose routines, search or suggest Library templates, or use backup web search",
     absent: "peer bots, routines, image generation and the Murage web-search backup (this engine cannot mount Murage's own tools)",
   },
   composio: {
@@ -171,6 +171,8 @@ export interface PrimerFacts {
   readonly emailAbsentLine?: string;
   /** Phone calls are set up but this engine has no Murage tools on the turn (BOT-CALLS-1020). */
   readonly phoneAbsentLine?: string;
+  /** q1026-askphone: the owner sent this turn's message from a paired phone, so "my phone" is that phone. */
+  readonly askingPhone?: boolean;
   /** True when the turn is with the owner (their own chat), the only audience
    * that can open the MCP servers panel. */
   readonly ownerAudience?: boolean;
@@ -198,6 +200,9 @@ export interface PrimerFacts {
   /** This bot's voice can speak (send_voice_note has something to say it
    *  with). Absent is the same as false. */
   readonly voice?: boolean;
+  /** q1024-toolgaps M1: the agents tools the Tools switches hide this turn (tools-off.ts hiddenToolNames, the same set the
+   *  agents server leaves out of its list). A hidden tool is never promised. Absent means none hidden. */
+  readonly toolsHidden?: ReadonlySet<string>;
   /** What Murage decided about the working folder.
    *  - `trusted`/`untrusted`: an actual folder-trust decision was taken.
    *  - `ungated`: there is a folder, but this engine does not carry Murage's
@@ -234,7 +239,7 @@ const IMAGE_KEY_PROVIDERS = "an OpenAI, xAI, OpenRouter, Google or Flux Router k
 /** The image connections as one plain sentence, or "" when not reported. */
 function imageConnectionsLine(facts: PrimerFacts): string {
   const connections = facts.imageConnections;
-  if (!facts.mounted.agents || !connections?.length) return "";
+  if (!facts.mounted.agents || !connections?.length || facts.toolsHidden?.has("generate_image")) return "";
   const names = connections.slice(0, 12).map(connection => connection.inUse
     ? `${connection.label} (in use${connection.model ? `, model ${connection.model}` : ""})`
     : connection.label);
@@ -303,7 +308,10 @@ export function capabilitiesPrimer(facts: PrimerFacts): string {
     // One block must never assert a capability and its absence. The peer half
     // of a clause comes out here, at the one place that also decides what goes
     // into `cannot` below, so the two halves are chosen together.
-    const present = facts.peers === 0 ? fact.presentWithoutPeers ?? fact.present : fact.present;
+    let present = facts.peers === 0 ? fact.presentWithoutPeers ?? fact.present : fact.present;
+    // q1024-toolgaps M1: a routine or search tool the Tools switches hide is not offered
+    if (key === "agents" && facts.toolsHidden?.has("propose_routine")) present = present.replace("propose routines, ", "");
+    if (key === "agents" && facts.toolsHidden?.has("web_search")) present = present.replace(", or use backup web search", "");
     // A locked browser is still mounted (its tools are listed), but "you can
     // browse" would be a promise every call refuses. The browser prompt above
     // says why it is locked and how it clears.
@@ -317,13 +325,16 @@ export function capabilitiesPrimer(facts: PrimerFacts): string {
   // integration their absence is already stated, and saying it twice reads as
   // two separate problems.
   if (facts.mounted.agents) {
-    if (facts.imageProvider) can.push("create and edit images");
+    if (facts.toolsHidden?.has("generate_image")) cannot.push("image generation (switched off for this bot in Settings, Tools)");
+    else if (facts.imageProvider) can.push("create and edit images");
     // Connections exist but the owner switched image requests off: saying
     // "none is connected" sent people hunting for a key they already had.
     else if (facts.imageConnections?.length) cannot.push(`image generation (image requests are switched off in ${IMAGE_SETTINGS})`);
     else cannot.push(`image generation (no image provider is connected in this workspace; ${IMAGE_KEY_PROVIDERS} adds one)`);
-    if (facts.voice) can.push(`send the owner a voice note in your own voice (${murageTool("send_voice_note")}), when they ask for one or would rather hear it`);
+    if (facts.voice && !facts.toolsHidden?.has("send_voice_note")) can.push(`send the owner a voice note in your own voice (${murageTool("send_voice_note")}), when they ask for one or would rather hear it`);
   }
+  // q1024-memhonest (GAPCHECK 14c): memory is on but its tools are not mounted this turn, so nothing can be saved: the bot says so
+  if (!facts.mounted.memory && (facts.memory === "active" || facts.memory === "capture")) cannot.push("saving to memory (if the owner asks you to remember something, say you cannot save it this turn)");
   if (facts.mounted.agents && facts.peers === 0) {
     cannot.push("any peer to hand work to (Murage's roster shows no other bot you are allowed to reach)");
   }
@@ -372,7 +383,11 @@ export function capabilitiesPrimer(facts: PrimerFacts): string {
       // routine parks on it (routines.ts:1448) and resumes when the owner
       // answers. And "schedule"/"manual" runs are not unattended at all
       // (index.ts:4308) — a manual run is the owner pressing Run.
-      : "Nobody typed this turn into a keyboard, so an approval may sit unanswered until the owner sees it. Prefer what is already allowed, and report what is blocked rather than deciding it for the owner. A refusal is a decision: never route around it.",
+      // A way the owner's own task names (the computer screen, their Chrome,
+      // the built-in browser) wins over "already allowed" (MAIN-RULING
+      // n4:17089 (1)): an unconditional "prefer what is already allowed" sent
+      // a "Use the computer screen" routine to the card-free built-in browser.
+      : "Nobody typed this turn into a keyboard, so an approval may sit unanswered until the owner sees it. When the owner's own instructions for this task name a way to do it (the computer screen, their Chrome, the built-in browser), use that way even if it waits for their approval. When they name none, prefer what is already allowed. Report what is blocked rather than deciding it for the owner. A refusal is a decision: never route around it.",
     // The delegation how-to used to live here as one flat rule. It is gone on
     // purpose. Coordination is already taught, per role, by the fragment
     // earlier in this same prompt — chief-of-staff.ts for a workspace Chief
@@ -391,6 +406,7 @@ export function capabilitiesPrimer(facts: PrimerFacts): string {
       : "",
     emailPrimer(facts.mounted.agents ? facts.emailMode : undefined, facts.emailAbsentLine, facts.ownerAudience === true),
     phonePrimer(facts.phoneAbsentLine, facts.ownerAudience === true),
+    askingPhonePrimer(facts.askingPhone === true, facts.mounted.phoneJobs === true, facts.ownerAudience === true),
     facts.mounted.agents && facts.peers > 0
       ? "The only bots you can reach are the ones your coordination instructions above name; follow that chain rather than picking a bot yourself, and never write or act in another bot's name."
       : "",
@@ -457,6 +473,7 @@ export function turnCapabilityFacts(input: {
   imageProvider: boolean;
   imageConnections?: readonly ImageConnectionFact[];
   voice?: boolean;
+  toolsHidden?: ReadonlySet<string>;
   canAskOwner: boolean;
   /** The turn is with the owner themselves (not a contact or a channel person). */
   ownerAudience?: boolean;
@@ -464,6 +481,7 @@ export function turnCapabilityFacts(input: {
   /** Bot email: the mount's line for an owner turn without the tools (email/admission.ts). */
   emailAbsentLine?: string | null;
   phoneAbsentLine?: string | null;
+  askingPhone?: boolean;
   /** The computer this harness runs on; a test passes it, a live turn reads the process. */
   platform?: NodeJS.Platform;
 }): PrimerFacts {
@@ -499,10 +517,12 @@ export function turnCapabilityFacts(input: {
     ...((agentsEnv?.MURAGE_EMAIL === "send" || agentsEnv?.MURAGE_EMAIL === "read") && !agentsEnv.MURAGE_PROJECT_ROLE ? { emailMode: agentsEnv.MURAGE_EMAIL } : {}),
     ...(input.emailAbsentLine ? { emailAbsentLine: input.emailAbsentLine } : {}),
     ...(input.phoneAbsentLine ? { phoneAbsentLine: input.phoneAbsentLine } : {}),
+    ...(input.askingPhone ? { askingPhone: true } : {}),
     memory: input.memory,
     imageProvider: input.imageProvider,
     ...(input.imageConnections ? { imageConnections: input.imageConnections } : {}),
     ...(input.voice ? { voice: true } : {}),
+    ...(input.toolsHidden?.size ? { toolsHidden: input.toolsHidden } : {}),
     // `folderTrustForTurn` returns undefined whenever the engine does not
     // carry the gate (index.ts:1486), which is most of the fleet. That is NOT
     // a trust decision, and folding it into "trusted" made Murage vouch for a
@@ -544,6 +564,14 @@ export function fillFolderLineForEngine(system: string): string {
 export function phonePrimer(absentLine: string | undefined | null, ownerAudience: boolean): string {
   if (!absentLine) return "";
   return ownerOnly("phone-primer", ownerAudience, () => absentLine);
+}
+
+/** q1026-askphone: a turn started from the owner's phone. "My phone" is the phone that asked, never a phone plugged into this computer. */
+export function askingPhonePrimer(askingPhone: boolean, phoneTools: boolean, ownerAudience: boolean): string {
+  if (!askingPhone) return "";
+  return ownerOnly("asking-phone-primer", ownerAudience, () => phoneTools
+    ? `The owner sent this message from their phone, so "my phone" means that phone: the phone tools listed for you run on it. Use another device, such as a phone connected to this computer, only when the owner names it.`
+    : `The owner sent this message from their phone, so "my phone" means that phone, and you have no tools on it in this turn: say so. Use another device, such as a phone connected to this computer, only when the owner names it.`);
 }
 
 export function emailPrimer(mode: "send" | "read" | undefined, absentLine: string | undefined | null, ownerAudience: boolean): string {

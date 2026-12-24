@@ -110,6 +110,7 @@ function windowsMeter({ cwd = "C:\\", temp = "C:\\Temp", nativeTemp = temp, data
     "node:module": { createRequire: () => () => fixture },
     "node:worker_threads": { isMainThread: true },
     "./windows-code-integrity.ts": { windowsCodeIntegrityBlock: () => false }, // the loader's diagnostic only (never admission)
+    "./process-exit.ts": { atProcessExit: () => {} }, // the modeled process never exits
     "./meter-copy-cleanup.ts": { realCleanupHost: () => ({}), removeOwnCopyDir: () => false, sweepStaleMeterCopies: () => [], writeCopyMarker: () => {} },
     "./data-dir-lease.ts": { dataDirLeasePaths: (root: string) => {
       const canonical = win32.resolve(cwd, root).toLowerCase();

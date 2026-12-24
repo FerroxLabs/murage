@@ -157,10 +157,13 @@ describe.skipIf(process.platform === "win32")("WARM W1 ACP retire before handoff
   });
 
   // W-FLAG (ACP part) [R3.1-2]: a fresh profile, no setting written: every mounted turn logs spawned reason=mounted-single-use.
-  // Mutant M-FLAGb (the lift not behind the flag: a mounted ACP turn poolable with the flag OFF): RED at FLAG-LINE.
-  it("W-FLAG no setting written: the flag reads OFF and every mounted ACP turn is single use", async () => {
+  // q1026-warmon (MAIN-RULING :19564): warm.s2r is now DEFAULT ON (Windows too since P14w); mounted ACP reuse stays PARKED
+  // in W1 whatever it says (acp/core.ts F8), so a fresh profile is still single use.
+  // Mutant M-FLAGb (the lift not behind the flag: a mounted ACP turn poolable with the flag OFF) is now the (i''') rows above with
+  // warm.s2r=false; this row checks the PARK holds with the default ON.
+  it("W-FLAG no setting written: the flag reads its default (ON) and every mounted ACP turn is still single use", async () => {
     process.env.FAKE_ACP_LATE_FRAMES_MS = "";
-    expect(warmS2rOn()).toBe(false);
+    expect(warmS2rOn()).toBe(true);
     await create();
     await turn({ text: "one", integrations: agents() });
     await turn({ text: "two", integrations: agents(), resumeCursor: SESSION });

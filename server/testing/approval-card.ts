@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Offline archive fixtures have their own database. Open through the same
 // production record writer and authorization seam before inserting the card.
+import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { insertMessage, appendMessage, readMessage, updateMessage } from '../message-db.ts';
@@ -33,6 +34,14 @@ export function appendFixtureMessage(store:Store, threadId:string, input:Paramet
   // original bytes. A missed scrub then fails the real action-hash guard.
   if (expectedCard && input.card && message.card) message.card={...input.card,approvalId:message.card.approvalId,requestRef:message.card.requestRef,actionHash:message.card.actionHash};
   return store.appendMessage(threadId, message, stableId);
+}
+
+/** Pick the owner's wire option for a particular engine without relying on its display label. */
+export function displayedLimitOptionIndex(card: Pick<NonNullable<Message["card"]>, "options" | "limitOffer">, instanceId: string): number {
+  const choices = card.limitOffer?.choices ?? [];
+  const index = choices.findIndex(choice => choice.selection?.instanceId === instanceId);
+  assert(index >= 0 && card.options[index] === choices[index].label, `Missing visible limit option for ${instanceId}`);
+  return index;
 }
 
 /** Settle the record before a fixture writes its same-action terminal card. */

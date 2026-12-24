@@ -16,6 +16,8 @@ import { emailOwnerRoute, type OwnerRouteDeps } from "./owner-routes.ts";
 import { FakeFlux } from "../testing/fake-flux-email.ts";
 import type { BotRecord } from "../store.ts";
 
+// The shared setup reaches the restore effects before this suite installs its FS observer.
+vi.hoisted(() => vi.resetModules());
 vi.mock("node:fs", async importOriginal => {
   const fs = await importOriginal<typeof import("node:fs")>();
   return { ...fs, openSync: vi.fn(fs.openSync), fsyncSync: vi.fn(fs.fsyncSync), closeSync: vi.fn(fs.closeSync) };

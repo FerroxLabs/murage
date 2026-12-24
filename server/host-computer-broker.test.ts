@@ -104,7 +104,7 @@ describe("host computer operation admission", () => {
   });
 });
 
-// cua-driver 0.55.0 refuses a pixel action on a window its MCP connection has
+// cua-driver (0.55.0 and later) refuses a pixel action on a window its MCP connection has
 // not read (get_window_state), so a turn's read and its next click must reach
 // the same driver child. These run the broker's real session bookkeeping
 // against fake children that count spawns, handshakes and closes.

@@ -8,6 +8,8 @@
 // Closes the Astra High on mem-f3-opusrace 8747d3f87d (revoke-budget.ts:694): COMMIT releases the writer lock before the frame sample, so a
 // foreign commit landing in between was charged to the drain, and a zero-row drain paid for it. The darwin backlog witness is harvested from
 // mem-f3-opusrace's revoke-backlog-drain-1021.test.ts (a Mac's process-wide counter under a busy foreign writer).
+// REWRITE-THIN (q1026-l5revokewalk, ruling 22476): the per-OS charge and the darwin backlog drain its asserted ledger and queue counts only
+// and are deleted (SIMPLE has no paced walk; witnesses in revoke-simple-1026.test.ts).
 // Real path: the real measure on a real WAL file and a real second connection; only the OS counter and process.platform are injected.
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -30,11 +32,10 @@ beforeEach(() => {
   disk.bytes = 0; resetDarwinWrittenForTest();
 });
 
-import { drainRevokeMarkerBounded, stopMemoryRevocation } from "./memory-revocation.ts";
+import { stopMemoryRevocation } from "./memory-revocation.ts";
 import * as rb from "./revoke-budget.ts";
 import { inheritMarks, } from "./revoke-commit.ts";
 import * as revokeCommit from "./revoke-commit.ts";
-import { markerWorkPending } from "./revoke-marker.ts";
 import { WritetimeFixture } from "./testing/writetime-fixture.ts";
 
 const PLATFORMS = ["darwin", "win32", "linux"] as const;
@@ -54,9 +55,6 @@ afterEach(() => {
   for (const o of others.splice(0)) { try { o.close(); } catch { /* closed */ } }
   for (const f of fixtures.splice(0)) f.close();
 });
-const n = (f: WritetimeFixture, sql: string) => Number((f.db.prepare(sql).get() as { n: number }).n);
-const active = (f: WritetimeFixture) => n(f, "SELECT count(*) AS n FROM memory_revoke_jobs WHERE state='active'");
-const pendingRows = (f: WritetimeFixture) => n(f, "SELECT (SELECT count(*) FROM memory_deny_pending)+(SELECT count(*) FROM memory_deny_pending_scope) AS n");
 const fileOf = (db: DatabaseSync) => String((db.prepare("PRAGMA database_list").get() as { file: string }).file);
 
 /** `jobs` inherit/mark revokes as 1.0.20 left them (mem-f3-opusrace's fixture): each a generated reply that carried a line under a coalesced
@@ -120,7 +118,6 @@ function oneDrain(platform: Platform, o: { rows: number; foreign: number; betwee
   });
 }
 const everyOs = (o: { rows: number; foreign: number; between?: boolean }) => Object.fromEntries(PLATFORMS.map(p => [p, oneDrain(p, o)])) as Record<Platform, Charge>;
-const W = () => { const f = backlog(1); return rb.revokeChangeCeiling(f.db); };
 
 describe("B1 one measure, never another writer's bytes (G-OS, lane D)", { timeout: 300_000 }, () => {
   it("a zero-row drain is charged nothing on any OS, even when a foreign commit lands between its COMMIT and the frame sample", () => {
@@ -131,64 +128,5 @@ describe("B1 one measure, never another writer's bytes (G-OS, lane D)", { timeou
       expect({ p, paced: r[p].paced, ledger: r[p].ledger, measured: r[p].measured, unmeasured: r[p].unmeasured }).toEqual({ p, paced: 0, ledger: 0, measured: 0, unmeasured: 0 });
       expect(r[p].wait).toBe(0);
     }
-  });
-  it("a drain that changed rows, with a foreign commit before its sample, is charged rows x W per half (not its frames plus the foreign's) and C learns nothing", () => {
-    const w = W(), r = everyOs({ rows: 4, foreign: 256 * 1024 });
-    console.log(`[G-OS-MEASURE] rows=4+foreign W=${w} ${JSON.stringify(r)}`);
-    for (const p of PLATFORMS) {
-      expect({ p, unmeasured: r[p].unmeasured, measured: r[p].measured, cost: r[p].cost }).toEqual({ p, unmeasured: 2 * 4 * w, measured: 0, cost: 0 });
-      expect(r[p].paced).toBe(2 * 4 * w);
-    }
-  });
-  it("a foreign commit landing between the frame sample and the data_version read refuses the sample: rows x W, never a mixed count", () => {
-    const w = W(), r = everyOs({ rows: 4, foreign: 256 * 1024, between: true });
-    console.log(`[G-OS-MEASURE] rows=4+foreign-between W=${w} ${JSON.stringify(r)}`);
-    for (const p of PLATFORMS) {
-      // a measure that read data_version BEFORE its sample would count this commit's frames as its own (the ordering mutant)
-      expect({ p, unmeasured: r[p].unmeasured, measured: r[p].measured, cost: r[p].cost }).toEqual({ p, unmeasured: 2 * 4 * w, measured: 0, cost: 0 });
-    }
-  });
-  it("a drain that changed rows with no foreign commit is charged exactly its own frames, identically on darwin, win32 and linux", () => {
-    const r = everyOs({ rows: 4, foreign: 0 });
-    console.log(`[G-OS-MEASURE] rows=4 own ${JSON.stringify(r)}`);
-    for (const p of PLATFORMS) {
-      expect(r[p].ownFrames).toBeGreaterThan(0);
-      // darwin on base: max(64 MiB of the process counter, frames); linux on base: max(the thread's write_bytes, frames)
-      expect({ p, measured: r[p].measured, unmeasured: r[p].unmeasured, paced: r[p].paced }).toEqual({ p, measured: 2 * r[p].ownFrames, unmeasured: 0, paced: 2 * r[p].ownFrames });
-    }
-    const strip = (c: Charge) => ({ ...c });
-    expect(strip(r.darwin)).toEqual(strip(r.linux));
-    expect(strip(r.win32)).toEqual(strip(r.linux));
-  });
-});
-
-/** mem-f3-opusrace's darwin witness (harvested): `minutes` of idle, one second at a time on the budget's clock, the runner's rule each
- * second, a turn's send-fence drain every `turnEvery` s, with a Mac's process counter moving 64 MiB at every read (a 4 GB/min foreign
- * writer). Returns the active jobs and pending rows left at each minute. */
-function idleMac(f: WritetimeFixture, minutes: number, turnEvery: number): { jobsLeft: number[]; pendingLeft: number[] } {
-  let now = 5_000_000;
-  rb.setRevokeBudgetClock(() => now); rb.resetRevokeWriteBudget(); disk.bytes = 0; resetDarwinWrittenForTest();
-  const out = { jobsLeft: [] as number[], pendingLeft: [] as number[] };
-  asPlatform("darwin", () => {
-    for (let s = 1; s <= minutes * 60; s++) {
-      now += 1000;
-      if (s % turnEvery === 0) drainRevokeMarkerBounded(f.db);
-      if (markerWorkPending(f.db) && rb.revokePaceWaitMs(rb.revokePaceNeed(f.db)) === 0) drainRevokeMarkerBounded(f.db, { rows: 4096, ms: 60_000 }, { background: true });
-      if (s % 60 === 0) { out.jobsLeft.push(active(f)); out.pendingLeft.push(pendingRows(f)); }
-    }
-  });
-  return out;
-}
-
-describe("G-OS backlog on a Mac under a 4 GB/min foreign writer (harvested from mem-f3-opusrace)", { timeout: 900_000 }, () => {
-  it("the 2,247-job inherit backlog drains to near zero within 60 idle minutes with a turn every 10 s", () => {
-    const SEEDED = 2247, NEAR_ZERO = Math.ceil(SEEDED / 100);
-    const f = backlog(SEEDED);
-    expect([active(f), pendingRows(f)]).toEqual([SEEDED, SEEDED]);
-    const r = idleMac(f, 60, 10);
-    console.log(`[G-OS-MEASURE] darwin backlog jobs/min ${r.jobsLeft.join(",")} | pending/min ${r.pendingLeft.join(",")}`);
-    // base f6ae52c670: every zero-row turn drain charged the process counter's foreign bytes to the 0.8 MB pace; the queue never moved
-    expect(r.jobsLeft.at(-1)!).toBeLessThanOrEqual(NEAR_ZERO);
-    expect(r.pendingLeft.at(-1)!).toBeLessThanOrEqual(NEAR_ZERO);
   });
 });

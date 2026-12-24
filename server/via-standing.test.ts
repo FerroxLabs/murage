@@ -48,8 +48,9 @@ describe("wiring in server/index.ts", () => {
     expect(body).toContain("limit failover: not resent, via line ${row.rowId}");
   });
   it("a via turn is never ownerDirect and never an engine command", () => {
-    const direct = source.slice(source.indexOf("ownerDirect: directOwnerAudience"), source.indexOf("ownerDirect: directOwnerAudience") + 400);
+    const direct = source.match(/const ownerDirectTurn = [^\n]+/)?.[0];
     expect(direct).toContain("!opts?.via");
+    expect(source).toContain("ownerDirect: ownerDirectTurn");
     const command = source.slice(source.indexOf("const engineCommand = humanIsOwner"), source.indexOf("const engineCommand = humanIsOwner") + 200);
     expect(command).toContain("!opts?.via");
   });
@@ -108,9 +109,11 @@ posixOnly("Send again on a via chip, through the real server", () => {
     const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"));
     db.exec("PRAGMA busy_timeout=10000");
     try {
+      // dated now, as a chip is: a row past the question records' 30 days proves no asker and is refused at Send again (index.ts pastRecordRetention)
+      const at = extra.at ?? Date.now();
       const row = { via: "share", queue_only: 1, via_device: "phone-1", origin: "unproven", status: "refused", attachments: null, restore_held: 0, restore_gen: null, stopped: 0, stop_gen: null, ...extra };
       db.prepare(`INSERT INTO owner_sends (kind, owner_id, thread_id, send_id, queue_id, fingerprint, text, origin, status, notice, dispatched, created_at, updated_at, restore_held, restore_gen, stopped, stop_gen, via, queue_only, via_device, attachments)
-        VALUES ('bot',?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?,?,?)`).run(bot.id, bot.threadId, sendId, `q-${sendId}`, sha(text), text, row.origin, row.status, "refused", 1, 1, row.restore_held, row.restore_gen, row.stopped, row.stop_gen, row.via, row.queue_only, row.via_device, row.attachments);
+        VALUES ('bot',?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?,?,?)`).run(bot.id, bot.threadId, sendId, `q-${sendId}`, sha(text), text, row.origin, row.status, "refused", at, at, row.restore_held, row.restore_gen, row.stopped, row.stop_gen, row.via, row.queue_only, row.via_device, row.attachments);
     } finally { db.close(); }
   };
   const makeBot = async (instance: string, name: string) => {
@@ -119,9 +122,10 @@ posixOnly("Send again on a via chip, through the real server", () => {
     expect(created.status).toBe(201);
     return created.body.bot as { id: string; threadId: string };
   };
-  const dump = () => {
-    const file = join(fixture.info.dataDir, "fake-claude-dump.json");
-    return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) as { prompt: unknown } : undefined;
+  /** Every prompt an engine was given so far: the one-turn dump file is overwritten by whichever turn starts last, another bot's included. */
+  const prompts = () => {
+    const file = fixture.fixtureDumpLogPath;
+    return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.stringify((JSON.parse(line) as { prompt: unknown }).prompt)).join("\n") : "";
   };
   const rows = (threadId: string) => sql<any>("SELECT * FROM owner_sends WHERE thread_id=? ORDER BY seq", threadId);
   const messages = async (threadId: string) => (await api("GET", `/api/threads/${threadId}/messages?limit=200`)).body.messages as any[];
@@ -131,6 +135,7 @@ posixOnly("Send again on a via chip, through the real server", () => {
   beforeAll(async () => {
     fixture = await launchVerificationServer(process.env, undefined, {
       portRange: { from: 45_000, span: 900 },
+      dumpLog: true,
       instrumentationSource: `
       const fs=await import('node:fs');const path=await import('node:path');
       const file=path.join(process.env.MURAGE_DATA_DIR,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
@@ -159,7 +164,7 @@ posixOnly("Send again on a via chip, through the real server", () => {
   it("with the bot busy on an owner turn the chip is queued with its three stored files, never steered into it", async () => {
     const bot = await makeBot("hold", "Busy sharer");
     expect((await api("POST", `/api/bots/${bot.id}/messages`, { text: "owner turn holds", threadId: bot.threadId })).status).toBe(202);
-    await expect.poll(() => JSON.stringify(dump()?.prompt ?? "").includes("owner turn holds"), { timeout: 30000 }).toBe(true);
+    await expect.poll(() => prompts().includes("owner turn holds"), { timeout: 30000 }).toBe(true);
     const dir = join(fixture.info.dataDir, "share-fixture");
     mkdirSync(dir, { recursive: true });
     const files = ["a.png", "b.png", "c.pdf"].map((n) => join(dir, n));
@@ -170,12 +175,15 @@ posixOnly("Send again on a via chip, through the real server", () => {
     const res = await again(bot, id, "look at these");
     expect(res.status).toBe(202);
     expect(res.body.queued).toBe(true);
-    const [row] = rows(bot.threadId).filter((r) => r.send_id === id);
-    expect(row.status).toBe("queued");
-    expect(row.attachments).toBe(attachments);
-    expect(row.via).toBe("share");
+    // An explicit resend has a replacement identity and leaves the refused chip intact.
+    const sends = rows(bot.threadId);
+    expect(sends.find((r) => r.send_id === id)?.status).toBe("refused");
+    const replacement = sends.find((r) => r.queue_id === res.body.queueId);
+    expect(replacement?.status).toBe("queued");
+    expect(replacement?.attachments).toBe(attachments);
+    expect(replacement?.via).toBe("share");
     for (const f of files) expect(existsSync(f)).toBe(true);
-    expect(JSON.stringify(dump()?.prompt ?? "")).not.toContain("look at these");
+    expect(prompts()).not.toContain("look at these");
   }, 90000);
 
   it("a stopped via chip with no Stop token, and a restore-held one with a stale token, stay as they were", async () => {
@@ -210,6 +218,16 @@ posixOnly("Send again on a via chip, through the real server", () => {
     const ok = await again(bot, viaId, "via words");
     expect(ok.status).toBe(202);
     expect(rows(bot.threadId).find((r) => r.send_id === viaId)).toMatchObject({ via: "share", origin: "unproven" });
+  }, 60000);
+
+  it("a via chip older than the question records' retention is still refused, and nothing is sent", async () => {
+    const bot = await makeBot("verification", "Old sharer");
+    const id = "via_old_000000000008";
+    insert(bot, id, "old words", { at: Date.now() - 31 * 24 * 60 * 60 * 1000 });
+    const res = await again(bot, id, "old words");
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe("resend_unavailable");
+    expect(rows(bot.threadId)).toHaveLength(1);
   }, 60000);
 
   it("a client body cannot set via or origin on an ordinary send", async () => {

@@ -106,6 +106,20 @@
    can't tree-shake them away, and so a palette can redefine them freely.
    Values are Dark's, to match the `@theme` defaults above. */
 :root {
+  /* UI-SIDEBAR-PILLS-1222 */
+  --ui-lift-shadow: 0 14px 32px -10px rgb(0 0 0 / 0.7), 0 2px 6px rgb(0 0 0 / 0.45);
+  --ui-tab-shadow: 0 1px 2px rgb(0 0 0 / 0.5), inset 0 0 0 1px rgb(255 255 255 / 0.04);
+  --ui-hover: color-mix(in srgb, var(--color-raised) 60%, transparent);
+  --ui-field: color-mix(in srgb, var(--color-raised) 55%, transparent);
+  --ui-segment: var(--color-inset);
+  --ui-ease: cubic-bezier(0.22, 1, 0.36, 1);   /* = the app's panel-in curve */
+  --ui-fast: 120ms;
+  --ui-med: 180ms;
+  --sb-gap-section: 14px;      /* space between sections; the drop line sits in its middle */
+  --sb-row-radius: 10px;
+  --sb-avatar: 36px;           /* Standard density slot, unchanged */
+  --pill-h: 28px;
+  --icon-btn: 32px;
   --code-color-scheme: dark;
   /* ink carried by a filled accent / danger / success surface (see the rule
      at the bottom of this file, which is what makes them take effect) */
@@ -131,6 +145,12 @@
    `[data-skin]` subtree can switch back to it.
    ───────────────────────────────────────────────────────────────────────── */
 [data-skin="dark"] {
+  /* UI-SIDEBAR-PILLS-1222 */
+  --ui-lift-shadow: 0 14px 32px -10px rgb(0 0 0 / 0.7), 0 2px 6px rgb(0 0 0 / 0.45);
+  --ui-tab-shadow: 0 1px 2px rgb(0 0 0 / 0.5), inset 0 0 0 1px rgb(255 255 255 / 0.04);
+  --ui-hover: color-mix(in srgb, var(--color-raised) 60%, transparent);
+  --ui-field: color-mix(in srgb, var(--color-raised) 55%, transparent);
+  --ui-segment: var(--color-inset);
   --code-color-scheme: dark;
   --color-app: #0a0a0a;           /* Wayland --bg-base, verbatim */
   --color-panel: #171717;         /* sidebar ≈ Wayland --workspace-btn-bg */
@@ -202,6 +222,12 @@
    decorative fills, Murage renders them as text.
    ───────────────────────────────────────────────────────────────────────── */
 [data-skin="light"] {
+  /* UI-SIDEBAR-PILLS-1222 */
+  --ui-lift-shadow: 0 14px 32px -12px rgb(0 0 0 / 0.28), 0 2px 6px rgb(0 0 0 / 0.08);
+  --ui-tab-shadow: 0 1px 2px rgb(0 0 0 / 0.12), inset 0 0 0 1px rgb(0 0 0 / 0.04);
+  --ui-hover: var(--color-raised-hover);
+  --ui-field: var(--color-card);
+  --ui-segment: var(--color-raised-hover);
   --color-team-lead: #245fa5;
   --code-color-scheme: light;
   --color-app: #f7f7f7;           /* Wayland --bg-1 — the content ground */
@@ -338,6 +364,71 @@ body {
   /* Safari inflates text in landscape without this, which desynchronises
      every measured layout. */
   -webkit-text-size-adjust: 100%;
+}
+
+.browser-popout [data-route-line] {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.browser-popout:has(> .browser-popout-panel) {
+  overflow: clip;
+}
+.browser-popout-panel {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  height: 100%;
+  container-type: inline-size;
+  overflow-wrap: anywhere;
+}
+.browser-popout-scroll {
+  overflow: hidden auto;
+  /* Put the stable scrollbar in the window padding to keep the canvas centered. */
+  margin-inline-end: calc(-1 * var(--browser-popout-padding));
+  scrollbar-gutter: stable;
+}
+.browser-popout-scroll > .browser-panel {
+  width: min(100%, 100cqw);
+  max-height: 100%;
+  overflow: visible;
+}
+.browser-popout-scroll > .browser-panel > * {
+  flex-shrink: 0;
+}
+.browser-popout-scroll .browser-live-frame {
+  box-sizing: content-box;
+  width: calc(100% - 2px);
+  max-width: calc(55dvh * var(--browser-preview-ratio) - 2px);
+  aspect-ratio: var(--browser-preview-ratio);
+  container-type: size;
+  align-self: center;
+  flex: 0 1 auto;
+  min-height: 6rem;
+}
+.browser-popout-scroll .browser-live-frame > canvas {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: min(100%, calc(100cqh * var(--browser-preview-ratio)));
+  height: min(100%, calc(100cqw / var(--browser-preview-ratio)));
+}
+/* New notices extend the scroll area without moving the canvas under a pointer. */
+.browser-popout-notices {
+  flex: 0 0 0;
+  min-height: 0;
+  margin-block-start: -0.75rem;
+}
+.browser-popout-notices > * {
+  margin-block-start: 0.75rem;
+}
+.browser-popout-footer {
+  padding: 0.25rem;
+}
+.browser-popout-footer button {
+  margin-inline-start: auto;
 }
 
 /* iOS zooms the page whenever a focused field's computed font-size is under
@@ -1550,6 +1641,108 @@ body:has([data-testid="workspace-pane"]:not([hidden])):not(:has(.fixed.inset-0:n
 .murage-lockup-ember svg { display: block; width: 100%; height: 100%; }
 .first-run-welcome-start:focus-visible { outline: 1px solid rgba(255, 107, 53, 0.55); outline-offset: 3px; }
 
+/* UI-SIDEBAR-PILLS-1222 (design-uiside, Scope A: sidebar). Its tokens sit in :root and the two
+   [data-skin] palette blocks above, so the contrast check keeps reading the real palettes. */
+/* Section: SidebarSection wrapper in Sidebar.tsx (the div with data-sidebar-section-id). */
+.sb-section { position: relative; display: flex; flex-direction: column; gap: 2px; border-radius: 12px;
+  transition: background-color var(--ui-med) var(--ui-ease), opacity var(--ui-med) var(--ui-ease); }
+.sb-section { padding: calc(var(--sb-gap-section) / 2) 0; }   /* the gap is padding INSIDE each section: every pixel stays a drop zone (onDragOver lives on the section) */
+.sb-section:first-child { padding-top: 4px; }
+
+/* Header: SidebarSectionHeader.tsx */
+.sb-head { position: relative; display: flex; align-items: center; gap: 4px; height: 28px; padding: 0 4px 0 8px; border-radius: 8px; }
+.sb-head:hover, .sb-head:focus-within { background: var(--ui-hover); }
+.sb-head__toggle { display: flex; flex: 1; min-width: 0; align-items: center; gap: 6px; height: 28px; padding: 0 4px;
+  background: none; border: 0; color: inherit; font: inherit; cursor: pointer; border-radius: 6px; }
+.sb-head__chev { flex: none; width: 14px; height: 14px; color: var(--color-ink-secondary);
+  transition: transform var(--ui-med) var(--ui-ease); }
+.sb-section[data-collapsed="true"] .sb-head__chev { transform: rotate(-90deg); }
+.sb-head__label { font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase;
+  color: var(--color-ink-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sb-head:hover .sb-head__label { color: var(--color-ink); }
+/* Waiting count: the existing amber badge, unchanged in meaning; drawn as a solid soft chip. */
+.sb-count { flex: none; min-width: 18px; height: 16px; padding: 0 5px; border-radius: 999px; font-size: 10px; font-weight: 600;
+  line-height: 16px; text-align: center; font-variant-numeric: tabular-nums; color: var(--color-ink-secondary); background: var(--color-raised); }
+.sb-waiting { flex: none; min-width: 16px; height: 16px; padding: 0 5px; border-radius: 999px; font-size: 10px; font-weight: 700;
+  line-height: 16px; text-align: center; color: var(--color-warning); background: var(--color-warning-soft); }
+.sb-head__act { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; border: 0; background: none;
+  color: var(--color-ink-secondary); opacity: 0; transition: opacity var(--ui-fast); position: relative; }
+.sb-head__act::before { content: ""; position: absolute; inset: -10px; } /* 44px tap target on a 24px drawing, as TeamSectionMenu today */
+.sb-head:hover .sb-head__act, .sb-head:focus-within .sb-head__act { opacity: 1; }
+.sb-head__act:hover { background: var(--color-control); color: var(--color-ink); }
+/* The grip: always there at rest (quieter), full on hover; never hidden so a mouse user can find it. */
+.sb-grip { flex: none; display: grid; place-items: center; width: 20px; height: 24px; border-radius: 6px;
+  color: var(--color-ink-secondary); opacity: 0.75; cursor: grab;  /* 0.75: 4.79:1 dark, 3.66:1 light on panel (>= 3:1) */ transition: opacity var(--ui-fast), background-color var(--ui-fast); }
+.sb-head:hover .sb-grip, .sb-head:focus-within .sb-grip { opacity: 1; }
+.sb-grip:hover { background: var(--color-control); color: var(--color-ink); }
+.sb-grip:active { cursor: grabbing; }
+@media (hover: none) { .sb-head__act, .sb-grip { opacity: 1; } }
+
+/* Drag source: stays in place (no layout shift, the midpoint math stays true), dimmed and outlined. */
+.sb-section[data-drag-source="true"] { opacity: 0.38; outline: 1.5px dashed var(--color-hairline); outline-offset: 2px; }
+/* Drop line: absolutely placed in the gap, so showing it moves nothing. */
+.sb-drop { position: absolute; left: 8px; right: 8px; height: 2px; border-radius: 2px; background: var(--color-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 22%, transparent); pointer-events: none; z-index: 5;
+  animation: sb-drop-in var(--ui-fast) var(--ui-ease); }
+.sb-drop::before { content: ""; position: absolute; left: -4px; top: -3px; width: 8px; height: 8px; border-radius: 50%;
+  background: var(--color-panel); box-shadow: inset 0 0 0 2px var(--color-accent); }
+.sb-drop[data-place="before"] { top: 2px; }        /* drawn inside the section's own top padding */
+.sb-drop[data-place="after"] { bottom: 2px; }      /* used only for the LAST section; "after X" with a next section is drawn as "before next" */
+@keyframes sb-drop-in { from { transform: scaleX(0.6); opacity: 0; } to { transform: none; opacity: 1; } }
+/* The drag image (setDragImage): what you are carrying, by name. */
+.sb-drag-chip { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px 0 8px; border-radius: 10px;
+  background: var(--color-raised); color: var(--color-ink); box-shadow: var(--ui-lift-shadow), 0 0 0 1px var(--color-accent-border);
+  font-size: 13px; font-weight: 600; white-space: nowrap; }
+.sb-drag-chip svg { color: var(--color-accent-text); }
+.sb-drag-chip small { font-size: 12px; font-weight: 500; color: var(--color-ink-secondary); }
+/* A bot dragged onto a team that accepts it (botDropSectionId). */
+.sb-section[data-bot-drop="true"] { background: var(--color-accent-soft); outline: 1.5px dashed var(--color-accent-border); outline-offset: 2px; }
+.sb-movehere { flex: none; height: 18px; padding: 0 7px; border-radius: 999px; font-size: 10.5px; font-weight: 600; line-height: 18px;
+  color: var(--color-accent-ink); background: var(--color-accent); }
+/* After a drop or Alt+Up/Down: the moved section glows once. */
+.sb-section[data-landed="true"] { animation: sb-landed 700ms var(--ui-ease); }
+@keyframes sb-landed { 0% { background: var(--color-accent-soft); } 100% { background: transparent; } }
+/* Rows: GroupListItem and BotListItem. .sb-item is the wrapper; it holds the row (.sb-row) and the action buttons as
+   SIBLINGS, so hover and focus-within are read on the wrapper and pointing at ⋯ keeps the swap. */
+.sb-stack > * { border-radius: 50%; box-shadow: 0 0 0 2px var(--color-panel); }
+.sb-stack--std > * + * { margin-left: -9px; }
+.sb-row__kind { position: absolute; right: -3px; bottom: -3px; z-index: 1; width: 16px; height: 16px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--color-raised); color: var(--color-ink-secondary); box-shadow: 0 0 0 2px var(--color-panel); }
+.sb-status { flex: none; min-width: 16px; height: 16px; display: grid; place-items: center; }
+.sb-status__dot { width: 8px; height: 8px; box-shadow: 0 0 0 3px var(--color-warning-soft); }
+.sb-status__spin { display: block; width: 12px; height: 12px; border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--color-accent) 25%, transparent); border-top-color: var(--color-accent); }
+.sb-item { position: relative; --sb-acts-w: 34px; }          /* project/channel: ⋯ only */
+.sb-item--bot { --sb-acts-w: 66px; }                         /* bot: ⋯ and Archive, two separate targets */
+/* The cluster keeps its full width, ⋯ first, whether or not Archive is offered, so ⋯ never slides onto the Archive
+   pixels. The cluster box takes no pointer, and a hidden button takes none either: until the cluster shows (hover,
+   focus, touch) its pixels select the row; once shown, the visible buttons own their pixels. */
+.sb-acts { position: absolute; right: 6px; top: 50%; translate: 0 -50%; z-index: 20; display: flex; gap: 4px;
+  width: calc(var(--sb-acts-w) - 6px); pointer-events: none; } /* shown by its own group-hover / touch classes */
+.sb-act { position: relative; width: 28px; height: 28px; border-radius: 8px; border: 0; display: grid; place-items: center;
+  background: var(--color-control); color: var(--color-ink-secondary); pointer-events: none; }
+.sb-act::before { content: ""; position: absolute; inset: -6px -2px; } /* 40px tall; the 4px gap keeps the two targets apart */
+.sb-act:hover { color: var(--color-ink); background: var(--color-control-hover); }
+.sb-item > [data-drag-source="true"] { opacity: 0.38; }     /* the bot being dragged onto a team */
+/* Mouse: on hover or focus the time, marks and status fade (their words stay in the row's label) and the row gives
+   the cluster its width, so a long name never runs under it. A bot row reserves 84px (5.25rem, as before the
+   cluster) for ⋯ and Archive; a project/channel row's body gives back its one button. */
+@media (hover: hover) and (width >= 48rem) {
+  .sb-item:hover :is(.sb-row__time, .sb-row__marks, .sb-status), .sb-item:focus-within :is(.sb-row__time, .sb-row__marks, .sb-status) { opacity: 0; }
+  .sb-item:hover .sb-act, .sb-item:focus-within .sb-act { pointer-events: auto; }
+  .sb-item:not(.sb-item--bot):hover .sb-row__body, .sb-item:not(.sb-item--bot):focus-within .sb-row__body { padding-right: calc(var(--sb-acts-w) - 10px); }
+  .sb-item--bot:hover .sb-row, .sb-item--bot:focus-within .sb-row { padding-right: 84px; }
+}
+/* Touch, and a narrow window (as max-md did before): the actions always show and the row always reserves their width.
+   Both blocks use max-md's own edge (48rem), so no width shows the cluster without its clicks. */
+@media (hover: none), (width < 48rem) {
+  .sb-act { background: transparent; pointer-events: auto; }
+  .sb-item .sb-row { padding-right: calc(var(--sb-acts-w) + 6px); }
+  .sb-item--bot .sb-row { padding-right: 84px; }
+}
+.sb-drag-chip__face { display: grid; flex: none; width: 20px; height: 20px; overflow: hidden; border-radius: 50%; }
+.sb-drag-chip__face > *, .sb-drag-chip__face svg, .sb-drag-chip__face img { width: 20px !important; height: 20px !important; }
+
 /* ─────────────────────────────────────────────────────────────────────────
    REDUCED MOTION: the one block. Every rule that honours
    prefers-reduced-motion lives here, at the end of the file, so it wins
@@ -1606,9 +1799,12 @@ body:has([data-testid="workspace-pane"]:not([hidden])):not(:has(.fixed.inset-0:n
   .coach-in {
     animation: fade-in 120ms ease-out both !important;
   }
+  /* UI-SIDEBAR-PILLS-1222: the drop line appears and a moved section lands without a glow. */
+  .sb-section[data-landed="true"], .sb-drop, .sb-head__chev, .sb-status__spin { animation: none; transition: none; }
   /* The landing highlight holds still: the ring stays, without the fade. */
   [data-landing] {
     animation: none !important;
     box-shadow: 0 0 0 var(--focus-ring-width) var(--color-accent);
   }
 }
+

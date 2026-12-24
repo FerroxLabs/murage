@@ -20,7 +20,7 @@ const WIN_CUA_STOP_MS = 5_000;
 const HANDSHAKE_MS = 10_000;
 const PROBE_MS = 5_000;
 const GONE_POLL_MS = 100;
-const DRIVER_VERSION = "0.55.0";
+const DRIVER_VERSION = "0.73.7";
 const CONTRACT_VERSION = "0.9.0";
 const MEDIUM_LABELS = new Set(["S-1-16-8192", "S-1-16-8448"]);
 const ELEVATED_LABELS = new Set(["S-1-16-12288", "S-1-16-16384"]);
@@ -485,6 +485,8 @@ function createWindowsCuaRuntime({
   };
 
   const restart = async (cause) => {
+    // quit/update cleanup has begun (beginShutdown): its own stage stops G, so no restart stop and no fresh check here
+    if (quitting) return status();
     // stuck only when THIS stop left something unconfirmed (it rejects and keeps `retained`), never because an earlier
     // driver-stuck is still on the card: a leftover proven gone since then must get a fresh driver
     let failed = false;
@@ -538,6 +540,12 @@ function createWindowsCuaRuntime({
       if (!enabled || quitting) return status();
       if (await retainedStillAlive()) { unavailable("driver-stuck"); return status(); }
       return restart("restart");
+    },
+    /** quit / update cleanup has begun (main, before it stops the harness): from here nothing starts a driver check,
+     * so the harness exit that cleanup causes can never restart G and leave the stage waiting on a fresh pre-spawn. */
+    beginShutdown() {
+      quitting = true;
+      return status();
     },
     /** quit / update: the D14 stage calls this through cuaCleanupStage. */
     async shutdown(cause = "quit") {
@@ -593,7 +601,7 @@ function windowsProductionDeps({ userData, env = process.env, requestPipe }) {
   const { spawn, execFile } = require("node:child_process");
   const system32 = path.join(env.SystemRoot || "C:\\Windows", "System32");
   const run = (exe, args, { timeoutMs = PROBE_MS, onChild } = {}) => new Promise((resolve, reject) => {
-    const child = execFile(path.join(system32, exe), args, withHideInherit({ windowsHide: true, shell: false, timeout: timeoutMs, maxBuffer: 1024 * 1024 }), (error, stdout) => {
+    const child = execFile(path.join(system32, exe), [...args], withHideInherit({ windowsHide: true, shell: false, timeout: timeoutMs, maxBuffer: 1024 * 1024 }), (error, stdout) => {
       if (error && error.code === "ENOENT") { reject(error); return; }
       resolve({ code: error ? (typeof error.code === "number" ? error.code : null) : 0, stdout: String(stdout ?? "") });
     });
@@ -601,7 +609,8 @@ function windowsProductionDeps({ userData, env = process.env, requestPipe }) {
   });
   const descriptorPath = path.join(userData, "cua-connection.json");
   return {
-    spawn,
+    // A direct guarded launch (scripts/check-windows-hide.mjs); withHideInherit is idempotent over the caller's own wrap.
+    spawn: (file, args, options) => spawn(file, [...args], withHideInherit(options)),
     taskkill: (pid) => run("taskkill.exe", ["/PID", String(pid), "/T", "/F"]).catch(() => {}),
     runProbe: ({ onChild } = {}) => run("whoami.exe", ["/groups", "/fo", "csv", "/nh"], { onChild }),
     runTasklist: (pid) => run("tasklist.exe", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"]),
